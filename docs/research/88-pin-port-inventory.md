@@ -80314,3 +80314,44 @@ may be deferred):
 **Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
+## PF2767 as built (coinc-check-1, 12-06)
+
+`scx-check` finds an edge lying within coincidence of a chain of two edges joined at a vertex: a copy of an edge split at a seam's end. `EdgesWithinCoincidence` pairs only edges with the same two vertices, so it could not see that case.
+
+- **The miss.** PF2763's screw has its shank's seam turned up the crevice. On main, the union leaves the lens under the head open. The head's rim edge there runs along the shank's rim, and the seam's end splits that rim into two arcs. The full check read this body as clean. The same body on its made seam has its lens collapsed.
+- **The check.** `clearance::chains` adds a new `Finding::EdgeAlongChain { edge, chain: [EdgeId; 2], gap, allowed }` and a matching `Undecided::EdgeAlongChain`, with sort key 25. The method:
+  - Open edges with a curve are grouped by their sorted vertex pair and listed at each of their two vertices.
+  - For each vertex, every two of its edges whose far ends are the two ends of another edge give one candidate.
+  - Cheap clears come first. The joint and each chain edge's middle are tested against the edge (`point_curve_gap`). Each is a point of the chain, so one past the allowance proves the two apart.
+  - The candidates left get four certified one-sided Hausdorff distances (`curve_curve_gap`). Each chain edge is measured against the whole edge. The edge is cut at the joint's foot, and each part is measured against the chain edge from its end.
+  - The cut only chooses the pairing. Every point of the edge lies within the larger bound of the chain whatever the cut, so the proof does not rest on the foot.
+  - The allowance is the edge's reach plus the narrower of the chain's two reaches. This is the summed-reach rule of `EdgesWithinCoincidence` (PF1801), made conservative over the chain.
+  - A straddled or exhausted search is undecided. So is a joint whose foot falls outside the edge.
+- `read_gap` is now shared by `twins` and the new `along`, with no change to `twins`. `scx-step` build.rs treats `EdgeAlongChain` like the other coincidence findings when refusing a body whose extent was kept past (PF2063).
+- **PF2763's body.** Main's union records are now test data for d 1.5e-5 and 1.9e-5, plate first: 12 faces, 27 edges, 19 vertices.
+  - Each is found, certified: gaps [1.4998e-5, 1.8404e-5] and [1.8997e-5, 1.9759e-5] against 2e-5.
+  - The 1.5e-5 body has nothing undecided. The 1.9e-5 body keeps main's exhausted `FacesCross` undecided.
+  - The same unions on the made seam check clean, both orders.
+- **Re-expected test (coordinator ruling 12-10).** `rim_overhang::a_boss_overhanging_a_half_torus_flat_face_by_a_tolerance_joins` at d 1.5e-5 now finds `EdgeAlongChain`.
+  - In that body the torus's rim seam (+X) lies inside the overhang. The boolean keeps the 5-face sliver, and its boss arc runs along the rim arc that the seam vertex splits: gap [1.4996e-5, 1.5235e-5] against 2e-5.
+  - Probe: with the torus seam turned to pi or 0.5 rad, the boolean builds 4 faces at d 1.2e-5 to 1.8e-5 (no sliver), so the check was seam-dependent before this change. With the seam at 0, the sliver is found at d 1.2e-5, 1.5e-5 and 1.8e-5. At 2e-5 it is undecided (AtAllowance) at every seam.
+  - Under the 12-10 sub-resolution ruling, the sliver (above the resolution) is the right body. The summed allowance is what PF2788 replaces.
+  - PF2816 moves the check to max(res, acc1, acc2) and makes the boolean keep above-res slivers at every seam. The test comment names both rows. The boolean is unchanged.
+- Tests (edge_twins.rs):
+  - `a_copy_of_a_touching_edge_cut_in_two_is_found_as_a_chain`: the touching blocks' split copy, cut at its middle, is found as a chain, and the uncut copy is never a chain.
+  - `primitives_have_even_euler_counts_and_no_twin_edges` now also asserts no chains.
+  - `pf2763_s_open_lens_on_a_seam_s_end_is_found_as_an_edge_along_a_chain`: the recorded bodies above.
+  - No pin tests: the pin has no such check. No tests removed.
+- scx-check suite 329/329. scx-boolean suite 948/949 before the re-expect; the one failure was the rim_overhang case above, and no other test gained a finding.
+- Cost: Full `check` instructions:u, one pinned core, best of 3, check run minus load-only run, test profile; main 3cdf2cabec vs head:
+  - PF2763 seam body: 127.48G / 127.60G, +0.09%
+  - pf1770 union: 12.02M / 12.09M, +0.57%
+  - elbow_inner_round: -0.09%
+  - r36_shell_1mm: +0.00%
+  - thicken_15513_out: -0.01%
+  - pf2747_b: +0.01%
+  - generated triangle sheet of 10920 edges: 23.95G / 24.03G, +0.34%
+
+  Every triangle there is three candidates, and the search alone cost +15.4%. A closed-form lower bound for a straight edge against the joint (`line_below`, `// perf:` at the site) clears them first.
+- slow-downs: the above. Under 1% except pf1770's +0.57% (a small body: 66k instructions in all), so no SD row.
+- sampled: none. retries: none. pin-shape: none. solidcore bugs: none.

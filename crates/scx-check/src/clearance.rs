@@ -375,6 +375,14 @@ fn along(
         allowance: allowed,
         width: NEAR * allowed,
     };
+    // perf: a mesh's every triangle is three candidates; a straight edge parts from its
+    // triangle's third vertex at a bound in closed form, before the search below (tri sheet
+    // of 10920 edges: the chains cost +15.4% of its full check without it).
+    if let scx_curve::Curve::Line(l) = ce
+        && line_below(joint, l) > allowed
+    {
+        return Ok(Twins::Apart);
+    }
     // The joint and the chain's middles first, each a point of the chain: the cheap way an
     // edge and a chain of the same two ends part (two sides of a triangle).
     let mids = [joint, c1.point(i1.mid()), c2.point(i2.mid())];
@@ -413,6 +421,38 @@ fn along(
     }
     Ok(most.map_or(Twins::Apart, Twins::Within))
 }
+/// A certified lower bound on the distance from `p` to the whole of line `l` (so to any
+/// part of it): `|(p - o) x d| / |d|` in intervals from the stored origin and direction.
+fn line_below(p: Point3, l: &scx_curve::Line) -> f64 {
+    let (o, d) = (l.origin(), l.direction());
+    let w = [
+        Ivl::from(p.x) - Ivl::from(o.x),
+        Ivl::from(p.y) - Ivl::from(o.y),
+        Ivl::from(p.z) - Ivl::from(o.z),
+    ];
+    let d = [Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z)];
+    let [w0, w1, w2] = w;
+    let [d0, d1, d2] = d;
+    let c = [w1 * d2 - w2 * d1, w2 * d0 - w0 * d2, w0 * d1 - w1 * d0];
+    // The square of `x` from below: its smallest magnitude squared, rounded out.
+    let sq = |x: Ivl| {
+        let low = if x.lo <= 0.0 && x.hi >= 0.0 {
+            0.0
+        } else {
+            x.lo.abs().min(x.hi.abs())
+        };
+        Ivl::from(low) * Ivl::from(low)
+    };
+    let num = sq(c[0]) + sq(c[1]) + sq(c[2]);
+    let den = d0 * d0 + d1 * d1 + d2 * d2;
+    let q = num / den;
+    if q.lo.is_finite() {
+        q.sqrt().lo.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// Points binned in cubes of side twice a reach, by index.
 struct Grid {
     side: f64,
