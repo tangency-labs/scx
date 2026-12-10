@@ -8,10 +8,11 @@
 
 use super::*;
 use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_step::pmi::counts::{self, Count};
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi,
-    Qualifier, Read, Record, Size, Skip, Standard, Tolerance, ToleranceKind, Zone, on_bodies,
-    read as read_pmi,
+    Qualifier, Read, Record, Size, Skip, Skipped, Standard, Tolerance, ToleranceKind, Zone,
+    on_bodies, read as read_pmi,
 };
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
@@ -1345,6 +1346,7 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "stp"))
         .filter(|p| p.to_string_lossy().contains("ap242"))
+        .filter(|p| !p.to_string_lossy().contains("-tg"))
         .collect();
     files.sort();
     assert_eq!(files.len(), 16, "{files:?}");
@@ -1366,10 +1368,11 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         "CIRCULAR_RUNOUT_TOLERANCE",
         "TOTAL_RUNOUT_TOLERANCE",
     ];
-    const DIMENSIONS: [&str; 4] = [
+    const DIMENSIONS: [&str; 5] = [
         "DIMENSIONAL_SIZE",
         "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
         "DIMENSIONAL_LOCATION",
+        "DIRECTED_DIMENSIONAL_LOCATION",
         "ANGULAR_LOCATION",
     ];
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1406,7 +1409,7 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         ("ftc_10", [11, 23, 36]),
         ("ftc_11", [2, 6, 4]),
         ("stc_06", [6, 17, 25]),
-        ("stc_07", [3, 41, 12]),
+        ("stc_07", [3, 45, 12]),
         ("stc_08", [8, 7, 29]),
         ("stc_09", [8, 20, 25]),
         ("stc_10", [9, 21, 32]),
@@ -1877,4 +1880,134 @@ fn the_pmi_validation_counts_are_the_files_own() {
     // Without validation properties, none.
     let plain = export(&bodies, pmi).unwrap();
     assert!(!plain.text.contains("pmi validation property"));
+}
+
+/// What a part with PMI states in its validation properties is what it has: the figures are
+/// `Pmi::counts`, `stated` reads them back from the file by name, and `check` finds nothing to
+/// report against what `read` found. A figure changed in the file, or a record the reader skips
+/// for a cause, is the mismatch the check reports, and says whether the file's own skipped
+/// entities account for it.
+#[test]
+fn a_written_files_counts_check_against_what_the_reader_found() {
+    let (bodies, pmi) = every_kind();
+    let part = |pmi: Pmi<On>| Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        children: Vec::new(),
+        pmi,
+    };
+    let w = run(|cx| write(&[part(pmi.clone())], 0, &WriteOptions::default(), cx)).unwrap();
+    let ex = &w.exchange;
+    let got = read_pmi(ex);
+    let stated = counts::stated(ex);
+    assert_eq!(stated.len(), Count::WRITTEN.len());
+    let shape = got.parts[0].shape;
+    for (s, (count, n)) in stated.iter().zip(pmi.counts()) {
+        assert_eq!((s.shape, s.count, s.value), (shape, count, n));
+    }
+    assert!(
+        stated
+            .iter()
+            .any(|s| s.count == Count::Datums && s.value > 0)
+    );
+    assert_eq!(counts::check(ex, &got), []);
+
+    // A file that states one more size than the reader found.
+    let sizes = stated
+        .iter()
+        .find(|s| s.count == Count::Sizes)
+        .unwrap()
+        .value;
+    let text = w.text.replace(
+        &format!("'number of dimensional sizes',{sizes}.)"),
+        &format!("'number of dimensional sizes',{}.)", sizes + 1),
+    );
+    assert_ne!(text, w.text);
+    let ex = parse(&text).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert_eq!(
+        counts::check(&ex, &got),
+        [counts::Mismatch {
+            shape,
+            count: Count::Sizes,
+            stated: sizes + 1,
+            read: sizes,
+            skipped: 0,
+        }]
+    );
+    assert!(!counts::check(&ex, &got)[0].accounted());
+
+    // A size the reader skips (a name outside RP 4.1 Table 4) is one the file states: the
+    // counts are the file's, so the check lists them and the skip accounts for each.
+    let text = w.text.replacen("'diameter')", "'bogus size')", 1);
+    assert_ne!(text, w.text);
+    let ex = parse(&text).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert!(matches!(
+        got.skipped[..],
+        [Skipped {
+            why: Skip::SizeName(_),
+            ..
+        }]
+    ));
+    let found = counts::check(&ex, &got);
+    let counts_hit: Vec<Count> = found.iter().map(|m| m.count).collect();
+    assert_eq!(counts_hit, [Count::Elements, Count::Sizes, Count::Datums]);
+    assert!(
+        found
+            .iter()
+            .all(|m| m.skipped == 1 && m.read + 1 == m.stated && m.accounted())
+    );
+
+    // No part states nothing, and a part without PMI that states counts has none read.
+    let w = export(&bodies, Pmi::default()).unwrap();
+    assert_eq!(counts::stated(&w.exchange), []);
+}
+
+/// Each of the 16 NIST AP242 files states its counts its own way: the check says per file which
+/// figures the reader's records do not equal (research 100, slice 7). Not every NIST figure
+/// follows Table 22 (`semantic pmi elements` of `ctc_02` includes its 9 datum targets, `stc_08`'s
+/// leaves the datums out), so a mismatch is a finding, not a fault; this keeps the findings.
+#[test]
+fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
+    let Some(dir) = nist_dir() else { return };
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.to_string_lossy().contains("ap242"))
+        .filter(|p| !p.to_string_lossy().contains("-tg"))
+        .collect();
+    files.sort();
+    let mut report = Vec::new();
+    for file in files {
+        let bytes = std::fs::read(&file).unwrap();
+        let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
+        let got = read_pmi(&ex);
+        let stated = counts::stated(&ex);
+        let found = counts::check(&ex, &got);
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let line: Vec<String> = found
+            .iter()
+            .map(|m| format!("{:?} {}/{}+{}", m.count, m.stated, m.read, m.skipped))
+            .collect();
+        eprintln!(
+            "{name}: stated {} figures; differ: {}",
+            stated.len(),
+            line.join(", ")
+        );
+        report.push((name, stated.len(), found));
+    }
+    assert_eq!(report.len(), 16);
+    // stc_06 states nothing the reader's records are not but its 4 composite tolerances,
+    // which are not read as such; ctc_03's every figure is read or skipped with a cause.
+    let of = |short: &str| report.iter().find(|r| r.0.contains(short)).unwrap();
+    let only = |m: &[counts::Mismatch]| {
+        m.iter()
+            .map(|m| (m.count, m.stated, m.read))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(only(&of("stc_06").2), [(Count::CompositeTolerances, 4, 0)]);
+    assert!(of("ctc_03").2.iter().all(counts::Mismatch::accounted));
+    // Six of the 16 files state no PMI count at all.
+    assert_eq!(report.iter().filter(|r| r.1 == 0).count(), 6);
 }
