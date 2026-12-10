@@ -281,7 +281,7 @@ pub(crate) fn plan_run(
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
-    let grids = Grids::of_quality(body, quality);
+    let grids = Grids::of_quality(body, spec, quality);
     let mut jobs = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
         let guided = guides

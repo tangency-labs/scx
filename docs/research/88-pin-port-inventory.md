@@ -73741,3 +73741,44 @@ SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
   is answered is what either gives alone. slow-downs: peg +0.09%, upright +0.41%, elbows +1.5% and +2.0% (the trial's
   boxes taken beside halving's on pairs halving proves), measured above. sampled: none. solidcore bugs: none.
   pin-shape: none.
+
+## display-mesh-2 port slice 1 as built (12-06, area-display-mesh-2-1): PF2607, the pin's display sizing
+
+- **What.** A sampled grid ([`Grid::sampled`], display mesh only) now caps its lattice side at the pin's one size per
+  face (`solidcore-tess` `mesher::size::face_size` / `Rules::for_curvature`): `scx_tess::sampled::side_cap` takes the
+  normal's turn per mm along `u` and along `v`, the larger (the pin's `k_max`, here `Bends::k` from the partials the
+  9 by 9 samples already read, not differences a thousandth of the box apart), and gives `ASPECT` (2) times the side
+  it asks across (the sag chord `sqrt(8 r tol)`, or `r a` where `TessSpec::angle_at` binds, which is the pin's floor
+  test), kept between `MIN_LEN_FRACTION` (1/4) of the body's longest side and that side, and no less than the chord.
+  The body's longest side is `sampled::longest`: a fifth of `scx_tess::extent`, at least the chord, none for no extent
+  (`Rules::new`'s `max_len`). `Grid::side` takes the cap as the lattice triangle's longest side, so the edges' steps
+  beside the face (`grid::step`) and the aspect choice follow it; no triangle is held to it, as in the pin, where it
+  only spaces the lattice and the edges. A flat net has none (the pin's `planar` gives no size).
+- **Pin -> scx.**
+  - `mesher::size::face_size` -> `Grid::sampled` + `sampled::{bends, side_cap}` (partial: analytic curved faces in
+    `display_mesh` keep `curved::Rules`' proved lattice, without the pin's cap).
+  - `mesher::size::Rules::for_curvature` -> `sampled::side_cap` (whole, for the display mesh).
+  - `mesher::size::Rules::new` -> `sampled::longest` (its longest side; the chord and angle stay `TessSpec`'s).
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, (20 calls - 0) / 20, best of 3, one core,
+  same host; display tolerance `MeshTolerance::display_of`; pin figures from slice 1 above):
+
+  | body (tests/data) | pin tris / instr | main tris / instr | branch tris / instr |
+  | --- | --- | --- | --- |
+  | rounds_close_to_a_corner | 624 / 28-34M | 412 / 28.9M | 612 / 33.6M |
+  | round_closed_at_its_last_row | 308 / 14-15M | 126 / 12.0M | 226 / 14.6M |
+  | round_closed_at_both_ends | refused | 300 / 15.0M | 300 / 15.0M |
+  | lofted_tube_rounded_corners | not built | 3620 / 255.6M | 3620 / 255.7M |
+
+  The largest stated sag of each body is unchanged (1.49e-2, 1.42e-2, 1.39e-2, 0.73 mm, each within its chord). The
+  pin's own largest deviation on these bodies was not measured (its probe from slice 1 is gone). The proved plan is
+  untouched (`Grids::new` sets no cap and reads no extent).
+- **Tests.** `sampled::tests::a_cylinders_lattice_side_is_sized_by_its_radius` (the pin's
+  `a_cylinder_is_sized_by_its_radius`, on an exact rational quarter cylinder: `k = 1/r`, and its four closed-form
+  sizes), `sampled::tests::a_tiny_radius_does_not_shrink_the_side_below_a_quarter_of_the_longest` (the pin's
+  `a_tiny_radius_does_not_shrink_the_side_below_the_floor`), `poles::a_sampled_display_mesh_lays_about_the_pins_triangles`
+  (the two bodies within 30% of the pin's counts; fails on main at 412 and 126). The pin's `a_plane_has_no_size_cap`
+  is covered by scx's planes not being grids, and a flat net's `None` cap by
+  `a_flat_spline_has_no_bend_and_a_twisted_one_its_own`. Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the display mesh lays more
+  triangles where the pin's cap binds (+16% and +22% instructions on the two bodies, both within the pin's range);
+  the proved plan is unchanged. solidcore bugs: none. pin-shape: none.

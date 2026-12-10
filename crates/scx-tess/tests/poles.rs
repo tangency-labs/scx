@@ -188,6 +188,40 @@ fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
     }
 }
 
+/// The sampled display mesh sizes each NURBS face as the pin does (`solidcore-tess`
+/// `mesher::size::face_size`: no lattice side longer than a fifth of the body, nor than twice
+/// the side its bend asks across it), so it lays about as many triangles as the pin's display
+/// mesh of the same body at the same display tolerance: the pin's 624 and 308 (its
+/// `solidcore_tess::plan`, measured for row PF2598), within 30%. Read at the bends alone (the
+/// lattice no longer than its sag allows) the counts were 412 and 126.
+#[test]
+fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
+    for (name, text, pin) in [
+        (
+            "corner",
+            include_str!("data/rounds_close_to_a_corner.txt"),
+            624.0,
+        ),
+        (
+            "last row",
+            include_str!("data/round_closed_at_its_last_row.txt"),
+            308.0,
+        ),
+    ] {
+        let body = read(text);
+        let size = extent(&body);
+        let spec = MeshTolerance::display_of(size)
+            .spec(size, body.resolution())
+            .unwrap();
+        let (d, _) = display_mesh(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let n = d.triangles().len() as f64;
+        assert!(
+            (0.7 * pin..=1.3 * pin).contains(&n),
+            "{name}: {n} triangles, the pin {pin}"
+        );
+    }
+}
+
 /// The bodies' scale (mm), the pin's `L`.
 const L: f64 = 10.0;
 
