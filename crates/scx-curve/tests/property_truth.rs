@@ -675,3 +675,24 @@ fn the_greatest_curvature_at_an_undetermined_stop_is_refused() {
         assert_eq!(most, Err(PropertyError::Stationary { at: 0.0 }));
     }
 }
+
+/// Row PF2665's semicircle (SolidCraft's `intersecting_a_semicircle`): a half circle meets the
+/// plane through its ends at both ends. The float nearest pi or 2 pi is about 1.2e-16 or
+/// 2.4e-16 times the radius off the plane, with the sign of the rest of the half, so the
+/// search found no crossing at that end and left it out. An end within its float's rounding
+/// of the plane is a zero; one a little farther off is not.
+#[test]
+fn a_half_circle_meets_the_plane_through_its_ends_at_both_ends() {
+    for normal in [UnitVec3::Y, -UnitVec3::Y] {
+        let plane = Property::Plane {
+            origin: p(0.0, 0.0, 0.0),
+            normal,
+        };
+        for (a, b) in [(0.0, PI), (PI, TAU)] {
+            let zs = zeros(&circle(10.0), ext(a, b), plane, 1e-6);
+            assert_eq!(zs, vec![Zero::At(a), Zero::At(b)], "{a} {b} {normal:?}");
+        }
+        let short = zeros(&circle(10.0), ext(PI, TAU - 1e-9), plane, 1e-6);
+        assert_eq!(short, vec![Zero::At(PI)], "{normal:?}");
+    }
+}

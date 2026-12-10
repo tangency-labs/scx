@@ -708,6 +708,62 @@ fn a_nets_offset_is_read_by_its_centred_form() {
     }
 }
 
+/// The offset's deep enclosures read `1 / |m~|` by its own series ([`BoxJet::recip_sqrt`]),
+/// one composition where the root and its reciprocal took two (PF2467, offset-fit-cert-6).
+/// On [`biquadratic`] raised to degrees 3 and 7, over a box the size the fit reads, every
+/// deep partial is no wider than the quotient's, and holds the closed form's at points of
+/// the box.
+#[test]
+fn a_nets_offset_normal_takes_one_reciprocal_root() {
+    let Surface::Nurbs(n) = biquadratic() else {
+        panic!()
+    };
+    let raised = n.elevate(ParamAxis::U, 1).unwrap();
+    let raised = raised.elevate(ParamAxis::V, 5).unwrap();
+    let base = Surface::Nurbs(Arc::new(raised));
+    let d = 0.125;
+    let (u, v) = (Ivl::new(0.04, 0.043), Ivl::new(0.0, 0.01));
+    let def = Def {
+        base: &base,
+        distance: d,
+        place: &Affine::IDENTITY,
+        flip: [false, false],
+        poles: &[],
+    };
+    let series = BoxJet::partials::<3, 4>(&def.jet::<5, 6, 5>(u, v));
+    // The quotient form: the root, then its reciprocal.
+    let quotient = {
+        let j = net_partials::<5>(&base, u, v, [false, false]).unwrap();
+        let b = [0, 1, 2].map(|c| BoxJet::<6>::from_partials(|i, k| j.get(i, k).unwrap()[c]));
+        let m = cross(b.map(|x| x.partial::<5>(0)), b.map(|x| x.partial::<5>(1)));
+        let len = (m[0].sqr() + m[1].sqr() + m[2].sqr()).sqrt();
+        let r = BoxJet::lift(1.0) / len;
+        let p =
+            [0, 1, 2].map(|c| b[c].to_order::<5>() + BoxJet::lift(d) * (m[c] * r).clip(-1.0, 1.0));
+        BoxJet::partials::<3, 4>(&p)
+    };
+    let holds = |i: Ivl, x: f64| i.lo - 1e-12 <= x && x <= i.hi + 1e-12;
+    for i in 0..=4 {
+        for j in 0..=4 - i {
+            let (s, q) = (series.get(i, j).unwrap(), quotient.get(i, j).unwrap());
+            for k in 0..3 {
+                let (ws, wq) = (s[k].hi - s[k].lo, q[k].hi - q[k].lo);
+                assert!(ws <= wq, "({i}, {j}) {k}: {:?} wider than {:?}", s[k], q[k]);
+            }
+            if i + j > 3 {
+                continue;
+            }
+            for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 0.5), (1.0, 1.0)] {
+                let (pu, pv) = (u.lo + (u.hi - u.lo) * a, v.lo + (v.hi - v.lo) * b);
+                let w = closed_form(pu, pv, d).get(i, j).unwrap();
+                for (k, x) in [w.x, w.y, w.z].into_iter().enumerate() {
+                    assert!(holds(s[k], x), "({i}, {j}) {k}: {x} not in {:?}", s[k]);
+                }
+            }
+        }
+    }
+}
+
 /// A closed uniform cubic B-spline through `sides` points of a circle, extruded, in its Bézier
 /// pieces: every inner knot is triple, the curve is twice differentiable in fact and its
 /// offset once.
