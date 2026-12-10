@@ -58,6 +58,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::invert::Inversion;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -4303,6 +4304,21 @@ fn sections(
     };
     let all: Vec<(f64, usize)> = cuts.iter().chain(&widened).copied().collect();
     oblique.retain(|&cut| !stands_beside(cut, &all));
+    // A tangent point cut only obliquely where another point lies on the curve within the
+    // reach is not that crossing: the curve's place there is the other point's (PF2234: the
+    // graze's edge touch, 2.1e-5 below the cap's top on the sphere's seam, read the top as its
+    // oblique cut beside the seam's own point there).
+    oblique.retain(|&(t, i)| {
+        let at = c.curve.point(t);
+        !merged(points, i).is_some_and(|p| p.tangent && p.at.distance(at) > reach + p.gap)
+            || !cuts.iter().any(|&(u, j)| {
+                j != i
+                    && merged(points, j).is_some_and(|q| {
+                        let on = c.curve.point(u);
+                        q.at.distance(on) <= reach && on.distance(at) <= reach + q.gap
+                    })
+            })
+    });
     // So is a point that cuts the curve only through its gap (its own place farther than the
     // reach off the curve, its members spread), beside a cut of a point within the reach on
     // that edge (PF2239: a bore's seam vertex 1.35e-5 below where the sphere's meridian
@@ -4618,7 +4634,11 @@ fn stretch(
     ) else {
         return Ok(None);
     };
-    let EdgeShape::Curve { interval, .. } = ed.shape() else {
+    let EdgeShape::Curve {
+        curve: line,
+        interval,
+    } = ed.shape()
+    else {
         return Ok(None);
     };
     // Stage 2's spans are in (side, edge, face) order: one there answers for the edge.
@@ -4644,6 +4664,11 @@ fn stretch(
         }
         _ => None,
     });
+    // Between two crossings the edge is proved to make with the other surface, the edge is
+    // inside it, not along it: the piece is dropped with no stretch (PF2234).
+    if t.is_some_and(|t| inside_between_crossings(line, t, other.face.surface(), reach)) {
+        return Ok(None);
+    }
     Ok(t.map(|t| Span {
         side,
         edge: e,
@@ -4757,6 +4782,11 @@ fn crossing_runs(
                     // stretch is read ([`edge_end`]): a window from one band's ruling end to the
                     // other's, across the walls' parting, would tie with that slack at a
                     // parting of one and a half zones (a shank 1.5e-5 off its hole).
+                    // A window between two crossings the edge is proved to make with the
+                    // surface is inside it, not on it (PF2234).
+                    if inside_between_crossings(curve, over, other.face.surface(), reach) {
+                        continue;
+                    }
                     let mid = curve.point(over.mid());
                     if face_foot(other.face, other.side, mid, budget, stop)?.distance > reach {
                         continue;
@@ -4997,6 +5027,115 @@ fn spread_end(
         }
     }
     Ok(None)
+}
+
+/// Whether the stretch `t` of the edge `e` lies between two crossings the edge is proved to
+/// make with the surface `s`: `e` a line and `s` a sphere, the two roots of
+/// [`line_sphere_roots`] apart by more than `reach` (two places, not one point), and each end
+/// of `t` between them or within `reach` of one. Between its two crossings a line is inside
+/// the ball, so the stretch does not lie on the sphere, however near it passes (PF2234: a
+/// box's bottom edge 4.2e-6 inside a 0.68e-3 sphere between crossings 1.49e-4 apart; the
+/// pin makes a vertex at each crossing and leaves the edge between them off the sphere).
+/// Anything else is `false`, and the stretch is read as before.
+// perf: one closed-form root pair per line edge read against a sphere; nothing for other kinds.
+fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> bool {
+    let (Curve::Line(l), Surface::Sphere(k)) = (e, s) else {
+        return false;
+    };
+    let Some([lo, hi]) = line_sphere_roots(
+        l.origin(),
+        l.direction(),
+        k.frame().origin(),
+        k.radius().mm(),
+    ) else {
+        return false;
+    };
+    let speed = l.direction().length();
+    let slack = reach / speed;
+    (hi.lo - lo.hi) * speed > reach && lo.lo - slack <= t.min() && t.max() <= hi.hi + slack
+}
+
+/// Whether the line edge `e` at `t` is inside the ball of the sphere `s`, between its two
+/// crossings and farther than `reach` from each, the crossings' enclosures (closed form)
+/// farther apart than the reach. `false` for any other curve or surface.
+pub(crate) fn deep_between_crossings(e: &Curve, t: f64, s: &Surface, reach: f64) -> bool {
+    let (Curve::Line(l), Surface::Sphere(k)) = (e, s) else {
+        return false;
+    };
+    let Some([lo, hi]) = line_sphere_roots(
+        l.origin(),
+        l.direction(),
+        k.frame().origin(),
+        k.radius().mm(),
+    ) else {
+        return false;
+    };
+    let slack = reach / l.direction().length();
+    lo.hi + slack < t && t < hi.lo - slack
+}
+
+/// The crossings of the line edge `e` over `interval` with the sphere `s` where the edge's
+/// point at `at` lies between them and they are farther apart than `reach`
+/// ([`inside_between_crossings`]): the middles of the closed-form roots' enclosures, both
+/// inside `interval`. `None` for any other curve or surface, or where either root is not.
+// perf: one closed-form root pair per tangent hit of a line on a sphere.
+pub(crate) fn proved_crossings(
+    e: &Curve,
+    interval: Extent1d,
+    s: &Surface,
+    at: f64,
+    reach: f64,
+) -> Option<[f64; 2]> {
+    let (Curve::Line(l), Surface::Sphere(k)) = (e, s) else {
+        return None;
+    };
+    let [lo, hi] = line_sphere_roots(
+        l.origin(),
+        l.direction(),
+        k.frame().origin(),
+        k.radius().mm(),
+    )?;
+    let ts = [lo.mid(), hi.mid()];
+    let inside = Extent1d::new(at, at).is_some_and(|x| inside_between_crossings(e, x, s, reach))
+        && ts.iter().all(|&t| interval.min() < t && t < interval.max());
+    inside.then_some(ts)
+}
+
+/// The two roots of a line `o + t d` crossing the sphere of centre `c` and radius `r`, each
+/// enclosed with outward rounding, in order; `None` where the enclosures are not finite or do
+/// not part (a tangent line, or one too near tangent for the rounding to tell its crossings
+/// apart), or where the line misses the sphere.
+///
+/// The roots of `|o + t d - c|^2 = r^2` are solved about the line's nearest point to the
+/// centre `t0`, where the quadratic's middle coefficient is a few roundings:
+/// `t = t0 + (-b' +- sqrt(b'^2 - a c')) / a`, `a = d.d`, `b' = d.(o + t0 d - c)`,
+/// `c' = |o + t0 d - c|^2 - r^2`. Callers never merge two crossings by tolerance: where the
+/// enclosures do not part, or lie within the reach of each other, the caller keeps its
+/// refusal (PF2234).
+fn line_sphere_roots(o: Point3, d: Vec3, c: Point3, r: f64) -> Option<[Ivl; 2]> {
+    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
+    let di = d.map(Ivl::from);
+    let a = dot(di, di);
+    let w = o.map(Ivl::from) - c.map(Ivl::from);
+    // the nearest point's parameter, as a float: any value keeps the roots exact, a near one
+    // keeps `b'` small
+    let t0 = -(d.dot(o - c)) / d.dot(d);
+    if !t0.is_finite() {
+        return None;
+    }
+    let w0 = w + di.map(|x| x * Ivl::from(t0));
+    let b = dot(di, w0);
+    let ri = Ivl::from(r);
+    let cc = dot(w0, w0) - ri * ri;
+    let disc = b * b - a * cc;
+    if !disc.is_positive() || !a.is_positive() {
+        return None;
+    }
+    let h = disc.sqrt();
+    let t0 = Ivl::from(t0);
+    let lo = t0 + (Ivl::from(0.0) - b - h) / a;
+    let hi = t0 + (Ivl::from(0.0) - b + h) / a;
+    (lo.is_finite() && hi.is_finite() && lo.hi < hi.lo).then_some([lo, hi])
 }
 
 /// A kept piece over `t` whose end is held at a tangent merged point off the curve's end (a
@@ -7010,5 +7149,64 @@ mod place_tests {
         assert_eq!(on_face(of, p, None, &mut budget, &stop).unwrap(), p);
         // the foot is within the reach of the edge on y = 1, the sample in space is not
         assert!(1.0 - span.y < 1e-5 && p.distance(Point3::new(0.5, 1.0, 1.0)) > 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod line_sphere_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::line_sphere_roots;
+
+    /// PF2234's graze: the box's bottom edge (x = 1.287089475107672e-3, z = 1.9712446318509934e-4,
+    /// along y) dips 4.2e-6 into the 0.68e-3 sphere and crosses it twice. The enclosures part
+    /// and hold the pin's vertices there (pin ba1011fe0d probe: y = -5.349598472342295e-4 and
+    /// -3.856490121692153e-4), each a few ulps wide.
+    #[test]
+    fn a_line_dipping_into_a_sphere_crosses_it_at_two_proved_places() {
+        let c = Point3::new(
+            0.000_620_018_136_026_583_4,
+            -0.000_460_304_429_701_722_37,
+            0.000_076_983_630_377_661_13,
+        );
+        let r = 0.000_681_902_795_490_716_8_f64;
+        let o = Point3::new(
+            0.000_510_378_840_547_897 + 0.000_776_710_634_559_774_7,
+            -0.000_598_367_716_621_174,
+            0.000_197_124_463_185_099_34,
+        );
+        let d = Vec3::new(0.0, 0.000_535_188_654_593_634_2, 0.0);
+        let [lo, hi] = line_sphere_roots(o, d, c, r).unwrap();
+        assert!(lo.hi < hi.lo, "{lo:?} {hi:?}");
+        for (root, pin) in [
+            (lo, -5.349_598_472_342_295e-4),
+            (hi, -3.856_490_121_692_153e-4),
+        ] {
+            let y = |t: f64| o.y + t * d.y;
+            assert!(root.hi - root.lo <= 1e-12, "{root:?}");
+            assert!(
+                (y(root.mid()) - pin).abs() <= 1e-18,
+                "{} against {pin}",
+                y(root.mid())
+            );
+            assert!(root.lo > 0.0 && root.hi < 1.0, "{root:?}");
+        }
+    }
+
+    /// A line tangent to the sphere, or one passing it, has no two proved crossings.
+    #[test]
+    fn a_tangent_or_missing_line_has_no_proved_crossings() {
+        let c = Point3::new(0.0, 0.0, 0.0);
+        let tangent = line_sphere_roots(Point3::new(-2.0, 0.0, 1.0), Vec3::X, c, 1.0);
+        assert!(tangent.is_none(), "{tangent:?}");
+        let past = line_sphere_roots(Point3::new(-2.0, 0.0, 1.0 + 1e-9), Vec3::X, c, 1.0);
+        assert!(past.is_none(), "{past:?}");
+        // a hair inside: the chord 2 sqrt(2e-9) is far wider than the rounding
+        let [lo, hi] =
+            line_sphere_roots(Point3::new(-2.0, 0.0, 1.0 - 1e-9), Vec3::X, c, 1.0).unwrap();
+        let half = (1.0_f64 - (1.0 - 1e-9) * (1.0 - 1e-9)).sqrt();
+        assert!((lo.mid() - (2.0 - half)).abs() < 1e-12 && (hi.mid() - (2.0 + half)).abs() < 1e-12);
     }
 }

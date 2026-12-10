@@ -583,6 +583,18 @@ const fn analytic(s: &Surface) -> bool {
     !matches!(s, Surface::Nurbs(_))
 }
 
+/// Whether a pair is asked of `scx_ssi::analytic`'s closed forms: both faces [`analytic`],
+/// or a procedural face against a NURBS net (a revolution's face and a net across the plane
+/// of its end meridian, the builder's own answer there, row PF2641).
+const fn asks_closed_forms(a: &Surface, b: &Surface) -> bool {
+    (analytic(a) && analytic(b))
+        || matches!(
+            (a, b),
+            (Surface::Procedural(_), Surface::Nurbs(_))
+                | (Surface::Nurbs(_), Surface::Procedural(_))
+        )
+}
+
 /// The largest record of the rim edges and vertices of either face that may lie where the
 /// two meet (research 98; rulings 12-08 PF2329 S2 pair reach, option (c)). An edge counts
 /// where its box, grown by its own record, meets the overlap of the faces' boxes. A vertex
@@ -867,7 +879,7 @@ fn pair(
     }
     let closed = if proved_one.is_some() {
         proved_one
-    } else if analytic(a.surface()) && analytic(b.surface()) {
+    } else if asks_closed_forms(a.surface(), b.surface()) {
         // The closed forms read the same reach: the intersector's tolerance is the largest
         // of the resolution and the accuracies it is given, so both are given as the reach.
         let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);

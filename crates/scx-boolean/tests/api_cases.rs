@@ -341,26 +341,38 @@ fn sphere_box_edges_cases(strict: bool) {
     log.expect(&SPHERE_EDGE_REFUSED, strict);
 }
 
-/// The four placements whose edge dips less than the coincidence (1e-5) into the ball:
-/// 5.8e-6 for the cap at delta 6e-5, 9.7e-6, 9.4e-6 and 8.8e-6 for the twice rows at
-/// (6e-5, 1.6e-5), (7e-5, 1.8e-5) and (8e-5, 2e-5). By the depth rule the dip is a touch, and
-/// the box face through the edge leaves it beside the touch's merged point, `sqrt(2 r depth)`
-/// (7e-5) from it: a touch spread over several coincidences, refused until merged points
-/// record a spread. The four whose edge runs deeper than the coincidence are built.
-const SPHERE_EDGE_REFUSED: [&str; 12] = [
-    "cap delta 6e-5 cap 1.2e-5 Union: touch_spread",
-    "cap delta 6e-5 cap 1.2e-5 Intersect: touch_spread",
-    "cap delta 6e-5 cap 1.2e-5 Subtract: touch_spread",
-    "twice delta 6e-5 cap 1.6e-5 Union: touch_spread",
-    "twice delta 6e-5 cap 1.6e-5 Intersect: touch_spread",
-    "twice delta 6e-5 cap 1.6e-5 Subtract: touch_spread",
-    "twice delta 7e-5 cap 1.8e-5 Union: touch_spread",
-    "twice delta 7e-5 cap 1.8e-5 Intersect: touch_spread",
-    "twice delta 7e-5 cap 1.8e-5 Subtract: touch_spread",
-    "twice delta 8e-5 cap 2e-5 Union: touch_spread",
-    "twice delta 8e-5 cap 2e-5 Intersect: touch_spread",
-    "twice delta 8e-5 cap 2e-5 Subtract: touch_spread",
-];
+/// None refused: the four placements whose edge dips less than the coincidence (1e-5) into
+/// the ball (5.8e-6 for the cap at delta 6e-5; 9.7e-6, 9.4e-6 and 8.8e-6 for the twice rows
+/// at (6e-5, 1.6e-5), (7e-5, 1.8e-5) and (8e-5, 2e-5)), refused `touch_spread` before PF2234,
+/// are built as the pin builds them: the edge's closed-form crossings with the sphere are
+/// proved farther apart than the coincidence, so the edge is inside the ball between them,
+/// and the dip is no touch.
+const SPHERE_EDGE_REFUSED: [&str; 0] = [];
+
+/// The shallower cap (6e-5 from the centre, 1.2e-5 deep, its edge 5.8e-6 inside the ball)
+/// is built with the deeper one's (5e-5, 1.5e-5) faces, edges and vertices, as the pin builds
+/// both alike (`sphere_box_edge_cutting_a_shallow_cap`: "the same for both cases; a lost
+/// crossing or an unintended split changes them"): the box edge between its two crossings
+/// bounds the box faces' pieces in both (PF2234; before it the shallower was refused
+/// `touch_spread`).
+#[test]
+fn a_shallow_cap_is_built_as_the_deeper_one() {
+    let r = 3e-4;
+    let s = ball([0.0; 3], r, 0.0);
+    let counts = |delta: f64, cap: f64, op| {
+        let zmin = -r + cap;
+        let bx = blk([-4e-4, -4e-4, zmin], [8e-4, 4e-4 - delta, 4e-4 - zmin]);
+        let b = run(&s, &bx, op).unwrap_or_else(|e| panic!("delta {delta:e} {op:?}: {e:?}"));
+        [b.faces().count(), b.edges().count(), b.vertices().count()]
+    };
+    for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+        assert_eq!(
+            counts(6e-5, 1.2e-5, op),
+            counts(5e-5, 1.5e-5, op),
+            "{op:?}: faces/edges/vertices"
+        );
+    }
+}
 
 /// Strict only: no defect is left, so the strict run asserts all a lenient twin did (the
 /// lenient twin was dropped, XT12).

@@ -117,9 +117,8 @@ pub fn two_distance_conic(
                 second: b,
                 along: first,
             };
-            // perf: SD32, a conic about a cylinder's rim is the certified conic net on a circle
-            // spine (12.07G instructions vs the pin's 251M exact revolved conic, 48x); fix: an
-            // exact revolved-conic class
+            // about a cylinder's rim the conic is the revolution net on closed-form rails
+            // (row SD32, the pin's exact class): 8.35M instructions vs the pin's 246M
             (Size::Chamfer(chamfer), Section::Conic(rho))
         };
         let ask = BlendAsk {

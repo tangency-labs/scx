@@ -198,7 +198,7 @@ fn side(
 }
 
 /// `g` over `v` (inside its domain), split at `v`'s ends where they are inside.
-fn clipped(g: NurbsCurve<3>, v: Extent1d) -> Option<NurbsCurve<3>> {
+pub(super) fn clipped(g: NurbsCurve<3>, v: Extent1d) -> Option<NurbsCurve<3>> {
     let d = g.domain();
     let g = if v.min() > d.min() && v.min() < d.max() {
         g.split(v.min()).ok()?.1
