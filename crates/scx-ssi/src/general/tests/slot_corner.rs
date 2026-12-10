@@ -399,7 +399,7 @@ fn the_top_corner_s_clear_wedges_hold_no_curve_point() {
     assert_eq!(end.uv, [Point2::new(0.0, 1.0), Point2::new(4.0, 1.0)]);
     assert_eq!(contact, Contact::Crossing);
     assert_eq!(arms([&a, &b], &end).len(), 4);
-    let wedges = clear([&a, &b], &end, T2_CAP);
+    let wedges = clear([&a, &b], &end, T2_CAP, res);
     let h = Heights::of(a, b, end.uv);
     let dir = |th: f64| h.e1 * cos(th) + h.e2 * sin(th);
     let ring = 3600;

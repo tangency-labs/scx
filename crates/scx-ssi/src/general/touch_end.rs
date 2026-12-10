@@ -263,8 +263,8 @@ pub(crate) fn arms([a, b]: [&Surface; 2], end: &TouchEnd) -> Vec<Arm> {
 /// The wedges about a crossing corner end `end` proved clear of the curve within `reach`
 /// ([`corner`]'s, row PF2533); empty for any other end.
 #[cfg(test)]
-pub(crate) fn clear([a, b]: [&Surface; 2], end: &TouchEnd, reach: f64) -> Vec<Clear> {
-    corner_of([a, b], end).map_or_else(Vec::new, |k| k.clear(reach))
+pub(crate) fn clear([a, b]: [&Surface; 2], end: &TouchEnd, reach: f64, res: f64) -> Vec<Clear> {
+    corner_of([a, b], end).map_or_else(Vec::new, |k| k.clear(reach, res))
 }
 
 /// The corner pair a crossing-corner end `end` is ([`corner`]'s, row PF2533), for the

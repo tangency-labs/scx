@@ -1022,7 +1022,7 @@ pub(crate) fn march(
     m.clear = m
         .corners
         .iter()
-        .map(|k| k.as_ref().map_or_else(Vec::new, |(k, cap)| k.clear(*cap)))
+        .map(|k| k.as_ref().map_or_else(Vec::new, |(k, cap)| k.clear(*cap, m.res)))
         .collect();
     for s in seeds {
         // A seed within a touch end's reach is the end itself: the curve has no tangent
@@ -2236,7 +2236,10 @@ impl March<'_, '_> {
             .iter()
             .position(|o| o == t)
             .and_then(|i| self.clear.get(i))
-            .is_some_and(|w| w.iter().any(|c| dist > c.within && c.holds(p - t.point)))
+            .is_some_and(|w| {
+                w.iter()
+                    .any(|c| c.resolved && dist > c.within && c.holds(p - t.point))
+            })
     }
 
     /// The reach of touch end `t`'s node bound ([`node_reach`]'s cap at its point).

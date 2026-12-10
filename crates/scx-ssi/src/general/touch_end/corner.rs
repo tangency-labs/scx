@@ -84,6 +84,7 @@ use scx_surface::patch::Patch;
 use super::{Contact, height_hessian_of, height_hessian_over};
 
 mod bracket;
+mod hairpin;
 
 /// The quadrants' sides about a corner, `u` then `v`.
 const SIDES: [[Approach; 2]; 4] = [
@@ -514,7 +515,7 @@ impl Corner<'_> {
     /// The wedges of the lobes between neighbouring arms proved clear of the curve within
     /// `reach` (module docs, "Clear wedges"): from each arm into its lobe, the pieces over
     /// which `f` is proved nonzero, out to the first that is not.
-    pub(crate) fn clear(&self, reach: f64) -> Vec<Clear> {
+    pub(crate) fn clear(&self, reach: f64, res: f64) -> Vec<Clear> {
         let [e1, e2, n] = self.frame;
         let mut arms: Vec<f64> = self
             .arms()
@@ -558,6 +559,7 @@ impl Corner<'_> {
                     n,
                     within,
                     far,
+                    resolved: self.hairpin_resolved(from, span, far, reach, res),
                 });
             }
         }
@@ -761,6 +763,9 @@ pub(crate) struct Clear {
     pub(crate) within: f64,
     /// The radius out to which the proof holds.
     pub(crate) far: f64,
+    /// The hairpin the wedge forces past `far` is resolved ([`hairpin`]): the march may
+    /// walk on past the corner across this wedge (row PF2533, ruled 12-10).
+    pub(crate) resolved: bool,
 }
 
 impl Clear {
