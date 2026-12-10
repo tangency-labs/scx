@@ -922,22 +922,26 @@ fn spans(
         if let &[a, b] = w {
             let fan = fans.over(a, b);
             let span = enclose(curve, still, fan, a, b, budget)?;
-            runs.extend(merge(grow(curve, still, fan, span, need, 0, budget)?, need));
+            let merged = merge(grow(curve, still, fan, span, need, 0, budget)?, need);
+            // A run with no count keeps none through `across` (it joins only runs of one
+            // segment), so the plan is refused below at the first run with no count or too
+            // many: refuse it now, with the same answer, before the spans after it are
+            // enclosed (PF2649).
+            if merged.iter().any(|r| !r.raw(need).is_finite()) {
+                for run in runs.iter().chain(&merged) {
+                    count(edge, run, need)?;
+                }
+            }
+            runs.extend(merged);
         }
     }
     let mut pieces = across(curve, runs, need, budget)?
         .into_iter()
         .map(|run| {
-            let raw = run.raw(need);
-            if !raw.is_finite() {
-                return Err(TessError::Unsupported(TessUnsupported::NoBound {
-                    edge: edge_index(edge),
-                }));
-            }
-            Ok(Piece {
+            count(edge, &run, need).map(|count| Piece {
                 lo: run.lo,
                 hi: run.hi,
-                count: whole(edge, raw)?,
+                count,
                 m2: run.m2,
                 kink: run.kink,
             })
@@ -978,6 +982,17 @@ fn spans(
     Ok(Plan { pieces, chord })
 }
 
+/// The segments `run` needs, rounded up: refused where its bounds give none or too many.
+fn count(edge: EdgeId, run: &Bound, need: &Need) -> Result<u64, TessError> {
+    let raw = run.raw(need);
+    if !raw.is_finite() {
+        return Err(TessError::Unsupported(TessUnsupported::NoBound {
+            edge: edge_index(edge),
+        }));
+    }
+    whole(edge, raw)
+}
+
 /// The most a chord over a parameter step `h` leaves the curve, each way, where `|C''| <= m2`
 /// between knots and the jumps of `C'` at the knots inside add to `kink`. The gap `e` between
 /// the curve and the chord at the same parameter is zero at both ends and has
@@ -990,6 +1005,14 @@ fn sag(m2: f64, kink: f64, h: f64) -> f64 {
 
 /// The most of the angle bound a merged curve's tangents may lie from the curve's.
 const TILT: f64 = 1.0 / 16.0;
+
+/// How far a merged curve's tangents may lie from the curve's where its speed is at least
+/// `speed`, against the angle bound `angle`: `None` where that takes [`TILT`] of it or more.
+/// It only grows as `speed` falls.
+fn tilt(need: &Need, angle: f64, speed: f64) -> Option<f64> {
+    let tilt = need.slope / speed * HALF_PI * ROUNDING;
+    (tilt.partial_cmp(&(TILT * angle)) == Some(core::cmp::Ordering::Less)).then_some(tilt)
+}
 
 /// Enclosures of a NURBS curve's derivatives over `[lo, hi]`.
 #[derive(Debug, Clone, Copy)]
@@ -1031,10 +1054,9 @@ impl Bound {
         // the angle.
         let angle = match need.angle {
             Some(a) if need.slope > 0.0 => {
-                let tilt = need.slope / self.least_speed * HALF_PI * ROUNDING;
-                if tilt.partial_cmp(&(TILT * a)) != Some(core::cmp::Ordering::Less) {
+                let Some(tilt) = tilt(need, a, self.least_speed) else {
                     return f64::INFINITY;
-                }
+                };
                 Some(a - 2.0 * tilt)
             }
             a => a,
@@ -1069,6 +1091,16 @@ impl Bound {
             k = k.max(turn(angle));
         }
         k
+    }
+
+    /// Whether no piece of the interval can have a count: the tilt of a merged curve's
+    /// tangents ([`Need::slope`]) takes too much of the angle even at the curve's greatest
+    /// speed here, `m1`, which bounds every piece's least speed from above (PF2649).
+    fn tilt_bars(&self, need: &Need) -> bool {
+        match need.angle {
+            Some(a) if need.slope > 0.0 => tilt(need, a, self.m1).is_none(),
+            _ => false,
+        }
     }
 
     /// The most the tangent turns over the whole interval: `h M2 / m1` where the speed is
@@ -1379,7 +1411,8 @@ fn grow(
 ) -> Result<Vec<Bound>, TessError> {
     let raw = own.raw(need);
     let mid = 0.5 * (own.lo + own.hi);
-    if depth == MAX_DEPTH || raw <= LEAF || !(own.lo < mid && mid < own.hi) {
+    // no half can do better where the merged curve's tilt bars every piece (PF2649)
+    if depth == MAX_DEPTH || raw <= LEAF || !(own.lo < mid && mid < own.hi) || own.tilt_bars(need) {
         return Ok(vec![own]);
     }
     let left = enclose(curve, still, fan, own.lo, mid, budget)?;
@@ -2214,6 +2247,40 @@ mod tests {
         let mut b = Budget::new(3);
         let e = samples(id(), &cubic(), 0.0, 1.0, &need(1e-3, 2), &mut b).unwrap_err();
         assert_eq!(e, TessError::Exhausted { limit: 3 });
+    }
+
+    #[test]
+    fn a_merged_curve_whose_tilt_bars_every_piece_is_refused_after_one_enclosure() {
+        // A merged curve's tangents may lie so far from the curve's that even its greatest
+        // speed leaves no angle: no piece of any span can have a count, so the first span is
+        // read once and the plan refused, not halved to the depth limit span by span
+        // (PF2649).
+        let Curve::Nurbs(n) = cubic() else {
+            unreachable!()
+        };
+        let mut nd = need(1e-3, 2);
+        nd.angle = Some(0.2);
+        nd.slope = 1e6;
+        let mut b = Budget::new(1 << 20);
+        let Err(e) = spans(id(), &n, 0.0, 1.0, &nd, &mut b) else {
+            panic!("a barred tilt has no plan")
+        };
+        assert_eq!(
+            e,
+            TessError::Unsupported(TessUnsupported::NoBound {
+                edge: edge_index(id())
+            })
+        );
+        assert_eq!(b.used(), 1);
+        // A small tilt still bounds the angle, and the plan is the one with no tilt or more.
+        nd.slope = 1e-9;
+        let mut b = Budget::new(1 << 20);
+        let tilted = spans(id(), &n, 0.0, 1.0, &nd, &mut b).unwrap();
+        nd.slope = 0.0;
+        let mut b = Budget::new(1 << 20);
+        let plain = spans(id(), &n, 0.0, 1.0, &nd, &mut b).unwrap();
+        let total = |p: &Plan| p.pieces.iter().map(|q| q.count).sum::<u64>();
+        assert!(total(&tilted) >= total(&plain));
     }
 
     #[test]

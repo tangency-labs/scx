@@ -75490,3 +75490,38 @@ whole read fails.
 
 sampled: none. retries: none. slow-downs: the built case's cost above (SD302's route; it
 refused before). solidcore bugs: none. pin-shape: none.
+## edge-classify-cost port slices 1-2 as built (12-06)
+
+SolidCraft hell_with_a_chamfer (PF2648, PF2649): after each rebuild, SolidCraft classifies
+every edge's continuity (smooth edges) and samples every edge. On the bodies after Sweep1 and
+Chamfer4 (NURBS faces with thousands of knots) these two took 45% of the rebuild's CPU. Both
+are scx-only work with no pin op to compare against: the pin's smooth flags came from the mesh
+(cad-mesh `smooth_edges`), and its edge sampling is sampled, not certified
+(solidcore-tess `mesher::edges::sample_edge`). Every figure below is instructions:u, on one
+core, from the scx-check edge_probe example over the three held bodies (dev profile, debug
+assertions off; not committed).
+
+- **Slice 1, continuity (PF2648, scx-bodyq along.rs + net_use.rs).** A claim reads only what it
+  judges: a gap reads the net's point (its Taylor sum), an angle reads the normals, a bend reads
+  the curvatures. Edge-curve models are made only where a side reads the curve's point. Pieces
+  are cut where the pcurve crosses a knot line (`NetUse::crossings`). A box that still meets
+  one is read on its middle's cell, widened by the off-cell bound (`middle_cell`, `off_cell`);
+  before, halving split it down to the rounding at every crossing. Continuity alone (cont run
+  minus sample run): body8 119.5G -> 17.0G, body9 307.9G -> 109.7G. Proved orders, limit orders
+  and measured drops are unchanged; three refutation witnesses moved to another parameter of
+  the same refuted order. Test: `continuity::a_net_cut_into_cells_along_the_edge_answers_as_one_cell_at_a_bounded_cost`.
+- **Slice 2, edge sampling (PF2649, scx-tess edge.rs).** A NURBS edge is first planned on its
+  merged curve (`coarsened`). Where the merged curve's tilt (`Need::slope`) takes `TILT` of
+  the angle or more even at a span's greatest speed `m1`, no piece of that span has a count:
+  every piece's least speed is at most `m1`, and the tilt only grows as speed falls. `grow`
+  used to halve such a span to `MAX_DEPTH` (about 8k enclosures per knot span) before the plan
+  was refused and the curve's own spans were read. `grow` now stops on `Bound::tilt_bars`.
+  `spans` refuses as soon as a merged run has no count, and gives the same answer the plan
+  would have: the first run so far with no count or too many (`count`), since `across` joins
+  only runs of one segment. The only answer that can change is a merged-curve plan that ran
+  out of budget in that halving: it is now refused as unsupported, so the curve's own spans
+  are read. Sample: body8 60.0G -> 6.9G, body9 110.7G -> 57.9G, body10 110.8G -> 57.9G. The
+  sample points are the same to the bit on every edge (100, 103 and 118; hash of every point).
+  Test: `edge::tests::a_merged_curve_whose_tilt_bars_every_piece_is_refused_after_one_enclosure`.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (both slices
+  only remove work). solidcore bugs: none. pin-shape: none.
