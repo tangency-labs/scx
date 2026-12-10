@@ -81465,3 +81465,11 @@ The 6 thick tube-flare shell failed `Uncertified` on edge 16 at (8, -81.259, 94)
 As built (`march/certify.rs`, `fourth_weights`): each of the twelve weights that multiply a partial `S^(i,m)` (the products of `p'`, `p''`, `p'''`) is one Bernstein polynomial in the span's parameter with its rounding counted (`scx_algo::bernstein::Bounded`), enclosed by the coefficients of its two halves. Each weight lies inside the old product of hulls, but for rounding. Grouping alone gave 6.558e-6; the halves give 2.87e-6, and 2 to 4 levels of splits move it by under 0.1%. No aim or tolerance changed.
 
 Test: `the_fourth_derivative_s_weights_hold_the_span_and_are_narrower_than_the_hulls` (the probed span: every weight holds 65 samples of its exact polynomial; the `S^(2,0)` weight inside the old enclosure at 0.43 of its size). Cost: SD237 (the PF2628 measure's probe) 281.56G / 281.59G instructions:u before, 281.56G / 281.60G after (noise).
+
+## offset-errorform-4: PF2727, a saddle end's miss capped at the validity limit (12-10, area-offset-errorform-3-1)
+
+With PF2726 part 2 in, the 6 thick shell refused `LoopOpen` (gap 1.19 in uv) on a NURBS face: edge 10's end vertex 9 (92, -81.155, 94) carried accuracy 2.59. `saddle_end::reach` had accepted a piece of another branch, 2.59 off the vertex, because a near-flat saddle's second-order reach `(sin + sqrt(sin^2 + 2 lambda eps)) / lambda` ran past it. The 2 thick shell (PF2727), which did not finish in 600 s at the head, finishes in 2.2 s with the same cap (with PF2726 part 2 alone it still does not finish in 300 s).
+
+As built (`replace.rs`, `saddle_ended`): the miss, which becomes the vertex's accuracy, must also be at most `MAX_ACCURACY_RATIO` times the zone, the validity limit the node runs (PF2491) already refuse past. A larger miss takes no saddle end; the edge goes on to the other routes. Both shells now build Solid at the pin's volumes (`offset_tube_flare::..._two_thick_...` and `..._six_thick_...`).
+
+Ledger: `p4::end_on_previous_tangent` notes the cap.
