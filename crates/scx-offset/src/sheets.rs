@@ -349,8 +349,10 @@ pub fn offset_sheets(
         offset_surfaces(body, asks, aim, &mut budget, cx.stop).map_err(OffsetSheetsError::Faces)?;
     let mut sheets = Vec::with_capacity(made.len());
     let mut sheet_faces = Vec::with_capacity(made.len());
-    for m in &made {
-        let (sheet, face) = sheet_of(body, m, aim, *cx.doc, &mut budget, cx.stop)?;
+    for (k, m) in made.iter().enumerate() {
+        // The first sheet answers for the features `body` left out; the stitch carries them
+        // to the result (PF2821).
+        let (sheet, face) = sheet_of(body, m, aim, k == 0, *cx.doc, &mut budget, cx.stop)?;
         sheets.push(sheet);
         sheet_faces.push(face);
     }
@@ -397,11 +399,13 @@ fn result_face(changes: &Changes, i: usize, sheet_face: FaceId) -> Option<FaceId
 }
 
 /// The face `made` of `body` as a sheet of one face on its offset surface, its edges moved
-/// with it; the sheet and the face's id in it.
+/// with it; the sheet and the face's id in it. The `first` sheet carries the features `body`
+/// left out.
 fn sheet_of(
     body: &Brep,
     made: &FaceOffset,
     aim: f64,
+    first: bool,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -418,6 +422,9 @@ fn sheet_of(
         route,
         given: Vec::new(),
     };
+    if first {
+        sheet.draft.carry_removed(body);
+    }
     let shell = sheet.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
     let mut loops: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(rec.loops.len());
     let mut copied: Vec<LoopRecord> = Vec::new();

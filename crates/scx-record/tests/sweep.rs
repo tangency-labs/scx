@@ -295,19 +295,19 @@ fn an_axis_the_reader_would_normalize_is_not_canonical() {
 }
 
 /// A body record written before the sweep kind (format version 1) loads unchanged: versions 2
-/// to 5 each add a tag and nothing else.
+/// to 14 each add a tag and nothing else, and version 15 the removed list, which an earlier
+/// record has none of.
 #[test]
 fn a_version_1_record_still_loads() {
     for kind in Kind::ALL {
         let b = body(kind, 1, 1);
         let bytes = encode(&b).unwrap();
         assert_eq!(&bytes[4..6], &scx_record::FORMAT_VERSION.to_le_bytes());
-        let mut old = bytes.clone();
-        old[4..6].copy_from_slice(&1u16.to_le_bytes());
+        let old = common::as_version(&bytes, 1);
         let back = dec(&old).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
         assert_eq!(encode(&back).unwrap(), bytes, "{}: binary", kind.name());
         let text = write_text(&b).unwrap();
-        let old_text = text.replacen(&format!("SCXB {}", scx_record::FORMAT_VERSION), "SCXB 1", 1);
+        let old_text = common::as_version_text(&text, 1);
         assert_ne!(old_text, text);
         let back = dec_text(&old_text).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
         assert_eq!(write_text(&back).unwrap(), text, "{}: text", kind.name());

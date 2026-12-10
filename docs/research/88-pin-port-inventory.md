@@ -79491,6 +79491,48 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - sampled: none. retries: none. slow-downs: none (+0.001% on the bands suite).
   solidcore bugs: none. pin-shape: none.
 
+## nxn-exact port slice 1 as built (12-06, nxn-exact-1): PF2738, a net round side's field at its mate
+
+- Cases: the concave N x N corner on a NURBS `T` (`cubic_wall`, bulge 0.8, `K` 1.0) and on the drafted spline wall
+  (draft 0, `K` 0.3), refused `Patch { SideLeavesTangentPlane }` since the Taylor nets (PF2589, loft-foot-round-4).
+- Cause, re-checked on main 9c178e125: of the exact fill's eight first-order conditions only `A`'s side at its mate
+  `ta` (side 3, end 1) failed, residual 9.57e-9 against the bound 8.48e-9 (1e-9 of the corner's size; draft 0:
+  2.35e-8 against 8.46e-9). There the side on `T` leaves along `A`'s rail (`net_mate`, the pin's incoming rail
+  tangent), and on an extruded wall that rail is the spine's exact copy (PF1126). `A`'s field is read off its net
+  (`image_of`, the net's `S_u`), which is off the rail by the net's accuracy: 2.0e-8 rad in the plane of `T`. Every
+  other condition holds to 1e-12 or better on both bodies.
+- Fix: `end_along` (scx-blend `mixed/concave_nxn.rs`) turns a net round's field end at its mate onto the side on
+  `T`'s tangent there, the round's own `S_u` at that foot (the definition: the round meets `T` along its rail).
+  The field's direction there, modulo the side (`D - (D_w / c_w) c`, all the ribbon sees), keeps its length and
+  sense; the change is added as a smoothstep `3u^2 - 2u^3` from that end, so the other end and both ends'
+  derivatives (the twists' `D'`) are as they were, and the field moves along the side by at most the angle turned
+  (2e-8 rad here). An analytic round's field is exact and is left alone; the pin's fill (`pin_fill`) reads no field.
+  The bound is not raised: the residual is now 1e-16 to 2e-15 at every condition of both bodies.
+- The patch is now G1 to `T` exactly at `ta` and to `A`'s net within the net's own angle to `T` there (2e-8 rad):
+  the net is tangent to `T` only to its accuracy, so no patch can be G1 to both exactly.
+- Results: NURBS `T` bulge 0.8 `K` 1.0 builds, 930.7766808968 against the pin's 930.770850683616 (6.3e-6, inside
+  the `CornerVolume::Pin` 1e-5; its siblings are 4.3e-6 and 4.1e-6 off: the corner face's interior, PF1716).
+  Drafted wall draft 0 `K` 0.3 builds, 1004.6143483891 against the pin's 1004.612378459868 (2.0e-6, inside 5e-6),
+  Solid, no finding in Import. The other three NURBS-`T` cases and draft -0.05 pass their asserts as before (on
+  main their first-order residuals at the mates were 1e-16 to 4.1e-9, inside the bound, so their fields now turn by
+  as much); bulge 2 `K` 1.0, which asserts scx's own volume 984.897302706, gives 984.897302704105 (1.9e-12). Their
+  volumes were not otherwise compared with main's.
+- Tests: `concave_nxn::tests::a_net_sides_field_is_turned_onto_its_neighbours_tangent_at_the_mate` (new: a field
+  2e-8 rad off fails `first_order`, turned it passes; length, sense, the other end and both derivatives kept; a field
+  with no part along the tangent is refused). `a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route` and
+  `a_concave_corner_on_a_drafted_spline_wall_is_built_in_its_own_parameters`: the PF2738 refusal expectations are
+  dropped, both cases assert the pin's volume as their siblings do. None removed. No pin test: the exact fill and
+  `first_order` at this corner are scx's (the pin's `sm_MxFirstOrder` has no test, and its concave N x N corner is
+  `corner_blend_4`). All 20 `concave` difftests pass.
+- Cost (instructions:u, one pinned core, best of 3, whole blend op: run minus body-only run; scx test profile with
+  debug assertions, the pin's probe release, ba1011fe0d, same host): NURBS `T` `K` 1.0 main 151.71G (refused) ->
+  185.68G (built), pin 132.75G (1.40x); draft 0 `K` 0.3 main 146.37G (refused) -> 154.61G (built), pin 85.31G
+  (1.81x); NURBS `T` `K` 0.3 (built on both) 154.193G -> 154.195G (+2.4M, +0.002%: `end_along`), pin 82.32G (1.87x
+  on main already).
+- Mapping: none (an scx route). No ledger keys moved.
+- sampled: none. retries: none. slow-downs: +0.002% on a built corner (`end_along`'s evaluations and one curve sum);
+  the draft 0 case at 1.81x the pin and its `K` 0.3 sibling at 1.87x (pre-existing, test profile against release).
+  solidcore bugs: none. pin-shape: none.
 ## PF2776 as built (12-06, area-plane-cyl-1): a plane a hair off square to a cylinder cuts its circle in the plane
 
 - **Cause (PF2683).** `scx-ssi` `section::cylinder` answers a plane square to a cylinder's
@@ -79984,3 +80026,82 @@ may be deferred):
 - Not changed: `bodyq::join`, `tight_body_boxes`, `check` (no refinement-only proof to defer; their cost is SD
   work). retries: none. slow-downs: none. sampled: none new (Defer reuses Owed::SampledDisplayMesh). solidcore
   bugs: none. pin-shape: none.
+
+## PF2820, PF2821 as built (12-06, area-subres-store-1): removal records saved and carried
+
+- **What.** The removal records PF2783 added (`Brep::removed`, Brett's sub-resolution
+  ruling, clause (d)) now survive a save and reload, and every operation's result answers
+  for the records of the bodies it is built from. scx-only; the pin records nothing.
+- **PF2820, the record.** `scx-record` format 15: after the vertex table, the body record
+  holds a list of `Removed`, each its way out (`removal`: `opened`, `closed`, `collapsed`),
+  area and volume bound, in order. Read back through `Draft::note_removed` before the
+  finish. The first version whose body layout differs: a record of version 14 or older has
+  no list and reads with none (each such body was saved before any record existed). A
+  negative area or bound is `ReadCause::BadRemoved` (Refused); a `Removal` added after the
+  format is `WriteCause::NoRecord { record: "removal" }`. The history record (`scx-fates`)
+  is unchanged. docs/01 C8 notes the field.
+- **PF2821, the carry.** `Draft::carry_removed(&Brep)` (one implementation) appends a body's
+  list. The rule (`Brep::removed`'s doc): a result carries the list of each body it is built
+  from, in operand order; a body read only as a reference is not carried (its features are
+  not in the result). Audit of every `Draft::new()` in the kernel crates and every public op
+  taking two or more bodies:
+  - fixed: the intersection's wire (`intersect::wire`, a fresh draft; also the sheet
+    section's wire), the planar Boolean's sheet (`planar::sheet`), the section of nothing
+    (`section::nothing`), the stitch's and gather's copied sheets (`Build::copy`: sheet 0
+    comes with its draft), the sew's pieces (`single::piece`, the first piece carries the
+    body's list once), the offset's copied sheets (`sheets::sheet_of`, the first sheet).
+  - already carried (draft of an operand, the other appended): the Boolean and its folds
+    (`boolean_all`, `merge`), the solid's section, and in the target's draft split,
+    split_faces, trim, split_sheet, imprint; offset_faces, shell, thicken (through `offset_sheets`/the Boolean); the blend
+    (`body.edit()`, or the Boolean with the body as `a`); the local ops (`body.edit()`);
+    deform and morph (`body.edit()`); repair `sew` (through the stitch's sew);
+    `boundary_join` and `stitch_blend` (through the stitch).
+  - not carried, on purpose (reference only): the tool of split, split_faces, trim,
+    split_sheet and imprint (it only cuts; none of its faces is in the result),
+    `squeezed_into`'s and `narrowed`'s other
+    operand (the caller's Boolean appends it later), `law_up_to_body`'s target.
+  - no input body (nothing to carry): the makers (`scx-make` assembly, `scx-taper` writer,
+    `iso_face`), the blend's, quadric split's and `sweep_selected`'s own tool bodies (each
+    reaches the result through a Boolean with the body), the stitch's nesting trials
+    (`unit_alone`), `faceted` (a mesh), the empty operands of
+    `imprint_curves`, `split_faces` and `merge`. `separate`'s `filled`/`stood` are Booleans
+    of base and body, so they carry both lists; its empty ones carry none.
+- **Tests.** `scx-record` body: `removed_features_round_trip_in_order` (every way out,
+  `-0`, binary and text to the bit, the text spelling), `a_record_before_the_removed_list_reads_with_none`
+  (versions 1 and 14 read with none and write back with the empty list; v15 without the
+  list Truncated, v14 with it Trailing), `a_removed_feature_that_bounds_nothing_is_refused`
+  (negative area and bound `bad_removed`, an unknown word, an unknown tag byte, a NaN, every
+  truncation of the list); the common `slots` now compares the list, so every round trip
+  checks it. `scx-boolean` `removed_features::the_records_survive_a_save_and_reload` (a real
+  `Closed` gap, binary and text); `removed_carried` (Boolean x3 ops, `boolean_all`, `merge`,
+  intersect, section through/missing/of a sheet, planar x3 ops, split, split_faces,
+  split_sheet, trim, imprint). `scx-stitch` `removed_carried` (stitch solid and sheets,
+  gather, sew). `scx-offset` `removed_carried` (offset_faces, shell, offset_sheets,
+  thicken). `scx-blend` `removed_carried` (round all edges, chamfer one). `scx-local`
+  `removed_carried` (move_faces). Changed: `a_version_1_record_still_loads` (the old record
+  now drops the list), `deleted_slots_and_recorded_accuracy_round_trip` (the text ends with
+  the empty list), `a_body_finish_refuses_keeps_its_cause` (the last vertex is the line before
+  the list), `records_deleted_and_doubled` (the doubled vertex goes after the last vertex, not
+  at the end). No tests removed.
+- retries: none. slow-downs: none measured above noise (see the costs in the hand-back): a
+  body record grows by one count (4 bytes, or the word `0`), and each fresh-draft op
+  extends a list that is empty in every existing case. sampled: none. solidcore bugs: none.
+  pin-shape: none.
+## seam-contact-1 slice 1 as built (12-10): PF2688 / PF2644, the knife-tip loop with the sphere's seam at -X
+
+**Case.** SolidCraft's `a_round_whose_contact_line_misses_the_seam_it_joins_across_names_the_radius_that_fits`: the #17224 body (a sphere of radius 25 less a cylinder of radius 15 along y, its axis 10.1 above the centre), built by a revolve, which puts the sphere's seam at -X. The loop's three edges then are the two long sides (edges 9 and 10, from the cylinder's seam vertices at (15, +-17.26, 10.1) round the bottom to the -X knife tip, where the sphere's seam ends) and the top edge 11 across the +X knife tip. scx's `knife_tip_loop.rs` already rounded the loop with the seam at +X at r 1 to 6 (blend-pf slice 1, PF1138), and with the seam at -X at r 2 and 3.7; at -X r 6 it refused. On SolidCraft's triage scx it was `RailError::Order` after 43 s; on main (after trace-refusals-3) it was `Stalled` on edge 9 at t 53.06 after 291G instructions (10.8 s).
+
+**Cause 1: edge 9's stations end as a branch at t 53.06.** There the edge's normal plane turns tangent to the centres' path (the loop of centres `|c| = 19`, 21 from the cylinder's axis), so the station's system turns singular and the branch of stations from the middle ends; `κ (x - c) · N` stays under 0.3 on it, so this is no fold of the planes in `φ`. The piecewise proof of PF2590 (c) (`pieces_hold`) fails there at the least piece because no station box is proved, and the decision went to PF1724's probes, which kept the edge's march (owing `FoldUnproved`); the march then stepped an ulp at a time and stalled. Now `pieces_hold` says which way it failed (`Pieces::{Hold, Straddles, Unsolved}`). Where no station is proved on a least piece next to a proved one (`Unsolved`), and that piece lies wholly within the link (where the round is asked), the edge's own planes hold no section of the round past it on that branch, so the run is the centre curve's (the pin's route for a constant round), decided before any march. A piece not wholly within the link is left to PF1724's probes, as on main: past an open end the run-on's branch may end as its rails leave their faces, where its march stops (PF1087). This is what separates the two cases (seam-contact-2, measured): the knife-tip loop's least unsolved pieces start at t 53.0195 (link [0, 77.30]) and 101.5794 (link [77.30, 154.60]), inside; `open_shaft_flat.rs`'s four fits stop at t 5.3468, on the run-on past the flat's bottom end (link [5.3559, 6.2832], run from 5.1508), outside. Taking the centre route there sent the fits past `FIT_BUDGET` (Plan(Exhausted 54500)); with the link test they take main's route and build as on main. Whether the last proved station's feet are still on their faces was not needed to separate them. Still a proxy: the derived branch-end test is PF2781. `Straddles` (a proved station whose `φ` straddles 1) keeps the probes and `FoldUnproved` as before. A route choice: either run is certified by its own march, and nothing is owed for it. Edges 9 and 10 (the mirror) take it here.
+
+**Cause 2: the band-cut check judged balls past the sphere's domain a cut.** With edges 9 and 10 on the centre curve the plan builds, and `band_cut::cuts_the_part` (PF1258, the pin's 32 sampled sections) refused `TooLarge` on edge 11, fits 5.48. Its sections at t 24.83 and 29.96 (either side of the +X tip) were solved with the sphere foot at v = -2.53, where the sphere's surface has the domain v in [0, 1]: a point of the surface's continuation past its pole, where the normal is reversed, so the centre stands 31 from the sphere's centre (25 + 6, outside the body) instead of 19. Their reach (33.5) is under twice the neighbours' (38.6, themselves on the far side of the loop of centres), so T-4812's reach test (`leave_foreign_unjudged`) kept them, and their sections, outside the part, read as a cut. Now a section whose foot lies past a pole of its surface (`foot_past_a_pole`: past an end of the `v` domain whose iso line collapses to a point, [`Surface::pole_lines`]: a sphere's poles, a cone's apex, a revolution's generator ends on its axis) is not judged: past a pole the parameters run back over the surface from the far side of its axis, so the foot is another root of the ball's equations, not a ball of this band. A first version (`feet_on_domains`, any end of either direction) also left basin rims on NURBS walls unjudged and changed `basin_walls.rs` (8 tests), the fillets progress rows and the rig's 4143 notch rim (CI on 54ef53dbf); ends that do not collapse are not read now, since past them the surface's continuation is a fair extension of the face, as T-4812's reach test reads it. As every other section the method cannot read, it is kept (the doubt never refuses a blend) and the judgement owes `BandCutSections`, as it already does.
+
+**Result.** r 6 with the seam at -X builds Full-clean to the opening's Steiner volume 29812.24781 within the round's stated accuracy, as at +X. The pin refuses it (docs/12 `round-refused-on-a-seam`); SolidCraft's test that expects the refusal naming about 3.724 changes at the swap (r 6 builds, no radius named).
+
+**Costs** (instructions:u, one pinned core, test profile; whole tests, base = main 413ac2482, head = this branch, same host):
+- the -X r 6 test: refused at 291.09G (10.8 s) -> builds at 22.87G (0.9 s), body, check and volume included. The pin refuses this case, so there is no pin op to compare.
+- unchanged: `rounds_past_the_cylinder_seam` (+X r 6) 86.684G -> 86.695G (+0.01%), `the_round_does_not_depend_on_the_sphere_s_seam` 407.549G -> 407.512G, `rounds_as_the_pin_does` 111.385G -> 111.378G.
+- no work is added: the band-cut test reads the two feet's parameters against the domain per section; the route choice reads the proof already made.
+
+**Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
+
+sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.

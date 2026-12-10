@@ -189,9 +189,9 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
     }
     let pieces = pieces(body, &mut budget, cx.stop)?;
     let mut sheets = Vec::with_capacity(pieces.len());
-    for faces in &pieces {
+    for (k, faces) in pieces.iter().enumerate() {
         budget.charge(UNIT)?;
-        sheets.push(piece(body, faces, !solid, cx)?);
+        sheets.push(piece(body, faces, !solid, k == 0, cx)?);
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
     let (stitched, names) = stitched(&refs, want, gap, cx)?;
@@ -278,7 +278,16 @@ impl Slot {
 /// becomes the solid, as a stitch that closed the shell itself makes it (the pin's
 /// `fill_closed_shell`, `solidcore-ops/src/stitch.rs`, which sets such a body's void flags
 /// by nesting).
-fn piece(body: &Brep, faces: &[FaceId], sheet: bool, cx: &Cx<'_>) -> Result<Brep, StitchError> {
+///
+/// The first piece (`first`) carries the features `body` left out, so the stitch's result
+/// answers for them once (PF2821).
+fn piece(
+    body: &Brep,
+    faces: &[FaceId],
+    sheet: bool,
+    first: bool,
+    cx: &Cx<'_>,
+) -> Result<Brep, StitchError> {
     let defect = || StitchError::Defect(StitchDefect::Draft);
     let mut shells: BTreeSet<ShellId> = BTreeSet::new();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
@@ -306,6 +315,9 @@ fn piece(body: &Brep, faces: &[FaceId], sheet: bool, cx: &Cx<'_>) -> Result<Brep
     }
     regions.remove(&RegionId::OUTSIDE);
     let mut d = Draft::new();
+    if first {
+        d.carry_removed(body);
+    }
     let mut at = Slot(1);
     for &r in &regions {
         at.take(&mut d, EntityKind::Region, r.raw())?;

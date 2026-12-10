@@ -4367,11 +4367,9 @@ fn planes_may_fold(
     // centre over the piece), and `φ = κ (x - c) · N`, enclosed from that centre and the
     // curve's jet over the piece, stays under 1 on every piece (the planes never fold over
     // the centre's path). Where a piece is not proved (its box test fails, as where the edge's planes turn tangent to
-    // the centres' path and the branch ends: the knife-tip loop's edge 9 at t 53.1 with the
-    // sphere's seam at -X; or `φ` straddles 1 down to the least piece) the decision is row
-    // PF1724's probes, below, as before this row: the centre route is no safe fallback (on
-    // the knife-tip loop it refuses rounds the edge's march builds), and an edge march so
-    // chosen owes the proof (`Owed::FoldUnproved`)
+    // the centres' path and the branch ends; or `φ` straddles 1 down to the least piece) the
+    // decision is row PF1724's probes, below, as before this row, and an edge march so chosen
+    // owes the proof (`Owed::FoldUnproved`); row PF2688 takes the first of these up front, below
     let mut sides = [false; 2];
     let proved = pieces_hold(
         over,
@@ -4395,8 +4393,28 @@ fn planes_may_fold(
     // left to the probes as well: the knife-tip loop's edge 9 at r 6 (`knife_tip_loop.rs`,
     // the sphere's seam at +X) is proved over 1 all along, and its edge march is refused
     // (TooLarge) where the centre route the probes choose builds
-    if proved && sides == [true, false] {
+    if proved == Pieces::Hold && sides == [true, false] {
         return Ok((false, false));
+    }
+    // row PF2688 (PF2644): no station is proved on the branch from the middle over a piece
+    // as short as the least, next to one that is: the edge's own stations do not run on as
+    // one branch there (the station's system turns singular where the edge's planes turn
+    // tangent to the centres' path and the branch ends: the knife-tip loop's edge 9 at
+    // t 53.06 with the sphere's seam at -X, where the edge's march stalls an ulp at a time).
+    // Within the link, where the round is asked, the edge's planes then hold no section of
+    // the round past it on that branch, so its own march is no route over the link; the
+    // centre curve's is (the pin's, as where the planes fold), decided here before any march.
+    // Past the link's open end (the run-on by the reach) the branch may end without that:
+    // the run-on's rails leave their faces there and its march stops where they do (row
+    // PF1087: `open_shaft_flat.rs`'s fits, the branch ending at t 5.3468 past the flat's
+    // bottom end at 5.3559), so a piece not wholly within the link is left to the probes, as
+    // before this row. A route choice, as the rest of this one: the run on it is certified by
+    // its own march, and nothing is owed for it
+    if let Pieces::Unsolved([lo, hi]) = proved
+        && link[0] <= lo
+        && hi <= link[1]
+    {
+        return Ok((true, false));
     }
     // the centre's side where `κ far` reaches 1: at each crossing, and between crossings (and
     // the run's ends) where `κ far` stays over 1
@@ -4467,7 +4485,7 @@ fn pieces_hold(
     budget: &mut Budget,
     mut phi: impl FnMut([f64; 2], f64, &mut Budget) -> Result<Option<Ivl>, TraceError>,
     sides: &mut [bool; 2],
-) -> Result<bool, TraceError> {
+) -> Result<Pieces, TraceError> {
     let (a, b) = (over.min(), over.max());
     let tm = tm.clamp(a, b);
     let least = (b - a) * LEAST_PIECE;
@@ -4494,7 +4512,8 @@ fn pieces_hold(
                         break;
                     }
                     _ if (to - from).abs() > least => to = 0.5 * (from + to),
-                    _ => return Ok(false),
+                    None => return Ok(Pieces::Unsolved([from.min(to), from.max(to)])),
+                    Some(_) => return Ok(Pieces::Straddles),
                 }
             }
             // the next piece starts at twice the width just proved, up to the first pieces'
@@ -4502,7 +4521,20 @@ fn pieces_hold(
             from = to;
         }
     }
-    Ok(true)
+    Ok(Pieces::Hold)
+}
+
+/// What [`pieces_hold`] found over the run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pieces {
+    /// Every piece proved off 1.
+    Hold,
+    /// A least piece whose station is proved but whose `φ` straddles 1.
+    Straddles,
+    /// A least piece (`[lo, hi]` of `t`) with no station proved on the branch (row PF2688).
+    /// A proxy for the branch ending: the end is not derived from the station system turning
+    /// singular (row PF2781).
+    Unsolved([f64; 2]),
 }
 
 /// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, else at the
@@ -8505,6 +8537,50 @@ mod tests {
         assert!(!folds(&circle, [0.0, half], 0.5));
         assert!(!folds(&circle, [0.0, half], 2.0));
         assert!(!folds(&ellipse, [half - 0.25, half + 0.25], 1.0));
+    }
+
+    /// Row `PF2688`: a least piece with no station proved (`pieces_hold`'s `Unsolved`) takes
+    /// the centre route only where it lies within the link. The ellipse 2 by 1 with the centre
+    /// 5 off (its planes turn back all along and never fold) and no station past t 1.2: with
+    /// the link the whole run the centre route is taken; with the link ending at 1 (the run
+    /// on past its open end, where a run-on's branch may end as its rails leave their faces)
+    /// the probes decide as where every piece is proved, and the edge's own route stands.
+    #[test]
+    fn an_unsolved_piece_takes_the_centre_route_only_within_the_link() {
+        use scx_curve::Ellipse;
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let c = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let run = [0.0, core::f64::consts::FRAC_PI_2];
+        let d = 5.0;
+        let mut folds = |link: [f64; 2]| {
+            let at = |piece: [f64; 2], _: f64, _: &mut Budget| {
+                Ok((piece[1] <= 1.2).then(|| toward_origin_over(&c, piece, d)))
+            };
+            let pt = |t: f64, _: &mut Budget| Ok(Some(toward_origin(&c, t, d)));
+            planes_may_fold(
+                &c,
+                (run, false),
+                [d, d],
+                (link, 0.5 * (run[0] + run[1])),
+                pt,
+                at,
+                1e-9,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+        };
+        assert_eq!(folds(run), (true, false));
+        assert!(!folds([run[0], 1.0]).0);
     }
 
     /// Row `PF1724`: a run whose high end is held in from an end with no speed ([`moving`])
