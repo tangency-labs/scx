@@ -76265,6 +76265,244 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
 
+## PF2643 design (12-10, area-corner-pole-read-1, for adversarial review): a pole face read past its band on the regular chart
+
+**The gap.** `corner::local` reads a face collapsed to the vertex `V` (row `PF2382`, Reader A)
+from its pole factor `M - A = λ R` over the band, the knot span(s) next to the collapsed side,
+and needs every other point of the face within the reach `r + |T - V|` proved past it
+(`pole_read`: `away(rest)` on the band, `past.is_none_or(away)` beyond it). On the chamfer of
+`chamfer_loft_seam` (PF2634, with the Taylor feet series of PF2589) the band is the net's last u
+span, about 0.0045 mm, the ball's reach about 0.19 mm, so no cell's rest is past and the
+top-vertex ball stays Open; with the faces' accuracy 135x tighter than on main the tube cannot
+settle the pair either. Proof of lever: skipping the `past` test (unsound, diagnostic only)
+makes the crease Full-clean. Nothing else in the corner proof needs to change.
+
+**The change.** Read the face's points past the run `[0, λ1]` on the surface's own chart,
+as `local` reads a face that is not a pole face, instead of requiring them past the reach.
+Per along cell of `pole_read` (the 32 cells and their halvings, unchanged), the region
+`R = ` (the rest of the band past `λ1`) `∪` (the face's span past the band to its far end
+across, cut to its own uv box) is covered by uv cells, halved (the larger image extent first) up
+to `NEAR_HALVINGS` times, each either
+- **past**: its image's projection on the plane `e1, e2` (the pole's frame) lies past
+  `reach + gap` of `A'`, `A`'s projection (a planar lower bound, stronger than the 3D one used
+  now: it is what the graph argument below needs); or
+- **read**: from `S` and `S_c, S_t` enclosed over the cell ([`Surface::jet1_over`]) and `S` at
+  the cell's middle, in the frame: `q = (S - A)` by the mean-value form about the middle
+  (`q(mid) + S_c Δc + S_t Δt`), its height `h = q . n` and plane part `q⊥`;
+  `N = S_c x S_t` with `N . n` kept from zero and of the band's sign (`up`);
+  the radial derivative `q⊥ . S_c⊥` kept from zero with the sign of increasing `λ`;
+  `ρ² = |q⊥|²` kept from zero. It gives `ratio = h / ρ²` (into `kmax` and the bins its
+  directions touch), the gradient `-(N . e1, N . e2) / (N . n)` (joined into `grad`), and the
+  directions `cone(q⊥)` (joined into `dirs`), with no `lean` (the height is read exactly, not
+  as the factor's quadratic).
+A cell neither past nor read after the halvings leaves the corner Open, as now. The run
+`[0, λ1]` keeps its factor reading, plus one new condition on it: `ρ = λ |P|` increasing
+across, `λ_c |P|² + λ P . P_c` kept from zero over the run (`P_c` from the factor's partials).
+The run choice: the least `λ1` of `POLE_RUNS` whose factor reading holds and whose `R` is
+covered. Not a retry: every cell is either proved past or read by its own enclosures, a route
+fixed by the geometry, and widens no bound; the run search is the existing one.
+
+**Why each claim still holds** (`PoleRead`'s fields are claims over every point of the face
+within the reach; the past cells hold none such, and every other point is now in a read cell):
+- `kmax` (the inner disc's lift `kmax ρ² + lean ρ`, `meet_reach`'s sizing): pointwise, a read
+  point at plane distance `ρ` from `A'` has height `h ∈ ratio ρ²`; the hull over cells bounds
+  it. It is a bound on `|h| / ρ²`, not a Hessian, and the lift uses it only so.
+- `bins` (the tangent case, `pole_tangent`, and PF2624's two-pole expansion): `pole_tangent`'s
+  `q = 2 c_b - t^T H t` uses `c_b` pointwise too: `D(x) = c(x) ρ² - h_r(x)`, with
+  `h_r(x) = h_r(A') + g . x + x^T H(ξ) x / 2` (mean value form along the ray from `A'`), so a
+  bin keeps no zero past the inner disc where `|c - t^T H t / 2| ρ² > |D_0| + |g| ρ` for every
+  `c` in its hull: the module doc's "second derivative `2 c_b` exactly" is a statement about
+  `c(x) = h(x) / ρ²` at each point, which a read cell encloses directly. A two-pole read
+  (`c_a(x) - c_b(x)`, both faces about one `A`) takes each face's bins as the same pointwise
+  claim, so it composes: either face's bins may hold past-band cells.
+- `grad`, `up` (sector orientation, the apart cone, `edge_ball`'s slopes, the lifts): over a read
+  cell `N` is the face's own normal and `-(N . e1, N . e2) / (N . n)` its height's gradient,
+  exactly as `local`'s regular branch reads it; `up` must agree with the band's.
+- `dirs` (the fan turning less than a turn): the directions of `q⊥` over each read cell are in
+  `cone(q⊥)`; the union still has to miss a bin.
+- `gap`: past cells read `S` itself, the face as evaluated, so they add no gap; the run keeps
+  `face_gap`.
+- **The face a graph over the plane in the ball** (needed by the apart cone and the shared edge
+  band). The band's argument (m~ of one sign, the fan less than a turn) is local, and does not
+  extend to a region past the band by itself (a strip can overlap itself with one orientation).
+  The new argument covers the run and `R` together: on every along line the plane distance
+  `ρ` starts at 0 on the side, is strictly increasing across every read point (the radial
+  conditions), and is past `reach` on every past cell; the cells cover the along line to the
+  face's far end, which must be in a past cell (else Open). So for any `ρ_X <= reach` the level
+  set `{ρ = ρ_X}` meets each along line exactly once, in a read point, continuously (implicit
+  function theorem): a curve `λ = g(t)` over the whole along range. Along it `θ` is strictly
+  monotone (`dθ/dt = det / ρ_c` up to a positive factor, `det` the plane Jacobian of the
+  projection, of one sign from `N . n` and `m~ . n`) and turns less than a turn (`dirs`), so
+  two points on one level set project apart; two points on different level sets differ in `ρ`.
+  So the face's points within the reach project one to one.
+- **The seam between `M` and `S`** at `λ1`: the run is read on `M`, `R` on `S`, which agree to
+  `face_gap`. Where `face_gap` is 0 the two are one continuous surface and the argument above
+  holds as written. Where it is not, I propose the past read is not used (the corner Open as
+  now), unless the reviewer accepts the gap-offset treatment the band already has. (Open point
+  1: I will report the loft chamfer's `face_gap`.)
+
+**Composes with PF2624.** It touches only `pole_read`'s body and doc and the module doc's pole
+paragraph; `pole_at_foot`, `at_vertex`, the tangent branch and `band::at_pole` are untouched.
+`PoleRead` keeps its fields and meanings.
+
+**Cost.** One `jet1_over` and one point per read cell, the cells from a planar quadtree over
+`R`; the loft's four crease checks are 2 s each on main (where the 135x looser accuracy lets the
+tube settle the pair), 22-38 s with the Taylor series unfixed, and 13-24 s with the unsound
+switch (an estimate of the fixed cost). setback3, rig 1207 and the loft-tip cases must stay as
+they are (they read the band only, and `R` past at once there). Measured on the prototype before
+it lands; the halving/grading prototypes of loft-foot-round-3 are optional perf, declared
+separately.
+
+**Open points for review.** (1) the `face_gap > 0` seam; (2) whether the radial condition on
+the run (new) can fail where the band reads today (it is implied for small `λ` by
+`λ_c |P|² > 0`; to be checked on setback3 and rig 1207, else that would be a case made worse);
+(3) whether the planar past test (instead of the 3D one) loses any case that passes today; if
+so, a cell past in 3D but not in the plane is read instead, never left.
+
+## PF2643 seam (12-10, area-corner-pole-read-1, for re-review): the run on `M`, the rest on the face, `face_gap > 0`
+
+The loft chamfer's `face_gap` is 3.57e-13 (more than one span across: the band's insertion
+bound), so the past read must work across the seam between `M` (the run `[0, λ1]`, read by the
+factor) and `S` (the face as evaluated, past the run). Built as ruled after the second review
+(reviewed on 66af9c6ff7); one path for every pole face, `face_gap` zero or not.
+
+**What `pole_read` gives.** Per along cell: the least `λ1` of `POLE_RUNS` whose factor reading
+holds, whose `radial_over` (`|P|² + (λ / λ_c) P . P_c`) is kept above zero over the run, and
+whose rest, to the far end across, `rest_read` covers (with no rest, one span and `λ1 = 1`, the
+far side itself must be proved past `reach + gap` in the plane: review 2 item 9). `delta`, the
+run's plane reach, is the enclosure's upper end `|λ|.hi * |P|.hi * (1 + 8 eps) + gap (1 + 16
+eps)` over every cell, `|P|` slack-widened (`plane_reading_over`): every point of `S` over
+the run lies within it of `A'`, since `face_gap` bounds `|S - M|` at equal parameters.
+
+**The seam disc** (items 5, 6). `seam = |A - V| (1 + 4 eps) + delta` (the larger over pole
+faces with `face_gap > 0`, read on the ball's reach): a disc about `V'` holding `A'`'s disc of
+radius `delta`. `inner_for` takes only `x > max(e, seam)`, so all three inner values (edge
+band first, apart, tangent) honour it.
+
+**Graph past the seam disc.** For `ρ_X` with `seam <= ρ_X <= reach + gap` about `A'`... (stated
+about `A'`: `|A' - V'| <= |A - V|`): over the run `ρ_S <= ρ_M + gap <= delta`, so a level set
+`{ρ = ρ_X}`, `ρ_X > delta`, meets every along line only in rest cells, where `ρ_S` is strictly
+increasing (the radial condition), from below `delta` at the seam to past `reach + gap` at the
+far end (past cells): exactly once, continuously, a curve over the whole along range, along
+which `θ` turns monotonically (`S_u x S_v . n` of one sign) and less than a turn (item 3: so
+past `delta` the level curve at each radius spans the face's sector from edge to edge with `θ`
+monotone, and the sector and `ccw` claims hold there). Two points of the face past `delta`
+project apart.
+
+**The apart cone** (item 1, NEW proof step, for re-review). The cone's apex zero came from
+`lifts = steep |S(foot) - V|`, the mean value theorem on the pole face's graph at `V'`, and the
+other zeros from mean-value segments from that apex: both use the graph inside the disc. With
+a seam: cut the disc of radius `seam` about `V'`. A line along `g0` (a gradient direction of
+`D`) that misses the disc has `D` monotone along it, slope at least `m = |grad D|.mig`, so at
+most one zero. On the disc's circle `|D| <= B`, `B` the sum of the two faces' height bounds
+there (`seam_heights`): the pole face's points on it lie within `2 seam` of `A'` in the plane
+(`|A' - V'| <= seam`), so within `|n . (A - V)| + kmax (2 seam)² + lean (2 seam) + gap` of
+`V`'s plane; the regular face's within `lift + G seam` (`lift` its height bound at `V'`, `G`
+its gradient bound over the ball). A zero `y` past the disc on a line along `g0` that meets
+the disc lies within `B / m` along that line of the disc's circle (`D` moves by at least `m`
+per unit along it and is at most `B` on the circle), so within `seam + B / m` of the line
+through `V'` square to `g0`; one on a line missing the disc is the only zero there. So
+`e >= seam + B / m` (rounded up by `16 eps`) replaces `(lifts_a + lifts_b) / m`, the smear
+`asin(e / inner)` as before. Both faces pole faces with a seam: open (PF2624's two-pole read
+owns that case).
+
+**The shared edge band** (item 2). `edge_ball`'s `2 acc G` mean-value segment, from a point
+over the band to its trim point, can enter the run. It is used only where
+`(seam + 2 band)(1 + 4 eps) < inner` (`Reach::seam`, `Reach::inner`); else that edge decides
+nothing and the verdict is as without it.
+
+**The inner disc's bound for `S` over the run** (item 8). `S` at plane distance `ρ_S` is `M`
+within `gap` at `ρ_M <= ρ_S + gap`: its height is within `kmax (ρ_S + gap)² + lean (ρ_S + gap)
++ gap`. The extra `kmax (2 reach gap + gap²) + lean gap` joins the pole face's lift
+(`lean_lift`), with `(1 + 16 eps)`.
+
+Question for the re-review: the cone's directions from the apex to a zero past the disc come
+from a mean-value segment between two zeros. A segment from the apex zero (within `e` of `V'`)
+to a zero on a line missing the disc may still clip the disc, where no graph is claimed. I read
+the ruling as: the apex offset `e` and the smear cover this (every point past `inner` is seen
+from `V` within `asin(e / inner)` of its direction from the apex). Please confirm, or say what
+else bounds those segments.
+
+Still owed: re-review of the apart-cone step above; e against inner on the loft with this `e`
+(to be measured on this build).
+
+## PF2643 hole-cut apex bound and PF2654 (12-10, area-corner-pole-read-1, corner-pole-read-1-r), for re-review
+
+*Parts of this section were replaced by "review fixes (12-10)" below: the route is chosen per face, the straddle angle is measured about `A'`, and the `pole_tangent` gap terms changed. They are reworded in place.*
+
+The successor of corner-pole-read-1 took this over and rebased it onto loft-tip-fix-1 (PF2624 review fixes). This section answers the question at the end of "PF2643 seam" above. It replaces that section's u-line argument for the apex with a radial one, and lists the six items ruled after the second review (rulings 12-10, "PF2643 seam"), each with where it is in `crates/scx-check/src/cross/corner.rs` and why it is sound.
+
+**Route (changed on takeover; loft_tip failed without it).** `pole_read` now makes two passes over `POLE_RUNS`, chosen per face, not per along cell (review fix 1, below): every cell on pass 1, else every cell on pass 2. Both passes require `radial_over > 0` over the run.
+- *Pass 1, the band route of PF2382/PF2624.* The face past the run, to its far end, is proved past `reach + gap` of `A` in space (`past_reach`, restored). No point past the run is in the ball and none is read. Three changes from main (review of 12-10): it also needs `radial_over > 0` over the run; where the run is the whole face (`λ1 = 1`, one span across), the zero-width far side must be proved past in the plane (item 6); and the rest is proved by one `past_reach` box over the band's rest and the span past it together (main used two boxes).
+- *Pass 2, the chart route.* The face past the run is read on its own chart (`rest_read`).
+
+The seam (`delta > 0`) exists only on the chart route, where every cell counts `delta = lam pm + gap`, an empty rest included (review fix 1). On the band route the face within the reach is read on `M` alone, and the band's gap treatment holds: `delta = 0`, no seam disc.
+
+Why: with one pass, the least `λ1` whose rest `rest_read` covered won, even where a larger `λ1` passes the old 3D test. loft_tip's adjacent walls then took a seam disc of 0.078 against an inner disc of 1e-5 and were Unresolved. With two passes, every corner the band route decided before is decided the same way. Only corners it left Open reach the chart route. This also answers design open point (3).
+
+**Setting.** `s` is the seam disc's radius about `V'`: `s = |A - V| (1 + 4 eps) + delta`, the larger over pole faces with `face_gap > 0`. `delta` is the run's plane reach about `A'`. Every point of the face over the run `[0, λ1]` lies within `delta` of `A'` in the plane, so within `s` of `V'`, because `|A' - V'| <= |A - V|`. Outside the disc both faces are graphs over the plane within the ball:
+- The pole face, by the radial level-set argument: `ρ` about `A'` grows strictly across every read point past `delta`, and every far-end cell is past.
+- The regular face, as before.
+So `D = h_a - h_b` is differentiable there, with its gradient in the box `(dx, dy)`, of least norm `m`.
+
+**1. Hole-cut apex bound** (`local`, the `apart` branch under `if seam > 0.0`; `seam_heights`). `e >= (s + B / m)(1 + 16 eps)`, where `B` bounds `|D|` on the circle `|x - V'| = s`.
+
+Claim: every zero `y` of `D` with `|y - V'| >= inner` has its direction from `V'` within `asin(e / |y - V'|) <= asin(e / inner)` (the cone's smear) of a direction square to a gradient in the box.
+
+Proof:
+- Let `c` be the point of the circle on the segment from `y` to `V'`. The segment `[y, c]` is radial, so it lies outside the open disc. It also lies inside the ball, since `|y - V'| <= r`. So `D` is differentiable along it.
+- By the mean value theorem, `0 - D(c) = grad D(ξ) . (y - c)` for some `ξ` on `[y, c]`.
+- `y - c = (|y - V'| - s) û`, with `û` the direction of `y - V'`. So `|grad D(ξ) . û| <= B / (|y - V'| - s)`.
+- So the angle between `û` and the line square to `grad D(ξ)` is at most `asin(B / (m (|y - V'| - s)))`.
+- `B / (m (R - s)) <= e / R` (with `R = |y - V'|`) is equivalent to `R >= s + B / m` (multiply out: `B R <= (m s + B)(R - s)`, that is `m s (R - s) >= B s`). This holds because `R >= inner > e >= s + B / m`: `inner_for` returns only `x > max(e, seam)`.
+
+No segment through the disc is used. Zeros on lines along `g0` that miss the disc need no separate case. The predecessor's question (a segment from the apex zero clipping the disc) does not arise, because no apex zero is used. `e` is used as before: in `inner_for`'s room and in the smear.
+
+**2. `edge_ball` margin** (`edge_ball`, the `m.seam > 0.0` early `None`). A shared edge's band read takes the mean-value segment of length at most `2 band` from a point over the band to its trim point. With a seam, that segment stays outside the seam disc only for points past `s + 2 band`. So the edge decides only where `(s + 2 band)(1 + 4 eps) < inner`, which keeps every point it claims, and every segment it uses, past the disc. Otherwise `edge_ball` returns `None`, the verdict it would give without the edge. No claim is widened.
+
+**3. Centre term** (`seam_heights`, `up = |n . (A - V)|`). A pole face's point `c` on the circle lies within `|c - V'| + |V' - A'| <= 2 s` of `A'` in the plane. Its height over `V`'s plane is the pole's own height there, plus the factor's bound about `A`: `|n . (A - V)| + kmax (2 s)² + lean (2 s) + gap`. The height of `A` over `V`'s plane is the centre term. Without it, the bound would hold only for a pole on `V`'s plane. The regular face takes `lift + G s`, where `lift` is its height bound at `V'` (`steep |S(foot) - V|`) and `G = |grad h|` over the ball. That is valid on the circle because the regular face is a graph over the whole ball. `B` is the sum of the two bounds, rounded up `16 eps`. With both faces pole faces it is `None`, and the corner is Open (PF2624's two-pole read owns that case, and `local` skips the apart branch for two poles anyway).
+
+**4. Enclosed `rho_run_max`, the run's reach `delta`** (`pole_read`, `delta = lam * pm (1 + 8 eps) + gap (1 + 16 eps)`; `PoleRead::delta`, the larger over the along cells). `lam = |λ(run)|.hi` is the factor's `λ` enclosed over the run. `pm = |P|.hi` comes from `plane_reading_over`'s `along`, which is `P` widened by the slack `ε0`, so every point's plane offset `λ (P + δP)` is in it. `M`'s points over the run therefore lie within `lam pm` of `A'`. The face as evaluated lies within `face_gap` of `M` at equal parameters. It is an upper end of enclosures, not a sampled maximum, and it is rounded up.
+
+**5. The corrected pointwise bound** (module doc, the tangent paragraph; `pole_tangent` and `PoleTangent` docs; `rest_read`). The bins `c_b` are pointwise bounds: at each point `x` at `ρ` from `A'` in a bin's directions, `h(x) ∈ c_b ρ² ± lean ρ`. They are never a second derivative along a ray, because `c` moves with `λ` as well as the direction. A rest cell reads `h / ρ²` over its points directly (`ratio = qh / r2`, both enclosed over the cell by the mean-value form about the middle, met with `jet1_over`'s `S` box), so it adds a pointwise claim of the same kind, with no `lean`. `kmax` is the hull's magnitude, used only as a bound on `|h| / ρ²` (the inner disc's lift). With a seam, a run point moved by `gap` is read up to `asin(gap / (s - off - gap))` from its bin past the disc, measured about `A'` with `off >= |A' - V'|` (review fix 2; first written `asin(gap / s)`), so the tangent read takes each bin's hull over its neighbours within that angle (`straddle`, `local`'s not-apart branch). The lift over the run takes `S` at `ρ_S`, read on `M` at `ρ_M <= ρ_S + gap`: `kmax (2 reach gap + gap²) + lean gap + gap` more (`lean_lift`, rounded up `16 eps`).
+
+**6. The `gap == 0`, one-span past-check hole** (`pole_read`: `region = Ivl::from(far)` when the run reaches the far end; `rest_read`'s far-end test). With one span across and `λ1 = 1` there is no face past the run. Before, the radial argument's last step ("every along line ends past the reach") was then never checked. Now `rest_read` still runs, over the zero-width box at the far side `far`. Such a cell may only be proved past `reach + gap` of `A'` in the plane: a read cell touching `far` returns `None` (the corner is Open). So every along line ends past the reach in every case. Test: `a_sphere_octant_s_pole_is_read_past_its_run_from_either_side_and_axis` (one span across, read at reach 0.3, `delta <= 0.01`).
+
+**PF2654** (edge_ball's graph-ness for pole faces, the gap transfer, pole_tangent's `G gap`).
+- *Injectivity, chart route (pass 2).* The read carries the full radial argument: `radial_over > 0` over the run, the radial condition on every rest cell, and every along line ending past `reach + gap` in the plane. So the face is a graph over the plane within the reach: wholly when `face_gap == 0`, and outside the seam disc otherwise, where item 2 keeps `edge_ball` out of the disc.
+- *Injectivity, band route (pass 1): open, for the reviewer.* The part of the face in the ball lies in the run, and `ρ` grows strictly along every along line there (`radial_over`, new on this route too). But an along line may leave the reach in space before its `ρ` reaches a given level, so a level set `{ρ = ρ_X}` may be several arcs, not one curve. Monotone `θ` along each arc then does not by itself rule out two arcs overlapping in `θ`. This route is unchanged from PF2382/PF2624 apart from the added radial condition. I have not closed this case. Options: (a) leave it on PF2654; (b) in pass 1, also require `ρ(t, λ1) > reach + gap` in the plane on every along line, so level sets are whole curves (this may cost cases: setback3, rig 1207 and loft_tip would need checking); (c) the boundary-curve and degree argument PF2654 named.
+- *Gap transfer into G* (`edge_ball`'s `bound`, `Reach::face_gaps`). A pole face's slope `G_f` is `M`'s, and the face as evaluated lies within `γ_f = face_gap` of `M` at equal parameters. A band point and its trim point on the face are each within `γ_f` of points of `M`, which are at most `band + t_f + 2 γ_f` apart in the plane, and their heights move by `γ_f` each. So the lift is `t_f + (band + t_f + 2 γ_f) G_f + 2 γ_f` (the code writes `t + (band + t) G + 2 γ (1 + G)`, rounded up `4 eps`). It is 0 for a regular face.
+- *`pole_tangent`'s `d0`.* The regular face is compared at the pole face's point, moved by up to `gap` along the plane, so its height moves by up to the regular face's gradient bound over the ball times `gap`, added to `D_0` in `local` (review fix 3; first written `+ gt * read.gap`, with `T`'s gradient). The pole face's own height, read at `ρ ± gap`, adds `kmax gap² + lean gap` to `D_0` and `2 kmax gap` to the slope (second review of 12-10).
+
+**Measured on the loft chamfer** (`chamfer_loft_seam`, the top-vertex balls; debug-print side channel, not committed). All 4 creases are Full-clean. Each crease has three seam corners, all with `seam = 1.95e-5` (face_gap 3.57e-13).
+- *The two that decide* (allowance 1.38e-4): pass 2 reads the rest (kmax about 3750 from rest cells near the run). `e = 1.9e-9`, `inner = 1.006e-4`, and the shared-edge band (`band = 0`) gives the Ball. Item 2's margin holds (`seam + 2 band = 1.95e-5 < inner`).
+- *The third* (allowance 1e-5, no shared edge): `inner_for` is None (its root is under `seam`), and the apart branch gives `e = 4.26e-5 > inner`. It stays Open, and the pair is decided elsewhere, as before.
+
+So on this case the hole-cut apex bound (item 1) is sound but decides nothing. The deciding route is items 2, 4, 5 and the PF2654 gap transfer. loft_tip (PF2624) and the corner unit tests pass after the two-pass change.
+
+## corner-pole-read slice 1 as built (12-10, PF2643 + PF2654 part)
+
+- Split from PF2589 (12-10). The first tip, 296f0dc25a, carried loft-foot-round slice 1 (30e65285ed, dbb9b0f880), and its CI run had 8 failures in that work's trace and march: `rails_along::the_longer_of_two_elliptic_arcs_is_split_where_the_shorter_ends` (rail KnotLine), `t_fillets::{bt,pin_tests}_fillets_progress` (trace_rail KnotLine), `t_fillets::a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse` (undecided), `t_blend_replay::{a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route, a_concave_corner_on_a_drafted_spline_wall_is_built_in_its_own_parameters}` (ConcaveNxN SideLeavesTangentPlane), `t_blend_replay::blend_replay_progress` (CurveShape:InnerPoles) and `t_rig::rig_021_blend_faces_are_asked_as_their_nets`. Those two commits are now on their own branch, `area-loft-foot-round-2-wip`. `rails_along` passes on the split tree.
+- Tests run on the split tree (with the review fixes below): scx-check `cross::corner` unit tests (34), scx-check `loft_tip` and `corner` integration tests, scx-blend `chamfer_loft_seam` (both tests: `every_crease_chamfer_checks_clean_at_full_scope` is Full-clean on all 4 creases without PF2589, PF2634), `setback3` split invariance, and `rails_along`. All pass.
+- Cost (instructions:u, one pinned core, test profile, debug assertions on): the `chamfer_loft_seam` module is 258G on the split tree. Main measured 185G earlier on 12-10, so it is 1.4x. With PF2589 carried it was 1197G before the review fixes and 1191G after. `loft_tip` (scx-check) is 33.1G both with and without PF2589. Its base on main was not measured. The chart route's cells (`rest_read`: up to `REST_HALVINGS` 40 halvings and `REST_CELLS` per along cell, a `jet1_over` per cell) dominate the added work. That is SD308.
+- Tests added: `a_sphere_octant_s_pole_is_read_past_its_run_from_either_side_and_axis` and `a_straddled_bin_holds_its_neighbours_within_the_angle`. Removed: none.
+- sampled: none. retries: declared, for a ruling (accepted 12-10 as a proof cascade): the chart route runs only where the band route's proof (the rest is past in space) fails for the face. It is a second proof tried after the first one fails, not a redo of an answer: both are proved by their own enclosures, and nothing is widened. The band route alone breaks PF2643, and the chart route alone breaks loft_tip. slow-downs: SD308 (above). solidcore bugs: none. pin-shape: none.
+
+### corner-pole-read slice 1, review fixes (12-10)
+
+The independent review of 296f0dc25a found it sound with fixes. All three are built:
+1. *One route per face.* `pole_read` = `pole_read_by(.., false)`, else `pole_read_by(.., true)`: every along cell takes the band route, or every cell takes the chart route. Before this, the pass was picked per along cell, so a face could mix `M`-only strips (no seam) with read rests (the reviewer's two-span net: cells 0-0.94 on pass 1, the last on pass 2, `delta` 1.28e-4). On the chart route, `delta = lam pm + gap` counts for every cell, an empty rest included. A face read wholly on the band route is main's PF2382/PF2624 reading with the stricter conditions above. Its injectivity is PF2654's open item.
+2. *The straddle angle is measured from `A'`*: `asin(gap / (seam - off - gap))`, with `off >= |A' - V'|`. Points past the inner disc, whose radius exceeds `seam` about `V'`, are more than `seam - off` from `A'`. With no room left it is `asin(1)`.
+3. *`pole_tangent`'s gap term* takes the regular face's gradient bound over the ball (`grads`), not `T`'s gradient. It is added to `D_0` in `local` after `pole_tangent`, rounded up `16 eps`.
+
+Inherited items filed by the coordinator, not fixed here: PF2704 (segments leaving the footprint) and PF2705 (the bin test radius). After the fixes, on the split tree: `chamfer_loft_seam` 258G, `loft_tip` 33.1G, setback3 passes. Rig 1207 is left to CI.
+
+Second review (12-10, of dda1535321): the three fixes are sound. One more gap was fixed. `pole_tangent` read the pole face's ratio `c` at `ρ_M`, but the face point is read at `ρ_M ± gap`, so its height bound was short by `kmax (2 ρ gap + gap²) + lean gap` (inherited, but the chart route now reaches `pole_tangent` with `gap > 0`; on the loft chamfer about 2.7e-13 at `inner`, more than the `1024 eps` scale padding). Built: `2 kmax gap` in the slope `g` and `kmax gap² + lean gap` in `D_0`, rounded up with the rest. PF2705's wording also covers this term, which is fixed here.
+
+Moved cases (CI on e425284b3d): two difftests found pairs decided that they recorded as undecided. Both are gains:
+- `t_rig::rig_021_blend_faces_are_asked_as_their_nets` (07-fillets/021, `b12`, step 3): faces 6 and 7 against face 10 at the corner (57, 35, 20) were refused `Unresolved` with main's `corner.rs` (checked by swapping it back in on this tree). Now both are decided, and the body is Solid with no findings.
+- `t_fillets::a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse`, `pt-03f7d800b1b08368` (60 degrees R 1.9): faces 0 and 1 against face 9 are decided, Solid with no findings, and the volume is the pin's within 1e-9. The other six cases are unchanged (their nets are still refused).
+- Truth check (a sanity check, not a proof): a mesh scan of every face pair, with triangle-pair crossings away from shared corners (the scanner was checked on a known crossing), finds no crossing on 021 (55 pairs, chords 0.02 and 0.005 mm) or on `pt-03f7d800` (45 pairs, chords 0.01 and 0.0025 mm), nor on the three cases still undecided. The probe is not committed.
 ## bool-seam-merge slice 1 as built (12-06, area-bool-seam-merge-2-1): PF2234, a line edge crossing a small sphere twice
 
 - **Ruling (12-10).** Build the pin's topology (vertices at the two crossings, the cut circle kept, no stretch between them), with the crossings proved by the closed-form line/sphere roots. Recording a 2.17e-5 spread (the design above, point (2)) is dropped. Two crossings are never merged by tolerance.

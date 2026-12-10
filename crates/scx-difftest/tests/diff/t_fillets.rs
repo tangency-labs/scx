@@ -3042,7 +3042,7 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
 /// no longer marches toward the seam's vanishing top. Each builds the pin's volume and counts,
 /// a solid with no Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
 /// seam's net round undecided (the general intersector refuses a procedural operand), row
-/// PF2335.
+/// PF2335, except where the corner pole read decides them (PF2643, below).
 #[test]
 fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
     let dir = pt_corpus();
@@ -3061,7 +3061,12 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
         ("pt-1706c53358de6b42", 4_156.289_980_874_468, 0),
         ("pt-79376c5043f77c86", 6_516.748_952_572_674, 2),
         ("pt-fb69463afbda2034", 4_139.848_905_842_665, 0),
-        ("pt-03f7d800b1b08368", 9_147.202_852_884_824, 2),
+        // row PF2643: 60 degrees R 1.9's two pairs (faces 0 and 1 against face 9) are
+        // decided by the corner pole read (`scx-check` `cross::corner`, a pole face read past
+        // its band on its own chart): Solid with no findings. As a sanity check, not a
+        // proof: a mesh scan of all 45 face pairs at chords 0.01 and 0.0025 mm finds no
+        // crossing.
+        ("pt-03f7d800b1b08368", 9_147.202_852_884_824, 0),
         // row PF2221 slice 2: 45 degrees R 1.995 and 30 degrees R 1.99, whose march stalled
         // near the seam's vanishing tip; now the closed-form run on the NURBS spine (rails its
         // affine images, `closed::mitre`) (bits 40b972ae35d0cfc1, 40b023d4b48daee0)
