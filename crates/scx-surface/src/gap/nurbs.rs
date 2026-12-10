@@ -41,7 +41,7 @@
 //!   |C(t) - S(uv(t))|` for any: the feet of its ends joined linearly (the chain rule over
 //!   the box the feet span, `u'' = v'' = 0`), and either foot held (`S` a constant, the chord
 //!   bound on `C` alone); the smallest. `C''` over a piece is met with its centred form
-//!   ([`second_about_middle`]), as on a pcurve. Held feet keep a piece bounded where the linear one
+//!   ([`jet2_centred`]), as on a pcurve. Held feet keep a piece bounded where the linear one
 //!   is not: the feet on either side of a seam, or across a C0 line.
 //!
 //! The gap of a curve from a NURBS surface is from the whole surface over its domain (the
@@ -52,6 +52,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::jet::CurveJet;
 use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -244,14 +245,52 @@ fn bracket(lower: f64, upper: f64) -> Bracket {
 // ---------------------------------------------------------------------------------------
 // A pcurve on a NURBS surface.
 
-/// `C''` over `i` met with its centred form `C''(m) + C'''(i) (i - m)` about `i`'s middle
-/// `m`, where the curve is smooth over `i` (a NURBS curve with no knot strictly inside it:
-/// one rational or polynomial piece), by the mean value theorem coordinate by coordinate;
-/// else `d2` as it is. The basis form of `C''` over an interval grows with the control
-/// points' size over the span's length squared, the centred one with `C'''` times half
-/// `i`'s width: on a row of 13,000 knots it took the gap search on an elliptic rim from
-/// 121,118 points to 71,586 (research 80, the `EC2d` as-built notes).
+/// The curve's jet to the second order over `i`, its `C''` met with its centred form
+/// `C''(m) + C'''(i) (i - m)` about `i`'s middle `m`, where the curve is smooth over `i` (a
+/// NURBS curve with no knot strictly inside it: one rational or polynomial piece), by the mean
+/// value theorem coordinate by coordinate; else the jet as it is. The basis form of `C''` over
+/// an interval grows with the control points' size over the span's length squared, the
+/// centred one with `C'''` times half `i`'s width: on a row of 13,000 knots it took the gap
+/// search on an elliptic rim from 121,118 points to 71,586 (research 80, the `EC2d` as-built
+/// notes).
+///
+/// A NURBS curve's jet is read once, to the third order: each order is summed on its own (the
+/// basis derivatives row by row, the rational quotient order by order), so the point and the
+/// first two derivatives of the third-order jet are the second-order jet's to the bit, and
+/// `C'''` comes with them instead of from a second read over `i` (SD242). The other kinds'
+/// formulas are not read order by order: they are read twice.
+pub(super) fn jet2_centred(curve: &Curve, i: Ivl) -> CurveJet<2, Ivl> {
+    if !smooth_over(curve, i) {
+        return curve.jet_over::<Ivl, 2>(i, Approach::Above);
+    }
+    if !matches!(curve, Curve::Nurbs(_)) {
+        let mut j = curve.jet_over::<Ivl, 2>(i, Approach::Above);
+        let third = curve.jet_over::<Ivl, 3>(i, Approach::Above).d[2];
+        j.d[1] = centred_second(curve, i, j.d[1], third);
+        return j;
+    }
+    let j = curve.jet_over::<Ivl, 3>(i, Approach::Above);
+    let [d1, d2, d3] = j.d;
+    CurveJet {
+        point: j.point,
+        d: [d1, centred_second(curve, i, d2, d3)],
+    }
+}
+
+/// `d2` (`C''` over `i` as read) met with its centred form as [`jet2_centred`] meets it, from
+/// a second read of `C'''` over `i`: the two-read form the tests hold [`jet2_centred`] to.
+#[cfg(test)]
 pub(super) fn second_about_middle(curve: &Curve, i: Ivl, d2: Vec3<Ivl>) -> Vec3<Ivl> {
+    if !smooth_over(curve, i) {
+        return d2;
+    }
+    let third = curve.jet_over::<Ivl, 3>(i, Approach::Above).d[2];
+    centred_second(curve, i, d2, third)
+}
+
+/// Whether [`jet2_centred`]'s centred form applies over `i`: wider than a point, and
+/// for a NURBS curve no knot strictly inside it.
+fn smooth_over(curve: &Curve, i: Ivl) -> bool {
     let smooth = match curve {
         Curve::Nurbs(n) => {
             let ks = n.knots();
@@ -259,12 +298,13 @@ pub(super) fn second_about_middle(curve: &Curve, i: Ivl, d2: Vec3<Ivl>) -> Vec3<
         }
         _ => true,
     };
-    if !smooth || i.hi.partial_cmp(&i.lo) != Some(std::cmp::Ordering::Greater) {
-        return d2;
-    }
+    smooth && i.hi.partial_cmp(&i.lo) == Some(std::cmp::Ordering::Greater)
+}
+
+/// `d2` met with `C''(m) + third (i - m)`, `m` the middle of `i`.
+fn centred_second(curve: &Curve, i: Ivl, d2: Vec3<Ivl>, third: Vec3<Ivl>) -> Vec3<Ivl> {
     let m = 0.5 * i.lo + 0.5 * i.hi;
     let at = curve.jet_over::<Ivl, 2>(Ivl::from(m), Approach::Above).d[1];
-    let third = curve.jet_over::<Ivl, 3>(i, Approach::Above).d[2];
     let dt = i - Ivl::from(m);
     let meet = |x: Ivl, c: Ivl, d: Ivl| {
         let e = c + d * dt;
@@ -529,8 +569,7 @@ impl PcurveOnNurbs<'_> {
             let c = self.curve.jet_over::<Ivl, 1>(i, Approach::Above);
             jets3(c.point, c.d[0], d2)
         } else {
-            let mut c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
-            c.d[1] = second_about_middle(self.curve, i, c.d[1]);
+            let c = jet2_centred(self.curve, i);
             jets3(c.point, c.d[0], c.d[1])
         };
         let joint = piece_bound(minus(sj, c), (ga, gb), b - a, c1);
@@ -1226,11 +1265,10 @@ impl CurveToNurbs<'_> {
     fn piece(&self, (ta, fa): (f64, Foot), (tb, fb): (f64, Foot)) -> f64 {
         let h = tb - ta;
         let i = Ivl::new(ta, tb);
-        let mut cj = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
         // `C''` met with its centred form, as the pcurve gap takes it (research 80, EC2d):
         // the search's cuts are the curve's knots, so each piece is one polynomial piece
         // of it. On fillets 25210's band gap: 15,721 pieces cut to 3,581 (PF2338).
-        cj.d[1] = second_about_middle(self.curve, i, cj.d[1]);
+        let cj = jet2_centred(self.curve, i);
         let cj = jets3(cj.point, cj.d[0], cj.d[1]);
         let best = held(cj, fa.s, (fa.g, norm(sub3(fb.c, fa.s))), h).min(held(
             cj,

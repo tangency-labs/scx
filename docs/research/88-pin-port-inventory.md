@@ -76167,6 +76167,35 @@ form is `|p - c(t)| = sqrt(t^2 + (r0 + sqrt2 a |t|)^2)`. Removed: none.
 sampled: none. retries: none. slow-downs: none (test and docs only). solidcore bugs:
 law-corner-at-seam-zone-lost (reason added). pin-shape: none.
 
+## step-export-cost-2 slice 1 as built (12-06): SD242, fewer jet reads and point moves
+
+- **What (1).** The NURBS gap fields (`PcurveOnNurbs::on_net`, `CurveToNurbs::piece`) read the
+  curve's second-order jet over a piece, then its third-order jet over the same piece for the
+  centred `C''` (research 80, EC2d). A NURBS curve's jet is summed order by order, so the
+  third-order read's point and first two derivatives are the second-order read's to the bit:
+  `gap::nurbs::jet2_centred` reads it once. The other curve kinds still read twice. The two-read
+  form (`second_about_middle`) stays as the tests' reference only.
+- **What (2).** `NurbsCurve::jet_span` (every jet of a NURBS curve over a scalar) took each
+  control point about the piece's origin again for each order's sum (`q - w o`, an interval
+  difference and product per coordinate). It now moves each point once and blends it into every
+  order's sum; each sum still runs over the points in the same order, so the bits are the same.
+- **Same result.** Bit for bit by construction; the bodies of 26809 (built) and the three
+  extracts that refuse on main (25538, 26140, 26145, `pcurve_off_surface`, PF2658) give the same
+  outcome, Debug hash, Full check and volume before and after.
+- **Cost**, whole STEP import (parse + read + build), instructions:u, one core, best of 3, release
+  probe, one host, main b8c2f389 -> branch: 26809 30.80G -> 28.96G (-6.0%; pin full 16.45G:
+  1.87x -> 1.76x; (1) alone 29.85G); the refusing extracts 25538 26.31G -> 24.40G, 26140
+  1.317G -> 1.253G, 26145 1.622G -> 1.543G.
+- **What is left** on 26809 (frame-pointer profile after (1)): the gap passes 64% (analytic
+  `ToSurface` 31%, of which `Source::loc`'s curve jets 26%; `CurveToNurbs` 29%), `spline_pcurve`
+  16%, `volume_sign` 14%. The curve jet over an interval is the common leaf.
+- Tests: scx-surface `gap::tests::the_one_read_centred_jet_is_the_two_read_one_bit_for_bit`
+  (polynomial and rational cubic; pieces inside a span, across a knot, at a point); scx-nurbs
+  `eval_over::tests::a_pieces_jet_moves_each_point_once_with_the_same_bits` (random polynomial
+  curves of degrees 1-5 and 9, intervals and points, orders 0-3, against the order-at-a-time
+  sums). No tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (fewer
+  operations, same arithmetic). solidcore bugs: none. pin-shape: none.
 ## coil-check-cost-1 slice 1 as built (12-06, PF2661)
 
 SolidCraft's coil (a circle of radius 1.5 at radius 20, 202 turns at pitch 8) took 13.7 s in
