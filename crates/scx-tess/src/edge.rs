@@ -56,6 +56,7 @@ use scx_num::vector3d::{Point3, sqrt};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{CurveKind, Surface, SurfaceKind};
 
+use crate::curved::Rules;
 use crate::error::{GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{self, Grid, Grids};
 use crate::ids::{edge_index, face_index};
@@ -185,6 +186,20 @@ pub(crate) fn sample_edge_for(
                     len
                 };
                 face_len = face_len.min(along.max(len));
+                // A display mesh: the pin's size of the face (`mesher::size::face_size`), so
+                // the edge takes the smaller of its two faces' (the pin's `edge_h`) and the
+                // face's lattice meets its edges at about its own spacing.
+                if let Some(cap) = grids
+                    .map(Grids::most)
+                    .filter(|m| m.is_finite())
+                    .and_then(|most| Rules::of(u.face().surface(), spec).map(|r| r.with_most(most)))
+                    .and_then(|r| {
+                        let (lo, hi) = crate::curved::v_range(u.face());
+                        r.display_cap([lo, hi])
+                    })
+                {
+                    face_len = face_len.min(cap);
+                }
             }
             Err(kind) => {
                 // A NURBS face: its segments short enough in its scaled `uv` for a triangle

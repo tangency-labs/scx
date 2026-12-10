@@ -11,9 +11,9 @@ use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_step::pmi::counts::{self, Count};
 use scx_step::pmi::elements;
 use scx_step::pmi::{
-    Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi,
-    Qualifier, Read, Record, Size, Skip, Skipped, Standard, Tolerance, ToleranceKind, Zone,
-    on_bodies, read as read_pmi,
+    Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Location, Material, Measured,
+    On, Pmi, Qualifier, Read, Record, Size, Skip, Skipped, Standard, Tolerance, ToleranceKind,
+    Zone, on_bodies, read as read_pmi,
 };
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
@@ -98,6 +98,7 @@ fn tol(
         material,
         datums,
         items,
+        lower: Vec::new(),
     }
 }
 
@@ -183,6 +184,7 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
             ),
             dim(
                 Measured::Distance {
+                    location: Location::Linear,
                     from: vec![face(1, 0.0)],
                     to: vec![face(1, 30.0)],
                 },
@@ -196,6 +198,7 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
             ),
             dim(
                 Measured::Distance {
+                    location: Location::Linear,
                     from: vec![on(0, Item::Edge(top))],
                     to: vec![face(2, 0.0)],
                 },
@@ -206,6 +209,7 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
             ),
             dim(
                 Measured::Distance {
+                    location: Location::Linear,
                     from: vec![on(0, Item::Vertex(corner))],
                     to: vec![on(2, Item::Centre(side(1)))],
                 },
@@ -836,6 +840,7 @@ fn plane_dimensions_are_written_on_their_faces_edges_and_vertices() {
             ),
             dim(
                 Measured::Distance {
+                    location: Location::Linear,
                     from: vec![on(0, Item::Edge(left))],
                     to: vec![on(0, Item::Edge(right))],
                 },
@@ -846,6 +851,7 @@ fn plane_dimensions_are_written_on_their_faces_edges_and_vertices() {
             ),
             dim(
                 Measured::Distance {
+                    location: Location::Linear,
                     from: vec![on(0, Item::Vertex(low))],
                     to: vec![on(0, Item::Vertex(high))],
                 },
@@ -973,6 +979,7 @@ fn a_distance_from_a_holes_centre_ends_on_its_derived_centre() {
     let pmi = Pmi {
         dimensions: vec![dim(
             Measured::Distance {
+                location: Location::Linear,
                 from: vec![on(0, Item::Centre(cylinders(&b)[0].1))],
                 to: vec![on(0, Item::Face(plane(&b, 0, 0.0)))],
             },
@@ -1267,7 +1274,7 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
         ),
         (
             Box::new(|p| {
-                if let Measured::Distance { from, to } = &mut p.dimensions[4].measured {
+                if let Measured::Distance { from, to, .. } = &mut p.dimensions[4].measured {
                     to.push(from[0]);
                 }
             }),
@@ -1437,7 +1444,7 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
                 .map(|p| match c {
                     Class::Datum => p.pmi.datums.len(),
                     Class::Dimension => p.pmi.dimensions.len(),
-                    Class::Tolerance => p.pmi.tolerances.len(),
+                    Class::Tolerance => p.pmi.tolerances.iter().map(|t| t.frames().len()).sum(),
                 })
                 .sum();
             let skipped = got
@@ -1999,15 +2006,33 @@ fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
         report.push((name, stated.len(), found));
     }
     assert_eq!(report.len(), 16);
-    // stc_06 states nothing the reader's records are not but its 4 composite tolerances,
-    // which are not read as such; ctc_03's every figure is read or skipped with a cause.
+    // stc_06 states nothing the reader's records are not (its 4 composite tolerances are the
+    // 4 relationships read); ctc_03's every figure is read or skipped with a cause.
     let of = |short: &str| report.iter().find(|r| r.0.contains(short)).unwrap();
     let only = |m: &[counts::Mismatch]| {
         m.iter()
             .map(|m| (m.count, m.stated, m.read))
             .collect::<Vec<_>>()
     };
-    assert_eq!(only(&of("stc_06").2), [(Count::CompositeTolerances, 4, 0)]);
+    assert_eq!(only(&of("stc_06").2), []);
+    // The files that state composite tolerances agree with the relationships read, but stc_07,
+    // whose figure is short the 2 relationships of frames it skips (a centre of two faces).
+    for short in ["ctc_04", "ftc_06", "ftc_07", "stc_06", "stc_08"] {
+        assert!(
+            of(short)
+                .2
+                .iter()
+                .all(|m| m.count != Count::CompositeTolerances),
+            "{short}"
+        );
+    }
+    let stc_07: Vec<_> = of("stc_07")
+        .2
+        .iter()
+        .filter(|m| m.count == Count::CompositeTolerances)
+        .collect();
+    assert_eq!(stc_07.len(), 1);
+    assert!(stc_07[0].accounted());
     assert!(of("ctc_03").2.iter().all(counts::Mismatch::accounted));
     // Six of the 16 files state no PMI count at all.
     assert_eq!(report.iter().filter(|r| r.1 == 0).count(), 6);
@@ -2204,5 +2229,536 @@ END-ISO-10303-21;
             (Record::Tolerance(1), FileItem::Geometry(12)),
             (Record::Tolerance(2), FileItem::Geometry(18)),
         ]
+    );
+}
+
+/// Every `dimensional_location` name of RP 4.1 Tables 1 and 2 is a [`Location`]: each is
+/// written as given between two faces and read back; a name outside the tables skips with it.
+#[test]
+fn every_location_name_of_the_tables_writes_and_reads_back() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let (from, to) = (
+        on(0, Item::Face(plane(&b, 0, 0.0))),
+        on(0, Item::Face(plane(&b, 0, 40.0))),
+    );
+    let locations = [
+        (Location::Linear, "linear distance"),
+        (Location::Curved, "curved distance"),
+        (Location::CentreOuter, "linear distance centre outer"),
+        (Location::CentreInner, "linear distance centre inner"),
+        (Location::OuterCentre, "linear distance outer centre"),
+        (Location::OuterOuter, "linear distance outer outer"),
+        (Location::OuterInner, "linear distance outer inner"),
+        (Location::InnerCentre, "linear distance inner centre"),
+        (Location::InnerOuter, "linear distance inner outer"),
+        (Location::InnerInner, "linear distance inner inner"),
+        (Location::Centre, "linear distance centre"),
+        (Location::Inner, "linear distance inner"),
+        (Location::Outer, "linear distance outer"),
+    ];
+    let pmi = Pmi {
+        dimensions: locations
+            .iter()
+            .map(|&(location, _)| {
+                let measured = Measured::Distance {
+                    location,
+                    from: vec![from],
+                    to: vec![to],
+                };
+                dim(measured, 40.0, None, None, None)
+            })
+            .collect(),
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+    let written: Vec<String> = named(&w.exchange, "DIMENSIONAL_LOCATION")
+        .iter()
+        .map(|(_, e)| e.params()[0].as_str().unwrap().to_owned())
+        .collect();
+    let names: Vec<&str> = locations.iter().map(|l| l.1).collect();
+    assert_eq!(written, names);
+    for (location, name) in locations {
+        assert_eq!(location.name(), name);
+    }
+    assert_eq!(Location::default(), Location::Linear);
+    let got = read_pmi(&w.exchange);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    let text = w.text.replacen("'curved distance'", "'path distance'", 1);
+    assert_ne!(text, w.text);
+    let got = read_pmi(&parse(&text).unwrap().exchange);
+    assert_eq!(got.skipped.len(), 1);
+    assert_eq!(
+        got.skipped[0].why,
+        Skip::LocationName("path distance".into())
+    );
+    assert_eq!(got.parts[0].pmi.dimensions.len(), locations.len() - 1);
+}
+
+/// A composite position tolerance of three frames (RP 4.1 §6.9.9): each frame is a geometric
+/// tolerance of its own with its own value and datums, related to the frame above by a
+/// `composite` relationship; the frames count as geometric tolerances and the relationships as
+/// composite ones; the chain reads back as written, and the part's counts check clean.
+#[test]
+fn a_composite_tolerance_is_frames_related_by_composite_relationships() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
+    let datum = |letters: &str, item| Datum {
+        letters: letters.into(),
+        items: vec![item],
+    };
+    let frame = |name: &str, value: f64, datums: Vec<Compartment>, lower: Vec<Tolerance<On>>| {
+        let mut t = tol(
+            ToleranceKind::SurfaceProfile,
+            name,
+            value,
+            Zone::Width,
+            None,
+            datums,
+            vec![face(1, 0.0)],
+        );
+        t.lower = lower;
+        t
+    };
+    let bottom = frame("F3", 0.05, vec![to("A", None)], vec![]);
+    let middle = frame("F2", 0.1, vec![to("A", None), to("B", None)], vec![bottom]);
+    let top = frame(
+        "F1",
+        0.2,
+        vec![to("A", None), to("B", None), to("C", None)],
+        vec![middle],
+    );
+    let alone = tol(
+        ToleranceKind::Flatness,
+        "F4",
+        0.3,
+        Zone::Width,
+        None,
+        vec![],
+        vec![face(1, 30.0)],
+    );
+    let pmi = Pmi {
+        datums: vec![
+            datum("A", face(2, 0.0)),
+            datum("B", face(0, 0.0)),
+            datum("C", face(1, 0.0)),
+        ],
+        tolerances: vec![top, alone],
+        ..Pmi::default()
+    };
+    let part = Part {
+        name: "Part",
+        bodies: vec![Body::new("Body", &b)],
+        children: Vec::new(),
+        pmi: pmi.clone(),
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    let ex = &w.exchange;
+    // The file: four geometric tolerances, two relationships, the middle frame both related
+    // to the top and relating the bottom, each relationship upper to lower.
+    let tolerances = named(ex, "SURFACE_PROFILE_TOLERANCE");
+    assert_eq!(tolerances.len(), 3);
+    let name_of = |id: u64| {
+        let e = get(ex, id);
+        e.record("GEOMETRIC_TOLERANCE")
+            .unwrap_or_else(|| e.params())[0]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let links: Vec<(String, String)> = named(ex, "GEOMETRIC_TOLERANCE_RELATIONSHIP")
+        .iter()
+        .map(|(_, e)| {
+            assert_eq!(e.params()[0].as_str(), Some("composite"));
+            (name_of(rid(&e.params()[2])), name_of(rid(&e.params()[3])))
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [("F1".into(), "F2".into()), ("F2".into(), "F3".into())]
+    );
+    let got = read_pmi(ex);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    assert_eq!(got.parts[0].pmi.tolerances[0].lower[0].lower[0].name, "F3");
+    // The counts: every frame is a tolerance, every link a composite one, and each frame has
+    // its own validation property stating its own datum references.
+    let figures: Vec<(Count, u64)> = pmi.counts().to_vec();
+    assert!(figures.contains(&(Count::Tolerances, 4)));
+    assert!(figures.contains(&(Count::CompositeTolerances, 2)));
+    let stated = counts::stated(ex);
+    for (count, n) in figures {
+        let s = stated.iter().find(|s| s.count == count).unwrap();
+        assert_eq!(s.value, n, "{count:?}");
+    }
+    assert_eq!(counts::check(ex, &got), []);
+    let references: Vec<String> = elements::stated(ex)
+        .iter()
+        .filter_map(|e| e.datum_references.clone())
+        .collect();
+    assert_eq!(references.len(), 4);
+    for want in ["A,B,C", "A,B", "A", "none"] {
+        assert!(
+            references.iter().any(|r| r == want),
+            "{want} {references:?}"
+        );
+    }
+}
+
+/// A composite tolerance the reader cannot take as frames below frames is listed, never lost:
+/// a relationship that is not `composite`, a cycle of frames, a frame below two frames, and a
+/// frame that is itself skipped (its relationship and the frames below it go with it). What is
+/// read is the rest, and each entity is read or skipped once.
+#[test]
+fn composite_relationships_that_do_not_chain_are_skipped_with_their_frames() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let face = on(0, Item::Face(plane(&b, 1, 0.0)));
+    let frame = |name: &str, lower: Vec<Tolerance<On>>| {
+        let mut t = tol(
+            ToleranceKind::SurfaceProfile,
+            name,
+            0.1,
+            Zone::Width,
+            None,
+            vec![],
+            vec![face],
+        );
+        t.lower = lower;
+        t
+    };
+    let chain = frame("T1", vec![frame("T2", vec![frame("T3", vec![])])]);
+    let pmi = Pmi {
+        tolerances: vec![chain],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let id_of = |name: &str| {
+        named(&w.exchange, "SURFACE_PROFILE_TOLERANCE")
+            .into_iter()
+            .find(|(_, e)| e.params()[0].as_str() == Some(name))
+            .unwrap()
+            .0
+    };
+    let (t1, t2, t3) = (id_of("T1"), id_of("T2"), id_of("T3"));
+    let rels: Vec<u64> = named(&w.exchange, "GEOMETRIC_TOLERANCE_RELATIONSHIP")
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    let [r1, r2] = rels[..] else { panic!() };
+    // `text` with relationship `rel` rewritten as `name`, `upper` over `lower`.
+    let rewrite = |text: &str, rel: u64, name: &str, upper: u64, lower: u64| {
+        let start = format!("#{rel}=GEOMETRIC_TOLERANCE_RELATIONSHIP(");
+        let at = text.find(&start).unwrap();
+        let end = at + text[at..].find(';').unwrap() + 1;
+        let new = format!("{start}'{name}','',#{upper},#{lower});");
+        format!("{}{new}{}", &text[..at], &text[end..])
+    };
+    let read = |text: &str| {
+        let ex = parse(text).unwrap().exchange;
+        let got = read_pmi(&ex);
+        let mut skipped: Vec<(u64, Skip)> = got
+            .skipped
+            .iter()
+            .map(|s| (s.entity, s.why.clone()))
+            .collect();
+        skipped.sort_by_key(|s| s.0);
+        let tops = got
+            .parts
+            .iter()
+            .map(|p| p.pmi.tolerances.len())
+            .sum::<usize>();
+        let frames: usize = got
+            .parts
+            .iter()
+            .flat_map(|p| &p.pmi.tolerances)
+            .map(|t| t.frames().len())
+            .sum();
+        (skipped, frames, tops)
+    };
+    let why = Skip::ToleranceRelationship;
+
+    // The second link is a `precedence`: not composite, so listed; T3 stands alone.
+    let (skipped, frames, tops) = read(&rewrite(&w.text, r2, "precedence", t2, t3));
+    assert_eq!(skipped, [(r2, why.clone())]);
+    assert_eq!((frames, tops), (3, 2));
+
+    // T2 and T3 are below each other: no chain from a top leads to them, so each frame and
+    // each link is listed once, none read; T1 keeps no frame below.
+    let cycle = rewrite(
+        &rewrite(&w.text, r1, "composite", t2, t3),
+        r2,
+        "composite",
+        t3,
+        t2,
+    );
+    let (skipped, frames, tops) = read(&cycle);
+    let mut want = vec![
+        (t2, why.clone()),
+        (t3, why.clone()),
+        (r1, why.clone()),
+        (r2, why.clone()),
+    ];
+    want.sort_by_key(|s| s.0);
+    assert_eq!(skipped, want);
+    assert_eq!((frames, tops), (1, 1));
+
+    // T2 is below T1 and below T3: it is read below the first in file order, the second link
+    // is listed.
+    let (skipped, frames, tops) = read(&rewrite(&w.text, r2, "composite", t3, t2));
+    assert_eq!(skipped, [(r2, why.clone())]);
+    assert_eq!((frames, tops), (3, 2));
+
+    // T3 is below T2 and, by a third link, below T1: read below T2, the third link listed.
+    let third = r2 + 100_000;
+    let two = w.text.replacen(
+        &format!("#{r2}=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#{t2},#{t3});"),
+        &format!(
+            "#{r2}=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#{t2},#{t3});\n#{third}=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#{t1},#{t3});"
+        ),
+        1,
+    );
+    assert_ne!(two, w.text);
+    let (skipped, frames, tops) = read(&two);
+    assert_eq!(skipped, [(third, why.clone())]);
+    assert_eq!((frames, tops), (3, 1));
+
+    // T3's item is not a face: T3 is skipped for it, with the link above it; T2 is still read.
+    let usage = named(&w.exchange, "GEOMETRIC_ITEM_SPECIFIC_USAGE")
+        .into_iter()
+        .find(|(_, e)| e.params()[2].as_ref_id() == Some(rid(&get(&w.exchange, t3).params()[3])))
+        .unwrap();
+    let item = rid(&usage.1.params()[4]);
+    let shape = named(&w.exchange, "PRODUCT_DEFINITION_SHAPE")[0].0;
+    let line = format!("#{}=", usage.0);
+    let at = w.text.find(&line).unwrap();
+    let end = at + w.text[at..].find(';').unwrap();
+    let broken = format!(
+        "{}{}{}",
+        &w.text[..at],
+        w.text[at..end].replace(&format!(",#{item})"), &format!(",#{shape})")),
+        &w.text[end..]
+    );
+    assert_ne!(broken, w.text);
+    let (skipped, frames, tops) = read(&broken);
+    assert_eq!(
+        skipped,
+        [
+            (r2.min(t3), skipped[0].1.clone()),
+            (r2.max(t3), skipped[1].1.clone())
+        ]
+    );
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.0 == t3 && s.1 == Skip::NotAnItem { entity: shape })
+    );
+    assert!(skipped.iter().any(|s| s.0 == r2));
+    assert_eq!((frames, tops), (2, 1));
+}
+
+/// An element whose affected area or length the integrator cannot state within the accuracy
+/// asked is left out and listed (`Omitted::Affected`, the record's other figures written, RP 4.1
+/// §10.1.2). At an accuracy no estimate can meet (1e-30, below the rounding bound of any
+/// integral) every face-and-edge figure is left out, each record listed once, while a figure that
+/// needs no integral (a tolerance's datum references) and the part's counts stay written.
+#[test]
+fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_stay() {
+    let (bodies, pmi) = every_kind();
+    let part = Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        children: Vec::new(),
+        pmi: pmi.clone(),
+    };
+    // `WriteOptions` is non-exhaustive: set the field on a default.
+    #[allow(clippy::field_reassign_with_default)]
+    let opts = {
+        let mut o = WriteOptions::default();
+        o.validation = Some(RelAccuracy::new(1e-30).unwrap());
+        o
+    };
+    let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+    let affected: Vec<(Record, Option<scx_mass::MassError>)> = w
+        .omitted
+        .iter()
+        .filter_map(|(part, o)| match o {
+            scx_step::write::Omitted::Affected { record, error } => {
+                assert_eq!(*part, 0);
+                Some((*record, *error))
+            }
+            _ => None,
+        })
+        .collect();
+    // Every record that names a face or an edge is listed for an estimate past the accuracy
+    // (no refusal: the integrator answered).
+    assert!(affected.iter().all(|a| a.1.is_none()), "{affected:?}");
+    let mut records: Vec<Record> = affected.iter().map(|a| a.0).collect();
+    // A record is listed once per element it states: a size that is also a datum feature has
+    // two (the size and its datum), no other record has more than one.
+    let n = records.len();
+    records.dedup();
+    assert_eq!(n - records.len(), 1, "{affected:?}");
+    let doubled = pmi
+        .dimensions
+        .iter()
+        .position(|d| d.datum.is_some())
+        .unwrap();
+    assert_eq!(
+        affected
+            .iter()
+            .filter(|a| a.0 == Record::Dimension(doubled))
+            .count(),
+        2
+    );
+    assert!(records.contains(&Record::Tolerance(0)));
+    assert!(records.contains(&Record::Datum(0)));
+    // No area or length is written; the datum references of each tolerance are; the counts too.
+    let figures = elements::stated(&w.exchange);
+    assert!(
+        figures
+            .iter()
+            .all(|f| f.area.is_none() && f.length.is_none())
+    );
+    let references = figures
+        .iter()
+        .filter(|f| f.datum_references.is_some())
+        .count();
+    assert_eq!(references, pmi.tolerances.len());
+    assert_eq!(
+        counts::stated(&w.exchange).len(),
+        Count::WRITTEN.len(),
+        "the part's counts are written"
+    );
+}
+
+/// An assembly of two parts states its counts per part: the check reads each part's figures
+/// against the records read of that part, and a figure one part states wrongly is found on
+/// that part only. A file that names the datums' count `number of datum features` (older
+/// files, NIST ctc_01) is checked against the same figure.
+#[test]
+fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
+    let datum = |letters: &str, item| Datum {
+        letters: letters.into(),
+        items: vec![item],
+    };
+    let one_part = |name, pmi| Part {
+        name,
+        bodies: vec![Body::new("Body", &b)],
+        children: Vec::new(),
+        pmi,
+    };
+    // Part 1: one datum and one flatness; part 2: two datums, a size and no tolerance.
+    let first = Pmi {
+        datums: vec![datum("A", face(2, 0.0))],
+        tolerances: vec![tol(
+            ToleranceKind::Flatness,
+            "F1",
+            0.1,
+            Zone::Width,
+            None,
+            vec![],
+            vec![face(2, 10.0)],
+        )],
+        ..Pmi::default()
+    };
+    let second = Pmi {
+        datums: vec![datum("A", face(2, 0.0)), datum("B", face(0, 0.0))],
+        dimensions: vec![dim(
+            Measured::Size {
+                size: Size::Thickness,
+                items: vec![face(2, 10.0)],
+            },
+            10.0,
+            None,
+            None,
+            None,
+        )],
+        ..Pmi::default()
+    };
+    let root = Part {
+        name: "Root",
+        bodies: vec![],
+        children: (1..=2)
+            .map(|part| Child {
+                part,
+                placement: at([50.0 * part as f64, 0.0, 0.0]),
+                name: "",
+            })
+            .collect(),
+        pmi: Pmi::default(),
+    };
+    let parts = [root, one_part("One", first), one_part("Two", second)];
+    let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
+    let ex = &w.exchange;
+    let got = read_pmi(ex);
+    assert_eq!(got.parts.len(), 2);
+    assert_ne!(got.parts[0].shape, got.parts[1].shape);
+    let stated = counts::stated(ex);
+    assert_eq!(stated.len(), 2 * Count::WRITTEN.len());
+    let of = |shape: u64, count: Count| {
+        stated
+            .iter()
+            .find(|s| s.shape == shape && s.count == count)
+            .unwrap()
+            .value
+    };
+    let [p1, p2] = [got.parts[0].shape, got.parts[1].shape];
+    assert_eq!((of(p1, Count::Datums), of(p2, Count::Datums)), (1, 2));
+    assert_eq!(
+        (of(p1, Count::Tolerances), of(p2, Count::Tolerances)),
+        (1, 0)
+    );
+    assert_eq!((of(p1, Count::Sizes), of(p2, Count::Sizes)), (0, 1));
+    assert_eq!(counts::check(ex, &got), []);
+
+    // Part 2 states three datums: only part 2 is found, the other part's figure is its own.
+    let two_datums = format!("'number of datums',{}.)", 2);
+    let text = w.text.replacen(&two_datums, "'number of datums',3.)", 1);
+    assert_ne!(text, w.text);
+    let ex2 = parse(&text).unwrap().exchange;
+    let got2 = read_pmi(&ex2);
+    let found = counts::check(&ex2, &got2);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (
+            found[0].shape,
+            found[0].count,
+            found[0].stated,
+            found[0].read
+        ),
+        (p2, Count::Datums, 3, 2)
+    );
+
+    // The older name of the datums' figure is read as the datums' and checked as such.
+    let text = w
+        .text
+        .replace("'number of datums'", "'number of datum features'");
+    let ex3 = parse(&text).unwrap().exchange;
+    let stated = counts::stated(&ex3);
+    assert_eq!(
+        stated
+            .iter()
+            .filter(|s| s.count == Count::DatumFeatures)
+            .map(|s| (s.shape, s.value))
+            .collect::<Vec<_>>(),
+        [(p1, 1), (p2, 2)]
+    );
+    assert!(stated.iter().all(|s| s.count != Count::Datums));
+    assert_eq!(counts::check(&ex3, &read_pmi(&ex3)), []);
+    let text = text.replacen(
+        "'number of datum features',2.)",
+        "'number of datum features',5.)",
+        1,
+    );
+    let ex4 = parse(&text).unwrap().exchange;
+    let found = counts::check(&ex4, &read_pmi(&ex4));
+    assert_eq!(
+        found
+            .iter()
+            .map(|m| (m.shape, m.count, m.stated, m.read))
+            .collect::<Vec<_>>(),
+        [(p2, Count::DatumFeatures, 5, 2)]
     );
 }

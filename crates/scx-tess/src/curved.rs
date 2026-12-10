@@ -210,7 +210,19 @@ impl Rules {
     /// (its normal turning `1 / (rho slant)` per mm there, an apex none). Spaces the lattice
     /// only; triangles are held to the edge length alone ([`Rules::bound`]).
     fn spacing(&self, ys: [f64; 2]) -> Option<f64> {
-        let cap = self.most.is_finite().then(|| {
+        let cap = self.display_cap(ys);
+        match (self.edge, cap) {
+            (Some(e), Some(c)) => Some(e.min(c)),
+            (e, c) => e.or(c),
+        }
+    }
+
+    /// For a display mesh, the pin's size of a face over `v` in `ys` (its sharpest bend's
+    /// [`crate::sampled::cap_at`], as [`Rules::spacing`] reads it); `None` for the proved
+    /// mesh. Also the longest segment of the face's edges (the pin's `edge_h`, the smaller
+    /// size of an edge's two faces): [`crate::edge`].
+    pub(crate) fn display_cap(&self, ys: [f64; 2]) -> Option<f64> {
+        self.most.is_finite().then(|| {
             let k = match self.kind {
                 Kind::Ruled { r0, slope, slant } => {
                     let [a, b] = ys.map(|y| r0 + slope * y);
@@ -224,11 +236,7 @@ impl Rules {
                 Kind::Round { rho, .. } => 1.0 / rho,
             };
             crate::sampled::cap_at(k, self.chord, |r| self.angle_at(r), self.most)
-        });
-        match (self.edge, cap) {
-            (Some(e), Some(c)) => Some(e.min(c)),
-            (e, c) => e.or(c),
-        }
+        })
     }
 
     /// The angle step `dphi` of the row at `y` over `phi0..phi1` (called with a size field
@@ -1523,6 +1531,20 @@ pub(crate) struct Lines<'m> {
     pub(crate) params: &'m [Vec<f64>],
 }
 
+/// The `v` range of `face`'s pcurves' ends: where its circumference radii are read.
+pub(crate) fn v_range(face: Face<'_>) -> (f64, f64) {
+    let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+    for u in face.uses() {
+        if let UseGeom::Pcurve { curve, interval } = u.geom() {
+            for t in [interval.min(), interval.max()] {
+                let y = curve.point(t).y;
+                range = (range.0.min(y), range.1.max(y));
+            }
+        }
+    }
+    range
+}
+
 /// Triangulates the curved `face` onto `mesh` under `rules`.
 pub(crate) fn curved_face(
     mesh: &mut Mesh,
@@ -1543,16 +1565,7 @@ pub(crate) fn curved_face(
 
     // The face's widest circumference radius, from its pcurves' `v` range, for the pole
     // step: read from the loops' sample points before the poles are cut.
-    let mut v_range = (f64::INFINITY, f64::NEG_INFINITY);
-    for u in face.uses() {
-        if let UseGeom::Pcurve { curve, interval } = u.geom() {
-            for t in [interval.min(), interval.max()] {
-                let y = curve.point(t).y;
-                v_range = (v_range.0.min(y), v_range.1.max(y));
-            }
-        }
-    }
-    let rho_max = widest(rules, v_range);
+    let rho_max = widest(rules, v_range(face));
     let pole_step = rules.pole_step(rho_max);
     let pole_steps =
         |a: Point2, b: Point2| (rules.u.angle(b.x) - rules.u.angle(a.x)).abs() / pole_step;
@@ -3177,17 +3190,62 @@ fn lattice(
             if !(n.is_finite() && n >= 2.0) {
                 return;
             }
-            let step = (hi.y - lo.y) / n;
             let rho_max = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
-            let mut k = 1.0;
-            while k < n {
-                let v = lo.y + k * step;
+            let dphi_at = |v: f64| {
                 let rho = (r0 + slope * v).abs();
-                let dphi = rules
+                rules
                     .ruled_step(rho_max)
-                    .min(SIDE * e / rho.max(f64::MIN_POSITIVE));
-                rows.push((v, step, wide(dphi, step)));
-                k += 1.0;
+                    .min(SIDE * e / rho.max(f64::MIN_POSITIVE))
+            };
+            // Rows from `a` to `b` (neither one), evenly, at most `gap` apart; the step.
+            let even = |a: f64, b: f64, gap: f64, rows: &mut Vec<(f64, f64, f64)>| {
+                let n = ((b - a) / gap).ceil().max(1.0);
+                let step = (b - a) / n;
+                let mut k = 1.0;
+                while k < n {
+                    let v = a + k * step;
+                    rows.push((v, step, wide(dphi_at(v), step)));
+                    k += 1.0;
+                }
+                step
+            };
+            // A display mesh: a row through each boundary node on the rulings at the box's
+            // sides in `u` (its edges sampled at the face's size, [`Rules::display_cap`]), and
+            // between them only as many as the face's size asks: the pin's grid on its
+            // boundary's own lines (`mesher::grid::aligned_lines`). A node between two rows
+            // is joined across to the farther row's points by triangles over two steps in
+            // `u`, past the chord the edges reached, and the rounds refine them by the
+            // thousand (PF2633: 3077 triangles on a quarter cylinder that takes 164 so). Where
+            // the two sides' nodes differ, as a run mended onto one of them leaves them, the
+            // rows are both sides' nodes.
+            let nodes = if rules.most.is_finite() {
+                ruling_nodes(s, lo, hi)
+            } else {
+                Vec::new()
+            };
+            if nodes.is_empty() {
+                even(lo.y, hi.y, dv, &mut rows);
+            } else {
+                let mut from = lo.y;
+                for v in nodes.into_iter().chain(core::iter::once(hi.y)) {
+                    let step = even(from, v, e / slant, &mut rows);
+                    if v < hi.y {
+                        rows.push((v, step, 0.0));
+                    }
+                    from = v;
+                }
+                // perf: PF2633, the notched block's display mesh takes 58.0M instructions (34.0M
+                // before, the pin 28.4M) for its capped edges and the rows through both rails'
+                // nodes; the full round's 10.4M (16.1M before).
+                // Each row's step in `u` by the wider of its gaps to the rows either side:
+                // two nodes close together, one from each side, would else crowd their
+                // rows with points `WIDE` of the narrow gap apart.
+                let gaps: Vec<f64> = rows.iter().map(|r| r.1).collect();
+                let last = hi.y - rows.last().map_or(lo.y, |r| r.0);
+                for (i, row) in rows.iter_mut().enumerate() {
+                    let next = gaps.get(i + 1).copied().unwrap_or(last);
+                    row.2 = wide(dphi_at(row.0), row.1.max(next));
+                }
             }
         }
         Kind::Round {
@@ -3231,6 +3289,21 @@ fn lattice(
         }
     }
     place(rules, surface, &rows, phi0, phi1, du_per_rad, s);
+}
+
+/// The `v` of each boundary node of `s` on the box's sides in `u` (`u` exactly `lo.x` or
+/// `hi.x`: a ruling's pcurve is constant there) strictly inside the box in `v` (by a billionth
+/// of its height), ascending, each once.
+fn ruling_nodes(s: &Points, lo: Point2, hi: Point2) -> Vec<f64> {
+    let eps = (hi.y - lo.y) * 1e-9;
+    let mut out: Vec<f64> =
+        s.uv.iter()
+            .filter(|p| (p.x == lo.x || p.x == hi.x) && lo.y + eps < p.y && p.y < hi.y - eps)
+            .map(|p| p.y)
+            .collect();
+    out.sort_unstable_by(f64::total_cmp);
+    out.dedup_by(|a, b| (*a - *b).abs() <= eps);
+    out
 }
 
 /// The angle step in `u` of a sphere's or torus's lattice row at `psi`: `side` over its
