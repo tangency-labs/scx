@@ -77376,6 +77376,39 @@ dropped (slice 2 redoes them).
   none. slow-downs: none (one pass over the body's edges per body; #26935 6 s to 0.19 s).
   solidcore bugs: none. pin-shape: none.
 
+## weld-tab-slot-2 as built (12-10, PF2715, area-weld-tab-slot-2): a corner ball at a revolution's apex
+No pin function ported: scx's own corner proof (scx-check `cross::corner`). SolidCraft's weld tab-slot cap round
+(`weld_tab_slot::tests::the_cap_round_a_thin_tab_lies_over_its_clearance`) unioned with the slot's side round was
+refused (`SsiPair`, `Unresolved` beside the cap's apex), and its twin's Full check left the pair undecided.
+- Cause: the cap's corner face is a procedural revolution whose generator meets its axis at a vertex `V` on the
+  side's plane. Its chart is singular there (`S_u = 0`, no normal) and it has no net side collapsed to `V`, so no
+  pole factor: `at_vertex` read no plane and the ball at `V` stayed open. The tube's end run there is dropped
+  (PF2297), so the tangent contact beside `V` was left to the intersector, which refused it.
+- Fix, three parts:
+  - `corner::half_space` (new): where either face is procedural with no normal at its foot, the ball is proved by
+    opposite half-spaces about the plane of an edge both faces share at `V` (`plane_of`, within the allowance).
+    The other face is proved on one side (cells past the ball or `d <= eps`). The singular face is proved on the
+    other side (`d > eps`) or within a certified run of its own boundary in uv, read as an exit along a
+    parameter to the uv box's side: the region is bounded, there is no seam, and only `V` is collapsed. The bound
+    is that run plus the boundary edges' accuracies. Every enclosure reads the face as the intersector asks it
+    (the net, widened by its bound). `eps` is a quarter of the room and the exit at most half, so the bound stays
+    at half the room inside the allowance.
+  - `corner::hole` sizes its square from the face's speeds read as asked (the net for a procedural face). The
+    definition's partials had no enclosure, so a revolution's hole was never found. This is sizing only: every
+    box is still proved in the ball by its own image.
+  - `cross::pair` takes each face's hole out on its own. The recorded side's short arc edge at `V` lies wholly in
+    the ball, so its passage, and with it its hole, is not read. Before, a missing hole on one face dropped both.
+- Not taken: weld-tab-slot-1's "asks cut to their reach" (WIP ca147a5aff). Both cases decide without it, so it
+  does not pay on its own for this row.
+- Tests: `scx-make` `weld_cap_round` (the twin, un-ignored) and `scx-boolean` `weld_tab_slot` (the recorded
+  operands, `data/weld_tab_slot/`): the union builds and its Full check is Solid with nothing undecided. Both fail
+  without the fix. `half_space` unit tests cover the exit, the height and the cell cap. None removed.
+- Cost (instructions:u, one core, test profile, whole test): the twin went from 1.93G (refused) to 2.62G (decided).
+  The recorded case went from 3.07G (refused in the boolean, before any check) to 4.52G (built and checked). The
+  half-space cells are 1 for the plane and about 350 for the cap, per ball; this runs only at a vertex where a
+  face is singular, which was left open before. Declared with `// perf:` in `corner::local` and `cross::pair`.
+- retries: none. slow-downs: the cells above, and `corner::spent` for one face where only its hole is found
+  (declared). sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2721 as built (12-06, offset-face-1): a cylinder face whose seam steps round a parallel offsets
 No pin function ported: a fix in scx's own replace (`scx-local` `replace.rs`). SolidCraft's `solid.offset_face`
 of a bore by -1 (`remove_history_again_and_again_reopens_the_same_body_every_time`) refused

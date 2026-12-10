@@ -166,6 +166,17 @@
 //! `jet1_over` encloses each knot piece's one-sided partials, so cells across a knot of full
 //! multiplicity are read soundly.
 //!
+//! **A singular foot** (row `PF2715`: SolidCraft's weld tab-slot cap round). A procedural
+//! revolution whose generator meets its axis at `V` has `S_u = 0` there: no normal, so no
+//! plane, and no net whose side is collapsed to `V`, so no pole factor. Where either face is
+//! such a face (procedural, with no normal at its foot), the ball is proved instead by
+//! opposite half-spaces about the plane of an edge the two faces share at `V` (`half_space`
+//! module doc): the other face proved on one side of it, the singular face on the other or
+//! within a certified run of its own boundary in uv, every claim over cells of each face's
+//! uv box read as the intersector asks it (a procedural face as its net, widened by the
+//! net's bound). The ball's radius is sized as above. Where the faces share no such edge or
+//! the cells do not settle, the ball stays open as before.
+//!
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
 //! another, neither a seam nor collapsed (a collapsed edge at `V`, a sphere's pole, is part
 //! of the vertex: the pass runs from the use before it to the use after it, row `PF2297`);
@@ -265,6 +276,8 @@ use scx_ssi::general;
 use scx_surface::Surface;
 
 use super::{Bound, box_lower, line_apart};
+
+mod half_space;
 
 /// The least angle, in degrees, at which a branch leaving the vertex is taken to part from a
 /// face's rim (module doc, "The ball"): past the ball such a branch lies outside the face by
@@ -542,6 +555,13 @@ fn leaving(
             Ivl::from(0.0) - d.z,
         )
     })
+}
+
+/// Whether face `f`'s procedural surface `s` is singular at `vertex`'s foot (module doc, "A
+/// singular foot"): no normal there.
+fn singular_at(f: Face<'_>, s: &Surface, vertex: VertexId) -> bool {
+    matches!(s, Surface::Procedural(_))
+        && foot(f, vertex).is_some_and(|x| s.normal(x, [Approach::Above; 2]).is_none())
 }
 
 /// Whether face `f` (read as `s`) is a net with a side collapsed to `vertex` that is read by
@@ -1086,6 +1106,23 @@ pub(super) fn local(
     let room = allowed - gap;
     if room.is_nan() || room <= 0.0 {
         return Local::Open;
+    }
+    // A face singular at its foot (module doc, "A singular foot", row `PF2715`): no plane is
+    // read there, so the ball is proved by opposite half-spaces instead, chosen up front.
+    // perf: a normal at each face's foot per ball, and where one is singular up to
+    // `half_space::CELLS` jets a face (SolidCraft's cap: 1 and about 350), only at a vertex
+    // whose ball was left open before.
+    if let Some(k) = [(a, sa), (b, sb)]
+        .iter()
+        .position(|&(f, s)| singular_at(f, s, vertex))
+    {
+        let Some(v) = body.vertex(vertex).map(scx_brep::Vertex::point) else {
+            return Local::Open;
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
+        let r = ((claim + allowed) / rim).max(least);
+        return half_space::local([a, b], [sa, sb], k, vertex, v, gap, allowed, r);
     }
     let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex, true, true) else {
         return Local::Open;
@@ -2816,7 +2853,9 @@ pub(super) fn hole(
     if off.is_nan() || off > 0.5 * r {
         return None;
     }
-    let [su, sv] = super::band::speeds(s, uv)?;
+    // Sizing only, every box below proved in the ball by its own image enclosure: a
+    // procedural face's speeds read on its net, as its box is (row `PF2715`).
+    let [su, sv] = super::band::speeds(&super::as_asked(s).0, uv)?;
     let mut h = [0.25 * r / su, 0.25 * r / sv];
     let positive = |h: f64| h.is_finite() && h > 0.0;
     if !h.into_iter().all(positive) {
