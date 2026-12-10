@@ -78821,6 +78821,71 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
 
+## PF2676 and PF2677 as built (12-06)
+
+Two SolidCraft weld unions that scx refused and the pin built: a fusion seam's cap
+(`weld_motion_tests::a_fusion_seam_follows_its_sheets`, turned and moved) and a stake's cap
+(`weld_stake::tests::an_arc_over_a_ring_web_is_snapped_to_the_web_s_radius`).
+
+- **PF2676, cause.** The cap's cylinder (along a line) and torus (three quarters round an arc)
+  touch along the meridian at the joint: the tube closed form's "Touching" pair
+  (`scx-ssi` `general::tube`, PF1723). That form was taken only where the equalities held exactly
+  in the frames' numbers. Turned 37 degrees and moved, the radii stand `1.4e-14` apart and the
+  axis a rounding off the torus's plane. So no closed form took the pair, and the general method
+  refused the whole region (`Unresolved`, size 8.27) after about 100 s.
+- **PF2676, rule.** `Pair::of` takes a gap. Where the sum of the departures from the exact
+  equalities (radii, the axis's height off the plane, its tilt over the reach, `R - |c|`) is
+  within the gap `closed` already takes a node within of its level (`min(tol, bar^2 / 32 r)`),
+  the pair is read as touching. Each point's error is grown by `sqrt((2 r + g) g)`, the reach a
+  touch within `g` can stand from the touching curve: the same bound `closed` adds to a node
+  near a touch (`touch_reach`, shared now). `touching_loop` (scx-check's fan) keeps the exact
+  form alone (gap 0). There is no new constant.
+- **PF2677, cause.** On the coplanar bases, the first dome's base circle meets the torus base's
+  end at a merged point an ulp past `pi` on the circle. Stage 2 read the circle's span on the
+  base a period on, `[2 pi, 3 pi]`, and the point's copy, `3 pi + ulp`, fell outside the range
+  `lying` shifted cuts into. The half circle was then kept with one open end, never imprinted on
+  the torus's base, and the draft did not close (`BooleanDefect::Build`).
+- **PF2677, rule.** `lying` (`scx-boolean` `faceface`) shifts each cut one more period either
+  side. The existing `at_end` test, which proves the curve stays within reach of the span's
+  end, decides whether a copy past an end is that end, as it already did for unshifted cuts.
+- **Truth.** The seam cap's volume is `15.89382179282`, from an independent height-field
+  quadrature (adaptive Simpson; refinements agree to `3e-12`). scx gives this both here and
+  turned, and the pin gives `15.893821792820` / `...817`. The stake's is `10.13820616766035` by
+  Pappus (the section's area swept half round at radius 10, plus one whole dome). scx gives this
+  for SolidCraft's operands and for a rebuilt cap, here and turned; the pin gives
+  `10.138206167660`.
+- Tests (scx-weld `fusion_cap`): `a_fusion_cap_along_a_line_and_three_quarters_round_unites`,
+  `a_stake_cap_over_a_half_circle_unites` and `a_stake_cap_as_solidcraft_made_it_unites` (the
+  captured operands as records). Each is Full-clean at the volume to `1e-12`. No tests removed.
+- sampled: none. retries: none. slow-downs: one departure sum in `Pair::of`, and up to two more
+  shifted candidates per cut on a closed edge's span (figures in the slice report). The turned
+  seam union goes from a refusal after about 100 s to about 90 ms. solidcore bugs: none.
+  pin-shape: none.
+
+## PF2676 tube rework as built (12-06)
+
+A review of PF2676's tube part found it unsound: a cylinder/torus pair read as touching within
+its gap (`ideal` above zero in `Form::Touching`) was certified as the exact pair is, the
+meridian circle a contact and the crossing loop `ToIntersection`. The true curves of such a pair
+are two loops that avoid the nodes, so the loop's points beside the nodes claimed a crossing
+with no true intersection within their bound (26 to 34 points a case, PF2676's own pair among
+them). Volumes were right; the certificate was not.
+
+- **Rule (ruling 12-10).** `tube::Ctx::contact` certifies every branch of a pair read within its
+  gap `ToSurfaces` (within its bound of both surfaces), never `ToIntersection`. The exact pair
+  (`ideal` zero) keeps its certificates: the circle a contact, the loop and any near loop
+  crossings. The nodes are unchanged. No other rule.
+- **Test.** `scx-ssi` `cyl_torus::a_pair_touching_within_its_gap_certifies_no_crossing_it_does_not_have`
+  (from the review's probe): torus `R = 10`, `r = 2`, a cylinder along `x` with `rk = 2 +- 1e-15
+  .. 3e-13` or raised `1.5e-14`. Every knot and span middle of a `ToIntersection` branch must
+  have a true intersection within its bound, checked by an exact algebraic exclusion; every
+  `ToSurfaces` point must be within its bound of both surfaces; the near pairs have no crossing
+  branch, the exact pair three contacts and four crossings. It fails on the earlier tip (the
+  `h = 1.5e-14` case, `(0, 10, 2 + 1.5e-14)` with nothing within 5e-6). No tests removed.
+- **Builds.** `scx-weld` `fusion_cap` (PF2676's seam cap here and turned, PF2677's stake cap
+  rebuilt and as SolidCraft made it) still builds Full-clean at the closed-form volumes.
+- sampled: none. retries: none. slow-downs: none (one match arm). solidcore bugs: none.
+  pin-shape: none.
 ## PF2694 as built (12-06, area-arc-split-2-1): an arc swept in its own plane is plane strips
 
 - **What was refused.** SolidCraft's `split_face_by_a_3d_arc_halves_a_curved_sheet` sweeps
