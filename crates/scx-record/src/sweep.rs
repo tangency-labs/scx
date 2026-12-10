@@ -57,6 +57,7 @@ tags! {
         Line = 0, "line";
         Conic = 1, "conic";
         Nurbs = 2, "nurbs";
+        Meridian = 3, "meridian";
     }
 }
 
@@ -241,6 +242,22 @@ fn put_generator<S: Sink>(w: &mut S, s: &Sweep) -> Result<(), WriteError> {
             w.line();
             n.put(w)?;
         }
+        // the section's profile, its radial direction, the aim and the fit, whose distance
+        // the reader certifies again
+        Generator::Meridian {
+            source,
+            radial,
+            fit,
+            aim,
+        } => {
+            w.tag(GeneratorTag::Meridian);
+            put_vec(w, radial.as_vec())?;
+            w.f64(aim)?;
+            w.line();
+            source.put(w)?;
+            w.line();
+            fit.put(w)?;
+        }
         _ => {
             return Err(WriteError::new(
                 w.at(),
@@ -349,6 +366,28 @@ fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<Procedural, ReadError> 
         GeneratorTag::Nurbs => {
             r.line();
             Generator::Nurbs(Arc::new(NurbsCurve::take(r)?))
+        }
+        GeneratorTag::Meridian => {
+            // a unit vector kept to the bit, as the screw's axis is
+            let radial = UnitVec3::checked(take_vec(r)?).ok_or_else(|| {
+                ReadError::new(
+                    at,
+                    ReadCause::NonCanonical {
+                        record: GeneratorTag::RECORD,
+                    },
+                )
+            })?;
+            let aim = r.f64()?;
+            r.line();
+            let source = Arc::new(NurbsCurve::take(r)?);
+            r.line();
+            let fit = Arc::new(NurbsCurve::take(r)?);
+            Generator::Meridian {
+                source,
+                radial,
+                fit,
+                aim,
+            }
         }
     };
     let (lo, hi) = (r.f64()?, r.f64()?);

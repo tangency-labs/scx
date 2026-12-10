@@ -106,7 +106,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, seam_axis};
 use scx_surface::{
-    Cylinder, Plane, Procedural, ProceduralError, RadialLaw, Surface, SurfaceError, Sweep,
+    Cylinder, Plane, Procedural, ProceduralError, RadialLaw, SectionFault, Surface, SurfaceError,
+    Sweep,
 };
 
 use crate::Made;
@@ -114,8 +115,10 @@ use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{general_reach, segment_nurbs};
 
+mod fold;
 mod meeting;
 
+pub use fold::FoldFault;
 use meeting::Meeting;
 pub use meeting::MeetingFault;
 
@@ -221,6 +224,11 @@ pub enum ScrewFault {
     /// The axis is out of the region's plane and the motion has a radial law, which moves
     /// a profile only within its half-plane of the axis.
     LawAcross,
+    /// The axis is out of the region's plane, the motion runs along the profile, and its
+    /// meridian chart is not built ([`FoldFault`]).
+    Fold(FoldFault),
+    /// A wall's meridian section is refused ([`SectionFault`]).
+    Section(SectionFault),
 }
 
 impl ScrewFault {
@@ -240,6 +248,8 @@ impl ScrewFault {
             Self::Along => "along",
             Self::Around { .. } => "around",
             Self::LawAcross => "law_across",
+            Self::Fold(f) => f.name(),
+            Self::Section(f) => f.name(),
         }
     }
 }
@@ -288,6 +298,8 @@ impl fmt::Display for ScrewFault {
             Self::LawAcross => f.write_str(
                 "a radial law moves a profile within its half-plane; the axis is out of its plane",
             ),
+            Self::Fold(e) => write!(f, "{e}"),
+            Self::Section(e) => write!(f, "{e}"),
         }
     }
 }
@@ -699,6 +711,9 @@ fn build(
         Planned::Apart(plan) => plan,
         Planned::Meeting(turns) => return turns.build(*doc),
     };
+    if let Some(f) = &plan.fold {
+        return fold::build(&plan, f, cx);
+    }
     let mut build = Build {
         plan: &plan,
         asm: Assembly::new(doc)?,
@@ -734,6 +749,7 @@ const fn refused(fault: ScrewFault) -> MakeError {
 fn procedural(e: ProceduralError) -> MakeError {
     match e {
         ProceduralError::TooFine { spans } => refused(ScrewFault::TooFine { spans }),
+        ProceduralError::Section(f) => refused(ScrewFault::Section(f)),
         e => MakeError::Defect(Defect::Surface(SurfaceError::Procedural(e))),
     }
 }
@@ -802,6 +818,9 @@ struct Plan {
     zone: f64,
     /// The region's pinches ([`Pinches`]).
     pinches: Pinches,
+    /// Across the helix, where the motion runs along the profile: the walls' meridian chart
+    /// ([`fold`]).
+    fold: Option<fold::Fold>,
 }
 
 /// A wall through a pinch, `(loop, wall, sense)`: the sense it uses the pinch's path in.
@@ -1779,6 +1798,16 @@ impl Plan {
                 }
             }
         }
+        // Across the helix the motion may run along the profile: the walls then take their
+        // meridian chart (`fold`).
+        let folded = match tilt {
+            Some(_) => fold::decide(&plans, origin, axis, pitch / TAU, *frame.z(), radial)?,
+            None => None,
+        };
+        if folded.is_some() {
+            // a pinch in the meridian chart is not held yet: refused by name
+            region.unpinched()?;
+        }
         Ok(Planned::Apart(Self {
             carry: Carry {
                 origin,
@@ -1795,6 +1824,7 @@ impl Plan {
             sampled,
             zone,
             pinches: Pinches::of(region, along)?,
+            fold: folded,
         }))
     }
 
