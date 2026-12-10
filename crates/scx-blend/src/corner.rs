@@ -439,6 +439,30 @@ pub struct BlendOptions {
     /// of its edge in the highest group ([`EdgeTurn`]). Empty: every turn takes
     /// [`BlendOptions::turn`].
     pub edge_turns: Vec<EdgeTurn>,
+    /// How the order-2 fill of a corner of Gⁿ rounds between planes is built (row
+    /// `PF2650`): the pin's planar fill unless the caller asks otherwise.
+    pub order2_fill: Order2Fill,
+}
+
+/// How the order-2 fill of a corner of three or more Gⁿ rounds between planes is built (row
+/// `PF2650`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Order2Fill {
+    /// The pin's fill: the least degree of graph fill certified to bend one way at a corner of
+    /// one convexity, else the least that builds, owing that certificate
+    /// ([`Owed::ConvexFill`]).
+    #[default]
+    Planar,
+    /// The 3D minimum-variation fill (contributed by `@AlexMitchellMus`, scx PR #3): a
+    /// vector-valued degree-6 map over the regular n-gon, its boundary on each face a
+    /// symmetric quintic spring curve, its interior the least third-derivative energy. Beyond
+    /// the pin. It is held to every check the planar fill is (fold, clear of the faces, nets
+    /// that do not turn back), and at a corner of one convexity it must also be certified to
+    /// bend one way, else the corner refuses
+    /// ([`PlanarFillRefusal::MinimumVariationNotCertified`](crate::PlanarFillRefusal::MinimumVariationNotCertified)).
+    /// It never falls back to the planar fill.
+    MinimumVariation,
 }
 
 impl BlendOptions {

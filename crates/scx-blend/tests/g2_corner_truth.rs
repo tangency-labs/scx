@@ -22,7 +22,10 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, SetBack, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, FillError, InsertError, Order2Fill, PlanarFillRefusal,
+    SetBack, Size, blend_with,
+};
 use scx_bodyq::{ContinuityTolerances, Order, continuity, face_surface, trimmed_face};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
@@ -49,6 +52,11 @@ fn mm(x: f64) -> Length {
 const G2: Section = Section::Smooth {
     order: SmoothOrder::G2,
     fullness: Fullness::EqualArea,
+};
+
+const G2_UNIMODAL: Section = Section::Smooth {
+    order: SmoothOrder::G2,
+    fullness: Fullness::Unimodal,
 };
 
 /// The block `[0, 10]^3`.
@@ -114,6 +122,41 @@ fn vertex_at(body: &Brep, q: Point3) -> VertexId {
 /// G2 rounds of `r[i]` on the edges through `mids`, each set back `setback` at `corner`:
 /// a sound solid of one fill.
 fn run(body: &Brep, corner: Point3, mids: [Point3; 3], r: [f64; 3], setback: f64) -> Blended {
+    run_section(body, corner, mids, r, setback, G2, Order2Fill::Planar)
+}
+
+/// [`run`] with rounds of `section`, the corner filled by `fill`.
+fn run_section(
+    body: &Brep,
+    corner: Point3,
+    mids: [Point3; 3],
+    r: [f64; 3],
+    setback: f64,
+    section: Section,
+    fill: Order2Fill,
+) -> Blended {
+    let doc = Document::with_resolution(body.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = blend(body, corner, mids, r, setback, section, fill).unwrap();
+    let b = &got.done.body;
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+    assert_eq!(got.fills.len(), 1);
+    got
+}
+
+/// The blend [`run_section`] checks.
+fn blend(
+    body: &Brep,
+    corner: Point3,
+    mids: [Point3; 3],
+    r: [f64; 3],
+    setback: f64,
+    section: Section,
+    fill: Order2Fill,
+) -> Result<Blended, InsertError> {
     let v = vertex_at(body, corner);
     let edges = mids.map(|q| edge_at(body, q));
     let asks: Vec<BlendAsk> = edges
@@ -122,7 +165,7 @@ fn run(body: &Brep, corner: Point3, mids: [Point3; 3], r: [f64; 3], setback: f64
         .map(|(e, r)| BlendAsk {
             edges: vec![*e],
             size: Size::Radius(mm(r)),
-            section: G2,
+            section,
         })
         .collect();
     let opts = BlendOptions {
@@ -134,18 +177,13 @@ fn run(body: &Brep, corner: Point3, mids: [Point3; 3], r: [f64; 3], setback: f64
                 distance: mm(setback),
             })
             .collect(),
+        order2_fill: fill,
         ..BlendOptions::default()
     };
     let doc = Document::with_resolution(body.resolution());
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let got = blend_with(body, &asks, &opts, &mut cx).unwrap();
-    let b = &got.done.body;
-    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
-    assert_eq!(report.class, Class::Solid, "{report:?}");
-    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
-    assert_eq!(got.fills.len(), 1);
-    got
+    blend_with(body, &asks, &opts, &mut cx)
 }
 
 /// The tolerances the seams are held to: a micron's gap, a micro-radian, a curvature jump of
@@ -331,6 +369,79 @@ fn a_g2_corner_set_back_past_the_default_is_a_certified_pick() {
     let got = run(&body, corner, mids, [2.0; 3], 10.347_656_25);
     assert_eq!(owed_by(&got), Vec::<Owed>::new());
     // the fill's 18 edges and the rounds' 6 rails
+    assert_eq!(all_seams_g2(&got), 24);
+    let turn = Affine::rotation(
+        corner,
+        Vec3::new(1.0, 1.0, 1.0),
+        2.0 * core::f64::consts::PI / 3.0,
+    )
+    .unwrap();
+    let off = off_symmetry(&got, &turn);
+    assert!(off < 1e-12, "{off}");
+}
+
+/// Unimodal G2 rounds (`Fullness::Unimodal`, `kappa''(1/2) = 0`) at a cube corner (`r = 2`,
+/// `setback = 3`): sound solid, G2 at all 24 seams and rails, and 3-fold symmetric to `1e-12`.
+#[test]
+fn a_unimodal_g2_cube_corner_is_g2_at_every_seam_and_turns_into_itself() {
+    let got = run_section(
+        &cube(),
+        CUBE_CORNER,
+        CUBE_MIDS,
+        [2.0; 3],
+        3.0,
+        G2_UNIMODAL,
+        Order2Fill::Planar,
+    );
+    assert_eq!(all_seams_g2(&got), 24);
+    let off = off_symmetry(&got, &third_turn());
+    assert!(off < 1e-12, "{off}");
+}
+
+/// Row `PF2650` (contributed by `@AlexMitchellMus`, scx PR #3): the minimum-variation fill,
+/// asked for ([`Order2Fill::MinimumVariation`]), at the cube corner of equal G2 rounds r 2
+/// set back 3, is not certified to bend one way (the pin's planar fill is not either, and
+/// owes the certificate): the corner refuses naming it, and no planar fill is put in its
+/// place.
+#[test]
+fn an_uncertified_minimum_variation_fill_refuses_and_is_not_replaced() {
+    let got = blend(
+        &cube(),
+        CUBE_CORNER,
+        CUBE_MIDS,
+        [2.0; 3],
+        3.0,
+        G2,
+        Order2Fill::MinimumVariation,
+    );
+    let Err(InsertError::Fill { cause, .. }) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(
+        cause,
+        FillError::Planar(PlanarFillRefusal::MinimumVariationNotCertified)
+    );
+}
+
+/// Row `PF2650`: the minimum-variation fill asked for at a cube corner of unimodal G2 rounds
+/// r 2 set back 14 on a block of side 40, where it is certified: a sound solid that owes
+/// nothing, G2 at all 24 seams and rails, and a third of a turn about the diagonal maps it
+/// to itself.
+#[test]
+fn a_certified_minimum_variation_fill_is_g2_and_symmetric() {
+    let s = 40.0;
+    let corner = p(s, s, s);
+    let mids = [p(s / 2.0, s, s), p(s, s / 2.0, s), p(s, s, s / 2.0)];
+    let got = run_section(
+        &block_of(s),
+        corner,
+        mids,
+        [2.0; 3],
+        14.0,
+        G2_UNIMODAL,
+        Order2Fill::MinimumVariation,
+    );
+    assert_eq!(owed_by(&got), Vec::<Owed>::new());
     assert_eq!(all_seams_g2(&got), 24);
     let turn = Affine::rotation(
         corner,

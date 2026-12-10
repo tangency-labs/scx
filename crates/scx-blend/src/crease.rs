@@ -1278,6 +1278,15 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
             if !on {
                 continue;
             }
+            // The region's side face from the rail to its stand-off (`crease_net`'s ruled
+            // face, a NURBS net one span across) stands on the support along the rail,
+            // crossing it there: stated too (SD7), as its trace only finds the rail again.
+            let sides: Vec<FaceId> = w
+                .faces()
+                .filter(|g| g.id() != round && matches!(g.surface(), Surface::Nurbs(_)))
+                .filter(|g| g.uses().any(|v| v.edge().id() == edge.id()))
+                .map(scx_brep::Face::id)
+                .collect();
             for f in at.faces() {
                 if f.surface() == &s {
                     facts.push(Fact::TangentAlong {
@@ -1286,6 +1295,14 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
                         own: round,
                         face: f.id(),
                     });
+                    for &own in &sides {
+                        facts.push(Fact::CrossesAlong {
+                            operand: Operand::from_raw(1),
+                            edge: edge.id(),
+                            own,
+                            face: f.id(),
+                        });
+                    }
                 }
             }
         }
@@ -1360,9 +1377,10 @@ fn take(
         // to the Boolean, which proves each such pair meets only along its rail and does not
         // trace it (row AR-24; PF1215, SD7: the trace of that tangent contact was most of a
         // curved law's cost).
-        // perf: PF1215 (SD7): a curved law past a cliff still costs 2.85x the pin's op (cubic
-        // 2, 4, 9, 11; quadratic 2, 6, 11 1.47x) after AR-24; the rest is the region's net,
-        // the traced rail's proof along W's edge and the transverse pairs.
+        // perf: PF1215 (SD7): a curved law past a cliff still costs 2.30x the pin's op (cubic
+        // 2, 4, 9, 11; quadratic 2, 6, 11 1.41x) with the crossing facts; the rest is the
+        // region's net (`to_nurbs`, about 27%), the block's edges against the round (about
+        // 20%), the balls' fold proofs (about 17%) and the transverse pairs.
         let facts = tangent_facts(body, r, w, *round, &at);
         // a Boolean that does not finish, run on or not, answers its own typed cause (row
         // PF1965: a run-on's was named `Cap`, which hid an `SsiPair` refusal)

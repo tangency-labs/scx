@@ -75030,6 +75030,39 @@ a_growing_family_touches_behind_the_centre}`. Removed: none.
 
 sampled: none. retries: none. slow-downs: none (test only). solidcore bugs:
 law-corner-at-seam-zone-lost. pin-shape: none.
+
+### wrong-answers-1 slice 3 as built (12-06): a thread's crest edges over a hole wall (PF2614 case 3)
+
+SolidCraft's thread in a hole that runs into a bore subtracted the thread and gave a body with
+`VertexNotManifold`. Past the bore, the hole's wall is coincident with the thread's crest
+cylinder. The Boolean cuts the wall into pieces along the crest's edges and merges them back
+as one face. Each piece's helix is charted in its own period, so two pieces meet along a crest
+edge a period apart in uv. The merge's walk with the seams kept (`spliced`, `Seams::Kept`) kept
+every such edge as a seam, although the crest edges are not on the wall's seam. An edge kept
+that way was used twice by the one face. Now the edge is kept only where it lies on the
+surface's periodic seam (`at_period_seam`), and is otherwise an edge inside like any other.
+
+No pin function maps here; scx's own merge walk changed, and no ledger rows moved.
+
+Truth: `scx-make` `thread_in_bore::a_thread_touching_a_bore_only_at_its_crest_leaves_the_bore_whole`.
+A tube (bore r 4, outside r 6, cross-bored r 5) less PF970's M8 thread, whose crest sits on the
+bore, is the tube itself: check Full finds nothing, and the volume equals the tube's to 1e-9.
+On main it had `VertexNotManifold` at two vertices. On the capture, the `VertexNotManifold` is
+gone. What remains are scx_check's undecided findings, filed as PF2651 (3x `SsiRefused`
+`Procedural`, the thread's faces against the bore) and PF2652 (a size-0 `Unresolved` between
+the bore and the wall near the seam vertex).
+
+Cost: SD306. Such a group's walk now winds and goes on to the existing slit search
+(Owed::ScxRetry, PF1251), about 117 single-slit walks on the capture. The op on the capture went
+from 59,575M to 61,454M instructions:u (+3.2%). Test-profile build, one pinned core, best of 3,
+op minus load-only. Pin not measured.
+
+Tests added: `thread_in_bore::a_thread_touching_a_bore_only_at_its_crest_leaves_the_bore_whole`.
+Removed: none.
+
+sampled: none. retries: no new retry; the case now reaches the existing Owed::ScxRetry
+(PF1251) slit search, recorded on the result as before. slow-downs: SD306 (+3.2%). solidcore
+bugs: none. pin-shape: none.
 ## node-group-2 slice 1 as built (12-06, area-node-group-2-1): PF2621, a node group reads its ring only around a proved node
 
 **Gap.** PF2516 reads a node group's ring only when no group edge reads a crossing. A node within rounding of one group edge reads no crossing there but two on the other edge, so the ring is skipped and two of its four branches are joined. Splitting the squares differently (the PF2608 anisotropic harness) exposes this on `march::the_field_path_reads_a_gap_as_the_exact_hyperbola`. Ruled 12-10 (coordinator): such a group takes its ring, neighbour splits included, only where Krawczyk on `grad g = 0` proves one critical point and the Hessian determinant is proved negative (a non-degenerate saddle). Otherwise main's read stands.
@@ -75257,3 +75290,101 @@ already ported as `faceface::runs_along`); no ledger row moves.
   7.56G -> 1.96G (pin 10.86G). SD117 closed.
 - sampled: none. retries: none. slow-downs: none (two new cheap checks per stage-2 run
   along: a kind test and, for screw rows, one phased map). solidcore bugs: none. pin-shape: none.
+## tess-slow slice 2 as built (12-06, area-tess-slow-1-2): PF2627, a lattice row reads its band's boundary segments
+
+- Cause: SolidCraft's coil (a screw face, 16,348 lattice cells along four cell rows, 21,830 boundary segments). For each of its 327,000 lattice rows, `Grid::lattice` found the boundary crossings by scanning every segment that reaches the cell row: 1.8 billion segment reads, 10 s of the 19 s display plan. `kink` also found each C0 line's knot by a linear scan of the 32,700 knots.
+- Fix: `grid::Rows` keeps each cell row's segments in even height bands. There are as many bands as segments, halved while the entries pass `BAND_SHARE` (4) per segment. A lattice row reads only its own band, which holds every segment whose height range meets it, so the crossings, their order and the lattice are unchanged. `kink` finds the knot by halving the sorted vector.
+- Result: on the coil (release), display_plan 19.4 s -> 5.4 s and the full plan mesh 25.7 s -> 13.1 s, with the same points, triangles and hash. The meshes are identical on every scx-tess `tests/data` body. Display bodies, instr:u per process (best of 3, base -> head): full round display_mesh 16.30M -> 16.29M, display_plan 64.42M -> 64.41M; notched block display_mesh 68.29M both, display_plan 34.15M -> 34.19M. What is left on the coil is spread across the CDT, NURBS second partials and the screw's jets.
+- Tests: `grid::tests::a_rows_band_holds_every_segment_that_crosses_its_height` (new; band against brute force, 4,001 heights, long and short segments). `a_knot_line_the_surface_is_smooth_across_is_no_crease` now also asks `kink` for a height that is no knot.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none (scx's own lattice).
+## pr3-land-1 slice 1 as built (12-06, area-pr3-land-1-1): PF2650, outside PR #3 landed with changes
+
+Outside PR #3 by @AlexMitchellMus (head cfd5067913, one commit), cherry-picked with its
+authorship kept, then one fix commit on top. Beyond the pin: no pin function maps, no ledger row
+moves.
+- **Unimodal G2 section (taken with changes).** `Fullness::Unimodal` (scx-surface
+  `blend/section/unimodal.rs`): the weight at which the symmetric section between planes has
+  `kappa''(1/2) = 0`, from a closed-form rational law with a certified interval enclosure and its
+  spine series through `tay::invert`. Changes: the scx-record tag (`FullnessTag::Unimodal = 1`,
+  round-trip test over G2 and G3); `Q_TOP` is `1` (`w = 1`) instead of the arbitrary `1 - 1e-12`;
+  its unit tests use `fmath`. The enclosure loop (`PROOF_TRIES`, widening `d` by 4 up to 8 times)
+  is a proof bracket search of one method, not a fallback; declared under retries below.
+- **Minimum-variation corner fill (taken with changes, opt-in).** `planar_fill/mvs.rs` stays, but
+  the PR's routing in `order2_fill` (MVS first, then planar where MVS failed, refused or was not
+  certified, an uncertified MVS fill kept and tagged `Owed::ConvexFill`) is gone. The caller asks
+  for it with `BlendOptions::order2_fill = Order2Fill::MinimumVariation`; the default
+  `Order2Fill::Planar` is the pin's route, unchanged, so every existing fill and the pinned
+  volumes in `order2_corner.rs` and `mixed_setback.rs` are untouched. Asked for, the MVS fill
+  refuses with its own cause, and at a corner of one convexity a fill not certified to bend one
+  way refuses with the new `PlanarFillRefusal::MinimumVariationNotCertified`; it never falls back
+  to the planar fill. Other changes: every unchecked index rewritten (clippy `indexing_slicing`),
+  the rails' crossing shared with `graph.rs` (`graph::rails_cross`, one implementation), the
+  Bernstein derivative helpers made one (`bern_deriv`), `binomial` from scx-algo.
+- **Probe (12-10): the MVS fill is almost never certified at one-convexity corners.** Cube corner
+  of a block of side 40, G2 rounds r 2, setbacks 2.5, 3, 4, 6, 8, 10, 10.35, 14, equal-area and
+  unimodal, and unequal rounds (1.5, 2, 2.5) and (1, 2, 3) at 4: every case answers
+  `MinimumVariationNotCertified` except unimodal at setback 14. The PR's gain on `g2_hook`
+  (1.62T -> 0.42T instructions, vet) came from keeping those uncertified fills. Not kept: PF2653
+  (P) records it; a convexity proof for the MVS fill is what would let it build there.
+- **CLOSE_PIECES 16 -> 64 (not taken).** Every `g2_corner_truth` test, the new unimodal one
+  included, passes at 16; no proof needs more pieces.
+- **Tests.** Added: `a_unimodal_g2_cube_corner_is_g2_at_every_seam_and_turns_into_itself` (the
+  PR's), the PR's three unimodal unit tests,
+  `an_uncertified_minimum_variation_fill_refuses_and_is_not_replaced`,
+  `a_certified_minimum_variation_fill_is_g2_and_symmetric`,
+  `the_minimum_variation_fill_asked_for_meets_rounds_of_both_convexities` (volume against the
+  file's own divergence quadrature), Unimodal sections in scx-record's
+  `every_section_and_size_round_trips`. Removed: none.
+- sampled: none (the strict MVS route leaves no sampled site). retries: none; the unimodal
+  enclosure's bracket widening (`unimodal.rs` `solve_q`, `PROOF_TRIES`) is declared as a
+  certification search, not a retry. slow-downs: see the slice report. solidcore bugs: none.
+  pin-shape: none. Constants: `mvs.rs` keeps the PR's construction guards (`1e-12` determinant
+  and length floors, `1e-6` length floors, `1e-12` least-squares rank), matching `graph.rs` and
+  `planar_fill.rs`; acceptance rests on the fold, convexity, clear-of-faces and net checks.
+
+## cliff-law-cost-2 slice 1 as built (12-06, SD7, area-cliff-law-cost-2-1): a side face stated crossing its support along the rail
+
+After AR-24 the crease take B - W of the cubic cliff law still traced the support plane against
+the region's ruled side face from the rail to its stand-off (`crease_net`'s `ruled`, degree 1
+across): that face stands on the support along the rail, crossing it, and the trace (1 ms) gave a
+curve of 2581 control points along the rail edge, which `runs_along` then proved along W's edge
+(36-47 ms), and the same on the other rail (2 ms + 8-10 ms). The trace only finds the rail again.
+
+- **The Fact.** `Fact::CrossesAlong { operand, edge, own, face }`: as `TangentAlong`, but
+  `own` crosses `face`'s surface along the edge and meets it nowhere else. Checked the same way:
+  stage 2 checks the edge on the face (`EdgeOnFace`), `own` must be bounded by the edge, and
+  stage 4 proves the pair and skips it; a disproved fact is `FalseFact`, surfaces with no proof
+  `BooleanUnsupported::TangentFact`. Neither is traced in its place.
+- **The proof** (`tangent_along::meets_along`, `Contact::Crossing`): the rim row alone within
+  `e` of the plane, every other control point of the whole net one-signed by at least `m`, the
+  degree across at least 1 and its end span a Bézier piece. Then `W >= r (1 - (1 - x)^p) >= r x`
+  (the clamped rim row's B-spline is `(1 - x)^p` over the end span), so a common point has
+  `x <= e / (m r)`, and the strip `δ` and the bar are the tangent proof's. One function for both
+  contacts: the rows in the plane (2 or 1) and the root (square or none) differ.
+- **Caller.** `crease::tangent_facts` states, beside each rail's `TangentAlong`, a
+  `CrossesAlong` for each NURBS face of W other than the round bounded by the rail, on each face
+  of the body on that support (circle sections only, as since the CLC1-2 fix). The side face's
+  stand-off row is the rail moved by `e` along `da`, `da . n = cos(half wedge) > 0`, so it
+  proves with `m` about `e cos(half)`.
+- **Same result.** Geometry identical (Debug dumps of body and changes, cubic and quadratic).
+  The quadratic's body record and changes hash the same; the cubic's differ in one record only:
+  the line edge from (0, 0, 30) along x no longer carries a zero-length `Sampled { owed:
+  ScxRetry }` accuracy, which the skipped pair's trace left (its PF1216 retry). Nothing sampled
+  is now owed there; the edge is the block's own.
+- **Cost**, op only (instructions:u, taskset one core, best of 3, 5 reps minus 0 reps, release
+  with frame pointers, one binary with the facts switched off and on, main box): cubic 4.273G ->
+  3.450G (pin 1.500G: 2.85x -> 2.30x); quadratic 2.236G -> 2.133G (pin 1.518G: 1.47x ->
+  1.41x).
+- **What is left** (perf, cubic, with the facts): the region's net `to_nurbs` 27%, the take's
+  edge-face tests (the block's lines against the round net, `nurbs_hits` global search) 20.5%,
+  `balls_fold` 17% (three calls: the trace route's, `crease::section` over `[0, len]`, and
+  `net_region` over the reach past the cuts, which holds `[0, len]`), the support/end pairs'
+  SSI 19%.
+- Tests: scx-boolean `tangent_along::tests::a_net_crossing_a_plane_along_its_rim_meets_it_only_there`
+  (degrees 1 to 3, rational, rows a rounding off; the plane moved off ten times the bar either
+  way, the next row in the plane, a row through it: not; a ruled face has no tangent proof);
+  `tests/given.rs` `a_crossing_fact_off_the_face_is_refused_and_between_planes_is_unsupported`.
+  The cliff law tests run with the facts. No tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
+  cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
+  place of its trace). solidcore bugs: none. pin-shape: none.
