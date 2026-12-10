@@ -72782,3 +72782,22 @@ sampled: none. retries: none (route chosen up front; where `proved_apart` does n
   adds one pass over pinches x loops to split own pinches from joints (no joints without lobes); not measured.
 - retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
   is two faces sharing it, scx's B-rep form).
+
+## step-pmi port slice 3 as built (12-06, area-step-pmi-3-1): reading what NIST writes (PF2596)
+
+`scx_step::pmi::read` now reads the AP242 structures the NIST census skipped (research 100,
+slice 3): composite aspects (a feature of several faces, multiple features, groups, all around,
+between, a datum on a group in both RP forms) take their components' items; a complex aspect's
+shape and description come from its `SHAPE_ASPECT` record; a typed `SET_REPRESENTATION_ITEM` is
+read; `Size` has all 14 names of RP 4.1 Table 4; a datum feature with no items of its own takes
+those its `DATUM` names. One write is schema-wrong and fixed: the IIRU set is written typed
+(ISO 10303-21 §12.1.8). Read share of the 16 NIST AP242 files: 280 -> 666 of 727 records
+(datum features 102/102, dimensions 236/263, tolerances 328/362); the rest skip typed (34
+supplemental geometry, 10 centre of two faces, 8 common datum, 5 no value, 4 no items). No
+ledger row moves (solidcore has no PMI). Tests: 2 added
+(`composite_aspects_read_the_items_of_their_components`,
+`every_size_name_of_the_table_writes_and_reads_back`), the census asserts each file's read
+counts; none removed. Cost: census test (parse + read of 16 files) 6.30825G -> 6.31275G
+instructions:u (+4.49M, +0.07%, one pinned core, test profile); writing and importing without
+PMI unchanged. sampled: none. retries: none (the datum-usage reading is an order fixed before
+reading). slow-downs: none. solidcore bugs: none. pin-shape: none.
