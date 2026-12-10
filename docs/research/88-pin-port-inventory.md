@@ -74273,6 +74273,48 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
 
+## rail-crossing-1 slice 1 as built (12-06, area-rail-crossing-1-1): PF2631, a plane support's spline edge crossed across its swept fence
+
+**Cause.** SolidCraft's case a (PF2590; private, not committed): a round on an extended spline
+wall, its rails on the floor plane crossing edge 31, a cubic spline in the plane between the floor
+and the wall. The wall meets the floor in a G1 seam there: at the crossing its `S_v` is 3.4e-7 out
+of the plane over a length of 14 (the planes within 3e-8 rad), and its `S_vv` reaches about 20
+out of it. `leave/patch.rs`'s square system `x_j(t) - S(a, b)` is then a near-double root in `v`:
+the two roots lie about 3.4e-8 apart in `v` (their `F_z` differs by about 3e-15), while the
+station's proved foot puts `F` in a box of +/-1.5e-12, so Krawczyk's first box is about 1.75e-6
+wide in `v`, holds both roots and is never proved (the `S_v` z-entry over it covers
+[-3.5e-5, 3.5e-5], `I - C F'` has entries up to 1.5e3). This is no tangency of the rail with the
+edge: in the plane the rail crosses the spline at about 70 degrees. It is the smooth-seam double
+root that `fence.rs` already reads across a fence for a line or circle edge (row BL47), with no
+fence for a spline edge.
+
+**Fix.** `leave::fence::swept`: a plane support's spline edge (every control point in the plane
+to the edge's accuracy, weights positive) has the spline swept along the plane's normal for its
+fence, `S(s, w) = C(s) + (2w - 1) n`, a NURBS surface exactly (`NurbsSurface::translational` of
+the edge by a segment). It meets the plane in the spline, to the edge's accuracy, and stands
+square to it, so the rail crosses it transversally. Where the NURBS system is undecided and the
+edge has neither an implicit fence nor an iso line, `leave_fenced` crosses the swept fence with
+the same system (`patch::root`) and offers its root as any crossing (`Leaver::offer` holds it to
+the edge's span); smoothness is read as for the other fences. Krawczyk proves both rails'
+crossings of edge 31 on the case (edge 46 at t -55.0552062938, edge 45 at t 53.4117400619, root
+boxes about 3e-12 wide). Reached only where the call refused `Undecided` before, so no built case
+changes.
+
+**Next refusal (not this row).** The case now refuses later: `Geom RollOn { Rail { edge 46,
+Order { t: [-55.0552062938, -55.0552062938] } } }`, the roll-on piece past the smooth crossing
+(BL47b, `trace/roll_on.rs`) with an empty rail window at the crossing. Filed separately.
+
+**Where the time goes (the 18 s).** perf on the case (dev profile, server lane, 24 s there):
+about two thirds in the trace march's rail knots and spans (`Blend::rail_knot`, `span_by`,
+`cells_and_bound` -> `net::feet_coefficients` -> `system_series` -> `net::deboor::point` in
+series arithmetic, `Ser` mul/sub/add 60% self), on the wall's NURBS net of 554 knots; stations'
+solves and certificates under 10%. The crossing itself is a few ms. Not changed here.
+
+Tests: `leave::fence::tests` (2, unit): the swept fence equals `C(s) + (2w - 1) n` to 1e-14 for a
+polynomial and a rational cubic in a plane; none for a spline off the plane past the accuracy or
+on a cylinder support, one within it. sampled: none. retries: none. slow-downs: none on built
+cases (the path runs only where the call refused before; the refused case now runs on to its
+next refusal). pin-shape: none (scx's own leave route).
 
 ## PF2605 cone-order-1 slice 1 as built (12-06, area-cone-order-1-1): one cone either way round, and coincide asks every kind both ways
 
