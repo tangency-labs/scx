@@ -692,3 +692,105 @@ fn a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s() {
         }
     }
 }
+
+/// Row PF2620 (SolidCraft's handle swept with a circle: the line run's wall against the arc
+/// run's tube, `R - |c| = 8e-9`): the lead's axis a secant of the tube's centre circle, `e`
+/// in from the tangent (`general::tube` "Secant"). The meridian circle of the touching pair
+/// parts into two near loops, `X^2 = e (2 R - e + 2 r sign(c) cos tau)` along the lead, and
+/// the crossing loop reaches `X = 0` beside the circle's nodes; the four nodes are at
+/// `tau = +- pi / 2`, `X = +- sqrt(e (2 R - e))`. Over the whole surfaces, in either order,
+/// the closed form answers: every vertex on both surfaces, four crossing nodes where the
+/// form puts them, each with four branch ends, the crossing loop out to `|X| = sqrt(4 r
+/// (1 + delta) (2 R - e))`. Before PF2620 the pair fell to the general method, which took
+/// seconds and left the check's ask unresolved.
+#[test]
+fn a_lead_a_hair_inside_the_tangent_meets_its_tube_in_closed_form() {
+    let t = Torus::new(
+        Frame::new(Point3::new(20.0, 0.0, 10.0), Vec3::X, Vec3::Z).unwrap(),
+        Length::from_mm(10.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let whole_tube = (Surface::Torus(t), ex(0.0, 0.0, 1.0, 1.0));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for e in [8e-9, 1e-3, 1.0] {
+        let c = Cylinder::new(
+            Frame::new(Point3::new(20.0, -10.0, e), Vec3::Y, -Vec3::X).unwrap(),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let whole_lead = (Surface::Cylinder(c), ex(0.0, 0.0, 12.566370614359172, 20.0));
+        assert!(scx_ssi::general::in_closed_form(
+            &whole_lead.0,
+            &whole_tube.0,
+            res,
+            Length::from_mm(1e-5)
+        ));
+        assert_eq!(
+            scx_ssi::general::touching_loop(&whole_lead.0, &whole_tube.0),
+            None
+        );
+        // on the lead (radius 2 about `x = 20`, `z = e`) and the tube
+        let off = |p: [f64; 3]| {
+            let [x, y, z] = p;
+            let cyl = (hypot(x - 20.0, z - e) - 2.0).abs();
+            let tor = (hypot(hypot(y, z - 10.0) - 10.0, x - 20.0) - 2.0).abs();
+            [cyl, tor]
+        };
+        let delta = e / 4.0;
+        let k = 20.0 - e;
+        let xn = (e * k).sqrt();
+        let lobe = (4.0 * (1.0 + delta) * k).sqrt();
+        // `c = e - 10` rounds by up to half an ulp of 10, which moves `X_n` along the lead by
+        // that times `K / (2 X_n)`: the node stands within that of the exact one
+        let near = 0.5 * 10.0_f64.next_up() - 5.0;
+        let node_within = near * k / (2.0 * xn) + 1e-12;
+        for first in [true, false] {
+            let t = if first {
+                traced_pair(&whole_lead, &whole_tube, 1e-5)
+            } else {
+                traced_pair(&whole_tube, &whole_lead, 1e-5)
+            };
+            assert!(t.owed.is_none(), "{e} {:?}", t.owed);
+            assert!(t.coincident.is_empty() && t.touches.is_empty(), "{e}");
+            let mut far = 0.0_f64;
+            for b in &t.branches {
+                assert!(
+                    matches!(b.certificate.curve, CurveBound::ToIntersection(d) if d.mm() <= 1e-5),
+                    "{e}: {:?}",
+                    b.certificate
+                );
+                for w in b.curve.knots().windows(2) {
+                    let p = b.curve.point(w[0], scx_nurbs::Approach::Above).unwrap();
+                    let [dc, dt] = off(p);
+                    assert!(dc <= 1e-12 && dt <= 1e-12, "{e}: {p:?} {dc} {dt}");
+                    far = far.max(p[1].abs());
+                }
+            }
+            assert!((far - lobe).abs() < 1e-3, "{e}: {far} {lobe}");
+            for (x, y) in [(22.0, xn), (22.0, -xn), (18.0, xn), (18.0, -xn)] {
+                let q = Point3::new(x, y, e);
+                let Some(i) = t
+                    .nodes
+                    .iter()
+                    .position(|n| (n.point - q).length() <= node_within)
+                else {
+                    panic!("{e}: no node at {q:?}: {:?}", t.nodes)
+                };
+                assert_eq!(t.nodes[i].kind, NodeKind::Crossing, "{e}");
+                let ends = t
+                    .branches
+                    .iter()
+                    .flat_map(|b| match b.ends {
+                        Ends::Open { start, end } => vec![start, end],
+                        Ends::Closed => vec![],
+                    })
+                    .filter(|x| *x == End::Node(i))
+                    .count();
+                assert_eq!(ends, 4, "{e}: {q:?}");
+            }
+        }
+    }
+}
