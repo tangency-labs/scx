@@ -74214,3 +74214,33 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
 - sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
+
+## mass / bodyq speed slice 1 as built (12-10, mass-perf-9, area-mass-perf-9-1): PF1689 measured below the pin, SolidCraft's hang cases guarded
+
+- **Measured on main 0da20938e** (every PF1689 case; op alone, instructions:u, one call less the load-only run, best of 3, one pinned core; scx release build with debug-assertions off, the pin's probe release at ba1011fe0d, a fresh body copy per call). No case is over the pin, so nothing was changed in the kernel.
+
+  | case | box scx | box pin | ratio | mass 1e-6 scx / pin | mass 1e-9 scx / pin |
+  |---|---|---|---|---|---|
+  | staper (tapered extrude of cubics) | 0.90M | 3.40M | 0.27 | 47.6M / 84.2M (0.57) | 47.6M / 113M (0.42) |
+  | screw (square section, pitch 4, 5 turns) | 2.32M | 179M | 0.013 | 557M / 1475M (0.38) | 721M / 3723M (0.19) |
+  | tri (triangle screw) | 2.02M | 319M | 0.006 | 633M / 1458M (0.43) | 1110M / 3543M (0.31) |
+  | axis (screw edge on the axis) | 0.79M | 72.8M | 0.011 | 371M / 787M (0.47) | 515M / 1176M (0.44) |
+  | coil (2 mm circle, pitch 8, 3 turns) | 1.86M | 62.9M | 0.03 | 293M / 467M (0.63) | 682M / 2757M (0.25) |
+  | coil10 (1 mm circle, pitch 3, 10 turns) | 2.40M | 3142M | 0.0008 | 984M / 1086M (0.91) | 2505M / 6597M (0.38) |
+  | twist (twisted square) | 0.59M | 45.5M | 0.013 | 113M / 192M (0.59) | 113M / 192M (0.59) |
+  | barrel (rational revolution) | 3.07M | 17.2M | 0.18 | 12.0M / 95.5M (0.13) | 55.5M / 705M (0.08) |
+  | conic (conic revolution) | 3.08M | 17.2M | 0.18 | 20.0M / 96.6M (0.21) | 45.9M / 705M (0.07) |
+  | halfrev (half turn of two cubics) | 20.5M | 37.8M | 0.54 | 17.1M / 133M (0.13) | 96.9M / 783M (0.12) |
+
+  scx's mass is the full set (volume, area and moments) and the pin's is the volume alone. The volumes agree within the accuracy asked. On staper, scx's 2875.5955589 is the ideal offset integral, and the pin's 2875.5955925 is 1e-8 off it.
+- **The coil wire's "step control gave up" at 1e-9.** SolidCraft's two wire records (mass_coil_wire_control, mass_coil_wire_below_end_plane) are byte-identical to scx-mass `tests/data/pf1779`. `coil_wire::*` measures both at 1e-9 and passes on main: PF1779 and SD139 fixed this after the SolidCraft run on 99a8896eb. Release figures: mass 0.05-0.06 s, box 27-34 ms.
+- **SolidCraft's later tight-box hangs** (perf_screwed_disc_groove cut1, perf_thread_m10_union, perf_thread_runout_band, each over 7 minutes on 99a8896eb). On main the boxes take 0.5, 0.3 and 1.4 ms, and mass at 1e-9 takes 3, 55 and 105 ms (release, one call). The boxes are right: the sector's, ±5 by 0..12, and ±5 by 0..30.
+- **Tests (test only, scx-make `screw_boolean`).**
+  - `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact` now also boxes the cut. The box is the sector's closed form, within twice the zone.
+  - New: `an_m10_thread_ridge_on_its_core_unites_measures_and_boxes_in_bounded_work`. SolidCraft's ISO ridge, six turns at pitch 1.5, is united with its core. Checks:
+    - the volume is the core plus the clipped section by Pappus, within the stated error;
+    - mass runs within a work budget;
+    - the box is ±5 by 0..12.
+  - Shared helper `assert_boxed_in_bounded_work`. It bounds the body box's work by the sum of the faces' own `tight_box_charged` work, using the kernel's own budget counter, never time or instructions.
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none (no kernel change). solidcore bugs: none. pin-shape: none.
