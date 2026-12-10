@@ -74848,3 +74848,62 @@ Research 100, slice 11. No pin function maps; no ledger row moves.
 - **Cost.** One extra branch per entity in the single read pass (`PLACED_DATUM_TARGET_FEATURE` /
   `DATUM_TARGET` name tests); the writer adds nothing for a part without targets.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+### PF2618 slice 1 as built (area-sweep-joined-3-1): joined runs along a path of 3D sketch curves
+
+The pin's `sweep_whole_sides` and SolidCraft's `sweep_sheet_point_path_whole_curves` take any
+path, free-form spans included (`PointPath::segs`), and `smlib_sweeps::sweep` hands SMLib one
+B-spline per run (`curves`, `join_profile_pieces`) on the uncontrolled routes; the controlled
+sweep (a twist, an end scale, rails, a direction) reads no joins. scx now has
+`scx_paths::sweep_point_path_joined` and `sweep_point_path_open_joined` (the plain entries are
+their empty-joins calls):
+
+- Along lines and arcs (the exact route): `scx_make::sweep_joined` / `sweep_open_joined`, the
+  joins carried to the stored order when the region is moved onto the path's start
+  (`scx_make::stored_joins`, as `sweep_joined` does for a carried region).
+- On the skin (a free-form path), decided up front: by laws or rails (`PathFrame::controlled`)
+  no joins, as the pin. Otherwise a region's asked straight runs are merged into one line
+  (`scx_make::merged_straight`, PF2632's `sweep::merged`, asked joints only, rulings 12-10),
+  then `scx_make::skin_runs` / `chain_skin_runs` keep each joint the pin's rule keeps
+  (`one_curve_kinds`: free-form of one degree; PF2617's `section_joins`). An open smooth path's
+  loft reads them as `Section::with_joins` (one wall per run, as the helix skin does); the
+  stitched routes (corners, closed paths) and the chain's sheets take each run as one curve of
+  every section: its pieces joined once in the profile's plane (`scx_make::run_form`:
+  `piece_nurbs`, `joined_pieces`, exact) and carried by the section's affine map (control
+  points moved, knots and weights kept, exact).
+- Free-form profile segments (cubic, conic, ellipse arc, Bezier) now go through the stitched
+  and joined routes the same way (`loop_sides`), which took lines and circles only and refused
+  `PathSweepCause::Segment` before; a closed path's landing check reads their controls
+  (`fixing`).
+- Observation, not changed: on the stitched routes and for chains, `loft_sheet` makes one face
+  wherever its columns run on into each other, so smooth runs are one face with or without
+  joins (the pin's plain sweep keeps a face per segment there). The open smooth loft keeps a
+  face per segment unless joined.
+
+Mapping:
+- kernel-solidcore `build.rs::sweep_whole_sides` along a path of 3D sketch curves ->
+  `scx_paths::sweep_point_path_joined` (whole).
+- kernel-solidcore `surfaces.rs::sweep_sheet_point_path_whole_curves` (`sweep_sheet_whole_curves`,
+  `swept_sheet` with `joining`) -> `scx_paths::sweep_point_path_open_joined` (whole; lines not
+  merged, as the pin's sheet).
+- `solidcore_ops::sweep::join_profile_pieces` -> also `scx_make::run_form` (ledger row target
+  and note extended).
+
+Tests (`scx-paths/tests/joined_path.rs`, truths by Pappus on a symmetric profile along the
+planar PH cubic, length 52): `a_run_along_a_cubic_path_lofts_one_wall` (faces 4 against 6,
+volume `A L` within 1e-8, A by exact Gauss-Legendre on the Bezier; Full clean),
+`a_run_round_a_corner_of_a_free_form_path_sweeps_one_wall_each_side` (cubic, line on, corner,
+line: 6 faces, `A (L + 40)` within 1e-6, 9e-8 measured; Full clean; refused before),
+`collinear_lines_joined_along_a_cubic_path_sweep_one_wall` (7 to 6 faces, `64 L`),
+`a_twisted_sweep_along_a_cubic_path_reads_no_joins` (same body), `an_open_chain_s_run_along_a_free_form_path_sweeps_one_face_per_run`
+(area `24 L` and `24 (L + 40)`; Full clean as a sheet), and the pin's
+`sweep_sheet_whole_curves_sweeps_one_wall_over_the_spans_of_one_curve` ported as
+`a_chain_s_spans_along_a_polyline_sweep_one_face_per_run` (1 against 3, 2 against 6 round the
+corner, same area). The pin test's twist leg is covered by
+`a_twisted_sweep_along_a_cubic_path_reads_no_joins`. Removed: none.
+
+Cost (test profile, instructions:u, one P core): unjoined sweeps keep their geometry code;
+`loop_sides` groups each loop's segments once. `a_corner_between_free_form_runs_is_mitred`
+86.792G -> 86.805G (+0.015%), `a_closed_path_with_corners_mitres_each` 76.299G -> 76.348G
+(+0.065%), `a_chain_along_a_free_form_path_is_one_sheet` 4.2907G -> 4.2904G. The pin's
+op was not probed (its sweep sits in kernel-solidcore).
