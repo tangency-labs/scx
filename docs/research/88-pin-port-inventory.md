@@ -73890,3 +73890,27 @@ Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2
 one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
 twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
 procedural pairs undecided as for `sweep`).
+## curve-sheet-tools-1 slice 1 as built (12-06, area-curve-sheet-tools-1-1): PF2612, a face on a procedural surface's exact image
+
+- **Gap.** SolidCraft's Split Face by sketch curves sweeps the curve with `scx_boolean::curve_sweep::sweep` and
+  writes each strip as a sheet with `scx_make::face(surface, Bound::Box(..))`. A spline piece's strip is a
+  procedural extrusion, and `face` took only the analytic kinds and NURBS: every other kind fell to
+  `Unsupported::NurbsFace`, whose words ("a face on a NURBS surface whose boundary meets itself") named the wrong
+  cause. The pin writes the same strip as its rational Bezier patch (SolidCraft `kernel-solidcore`
+  `splitface::extruded`) and makes any face with `face_on` (`topology/brep/sheet.rs`), the procedural surface
+  being its net.
+- **Port.** `scx_make::face` on `Surface::Procedural` writes the face on the surface's exact NURBS image over the
+  bound's hull (`Surface::to_nurbs`, the same uv), through the iso-line writer the NURBS path uses, and the face
+  carries that image, as scx-boolean's split tool sheet (`iso_tool`) does. A bound past the domain, or empty, is
+  `Refusal::UvBox`; a kind whose net is a fit (path sweep, in-volume, offset, draft wall) has no exact image and is
+  the new `Unsupported::FittedSurface` (a face on the net would owe FitNetRead, which `face` has no place to
+  record). Ledger: `topology::brep::sheet::face_on` target `scx_make::face`.
+- **Tests** (`scx-make` `split_strip`): `an_extrusion_strip_is_a_sheet_on_its_exact_image` (each of the four Bezier
+  strips is one face of 4 vertices and 4 edges on a NURBS image, its corners the curve's ends moved by the strip's
+  heights within 1e-12); `a_box_past_an_extrusions_domain_is_refused` (UvBox);
+  `a_block_top_splits_along_a_spline_through_five_points` (SolidCraft's
+  `split_a_face_by_a_spline_along_its_exact_shape` in scx form: the block 40 x 30 x 20 cut by the six strips,
+  7 faces, volume 24000 to 1e-9, 18 edges, every cut point across the top at z 20 and on the spline within 1e-9).
+  None removed.
+- Cost: no work added to any existing route (a new branch for a kind that was refused before).
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
