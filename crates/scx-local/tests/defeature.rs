@@ -2447,3 +2447,153 @@ fn a_waist_groove_s_rim_closed_by_its_own_patch_meets_the_other_run_on() {
         full_clean(&done.body);
     }
 }
+
+/// A box `x0..x1`, `y0..y1`, `z0..z1`.
+fn cuboid(x: (f64, f64), y: (f64, f64), z: (f64, f64)) -> Brep {
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(x.0, y.0), p(x.1, y.0)),
+        Segment::line(p(x.1, y.0), p(x.1, y.1)),
+        Segment::line(p(x.1, y.1), p(x.0, y.1)),
+        Segment::line(p(x.0, y.1), p(x.0, y.0)),
+    ];
+    scx_make::extrude(
+        &Region::new(outer, vec![], doc().resolution()).unwrap(),
+        &plain(),
+        Span::new(mm(z.0), mm(z.1)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// PF2799: a 20 x 10 x 5 base with a 10 x 6 x 3 pad on its top (`x` 5 to 15, `y` 2 to 8),
+/// and a slot 2 wide and 2 deep across the pad (`x` 9 to 11): the slot's three faces, and the
+/// pad's six (its top in two pieces either side of the slot, its four walls).
+fn slotted_pad() -> (Brep, Vec<FaceId>, Vec<FaceId>) {
+    let base = cuboid((0.0, 20.0), (0.0, 10.0), (0.0, 5.0));
+    let pad = cuboid((5.0, 15.0), (2.0, 8.0), (5.0, 8.0));
+    let slot = cuboid((9.0, 11.0), (1.0, 9.0), (6.0, 9.0));
+    let b = with_cx(|cx| {
+        scx_boolean::boolean(
+            &union(&base, &pad),
+            &slot,
+            scx_boolean::BooleanOp::Subtract,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    close(vol(&b), 1000.0 + 180.0 - 24.0);
+    let bx = |f: &scx_brep::Face<'_>| f.bounding_box().unwrap();
+    let mut slot: Vec<FaceId> = b
+        .faces()
+        .filter(|f| bx(f).min().x > 8.9 && bx(f).max().x < 11.1 && bx(f).min().z > 5.9)
+        .map(scx_brep::Face::id)
+        .collect();
+    slot.sort_unstable();
+    let mut pad: Vec<FaceId> = b
+        .faces()
+        .filter(|f| bx(f).min().z > 4.9 && !slot.contains(&f.id()))
+        .filter(|f| bx(f).max().z > 5.1)
+        .map(scx_brep::Face::id)
+        .collect();
+    pad.sort_unstable();
+    assert_eq!((slot.len(), pad.len()), (3, 6), "{slot:?} {pad:?}");
+    (b, slot, pad)
+}
+
+/// PF2799 (docs/07 §12): the slot comes off first and its heal joins the pad's top across
+/// it (one piece absorbs the other), so a face the pad was named by is gone; the pad still
+/// comes off, by the faces its picks became, to the plain base (main kept it, `NoFace`).
+/// The pad first ends the call as the pad alone does: with the slot still in it the pad
+/// has two gap cycles, its foot and the slot's rim (`MixedLoops`, the deletion's own limit).
+#[test]
+fn a_feature_named_by_a_face_an_earlier_heal_joined_still_comes_off() {
+    let (b, slot, pad) = slotted_pad();
+    let fs = [
+        Feature::extended(slot.clone()),
+        Feature::extended(pad.clone()),
+    ];
+    let done = run(&b, &fs).unwrap();
+    assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+    close(vol(&done.body), 1000.0);
+    full_clean(&done.body);
+    assert_eq!(done.body.faces().len(), 6);
+    let alone = run(&b, &[Feature::extended(pad.clone())]).unwrap_err();
+    assert!(
+        matches!(
+            alone,
+            LocalError::Unsupported(scx_local::LocalCause::Delete(
+                scx_local::DeleteUnsupported::MixedLoops { .. }
+            ))
+        ),
+        "{alone:?}"
+    );
+    let first = run(&b, &[Feature::extended(pad), Feature::extended(slot)]).unwrap_err();
+    assert_eq!(first, alone);
+}
+
+/// The face of `faces` whose box lies in `x` at most `hi` and `z` at least `lo`.
+fn face_within(b: &Brep, faces: &[FaceId], hi: f64, lo: f64) -> FaceId {
+    *faces
+        .iter()
+        .find(|&&f| {
+            let bx = b.face(f).unwrap().bounding_box().unwrap();
+            bx.max().x < hi && bx.min().z > lo
+        })
+        .unwrap()
+}
+
+/// PF2799: a feature named twice is one request; the second reading finds it taken off.
+/// A pick the slot's heal joins to a face its feature is not named by (the pad's top left of
+/// the slot, named without the piece right of it) has nothing that takes its place alone, and
+/// a loop edge of the pad on the slot's rim goes with the slot: either refuses the call naming
+/// the pick, never skipped or taken off past what was asked.
+#[test]
+fn a_pick_an_earlier_feature_took_is_honoured_or_named() {
+    let (b, slot, pad) = slotted_pad();
+    let done = run(
+        &b,
+        &[
+            Feature::extended(slot.clone()),
+            Feature::extended(slot.clone()),
+        ],
+    )
+    .unwrap();
+    assert!(done.report.skipped.is_empty());
+    close(vol(&done.body), 1180.0);
+    full_clean(&done.body);
+    let left = face_within(&b, &pad, 9.1, 7.9);
+    let right = *pad
+        .iter()
+        .find(|&&f| {
+            let bx = b.face(f).unwrap().bounding_box().unwrap();
+            bx.min().x > 10.9 && bx.min().z > 7.9
+        })
+        .unwrap();
+    let part: Vec<FaceId> = pad.iter().copied().filter(|&f| f != right).collect();
+    let err = run(
+        &b,
+        &[Feature::extended(slot.clone()), Feature::extended(part)],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::PickTaken {
+            feature: 1,
+            pick: scx_brep::Entity::Face(left),
+        })
+    );
+    let wall = face_within(&b, &slot, 9.1, 5.9);
+    let rim = shared(&b, wall, left);
+    let capped = Feature::extended(pad).loop_closed_by(rim, Rebuild::PlanarCap);
+    let err = run(&b, &[Feature::extended(slot), capped]).unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::PickTaken {
+            feature: 1,
+            pick: scx_brep::Entity::Edge(rim),
+        })
+    );
+}

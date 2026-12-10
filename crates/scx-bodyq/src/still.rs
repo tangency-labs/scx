@@ -88,17 +88,21 @@ impl Carry<()> for Descends {
     }
 }
 
-/// The ids descending from `start` across `history`, one kind at a time.
+/// The ids descending from any of `start` across `history`, one kind at a time (`of` picks
+/// the kind's changes): a kept entity is its own descendant, the pieces of a split descend
+/// from what was cut, a survivor from what it absorbed, a new entity from its origins; a
+/// removed entity has none, and an offset is not a descendant (module docs). An id of no
+/// entity in the first body is kept as it is: the caller reads the result against the body.
 #[allow(
     clippy::zero_sized_map_values,
     reason = "`carry` takes a table of values; only the keys, the descendants, matter here"
 )]
-fn descendants<I: Tracked>(
-    start: I,
+pub fn descendants<I: Tracked>(
+    start: impl IntoIterator<Item = I>,
     history: &[Step<'_>],
     of: impl Fn(&Changes) -> &EntityChanges<I>,
 ) -> BTreeSet<I> {
-    let mut table: BTreeMap<I, ()> = BTreeMap::from([(start, ())]);
+    let mut table: BTreeMap<I, ()> = start.into_iter().map(|i| (i, ())).collect();
     for step in history {
         table = match step {
             Step::Edit(changes) => carry(of(changes), &table, &[], &Descends),
@@ -147,17 +151,17 @@ fn standing(
         return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
     }
     let live: Vec<Entity> = match s.entity {
-        Entity::Face(f) => descendants(f, history, |c| &c.faces)
+        Entity::Face(f) => descendants([f], history, |c| &c.faces)
             .into_iter()
             .filter(|&id: &FaceId| body.face(id).is_some())
             .map(Entity::Face)
             .collect(),
-        Entity::Edge(e) => descendants(e, history, |c| &c.edges)
+        Entity::Edge(e) => descendants([e], history, |c| &c.edges)
             .into_iter()
             .filter(|&id: &EdgeId| body.edge(id).is_some())
             .map(Entity::Edge)
             .collect(),
-        Entity::Vertex(v) => descendants(v, history, |c| &c.vertices)
+        Entity::Vertex(v) => descendants([v], history, |c| &c.vertices)
             .into_iter()
             .filter(|&id: &VertexId| body.vertex(id).is_some())
             .map(Entity::Vertex)

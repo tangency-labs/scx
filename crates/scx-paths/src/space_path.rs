@@ -233,6 +233,14 @@ impl SpaceBezier {
     /// The point `f` (0 to 1) of the way along the span by length, and the unit direction there.
     #[must_use]
     pub fn along(&self, f: f64) -> Option<(Point3, Vec3)> {
+        let x = self.param_along(f)?;
+        Some((self.point(x)?, self.derivative(x)?.normalized()?.as_vec()))
+    }
+
+    /// The parameter of the point `f` (0 to 1) of the way along the span by length (its
+    /// arc-length quadrature, [`SpaceBezier::along`]'s).
+    #[must_use]
+    pub fn param_along(&self, f: f64) -> Option<f64> {
         let table = self.lengths()?;
         let want = table.last()? * f.clamp(0.0, 1.0);
         let k = table
@@ -249,8 +257,21 @@ impl SpaceBezier {
                 hi = x;
             }
         }
-        let x = 0.5 * (lo + hi);
-        Some((self.point(x)?, self.derivative(x)?.normalized()?.as_vec()))
+        Some(0.5 * (lo + hi))
+    }
+
+    /// The span's piece between the parameters `a` and `b` (`0 <= a < b <= 1`), as a span of
+    /// its own over `[0, 1]` (homogeneous de Casteljau, weights kept positive).
+    #[must_use]
+    pub fn between(&self, a: f64, b: f64) -> Option<Self> {
+        if !(0.0 <= a && a < b && b <= 1.0) {
+            return None;
+        }
+        let c = self.ctrl();
+        // the part before `b`, then its part after `a / b`
+        let (head, _) = split_at(c, b);
+        let (_, tail) = split_at(&head, a / b);
+        Self::new(&tail)
     }
 
     /// Points along the span, without its start, every chord within `tol` of it (by the bound on
@@ -282,6 +303,34 @@ impl SpaceBezier {
             .filter_map(|i| self.point(i as f64 / k as f64))
             .collect()
     }
+}
+
+/// The homogeneous control points `c` split at `x`: the part before and the part after
+/// (de Casteljau).
+fn split_at(c: &[H], x: f64) -> (Vec<H>, Vec<H>) {
+    let mut w = c.to_vec();
+    let n = w.len();
+    let (mut before, mut after) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    for k in 0..n {
+        if let Some(&q) = w.first() {
+            before.push(q);
+        }
+        if let Some(&q) = w.last() {
+            after.push(q);
+        }
+        let next: Vec<H> = w
+            .windows(2)
+            .filter_map(|p| match p {
+                [a, b] => Some(h_lerp(*a, *b, x)),
+                _ => None,
+            })
+            .collect();
+        if k + 1 < n {
+            w = next;
+        }
+    }
+    after.reverse();
+    (before, after)
 }
 
 /// A 3D path segment: a line, an arc about an axis, or a free-form span.

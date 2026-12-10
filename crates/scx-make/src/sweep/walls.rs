@@ -55,8 +55,10 @@
 //!   ([`Refusal::ShortPiece`], certified by `rail_length`: a line about the resolution long,
 //!   or an arc turning a vertex that far).
 //!
-//! What is not checked: the swept body meeting itself across pieces that are not
-//! neighbours (a path that comes back near itself).
+//! What is not checked here: the swept body meeting itself across pieces that are not
+//! neighbours (a path that comes back near itself). For an oblique plain profile `along`
+//! checks that (PF2805, module `clear`); a square one and a framed chain stay unchecked, as
+//! in the pin.
 
 use core::f64::consts::{SQRT_2, TAU};
 use std::collections::BTreeMap;

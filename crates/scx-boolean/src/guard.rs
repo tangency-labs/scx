@@ -418,7 +418,7 @@ fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> bool {
 /// size, plus a few units in the last place of the coordinates of `at`, where the feet are
 /// taken. Not relative to the distance from the origin, which read a lens 1e-6 thick a
 /// million out as rounding and lost it (`MR1q`, 74 §106).
-fn feet_rounding(faces: [scx_brep::Face<'_>; 2], at: Point3) -> f64 {
+pub(crate) fn feet_rounding(faces: [scx_brep::Face<'_>; 2], at: Point3) -> f64 {
     let size = faces
         .into_iter()
         .filter_map(scx_brep::Face::bounding_box)
@@ -507,6 +507,32 @@ fn may_be_tangent(a: &Surface, b: &Surface, zone: f64) -> bool {
     }
 }
 
+/// The cells below, between and above two surfaces at a contact, each as the membership it
+/// adds: `a`'s surface at 0 and `b`'s at `s` along `a`'s normal, `b`'s normal with
+/// (`toward`) or against it. `a`'s face has the cells `[front, back]` either side; `b`'s
+/// material is behind its face where `b_back`. A cell is `a`'s side of its face, the tool
+/// added where it is on `b`'s material side.
+pub(crate) fn slab(
+    labels: Labels<'_>,
+    [front, back]: [Membership; 2],
+    b_back: bool,
+    s: f64,
+    toward: bool,
+) -> [Membership; 3] {
+    let cell = |h: f64| -> Membership {
+        let m = if h > 0.0 { front } else { back };
+        let in_front_of_b = ((h - s) > 0.0) == toward;
+        if in_front_of_b == b_back {
+            m
+        } else {
+            m.union(labels.tool)
+        }
+    };
+    let (lo, hi) = (s.min(0.0), s.max(0.0));
+    let width = hi - lo;
+    [cell(lo - width), cell(0.5 * (lo + hi)), cell(hi + width)]
+}
+
 /// Whether the selection would lose a solid sliver at `at` between `faces`. The cells
 /// are read first for each way the surfaces could lie (which crosses which, normals with or
 /// against each other): where none loses a solid (a union, or a subtraction that keeps the
@@ -534,22 +560,9 @@ fn lost_sliver(
     // and no kept face bounds a solid cell of the between cell's kind (a wall thinned to the
     // resolution at a contact is one solid with the rest of its cell, and kept).
     let lost = |s: f64, toward: bool| {
-        // The cell at height `h`: `a`'s side of its face, `b` added where `h` is on `b`'s
-        // material side.
-        let cell = |h: f64| -> Membership {
-            let m = if h > 0.0 { front } else { back };
-            let in_front_of_b = ((h - s) > 0.0) == toward;
-            if in_front_of_b == b_back {
-                m
-            } else {
-                m.union(labels.tool)
-            }
-        };
-        let (lo, hi) = (s.min(0.0), s.max(0.0));
-        let width = hi - lo;
-        let solid = |h: f64| (rule.solid)(cell(h));
-        let between = cell(0.5 * (lo + hi));
-        (rule.solid)(between) && !solid(lo - width) && !solid(hi + width) && !kept(between)
+        let [below, between, above] = slab(labels, [front, back], b_back, s, toward);
+        let solid = |m: Membership| (rule.solid)(m);
+        solid(between) && !solid(below) && !solid(above) && !kept(between)
     };
     if ![(1.0, true), (1.0, false), (-1.0, true), (-1.0, false)]
         .into_iter()

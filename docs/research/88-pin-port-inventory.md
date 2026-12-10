@@ -78821,6 +78821,71 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
 
+## PF2676 and PF2677 as built (12-06)
+
+Two SolidCraft weld unions that scx refused and the pin built: a fusion seam's cap
+(`weld_motion_tests::a_fusion_seam_follows_its_sheets`, turned and moved) and a stake's cap
+(`weld_stake::tests::an_arc_over_a_ring_web_is_snapped_to_the_web_s_radius`).
+
+- **PF2676, cause.** The cap's cylinder (along a line) and torus (three quarters round an arc)
+  touch along the meridian at the joint: the tube closed form's "Touching" pair
+  (`scx-ssi` `general::tube`, PF1723). That form was taken only where the equalities held exactly
+  in the frames' numbers. Turned 37 degrees and moved, the radii stand `1.4e-14` apart and the
+  axis a rounding off the torus's plane. So no closed form took the pair, and the general method
+  refused the whole region (`Unresolved`, size 8.27) after about 100 s.
+- **PF2676, rule.** `Pair::of` takes a gap. Where the sum of the departures from the exact
+  equalities (radii, the axis's height off the plane, its tilt over the reach, `R - |c|`) is
+  within the gap `closed` already takes a node within of its level (`min(tol, bar^2 / 32 r)`),
+  the pair is read as touching. Each point's error is grown by `sqrt((2 r + g) g)`, the reach a
+  touch within `g` can stand from the touching curve: the same bound `closed` adds to a node
+  near a touch (`touch_reach`, shared now). `touching_loop` (scx-check's fan) keeps the exact
+  form alone (gap 0). There is no new constant.
+- **PF2677, cause.** On the coplanar bases, the first dome's base circle meets the torus base's
+  end at a merged point an ulp past `pi` on the circle. Stage 2 read the circle's span on the
+  base a period on, `[2 pi, 3 pi]`, and the point's copy, `3 pi + ulp`, fell outside the range
+  `lying` shifted cuts into. The half circle was then kept with one open end, never imprinted on
+  the torus's base, and the draft did not close (`BooleanDefect::Build`).
+- **PF2677, rule.** `lying` (`scx-boolean` `faceface`) shifts each cut one more period either
+  side. The existing `at_end` test, which proves the curve stays within reach of the span's
+  end, decides whether a copy past an end is that end, as it already did for unshifted cuts.
+- **Truth.** The seam cap's volume is `15.89382179282`, from an independent height-field
+  quadrature (adaptive Simpson; refinements agree to `3e-12`). scx gives this both here and
+  turned, and the pin gives `15.893821792820` / `...817`. The stake's is `10.13820616766035` by
+  Pappus (the section's area swept half round at radius 10, plus one whole dome). scx gives this
+  for SolidCraft's operands and for a rebuilt cap, here and turned; the pin gives
+  `10.138206167660`.
+- Tests (scx-weld `fusion_cap`): `a_fusion_cap_along_a_line_and_three_quarters_round_unites`,
+  `a_stake_cap_over_a_half_circle_unites` and `a_stake_cap_as_solidcraft_made_it_unites` (the
+  captured operands as records). Each is Full-clean at the volume to `1e-12`. No tests removed.
+- sampled: none. retries: none. slow-downs: one departure sum in `Pair::of`, and up to two more
+  shifted candidates per cut on a closed edge's span (figures in the slice report). The turned
+  seam union goes from a refusal after about 100 s to about 90 ms. solidcore bugs: none.
+  pin-shape: none.
+
+## PF2676 tube rework as built (12-06)
+
+A review of PF2676's tube part found it unsound: a cylinder/torus pair read as touching within
+its gap (`ideal` above zero in `Form::Touching`) was certified as the exact pair is, the
+meridian circle a contact and the crossing loop `ToIntersection`. The true curves of such a pair
+are two loops that avoid the nodes, so the loop's points beside the nodes claimed a crossing
+with no true intersection within their bound (26 to 34 points a case, PF2676's own pair among
+them). Volumes were right; the certificate was not.
+
+- **Rule (ruling 12-10).** `tube::Ctx::contact` certifies every branch of a pair read within its
+  gap `ToSurfaces` (within its bound of both surfaces), never `ToIntersection`. The exact pair
+  (`ideal` zero) keeps its certificates: the circle a contact, the loop and any near loop
+  crossings. The nodes are unchanged. No other rule.
+- **Test.** `scx-ssi` `cyl_torus::a_pair_touching_within_its_gap_certifies_no_crossing_it_does_not_have`
+  (from the review's probe): torus `R = 10`, `r = 2`, a cylinder along `x` with `rk = 2 +- 1e-15
+  .. 3e-13` or raised `1.5e-14`. Every knot and span middle of a `ToIntersection` branch must
+  have a true intersection within its bound, checked by an exact algebraic exclusion; every
+  `ToSurfaces` point must be within its bound of both surfaces; the near pairs have no crossing
+  branch, the exact pair three contacts and four crossings. It fails on the earlier tip (the
+  `h = 1.5e-14` case, `(0, 10, 2 + 1.5e-14)` with nothing within 5e-6). No tests removed.
+- **Builds.** `scx-weld` `fusion_cap` (PF2676's seam cap here and turned, PF2677's stake cap
+  rebuilt and as SolidCraft made it) still builds Full-clean at the closed-form volumes.
+- sampled: none. retries: none. slow-downs: none (one match arm). solidcore bugs: none.
+  pin-shape: none.
 ## PF2694 as built (12-06, area-arc-split-2-1): an arc swept in its own plane is plane strips
 
 - **What was refused.** SolidCraft's `split_face_by_a_3d_arc_halves_a_curved_sheet` sweeps
@@ -79528,3 +79593,230 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - sampled: none. retries: none. slow-downs: none against main; +31% against
   area-plane-cyl-1 on the sweep, from refusals that now build. solidcore bugs: none.
   pin-shape: none.
+## PF2799 as built (12-06, area-intent-defeature-1): defeature reads later features through earlier heals
+
+- **Row.** docs/07 §12 (selection intent): `scx_local::defeature` took features off one after
+  another, and a feature named by a face an earlier feature's heal took away was kept as a
+  `Skipped` item (`NoFace`), a pick silently dropped because another pick of the same call
+  consumed it.
+- **Repro.** A 20 x 10 x 5 base with a 10 x 6 x 3 pad and a 2-wide, 2-deep slot across the pad.
+  Features `[slot, pad]`, both run on. The slot's heal fuses the pad's two top pieces (face 16
+  absorbed into face 11). On main the pad is then skipped, `NoFace(16)`, and the result keeps
+  the pad (volume 1180).
+- **Built.** Each feature after the first is read in the body that the earlier features left.
+  Its faces and loop edges become the entities that descend from them over the composed
+  changes, via `scx_bodyq::descendants` (made public, and it now takes a set: the one lineage
+  rule `still_names` uses, built on `scx_brep::carry`). A face joined to another face of the
+  same feature becomes the joined face. A face already taken off counts as honoured and is
+  left out. A feature with no face left has come off. A pick joined to a face its feature is
+  not named by, or a loop edge with no descendant, has nothing that takes its place alone. It
+  refuses the call with the new `LocalRefusal::PickTaken { feature, pick }`, never a skip,
+  and never takes off more than was asked. A face or loop edge that is not in the body given
+  still fails on its own and is kept (`NoFace`, `NotALoopEdge`). A feature refused for its
+  own reasons is still `Skipped`.
+- **Result.** `[slot, pad]` now gives the plain base: volume 1000 (truth: the base box),
+  6 faces, Full-clean.
+- **Left.** `[pad, slot]` still ends the call `Unsupported(MixedLoops)`, as the pad alone does:
+  with the slot still in it, the pad has two gap cycles (its foot and the slot's rim). That is
+  the deletion's own limit, not a dropped pick. A feature refused only because a later
+  feature's faces are still there is kept, as in the pin. Both orders reaching the same body
+  would need a joint plan, filed for the coordinator, not built.
+- **Pin.** The pin's `take_off` edits its base in place, one feature after another, and has
+  no reading of picks through earlier patches. Not probed on this body; docs/07 §12 rule 6:
+  the pin is not the target here.
+- **Costs** (instructions:u, whole test, test profile with debug assertions, one pinned core,
+  best of 3, one host):
+  - `two_holes_capped_by_their_planes_both_come_off`: main 47,615,603, branch 47,638,211
+    (+22,608, +0.05%; reading the second feature).
+  - New slot and pad test: branch 15,619,942. On main the pad is skipped, so there is no
+    like-for-like figure.
+- Tests (scx-local `defeature`):
+  - `a_feature_named_by_a_face_an_earlier_heal_joined_still_comes_off` (new; failed on main
+    with `Skipped NoFace(16)`);
+  - `a_pick_an_earlier_feature_took_is_honoured_or_named` (new): the same feature twice is
+    one pick; a top piece without its twin gives `PickTaken` on the face; a pad loop edge on
+    the slot rim gives `PickTaken` on the edge.
+  - No pin tests: the pin has none for picks across features. No tests removed.
+- sampled: none. retries: none (diff checked for retry shapes). slow-downs: +0.05% on a
+  two-feature call (lineage read per later feature, linear in the body's faces). solidcore
+  bugs: none recorded (pin not probed). pin-shape: none.
+## PF2693 as built (12-06, area-coil-sweep-1): an oblique plain profile is carried along a free-form path
+
+- **Case.** SolidCraft sweeps a circle (r 0.5) along the seam of a coil (a circle of radius 2
+  about (20, 0, 0) on XZ, screwed about Z, pitch 8). The seam is the screw's path row through
+  (22, 0, 0), a helix of radius 22 held as Bezier spans. The profile is drawn square to the
+  helix, (0, 2 pi R, p) normalised. The spans' start tangent is 2.89e-5 rad off that, so main
+  refused `Placement { tilt: 2.89e-5 }`: along a free-form path a profile had to be square to
+  the start within `G1_TANGENTS` (1e-8). The profile drawn on XZ (leaning by atan(p / 2 pi R))
+  was refused the same way.
+- **Decision.** No angular tolerance. Moving a 0.5 profile square would shift it by 1.45e-5,
+  more than the zone, so a tolerance would not have been honest either. The pin's curve sweep
+  (`prepare_curve_sweep` with `profile_at_path_start`) carries the profile rigidly from where it
+  lies, at any angle. `scx_make::sweep` already does this along lines and arcs (PF1046). The skin
+  route now does the same for the plain frame along a smooth open free-form path. The frame
+  starts from the plane's x axis taken square to the start tangent (y if x lies along the
+  tangent), so every section is the drawn profile moved by the same rotation-minimising motion.
+  Laws, rails, cornered paths and closed paths still refuse `Placement`, as on lines and arcs.
+- **No fold (`Walk::lean`).** Carried rigidly, a profile point `w` crosses its carried plane at
+  `n . t0 + kappa w . (n x B)` per unit of path. So the walls cross one way wherever
+  `kappa reach < |n . t0|`. That is the PF1091 bend rule for `reach / |n . t0|`. For a square
+  profile it is the bend rule itself. A failure is refused as the exact sweep refuses an oblique
+  fold, `LawFault::Crossing` at the piece's start fraction. A plane holding the start tangent
+  (`|n . t0|` not past `gamma(8)`) stays `Placement`. Before the certified search,
+  `bend::tight_at_a_start` reads each span's curvature at its start. Where that already passes
+  the limit, the bend is tight, and the search is skipped. Without this the search spends its
+  gap (a quarter of the zone as a radius) at a limit near zero, and the coil's radial plane took
+  3.49G to refuse.
+- **Closed forms.** A region carried rigidly with its centroid on the path sweeps area x path
+  length x `|n . t0|`. Square to the spans this is the pipe, pi r^2 L. Leaning, it is
+  pi r^2 n 2 pi R against the helix, within the spans' tangent error. For one turn of the seam,
+  scx gives:
+  - square: 108.7478, the carried form to 1e-8 and pi r^2 L to 2e-6;
+  - leaning: 108.565828, the carried form to 1.5e-8 (the skin) and pi r^2 2 pi R to 2e-6.
+
+  The pin gives 108.747283 square (4.6e-6 low) and 108.570931 leaning (4.8e-5 high).
+- **Costs** (instructions:u, best of 3, release on both sides, one host, op only, one turn):
+
+  | case | pin | main | branch |
+  |---|---|---|---|
+  | square to the helix | 10.91G | refused at 33.30G | 34.73G (3.18x pin) |
+  | leaning (XZ) | 10.64G | refused at 32.28G | 35.82G (3.37x pin) |
+  | radial plane (lies along) | n/a | refused at 32.26G | refused at 0.014G |
+  | square to the spans (unchanged route) | n/a | 34.77G | 34.73G |
+
+  The oblique carry adds nothing measurable over the square route. Both are over 1.5x the pin
+  because the PF1091 certified bend search dominates: main refuses at about 33G before any
+  station, and the skin itself is about 2.5G. That search is beyond the pin and predates this
+  row. SD row requested.
+- **Tests.** In `scx-paths` `tests/path_sweep.rs`, both new:
+  - `an_oblique_profile_is_carried_along_a_coil_seam`: square, leaning and facing back, against
+    the carried and the helix closed forms;
+  - `an_oblique_profile_that_would_fold_is_refused`: the radial plane is `Crossing`, a plane
+    along a straight span is `Placement`, and a twist law is still `Placement`.
+
+  No pin tests: the row comes from a SolidCraft test. No tests removed. `t_rig`
+  `SCX_RIG_ONLY=sweep`: 234 lines, all as blessed.
+- sampled: none new (the skin stays `Sampled` `Owed::PathSkin`). retries: none. slow-downs:
+  refused cases that now build, at 3.2-3.4x the pin (the bend search above). solidcore bugs:
+  none. pin-shape: none.
+- **Open.** The coil seam's spans start 2.89e-5 rad off the helix tangent, while their points
+  lie within the resolution. The screw's path rows carry no tangent bound. Not filed.
+
+## PF2805 as built (12-06, area-coil-sweep-2): an oblique profile keeps clear where the path comes back
+
+- **Case.** cs-review-1 (re-review of PF2693) found that the fold proof holds locally but says
+  nothing of a path that leaves and comes back. An oblique profile sticks out along the path
+  past its section by up to `r sin(theta)`, so its start cap can run into the tube coming
+  back. The back-loop (up 10, a half turn of radius 5, down past the start, back across `d`
+  behind it; disc r 0.5 d 0.55 and r 1 d 1.1, turned 60 degrees) came out Ok on both routes,
+  the skin (PF2693) and the exact lines-and-arcs sweep (PF1046), and Full found `FacesCross`.
+  The pin skins it unchecked.
+- **Decision.** A certified guard, `scx_make::sweep::clear` (`Stretches`, `Sections`), run on
+  both routes for an oblique plain profile only (`along`'s `oblique`; the skin where the lean
+  is past 1). Two parts of the path are proved apart by the first rule that holds, else the
+  larger is cut and the pair tried again:
+  - one exact piece (a line, or an arc of under a whole turn: the fold rule's one-way crossing
+    makes every circle meet each section's plane once);
+  - local: with `h(s) = n(s) . (X - c(s))`, `|h'| >= a - kappa |X - p(s)|`, so sections over a
+    stretch of path inside a box of diameter `D` cannot meet while `kappa (R + D) < a`;
+  - the balls: boxes more than `2R` plus the zone apart;
+  - planes apart: every section of one part lies on one side of every carried plane of the
+    other, past `R sin(psi) + |o| (1 - cos psi)` with `psi` bounded by the normals' angle and
+    each part's turn.
+
+  Boxes are pruned first, over a tree of stretches with range tables for the local rule. A
+  pair still open when both parts are under `R / 1024`, or after `2^15` pairs, is refused
+  `Refusal::MeetsItself { first, second }` (fractions of the path). On lines and arcs every
+  bound is exact up to rounding. On the skin the normals are the stations' own frames, and
+  between stations the turn bound is `max(kappa len, angle to the next frame)`, `kappa` being
+  the segment's proved curvature (`bend::clear_of_bends` now returns it). That is within the
+  skin's existing `Owed::PathSkin`.
+- **Results** (cs-review-1's probes, rerun):
+  - back-loop, both routes, both sizes, theta 60: refused `MeetsItself` between the start and
+    the return (main: Ok, Full `FacesCross`);
+  - theta 0: built, Full-clean;
+  - the near rings (350 deg theta 0/45/60 r 1.5, 340 deg theta 60 r 2, skin and exact arc),
+    the S-curves that built before, and the coil: built, unchanged.
+  - Refused now and Full-clean on main: the U-turn hairpin skin at theta 70 r 1 (`kappa R / a`
+    0.81) and theta 80 r 0.6 (0.96), and the quarter-ring fold-limit probes theta 60 r 4.9 and
+    theta 80 r 1.7 (0.98).
+
+  These lie near the fold limit, where neither the local window (`a / kappa - R`) nor the
+  planes rule (whose span pieces keep the whole stretch's turn) reaches far enough. The exact
+  U-turn at theta 70 builds, and the skin one at theta 60 builds.
+- **Costs** (instructions:u, best of 3, release, one pinned core, op only; guard on vs off in
+  one build, off being main's op):
+
+  | case | main | branch |
+  |---|---|---|
+  | coil seam leaning (skin) | 36.353G | +0.5M (0.001%) |
+  | ring 350 theta 60 (skin) | 6.833G | +1.5M (0.02%) |
+  | ring 350 theta 60 (exact arc) | 102.459G | +0.1M |
+  | S-curve theta 75 r 0.3 (skin) | 3.941G | +3.4M (0.09%) |
+  | back-loop r 1 (skin) | 3.843G built (bad) | refused at 3.805G |
+  | back-loop r 1 (exact) | 53.160G built (bad) | refused at 0.0014G |
+
+  The skin's refusal comes after the stations, at 99% of main's build.
+- **Tests.** New, none removed:
+  - `scx-make` `sweep_along`: `an_oblique_profile_that_would_meet_itself_where_the_path_comes_back_is_refused`
+    and `an_oblique_profile_round_a_near_ring_or_a_u_turn_is_built`;
+  - `scx-paths` `path_sweep`: the same pair for the skin (back-loop and U-turn;
+    `..._round_a_near_ring_or_an_s_curve_is_built`).
+
+  The coil's `5e-8` tolerance is unchanged: it still passes. No pin tests, since the pin does
+  not guard this.
+- sampled: none new (the skin's frames stay `Owed::PathSkin`). retries: none. slow-downs: none
+  (at most 0.09% on built cases). solidcore bugs: the pin skins a self-crossing oblique sweep
+  (not catalogued yet; for the coordinator). pin-shape: none.
+- **Open.** Near-fold-limit oblique sweeps on free-form paths are refused. Normals bounded per
+  cut piece (the RMF turned in closed form on planar spans) would let them through. Square
+  profiles and framed chains coming back near themselves stay unchecked, as in the pin.
+## PF2783 as built (12-06, area-subres-record-1): removed features are named and recorded
+
+- **What.** Brett's sub-resolution ruling, clause (d): a Boolean that leaves out a film
+  (a wall between two voids opened, a gap between two solids closed) or collapses a lens or
+  strip now says so. `scx_brep::op::WarningKind::FeatureRemoved { how: Removal }` names each
+  draft face left out (`Removal::{Opened, Closed, Collapsed}`), and the body records one
+  `scx_brep::op::Removed { how, area, bound }` per removed feature (`Brep::removed`,
+  `Draft::note_removed`): `area` an upper bound on the film's area (mm²), `bound` the volume
+  it can account for (mm³): area x the most its sides stood apart, the resolution's zone for
+  a film, the collapse's own width where that is larger. The list is carried through
+  `edit()`/`finish` like the other tables, and the Boolean appends `b`'s, so `scx-mass`
+  (PF2791) can read it from the result.
+- **Where.** `scx-boolean/src/removed.rs::films` asks every coincident pair of stage 4, every
+  lone piece `lies_on` put on the other side, and every strip pair (`Classes::strips`, new):
+  the cells below, in and above the film are read first (`guard::slab`, now shared with
+  `lost_sliver`), so a pair no way of reading can leave out takes no foot. Otherwise the
+  surfaces' offset is read along `a`'s normal at the shared polygons' corners and centroid,
+  a region's points, or the piece's vertices; an offset within the feet's rounding is one
+  place there. `build` names the pair's `On` pieces and records the film only where none of
+  them is kept. The lens and strip collapses (`build/lens.rs`) keep `LensDropped` /
+  `StripDropped` and also record `Removal::Collapsed` (lens: longest run length bracket x
+  tol; strip: radius x angle x height; both widened by gamma(4)).
+- **Raise.** No accuracy raise is added for a film: every film this records stood at most
+  the zone apart (wider is not one place), and a record of `None` already means within the
+  resolution stamp (docs/09). The collapses keep their existing raise where they reach
+  further than the zone.
+- **Area.** A coincident pair's polygons by the shoelace (rounding gamma(n+4) x the sum of
+  the terms' sizes) times the surface's element bound (|S_u x S_v| over the polygon's uv
+  hull, `Surface::normal_over`); a lone or strip piece by the element bound over its uv box.
+  Upper bounds, so the volume bound holds.
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-boolean`'s `all` test program
+  filtered by module, test profile; main 9c178e1252 vs branch; one host):
+  `boxes_a_hair_apart` 460.3M -> 461.2M (+0.19%: the films' feet), `recipes` 47.774G ->
+  47.758G, `api_cases` 38.776G -> 38.777G, `near_records` 991.90M -> 991.92M, `pin_in_hole`
+  8.9014G -> 8.9051G (+0.04%). A Boolean whose pairs no reading leaves a film out of takes
+  only the cell reads.
+- Tests: `scx-boolean` `removed_features` (new): blocks 1e-6 and 5e-6 apart united (`Closed`,
+  area 25 and an offset pair's 15), overlapping by 1e-6 or 2e-5 apart (nothing); a tool top
+  2e-10, 1e-9 and 5e-6 under the blocks' (`PF1647`, `Opened`, area 16, volume
+  1000 - 16 (hi - lo) within the bound; 2e-10 over: nothing); a top tilted over [2e-6, 8e-6]
+  and level at 5e-6 (`Opened`, area 16, volume 452 within the bound). Each checks the
+  warning, the one record (area within 1e-9 relative, bound = area x zone) and the volume
+  against the closed form. No tests removed.
+- Left: touch and tangent closures (their area needs the contact's curvature; with
+  PF2784-2787); `scx-record` does not store `removed` (a reload loses it); ops that build a
+  fresh `Draft` drop the list; `scx-mass` reading it is PF2791.
+- retries: none. slow-downs: none (see costs; one foot per asked point only where a film can
+  be left out). sampled: none. solidcore bugs: none. pin-shape: none (the pin drops the films
+  silently; scx-only record).

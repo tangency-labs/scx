@@ -794,3 +794,116 @@ fn a_lead_a_hair_inside_the_tangent_meets_its_tube_in_closed_form() {
         }
     }
 }
+
+/// A torus about `z` at the origin (`R = 10`, `r = 2`) and a cylinder along `x` through
+/// `(0, 10, h)`, radius `rk`, over the whole torus and 24 of the cylinder's length.
+fn near_pair(rk: f64, h: f64) -> Traced {
+    let t = Torus::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        Length::from_mm(10.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let c = Cylinder::new(
+        Frame::new(Point3::new(-12.0, 10.0, h), Vec3::X, Vec3::Y).unwrap(),
+        Length::from_mm(rk),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (a, b) = (Surface::Torus(t), Surface::Cylinder(c));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let within = Length::from_mm(1e-5);
+    assert!(scx_ssi::general::in_closed_form(&a, &b, res, within));
+    let acc = Accuracy::new(Length::from_mm(0.0)).unwrap();
+    intersect(
+        &a,
+        &ex(0.0, 0.0, 1.0, 1.0),
+        &b,
+        &ex(0.0, 0.0, core::f64::consts::TAU * rk, 24.0),
+        [acc, acc],
+        res,
+        within,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// Whether no point of the cylinder of [`near_pair`] within `d` of `p` lies on the torus,
+/// decided exactly. On both, `(rho - R - u)(rho - R + u) = r^2 - rk^2 - h (2 z - h)` with
+/// `u = y - 10`; over the box `|x| <= xm`, `|y - 10| <= ym` (where `rho + y >= 16`) the left
+/// side is at most `q (q + 2 ym)`, `q = xm^2 / 16` (`rho - y = x^2 / (rho + y)`), and the
+/// right side, linear in `z`, is at least its least end over `z` within `d` of `p`'s.
+fn no_intersection_near(p: [f64; 3], d: f64, rk: f64, h: f64) -> bool {
+    let (xm, ym) = (p[0].abs() + d, (p[1] - 10.0).abs() + d);
+    let q = xm * xm / 16.0;
+    let lhs = q * (q + 2.0 * ym);
+    let target = (2.0 - rk) * (2.0 + rk);
+    let f = |z: f64| target - h * (2.0 * z - h);
+    let (f0, f1) = (f(p[2] - d), f(p[2] + d));
+    let rhs = if f0 * f1 <= 0.0 {
+        0.0
+    } else {
+        f0.abs().min(f1.abs())
+    };
+    lhs < rhs
+}
+
+/// wt-review-1 (PF2676's tube part): a cylinder whose radius or height stands a few
+/// roundings off touching its torus (`rk = 2 +- 1e-15 .. 3e-13`, `h = 1.5e-14`) is read as
+/// touching within its gap, and its true curves are two loops that avoid the nodes. No
+/// point of a branch certified `ToIntersection` may stand farther than its bound from a true
+/// intersection (the exact exclusion of [`no_intersection_near`] at every knot and span
+/// middle); on main every such pair's crossing loop claimed 26 to 34 points beside the nodes
+/// with none within 5e-6. Every curve of such a pair is a contact, each point within its
+/// bound of both surfaces; the exact pair keeps its circle as contacts and its loop as
+/// crossings.
+#[test]
+fn a_pair_touching_within_its_gap_certifies_no_crossing_it_does_not_have() {
+    let mut cases = vec![(2.0, 0.0, true), (2.0, 1.5e-14, false)];
+    for e in [1e-15, 3e-15, 1e-14, 3e-14, 1e-13, 3e-13] {
+        cases.extend([(2.0 - e, 0.0, false), (2.0 + e, 0.0, false)]);
+    }
+    for (rk, h, exact) in cases {
+        let t = near_pair(rk, h);
+        let (mut contact, mut crossing) = (0, 0);
+        for br in &t.branches {
+            let c = &br.curve;
+            let at = |s: f64| c.point(s, scx_nurbs::Approach::Above).unwrap();
+            let pts: Vec<[f64; 3]> = c
+                .knots()
+                .windows(2)
+                .flat_map(|w| [at(w[0]), at(0.5 * (w[0] + w[1]))])
+                .collect();
+            match br.certificate.curve {
+                CurveBound::ToIntersection(d) => {
+                    crossing += 1;
+                    for p in &pts {
+                        assert!(
+                            !no_intersection_near(*p, d.mm(), rk, h),
+                            "{rk} {h}: {p:?} has no intersection within {d:?}"
+                        );
+                    }
+                }
+                CurveBound::ToSurfaces(d) => {
+                    contact += 1;
+                    for p in &pts {
+                        let to_torus = (hypot(hypot(p[0], p[1]) - 10.0, p[2]) - 2.0).abs();
+                        let to_cyl = (hypot(p[1] - 10.0, p[2] - h) - rk).abs();
+                        assert!(
+                            to_torus.max(to_cyl) <= d.mm(),
+                            "{rk} {h}: {p:?} {to_torus} {to_cyl} past {d:?}"
+                        );
+                    }
+                }
+            }
+        }
+        if exact {
+            assert_eq!((contact, crossing), (3, 4), "{rk} {h}");
+        } else {
+            assert_eq!(crossing, 0, "{rk} {h}");
+            assert!(contact > 0, "{rk} {h}");
+        }
+    }
+}

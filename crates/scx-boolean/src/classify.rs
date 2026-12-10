@@ -89,6 +89,9 @@ pub(crate) struct Classes {
     /// ([`strips`]): the wall between such an edge and the face it lies in is one place with
     /// the face, dropped, not a wall of the result (`PF2751`).
     pub(crate) strip_edges: BTreeSet<usize>,
+    /// The pieces [`strips`] read as one place, `a`'s then `b`'s: each pair a strip's
+    /// faces, [`Class::On`] each other (PF2783 asks whether the selection drops them).
+    pub(crate) strips: Vec<[FaceId; 2]>,
 }
 
 /// How many edges' middles the fallback tries before a point inside the face.
@@ -168,6 +171,7 @@ pub(crate) fn classify(
         }
     }
     let (strip_pairs, strip_edges) = strips(ops, ff, m, &owner)?;
+    let strip_faces = strip_pairs.iter().map(|&(pa, pb, _)| [pa, pb]).collect();
     for (pa, pb, same) in strip_pairs {
         on.entry(pa).or_insert(Class::On { same });
         on.entry(pb).or_insert(Class::On { same });
@@ -330,6 +334,7 @@ pub(crate) fn classify(
         class,
         lying,
         strip_edges,
+        strips: strip_faces,
     })
 }
 
