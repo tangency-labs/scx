@@ -232,16 +232,13 @@ pub(crate) fn crease_trim(
     let Ok(done) = boolean(body, &w, BooleanOp::Subtract, cx) else {
         return Ok(None);
     };
-    let changes = own(done.changes, &[(round, first.edge())]);
+    let (changes, rounds) = own(done.changes, &[(round, first.edge())]);
     let made_faces: Vec<FaceId> = changes
         .faces
         .created
         .iter()
-        .filter(|(_, os)| {
-            os.iter()
-                .any(|o| matches!(o, scx_brep::Origin::Edge(e) if *e == first.edge()))
-        })
         .map(|(f, _)| *f)
+        .filter(|f| rounds.contains(f))
         .collect();
     if made_faces.is_empty() {
         return Ok(None);

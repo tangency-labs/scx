@@ -76,7 +76,7 @@ use scx_bodyq::{Lies, curve_lies_on_face};
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Origin};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
@@ -1213,7 +1213,8 @@ pub(crate) fn roll(
     // perf: one extrude or revolve plus one Boolean union per chain (rib both sides 4.1M ->
     // 69.9M instructions over main's wrong crease trim; declared in research 88, SD row asked)
     for (chain, t, support, _) in &rolls {
-        let Some((done, changes, round)) = region(body, &at, t, &reach, &made, res, budget, cx)?
+        let Some((done, changes, rounds, round)) =
+            region(body, &at, t, &reach, &made, res, budget, cx)?
         else {
             // Retry, declared (RD72): the decided roll's region was refused, so the routed
             // path builds the plan instead (module docs)
@@ -1242,7 +1243,7 @@ pub(crate) fn roll(
                 .faces
                 .created
                 .iter()
-                .filter(|(_, os)| os.iter().any(|o| *o == Origin::Edge(t.edge)))
+                .filter(|(face, _)| rounds.contains(face))
                 .map(|(face, _)| MadeFace {
                     face: *face,
                     edge: t.edge,
@@ -1277,6 +1278,9 @@ pub(crate) fn roll(
     Ok(Some((at, changes, made, Vec::new())))
 }
 
+/// A built region: the body, the blend's changes, the round's pieces and the round.
+type Built = (Brep, scx_brep::Changes, BTreeSet<FaceId>, ExactRound);
+
 /// Round `t`'s region added to `at` (the body built so far from `body`): the body, its
 /// changes (the round's faces owned by `t`'s edge); `None`
 /// where the region cannot be built, or the union reaches a face of `body` outside `reach` or
@@ -1296,7 +1300,7 @@ fn region(
     res: Resolution,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<(Brep, scx_brep::Changes, ExactRound)>, InsertError> {
+) -> Result<Option<Built>, InsertError> {
     // the section region P F (arc) Q, counter-clockwise
     let ccw = cross2(sub(t.f, t.p), sub(t.q, t.p)) > 0.0;
     let short = |a: Point2, b: Point2| {
@@ -1394,8 +1398,8 @@ fn region(
             return Ok(None);
         }
     }
-    let changes = crate::crease::own(done.changes, &[(round, t.edge)]);
-    Ok(Some((done.body, changes, exact)))
+    let (changes, rounds) = crate::crease::own(done.changes, &[(round, t.edge)]);
+    Ok(Some((done.body, changes, rounds, exact)))
 }
 
 /// The strip's region `section` swept along a line edge whose ends are not both planes square

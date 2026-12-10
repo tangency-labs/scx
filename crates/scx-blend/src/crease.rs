@@ -1483,8 +1483,8 @@ fn take(
         table.push((*round, r.edge));
         at = done.body;
     }
-    let changes = own(changes.unwrap_or_default(), &table);
-    let made = made_faces(plan, &rounds, &changes);
+    let (changes, round_faces) = own(changes.unwrap_or_default(), &table);
+    let made = made_faces(plan, &rounds, &changes, &round_faces);
     if matches!(overflow, Overflow::End { .. })
         && let Some(face) = opened(body, &at, &rounds, &changes, &made)
     {
@@ -1495,13 +1495,21 @@ fn take(
 
 /// The made faces: those the rounds' surfaces left in `changes`, by the edge each was made
 /// along.
-fn made_faces(plan: &Plan, rounds: &[Round], changes: &Changes) -> Vec<MadeFace> {
+fn made_faces(
+    plan: &Plan,
+    rounds: &[Round],
+    changes: &Changes,
+    round_faces: &BTreeSet<FaceId>,
+) -> Vec<MadeFace> {
     let mut by_edge: BTreeMap<EdgeId, &Round> = BTreeMap::new();
     for r in rounds {
         by_edge.insert(r.edge, r);
     }
     let mut made = Vec::new();
     for (face, origins) in &changes.faces.created {
+        if !round_faces.contains(face) {
+            continue;
+        }
         let Some(r) = origins.iter().find_map(|o| match o {
             Origin::Edge(e) => by_edge.get(e).copied(),
             _ => None,
@@ -1704,8 +1712,8 @@ pub(crate) fn tangent_ring(
     if lipped || solids(&done.body) != solids(body) {
         return Err(corner);
     }
-    let changes = own(done.changes, &[(round, r.edge)]);
-    let made = made_faces(plan, std::slice::from_ref(&r), &changes);
+    let (changes, round_faces) = own(done.changes, &[(round, r.edge)]);
+    let made = made_faces(plan, std::slice::from_ref(&r), &changes, &round_faces);
     Ok(Some((done.body, changes, made, Vec::new())))
 }
 
@@ -5686,9 +5694,13 @@ pub(crate) fn oriented(corners: &[Point3], rings: Vec<Vec<usize>>) -> Vec<Vec<us
 }
 
 /// The composed Booleans' changes as the blend's own: region `i`'s round face (operand
-/// `i + 1`, `table[i]`) is made along its edge, the rest of each region is new, and the
-/// regions' coincidences are dropped (the blend has no other operand).
-pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> Changes {
+/// `i + 1`, `table[i]`) is made along its edge, and so is every other face of the region
+/// the result keeps (row `PF2647`): its cut at an end, on the end face carried on, is the
+/// blend's cap, which the pin's history gives the blended edge too (its face log names every
+/// face its End builds for the edge's fillet). The rest of each region (its edges and
+/// vertices) is new, and the regions' coincidences are dropped (the blend has no other
+/// operand).
+pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> (Changes, BTreeSet<FaceId>) {
     let map = |o: &Origin| match *o {
         Origin::Operand(op, Entity::Face(f)) => op
             .index()
@@ -5706,8 +5718,31 @@ pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> Changes {
         out.dedup();
         *t = out;
     };
-    for (_, os) in &mut c.faces.created {
-        *os = fix(os);
+    // a face is made along its region's edge, whichever of the region's faces it is
+    let made = |o: &Origin| match *o {
+        Origin::Operand(op, Entity::Face(_)) => op
+            .index()
+            .checked_sub(1)
+            .and_then(|i| table.get(i))
+            .map_or(Origin::Free, |(_, e)| Origin::Edge(*e)),
+        o => map(&o),
+    };
+    // the faces that are pieces of a round, before the caps join them
+    let rounds: BTreeSet<FaceId> = c
+        .faces
+        .created
+        .iter()
+        .filter(|(_, os)| os.iter().any(|o| matches!(map(o), Origin::Edge(_))))
+        .map(|(f, _)| *f)
+        .collect();
+    // a round's piece keeps its round's edge alone; only the region's other faces (the caps)
+    // take their region's edge
+    for (f, os) in &mut c.faces.created {
+        *os = if rounds.contains(f) {
+            fix(os)
+        } else {
+            Origins::new(os.iter().map(made).collect())
+        };
     }
     for (_, os) in &mut c.edges.created {
         *os = fix(os);
@@ -5727,7 +5762,7 @@ pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> Changes {
     c.faces.coincident.clear();
     c.edges.coincident.clear();
     c.vertices.coincident.clear();
-    c
+    (c, rounds)
 }
 
 #[cfg(test)]

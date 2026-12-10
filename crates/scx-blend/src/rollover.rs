@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::Budget;
@@ -487,13 +487,14 @@ pub(crate) fn concave(
             return Ok(None);
         }
     }
-    let changes = crate::crease::own(done.changes, &[(round, c.edge)]);
+    let (changes, rounds) = crate::crease::own(done.changes, &[(round, c.edge)]);
     let made = changes
         .faces
         .created
         .iter()
-        .filter(|(_, os)| os.iter().any(|o| *o == Origin::Edge(c.edge)))
-        .map(|(face, _)| MadeFace {
+        .map(|(face, _)| face)
+        .filter(|face| rounds.contains(face))
+        .map(|face| MadeFace {
             face: *face,
             edge: c.edge,
             chain: c.chain,
