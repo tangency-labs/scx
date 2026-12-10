@@ -72705,3 +72705,41 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
 **Tests.** scx-surface `nurbs_hits::a_rim_beside_an_extruded_wall_is_clear_of_it` (the case's ellipse wall; ellipses 1.6 outside and inside it at five heights below, on and above the wall, each no hit within a budget of 64 units, which the search on main exceeds; a NURBS circle of radius 20 still crosses the wall four times at the closed form's `x`). Removed: none.
 
 sampled: none. retries: none (route chosen up front; where `proved_apart` does not prove, the search is the route the call took on main). slow-downs: a NURBS curve that crosses or nears an extruded wall pays the failed proof first: +6.28M instructions a call (+3.9%) on the test's crossing circle; corpora not measured (coordinator's case-cost batch). solidcore bugs: none. pin-shape: none.
+## region-loops slice 2 as built (12-06, area-region-loops-2-1): PF2595, the outward lobe
+
+- What: slice 1 left one loop shape the pin's `prism::profile::check_regions` takes refused: a whole circle of the
+  outer loop that lies outside it (a disc touching the outline from outside, drawn as one loop through the touch
+  twice; `CircleWithOthers`). Coordinator ruling (option B): `Drawn` returns one region per component plus the
+  points that join them; a new maker writes every component into one solid; `Region` keeps one outer loop.
+- scx-planar: `Region::parts` (crate-private) is `Region::with_pinches`' checks where a hole marked `may_lobe` may lie
+  outside the outer loop: contacts, wedges and the ring test run over every loop, lobes included, so a lobe touches
+  the rest only at pinches with its wedge clear; nesting makes it a lobe when a point of it (not a pinch) is outside
+  the outer loop and a point of the outer loop is outside it, else `HoleOutside` as before. `Region::new` and
+  `Region::with_pinches` call it with no lobes, unchanged. The region's own pinches are those two of its loops meet
+  at; the points where a lobe meets anything are joints, each with the certified radial order over every loop.
+  `Region::drawn` marks only circles taken out of the outer loop as possible lobes. `Drawn::lobes` (each the region of
+  its one circle, counter-clockwise), `Drawn::lobe_given`, `Drawn::joints` (`LobeJoint { at, rays: [LobeRay {
+  component, at, leaving }] }`). `Drawn::into_region` now returns `Result` and refuses (`CircleWithOthers` naming the
+  lobe's circle) when lobes exist, so no caller drops a lobe silently (it had no callers).
+- scx-make: `extrude_drawn(drawn, frame, span, cx) -> Made<DrawnFaces>`: `extrude_joined` of the region with
+  `Drawn::joins`, and each lobe's walls and caps in the same `Assembly`, the vertices at the region's pinches and the
+  joints shared (`Pins`), each joint's upright one edge with its fins in the joint's certified order. `extrude_into`
+  is split into `component_into` (walls and caps) and the fin ordering, which now takes the rays of each pinch's
+  point; `extrude`, `prism` and `sweep::walls` behave as before.
+- Pin mapping: `prism::profile::check_regions -> scx_planar::Region::drawn + scx_make::extrude_drawn (whole for the
+  shapes PF2595 names: the hook, cubics past a half turn, the outward lobe)`. Ledger row updated.
+- Pin answer: wrong. Probe on ba1011fe0d: 9 faces, check(All) clean, volume -304.159 (`-7 (100 - 18 pi)`), truth
+  1095.841 (`7 (100 + 18 pi)`); docs/12 `lobe-profile-extruded-inside-out`. scx: 1095.841 within 1e-9, Full one solid.
+- Tests: scx-planar `drawn_loops`: `a_disc_touching_the_outline_from_outside_is_a_lobe_joined_at_its_seam` (areas
+  100 and 18 pi, the joint's ray order, `into_region` refusal, drawn clockwise), `a_lobe_beside_holes_keeps_them_in_the_region`
+  (a pinched hole circle, a given hole and a lobe in one loop: area 100 - 5 pi, the given maps); the refusal test now
+  refuses a circle round the whole outline and a hole loop's circle outside the outer loop instead of the lobe (the
+  lobe now builds, on purpose). scx-make `drawn_profiles`: `an_outward_lobe_extrudes_to_a_cylinder_touching_the_prism_along_one_line`
+  (up, down and drawn clockwise: 9 faces, Full one solid, `7 (100 + 18 pi)` within 1e-9),
+  `a_lobe_beside_a_pinched_hole_and_a_hole_extrudes_as_one_solid` (12 faces, `3 (100 - 5 pi + 18 pi)`).
+- Cost: pin op 0.81G instructions (one call per process, release, op run minus load-only run); scx: the whole lobe
+  test (two `Region::drawn`, three extrusions, three Full checks, three mass runs, test profile with debug
+  assertions on) 0.19G, so the op is under 0.08x the pin. Existing paths: `Region::new` unchanged; `with_pinches`
+  adds one pass over pinches x loops to split own pinches from joints (no joints without lobes); not measured.
+- retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
+  is two faces sharing it, scx's B-rep form).
