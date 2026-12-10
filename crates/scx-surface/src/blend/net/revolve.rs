@@ -177,7 +177,7 @@ fn section(r: &Revolved) -> Option<(Layout, Controls)> {
     let (c, rad) = (r.centre, r.radius);
     let [f0, f1] = r.feet;
     let (a, b) = (f0 - c, f1 - c);
-    let tip = |a: scx_num::vector2d::Vec2, b: scx_num::vector2d::Vec2| {
+    let tip = |a: Vec2, b: Vec2| {
         let m = a + b;
         let mm = m.dot(m);
         (mm > 0.0).then(|| (c + m * (2.0 * rad * rad / mm), mm.sqrt() / (2.0 * rad)))

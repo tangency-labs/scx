@@ -26,8 +26,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, InsertError, Size, SizeError, TraceError, TurnChoice, blend_with,
-    two_distance_conic,
+    BlendAsk, BlendOptions, Chain, InsertError, Size, SizeError, TraceError, TurnChoice,
+    blend_with, trace, two_distance_conic,
 };
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -38,7 +38,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Rho, Section};
 use scx_testkit::bodies::made;
 
 fn mm(x: f64) -> Length {
@@ -231,6 +231,138 @@ fn two_distance_fillet_of_a_cylinder_rim_revolves_the_conic() {
     assert!(solid(&got_body));
     assert!(has_edge_through(&got_body, p(0.0, radius - a, height)));
     assert!(has_edge_through(&got_body, p(0.0, radius, height - b)));
+}
+
+/// Row `SD32` (the pin's exact revolved conic, `fillet_exact`): a conic about a cylinder's
+/// rim, of two setbacks or of one radius, is a closed-form run: its rails are the rim's
+/// coaxial circles through the feet, nothing marched (no spans), within rounding; its face is
+/// the revolution net. A conic along the block's straight edge is still marched.
+#[test]
+fn a_conic_about_a_cylinder_rim_is_run_in_closed_form() {
+    let doc = Document::default();
+    let body = scx_make::cylinder(
+        &Frame::WORLD,
+        mm(11.0),
+        mm(17.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let edge = edge_near(&body, p(-11.0, 0.0, 17.0));
+    let run_of = |body: &Brep, edge: EdgeId, size: &Size, section: Section| {
+        let chain = Chain::new(body, &[edge]).unwrap();
+        let t = trace(
+            body,
+            &chain,
+            size,
+            section,
+            mm(1e-4),
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        t.runs()[0].clone()
+    };
+    let ask = asks(&body, edge, [4.0, 2.0], false).unwrap().remove(0);
+    let run = run_of(&body, edge, &ask.size, ask.section);
+    assert!(run.closed_form() && run.spans().is_empty());
+    assert!(run.bound() <= 1e-9, "bound {}", run.bound());
+    let rho = Rho::new(0.6).unwrap();
+    let run = run_of(&body, edge, &Size::Radius(mm(3.0)), Section::Conic(rho));
+    assert!(run.closed_form() && run.spans().is_empty());
+    assert!(run.bound() <= 1e-9, "bound {}", run.bound());
+    let original = block();
+    let straight = edge_near(&original, p(21.0, 6.5, 9.0));
+    let ask = asks(&original, straight, [5.0, 2.0], false)
+        .unwrap()
+        .remove(0);
+    assert!(!run_of(&original, straight, &ask.size, ask.section).closed_form());
+}
+
+/// The volume a conic section removes from a cylinder's rim when turned about its axis
+/// (Pappus): `2 pi` times the first moment about the axis of the region between the
+/// rational quadratic `[p0, apex, p2]` (middle weight `w`, meridian `(rho, h)`) and the
+/// apex, by Green's theorem (`∮ rho^2 / 2 dh`): the corner's two legs in closed form, the
+/// curve over 2^18 equal parameter steps (the integrand is smooth).
+fn conic_removed(p0: [f64; 2], apex: [f64; 2], p2: [f64; 2], w: f64) -> f64 {
+    let point = |t: f64| {
+        let b = [(1.0 - t) * (1.0 - t), 2.0 * w * t * (1.0 - t), t * t];
+        let d = b[0] + b[1] + b[2];
+        [
+            (b[0] * p0[0] + b[1] * apex[0] + b[2] * p2[0]) / d,
+            (b[0] * p0[1] + b[1] * apex[1] + b[2] * p2[1]) / d,
+        ]
+    };
+    // rho^2/2 dh along the curve from p0 to p2
+    let steps = 1_u32 << 18;
+    let mut curve = 0.0;
+    for i in 0..steps {
+        let (a, b) = (
+            f64::from(i) / f64::from(steps),
+            f64::from(i + 1) / f64::from(steps),
+        );
+        let (pa, pb, pm) = (point(a), point(b), point(0.5 * (a + b)));
+        // the step: rho^2/2 by Simpson's weights over it, times its dh
+        let f = |q: [f64; 2]| 0.5 * q[0] * q[0];
+        curve += (f(pa) + 4.0 * f(pm) + f(pb)) / 6.0 * (pb[1] - pa[1]);
+    }
+    // the legs p2 -> apex -> p0 (straight: rho^2/2 dh in closed form)
+    let leg = |a: [f64; 2], b: [f64; 2]| {
+        let (r0, r1) = (a[0], b[0]);
+        (r0 * r0 + r0 * r1 + r1 * r1) / 6.0 * (b[1] - a[1])
+    };
+    let moment = curve + leg(p2, apex) + leg(apex, p0);
+    2.0 * PI * moment.abs()
+}
+
+/// Truth rows (`SD32`): the closed-form runs build Full-clean solids at the closed-form
+/// volumes: the two-setback conic ([`two_distance_fillet_of_a_cylinder_rim_revolves_the_conic`]'s
+/// Pappus figure) and a conic of radius 3 and rho 0.6 (the quadratic from the top's foot
+/// `(8, 17)` by the corner `(11, 17)` to the wall's foot `(11, 14)`, middle weight 1.5).
+#[test]
+fn conic_rims_in_closed_form_are_full_clean_at_their_volumes() {
+    let (radius, height) = (11.0, 17.0);
+    let doc = Document::default();
+    let body = scx_make::cylinder(
+        &Frame::WORLD,
+        mm(radius),
+        mm(height),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let edge = edge_near(&body, p(-radius, 0.0, height));
+    let whole = PI * radius * radius * height;
+    let full = |b: &Brep| {
+        with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap().class) == Class::Solid
+    };
+    let two = fillet(&body, &[edge], [4.0, 2.0], false).unwrap();
+    let want = whole
+        - conic_removed(
+            [7.0, 17.0],
+            [11.0, 17.0],
+            [11.0, 15.0],
+            core::f64::consts::FRAC_1_SQRT_2,
+        );
+    assert!((vol(&two) - want).abs() < 1e-4, "{} vs {want}", vol(&two));
+    assert!(full(&two));
+    let rho = Rho::new(0.6).unwrap();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(3.0)),
+        section: Section::Conic(rho),
+    };
+    let round = with_cx(|cx| scx_blend::blend(&body, &[ask], cx))
+        .unwrap()
+        .done
+        .body;
+    let want = whole - conic_removed([8.0, 17.0], [11.0, 17.0], [11.0, 14.0], 1.5);
+    assert!(
+        (vol(&round) - want).abs() < 1e-4,
+        "{} vs {want}",
+        vol(&round)
+    );
+    assert!(full(&round));
 }
 
 /// The pin refuses an edge whose faces are not straight in its section ("the selected edge
