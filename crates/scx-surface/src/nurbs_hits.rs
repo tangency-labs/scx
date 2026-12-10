@@ -108,7 +108,9 @@ use scx_algo::global_solve::{
     self, Accumulator, Branch, BranchSolver, ChildOrder, Next, Operation, SolveOptions, Split,
     Unfinished,
 };
-use scx_algo::krawczyk::{Invert, Linearised, contraction, k_operator, krawczyk_region, newton};
+use scx_algo::krawczyk::{
+    Invert, Linearised, Settle, contraction, k_operator, krawczyk_region, newton, newton_until,
+};
 use scx_algo::solution::SolutionObject;
 use scx_algo::split_tree::{NodeId, SplitTree};
 use scx_curve::Curve;
@@ -1492,14 +1494,19 @@ impl<'a> Search<'a> {
     }
 
     /// Newton's root of `F` from `start` and a tight Krawczyk box about it, where that box
-    /// lies in `x`.
+    /// lies in `x`. Newton runs until `F` no longer falls ([`Settle::Residual`]): from a
+    /// box's middle its second step is often the longer, as on a ray through the seam of
+    /// two bands of a lofted tube (booleans case 1140, top view), and stopping where the
+    /// step first grows left `F` at `1e-3` and the box about it wide (row PF2709).
     fn tighten(&self, job: &Job, start: [f64; 3], x: &[Ivl; 3]) -> Option<[Ivl; 3]> {
         let point = |p: [f64; 3]| -> Result<Linearised<3>, Infallible> {
             Ok(self
                 .system(job, &p.map(Ivl::from))
                 .map(|e| (e.f.map(Ivl::mid), mids(&e.columns))))
         };
-        let r = newton(start, point).ok().flatten()?;
+        let r = newton_until(start, Settle::Residual, point)
+            .ok()
+            .flatten()?;
         let cr = self
             .system(job, &r.map(Ivl::from))
             .and_then(|e| mids(&e.columns).inverse_of_columns())?;
@@ -3180,14 +3187,9 @@ mod tests {
         assert_eq!(held_in(below, y), None);
     }
 
-    /// A root Krawczyk proved in a box that straddles a side of the clip is taken on the
-    /// clip, wherever the box's middle falls: a ray up a lofted tube crossing the seam
-    /// between two bands (booleans case 1140, top view) got a root box a few `1e-5` wide
-    /// about the seam from each band, its middle a rounding past each band's side, and both
-    /// bands dropped it, so a hidden seam was drawn visible.
-    #[test]
-    fn a_root_straddling_a_side_of_the_clip_is_taken_on_it() {
-        use scx_curve::Line;
+    /// A quarter of the wall of a cylinder of radius 50 about `z`, 200 tall: `u` up it, `v`
+    /// round it from `+x` to `+y`.
+    fn quarter_wall() -> NurbsSurface<3> {
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::Net;
         let (r, h) = (50.0, 200.0);
@@ -3199,7 +3201,58 @@ mod tests {
         }
         let w = core::f64::consts::FRAC_1_SQRT_2;
         let weights = Net::new(2, 3, vec![1.0, w, 1.0, 1.0, w, 1.0]).unwrap();
-        let n = NurbsSurface::new(u, v, Net::new(2, 3, points).unwrap(), Some(weights)).unwrap();
+        NurbsSurface::new(u, v, Net::new(2, 3, points).unwrap(), Some(weights)).unwrap()
+    }
+
+    /// A root is tightened to the rounding from a start where Newton's second step is longer
+    /// than its first (PF2709). From `(0.05, 0.08, 110)` on the quarter wall #15009's rule
+    /// stops after one step at `t = 116.8` with `|F| = 0.34`; a ray through the seam of two
+    /// bands of booleans case 1140 (top view) stopped so with `|F| = 1e-3`, and its root box
+    /// came out microns long in `t`, up to 0.18 mm with a split by image (PF2708).
+    #[test]
+    fn a_root_is_tightened_from_a_start_whose_second_newton_step_is_longer() {
+        use scx_curve::Line;
+        let (r, n) = (50.0, quarter_wall());
+        let s = Surface::from(n.clone());
+        let hulls = s.hulls().unwrap();
+        // the root is `(0.25, 0, 100)`
+        let c = Curve::Line(
+            Line::new(Point3::new(r - 2.0, 0.0, -50.0), Vec3::new(0.02, 0.0, 1.0)).unwrap(),
+        );
+        let ce = Extent1d::new(0.0, 200.0).unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let stop = Stop::new();
+        let search = Search::new(&c, &ce, &n, &hulls, clip, 2e-5, &stop).unwrap();
+        let job = *search.jobs.first().unwrap();
+        let point = |p: [f64; 3]| -> Result<Linearised<3>, Infallible> {
+            Ok(search
+                .system(&job, &p.map(Ivl::from))
+                .map(|e| (e.f.map(Ivl::mid), mids(&e.columns))))
+        };
+        let start = [0.05, 0.08, 110.0];
+        let short = newton(start, point).unwrap().unwrap();
+        assert!((short[2] - 100.0).abs() > 10.0, "{short:?}");
+        let x = [
+            Ivl::new(0.0, 0.5),
+            Ivl::new(-0.1, 0.2),
+            Ivl::new(50.0, 150.0),
+        ];
+        let [u, v, t] = search.tighten(&job, start, &x).unwrap();
+        assert!(t.lo <= 100.0 && 100.0 <= t.hi, "{t:?}");
+        assert!(t.hi - t.lo < 1e-9, "{t:?}");
+        assert!(u.lo <= 0.25 && 0.25 <= u.hi && u.hi - u.lo < 1e-11, "{u:?}");
+        assert!(v.hi - v.lo < 1e-11, "{v:?}");
+    }
+
+    /// A root Krawczyk proved in a box that straddles a side of the clip is taken on the
+    /// clip, wherever the box's middle falls: a ray up a lofted tube crossing the seam
+    /// between two bands (booleans case 1140, top view) got a root box a few `1e-5` wide
+    /// about the seam from each band, its middle a rounding past each band's side, and both
+    /// bands dropped it, so a hidden seam was drawn visible.
+    #[test]
+    fn a_root_straddling_a_side_of_the_clip_is_taken_on_it() {
+        use scx_curve::Line;
+        let (r, n) = (50.0, quarter_wall());
         let s = Surface::from(n.clone());
         let hulls = s.hulls().unwrap();
         // up through the side `v = 0` at height 50, leaning out across the wall: the root

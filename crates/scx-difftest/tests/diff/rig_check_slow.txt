@@ -1,4 +1,4 @@
-booleans/1140-hollow-lofted-tube-cut-in-half-and-joined PF2126: the result's Full check took 182 s
+booleans/1140-hollow-lofted-tube-cut-in-half-and-joined PF2126: the result's Full check took 22 s
 booleans/3604-cut-with-g2-swept-tool-along-projected-edge PF2126: the result's Full check took 116 s
 booleans/4505-join-coil-through-cylinder-wall PF2126: the result's Full check took 36 s
 booleans/4879-cut-through-thickened-spline-revolve PF2126: the result's Full check took 182 s

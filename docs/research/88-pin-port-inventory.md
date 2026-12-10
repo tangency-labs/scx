@@ -76970,6 +76970,46 @@ best of 3, test profile (debug assertions on), main 36ec47bb vs this tip:
 sampled: the piece's first knot routed to the sampled trace carries `Owed::TraceContraction`
 (trace/roll_on.rs, the BB1b site's tag; sliver rim edge 46's and 45's pieces). solidcore bugs:
 none. pin-shape: none.
+## hlr-tighten slice 1 as built (12-10, PF2709 and PF2711, area-hlr-tighten-1): Newton runs on while F falls
+
+- **Why the root boxes came out long.** `nurbs_hits::Search::tighten` centres its Krawczyk box
+  on `scx_algo::krawczyk::newton`'s root from the box's middle. `newton` (#15009's, moved)
+  settles where the step no longer shrinks. From a box's middle the second step is often longer
+  than the first: on the rays through the seams of booleans case 1140 (b223, top view; edges
+  65 and 68 against faces 21, 23 and 25) the steps ran 2.6e-3, 3.6e-3, 1.2e-7, 1e-13, so Newton
+  stopped after one step with `|F|` about 1e-3, and Krawczyk's box about that point was up to
+  2.6e-6 long in `t` (0.18 mm with slice 1's split by image, PF2708). The root it gave was the
+  box's middle, so a hit could lie that far from the true crossing.
+- **The fix.** `newton_until(start, settle, at)` with `Settle::Step` (#15009's rule; `newton`
+  calls it, so every other caller and the pin replays `kz_newton`/`kz_newton3` are unchanged
+  to the bit) and `Settle::Residual`: settled only where the step no longer shrinks and
+  neither does `F`'s largest component, that is at the rounding of `F`. A step that grows
+  while `F` falls is Newton on its way in. It is still at most `NEWTON_STEPS`. `tighten` uses
+  `Residual`. This is a stopping rule chosen up front, not a retry: Krawczyk's test still
+  decides the box.
+- **Result.** Seam rays of b223 (edges 65 and 68, 24 points each, every NURBS face; 194 tightened
+  roots): roots left with `|F| > 1e-9` went from 7 to 0, and the widest root box in `t` from
+  2.6e-6 to 4.5e-10. The hit counts and the search's budget units are the same (1 001 223).
+- **Cost**, instructions:u, one host, one pinned core, test profile, best of 3 (all three within
+  1e3): the same probe over every edge of b223 at 8 points each, against every NURBS face, less
+  the load-only run (4 027.8M): 243 216.8M -> 243 310.1M, +93.3M (+0.038%): the extra Newton
+  steps and the residual's max.
+- **PF2711.** `rig_check_slow.txt` said the 1140 boolean's Full check takes 182 s. Re-measured
+  (test profile, `SCX_RIG_ONLY`): 22 s (the case 23 s), as hlr-ray-cost-1 measured on
+  another host (23 s). The line now says 22 s. It is still over the list's 10 s bar, so it stays.
+- Tests: scx-algo `krawczyk::tests::newton_goes_on_past_a_longer_step_while_f_still_falls` (a
+  cubic whose second step is longer: `Step` stops at `|F|` 0.67, `Residual` reaches the root);
+  scx-surface module test
+  `a_root_is_tightened_from_a_start_whose_second_newton_step_is_longer` (the quarter wall from
+  `(0.05, 0.08, 110)`: `newton` stops 16.8 off in `t`, `tighten`'s box holds `t = 100` within
+  1e-9). The quarter wall is now a shared test helper, `quarter_wall`. No tests removed.
+- Ledger: no rows moved (scx-only code). sampled: none. retries: none (a stopping rule).
+  slow-downs: +0.038% on the b223 ray probe; corpora not measured (the batch case-cost run).
+  solidcore bugs: none recorded (the pin's `newton` has the same rule; its callers keep it).
+  pin-shape: none.
+- **Left:** the other callers of `newton` (scx-local reach, scx-blend, scx-ssi, scx-surface
+  net crossings and the feet here) keep #15009's rule; whether they should take `Residual` is
+  a follow-up, not measured here.
 
 ## rail-twice-1 slice 1 as built (12-06, area-rail-twice-1): PF2724, a railed loft's station faced by a rounding residue
 
