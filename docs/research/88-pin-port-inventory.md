@@ -74190,3 +74190,35 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
 - sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
+
+### cone-wall-chain-1 slice 1 as built (12-06, area-cone-wall-chain-1-1, PF2558)
+
+- **What:** a cone wall over a chain of more than one link, with no fold, goes to the crease sheet (the pin's
+  `trim_sheet_into`, as ruled 12-09) instead of refusing `ConeWall { cause: None }`. Steps 1-3 were built
+  (`crease_sheet`, `inside`, `bare_edge`); this slice builds steps 4-6 for sheets whose free edges all lie on faces:
+  `Inside::imprinted` imprints each face's sheet edges (`scx_boolean::imprint_curves`, faces in id order),
+  `Imprint::taken_off` floods from the chain's faces across every edge but the imprinted ones and takes those faces
+  off, and `Inside::sewn_into` stitches the sheet in (`scx_stitch`, `Want::Solid`), mapping each sheet face to its
+  chain edge. `sheet_trim` names the made faces (`MadeBlend::Rolled`). Two fixes on the way in: a run's end section
+  that lies on neither support counts as on the chain's end face when it lies in that face's plane (`lying_on`), and a
+  piece over a stretch of spine within the zone (a support swap at the run's reach, two ulps long) makes no face.
+- **Imprint (`scx_boolean::imprint_curves::uv::shared_end`):** two pcurves that share an end and are proved by their
+  derivative enclosures to leave it to opposite sides meet only there near it; only the rest of their ranges is halved.
+  The chamfer's rails continue G1 from one piece onto the next on the start plane, and halving could not part them
+  at the joint (`Undecided`).
+- **Truth:** the arc_wedge (trapezoid turned 0.4 rad, slanted line, tangent R3 arc, upright) with equal chamfers
+  1.45/1.5/1.55 on the three-link chain builds Solid at the pin's volumes, 83.620567200414 / 82.151436137107 /
+  80.597403627235 against 83.620567186233 / 82.151436122785 / 80.597403609715 (1.5e-10 relative). Full check clean at
+  1.5 and 1.55; at 1.45 one pair (the cone's sliver face at the rail's tip against the chamfer piece) is left
+  undecided, PF2629.
+- **Left:** sheet edges past their face (`Lies::Past`: the pin's `extend` / `make_extension_face`); a chain ending on a
+  curved end face (the two-link arc_wedge ends on the upright cylinder: `end_face_plane` has no plane).
+- **Cost** (instructions, op minus body build, best of 3, one call per process; scx release, the pin's probe
+  release): three-link chamfer 1.45 / 1.5 / 1.55: main refused at 1.09G / 1.12G / 1.15G; built now at 95.3G / 102.1G /
+  20.6G against the pin's 3.39G / 3.38G / 3.57G (28x, 30x, 5.8x). Timed by stage at 1.5: the sheet 0.24 s, inside
+  0.01 s, imprint and take-off 0.06 s, the stitch 5.7 s of 6.1 s: `scx_stitch`'s `tightened`, which searches each
+  joined curved pair's gap to 1e-9 (the sheet's exact curves against the imprinted edges' fitted ones). The two-link
+  chamfer 1.5 still refuses, at 8.46G against main's 3.07G (the sheet route runs before the end face refuses).
+  Slow-down declared (SD row).
+- Tests: `cone_wall::a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_its_creases`
+  (new). None removed.

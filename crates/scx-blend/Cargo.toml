@@ -38,6 +38,8 @@ scx-local = { path = "../scx-local" }
 scx-boolean = { path = "../scx-boolean" }
 # The crease trim's section, extruded along the edge (BL36c).
 scx-planar = { path = "../scx-planar" }
+# The crease sheet sewn into the body it trims (the pin's trim_sheet_into, step 6).
+scx-stitch = { path = "../scx-stitch" }
 
 # The bodies the truth tests trace (layers.txt [testkit]).
 [dev-dependencies]
@@ -45,7 +47,6 @@ scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 # Open sheets for the lamina tests: walls with their caps taken off, gathered (#24959).
 scx-local = { path = "../scx-local" }
-scx-stitch = { path = "../scx-stitch" }
 # The mesh of a round that closes to a point (PF535).
 scx-tess = { path = "../scx-tess" }
 # The result relations (research 74 MR1).
