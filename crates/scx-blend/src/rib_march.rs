@@ -1435,7 +1435,7 @@ fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, 
 
 /// The most pieces a closing chord is cut into ([`close_pieces`]); a chord whose bound asks
 /// more is refused.
-const CLOSE_PIECES: f64 = 64.0;
+const CLOSE_PIECES: f64 = 16.0;
 
 /// The closing chord from `cur` to the tangent end `last`: the end's feet are taken again
 /// from `cur`'s parameters (so a periodic parameter does not wrap between them), and the

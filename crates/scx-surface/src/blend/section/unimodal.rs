@@ -43,8 +43,8 @@ use scx_num::ring::Ring;
 use super::area::WeightFailure;
 use super::tay::{self, Tay};
 
-/// Upper bound on `q = w / (2 - w)` (approaching `q = 1` sends `w -> 1`).
-const Q_TOP: f64 = 1.0 - 1.0e-12;
+/// Upper bound on `q = w / (2 - w)`: `q = 1` is `w = 1`, the top of the weights a Gⁿ section takes.
+const Q_TOP: f64 = 1.0;
 /// Maximum Newton/bisection steps for the `f64` seed.
 const NEWTON_STEPS: usize = 64;
 /// Maximum bracket widenings when certifying the interval enclosure.
@@ -200,13 +200,13 @@ mod tests {
         let dy = (yp - ym) / (2.0 * h);
         let ddx = (xp - 2.0 * x0 + xm) / (h * h);
         let ddy = (yp - 2.0 * y0 + ym) / (h * h);
-        (dx * ddy - dy * ddx).abs() / (dx * dx + dy * dy).powf(1.5)
+        (dx * ddy - dy * ddx).abs() / scx_num::fmath::powf(dx * dx + dy * dy, 1.5)
     }
 
     #[test]
     fn unimodal_weight_solves_and_certifies_across_angles() {
         for deg in [15.0_f64, 30.0, 60.0, 90.0, 120.0, 150.0, 170.0] {
-            let x = -deg.to_radians().cos();
+            let x = -scx_num::fmath::cos(deg.to_radians());
             let (w, proved) = unimodal_weight(2, x).expect("n=2 unimodal root exists for all x");
             assert!(
                 proved.lo <= w && w <= proved.hi,
@@ -231,11 +231,11 @@ mod tests {
     #[test]
     fn unimodal_g2_section_is_flat_crowned_without_double_hump() {
         for deg in [30.0_f64, 60.0, 90.0, 120.0, 150.0] {
-            let x = -deg.to_radians().cos();
+            let x = -scx_num::fmath::cos(deg.to_radians());
             let (w, _) = unimodal_weight(2, x).expect("root");
             let k_mid = curvature_planar_g2(w, x, 0.5);
             let k_max = (1..=100)
-                .map(|i| curvature_planar_g2(w, x, 0.5 * (i as f64) / 100.0))
+                .map(|i| curvature_planar_g2(w, x, 0.5 * f64::from(i) / 100.0))
                 .fold(0.0_f64, f64::max);
             assert!(
                 k_mid / k_max > 0.9999,

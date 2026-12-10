@@ -19,7 +19,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Order2Fill, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -96,10 +96,14 @@ fn ask(edge: EdgeId, r: f64, section: Section) -> BlendAsk {
 }
 
 fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {
+    run_with(body, asks, &BlendOptions::default())
+}
+
+fn run_with(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Result<Blended, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    blend_with(body, asks, &BlendOptions::default(), &mut cx)
+    blend_with(body, asks, opts, &mut cx)
 }
 
 /// The body passes the check as a solid, and its contract.
@@ -274,4 +278,32 @@ fn the_fill_s_seams_are_curvature_continuous() {
     assert!(worst[0] < 1e-9 && worst[1] < 1e-7, "{worst:?}");
     // 3 sections, 6 spring halves and 9 inner edges twice
     assert_eq!(seen, 27);
+}
+
+/// Row `PF2650` (contributed by `@AlexMitchellMus`, scx PR #3): the minimum-variation fill,
+/// asked for, at the corner of both convexities (held, as the planar fill is, to the fold
+/// test only): a sound solid of one fill of six patches, its volume this file's own
+/// quadrature's.
+#[test]
+fn the_minimum_variation_fill_asked_for_meets_rounds_of_both_convexities() {
+    let body = step();
+    let [x, y, z] = corner(&body);
+    let asks = [x, y, z].map(|e| ask(e, 2.0, G2));
+    let opts = BlendOptions {
+        order2_fill: Order2Fill::MinimumVariation,
+        ..BlendOptions::default()
+    };
+    let got = run_with(&body, &asks, &opts).unwrap();
+    let b = &got.done.body;
+    sound(b);
+    assert_eq!(got.fills.len(), 1);
+    assert_eq!(got.fills[0].faces().len(), 6);
+    let a = 4.0 - core::f64::consts::PI;
+    let planes =
+        15.0 * (200.0 - a) + 15.0 * 400.0 + 20.0 * (450.0 + a) + 10.0 * 600.0 + 10.0 * (300.0 - a);
+    let rounds = 2.0 * a * (17.0 - 12.0 - 7.0);
+    let out = Vec3::new(1.0, -1.0, 1.0);
+    let own = (planes + rounds + fill_flux(b, &got, out)) / 3.0;
+    let v = vol(b);
+    assert!((v / own - 1.0).abs() < 1e-9, "{v} {own}");
 }

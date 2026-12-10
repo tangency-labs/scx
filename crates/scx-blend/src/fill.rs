@@ -82,7 +82,7 @@ use crate::corner::curved::{
     CurvedCorner, CurvedEnd, curved_setbacks, distance, gradient, hessian_times, hessian_turn,
 };
 use crate::corner::quadric_ball::Quadric;
-use crate::corner::{BlendOptions, ask_of, room_and_cut, smooth_planar};
+use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::graph_fill;
 use crate::planar_fill::mvs::mvs_fill_g2;
@@ -1317,36 +1317,27 @@ fn order2_fill(
     let tolerance = body.resolution().approx().mm();
     let vertex = body.vertex(corner.vertex()).map(scx_brep::Vertex::point);
     let vertex = vertex.ok_or(defect("the corner's vertex"))?;
-    let fill = match certify::axis(&sides) {
-        Some(e) => {
-            let mut convex = |nets: &[HomNet], work: &mut Work<'_>| {
-                let marks = certify::sides_on_planes(&sides, nets);
-                certify::certified_convex(nets, &marks, e, work)
-            };
-            let mvs = match mvs_fill_g2(&sides, tolerance, work) {
-                Ok(mf) if clear_of_faces(&sides, &mf.nets, vertex, tolerance, work)? => Some(mf),
-                _ => None,
-            };
-            match mvs {
-                Some(mf) if mf.shaped => mf,
-                Some(mf) => {
-                    // Prefer a certified planar_fill if one exists (e.g., at large setbacks),
-                    // otherwise use mvs_fill_g2 (3D variational MVS with strictly convex spring curves).
-                    if let Ok(pf) = planar_fill(&sides, tolerance, &mut convex, work)
-                        && pf.shaped
-                    {
-                        pf
-                    } else {
-                        mf
-                    }
-                }
-                None => planar_fill(&sides, tolerance, &mut convex, work)?,
+    let fill = match opts.order2_fill {
+        Order2Fill::Planar => match certify::axis(&sides) {
+            Some(e) => {
+                let mut convex = |nets: &[HomNet], work: &mut Work<'_>| {
+                    let marks = certify::sides_on_planes(&sides, nets);
+                    certify::certified_convex(nets, &marks, e, work)
+                };
+                planar_fill(&sides, tolerance, &mut convex, work)?
             }
-        }
-        None => match mvs_fill_g2(&sides, tolerance, work) {
-            Ok(mf) if clear_of_faces(&sides, &mf.nets, vertex, tolerance, work)? => mf,
-            _ => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
+            None => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
         },
+        // asked for by the caller: its refusal is the corner's, never the planar fill instead
+        Order2Fill::MinimumVariation => {
+            let fill = mvs_fill_g2(&sides, tolerance, work)?;
+            if !fill.shaped {
+                return Err(FillError::Planar(
+                    PlanarFillRefusal::MinimumVariationNotCertified,
+                ));
+            }
+            fill
+        }
     };
     if !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)? {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));

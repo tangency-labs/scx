@@ -75088,3 +75088,47 @@ a Defect wrapping a typed refusal; reported to the coordinator, not changed here
 
 sampled: none. retries: none. slow-downs: +0.004% on the C1 draft (above). solidcore bugs: none.
 pin-shape: none.
+## pr3-land-1 slice 1 as built (12-06, area-pr3-land-1-1): PF2650, outside PR #3 landed with changes
+
+Outside PR #3 by @AlexMitchellMus (head cfd5067913, one commit), cherry-picked with its
+authorship kept, then one fix commit on top. Beyond the pin: no pin function maps, no ledger row
+moves.
+- **Unimodal G2 section (taken with changes).** `Fullness::Unimodal` (scx-surface
+  `blend/section/unimodal.rs`): the weight at which the symmetric section between planes has
+  `kappa''(1/2) = 0`, from a closed-form rational law with a certified interval enclosure and its
+  spine series through `tay::invert`. Changes: the scx-record tag (`FullnessTag::Unimodal = 1`,
+  round-trip test over G2 and G3); `Q_TOP` is `1` (`w = 1`) instead of the arbitrary `1 - 1e-12`;
+  its unit tests use `fmath`. The enclosure loop (`PROOF_TRIES`, widening `d` by 4 up to 8 times)
+  is a proof bracket search of one method, not a fallback; declared under retries below.
+- **Minimum-variation corner fill (taken with changes, opt-in).** `planar_fill/mvs.rs` stays, but
+  the PR's routing in `order2_fill` (MVS first, then planar where MVS failed, refused or was not
+  certified, an uncertified MVS fill kept and tagged `Owed::ConvexFill`) is gone. The caller asks
+  for it with `BlendOptions::order2_fill = Order2Fill::MinimumVariation`; the default
+  `Order2Fill::Planar` is the pin's route, unchanged, so every existing fill and the pinned
+  volumes in `order2_corner.rs` and `mixed_setback.rs` are untouched. Asked for, the MVS fill
+  refuses with its own cause, and at a corner of one convexity a fill not certified to bend one
+  way refuses with the new `PlanarFillRefusal::MinimumVariationNotCertified`; it never falls back
+  to the planar fill. Other changes: every unchecked index rewritten (clippy `indexing_slicing`),
+  the rails' crossing shared with `graph.rs` (`graph::rails_cross`, one implementation), the
+  Bernstein derivative helpers made one (`bern_deriv`), `binomial` from scx-algo.
+- **Probe (12-10): the MVS fill is almost never certified at one-convexity corners.** Cube corner
+  of a block of side 40, G2 rounds r 2, setbacks 2.5, 3, 4, 6, 8, 10, 10.35, 14, equal-area and
+  unimodal, and unequal rounds (1.5, 2, 2.5) and (1, 2, 3) at 4: every case answers
+  `MinimumVariationNotCertified` except unimodal at setback 14. The PR's gain on `g2_hook`
+  (1.62T -> 0.42T instructions, vet) came from keeping those uncertified fills. Not kept: PF2653
+  (P) records it; a convexity proof for the MVS fill is what would let it build there.
+- **CLOSE_PIECES 16 -> 64 (not taken).** Every `g2_corner_truth` test, the new unimodal one
+  included, passes at 16; no proof needs more pieces.
+- **Tests.** Added: `a_unimodal_g2_cube_corner_is_g2_at_every_seam_and_turns_into_itself` (the
+  PR's), the PR's three unimodal unit tests,
+  `an_uncertified_minimum_variation_fill_refuses_and_is_not_replaced`,
+  `a_certified_minimum_variation_fill_is_g2_and_symmetric`,
+  `the_minimum_variation_fill_asked_for_meets_rounds_of_both_convexities` (volume against the
+  file's own divergence quadrature), Unimodal sections in scx-record's
+  `every_section_and_size_round_trips`. Removed: none.
+- sampled: none (the strict MVS route leaves no sampled site). retries: none; the unimodal
+  enclosure's bracket widening (`unimodal.rs` `solve_q`, `PROOF_TRIES`) is declared as a
+  certification search, not a retry. slow-downs: see the slice report. solidcore bugs: none.
+  pin-shape: none. Constants: `mvs.rs` keeps the PR's construction guards (`1e-12` determinant
+  and length floors, `1e-6` length floors, `1e-12` least-squares rank), matching `graph.rs` and
+  `planar_fill.rs`; acceptance rests on the fold, convexity, clear-of-faces and net checks.
