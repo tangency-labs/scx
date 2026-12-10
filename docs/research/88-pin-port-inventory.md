@@ -76012,6 +76012,37 @@ the grid is fine only near the edge's ends.
   over its own interval and no shorter than `step`, and they ask for under an eighth of the
   segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+
+
+## cone-wall-chain-2 slice 4 as built (12-06, area-cone-wall-chain-2-4): PF2662, faces held at a section end are proved past it
+
+**Before** (slices 2 and 3). At a section end, every face at the vertex was held out of the walls, because the sheet
+only touches those faces at the section (the pin's dropped Touching section). A sheet that really crossed such a
+face away from the vertex would not have been cut by it, so a crossing could be missed: a wrong answer, not a
+refusal.
+
+**Now.** A face at the vertex that already holds a rail stays held for that reason. Any other face is held only
+when `past_section` proves up front that it lies past the section. The face's box, shrunk by what
+`Face::bounding_box` grew it by (`room::shrunk_span`, now shared with room's `apart`), must reach no further onto
+the kept side of the plane than the face's coincidence (`coincident` of the body's resolution and the face's
+accuracy). The kept pieces lie on that side, so the face meets them only on the plane, at the sheet's section
+there, which bounds the sheet. Otherwise the sheet is refused (`None`, as the module's other refusals; the
+caller's typed refusal stands). No constant, no fallback. On `arc_wedge` the one such face is the upright's
+cylinder, whose box starts on the section plane (y = the torus top), so it is proved, and the 2-link results are
+unchanged.
+
+**Tests.** `crease_sheet::tests::a_face_at_a_section_end_is_held_only_where_its_box_lies_past_the_section`
+uses a cube's corner. Every face is past a plane facing away from the cube. Against a kept side along -x, the face
+in the plane is proved past it, and the two faces reaching back over it are not. The PF2558 cone_wall test still
+builds the 2-link sizes at the pin's volumes. None removed. room's `apart` is the same arithmetic, moved into
+`shrunk_span`.
+
+**Cost (instructions:u, op alone, release, best of 3, one host and core).** One box per face at a section-end
+vertex that holds no rail (one on arc_wedge 2-link). 2-link 1.45 / 1.5 / 1.55, main then branch: 9,062.47M /
+9,630.65M / 12,122.12M, then 9,062.54M / 9,630.10M / 12,121.47M. The differences (+0.07M, -0.55M, -0.65M) are
+noise, under 0.01%.
+
+sampled: none. retries: none. slow-downs: none (within 0.01%). solidcore bugs: none. pin-shape: none.
 ## sweep-fit-cost-4 slice 1 as built (12-06): SD25, a path sweep's deep jets taken at once
 
 SD25 (an upright `Direction` law sweep of a square round a quarter bend of radius 30) spends its op in the walls'
