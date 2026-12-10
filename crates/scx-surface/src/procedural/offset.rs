@@ -284,6 +284,47 @@ impl Offset {
         )
     }
 
+    /// The fold check of [`Offset::regular_on`] alone, nothing fitted: whether `base` moved by
+    /// `distance` along its normal folds over `regular`, there over the face's own part of it
+    /// (`region`). The pin runs it on each face before an offset is built
+    /// (`refuse_singular_or_folding_offset`, `offset_executive/p2.rs`, WR-718), so a caller
+    /// that proves its result another way (a thicken's sweep) still names a fold as one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Offset::new`]'s fold check: [`ProceduralError::NotFinite`],
+    /// [`ProceduralError::SelfIntersecting`] where the offset folds on the face (its
+    /// largest wall sampled, `Owed::FoldWall`), [`ProceduralError::NoNormal`], and the
+    /// budget and stop as [`ProceduralError::Fit`].
+    pub fn fold_on(
+        base: &Surface,
+        distance: Length,
+        (regular, region): (Extent2d, &dyn FaceRegion),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Fold, ProceduralError> {
+        let d = distance.mm();
+        if !d.is_finite() {
+            return Err(ProceduralError::NotFinite);
+        }
+        let (lo, hi) = (regular.min(), regular.max());
+        let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
+        if !(finite && lo.x < hi.x && lo.y < hi.y) {
+            return Err(ProceduralError::Fit(ApproximateError::Domain));
+        }
+        let base = opened(base.clone(), &regular);
+        let poles = poles_of(&base);
+        fold(
+            &base,
+            &poles,
+            d,
+            (regular, region),
+            MAX_FOLD_PIECES,
+            budget,
+            stop,
+        )
+    }
+
     /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
     /// the fold check stopped at `cap` pieces: the tests reach the cap without the time
     /// [`MAX_FOLD_PIECES`] takes in a debug build.

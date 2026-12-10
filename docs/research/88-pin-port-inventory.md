@@ -78821,6 +78821,104 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
 
+## PF2694 as built (12-06, area-arc-split-2-1): an arc swept in its own plane is plane strips
+
+- **What was refused.** SolidCraft's `split_face_by_a_3d_arc_halves_a_curved_sheet` sweeps
+  the sheet's own section at z = 15 (an arc through (0, 0), (20, 8), (40, 0), radius 29)
+  along the sheet's mean normal there, which lies in the arc's plane. `curve_sweep::sweep`
+  sent the arc to `extruded`, and `Extrusion::new` refused it as `ProceduralError::Flat`,
+  read as `SweepRefusal::AlongSweep(0)`. Reproduced on main with
+  `split_strip::a_curved_sheet_split_by_its_own_section_arc_is_halved`. The pin
+  (`geom::curve_sweep::extruded_rows`) refuses only when all control points lie on a line
+  along the sweep, so it writes a flat rational patch here.
+- **Fix.** For a circle or ellipse piece whose plane holds the sweep, `sweep` now calls
+  `flat_strips` instead of `extruded`. The test is `Extrusion::conic_runs_flat` (new, in
+  scx-surface), the same predicate `Extrusion::checked` refuses with, so the route is chosen
+  up front and is exactly the old refusal's set. `flat_strips` parts the span at the folds
+  (the angles where the tangent runs along the sweep: `g(t) = (a.w) cos t + (b.w) sin t`
+  across the sweep turns at `atan2(b.w, a.w) + k pi`) and writes each part as its chord's
+  `line_strip`.
+- **Why it is exact.** Between two folds `g` is monotone, so the part's points sweep the
+  band of the plane from `g(start)` to `g(end)`: the chord's strip as a point set. The
+  part's travel crosses the sweep the chord's way, so its left (`dir x C'`) is the chord's
+  front. Parts on the two sides of a fold cover the fold's side of the band twice with
+  opposite fronts, as the swept sheet is folded there (the pin's patch is folded the same
+  way). Each strip is a separate tool, and `split_faces` makes one edge where two tools cut
+  the same stretch (PF2456).
+- **Thin parts.** A part ending within a hair of a fold has a band thinner than its ends'
+  rounding, so the chord read from rounded points has no reliable direction. A part whose
+  run across (read from `g` in closed form, `2 r sin(mid - fold) sin(half)`) is within
+  `1e-9 (1 + chord)` (the pin's no-area band in `extruded_rows`) is left out. Its band lies
+  inside the neighbour's past the same fold, because `g` runs monotone away from a fold. A
+  piece whose every part is thin is refused `AlongSweep`, as before.
+- **Truth.** The sheet is symmetric about z = 15, so each half has area / 2:
+  29 x 2 atan(20/21) x 30 / 2 = 662.0810962. Both halves match that within 1e-9 relative,
+  and they match the split of the same sheet by the plane z = 15 itself. Full check: clean,
+  class Sheet.
+- **Costs** (instructions:u, one pinned core, best of 3, test profile with debug assertions
+  on, one host; op = sweep_direction + sweep + strip sheets + split_faces, minus a run that
+  only makes the sheet):
+  - main: refuses in `sweep` at 0.016M;
+  - branch: builds at 2.577M (a newly built case).
+  - pin: not measured. Split Face is SolidCraft's (its kernel's flat-patch route over its old
+    SMLib boolean); solidcore has only the `geom::curve_sweep` helpers, no split-face entry.
+  Cases that do not reach the new route add one cross product per conic piece (the flat
+  test); `heights` reads the same axes through `conic_axes`, the same numbers.
+- **Tests.** `scx-boolean` `curve_sweep::tests`:
+  `an_arc_in_a_plane_that_holds_the_sweep_is_its_chords_plane_strip` (both senses),
+  `a_fold_parts_an_in_plane_arc_into_strips_of_opposite_fronts`,
+  `a_whole_circle_in_the_sweeps_plane_is_two_strips_across_its_diameter` (folds at the span
+  ends: two strips; folds inside: three, 5, 10 and 5 across),
+  `a_part_beside_a_fold_with_no_strip_is_left_out` (and an all-hair piece refused
+  `AlongSweep`), `an_ellipse_arc_in_the_sweeps_plane_is_strips_between_its_folds`,
+  `the_plane_route_is_the_extrusions_flat_refusal_exactly` (1e-17 tilt: strips; 1e-12:
+  extrusion). `scx-make` `split_strip::a_curved_sheet_split_by_its_own_section_arc_is_halved`
+  (SolidCraft's test in scx terms). No pin tests: the pin has no in-plane arc test, and the
+  row comes from a SolidCraft test. No tests removed.
+- **Not done.** A NURBS piece in a plane that holds the sweep still goes to `extruded`,
+  which does not refuse it (the extrusion's flat test reads only lines and conics); its
+  surface is folded where the curve's tangent runs along the sweep. Not reached by any case
+  here; a row may be wanted.
+- sampled: none. retries: none (the route is chosen from the conic's plane before any
+  build). slow-downs: the op as above (a refusal that now builds); not measured against the
+  pin (no pin entry). solidcore bugs: none. pin-shape: none.
+
+## PF2680 as built (12-06, draft-gusset-1): a drafted gusset bracket with both root rounds
+
+- **Row.** PF2680 (tier S, a SolidCraft refusal): the #26102 gusset bracket, its root rounds
+  R4, drafted 1.5 degrees about z = 0 (SolidCraft `draft_gusset_bracket_with_root_rounds_builds_all_cases`;
+  pin `gusset_bracket_with_root_rounds_drafts_all_configurations`). On main the base round
+  alone drafts; with both rounds the draft refuses `Blend { why: Chain }`.
+- **Cause and port.**
+  - `scx-offset` `analytic()` (pin `OffsetFacesExecutive::collect`): under a draft a round
+    of a chain that is itself drafted was still counted as a carried member, so the chain
+    refused. The pin skips moved faces when it identifies the blends beside them. Now the
+    drafted members leave the chain, and the rest follows. A round whose rulings all run
+    between drafted faces follows with its chain too: there is no stayed face for it to keep.
+  - Following, the base round comes off alone beside the wall round it is mitred with. The
+    pin does this with `trim_neighbours::remove`; 88 records that as replaced by
+    `delete_faces`. `delete_faces` refused `Junction` there. The gap has four runs, and the
+    wall's foot is a kept junction (two spokes onto a face met only there). The new closure
+    `kept_side` handles it. The two opposite runs meet in a side edge (base top with the
+    gusset side). Its far end `T'` merges the other two junctions, as in `meet_edge`. Its
+    near end `T` is reached from the kept junction by an edge on its own runs' section, as
+    in `kept_corner`. `Candidate` now carries a list of new edges. Where `kept_side` finds
+    no closure, main's `Junction` refusal stands.
+- **Result.** All three cases build `Class::Solid` under the full check. Each matches the
+  body made the other way round (round after the draft) and the pin's probe at ba1011fe0d,
+  in face count and in volume to 1e-9: base only 12 and 157270.8672838885; both rounds,
+  planar walls 13 and 157509.3798288742; with the wall round 13 and 157677.48629716164
+  (SolidCraft expects 157677.486297).
+- **Costs** (instructions:u, one pinned core, best of 3, op only; scx test profile with
+  debug assertions off, pin probe in release, one host):
+  - base only: pin 4703.6M, main 10.57M, branch 10.55M;
+  - both, planar: pin 15632.5M, main refuses at 2.10M, branch builds at 39.7M;
+  - with the wall round: pin 21945.2M, main refuses at 2.09M, branch builds at 5490.5M
+    (0.25x the pin).
+- Tests: `scx-offset` `draft_gusset::` (three tests, new); `scx-blend`
+  `delete_chamfer::a_gusset_base_root_round_deleted_beside_the_wall_root_round_leaves_that_round`
+  (new). This covers the test gap for #26171 (the gusset draft). No tests removed.
+- sampled: none. retries: none. slow-downs: none (two refusals now build, under the pin).
 ## PF2697 as built (12-06): the lowest confluent interpolant
 
 - **Row.** SolidCraft's `spline_space::tests::interpolation_meets_values_and_derivatives`
@@ -79087,3 +79185,127 @@ from the face as none (a = b = 0.7: cb-review-1 P1 fast 0.02, P5 fast 0.02 and 2
   +0.02% (nurbs_hits::), +0.02% (nurbs_curve_hits::), +0.01% (line_nurbs_truth::), +0.03% and +0.02% (scx-boolean
   nurbs faces / rim). The whole branch over main 9c178e1252: +0.31%, +0.47%, +0.18%, +0.10%, +0.02%. The test that
   decides each unsure piece costs one sort per call that has any. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2686 as built (12-06, area-sculpt-thick-1): a sculpted sheet thickened past its bend is refused as a fold
+
+- **Gap.** SolidCraft's `thicken_a_saved_sculpted_refined_form_keeps_source_and_requires_a_valid_solid`
+  thickens a refined sculpted sheet: two faces of one bicubic NURBS, a 5 x 5 net over a 5 mm
+  square. It thickens 0.1 either way, which must build valid, then 20 inward, which must be
+  refused as a fold. On main the two tenths already build Full-clean. The 20 inward was
+  refused as `OffsetUnsupported::TopologyChanges`, because the spline group's sweep
+  (`sweep::one_to_one`) runs before any layer and does not prove the group one to one.
+  The pin refuses it as `WallFolds`: `refuse_singular_or_folding_offset` (WR-718) runs the
+  fold test on each face's offset before anything is built.
+- **Port.**
+  - `scx_surface::Offset::fold_on` is the procedural offset's fold check (`fold`) alone over
+    a box and region, with no fit.
+  - `scx_offset::surface::fold_on` maps its refusal as the layer's offset does
+    (`from_surface`, `Collapses { part: Part::Fold { at } }`).
+  - When `Read::sweep` refuses a spline group, `Read::folds` first runs that check on each
+    NURBS face of the group, at each moved height, over the face's box (`WholeBox`, as the
+    layer's own offset reads it). A fold is the refusal; otherwise it stays `TopologyChanges`.
+  - The order differs from the pin's (fold first), but the outcome does not. A sweep that
+    passes reaches each layer's offset, which runs the same test over the same box. So a
+    fold is refused as a fold either way, and success paths do no added work.
+- **Result.** The sculpted sheet's tenths build Full-clean. Their volumes match the Steiner
+  integral `∫(t − t²H + t³K/3) dA` (Gauss over the faces' uv boxes) within the layer fit's
+  aim times the area. The 20 inward is refused as `Part::Fold`, with a largest wall between
+  0.1 and 20. The trough at `Out(4.1)` (radius 4) is now refused as the fold at about 4.0,
+  where it was `TopologyChanges`; that test's expectation was changed on purpose.
+- **SolidCraft side.** The adapter's `refused` should map `OffsetError::Faces(Face { cause:
+  Collapses { part: Fold { at }, at: largest, .. } })` to `WallFolds` so the message reads
+  "offset would fold" (swap-time note, through the coordinator).
+- **Costs** (instructions:u, one pinned core, best of 3, whole test; test profile; one host):
+  see the hand-back. Success paths are unchanged. A refused group pays one fold check per
+  NURBS face per height.
+- Tests: `scx-offset` `thicken_sculpted::a_sculpted_refined_sheet_thickens_a_tenth_either_way`
+  and `thicken_sculpted::a_sculpted_refined_sheet_thickened_past_its_bend_is_refused_as_a_fold`
+  (new, on the saved sheet). `thicken_spline::a_trough_thickens_up_to_its_radius` now expects the
+  fold. No tests removed.
+- sampled: the refusal's largest wall is the existing `Owed::FoldWall` (no new tag). retries:
+  none; the fold test runs once, only to name a refusal already made. slow-downs: refusal
+  paths only, as above. solidcore bugs: none. pin-shape: none.
+## PF2690 as built (12-06)
+
+SolidCraft's `a_hole_open_along_the_thread_is_not_filled_in` (cross-drilled case: a block bored to
+M12's minor radius, a 4 mm cross hole meeting the bore 4 mm up, then 10 mm of modelled thread from
+the top) failed its display plan with `e21: its faces' triangles do not meet along it`. It still did
+on main 287ac4c3. The body is Full-clean; the mesher was wrong.
+
+- Cause: the bore's wall is one cylinder face: the band below the thread, holed by the cross hole, and
+  the crest's helical strip, whose pcurves run on round the cylinder for several turns (its outer
+  loop spans about 5.6 periods of `u`). `Points::holes_beside_outer` (the pin's
+  `mesher::holes_beside_outer`) moved the hole to the copy of the period nearest the outer loop's
+  middle, two periods along, beside the strip and outside the face. The band was then triangulated
+  across the hole, and its triangles ran the hole's edge the same way as the cross hole's.
+- Fix: where the outer loop is wider than one period along a closed direction, each hole goes to the
+  copy (among those meeting the outer loop's span) with the most of its points inside the outer loop
+  (even-odd, `scx_num::polygon::contains`, up to 16 of the hole's points spread round it); a hole
+  with no copy inside keeps the nearest one. Every other face is decided as before. This is the pin's
+  own reason for its rule ("a face that does not wind lies within one period, so that is the copy
+  inside it"), applied where its premise fails. The pin was not run on this body: it is an scx
+  record. The pin's code is the same rule, and the pin skips it only for a loop that winds.
+- Tests: scx-make `thread_cross_hole_mesh` rebuilds the case in scx terms (block, bore, cross hole,
+  the M12 groove screw-swept 6.5 turns from z = 10) and checks that each segment of the cross hole's
+  edge is a side of one triangle of each face, the two the opposite way round (main: `Crack`). scx-tess
+  unit test `a_hole_below_a_strip_wider_than_a_period_stays_inside_it` (uv loops: a band with a
+  strip to four periods, the hole kept in the band, area checked). No pin test covers it. None removed.
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op = run
+  minus load-only run): the SolidCraft body's display plan at chord 1e-3, 5.98e9 (main refuses it
+  with the crack). Of that the hole copy test is about 1.4e7 (2.0% before the 16-point sample).
+  Faces whose outer loop is within a period do no added work.
+- retries: none. slow-downs: the copy test on faces wider than a period only (declared, `// perf:`).
+  sampled: none. solidcore bugs: none (pin not run; its rule has the same premise). pin-shape: none.
+
+## PF2691 as built (12-06, area-thread-lh-1): a seamless merged cylinder group gets its own seam ruling
+
+- **Case.** SolidCraft's `a_left_handed_thread_turns_the_other_way` (hand "both"): an M10
+  shaft (r 5, height 9) cut by the union of a right- and a left-handed modelled groove (the
+  M10 trapezoid, root 4.1881..., out to 5.075, pitch 1.5, 8 turns from z -1.5). On main the
+  union refused "NURBS geometry is not intersected yet (after a foot)". The defect behind it
+  is `Loops` from `PcurveWriteError::Winds` in `build::splice`, on the grooves' crest group
+  (cylinder r 5.075, 47 faces).
+- **Cause.** Each groove's crest is a band that winds round its cylinder eight times without
+  closing, so it has no seam edge. The two crests' pieces merge into one face that winds
+  round the cylinder at its bottom and at its top, so its loops cannot be written without a
+  seam. All four splice steps failed: Joined, Kept, `run_on::plan` (NotShape: there is no
+  seam to run on) and the slits.
+- **Pin route.** `complete_merged_face_seam` (face p1:2862) inserts the surface's natural
+  seam over its intervals inside the merged face (`MergeIntervals`, `split_at_seam`). It
+  splits the boundary edges it crosses, and a hole it crosses joins the seam's loop.
+- **Rule.** `build::run_on::complete`: when `run_on::shape` finds no seam to run on, and the
+  survivor is a cylinder with no face of the group using an edge twice, it takes the
+  survivor's ruling at angle 0. The stops along it are the group's vertices on the ruling and
+  the certified crossings of its edges (`seam::crossings`; near an end on the plane, a
+  stretch proved to cross it at most once). Edges inside the group that lie along the ruling
+  are followed. Between two stops the ruling is inside one face or outside the group. This
+  is read at both stops from the sides of the uses (a forward use has its face on its left)
+  and must agree. Each face is cut once and each edge is crossed once. Everything is decided
+  before the draft is written; then the crossed edges are split and each piece cuts its
+  face's loop in two (`run_on::piece`, now taking the ruling and its half-plane). Anything not
+  proved answers NotShape, so the slits are tried as before.
+- **Result.** The union builds: 66 faces, volume 256.4962357, against the pin's
+  256.4962326. A shaft at z 0.1 to 9.1 cut by it removes 165.38233786, against the closed form
+  165.38233786 (rel 1.4e-11) and the pin's 165.3823356. One hand alone removes the closed
+  form 120.58457188. The closed form: each hand removes `2π·6·∫2h(r) r dr`, and the two
+  hands' overlap is the mean over a half pitch of the two grooves' overlap along the circle,
+  integrated in closed form per radius. The cut's full check finds no defect. It leaves each
+  pair of crossing flanks (one of each hand, meeting at a few degrees) undecided at its
+  allowance, as on the union itself. Each hand's helix at r 4.6 lies in the groove and the
+  other's does not.
+- **Left.**
+  - With the shaft at z 0 (SolidCraft's case), the cut still refuses: `LoopSense` on the
+    shaft's bottom face. A crossing of the two roots' edges lies exactly on z 0. The union's
+    vertex there lies 1.4e-6 below it, so a 2.4e-5-long sliver of the root helix runs on the
+    plane beside the plane's circle (a two-use loop of no area). This is a separate cause,
+    not this route.
+  - Cones, spheres and tori with no seam still take slits.
+- **Costs** (instructions:u, op only, release builds without debug assertions, one pinned
+  core, best of 3, server-side, one host):
+  - union: pin 80818.7M; main refuses at 24062.3M; branch builds at 24216.0M, which is 0.30x
+    the pin and +0.6% over main's refusal;
+  - cut at z 0.1: pin 14485.3M; branch 3409.7M, 0.24x the pin.
+- Tests: `scx-make` `thread_both_hands::both_hands_cut_the_closed_form_volume` (new). No pin
+  tests: the row comes from a SolidCraft test. No tests removed.
+- sampled: none. retries: the route runs inside the existing `Winds` chain of
+  `build::splice` (Owed::ScxRetry PF1251, recorded by `late`); no new retry. slow-downs: none.
+  solidcore bugs: none. pin-shape: none.
