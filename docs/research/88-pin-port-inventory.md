@@ -76264,6 +76264,39 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
   Full: Solid, clean, under 150 000 units). No tests removed.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
+## draft-wall-cost port slice 1 as built (12-06)
+
+Row SD37 (tier S: a text glyph's drafted extrude, `booleans/831-tapered-extrude-text-glyph`).
+scx-only cost work. No pin function is ported, and no ledger rows move.
+
+- **Re-measured on main first.** When the row was filed, the case spent about 5.9 s in the
+  walls' two-direction certified fit. PF2469 (12-09) builds a polynomial generator's wall ruled
+  between its offset rows, and that removed the fit. The op alone, release with debug
+  assertions off, instructions:u on one pinned core, best of 3, op run minus load-only run, on
+  the main box: scx 2.975 G against the pin's 4.275 G (`extrude` with `DraftCorner::Tangent`,
+  one call per process). That is 0.70x the pin. About three quarters of what remained was the
+  fold check (`DraftWall::of` -> `fold`).
+- **What the slice changes.** The fold check reads the generator's first three derivatives
+  over each piece it halves. It used to read them in a dual of duals of duals over intervals:
+  27 interval coefficients per scalar, two thirds of them a partial that is always zero here.
+  It now reads them once. A NURBS generator uses its own interval jet,
+  `NurbsCurve::jet_centred_over::<Ivl, 3>` (each derivative below the third centred on the
+  next, as the property search reads a piece it halves). A conic or line uses a one-variable
+  `Ser` series. The check's quantities and their `u` derivatives come from those enclosures by
+  their formulas (`shape_over`, `shape_at`), with `G'' x G''` taken as exactly zero. The
+  enclosures are valid, so a piece proved clear holds no fold. The refusals (`NoNormal`,
+  `SelfIntersecting`) are still decided at piece midpoints, as before. The `f64` radius of a
+  refusal reads the series.
+- **Cost:** 2.975 G -> 0.472 G (0.22 s -> 0.045 s), 0.11x the pin. All 32 walls are still
+  `Fold::Clear` and the body has the same 38 faces. A middle step, the series alone without the
+  NURBS jet, gave 1.878 G. Making `Ser`'s division by a constant skip zero coefficients was
+  tried and saved nothing, so it was dropped.
+- **Tests:** added `draft::tests::the_fold_checks_quantities_are_the_closed_forms`, which checks
+  `shape`, `shape_at` and `shape_over` against a parabola's closed forms (`|c|^2`, its
+  derivative, `k . (G' x G'')` and its derivative, at points and over boxes). No tests removed.
+  The scx-surface `procedural::` tests and the scx-taper tests pass.
+- sampled: none. retries: none. slow-downs: none (work removed). solidcore bugs: none.
+  pin-shape: none.
 ## offset-fit-cert-6 slice 1 as built (12-06, area-offset-fit-cert-6-1): the deep enclosures take one reciprocal root (PF2467)
 No pin function ported: a cost slice in scx's own certificate (the pin's offset fit is sampled). Profiled first
 (g1414, the random 14/14 loft shell, which now builds, 31 faces): `approximate` over offset sources is 73% of the
