@@ -2267,6 +2267,53 @@ fn a_sampled_net_drops_a_spines_knot_that_leaves_a_pole_beside_a_joint() {
     assert_eq!(ts(&after), [0.9, 1.5]);
 }
 
+/// Row `PF2687`: a run that ends one rounding past a knot of the spine (an edge the Boolean
+/// cut at a closed face's seam, ending `3.6e-15` past its intersection curve's knot there)
+/// leaves a sliver span whose rails are inner poles. The sampled fit drops the knot; a
+/// certified net keeps it and refuses ([`super::end_sliver`]); a knot past the zone, or an
+/// end that is a joint, is no sliver.
+#[test]
+fn a_run_ending_a_rounding_past_a_spines_knot_leaves_no_sliver() {
+    let b = square(1.0, Section::Circle, knotted(1));
+    let zone = scx_curve::INNER_POLE_ZONE;
+    let end = 1.0_f64.next_up();
+    let ends = |gap: f64| {
+        vec![
+            rail_knot(0.5, [[-0.5, 0.0, 0.0], [-0.5, 1.0, 0.0]]),
+            rail_knot(1.0, [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            rail_knot(end, [[0.0, 0.0, gap], [0.0, 1.0, gap]]),
+        ]
+    };
+    let ts = |k: &[super::Knot]| k.iter().map(|k| k.t).collect::<Vec<_>>();
+    for how in [super::How::Sampled, super::How::Deferred] {
+        let mut sampled = ends(0.9 * zone);
+        super::drop_end_slivers(b.spine(), &mut sampled, [false, true], how);
+        assert_eq!(ts(&sampled), [0.5, end], "{how:?}");
+        assert_eq!(super::end_sliver(b.spine(), &sampled, [false, true]), None);
+    }
+    let mut certified = ends(0.9 * zone);
+    super::drop_end_slivers(
+        b.spine(),
+        &mut certified,
+        [false, true],
+        super::How::Certified,
+    );
+    assert_eq!(ts(&certified), [0.5, 1.0, end]);
+    assert_eq!(
+        super::end_sliver(b.spine(), &certified, [false, true]),
+        Some(end)
+    );
+    // past the zone, or the end a joint (not the run's own end): kept, no sliver
+    for (gap, outer) in [(1.1 * zone, [false, true]), (0.9 * zone, [true, false])] {
+        for how in [super::How::Sampled, super::How::Certified] {
+            let mut kept = ends(gap);
+            super::drop_end_slivers(b.spine(), &mut kept, outer, how);
+            assert_eq!(kept.len(), 3, "{gap} {outer:?} {how:?}");
+            assert_eq!(super::end_sliver(b.spine(), &kept, outer), None);
+        }
+    }
+}
+
 /// A cylinder's rim (radius 10, top at 10) under the two-distance conic (row `SD32`, the
 /// pin's `two_distance_fillet_of_a_cylinder_rim_revolves_the_conic`): setbacks 4 along the
 /// top and 2 down the wall, so the centre stands 2 below the top and 4 inside the wall, at
