@@ -77015,3 +77015,27 @@ radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two s
   went from a 1.1 ms refusal to 27 ms, as the op now goes on into the near-coincident walls (5e-6 already takes
   36 to 47 ms on main). sampled: none. solidcore bugs: the pin's empty common part, `thin-lens-intersection-empty`
   (same class). pin-shape: none.
+## thin-res-1 slice 2 as built (12-06, PF2681): a chamfered pin a hair off its hole touches it
+No pin function ported. SolidCraft's pin, as captured at gate 722, is chamfered 0.5 at its top and has its seam turned
+35 degrees off x. `scx_boolean::interference` did not answer Touch for it:
+- **Offset 0: `Unsettled { f9, f0, Loops }`.** `flush_contact` draws both walls in the cylinder's chart. In that
+  chart, the pin's wall loop closes 6.7e-16 from where it starts (its top circle's pcurve ends there). The steps
+  were snapped onto the chart's axes within the coincidence, but the closing step had to be exact already.
+  `on_axes` now snaps the closing step as well. It moves the last point, and only where that leaves the step into
+  the point on its own axis.
+- **Offset 1e-6: `ThinnerThanResolution { [9, 0] }`.** The chamfer means the contact search cannot decide the
+  interiors, so the intersection decides them (`shared`). That intersection was the refused crescent, so the
+  refusal came out of interference. `shared` now reads a `ThinnerThanResolution` refusal as no material, which is
+  what its contract already said ("material thinner than the coincidence is none"). The guard refuses only a solid
+  cell thinner than the resolution that no kept face clear of the other body bounds, and an intersection's solid
+  cells are all of one kind. Every other error, refusals included, stays the error (ruling 12-10).
+- At exactly one zone the chamfered pin answers Touch and the plain pin answers Overlap. Both are accepted at the
+  boundary: the search says the plain pin overlaps, and for the chamfered pin the intersection refuses a crescent
+  one zone wide.
+- Tests: `pin_in_hole::a_chamfered_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it` (the
+  pin built by a cylinder and a cone, seam turned as SolidCraft's: Touch below the zone, Overlap above it).
+  `interference::tests::only_material_thinner_than_the_resolution_counts_as_none`.
+  `flush::on_axes_tests::a_loop_closing_within_the_coincidence_is_snapped_onto_its_axis`. The gate-722 captures
+  both answer Touch, in about 2 ms. None removed.
+- retries: none. slow-downs: none (the refused build was already run; the snap is a comparison). sampled: none.
+  solidcore bugs: none (the pin has no interference entry). pin-shape: none.

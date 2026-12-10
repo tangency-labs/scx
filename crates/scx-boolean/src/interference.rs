@@ -246,8 +246,34 @@ const fn query(e: BodyqError) -> BooleanError {
 /// not say: the regularised intersection built by stages 1 to 6, as [`boolean`] builds it,
 /// has material. Material thinner than the coincidence is none, as in every Boolean.
 ///
+/// Where the intersection is refused [`ThinnerThanResolution`], the answer is no: the guard
+/// refuses only a solid sliver thinner than the resolution that no kept face bounds
+/// elsewhere, and an intersection's solid cells are of one kind, so it keeps no material
+/// past the coincidence (PF2681: a chamfered pin a hair off its hole). Every other error,
+/// refusals included, stays the error.
+///
 /// [`boolean`]: crate::boolean
+/// [`ThinnerThanResolution`]: BooleanRefusal::ThinnerThanResolution
 fn shared(
+    ops: Operands<'_>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    none_thinner(intersection_has_material(ops, doc, budget, stop))
+}
+
+/// A refusal of material thinner than the resolution as no material; every other answer as
+/// it is.
+fn none_thinner(built: Result<bool, BooleanError>) -> Result<bool, BooleanError> {
+    match built {
+        Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })) => Ok(false),
+        other => other,
+    }
+}
+
+/// Whether the regularised intersection built by stages 1 to 6 has a solid region.
+fn intersection_has_material(
     ops: Operands<'_>,
     doc: Document,
     budget: &mut Budget,
@@ -460,4 +486,32 @@ fn range(body: &Brep, side: Side, d: Vec3, budget: &mut Budget) -> Result<Ivl, B
         out = Some(out.map_or(r, |o| Ivl::new(o.lo.min(r.lo), o.hi.max(r.hi))));
     }
     out.ok_or_else(|| refused(InterferenceRefusal::NotSolid(side.operand())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_material_thinner_than_the_resolution_counts_as_none() {
+        let thin = BooleanRefusal::ThinnerThanResolution {
+            faces: [FaceId::from_raw(9), FaceId::from_raw(0)],
+        };
+        assert!(matches!(
+            none_thinner(Err(BooleanError::Refused(thin))),
+            Ok(false)
+        ));
+        // any other refusal, and any other error, stays itself: never a touch
+        let short = BooleanError::Refused(BooleanRefusal::ShorterThanResolution);
+        assert!(matches!(
+            none_thinner(Err(short)),
+            Err(BooleanError::Refused(BooleanRefusal::ShorterThanResolution))
+        ));
+        assert!(matches!(
+            none_thinner(Err(BooleanError::Cancelled)),
+            Err(BooleanError::Cancelled)
+        ));
+        assert!(matches!(none_thinner(Ok(true)), Ok(true)));
+        assert!(matches!(none_thinner(Ok(false)), Ok(false)));
+    }
 }
