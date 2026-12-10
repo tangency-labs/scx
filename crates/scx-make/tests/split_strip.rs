@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use scx_boolean::curve_sweep::{Foot, Piece, Sample, Swept, sweep, sweep_direction};
-use scx_boolean::{Tool, split_faces};
+use scx_boolean::{BooleanError, BooleanRefusal, SplitRefusal, Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
@@ -371,4 +371,230 @@ fn a_curved_sheet_split_by_its_own_section_arc_is_halved() {
         );
         assert_eq!(found.class, Class::Sheet);
     });
+}
+
+// ---------------------------------------------------------------------------------------
+// Folded strips stacked in one plane (PF2809, from as-review-1's probes of PF2694).
+//
+// A curve lying in a plane that holds the sweep folds wherever its tangent runs along the
+// sweep, so its strips all lie in that plane and overlap where the fold doubles back: the
+// flat sheet `z = 20` over `[0, 40] x [0, 30]` is cut by a stack of coplanar strips along
+// `y = 15`. Truth: where the strips' union crosses the sheet, it is halved, `600` and `600`;
+// where the union ends inside it, the cut is a slit and nothing is cut off (`ToolStopsShort`).
+
+/// The flat sheet `z = 20` over `[0, 40] x [0, 30]`.
+fn flat_sheet(cx: &mut Cx<'_>) -> Made<FaceId> {
+    let frame = Frame::new(Point3::new(0.0, 0.0, 20.0), Vec3::Z, Vec3::X).unwrap();
+    let b = Extent2d::from_bounds(0.0, 0.0, 40.0, 30.0).unwrap();
+    face(&Surface::Plane(Plane::new(frame)), &Bound::Box(b), cx).unwrap()
+}
+
+/// An arc in the plane `y = 15` about `(c, 15, 20)`: `c + r cos t` in x, `20 - r sin t` in z.
+fn flat_arc(c: f64, r: f64, t0: f64, t1: f64) -> Piece {
+    let frame = Frame::new(Point3::new(c, 15.0, 20.0), Vec3::Y, Vec3::X).unwrap();
+    Piece {
+        curve: Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()),
+        span: Extent1d::new(t0, t1).unwrap(),
+    }
+}
+
+/// An ellipse arc in the plane `y = 15` about `(c, 15, 20)`, semi-axes `a` along x, `b` along z.
+fn flat_ellipse(c: f64, a: f64, b: f64, t0: f64, t1: f64) -> Piece {
+    let frame = Frame::new(Point3::new(c, 15.0, 20.0), Vec3::Y, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    Piece {
+        curve: Curve::Ellipse(
+            scx_curve::Ellipse::new(frame, mm(a), mm(b), Sense::Forward).unwrap(),
+        ),
+        span: Extent1d::new(t0, t1).unwrap(),
+    }
+}
+
+/// The line in the plane `y = 15` from `(a.x, 15, a.z)` to `(b.x, 15, b.z)`.
+fn flat_line(a: [f64; 2], b: [f64; 2]) -> Piece {
+    let (pa, pb) = (Point3::new(a[0], 15.0, a[1]), Point3::new(b[0], 15.0, b[1]));
+    let l = (pb - pa).length();
+    Piece {
+        curve: Curve::Line(scx_curve::Line::new(pa, (pb - pa) * (1.0 / l)).unwrap()),
+        span: Extent1d::new(0.0, l).unwrap(),
+    }
+}
+
+/// The flat sheet split by the strips `pieces` sweep to along `dir`: the faces' areas
+/// (ascending) of a Full-clean result, or the split's error. The strips' sheets must build.
+fn split_flat(pieces: &[Piece], dir: UnitVec3) -> Result<Vec<f64>, BooleanError> {
+    with_cx(|cx| {
+        let made = flat_sheet(cx);
+        let strips = sweep(pieces, dir, &reach()).unwrap();
+        let sheets: Vec<Made<FaceId>> =
+            strips.iter().map(|s| strip_sheet(s, cx).unwrap()).collect();
+        let tools: Vec<Tool<'_>> = sheets
+            .iter()
+            .map(|m| Tool::Sheet {
+                sheet: &m.body,
+                facing: m.faces,
+            })
+            .collect();
+        let done = split_faces(&made.body, &[made.faces], &tools, cx)?;
+        let found = scx_check::check(&done.body, cx, Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        assert_eq!(found.class, Class::Sheet);
+        Ok(face_areas(&done.body))
+    })
+}
+
+/// The areas are the sheet halved along `y = 15`.
+fn halved(areas: &[f64]) {
+    assert_eq!(areas.len(), 2, "{areas:?}");
+    assert!(
+        areas.iter().all(|a| (a - 600.0).abs() <= 1e-9 * 1200.0),
+        "{areas:?}"
+    );
+}
+
+/// Whether the split was refused as stopping short.
+fn stops_short(r: &Result<Vec<f64>, BooleanError>) -> bool {
+    matches!(
+        r,
+        Err(BooleanError::Refused(BooleanRefusal::Split(
+            SplitRefusal::ToolStopsShort { .. }
+        )))
+    )
+}
+
+/// as-review-1 P1: a quarter-and-more arc of radius 30 about `x = 20` folds at `x = 50`,
+/// outside the sheet; its strips cross `y = 15` from side to side.
+#[test]
+fn an_arc_folding_outside_the_sheet_halves_it() {
+    use core::f64::consts::PI;
+    halved(&split_flat(&[flat_arc(20.0, 30.0, -PI / 2.0, PI / 4.0)], UnitVec3::Z).unwrap());
+}
+
+/// as-review-1 P10: two arcs joined end to end exactly at a fold (`x = 30`), the second
+/// running on out past `x = 40`.
+#[test]
+fn arcs_joined_at_a_fold_halve_the_sheet() {
+    use core::f64::consts::PI;
+    let pieces = [
+        flat_arc(20.0, 10.0, -PI / 2.0, 0.0),
+        flat_arc(40.0, 10.0, PI, 1.5 * PI),
+    ];
+    halved(&split_flat(&pieces, UnitVec3::Z).unwrap());
+}
+
+/// Strips stacked three deep and more along one stretch (PF2809): every stretch they share
+/// is one cut, however many strips lie on it. Each case's union crosses the sheet. On main
+/// these were refused `ToolsOverlap` or failed `Defect(Trace)`.
+#[test]
+fn strips_stacked_along_one_stretch_halve_the_sheet() {
+    use core::f64::consts::PI;
+    let arc = flat_arc(20.0, 10.0, -PI / 2.0, PI);
+    let fold = arc.curve.point(PI);
+    let on = Piece {
+        curve: Curve::Line(scx_curve::Line::new(fold, Vec3::new(1.0, 0.0, 1.0)).unwrap()),
+        span: Extent1d::new(0.0, 5.0).unwrap(),
+    };
+    let cases: [(&str, Vec<Piece>, UnitVec3); 6] = [
+        // Folds at x = 10 and 30, inside the sheet, the ends past both sides.
+        (
+            "two folds",
+            vec![flat_arc(20.0, 10.0, -PI / 2.0, 1.5 * PI - 0.3)],
+            UnitVec3::Z,
+        ),
+        (
+            "flat ellipse",
+            vec![flat_ellipse(20.0, 15.0, 0.01, -PI / 2.0, 1.5 * PI - 0.3)],
+            UnitVec3::Z,
+        ),
+        (
+            "tall ellipse",
+            vec![flat_ellipse(20.0, 0.01, 15.0, -PI / 2.0, 1.5 * PI - 0.3)],
+            UnitVec3::Z,
+        ),
+        (
+            "tilted sweep",
+            vec![flat_arc(20.0, 10.0, -PI / 2.0, 1.5 * PI - 0.3)],
+            Vec3::new(0.0, 2e-15, 1.0).normalized().unwrap(),
+        ),
+        (
+            "end past a fold",
+            vec![flat_arc(20.0, 10.0, -PI / 2.0, PI + 1e-5)],
+            UnitVec3::Z,
+        ),
+        ("arc to a fold, then a line", vec![arc, on], UnitVec3::Z),
+    ];
+    for (name, pieces, dir) in cases {
+        let areas = split_flat(&pieces, dir).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        halved(&areas);
+    }
+}
+
+/// Stacks whose union ends inside the sheet cut nothing off and are refused as stopping
+/// short (PF2809): the five-line zigzag (`Defect(Trace)` on main, its strip `x` in `[10, 17]`
+/// lying inside the one in `[10, 30]` from their shared end), an arc's two folds inside the
+/// sheet with its ends short of the sides, and the same under an oblique sweep.
+#[test]
+fn stacks_ending_inside_the_sheet_stop_short() {
+    use core::f64::consts::PI;
+    let zigzag = [
+        flat_line([15.0, 5.0], [20.0, 10.0]),
+        flat_line([20.0, 10.0], [30.0, 20.0]),
+        flat_line([30.0, 20.0], [10.0, 30.0]),
+        flat_line([10.0, 30.0], [17.0, 32.0]),
+        flat_line([17.0, 32.0], [25.0, 34.0]),
+    ];
+    let r = split_flat(&zigzag, UnitVec3::Z);
+    assert!(stops_short(&r), "{r:?}");
+    let r = split_flat(&[flat_arc(20.0, 10.0, -PI / 2.0, 0.9 * PI)], UnitVec3::Z);
+    assert!(stops_short(&r), "{r:?}");
+    // Swept along (0.6, 0, 0.8), the arc's union is x in [7.5, 32.5]: a slit.
+    let d = Vec3::new(0.6, 0.0, 0.8).normalized().unwrap();
+    let r = split_flat(&[flat_arc(20.0, 10.0, -PI / 2.0, 1.5 * PI - 0.3)], d);
+    assert!(stops_short(&r), "{r:?}");
+}
+
+/// as-review-1's random flat arc and ellipse splits (400, fixed seed): none fails as a
+/// defect (114 did on main), and each built one is Full-clean with the sheet halved, or
+/// whole where the union misses it.
+#[test]
+fn random_flat_arc_splits_build_or_refuse_by_name() {
+    use core::f64::consts::PI;
+    let mut s: u64 = 0x1234_5678_9abc_def1;
+    let mut f = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        #[allow(clippy::cast_precision_loss)]
+        let x = (s >> 11) as f64 / (1u64 << 53) as f64;
+        x
+    };
+    let mut built = 0;
+    for case in 0..400 {
+        let c = 40.0 * f();
+        let r = 0.5 + 40.0 * f();
+        let t0 = 2.0 * PI * f() - PI;
+        let t1 = t0 + 0.05 + 2.2 * PI * f();
+        let ang = 0.6 * PI * f() - 0.3 * PI;
+        let d = Vec3::new(scx_num::fmath::sin(ang), 0.0, scx_num::fmath::cos(ang))
+            .normalized()
+            .unwrap();
+        let piece = if f() < 0.4 {
+            flat_ellipse(c, r, r * (0.05 + 2.0 * f()), t0, t1)
+        } else {
+            flat_arc(c, r, t0, t1)
+        };
+        match split_flat(&[piece], d) {
+            Ok(areas) if areas.len() == 1 => assert!((areas[0] - 1200.0).abs() <= 1e-9, "{case}"),
+            Ok(areas) => {
+                halved(&areas);
+                built += 1;
+            }
+            Err(BooleanError::Refused(_)) => {}
+            Err(e) => panic!("case {case}: {e:?}"),
+        }
+    }
+    assert!(built >= 250, "{built}");
 }

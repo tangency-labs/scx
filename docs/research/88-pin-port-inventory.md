@@ -79540,3 +79540,67 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - retries: none. slow-downs: none (see costs; one foot per asked point only where a film can
   be left out). sampled: none. solidcore bugs: none. pin-shape: none (the pin drops the films
   silently; scx-only record).
+
+## PF2809 as built (12-06)
+
+Row PF2809 (tier S), from the PF2694 review: `scx_boolean::split_faces` failed
+`Defect(Trace)` on a stack of coplanar tools overlapping in part (the five-line zigzag in
+`y = 15` swept along z against a 40 x 30 sheet; 114 of 400 random flat arc splits after
+PF2694's fold strips).
+
+- **Cause.** Two causes, both in step 2 (where tools cross):
+  - `closed` read two cuts lying in one tool plane as overlapping only when the first cut's
+    middle lay on the second. A cut inside a longer one from a shared end (the zigzag's
+    strip over x in [10, 17] inside the one over [10, 30]) has the longer one's middle off
+    it, so the pair was read as not meeting. Both cuts reached stage 5 as two coincident
+    edges, and its trace failed.
+  - `shared_pieces` joined the shared pieces pair by pair and skipped pieces an earlier pair
+    had dropped. With three or more tools on one stretch, a later pair could find all its
+    shared pieces dropped and was refused `ToolsOverlap` wrongly (as-review-1's P2, P7, P8,
+    P11).
+- **Route.** The pin's split runs one tool at a time, and `merge_curves_on_surface` classifies
+  each new curve onto the edges earlier ones made, so any number of stacked tools ends with
+  one edge per stretch. scx does the same in one pass:
+  - two cuts in one plane overlap when either holds more than an end of the other
+    (`pieces_overlap`, the old `arcs_overlap` check, now used for every piece of one curve);
+  - the pieces of every partially overlapping pair are joined as classes (a union-find over
+    the pieces). Each class keeps its first piece, which names every tool in the class.
+    Pairs with a cut gone as another's twin are answered by that twin's own pairs.
+  - A union that ends inside the face is still a slit, refused `ToolStopsShort` by the
+    pruning, as before. `ToolsOverlap` stays only for a whole closed cut, or a pair whose
+    pieces do not align.
+- **Result.** Every probe that built is Full-clean with the area truth (600 + 600 for a cut
+  across `y = 15`). P2, P3 (eps 1e-5, 3e-6), P7, P7b, P8 and P11 build: before, they were
+  `ToolsOverlap` or `Defect(Trace)`. P5, P9 and the zigzag L2b are slits and refuse
+  `ToolStopsShort`: their unions are x in [10, 30], [7.5, 32.5] and [10, 30]. The random
+  400 give 263 built and 137 refused by name, with no defect; before, it was 176 built, 110
+  refused and 114 defects. The P3 and P4 strips with eps 3.2e-5 to 1e-3 still fail in
+  `face()` (`EdgeTooShort`). That is PF2810, not this row.
+- **Tests.**
+  - `scx-boolean` `split_faces::tools_stacked_on_one_stretch_share_one_edge_each`: the plane
+    x = 5 and strips over [2, 8], [4, 9] and [2, 4] on a cube's top, in five orders. It checks
+    the edge spans and that each edge names every tool on it. It fails on main.
+  - `scx-make` `split_strip`:
+    - `an_arc_folding_outside_the_sheet_halves_it` (P1);
+    - `arcs_joined_at_a_fold_halve_the_sheet` (P10);
+    - `strips_stacked_along_one_stretch_halve_the_sheet` (P2, P7, P7b, P8, P3 at eps 1e-5,
+      P11);
+    - `stacks_ending_inside_the_sheet_stop_short` (L2b, P5, P9);
+    - `random_flat_arc_splits_build_or_refuse_by_name` (the 400, about 944M instructions).
+  - No pin tests: the row comes from a review probe. No tests removed.
+- **Costs.** instructions:u, test profile, one pinned core, best of 3, whole test, main ->
+  branch, one host:
+  - `tools_sharing_part_of_a_stretch_share_one_edge` 16.72M -> 16.81M (+0.5%);
+  - `one_pass_matches_one_tool_at_a_time` 338.10M -> 338.55M (+0.13%);
+  - `each_cut_names_the_tool_that_made_it` 8.137M -> 8.166M (+0.36%);
+  - `tools_on_one_stretch_make_one_edge_of_both` 56.89M -> 56.76M;
+  - P1 6.200M -> 6.202M;
+  - P10 7.061M -> 7.045M;
+  - the five-point spline top 285.96M -> 285.91M.
+
+  The pin's op is not measured: these strips come from scx's own `curve_sweep`, and no pin
+  recorder case reaches them.
+- sampled: none. retries: none (the diff has no fallback; the union-find is decided from the
+  pairs found). slow-downs: none measured over +0.5%; the class join compares every piece
+  pair of each overlapping pair of cuts, as the old join did, without skipping dropped ones.
+  solidcore bugs: none. pin-shape: none.
