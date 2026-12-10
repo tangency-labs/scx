@@ -71,6 +71,19 @@ pub(super) const MIN_SINE: f64 = 1e-3;
 /// the general way.
 pub(super) const MAX_TURNS: f64 = 4096.0;
 
+/// How far the revolution `rev`'s axis stands off the screw `m`'s over the reach, and the
+/// reach, where it is on the screw's axis: a thousandth of the tolerance `tol` over the reach,
+/// and that much added to each curve's deviation ([`screw_cylinder`]). `None` for an axis off
+/// the screw's, which `screw_cross` cuts: the two routes are chosen up front by this test.
+pub(super) fn on_axis(m: &scx_surface::Screw, rev: &Revolution, tol: f64) -> Option<(f64, f64)> {
+    let (o, k) = (m.origin(), m.axis().as_vec());
+    let w = o - rev.axes.o;
+    let reach = rev.reach + w.length();
+    let off = (w - rev.axes.z * w.dot(rev.axes.z)).length();
+    let tilt = rev.axes.z.cross(k).length();
+    (off <= 1e-3 * tol && tilt * reach <= 1e-3 * tol).then_some((off + tilt * reach, reach))
+}
+
 /// The wall `wall` over `we` cut by the cylinder `cyl` (the surface `c`) over `ce`, within
 /// `tol` mm (module docs): `Some` pieces when the module's cases hold and a helix lies inside
 /// both extents; `None` otherwise (the general intersector answers). Each curve runs along
@@ -101,17 +114,8 @@ pub(super) fn screw_cylinder(
     if !(radius > 0.0 && a1 > a0) {
         return None;
     }
-    // The cylinder's axis against the screw's: a thousandth of the tolerance over the reach,
-    // and that much added to each curve's deviation.
     let (o, k) = (m.origin(), m.axis().as_vec());
-    let w = o - rev.axes.o;
-    let reach = rev.reach + w.length();
-    let off = (w - rev.axes.z * w.dot(rev.axes.z)).length();
-    let tilt = rev.axes.z.cross(k).length();
-    let misaligned = off + tilt * reach;
-    if !(off <= 1e-3 * tol && tilt * reach <= 1e-3 * tol) {
-        return None;
-    }
+    let (misaligned, reach) = on_axis(m, &rev, tol)?;
     let range = sweep.range();
     let lo = we.min().y.max(range.min());
     let hi = we.max().y.min(range.max());
@@ -231,9 +235,13 @@ pub(super) fn screw_cylinder(
             });
         }
     }
-    // Nothing inside the extents: the general intersector decides, as the pin's.
+    // Nothing inside the extents: every crossing of the profile with the radius over the
+    // wall's `v` gave its helix, and each was clipped to the turn, the heights (with the
+    // tolerance) and the angles, so the surfaces do not meet within them (PF2651: a trimmed
+    // flank against a piece of a bore, which the general way cannot read on a procedural
+    // face).
     if curves.is_empty() {
-        return None;
+        return Some(Intersection::Empty);
     }
     Some(Intersection::Pieces {
         curves,

@@ -71,7 +71,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::{elevate, product_matrix, split};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::{Cone, Definition, Generator, Motion, Plane, Procedural, Surface};
+use scx_surface::{Cone, Cylinder, Definition, Generator, Motion, Plane, Procedural, Surface};
 
 use super::coaxial::{Form, Revolution};
 use super::section::Order;
@@ -231,9 +231,11 @@ pub(super) fn cone_section(
     cut(wall, we, Cutter::Cone { cone, rev, r, k }, tol, order)
 }
 
-/// What cuts the wall: a plane over its extent, or a cone on the screw's axis (module docs).
+/// What cuts the wall: a plane over its extent, or a cone on the screw's axis (module docs);
+/// or a cylinder off the screw's axis, whose section `screw_cross` builds and which only clips
+/// and orients its curves here.
 #[derive(Clone, Copy)]
-enum Cutter<'a> {
+pub(super) enum Cutter<'a> {
     Plane {
         plane: &'a Plane,
         pe: &'a Extent2d,
@@ -244,6 +246,11 @@ enum Cutter<'a> {
         rev: Revolution,
         r: f64,
         k: f64,
+    },
+    /// A cylinder over its extent ([`Revolution`]): its heights and angles clip as a cone's.
+    Cylinder {
+        cylinder: &'a Cylinder,
+        rev: Revolution,
     },
 }
 
@@ -327,15 +334,21 @@ impl Cutter<'_> {
                     deviation: bend + 2.0 * misaligned,
                 })
             }
+            // Not affine in `v`: `screw_cross` cuts it.
+            Self::Cylinder { .. } => None,
         }
     }
 
     /// The cutter's unit normal at its point nearest `p`.
-    fn normal(&self, p: Point3, n: Vec3) -> Option<Vec3> {
+    pub(super) fn normal(&self, p: Point3, n: Vec3) -> Option<Vec3> {
         match *self {
             Self::Plane { .. } => Some(n),
             Self::Cone { cone, .. } => match cone.closest(p) {
                 scx_surface::Closest::One(foot) => Some(cone.normal(foot.at)?.as_vec()),
+                _ => None,
+            },
+            Self::Cylinder { cylinder, .. } => match cylinder.closest(p) {
+                scx_surface::Closest::One(foot) => Some(cylinder.normal(foot.at).as_vec()),
                 _ => None,
             },
         }
@@ -347,7 +360,7 @@ impl Cutter<'_> {
     /// both half planes, a wider one either (`sin(phi - a0) >= 0` or `sin(a1 - phi) >= 0` at
     /// the angle `phi`: their union is the angles from `a0` to `a1` when `a1 - a0` is half a
     /// turn or more).
-    fn sides(&self, slack: f64) -> Sides {
+    pub(super) fn sides(&self, slack: f64) -> Sides {
         match *self {
             Self::Plane { plane, pe } => {
                 let f = plane.frame();
@@ -363,7 +376,7 @@ impl Cutter<'_> {
                     any: Vec::new(),
                 }
             }
-            Self::Cone { rev, .. } => {
+            Self::Cone { rev, .. } | Self::Cylinder { rev, .. } => {
                 let [h0, h1] = rev.heights;
                 let z = rev.axes.z;
                 let mut all = vec![(z, h0.min(h1) - slack, 1.0), (z, h0.max(h1) + slack, -1.0)];
@@ -397,7 +410,7 @@ type Side = (Vec3, f64, f64);
 
 /// The region the curves are clipped to: inside every side of `all` and, if `any` holds
 /// sides, inside at least one of them.
-struct Sides {
+pub(super) struct Sides {
     o: Point3,
     all: Vec<Side>,
     any: Vec<Side>,
@@ -761,7 +774,7 @@ impl Ctx<'_> {
     const fn plane(&self) -> Option<(&Plane, &Extent2d)> {
         match self.cutter {
             Cutter::Plane { plane, pe } => Some((plane, pe)),
-            Cutter::Cone { .. } => None,
+            Cutter::Cone { .. } | Cutter::Cylinder { .. } => None,
         }
     }
 
@@ -1066,99 +1079,113 @@ impl Ctx<'_> {
     /// enters the extent itself to where it last leaves it, its bits past the sides margins;
     /// a run lying inside only by the tolerance is dropped or sent the general way
     /// ([`Ctx::margin`]); `None` for the general way.
-    fn clip_curve(&self, curve: &NurbsCurve<3>, [a, b]: [f64; 2]) -> Option<Vec<[f64; 2]>> {
-        let sides = |slack: f64| self.cutter.sides(slack);
-        let (wide, core) = (sides(self.tol), sides(0.0));
-        let o = core.o;
-        let spans = scx_nurbs::bezier::bezier_spans(curve)?;
-        let knots: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
-        let mut cuts = vec![a, b];
-        for (i, s) in spans.iter().enumerate() {
-            let (ta, tb) = (*knots.get(i)?, *knots.get(i + 1)?);
-            for &(e, at, _) in wide.every().chain(core.every()) {
-                let c: Vec<f64> = s
-                    .iter()
-                    .map(|(p, w)| (Vec3::from_array(*p) - o.to_vec() * *w).dot(e) - at * w)
-                    .collect();
-                let roots = bernstein_roots(&c, 0.0, 1.0, RootLimits::DEFAULT);
-                for r in roots.places {
-                    let t = ta + r * (tb - ta);
-                    if t > a && t < b {
-                        cuts.push(t);
-                    }
-                }
-            }
-        }
-        cuts.sort_by(f64::total_cmp);
-        let point = |t: f64| curve.point(t, Approach::Above).ok().map(Point3::from_array);
-        // Runs of spans inside the widened extent, each with the span of it from its first
-        // to its last piece inside the extent itself, if any.
-        let mut runs: Vec<([f64; 2], Option<[f64; 2]>)> = Vec::new();
-        let mut open = false;
-        for w in cuts.windows(2) {
-            let &[s0, s1] = w else {
-                continue;
-            };
-            if !(s1 > s0) {
-                continue;
-            }
-            let p = point(0.5 * (s0 + s1))?;
-            if !wide.holds(p) {
-                open = false;
-                continue;
-            }
-            let inner = core.holds(p).then_some([s0, s1]);
-            match runs.last_mut() {
-                Some((last, core)) if open && last[1] == s0 => {
-                    last[1] = s1;
-                    if let Some([_, b]) = inner {
-                        *core = Some(core.map_or([s0, b], |[a, _]| [a, b]));
-                    }
-                }
-                _ => runs.push(([s0, s1], inner)),
-            }
-            open = true;
-        }
-        // A bit from `c` (on the extent) to `s` (past a side) is cut off where it is no
-        // longer than the margin, or where `s` is a root of a side the tolerance out (not the
-        // curve's own end) and the curve moves away from every side it is past at `s` all
-        // the way from `c` ([`leaves`]): a crossing, not a run along the side.
-        let cut_off = |c: f64, s: f64| -> Option<()> {
-            let (pc, ps) = (point(c)?, point(s)?);
-            if self.margin(pc, ps).is_some() {
-                return Some(());
-            }
-            // Past a wide wedge's angles means past both its half planes, and leaving both.
-            let past = core.past(ps);
-            (s != a
-                && s != b
-                && !past.is_empty()
-                && past
-                    .iter()
-                    .all(|&side| leaves(&spans, &knots, (o, side), [c, s]) == Some(true)))
-            .then_some(())
-        };
-        let on_extent = sides(self.rounding);
-        let mut out = Vec::with_capacity(runs.len());
-        for ([s0, s1], inner) in runs {
-            if let Some([c0, c1]) = inner {
-                // Ends past the extent's own sides are no section of the faces: cut back to
-                // them ([`Ctx::margin`], or a crossing).
-                cut_off(c0, s0)?;
-                cut_off(c1, s1)?;
-                out.push([c0, c1]);
-            } else if s0 == a && on_extent.holds(point(a)?) {
-                // The curve's end on a side (to rounding), leaving the extent from it: it
-                // meets the face at that end alone.
-                cut_off(a, s1)?;
-            } else if s1 == b && on_extent.holds(point(b)?) {
-                cut_off(b, s0)?;
-            } else {
-                self.margin(point(s0)?, point(s1)?)?;
-            }
-        }
-        Some(out)
+    fn clip_curve(&self, curve: &NurbsCurve<3>, ab: [f64; 2]) -> Option<Vec<[f64; 2]>> {
+        clip_curve(&self.cutter, self.tol, self.rounding, curve, ab)
     }
+}
+
+/// The spans of `[a, b]` where `curve` lies inside `cutter`'s extent within `tol` (with
+/// `rounding` the rounding of the curve's points), as [`Ctx::clip_curve`]: `None` for the
+/// general way.
+pub(super) fn clip_curve(
+    cutter: &Cutter<'_>,
+    tol: f64,
+    rounding: f64,
+    curve: &NurbsCurve<3>,
+    [a, b]: [f64; 2],
+) -> Option<Vec<[f64; 2]>> {
+    let margin = |p0: Point3, p1: Point3| (p0.distance(p1) <= 2.0 * tol).then_some(());
+    let sides = |slack: f64| cutter.sides(slack);
+    let (wide, core) = (sides(tol), sides(0.0));
+    let o = core.o;
+    let spans = scx_nurbs::bezier::bezier_spans(curve)?;
+    let knots: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    let mut cuts = vec![a, b];
+    for (i, s) in spans.iter().enumerate() {
+        let (ta, tb) = (*knots.get(i)?, *knots.get(i + 1)?);
+        for &(e, at, _) in wide.every().chain(core.every()) {
+            let c: Vec<f64> = s
+                .iter()
+                .map(|(p, w)| (Vec3::from_array(*p) - o.to_vec() * *w).dot(e) - at * w)
+                .collect();
+            let roots = bernstein_roots(&c, 0.0, 1.0, RootLimits::DEFAULT);
+            for r in roots.places {
+                let t = ta + r * (tb - ta);
+                if t > a && t < b {
+                    cuts.push(t);
+                }
+            }
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    let point = |t: f64| curve.point(t, Approach::Above).ok().map(Point3::from_array);
+    // Runs of spans inside the widened extent, each with the span of it from its first
+    // to its last piece inside the extent itself, if any.
+    let mut runs: Vec<([f64; 2], Option<[f64; 2]>)> = Vec::new();
+    let mut open = false;
+    for w in cuts.windows(2) {
+        let &[s0, s1] = w else {
+            continue;
+        };
+        if !(s1 > s0) {
+            continue;
+        }
+        let p = point(0.5 * (s0 + s1))?;
+        if !wide.holds(p) {
+            open = false;
+            continue;
+        }
+        let inner = core.holds(p).then_some([s0, s1]);
+        match runs.last_mut() {
+            Some((last, core)) if open && last[1] == s0 => {
+                last[1] = s1;
+                if let Some([_, b]) = inner {
+                    *core = Some(core.map_or([s0, b], |[a, _]| [a, b]));
+                }
+            }
+            _ => runs.push(([s0, s1], inner)),
+        }
+        open = true;
+    }
+    // A bit from `c` (on the extent) to `s` (past a side) is cut off where it is no
+    // longer than the margin, or where `s` is a root of a side the tolerance out (not the
+    // curve's own end) and the curve moves away from every side it is past at `s` all
+    // the way from `c` ([`leaves`]): a crossing, not a run along the side.
+    let cut_off = |c: f64, s: f64| -> Option<()> {
+        let (pc, ps) = (point(c)?, point(s)?);
+        if margin(pc, ps).is_some() {
+            return Some(());
+        }
+        // Past a wide wedge's angles means past both its half planes, and leaving both.
+        let past = core.past(ps);
+        (s != a
+            && s != b
+            && !past.is_empty()
+            && past
+                .iter()
+                .all(|&side| leaves(&spans, &knots, (o, side), [c, s]) == Some(true)))
+        .then_some(())
+    };
+    let on_extent = sides(rounding);
+    let mut out = Vec::with_capacity(runs.len());
+    for ([s0, s1], inner) in runs {
+        if let Some([c0, c1]) = inner {
+            // Ends past the extent's own sides are no section of the faces: cut back to
+            // them ([`Ctx::margin`], or a crossing).
+            cut_off(c0, s0)?;
+            cut_off(c1, s1)?;
+            out.push([c0, c1]);
+        } else if s0 == a && on_extent.holds(point(a)?) {
+            // The curve's end on a side (to rounding), leaving the extent from it: it
+            // meets the face at that end alone.
+            cut_off(a, s1)?;
+        } else if s1 == b && on_extent.holds(point(b)?) {
+            cut_off(b, s0)?;
+        } else {
+            margin(point(s0)?, point(s1)?)?;
+        }
+    }
+    Some(out)
 }
 
 /// The plane extent's local `(x, y)` of `p`.
