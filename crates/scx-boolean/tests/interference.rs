@@ -422,6 +422,38 @@ fn a_screw_off_its_hole_by_three_zones_keeps_its_exact_crossings() {
     }
 }
 
+/// A screw and a shank off the hole by 2.2 and 5 zones (1e-5, row PF2755), past twice the
+/// zone, so their union keeps the exact crossings. Each wall of the result is cut at a crossing,
+/// and its box ends there; the check reads the pair over the faces' shared stretch (the 12-08
+/// PF2238 ruling), and the gap's sign at that end is the rounding's. Read as meeting the other
+/// crescent by 2e-16, the pair was not resolved there, the check took the band, and listed the
+/// hole wall's rim as running into the shank's wall (`FacesCross`, at a depth of 0.59 and more).
+/// The plate with the screw at 2.2 zones and the shank with the plate at 5 zones (each listed on
+/// main) are clean under the full check and within 1e-7 of the closed form.
+#[test]
+fn the_union_of_a_screw_off_its_hole_past_two_zones_checks_clean() {
+    for (d, tool, plate_first) in [(2.2e-5, 1, true), (5e-5, 0, false)] {
+        let (plate, tools) = seated(d);
+        let tool = &tools[tool];
+        let (r, h) = (SHANK, d / 2.0);
+        let lens = 2.0 * r * r * fmath::acos(h / r) - d * (r * r - h * h).sqrt();
+        let want = volume(&plate) + volume(tool) - 3.0 * (PI * r * r - lens);
+        let (a, b) = if plate_first {
+            (&plate, tool)
+        } else {
+            (tool, &plate)
+        };
+        let union = built(a, b, BooleanOp::Union);
+        let got = volume(&union);
+        assert!((got - want).abs() <= 1e-7, "{d}: {got}, {want}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&union, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{d}: {:?}", found.list);
+    }
+}
+
 /// A plain shank off its hole by 1.5 and 2 zones (1e-5, PF670): the walls part by at most 1.5 and
 /// 2 zones. At 1.5 zones the plate less the shank is built (as on main); at 2 zones the plate less
 /// the shank and their union, in both orders. Each within the bands' area times the zone of the

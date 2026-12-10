@@ -77865,3 +77865,38 @@ one face around) to the extrusion of its first section. The stitch refused with 
 - retries: none. slow-downs: none. The only new work is a `closes` check, run where an iso use stands on an
   end of a direction with no period, or where a collapsed use is at a side of a net with no period.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2755 as built (12-06, area-band-2z-1): a stretch ending on a crossing meets only its own crescent
+
+Row PF2755: on main the union of the plate and a shank or screw off its hole by more than twice the zone (1e-5)
+came back with the full check listing `FacesCross` between the hole wall and the shank's wall (witness on the hole's
+bottom rim, depth 0.59 to 2.1). The Boolean itself is right: it reads the operands' whole walls, the pair parts by
+more than 2 tol, and it keeps the exact crossings (the 12-06 boolean28 switch), within 1e-12 of the closed form.
+
+- Cause: the check asks the result's faces, each cut at a crossing. `band::resolved` reads the parting over the
+  faces' shared stretch (the 12-08 PF2238 ruling), and `parting_over` put every candidate in the crescent of its
+  gap's sign. At a box end on the crossing the gap is a rounding (2.6e-16 at d 2.2e-5), so its sign is the
+  rounding's: where it fell on the other crescent, that crescent was "met" with a parting of zero, the pair read
+  unresolved, the closed forms answered the band (`Mixed`), and the check's coincident rule scored the hole wall's
+  rim against the shank's face. Which d failed was a coin flip: on main 2.1e-5, 2.2e-5, 2.4e-5, 2.6e-5 and 5e-5
+  listed it for some tool and order; 2.05e-5, 2.8e-5 to 4e-5 did not.
+- Change (scx-ssi `analytic/band.rs`, `parting_over`): a candidate whose gap is within the closed forms' rounding
+  (`rounding_of`) lies on a crossing and joins neither crescent. The gap is monotone between candidates, so the part
+  of a crescent a piece holds past such an end parts by no more than that end's gap: nothing of it is lost. Where no
+  candidate is off the crossing the result is that within-rounding gap, so the pair is never resolved by it. No
+  tolerance moved; a stretch that really reaches into the other crescent (1e-3 rad: gap 2e-8) still meets it.
+- Sweep (both orders, shank and screw, union, rest and common, d 1.9e-5, 2e-5, 2.05e-5, 2.1e-5, 2.2e-5, 2.4e-5,
+  2.6e-5, 2.8e-5, 3e-5, 3.5e-5, 4e-5, 5e-5): every body and volume unchanged from main (union and rest within
+  3e-13 of the closed form past 2 zones; the band bound at 1.9e-5 and 2e-5); the full check's list is empty for
+  every built case from 2e-5 up (main: 9 listed). Common is refused `ThinnerThanResolution` at 1.9e-5 and 2e-5 as
+  on main, built to the closed form from 2.05e-5.
+- Left: at 1.9e-5 the screw union, both orders, is still listed (faces 19 x 25: the hole-wall strip sharing three
+  edges with the shank inside the band, row PF2672's crevice, lens-screw's work), as on main. Every built union
+  keeps one or two `Undecided::FacesCross` (`Exhausted`) between a plate face and the shank, as on main.
+- Tests: scx-ssi `band::tests::a_stretch_ending_on_a_crossing_meets_only_its_own_crescent`; scx-boolean
+  `interference::the_union_of_a_screw_off_its_hole_past_two_zones_checks_clean` (plate with screw at 2.2e-5, shank
+  with plate at 5e-5, both listed on main: volume within 1e-7, full check list empty; about 30 s, the full check). `the_parting_over_a_stretch_is_read_per_crescent`
+  takes the rounding argument, same assertions. No test removed.
+- Mapping: none (scx's own band rule; the pin has no such reading). Ledger keys: none.
+- sampled: none. retries: none. slow-downs: none added (one comparison a candidate; the check's affected pairs take
+  the closed-form answer instead of the traced one; not measured). solidcore bugs: none. pin-shape: none.
