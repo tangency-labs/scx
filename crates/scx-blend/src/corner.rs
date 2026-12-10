@@ -84,6 +84,7 @@ use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{Aim, PcurveError, Plane, Sphere, Surface, curve_surface_gap, pcurve_of};
 
 pub use swept::SweptRefusal;
+pub(crate) use swept::out_of_reach;
 pub(crate) use swept::swept_turn;
 
 use crate::mixed::MixedError;
@@ -4083,13 +4084,9 @@ pub(crate) fn plane_round(body: &Brep, e: EdgeId) -> bool {
     let Some(edge) = body.edge(e) else {
         return false;
     };
-    let line = matches!(
-        edge.shape(),
-        EdgeShape::Curve {
-            curve: Curve::Line(_),
-            ..
-        }
-    );
+    // a straight edge stored as a NURBS curve is the line it is ([`Curve::as_line`]), as its
+    // run reads it (row `SD20`: both runs of a turn then closed-form lines)
+    let line = matches!(edge.shape(), EdgeShape::Curve { curve, .. } if curve.as_line().is_some());
     let fins: Vec<_> = edge.fins().collect();
     line && fins.len() == 2
         && fins.iter().all(|f| {

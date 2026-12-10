@@ -297,6 +297,9 @@ pub(crate) fn moved_edges(
         )
     };
     let mut given = BTreeMap::new();
+    // The images taken so far of each closed curve between two faces: the source curve, its
+    // faces, and its image (one closed rim cut into several edges, #24625).
+    let mut rims: Vec<(Curve, [FaceId; 2], Curve)> = Vec::new();
     for edge in body.edges() {
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
@@ -405,7 +408,33 @@ pub(crate) fn moved_edges(
                     .filter(|c| on(c, sa, budget) && on(c, sb, budget))
             })
         };
+        // One closed rim cut into several edges between the same two faces is one curve, as
+        // the pin moves an edge's whole closed curve (`whole_of`, #24625): each piece's image
+        // is read at its own first sample, so two pieces' images differ by roundings (a NURBS
+        // column's rim circles moved to radii 3.200000000000001 and 3.2000000000000015), and
+        // the replacement then reads the vertex between them as a crossing of two curves,
+        // which has none. A piece whose image lies within the zone of an earlier piece's at
+        // every sample takes that image.
+        // perf: one point of each image per sample, against the earlier pieces of one source
+        // curve between the same two faces only.
         if let Some(c) = moved {
+            let pair = if fa <= fb { [fa, fb] } else { [fb, fa] };
+            let same = rims
+                .iter()
+                .find(|(src, faces, image)| {
+                    *faces == pair
+                        && src == curve
+                        && ts
+                            .iter()
+                            .all(|&t| image.point(t).distance(c.point(t)) <= tol)
+                })
+                .map(|(_, _, image)| image.clone());
+            let c = same.unwrap_or_else(|| {
+                if closed {
+                    rims.push((curve.clone(), pair, c.clone()));
+                }
+                c
+            });
             given.insert(edge.id(), c);
         }
     }

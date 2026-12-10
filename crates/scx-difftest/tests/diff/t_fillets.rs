@@ -122,7 +122,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 6] = [
+const DIFFERS: [(&str, &str); 7] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
     (
@@ -134,6 +134,10 @@ const DIFFERS: [(&str, &str); 6] = [
         "bug:mitred-round-turn",
     ),
     ("every-pocket-rim-edges-r2#3", "bug:mitred-round-turn"),
+    (
+        "every-pocket-rim-edges-r5-as-deep-as-pocket#3",
+        "bug:mitred-round-turn",
+    ),
     (
         "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5",
         "bug:closing-round-to-tolerance",
@@ -160,13 +164,16 @@ const DIFFERS: [(&str, &str); 6] = [
 /// concave round along the back half of the arc and the ball's fill in front by its centre's
 /// path. Two splits of the rule agree to 1e-6.
 ///
-/// `every-pocket-rim-edges-r2#3` and `every-pocket-floor-and-rim-edges-r2#3`
-/// (`bug:mitred-round-turn`): the cases mitre the two rim rounds at each corner of the pocket,
+/// `every-pocket-rim-edges-r2#3`, `every-pocket-rim-edges-r5-as-deep-as-pocket#3` and
+/// `every-pocket-floor-and-rim-edges-r2#3` (`bug:mitred-round-turn`): the cases mitre the two
+/// rim rounds at each corner of the pocket,
 /// which takes `r³ (5/3 - π/2)` there. The ball turning about the corner's edge takes the
 /// spandrel turned a quarter about it, `(π/2) r³ (5/6 - π/4)`. With the spandrel
 /// `A = (1 - π/4) r²` along 100 mm of edges, the rim alone leaves
 /// `21000 - 100 A - 4 (π/2) r³ (5/6 - π/4)`, and the floor's rounds, mitred at the sharp
-/// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`.
+/// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`. At r 5, the pocket's depth, the turn's
+/// pole is on the floor (row `PF2594`: scx's default kept the mitre there only by a leave read
+/// past both turns' reach; the pin's `Turn::Auto` sweeps it, 20425.847214063826, the closed form to 1e-15).
 ///
 /// `4365-fillet-top-outline-chain-ending-at-boss#3` (row `PF901` group 14): the plate and boss,
 /// `(2400 - (4 - π) 100) 10 + 1000 π`, less 140.676931234: the round's depth over its strip
@@ -217,7 +224,7 @@ const DIFFERS: [(&str, &str); 6] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 17] = [
+const TRUTHS: [(&str, usize, f64, f64); 18] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -244,6 +251,12 @@ const TRUTHS: [(&str, usize, f64, f64); 17] = [
         ACCURACY,
     ),
     ("every-pocket-rim-edges-r2", 3, 20911.749780915474, ACCURACY),
+    (
+        "every-pocket-rim-edges-r5-as-deep-as-pocket",
+        3,
+        20425.847214063833,
+        ACCURACY,
+    ),
     (
         "every-pocket-floor-and-rim-edges-r2",
         3,

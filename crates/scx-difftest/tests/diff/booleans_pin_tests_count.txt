@@ -170,7 +170,7 @@ pin_tests/pt-20bbfebd7e146c12#0 built pin=built -
 pin_tests/pt-20cf2ded050cfb73#0 built pin=built -
 pin_tests/pt-211bbe11aca539fd#0 built pin=built owed=ScxRetry
 pin_tests/pt-21406229710ab3e6#0 built pin=built -
-pin_tests/pt-2140cdd3a4a96456#0 unsupported pin=built nurbs
+pin_tests/pt-2140cdd3a4a96456#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-216325848b711530#0 built pin=built -
 pin_tests/pt-219b0d31fb1b0afa#0 built pin=built -
 pin_tests/pt-21b8c27a760e5671#0 built pin=built -
@@ -576,7 +576,7 @@ pin_tests/pt-6acf7c1b5f79abed#0 built pin=built owed=RunAlongSampled
 pin_tests/pt-6b930b8f049e2a5a#0 built pin=built -
 pin_tests/pt-6bd30140c3b77d58#0 built pin=built owed=CoincidentRange
 pin_tests/pt-6c0eabf174902569#0 built pin=built -
-pin_tests/pt-6c290c44f1f2ed28#0 unsupported pin=built nurbs
+pin_tests/pt-6c290c44f1f2ed28#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-6c617c7e7e5d5218#0 built pin=built -
 pin_tests/pt-6c74a71ecc47cd9a#0 built pin=built -
 pin_tests/pt-6ca2424b22cd8ad5#0 built pin=built owed=NurbsEdgeFoot
@@ -974,7 +974,7 @@ pin_tests/pt-b9b22cd7b1a6727f#0 built pin=built -
 pin_tests/pt-ba073c9f03b6d609#0 built pin=built -
 pin_tests/pt-ba3bb1d343e13e44#0 built pin=built -
 pin_tests/pt-ba93fcc1c3986a51#0 built pin=built -
-pin_tests/pt-baf1329a2eb79b75#0 unsupported pin=built nurbs
+pin_tests/pt-baf1329a2eb79b75#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-bb3fb7da2759388b#0 built pin=built -
 pin_tests/pt-bb5a2e0db75ab1e8#0 built pin=built -
 pin_tests/pt-bb79f3cdafad0387#0 built pin=built -
@@ -1074,7 +1074,7 @@ pin_tests/pt-ca58ec0fcbd863ac#0 built pin=built -
 pin_tests/pt-cb1a2ab32da134d6#0 built pin=built -
 pin_tests/pt-cb7c30eaf8ab9745#0 built pin=built -
 pin_tests/pt-cbe68c518c44993d#0 built pin=built -
-pin_tests/pt-cc442c30f1db2457#0 unsupported pin=built nurbs
+pin_tests/pt-cc442c30f1db2457#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-cc6d5ea6b3fd6998#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-cc9ab831271d6d3f#0 built pin=built -
 pin_tests/pt-ccb5ddb89d37f4d6#0 built pin=built -
