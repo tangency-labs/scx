@@ -81483,3 +81483,48 @@ Ledger: `p4::end_on_previous_tangent` notes the cap.
 - **Open: 26766#2** (`rig_26766_shell_corner_ball_reads_measured_trims`, rig_corpus_progress). The offset gate leaves faces 3 x 5 `TangentCorner` at V2, the saddle-end vertex. The pair's allowance is that vertex's recorded miss (1.96e-3 on the forms net, 8.68e-3 on the interval net). The corner ball's apexes' offset `e` is the passage edges' end distance from V, the same miss, so `inner_for` has no room (`allowed - e - gap` ~ 0) on both nets. The deciding piece is a traced branch of claim 1.84e-2 beside V2, held at its certificate, top 8.1e-3: under main's 8.68e-3, over 1.96e-3. Main builds it only because the looser miss gives a larger allowance.
 
 retries: none (the cascade is a proof cascade, ruled 12-10). slow-downs: the cascade's cells run the interval branch and bound where the forms cannot prove (see the hand-back's counts). pin-shape: none. sampled: none. solidcore bugs: none.
+
+## offset-errorform-9 as built (12-10, area-offset-errorform-9-1): PF2795 finished, PF2836 fixed
+
+- **PF2836 (26766#2, E22 `CurveShape:Kink`).** E22 came from the field path's chord branch
+  (26321 knots, triple knots, claim 1.02e-6 against the bar 1.25e-6). Its first joint turned
+  5.36 degrees beside the SaddleReach node, past the shape check's kink test (1 degree), and
+  `compact` never looked at it: its trigger was short knot runs only. As built:
+  `scx_curve::unsmooth_corners` lists the knots of multiplicity at least the degree whose
+  corner the check's test 8 or test 6 would fail. `compact` also runs on a branch with such
+  corners, and `smooth_trace` takes them as windows: each corner's window runs from the break
+  before it to the break after. The refit is re-proved by the same certified gap search
+  against the same bar, with no tolerance raised. On 26766#2 the branch is now compacted, its
+  worst turn is 0.907 degrees, and the shell builds truth. Test:
+  `chords_turning_past_the_check_s_degree_are_refitted_smooth` (compact.rs). The shape-check
+  test also covers `unsmooth_corners`.
+- **PF2795 standing_off, second form.** Searching a spline use's gap to `zone / 64` in one
+  search ran out of work on `cov-shell-plate-with-a-hole-through-its-arc-side`'s shell (edge
+  e4 on face 7, bracket [4.2e-6, 1.95e-5], zone 1e-5): main builds that body, f631666723
+  refused it on open. The search against the zone runs first again, as on main. Where its
+  bracket is wider than `zone / 64`, a second search to that width narrows it, and the common
+  part of the two brackets is recorded. On 26766#2, eight uses take the second search (2.15 s
+  in all, 2.02 s on one traced edge of 26294 knots).
+- **FacesRefused vs main.** Over the offset rig rows (shell/, 09-shells-and-offsets,
+  19685-hole-pattern-in-a-hollow-cone-top, cov-thicken, cov-reverse-normal: 263 rows), with
+  the check skipped, every row matches main's `rig_count.txt`. None refuses
+  `offset_faces_refused`.
+- **Costs** (test profile with debug assertions, op only with the rig check skipped,
+  instructions:u, one core, best of 3):
+
+  | Case | before PF2795 | standing_off narrowed | + PF2836 | tip |
+  |---|---|---|---|---|
+  | 26766#2 | 58.22G | 144.28G | 145.47G | 145.69G |
+  | after-boss-arc-round-r0-5 fillet | 11.771G | 11.775G | 11.775G | 11.782G |
+
+  PF2836 adds 0.8% on 26766#2 and nothing on the fillet. The narrowed records cost 26766#2
+  2.5x. Of the tip's samples, `standing_off` itself is 7%. The rest is gate work the
+  unmeasured records used to skip: `scx_check` cross pairs (about 8G before, 20G now),
+  `replace_core`, and `write_pcurves_fitting`. Before, the over-wide record held E18's band
+  at no count. Now the band is proved, which is the PF2795 fix itself.
+
+retries: none (the corner windows are a trigger chosen up front, and the second gap search
+narrows a proved answer). slow-downs: 26766#2's op is 2.5x (58G to 146G, the gate now proving
+bands that the unmeasured records skipped); `compact` pays two enclosed tangents per C0 joint
+of a branch; spline uses take a second gap search wherever the first bracket is wider than
+`zone / 64`. pin-shape: none. sampled: none. solidcore bugs: none.
