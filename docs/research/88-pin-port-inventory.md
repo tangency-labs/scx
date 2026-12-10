@@ -77033,7 +77033,11 @@ radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two s
   joined run now unrolls a NURBS support whose own seam a joint is on (`crate::unroll`, as a
   single link's rails crossing its face's seam, research 80 `BL45f`), and the trace is then
   the pin's sampled one (`Owed::TraceAtSeam`, research 80 `SE1j`). An analytic support reads
-  its period itself.
+  its period itself. A procedural support has no unrolled copy: the joined rail's pcurve on a
+  revolved spindle was not placed across its seam (`RailOff`, reach 1.18e-5, then named
+  `PassesOverEndFace` in `slot_in_revolved_body.rs` at 1.44), so a group crossing a
+  procedural support's seam keeps the pin's split (decided up front, no retry).
+  `mixed_end_overflow.rs`'s seam-0 rounds are 10 faces (11 before), the same volumes.
 - **HC1**: 2 faces (the pin's 3), the pin's volume to 1e-9.
   `open_shaft_flat`: 5 faces, 9 edges, 6 vertices (the pin's 6, 11, 7), the pin's volumes.
 - **Cost** (SD310, P late; budget units, the least budget that builds, bisected to 500):

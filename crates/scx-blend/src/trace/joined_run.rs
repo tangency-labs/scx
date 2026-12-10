@@ -164,9 +164,13 @@ fn march_joined(
         if !crossed {
             continue;
         }
-        // an analytic surface reads its period itself
-        let Surface::Nurbs(n) = s.surface() else {
-            continue;
+        // an analytic surface reads its period itself; a procedural one has no unrolled copy
+        // for its rails to cross its seam on (on a revolved spindle the rail's pcurve is not
+        // placed on it across the seam), so the group keeps its seam split there, the pin's
+        let n = match s.surface() {
+            Surface::Nurbs(n) => n,
+            Surface::Procedural(_) => return Ok(None),
+            _ => continue,
         };
         let Some((axis, l)) = unroll::closed_axis(n) else {
             return Ok(None);
