@@ -39,14 +39,21 @@ pub fn dec_text(text: &str) -> Result<Brep, ReadError> {
     read_text(text, &doc(), Limits::default())
 }
 
-/// `bytes` as this version writes them: an earlier version's header (every one reads with
-/// this layout) is the one spelling a body record may change on a read and write.
+/// The first format version whose body record ends with the removed list (PF2820).
+pub const REMOVED_SINCE: u16 = 15;
+
+/// `bytes` as this version writes them: an earlier version's header is the one spelling a
+/// body record may change on a read and write, and a record before [`REMOVED_SINCE`] gains
+/// the empty removed list it read as.
 pub fn current(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     if let Some(v) = out.get_mut(4..6) {
         let found = u16::from_le_bytes([v[0], v[1]]);
         if (1..FORMAT_VERSION).contains(&found) {
             v.copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+            if found < REMOVED_SINCE {
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
         }
     }
     out
@@ -56,10 +63,39 @@ pub fn current(bytes: &[u8]) -> Vec<u8> {
 pub fn current_text(text: &str) -> String {
     for v in 1..FORMAT_VERSION {
         if let Some(rest) = text.strip_prefix(&format!("SCXB {v} ")) {
-            return format!("SCXB {FORMAT_VERSION} {rest}");
+            let tail = if v < REMOVED_SINCE { "0\n" } else { "" };
+            return format!("SCXB {FORMAT_VERSION} {rest}{tail}");
         }
     }
     text.to_owned()
+}
+
+/// `bytes`, a body record of this version with no removed feature, as version `v` wrote it.
+pub fn as_version(bytes: &[u8], v: u16) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    out[4..6].copy_from_slice(&v.to_le_bytes());
+    if v < REMOVED_SINCE {
+        assert_eq!(
+            out[out.len() - 4..],
+            0u32.to_le_bytes(),
+            "an empty removed list"
+        );
+        out.truncate(out.len() - 4);
+    }
+    out
+}
+
+/// As [`as_version`], for text.
+pub fn as_version_text(text: &str, v: u16) -> String {
+    let rest = text
+        .strip_prefix(&format!("SCXB {FORMAT_VERSION} "))
+        .unwrap();
+    let rest = if v < REMOVED_SINCE {
+        rest.strip_suffix("0\n").unwrap()
+    } else {
+        rest
+    };
+    format!("SCXB {v} {rest}")
 }
 
 /// Every table slot for slot, each record field by its `Debug` text, which prints each
@@ -112,6 +148,7 @@ pub fn slots(b: &Brep) -> Vec<String> {
             b.vertex(VertexId::from_raw(i)).map(|v| v.record())
         ));
     }
+    out.push(format!("{:?}", b.removed()));
     out
 }
 

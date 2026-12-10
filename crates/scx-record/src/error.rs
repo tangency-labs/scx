@@ -177,6 +177,11 @@ pub enum ReadCause {
     ///
     /// [`Accuracy`]: scx_num::units::Accuracy
     BadAccuracy,
+    /// A removed feature's area or volume bound is negative ([`Removed`]): it bounds
+    /// nothing. [`ErrorKind::Refused`].
+    ///
+    /// [`Removed`]: scx_brep::op::Removed
+    BadRemoved,
     /// A certificate names more inputs than [`MAX_READS`]. [`ErrorKind::Refused`].
     ///
     /// [`MAX_READS`]: scx_num::cert::MAX_READS
@@ -212,6 +217,7 @@ impl ReadCause {
             | Self::NonCanonical { .. }
             | Self::BadInterval
             | Self::BadAccuracy
+            | Self::BadRemoved
             | Self::BadReads { .. }
             | Self::Path(_) => ErrorKind::Refused,
             Self::Invalid(e) => e.kind(),
@@ -258,6 +264,7 @@ impl ReadCause {
             Self::NonCanonical { .. } => "non_canonical",
             Self::BadInterval => "bad_interval",
             Self::BadAccuracy => "bad_accuracy",
+            Self::BadRemoved => "bad_removed",
             Self::BadReads { .. } => "bad_reads",
             Self::Invalid(_) => "invalid",
         }
@@ -297,6 +304,7 @@ impl fmt::Display for ReadCause {
             }
             Self::BadInterval => f.write_str("an interval's ends are inverted"),
             Self::BadAccuracy => f.write_str("a recorded accuracy is negative"),
+            Self::BadRemoved => f.write_str("a removed feature's area or bound is negative"),
             Self::BadReads { count } => write!(
                 f,
                 "a certificate names {count} inputs, over {}",

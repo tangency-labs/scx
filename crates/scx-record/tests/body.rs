@@ -13,6 +13,7 @@
     clippy::unwrap_used
 )]
 
+use scx_brep::op::{Removal, Removed};
 use scx_brep::{Brep, EdgeId, FinishCause, GeometryCause, StructureCause, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::hash::Rng;
@@ -44,10 +45,11 @@ fn deleted_slots_and_recorded_accuracy_round_trip() {
         let b = gapped(seed);
         assert!(b.vertex_slots() > b.vertices().len() + 4);
         round_trip(&b, &format!("gapped {seed}"));
-        // A gap in the middle of the vertex table and two at its end, as words.
+        // A gap in the middle of the vertex table and two at its end, as words, then the
+        // empty removed list.
         let text = write_text(&b).unwrap();
         let lone = text.find("\ngap 2\nlive 1000 -0 2.5 ").expect(&text);
-        assert!(text[lone..].ends_with("\ngap 3\n"), "{text}");
+        assert!(text[lone..].ends_with("\ngap 3\n0\n"), "{text}");
     }
 }
 
@@ -206,8 +208,9 @@ fn a_body_finish_refuses_keeps_its_cause() {
         })
     );
 
-    // A vertex moved off its edges' ends: a geometry cause.
-    let last = text.lines().count() - 1;
+    // A vertex moved off its edges' ends: a geometry cause. The last line is the empty
+    // removed list; the one before it the last vertex.
+    let last = text.lines().count() - 2;
     let moved = with_word(&text, last, 1, "0.25");
     assert!(matches!(
         invalid(dec_text(&moved)),
@@ -346,4 +349,118 @@ fn corruption_never_panics_and_never_decodes_to_another_spelling() {
     }
     // Most changes land in numbers: many still read, and `finish` refuses most of those.
     assert!(invalid > 0 && decoded > 0, "{tried} {decoded} {invalid}");
+}
+
+// ---- removed features (PF2820) -------------------------------------------------------------
+
+/// `base` with one removed feature of each way out noted, as an operation notes them.
+fn with_removed(base: &Brep) -> Brep {
+    let mut d = base.edit();
+    for (how, area, bound) in [
+        (Removal::Opened, 16.0, 1.6e-4),
+        (Removal::Closed, 25.000_000_000_000_004, 2.5e-4),
+        (Removal::Collapsed, 0.0, 3.0e-9),
+        (Removal::Opened, 0.5, -0.0),
+    ] {
+        d.note_removed(Removed { how, area, bound });
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// A body's removed features (`Brep::removed`) round-trip to the bit in both encodings, in
+/// order, and are carried as a list after the vertex table (`removal area bound` per line).
+#[test]
+fn removed_features_round_trip_in_order() {
+    for kind in [Kind::Block, Kind::Cylinder, Kind::Holed] {
+        let b = with_removed(&body(kind, 2, 1));
+        assert_eq!(b.removed().len(), 4);
+        round_trip(&b, kind.name());
+        let back = dec(&encode(&b).unwrap()).unwrap();
+        assert_eq!(back.removed(), b.removed(), "{}", kind.name());
+        assert_eq!(back.removed()[3].bound.to_bits(), (-0.0f64).to_bits());
+        let text = write_text(&b).unwrap();
+        assert!(
+            text.ends_with(
+                "\n4\nopened 16 0.00016\nclosed 25.000000000000004 0.00025\n\
+                 collapsed 0 0.000000003\nopened 0.5 -0\n"
+            ),
+            "{text}"
+        );
+    }
+}
+
+/// A body with nothing removed writes an empty list; a record of version 14 or older has no
+/// list at all, reads with none, and is written back with the empty list.
+#[test]
+fn a_record_before_the_removed_list_reads_with_none() {
+    let b = body(Kind::Holed, 1, 1);
+    assert!(b.removed().is_empty());
+    let bytes = encode(&b).unwrap();
+    assert!(bytes.ends_with(&0u32.to_le_bytes()));
+    for v in [1, 14] {
+        let back = dec(&common::as_version(&bytes, v)).unwrap();
+        assert!(back.removed().is_empty());
+        assert_eq!(encode(&back).unwrap(), bytes, "version {v}");
+        let text = write_text(&b).unwrap();
+        let back = dec_text(&common::as_version_text(&text, v)).unwrap();
+        assert_eq!(write_text(&back).unwrap(), text, "version {v} text");
+    }
+    // Version 15's list is not optional, and an older record does not take one.
+    let mut cut = bytes.clone();
+    cut.truncate(cut.len() - 4);
+    assert_eq!(dec(&cut).unwrap_err().cause, ReadCause::Truncated);
+    let mut old = bytes.clone();
+    old[4..6].copy_from_slice(&14u16.to_le_bytes());
+    assert_eq!(dec(&old).unwrap_err().cause, ReadCause::Trailing);
+}
+
+/// A removed feature whose area or bound is negative is refused (`bad_removed`), as is an
+/// unknown way out and a non-finite number; every truncation of the list is refused.
+#[test]
+fn a_removed_feature_that_bounds_nothing_is_refused() {
+    let b = with_removed(&body(Kind::Block, 1, 1));
+    let text = write_text(&b).unwrap();
+    for (from, to) in [
+        ("opened 16 0.00016", "opened -16 0.00016"),
+        (
+            "closed 25.000000000000004 0.00025",
+            "closed 25.000000000000004 -0.00025",
+        ),
+    ] {
+        let bad = text.replacen(from, to, 1);
+        assert_ne!(bad, text);
+        let e = dec_text(&bad).unwrap_err();
+        assert_eq!(e.cause, ReadCause::BadRemoved, "{to}");
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Refused, "bad_removed"));
+    }
+    let e = dec_text(&text.replacen("collapsed 0", "sunk 0", 1)).unwrap_err();
+    assert!(
+        matches!(
+            e.cause,
+            ReadCause::BadToken {
+                expected: "removal"
+            }
+        ),
+        "{e:?}"
+    );
+    let bytes = encode(&b).unwrap();
+    // The last record: tag, area, bound (1 + 8 + 8 bytes).
+    let tag = bytes.len() - 17;
+    let mut x = bytes.clone();
+    x[tag] = 3;
+    assert_eq!(
+        dec(&x).unwrap_err().cause,
+        ReadCause::BadTag {
+            record: "removal",
+            found: 3
+        }
+    );
+    let mut x = bytes.clone();
+    x[tag + 1..tag + 9].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert_eq!(dec(&x).unwrap_err().cause, ReadCause::NonFinite);
+    let list = bytes.len() - 4 * 17 - 4;
+    assert_eq!(bytes[list..list + 4], 4u32.to_le_bytes());
+    for len in list..bytes.len() {
+        assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
+    }
 }

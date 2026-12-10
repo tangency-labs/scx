@@ -211,3 +211,24 @@ fn a_tilted_top_within_the_zone_opens_the_film_and_records_it() {
         );
     }
 }
+
+/// The records survive a save and reload (PF2820): the united blocks read back from their
+/// binary and text records with the gap they closed, the same record to the bit.
+#[test]
+fn the_records_survive_a_save_and_reload() {
+    let a = boxed([0.0; 3], [5.0; 3]);
+    let b = boxed([5.0 + 1e-6, 0.0, 0.0], [5.0; 3]);
+    let done = run(&a, &b, BooleanOp::Union);
+    let [r] = done.body.removed() else {
+        panic!("{:?}", done.body.removed());
+    };
+    assert_eq!(r.how, Removal::Closed);
+    let (doc, limits) = (Document::default(), scx_record::Limits::default());
+    let bytes = scx_record::encode(&done.body).unwrap();
+    let back = scx_record::decode(&bytes, &doc, limits).unwrap();
+    assert_eq!(back.removed(), done.body.removed());
+    assert_eq!(scx_record::encode(&back).unwrap(), bytes);
+    let text = scx_record::write_text(&done.body).unwrap();
+    let back = scx_record::read_text(&text, &doc, limits).unwrap();
+    assert_eq!(back.removed(), done.body.removed());
+}

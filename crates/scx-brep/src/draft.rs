@@ -658,6 +658,13 @@ impl Draft {
         self.t.removed.push(r);
     }
 
+    /// Records every feature `body` left out ([`Brep::removed`]), in its order, after those
+    /// noted so far: an operation whose result is not a draft of `body` (built afresh, or a
+    /// draft of another operand) reads `body`, so its result answers for them too (PF2821).
+    pub fn carry_removed(&mut self, body: &Brep) {
+        self.t.removed.extend_from_slice(body.removed());
+    }
+
     // Reading: the same views as a `Brep`'s, at the draft stage.
 
     /// The region `id`.

@@ -75,10 +75,14 @@ pub(crate) fn wire(
     ff: &FaceFace,
     doc: scx_brep::Document,
 ) -> Result<(Brep, scx_brep::Changes), BooleanError> {
+    // A fresh draft: both operands' features left out are the wire's too (PF2821).
+    let mut draft = Draft::new();
+    draft.carry_removed(ops.a);
+    draft.carry_removed(ops.b);
     let mut w = Wire {
         ops,
         zone: doc.resolution().zone().mm(),
-        draft: Draft::new(),
+        draft,
         sheet: None,
         what: Beside::All,
         points: &found.points,
