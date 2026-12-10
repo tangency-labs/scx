@@ -73460,3 +73460,16 @@ start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) t
 - sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
   now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
   none.
+
+## bl16-overflow-1 port slice 1 as built (12-10, PF2602)
+
+The #851 knife-edge plate (the pin's `issue_2403_chain_over_end_curve` part) with its top front edge, the arc's top edge and the upright at the arc rounded together at r. Past r = 21 (sqrt 2 - 1), about 8.70, the arc round's ball at the arc's middle has its top foot past the back edge (y = 0). scx traced each lone edge from its middle only, so it read the round as off the top face all across (`Overflow::Off`), and the crease trim refused the roll at the three-edge ball corner (`RollWhy::Corner`, BL16). The pin traces every edge from its end sections (`c3_trace_start`) and builds every r below the plate's height (r 9, 9.5, 9.9 and 9.999 built, check clean; r 10 code 4; r 12 and up code 3, Fill Corner).
+
+- `trace::started`: a chain of one open edge (`lone`: one link, no joins) whose middle starts outside is tried from a quarter in from each end (`lone_starts`), the same restart loop as PT15e's joined quarters. The ends themselves are not tried. A round off its face at both quarters stays `Off`.
+- `plan`: a lone edge traced from a quarter keeps that trace only where every rail leaves onto a plane face holding the vertex at that end (`lone_on_end_faces`: the end face cuts the round there). Any other leave goes back to `Off`, for the roll, the crease trim and the traces past the face as on main. Without this, four built or refused-by-name cases moved: keep_features boss astride (built, then TooLarge), smooth_end_crease cusp cap (built, then RibTrace), short_end torus end (Crowded changed), cone_wall r 2.5 (Off became Leaves). perf: on a lone edge that stays off, the quarter's run is traced, then dropped (not measured yet).
+- WIP: at r 10 exactly (the front round takes the whole 10-high front face) the corner now fails `CornerSolve { cause: Trim }`, a Defect. Main refused r 10 as Unrolled (the arc chain Off). It needs a typed refusal before this lands.
+- `geom::rail_past_end_face` (PF2332) read each rail at the span nearest the edge's middle. For a lone edge started off its middle, that point is past the end face by construction (the rail leaves onto the end face before the middle). It now reads at the run's first station (`Trace::lone_start`), where the feet are on their faces.
+- Truth: `quadric_ball::knife`'s section closed form, generalised in r (23 -> 21 + r, straight height 10 - r). It agrees with the pin's volumes to 3e-15 at r 2, 5, 8, 9, 9.5, 9.9 and 9.999. scx builds r 9 to 9.999 at 10 faces, Full clean, within 1e-10 of it. r 10 and 12 refuse (CornerSolve Trim, Off at the front). r 2 to 8.5 are unchanged (same volumes to the bit as main).
+- Mapping: pin `fillet_solver::p4::c3_trace_start` -> `scx_blend::trace::started` + `lone_starts` (partial: the pin starts at the end sections themselves; scx starts at quarters, as PT15e does for joined links).
+- sampled: none. retries: none (the quarter stations are first-station choices made before any march, like PT15e's; no refusal is redone). pin-shape: none.
+

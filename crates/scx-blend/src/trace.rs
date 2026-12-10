@@ -604,6 +604,9 @@ pub struct Trace {
     /// middle did not trace, so a trace across seams ([`trace_across_seams`]) may start them
     /// otherwise.
     restarted: Vec<(EdgeId, f64)>,
+    /// Row `PF2602`: a chain of one open edge started off its middle ([`lone_starts`]): the
+    /// edge and the face its middle's foot is off.
+    lone_off: Option<(EdgeId, FaceId)>,
     /// Whether the runs are traced on their centre conics ([`centre`]).
     centred: bool,
     /// The proof owed where a read on the way took a refusal as the pin takes it
@@ -649,6 +652,21 @@ impl Trace {
             return None;
         }
         self.runs.iter().find(|r| r.edge() == edge)
+    }
+
+    /// Row `PF2602`: the edge and the face its middle's foot is off, for a chain of one open
+    /// edge started off its middle ([`lone_starts`]).
+    pub(crate) const fn lone_off(&self) -> Option<(EdgeId, FaceId)> {
+        self.lone_off
+    }
+
+    /// Row `PF2602`: the first station of a chain of one open edge started off its middle
+    /// ([`lone_starts`]); `None` where the chain is longer or its middle traced.
+    pub(crate) fn lone_start(&self) -> Option<f64> {
+        match (self.runs.as_slice(), self.restarted.as_slice()) {
+            ([run], [(e, t)]) if run.edge() == *e => Some(*t),
+            _ => None,
+        }
     }
 
     /// Whether a run lies off its edge's own faces (row `BL16u`).
@@ -1110,6 +1128,7 @@ fn trace_links(
     let links = chain.links();
     let n = links.len();
     let mut restarted = Vec::new();
+    let mut lone_off = None;
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
     let (mut measured, retried) = (unfolded.value, unfolded.retried);
@@ -1229,6 +1248,7 @@ fn trace_links(
             first,
             out: r,
             before: ran_on,
+            off: middle_off,
         } = match begun {
             Begun::Started(s) => s,
             Begun::Waits(outside) => {
@@ -1238,6 +1258,9 @@ fn trace_links(
         };
         if let Some(t) = first {
             restarted.push((link.edge(), t));
+        }
+        if n == 1 {
+            lone_off = middle_off.map(|f| (link.edge(), f));
         }
         // the trace before ran a restarted link on already
         let most_on = if ran_on { 0 } else { crate::runout::RUN_ON };
@@ -1502,6 +1525,7 @@ fn trace_links(
     Ok(Trace {
         runs,
         restarted,
+        lone_off,
         centred,
         retried,
     })
@@ -1964,6 +1988,8 @@ struct Started<O> {
     first: Option<f64>,
     out: O,
     before: bool,
+    /// The face the middle's foot is off, where the link started off its middle.
+    off: Option<FaceId>,
 }
 
 /// What [`started`] finds: the link started, or (row `PF101`) no station off its joins
@@ -1991,12 +2017,17 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
 ) -> Result<Begun<R::Out>, TraceError> {
     match ask.run::<R>(None, [None; 2], budget) {
         Err(outside @ TraceError::StartsOutside { face, .. })
-            if n > 1 && !split_at_join(ask.body, face, ask.joins) =>
+            if (n > 1 && !split_at_join(ask.body, face, ask.joins)) || lone(n, ask.joins) =>
         {
             // row PF1906: a join is a start only where no station before it marched
             let mut marched = false;
             let mut waited = false;
-            for t in starts(tv, ask.joins, ask.neighbours) {
+            let stations = if n > 1 {
+                starts(tv, ask.joins, ask.neighbours)
+            } else {
+                lone_starts(tv)
+            };
+            for t in stations {
                 let at_join = t == tv[0] || t == tv[1];
                 if at_join && marched {
                     continue;
@@ -2012,6 +2043,7 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                         first: Some(t),
                         out: R::ran(r.clone()),
                         before: true,
+                        off: Some(face),
                     }));
                 }
                 match ask.run_from::<R>(Some(t), at_join, [None; 2], budget) {
@@ -2020,6 +2052,7 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                             first: Some(t),
                             out,
                             before: false,
+                            off: Some(face),
                         }));
                     }
                     Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
@@ -2040,6 +2073,7 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                 first: None,
                 out,
                 before: false,
+                off: None,
             })
         }),
     }
@@ -2495,6 +2529,24 @@ fn split_on_its_faces(body: &Brep, e: EdgeId, v: VertexId) -> Result<bool, Trace
         }
     }
     Ok(false)
+}
+
+/// Whether a link is a chain of one open edge (row `PF2602`): no join at either end.
+fn lone(n: usize, joins: [Option<VertexId>; 2]) -> bool {
+    n == 1 && joins.iter().all(Option::is_none)
+}
+
+/// The first stations of a chain of one open edge whose middle's feet are off its faces (row
+/// `PF2602`): a quarter of the edge in from each end, the start first. The pin traces every
+/// edge from its end sections (`c3_trace_start`), so a round whose rail runs off its face
+/// partway along a lone edge (the #851 plate's arc round past r 8.70, its top foot past the
+/// back edge at the arc's middle) is traced from where it is on and leaves there
+/// ([`crate::Overflow::Leaves`]), not refused as off its face all across. A round off its face
+/// at both quarters stays off ([`crate::Overflow::Off`]); the ends themselves are not tried,
+/// as at an open end of a longer chain (`starts`).
+fn lone_starts([ta, tb]: [f64; 2]) -> Vec<f64> {
+    let q = 0.25 * (tb - ta);
+    vec![ta + q, tb - q]
 }
 
 /// The first stations a link's run is tried from where its middle's feet are off its faces

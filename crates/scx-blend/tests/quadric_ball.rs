@@ -573,13 +573,21 @@ fn drum_volume() -> f64 {
 
 /// A plate 10 high whose corner is hollowed by a circle of radius 21 about (62 1/6, -21).
 fn knife() -> Case {
-    let (tip, big, r) = (62.0 + 1.0 / 6.0, 21.0_f64, 2.0);
+    knife_at(2.0)
+}
+
+/// [`knife`] with its three edges rounded `r` (below the plate's height, 10). Past
+/// `r = 21 (sqrt 2 - 1)` the arc round's foot on the top is past the back edge at the arc's
+/// middle: the rail leaves the top onto the back partway (row `PF2602`), and the back's plane
+/// cuts the round, as the sections below say.
+fn knife_at(r: f64) -> Case {
+    let (tip, big) = (62.0 + 1.0 / 6.0, 21.0_f64);
     let side = frame([tip, -big, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let disc = with_cx(|cx| scx_make::cylinder(&side, mm(big), mm(10.0), cx))
         .unwrap()
         .body;
     let part = cut(&block([0.0, -big, 0.0], [tip, 0.0, 10.0]), &disc);
-    let cx = tip - (23.0_f64 * 23.0 - r * r).sqrt();
+    let cx = tip - ((big + r) * (big + r) - r * r).sqrt();
     // the area under a circle of radius `rho` to `u` from its centre
     let under = |rho: f64, u: f64| {
         0.5 * (u * (rho * rho - u * u).max(0.0).sqrt()
@@ -589,7 +597,7 @@ fn knife() -> Case {
     let area = |w: f64| {
         let inset = r - w;
         let wall = big + inset;
-        let foot = r * wall / 23.0;
+        let foot = r * wall / (big + r);
         cx * (foot - inset) + under(w, foot - r) - under(w, -w) + tip * (big - foot)
             - (under(wall, big) - under(wall, foot))
     };
@@ -609,7 +617,7 @@ fn knife() -> Case {
         .map(p)
         .to_vec(),
         r,
-        volume: 8.0 * area(r) + integral(top, 0.0, FRAC_PI_2),
+        volume: (10.0 - r) * area(r) + integral(top, 0.0, FRAC_PI_2),
         within: 1e-10,
         sampled: None,
         // moved off the axes, the certified cut of the arc's round by the plate's end face
@@ -617,7 +625,7 @@ fn knife() -> Case {
         // PF898), certified on both surfaces (PF1001): 4.4e-10 of the volume mirrored
         marched: Some(1e-9),
         counts: (10, 21, 13),
-        balls: vec![p([cx, -19.0, 8.0])],
+        balls: vec![p([cx, r - big, 10.0 - r])],
     }
 }
 
@@ -648,6 +656,31 @@ fn the_knife_edge_plate_s_corner_is_a_ball() {
     }
     for m in [rel::mirrored(), rel::turned()] {
         open(case.judged(Some(&m), false));
+    }
+}
+
+/// Row `PF2602`: past `r = 21 (sqrt 2 - 1)`, about 8.70, the arc round's foot on the top is
+/// past the back edge at the arc's middle, which refused the round as off its face all across
+/// (an `Off` overflow the corner's ball does not roll). The pin traces the edge from its end
+/// sections and builds every `r` below the plate's height; so does the trace from a quarter
+/// of the edge in (`lone_starts`): the rail leaves the top onto the back, the end face that
+/// cuts the round. The closed form agrees with the pin's volumes (9: 8399.578387139165, 9.999:
+/// 8141.966455196316) to 3e-15. At 10 the round takes the whole front and the corner is
+/// refused by name, as by the pin.
+#[test]
+fn the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge() {
+    for r in [9.0, 9.5, 9.9, 9.999] {
+        let case = knife_at(r);
+        case.judge(None, false);
+        case.judge(None, true);
+    }
+    for r in [10.0, 12.0] {
+        let case = knife_at(r);
+        let e = case.blended(None, false).expect_err("r 10 and up refuse");
+        assert!(
+            !matches!(e.kind(), scx_num::error::ErrorKind::Defect),
+            "r {r}: {e:?}"
+        );
     }
 }
 
