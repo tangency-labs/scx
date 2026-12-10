@@ -36,6 +36,8 @@ scx `area-split-nurbs-cost-1-1` against solidcore ba1011fe0d and scx main 4bd4eb
 
 **12-06, split-nurbs-cost-2 slice 1 (`area-split-nurbs-cost-2-1`).** `pinch::nest` reads the torus shell's sign off a certified extreme point (the net's control point at the tube's top, passed through, highest along z by the net's hull, its normal's side exact) before measuring its volume. Same host and probe, scx main 9f04d5bd83 against the branch: inside 479.5e6 -> 5.4e6 (0.019x the pin); equator 977.5e6 -> 977.6e6 (2.81x the pin; the rule's tries on its shells, about 70e3, find no point and the plane settles them as before). The split bodies hash the same on both.
 
+**12-06, split-nurbs-cost-2 slice 2 (`area-split-nurbs-cost-2-2`).** A NURBS face that the recognizer certifies as a torus is read as that torus (all of its uv, never open), so the box top meets it in the closed form's circles; the reading skips only the cone. Equator 977.6e6 -> 643.9e6 (1.85x the pin); inside unchanged at 5.4e6. Back volume 236.87050562 (truth 2 pi^2 R r^2 / 2 = 236.87050563; main 236.87050662, 1.0e-6 off). What remains (perf): fitting and certifying the circles' pcurves on the net (`scx_surface::gap::compose`, `fit_pcurve`, `scx_nurbs_surface::enclose`), and the torus certificate.
+
 **Follow-up:** SD13 stays open on PF1243.
 
 ### The single round of a cone wall's ruling ending on the tangent torus (SD293, PF2559, scx-blend, 2026-12-09)

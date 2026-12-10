@@ -1,0 +1,1401 @@
+// Written for solidcorex (docs/research/100-step-pmi.md, PF2596). Ported from SolidCraft's
+// STEP PMI tests: `kernel-solidcore` `step_in/pmi_tests.rs` and `step_out.rs`'s PMI tests, and
+// the nine ignored `engine` `drawing_gdt_tests` `step_export_with_pmi_*` / `step_insert_with_pmi_*`
+// as scx-step round trips. The truths are the file's own entity graph (what each usage names,
+// what each relationship relates, the values written in the file's units) and the bodies'
+// own geometry, never a number SolidCraft wrote.
+//! AP242 semantic PMI written with a part and read back.
+
+use super::*;
+use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_step::pmi::{
+    Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi, Qualifier,
+    Read, Record, Size, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
+};
+use scx_step::write::PmiCause;
+use scx_surface::Surface;
+
+/// The face of `b` on the plane `axis = v`.
+fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let (o, z) = (p.frame().origin(), *p.frame().z());
+                let (o, z) = ([o.x, o.y, o.z], [z.x, z.y, z.z]);
+                (o[axis] - v).abs() < 1e-9 && (z[axis].abs() - 1.0).abs() < 1e-12
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The cylinder faces of `b`, by their axis's x.
+fn cylinders(b: &Brep) -> Vec<(f64, FaceId)> {
+    let mut v: Vec<(f64, FaceId)> = b
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some((c.frame().origin().x, f.id())),
+            _ => None,
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v
+}
+
+fn point(b: &Brep, v: VertexId) -> V {
+    let p = b.vertex(v).unwrap().point();
+    [p.x, p.y, p.z]
+}
+
+/// The edge of `b` whose ends both pass `keep`.
+fn edge(b: &Brep, keep: impl Fn(V) -> bool) -> EdgeId {
+    b.edges()
+        .find(|e| e.ends().iter().all(|v| keep(point(b, *v))))
+        .unwrap()
+        .id()
+}
+
+fn vertex(b: &Brep, at: V) -> VertexId {
+    b.vertices()
+        .find(|v| (0..3).all(|k| (point(b, v.id())[k] - at[k]).abs() < 1e-9))
+        .unwrap()
+        .id()
+}
+
+fn on(body: usize, item: Item) -> On {
+    On { body, item }
+}
+
+fn pin(x: f64) -> Brep {
+    scx_make::cylinder(
+        &at([x, 15.0, 0.0]),
+        mm(5.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+fn tol(
+    kind: ToleranceKind,
+    name: &str,
+    value_mm: f64,
+    zone: Zone,
+    material: Option<Material>,
+    datums: Vec<DatumRef>,
+    items: Vec<On>,
+) -> Tolerance<On> {
+    Tolerance {
+        kind,
+        name: name.into(),
+        value_mm,
+        zone,
+        material,
+        datums,
+        items,
+    }
+}
+
+fn to(letters: &str, material: Option<Material>) -> DatumRef {
+    DatumRef {
+        letters: letters.into(),
+        material,
+    }
+}
+
+fn dim(
+    measured: Measured<On>,
+    value: f64,
+    limits: Option<Limits>,
+    qualifier: Option<Qualifier>,
+    datum: Option<&str>,
+) -> Dimension<On> {
+    Dimension {
+        measured,
+        value,
+        limits,
+        qualifier,
+        datum: datum.map(str::to_owned),
+    }
+}
+
+/// A block and two pins, one part, and PMI of every kind the writer writes on them: datums on
+/// a face and an edge, a size establishing a datum, form, orientation, location and runout
+/// tolerances with zones and modifiers, a size of two like features, distances between faces,
+/// edges, a vertex and a centre, an angle, a basic and a reference dimension, and a fit (the
+/// pin's `every_kind`).
+fn every_kind() -> (Vec<Brep>, Pmi<On>) {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let pins = [pin(60.0), pin(80.0)];
+    let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
+    let side = |i: usize| cylinders(&pins[i])[0].1;
+    let bottom = edge(&b, |p| p[2].abs() < 1e-9 && p[1].abs() < 1e-9);
+    let top = edge(&b, |p| (p[2] - 10.0).abs() < 1e-9 && p[1].abs() < 1e-9);
+    let corner = vertex(&b, [0.0; 3]);
+    let pmi = Pmi {
+        datums: vec![
+            Datum {
+                letters: "A".into(),
+                items: vec![face(2, 0.0)],
+            },
+            Datum {
+                letters: "B".into(),
+                items: vec![on(0, Item::Edge(bottom))],
+            },
+        ],
+        dimensions: vec![
+            dim(
+                Measured::Size {
+                    size: Size::Diameter,
+                    items: vec![on(1, Item::Face(side(0)))],
+                },
+                10.0,
+                None,
+                None,
+                Some("C"),
+            ),
+            dim(
+                Measured::Pattern {
+                    size: Size::Radius,
+                    features: vec![
+                        vec![on(1, Item::Face(side(0)))],
+                        vec![on(2, Item::Face(side(1)))],
+                    ],
+                },
+                5.0,
+                Some(Limits::Deviations {
+                    upper: 0.1,
+                    lower: -0.05,
+                }),
+                None,
+                None,
+            ),
+            dim(
+                Measured::Distance {
+                    from: vec![face(1, 0.0)],
+                    to: vec![face(1, 30.0)],
+                },
+                30.0,
+                Some(Limits::Fit {
+                    deviation: "h".into(),
+                    grade: "7".into(),
+                }),
+                None,
+                None,
+            ),
+            dim(
+                Measured::Distance {
+                    from: vec![on(0, Item::Edge(top))],
+                    to: vec![face(2, 0.0)],
+                },
+                10.0,
+                None,
+                Some(Qualifier::Theoretical),
+                None,
+            ),
+            dim(
+                Measured::Distance {
+                    from: vec![on(0, Item::Vertex(corner))],
+                    to: vec![on(2, Item::Centre(side(1)))],
+                },
+                80.0,
+                None,
+                Some(Qualifier::Auxiliary),
+                None,
+            ),
+            dim(
+                Measured::Angle {
+                    from: vec![face(2, 0.0)],
+                    to: vec![face(0, 0.0)],
+                },
+                PI / 2.0,
+                Some(Limits::Deviations {
+                    upper: 0.5f64.to_radians(),
+                    lower: -0.25f64.to_radians(),
+                }),
+                None,
+                None,
+            ),
+        ],
+        tolerances: vec![
+            tol(
+                ToleranceKind::Flatness,
+                "F1",
+                0.05,
+                Zone::Width,
+                None,
+                vec![],
+                vec![face(2, 0.0)],
+            ),
+            tol(
+                ToleranceKind::Perpendicularity,
+                "F2",
+                0.1,
+                Zone::Width,
+                None,
+                vec![to("A", None)],
+                vec![face(0, 40.0)],
+            ),
+            tol(
+                ToleranceKind::Position,
+                "F3",
+                0.2,
+                Zone::Diameter,
+                Some(Material::Maximum),
+                vec![
+                    to("A", None),
+                    to("B", Some(Material::Least)),
+                    to("C", Some(Material::Maximum)),
+                ],
+                vec![on(2, Item::Face(side(1)))],
+            ),
+            tol(
+                ToleranceKind::CircularRunout,
+                "F4",
+                0.02,
+                Zone::Width,
+                None,
+                vec![to("C", None)],
+                vec![face(1, 0.0)],
+            ),
+            tol(
+                ToleranceKind::Straightness,
+                "F5",
+                0.01,
+                Zone::Width,
+                None,
+                vec![],
+                vec![on(0, Item::Edge(top))],
+            ),
+            tol(
+                ToleranceKind::Position,
+                "F6",
+                0.3,
+                Zone::SphericalDiameter,
+                None,
+                vec![to("A", None)],
+                vec![face(0, 0.0)],
+            ),
+        ],
+    };
+    let [p0, p1] = pins;
+    (vec![b, p0, p1], pmi)
+}
+
+/// Writes `bodies` as one part with `pmi`.
+fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
+    let names = ["Block", "Pin", "Pin 2", "Body"];
+    let bodies: Vec<Body<'_>> = bodies
+        .iter()
+        .zip(names.iter().cycle())
+        .map(|(b, n)| Body::new(n, b))
+        .collect();
+    let part = Part {
+        name: "Part",
+        bodies,
+        children: Vec::new(),
+        pmi,
+    };
+    let opts = WriteOptions::default().without_validation();
+    run(|cx| write(&[part], 0, &opts, cx))
+}
+
+/// `pmi` on the file's entities the write gave for each item.
+fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
+    let (got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
+        Ok(match o.item {
+            Item::Face(f) => w.faces[0][o.body]
+                .iter()
+                .filter(|x| x.0 == f)
+                .map(|x| FileItem::Face(x.1))
+                .collect(),
+            Item::Centre(f) => w.faces[0][o.body]
+                .iter()
+                .filter(|x| x.0 == f)
+                .map(|x| FileItem::Centre(x.1))
+                .collect(),
+            Item::Edge(e) => w.edges[0][o.body]
+                .iter()
+                .filter(|x| x.0 == e)
+                .map(|x| FileItem::Edge(x.1))
+                .collect(),
+            Item::Vertex(v) => w.vertices[0][o.body]
+                .iter()
+                .filter(|x| x.0 == v)
+                .map(|x| FileItem::Vertex(x.1))
+                .collect(),
+        })
+    });
+    assert!(left.is_empty());
+    got
+}
+
+fn named<'e>(ex: &'e Exchange, kind: &str) -> Vec<(u64, &'e Instance)> {
+    ex.instances().filter(|(_, e)| e.has(kind)).collect()
+}
+
+/// The items the usages of `aspect` name.
+fn used(ex: &Exchange, aspect: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    for (_, u) in ex.instances() {
+        if matches!(
+            u.name(),
+            "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE"
+        ) && u.params()[2].as_ref_id() == Some(aspect)
+        {
+            match &u.params()[4] {
+                Param::List(l) => out.extend(l.iter().map(rid)),
+                p => out.push(rid(p)),
+            }
+        }
+    }
+    out
+}
+
+fn kind(ex: &Exchange, id: u64) -> &str {
+    get(ex, id).name()
+}
+
+/// The value of a measure item, as written.
+fn value(ex: &Exchange, id: u64) -> f64 {
+    get(ex, id).record("MEASURE_WITH_UNIT").unwrap()[0]
+        .as_f64()
+        .unwrap()
+}
+
+/// The pin's `the_pmi_the_writer_writes_reads_back_as_given`: everything written reads back as
+/// given, on the file's own `ADVANCED_FACE`, `EDGE_CURVE` and `VERTEX_POINT` ids, with nothing
+/// left out.
+#[test]
+fn the_pmi_written_reads_back_as_given_on_the_files_entities() {
+    let (bodies, pmi) = every_kind();
+    let w = export(&bodies, pmi.clone()).unwrap();
+    let got = read_pmi(&parse(&w.text).unwrap().exchange);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts.len(), 1);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    // circular_runout_tolerance has no attribute of its own in the long form (SolidCraft
+    // writes a trailing `$`): name, description, magnitude, target, datum system.
+    let runout = named(&w.exchange, "CIRCULAR_RUNOUT_TOLERANCE");
+    assert_eq!(runout.len(), 1);
+    assert_eq!(runout[0].1.params().len(), 5);
+}
+
+/// The pin's `the_pmi_of_an_export_reads_back_on_the_imported_bodies` and the gdt test
+/// `step_insert_with_pmi_brings_the_datums_and_frames_an_export_wrote_back_in`: export,
+/// import, read: every record comes back on the imported items that came from the ones it was
+/// written on, and writes again as it was.
+#[test]
+fn the_pmi_of_a_write_comes_back_on_the_imported_bodies_and_writes_again() {
+    let (bodies, pmi) = every_kind();
+    let w = export(&bodies, pmi.clone()).unwrap();
+    let (ex, imp) = read_back(&w.text);
+    let got = read_pmi(&ex);
+    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
+    assert_eq!(left, vec![]);
+    // Each imported item named by the file entity it came from.
+    let (to_file, _) = back.map(|o: &On| -> Result<Vec<FileItem>, ()> {
+        let b = &imp.built[o.body];
+        Ok(match o.item {
+            Item::Face(f) => b
+                .faces
+                .iter()
+                .filter(|x| x.1 == f)
+                .map(|x| FileItem::Face(x.0))
+                .collect(),
+            Item::Centre(f) => b
+                .faces
+                .iter()
+                .filter(|x| x.1 == f)
+                .map(|x| FileItem::Centre(x.0))
+                .collect(),
+            Item::Edge(e) => b
+                .edges
+                .iter()
+                .filter(|x| x.1 == e)
+                .map(|x| FileItem::Edge(x.0))
+                .collect(),
+            Item::Vertex(v) => b
+                .vertices
+                .iter()
+                .filter(|x| x.1 == v)
+                .map(|x| FileItem::Vertex(x.0))
+                .collect(),
+        })
+    });
+    assert_eq!(to_file, on_file(&w, &pmi));
+    // The imported bodies with what came back write the same records again.
+    let built: Vec<Brep> = imp.built.iter().map(|b| b.body.clone()).collect();
+    let again = export(&built, back).unwrap();
+    let reread = read_pmi(&parse(&again.text).unwrap().exchange);
+    assert_eq!(reread.skipped, vec![]);
+    let p = &reread.parts[0].pmi;
+    assert_eq!(
+        p.datums
+            .iter()
+            .map(|d| d.letters.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "B"]
+    );
+    assert_eq!(
+        p.dimensions[0].datum.as_deref(),
+        Some("C"),
+        "datum C is its size's"
+    );
+    assert_eq!(
+        p.tolerances
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["F1", "F2", "F3", "F4", "F5", "F6"]
+    );
+    assert_eq!(p.dimensions.len(), pmi.dimensions.len());
+}
+
+/// The pin's `a_file_without_pmi_reads_none_and_what_cannot_be_read_is_listed`: a file with no
+/// PMI reads as none; carried onto the block alone, what is on the pins is left out and said,
+/// the rest still read.
+#[test]
+fn a_file_without_pmi_reads_none_and_what_did_not_come_in_is_listed() {
+    let (bodies, pmi) = every_kind();
+    let plain = export(&bodies, Pmi::default()).unwrap();
+    assert_eq!(
+        read_pmi(&parse(&plain.text).unwrap().exchange),
+        Read::default()
+    );
+    let w = export(&bodies, pmi).unwrap();
+    let (ex, imp) = read_back(&w.text);
+    let block: Vec<_> = imp
+        .built
+        .into_iter()
+        .filter(|b| b.faces.len() == 6)
+        .collect();
+    assert_eq!(block.len(), 1);
+    let (back, left) = on_bodies(&read_pmi(&ex).parts[0].pmi, &block);
+    assert_eq!(back.datums.len(), 2);
+    assert_eq!(
+        back.tolerances
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["F1", "F2", "F4", "F5", "F6"]
+    );
+    assert_eq!(back.dimensions.len(), 3);
+    assert_eq!(left.len(), 4, "{left:?}");
+    assert!(
+        left.iter().any(|l| l.0 == Record::Tolerance(2)),
+        "F3 is on a pin: {left:?}"
+    );
+}
+
+/// gdt `step_export_with_pmi_writes_datums_and_frames_on_their_faces_and_lists_the_rest`:
+/// datums and frames are written on the faces they control (a position on a hole's cylinder
+/// face, a datum on an edge's `EDGE_CURVE`), Ⓜ as a modifier, and the file still imports as
+/// the same body. A datum's name is empty (WR4) and its letters its identification.
+#[test]
+fn datums_and_frames_are_written_on_their_faces_and_the_file_imports_the_same() {
+    let plate = block([0.0; 3], [80.0, 40.0, 30.0]);
+    let hole = scx_make::cylinder(
+        &at([40.0, 20.0, -1.0]),
+        mm(6.0),
+        mm(32.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let b = run(|cx| boolean(&plate, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
+    let pmi = Pmi {
+        datums: vec![
+            Datum {
+                letters: "A".into(),
+                items: vec![face(2, 0.0)],
+            },
+            Datum {
+                letters: "B".into(),
+                items: vec![face(0, 0.0)],
+            },
+            Datum {
+                letters: "C".into(),
+                items: vec![face(1, 0.0)],
+            },
+            Datum {
+                letters: "D".into(),
+                items: vec![on(
+                    0,
+                    Item::Edge(edge(&b, |p| {
+                        (p[2] - 30.0).abs() < 1e-9 && (p[1] - 40.0).abs() < 1e-9
+                    })),
+                )],
+            },
+        ],
+        tolerances: vec![
+            tol(
+                ToleranceKind::Flatness,
+                "",
+                0.05,
+                Zone::Width,
+                None,
+                vec![],
+                vec![face(2, 0.0)],
+            ),
+            tol(
+                ToleranceKind::Perpendicularity,
+                "",
+                0.1,
+                Zone::Width,
+                None,
+                vec![to("A", None)],
+                vec![face(0, 0.0)],
+            ),
+            tol(
+                ToleranceKind::Position,
+                "",
+                0.2,
+                Zone::Diameter,
+                Some(Material::Maximum),
+                vec![to("A", None), to("B", None), to("C", None)],
+                vec![on(0, Item::Face(cylinders(&b)[0].1))],
+            ),
+        ],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let ex = &w.exchange;
+    for (entity, count) in [
+        ("DATUM_FEATURE", 4),
+        ("DATUM", 4),
+        ("FLATNESS_TOLERANCE", 1),
+        ("PERPENDICULARITY_TOLERANCE", 1),
+        ("POSITION_TOLERANCE", 1),
+        ("DATUM_SYSTEM", 2),
+        ("DATUM_REFERENCE_COMPARTMENT", 4),
+        ("TOLERANCE_ZONE", 1),
+    ] {
+        assert_eq!(named(ex, entity).len(), count, "{entity}");
+    }
+    assert!(
+        w.text
+            .contains("GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.MAXIMUM_MATERIAL_REQUIREMENT.))")
+    );
+    for (_, d) in named(ex, "DATUM") {
+        assert_eq!(d.params()[0].as_str(), Some(""), "WR4");
+        assert_eq!(d.params()[3].as_enum(), Some("F"), "WR3");
+    }
+    // The position is on the hole's cylinder face; datum D on an EDGE_CURVE.
+    let (_, pos) = named(ex, "POSITION_TOLERANCE")[0];
+    let target = rid(&pos.record("GEOMETRIC_TOLERANCE").unwrap()[3]);
+    let faces = used(ex, target);
+    assert_eq!(faces.len(), 1);
+    assert_eq!(
+        kind(ex, rid(&get(ex, faces[0]).params()[2])),
+        "CYLINDRICAL_SURFACE"
+    );
+    let d_feature = named(ex, "DATUM_FEATURE")[3].0;
+    assert_eq!(
+        used(ex, d_feature)
+            .iter()
+            .map(|i| kind(ex, *i))
+            .collect::<Vec<_>>(),
+        ["EDGE_CURVE"]
+    );
+    let (_, imp) = read_back(&w.text);
+    assert_eq!(imp.built.len(), 1);
+    close(measure(&imp.built[0].body).0, measure(&b).0, 1e-9);
+    // Without PMI there is none.
+    let plain = export(std::slice::from_ref(&b), Pmi::default()).unwrap();
+    assert!(!plain.text.contains("DATUM"));
+}
+
+/// gdt `step_export_with_pmi_writes_datums_and_frames_on_edges_on_their_edge_curves`: a datum
+/// and a straightness frame on model edges each have one usage, of an `EDGE_CURVE`, the
+/// frame's a different one from the datum's.
+#[test]
+fn a_datum_and_a_frame_on_edges_are_written_on_their_edge_curves() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let left = edge(&b, |p| p[0].abs() < 1e-9 && p[1].abs() < 1e-9);
+    let bottom = edge(&b, |p| p[2].abs() < 1e-9 && p[1].abs() < 1e-9);
+    let pmi = Pmi {
+        datums: vec![Datum {
+            letters: "A".into(),
+            items: vec![on(0, Item::Edge(left))],
+        }],
+        tolerances: vec![tol(
+            ToleranceKind::Straightness,
+            "",
+            0.01,
+            Zone::Width,
+            None,
+            vec![],
+            vec![on(0, Item::Edge(bottom))],
+        )],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let ex = &w.exchange;
+    let datum = used(ex, named(ex, "DATUM_FEATURE")[0].0);
+    let (_, t) = named(ex, "STRAIGHTNESS_TOLERANCE")[0];
+    let frame = used(ex, rid(&t.params()[3]));
+    assert_eq!((datum.len(), frame.len()), (1, 1));
+    assert_ne!(datum, frame);
+    for id in datum.iter().chain(&frame) {
+        assert_eq!(kind(ex, *id), "EDGE_CURVE");
+    }
+    // The datum's edge is the one at x = 0, y = 0 running along z.
+    let ends: Vec<V> = get(ex, datum[0]).params()[1..3]
+        .iter()
+        .map(|p| vertex_point(ex, rid(p)))
+        .collect();
+    assert!(
+        ends.iter().all(|p| p[0].abs() < 1e-9 && p[1].abs() < 1e-9),
+        "{ends:?}"
+    );
+}
+
+fn vertex_point(ex: &Exchange, id: u64) -> V {
+    super::vertex(ex, id)
+}
+
+/// gdt `step_export_with_pmi_writes_a_datum_on_a_size_as_a_size_with_datum_feature`: a datum
+/// on a hole's Ø is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE` whose `applies_to` is itself
+/// (WR1), no separate datum feature or size, and a frame names that datum.
+#[test]
+fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
+    let plate = block([0.0; 3], [80.0, 40.0, 30.0]);
+    let hole = scx_make::cylinder(
+        &at([40.0, 20.0, -1.0]),
+        mm(6.0),
+        mm(32.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let b = run(|cx| boolean(&plate, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let pmi = Pmi {
+        dimensions: vec![dim(
+            Measured::Size {
+                size: Size::Diameter,
+                items: vec![on(0, Item::Face(cylinders(&b)[0].1))],
+            },
+            12.0,
+            None,
+            None,
+            Some("E"),
+        )],
+        tolerances: vec![tol(
+            ToleranceKind::Perpendicularity,
+            "",
+            0.1,
+            Zone::Width,
+            None,
+            vec![to("E", None)],
+            vec![on(0, Item::Face(plane(&b, 2, 0.0)))],
+        )],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let ex = &w.exchange;
+    let sized = named(ex, "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE");
+    let [(id, e)] = sized.as_slice() else {
+        panic!("one: {}", w.text)
+    };
+    assert_eq!(e.params()[4].as_ref_id(), Some(*id), "applies_to is itself");
+    assert_eq!(e.params()[5].as_str(), Some("diameter"));
+    assert_eq!(e.params()[3].as_enum(), Some("T"));
+    assert_eq!(
+        ex.instances()
+            .filter(|(_, e)| e.name() == "DATUM_FEATURE")
+            .count(),
+        0
+    );
+    assert_eq!(
+        ex.instances()
+            .filter(|(_, e)| e.name() == "DIMENSIONAL_SIZE")
+            .count(),
+        0
+    );
+    assert_eq!(named(ex, "DATUM").len(), 1);
+    let got = read_pmi(ex);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts[0].pmi.dimensions[0].datum.as_deref(), Some("E"));
+    assert_eq!(got.parts[0].pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(read_back(&w.text).1.built.len(), 1);
+}
+
+/// gdt `step_export_with_pmi_writes_an_angle_between_two_model_edges`: the 90° +0.5°/-0.25°
+/// between a box's vertical side edge and its bottom front edge is an `ANGULAR_LOCATION`
+/// between those very edges, value and limits in radians, `.SMALL.`.
+#[test]
+fn an_angle_between_two_edges_is_an_angular_location_in_radians() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let side = edge(&b, |p| p[0].abs() < 1e-9 && p[1].abs() < 1e-9);
+    let bottom = edge(&b, |p| p[2].abs() < 1e-9 && p[1].abs() < 1e-9);
+    let pmi = Pmi {
+        dimensions: vec![dim(
+            Measured::Angle {
+                from: vec![on(0, Item::Edge(side))],
+                to: vec![on(0, Item::Edge(bottom))],
+            },
+            PI / 2.0,
+            Some(Limits::Deviations {
+                upper: 0.5f64.to_radians(),
+                lower: -0.25f64.to_radians(),
+            }),
+            None,
+            None,
+        )],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let ex = &w.exchange;
+    let (id, loc) = named(ex, "ANGULAR_LOCATION")[0];
+    assert_eq!(loc.params()[4].as_enum(), Some("SMALL"));
+    let ends: Vec<Vec<V>> = [2, 3]
+        .iter()
+        .map(|k| {
+            let items = used(ex, rid(&loc.params()[*k]));
+            assert_eq!(items.len(), 1);
+            assert_eq!(kind(ex, items[0]), "EDGE_CURVE");
+            get(ex, items[0]).params()[1..3]
+                .iter()
+                .map(|p| vertex_point(ex, rid(p)))
+                .collect()
+        })
+        .collect();
+    let vertical = |e: &Vec<V>| (e[0][2] - e[1][2]).abs() > 9.0;
+    assert_eq!(ends.iter().map(vertical).collect::<Vec<_>>(), [true, false]);
+    let (_, dcr) = named(ex, "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION")
+        .into_iter()
+        .find(|(_, d)| rid(&d.params()[0]) == id)
+        .unwrap();
+    let nominal = rid(&get(ex, rid(&dcr.params()[1])).params()[1]
+        .as_list()
+        .unwrap()[0]);
+    assert!(get(ex, nominal).has("PLANE_ANGLE_MEASURE_WITH_UNIT"));
+    close(value(ex, nominal), PI / 2.0, 1e-15);
+    let (_, range) = named(ex, "TOLERANCE_VALUE")[0];
+    let limits: Vec<f64> = range.params().iter().map(|p| value(ex, rid(p))).collect();
+    assert!(
+        (limits[0] + 0.25f64.to_radians()).abs() < 1e-15
+            && (limits[1] - 0.5f64.to_radians()).abs() < 1e-15,
+        "{limits:?}"
+    );
+}
+
+/// gdt `step_export_with_pmi_writes_plane_dimensions_on_their_faces_and_edges`: a hole's
+/// Ø12 +0.1/-0.05 is a diameter size on its cylinder face, the 80 ±0.2 between the box's side
+/// edges a linear distance between those edges, a corner-to-corner height a distance between
+/// `VERTEX_POINT`s; then the Ø with class H7 is a limits-and-fits tolerance and a basic 80 is
+/// qualified theoretical with no tolerance.
+#[test]
+fn plane_dimensions_are_written_on_their_faces_edges_and_vertices() {
+    let plate = block([0.0; 3], [80.0, 40.0, 30.0]);
+    let hole = scx_make::cylinder(
+        &at([40.0, 20.0, -1.0]),
+        mm(6.0),
+        mm(32.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let b = run(|cx| boolean(&plate, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let left = edge(&b, |p| p[0].abs() < 1e-9 && p[1].abs() < 1e-9);
+    let right = edge(&b, |p| (p[0] - 80.0).abs() < 1e-9 && p[1].abs() < 1e-9);
+    let (low, high) = (vertex(&b, [0.0; 3]), vertex(&b, [0.0, 0.0, 30.0]));
+    let hole_face = on(0, Item::Face(cylinders(&b)[0].1));
+    let dims = |diameter: Option<Limits>, width: (Option<Limits>, Option<Qualifier>)| Pmi {
+        dimensions: vec![
+            dim(
+                Measured::Size {
+                    size: Size::Diameter,
+                    items: vec![hole_face],
+                },
+                12.0,
+                diameter,
+                None,
+                None,
+            ),
+            dim(
+                Measured::Distance {
+                    from: vec![on(0, Item::Edge(left))],
+                    to: vec![on(0, Item::Edge(right))],
+                },
+                80.0,
+                width.0,
+                width.1,
+                None,
+            ),
+            dim(
+                Measured::Distance {
+                    from: vec![on(0, Item::Vertex(low))],
+                    to: vec![on(0, Item::Vertex(high))],
+                },
+                30.0,
+                None,
+                None,
+                None,
+            ),
+        ],
+        ..Pmi::default()
+    };
+    let w = export(
+        std::slice::from_ref(&b),
+        dims(
+            Some(Limits::Deviations {
+                upper: 0.1,
+                lower: -0.05,
+            }),
+            (
+                Some(Limits::Deviations {
+                    upper: 0.2,
+                    lower: -0.2,
+                }),
+                None,
+            ),
+        ),
+    )
+    .unwrap();
+    let ex = &w.exchange;
+    let sizes = named(ex, "DIMENSIONAL_SIZE");
+    assert_eq!(sizes.len(), 1);
+    assert_eq!(sizes[0].1.params()[1].as_str(), Some("diameter"));
+    let faces = used(ex, rid(&sizes[0].1.params()[0]));
+    assert!(!faces.is_empty() && faces.iter().all(|f| kind(ex, *f) == "ADVANCED_FACE"));
+    let locations = named(ex, "DIMENSIONAL_LOCATION");
+    assert_eq!(locations.len(), 2);
+    for k in [2, 3] {
+        let edges = used(ex, rid(&locations[0].1.params()[k]));
+        assert_eq!(
+            edges.iter().map(|i| kind(ex, *i)).collect::<Vec<_>>(),
+            ["EDGE_CURVE"]
+        );
+        let corners = used(ex, rid(&locations[1].1.params()[k]));
+        assert_eq!(
+            corners.iter().map(|i| kind(ex, *i)).collect::<Vec<_>>(),
+            ["VERTEX_POINT"]
+        );
+    }
+    let xs: Vec<f64> = [2, 3]
+        .iter()
+        .map(|k| {
+            vertex_point(
+                ex,
+                rid(&get(ex, used(ex, rid(&locations[0].1.params()[*k]))[0]).params()[1]),
+            )[0]
+        })
+        .collect();
+    assert_eq!(xs, [0.0, 80.0]);
+    assert_eq!(named(ex, "PLUS_MINUS_TOLERANCE").len(), 2);
+    let mut limits: Vec<f64> = named(ex, "TOLERANCE_VALUE")
+        .iter()
+        .flat_map(|(_, t)| {
+            t.params()
+                .iter()
+                .map(|p| value(ex, rid(p)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    limits.sort_by(f64::total_cmp);
+    assert_eq!(limits, [-0.2, -0.05, 0.1, 0.2]);
+    // H7 and a basic 80.
+    let w = export(
+        std::slice::from_ref(&b),
+        dims(
+            Some(Limits::Fit {
+                deviation: "H".into(),
+                grade: "7".into(),
+            }),
+            (None, Some(Qualifier::Theoretical)),
+        ),
+    )
+    .unwrap();
+    assert!(
+        w.text.contains("LIMITS_AND_FITS('H','hole','7','')"),
+        "{}",
+        w.text
+    );
+    assert!(
+        w.text
+            .contains("DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','theoretical')")
+    );
+    assert_eq!(
+        (
+            w.text.matches("PLUS_MINUS_TOLERANCE(").count(),
+            w.text.matches("TOLERANCE_VALUE(").count()
+        ),
+        (1, 0)
+    );
+    let got = read_pmi(&w.exchange);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(
+        got.parts[0].pmi.dimensions[1].qualifier,
+        Some(Qualifier::Theoretical)
+    );
+}
+
+/// gdt `step_export_with_pmi_writes_a_distance_from_a_hole_s_centre_on_its_axis`: a distance
+/// from a hole's centre to a side face ends on the hole's centre: a centre of symmetry derived
+/// from its cylinder face, with no geometry of its own (ruling Q3; SolidCraft also writes the
+/// axis as supplemental geometry).
+#[test]
+fn a_distance_from_a_holes_centre_ends_on_its_derived_centre() {
+    let plate = block([0.0; 3], [80.0, 40.0, 30.0]);
+    let hole = scx_make::cylinder(
+        &at([40.0, 15.0, -1.0]),
+        mm(6.0),
+        mm(32.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let b = run(|cx| boolean(&plate, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let pmi = Pmi {
+        dimensions: vec![dim(
+            Measured::Distance {
+                from: vec![on(0, Item::Centre(cylinders(&b)[0].1))],
+                to: vec![on(0, Item::Face(plane(&b, 0, 0.0)))],
+            },
+            40.0,
+            None,
+            None,
+            None,
+        )],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+    let ex = &w.exchange;
+    let (_, loc) = named(ex, "DIMENSIONAL_LOCATION")[0];
+    let centre = rid(&loc.params()[2]);
+    assert_eq!(kind(ex, centre), "CENTRE_OF_SYMMETRY");
+    let (_, derive) = named(ex, "SHAPE_ASPECT_DERIVING_RELATIONSHIP")[0];
+    assert_eq!(rid(&derive.params()[2]), centre);
+    let source = used(ex, rid(&derive.params()[3]));
+    assert_eq!(
+        kind(ex, rid(&get(ex, source[0]).params()[2])),
+        "CYLINDRICAL_SURFACE"
+    );
+    assert!(used(ex, centre).is_empty());
+    assert!(named(ex, "AXIS1_PLACEMENT").is_empty());
+    assert!(named(ex, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION").is_empty());
+    assert_eq!(read_pmi(ex).parts[0].pmi, on_file(&w, &pmi));
+}
+
+/// gdt `step_export_with_pmi_writes_a_counted_diameter_on_a_pattern_of_like_holes`: a `2X Ø8`
+/// is one `DIMENSIONAL_SIZE` on a `COMPOSITE_GROUP_SHAPE_ASPECT` described as `pattern of
+/// features`, related to one aspect per hole, each the faces of one Ø8 cylinder. (Finding the
+/// like holes is the caller's: SolidCraft's `step_pmi`.)
+#[test]
+fn a_counted_diameter_is_a_size_of_a_pattern_of_its_holes() {
+    let mut b = block([0.0; 3], [80.0, 40.0, 30.0]);
+    for x in [15.0, 65.0] {
+        let hole = scx_make::cylinder(
+            &at([x, 20.0, -1.0]),
+            mm(4.0),
+            mm(32.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        b = run(|cx| boolean(&b, &hole, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    }
+    let holes = cylinders(&b);
+    assert_eq!(holes.len(), 2);
+    let pmi = Pmi {
+        dimensions: vec![dim(
+            Measured::Pattern {
+                size: Size::Diameter,
+                features: holes.iter().map(|h| vec![on(0, Item::Face(h.1))]).collect(),
+            },
+            8.0,
+            None,
+            None,
+            None,
+        )],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+    let ex = &w.exchange;
+    let groups = named(ex, "COMPOSITE_GROUP_SHAPE_ASPECT");
+    let [(group, g)] = groups.as_slice() else {
+        panic!("one pattern")
+    };
+    assert_eq!(g.params()[1].as_str(), Some("pattern of features"));
+    let sizes = named(ex, "DIMENSIONAL_SIZE");
+    assert_eq!(
+        sizes
+            .iter()
+            .map(|(_, d)| d.params()[0].as_ref_id())
+            .collect::<Vec<_>>(),
+        [Some(*group)]
+    );
+    let members: Vec<u64> = named(ex, "SHAPE_ASPECT_RELATIONSHIP")
+        .iter()
+        .filter(|(_, r)| r.params()[2].as_ref_id() == Some(*group))
+        .map(|(_, r)| rid(&r.params()[3]))
+        .collect();
+    assert_eq!(members.len(), 2);
+    for m in members {
+        let faces = used(ex, m);
+        assert!(!faces.is_empty());
+        for f in faces {
+            let surface = get(ex, rid(&get(ex, f).params()[2]));
+            assert_eq!(surface.name(), "CYLINDRICAL_SURFACE");
+            assert!((surface.params()[2].as_f64().unwrap() - 4.0).abs() < 1e-9);
+        }
+    }
+    assert_eq!(read_pmi(ex).parts[0].pmi, on_file(&w, &pmi));
+}
+
+/// A feature of several faces is one usage of the set (UR2: one usage per representation and
+/// aspect), and equal datum systems are one system, each system named apart (UR1).
+#[test]
+fn a_feature_of_several_faces_is_one_usage_and_equal_datum_systems_are_one() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
+    let pmi = Pmi {
+        datums: vec![
+            Datum {
+                letters: "A".into(),
+                items: vec![face(2, 0.0)],
+            },
+            Datum {
+                letters: "B".into(),
+                items: vec![face(0, 0.0)],
+            },
+        ],
+        tolerances: vec![
+            tol(
+                ToleranceKind::Parallelism,
+                "",
+                0.1,
+                Zone::Width,
+                None,
+                vec![to("A", None)],
+                vec![face(2, 10.0)],
+            ),
+            tol(
+                ToleranceKind::Perpendicularity,
+                "",
+                0.1,
+                Zone::Width,
+                None,
+                vec![to("A", None)],
+                vec![face(1, 0.0), face(1, 30.0)],
+            ),
+            tol(
+                ToleranceKind::SurfaceProfile,
+                "",
+                0.2,
+                Zone::Width,
+                None,
+                vec![to("A", None), to("B", None)],
+                vec![face(0, 40.0)],
+            ),
+        ],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+    let ex = &w.exchange;
+    let systems = named(ex, "DATUM_SYSTEM");
+    assert_eq!(systems.len(), 2);
+    assert_ne!(systems[0].1.params()[0], systems[1].1.params()[0]);
+    let usages = named(ex, "ITEM_IDENTIFIED_REPRESENTATION_USAGE");
+    assert_eq!(usages.len(), 1);
+    assert_eq!(usages[0].1.params()[4].as_list().unwrap().len(), 2);
+    assert_eq!(read_pmi(ex).parts[0].pmi, on_file(&w, &pmi));
+}
+
+/// The pin's `pmi_that_cannot_be_written_refuses_the_export`: each record that cannot be
+/// written refuses the whole file with its record and cause, and no text.
+#[test]
+fn pmi_that_cannot_be_written_refuses_the_whole_write() {
+    let (bodies, good) = every_kind();
+    let cases: Vec<Case> = vec![
+        (
+            Box::new(|p| p.datums[1].letters = "A".into()),
+            Record::Datum(1),
+            "step_pmi_letters",
+        ),
+        (
+            Box::new(|p| p.datums[0].items.clear()),
+            Record::Datum(0),
+            "step_pmi_no_items",
+        ),
+        (
+            Box::new(|p| p.datums[0].items = vec![on(7, Item::Face(p.datums[0].items_face()))]),
+            Record::Datum(0),
+            "step_pmi_not_written",
+        ),
+        (
+            Box::new(|p| p.tolerances[1].datums = vec![to("Z", None)]),
+            Record::Tolerance(1),
+            "step_pmi_unknown_datum",
+        ),
+        (
+            Box::new(|p| p.tolerances[1].datums.clear()),
+            Record::Tolerance(1),
+            "step_pmi_needs_datum",
+        ),
+        (
+            Box::new(|p| p.tolerances[0].datums = vec![to("A", None)]),
+            Record::Tolerance(0),
+            "step_pmi_takes_no_datum",
+        ),
+        (
+            Box::new(|p| p.tolerances[2].datums.push(to("A", None))),
+            Record::Tolerance(2),
+            "step_pmi_too_many_datums",
+        ),
+        (
+            Box::new(|p| p.tolerances[0].value_mm = -0.01),
+            Record::Tolerance(0),
+            "step_pmi_not_a_length",
+        ),
+        (
+            Box::new(|p| p.dimensions[2].value = -1.0),
+            Record::Dimension(2),
+            "step_pmi_not_a_length",
+        ),
+        (
+            Box::new(|p| p.dimensions[5].value = 7.0),
+            Record::Dimension(5),
+            "step_pmi_not_an_angle",
+        ),
+        (
+            Box::new(|p| {
+                p.dimensions[1].limits = Some(Limits::Deviations {
+                    upper: -0.1,
+                    lower: 0.1,
+                })
+            }),
+            Record::Dimension(1),
+            "step_pmi_deviations",
+        ),
+        // tolerance_value WR1: the upper bound strictly above the lower.
+        (
+            Box::new(|p| {
+                p.dimensions[1].limits = Some(Limits::Deviations {
+                    upper: 0.1,
+                    lower: 0.1,
+                })
+            }),
+            Record::Dimension(1),
+            "step_pmi_deviations",
+        ),
+        (
+            Box::new(|p| {
+                p.dimensions[3].limits = Some(Limits::Deviations {
+                    upper: 0.1,
+                    lower: -0.1,
+                })
+            }),
+            Record::Dimension(3),
+            "step_pmi_theoretical_toleranced",
+        ),
+        (
+            Box::new(|p| {
+                p.dimensions[5].limits = Some(Limits::Fit {
+                    deviation: "H".into(),
+                    grade: "7".into(),
+                })
+            }),
+            Record::Dimension(5),
+            "step_pmi_fit_on_angle",
+        ),
+        (
+            Box::new(|p| {
+                p.dimensions[2].limits = Some(Limits::Fit {
+                    deviation: "Hh".into(),
+                    grade: "19".into(),
+                })
+            }),
+            Record::Dimension(2),
+            "step_pmi_not_a_fit",
+        ),
+        (
+            Box::new(|p| {
+                if let Measured::Pattern { features, .. } = &mut p.dimensions[1].measured {
+                    features.truncate(1);
+                }
+            }),
+            Record::Dimension(1),
+            "step_pmi_pattern_too_small",
+        ),
+        (
+            Box::new(|p| p.dimensions[2].datum = Some("D".into())),
+            Record::Dimension(2),
+            "step_pmi_datum_not_on_a_size",
+        ),
+        (
+            Box::new(|p| {
+                if let Measured::Distance { from, .. } = &mut p.dimensions[2].measured {
+                    let Item::Face(f) = from[0].item else {
+                        unreachable!()
+                    };
+                    from[0].item = Item::Centre(f);
+                }
+            }),
+            Record::Dimension(2),
+            "step_pmi_not_a_cylinder",
+        ),
+        (
+            Box::new(|p| {
+                if let Measured::Distance { from, to } = &mut p.dimensions[4].measured {
+                    to.push(from[0]);
+                }
+            }),
+            Record::Dimension(4),
+            "step_pmi_centre_not_alone",
+        ),
+    ];
+    for (edit, record, name) in cases {
+        let mut pmi = good.clone();
+        edit(&mut pmi);
+        match export(&bodies, pmi) {
+            Err(WriteError::Pmi {
+                part: 0,
+                record: r,
+                cause,
+            }) => {
+                assert_eq!((r, cause.name()), (record, name), "{cause}");
+                assert_eq!(
+                    WriteError::Pmi {
+                        part: 0,
+                        record: r,
+                        cause: cause.clone()
+                    }
+                    .name(),
+                    name
+                );
+            }
+            other => panic!("{name}: {:?}", other.map(|w| w.text.len())),
+        }
+    }
+    assert!(matches!(PmiCause::NoItems.name(), "step_pmi_no_items"));
+}
+
+/// A refusal case: the edit, the record refused and the cause's name.
+type Case = (Box<dyn Fn(&mut Pmi<On>)>, Record, &'static str);
+
+trait FirstFace {
+    fn items_face(&self) -> FaceId;
+}
+
+impl FirstFace for Datum<On> {
+    fn items_face(&self) -> FaceId {
+        match self.items[0].item {
+            Item::Face(f) => f,
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// The NIST PMI corpus (US Government works, fetched by `cargo xtask corpus fetch nist-pmi`,
+/// never committed): of every AP242 file, each datum feature, dimension and geometric tolerance
+/// entity is read or skipped with a cause, counted against a census of the file's own entity
+/// names. Without `SCX_CORPUS_CACHE` (or the files) the test says so and passes.
+#[test]
+fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
+    let Some(dir) = std::env::var_os("SCX_CORPUS_CACHE").map(std::path::PathBuf::from) else {
+        eprintln!("SCX_CORPUS_CACHE not set: the NIST PMI files are not read");
+        return;
+    };
+    let Ok(list) = std::fs::read_dir(dir.join("nist-pmi/NIST-PMI-STEP-Files")) else {
+        eprintln!("no NIST PMI files under SCX_CORPUS_CACHE: not read");
+        return;
+    };
+    let mut files: Vec<std::path::PathBuf> = list
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "stp"))
+        .filter(|p| p.to_string_lossy().contains("ap242"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 16, "{files:?}");
+    // The census, from the schema's entity names alone.
+    const TOLERANCES: [&str; 15] = [
+        "STRAIGHTNESS_TOLERANCE",
+        "FLATNESS_TOLERANCE",
+        "ROUNDNESS_TOLERANCE",
+        "CYLINDRICITY_TOLERANCE",
+        "LINE_PROFILE_TOLERANCE",
+        "SURFACE_PROFILE_TOLERANCE",
+        "PARALLELISM_TOLERANCE",
+        "PERPENDICULARITY_TOLERANCE",
+        "ANGULARITY_TOLERANCE",
+        "POSITION_TOLERANCE",
+        "COAXIALITY_TOLERANCE",
+        "CONCENTRICITY_TOLERANCE",
+        "SYMMETRY_TOLERANCE",
+        "CIRCULAR_RUNOUT_TOLERANCE",
+        "TOTAL_RUNOUT_TOLERANCE",
+    ];
+    const DIMENSIONS: [&str; 4] = [
+        "DIMENSIONAL_SIZE",
+        "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
+        "DIMENSIONAL_LOCATION",
+        "ANGULAR_LOCATION",
+    ];
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Class {
+        Datum,
+        Dimension,
+        Tolerance,
+    }
+    let class = |e: &Instance| {
+        if DIMENSIONS.iter().any(|n| e.has(n)) {
+            Some(Class::Dimension)
+        } else if e.has("DATUM_FEATURE") {
+            Some(Class::Datum)
+        } else if TOLERANCES.iter().any(|n| e.has(n)) {
+            Some(Class::Tolerance)
+        } else {
+            None
+        }
+    };
+    for file in files {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&file).unwrap();
+        let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
+        let got = read_pmi(&ex);
+        let mut whys: std::collections::BTreeMap<String, usize> = Default::default();
+        for s in &got.skipped {
+            let why = format!("{:?}", s.why);
+            *whys
+                .entry(why.split([' ', '(', '{']).next().unwrap().to_owned())
+                .or_default() += 1;
+        }
+        let mut line = format!("{name}:");
+        for c in [Class::Datum, Class::Dimension, Class::Tolerance] {
+            let census = ex.instances().filter(|(_, e)| class(e) == Some(c)).count();
+            let read: usize = got
+                .parts
+                .iter()
+                .map(|p| match c {
+                    Class::Datum => p.pmi.datums.len(),
+                    Class::Dimension => p.pmi.dimensions.len(),
+                    Class::Tolerance => p.pmi.tolerances.len(),
+                })
+                .sum();
+            let skipped = got
+                .skipped
+                .iter()
+                .filter(|s| class(ex.get(s.entity).unwrap()) == Some(c))
+                .count();
+            assert_eq!(read + skipped, census, "{name} {c:?}");
+            line.push_str(&format!(" {c:?} {read}/{census}"));
+        }
+        eprintln!("{line}, skipped {whys:?}");
+    }
+}

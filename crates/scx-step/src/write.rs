@@ -26,6 +26,7 @@
 
 mod error;
 pub mod geometry;
+mod pmi;
 mod style;
 mod topology;
 mod validation;
@@ -42,7 +43,9 @@ use scx_p21::part42::geom::Placement;
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
 
-pub use error::{BodyCause, Unwritable, WriteError};
+use crate::pmi::{On, Pmi};
+
+pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, layout, sheet};
 pub use validation::Validation;
@@ -193,6 +196,10 @@ pub struct Part<'a> {
     pub bodies: Vec<Body<'a>>,
     /// Its placed children.
     pub children: Vec<Child<'a>>,
+    /// Its semantic PMI ([`crate::pmi`]) on its bodies' items, written after its
+    /// representations. A record that does not write refuses the whole file
+    /// ([`WriteError::Pmi`]); the empty default writes nothing.
+    pub pmi: Pmi<On>,
 }
 
 /// An entity whose accuracy is worse than the document's resolution.
@@ -513,6 +520,7 @@ pub fn write(
             }
         }
         let (mut solids, mut sheets) = (Vec::new(), Vec::new());
+        let mut sheets_from: Vec<Option<u64>> = Vec::with_capacity(p.bodies.len());
         for (bi, b) in p.bodies.iter().enumerate() {
             let mut budget = cx.budget();
             let face_name = |f: FaceId| {
@@ -561,6 +569,7 @@ pub fn write(
                     None => layers.push((layer, items.clone())),
                 }
             }
+            sheets_from.push(written.sheets_from);
             solids.extend(written.solids.iter().copied());
             sheets.extend(written.sheets);
             let bad = |a: Option<f64>| a.filter(|a| *a > zone);
@@ -599,10 +608,11 @@ pub fn write(
                 v.push(written.vertices.iter().map(|&(e, id, _)| (e, id)).collect());
             }
         }
-        for (kind, list) in [
+        let mut reps = [None; 2];
+        for (slot, (kind, list)) in reps.iter_mut().zip([
             ("ADVANCED_BREP_SHAPE_REPRESENTATION", solids),
             ("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", sheets),
-        ] {
+        ]) {
             if list.is_empty() {
                 continue;
             }
@@ -613,6 +623,38 @@ pub fn write(
                 "SHAPE_REPRESENTATION_RELATIONSHIP",
                 vec![s(""), s(""), r(srep), r(rep)],
             ))?;
+            *slot = Some(rep);
+        }
+        if !p.pmi.is_empty() {
+            let part_pmi = &p.pmi;
+            let (faces, edges, vertices) = (
+                out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+                out.edges.get(pi).map_or(&[][..], Vec::as_slice),
+                out.vertices.get(pi).map_or(&[][..], Vec::as_slice),
+            );
+            let bodies: Vec<pmi::BodyOut<'_>> = p
+                .bodies
+                .iter()
+                .enumerate()
+                .map(|(bi, b)| pmi::BodyOut {
+                    brep: b.body,
+                    faces: faces.get(bi).map_or(&[][..], Vec::as_slice),
+                    edges: edges.get(bi).map_or(&[][..], Vec::as_slice),
+                    vertices: vertices.get(bi).map_or(&[][..], Vec::as_slice),
+                    sheets_from: sheets_from.get(bi).copied().flatten(),
+                })
+                .collect();
+            let anchors = pmi::Anchors {
+                part: pi,
+                pds,
+                mm: unit_ids[0],
+                rad: unit_ids[1],
+                ctx,
+                solid_rep: reps[0],
+                sheet_rep: reps[1],
+                bodies: &bodies,
+            };
+            pmi::write(&mut w, &anchors, part_pmi)?;
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
@@ -735,6 +777,7 @@ pub fn write_bodies(
         name,
         bodies: bodies.to_vec(),
         children: Vec::new(),
+        pmi: Pmi::default(),
     };
     write(&[part], 0, opts, cx)
 }

@@ -330,6 +330,7 @@ fn a_part_placed_twice_holds_its_volume_twice() {
             name: "leaf",
             bodies: vec![Body::new("box", &b.body)],
             children: Vec::new(),
+            pmi: Default::default(),
         },
         WritePart {
             name: "assembly",
@@ -346,6 +347,7 @@ fn a_part_placed_twice_holds_its_volume_twice() {
                     name: "b",
                 },
             ],
+            pmi: Default::default(),
         },
     ];
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
