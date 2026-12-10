@@ -70,6 +70,8 @@ use super::{defect, inside};
 use crate::error::BooleanError;
 use crate::imprint::Imprint;
 
+mod complete;
+
 /// The run-on, written into the draft: its `edges`, the edges inside it follows and its new
 /// pieces (one, or one per face it crosses where it crosses edges inside the group), and the
 /// loops of each face they cut in two, as [`super::spliced`] walks them in place of the face's
@@ -82,7 +84,8 @@ pub(super) struct Cut {
 /// What [`plan`] found for a group.
 pub(super) enum Route {
     /// The group is not the shape (module docs), read from its topology, the seam's line and
-    /// the vertices' places alone: [`super::splice`] goes on to slits, as before.
+    /// the vertices' places alone, nor a seamless group whose own seam ruling [`complete`]
+    /// proves: [`super::splice`] goes on to slits, as before.
     NotShape,
     /// The shape, but the run-on is not proved (a crossing count not certified, two
     /// crossings within the zone, the nearest at an edge's end, or no one face to cut): the
@@ -102,7 +105,7 @@ pub(super) fn plan(
     doc: Document,
 ) -> Result<Route, BooleanError> {
     let Some(shape) = shape(m, faces, survivor, zone) else {
-        return Ok(Route::NotShape);
+        return complete::plan(m, faces, survivor, zone, doc);
     };
     let found = match place(m, faces, &shape, zone) {
         Placed::Found(found) => found,
@@ -674,7 +677,7 @@ fn write(
         let &[v, c] = ends else {
             return Err(defect());
         };
-        match piece(m, f, (face, lp, pole), p0, [v, c], doc)? {
+        match piece(m, (f.ruling, &f.frame), (face, lp, pole), p0, [v, c], doc)? {
             Ok((edge, loops)) => {
                 cut.edges.push(edge);
                 cut.faces.insert(face, loops);
@@ -694,7 +697,7 @@ fn write(
 /// exact writer places from its neighbours.
 fn piece(
     m: &mut Imprint,
-    f: &Found,
+    (ruling, half): (Ruling, &scx_num::frame::Frame),
     (on, lp, pole): (FaceId, usize, Option<usize>),
     p0: Point3,
     [v, c]: [VertexId; 2],
@@ -702,7 +705,7 @@ fn piece(
 ) -> Result<Result<(EdgeId, Vec<LoopRecord>), PcurveWriteError>, BooleanError> {
     let at = |m: &Imprint, v: VertexId| m.draft.vertex(v).map(scx_brep::Vertex::point);
     let (pc, pv) = (at(m, c).ok_or_else(defect)?, at(m, v).ok_or_else(defect)?);
-    let shape = match f.ruling {
+    let shape = match ruling {
         Ruling::Line { .. } => EdgeShape::Curve {
             curve: Curve::Line(Line::through(pc, pv).map_err(|_| defect())?),
             interval: Extent1d::new(0.0, 1.0).ok_or_else(defect)?,
@@ -713,7 +716,7 @@ fn piece(
             // is the half-plane's turned up (normal x cross z, `y` along z) whichever way the
             // run goes, the sense carrying `-s`: the seam's own circle has that normal, and
             // the join reads two arcs as one circle only where their frames agree.
-            let (x, z) = (f.frame.x().as_vec(), f.frame.z().as_vec());
+            let (x, z) = (half.x().as_vec(), half.z().as_vec());
             let frame = scx_num::frame::Frame::new(centre, x.cross(z), x).ok_or_else(defect)?;
             let sense = if s < 0.0 {
                 Sense::Forward
@@ -722,8 +725,8 @@ fn piece(
             };
             let circle = Circle::new(frame, scx_num::units::Length::from_mm(r), sense)
                 .map_err(|_| defect())?;
-            let from = -s * phi(&f.frame, centre, pc);
-            let travel = |p: Point3| f.ruling.travel(&f.frame, p0, p).ok_or_else(defect);
+            let from = -s * phi(half, centre, pc);
+            let travel = |p: Point3| ruling.travel(half, p0, p).ok_or_else(defect);
             let turn = (travel(pc)? - travel(pv)?) / r;
             EdgeShape::Curve {
                 curve: Curve::Circle(circle),
