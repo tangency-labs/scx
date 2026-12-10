@@ -7,7 +7,9 @@
 //! bent the offset walls' bottom trims into 2D cusps there (flattening a monotone crossing at a
 //! knot, a pole sliver at the extended wall's knot line); scx fits each pcurve over its edge's
 //! interval with no boundary fix-up moves (`scx_surface::fit_pcurve`), so this holds the answer
-//! at 1 and 0.5; at 2 scx refuses for another cause (PF2487).
+//! at 1 and 0.5; at 2 scx refuses for another cause (PF2487). The same sketches lofted as the
+//! pin's engine lofts them (walls tangent along the corner rulings) shell with both caps open
+//! (row PF2722).
 
 #![allow(
     clippy::unwrap_used,
@@ -57,6 +59,17 @@ fn level(z: f64) -> Frame {
 /// The pin's sketches: the slot from (-20, 0) to (20, 0), 20 wide, on XY, and the circle of
 /// radius 8 on the plane 20 above.
 fn slot_to_circle() -> Brep {
+    slot_to_circle_as(false)
+}
+
+/// [`slot_to_circle`] lofted as the pin's engine (and SolidCraft) lofts the sketches: each
+/// segment a curve drawn on its own ([`Section::with_joins`]), so the walls meet tangentially
+/// all along the corner rulings, where the sections do (11808.963, the pin engine's loft).
+fn slot_to_circle_joined() -> Brep {
+    slot_to_circle_as(true)
+}
+
+fn slot_to_circle_as(joined: bool) -> Brep {
     let pt = Point2::new;
     let slot = vec![
         Segment::line(pt(-20.0, -10.0), pt(20.0, -10.0)),
@@ -75,18 +88,17 @@ fn slot_to_circle() -> Brep {
         ),
     ];
     let circle = vec![Segment::circle(pt(0.0, 0.0), 8.0, Sense::Forward)];
-    with_cx(|cx| {
-        loft(
-            &[
-                Section::new(level(0.0), slot),
-                Section::new(level(20.0), circle),
-            ],
-            &Loft::new(),
-            cx,
-        )
-    })
-    .unwrap()
-    .body
+    let (mut bottom, mut top) = (
+        Section::new(level(0.0), slot),
+        Section::new(level(20.0), circle),
+    );
+    if joined {
+        bottom = bottom.with_joins(vec![false; 4]);
+        top = top.with_joins(vec![false]);
+    }
+    with_cx(|cx| loft(&[bottom, top], &Loft::new(), cx))
+        .unwrap()
+        .body
 }
 
 /// The flat face at height `z`.
@@ -286,4 +298,125 @@ fn the_shell_one_thick_keeps_no_v_in_its_corner_edges() {
         );
     }
     assert_eq!(corners, 8);
+}
+
+/// The area at height `z` inside the inward offsets `t` thick of [`slot_to_circle_joined`]'s
+/// walls, worked from the loft's walls alone: each wall is the union of the straight lines
+/// from its bottom curve to its top curve (a NURBS surface of degree 1 across), continued past
+/// both, its unit normal there `(T - B) x (B' + s (T' - B'))`, turned inward. At each of 2000
+/// points along each wall the offset ruling's point at `z` is found by Newton's method, and
+/// each wall's share of the area is its shoelace sum about the axis (the loop goes once round
+/// it, so each share is taken positive). The walls are tangent along the corner rulings, so
+/// the loop has no corner there.
+fn cavity_area(b: &Brep, t: f64, z: f64) -> f64 {
+    const N: u32 = 2000;
+    let mut total = 0.0;
+    for f in b.faces() {
+        let (Surface::Nurbs(_), Some(bx)) = (f.surface(), f.uv_box()) else {
+            continue;
+        };
+        let s = f.surface();
+        let at = |u: f64, v: f64| s.point(Point2::new(u, v));
+        let (v0, v1) = (bx.y_min(), bx.y_max());
+        let ends = |u: f64| {
+            let (b, t) = (at(u, v0), at(u, v1));
+            if b.z <= t.z { (b, t) } else { (t, b) }
+        };
+        let h = 1e-6 * (bx.x_max() - bx.x_min());
+        let offset = |u: f64, k: f64| -> Point3 {
+            let (b, tp) = ends(u);
+            let ((b0, t0), (b1, t1)) = (ends(u - h), ends(u + h));
+            let (db, dt) = ((b1 - b0) * (0.5 / h), (t1 - t0) * (0.5 / h));
+            let p = b + (tp - b) * k;
+            let n = (tp - b).cross(db + (dt - db) * k);
+            let n = n * (1.0 / n.length());
+            let n = if n.dot(Vec3::new(p.x, p.y, 0.0)) > 0.0 {
+                -n
+            } else {
+                n
+            };
+            p + n * t
+        };
+        let mut share = 0.0;
+        let mut last: Option<Point3> = None;
+        let mut k = z / 20.0;
+        for i in 0..=N {
+            let u = bx.x_min() + (bx.x_max() - bx.x_min()) * f64::from(i) / f64::from(N);
+            for _ in 0..30 {
+                let (q, q1) = (offset(u, k), offset(u, k + 1e-6));
+                let step = (q.z - z) / ((q1.z - q.z) / 1e-6);
+                k -= step;
+                if step.abs() < 1e-15 {
+                    break;
+                }
+            }
+            let q = offset(u, k);
+            if let Some(p) = last {
+                share += p.x * q.y - q.x * p.y;
+            }
+            last = Some(q);
+        }
+        total += 0.5 * share.abs();
+    }
+    total
+}
+
+/// The volume inside the joined loft's inward offsets `t` thick between heights `lo` and
+/// `hi` (Simpson, 64 levels, over [`cavity_area`]).
+fn cavity(b: &Brep, t: f64, lo: f64, hi: f64) -> f64 {
+    let levels = 64;
+    let h = (hi - lo) / f64::from(levels);
+    (0..=levels)
+        .map(|k| {
+            let w = if k == 0 || k == levels {
+                1.0
+            } else if k % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * cavity_area(b, t, lo + h * f64::from(k))
+        })
+        .sum::<f64>()
+        * h
+        / 3.0
+}
+
+/// The pin's engine test's own volumes of the joined loft shelled open at its bottom
+/// (#26579, integrated by Gauss-Legendre over the exact surfaces and their offsets): the
+/// integration here ([`cavity`]) reaches them to 1.1e-6 relative, so it stands for the truth of
+/// the duct below.
+#[test]
+fn the_joined_loft_cavity_integrates_to_the_pin_engine_volumes() {
+    let b = slot_to_circle_joined();
+    let whole = vol(&b);
+    for (t, pin) in [(2.0, 4182.252655), (1.0, 2226.593454), (0.5, 1148.229002)] {
+        let cup = whole - cavity(&b, t, 0.0, 20.0 - t);
+        assert!(
+            (cup - pin).abs() <= 2e-6 * pin,
+            "t {t}: {cup} against {pin}"
+        );
+    }
+}
+
+/// Row PF2722 (SolidCraft's engine test, #26579, the pin engine's loft): both caps removed,
+/// at 2 and 1. The walls are tangent along the corner rulings, so each ruling's offset is the
+/// ruling moved (`stations::smooth_image`); the inward offsets lean below the open top, so
+/// each moved ruling ends under the top's plane and the corner edge stopped short of its
+/// vertex there (`Pcurves(LoopOpen)`, a gap growing as the wall). It now runs on past the
+/// ruling's end along both walls continued. A solid with no Full-check finding at the
+/// integrated volume, the loft's less its cavity over the whole height, within 1e-5 relative.
+#[test]
+fn the_joined_slot_to_circle_loft_shells_open_at_both_ends() {
+    let b = slot_to_circle_joined();
+    let whole = vol(&b);
+    let (bottom, top) = (cap(&b, 0.0), cap(&b, 20.0));
+    for t in [2.0, 1.0] {
+        let want = whole - cavity(&b, t, 0.0, 20.0);
+        let v = vol(&shelled(&b, &[bottom, top], t));
+        assert!(
+            (v - want).abs() <= 1e-5 * want,
+            "t {t}: {v} against the integrated {want}"
+        );
+    }
 }

@@ -323,7 +323,10 @@ fn station_meet_from(
 /// exact offset, in `closed`; row `PF770`), not given already (`given`), whose moves (`alongs`
 /// times the faces' natural normals) agree at one end or both, to the zone.
 /// - At both ends: where the moves agree all along, the edge is carried, not met
-///   ([`smooth_image`]); where they part between the ends it is left to the replacement.
+///   ([`smooth_image`]); where they part between the ends it is left to the replacement. The
+///   carried image runs on past an end whose vertex does not go to its image by the shorter
+///   of the two faces' extension margins, where the source edge's end tangent runs on along
+///   both faces' continued surfaces (row `PF2722`).
 /// - At one end, the touch end: where its vertex goes to its image (`images`,
 ///   [`crate::smooth::vertex_images`]: every face there moves alike), the meet ends at that
 ///   image and the replacement's march meets the crease, the touch end a proved one (row
@@ -374,6 +377,16 @@ pub(crate) fn creases(
             continue;
         }
         let offset = |f: FaceId| exact.get(&f).or_else(|| closed.get(&f).copied());
+        // each face's surface continued as far as its offset is: an exact offset's base (the
+        // face's surface grown by its extension margin), a closed form's own surface
+        let base_of = |f: FaceId| match exact.get(&f) {
+            Some(Surface::Procedural(p)) => match p.definition() {
+                scx_surface::Definition::Offset(o) => Some(o.base()),
+                _ => None,
+            },
+            Some(_) => None,
+            None => body.face(f).map(scx_brep::Face::surface),
+        };
         let (Some(xa), Some(xb), Some(&da), Some(&db)) =
             (offset(fa), offset(fb), alongs.get(&fa), alongs.get(&fb))
         else {
@@ -400,9 +413,66 @@ pub(crate) fn creases(
         // there and their offsets touch along the edge moved, which is not met but carried
         // ([`smooth_image`]), as `crate::smooth::moved_edges` carries a line or circle
         if agree_lo.is_some() && agree_hi.is_some() {
+            // An end whose vertex does not go to its image is where the faces round it cut
+            // the image, which may be past the source edge's end: a wall's moved edge reaches
+            // an open face's plane only beyond its moved end where the wall leans over it
+            // (row `PF2722`, a loft's tangent corner ruling under its open top). The image
+            // runs on past such an end, as a one-ended crease's meet does ([`Far::Past`]),
+            // where the source edge's end tangent runs on along both faces' continued
+            // surfaces (a ruling of two walls tangent along it); the replacement meets it
+            // with the faces round the vertex.
+            let past = margins
+                .get(&fa)
+                .copied()
+                .unwrap_or(0.0)
+                .min(margins.get(&fb).copied().unwrap_or(0.0));
+            let bases = base_of(fa).zip(base_of(fb));
+            let run_moves = |p: Point3, budget: &mut Budget| -> Option<(Vec3, Vec3)> {
+                let (ba, bb) = bases?;
+                let mv = |s: &Surface, d: f64, budget: &mut Budget| -> Option<Vec3> {
+                    let i = s.invert(p, None, None, budget, stop).ok()?;
+                    (i.foot().distance <= tol)
+                        .then(|| s.normal(i.foot().at, [Approach::Above; 2]))
+                        .flatten()
+                        .map(|n| n.as_vec() * d)
+                };
+                Some((mv(ba, da, budget)?, mv(bb, db, budget)?))
+            };
+            let [va, vb] = edge.ends();
+            let run_end = |v: VertexId, t: f64, side: Approach, budget: &mut Budget| -> f64 {
+                if past <= 0.0 || bases.is_none() || images.contains_key(&v) {
+                    return 0.0;
+                }
+                let Some(&d) = curve.jet::<1>(t, side).d.first() else {
+                    return 0.0;
+                };
+                let Some(dir) = d.normalized() else {
+                    return 0.0;
+                };
+                let dir = if side == Approach::Above {
+                    -dir.as_vec()
+                } else {
+                    dir.as_vec()
+                };
+                // decided up front: the run-on lies on both continued faces, which move it
+                // alike (to the pin's tangent sector), at its middle and its far end
+                let on = [0.5, 1.0].iter().all(|&k| {
+                    run_moves(curve.point(t) + dir * (past * k), budget)
+                        .is_some_and(|(a, b)| crate::smooth::near_tangent(a, b, tol))
+                });
+                if on { past } else { 0.0 }
+            };
+            let back = run_end(va, interval.min(), Approach::Above, budget);
+            let ahead = run_end(vb, interval.max(), Approach::Below, budget);
+            let run_on = RunOn {
+                back,
+                ahead,
+                moves: &run_moves,
+            };
             let image = smooth_image(
                 (curve, *interval),
                 &|t: f64| moves(t, Approach::Above),
+                (back > 0.0 || ahead > 0.0).then_some(&run_on),
                 [xa, xb],
                 bound,
                 res,
@@ -698,6 +768,20 @@ fn interior_touch(
     Ok((one_run && holds).then_some(t0))
 }
 
+/// How far a smooth edge's image runs on past each end of its source edge ([`smooth_image`],
+/// row `PF2722`), along the source's end tangents: `back` past its start and `ahead` past its
+/// end, in model length. `moves(p)` is each face's move at a point `p` of that run-on, read on
+/// the face's surface continued there (the base its exact offset is made on), `None` where
+/// `p` is not on both.
+struct RunOn<'a> {
+    back: f64,
+    ahead: f64,
+    moves: &'a RunMoves<'a>,
+}
+
+/// The two faces' moves at a point of a run-on ([`RunOn::moves`]).
+type RunMoves<'a> = dyn Fn(Point3, &mut Budget) -> Option<(Vec3, Vec3)> + 'a;
+
 /// What [`smooth_image`] makes of an edge whose faces' moves agree at both ends.
 enum Smooth {
     /// The moves part between the ends: no smooth edge (left to the replacement's meet).
@@ -738,9 +822,11 @@ enum Smooth {
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
 /// [`OffsetDefect::NotFinite`] where the cubic deviates by no finite distance (PF1549).
+#[allow(clippy::too_many_arguments)]
 fn smooth_image(
     (curve, interval): (&Curve, Extent1d),
     moves: &dyn Fn(f64) -> Option<(Vec3, Vec3)>,
+    run_on: Option<&RunOn<'_>>,
     [sa, sb]: [&Surface; 2],
     bound: f64,
     res: Resolution,
@@ -750,13 +836,32 @@ fn smooth_image(
     let tol = res.zone().mm();
     let within = res.approx().mm();
     let (lo, hi) = (interval.min(), interval.max());
+    // the source edge run on past its ends along its end tangents (row `PF2722`), and the
+    // parameters the stations span
+    let ends = run_on.and_then(|r| {
+        let lo_d = *curve.jet::<1>(lo, Approach::Above).d.first()?;
+        let hi_d = *curve.jet::<1>(hi, Approach::Below).d.first()?;
+        let (ls, hs) = (lo_d.length(), hi_d.length());
+        (ls > 0.0 && hs > 0.0).then(|| (r, lo_d, hi_d, lo - r.back / ls, hi + r.ahead / hs))
+    });
+    let (first_t, last_t) = ends.map_or((lo, hi), |(_, _, _, a, b)| (a, b));
     // the edge moved at `t`, where both faces move it alike (to the zone: no allowance) or
     // within the pin's tangent sector (half the moves' difference allowed and recorded)
-    let moved = |t: f64| -> Option<(Point3, f64)> {
-        let (a, b) = moves(t)?;
+    let moved = |t: f64, budget: &mut Budget| -> Option<(Point3, f64)> {
+        let (at, (a, b)) = match ends {
+            Some((r, lo_d, _, _, _)) if t < lo => {
+                let at = curve.point(lo) + lo_d * (t - lo);
+                (at, (r.moves)(at, budget)?)
+            }
+            Some((r, _, hi_d, _, _)) if t > hi => {
+                let at = curve.point(hi) + hi_d * (t - hi);
+                (at, (r.moves)(at, budget)?)
+            }
+            _ => (curve.point(t), moves(t)?),
+        };
         let apart = (a - b).length();
         let half = if apart <= tol { 0.0 } else { 0.5 * apart };
-        crate::smooth::near_tangent(a, b, tol).then(|| (curve.point(t) + (a + b) * 0.5, half))
+        crate::smooth::near_tangent(a, b, tol).then(|| (at + (a + b) * 0.5, half))
     };
     let on = |p: Point3, half: f64, budget: &mut Budget| {
         [sa, sb].iter().all(|s| {
@@ -774,8 +879,8 @@ fn smooth_image(
         let mut halves: Vec<f64> = Vec::with_capacity(steps + 1);
         for k in 0..=steps {
             budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-            let t = lo + (hi - lo) * (k as f64) / (steps as f64);
-            let Some((p, half)) = moved(t) else {
+            let t = first_t + (last_t - first_t) * (k as f64) / (steps as f64);
+            let Some((p, half)) = moved(t, budget) else {
                 return Ok(Smooth::Parts);
             };
             points.push((t, p));
@@ -1063,6 +1168,7 @@ mod tests {
         let made = smooth_image(
             (&source, span),
             &alike,
+            None,
             [&plane, &round],
             0.0,
             res,
@@ -1092,6 +1198,7 @@ mod tests {
         let made = smooth_image(
             (&source, span),
             &parting,
+            None,
             [&plane, &round],
             0.0,
             res,
