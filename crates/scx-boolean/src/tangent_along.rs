@@ -255,7 +255,19 @@ fn side(
             d.x_interval().max(),
         ),
     };
-    let along = Ivl::new(alo.max(dlo), ahi.min(dhi));
+    // A net periodic along the rim keeps the face box as it is (PF2733): it may run past the
+    // cut, and `partials_over` takes it to its own copy, or refuses it (NoProof below) where
+    // it crosses the cut. Clamped, the wrapped part was never enclosed and `delta` bounded
+    // only the rest. With no period the net ends at its domain, and the box is clamped to it.
+    let along_axis = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    let along = if net.period(along_axis).is_some() {
+        Ivl::new(alo, ahi)
+    } else {
+        Ivl::new(alo.max(dlo), ahi.min(dhi))
+    };
     if along.lo.is_nan() || along.hi.is_nan() || along.lo > along.hi {
         return Tangent::Not;
     }
@@ -303,9 +315,10 @@ pub(crate) fn stands_clear(
     let Surface::Nurbs(n) = net else {
         return None;
     };
-    // perf: one certified box per knot piece of the other face, read only for a pair the
-    // general intersector would otherwise trace (PF2714).
-    let boxes = other.piece_boxes(other_uv)?;
+    // perf: one certified box per knot piece of the other face, read once and only after a
+    // rim passed `side`'s sign test, for a pair the general intersector would otherwise
+    // trace (PF2714).
+    let boxes: std::cell::OnceCell<Option<Vec<Extent3d>>> = std::cell::OnceCell::new();
     let d = n.domain();
     for axis in [ParamAxis::U, ParamAxis::V] {
         for high in [false, true] {
@@ -326,7 +339,10 @@ pub(crate) fn stands_clear(
             let Some((o, z)) = rim_plane(n, axis, high) else {
                 continue;
             };
-            let beyond = |s: f64| past(&boxes, o, z, s);
+            let beyond = |s: f64| {
+                let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
+                past(b.as_deref()?, o, z, s)
+            };
             for contact in [Contact::Crossing, Contact::Tangent] {
                 if let Tangent::Proved { delta } =
                     side((o, z), n, uv, axis, high, reach, contact, &beyond)
@@ -734,5 +750,67 @@ mod tests {
             stands_clear(&rising(), &whole(), &past, square(), bar * (1.0 - 1e-9)),
             None
         );
+    }
+
+    /// sa-review-1's ring (PF2733): a closed square wall of degree 1 along `u` (period 1,
+    /// corners at u = 0, 0.25, 0.5, 0.75) and degree 2 across `v`, rows at z = 0, 1, 2; the
+    /// column at `lean` leans out 1000 in x per row.
+    fn ring(lean: usize) -> Surface {
+        let corners = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (0.0, 0.0),
+        ];
+        let along = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points: Vec<[f64; 3]> = corners
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &(x, y))| (0..3_u8).map(move |j| (i, x, y, j)))
+            .map(|(i, x, y, j)| {
+                let out = if i % 4 == lean {
+                    1000.0 * f64::from(j)
+                } else {
+                    0.0
+                };
+                [x + out, y, f64::from(j)]
+            })
+            .collect();
+        let n = NurbsSurface::new(along, across, Net::new(5, 3, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(n))
+    }
+
+    #[test]
+    fn a_face_box_past_a_periodic_nets_cut_is_enclosed_whole() {
+        // The other face 1e-6 above the rim plane z = 0: the true crossing runs 1.4e-3 off
+        // the rim at the leaning column. The face boxes reach it only past the cut.
+        let above = plane_at([0.0, 0.0, 1e-6], [0.0, 0.0, 1.0]);
+        let big = Extent2d::from_bounds(-1e4, -1e4, 1e4, 1e4).unwrap();
+        let reach = 2e-5;
+        let past_cut = Extent2d::from_bounds(0.5, 0.0, 1.3, 1.0).unwrap();
+        assert_eq!(stands_clear(&ring(1), &past_cut, &above, big, reach), None);
+        let before_cut = Extent2d::from_bounds(-0.3, 0.0, 0.2, 1.0).unwrap();
+        assert_eq!(
+            stands_clear(&ring(3), &before_cut, &above, big, reach),
+            None
+        );
+        // The control: the lean inside the domain's box was always seen.
+        let inside = Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap();
+        assert_eq!(stands_clear(&ring(1), &inside, &above, big, reach), None);
+        // The AR-24/SD7 path reads the same strip: a plane 1e-6 off the rim is no proof
+        // past the cut either.
+        let crossing =
+            |uv: &Extent2d, lean| meets_along(&above, &ring(lean), uv, reach, Contact::Crossing);
+        assert!(!matches!(crossing(&past_cut, 1), Tangent::Proved { .. }));
+        assert!(!matches!(crossing(&before_cut, 3), Tangent::Proved { .. }));
+        // A box wholly on the next copy, away from the lean (at u = 0.5), is read on its own
+        // copy and proved: no blanket refusal of a box off the domain.
+        let next_copy = Extent2d::from_bounds(1.05, 0.0, 1.2, 1.0).unwrap();
+        assert!(stands_clear(&ring(2), &next_copy, &above, big, reach).is_some());
     }
 }
