@@ -80,7 +80,9 @@
 //!   pin used `native_piece_box`. Where they overlap, [`Curve::proved_apart`] also tries the
 //!   hulls along a direction (`hulls_apart`, from the pin's `blend_corner::on_face::apart`).
 
+use std::cell::OnceCell;
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
@@ -319,29 +321,52 @@ pub(crate) fn hull_points(curve: &Curve, a: f64, b: f64) -> Option<(Vec<Point3>,
     Some((points, rounding))
 }
 
-/// A lower bound of the distance between `a` over `ia` and `b` over `ib`, from their hull
+/// A piece of a curve in [`Curve::proved_apart`]'s search: its box, and its hull points
+/// once asked. A pair splits one piece, so the other is the parent's, shared rather than
+/// enclosed again: the same function of the same piece, so the same bits.
+struct Held {
+    boxed: Point3<Ivl>,
+    hull: OnceCell<Option<(Vec<Point3>, f64)>>,
+}
+
+impl Held {
+    fn of(curve: &Curve, over: Extent1d) -> Rc<Self> {
+        Rc::new(Self {
+            boxed: curve.enclose_over(over.min(), over.max()),
+            hull: OnceCell::new(),
+        })
+    }
+
+    /// [`hull_points`] over `over`, the range this was made over.
+    fn hull(&self, curve: &Curve, over: Extent1d) -> Option<&(Vec<Point3>, f64)> {
+        self.hull
+            .get_or_init(|| hull_points(curve, over.min(), over.max()))
+            .as_ref()
+    }
+}
+
+/// A lower bound of the distance between two pieces of curves, from their hull
 /// points ([`hull_points`]; the pin's `blend_corner::on_face::apart`, solidcore#2343 (d)):
 /// the gap between the hulls along a direction `u`, `min u . q - max u . p` over `b`'s points
-/// `q` and `a`'s `p`, for `u` the line between their centroids and its parts square to each
-/// curve's chord. Those close on the hulls' distance as near-parallel pieces shrink, where an
-/// axis box's thickness does not. Each hull point is within `sqrt 3` of its rounding of its
+/// `q` and `a`'s `p` (each hull with its rounding), for `u` the line between their centroids
+/// and its parts square to each curve's chord. Those close on the hulls' distance as
+/// near-parallel pieces shrink, where an axis box's thickness does not. Each hull point is within `sqrt 3` of its rounding of its
 /// box's true point; each projection is rounded by `gamma(3) sqrt 3` of the largest
-/// coordinate, the quotient by the length by `gamma(4)`. `None` where a hull is not made or
-/// no direction has a length.
-fn hulls_apart(a: &Curve, ia: Extent1d, b: &Curve, ib: Extent1d) -> Option<f64> {
-    let (pa, ea) = hull_points(a, ia.min(), ia.max())?;
-    let (pb, eb) = hull_points(b, ib.min(), ib.max())?;
+/// coordinate, the quotient by the length by `gamma(4)`. `None` where no direction has a
+/// length.
+fn hulls_apart((pa, ea): &(Vec<Point3>, f64), (pb, eb): &(Vec<Point3>, f64)) -> Option<f64> {
+    let (pa, pb, ea, eb) = (pa.as_slice(), pb.as_slice(), *ea, *eb);
     if pa.is_empty() || pb.is_empty() {
         return None;
     }
-    let size = pa.iter().chain(&pb).fold(0.0_f64, |m, p| {
+    let size = pa.iter().chain(pb).fold(0.0_f64, |m, p| {
         m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
     });
     let centroid = |p: &[Point3]| {
         let sum = p.iter().fold(Vec3::ZERO, |s, q| s + q.to_vec());
         sum / p.len() as f64
     };
-    let w = centroid(&pb) - centroid(&pa);
+    let w = centroid(pb) - centroid(pa);
     let square_to = |p: &[Point3]| match (p.first(), p.last()) {
         (Some(&first), Some(&last)) => {
             let t = last - first;
@@ -353,7 +378,7 @@ fn hulls_apart(a: &Curve, ia: Extent1d, b: &Curve, ib: Extent1d) -> Option<f64> 
     let root3 = 3.0_f64.sqrt();
     let slack = ((ea + eb) * root3 + 2.0 * gamma(3) * root3 * size) * (1.0 + gamma(4));
     let mut best = None::<f64>;
-    for u in [w, square_to(&pa), square_to(&pb)] {
+    for u in [w, square_to(pa), square_to(pb)] {
         let length = u.length();
         if !(length > 0.0 && length.is_finite()) {
             continue;
@@ -1237,16 +1262,17 @@ impl Curve {
                 return Ok(false);
             }
         }
-        let mut work = vec![(interval, other_interval, 0_usize)];
+        let mut work = vec![(interval, other_interval, 0_usize, [None, None])];
         let mut visits = 0;
-        while let Some((a, b, depth)) = work.pop() {
+        while let Some((a, b, depth, [ha, hb])) = work.pop() {
             stop.check()?;
             visits += 1;
             if visits > MAX_PIECES {
                 return Ok(false);
             }
-            let x = self.enclose_over(a.min(), a.max());
-            let y = other.enclose_over(b.min(), b.max());
+            let ha = ha.unwrap_or_else(|| Held::of(self, a));
+            let hb = hb.unwrap_or_else(|| Held::of(other, b));
+            let (x, y) = (ha.boxed, hb.boxed);
             let axes = [(x.x, y.x), (x.y, y.y), (x.z, y.z)];
             if axes.iter().any(|(p, q)| !p.is_finite() || !q.is_finite()) {
                 return Ok(false);
@@ -1256,7 +1282,9 @@ impl Curve {
             }
             // the hulls apart along a direction the boxes do not see: near-parallel pieces
             // side by side, whose boxes overlap however short they are
-            if hulls_apart(self, a, other, b).is_some_and(|d| d >= gap) {
+            if let (Some(pa), Some(pb)) = (ha.hull(self, a), hb.hull(other, b))
+                && hulls_apart(pa, pb).is_some_and(|d| d >= gap)
+            {
                 continue;
             }
             // twice the one-parameter depth allows alternating splits of both curves
@@ -1275,9 +1303,9 @@ impl Curve {
                     return Ok(false);
                 };
                 work.push(if split_first {
-                    (piece, b, depth + 1)
+                    (piece, b, depth + 1, [None, Some(Rc::clone(&hb))])
                 } else {
-                    (a, piece, depth + 1)
+                    (a, piece, depth + 1, [Some(Rc::clone(&ha)), None])
                 });
             }
         }
