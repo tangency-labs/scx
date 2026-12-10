@@ -117,9 +117,10 @@
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
+use crate::fold::{Fold, SweepFold};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_brep::{Brep, FaceId};
 use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
 use scx_make::loft::{Leave, Loft, Section, StationEnds, loft, loft_sheet, sweep_stations};
 use scx_make::{
@@ -186,14 +187,22 @@ pub enum PathSweepCause {
     /// The search for a free-form span's greatest curvature, which decides whether the
     /// profile reaches its centre of curvature (PF1091), gave no answer.
     Bend(PropertyError),
+    /// The swept walls fold through themselves round this bend, and the operation keeps the
+    /// fold: a plain sweep of it, a marked sweep ([`crate::SweepFold::Allow`]) combined other
+    /// than by a subtract, or a subtract whose result keeps folding faces
+    /// ([`crate::combine_folded`]).
+    Folds(Fold),
+    /// A folding face of a marked sweep's cut could not be shrunk to its trim curves: its uv
+    /// extent is not found, or its surface does not restrict to it.
+    Shrink(FaceId),
 }
 
 impl Caused for PathSweepCause {
     fn kind(&self) -> ErrorKind {
         match self {
             Self::Path(c) => c.kind(),
-            Self::Segments(_) => ErrorKind::Refused,
-            Self::Segment => ErrorKind::Unsupported,
+            Self::Segments(_) | Self::Folds(_) => ErrorKind::Refused,
+            Self::Segment | Self::Shrink(_) => ErrorKind::Unsupported,
             Self::Station => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -214,6 +223,8 @@ impl Caused for PathSweepCause {
             Self::Stitch(e) => e.name(),
             Self::Cap(e) => e.name(),
             Self::Bend(e) => e.name(),
+            Self::Folds(_) => "folds",
+            Self::Shrink(_) => "shrink",
         }
     }
 }
@@ -247,6 +258,10 @@ pub struct PathSwept {
     /// The fraction of the path's arc length of the middle placement: one half along lines
     /// and arcs, the station nearest it along a free-form path.
     pub middle: f64,
+    /// The pieces of path the walls fold round, each a [`Fold`]: empty but under
+    /// [`crate::SweepFold::Allow`], which builds them, marking the body for
+    /// [`crate::combine_folded`].
+    pub folds: Vec<Fold>,
 }
 
 /// The planar `region` of `plane` swept along `path` by `frame` (module docs). `plane`'s
@@ -273,7 +288,44 @@ pub fn sweep_point_path(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
-    swept(Carried::Region(region), plane, path, frame, cx, budget)
+    swept(
+        Carried::Region(region),
+        plane,
+        path,
+        frame,
+        SweepFold::Refuse,
+        cx,
+        budget,
+    )
+}
+
+/// [`sweep_point_path`] with a choice of what a bend tighter than the profile does: under
+/// [`SweepFold::Allow`] the walls are skinned through it, folding through themselves on its
+/// side, each such piece listed on [`PathSwept::folds`] (the pin's curve sweep, which skins
+/// the stations whatever the bend; module [`crate::combine_folded`] for the one use of the
+/// result). [`SweepFold::Refuse`] is [`sweep_point_path`].
+///
+/// # Errors
+///
+/// As [`sweep_point_path`]; under [`SweepFold::Allow`], no `Refusal::TightArc` from a bend.
+pub fn sweep_point_path_with(
+    region: &Region,
+    plane: &Frame,
+    path: &PointPath,
+    frame: &PathFrame,
+    fold: SweepFold,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<PathSwept>, PathSweepCause> {
+    swept(
+        Carried::Region(region),
+        plane,
+        path,
+        frame,
+        fold,
+        cx,
+        budget,
+    )
 }
 
 /// The chain `chain` of `plane` swept along `path` by `frame`: its walls alone, as one sheet
@@ -298,7 +350,15 @@ pub fn sweep_point_path_open(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
-    swept(Carried::Chain(chain), plane, path, frame, cx, budget)
+    swept(
+        Carried::Chain(chain),
+        plane,
+        path,
+        frame,
+        SweepFold::Refuse,
+        cx,
+        budget,
+    )
 }
 
 /// What a path sweep carries: a region, swept to a solid, or a chain, swept to its walls
@@ -335,6 +395,7 @@ fn swept(
     plane: &Frame,
     path: &PointPath,
     frame: &PathFrame,
+    fold: SweepFold,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
@@ -425,6 +486,7 @@ fn swept(
                 stations: 0,
                 placed: [a, b, c],
                 middle: 0.5,
+                folds: Vec::new(),
             },
         });
     }
@@ -439,11 +501,14 @@ fn swept(
     };
     // a profile square to the path must not reach a bend's centre of curvature (PF1091),
     // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`)
-    if let PathFrame::Shaped(shape) = frame
-        && !matches!(shape.orientation, scx_make::Orientation::Parallel { .. })
-    {
-        crate::bend::clear_of_bends(&segs, reach * most, zone, budget, cx.stop)?;
-    }
+    let folds = match frame {
+        PathFrame::Shaped(shape)
+            if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
+        {
+            crate::bend::clear_of_bends(&segs, reach * most, zone, fold, budget, cx.stop)?
+        }
+        _ => Vec::new(),
+    };
     let walk = Walk::new(&segs, res, reach * most)?;
     // a chain by a controlled frame runs along one smooth run only, as SolidCraft's
     // `sweep_sheet_with` refuses it (KC-18 item 4); a region's skins through corners (PF1275)
@@ -524,6 +589,7 @@ fn swept(
             stations,
             placed,
             middle,
+            folds,
         },
     })
 }

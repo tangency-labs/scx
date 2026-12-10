@@ -12,6 +12,7 @@ mod closed_solids;
 mod coons_bicubic;
 mod direct_calls;
 mod drawn_curve_walls;
+mod drawn_profiles;
 mod drum_sleeve;
 mod editable_sheet;
 mod elbow_tube;

@@ -250,6 +250,9 @@ pub enum RecognizeKinds {
     /// A plane, a sphere or a cylinder: the first three kinds of [`recognize`]'s order, for
     /// a caller that has no use for a cone or a torus.
     UpToCylinder,
+    /// Every kind but the cone: for a caller that reads a plane, a cylinder or a torus and has
+    /// no use for a cone (a cone's certificate is then never paid for).
+    AllButCone,
 }
 
 impl RecognizeKinds {
@@ -258,6 +261,7 @@ impl RecognizeKinds {
         match self {
             Self::All => true,
             Self::UpToCylinder => matches!(kind, Kind::Plane | Kind::Sphere | Kind::Cylinder),
+            Self::AllButCone => !matches!(kind, Kind::Cone),
         }
     }
 
@@ -269,6 +273,7 @@ impl RecognizeKinds {
                 surface,
                 Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_)
             ),
+            Self::AllButCone => !matches!(surface, Surface::Cone(_)),
         }
     }
 }
