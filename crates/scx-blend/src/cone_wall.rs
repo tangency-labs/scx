@@ -274,15 +274,12 @@ pub(crate) fn cone_wall(
     let Ok(done) = boolean(body, &w, BooleanOp::Subtract, cx) else {
         return Ok(None);
     };
-    let changes = crate::crease::own(done.changes, &[(round, edge)]);
+    let (changes, rounds) = crate::crease::own(done.changes, &[(round, edge)]);
     let made: Vec<MadeFace> = changes
         .faces
         .created
         .iter()
-        .filter(|(_, os)| {
-            os.iter()
-                .any(|o| matches!(o, scx_brep::Origin::Edge(x) if *x == edge))
-        })
+        .filter(|(f, _)| rounds.contains(f))
         .map(|(f, _)| MadeFace {
             face: *f,
             edge,
