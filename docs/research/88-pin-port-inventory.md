@@ -78554,3 +78554,44 @@ by those two surfaces' similarities.
   where the pin fits `curve_on_surfaces`.
 - retries: none. slow-downs: the gate's cost above, on cases that refused before (declared). sampled: none.
   solidcore bugs: none. pin-shape: none.
+
+## PF2747 as built (12-10, area-gap-hang-1): check finishes on plate-boss-pin cuts tangent along a ruling
+
+- Repro: SolidCraft's plate + boss union less a pin whose side runs tangent to the boss's top along a ruling.
+  Case A: boss seam turned, the pin 8e-6 mm into the flap, pin seam at 1.5695314 rad. Case B: boss seam along
+  `+x`, the pin 5e-5 mm in, pin seam 1e-4 rad past the top ruling. The boolean takes 16-69 ms (12 faces) on the
+  FZ1-1 tip. `check` (`Scope::Full`) ran past 20 minutes on both. Main refuses both cuts (PFN1-1 vs FZ1-1,
+  PF2751), so the bodies are saved as records and the test reads them.
+- Cause 1: `scx_surface::gap::segments` inserted every inner knot by Boehm's rule. Each insertion copied the
+  whole net and knot vector, so a bound cost `O(n^2)` in the spans: 121 ms a `segment_bound` on the
+  28 916-knot traced branch.
+- Fix 1: each span's Bezier net is blossomed from the span's own `p + 1` points (`blossom`, de Boor's corner
+  cutting in intervals, so each point encloses the exact one). That is `O(p^2)` a span, 1-24 ms a bound here.
+- Cause 2: scx-check's crossing search (`Pair::search`) cut the boss/pin branch's pieces. The branch's claim
+  (2.1e-5) is past the allowance (1e-5), so every cut's upper end stays past it and no lower end reaches it. The
+  search ran toward `PIECES`, with an edge distance on each piece.
+- Fix 2: `Pair::futile` sets such a piece aside uncut, and the piece holds the pair open at the allowance.
+  `beside` now keeps each face's one-sided Hausdorff distance `H` (`Piece::edges`). A piece is futile when all
+  of these hold:
+  - it is a crossing item (`Target::Both`), with no hold, no kept vertex and no offset;
+  - its least claim (`Away` counted) less `H` is past the allowance;
+  - its box is clear of every shared corner's reach, recorded accuracy and ball by its third of the claim.
+  
+  The argument, bound by bound, is in the doc comment. When only pieces set aside stay past the allowance, the
+  verdict is `Open` `AtAllowance`, or `TangentCorner` at a corner.
+- Tests: new scx-check `boss_pin_tangent`. It reads both records (`data/pf2747_a.scxr`, 1.6 MB;
+  `pf2747_b.scxr`, 97 kB) and checks each under a stop-flag time bound. It asserts nothing found, and faces
+  10/19 `FacesCross` `AtAllowance`.
+  - Case A takes 11 s; its bound is 240 s.
+  - Case B takes 368 s, so its test is `#[ignore]`d. Its pieces are set aside only once they are cut to within
+    `claim - allowed` (2.6e-6) of both boundaries. Each long piece's edge distance reads every span of a
+    27 953-knot edge, about 1 s a piece at first, and 20 164 pieces are set aside.
+  - None removed.
+- Counts (instructions:u, atom + core, before → after, PF2747 records skipped):
+  - scx-check unit: 362.1G → 362.2G
+  - scx-check all: 499.4G → 502.9G (+0.7%)
+  - scx-surface unit: 2357G → 2232G (-5%)
+  - scx-surface all: 1366G → 1193G (-13%)
+- retries: none. slow-downs: none beyond `futile`'s box and corner reads on each popped piece that read edge
+  distances (scx-check all +0.7%). Case B's 368 s is a perf follow-up (row asked).
+- sampled: none. solidcore bugs: none. pin-shape: none.
