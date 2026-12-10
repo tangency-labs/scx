@@ -236,9 +236,10 @@
 //! and has it on its right seen along `n` (row `PF1502`, the smooth joints at rig 17346's
 //! corner patches). Two domains
 //! on opposite sides of two curves meet only between the curves, and each trim lies within
-//! `E`'s recorded tolerance `acc` of `E` (read as the body gives it, never widened; an edge
-//! with no record lies within the zone, not on it, so there each trim's lift is measured,
-//! `gaps::trim_bound`, row `PF2744`; where the
+//! `E`'s recorded tolerance `acc` of `E` (read as the body gives it, never widened, where it
+//! is at least what the gaps prove of each trim, `gaps::allowance`; where under that, as for
+//! an edge with no record, which lies within the zone and not on it, each trim's lift is
+//! measured, capped at that allowance, `gaps::trim_bound`, row `PF2744`; where the
 //! pair's sides along `E` were laid with both trims measured closer, the larger of those
 //! certified bounds, `band` module doc, "Measured edges", row `PF2436`, whether the band
 //! itself is proved or not, row `PF2541`): a point
@@ -288,7 +289,7 @@ use scx_ssi::general;
 use scx_surface::Surface;
 
 use super::{Bound, box_lower, line_apart};
-use crate::gaps::{stated, trim_bound};
+use crate::gaps::{allowance, trim_bound};
 
 mod half_space;
 
@@ -994,8 +995,9 @@ struct Reach {
 /// own band"): every point of both faces in the ball lies over the band between their trims
 /// of `E`, so within `sqrt(acc^2 + (t_f + (acc + t_f) G_f)^2)` of `E` on either face `f`,
 /// `G_f` its gradient bound `|grad h|` over the ball, `t_f` its trim's measured distance from
-/// `E` (`trims`, row `PF2541`) where smaller than the recorded tolerance as the body gives it
-/// (none recorded is the zone, or each trim's lift measured: row `PF2744`), `acc` the larger of the two, where the faces' sectors, widened by the smear, share
+/// `E` (`trims`, row `PF2541`) where smaller than what the gaps prove of it (else the
+/// recorded tolerance where at least that, or each trim's lift measured: `gaps::trim_bound`,
+/// row `PF2744`), `acc` the larger of the two, where the faces' sectors, widened by the smear, share
 /// no bin of `cone` outside `E`'s own cone. `cone` holds every direction where nothing is
 /// read of the contact at the vertex, or the meeting cone where it is. `None` where no shared
 /// edge passes the vertex so or the bound is past the allowance.
@@ -1022,23 +1024,26 @@ fn edge_ball(
     trims: &[(EdgeId, [f64; 2])],
 ) -> Option<Local> {
     let (id, own) = shared_edge(passages, ccw, axes, [sec_a, sec_b])?;
-    // An edge with no record lies within the zone of its curve, not on it (row `PF2744`).
+    // An edge with no record lies within the zone of its curve, not on it, and a record is
+    // proved only to the gaps' allowance (row `PF2744`).
     let zone = body.resolution().zone().mm();
     let edge = body.edge(id)?;
-    let recorded = Some(stated(edge.accuracy(), zone)).filter(|b| b.is_finite())?;
-    // Each face's trim's distance from `E`: measured where the pair's sides were laid, never
-    // past the recorded tolerance (row PF2541); else the record, or the trim's lift measured
-    // where `E` has none (`gaps::trim_bound`). The band is the wider.
-    let sides = if let Some(&(_, t)) = trims.iter().find(|(e, _)| *e == id) {
-        t.map(|t| t.min(recorded))
-    } else {
-        let mut sides = [recorded; 2];
-        for (side, f) in sides.iter_mut().zip(faces) {
-            let u = edge.uses().find(|u| u.face().id() == f.id())?;
-            *side = trim_bound(u, [edge.accuracy()], zone)?;
-        }
-        sides
-    };
+    // Each face's trim's distance from `E`: measured where the pair's sides were laid (row
+    // PF2541), never past what the gaps prove of it (`gaps::allowance`); else the record, or
+    // the trim's lift measured where the record is under the allowance (`gaps::trim_bound`).
+    // The band is the wider.
+    let measured = trims.iter().find(|(e, _)| *e == id).map(|&(_, t)| t);
+    let mut sides = [0.0; 2];
+    for (i, (side, f)) in sides.iter_mut().zip(faces).enumerate() {
+        let u = edge.uses().find(|u| u.face().id() == f.id())?;
+        *side = match measured {
+            Some(t) => t.get(i)?.min(allowance(u, zone)),
+            None => trim_bound(u, [edge.accuracy()], zone)?,
+        };
+    }
+    if !sides.iter().all(|s| s.is_finite()) {
+        return None;
+    }
     let band = sides[0].max(sides[1]);
     // The mean-value segment of `2 band` from a point over the band to its trim point stays
     // out of the seam disc only past `seam + 2 band` (row `PF2643`): within the inner disc.

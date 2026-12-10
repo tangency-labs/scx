@@ -539,6 +539,16 @@ fn seam(e: Edge<'_>, face: Face<'_>) -> bool {
     e.fins().len() > 1 && e.uses().all(|w| w.face().id() == face.id())
 }
 
+/// Whether every use of `face` is a pcurve of an edge with a curve: then its boundary in uv
+/// is pcurves whose images lie near edges' curves: [`bounds`]' (a seam's two pcurves part
+/// no side from another), and nothing else (`Pair::outside_plane`, row `PF2744`).
+fn pcurves_on_curves(face: Face<'_>) -> bool {
+    face.uses().all(|u| {
+        matches!(u.geom(), UseGeom::Pcurve { .. })
+            && matches!(u.edge().shape(), EdgeShape::Curve { .. })
+    })
+}
+
 /// The face's boundary edges: every edge with a curve that is not a [`seam`], each once.
 /// `None` when one cannot be enclosed.
 fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
@@ -3384,7 +3394,10 @@ impl Pair<'_> {
     /// intersection curve, on both surfaces to within its bound. On a plane the foot is the
     /// orthogonal projection, which moves continuously along the piece, and the face's
     /// boundary in uv is the pcurves, whose images lie within `acc` of the edges: the largest
-    /// reach of the face's uses' bounds, which the gaps prove (row `PF2744`). A foot that met a pcurve would put its point within `c + acc` of an edge;
+    /// of the face's uses' allowances, which the gaps prove (`gaps::allowance`, row
+    /// `PF2744`). A face with a collapsed edge's use or a point use gives no bound: that
+    /// use's image lies near a vertex, not near a curve `L` reads ([`pcurves_on_curves`]).
+    /// A foot that met a pcurve would put its point within `c + acc` of an edge;
     /// with `L > c + acc` no foot meets the boundary, so every foot lies on the side of the
     /// region the middle's foot does. Where that side is proved outside (the certified
     /// point-in-face test at the middle; undecided gives no bound), every point of the piece
@@ -3421,10 +3434,15 @@ impl Pair<'_> {
             // Each pcurve's image lies within its use's reach of its edge (`gaps` proves the
             // lift to it): the zone where no bound is recorded, never 0 (row `PF2744`). The
             // face's accuracy leaves out the uses an edge's record holds, so it is not read.
-            let res = self.body.resolution();
+            // A collapsed edge's use, or a point use, has no curve in `bounds` its image lies
+            // near, so such a face gives no bound here.
+            if !pcurves_on_curves(*face) {
+                continue;
+            }
+            let zone = self.body.resolution().zone().mm();
             let acc = face
                 .uses()
-                .fold(0.0f64, |m, u| m.max(crate::gaps::reach(u.bound(), res)));
+                .fold(0.0f64, |m, u| m.max(crate::gaps::allowance(u, zone)));
             let c = it.claim / 3.0;
             let need = (Ivl::from(c) + Ivl::from(acc)).hi;
             let mut least = f64::INFINITY;
@@ -4570,6 +4588,27 @@ mod tests {
         // Just past the allowance an edge still settles its piece, as at the allowance.
         let past = lo + (1.0 + 0.5 * NEAR) * allowed;
         assert!(near(past).is_some_and(|n| n.is_some()));
+    }
+
+    /// Row `PF2744`: a plane face's outside bound reads its boundary as pcurves near edges'
+    /// curves; a face with a collapsed edge's use (a cone's side, at its apex) is no such
+    /// face, a cap is.
+    #[test]
+    fn a_face_with_a_collapsed_use_has_no_boundary_of_curves_alone() {
+        let draft = generate(Kind::Cone, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cone is made")
+        };
+        let mut seen = [false; 2];
+        for f in body.faces() {
+            let collapsed = f
+                .uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed));
+            assert_eq!(pcurves_on_curves(f), !collapsed, "{:?}", f.id());
+            seen[usize::from(collapsed)] = true;
+        }
+        assert_eq!(seen, [true, true]);
     }
 
     /// Row `PF2744`: an edge or use with no record lies within the zone, not exactly. Its

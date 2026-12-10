@@ -24,10 +24,11 @@
 //!
 //! A common point `p` in the ball lies on `B`, so `d(p) <= eps`, so on `A` within `x` of a
 //! point `X` of a pcurve of `A`'s. `A` has no seam (a seam's pcurves are no boundary). `X` on
-//! an edge with a curve lies within that edge's recorded accuracy of it, or where it has none
-//! (it is then within the zone, not exact) within the use's lift measured against it (row
-//! `PF2744`, `gaps::trim_bound`); on an edge collapsed
-//! to `V` (the apex side), within that edge's accuracy of `V` (with no record, its use's lift
+//! an edge with a curve lies within the use's allowance of it, the reach of the use's bound
+//! the gaps prove, or the use's lift measured against it where smaller; the edge's record
+//! only raises that (`gaps::trim_bound`, row `PF2744`: a record is no proof, and an edge with
+//! none is within the zone of its curve, not on it); on an edge collapsed
+//! to `V` (the apex side), within the use's allowance `rb + re + rv` of `V` (or its lift
 //! measured against `V`), which is within the vertex's
 //! gap of an end of a boundary edge of either face. So `p` scores at most `x` plus the larger
 //! of those (`cross` module doc, "Depth" and "Shared corners"): the ball's bound, which must
@@ -115,8 +116,8 @@ fn proved(
         if seam(e, fa) {
             return None;
         }
-        // The trim's distance from the edge: its record, or measured where there is none
-        // (an edge with no record lies within the zone of it, not on it: row `PF2744`).
+        // The trim's distance from the edge: what the gaps prove of it, or its lift measured
+        // where smaller; the edge's record only raises it (row `PF2744`).
         let acc = trim_bound(u, [e.accuracy()], zone)?;
         match e.shape() {
             EdgeShape::Curve { curve, interval } => {
