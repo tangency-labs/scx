@@ -18,7 +18,7 @@ use core::f64::consts::PI;
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::{Span, extrude_joined};
+use scx_make::{Span, extrude_drawn, extrude_joined};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -58,14 +58,20 @@ fn extruded(drawn: &Drawn, h: f64) -> (Brep, usize, f64) {
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
-    let check = scx_check::check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    measured(made.body)
+}
+
+/// `body`, which must pass the full check as one solid: it, its face count, and its volume.
+fn measured(body: Brep) -> (Brep, usize, f64) {
+    let doc = Document::default();
+    let check = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(
         check.list.is_empty() && check.undecided.is_empty() && check.class == Class::Solid,
         "{check:?}"
     );
     let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
     let v = mass(
-        &made.body,
+        &body,
         &spec,
         &mut Scratch::new(),
         &mut Budget::unlimited(),
@@ -73,8 +79,8 @@ fn extruded(drawn: &Drawn, h: f64) -> (Brep, usize, f64) {
     )
     .unwrap()
     .volume;
-    let faces = made.body.faces().len();
-    (made.body, faces, v.abs())
+    let faces = body.faces().len();
+    (body, faces, v.abs())
 }
 
 #[test]
@@ -112,4 +118,73 @@ fn svg_cubics_turning_past_a_half_turn_extrude_one_wall_each() {
     // one wall per cubic, as the pin's, and the two caps
     assert_eq!(faces, 4);
     assert!(rel(v, 1353.0 / 20.0 * 2.0) < 1e-9, "{v}");
+}
+
+/// The square (0, 0) to (10, 10) drawn counter-clockwise with a disc of radius `sqrt 18`
+/// about (13, 13) touching its corner (10, 10) from outside, as one loop through the corner
+/// twice (the pin's `prism::profile` builds it as one face).
+fn square_with_lobe() -> Vec<Segment> {
+    let corner = p(10.0, 10.0);
+    vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), corner),
+        Segment::circle_seamed_at(p(13.0, 13.0), 18f64.sqrt(), corner, Sense::Forward).unwrap(),
+        Segment::line(corner, p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ]
+}
+
+/// `drawn` extruded `h` along z (or down, `h` negative) by `extrude_drawn`.
+fn extruded_drawn(drawn: &Drawn, h: f64) -> (Brep, usize, f64) {
+    let doc = Document::default();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(h));
+    let made = extrude_drawn(drawn, &plain(), span, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(made.faces.lobes.len(), drawn.lobes().len());
+    measured(made.body)
+}
+
+#[test]
+fn an_outward_lobe_extrudes_to_a_cylinder_touching_the_prism_along_one_line() {
+    let res = Document::default().resolution();
+    let drawn = Region::drawn(square_with_lobe(), Vec::new(), res).unwrap();
+    for h in [7.0, -7.0] {
+        let (_, faces, v) = extruded_drawn(&drawn, h);
+        // four sides and the disc's wall, and two caps for each component
+        assert_eq!(faces, 9);
+        let want = 7.0 * (100.0 + PI * 18.0);
+        assert!(rel(v, want) < 1e-9, "{v} vs {want}");
+    }
+    // drawn clockwise: the same solid
+    let turned: Vec<Segment> = square_with_lobe()
+        .iter()
+        .rev()
+        .map(Segment::reversed)
+        .collect();
+    let back = Region::drawn(turned, Vec::new(), res).unwrap();
+    let (_, faces, v) = extruded_drawn(&back, 7.0);
+    assert_eq!(faces, 9);
+    assert!(rel(v, 7.0 * (100.0 + PI * 18.0)) < 1e-9, "{v}");
+}
+
+#[test]
+fn a_lobe_beside_a_pinched_hole_and_a_hole_extrudes_as_one_solid() {
+    let res = Document::default().resolution();
+    let mid = p(5.0, 0.0);
+    let mut outer = square_with_lobe();
+    outer.splice(
+        0..1,
+        [
+            Segment::line(p(0.0, 0.0), mid),
+            Segment::circle_seamed_at(p(5.0, 2.0), 2.0, mid, Sense::Reversed).unwrap(),
+            Segment::line(mid, p(10.0, 0.0)),
+        ],
+    );
+    let hole = vec![Segment::circle(p(2.0, 7.0), 1.0, Sense::Reversed)];
+    let drawn = Region::drawn(outer, vec![hole], res).unwrap();
+    assert_eq!(drawn.lobes().len(), 1);
+    let (_, faces, v) = extruded_drawn(&drawn, 3.0);
+    // five sides, the pinched circle's, the hole's and the disc's walls, four caps
+    assert_eq!(faces, 12);
+    let want = 3.0 * (100.0 - 4.0 * PI - PI + 18.0 * PI);
+    assert!(rel(v, want) < 1e-9, "{v} vs {want}");
 }
