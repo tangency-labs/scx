@@ -72924,3 +72924,19 @@ torus certificate either. No other change.
 - retries: none. slow-downs: as bool-twisted-coinc-3/4 (one certified net foot per point hit on a read face, one Newton +
   Krawczyk solve per crossing kept; moved-edge image sharing in scx-offset), now without the cone/torus recognizer work
   SD13 removed. sampled: none new. solidcore bugs: none. pin-shape: none.
+
+## bool-twisted-coinc-5 port slice 2 as built (12-06, area-bool-twisted-coinc-5-2): PF2242's open item, an Overlap on a read face against the net
+Open item (bool-twisted-coinc-3 above): an `Overlap` hit on a NURBS face read as a cylinder was not tested against the
+net's image, so a span on the read cylinder's far side would be kept. Built the case: half a can whose wall is a
+half-turn net (read over the whole turn, `reading::placed`), against a whole exact can on the same axis and radius from
+z 2 to 8. Stage 2 (`contact::ef`) makes the can's z = 2 rim one span over the whole turn on the net's face, half of it on
+the far side (logged: `t` 0..2 pi on face 3, either side). The far half is no part of the result: stage 4 places each
+sample of that piece against the face by the net's own foot (`faceface::place`: a NURBS face's point farther from the net
+than the coincidence is `Outside`, and the foot's uv test besides; the piece is dropped with the first rule disabled too),
+and a span end inside the face is a contact only where the net's foot is within the reach (`contact::inner_end`). So
+nothing reaches a result from the far side, and stage 2 needs no new test: the item is closed by the test, no code.
+- Test added: scx-boolean `nurbs::a_rim_lying_on_a_half_turn_net_read_round_its_whole_turn_spans_only_the_wall` (union
+  either order, common, cut either order; closed-form volumes 7, 7, 2, 1, 4 times pi r^2, each Full-checked). Removed:
+  none. scx-boolean `nurbs::` 29/29; clippy -D warnings on scx-boolean. Test-only: no CI run (ruling).
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: none (no code). sampled: none. solidcore bugs: none. pin-shape: none.
