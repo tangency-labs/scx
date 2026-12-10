@@ -2019,10 +2019,18 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     same: S,
     budget: &mut Budget,
 ) -> Result<Begun<R::Out>, TraceError> {
-    match ask.run::<R>(None, [None; 2], budget) {
+    let middle = ask.run::<R>(None, [None; 2], budget);
+    // row PF2664: a lone edge starts a quarter in only where its middle's foot is off its
+    // face by more than the tolerance
+    let lone_off = match &middle {
+        Err(TraceError::StartsOutside { face, .. }) if ask.cornered && lone(n, ask.joins) => {
+            !middle_on_boundary(ask, *face, budget)?
+        }
+        _ => false,
+    };
+    match middle {
         Err(outside @ TraceError::StartsOutside { face, .. })
-            if (n > 1 && !split_at_join(ask.body, face, ask.joins))
-                || (ask.cornered && lone(n, ask.joins)) =>
+            if (n > 1 && !split_at_join(ask.body, face, ask.joins)) || lone_off =>
         {
             // row PF1906: a join is a start only where no station before it marched
             let mut marched = false;
@@ -2535,6 +2543,40 @@ fn split_on_its_faces(body: &Brep, e: EdgeId, v: VertexId) -> Result<bool, Trace
         }
     }
     Ok(false)
+}
+
+/// Row `PF2664`: whether the foot on `face` of `ask`'s first station at its middle, told
+/// outside the face ([`TraceError::StartsOutside`]), lies within the tolerance of the face's
+/// boundary ([`foot_on_boundary`]): a round as wide as its face, its rail on the face's far
+/// edge (a plate's top edges rounded at its thickness, the plate moved off the axes so that
+/// the foot reads a rounding error outside). Such a lone edge is not started a quarter in
+/// ([`lone_starts`]), where the same foot reads on or off by rounding, edge by edge; it is
+/// the overflow's, as before row `PF2602` and as at a middle that reads on (the plate on
+/// the axes). A first station that does not solve is not on the boundary.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from solving the station or
+/// reading the face's edges.
+fn middle_on_boundary(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    let contact = match ask.run::<AtFirst>(None, [None; 2], budget) {
+        Ok(Some(c)) => c,
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Ok(None) | Err(_) => return Ok(false),
+    };
+    let Some(foot) = contact
+        .faces
+        .iter()
+        .position(|f| *f == face)
+        .and_then(|k| contact.station.feet().get(k).copied())
+    else {
+        return Ok(false);
+    };
+    foot_on_boundary(ask.body, face, foot, ask.tol, budget, ask.stop)
 }
 
 /// Whether a link is a chain of one open edge (row `PF2602`): no join at either end.
@@ -4516,7 +4558,8 @@ fn rolls_across(
 /// tells it on. An edge whose inversion is refused is passed over, so such a foot stays
 /// outside. A middle station's foot on the boundary stays off its face, the overflow's, as
 /// before (pt-4c10d463: a plate's top rounded by its thickness, every foot on the bottom
-/// edge, which the run started off the middle builds).
+/// edge, which the run started off the middle builds; row `PF2664` keeps a lone edge's
+/// so, [`middle_on_boundary`]).
 fn on_boundary(
     tracer: &Tracer<'_>,
     face: FaceId,
@@ -4524,12 +4567,25 @@ fn on_boundary(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let Some(f) = tracer.body.face(face) else {
+    foot_on_boundary(tracer.body, face, foot, tracer.tol, budget, stop)
+}
+
+/// Whether `foot` lies within `tol` of an edge of `face`, each by its distance to the edge
+/// itself ([`crate::geom::nearest_run`]); an edge whose inversion is refused is passed over.
+fn foot_on_boundary(
+    body: &Brep,
+    face: FaceId,
+    foot: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Some(f) = body.face(face) else {
         return Ok(false);
     };
     let runs = f.loops().flat_map(scx_brep::Loop::uses).filter_map(|u| {
         let x = u.record().edge;
-        match tracer.body.edge(x).map(scx_brep::Edge::shape) {
+        match body.edge(x).map(scx_brep::Edge::shape) {
             Some(scx_brep::EdgeShape::Curve { curve, interval }) => {
                 Some((curve, Some(*interval), x))
             }
@@ -4541,7 +4597,7 @@ fn on_boundary(
         Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
         Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
     };
-    Ok(nearest.nearest.is_some_and(|(d, _)| d <= tracer.tol))
+    Ok(nearest.nearest.is_some_and(|(d, _)| d <= tol))
 }
 
 /// Row `PF1087`: the first open end of `[ta, tb]`, or of a link joined at both ends either end

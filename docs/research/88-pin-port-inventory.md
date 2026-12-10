@@ -76545,6 +76545,35 @@ inside each the products of `BoxJet` jets, the cross product `B_u x B_v` first, 
   pin-shape: none.
 - Left of PF2467: the cross product `B_u x B_v` is now the largest single part of every offset enclosure; the
   cheaper enclosures are computed for every box, also for the boxes that then take the deep ones.
+
+## sc-regress-699-2 slice 3 as built (12-10, area-sc-regress-699-2-3): PF2664, a plate rounded at its thickness builds turned and moved
+
+SolidCraft's surfacing weld (copy faces, thicken by t, round the layer's top edges at r = t)
+refused once the layer was off the axes: `Unrolled { overflow: Off, why: Crowded }`. An
+scx-only bisect over gates 699..dc995a33 found the first bad merge, bl16-overflow-2 (PF2602).
+
+The round is as wide as the plate is thick, so each rail runs along the bottom edge of its
+side face. On the axes the side foot at an edge's middle reads on its face, and the edge is
+traced from there. Turned and moved, it reads a rounding error outside (`feet_off` tells a
+middle station's foot strictly, PF2222). Before PF2602 every edge then took the overflow's
+route, which builds the round (the pt-4c10d463 plate, `on_boundary`'s doc). PF2602's
+quarter start, for a lone edge at a corner of the blend, then tried each edge a quarter in.
+There the same foot read on for one edge and off for the other three, so one edge was traced
+and three were Off, and the corner was refused.
+
+- `trace::started`: a lone cornered edge starts a quarter in only where its middle's foot
+  is off by more than the tolerance. `middle_on_boundary` solves the middle's first station
+  (`AtFirst`, before it is told against the faces) and reads the foot's distance to the
+  face's edges (`foot_on_boundary`, split out of `on_boundary`, unchanged).
+  PF2602's #851 arc round, whose top foot passes the back edge by far more than the
+  tolerance, still starts a quarter in.
+- Tests (scx-blend tests/moved_plate_round.rs): `a_plate_rounded_at_its_thickness_builds_turned_and_moved`
+  (40 x 40 x 2, r 2, on the axes and turned 37 deg about (1, 2, 3) and moved: both at the
+  closed form `3200 - 160 (4 - pi) + 4 (16 - 4 pi - 8/3)` to 1e-9). The PF2602 tests
+  (quadric_ball, end_rail_rollover) are unchanged. No tests removed.
+- Ledger: `p4::c3_trace_start` note. sampled: none. retries: none. slow-downs: one extra
+  first-station solve for a lone cornered edge whose middle is off (not on the common path).
+  solidcore bugs: none. pin-shape: none.
 ## PF2641 slice 2 as built (12-06, area-shared-rim-fact-2-1): the joined run past a bend's axis
 
 - **Diagnosis** (the arch past a bend, now `a_joined_run_past_a_bend_s_axis_builds_exact`).
