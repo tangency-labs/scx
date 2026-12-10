@@ -14,7 +14,9 @@
 //! the pieces' bends steer the knots. Which measure a cell takes is decided from its first
 //! boxes before the forms are built, never after one fails. The bound is final (nothing to
 //! tighten); a cell bounded by the forms has their rounding share as its width, so
-//! [`Ended::Floor`](super::Ended::Floor) reads it. A piece the source cannot bound has an
+//! [`Ended::Floor`](super::Ended::Floor) reads it. The forms bound from above only: whether a
+//! point is surely past the aim, a proof from below, is the first boxes' (their point
+//! enclosures), so a net read off its definition is refused as by the interval measure. A piece the source cannot bound has an
 //! infinite bound and its spans are halved, as any cell past the aim. There is no branch and
 //! bound inside a piece.
 //!
@@ -208,7 +210,11 @@ impl<S: PieceBound> Measure<3> for ByPieces<'_, S> {
             eu: closed.bend_u,
             ev: closed.bend_v,
             width: closed.rounding,
-            past: false,
+            // The forms bound from above only. The first boxes' point enclosures still prove
+            // a point surely past the aim from below ([`Measured::past`]): a net read off its
+            // definition ([`net_bound_by_pieces`](super::net_bound_by_pieces)) is refused by
+            // that proof, as by the interval measure.
+            past: m.past,
             open: None,
         })
     }

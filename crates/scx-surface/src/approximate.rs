@@ -678,7 +678,11 @@ pub(crate) fn approximate_by_pieces(
 }
 
 /// [`net_bound`] by the source's closed bound of a piece ([`approximate_by_pieces`]'s
-/// certificate). It proves no point past the aim (`past` is false): an upper bound only.
+/// certificate). The forms bound from above; a point surely past `within` is proved, from
+/// below, by each cell's first boxes (their point enclosures at the cell's corners and the
+/// source's breaks), and a net with one is `past`, as by [`net_bound`]. Unlike [`net_bound`],
+/// no cell is halved to look for one between those points: a net off its definition only
+/// there reads with its larger bound, `ended` [`Ended::Floor`].
 ///
 /// # Errors
 ///

@@ -1973,7 +1973,9 @@ impl<'a> Source<'a> {
     }
 
     /// [`net_bound`] of `net`, by the certificate [`Source::fit`] would accept it by (the
-    /// error forms read a polynomial net only: a rational one keeps the interval measure).
+    /// error forms read a polynomial net only: a rational one keeps the interval measure). A
+    /// net whose weights are all one number is its polynomial net exactly
+    /// ([`NurbsSurface::as_polynomial`]) and is bounded as it.
     fn bound(
         &self,
         net: &NurbsSurface<3>,
@@ -1981,10 +1983,11 @@ impl<'a> Source<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<NetBound, ApproximateError> {
-        if net.weights().is_none() && self.by_forms() {
-            net_bound_by_pieces(self, net, within, budget, stop)
-        } else {
-            net_bound(self, net, within, budget, stop)
+        match net.as_polynomial() {
+            Some(polynomial) if self.by_forms() => {
+                net_bound_by_pieces(self, &polynomial, within, budget, stop)
+            }
+            _ => net_bound(self, net, within, budget, stop),
         }
     }
 }
