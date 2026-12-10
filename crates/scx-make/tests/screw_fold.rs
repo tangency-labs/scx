@@ -29,8 +29,13 @@ const HEIGHT: f64 = 0.305_555_555_555_555_6;
 
 /// The disc's plane: square to the axis at its height.
 fn plane() -> Frame {
+    plane_at(Vec3::new(0.0, 0.0, 0.0))
+}
+
+/// [`plane`] moved by `shift`.
+fn plane_at(shift: Vec3) -> Frame {
     Frame::new(
-        Point3::new(0.0, 0.0, HEIGHT),
+        Point3::new(0.0, 0.0, HEIGHT) + shift,
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
@@ -38,13 +43,23 @@ fn plane() -> Frame {
 }
 
 fn axis() -> ScrewAxis {
+    axis_at(Vec3::new(0.0, 0.0, 0.0))
+}
+
+/// [`axis`] moved by `shift`.
+fn axis_at(shift: Vec3) -> ScrewAxis {
     ScrewAxis {
-        origin: Point3::ORIGIN,
+        origin: Point3::ORIGIN + shift,
         direction: Vec3::new(0.0, 0.0, 1.0),
     }
 }
 
 fn ramp() -> Made<ScrewFaces> {
+    ramp_at(Vec3::new(0.0, 0.0, 0.0))
+}
+
+/// [`ramp`] moved by `shift`, axis and disc together.
+fn ramp_at(shift: Vec3) -> Made<ScrewFaces> {
     let (s, c) = fmath::sin_cos(AZIMUTH);
     let seam: UnitVec2 = Vec2::new(c, s).normalized().unwrap();
     let disc = Segment::circle_from(Point2::new(10.0 * c, 10.0 * s), 1.0, seam, Sense::Forward);
@@ -57,8 +72,8 @@ fn ramp() -> Made<ScrewFaces> {
     };
     screw(
         &region,
-        &plane(),
-        axis(),
+        &plane_at(shift),
+        axis_at(shift),
         &motion,
         &mut PlainCx::new().cx(&doc),
     )
@@ -185,4 +200,31 @@ fn the_flat_decision_holds_at_the_parallel_angle() {
         });
         assert_eq!(meridian, flat, "{degrees} degrees");
     }
+}
+
+/// The ramp far from the origin (PF2657): the azimuth range's slack grows with the
+/// coordinates' rounding over the distance from the axis, so every arc end's azimuth, read in
+/// floating point there, stays inside the screw's turn; the body is sound and keeps the flux
+/// volume.
+#[test]
+fn the_ramp_far_from_the_origin_keeps_its_azimuths_inside_the_turn() {
+    let m = ramp_at(Vec3::new(3.0e4, -2.0e4, 1.0e4));
+    let b = &m.body;
+    assert_eq!(b.faces().len(), 4, "two walls and two caps");
+    let res = Document::default().resolution();
+    let bad = violations(
+        &b.edit(),
+        Tolerance {
+            space: res.approx().mm(),
+            ..Tolerance::default()
+        },
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    let want = PI * PITCH * TURNS;
+    let area = TAU * (TAU * TURNS) * fmath::hypot(11.0, PITCH / TAU);
+    let got = volume(b);
+    assert!(
+        (got - want).abs() <= res.approx().mm() * area,
+        "{got} against {want}"
+    );
 }

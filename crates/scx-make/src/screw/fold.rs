@@ -69,9 +69,20 @@ const PIECES: usize = 1 << 14;
 /// The roundings of a knot insertion's blending step, per degree.
 const INSERTION_OPS: usize = 16;
 
-/// How close the enclosed extremes of the profile's azimuth come to values it takes: far
-/// below any span of the stations, far above the rounding of the ratios that enclose it.
-const AZIMUTH_SLACK: f64 = 1e-12;
+/// The roundings an azimuth read in floating point carries, each of the angle's size or of
+/// the point's coordinates over its distance from the axis: the radial's `sin_cos` and
+/// normalising, the profile point's evaluation, its two components about the radial and
+/// `atan2` (the 64 roundings of a screw's turn, `scx_surface`'s `turn_slack`).
+const AZIMUTH_OPS: f64 = 64.0;
+
+/// The slack an azimuth range is padded by and its enclosure refined to: the rounding of an
+/// azimuth read in floating point ([`AZIMUTH_OPS`]) at a point whose coordinates reach
+/// `coords`, at least `least` from the axis, its angle under `pi` from the radial (PF2657).
+fn azimuth_slack(coords: f64, least: f64) -> f64 {
+    AZIMUTH_OPS
+        * f64::EPSILON
+        * (core::f64::consts::PI + 1.0 + coords / least.max(f64::MIN_POSITIVE))
+}
 
 /// The shares of the resolution's approximation tolerance a wall's use takes: the stations'
 /// (the screw's net), the section's fit and the placed arcs' pcurves, adding to the whole.
@@ -548,7 +559,23 @@ pub(super) fn decide(
         let (s, e) = (value(x.first(), y.first()), value(x.last(), y.last()));
         (s.hi.min(e.hi), s.lo.max(e.lo))
     };
+    // the slack: the farthest control point (a rational B-spline with positive weights lies in
+    // their hull) and the least distance along e0 the ratios prove (refining only raises it)
+    let coords = curves
+        .iter()
+        .flatten()
+        .flat_map(|c| c.points().iter())
+        .map(|&p| Point3::from_array(p).to_vec().length())
+        .fold(0.0_f64, f64::max)
+        + o.to_vec().length();
+    let least = proved
+        .iter()
+        .flat_map(|(x, _, wt, _)| x.iter().zip(wt))
+        .map(|(&a, &b)| (a / b).lo)
+        .fold(f64::INFINITY, f64::min);
+    let slack = azimuth_slack(coords, least);
     // refine the piece holding the enclosure's extreme until it is within the slack of a value
+    // (atan is 1-Lipschitz: a ratio that close is an angle that close)
     for _ in 0..PIECES {
         let (mut lo, mut hi, mut taken_lo, mut taken_hi) = (
             f64::INFINITY,
@@ -569,9 +596,9 @@ pub(super) fn decide(
             taken_lo = taken_lo.min(el);
             taken_hi = taken_hi.max(eh);
         }
-        let split = if hi - taken_hi > AZIMUTH_SLACK {
+        let split = if hi - taken_hi > slack {
             at_hi
-        } else if taken_lo - lo > AZIMUTH_SLACK {
+        } else if taken_lo - lo > slack {
             at_lo
         } else {
             break;
@@ -600,7 +627,11 @@ pub(super) fn decide(
     if reach.is_nan() || reach <= lambda.abs() * fmath::tan(PARALLEL_ANGLE_RAD) {
         return Err(refused(FoldFault::BesideAxis));
     }
-    let (a0, a1) = (fmath::atan(lo), fmath::atan(hi));
+    // the extremes' angles enclosed outwards; the range about `mid` too
+    let (a0, a1) = (
+        <Ivl as Trig>::atan(Ivl::from(lo)).lo,
+        <Ivl as Trig>::atan(Ivl::from(hi)).hi,
+    );
     let mid = 0.5 * (a0 + a1);
     let (s, c) = fmath::sin_cos(mid);
     let radial = (e0 * c + f0 * s)
@@ -622,8 +653,8 @@ pub(super) fn decide(
     }
     Ok(Some(Fold {
         radial,
-        a_lo: a0 - mid - AZIMUTH_SLACK,
-        a_hi: a1 - mid + AZIMUTH_SLACK,
+        a_lo: (Ivl::from(a0) - Ivl::from(mid)).lo - slack,
+        a_hi: (Ivl::from(a1) - Ivl::from(mid)).hi + slack,
         cuts,
     }))
 }
