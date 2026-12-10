@@ -245,7 +245,7 @@ pin_tests/pt-2e013ddebb5f2413#0 built pin=built -
 pin_tests/pt-2e3a3331f5cfbe6e#0 built pin=built owed=TracedSpan
 pin_tests/pt-2e4b58f8cd524a50#0 built pin=built -
 pin_tests/pt-2e862afaf0e13bf7#0 built pin=built -
-pin_tests/pt-2eec13b2d4d623ab#0 input pin=built open: body record did not open at face 0: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
+pin_tests/pt-2eec13b2d4d623ab#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-2ef29f63a95ea13b#0 built pin=built -
 pin_tests/pt-2f1578202b307385#0 built pin=built -
 pin_tests/pt-2f3539eea2d71061#0 built pin=built -
@@ -945,7 +945,7 @@ pin_tests/pt-b3c6a58bbf958ab1#0 built pin=built -
 pin_tests/pt-b3e8feb6fccaedb0#0 built pin=built -
 pin_tests/pt-b3eef2ea60400814#0 built pin=built -
 pin_tests/pt-b40be1abbe04c2f2#0 built pin=built -
-pin_tests/pt-b41d25ac9a4930bc#0 input pin=built open: body record did not open at face 0: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
+pin_tests/pt-b41d25ac9a4930bc#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-b46a92b3c56e552e#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-b477d1b7deb6d993#0 built pin=built -
 pin_tests/pt-b50937ca64157e74#0 built pin=built owed=NurbsEdgeFoot
@@ -1085,7 +1085,7 @@ pin_tests/pt-cd499199c8c504b8#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-cd527db23f52bfa6#0 built pin=built -
 pin_tests/pt-ce084b9a719fc2c5#0 built pin=built -
 pin_tests/pt-ceda5bf96e14534b#0 built pin=built owed=CoincidentRange
-pin_tests/pt-cf76b5d74d9e0086#0 input pin=built open: body record did not open at face 0: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
+pin_tests/pt-cf76b5d74d9e0086#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-cf8fc60f03bfe24c#0 built pin=built -
 pin_tests/pt-cfb58fcc71e16979#0 built pin=built -
 pin_tests/pt-cfe2a857ee8deaf0#0 built pin=built -

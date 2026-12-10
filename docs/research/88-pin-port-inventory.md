@@ -76265,6 +76265,62 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
 
+## bool-pin-tests-8-r slice 1 as built (12-06, area-bool-pin-tests-8-1): PF2240 rest, a heal restates a kept edge from its curve's gap
+
+**Case.** `a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool` (pt-2eec13b2,
+b41d25ac, cf76b5d7): the #17595 cube (body tolerance 8.1e-4) whose spline edge e1 (tolerance
+5.6e-3, reach 2.81e-3) lies 3.3e-3 off its rational spline face 0 (the pin test's own doc says
+so). Its trim image stands 3.80e-3 off the curve, past the tube of the pin's Edge test 13 (reach
+plus the face's 4.06e-4, 3.21e-3). No exact route opens it: the curve itself is past the tube.
+The pin opens it trusted, which skips its healer, and never measures test 13. Ruled 12-10
+(coordinator): open these import records under the heal, as SolidCraft's imports are healed.
+
+**The mismatch (a bug of its own).** Under `Trust::Heal` the kept trim (a NURBS curve on a NURBS
+face with the record's pcurve) was skipped by `raise_off_surface`. The writer's PastReach heal
+raised only the use's bound, and the edge kept its reach of 2.81e-3. The full check reads the
+curve's distance from the face against the edge's reach, so the opened body, and every Boolean
+on it, failed `EdgeOffFace` (gap [3.27e-3, 3.88e-3] against 2.81e-3).
+
+**Fix.** `scx_import_sc::build::kept_off_surface`: under a heal, when the writer finds a kept trim
+past its tube (`PastReach`), the edge's curve is first measured against the face's surface with the
+same certified gap the check reads (`scx_surface::curve_surface_gap_then`, decided at the edge's
+reach, searched on to a tenth of that reach only past it, one search). Past the reach, the edge's
+accuracy is restated as the pin's healer restates it, `1.1 g - tau_0` (its `calc_gap_zone_tol`,
+`TOL_GAP_GAIN`, validity doc 5.2), with `g` the bracket's upper end and `tau_0` the zone, at
+least `g`, `Basis::Measured`, reported as a `Raise` on the edge, and the face is written once
+more. The trim is then within the edge's reach plus the face's and is kept with its certified gap
+(no use bound of its own). So there is one bound, the edge's accuracy, and the check reads it. An
+edge is restated at most once. A trim that stands sideways off a curve lying on its surface
+(PF1201's bowed trim: the curve is proved within its reach) still takes the writer's use-bound
+heal, which the check reads through the use's bound.
+
+**Per record.** The rig keeps opening every traced record exactly. `t_booleans`' `HEALED` names
+the two import records (bodies files 71005b3b b1, 4c850cf8 b0) that the pin-test replay opens
+under the heal. The pin's driver and its inputs are untouched.
+
+**Results.** Booleans pin tests (full bless, 1327 calls): only the three calls move, input ->
+built pin=built (pin volume, no differs line, owed NurbsEdgeFoot as other spline joins), all
+three Full-clean. The difftest suites that open under a heal (mirrored ring, past end, blend
+inputs, defeature replay, ellipse rim) are unchanged.
+
+**Tests.** scx-import-sc `open::a_heal_restates_a_kept_edges_accuracy_from_its_curves_gap_and_the_check_reads_it`:
+a spline edge lifted 2e-4 off its arch with a straight kept trim (tolerance 1.6e-4) is refused
+exactly; healed, the edge alone is raised (Measured, between 2e-4 and 1.1 x 2e-4), no use carries
+a measured bound, and the full check finds nothing. Before the fix the raise was on the face (the
+use) and the check found `EdgeOffFace`. None removed.
+
+sampled: none. retries: none. slow-downs: one certified curve/surface gap per kept trim the
+writer finds past its tube under a heal (`// perf:` at the site); Exact, and every trim within its
+tube, pay nothing. Measured (instructions:u, best of 3, test profile; the two
+records opened per call): open 50.9M before (use-bound heal, body then fails Full) -> 57.1M (+12%);
+measuring every kept edge instead cost 77.0M, so the measure runs only on `PastReach`. The Boolean
+on the healed body: 81.4M / 82.9M / 81.3M against the pin's 2767M / 2602M / 2586M (Boolean only,
+release), about 3%. solidcore bugs: none new (the pin runs a
+trusted record that fails its own Edge test 13; that is the record's flaw, and the pin's trusted
+mode is not meant to check). pin-shape: none.
+Mapping: pin solidcore::geom::tol::calc_gap_zone_tol (its edge/face term) ->
+scx_import_sc::build::kept_off_surface (partial: the gap term only, where a heal restates a kept
+edge; the rest stays scx_num::tol).
 ## sc-regress-699-2 slice 2 as built (12-10, area-sc-regress-699-2-2): PF2665, a half circle meets the plane through its ends at both ends
 
 SolidCraft's `intersecting_a_semicircle` (listed with PF2665, failing before gate 699 too)
