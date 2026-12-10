@@ -75266,6 +75266,13 @@ a Defect wrapping a typed refusal; reported to the coordinator, not changed here
 
 sampled: none. retries: none. slow-downs: +0.004% on the C1 draft (above). solidcore bugs: none.
 pin-shape: none.
+## tess-slow slice 2 as built (12-06, area-tess-slow-1-2): PF2627, a lattice row reads its band's boundary segments
+
+- Cause: SolidCraft's coil (a screw face, 16,348 lattice cells along four cell rows, 21,830 boundary segments). For each of its 327,000 lattice rows, `Grid::lattice` found the boundary crossings by scanning every segment that reaches the cell row: 1.8 billion segment reads, 10 s of the 19 s display plan. `kink` also found each C0 line's knot by a linear scan of the 32,700 knots.
+- Fix: `grid::Rows` keeps each cell row's segments in even height bands. There are as many bands as segments, halved while the entries pass `BAND_SHARE` (4) per segment. A lattice row reads only its own band, which holds every segment whose height range meets it, so the crossings, their order and the lattice are unchanged. `kink` finds the knot by halving the sorted vector.
+- Result: on the coil (release), display_plan 19.4 s -> 5.4 s and the full plan mesh 25.7 s -> 13.1 s, with the same points, triangles and hash. The meshes are identical on every scx-tess `tests/data` body. Display bodies, instr:u per process (best of 3, base -> head): full round display_mesh 16.30M -> 16.29M, display_plan 64.42M -> 64.41M; notched block display_mesh 68.29M both, display_plan 34.15M -> 34.19M. What is left on the coil is spread across the CDT, NURBS second partials and the screw's jets.
+- Tests: `grid::tests::a_rows_band_holds_every_segment_that_crosses_its_height` (new; band against brute force, 4,001 heights, long and short segments). `a_knot_line_the_surface_is_smooth_across_is_no_crease` now also asks `kink` for a height that is no knot.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none (scx's own lattice).
 ## pr3-land-1 slice 1 as built (12-06, area-pr3-land-1-1): PF2650, outside PR #3 landed with changes
 
 Outside PR #3 by @AlexMitchellMus (head cfd5067913, one commit), cherry-picked with its
