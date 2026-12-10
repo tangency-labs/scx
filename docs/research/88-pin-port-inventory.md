@@ -75651,6 +75651,41 @@ assertions off; not committed).
 - Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (both slices
   only remove work). solidcore bugs: none. pin-shape: none.
 
+## step-regress-1 slice 1 as built (12-06, area-step-regress-1-1): a STEP edge's gap raised to its pcurve writer's reading (PF2658)
+
+- **Regression.** SolidCraft STEP extracts 25538, 26140 and 26145 built on 12-08 and refused
+  `pcurve_off_surface` on main (the pin builds all three). Bisected on the first-parent line to
+  the merge of repin-bool-gaps-5 slice 1, and inside it to PF2235 itself (its parent builds
+  all three; the commit refuses all three).
+- **Cause.** PF2235 closes a line's gap from a plane, sphere or cylinder in exact sums, a few
+  units of its own last place wide. scx-step's gap pass records that upper end as the edge's
+  accuracy (`Assembler::gaps`), and the exact pcurve writer then reads the same distance at its
+  samples in floating point (`pcurve_standing`'s `NotOnSurface` miss): the reading stood above
+  the record by 9.7e-17 (25538, edge 597, 8.5e-4 mm), 6.5e-18 (26140, edge 456) and 3.1e-17
+  (26145, edge 417), so `refusal` took the edge as off the face past its reach. Before PF2235
+  the search's looser upper end left the reading under the record.
+- **Fix** (the rule `scx-boolean` `imprint::write_loops` took in PF2235): the gap pass records
+  the larger of the certified upper end and the writer's own reading of the curve against that
+  face's surface (`assemble::writer_reading`). The certified end bounds the true distance and
+  the reading is that distance rounded at a sample, so the larger is still a bound and only a
+  rounding above the certified one. No tolerance changes; the writer's test is unchanged.
+- **Results.** The three extracts build with the face counts they had on 12-08 (260, 386,
+  270). All 28 extracts of the SolidCraft eef set give the same outcome with and without the
+  fix but those three.
+- **Test.** scx-step `tp_step::a_turned_cube_with_its_top_lifted_records_the_gap_its_writer_reads`:
+  the lifted cube (`a_vertex_on_an_edge_off_its_face_covers_its_gap_from_the_face`, pin #25648)
+  turned about two axes and moved off the origin; 356 of 400 such turns refused on main, none
+  with the fix. Three of them build with four edges raised to the lift. The SolidCraft files
+  are not added: their README asks that the source design stay out of repositories.
+- **Cost.** One `pcurve_standing` per edge and face whose gap is past the zone (the writer runs
+  the same reading later). instructions:u, whole build_body probe (parse, read, closing gaps,
+  heal), release, one pinned core, best of 3, one binary with the reading switched off and on:
+  built either way 25430 +0.012%, 25572 +0.019%, 26747 +0.051%, 25429 +0.015%, 26741 +0.011%.
+  The three now built: 25538 36.83G (pin ba10 step_import 43.42G unchecked, 78.38G full, from
+  step-perf4's table: 0.85x / 0.47x), 26140 3.33G (17.79G / 179.46G), 26145 2.72G (5.11G /
+  7.70G); refused on main at 26.31G, 1.32G and 1.62G. No tests removed. sampled: none.
+  retries: none. slow-downs: the reading above, under 0.06%. solidcore bugs: none. pin-shape:
+  none.
 ## edge-classify-cost port slice 3 as built (12-06)
 
 PF2649, continued. SolidCraft samples a body's edges one at a time with `sample_edge` (for its

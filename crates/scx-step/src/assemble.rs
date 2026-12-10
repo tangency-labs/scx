@@ -71,7 +71,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{StitchReport, Want, sew_within};
 use scx_surface::{
     Aim, Bracket, Definition, GapError, PcurveError, Short, Surface, pcurve_edge_gap, pcurve_of,
-    vertex_curve_gap,
+    pcurve_standing, vertex_curve_gap,
 };
 
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
@@ -1152,6 +1152,7 @@ impl<'a> Assembler<'a> {
                 }
             }
         }
+        let res = self.doc.resolution();
         let edges: Vec<(u64, EdgeId, Curve, Extent1d, Option<Owed>)> = self
             .edges
             .iter()
@@ -1169,6 +1170,7 @@ impl<'a> Assembler<'a> {
             for (fi, s) in surfaces {
                 let (g, proved) =
                     Self::edge_gap(reach, *entity, (*id, curve, *interval), s, budget, stop)?;
+                let g = g.map(|upper| upper.max(writer_reading(curve, *interval, s, res)));
                 if let Some(p) = proved {
                     self.near.entry(fi).or_default().push(p);
                 }
@@ -2180,6 +2182,21 @@ fn pole_segments(
         }
     }
     out
+}
+
+/// The exact pcurve writer's own reading of how far `curve` over `over` stands off
+/// `surface`: the largest miss of [`pcurve_standing`]'s `NotOnSurface` over its samples
+/// (`0` where it does not refuse so). A recorded gap is raised to it (row PF2658): the
+/// gap's certified upper end bounds the true distance, and the reading is that distance
+/// rounded at a sample, so it may stand a few units in the last place above a bracket read
+/// to its own last digits (a line's closed form, PF2235: 9.7e-17 over on STEP 25538). The
+/// larger is still a bound, and the writer's reading is then within the edge's reach, as
+/// `scx-boolean`'s `imprint::write_loops` records it for the same reason.
+fn writer_reading(curve: &Curve, over: Extent1d, surface: &Surface, res: Resolution) -> f64 {
+    match pcurve_standing(curve, surface, over, res) {
+        Err(PcurveError::NotOnSurface { miss, .. }) => miss,
+        _ => 0.0,
+    }
 }
 
 /// The uv line `curve` over `over` lies along on `surface`, certified within `zone` by
