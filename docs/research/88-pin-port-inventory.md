@@ -74644,6 +74644,40 @@ and without agree, Full clean). Removed: none.
 sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
 the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
 
+## thread-check port slice 1 as built (12-06, area-thread-check-1-1): PF2616, a thread's flanks against a cone on its axis in closed form
+
+- Ledger question: the pin's check (its body validation, `assert_valid` and the check levels) asks
+  no face-pair question at all, so it never reads a thread's faces against the others; nothing to
+  port. scx's `Scope::Full` crossing check is beyond the pin. Ledger: no rows moved.
+- Cause: both built threaded-rim chamfers (TRC1-1) left the two flank/chamfer-cone pairs
+  `SsiRefused{Procedural}`. No closed form took a screw sweep against a cone; the pair fell to the
+  traced path, which refuses a procedural face read as its net.
+- Entry: `scx_ssi::analytic::screw_plane::cone_section`, through `intersect`'s
+  (Procedural, Cone) arms, before `oblique::own_circle` and `coaxial`. On the screw's net each row
+  turns on exact rational arcs about the axis, so a point's distance from the axis is its profile
+  radius, affine in `v` along a meridian-plane line. The cone's signed distance
+  `(rho - r - k h) / sqrt(1 + k^2)` is then affine in `v` with coefficients quadratic in the turn,
+  exactly the plane section's form: the same quartics, rulings and Bernstein roots (`Cutter`, one
+  code path for both cutters). A cone face's angles clip as half planes through the axis: both
+  for a wedge under half a turn, either for a wider one (`Sides::any`); none for a whole turn.
+- Taken only where the cone's axis is the screw's within a thousandth of the tolerance over the
+  reach, both heights are on one nappe, the profile stays off the axis, and the net's bound plus
+  rounding plus the deviation (a profile line off the meridian plane, the axes' miss) is within
+  the tolerance. Otherwise the general way, as before. The cone's pcurve is not given (the
+  plane's chart has no cone counterpart here).
+- Truth: the TRC1-1 rod (d 0.3, 0.6) and bore (d 0.5) chamfers and every TEC1-1 end are now
+  `Scope::Full` clean (`whole` reads `is_clean`). A countersink moved onto the threaded rod's top
+  is found crossing (a `FacesCross` of a flank and the seat) with no flank/seat pair undecided.
+- Unit tests (`analytic/screw_cone_tests.rs`, against the definitions: a flank line screwed at
+  pitch 2, the cone `rho = 7 - h`): one curve from (rho 6, z 1) to (rho 5, z 2) on the cone to
+  1e-9 and the flank's definition within the net's bound; the cone first runs it backwards; a cone
+  wide of the flank is empty; an off-axis cone goes the general way; a narrow and a wide wedge
+  clip the curve at the wedge's STEP angles.
+- Cost (scx-check's own work units at `Scope::Full`, test profile): rod d 0.3 337942 -> 333725,
+  d 0.6 293748 -> 288038, bore d 0.5 388438 -> 381895; plain threaded bodies unchanged (320257,
+  352436). Wall time about 1.0-1.25 s each before and after.
+- sampled: none. retries: none. slow-downs: none measured (one extra definition match per
+  procedural/cone pair; `// perf:` on the arm). solidcore bugs: none. pin-shape: none.
 ## cliff-law-cost-1 slice 2 as built (12-06, AR-24, area-cliff-law-cost-1-2): a face pair tangent along an edge, stated and checked
 
 The split after slice 1 (cubic cliff law, crease take B - W, 212 ms instrumented): stage 4's SSI of
