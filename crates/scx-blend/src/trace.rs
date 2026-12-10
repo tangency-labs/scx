@@ -45,6 +45,7 @@ mod centre;
 mod joined_run;
 mod neighbour;
 mod past_end;
+mod radial;
 mod rest;
 mod roll_on;
 mod sections;
@@ -1172,6 +1173,18 @@ fn trace_links(
             .unwrap_or(size)
             .clone()
     };
+    // row PF2362: the radial end sections, per pair at each joint, decided before tracing
+    let sections = radial::joint_sections(
+        body,
+        chain,
+        &measured,
+        &size_of,
+        section,
+        rims,
+        tolerance.mm(),
+        budget,
+        stop,
+    )?;
     // row PF997: the link past the chain's end has both its rails on their supports continued
     let own_past: Vec<FaceId> = past_link
         .and_then(|e| body.edge(e))
@@ -1182,6 +1195,12 @@ fn trace_links(
                   beside: [Option<EdgeId>; 2],
                   across: [bool; 2]| LinkAsk {
         cornered: chain.is_cornered(),
+        sections: links
+            .iter()
+            .position(|l| l.edge() == e)
+            .and_then(|k| sections.get(k))
+            .copied()
+            .unwrap_or([None; 2]),
         spined: [false; 2],
         waits: [false; 2],
         on_beside: [false; 2],
@@ -1956,6 +1975,10 @@ struct LinkAsk<'a, 'b> {
     /// Row `PF2602`: whether the link, a chain of one open edge, ends at a corner of the
     /// blend ([`Chain::is_cornered`]), so that it starts a quarter in where its middle is off.
     cornered: bool,
+    /// Row `PF2362`: per end, the radial section it takes in place of the edge's plane,
+    /// decided for the pair at that joint before any link is traced
+    /// ([`radial::joint_sections`]).
+    sections: [Option<radial::EndPlane>; 2],
     stop: &'a Stop,
 }
 
@@ -2000,6 +2023,7 @@ impl LinkAsk<'_, '_> {
             self.across,
             self.spined,
             self.on_beside,
+            self.sections,
             budget,
             self.stop,
         )
@@ -2268,6 +2292,9 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 spined: [false; 2],
                 waits: [false; 2],
                 on_beside: [false; 2],
+                // a first-station read keeps the edge's planes (its run never takes the
+                // centre route the radial sections ride)
+                sections: [None; 2],
                 stop,
             },
             retried: unfolded.retried,
@@ -3090,6 +3117,7 @@ fn run<R: Reach>(
     across: [bool; 2],
     spined: [bool; 2],
     on_beside: [bool; 2],
+    sections: [Option<radial::EndPlane>; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -3811,6 +3839,7 @@ fn run<R: Reach>(
         }
     });
     let asked_lims = lims;
+    let radial_end = sections.iter().any(Option::is_some);
     let on_centre = |lims: Option<[f64; 2]>,
                      from: Option<(f64, [Point2; 2])>,
                      budget: &mut Budget|
@@ -3823,6 +3852,7 @@ fn run<R: Reach>(
             reading.uv,
             at.offsets,
             lims.is_none().then_some(past),
+            sections,
             e,
             tol,
             budget,
@@ -3897,6 +3927,13 @@ fn run<R: Reach>(
             .any(|(j, v)| j.is_none() && v.is_none());
     let mut fold_unproved = false;
     let traced = match first_at(&tracer, budget) {
+        // row PF2362: an end on a radial section (decided for its joint's pair before
+        // tracing, [`radial::joint_sections`]) is a centre spine's end, so the run is the
+        // centre curve's, decided up front; where that spine is not built the link refuses,
+        // with no edge-plane march after it (its pair's other link ends on the same plane)
+        _ if centre_start && radial_end => {
+            on_centre(None, None, budget).unwrap_or(Err(TraceError::Folds { edge: e, t: ta }))
+        }
         // the middle's foot is off its face while an end's section has both feet on
         // theirs: the ball rolls across within the link, and the pin traces the centre
         // curve from that end (`c3_trace_start`) and swaps the support where a rail
@@ -5099,6 +5136,7 @@ fn centre_spine(
     uv_seed: [Point2; 2],
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
+    sections: [Option<radial::EndPlane>; 2],
     e: EdgeId,
     aim: f64,
     budget: &mut Budget,
@@ -5113,7 +5151,7 @@ fn centre_spine(
             uv_seed,
             offsets,
             past,
-            [None, None],
+            sections,
             aim,
             budget,
             stop,
