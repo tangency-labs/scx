@@ -51,8 +51,9 @@ fn closed(points: &[(f64, f64)]) -> Region {
     Region::new(segs, vec![], Document::default().resolution()).unwrap()
 }
 
-fn tube() -> Brep {
-    let region = closed(&[(4.0, 0.0), (6.0, 0.0), (6.0, HIGH), (4.0, HIGH)]);
+/// The tube of bore radius `bore`, outside radius 6, less the cross bore.
+fn tube_of(bore: f64) -> Brep {
+    let region = closed(&[(bore, 0.0), (6.0, 0.0), (6.0, HIGH), (bore, HIGH)]);
     let doc = Document::default();
     let tube = revolve(
         &region,
@@ -72,6 +73,10 @@ fn tube() -> Brep {
     .unwrap()
     .body;
     run(&tube, &bore, BooleanOp::Subtract)
+}
+
+fn tube() -> Brep {
+    tube_of(4.0)
 }
 
 fn thread() -> Brep {
@@ -141,8 +146,32 @@ fn a_thread_touching_a_bore_only_at_its_crest_leaves_the_bore_whole() {
     );
     let less = run(&a, &thread(), BooleanOp::Subtract);
     let found = scx_check::check(&less, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
     let want = volume(&a);
     let got = volume(&less);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
+}
+
+/// Row `PF2651`: a bore of radius 3.6, between the thread's root and crest, so the thread cuts
+/// the wall and its flanks run into the cross bore, which crosses the thread's axis. Every
+/// flank and bore pair is decided (it was `SsiRefused { Procedural }`, no closed form taking a
+/// screw wall against a cylinder off its axis), and the cut and the common part add up to the
+/// tube.
+#[test]
+fn a_thread_cut_into_a_wall_meets_a_cross_bore_decided() {
+    let a = tube_of(3.6);
+    let t = thread();
+    let doc = Document::default();
+    let less = run(&a, &t, BooleanOp::Subtract);
+    let found = scx_check::check(&less, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+    let common = run(&a, &t, BooleanOp::Intersect);
+    let (want, got) = (volume(&a), volume(&less) + volume(&common));
     assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
 }

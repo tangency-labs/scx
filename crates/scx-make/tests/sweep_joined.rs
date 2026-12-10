@@ -551,10 +551,13 @@ fn an_ellipse_in_halves_sweeps_one_wall() {
 /// turn of radius 15 about `+y` and on 20 along `+x`, the arch's middle span cut by the axis
 /// at `x = 15`. The bend's sides now take the spans (their rigid images, no longer refused
 /// as a tight arc) and revolve each side's part of the run as one wall (`bent::side_joins`,
-/// unit-tested there), but the stretch's spline wall and the side's revolution, which share
-/// the section's rim, are not yet intersected (an unresolved NURBS-procedural pair at a span
-/// joint on the rim): joined or not, the sweep refuses the union there by the same typed
-/// cause, never a body with a wall per span where the pin joins.
+/// unit-tested there). The two sides' walls touch only at the apex, the pole of both
+/// (`scx_ssi`'s apart turns about one axis, PF2641). Unjoined, the stretch's middle span wall
+/// and the far side's revolution, which share the section's rim, are not yet intersected (an
+/// unresolved NURBS-procedural pair at the span joint on the rim); joined, the next stretch's
+/// start edge, the whole section lying on both sides' walls through their pole, is not yet
+/// decided on the near side's wall (PF2641's rest): joined or not, the sweep refuses the
+/// union by the same typed cause, never a body with a wall per span where the pin joins.
 #[test]
 fn a_joined_run_past_a_bend_s_axis_refuses_as_the_unjoined_sweep() {
     let (r, _) = arch();

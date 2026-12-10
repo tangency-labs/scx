@@ -75453,6 +75453,105 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
+
+## thread-check port slice 2 as built (12-06, area-thread-check-2-1): PF2651, a thread's flanks against a cylinder crossing its axis
+
+- Ledger question: as slice 1, the pin's check asks no face-pair question, and its boolean reads
+  this pair with SMLib's general intersector on the net; scx's `Scope::Full` crossing check is
+  beyond the pin. Ledger: no rows moved.
+- Cause: SolidCraft's PF2614 case 3 (a thread in a hole running into a cross bore) left three
+  flank/bore pairs `SsiRefused{Procedural}`: no closed form took a screw sweep against a cylinder
+  off its axis, and the traced path refuses a procedural face read as its net.
+- Entry: `scx_ssi::analytic::screw_cross::wall_cylinder`, through `intersect`'s (Procedural,
+  Cylinder) arms. The route is chosen up front from the axes (`screw::on_axis`, the helices'
+  existing alignment test, factored out): on the axis `screw::screw_cylinder` as before, off it
+  `screw_cross::section`. Not a fallback: each pair takes one route.
+- The form: on the net the wall is affine in `v` per turn parameter `t`, so with the boundary
+  rows `X_0`, `X_1` the cylinder's level `w^2 (rho^2 - R^2) = a s^2 + b s + c` is a quadratic in
+  the strip parameter `s` with Bernstein quartics in `t` per span. Row roots (Bernstein roots of
+  `c` and `a + b + c`) cut the turn into windows: opposite signs, one crossing; both inside, none
+  (convex in `s`); both outside, none when the middle coefficient is positive, else the general
+  way. A crossing window's root is no rational function of `t`, so it is fitted per piece as a
+  degree-4 polynomial `s~(t)` at Chebyshev-Lobatto points and certified: with `e = G(t, s~)`,
+  `d = G_s(t, s~)` as exact Bernstein products, the root lies within `2E/D` of `s~` where
+  `D^2 > 4AE`. It is the root inside the strip exactly where `d`'s sign is the outer row's:
+  the rows' opposite signs leave one root inside, where `G_s` has the outer row's sign, and a
+  quadratic's two roots have `G_s` of opposite signs. (A first form asked the other root to lie
+  farther than the strip is wide; that failed wherever the curve brushes a row, as a trimmed
+  face's box row does at the trim's extreme.) A piece over the goal (half the room
+  the net's bound and rounding leave) is halved: refinement by a stated error bound, decided by
+  the certificate, at most 16 halvings (`DEPTH`), else the general way. The curve is the net's
+  point at `s~` (exact rational, degree 6) with an exact wall pcurve, clipped to the cylinder's
+  extent by `screw_plane`'s `Cutter` clip (new `Cutter::Cylinder`, clip only).
+- A window at an end of the face's extent where a row is within rounding of the cylinder (the
+  face box's slop past a row root) is passed over only when each row travels at most the goal
+  over it and the other row is proved inside, or outside with the middle coefficient: the only
+  section there is beside the root that ends the neighbouring curve (`Ctx::slop`). On the
+  capture this took the last two of the three pairs.
+- Coaxial: `screw_cylinder` returned `None` (the general way, "as the pin's") when every helix
+  clipped out of the extents. Its roots are every crossing of the profile with the radius over
+  the wall's `v`, each helix clipped to the turn, the heights (with the tolerance) and the
+  angles, so it now answers `Empty`. A flank cut back by a bore against a small piece of that
+  bore (or of the crest cylinder) was `SsiRefused{Procedural}` in the check.
+- Truth: new scx-make `thread_in_bore::a_thread_cut_into_a_wall_meets_a_cross_bore_decided`
+  (the tube's bore at 3.6, between root and crest, so the thread cuts the wall and its flanks
+  run into the cross bore): on main three pairs were `SsiRefused{Procedural}` (cross bore vs
+  flank, and two coaxial ones); now `Scope::Full` has no findings and nothing undecided, and the
+  cut plus the common part make the tube's volume to 1e-9. The crest-only test now also asserts
+  nothing undecided (it held on main too). On SolidCraft's PF2614-3 capture the three Procedural
+  pairs are answered; the one size-0 `Unresolved` of the bore and hole wall near the seam vertex
+  (PF2652, P) remains, a general-SSI pair untouched here.
+- Unit tests (`analytic/screw_cross_tests.rs`, against the definitions: slice 1's flank, a radius
+  20 cylinder along x): curves run row to row (odd count), every point on the cylinder and the
+  flank within 1e-5, `near` under 1e-5; the cylinder first gives the same curves reversed; a
+  clear cylinder is empty. Changed: `tests::a_screw_wall_meets_a_coaxial_cylinder_along_a_helix`
+  asserted a rod 1e-3 off the axis went the general way; it is now one curve on the net. No tests
+  removed.
+- Cost (instructions:u, one core, best of 3, test profile with debug assertions, whole test,
+  base main vs this tip, same host): crest-only test 20.389G -> 20.213G (-0.9%); cut test, run
+  to the end on both (assertions off) 75.109G -> 78.929G (+5.1%): the check now builds the
+  sections of the pairs it refused. Pin: not measured (the pin's check asks no face-pair
+  question; the boolean's pair is SMLib's general intersector).
+- sampled: none (the fit is certified). retries: none; the fit's halving is refinement by a
+  stated error bound (the certificate), at most `DEPTH` 16 deep, declared in the doc.
+  slow-downs: +5.1% on the cut test (above); pairs going the general way before now run the
+  net section (Bernstein products per span, a few fits per crossing window). solidcore bugs:
+  none. pin-shape: none.
+## PF2641 slice 1 as built (12-06): apart turns about one axis
+
+- **Diagnosis** (re-run on the arch past a bend, `a_joined_run_past_a_bend_s_axis_refuses_as_the_unjoined_sweep`).
+  The far side lies inside both stretches; its revolved wall meets the stretch's extruded wall
+  only along the rim (tangent there; a check of the far points turned inward against the arch
+  found no other crossing). Unioned pair by pair: stretch with near side builds; stretch with far
+  side builds joined (the general intersector takes the tangent rim against the one spline wall)
+  but not unjoined (Unresolved at the span joint `(20.44, 8, 20)` on the rim); near side with far
+  side fails both ways, at the apex `(15, 9, 20)`, the pole of both revolutions. That pole pair
+  is what the joined sweep refused first.
+- **Built.** `scx_ssi::analytic::axis_touch::apart`, a closed form for two procedural revolutions
+  on one axis whose faces turn through apart angles. Each generator is proved to lie in one
+  half-plane through the axis (its control points, positive weights), so its distance from the
+  axis is linear and a piece's control points bound it; arcs `g` apart keep points `max(rho)
+  sin(min(g, pi/2))` apart (`overlap::apart_angle`'s bound), so a common point lies within
+  `r0 = (tol + rounding) / sin(min(g, pi/2))` of the axis on both. The generators are halved
+  until each piece is beyond `r0` or narrower than the tolerance; matched near pieces whose
+  heights are within the tolerance make one touch, answered as the shared pole (both poles in
+  the faces, within the tolerance). No match is `Empty`; a cluster with no shared pole, a
+  generator along the axis, overlapping turns or two axes are `None` (the general intersector's,
+  as before). Halving stops at `f64::MANTISSA_DIGITS` levels.
+- **Joined sweep now** gets past the pole pair and refuses at the next union (the stretch after
+  the bend): the section edge at `x = 15`, which lies on both sides' walls through their pole, is
+  Undecided against the near side's wall (`Nurbs { EdgeSurface }`, curve-surface at `t = 1.5`,
+  the pole). Unjoined still refuses at the rim's span joint. Both are PF2641's rest; the test's
+  refusal is unchanged (same name, both ways); its doc now says where.
+- **Pin.** The pin unites the parts with SMLib's Boolean (`swept_run`, `combined`); nothing to
+  port. Not run on this input.
+- Tests: scx-ssi `analytic::axis_touch::tests` (4: the bend's sides touch only at the apex, both
+  orders, the far side about `+y` and about `-y`; a far side off the axis is `Empty`; overlapping
+  turns and two axes are not taken). No tests removed.
+- Ledger: no rows moved (pin side is SMLib). sampled: none. retries: none. slow-downs: not
+  measured; one definition match per procedural pair in `analytic::intersect`, and for two
+  revolutions a pass over both generators' control points before the axis test. solidcore bugs:
+  none. pin-shape: none.
 ## helix-net-cost-1 slice 2 as built (12-06, area-helix-net-cost-1-2): PF1730, sections on a screw wall's row
 
 No pin function maps (the pin's `curve_piece_runs_along_edge` is `faceface::runs_along`); no
@@ -75587,3 +75686,100 @@ assertions off; not committed).
   7.70G); refused on main at 26.31G, 1.32G and 1.62G. No tests removed. sampled: none.
   retries: none. slow-downs: the reading above, under 0.06%. solidcore bugs: none. pin-shape:
   none.
+## edge-classify-cost port slice 3 as built (12-06)
+
+PF2649, continued. SolidCraft samples a body's edges one at a time with `sample_edge` (for its
+edge lines, for example). Each call builds the proved grid (`Grid::of`) of every NURBS face
+the edge bounds, so a face with n edges has its grid built n times. On the held bodies, after
+slice 2, that rebuilding was most of what was left.
+
+- **`scx_tess::EdgeSampler`** (`new(body, spec)`, `sample(edge_id, budget, stop)`) holds one
+  `Grids` for the body (the same per-face `OnceCell` store `wireframe` and `tessellate` use):
+  each face's grid is built when one of its edges first asks, and its other edges read it.
+  `Grids::new` is the proved store (`most` infinite), so the face need is `sample_edge`'s and
+  so are the samples. The spec is checked against the body's resolution once. An id that is
+  not a live edge is refused with the new `TessRefusal::NoEdge` ("no_edge").
+- **Cost**, sample only (instructions:u, one core, edge_probe, dev profile with debug
+  assertions off), `sample_edge` per edge vs the sampler: body8 6.90G -> 2.95G, body9 58.07G ->
+  13.10G, body10 58.09G -> 13.11G. Against main before slice 2: body9 110.7G -> 13.1G. The
+  samples are the same to the bit on every edge (hash of every point).
+- SolidCraft gains this only once its edge lines (`Body::edge_points` over a body's edges) use
+  one sampler per body and chord; the sampler is additive and `sample_edge` is unchanged.
+- Test: `nurbs::a_sampler_shares_a_nurbs_face_grid_and_gives_each_edge_its_own_samples` (the
+  bumped block under an angle: same params, points, chord and budget for every edge as
+  `sample_edge`; a dead id is `NoEdge`; another resolution is refused).
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none. solidcore
+  bugs: none. pin-shape: none.
+
+## edge-classify-cost port slice 4 as built (12-06)
+
+PF2649, continued. A NURBS or procedural face asks its edges for parameter steps short
+enough that a triangle on them passes its grid (`grid::step`). The step was the least over
+sixteen pieces of the pcurve and held over the whole edge. On the hell_with_a_chamfer bodies,
+a procedural face's grid is fine (side 4e-3) only in the first and last sixteenth of two
+30-43 mm edges, against 1 to 4.5 elsewhere, so each edge got about 46k samples and every
+face mesh beside it got them too.
+
+- **`grid::steps`** gives each piece's own step (`Step { lo, hi, step }`); `grid::step` is
+  their least, for `guided`. `Need::param_steps` keeps every face's pieces. **`stepped`** keeps
+  a plan piece uniform at the least step over the pieces it overlaps, unless cutting it where
+  those pieces end, with each part given its share of the count or more as its own step asks,
+  needs fewer segments.
+- **Why every segment holds.** Over piece `[a, b]`, `steps` encloses the pcurve's point in a
+  box `B` and its scaled derivative under `q`, and `side` is the grid's side over `B`. A
+  segment with both ends in `[a, b]` and a step `h <= side / q` lies in `B`, since the box is
+  convex, and its scaled `uv` chord is at most `h q <= side`. A cut part's segments all lie in
+  one piece. A uniform piece's segments use the least step over the pieces they meet, which is
+  the old rule restricted to the pieces that bound them. Cutting or adding segments only
+  shortens steps, so the curve's chord bound (`sag`, which holds for any step inside one it
+  holds for) still holds. `tessellate` proves each face mesh as before.
+- **Counts.** No edge gets more samples. Changed edges:
+  - body8: 9 of 100 changed, 92,687 samples in all -> 12,102. e91 45,955 -> 5,744 and e92
+    45,954 -> 5,746; e88 to e96 (the procedural faces' other edges) 42-82 -> 20-42.
+  - body9: 10 of 103 changed, 93,310 -> 12,450. e86 45,955 -> 5,744; e87 45,954 -> 5,746;
+    e102 540 -> 200; e100 105 -> 94; e99 94 -> 81; e98 28 -> 26; e88 to e91 48-49 -> 29-31.
+  - body10: 10 of 118 changed, 93,337 -> 12,477, the same edges as body9.
+- **Cost** (instructions:u, one core, edge_probe, dev profile with debug assertions off;
+  base is slice 3):
+
+  | body | `display_plan` | `tessellate` | triangles |
+  |---|---|---|---|
+  | body8 | 46.5G -> 8.3G | 46.3G -> 8.3G | 213,876 -> 52,706 |
+  | body9 | 57.6G -> 19.5G | 57.4G -> 19.4G | 269,356 -> 107,638 |
+  | body10 | 39.2G -> 19.1G | 39.0G -> 19.0G | 269,280 -> 107,582 |
+
+  Sampling all edges with one sampler is unchanged (2.9G, 13.0G, 13.0G), with 5-6x fewer
+  segments charged.
+- Tests: `edge::tests::a_step_fine_only_near_the_ends_cuts_the_piece_there_and_holds_every_step`
+  (every part's step is within its own pieces' least step and the piece's own; 2,028 segments
+  where the least step all along gives 16,000; even steps keep one piece). Every scx-tess test
+  is unchanged.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none. solidcore
+  bugs: none. pin-shape: none.
+
+## edge-classify-cost port slice 5 as built (12-06)
+
+PF2649, continued. After slice 4, each of the two long edges still had 5,744 samples. All of
+them were in the first and last sixteenth, because a sixteenth's step is its least, and
+the grid is fine only near the edge's ends.
+
+- **`grid::steps`** cuts a piece that asks for more than sixteen segments into sixteen again,
+  and keeps the parts when their own steps ask for fewer segments in all. It repeats while
+  that holds. A part's step is the larger of its own and its piece's: both hold over it,
+  since a part's box lies in its piece's box. Each round lowers the piece's count, so it
+  ends. `cut` now ends exactly at `hi`, so the steps cover the edge to its end. `grid::step`
+  is unchanged.
+- **Why it holds.** This is slice 4's argument on each part: a segment inside a part with a
+  step at most `side / q` over that part lies in the part's `uv` box, within its side.
+- **Counts** (against slice 3; no edge gets more samples): body8 92,687 -> 878 (e91 45,955
+  -> 137, e92 45,954 -> 129); body9 93,310 -> 1,195 (e86 -> 137, e87 -> 129, e102 540 -> 169);
+  body10 93,337 -> 1,222. The other changed edges are as in slice 4.
+- **Cost** (instructions:u, display_plan; slice 3 -> 4 -> 5): body8 46.5G -> 8.3G -> 5.2G,
+  body9 57.6G -> 19.5G -> 16.7G, body10 39.2G -> 19.1G -> 16.7G. Wall time on one core:
+  3.7 s -> 0.9 s -> 0.3 s, 4.6 s -> 1.8 s -> 0.7 s, 3.3 s -> 1.7 s -> 0.7 s. Triangles:
+  213,876 -> 30,256, 269,356 -> 85,126, 269,280 -> 85,070.
+- Tests: `grid::tests::a_pcurve_is_asked_for_short_steps_only_where_its_grid_is_fine`. The
+  grid is fine in its first cell of 64. The steps run end to end, each is within the side
+  over its own interval and no shorter than `step`, and they ask for under an eighth of the
+  segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
+  pin-shape: none.
