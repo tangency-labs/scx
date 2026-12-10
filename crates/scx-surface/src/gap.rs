@@ -3314,6 +3314,18 @@ pub fn curve_curve_gap(
             upper: 0.0,
         });
     }
+    // The same curve over a range that overlaps `b_over` and runs past it at one end or
+    // both (two pieces of one cut curve whose ends were found a rounding apart, PF2558's
+    // sewn lamina, SD300): a point of the overlap is a point of `b`, and a point past `b`'s
+    // end is within the overhang's enclosure of that end, which lies on `b`; the gap is at
+    // most the larger overhang enclosure's diagonal. Where that bracket meets the aim it is
+    // the answer and nothing is searched.
+    if let Some(upper) = same_curve_overhang(a, (lo, hi), b, b_range) {
+        let bracket = Bracket { lower: 0.0, upper };
+        if aim.met(bracket) {
+            return Ok(bracket);
+        }
+    }
     // Two NURBS curves of one net shape (one knot vector and one set of weights, either way
     // round): at each parameter both points are the same convex combination of their
     // control points, so the gap is at most the farthest corresponding pair. Where that bracket already meets the aim (a
@@ -3352,6 +3364,36 @@ pub fn curve_curve_gap(
         budget,
         stop,
     ))
+}
+
+/// A certified upper bound on the one-sided gap of `a` over `[lo, hi]` from `b` over
+/// `b_range` where they are the same curve and the ranges overlap ([`curve_curve_gap`]):
+/// every point of `a` over the overlap is a point of `b`, and every point over an overhang
+/// `[lo, b_lo]` (or `[b_hi, hi]`) lies in [`Curve::enclose_over`]'s box of that overhang,
+/// which also holds `b`'s end point there, so it is within the box's diagonal (rounded up)
+/// of `b`. `None` for different curves, ranges that do not overlap, or a box that is not
+/// finite.
+fn same_curve_overhang(
+    a: &Curve,
+    (lo, hi): (f64, f64),
+    b: &Curve,
+    (b_lo, b_hi): (f64, f64),
+) -> Option<f64> {
+    if a != b || hi < b_lo || b_hi < lo {
+        return None;
+    }
+    let diagonal = |s: f64, t: f64| -> Option<f64> {
+        if s >= t {
+            return Some(0.0);
+        }
+        let e = a.enclose_over(s, t);
+        let side = |i: Ivl| Ivl::from(i.hi) - Ivl::from(i.lo);
+        let (x, y, z) = (side(e.x), side(e.y), side(e.z));
+        let r = (x * x + y * y + z * z).sqrt();
+        // The square root rounds to nearest: one step up keeps the bound.
+        r.is_finite().then(|| round_up(r.hi))
+    };
+    Some(diagonal(lo, b_lo)?.max(diagonal(b_hi, hi)?))
 }
 
 /// A certified upper bound on the one-sided gap of `a` over `[lo, hi]` from `b` over
