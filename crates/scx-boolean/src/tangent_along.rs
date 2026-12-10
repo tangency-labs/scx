@@ -43,10 +43,11 @@
 //! in the pair's accuracy, as for the general intersector).
 
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
-use scx_surface::{Plane, Surface};
+use scx_surface::Surface;
 
 /// How a net stands on the plane along its rim: the rows from the rim that lie in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,10 +103,14 @@ pub(crate) fn meets_along(
     let (Surface::Plane(plane), Surface::Nurbs(net)) = (plane, net) else {
         return Tangent::NoProof;
     };
+    let frame = plane.frame();
+    let (o, z) = (frame.origin(), *frame.z());
+    // A common point lies on the plane: `h = 0`.
+    let on_plane = |_: f64| Some(0.0);
     let mut any_shape = false;
     for axis in [ParamAxis::U, ParamAxis::V] {
         for high in [false, true] {
-            match side(plane, net, uv, axis, high, reach, contact) {
+            match side((o, z), net, uv, axis, high, reach, contact, &on_plane) {
                 Tangent::Proved { delta } => return Tangent::Proved { delta },
                 Tangent::Not => any_shape = true,
                 Tangent::NoProof => {}
@@ -120,15 +125,20 @@ pub(crate) fn meets_along(
 }
 
 /// The proof for the rim where the parameter `axis` crosses (the index across) is at its
-/// least (`high` false) or greatest.
+/// least (`high` false) or greatest, against the plane through `o` with normal `z` (any
+/// length). `beyond(s)`, given the sign `s` of the rows off the plane, bounds `s h` over
+/// every point the net could share (zero for a point on the plane; the other face's reach
+/// past the plane for [`stands_clear`]): `None` when it cannot be bounded.
+#[allow(clippy::too_many_arguments)] // the rim, the plane and the bar
 fn side(
-    plane: &Plane,
+    (o, z): (Point3, Vec3),
     net: &NurbsSurface<3>,
     uv: &Extent2d,
     axis: ParamAxis,
     high: bool,
     reach: f64,
     contact: Contact,
+    beyond: &dyn Fn(f64) -> Option<f64>,
 ) -> Tangent {
     let across = net.knot_vector(axis);
     let p = across.degree();
@@ -149,8 +159,6 @@ fn side(
         .point_count();
     let points = net.points().points();
     let weights = net.weights().map(scx_nurbs_surface::Net::points);
-    let frame = plane.frame();
-    let (o, z) = (frame.origin(), *frame.z());
     let h = |q: [f64; 3]| {
         (Ivl::from(q[0]) - Ivl::from(o.x)) * Ivl::from(z.x)
             + (Ivl::from(q[1]) - Ivl::from(o.y)) * Ivl::from(z.y)
@@ -211,7 +219,11 @@ fn side(
     // `ratio` times the polynomial one.
     let ratio = (Ivl::from(wlo) / Ivl::from(whi)).lo;
     // Tangent: `x^2 <= e / (m ratio)`; crossing: `x <= e / (m ratio)`.
-    let bound = Ivl::from(e) / (Ivl::from(m) * Ivl::from(ratio));
+    // A common point has `s h <= past` (zero on the plane): `m W <= e + past`.
+    let Some(past) = beyond(sign).filter(|p| p.is_finite() && *p >= 0.0) else {
+        return Tangent::Not;
+    };
+    let bound = (Ivl::from(e) + Ivl::from(past)) / (Ivl::from(m) * Ivl::from(ratio));
     let rho = match contact {
         Contact::Tangent => bound.sqrt().hi,
         Contact::Crossing => bound.hi,
@@ -243,7 +255,19 @@ fn side(
             d.x_interval().max(),
         ),
     };
-    let along = Ivl::new(alo.max(dlo), ahi.min(dhi));
+    // A net periodic along the rim keeps the face box as it is (PF2733): it may run past the
+    // cut, and `partials_over` takes it to its own copy, or refuses it (NoProof below) where
+    // it crosses the cut. Clamped, the wrapped part was never enclosed and `delta` bounded
+    // only the rest. With no period the net ends at its domain, and the box is clamped to it.
+    let along_axis = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    let along = if net.period(along_axis).is_some() {
+        Ivl::new(alo, ahi)
+    } else {
+        Ivl::new(alo.max(dlo), ahi.min(dhi))
+    };
     if along.lo.is_nan() || along.hi.is_nan() || along.lo > along.hi {
         return Tangent::Not;
     }
@@ -268,6 +292,128 @@ fn side(
     } else {
         Tangent::Not
     }
+}
+
+/// The bound `delta` in space on a common point's distance from a rim of `net` (a NURBS
+/// face's surface, its box `uv`), where `net` and `other` (the other face's surface over its
+/// box `other_uv`) are proved to meet only along that rim, to within a quarter of `reach`
+/// (PF2714); `None` where no rim gives the proof: the net stands on the plane of one of its rim rows (crossing it, or
+/// tangent to it, as [`meets_along`] proves for a plane face), and `other` lies on the far
+/// side of that plane over its whole box, within `past` of it. A common point then has
+/// `s h <= past`, and the proof of the module docs bounds it as before with `e + past` for
+/// `e`. The plane is the rim row's own (its Newell normal, through its first point): any
+/// plane would do, the proof checks it. A loft standing on a cylinder's end rim, whose
+/// wall leaves the rim upward (square or tangent to the cylinder), meets the cylinder only
+/// along the rim, which stage 2's edge-face tests answer.
+pub(crate) fn stands_clear(
+    net: &Surface,
+    uv: &Extent2d,
+    other: &Surface,
+    other_uv: Extent2d,
+    reach: f64,
+) -> Option<f64> {
+    let Surface::Nurbs(n) = net else {
+        return None;
+    };
+    // perf: one certified box per knot piece of the other face, read once and only after a
+    // rim passed `side`'s sign test, for a pair the general intersector would otherwise
+    // trace (PF2714).
+    let boxes: std::cell::OnceCell<Option<Vec<Extent3d>>> = std::cell::OnceCell::new();
+    let d = n.domain();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        for high in [false, true] {
+            // The face reaches the rim: its boundary runs along it, so the rim is its edge
+            // there and stage 2 answers it (no stated edge here, unlike `meets_along`).
+            let (box_lo, box_hi, dom) = match axis {
+                ParamAxis::U => (uv.x_min(), uv.x_max(), d.x_interval()),
+                ParamAxis::V => (uv.y_min(), uv.y_max(), d.y_interval()),
+            };
+            let reaches = if high {
+                box_hi >= dom.max()
+            } else {
+                box_lo <= dom.min()
+            };
+            if !reaches {
+                continue;
+            }
+            let Some((o, z)) = rim_plane(n, axis, high) else {
+                continue;
+            };
+            let beyond = |s: f64| {
+                let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
+                past(b.as_deref()?, o, z, s)
+            };
+            for contact in [Contact::Crossing, Contact::Tangent] {
+                if let Tangent::Proved { delta } =
+                    side((o, z), n, uv, axis, high, reach, contact, &beyond)
+                {
+                    return Some(delta);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The plane of the net's rim row where `axis` (the index across) is at its least (`high`
+/// false) or greatest: through its first point, normal the row's Newell normal (the
+/// polygon closed back to its first point). `None` for a row with no area (a pole, a
+/// straight row).
+fn rim_plane(net: &NurbsSurface<3>, axis: ParamAxis, high: bool) -> Option<(Point3, Vec3)> {
+    let nu = net.knot_vector(ParamAxis::U).point_count();
+    let nv = net.knot_vector(ParamAxis::V).point_count();
+    let points = net.points().points();
+    let row: Vec<Vec3> = match axis {
+        ParamAxis::U => {
+            let i = if high { nu.checked_sub(1)? } else { 0 };
+            (0..nv)
+                .map(|j| points.get(i * nv + j).copied())
+                .collect::<Option<Vec<_>>>()?
+        }
+        ParamAxis::V => {
+            let j = if high { nv.checked_sub(1)? } else { 0 };
+            (0..nu)
+                .map(|i| points.get(i * nv + j).copied())
+                .collect::<Option<Vec<_>>>()?
+        }
+    }
+    .into_iter()
+    .map(|[x, y, z]| Vec3::new(x, y, z))
+    .collect();
+    let first = *row.first()?;
+    let normal = row
+        .iter()
+        .zip(row.iter().cycle().skip(1))
+        .fold(Vec3::ZERO, |n, (a, b)| n + (*a - first).cross(*b - first));
+    // A row whose polygon has no area has no plane of its own; a nearly flat one's rounding
+    // is held by `side`, which divides by the normal's enclosed length.
+    let len = normal.length();
+    (len > 0.0 && len.is_finite()).then(|| (Point3::new(first.x, first.y, first.z), normal))
+}
+
+/// The most `s h` over the corners of `boxes` (a box's points are within its corners'
+/// range of the linear `h`), at least zero: how far past the plane through `o` with normal
+/// `z` (any length) on the side `s` the other face reaches. `None` when not finite.
+fn past(boxes: &[Extent3d], o: Point3, z: Vec3, s: f64) -> Option<f64> {
+    let len = (Ivl::from(z.x) * Ivl::from(z.x)
+        + Ivl::from(z.y) * Ivl::from(z.y)
+        + Ivl::from(z.z) * Ivl::from(z.z))
+    .sqrt();
+    let mut most = 0.0_f64;
+    for b in boxes {
+        for q in b.corners() {
+            let h = ((Ivl::from(q.x) - Ivl::from(o.x)) * Ivl::from(z.x)
+                + (Ivl::from(q.y) - Ivl::from(o.y)) * Ivl::from(z.y)
+                + (Ivl::from(q.z) - Ivl::from(o.z)) * Ivl::from(z.z))
+                / len;
+            let v = if s > 0.0 { h.hi } else { -h.lo };
+            if !v.is_finite() {
+                return None;
+            }
+            most = most.max(v);
+        }
+    }
+    Some(most)
 }
 
 /// The end span across at the rim (its parameter range), when it is a Bézier piece: its
@@ -295,9 +441,9 @@ fn end_span(k: &[f64], p: usize, high: bool) -> Option<(f64, f64)> {
 mod tests {
     use super::*;
     use scx_num::frame::Frame;
-    use scx_num::vector3d::Point3;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+    use scx_surface::Plane;
 
     /// The plane `z = h`.
     fn plane(h: f64) -> Surface {
@@ -488,5 +634,183 @@ mod tests {
             tangent_along(&plane(0.0), &net(1, |j| j as f64, None), &whole(), REACH),
             Tangent::NoProof
         );
+    }
+
+    /// A net of degree 2 along `u` (x = 0, 5, 10, its middle column bowed to y - 2, so each
+    /// row across is a plane curve with area) and of degree `p` across `v`, row `j` at
+    /// `y = j`, `z = height(j)`: its rim row `v = 0` lies in the plane `z = height(0)`.
+    fn bowed(p: usize, height: impl Fn(usize) -> f64) -> Surface {
+        let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut k = vec![0.0; p + 1];
+        k.extend(vec![1.0; p + 1]);
+        let across = KnotVector::new(p, k).unwrap();
+        let points: Vec<[f64; 3]> = [(0.0, 0.0), (5.0, -2.0), (10.0, 0.0)]
+            .iter()
+            .flat_map(|&(x, bow)| (0..=p).map(move |j| (x, bow, j)))
+            .map(|(x, bow, j)| [x, j as f64 + bow, height(j)])
+            .collect();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(along, across, Net::new(3, p + 1, points).unwrap(), None).unwrap(),
+        ))
+    }
+
+    /// The plane through `o` with normal `z` (any direction not along x, for its frame).
+    fn plane_at(o: [f64; 3], z: [f64; 3]) -> Surface {
+        let x = if z[0].abs() > 0.5 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(o[0], o[1], o[2]),
+                Vec3::new(z[0], z[1], z[2]),
+                Vec3::new(x[0], x[1], x[2]),
+            )
+            .unwrap(),
+        ))
+    }
+
+    /// A plane face's box: 20 x 20 about its origin.
+    fn square() -> Extent2d {
+        Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap()
+    }
+
+    /// The wall rising off its rim plane `z = 0`.
+    fn rising() -> Surface {
+        bowed(2, |j| j as f64)
+    }
+
+    #[test]
+    fn a_net_standing_on_its_rim_plane_over_a_face_below_meets_it_only_there() {
+        // Crossing the rim plane, the other face a plane below it.
+        let below = plane_at([5.0, 0.0, -1.0], [0.0, 0.0, 1.0]);
+        let d = stands_clear(&rising(), &whole(), &below, square(), REACH);
+        assert!(d.is_some_and(|d| d < 1e-12), "{d:?}");
+        // Tangent to it (rows 0 and 1 in it), the other face touching it from below.
+        let tangent = bowed(3, |j| if j < 2 { 0.0 } else { j as f64 });
+        let touching = plane_at([5.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(stands_clear(&tangent, &whole(), &touching, square(), REACH).is_some());
+        // A face of the net stopping short of the rim: its boundary is not the rim.
+        let short = Extent2d::from_bounds(0.0, 0.1, 1.0, 1.0).unwrap();
+        assert_eq!(
+            stands_clear(&rising(), &short, &below, square(), REACH),
+            None
+        );
+        // Not a NURBS net: no proof.
+        assert!(stands_clear(&below, &square(), &rising(), whole(), REACH).is_none());
+    }
+
+    #[test]
+    fn a_box_straddling_the_rim_plane_is_no_proof() {
+        // The upright plane x = 5 reaches 10 past z = 0 (and past the planes x = 0, x = 10
+        // of the net's other rims), so no rim bounds the common points.
+        let upright = plane_at([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert_eq!(
+            stands_clear(&rising(), &whole(), &upright, square(), REACH),
+            None
+        );
+        // A plane below but tilted, its box crossing z = 0.
+        let tilted = plane_at([5.0, 0.0, -1.0], [0.0, 0.5, 1.0]);
+        assert_eq!(
+            stands_clear(&rising(), &whole(), &tilted, square(), REACH),
+            None
+        );
+    }
+
+    #[test]
+    fn a_net_leaving_its_rim_plane_on_both_sides_is_no_proof() {
+        // Row 1 dips below the rim plane, row 2 rises above it.
+        let dipping = bowed(2, |j| [0.0, -1.0, 2.0][j]);
+        let below = plane_at([5.0, 0.0, -5.0], [0.0, 0.0, 1.0]);
+        assert_eq!(
+            stands_clear(&dipping, &whole(), &below, square(), REACH),
+            None
+        );
+        // Falling from its rim to the far rim z = -2, through the other face at z = -1.5:
+        // on the far side of neither rim's plane.
+        let down = bowed(2, |j| -(j as f64));
+        let between = plane_at([5.0, 0.0, -1.5], [0.0, 0.0, 1.0]);
+        assert_eq!(
+            stands_clear(&down, &whole(), &between, square(), REACH),
+            None
+        );
+    }
+
+    #[test]
+    fn the_strip_past_a_quarter_of_the_reach_is_no_proof() {
+        // The other face reaches 1e-7 past the rim plane, so a common point may lie a strip
+        // off the rim: proved only where that strip is within a quarter of the reach.
+        let past = plane_at([5.0, 0.0, 1e-7], [0.0, 0.0, 1.0]);
+        let d = stands_clear(&rising(), &whole(), &past, square(), 1.0).unwrap();
+        assert!(d > 1e-8 && d < 1e-6, "{d}");
+        let bar = 4.0 * d;
+        assert!(stands_clear(&rising(), &whole(), &past, square(), bar * (1.0 + 1e-9)).is_some());
+        assert_eq!(
+            stands_clear(&rising(), &whole(), &past, square(), bar * (1.0 - 1e-9)),
+            None
+        );
+    }
+
+    /// sa-review-1's ring (PF2733): a closed square wall of degree 1 along `u` (period 1,
+    /// corners at u = 0, 0.25, 0.5, 0.75) and degree 2 across `v`, rows at z = 0, 1, 2; the
+    /// column at `lean` leans out 1000 in x per row.
+    fn ring(lean: usize) -> Surface {
+        let corners = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (0.0, 0.0),
+        ];
+        let along = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points: Vec<[f64; 3]> = corners
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &(x, y))| (0..3_u8).map(move |j| (i, x, y, j)))
+            .map(|(i, x, y, j)| {
+                let out = if i % 4 == lean {
+                    1000.0 * f64::from(j)
+                } else {
+                    0.0
+                };
+                [x + out, y, f64::from(j)]
+            })
+            .collect();
+        let n = NurbsSurface::new(along, across, Net::new(5, 3, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(n))
+    }
+
+    #[test]
+    fn a_face_box_past_a_periodic_nets_cut_is_enclosed_whole() {
+        // The other face 1e-6 above the rim plane z = 0: the true crossing runs 1.4e-3 off
+        // the rim at the leaning column. The face boxes reach it only past the cut.
+        let above = plane_at([0.0, 0.0, 1e-6], [0.0, 0.0, 1.0]);
+        let big = Extent2d::from_bounds(-1e4, -1e4, 1e4, 1e4).unwrap();
+        let reach = 2e-5;
+        let past_cut = Extent2d::from_bounds(0.5, 0.0, 1.3, 1.0).unwrap();
+        assert_eq!(stands_clear(&ring(1), &past_cut, &above, big, reach), None);
+        let before_cut = Extent2d::from_bounds(-0.3, 0.0, 0.2, 1.0).unwrap();
+        assert_eq!(
+            stands_clear(&ring(3), &before_cut, &above, big, reach),
+            None
+        );
+        // The control: the lean inside the domain's box was always seen.
+        let inside = Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap();
+        assert_eq!(stands_clear(&ring(1), &inside, &above, big, reach), None);
+        // The AR-24/SD7 path reads the same strip: a plane 1e-6 off the rim is no proof
+        // past the cut either.
+        let crossing =
+            |uv: &Extent2d, lean| meets_along(&above, &ring(lean), uv, reach, Contact::Crossing);
+        assert!(!matches!(crossing(&past_cut, 1), Tangent::Proved { .. }));
+        assert!(!matches!(crossing(&before_cut, 3), Tangent::Proved { .. }));
+        // A box wholly on the next copy, away from the lean (at u = 0.5), is read on its own
+        // copy and proved: no blanket refusal of a box off the domain.
+        let next_copy = Extent2d::from_bounds(1.05, 0.0, 1.2, 1.0).unwrap();
+        assert!(stands_clear(&ring(2), &next_copy, &above, big, reach).is_some());
     }
 }
