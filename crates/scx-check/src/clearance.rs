@@ -24,7 +24,9 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, Edge, EdgeShape, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::invert::Inversion;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Bracket, GapError, Short, curve_curve_gap, point_curve_gap};
@@ -200,31 +202,7 @@ fn twins(
         allowance: allowed,
         width: NEAR * allowed,
     };
-    let read = |r: Result<Bracket, GapError>| -> Result<Result<Bracket, Twins>, CheckError> {
-        match r {
-            Ok(g) => match g.exceeds(allowed) {
-                Some(true) => Ok(Err(Twins::Apart)),
-                Some(false) => Ok(Ok(g)),
-                None => Ok(Err(Twins::Open(g, Why::AtAllowance))),
-            },
-            Err(GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            }) => Err(CheckError::Cancelled),
-            Err(GapError::Undecided { reached, why }) => Ok(Err(match reached.exceeds(allowed) {
-                Some(true) => Twins::Apart,
-                _ => Twins::Open(
-                    reached,
-                    match why {
-                        Short::Exhausted(_) => Why::Exhausted,
-                        _ => Why::Precision,
-                    },
-                ),
-            })),
-            Err(_) => Ok(Err(Bracket::new(0.0, f64::INFINITY)
-                .map_or(Twins::Apart, |w| Twins::Open(w, Why::Enclosure)))),
-        }
-    };
+    let read = |r| read_gap(r, allowed);
     // The middles first: the cheap way two edges of one pair part.
     for (c, i, other, j) in [(ca, ia, cb, ib), (cb, ib, ca, ia)] {
         let mid = c.point(i.mid());
@@ -245,6 +223,251 @@ fn twins(
         }
     }
     Ok(most.map_or(Twins::Apart, Twins::Within))
+}
+
+/// A one-sided distance read against `allowed`: the bracket when proved within it, else the
+/// pair's answer, apart when proved past it ([`twins`], [`along`]).
+fn read_gap(
+    r: Result<Bracket, GapError>,
+    allowed: f64,
+) -> Result<Result<Bracket, Twins>, CheckError> {
+    match r {
+        Ok(g) => match g.exceeds(allowed) {
+            Some(true) => Ok(Err(Twins::Apart)),
+            Some(false) => Ok(Ok(g)),
+            None => Ok(Err(Twins::Open(g, Why::AtAllowance))),
+        },
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(CheckError::Cancelled),
+        Err(GapError::Undecided { reached, why }) => Ok(Err(match reached.exceeds(allowed) {
+            Some(true) => Twins::Apart,
+            _ => Twins::Open(
+                reached,
+                match why {
+                    Short::Exhausted(_) => Why::Exhausted,
+                    _ => Why::Precision,
+                },
+            ),
+        })),
+        Err(_) => Ok(Err(Bracket::new(0.0, f64::INFINITY)
+            .map_or(Twins::Apart, |w| Twins::Open(w, Why::Enclosure)))),
+    }
+}
+
+/// Every edge of `body` that lies within coincidence of a chain of two other edges joined at
+/// a vertex, from the edge's one vertex to its other (row `PF2767`): each point of the edge
+/// within the allowance of the chain and each point of the chain within it of the edge, the
+/// allowance the edge's reach plus the narrower of the chain's two. They are one edge held
+/// twice, its second copy split at the joint: PF2763's open lens, an edge of the head's rim
+/// along the shank's rim split by the shank's seam end, which [`edges`] (one edge against
+/// one) cannot see. Only an open edge is paired, and a chain's two edges are open and
+/// distinct. The joint must be proved further than the allowance (past the `AtAllowance`
+/// width, [`NEAR`]) from both of the edge's vertices: a copy split away from its ends. A chain one of whose edges is shorter than
+/// that is the edge and a face narrowing to a vertex (a sliver's short end, a thin
+/// triangle), which the vertex and degenerate edge findings read; it is not asked.
+///
+/// **Method.** The open edges with a curve, grouped by their sorted vertex pair and listed
+/// at each of their two vertices. For each vertex `v` and each two of its edges whose far
+/// ends `p` and `q` differ, the edges of `p` and `q` are each asked against that chain: a
+/// body with no three vertices so joined pays one walk over each vertex's edge pairs. Each
+/// candidate is cleared cheaply first: the joint and the middle of each chain edge against
+/// the edge (`scx_surface::point_curve_gap`), each a point of the chain, so one past the
+/// allowance proves the two apart. Then the certified one-sided Hausdorff distances
+/// (`scx_surface::curve_curve_gap`): each chain edge against the whole edge, and the edge,
+/// cut at the foot of the joint, each part against the chain edge from its end. The cut
+/// only decides which part is asked against which chain edge: each point of the edge is
+/// within the larger bound of the chain, whatever the cut, so the proof does not rest on the
+/// foot (nor its rounding). The finding needs all four within the allowance. A search that
+/// straddles the allowance or ends first, or a joint whose foot falls outside the edge, is
+/// undecided. One budget unit per candidate plus the searches' own points; once the budget
+/// runs out the candidates left are undecided ([`Why::Exhausted`]).
+pub(crate) fn chains(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+    let res = body.resolution();
+    let mut by_pair: BTreeMap<[VertexId; 2], Vec<Edge<'_>>> = BTreeMap::new();
+    let mut star: BTreeMap<VertexId, Vec<(VertexId, Edge<'_>)>> = BTreeMap::new();
+    for e in body.edges() {
+        let [p, q] = e.ends();
+        if p == q || !matches!(e.shape(), EdgeShape::Curve { .. }) {
+            continue;
+        }
+        by_pair.entry([p.min(q), p.max(q)]).or_default().push(e);
+        star.entry(p).or_default().push((q, e));
+        star.entry(q).or_default().push((p, e));
+    }
+    let mut out = Found::default();
+    for (&v, around) in &star {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let Some(joint) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            continue;
+        };
+        for (i, &(p, x)) in around.iter().enumerate() {
+            for &(q, y) in around.iter().skip(i + 1) {
+                if p == q {
+                    continue;
+                }
+                let Some(group) = by_pair.get(&[p.min(q), p.max(q)]) else {
+                    continue;
+                };
+                for &e in group {
+                    // The chain from the edge's start: `x` runs from `p`.
+                    let chain = if e.ends()[0] == p { [x, y] } else { [y, x] };
+                    let allowed = reach(e.accuracy(), res)
+                        + reach(x.accuracy(), res).min(reach(y.accuracy(), res));
+                    // A copy split away from its ends: the joint proved further than the
+                    // allowance, past its `AtAllowance` width, from both of the edge's
+                    // vertices. A chain one of whose edges closes within that is the edge
+                    // and a face narrowing to a vertex there (a sliver's or a wedge's short
+                    // end), which the vertex and degenerate edge findings read; not asked.
+                    let apart = |w: VertexId| {
+                        body.vertex(w)
+                            .and_then(|w| distance(joint, w.point()))
+                            .and_then(|d| d.exceeds(allowed * (1.0 + NEAR)))
+                            == Some(true)
+                    };
+                    if !(apart(p) && apart(q)) {
+                        continue;
+                    }
+                    let mm = Length::from_mm(allowed);
+                    let ids = chain.map(Edge::id);
+                    let undecided = |gap, why| Undecided::EdgeAlongChain {
+                        edge: e.id(),
+                        chain: ids,
+                        gap,
+                        allowed: mm,
+                        why,
+                    };
+                    if budget.remaining() < 1 || budget.charge(1).is_err() {
+                        if let Some(gap) = Bracket::new(0.0, f64::INFINITY) {
+                            out.undecided.push(undecided(gap, Why::Exhausted));
+                        }
+                        continue;
+                    }
+                    match along(e, chain, joint, allowed, budget, stop)? {
+                        Twins::Apart => {}
+                        Twins::Within(gap) => out.list.push(Finding::EdgeAlongChain {
+                            edge: e.id(),
+                            chain: ids,
+                            gap,
+                            allowed: mm,
+                        }),
+                        Twins::Open(gap, why) => out.undecided.push(undecided(gap, why)),
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether edge `e` and the chain `[first, last]` joined at `joint` (from `e`'s start) lie
+/// within `allowed` of each other along their whole lengths (see [`chains`]).
+fn along(
+    e: Edge<'_>,
+    [first, last]: [Edge<'_>; 2],
+    joint: Point3,
+    allowed: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Twins, CheckError> {
+    let (
+        EdgeShape::Curve {
+            curve: ce,
+            interval: ie,
+        },
+        EdgeShape::Curve {
+            curve: c1,
+            interval: i1,
+        },
+        EdgeShape::Curve {
+            curve: c2,
+            interval: i2,
+        },
+    ) = (e.shape(), first.shape(), last.shape())
+    else {
+        return Ok(Twins::Apart);
+    };
+    let aim = Aim::Decide {
+        allowance: allowed,
+        width: NEAR * allowed,
+    };
+    // perf: a mesh's every triangle is three candidates; a straight edge parts from its
+    // triangle's third vertex at a bound in closed form, before the search below (tri sheet
+    // of 10920 edges: the chains cost +15.4% of its full check without it).
+    if let scx_curve::Curve::Line(l) = ce
+        && line_below(joint, l) > allowed
+    {
+        return Ok(Twins::Apart);
+    }
+    // The joint and the chain's middles first, each a point of the chain: the cheap way an
+    // edge and a chain of the same two ends part (two sides of a triangle).
+    let mids = [joint, c1.point(i1.mid()), c2.point(i2.mid())];
+    for at in mids {
+        if let Err(t) = read_gap(point_curve_gap(at, ce, ie, aim, budget, stop), allowed)? {
+            return Ok(t);
+        }
+    }
+    let open =
+        |why| Ok(Bracket::new(0.0, f64::INFINITY).map_or(Twins::Apart, |w| Twins::Open(w, why)));
+    let Ok(Inversion::Inside(foot)) = ce.invert(joint, Some(ie)) else {
+        return open(Why::Enclosure);
+    };
+    let (Some(head), Some(tail)) = (
+        Extent1d::new(ie.min(), foot.at),
+        Extent1d::new(foot.at, ie.max()),
+    ) else {
+        return open(Why::Enclosure);
+    };
+    let mut most: Option<Bracket> = None;
+    for (a, ia, b, ib) in [
+        (c1, i1, ce, ie),
+        (c2, i2, ce, ie),
+        (ce, &head, c1, i1),
+        (ce, &tail, c2, i2),
+    ] {
+        match read_gap(curve_curve_gap(a, ia, b, ib, aim, budget, stop), allowed)? {
+            Ok(g) => {
+                most = Some(match most {
+                    Some(m) if m.upper() >= g.upper() => m,
+                    _ => g,
+                });
+            }
+            Err(t) => return Ok(t),
+        }
+    }
+    Ok(most.map_or(Twins::Apart, Twins::Within))
+}
+/// A certified lower bound on the distance from `p` to the whole of line `l` (so to any
+/// part of it): `|(p - o) x d| / |d|` in intervals from the stored origin and direction.
+fn line_below(p: Point3, l: &scx_curve::Line) -> f64 {
+    let (o, d) = (l.origin(), l.direction());
+    let w = [
+        Ivl::from(p.x) - Ivl::from(o.x),
+        Ivl::from(p.y) - Ivl::from(o.y),
+        Ivl::from(p.z) - Ivl::from(o.z),
+    ];
+    let d = [Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z)];
+    let [w0, w1, w2] = w;
+    let [d0, d1, d2] = d;
+    let c = [w1 * d2 - w2 * d1, w2 * d0 - w0 * d2, w0 * d1 - w1 * d0];
+    // The square of `x` from below: its smallest magnitude squared, rounded out.
+    let sq = |x: Ivl| {
+        let low = if x.lo <= 0.0 && x.hi >= 0.0 {
+            0.0
+        } else {
+            x.lo.abs().min(x.hi.abs())
+        };
+        Ivl::from(low) * Ivl::from(low)
+    };
+    let num = sq(c[0]) + sq(c[1]) + sq(c[2]);
+    let den = d0 * d0 + d1 * d1 + d2 * d2;
+    let q = num / den;
+    if q.lo.is_finite() {
+        q.sqrt().lo.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// Points binned in cubes of side twice a reach, by index.
