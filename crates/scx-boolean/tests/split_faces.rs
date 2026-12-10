@@ -691,6 +691,89 @@ fn tools_sharing_part_of_a_stretch_share_one_edge() {
     }
 }
 
+/// PF2809: tools stacked more than two deep on one stretch. The plane x = 5 crosses the top
+/// from y = 0 to 10; three strips in it cut y in [2, 8], [4, 9] and [2, 4] (the last inside
+/// the first from their shared end, its middle off the first's). Every stretch any of them
+/// share is one edge naming each tool on it: [0, 2] the plane's, [2, 4] the plane's, the
+/// first's and the third's, [4, 8] the plane's, the first's and the second's, [8, 9] the
+/// plane's and the second's, [9, 10] the plane's. In every order of the tools.
+#[test]
+fn tools_stacked_on_one_stretch_share_one_edge_each() {
+    let strip = |y0: f64, y1: f64| {
+        [
+            [5.0, y0, -1.0],
+            [5.0, y1, -1.0],
+            [5.0, y1, 11.0],
+            [5.0, y0, 11.0],
+        ]
+    };
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let top = face_at(&body, 2, 10.0);
+    let x5 = plane([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let sheets: Vec<(Brep, Vec<FaceId>)> = [(2.0, 8.0), (4.0, 9.0), (2.0, 4.0)]
+        .iter()
+        .map(|&(a, b)| sheet(&[(&strip(a, b), [1.0, 0.0, 0.0])], doc))
+        .collect();
+    // By name: 0 the plane, 1..3 the strips; each span with the names on it.
+    let spans: [([f64; 2], &[usize]); 5] = [
+        ([0.0, 2.0], &[0]),
+        ([2.0, 4.0], &[0, 1, 3]),
+        ([4.0, 8.0], &[0, 1, 2]),
+        ([8.0, 9.0], &[0, 2]),
+        ([9.0, 10.0], &[0]),
+    ];
+    let named = |n: usize| -> Tool<'_> {
+        if n == 0 {
+            Tool::Surface(&x5)
+        } else {
+            let (b, f) = &sheets[n - 1];
+            Tool::Sheet {
+                sheet: b,
+                facing: f[0],
+            }
+        }
+    };
+    for order in [
+        [0, 1, 2, 3],
+        [3, 2, 1, 0],
+        [1, 3, 0, 2],
+        [2, 0, 3, 1],
+        [1, 2, 3, 0],
+    ] {
+        let tools: Vec<Tool<'_>> = order.iter().map(|&n| named(n)).collect();
+        let done = cut(&body, &[top], &tools).unwrap();
+        covers(&body, &[top], &done);
+        same(&piece_areas(&done, top), &[50.0, 50.0]);
+        let mut cuts: Vec<(f64, f64, Vec<u32>)> = made(&done)
+            .into_iter()
+            .filter(|&(e, _)| (mid_of(&done, e).z - 10.0).abs() < 1e-9)
+            .map(|(e, mut t)| {
+                t.sort_unstable();
+                let edge = done.body.edge(e).unwrap();
+                let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                    panic!("a cut is a curve");
+                };
+                let (p, q) = (curve.point(interval.min()).y, curve.point(interval.max()).y);
+                (p.min(q), p.max(q), t)
+            })
+            .collect();
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(cuts.len(), spans.len(), "{order:?}: {cuts:?}");
+        for (c, (s, names)) in cuts.iter().zip(&spans) {
+            close(c.0, s[0]);
+            close(c.1, s[1]);
+            // Tool `order[k]` is operand k + 1.
+            let mut by: Vec<u32> = names
+                .iter()
+                .map(|n| u32::try_from(order.iter().position(|o| o == n).unwrap() + 1).unwrap())
+                .collect();
+            by.sort_unstable();
+            assert_eq!(c.2, by, "{order:?}: {cuts:?}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // One pass against one tool at a time.
 

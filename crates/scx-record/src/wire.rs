@@ -54,7 +54,11 @@ use crate::tag::{SlotKind, Tag};
 ///   past its own curve, then one of the four blend faces above, whose blend's spine is the
 ///   own curve. Earlier versions wrote none (a joined spine was one NURBS curve), so their
 ///   layout is the same, and their blends read back with that curve as their spine.
-pub const FORMAT_VERSION: u16 = 14;
+/// - 15: adds the features a body's operations left out as thinner than the resolution
+///   (`Brep::removed`, row PF2820): after the vertex table, a list of each one's way out
+///   (`removal`), area and volume bound. The first version whose body layout differs: an
+///   earlier body has no list and reads with none (it left nothing out that it recorded).
+pub const FORMAT_VERSION: u16 = 15;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

@@ -470,8 +470,14 @@ fn a_lofted_tubes_rounded_corners_are_not_over_meshed() {
         .unwrap()
         .with_angle(scx_tess::DISPLAY_ANGLE)
         .unwrap();
-    let (plan, _) =
-        scx_tess::display_plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let (plan, _) = scx_tess::display_plan(
+        &body,
+        &spec,
+        scx_num::cert::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
     let mesh = plan.mesh();
     let most = 2.0 * scx_num::fmath::sin(0.5 * scx_tess::DISPLAY_ANGLE);
