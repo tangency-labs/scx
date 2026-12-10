@@ -178,6 +178,9 @@ pub(super) struct Floor {
     ends: [FloorEnd; 2],
     sag: f64,
     d2: f64,
+    /// The net piece the floor was proved in ([`piece`] sets it): every exact zero its band
+    /// holds lies in it ([`slivers_met`]).
+    piece: Option<Extent2d>,
 }
 
 /// The field bounds a valley piece is proved against: the piece's, and each square's own
@@ -398,6 +401,9 @@ pub(super) fn piece(
                 });
             }
         }
+    }
+    for f in &mut floors {
+        f.piece = Some(*uv);
     }
     // A piece with no floor of its own and none beside it is left to its trace.
     Ok((!floors.is_empty() || shoulders).then_some(Valleys { floors, crossings }))
@@ -680,6 +686,7 @@ fn rim_strip(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<
         ends: [end(along[0]), end(along[1])],
         sag,
         d2: m.d2,
+        piece: None,
     })
 }
 
@@ -835,6 +842,7 @@ fn rim_rise(uv: &Extent2d, q: &Sq, coincident: f64, exact: f64, m: &Margins<'_>)
             ends: [end(along[0]), end(along[1])],
             sag,
             d2: m.d2,
+            piece: None,
         });
     }
     None
@@ -1102,6 +1110,7 @@ fn test(
                 ends: [end(first), end(last)],
                 sag,
                 d2: m.d2,
+                piece: None,
             }));
         }
         n *= 2;
@@ -1638,6 +1647,7 @@ fn contact(
                     ends: [end(first), end(last)],
                     sag,
                     d2: m.d2,
+                    piece: None,
                 })));
             }
             n *= 2;
@@ -1711,12 +1721,13 @@ fn corner_floor(
         ends: [end(first), end(last)],
         sag,
         d2: m.d2,
+        piece: None,
     }))
 }
 
 /// Whether two coordinates name one grid line (a piece's bound is shared bit for bit; a
 /// rounding's slack besides).
-fn same_line(a: f64, b: f64) -> bool {
+pub(super) fn same_line(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-12 * (1.0 + a.abs() + b.abs())
 }
 
@@ -2034,6 +2045,81 @@ impl FloorEnd {
     }
 }
 
+/// Whether every floor is a sliver ([`Floor::sliver`]) whose band lies whole within `tol`
+/// in space of a point a traced chain passes (row PF2606): a piece a rounding wide between
+/// a knot and the net side's bound, whose contact lies on the knot where the chains of the
+/// pieces beside it end (a plane touching a torus face's rim circle at a corner of its
+/// cells). Then any exact zero the floor answers is that chain's point within the
+/// tolerance, so the floors add nothing; [`chains`] refuses them only when nothing does.
+///
+/// The proof, for each floor: what it answers lies in its piece and, along its ends' line,
+/// within the certified enclosure of where the exact floor meets it (both ends'
+/// [`FloorEnd::enclosure`]) or the hull of its vertices (its chords, the floor as answered;
+/// the crossings inside its band are that contact, the module docs' proof); with `q` the
+/// chain's vertex
+/// its end meets (within the slacks) and `B` the uv box holding that region and `q`'s
+/// slack box, every point of `B` lies within `|S_u| w_u + |S_v| w_v` of `S(q)` in space
+/// (the mean value theorem along the two legs of a uv path inside `B`, the partials'
+/// certified bounds over `B`). A floor with no known reach, no piece, or a bound past
+/// `tol` is not met.
+pub(super) fn slivers_met(ns: &Surface, floors: &[Floor], traced: &[Chain], tol: f64) -> bool {
+    let met = |f: &Floor| -> Option<bool> {
+        if !f.sliver() {
+            return Some(false);
+        }
+        let [a, b] = &f.ends;
+        let along = a.enclosure()?.union(b.enclosure()?);
+        let piece = f.piece?;
+        // The line is `x = fixed` (axis 0) or `y = fixed`: across it, the whole piece.
+        let ends = if a.axis == 0 {
+            Extent2d::from_bounds(piece.x_min(), along.y_min(), piece.x_max(), along.y_max())
+        } else {
+            Extent2d::from_bounds(along.x_min(), piece.y_min(), along.x_max(), piece.y_max())
+        }?;
+        // And the floor's own vertices, its chords' ends.
+        let region = f.verts.iter().try_fold(ends, |r, &(v, _)| {
+            Extent2d::from_bounds(v.x, v.y, v.x, v.y).map(|e| r.union(e))
+        })?;
+        let p = a.point();
+        let mut q = traced
+            .iter()
+            .flat_map(|c| &c.verts)
+            .filter(|&&(q, s)| (p.x - q.x).abs() + (p.y - q.y).abs() <= a.slack + s);
+        Some(q.any(|&(q, s)| {
+            let lo = Point2::new(
+                (Ivl::from(q.x) - Ivl::from(s)).lo,
+                (Ivl::from(q.y) - Ivl::from(s)).lo,
+            );
+            let hi = Point2::new(
+                (Ivl::from(q.x) + Ivl::from(s)).hi,
+                (Ivl::from(q.y) + Ivl::from(s)).hi,
+            );
+            let Some(bx) = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).map(|e| e.union(region))
+            else {
+                return false;
+            };
+            let Some(jet) = ns.jet1_over(bx) else {
+                return false;
+            };
+            let wu = Ivl::from(bx.x_max()) - Ivl::from(bx.x_min());
+            let wv = Ivl::from(bx.y_max()) - Ivl::from(bx.y_min());
+            (jet.su.norm() * Ivl::from(wu.hi) + jet.sv.norm() * Ivl::from(wv.hi)).hi <= tol
+        }))
+    };
+    !floors.is_empty() && floors.iter().all(|f| met(f) == Some(true))
+}
+
+impl FloorEnd {
+    /// Its point in the net side's uv.
+    fn point(&self) -> Point2 {
+        if self.axis == 0 {
+            Point2::new(self.fixed, self.along)
+        } else {
+            Point2::new(self.along, self.fixed)
+        }
+    }
+}
+
 impl Floor {
     /// Both ends on one grid line at one point: no width ([`chains`]).
     fn sliver(&self) -> bool {
@@ -2053,10 +2139,13 @@ impl Floor {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Floor, FloorEnd, chains};
-    use crate::general::zeros::Open;
+    use super::{Floor, FloorEnd, chains, slivers_met};
+    use crate::general::zeros::{Chain, Open};
     use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
     use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Plane, Surface};
 
     fn floor(u: [f64; 2]) -> Floor {
         let end = |fixed| FloorEnd {
@@ -2072,6 +2161,7 @@ mod tests {
             ends: u.map(end),
             sag: 0.0,
             d2: 0.0,
+            piece: None,
         }
     }
 
@@ -2161,5 +2251,74 @@ mod tests {
     fn a_loose_end_inside_the_side_is_refused() {
         let ne = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
         assert!(chains(&ne, &[floor([0.248_046_875, 0.25])], |_| None).is_none());
+    }
+
+    /// A sliver floor on the knot line `v = 0.25` at `u = 0.75`, its ends' enclosure `reach`
+    /// along the line, proved in `piece`; and a traced chain through its point.
+    fn sliver_at_corner(reach: f64, piece: Extent2d) -> (Floor, Chain) {
+        let end = FloorEnd {
+            axis: 1,
+            fixed: 0.25,
+            along: 0.75,
+            span: [0.5, 0.75],
+            slack: 1e-12,
+            reach,
+        };
+        let floor = Floor {
+            verts: vec![(Point2::new(0.75, 0.25), 1e-6)],
+            ends: [end, end],
+            sag: 0.0,
+            d2: 0.0,
+            piece: Some(piece),
+        };
+        let chain = Chain {
+            verts: vec![
+                (Point2::new(0.75, 0.25), 1e-12),
+                (Point2::new(0.75, 0.5), 1e-12),
+            ],
+            ends: None,
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        };
+        (floor, chain)
+    }
+
+    fn plane() -> Surface {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        Surface::Plane(Plane::new(frame.unwrap_or_else(|| panic!("frame"))))
+    }
+
+    /// Row PF2606: a piece a rounding below the knot (`boss_past_rim`'s torus face, 1.6e-14
+    /// in `v`) holds one sliver floor at the corner where the traced chain ends; its band
+    /// is within the tolerance of the chain's point, so the floors add nothing.
+    #[test]
+    fn a_sliver_floor_at_a_traced_chain_s_point_adds_nothing() {
+        let piece = Extent2d::from_bounds(0.5, 0.249_999_999_999_984_15, 0.75, 0.25).unwrap();
+        let (f, c) = sliver_at_corner(1e-12, piece);
+        assert!(slivers_met(&plane(), &[f], &[c], 1e-5));
+    }
+
+    /// Row PF2606: a sliver floor whose band may hold a crossing farther than the tolerance
+    /// from the chain's point is not answered by the chain: along the line (its ends' exact
+    /// meeting known only to 1e-3) or across it (a piece 1e-3 wide). The floors then refuse.
+    #[test]
+    fn a_sliver_floor_whose_band_reaches_past_the_tolerance_is_kept() {
+        let thin = Extent2d::from_bounds(0.5, 0.249_999_999_999_984_15, 0.75, 0.25).unwrap();
+        let (f, c) = sliver_at_corner(1e-3, thin);
+        assert!(!slivers_met(&plane(), &[f], &[c], 1e-5));
+        let wide = Extent2d::from_bounds(0.5, 0.249, 0.75, 0.25).unwrap();
+        let (f, c) = sliver_at_corner(1e-12, wide);
+        assert!(!slivers_met(&plane(), &[f], &[c], 1e-5));
+        // A chain elsewhere does not meet it, and no floors are not met.
+        let (f, mut far) = sliver_at_corner(1e-12, thin);
+        far.verts = vec![(Point2::new(0.25, 0.25), 1e-12)];
+        assert!(!slivers_met(&plane(), &[f], &[far], 1e-5));
+        let (_, c) = sliver_at_corner(1e-12, thin);
+        assert!(!slivers_met(&plane(), &[], &[c], 1e-5));
     }
 }

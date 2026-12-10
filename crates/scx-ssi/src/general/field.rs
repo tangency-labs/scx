@@ -4826,6 +4826,9 @@ pub(super) fn traced(
             node_join(e, &abouts, &chains, base).or_else(|| knot.at(e))
         });
     }
+    // Row PF2606: sliver floors proved within the tolerance of a traced chain's point add
+    // nothing ([`valley::slivers_met`]).
+    let tangent = tangent.or_else(|| valley::slivers_met(ns, &floors, &chains, tol).then(Vec::new));
     let tangent = tangent.ok_or_else(|| {
         let at = floors
             .first()

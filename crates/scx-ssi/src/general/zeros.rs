@@ -46,6 +46,7 @@ use scx_surface::Surface;
 
 use super::flat::FlatEdges;
 use super::net::up;
+use super::valley;
 use crate::analytic::Overlap;
 
 /// The finest square: `2^-MAX_LEVEL` of the piece. Grid coordinates are integers at this
@@ -3906,10 +3907,13 @@ pub(super) fn link(
     let info = |i: usize| entries.get(i).copied();
     // On the rim, or within its rounding: an extent a few ulps past a net knot leaves a
     // sliver piece beyond the knot, and a port on the knot is then where the curve leaves
-    // the extent (BO32b); the sliver's own arc is of no length.
+    // the extent (BO32b); the sliver's own arc is of no length. A knot line is the rim's by
+    // the floors' rule too ([`valley::same_line`], row PF2606: a torus face's extent 1.6e-14
+    // below its rim circle's knot), one rule for the field path's two joins.
     let at = |x: f64, b: f64| (x - b).abs() <= RIM_ULPS * f64::EPSILON * b.abs().max(1.0);
+    let on = |x: f64, b: f64| at(x, b) || valley::same_line(x, b);
     let on_rim = |uv: Point2| {
-        at(uv.x, ne.x_min()) || at(uv.x, ne.x_max()) || at(uv.y, ne.y_min()) || at(uv.y, ne.y_max())
+        on(uv.x, ne.x_min()) || on(uv.x, ne.x_max()) || on(uv.y, ne.y_min()) || on(uv.y, ne.y_max())
     };
     let outer = |k: &PortKey| k.line == 0 || k.line == 1_u64 << MAX_LEVEL;
     let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);
