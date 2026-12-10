@@ -11,6 +11,7 @@ mod faces_cross;
 mod faces_cross_nurbs;
 mod faces_cross_shared;
 mod gaps;
+mod gaps_since;
 mod horn;
 mod largest_gap;
 mod loft_tip;

@@ -80315,6 +80315,105 @@ may be deferred):
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
 
+## PF2822 as built (12-06): check_since scopes the gaps
+
+- **What.** `scx_check::check_since` under `Scope::Feature` now asks an edge's gaps (its
+  ends against its vertices, each use against the edge, the edge against each face) only
+  for the edges `Brep::edges_since(base, since)` lists (new, `scx-brep` `since.rs`); every
+  other edge is taken as `base` passed it, as the face pairs already were (`pairs_since`).
+  The ratio limit (`WideEdge`, `WideVertex`) is still read of every edge and vertex (free).
+  A `base` of another resolution scopes nothing. scx-only: the pin's `check(All)` has no
+  scoped form, so there is no pin route to follow.
+- **Soundness: what a gap reads.** `gaps::edge_gaps` reads, for edge `e`: `e`'s shape (curve
+  and interval) and recorded accuracy; its end vertices' points and accuracies; through
+  each fin (face id, sense) the face's surface and that use's geometry (pcurve and
+  interval, or point) and recorded bound; the resolution; the scope (`Feature`, like
+  `Full`, takes no recorded certificate or builder proof). `edges_since` lists `e` when any
+  of these differs, bit for bit: `Since::edges` (shape, accuracy, ends, fins); the edges of
+  `Since::vertices` (point, accuracy); for each face in `Since::faces`, every edge of the
+  face when its surface differs from the base face of the same id (or there is none), else
+  each edge whose uses in it (sense, geometry, bound, in loop order) differ. Resolution:
+  `changed_since` is `None`, nothing is scoped. Procedural surfaces compare by address, so
+  a rebuilt one re-asks its edges (never a missed change). So a face that gained a hole
+  re-asks the hole's edges, not the whole face's (the SolidCraft fuselage case).
+- **What is taken on trust.** A gap `base` already had on an edge the edit left alone is
+  not reported (test `a_gap_the_base_had_is_taken_as_the_base_passed_it`). The caller
+  checked `base` at its own feature; SolidCraft's `inherited` rule takes such a finding off
+  anyway (same kind, same entities, entities untouched). The per-edge budget share is
+  larger when fewer edges are asked, so an edge that ran out of budget in the whole check
+  may be decided here (never the other way).
+- **No state carried.** Reuse is by comparing `body` with `base` record by record; nothing
+  is stored on the Brep and the caller passes only `base` (the body the feature started
+  from), as `check_since` already asked. No proofs are read for the gaps.
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-make` `all` test program,
+  test profile (debug assertions on), main e04a3ef21e vs branch, one host; op = build+check
+  run minus build-only run). A 24-wall loft through 40 stations with 7 block cuts, then an
+  8th cut (66 faces, 192 edges; 16 edges asked):
+  `check_since` op 21.709G -> 21.637G (-0.33%); plain `check(Feature)` op 825.4M -> 825.5M
+  (unchanged, not scoped). 10 stations, one cut (31 faces, 87 edges, 16 asked): 2.399G ->
+  2.386G (-0.5%). The gaps of these synthetic walls are cheap (about 10% of a plain
+  `Feature` check); the face pairs `check_since` asks dominate it (about 20.9G of 21.6G,
+  hot in `scx_nurbs_surface::enclose::piece_in`), which plain `check(Feature)` does not ask.
+- Tests: `scx-check` `gaps_since` (new): a bumped use asks its edge alone; a vertex record
+  asks its three edges; a changed surface asks its face's four edges; a bump inside the
+  edited region and one away from it are both found as plain `Feature` finds them; a base's
+  own gap on an untouched edge is taken on trust; the base's own edit asks nothing. Each
+  compares findings with plain `Feature` and work with `check_since` against the empty
+  body (every edge asked). `scx-make` `loft_check_since` (new): a block cut in a 24-wall
+  loft lists the cut's edges, under a third of the body's, the same findings as plain
+  `Feature` (none), and less work. No tests removed.
+- retries: none. slow-downs: none measured (see costs); `edges_since` adds one word compare
+  per changed face's surface and per use of a changed face, under the noise above.
+  sampled: none. solidcore bugs: none. pin-shape: none (scx-only).
+
+## PF2822 slice 2 as built (12-06): check_edit, the gaps scoped with no face pair
+
+- **What.** `scx_check::check_edit(body, base, cx, scope)` (new, exported): `check`'s
+  questions under `scope` and no more, with the gaps scoped as `check_since` scopes them
+  (slice 1 above): under `Scope::Feature` an edge's gaps are asked only where
+  `Brep::edges_since(base, ..)` lists it. No face pair is asked, as plain `check(Feature)`
+  asks none (PF2570 ruling); `check_since` keeps its meaning (the same gaps plus the pairs
+  the edit could have changed, PF2575), so no caller or test of it changed. Under every
+  other scope `check_edit` is `check`, findings and work. Internally `checked` takes an
+  `Edit { base, pairs: Option<&[CrossProof]> }`; `check_since` passes `pairs: Some(cross)`.
+- **Why a new entry, not a changed `check_since`.** `check_since` under `Feature` asking
+  pairs is what PF2575 built and what `scx-boolean` `cross_proof` and `scx-check`
+  `faces_cross` test; dropping its pairs would change a documented meaning under callers
+  that want it. A separate name keeps both routes honest about what they ask.
+- **SolidCraft's call.** After each feature, with the body the feature started from:
+  `scx_check::check_edit(&after, &before, cx, Scope::Feature)`. Findings: plain
+  `check(&after, cx, Scope::Feature)`'s, less a gap `before` already had on an edge the
+  feature left as it was (SolidCraft's `inherited` rule drops those anyway). A `before`
+  of another resolution scopes nothing (plain `Feature`).
+- **PF2831.** No state is carried: reuse is by comparing `after` with `before` record by
+  record (`Brep::changed_since`, `edges_since`); the caller holds only `before`, which it
+  already has. No proof records are kept on edges.
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-make` `all` test program,
+  test profile (debug assertions on; scx against scx, no pin side), one host; op = run
+  minus the run that builds the bodies and checks nothing). A 40-station loft with 7 block
+  cuts, then an 8th (temporary probe, not committed):
+  - 24-gon sections (61 faces, 177 edges, 10 asked): plain `check(Feature)` 874.4M,
+    `check_edit` 776.2M (-11.2%), `check_since` 7401M; the gaps alone (`gaps(Feature)`)
+    109.2M, 12.5% of plain. Saved 98.2M of the 103.0M the 167 unasked edges' share
+    would be.
+  - Smooth sections (8 cubics each: curved NURBS walls, the cut's edges intersection
+    curves on them; 43 faces, 111 edges, 10 asked): plain 727.7M, `check_edit` 501.9M
+    (-31.0%), `check_since` 26934M (37x plain); gaps alone 277.1M, 38% of plain. Saved
+    225.8M; the 10 asked edges are the cut's, dearer than the average edge.
+  - So the gap share drops with the edges skipped; on SolidCraft's fuselage (gaps 77% of
+    the check, ~21 s per feature) the check should drop to about the non-gap rest plus
+    the changed edges' gaps. The non-gap tests (clearance, radial, trims, curve shape,
+    loops) are still whole-body.
+- Tests: `scx-check` `gaps_since`: every edit case also checks `check_edit` gives plain
+  `Feature`'s findings and undecided for less work than plain and no more than
+  `check_since`, and against the empty body exactly plain `Feature` (work too); the
+  base's own gap is taken on trust as in `check_since`;
+  `check_edit_is_check_under_every_other_scope` (Import, Stitched, Full equal `check`,
+  work too). `scx-make` `loft_check_since`:
+  `a_cut_in_a_lofted_body_checked_as_an_edit_is_plain_feature_for_less`. No tests removed.
+- retries: none. slow-downs: none (`check_edit` is cheaper than plain `Feature` on every
+  case measured; the record compare is in the figures). sampled: none. solidcore bugs:
+  none. pin-shape: none (scx-only).
 ## PF2828 as built (12-06, area-fast-trim-1): a record opened under Defer states its kept trims' gaps
 
 **Why the given trims stayed proved on 3604 and 002 (sampled-vs-deferred §5.1 #3).** Not the tube
