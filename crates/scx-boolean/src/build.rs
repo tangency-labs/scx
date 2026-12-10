@@ -495,7 +495,16 @@ fn selected(
                 (front && k.cells[0] == m) || (back && k.cells[1] == m)
             })
     };
-    crate::guard::thin_at_contacts(ops, ff, rule, labels, &solid_cell, budget, stop)?;
+    crate::guard::thin_at_contacts(
+        ops,
+        ff,
+        rule,
+        labels,
+        &solid_cell,
+        &cls.strip_edges,
+        budget,
+        stop,
+    )?;
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()

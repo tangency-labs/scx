@@ -119,11 +119,11 @@ use super::{
 use crate::Surface;
 
 mod coarse;
-mod deboor;
 mod revolve;
 mod ser;
 mod smooth;
 mod square;
+mod taylor;
 mod walled;
 pub use revolve::Leader;
 pub use square::ExtrusionRound;
@@ -360,7 +360,8 @@ pub enum NetError {
         order: super::SmoothOrder,
     },
     /// A net across a rail joint ([`Blend::to_nurbs_across`]) not proved: a support not
-    /// split at the joint's line, or the sections of the stations across it not enclosed.
+    /// split at the joint's line, the sections of the stations across it not enclosed, or a
+    /// knot of the spine beside it leaving a sliver span (row PF2746).
     Joint {
         /// The joint's spine parameter.
         t: f64,
@@ -1287,7 +1288,7 @@ fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
-        Surface::Nurbs(n) => deboor::point(n, near, du, dv)?,
+        Surface::Nurbs(n) => taylor::point(n, near, u, v)?,
         Surface::Procedural(p) => return Some(procedural_series(p, near, u, v)),
     };
     let [x, y, z] = p;
@@ -1903,6 +1904,73 @@ fn drop_pole_cuts(spine: &Spine, knots: &mut Vec<Knot>, joint: [bool; 2]) {
         knots.remove(n - 2);
     }
     if joint[0] && drop(knots, 1, 0) {
+        knots.remove(1);
+    }
+}
+
+/// The joint ending a region of a certified net whose span ends `knots` leave a sliver
+/// beside it (row PF2746); `joint` says which of the region's two ends is a joint.
+///
+/// A knot of the spine ends every span of a certified net (the series of its two sides are
+/// of two polynomials), and a rail joint ends one too. On a support fitted to the spine's
+/// own parametrisation (a drafted wall's B-spline fit, its knot lines at the rim's knots)
+/// each foot crosses its line a few `1e-10` from the spine's knot, outside the joint's proved
+/// `P.t`, and the span between the two is a sliver: every control point of a rail's span
+/// lies within the curve check's inner pole zone ([`INNER_POLE_ZONE`]) of its first, and the
+/// trims of such a span read as sharp (the check's `TrimShape`). Neither end can go: the
+/// knot ends two polynomials, and past the joint the stations are on another piece. The
+/// sampled fit drops the knot ([`drop_pole_cuts`]); a certified net is refused there.
+fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    let pole = |a: &Knot, b: &Knot| {
+        [rail_point(a.q.first()), rail_point(a.q.last())]
+            .into_iter()
+            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+    };
+    let n = knots.len();
+    let sliver = |at: usize, end: usize| {
+        let (c, e) = (knots.get(at)?, knots.get(end)?);
+        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
+    };
+    joint[1]
+        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
+        .flatten()
+        .or_else(|| joint[0].then(|| sliver(1, 0)).flatten())
+}
+
+/// The spine's own domain ends next to the run's ends that would leave a span an inner pole
+/// of the rails, dropped from the span ends `knots`. `outer` says which of the region's two
+/// ends is the run's own end (not a rail joint).
+///
+/// [`cuts`] ends a span where the run goes on past the spine's domain, where the round leaves
+/// its own edge; no proof needs it, since past the domain the end piece's polynomial is the
+/// spine. Where the run stops a hair past that end (a leg's last step lands a few `1e-9`
+/// beyond it), the span between is a sliver: every control point of a rail's span lies
+/// within the curve check's inner pole zone ([`INNER_POLE_ZONE`], the pin's
+/// `HasInternalPole`) of its first, and the check fails it. Such an end is no span end: the
+/// span runs from the cut before it to the run's end, and is held to the allowance as any
+/// other. An interior knot of the spine is kept (the series of its two sides are of two
+/// polynomials), as is the run's end.
+fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2]) {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    let pole = |a: &Knot, b: &Knot| {
+        [rail_point(a.q.first()), rail_point(a.q.last())]
+            .into_iter()
+            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+    };
+    let sliver = |knots: &[Knot], at: usize, end: usize| {
+        knots.len() > 2
+            && knots.get(at).is_some_and(|c| {
+                !breaks::at_spine_knot(spine, c.t) && knots.get(end).is_some_and(|e| pole(c, e))
+            })
+    };
+    let n = knots.len();
+    if outer[1] && n >= 2 && sliver(knots, n - 2, n - 1) {
+        knots.remove(n - 2);
+    }
+    if outer[0] && sliver(knots, 1, 0) {
         knots.remove(1);
     }
 }
@@ -2675,6 +2743,7 @@ impl Blend {
             .iter()
             .map(|&t| knot(self, layout, t, &mut memo, how))
             .collect::<Result<Vec<_>, _>>()?;
+        drop_end_slivers(self.spine(), &mut knots, [true, true]);
         meet_at_ends(&mut knots, tolerance, [true, true]);
         let pieces = Open::between(&knots).collect();
         finish(
@@ -2716,8 +2785,8 @@ impl Blend {
     /// # Errors
     ///
     /// Those of [`Blend::to_nurbs`], and [`NetError::Joint`] where a joint's `P.t` meets
-    /// the run's end, a support is not cut at a joint's line, or the sections across a
-    /// joint are not enclosed.
+    /// the run's end, a support is not cut at a joint's line, the sections across a joint
+    /// are not enclosed, or a knot of the spine beside a joint leaves a sliver span.
     pub fn to_nurbs_across(
         &self,
         along: Extent1d,
@@ -2788,6 +2857,18 @@ impl Blend {
             for (k, knots) in laid.iter_mut().enumerate() {
                 drop_pole_cuts(self.spine(), knots, [k > 0, k + 1 < n]);
             }
+        }
+        if how == How::Certified {
+            let n = laid.len();
+            for (k, knots) in laid.iter().enumerate() {
+                if let Some(t) = joint_sliver(self.spine(), knots, [k > 0, k + 1 < n]) {
+                    return Err(NetError::Joint { t });
+                }
+            }
+        }
+        let n = laid.len();
+        for (k, knots) in laid.iter_mut().enumerate() {
+            drop_end_slivers(self.spine(), knots, [k == 0, k + 1 == n]);
         }
         let mut done: Vec<Laid> = Vec::new();
         for (k, ((b, run), mut knots)) in regions.iter().zip(laid).enumerate() {
@@ -2888,19 +2969,15 @@ impl JointsAt {
         below.into_iter().chain(above)
     }
 
-    /// The run `along` cut at the joints inside it, each region with `blend` cut below each
-    /// later joint and above each earlier one, so none of its spans meets a joint's line.
+    /// The run `along` cut at the joints inside it, each region with `blend` cut to the side
+    /// of each line its stations lie on, so none of its spans meets a joint's line.
+    ///
+    /// A region's side of a line is read from the nearest joint on that line: the last one
+    /// before it (the side the march crossed onto) or, with none before, the first one after
+    /// it (the side it crossed from). A rail may cross one line twice, down and back up (a
+    /// foot that dips into a cluster of knots and out again, row PF2589): a farther joint on
+    /// the same line names the side beyond the nearer one, not the region's.
     fn regions(&self, blend: &Blend, along: Extent1d) -> Result<Vec<(Blend, Extent1d)>, NetError> {
-        let cut = |b: Blend, j: &NetJoint, above: bool| {
-            let low = if above { !j.low_below } else { j.low_below };
-            side(&b, j, low).ok_or(NetError::Joint { t: j.t })
-        };
-        let base = self
-            .start
-            .iter()
-            .map(|j| (j, true))
-            .chain(self.end.iter().map(|j| (j, false)))
-            .try_fold(blend.clone(), |b, (j, above)| cut(b, j, above))?;
         let ends: Vec<f64> = core::iter::once(along.min())
             .chain(self.inside.iter().map(|j| j.t))
             .chain(core::iter::once(along.max()))
@@ -2908,11 +2985,32 @@ impl JointsAt {
         ends.windows(2)
             .enumerate()
             .map(|(k, w)| {
-                let b = self
-                    .inside
+                // the joints in the order they are cut (the run's ends first, then the
+                // inside ones as they lie), each with whether the region lies above it
+                let order = self
+                    .start
                     .iter()
-                    .enumerate()
-                    .try_fold(base.clone(), |b, (i, j)| cut(b, j, i < k))?;
+                    .map(|j| (j, true))
+                    .chain(self.end.iter().map(|j| (j, false)))
+                    .chain(self.inside.iter().enumerate().map(|(i, j)| (j, i < k)));
+                // the nearest joint on a line: past it toward the region, none on that line
+                let between = |j: &NetJoint, above: bool| {
+                    self.inside.iter().enumerate().any(|(i, o)| {
+                        o.line == j.line
+                            && if above {
+                                i < k && o.t > j.t
+                            } else {
+                                i >= k && o.t < j.t
+                            }
+                    })
+                };
+                let b = order.filter(|&(j, above)| !between(j, above)).try_fold(
+                    blend.clone(),
+                    |b, (j, above)| {
+                        let low = if above { !j.low_below } else { j.low_below };
+                        side(&b, j, low).ok_or(NetError::Joint { t: j.t })
+                    },
+                )?;
                 match w {
                     [lo, hi] => Ok((b, Extent1d::new(*lo, *hi).ok_or(NetError::Refused)?)),
                     _ => Err(NetError::Refused),
