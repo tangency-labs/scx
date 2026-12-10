@@ -73396,3 +73396,14 @@ counts; none removed. Cost: census test (parse + read of 16 files) 6.30825G -> 6
 instructions:u (+4.49M, +0.07%, one pinned core, test profile); writing and importing without
 PMI unchanged. sampled: none. retries: none (the datum-usage reading is an order fixed before
 reading). slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 4 as built (12-06, area-step-pmi-3-2): common datums (PF2596)
+
+Ruling Q-a (12-10): `Tolerance::datums` is `Vec<Compartment>`, `Compartment(pub Vec<DatumRef>)`
+(a public type change). A common datum `A-B` writes as a compartment whose base is a typed
+`COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s (RP 4.1 §6.9.8) and reads back; an empty
+compartment or a repeated datum refuses (`step_pmi_compartment`). NIST read share 666 -> 674 of
+727 (tolerances 328 -> 336 of 362; the 8 `DatumReference` skips read). No ledger row moves
+(solidcore has no PMI). Tests: 1 added (`a_common_datum_is_one_compartment_of_a_common_datum_list`)
+and 2 refusal cases; none removed. sampled: none. retries: none. slow-downs: none (one match on a
+compartment's base per compartment). solidcore bugs: none. pin-shape: none.

@@ -1,7 +1,8 @@
 # 100. AP242 semantic PMI in scx-step: write and read (PF2596)
 
 Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
-(area-step-pmi-3-1) reads the NIST structures the census skipped. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+(area-step-pmi-3-1) reads the NIST structures the census skipped; slice 4 (area-step-pmi-3-2) adds
+common datums. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -57,6 +58,7 @@ ruled (12-09) that this code may come into scx. It is ported here.
 | `CIRCULAR_RUNOUT_TOLERANCE` | a trailing `$` (an angle attribute) | the long form gives it no attribute of its own; NIST writes none | the inherited attributes only |
 | `TOLERANCE_VALUE` | refused only for upper < lower | WR1: upper > lower, strictly | equal limits refused (`step_pmi_deviations`) |
 | tolerance magnitude | refused at 0 | `geometric_tolerance` WR1: magnitude >= 0 | 0 written (a zero tolerance at a material condition is a real callout) |
+| `DATUM_REFERENCE_COMPARTMENT` of a common datum | none (one datum per compartment) | RP 4.1 §6.9.8: `base` a `COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s | that list, each element on one datum with its own modifiers; the compartment's own modifiers `$` (slice 4) |
 | `ITEM_IDENTIFIED_REPRESENTATION_USAGE` | the set of items as a bare list | `identified_item` is a select; a defined type in a select is typed (ISO 10303-21 §12.1.8; RP 4.1 §6.5.1 writes it so) | `SET_REPRESENTATION_ITEM((...))` (slice 3) |
 
 The reader still accepts SolidCraft's forms: several GISUs on one aspect, `DATUM` letters in the
@@ -189,9 +191,29 @@ on its datum; items checked against the file's own graph) and
 `every_size_name_of_the_table_writes_and_reads_back` (14 names written and read back; an unknown
 name skips with it). The round trip, refusal and census tests check the typed set.
 
+## Slice 4: common datums (12-10, area-step-pmi-3-2)
+
+Ruled 12-10 (coordinator, PF2596 Q-a): `Tolerance::datums` is a `Vec<Compartment>`, and
+`Compartment(pub Vec<DatumRef>)` holds one datum or several of equal weight (`A-B`), in order.
+A public type change: SolidCraft's frames are `vec![DatumRef.into()]` per compartment. The
+writer writes one datum as the compartment's base, as before, and two or more as a typed
+`COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s, each on its `DATUM` with its own material
+modifier; the system's name joins them with `-` (`A(M)-B|C`). An empty compartment or one datum
+twice refuses (`step_pmi_compartment`). The reader reads the list back; a nested common datum or
+a modifier on the compartment itself still skips as `DatumReference`.
+
+The 8 `DatumReference` skips now read: ctc_05 tolerances 6 -> 9, ftc_08 31 -> 33, ftc_10 35 -> 36,
+stc_08 28 -> 29, stc_10 31 -> 32; tolerances 328 -> 336 of 362, 666 -> 674 of 727 in all. Ruling
+Q-b keeps `CentreNotOfOneFace` (stc_07, 10): a centre of a composite feature is not one centre
+per face.
+
+Tests: `a_common_datum_is_one_compartment_of_a_common_datum_list` (`A(M)-B|C` written: the list,
+its elements, their datums and modifiers checked in the file's graph, and read back equal) and
+two refusal cases (empty compartment, one datum twice).
+
 ## Left for later
 
 - ID_ATTRIBUTE, validation properties and the standard reference (ruling Q4).
 - Locations other than `linear distance`.
-- Common datums and datum targets (8 NIST skips), a centre of several faces (10), group against
+- Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
   union.

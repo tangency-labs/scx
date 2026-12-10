@@ -9,8 +9,9 @@
 use super::*;
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_step::pmi::{
-    Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi, Qualifier,
-    Read, Record, Size, Skip, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
+    Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi,
+    Qualifier, Read, Record, Size, Skip, Tolerance, ToleranceKind, Zone, on_bodies,
+    read as read_pmi,
 };
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
@@ -84,7 +85,7 @@ fn tol(
     value_mm: f64,
     zone: Zone,
     material: Option<Material>,
-    datums: Vec<DatumRef>,
+    datums: Vec<Compartment>,
     items: Vec<On>,
 ) -> Tolerance<On> {
     Tolerance {
@@ -98,7 +99,12 @@ fn tol(
     }
 }
 
-fn to(letters: &str, material: Option<Material>) -> DatumRef {
+/// A compartment of the one datum `letters`.
+fn to(letters: &str, material: Option<Material>) -> Compartment {
+    one(letters, material).into()
+}
+
+fn one(letters: &str, material: Option<Material>) -> DatumRef {
     DatumRef {
         letters: letters.into(),
         material,
@@ -1265,6 +1271,18 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
             Record::Dimension(4),
             "step_pmi_centre_not_alone",
         ),
+        (
+            Box::new(|p| p.tolerances[1].datums = vec![Compartment(vec![])]),
+            Record::Tolerance(1),
+            "step_pmi_compartment",
+        ),
+        (
+            Box::new(|p| {
+                p.tolerances[1].datums = vec![Compartment(vec![one("A", None), one("A", None)])];
+            }),
+            Record::Tolerance(1),
+            "step_pmi_compartment",
+        ),
     ];
     for (edit, record, name) in cases {
         let mut pmi = good.clone();
@@ -1372,25 +1390,25 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
     };
     // What is read of each file (datums, dimensions, tolerances), so a reading lost shows.
     // The rest is skipped for a cause the record cannot hold: supplemental geometry
-    // (`NotAnItem`), a common datum (`DatumReference`), a centre derived from several faces, no
-    // value or no items in the file (research 100, slice 3).
+    // (`NotAnItem`), a centre derived from several faces, no value or no items in the file
+    // (research 100, slices 3-4).
     const READ: [(&str, [usize; 3]); 16] = [
         ("ctc_01", [3, 8, 6]),
         ("ctc_02", [6, 7, 22]),
         ("ctc_03", [6, 9, 13]),
         ("ctc_04", [8, 7, 6]),
-        ("ctc_05", [2, 2, 6]),
+        ("ctc_05", [2, 2, 9]),
         ("ftc_06", [6, 20, 27]),
         ("ftc_07", [5, 17, 26]),
-        ("ftc_08", [11, 10, 31]),
+        ("ftc_08", [11, 10, 33]),
         ("ftc_09", [8, 21, 31]),
-        ("ftc_10", [11, 23, 35]),
+        ("ftc_10", [11, 23, 36]),
         ("ftc_11", [2, 6, 4]),
         ("stc_06", [6, 17, 25]),
         ("stc_07", [3, 41, 12]),
-        ("stc_08", [8, 7, 28]),
+        ("stc_08", [8, 7, 29]),
         ("stc_09", [8, 20, 25]),
-        ("stc_10", [9, 21, 31]),
+        ("stc_10", [9, 21, 32]),
     ];
     for (file, (short, want)) in files.into_iter().zip(READ) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
@@ -1555,4 +1573,86 @@ fn every_size_name_of_the_table_writes_and_reads_back() {
     let got = read_pmi(&parse(&text).unwrap().exchange);
     assert_eq!(got.skipped.len(), 1);
     assert_eq!(got.skipped[0].why, Skip::SizeName("arc length".into()));
+}
+
+/// A common datum (`A(M)-B`, RP 4.1 §6.9.8) is one compartment whose base is a
+/// `COMMON_DATUM_LIST` of one datum reference element per datum, each with its own modifier;
+/// it reads back as the same compartment.
+#[test]
+fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
+    let datum = |letters: &str, item| Datum {
+        letters: letters.into(),
+        items: vec![item],
+    };
+    let common = Compartment(vec![one("A", Some(Material::Maximum)), one("B", None)]);
+    let pmi = Pmi {
+        datums: vec![
+            datum("A", face(0, 0.0)),
+            datum("B", face(0, 40.0)),
+            datum("C", face(2, 0.0)),
+        ],
+        tolerances: vec![tol(
+            ToleranceKind::Perpendicularity,
+            "F1",
+            0.1,
+            Zone::Width,
+            None,
+            vec![common.clone(), to("C", None)],
+            vec![face(1, 0.0)],
+        )],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+    let ex = &w.exchange;
+    let [(_, system)] = named(ex, "DATUM_SYSTEM")[..] else {
+        panic!()
+    };
+    assert_eq!(system.params()[0].as_str(), Some("A(M)-B|C"));
+    let compartments: Vec<u64> = system.params()[4]
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(rid)
+        .collect();
+    let base = &get(ex, compartments[0]).params()[4];
+    let Param::Typed { name, value } = base else {
+        panic!("{base:?}");
+    };
+    assert_eq!(name, "COMMON_DATUM_LIST");
+    let elements: Vec<&Instance> = value
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(|e| get(ex, rid(e)))
+        .collect();
+    assert_eq!(elements.len(), 2);
+    let letters = |e: &Instance| {
+        get(ex, rid(&e.params()[4])).params()[4]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        elements
+            .iter()
+            .all(|e| e.name() == "DATUM_REFERENCE_ELEMENT")
+    );
+    assert_eq!(letters(elements[0]), "A");
+    assert_eq!(letters(elements[1]), "B");
+    assert!(elements[0].params()[5].as_list().is_some());
+    assert_eq!(elements[1].params()[5], Param::Unset);
+    assert_eq!(get(ex, compartments[0]).params()[5], Param::Unset);
+    assert!(matches!(
+        get(ex, compartments[1]).params()[4],
+        Param::Ref(_)
+    ));
+    let got = read_pmi(ex);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(
+        got.parts[0].pmi.tolerances[0].datums,
+        vec![common, to("C", None)]
+    );
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
 }

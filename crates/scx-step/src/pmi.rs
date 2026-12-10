@@ -21,7 +21,9 @@
 //! - a datum feature is a `DATUM_FEATURE` related to its `DATUM` (name `''`, WR4; the letters
 //!   are its identification) by a `SHAPE_ASPECT_RELATIONSHIP`;
 //! - a datum system is a `DATUM_SYSTEM` of `DATUM_REFERENCE_COMPARTMENT`s, primary first,
-//!   named by its references (UR1 is name and shape); equal systems are one;
+//!   named by its references (UR1 is name and shape); equal systems are one; a common datum
+//!   (`A-B`) is a compartment whose base is a `COMMON_DATUM_LIST` of datum reference elements
+//!   (RP 4.1 §6.9.8);
 //! - a diameter or spherical zone is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; Ⓜ and
 //!   Ⓛ are `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` and simple datum reference modifiers;
 //! - a size is a `DIMENSIONAL_SIZE`, a distance a `DIMENSIONAL_LOCATION`, an angle an
@@ -115,7 +117,21 @@ pub struct Datum<I> {
     pub items: Vec<I>,
 }
 
-/// One compartment of a datum system.
+/// One compartment of a datum system: one datum, or several of equal weight (a common datum
+/// `A-B`, RP 4.1 §6.9.8), in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Compartment(
+    /// Its datums, at least one, each once.
+    pub Vec<DatumRef>,
+);
+
+impl From<DatumRef> for Compartment {
+    fn from(d: DatumRef) -> Self {
+        Self(vec![d])
+    }
+}
+
+/// A datum of a compartment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DatumRef {
     /// The letters of a datum of the same part.
@@ -231,7 +247,7 @@ pub struct Tolerance<I> {
     /// Its material modifier.
     pub material: Option<Material>,
     /// Primary, secondary and tertiary, as many as it has.
-    pub datums: Vec<DatumRef>,
+    pub datums: Vec<Compartment>,
     /// The toleranced items, at least one.
     pub items: Vec<I>,
 }
@@ -520,7 +536,8 @@ pub enum Skip {
     RangeKind,
     /// A tolerance with no length magnitude.
     NoMagnitude,
-    /// A datum reference this reader does not read (one datum per compartment is read).
+    /// A datum reference this reader does not read: one not on a `DATUM`, a nested common
+    /// datum, or a common datum with a modifier of its own.
     DatumReference,
     /// An entity missing or of the wrong kind where a reference points.
     Broken,
@@ -762,6 +779,30 @@ impl<'a> Reader<'a> {
 
     fn get(&self, id: u64) -> Why<&'a Instance> {
         self.ex.get(id).ok_or(Skip::Broken)
+    }
+
+    /// The datum a datum reference compartment or element `r` names, with its material
+    /// modifier.
+    fn datum_ref(&self, r: &Instance) -> Why<DatumRef> {
+        let d = r
+            .params()
+            .get(4)
+            .and_then(Param::as_ref_id)
+            .and_then(|d| self.ex.get(d))
+            .filter(|d| d.name() == "DATUM");
+        let letters = d
+            .and_then(|d| d.params().get(4))
+            .and_then(Param::as_str)
+            .ok_or(Skip::DatumReference)?
+            .to_owned();
+        let modifiers = r.params().get(5).and_then(Param::as_list).unwrap_or(&[]);
+        let material = modifiers.iter().find_map(|m| match m {
+            Param::Typed { name, value } if name == "SIMPLE_DATUM_REFERENCE_MODIFIER" => {
+                value.as_enum().and_then(Material::of)
+            }
+            _ => None,
+        });
+        Ok(DatumRef { letters, material })
     }
 
     /// The shape aspect attributes of `id`: a simple instance's own, a complex one's
@@ -1104,23 +1145,26 @@ impl<'a> Reader<'a> {
             let compartments = s.params().get(4).and_then(Param::as_list).unwrap_or(&[]);
             for c in compartments.iter().filter_map(Param::as_ref_id) {
                 let c = self.get(c)?;
-                let base = c.params().get(4).and_then(Param::as_ref_id);
-                let d = base
-                    .and_then(|d| self.ex.get(d))
-                    .filter(|d| d.name() == "DATUM");
-                let letters = d
-                    .and_then(|d| d.params().get(4))
-                    .and_then(Param::as_str)
-                    .ok_or(Skip::DatumReference)?
-                    .to_owned();
-                let modifiers = c.params().get(5).and_then(Param::as_list).unwrap_or(&[]);
-                let material = modifiers.iter().find_map(|m| match m {
-                    Param::Typed { name, value } if name == "SIMPLE_DATUM_REFERENCE_MODIFIER" => {
-                        value.as_enum().and_then(Material::of)
+                // One datum, or a common datum: a `COMMON_DATUM_LIST` of datum reference
+                // elements, each on one datum, with no modifier of the compartment's own.
+                let compartment = match c.params().get(4) {
+                    Some(Param::Typed { name, value }) if name == "COMMON_DATUM_LIST" => {
+                        if !matches!(c.params().get(5), None | Some(Param::Unset)) {
+                            return Err(Skip::DatumReference);
+                        }
+                        let elements = value.as_list().ok_or(Skip::DatumReference)?;
+                        let datums = elements
+                            .iter()
+                            .map(|e| {
+                                let e = e.as_ref_id().ok_or(Skip::DatumReference)?;
+                                self.datum_ref(self.get(e)?)
+                            })
+                            .collect::<Why<Vec<_>>>()?;
+                        Compartment(datums)
                     }
-                    _ => None,
-                });
-                datums.push(DatumRef { letters, material });
+                    _ => self.datum_ref(c)?.into(),
+                };
+                datums.push(compartment);
             }
         }
         let material = e

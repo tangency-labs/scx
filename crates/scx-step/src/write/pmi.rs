@@ -14,8 +14,8 @@ use scx_surface::Surface;
 use super::error::PmiCause;
 use super::{WriteError, r, refs, s};
 use crate::pmi::{
-    Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier, Record,
-    Tolerance, Zone,
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
+    Record, Tolerance, Zone,
 };
 
 /// What one body of the part wrote.
@@ -437,15 +437,49 @@ impl Out<'_, '_> {
         Ok(())
     }
 
+    /// The `DATUM` of `d` and its modifiers, as a datum reference's base and modifiers.
+    fn datum_base(&self, rec: Record, d: &DatumRef) -> R<(Param, Param)> {
+        let datum = *self.datums.get(&d.letters).ok_or_else(|| {
+            E::Pmi((
+                rec,
+                PmiCause::UnknownDatum {
+                    letters: d.letters.clone(),
+                },
+            ))
+        })?;
+        let modifiers = d.material.map_or(Param::Unset, |m| {
+            Param::List(vec![Param::typed(
+                "SIMPLE_DATUM_REFERENCE_MODIFIER",
+                Param::Enum(m.word().to_owned()),
+            )])
+        });
+        Ok((r(datum), modifiers))
+    }
+
     /// The datum system of `refs`, shared with an equal one written before: named by its
     /// references, as a system's name and shape are unique (UR1).
-    fn system(&mut self, rec: Record, refs_: &[DatumRef]) -> R<u64> {
+    fn system(&mut self, rec: Record, refs_: &[Compartment]) -> R<u64> {
+        let no = |c: PmiCause| E::Pmi((rec, c));
+        for c in refs_ {
+            let repeats =
+                c.0.iter()
+                    .enumerate()
+                    .any(|(k, d)| c.0.iter().skip(k + 1).any(|e| e.letters == d.letters));
+            if c.0.is_empty() || repeats {
+                return Err(no(PmiCause::Compartment));
+            }
+        }
         let name = refs_
             .iter()
-            .map(|d| match d.material {
-                None => d.letters.clone(),
-                Some(Material::Maximum) => format!("{}(M)", d.letters),
-                Some(Material::Least) => format!("{}(L)", d.letters),
+            .map(|c| {
+                c.0.iter()
+                    .map(|d| match d.material {
+                        None => d.letters.clone(),
+                        Some(Material::Maximum) => format!("{}(M)", d.letters),
+                        Some(Material::Least) => format!("{}(L)", d.letters),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("-")
             })
             .collect::<Vec<_>>()
             .join("|");
@@ -453,23 +487,27 @@ impl Out<'_, '_> {
             return Ok(id);
         }
         let mut compartments = Vec::with_capacity(refs_.len());
-        for d in refs_ {
-            let datum = *self.datums.get(&d.letters).ok_or_else(|| {
-                E::Pmi((
-                    rec,
-                    PmiCause::UnknownDatum {
-                        letters: d.letters.clone(),
-                    },
-                ))
-            })?;
-            let modifiers = d.material.map_or(Param::Unset, |m| {
-                Param::List(vec![Param::typed(
-                    "SIMPLE_DATUM_REFERENCE_MODIFIER",
-                    Param::Enum(m.word().to_owned()),
-                )])
-            });
+        for c in refs_ {
+            // One datum is the compartment's base; a common datum is a `COMMON_DATUM_LIST`
+            // of one datum reference element per datum (RP 4.1 §6.9.8).
+            let (base, modifiers) = match c.0.as_slice() {
+                [d] => self.datum_base(rec, d)?,
+                several => {
+                    let mut elements = Vec::with_capacity(several.len());
+                    for d in several {
+                        let (datum, modifiers) = self.datum_base(rec, d)?;
+                        let mut p = self.four("", false);
+                        p.extend([datum, modifiers]);
+                        elements.push(self.add("DATUM_REFERENCE_ELEMENT", p)?);
+                    }
+                    (
+                        Param::typed("COMMON_DATUM_LIST", refs(&elements)),
+                        Param::Unset,
+                    )
+                }
+            };
             let mut p = self.four("", false);
-            p.extend([r(datum), modifiers]);
+            p.extend([base, modifiers]);
             compartments.push(self.add("DATUM_REFERENCE_COMPARTMENT", p)?);
         }
         let mut p = self.four(&name, false);
