@@ -77053,3 +77053,43 @@ radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two s
   `FilletIntersector::test_span_accuracy`, as for a single link across its face's seam).
   retries: none (the route is chosen from the joint's seam up front). slow-downs: SD310.
   solidcore bugs: `seam-split-blend-face` (new). pin-shape: none.
+
+## chamfer-beyond-pin slice 1 as built (12-10, PF2702): a chamfer wider than its end face runs on across it
+
+- **Row.** PF2702, beyond the pin by the SolidCraft owner's ruling (12-10), from SolidCraft's
+  `hell_with_a_chamfer` (Chamfer5). HC1-1 (row PF2647) matched the pin: the chamfer 8 on the
+  bar's bottom outline, wider than the 3-wide corner cut it ends on, was capped on the cut's
+  plane `x + y = -70` carried on, which notches the boss to `x = -68`.
+- **Rule** (`crates/scx-blend/src/narrow_end.rs`, called from `crease.rs` `end_cut` for an
+  `OnEndFace` or `RunsOut` end of a straight round, before the pin's `ran_out`, `line_cap`):
+  the end face `E` is narrower than the blend where an edge of `E` from the end vertex `v`
+  along a support `G` ends at `v'` past `v` (`d > tol` along the run-out `t`) whose foot in
+  `v`'s section plane lies on the section's leg to `G`'s foot, short of it, and the one face
+  `F` at `v'` that is neither `E` nor `G` is a plane square to `G` or leaning back over it
+  (one bevelling `G` is another blend ending on `E`: the cube's top chamfers past its upright
+  ones, `pin_move_pm1_2c.rs`, `edge_turns.rs`, `chamfers_meet_near_free_ends.rs`,
+  `crossing_passes.rs`, `chamfer_corner.rs`, which a first cut without this guard changed).
+  Then (1) the cap lies flush on `F` where `F` crosses the run-out and its plane through `v'` stays past `v`'s section plane over the section:
+  it leans back by at most `s sqrt(1 - c^2) / c` across the section's widest span `s`,
+  `c = |n . t|`, so it is taken where `d c >= s sqrt(1 - c^2)` (a face along the run-out never
+  caps); (2) otherwise the plane through `v'` square to `t`; (3) otherwise the pin's cut on
+  `E`'s plane stands. The cut is a plain plane cut (no run-on `past` face), so the
+  region reaches no farther than `v'`.
+- **HC1** takes (2): the face beyond the cut at `(-63, -7, 0)` is the boss's side `y = -7`,
+  along the edge. The cap is the triangle `(-63, -7, 0)`, `(-63, -7, 5)`, `(-63, -2, 0)`,
+  SolidCraft's front-plane triangle `(-62.83, -6.69, 0)`, `(-62.83, -6.69, 5)`,
+  `(-62.83, -1.69, 0)` in its frame. Per end `int_0^3 (8 - a)^2 / 2 da = 129 / 2` (the pin's
+  `256 / 3`).
+- **Tests** (`crates/scx-blend/tests/hell_chamfer.rs`, the PF2647 test replaced):
+  `a_chamfer_wider_than_its_end_face_runs_on_across_it_to_a_flat_cap` (rule 2, 129/2 per end,
+  rail ends at `(-63, -2, 0)`, caps square to x),
+  `..._is_capped_flush_on_the_square_front_face_past_it` (boss `|y| <= 4`, rule 1 on the
+  front `x = -63`, the same answer),
+  `..._is_capped_on_the_turned_front_face_past_it` (that front turned 10 degrees: rule 1,
+  `129 / 2 + (125 / 6) tan(theta)` per end, where rule 2 would give 129/2),
+  `a_straight_chamfer_wider_than_its_end_faces_runs_on_to_flat_caps_at_both_ends` (a
+  straight bar with a boss at each end). Removed: the PF2647 test asserting the pin's notch
+  (`256 / 3` per end), on purpose: its answer is the one this row replaces.
+- sampled: none. retries: none. slow-downs: none (per chain end, the edges at `v` and at `v'`
+  read once; no fit, no march). solidcore bugs: `chamfer-notch-past-narrow-end-face` (new).
+  pin-shape: none.
