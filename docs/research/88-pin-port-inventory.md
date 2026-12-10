@@ -77707,6 +77707,35 @@ every triangle corner's jet).
 - sampled: none. retries: none. slow-downs: none (memo 40 bytes a point per face run).
   solidcore bugs: none. pin-shape: none.
 
+## coil-cost-1 slice 2 as built (12-10, PF2729, area-coil-cost-1-1): a face past MAX_CELLS is refused from some of its rows
+
+At 1500 turns the coil's screw face is refused by `Grid::on` for more than `MAX_CELLS` cells
+(121393 x 18), but only after every one of its 121393 x 4 spans was bounded (about 30 s of the
+plan's 34-48 s). A cheaper bound on the cells does not come from the surface itself: the
+second partials and normal rates at each span's middle (a certified floor under the span's
+bounds) cut the face into 4 rows of cells where the grid cuts 18, because the 18 come from
+how loose the enclosures over a quarter of the profile are, not from the surface. So the
+floor is read from the grid's own bounds of a few rows instead.
+
+- **Some rows first.** A face that could be cut past `MAX_CELLS` (spans x `MAX_PARTS`^2 over
+  it) has `SAMPLED_ROWS` (64) rows of spans, spread evenly, bounded first, exactly as the pass
+  over every span bounds them (at aspect 1, the same `boxes` and `tight`). `cells_at_least`
+  cuts each read span as `Grid::on` does (less its size field, which only cuts finer) and each
+  unread one into one cell each way, at each of the 25 aspects `aspect_of` tries, and takes
+  the fewest: the grid's own cells are no fewer, whatever aspect it takes. Past `MAX_CELLS`
+  the face is refused there: the same `None`, sooner. Otherwise the rows' bounds are kept,
+  so no span is bounded twice. At 1500 turns every row read gives 1.46M cells at least (the
+  grid's own 2.19M); every 1000th row gives the same 1.46M.
+- Costs (release, line tables, one pinned core, best of 3 instructions:u, process total incl.
+  make): 1500 turns plan 827.67G to 113.16G (-86%), wall 34-48 s to 5.3 s, plan output
+  (points, triangles, hash, every stat) identical; 202 turns plan 316.85G to 316.89G
+  (+0.013%: 25 aspects over the kept rows), hash identical.
+- Tests: scx-tess `the_cells_read_from_some_rows_are_no_more_than_the_grids` (the round of
+  640 spans and coils of 40 and 120 turns, two chords, every row read and every eighth: no
+  more than the grid's cells). No tests removed.
+- sampled: none (the rows are bounded exactly, not sampled for a value). retries: none.
+  slow-downs: +0.013% on a face that could be past `MAX_CELLS` and is not (row PF2729).
+  solidcore bugs: none. pin-shape: none.
 ## loft-foot-round port slice 1 as built (12-06, area-loft-foot-round-4-1): PF2589, a foot round on a lofted wall with clustered knots
 
 - Case: SolidCraft's six-section loft (one wall face, its u knots in clusters 1e-5 apart among intervals of 0.1), a cylinder r 6 joined on, the closed foot edge rounded r 1 with turns mitred first. On main the march crept to its span cap; past that, the rail was refused near the closing vertex (0.17-0.99 mm off the wall).
