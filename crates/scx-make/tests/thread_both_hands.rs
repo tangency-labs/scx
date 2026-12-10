@@ -1,0 +1,164 @@
+// Written for solidcorex. Apache-2.0.
+//! Row `PF2691`: an M10 shaft cut by a right- and a left-handed thread groove together.
+//!
+//! Each groove is the M10 external thread's modelled groove: the trapezoid from the root
+//! radius `4.1881...` (half-width `0.1875`) out past the crest to `5.075` (flanks at 30°),
+//! screwed 8 turns about the z axis from `z = -1.5`, the right hand about `+z` at pitch 1.5
+//! and the left about `-z` at pitch -1.5, both starting on the `+y` half-plane. The two are
+//! united and the union subtracted from a cylinder of radius 5 and height 9.
+//!
+//! The grooves' crests lie on one cylinder (radius 5.075) and so do their roots; each crest is
+//! a band that winds round without closing, so it has no seam. United, the crests' pieces
+//! merge into one face that winds round the cylinder at both ends and needs a seam: the union
+//! refused (`Winds`, reported as NURBS not intersected after a foot) until the merged face was
+//! given its surface's own seam ruling, cut where it crosses the face's boundary (the pin's
+//! `complete_merged_face_seam`).
+//!
+//! The volume each cut removes is a closed form. A helical groove whose section lies in a
+//! plane through the axis removes the same area from every cross-section, so over the shaft
+//! one hand removes `2π · L/P · ∫ 2h(r) r dr` (root to 5), with `h(r)` the half-width. Two
+//! hands remove twice that less their overlap: in each cross-section, along a circle of radius
+//! `r` the two grooves' centres drift apart at a uniform rate over a half pitch, so the overlap
+//! is the mean over `d` in `[0, P/2]` of `max(0, 2h - d) + max(0, 2h - (P - d))`, integrated in
+//! closed form for each `r`. Taken over whole half pitches of the shaft (nine is twelve), it is
+//! exact. The pin builds the same cut and removes the same volume to 1.4e-8.
+//!
+//! The shaft starts at `z = 0.1`: at `z = 0` a crossing of the two roots' edges lies exactly
+//! on the shaft's end, a separate case (the merged-seam route is not what refuses there).
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::TAU;
+
+use scx_bodyq::{PointClass, classify_point};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document, RegionId};
+use scx_make::{Screw, ScrewAxis, cylinder, screw};
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+
+/// The groove's section in the plane through the axis: (radius, height from the start).
+const SECTION: [[f64; 2]; 4] = [
+    [ROOT, -0.1875],
+    [5.075, -0.699_551_270_189_222],
+    [5.075, 0.699_551_270_189_222],
+    [ROOT, 0.1875],
+];
+/// The root radius: `5 - 5P√3/16` at the pitch.
+const ROOT: f64 = 4.188_101_183_952_089;
+/// The thread's pitch.
+const PITCH: f64 = 1.5;
+/// Where the shaft starts on the axis.
+const FOOT: f64 = 0.1;
+/// The closed-form volume one hand removes from the shaft (module docs).
+const ONE_HAND: f64 = 120.584_571_882_651_52;
+/// The closed-form volume both hands remove (module docs).
+const BOTH_HANDS: f64 = 165.382_337_859_497_06;
+
+/// The groove of one hand: `1.0` right, `-1.0` left.
+fn groove(hand: f64) -> Brep {
+    let doc = Document::default();
+    let c: Vec<Point2> = SECTION.iter().map(|&[x, y]| Point2::new(x, y)).collect();
+    let segs = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let base = Point3::new(0.0, 0.0, -1.5);
+    // The section's plane: x along `+y` (the radius), y along `+z`.
+    let plane = Frame::new(base, Vec3::X, Vec3::Y).unwrap();
+    let axis = ScrewAxis {
+        origin: base,
+        direction: Vec3::Z * hand,
+    };
+    let motion = Screw {
+        pitch: PITCH * hand,
+        turns: 8.0,
+        law: vec![],
+    };
+    screw(&region, &plane, axis, &motion, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+fn shaft() -> Brep {
+    let doc = Document::default();
+    let f = Frame::new(Point3::new(0.0, 0.0, FOOT), Vec3::Z, Vec3::X).unwrap();
+    let r = Length::from_mm(5.0);
+    cylinder(&f, r, Length::from_mm(9.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+fn op(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    boolean(a, b, op, &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|e| panic!("{op:?}: {e:?}"))
+        .body
+}
+
+fn volume(body: &Brep) -> f64 {
+    scx_mass::volume(
+        body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .value
+}
+
+fn near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() <= 1e-9 * want, "{what}: {got} vs {want}");
+}
+
+/// Whether every point along the helix of `hand` through the `+y` half-plane at the start's
+/// height (radius 4.6, inside the groove's walls there; heights 1.5 to 7.5) lies outside
+/// `body`: the groove of that hand runs along it.
+fn grooved_along(body: &Brep, hand: f64) -> bool {
+    let r = 4.6;
+    (0..48).all(|k| {
+        let a = f64::from(k) * TAU / 12.0;
+        // Right-handed about +z: from +y toward -x; left-handed the mirror.
+        let p = Point3::new(
+            -hand * r * fmath::sin(a),
+            r * fmath::cos(a),
+            1.5 + PITCH * a / TAU,
+        );
+        let class = classify_point(body, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        class == PointClass::In(RegionId::OUTSIDE)
+    })
+}
+
+#[test]
+fn both_hands_cut_the_closed_form_volume() {
+    let (right, left) = (groove(1.0), groove(-1.0));
+    let s = shaft();
+    let whole = volume(&s);
+    for (hand, g) in [(1.0, &right), (-1.0, &left)] {
+        let cut = op(&s, g, BooleanOp::Subtract);
+        near(whole - volume(&cut), ONE_HAND, "one hand");
+        assert!(grooved_along(&cut, hand), "{hand}: its own helix");
+        assert!(!grooved_along(&cut, -hand), "{hand}: the other helix");
+    }
+    let both = op(&right, &left, BooleanOp::Union);
+    let cut = op(&s, &both, BooleanOp::Subtract);
+    near(whole - volume(&cut), BOTH_HANDS, "both hands");
+    assert!(
+        grooved_along(&cut, 1.0) && grooved_along(&cut, -1.0),
+        "both"
+    );
+    // No defect. The check leaves each pair of crossing flanks (one of each hand, meeting at a
+    // few degrees along their crossing) undecided at its allowance: it does not prove them
+    // apart there (the union's own pairs, not the cut's or the seam's).
+    let doc = Document::default();
+    let found =
+        scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+}
