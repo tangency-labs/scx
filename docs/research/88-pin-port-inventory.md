@@ -73378,6 +73378,49 @@ nothing reaches a result from the far side, and stage 2 needs no new test: the i
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: none (no code). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## net-slivers port slice 1 as built (12-06): PF2584 + PF2585, the sampled net beside a rail joint
+
+- Case: the plan's drafted ellipse (pt-641ebe9be4ffa493#0; t_ellipse_rim's stand-in). The walls are B-spline fits
+  of the drafted offset, G0 across knot lines at the rim's own knots (k/128), so every rail foot crosses a wall knot
+  line (a rail joint, `Blend::rail_joint_sampled`) a few 1e-7 past a spine knot, and the net (the pin's sampled fit,
+  owing TraceContraction) cut at both. On main the result failed the Full check with 10 findings (CurveShape
+  InnerPoles on rails 12/14/15/16/18/19, CurveShape Radius on 13/17, TrimShape Sharp on face 4 at 0.87499985),
+  and the check took 227 s on a loaded host (slow-listed).
+- PF2585 (`scx_surface::blend::net::share_joint_row`): at a rail joint the two regions' rows were made one by
+  copying the row below into the region above. Across a valley the far piece's foot jumps (6.7e-6 here), so the
+  region above started a jump from its own section, and the sampled fit's excess there, 0.84375 (Hermite h00(1/4))
+  times the jump, did not shrink with halving (5.684e-6 against the 5e-6 allowance at every depth): 12 halvings to
+  the floor, slivers 3.7e-11..7e-8 wide. Both rows are sections of one ball (the join's own condition: centres and
+  other feet agree to 7.2e-12, strip sag 2.8e-12), so the true surface at the joint is the ball's strip between
+  them; the sampled fit now takes the two rows' midpoint, which lies on that strip, and each region's end row is
+  half the jump from its own section. No allowance raised, nothing charged to a bound; the certified path keeps
+  the row below, whose spread its spans already owe (`joints_owed`). Where the feet of the two pieces meet on the
+  line (every joint but a valley's) the rows agree and the midpoint is either.
+- PF2584 (`scx_surface::blend::net::drop_pole_cuts`): under the sampled fit only, a spine knot next to a joint is
+  not a span end when its row and the joint's are within the curve check's inner pole zone at either rail
+  (`scx_curve::INNER_POLE_ZONE`, the pin's `HasInternalPole` zone, which writers that cut a curve beside a vertex
+  already read; `close_spans` reads the same zone). The pin's sampled fit has no such knot (its leader is the
+  fitted centre line), a sampled span is held to its allowance at its sample points whatever lies inside it, and
+  the certified net keeps every spine knot (its series need it). No new constant.
+- Not taken: moving the joint onto the knot (the foot is 2e-5 off the line there, past the tolerance); dropping
+  every spine knot from the sampled fit (the pin's shape, but it reaches every sampled net, not only these slivers).
+- Truth: the result now passes the Full check with no definite finding (Warned, as the swap reads it), check 5.5 s
+  (main box, test profile) and 8.4 s in the suite; volume unchanged within t_ellipse_rim's bounds (taken within the
+  wall fit of the closed form and within 1e-5 of the pin's taken 21.887049212). KNOWN entry and the checks_slow
+  line (PF2125) removed. pt-5cba2cbe32c758ab#0 (PF2139's open case, CurveShape InnerPoles, also a sampled net
+  across joints) now passes the check too (Warned); its KNOWN entry is removed. The other sampled-net cases
+  (owed TraceContraction or TraceAtSeam: 22 more fillets_pin_tests, 7 fillets, 2 fillets_bt) land as on main with
+  their checks passing (run one by one under SCX_CHECKS_SLOW).
+- Cost (instructions:u, one core, best of 3, same host, test profile): the stand-in's whole t_ellipse_rim test
+  (import, two volumes, the blend, the Import check) 26.567G on main, 25.498G on the branch (0.960x): fewer
+  spans, no floor halvings. The added work (one midpoint per joint row, one distance test per region end) is not
+  separately measurable. The pin op on this case was 33.69G (blend-ellipse4, earlier pin), scx's op 19.53G then.
+- retries: none. slow-downs: none (the measured op got cheaper). sampled: no new site (the net stays the pin's
+  sampled fit under Owed::TraceContraction). solidcore bugs: none. pin-shape: none.
+- Mapping: none (a design row; no pin function ported). Ledger rows: none moved.
+- Tests: scx-surface `blend::net::tests::a_sampled_net_shares_the_midpoint_row_at_a_joint`,
+  `a_sampled_net_drops_a_spines_knot_that_leaves_a_pole_beside_a_joint`; the difftest check of pt-641ebe9 (now
+  unlisted and not slow-listed) is the truth test. No test removed.
 ## step-pmi port slice 3 as built (12-06, area-step-pmi-3-1): reading what NIST writes (PF2596)
 
 `scx_step::pmi::read` now reads the AP242 structures the NIST census skipped (research 100,
