@@ -985,6 +985,73 @@ fn a_box_on_another_copy_is_read_on_the_domain() {
     assert!(outside(&open, 3.5, 4.5));
 }
 
+/// PF2736: `partials_over_copies` reads a box across the cut as its two parts' hull and a
+/// box a period or more wide as the whole domain, where `partials_over` refuses both; on
+/// the domain it is `partials_over` with continuity 0, and a surface with no period still
+/// refuses a box past its domain.
+#[test]
+fn a_box_across_the_cut_is_read_copy_for_copy() {
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+        .collect();
+    let open = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+    let closed = open.clone().with_period(ParamAxis::U).unwrap();
+    let v = Ivl::new(0.25, 0.75);
+    let over = |lo: f64, hi: f64| {
+        closed
+            .partials_over::<2>([Ivl::new(lo, hi), v], 0, About::Middle)
+            .unwrap()
+    };
+    let copies = |lo: f64, hi: f64| {
+        closed
+            .partials_over_copies::<2>([Ivl::new(lo, hi), v], About::Middle)
+            .unwrap()
+    };
+    let near = |a: &SurfaceJet<[Ivl; 3], 2>, b: &SurfaceJet<[Ivl; 3], 2>, what: &str| {
+        for (i, k) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1)] {
+            let (a, b) = (a.get(i, k).unwrap(), b.get(i, k).unwrap());
+            for c in 0..3 {
+                assert!(
+                    (a[c].lo - b[c].lo).abs() < 1e-9 && (a[c].hi - b[c].hi).abs() < 1e-9,
+                    "{what}, ({i}, {k})[{c}]: {:?} against {:?}",
+                    a[c],
+                    b[c]
+                );
+            }
+        }
+    };
+    // Across the cut, on any copy: the hull of the end's part and the start's.
+    let parts = hull(&over(2.5, 3.0), &over(0.0, 0.5));
+    for turn in [-1.0, 0.0, 2.0] {
+        let (lo, hi) = (2.5 + 3.0 * turn, 3.5 + 3.0 * turn);
+        assert!(
+            closed
+                .partials_over::<2>([Ivl::new(lo, hi), v], 0, About::Middle)
+                .is_err()
+        );
+        near(&copies(lo, hi), &parts, "across the cut");
+    }
+    // A period or more wide: the whole domain.
+    let whole = over(0.0, 3.0);
+    for (lo, hi) in [(-1.0, 2.0), (-1.0, 4.5), (0.5, 7.0)] {
+        near(&copies(lo, hi), &whole, "a period wide");
+    }
+    // On the domain, or on one other copy: as `partials_over`.
+    near(&copies(0.5, 1.5), &over(0.5, 1.5), "on the domain");
+    near(&copies(3.5, 4.5), &over(0.5, 1.5), "on the next copy");
+    // No period: past the domain is refused.
+    assert!(matches!(
+        open.partials_over_copies::<1>([Ivl::new(2.5, 3.5), v], About::Middle),
+        Err(NurbsSurfaceError::Enclosure(
+            EnclosureCause::BoxOutside { .. }
+        ))
+    ));
+}
+
 /// The quarter-torus corner patch of the SolidCraft case 2903 (a rim round meeting a wall
 /// round: weights 1, 0.71, 0.5), one biquadratic span.
 fn corner_patch() -> NurbsSurface<3> {

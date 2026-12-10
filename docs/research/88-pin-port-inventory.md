@@ -77668,3 +77668,38 @@ every triangle corner's jet).
   removed.
 - sampled: none. retries: none. slow-downs: none (memo 40 bytes a point per face run).
   solidcore bugs: none. pin-shape: none.
+
+## own-copy-1 slice 1 as built (12-06, PF2736): a face box across a periodic net's cut, or a period wide, is read copy for copy
+
+- Found by sa-review-2 on the PF2714/PF2733 fix. `tangent_along::side` encloses `max|S_across|` over the strip by
+  the face's box along the rim, and since PF2733 a periodic direction passes that box unclamped. `partials_over`'s
+  `on_own_copy` moved a box on one other copy onto the domain, but kept a box across the cut, or a period or more wide,
+  as it was, which `cuts` then refused (`BoxOutside`). `side` read that as no proof; but `meets_along` let any other
+  rim's refutation outrank it, so on main the stated fact (AR-24 `TangentAlong`, SD7 `CrossesAlong`) came back
+  `Tangent::Not` and was reported as `false_fact` where it was only unread.
+- Fix 1 (the label): `side` returns the new `Tangent::Unread` where the rim stands as the contact but its partial
+  across is not enclosed over the strip (the enclosure refused, or not finite); `meets_along` reports any unread rim as
+  `NoProof` (`Unsupported(TangentFact)`), never `Not`. A strip past the bar stays `Not`, as before: the plane is then
+  off the rim rows by more than the reach allows.
+- Fix 2 (the reading): `NurbsSurface::partials_over_copies` (scx-nurbs-surface enclose.rs) reads a box along a
+  periodic direction copy for copy through `ParamDomain::wrapped`: across the cut as the hull of its two parts (the
+  domain's end and its start), a period or more wide as the whole domain, each part cut at its knot lines as
+  `partials_over` cuts it. It holds values only: a periodic net closes across its cut to its closure scale, not
+  exactly, so a mean-value form over a box crossing the cut must not use it. That is why `partials_over` itself (about
+  40 callers with continuity 0, some of them mean-value forms) is unchanged and still refuses such a box. `side` reads
+  `S_across` at points only (its mean-value step is across, inside the domain), so it uses the new form. `partials_over` and its
+  `on_own_copy` are byte for byte as on main.
+- Tests: `scx-nurbs-surface enclose::tests::a_box_across_the_cut_is_read_copy_for_copy` (across the cut on three
+  copies equals the hull of the two parts; a period or more wide equals the whole domain; on the domain and on the next
+  copy equal `partials_over`; no period still refuses `BoxOutside`). `scx-boolean tangent_along::tests::
+  a_face_box_across_a_periodic_nets_cut_or_a_period_wide_is_decided` (sa-review-1's ring: a straddling box, a box 1.1
+  periods wide and one 3 periods wide are proved without a lean, through `meets_along` and `stands_clear`; a lean in
+  the wrapped part, and every lean in the wide boxes, is `Not`; sa-review-1's box past the cut is now `Not`, not
+  unread). `...::a_rim_whose_partial_is_not_enclosed_is_no_proof_not_a_false_fact` (a degree-9 rational net whose
+  weights the form cannot prove positive over the whole face: `NoProof`, where main said `Not`; a point-wide box
+  along proves). None removed. No pin test: the pin has no `tangent_along` (AR-24 is scx's).
+- Reach: a side-channel count over scx-boolean's tests and scx-make `loft_on_rim` found `side` reading a periodic
+  net only in the unit tests and in `loft_on_rim` (a box on the domain, unchanged); no corpus or integration case
+  reads a box across the cut today, so no result moves.
+- retries: none. slow-downs: see the cost lines in the slice report. sampled: none. solidcore bugs: none.
+  pin-shape: none.

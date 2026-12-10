@@ -82,6 +82,11 @@ pub(crate) enum Tangent {
     /// No proof here for these surfaces: a support that is not a plane, a net whose end span
     /// across is not a Bézier piece, or of degree across below the contact's rows.
     NoProof,
+    /// The net stands on the plane as the contact along this rim, but its partial across
+    /// could not be enclosed over the strip (a rational form not proved positive there):
+    /// neither proved nor refuted. [`meets_along`] reports it as [`Tangent::NoProof`], never
+    /// as [`Tangent::Not`] (PF2736: a stated fact not refuted is no false fact).
+    Unread,
 }
 
 /// Whether `plane` and `net` (the net face's box `uv`), tangent along a rim of the net, meet
@@ -107,17 +112,20 @@ pub(crate) fn meets_along(
     let (o, z) = (frame.origin(), *frame.z());
     // A common point lies on the plane: `h = 0`.
     let on_plane = |_: f64| Some(0.0);
-    let mut any_shape = false;
+    // A rim that stands as the contact but could not be read outranks the others' refusals:
+    // the fact may hold there, so it is unsupported, not false (PF2736).
+    let (mut any_shape, mut unread) = (false, false);
     for axis in [ParamAxis::U, ParamAxis::V] {
         for high in [false, true] {
             match side((o, z), net, uv, axis, high, reach, contact, &on_plane) {
                 Tangent::Proved { delta } => return Tangent::Proved { delta },
                 Tangent::Not => any_shape = true,
+                Tangent::Unread => unread = true,
                 Tangent::NoProof => {}
             }
         }
     }
-    if any_shape {
+    if any_shape && !unread {
         Tangent::Not
     } else {
         Tangent::NoProof
@@ -256,9 +264,9 @@ fn side(
         ),
     };
     // A net periodic along the rim keeps the face box as it is (PF2733): it may run past the
-    // cut, and `partials_over` takes it to its own copy, or refuses it (NoProof below) where
-    // it crosses the cut. Clamped, the wrapped part was never enclosed and `delta` bounded
-    // only the rest. With no period the net ends at its domain, and the box is clamped to it.
+    // cut or be a period or more wide, and `partials_over_copies` reads it copy for copy
+    // (PF2736). Clamped, the wrapped part was never enclosed and `delta` bounded only the
+    // rest. With no period the net ends at its domain, and the box is clamped to it.
     let along_axis = match axis {
         ParamAxis::U => ParamAxis::V,
         ParamAxis::V => ParamAxis::U,
@@ -275,19 +283,24 @@ fn side(
         ParamAxis::U => [strip, along],
         ParamAxis::V => [along, strip],
     };
-    let Ok(jet) = net.partials_over::<1>(b, 0, About::Middle) else {
-        return Tangent::NoProof;
+    // Values only: `delta` is the strip's width times the most |S_across| at any point of
+    // the strip, a mean-value form across (inside the domain, as `strip` is), none along.
+    let Ok(jet) = net.partials_over_copies::<1>(b, About::Middle) else {
+        return Tangent::Unread;
     };
     let partial = match axis {
         ParamAxis::U => jet.get(1, 0),
         ParamAxis::V => jet.get(0, 1),
     };
     let Some(s) = partial else {
-        return Tangent::NoProof;
+        return Tangent::Unread;
     };
     let speed = Vec3::new(s[0], s[1], s[2]).norm().hi;
     let delta = (Ivl::from(width) * Ivl::from(speed)).hi;
-    if delta.is_finite() && delta <= 0.25 * reach {
+    if !delta.is_finite() {
+        return Tangent::Unread;
+    }
+    if delta <= 0.25 * reach {
         Tangent::Proved { delta }
     } else {
         Tangent::Not
@@ -812,5 +825,92 @@ mod tests {
         // copy and proved: no blanket refusal of a box off the domain.
         let next_copy = Extent2d::from_bounds(1.05, 0.0, 1.2, 1.0).unwrap();
         assert!(stands_clear(&ring(2), &next_copy, &above, big, reach).is_some());
+    }
+
+    /// PF2736: a face box straddling the cut of a net periodic along the rim, or a period
+    /// or more wide, is read copy for copy: the ring without a lean is proved on both, and
+    /// a lean anywhere in the wrapped part is seen (the strip past the bar: not the contact).
+    /// Before, both boxes were refused (the enclosure of a box across the cut) and the other
+    /// rims' refutations made the stated fact a false one.
+    #[test]
+    fn a_face_box_across_a_periodic_nets_cut_or_a_period_wide_is_decided() {
+        let above = plane_at([0.0, 0.0, 1e-6], [0.0, 0.0, 1.0]);
+        let big = Extent2d::from_bounds(-1e4, -1e4, 1e4, 1e4).unwrap();
+        let reach = 2e-5;
+        // No column leans (4 is no index mod 4).
+        let upright = 4;
+        let crossing =
+            |uv: &Extent2d, lean| meets_along(&above, &ring(lean), uv, reach, Contact::Crossing);
+        let straddling = Extent2d::from_bounds(-0.2, 0.0, 0.2, 1.0).unwrap();
+        let period_wide = Extent2d::from_bounds(-0.4, 0.0, 0.7, 1.0).unwrap();
+        let twice = Extent2d::from_bounds(-1.5, 0.0, 1.5, 1.0).unwrap();
+        for uv in [&straddling, &period_wide, &twice] {
+            let Tangent::Proved { delta } = crossing(uv, upright) else {
+                panic!("{uv:?}: {:?}", crossing(uv, upright));
+            };
+            // |S_v| about 2 over a strip about 1e-6 wide.
+            assert!(
+                delta > 1e-6 && delta <= 0.25 * reach,
+                "{uv:?}: delta {delta}"
+            );
+            assert!(stands_clear(&ring(upright), uv, &above, big, reach).is_some());
+        }
+        // The lean at u = 0.75, on the copy before the cut: seen in the straddling box.
+        assert_eq!(crossing(&straddling, 3), Tangent::Not);
+        assert_eq!(crossing(&sa_review_past_cut(), 1), Tangent::Not);
+        // Every lean is inside a box a period or more wide, the cut's column too.
+        for lean in 0..4 {
+            assert_eq!(crossing(&period_wide, lean), Tangent::Not, "lean {lean}");
+            assert_eq!(crossing(&twice, lean), Tangent::Not, "lean {lean}");
+        }
+        // A lean whose column's support (u in [0.25, 0.75]) misses the box leaves it proved.
+        assert!(matches!(crossing(&straddling, 2), Tangent::Proved { .. }));
+    }
+
+    /// sa-review-1's box past the cut: u in [0.5, 1.3].
+    fn sa_review_past_cut() -> Extent2d {
+        Extent2d::from_bounds(0.5, 0.0, 1.3, 1.0).unwrap()
+    }
+
+    /// PF2736: a rim that stands as the contact but whose partial across is not enclosed
+    /// over the strip (a rational form over the whole face not proved positive) is no
+    /// proof, even where every other rim is refuted: the stated fact is unsupported, not
+    /// false. Degree 9 along `u` with weights 1000 at the ends and 0.001 between (the
+    /// enclosure tests' `weights_not_proved_positive`), degree 2 across, rows at z = 0, 1, 2.
+    #[test]
+    fn a_rim_whose_partial_is_not_enclosed_is_no_proof_not_a_false_fact() {
+        let along = KnotVector::new(9, [vec![0.0; 10], vec![1.0; 10]].concat()).unwrap();
+        let across = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points: Vec<[f64; 3]> = (0..10_u8)
+            .flat_map(|i| (0..3_u8).map(move |j| [f64::from(i), f64::from(j), f64::from(j)]))
+            .collect();
+        let weights: Vec<f64> = (0..10)
+            .flat_map(|i| {
+                let w = if i == 0 || i == 9 { 1000.0 } else { 0.001 };
+                [w; 3]
+            })
+            .collect();
+        let n = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(
+                along,
+                across,
+                Net::new(10, 3, points).unwrap(),
+                Some(Net::new(10, 3, weights).unwrap()),
+            )
+            .unwrap(),
+        ));
+        assert_eq!(
+            meets_along(&plane(0.0), &n, &whole(), REACH, Contact::Crossing),
+            Tangent::NoProof
+        );
+        // A narrow face box along the rim is enclosed, and proved.
+        let narrow = Extent2d::from_bounds(0.5, 0.0, 0.5, 1.0).unwrap();
+        assert!(nil(meets_along(
+            &plane(0.0),
+            &n,
+            &narrow,
+            REACH,
+            Contact::Crossing
+        )));
     }
 }

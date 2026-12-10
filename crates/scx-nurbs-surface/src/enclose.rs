@@ -6,7 +6,9 @@
 //! - [`NurbsSurface::partials_over_piece`]: one polynomial piece (a span of each direction)
 //!   over a box, the piece continued past its span where the box reaches out of it;
 //! - [`NurbsSurface::partials_over`]: a box anywhere in the domain, cut at the knot lines
-//!   strictly inside it, each part enclosed on its own piece, and the enclosures' hull.
+//!   strictly inside it, each part enclosed on its own piece, and the enclosures' hull;
+//! - [`NurbsSurface::partials_over_copies`]: the partials' values over a box that may run
+//!   across a periodic direction's cut or be a period wide, each copy's part as above.
 //!
 //! The form is the pin's (`geom::nurbs_enclosure`): a centred Taylor form. The homogeneous
 //! surface's partials `H^(i,j)`, every `i <= p`, `j <= q`, are taken in intervals at the
@@ -173,6 +175,61 @@ impl<const D: usize> NurbsSurface<D> {
             }
             _ => t,
         }
+    }
+
+    /// The ranges of the domain whose points are, copy for copy, the points of `t` along
+    /// `axis` ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)): along a
+    /// direction with a period, a range on one other copy moved onto the domain, one across
+    /// the cut as its two parts (the domain's end and its start), and one a period or more
+    /// wide as the whole domain. A range on the domain, not finite, or of a direction with no
+    /// period, is `t` alone.
+    fn copies(&self, axis: ParamAxis, t: Ivl) -> Vec<Ivl> {
+        if self.period(axis).is_none() || !t.is_finite() {
+            return vec![t];
+        }
+        match self.param_domain(axis).wrapped(t.lo, t.hi) {
+            Some(parts) => parts.into_iter().map(|(lo, hi)| Ivl::new(lo, hi)).collect(),
+            None => vec![t],
+        }
+    }
+
+    /// The partials `S^(a,b)`, `a + b <= N`, at every point of the box `uv`, which along a
+    /// direction with a period may run across the cut or be a period or more wide (PF2736):
+    /// the box read on the domain copy for copy (the part past the cut on the domain's
+    /// start, a box a period or more wide as the whole domain), each such part cut at its
+    /// knot lines and enclosed as [`NurbsSurface::partials_over`] encloses it, and the hull.
+    ///
+    /// Each interval holds that partial at every point of the box, as the surface there is
+    /// the surface at the point a whole number of periods over. Values only: the surface
+    /// closes across its cut to within its closure scale
+    /// ([`NurbsSurface::with_period`]), not exactly, and with no continuity of the partials
+    /// across it, so a mean-value form over a box that crosses the cut must not use these;
+    /// [`NurbsSurface::partials_over`] refuses such a box. On the domain, or along a
+    /// direction with no period, the same as [`NurbsSurface::partials_over`] with
+    /// continuity 0.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsSurface::partials_over`] with continuity 0: [`EnclosureCause::BoxOutside`]
+    /// only for a range of a direction with no period not inside the domain.
+    pub fn partials_over_copies<const N: usize>(
+        &self,
+        uv: [Ivl; 2],
+        about: About<D>,
+    ) -> Result<SurfaceJet<[Ivl; D], N>> {
+        check_order::<N>()?;
+        let parts = |axis: ParamAxis, t: Ivl| -> Result<Vec<(Ivl, usize)>> {
+            let knots = self.knot_vector(axis);
+            let mut out = Vec::new();
+            for r in self.copies(axis, t) {
+                out.extend(cuts(axis, knots, r, 0)?);
+            }
+            Ok(out)
+        };
+        let [u, v] = uv;
+        let us = parts(ParamAxis::U, u)?;
+        let vs = parts(ParamAxis::V, v)?;
+        self.hull_of_parts(us.into_iter(), &vs.iter().copied(), about)
     }
 
     /// The hull of the enclosures of the parts `us` by `vs`, each `(range, span)`.
