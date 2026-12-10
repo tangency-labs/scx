@@ -415,7 +415,7 @@ use scx_surface::{
 };
 
 use crate::error::CheckError;
-use crate::findings::{Finding, Undecided, Why};
+use crate::findings::{Finding, Undecided, VanishingTouch, Why};
 use crate::gaps::{Found, NEAR};
 use crate::{Fold, fold};
 
@@ -474,10 +474,7 @@ pub(crate) fn run_pairs(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     let n = pairs.len();
     // Each face's speeds over its box, worked out at its first pair and kept for the rest
     // (`band::AxisSpeeds`): a face is asked as the same surface over the same box in every
@@ -1287,7 +1284,26 @@ fn pair(
             match t {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
-                Ok(t) => all.push(widened(t, pad_a + pad_b)),
+                Ok(mut t) => {
+                    // A shared region beside a vertex where one face vanishes, every point of
+                    // it within that run's reach, is the faces' touch there, not one surface
+                    // (module doc, "A face vanishing at the vertex", row PF2606).
+                    if !t.coincident.is_empty()
+                        && let Some(vertex) =
+                            corner::vanishing_touch(body, [a, b], [sa, sb], [&ea, &eb], allowed)
+                    {
+                        t.coincident.clear();
+                        let touch = VanishingTouch {
+                            a: ia,
+                            b: ib,
+                            vertex,
+                        };
+                        if !out.touches.contains(&touch) {
+                            out.touches.push(touch);
+                        }
+                    }
+                    all.push(widened(t, pad_a + pad_b));
+                }
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
                     out.undecided.push(open(Why::Exhausted));

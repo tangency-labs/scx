@@ -71,10 +71,7 @@ pub(crate) fn run_on(
     stop: &Stop,
 ) -> Result<Found, CheckError> {
     let res = body.resolution();
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     let edges: Vec<(Edge<'_>, &Arc<NurbsCurve<3>>, Extent1d)> = body
         .edges()
         .filter(|e| only.is_none_or(|o| o.contains(&e.id())))

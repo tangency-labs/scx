@@ -49,10 +49,7 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
     let mut starved = budget.remaining() < n || budget.charge(n).is_err();
     let widest = items.iter().map(|it| it.2).fold(0.0, f64::max);
     let grid = Grid::new(items.iter().map(|it| it.1), widest);
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     for (i, &(a, p, ra)) in items.iter().enumerate() {
         if i % 1024 == 0 {
             stop.check().map_err(|_| CheckError::Cancelled)?;
@@ -131,10 +128,7 @@ pub(crate) fn edges(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Fou
                 .push(e);
         }
     }
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     for group in groups.values().filter(|g| g.len() > 1) {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         for (i, &a) in group.iter().enumerate() {

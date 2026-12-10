@@ -78258,3 +78258,38 @@ Cost: one interval quadratic per shoulder, and a scan of the shoulders per slive
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: none measured (the shoulder zone is a few interval operations per
   shoulder square). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2606 sweep-circle-loop-5 slices 2-3 as built (12-10, area-sweep-circle-loop-5-1): a rim end held at its tangency, and a shared region at a vanishing blend
+
+Cause 3 (`split_invariance` `dprism_none_round`). dprism's cylinder and its corner patch are
+tangent along their shared edge; the crossing run between them ends on the rim at that edge's
+end vertex, where its bound (1.7e-4) misses the bar, while away from the vertex it is bounded at
+4.9e-7. `field::traced` now treats such a rim end as it treats a crossing node: where
+`touch_end` proves a common tangency of crossing kind at that end, the spans beside it are held
+in a ball about it (`away_from_nodes`, as PF2498 does for node ends). `touch_end` is asked only
+for a rim end past the bar, so a clean run pays nothing.
+
+Cause 4 (`scx-blend` `elbow_halves`, the four rounded variants; coordinator ruling (b), 12-10).
+The corner_hull narrowing (`0afd72af1b`, kept: it is sound) moves which cut the round's band
+proof lands on, so the band falls short of the tangent point `V` and a strip about 9.6e-5 long
+is asked against the tube beside the joint. The intersector gives that strip as shared (the
+blend lies within the allowance of its supports by its own radius there), and read as one
+surface the tube's edge leaving `V` was scored against the round and held at the allowance by
+the vertex's gap: Precision undecided for the tube and the closing face against the round.
+Now a shared region is the faces' touch at `V` when `V` is a vertex both faces use, one of them
+is proved to vanish there (`vanishes_at`, a point edge used by that face, and a constant-radius
+procedural blend for `vanishing_reach`), and the certified image of either asked box lies within
+the run's reach `sqrt(2 rho allowed)` of `V` (the region lies in both boxes, so wholly in the
+ball). Such a pair is listed in the new `Findings::vanishing_touches` (`VanishingTouch { a, b,
+vertex }`), so the excused reading is on record. A region whose boxes both reach past every such
+run is one surface and scored as before.
+
+Tests: `split_invariance` 160/160; scx-ssi and scx-blend whole (the 4 elbow cases now pass, all
+8 `elbow_halves`); scx-check 313/313, with the new unit test
+`a_shared_region_within_a_vanishing_run_is_a_touch_and_one_past_it_is_not` over the encoded
+inner-round elbow (`tests/data/elbow_inner_round.scxr`): within the reach (either box) a touch,
+boxes past it not, and the same boxes with a tiny allowance not.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+- Review: cause 4 excuses a check reading; it needs a fresh reviewer before merge (ruling).
