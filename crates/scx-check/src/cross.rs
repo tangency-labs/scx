@@ -1049,7 +1049,9 @@ fn pair(
     // taken only where that answer is that they are one plane. Decided from the geometry
     // before anything is asked; any other answer leaves the pair to be asked as before.
     // perf: one plane recognition per NURBS face in such a pair (kept for its other pairs),
-    // and one closed form a pair, in place of the joint's trace where they are one plane.
+    // and one closed form a pair, in place of the joint's trace where they are one plane; the
+    // coincident rule's boundary scoring near shared vertices can then cost more than the
+    // trace did (rig 566: gate -24%, its Full check +6%).
     let flat_one =
         if proved_one.is_none() && smooth_joint && !asks_closed_forms(a.surface(), b.surface()) {
             let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
