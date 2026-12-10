@@ -105,11 +105,14 @@ pub(super) fn root(
         // there (a singular `F'` or a step not finite), not on a failed station or the reach
         let mut last: Option<([f64; 3], [f64; 3])> = None;
         let Some(r) = newton(y, |y| {
-            last = None;
-            // a step past the reach is another crossing of the surface: stop there
+            // a step past the reach is another crossing of the surface: stop there, the
+            // point stepped from kept as Newton's last (row PF2730: at a smooth seam's double
+            // root the step from a foot already on the surface runs far along the rail, and
+            // is read below as that singular `F'` is, not as no root near)
             if !((y[0] - t0).abs() <= 2.0 * REACH * width) {
                 return Ok(None);
             }
+            last = None;
             let l = linearised(lv, across, home, y, budget)?;
             last = l.map(|(f, _)| (y, f));
             Ok::<_, TraceError>(l)

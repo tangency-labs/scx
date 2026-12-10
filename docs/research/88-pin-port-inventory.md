@@ -78325,3 +78325,118 @@ before it, which stopped undecided); touching_flat small radii 641.6e9 -> 641.2e
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: rig 1207 together +68% (SD319). sampled: none.
   solidcore bugs: none. pin-shape: none.
+## sliver-rim-stall port slice 2 as built (12-06, area-sliver-rim-stall-1-1): a rail crossing a smooth seam just before its join is read
+
+- **Diagnosis** (Fillet3 after slice 1: `Rib { vertex 43 }`, named `TooLarge` fits 0 on face 23
+  by `faces_fit`; small case: the hole of slice 1's test at `y = 10.5`, wave 3, refused
+  `Rib` on main too). The rim edge on the top has its rail crossing the top's smooth seam
+  onto the r 10 round a little before the rim's join with the edge on the round. The trace
+  stops that rail at a `Boundary`, but `leave` read no crossing (`NoCrossing`). The crossing
+  with the round (`leave/patch.rs` `root`) starts Newton from a foot already on the round. At
+  the seam's double root its step ran past the reach of the trace's bracket (about 1e-6 wide),
+  and the closure cleared Newton's last point before testing the reach. PF2414's fallback (a
+  foot on the surface within the screen's reach is screened and proved, its undecided double
+  root read across the edge's fence) never saw it, so the result read "no root near". The
+  rail was then not rolled on, its piece ended at the seam, and the join's rib, cut at the
+  link's section on the round, met no rail's end (`InsertError::Rib`).
+- **Built.** The reach is tested before `last` is cleared, so the point stepped from is
+  kept as Newton's last. On the surface, it is screened and tested as a singular `F'` is;
+  the proof is undecided, and the crossing is read across the seam's swept fence (PF2631),
+  as at the rim's other end, where Newton stopped short. The rail then rolls on to the join
+  (slice 1's piece). No retry, no tolerance or budget changed.
+- **Effect.** Fillet3 (the capture) builds: one solid, Full check with no findings (five SSI
+  pairs undecided), taking off 162.3 mm³. Fillet4 (the capture) answers Ok too (its Full
+  check not run to the end here). The small cases `y = 10.5` wave 3 and `y = 12` r 3 wave 5
+  build.
+- **Cost** (Fillet3, release, instructions:u atom + core, blend only):
+  - main: 1.22e12, refused (stall) at 63 s;
+  - slice 1: 8.05e12, refused (`Rib`) at 408 s;
+  - now: 3.86e12, built, 305-316 s. That is past SolidCraft's 300 s bar, so it is a
+    slow-down to file.
+  - Its first 150 s, profiled (LBR call stacks) by inclusive share: the chain's shared and
+    closing nets (`geom::chain_faces`, `Ctx::shared_net`, `Blend::to_nurbs_across`,
+    `net::decide` / `certify`, `system_series`) 43%; the march's rail spans
+    (`Blend::rail_span`, `span_by`, `net::span_solved`) 32%; its knots
+    (`station_knot_from`, `knot_over`, `net::knot`) 24%. Self time is the series
+    arithmetic in `Ser` (mul, sub, add) at about 66%. These shares overlap, because the
+    roll-on pieces are marched from the chain's faces.
+- Added work on cases that already built (side-channel count over the scx-blend suite, cut
+  short before its end): one existing test takes the new route
+  (`ball_regular::a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius`,
+  twice: one screen and one proof each, where before it had passed over the candidate), and
+  it still passes in the full suite run.
+- Tests: `rim_onto_spline_round::a_hole_rim_crosses_onto_the_round_just_before_its_join`
+  (the hole at `y = 10.5`, wave 3; it refused `Rib` on main). The two tests share one
+  builder (`rounds_into_one_solid`).
+- Ledger: no rows moved. retries: none. sampled: none new. solidcore bugs: none.
+  pin-shape: none.
+## PF2674 as built (12-06, area-sweep-scale-1): a whole circle swept by a scaling rail is one closed section
+
+SolidCraft's `planar_surface_sweep_rail_in_moved_component_recomputes_and_matches_fresh` sweeps a whole circle (radius 10) 40 along a line with a rail running in from 10 out to 5 out, `RailFit::Scale`, as a surface. scx refused it on the first evaluation with `Unsupported::Segment`: `sweep::skin::chain_sheet` (the rail skin of an open sweep) splits circles into halves only under `RailFit::Stretch`, and under `Scale` sent the unsplit circle to `piece_nurbs`, which takes no whole circle.
+
+- The pin (SolidCraft's `swept_stations`, `smlib_sweeps::curve`) gives the circle as one full arc, and `solidcore_ops::sweep::sweep_stations` skins it as one curve: one face, area 1899.6247285051581 (probe on the pin: 17 stations scaled 1 -> 0.5 along 40, `Ends::Open`, both ways). That is the frustum side in closed form, `pi (10 + 5) sqrt(5^2 + 40^2)`.
+- Fix: `chain_sheet` gives a mapped whole circle to `loft_sheet` as the circle itself over a turn (`Curve::Circle`, seam at the segment's seam, the section's frame normal). `loft_sheet` already takes a section that is one full circle (PF1720, started exactly where it lies nearest). Under a similarity the image of a circle is a circle (`mapped`), so this covers `Scale`; `Stretch` keeps its halves.
+- Result: one wall face with a seam (`Wall::Face`), Full check clean, area equal to the closed form within 1e-9 (both path directions). Same as the pin.
+- Tests: new scx-make `sweep_open::a_whole_circle_by_a_scaling_rail_is_a_frustum_side` (up and down; area, one face, `Wall::Face`, `Owed::PathSkin` basis). It refused on main. The SolidCraft test is an app-level evaluate/recompute test, carried as this case. None removed.
+- Cost (one host, one pinned core, instructions:u best of 3, op-only = op run minus load-only run): scx 3.49M (test build with debug assertions off) vs the pin 195.25M (release probe), 0.018x. Main refused this case.
+- retries: none. slow-downs: none. sampled: none new (the skin's existing `Owed::PathSkin`). solidcore bugs: none. pin-shape: none.
+### lens-screw-1 slice 1 as built (12-06, area-lens-screw-1): PF2672, a strip folded back under one face is collapsed onto it
+
+- **Case.** `interference.rs` `seated(d)`, the plate with the screw (union), `d` 1.1e-5 to 1.9e-5. The lens under the head between the hole's rim and the shank's is collapsed (PF2254), its kept edge the hole's top rim. That leaves face 19, the hole's wall past the bands (where the walls part by more than the zone), bounded on three sides by edges it shares with the shank's wall (the top rim and the two band-end lines) and on the fourth by the hole's bottom rim, shared with the plate's bottom face: a crevice up to `d` wide and 3 deep, folded back under the shank's wall. Main (and this branch's base) fails the full check there: `FacesCross` 19/25 (before the lens collapse, `EdgesWithinCoincidence`).
+- **The pin.** Probe on the current pin, both orders: 1.1e-5 builds 11 faces, 22 edges, level-2 valid, 1261.6537558267 (the crevice filled); 1.2e-5 refuses (`make_faceuse`); 1.5e-5 and 1.9e-5 build 12 faces failing its level-2 check. Entered in docs/12 as `screw-crevice-union-refused-or-invalid`. The pin's `collapse_coincident_pairs` (STEP read) takes only a face of two edges; it has no strip form.
+- **Rule** (`scx-boolean` `build/lens.rs`). `lenses` reads the faces in id order from a work set, and a collapse puts back the faces along its kept edge (and the face that took it), so a strip that a lens collapse leaves is read again (the pin's loop also reads the next face after a collapse, not the earlier ones). `strip`: a face on a cylinder, one loop of three or more uses of distinct edges, each used by one other face; all but one (`kept`) bound one face `across`, also on a cylinder; `kept` bounds another. Its spread from `across`'s surface is proved, not sampled: the distance from a cylinder is the same along its axis, so a point `S(u, v)` of the face, `u` inside the span `kept`'s pcurve reaches between its ends, is within `far` (certified `curve_surface_gap` of `kept` to `across`'s surface) + `kept`'s accuracy + its pcurve's bound + the face's height times the axes' tilt (`|a - b|`) + the arc past that span (each use's `extent_over` at zone/64, widened by it; arc at most pi/2 its chord). The spread must be within the reaches of `kept` and of the widest of the run summed (a lens's two edges' rule). And every run edge must have the two faces on its same side (`folds_back`: at its middle, each face's natural normal across its use's direction points the same way), so `across` lies over the strip: a crevice. A strip `across` runs on from instead (the screw less the plate leaves a dent no deeper than `d` in the shank where the plate cut it) is a face the full check takes, and stays. The collapse (`collapse`, shared with the lens) writes `across`'s loops with `kept` in the run's place (the run's uses one after another, `kept`'s sense from the run's ends), fits only the new use, `kept`'s accuracy widened to `far` first (PF2254's rule); then drops the face, the run's edges and the vertices between them that bound nothing else. A write that fails or is unproved keeps the face. New `WarningKind::StripDropped { kept, onto }` (scx-brep).
+- **Results.** Union, both orders, 1.1e-5, 1.2e-5, 1.5e-5, 1.9e-5: 10 faces, 23 edges, one `StripDropped`, the hole's bottom rim raised to its gap (`d`, within 1/64), 1261.65375582670 (the pin's at 1.1e-5), full check and contract clean. Screw less plate: no strip (it does not fold back), unchanged and clean. Plate less screw: no strip, unchanged.
+- **Tests.** Added `interference::a_screw_off_its_hole_within_its_bands_fills_its_crevice` (the three ops above at four offsets: strip count, raise bound, full check, contract, volume within the bands' and crevice's bounds). Changed `a_screw_off_its_hole_within_its_bands_is_built_in_both_orders`: the screw's union may move by the filled crevice (`crevice_bound`: the wall past the bands times `d`), on purpose. No tests removed. scx-boolean 928/928.
+- **Cost** (instructions:u, one pinned core, best of 3, the union alone (op run minus load-only run), test profile with debug assertions on, main 91754bb2 vs this branch): 1.1e-5 820.3M -> 843.7M (+2.9%: the strip's proofs and the second write); 1.2e-5 792.5M -> 823.2M (+3.9%); 5e-5 (no lens, no strip) 124.92M both. The pin's union at 1.1e-5 (release probe, one call per process): 4.259G, scx 0.20x; at 1.2e-5 it refuses after 3.808G.
+- Mapping: none (no pin function; scx's strip form of `collapse_coincident_pairs`, already ported as `lens`). sampled: none. retries: none (one write per collapse, decided up front from the proofs; a failed write keeps the face, as main's lens). solidcore bugs: `screw-crevice-union-refused-or-invalid`. pin-shape: none.
+
+### lens-screw-2 slice 1 as built (12-06, area-lens-screw-2): PF2672 review fixes (ls-review-1)
+
+- **(1) Footprint not covered.** ls-review-1 drilled a blind radial hole (r 0.2, z -1.5) into the shank under the crevice (d 1.5e-5 and 1.9e-5). The first cut collapsed the strip anyway: Ok, 12 faces, full check `LoopNotNested`, because the drill mouth's inner loop was left outside the shank's wall. New `covers` in `build/lens.rs` runs before a strip collapse commits and proves two things on `across`'s region as it stands. (i) Each piece of `kept`'s new pcurve has its certified uv enclosure inside the face (`Face::side_of_cell`). A piece the boundary may reach is split. An end piece is taken when its image (`Surface::box_over`) lies within the end vertex's reach plus `kept`'s pcurve gap (its fit bound, `far`, its accuracy). An interior piece still near the boundary once it is under the zone both ways fails. (ii) Every other loop's sample point (as the full check's nesting test reads it) lies on the same side of the run's loop alone as of the loop written, both proved. Given (i), no loop straddles `kept`, so one point per loop decides. Ruled by the coordinator 12-10: where a strip passes the spread test but `covers` fails, the op refuses with `ThinnerThanResolution`, naming the strip's and `across`'s operand faces. Keeping the strip is no answer: its walls lie within their edges' reaches, a void under the resolution, and the full check reads them as one surface run into itself (main's body: `FacesCross` on hole wall and shank wall, depth [1.22, 2.29]). The body right at the resolution, with the mouth capped by the hole's wall and the drill becoming a closed void, is PF2756 (P). Lenses are not checked this way: a lens's footprint lies within its edges' summed reaches of `kept`.
+- **(2) Raised reaches licensed the next collapse.** Tilted shank (1.9e-5 at the head, leaning 1e-6 and 1.5e-6 rad, crevice 2.2e-5 and 2.35e-5 at the bottom). The lens collapse raised the crevice's top rim to 1.9e-5, and `strip`'s widest then read that raised value, so 1e-5 + 1.9e-5 passed the 2.2e-5 spread. New `Reaches` snapshots every edge's reach (recorded accuracy, at least the zone) on entry to `lenses`. `lens`'s `tol` and `strip`'s bar (`kept` + widest run edge) read the snapshot, so a raise made by a collapse widens no later one. `strip`'s spread still adds `kept`'s current accuracy (a geometric bound, so larger is conservative). The tilted unions are no longer collapsed (11 faces; full check has one undecided `FacesCross`, no finding).
+- **(3) PF2755** (coaxial d 2.2e-5, union, `FacesCross` 18x23). Main (8cb54492) returns the same body in both orders. No collapse fires there: it comes from the band rule's 2z threshold (PF670). Above 2z there are no bands, so near the exact crossings, over about 27 deg x 3 mm, the hole's wall and the shank's lie within the zone, and the check reads them as one surface. The coordinator took the row; not changed here.
+- **Results.** Seated screw union, both orders, 1.1e-5 to 1.9e-5: unchanged (10 faces, one `StripDropped`, clean). Drilled unions at 1.5e-5 and 1.9e-5, both orders: refused `ThinnerThanResolution` (main: Ok with a `FacesCross` finding). Tilted: strip kept.
+- **Tests.** Added `interference::a_screw_drilled_under_its_crevice_is_refused_as_thinner_than_the_resolution` and `interference::a_tilted_screw_s_crevice_past_its_edges_reaches_is_kept`. No tests removed or changed. No pin tests (scx-only rule).
+- retries: none. `covers` is one proof decided up front; its subdivision refines by the enclosures and stops at stated bounds. A failed `covers` refuses; it does not try another route. slow-downs: `covers` runs once per strip collapse (a pcurve subdivision plus one point per other loop); measured below. sampled: none. pin-shape: none. solidcore bugs: none new.
+- **Cost** (scx-boolean test build, debug assertions on; instructions:u, one pinned core, best of 3; the union alone, op run minus load-only run; same host; main 8cb54492, base = lens-screw-1 rebased d6607910bb, head):
+  - seated 1.1e-5 (built): main 880.0M, base 905.3M, head 933.8M. `covers` adds +3.1% over base, +6.1% over main.
+  - seated 1.9e-5 (built): main 730.9M, base 768.8M, head 795.8M. +3.5% over base, +8.9% over main.
+  - drilled 1.5e-5 (now refused; main and base build it with a `FacesCross` finding): main 958.8M, base 1000.4M, head 1022.7M. This refused case costs +6.7% more than main, over the bar: the strip test, the write and `covers` all run before it refuses. A cheap early refusal needs `covers`' loop test before the write, and that test reads the written loop. Filed as an SD row (number from the coordinator), with a `// perf:` comment at the site.
+  - No pin comparison for the drilled or tilted cases (no pin probe; the pin is wrong on the undrilled seated cases from 1.2e-5 up, docs/12 `screw-crevice-union-refused-or-invalid`).
+## PF2752 as built (12-06)
+
+`split::given_split` (PF2667) looks for the place `W` where a given edge's curve crosses one of its
+two faces. It asked `intersect_curve` about both faces, and that includes the face the curve
+lies on. A line lying on its face gets the intersector's overlap answer, which gives no crossing.
+A curve that is not a line, lying on a NURBS face, goes to `nurbs_hits::searched`. Its
+coincidence check (the pin's, sampled) is not ranged there, so it returns
+`Surface(Undecided { t: mid })`. On main that is the first refusal of the joined slot-to-circle
+loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided { t: 0.5 })))`).
+
+- **Rule.** Before asking the intersector about a face, `given_split` decides whether the given
+  curve (not a line) lies on that face's new surface within the zone, over the run the
+  intersector would be asked about (`Work::run_about`, split out of `Work::crossings`). The
+  decision uses the certified gap (`curve_surface_gap`, `Aim::near(zone)`), in
+  `split::carried_on`. If the gap is proved within the zone, that face is the one the curve is
+  carried on. It gives no crossing, which is what the intersector's overlap answer means, so it
+  is skipped. A line keeps the intersector's own answer, as the pin's line intersector answers
+  first. A curve the gap does not prove on (refuted, straddling the zone, or a surface with no
+  gap arm) goes to the intersector as before. The route is chosen by the proof, before the
+  intersector is asked. It is not a retry.
+- **Result.** The joined loft, both caps open, on main plus this slice: the refusal moves on to
+  PF2722's `Pcurves(LoopOpen)` (gap 0.0578 at t 2, 0.0291 at t 1). With PF2722
+  (`area-shell-slot-both-1`) applied on top, all five `shell_slot_loft` tests pass, the joined
+  duct included. No built case changes: a curve proved on the face is one the intersector
+  answers with an overlap, and those are dropped.
+- **Truth.** The gap is certified. The new tests give exact geometry: an arc of radius 3 round a
+  cylinder of radius 3, and the parabola `(s, s, s^2)` on the saddle `z = u v`.
+- Tests (scx-local `replace::split::tests`): `an_arc_round_a_cylinder_is_proved_on_it_and_one_beside_it_off`
+  (on the analytic cylinder and on its exact NURBS form; 10 zones out is proved off; the
+  intersector leaves the NURBS case Undecided) and
+  `a_spline_on_a_nurbs_face_is_proved_on_it_and_one_beside_it_off` (the quadratic Bezier on the
+  saddle; lifted 10 zones it is proved off; the intersector leaves it Undecided; a ruling line
+  is left to the intersector). No tests removed.
+- sampled: none. retries: none (a proof-chosen route; when the gap is not proved, the curve goes
+  to the intersector, which was main's only route). slow-downs: one certified gap search per
+  face for a non-line given curve at a given split; lines pay one `as_line` check (figures in
+  the slice report). solidcore bugs: none. pin-shape: none.
