@@ -768,16 +768,14 @@ fn the_rounds_by_their_definitions_round_trip() {
     assert_eq!(kinds, [["cylinder", "cylinder"], ["cylinder", "plane"]]);
 }
 
-/// Row `PF2590` (b): SolidCraft's #851 part, its front top edge, the arc's top edge and the
-/// upright at the arc rounded together. At r 50 the corner's setback is refused as too long,
-/// naming the room (41.157); r 1000 must reach the same typed refusal (so the app's search
-/// for a fitting size can start from it), not stop at its middle station. WIP: the station
-/// at r 1000 is seeded from the tangent setbacks and Newton does not settle from there; the
-/// pin's seed (`load_initial_values`: the offset point, projected on the other offset
-/// surface) is owed.
+/// Rows `PF2590` (b) and `PF2630`: SolidCraft's #851 part, its front top edge, the arc's top
+/// edge and the upright at the arc rounded together. From r 10, the plate's height, the
+/// corner's ball takes the whole upright, so the blend is refused as too large, naming the
+/// height less the fit margin (row `PF2602`; the pin refuses there too): r 1000 reaches the
+/// same typed refusal as r 50 (so the app's search for a fitting size can start from it),
+/// not a station undecided at its middle, as it did when the trace was asked first.
 #[test]
-#[ignore = "PF2590 WIP: the pin's station seed is not ported yet"]
-fn a_huge_round_at_the_arc_corner_is_refused_as_its_setback_too_long() {
+fn a_huge_round_at_the_arc_corner_is_refused_as_too_large() {
     let plate = plate();
     let picks = [
         [20.0, -21.0, 10.0],
@@ -786,10 +784,13 @@ fn a_huge_round_at_the_arc_corner_is_refused_as_its_setback_too_long() {
     ];
     let edges: Vec<EdgeId> = picks.iter().map(|&p| edge_near(&plate, p)).collect();
     for r in [50.0, 1000.0] {
-        let Err(e) = round(&plate, &edges, r) else {
-            panic!("r {r} built");
-        };
-        assert!(matches!(e, InsertError::Fill { .. }), "r {r}: {e:?}");
+        match round(&plate, &edges, r) {
+            // the upright's length, 10, less the fit margin (1000 of its accuracy, 1e-5)
+            Err(InsertError::TooLarge { fits, .. }) => {
+                assert!((fits - 9.99).abs() < 1e-9, "r {r}: fits {fits}");
+            }
+            other => panic!("r {r}: {other:?}"),
+        }
     }
     for r in [2.0, 5.0] {
         assert!(round(&plate, &edges, r).is_ok(), "r {r}");
