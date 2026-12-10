@@ -192,8 +192,9 @@ fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
 /// `mesher::size::face_size`: no lattice side longer than a fifth of the body, nor than twice
 /// the side its bend asks across it), so it lays about as many triangles as the pin's display
 /// mesh of the same body at the same display tolerance: the pin's 624 and 308 (its
-/// `solidcore_tess::plan`, measured for row PF2598) and 572 (the full round's cylinders and
-/// planes, measured for row PF2607), within 30%. Read at the bends alone (the lattice no longer
+/// `solidcore_tess::plan`, measured for row PF2598), 572 (the full round's cylinders and
+/// planes, measured for row PF2607) and 774 (the notched block of corpus 1080, its
+/// `blend_ordered` replayed in the pin for row PF2633), within 30%. Read at the bends alone (the lattice no longer
 /// than its sag allows) the counts were 412 and 126, and the full round's proved lattice laid
 /// 4690.
 #[test]
@@ -214,6 +215,11 @@ fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
             include_str!("data/full_round_rails_share_a_run.txt"),
             572.0,
         ),
+        (
+            "rails",
+            include_str!("data/rails_run_along_each_other.txt"),
+            774.0,
+        ),
     ] {
         let body = read(text);
         let size = extent(&body);
@@ -226,6 +232,61 @@ fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
             (0.7 * pin..=1.3 * pin).contains(&n),
             "{name}: {n} triangles, the pin {pin}"
         );
+    }
+}
+
+/// The sampled display mesh caps each edge at the smaller size of its two faces, as the pin
+/// does (`mesher/mod.rs` `edge_h`, each face's `mesher::size::face_size`, a plane's none), and
+/// both faces of an edge, and of a straight edge running back along another, meet on the same
+/// nodes (PF2633): the notched block of corpus 1080 and the full round, whose rails each run
+/// along a plane's edge, mesh with no crack, and no triangle on the notched block's cylinders
+/// is longer than the pin's longest there, 4.421 (its display plan of the replayed body; the
+/// uncapped edges left 40 mm sides, a rail's whole length).
+#[test]
+fn a_sampled_display_mesh_caps_an_edge_at_its_faces_size() {
+    for (name, text, longest) in [
+        (
+            "rails",
+            include_str!("data/rails_run_along_each_other.txt"),
+            Some(4.421),
+        ),
+        (
+            "full round",
+            include_str!("data/full_round_rails_share_a_run.txt"),
+            None,
+        ),
+    ] {
+        let body = read(text);
+        let size = extent(&body);
+        let spec = MeshTolerance::display_of(size)
+            .spec(size, body.resolution())
+            .unwrap();
+        let (d, _) = display_mesh(&body, &spec, &mut Budget::unlimited(), &Stop::new())
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let o = oracle::Mesh {
+            vertices: d.positions().iter().map(|p| [p.x, p.y, p.z]).collect(),
+            triangles: d.triangles().to_vec(),
+        };
+        let bad = oracle::violations(&o, oracle::Limits::default());
+        assert!(bad.is_empty(), "{name}: {bad:?}");
+        let Some(longest) = longest else { continue };
+        let curved: Vec<bool> = body
+            .faces()
+            .map(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .collect();
+        for (t, f) in d.triangles().iter().zip(d.face_of()) {
+            if !curved.get(f.index()).copied().unwrap_or(false) {
+                continue;
+            }
+            let p = t.map(|i| d.positions()[i as usize]);
+            for k in 0..3 {
+                let side = (p[(k + 1) % 3] - p[k]).length();
+                assert!(
+                    side <= longest,
+                    "{name}: face {f:?} side {side} past {longest}"
+                );
+            }
+        }
     }
 }
 

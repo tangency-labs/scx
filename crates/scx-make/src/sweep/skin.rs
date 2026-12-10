@@ -50,7 +50,7 @@ use super::{Placement, SweepFaces};
 use crate::Made;
 use crate::PatchSide;
 use crate::error::{Defect, MakeError, Unsupported};
-use crate::extrude::{given, loops_of, piece_nurbs};
+use crate::extrude::{given, joins_in_loop, loops_of, one_curve_kinds, piece_nurbs};
 use crate::loft::{Leave, Loft, Section, loft, loft_sheet};
 use crate::revolve::Wall;
 
@@ -281,6 +281,7 @@ pub fn halves_chain(chain: &Polycurve, res: Resolution) -> Result<Polycurve, Pla
 /// did not keep as one.
 pub(super) fn build(
     profile: Profile<'_>,
+    joins: &[Vec<bool>],
     plane: &Frame,
     placed: &[Placement],
     stretch: bool,
@@ -295,7 +296,7 @@ pub(super) fn build(
         );
     }
     match profile {
-        Profile::Region(region) => tubes(region, &frames, stretch, cx),
+        Profile::Region(region) => tubes(region, joins, &frames, stretch, cx),
         Profile::Chain(_) => chain_sheet(profile, &frames, stretch, cx),
     }
 }
@@ -383,6 +384,7 @@ const CHAIN_DEGREE: usize = 3;
 /// A region's tubes through the sections, a hole's cut from the outer one's (module docs).
 fn tubes(
     profile: &Region,
+    joins: &[Vec<bool>],
     frames: &[(Frame, Affine)],
     stretch: bool,
     cx: &mut Cx<'_>,
@@ -391,7 +393,7 @@ fn tubes(
     let (mut start, mut end) = (None, None);
     // each loop's wall faces by stored segment, as made (then traced through the cuts)
     let mut loops: Vec<Vec<Vec<FaceId>>> = Vec::new();
-    for (lp, turned, id) in loops_of(profile) {
+    for (l, (lp, turned, id)) in loops_of(profile).enumerate() {
         let stored = lp.segments();
         let n = stored.len();
         let (segments, from) = if stretch {
@@ -399,6 +401,12 @@ fn tubes(
         } else {
             (stored.to_vec(), (0..n).collect())
         };
+        let runs = section_joins(
+            stored,
+            joins.get(l).map_or(&[][..], Vec::as_slice),
+            turned,
+            &from,
+        );
         let mut sections = Vec::with_capacity(frames.len());
         for (f, map) in frames {
             let on = mapped(&segments, map).map_err(|e| match e {
@@ -411,7 +419,11 @@ fn tubes(
                 MapFault::Frame => MakeError::Defect(Defect::PlaneFrame),
                 MapFault::Curve(c) => c.into(),
             })?;
-            sections.push(Section::new(*f, on));
+            let section = Section::new(*f, on);
+            sections.push(match &runs {
+                Some(j) => section.with_joins(j.clone()),
+                None => section,
+            });
         }
         let tube = loft(&sections, &Loft::new(), cx)?;
         // each wall's segments on the first section, by the stored segment they cut from
@@ -421,15 +433,18 @@ fn tubes(
             .first()
             .ok_or(MakeError::Defect(Defect::Interval))?;
         let mut walls: Vec<Vec<FaceId>> = vec![Vec::new(); n];
+        // a joined run's wall covers each of its segments (PF2617)
         for (face, on) in tube.faces.walls.iter().zip(first) {
-            let [k] = on.as_slice() else {
+            if on.is_empty() || (on.len() > 1 && runs.is_none()) {
                 return Err(MakeError::Defect(Defect::Interval));
-            };
-            let s = *from.get(*k).ok_or(MakeError::Defect(Defect::Interval))?;
-            walls
-                .get_mut(s)
-                .ok_or(MakeError::Defect(Defect::Interval))?
-                .push(*face);
+            }
+            for k in on {
+                let s = *from.get(*k).ok_or(MakeError::Defect(Defect::Interval))?;
+                walls
+                    .get_mut(s)
+                    .ok_or(MakeError::Defect(Defect::Interval))?
+                    .push(*face);
+            }
         }
         match body.take() {
             None => {
@@ -489,6 +504,46 @@ fn tubes(
             }),
         },
     })
+}
+
+/// The joins of a loop's sections (PF2617): which of the section's segments (`from` giving
+/// each one's stored segment, a circle cut in halves twice) go on the curve of the one before,
+/// from `given` (as given to [`Region::new`]) in the stored order of the loop's `stored`
+/// segments, kept where the pin's rule keeps them ([`one_curve_kinds`]: free-form segments of
+/// one degree, `sweep_whole_sides`); `None` where no run is left. A circle's halves never
+/// join (a circle is no free-form segment).
+fn section_joins(
+    stored: &[Segment],
+    given: &[bool],
+    turned: bool,
+    from: &[usize],
+) -> Option<Vec<bool>> {
+    let n = stored.len();
+    let asked = joins_in_loop(given, turned, n);
+    let kept: Vec<bool> = (0..n)
+        .map(|i| {
+            n > 1
+                && asked.get(i).copied().unwrap_or(false)
+                && stored
+                    .get((i + n - 1) % n)
+                    .zip(stored.get(i))
+                    .is_some_and(|(b, h)| one_curve_kinds(b, h))
+        })
+        .collect();
+    if !kept.contains(&true) {
+        return None;
+    }
+    let m = from.len();
+    Some(
+        (0..m)
+            .map(|k| {
+                let (Some(&s), Some(&b)) = (from.get(k), from.get((k + m - 1) % m)) else {
+                    return false;
+                };
+                s != b && kept.get(s).copied().unwrap_or(false)
+            })
+            .collect(),
+    )
 }
 
 /// The face of a Boolean's result that is `f` of operand `operand`: `f` itself when the

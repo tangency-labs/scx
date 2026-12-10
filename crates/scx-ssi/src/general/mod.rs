@@ -712,6 +712,7 @@ fn settled(
                 branches: Vec::new(),
                 nodes: Vec::new(),
                 grazed: Vec::new(),
+                owed: None,
             });
         }
         let floor = found.floor();
@@ -788,7 +789,7 @@ fn settled(
             nodes: m.nodes,
             touches,
             coincident: Vec::new(),
-            owed: None,
+            owed: m.owed,
         },
         searched,
     ))

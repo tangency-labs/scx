@@ -811,14 +811,11 @@ fn decide<const D: usize>(
 const NEAR_FLOOR: f64 = 16.0;
 
 /// `fit` closed across each seam of `seams` (u, then v; [`SurfaceFn::seams`]), the pin's
-/// `close_seam` (`offset::construction::sheets`): along each line of control points across the
-/// seam, the two end points take their mean and the two end derivatives theirs, by moving the
-/// end points and their neighbours. A clamped degree-`p` end's derivative is
-/// `p (P1 - P0) / (k[p + 1] - k[1])` at the start and `p (Pn - Pn-1) / (k[L - 1] - k[L - 1 - p])`
-/// at the end, `L` the last knot's index. The source is closed and smooth there, so the two
-/// ends' interpolants differ from each other by their own errors only; the certificate bounds
-/// the closed net as any other, and a round that misses the aim refines it. A direction of
-/// fewer than four points (whose ends' neighbours would be one point) is left as fitted.
+/// `close_seam` (`offset::construction::sheets`): each line of control points across the seam
+/// closed by [`seam_ends`]. The source is closed and smooth there, so the two ends'
+/// interpolants differ from each other by their own errors only; the certificate bounds the
+/// closed net as any other, and a round that misses the aim refines it. A direction of fewer
+/// than four points (whose ends' neighbours would be one point) is left as fitted.
 ///
 /// # Errors
 ///
@@ -841,7 +838,6 @@ fn close_seams<const D: usize>(
             continue;
         }
         let knots = fit.knot_vector(axis);
-        let (p, k) = (knots.degree(), knots.knots());
         let (n, lines) = match axis {
             ParamAxis::U => (nu, nv),
             ParamAxis::V => (nv, nu),
@@ -849,52 +845,55 @@ fn close_seams<const D: usize>(
         if n < 4 {
             continue;
         }
-        let last = k.len().checked_sub(1).ok_or_else(defect)?;
-        #[allow(clippy::cast_precision_loss)] // a degree of at most MAX_DEGREE
-        let pf = p as f64;
-        let gap = |a: usize, b: usize| match (k.get(a), k.get(b)) {
-            (Some(&x), Some(&y)) if y > x => Some((y - x) / pf),
-            _ => None,
-        };
-        let (Some(c0), Some(c1)) = (
-            gap(1, p + 1),
-            last.checked_sub(p + 1)
-                .zip(last.checked_sub(1))
-                .and_then(|(a, b)| gap(a, b)),
-        ) else {
-            return Err(defect());
-        };
         for line in 0..lines {
             let at = |i: usize| match axis {
                 ParamAxis::U => i * nv + line,
                 ParamAxis::V => line * nv + i,
             };
             let read = |i: usize| points.get(at(i)).copied().ok_or_else(defect);
-            let (p0, p1, q1, q0) = (read(0)?, read(1)?, read(n - 2)?, read(n - 1)?);
-            let mut ends = [[0.0; D]; 4];
-            for c in 0..D {
-                let (Some(&a0), Some(&a1), Some(&b1), Some(&b0)) =
-                    (p0.get(c), p1.get(c), q1.get(c), q0.get(c))
-                else {
-                    return Err(defect());
-                };
-                let mid = 0.5 * (a0 + b0);
-                let tangent = 0.5 * ((a1 - a0) / c0 + (b0 - b1) / c1);
-                for (slot, x) in
-                    ends.iter_mut()
-                        .zip([mid, mid + tangent * c0, mid - tangent * c1, mid])
-                {
-                    if let Some(e) = slot.get_mut(c) {
-                        *e = x;
-                    }
-                }
-            }
+            let ends = [read(0)?, read(1)?, read(n - 2)?, read(n - 1)?];
+            let ends = seam_ends(knots.knots(), knots.degree(), ends).ok_or_else(defect)?;
             for (i, e) in [0, 1, n - 2, n - 1].into_iter().zip(ends) {
                 *points.get_mut(at(i)).ok_or_else(defect)? = e;
             }
         }
     }
     Ok(fit.with_points(Net::new(nu, nv, points)?)?)
+}
+
+/// One line of control points closed across its two clamped ends, given as its first two and
+/// last two points `[P0, P1, Pn-1, Pn]` on knots `k` of degree `p`: the end points take their
+/// mean and the end derivatives theirs, by moving the end points and their neighbours. A
+/// clamped end's derivative is `p (P1 - P0) / (k[p + 1] - k[1])` at the start and
+/// `p (Pn - Pn-1) / (k[L - 1] - k[L - 1 - p])` at the end, `L` the last knot's index. `None`
+/// for knots too few or an end span of no length.
+pub(crate) fn seam_ends<const D: usize>(
+    k: &[f64],
+    p: usize,
+    [p0, p1, q1, q0]: [[f64; D]; 4],
+) -> Option<[[f64; D]; 4]> {
+    let last = k.len().checked_sub(1)?;
+    #[allow(clippy::cast_precision_loss)] // a degree of at most MAX_DEGREE
+    let pf = p as f64;
+    let gap = |a: usize, b: usize| match (k.get(a), k.get(b)) {
+        (Some(&x), Some(&y)) if y > x => Some((y - x) / pf),
+        _ => None,
+    };
+    let c0 = gap(1, p + 1)?;
+    let c1 = gap(last.checked_sub(p + 1)?, last.checked_sub(1)?)?;
+    let mut ends = [[0.0; D]; 4];
+    for c in 0..D {
+        let (a0, a1, b1, b0) = (*p0.get(c)?, *p1.get(c)?, *q1.get(c)?, *q0.get(c)?);
+        let mid = 0.5 * (a0 + b0);
+        let tangent = 0.5 * ((a1 - a0) / c0 + (b0 - b1) / c1);
+        for (slot, x) in ends
+            .iter_mut()
+            .zip([mid, mid + tangent * c0, mid - tangent * c1, mid])
+        {
+            *slot.get_mut(c)? = x;
+        }
+    }
+    Some(ends)
 }
 
 /// The search of the module docs.

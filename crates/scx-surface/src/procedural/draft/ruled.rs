@@ -161,15 +161,21 @@ pub(super) fn fit(
         rows.push((fit.curve, fit.bound));
     }
     let knots = union(rows.iter().map(|(r, _)| r)).map_err(|e| row_err(e.into()))?;
+    // A wall that closes over its whole range has each row's end points closed
+    // ([`closed_row`]), proved again as built.
+    let closing = wall.closes && u == wall.profile.range;
     let mut bound = 0.0_f64;
     let mut laid = Vec::with_capacity(2);
     for ((row, b), &d) in rows.into_iter().zip(&distances) {
-        if *row.knot_vector() == knots {
+        if *row.knot_vector() == knots && !closing {
             bound = bound.max(b);
             laid.push(row);
             continue;
         }
-        let on = row.embed(&knots).map_err(|e| row_err(e.into()))?;
+        let mut on = row.embed(&knots).map_err(|e| row_err(e.into()))?;
+        if closing {
+            on = closed_row(&on).ok_or_else(|| refused(offset_hermite::Refusal::Profile))?;
+        }
         let b = if d == 0.0 {
             generator_gap(&pieces, &on)
         } else {
@@ -208,6 +214,25 @@ pub(super) fn fit(
         _ => ProceduralError::NotFinite,
     })?;
     Ok((placed, grown, Ended::Within))
+}
+
+/// `row` closed across its two ends: its first and last control points moved to their mean,
+/// so the net's two end rows meet (the pin's `drafted_extrusion`, which closes its offsets'
+/// end points to their middle). The end derivatives are left as fitted: a seam that is only
+/// tangent-continuous ([`DraftWall::closes`] accepts any positive factor between the end
+/// legs) has end derivatives of different lengths, and matching them would move the row off
+/// its exact section by far more than the fit's bound. `None` for a row of fewer than two
+/// points.
+fn closed_row(row: &NurbsCurve<2>) -> Option<NurbsCurve<2>> {
+    let mut points = row.points().to_vec();
+    if points.len() < 2 {
+        return None;
+    }
+    let (&[x0, y0], &[x1, y1]) = (points.first()?, points.last()?);
+    let mid = [0.5 * (x0 + x1), 0.5 * (y0 + y1)];
+    *points.first_mut()? = mid;
+    *points.last_mut()? = mid;
+    NurbsCurve::new(row.knot_vector().clone(), points, None).ok()
 }
 
 /// The knot vector holding each row's (all clamped, on one domain): the highest degree, each

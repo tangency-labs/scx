@@ -21,16 +21,22 @@
 //! ([`Wall::OnAxis`]); one whose faces all lie inside the stretches is [`Wall::Buried`]
 //! (the side past the axis usually is: it sweeps round inside both legs).
 //!
-//! Exact: the cut is the planar Boolean's (lines, arcs and circles, exact atoms), each side's
-//! walls are surfaces of revolution.
+//! Exact for lines, arcs, circles, ellipse and hyperbola arcs (the planar Boolean's exact
+//! atoms); a cubic or a Bezier is cut as chords and put back exact, the sweep's basis then
+//! the Boolean's [`CHORDED`](scx_planar::CHORDED) (owing `ChordArrangement`). Each side's
+//! walls are surfaces of revolution; a run of segments the sweep joins (PF2617) revolves as
+//! one wall on each side of the cut, its parts there found by the cut's sources.
 
 use core::f64::consts::SQRT_2;
 
 use scx_brep::FaceId;
 use scx_brep::op::Cx;
+use scx_num::cert::Basis;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::tol::zone_for_size;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
 
 use super::cornered::{Part, unite};
@@ -38,8 +44,9 @@ use super::ends::turned;
 use super::walls::{SweepFaces, reach};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::extrude::one_curve_kinds;
 use crate::frames::{Path, Piece, Station, Stop, frames};
-use crate::revolve::{Turn, Wall, revolve};
+use crate::revolve::{RevolveOptions, Turn, Wall, revolve_joined};
 use scx_num::budget::Stopped;
 
 /// The station at fraction `f` of `path`.
@@ -138,9 +145,11 @@ pub(super) fn takes(
 /// [`Wall::OnAxis`] where that side has none of a segment.
 fn sides(
     profile: &Region,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     bend: &Bend,
+    basis: &mut Option<Basis>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Part>, MakeError> {
     let res = cx.doc.resolution();
@@ -181,7 +190,29 @@ fn sides(
     let ex = st.turn.apply(plane.x().as_vec());
     let rot = (ex.dot(rx), ex.dot(ry));
     let shift = ((st.at - centre).dot(rx), (st.at - centre).dot(ry));
-    let moved = |segs: &[Segment]| turned(segs, rot, shift).ok_or_else(tight);
+    // a line, an arc or a circle turned in closed form; any other curve (an ellipse arc, a
+    // cubic, a conic, a Bezier: PF2617, the runs it joins) as the rigid map's image, its
+    // controls moved and weights kept (`skin::mapped`), exactly
+    let rigid = Affine::from_axes(
+        Vec3::new(rot.0, rot.1, 0.0),
+        Vec3::new(-rot.1, rot.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(shift.0, shift.1, 0.0),
+    );
+    let moved = |segs: &[Segment]| -> Result<Vec<Segment>, MakeError> {
+        segs.iter()
+            .map(|g| {
+                let one = core::slice::from_ref(g);
+                if g.is_general() {
+                    super::skin::mapped(one, &rigid).ok()
+                } else {
+                    turned(one, rot, shift)
+                }
+                .and_then(|mut v| v.pop())
+                .ok_or_else(tight)
+            })
+            .collect()
+    };
     let holes = profile
         .holes()
         .iter()
@@ -225,18 +256,26 @@ fn sides(
             e => MakeError::Unsupported(Unsupported::BendCut(e)),
         })?;
         for piece in cut {
-            let made = revolve(
+            let Some(src) = piece.sources else {
+                return Err(MakeError::Defect(Defect::Interval));
+            };
+            // a cubic or a Bezier was cut as chords and put back exact: the side owes the
+            // arrangement's proof (`scx_planar::CHORDED`), recorded on the sweep
+            if piece.basis.is_some() {
+                *basis = piece.basis;
+            }
+            let piece_joins = side_joins(profile, joins, &piece.region, &src);
+            let made = revolve_joined(
                 &piece.region,
+                &piece_joins,
                 &frame,
                 Turn::Partial {
                     from: 0.0,
                     to: turn,
                 },
+                RevolveOptions::default(),
                 cx,
             )?;
-            let Some(src) = piece.sources else {
-                return Err(MakeError::Defect(Defect::Interval));
-            };
             // the profile's walls, each segment's face on this side or none
             let mut walls: Vec<Vec<Option<Wall>>> = core::iter::once(profile.outer())
                 .chain(profile.holes())
@@ -276,6 +315,87 @@ fn sides(
         }
     }
     Ok(out)
+}
+
+/// The runs `joins` asks for (as given to the profile's [`Region::new`]) carried onto one
+/// side `region` of the cut, by its segments' `sources` (PF2617), as given to the side's
+/// [`Region::new`]: side segment `j` goes on the curve of the side segment before it where each
+/// is the whole or a cut part of exactly one profile segment, of one loop, the two coming one
+/// after the other there (the side runs each loop as the profile stores it, so the other way
+/// round from the given order where the profile turned the loop) and their joint asked, both
+/// free-form of one degree ([`one_curve_kinds`], the sweep's rule). A run the axis cuts keeps
+/// its parts on each side; nothing joins across the axis, where the side's loop runs along
+/// the cut.
+fn side_joins(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    region: &Region,
+    sources: &scx_planar::Sources,
+) -> Vec<Vec<bool>> {
+    if !joins.iter().flatten().any(|&j| j) {
+        return Vec::new();
+    }
+    // each profile loop's segment count and whether the profile turned it
+    let loops: Vec<(usize, bool)> = crate::extrude::loops_of(profile)
+        .map(|(l, turned, _)| (l.segments().len(), turned))
+        .collect();
+    let one = |from: &[scx_planar::SegmentSource]| -> Option<(usize, usize)> {
+        let mut it = from.iter().filter(|s| s.operand == Which::A);
+        let s = it.next()?;
+        if it.next().is_some() {
+            return None;
+        }
+        let at = match s.in_loop {
+            LoopId::Outer => 0,
+            LoopId::Hole(h) => h + 1,
+        };
+        Some((at, s.segment))
+    };
+    let asked = |at: usize, k: usize| joins.get(at).and_then(|l| l.get(k)).copied() == Some(true);
+    let srcs = core::iter::once(&sources.outer).chain(sources.holes.iter());
+    crate::extrude::loops_of(region)
+        .zip(srcs)
+        .map(|((lp, side_turned, _), src)| {
+            let segs = lp.segments();
+            let n = segs.len();
+            let stored: Vec<bool> = (0..n)
+                .map(|j| {
+                    let b = (j + n - 1) % n.max(1);
+                    let (Some(here), Some(before)) = (src.get(j), src.get(b)) else {
+                        return false;
+                    };
+                    let (Some((at, k)), Some((at_b, kb))) = (one(here), one(before)) else {
+                        return false;
+                    };
+                    let Some(&(m, turned)) = loops.get(at) else {
+                        return false;
+                    };
+                    // the joint between given segments `kb` and `k`, at the start of the
+                    // later one in the given order
+                    let joint = if turned {
+                        (kb == (k + 1) % m.max(1)).then_some(kb)
+                    } else {
+                        (k == (kb + 1) % m.max(1)).then_some(k)
+                    };
+                    n > 1
+                        && m > 1
+                        && at == at_b
+                        && joint.is_some_and(|g| asked(at, g))
+                        && segs
+                            .get(b)
+                            .zip(segs.get(j))
+                            .is_some_and(|(s, t)| one_curve_kinds(s, t))
+                })
+                .collect();
+            // the side's stored order back to the order its region was given the loop
+            (0..n)
+                .map(|g| {
+                    let k = if side_turned { (n - g) % n.max(1) } else { g };
+                    stored.get(k).copied().unwrap_or(false)
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// The walls a bend's sides name, merged: a segment's faces on the sides that keep one, the
@@ -326,6 +446,7 @@ fn merged(sides: &[Vec<Vec<Option<Wall>>>]) -> Option<Vec<Vec<Wall>>> {
 /// where a wall has no face left, or a [`Defect`].
 pub(super) fn plain(
     profile: &Region,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     cx: &mut Cx<'_>,
@@ -337,6 +458,7 @@ pub(super) fn plain(
     let n = joints.len();
     let (x, z) = (plane.x().as_vec(), plane.z().as_vec());
     let mut groups: Vec<Part> = Vec::new();
+    let mut basis = None;
     let mut i = 0;
     while i < n {
         let j = i + bends.iter().skip(i).take_while(|b| b.is_none()).count();
@@ -356,7 +478,7 @@ pub(super) fn plain(
                 Frame::new(st.at, st.turn.apply(z), st.turn.apply(x))
                     .ok_or(MakeError::Defect(Defect::PlaneFrame))?
             };
-            let made = super::ends::plain(profile, &[], &pose, &sub, cx)
+            let made = super::ends::plain(profile, joins, &pose, &sub, cx)
                 .map_err(|e| super::walls::renamed(e, |k| k + i))?;
             groups.push(Part {
                 body: made.body,
@@ -374,7 +496,7 @@ pub(super) fn plain(
             });
         }
         if let Some(Some(bend)) = bends.get(j) {
-            let parts = sides(profile, plane, path, bend, cx)?;
+            let parts = sides(profile, joins, plane, path, bend, &mut basis, cx)?;
             let Some(mut acc) = groups.pop() else {
                 return Err(MakeError::Defect(Defect::Interval));
             };
@@ -430,7 +552,128 @@ pub(super) fn plain(
             end: whole.end,
             walls,
             corners: Vec::new(),
-            basis: None,
+            basis,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The runs carried onto the cut's sides ([`side_joins`], PF2617): a cubic split in three
+    //! spans of one curve and closed by a line, cut by the line `x = 15` through its middle
+    //! span.
+
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+
+    fn p(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    /// The cut's pieces of `profile` on the side `x < 15` (`near`) or `x > 15`.
+    fn cut(profile: &Region, near: bool) -> Vec<scx_planar::RegionPiece> {
+        let res = Document::default().resolution();
+        let (a, b) = if near { (-100.0, 15.0) } else { (15.0, 100.0) };
+        let half = Region::new(
+            vec![
+                Segment::line(p(a, -100.0), p(b, -100.0)),
+                Segment::line(p(b, -100.0), p(b, 100.0)),
+                Segment::line(p(b, 100.0), p(a, 100.0)),
+                Segment::line(p(a, 100.0), p(a, -100.0)),
+            ],
+            Vec::new(),
+            res,
+        )
+        .unwrap();
+        scx_planar::boolean_with_sources(
+            &[profile],
+            &[&half],
+            RegionOp::Intersect,
+            res,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_run_cut_by_the_axis_joins_its_parts_on_each_side() {
+        // the cubic (0, 0), (8, 12), (22, 12), (30, 0) split at t = 1/3 and t = 2/3: the
+        // middle span runs from x = 9.56 to x = 20.44, the cut at 15 inside it
+        let at = |t: f64| {
+            let u = 1.0 - t;
+            p(
+                3.0 * u * u * t * 8.0 + 3.0 * u * t * t * 22.0 + t * t * t * 30.0,
+                3.0 * u * u * t * 12.0 + 3.0 * u * t * t * 12.0,
+            )
+        };
+        let whole = [p(0.0, 0.0), p(8.0, 12.0), p(22.0, 12.0), p(30.0, 0.0)];
+        // de Casteljau control points of the spans [0, 1/3], [1/3, 2/3], [2/3, 1]
+        let span = |t0: f64, t1: f64| {
+            let d = |t: f64| {
+                let u = 1.0 - t;
+                let c = whole;
+                let dx = 3.0 * u * u * (c[1].x - c[0].x)
+                    + 6.0 * u * t * (c[2].x - c[1].x)
+                    + 3.0 * t * t * (c[3].x - c[2].x);
+                let dy = 3.0 * u * u * (c[1].y - c[0].y)
+                    + 6.0 * u * t * (c[2].y - c[1].y)
+                    + 3.0 * t * t * (c[3].y - c[2].y);
+                (dx, dy)
+            };
+            let h = (t1 - t0) / 3.0;
+            let (a, b) = (at(t0), at(t1));
+            let (da, db) = (d(t0), d(t1));
+            Segment::cubic(
+                a,
+                p(a.x + h * da.0, a.y + h * da.1),
+                p(b.x - h * db.0, b.y - h * db.1),
+                b,
+            )
+        };
+        let profile = Region::new(
+            vec![
+                span(0.0, 1.0 / 3.0),
+                span(1.0 / 3.0, 2.0 / 3.0),
+                span(2.0 / 3.0, 1.0),
+                Segment::line(whole[3], whole[0]),
+            ],
+            Vec::new(),
+            Document::default().resolution(),
+        )
+        .unwrap();
+        let joins = vec![vec![false, true, true, false]];
+        for near in [true, false] {
+            let pieces = cut(&profile, near);
+            assert_eq!(pieces.len(), 1);
+            let piece = &pieces[0];
+            let src = piece.sources.as_ref().unwrap();
+            let got = side_joins(&profile, &joins, &piece.region, src);
+            // each side: two cubic parts of the run (joined), the line's part, the cut line
+            let segs = piece.region.outer().segments();
+            assert_eq!(segs.len(), 4, "{segs:?}");
+            let cubics: Vec<usize> = (0..4)
+                .filter(|&j| matches!(segs[j], Segment::Cubic { .. }))
+                .collect();
+            assert_eq!(cubics.len(), 2, "{segs:?}");
+            let n = segs.len();
+            for j in 0..n {
+                let after_cubic = cubics.contains(&j) && cubics.contains(&((j + n - 1) % n));
+                assert_eq!(got[0][j], after_cubic, "near {near}: {got:?} {segs:?}");
+            }
+            // no joins asked: none
+            assert!(side_joins(&profile, &[], &piece.region, src).is_empty());
+            // the joint at the middle span's start not asked: the near side has no run
+            let part = side_joins(
+                &profile,
+                &[vec![false, false, true, false]],
+                &piece.region,
+                src,
+            );
+            assert_eq!(part[0].contains(&true), !near, "{part:?}");
+        }
+    }
 }

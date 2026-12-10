@@ -383,24 +383,6 @@ pub(crate) fn cut_where_pin_parts(
     }
 }
 
-/// `joins` (in loop order) kept only where one wall goes on across the joint
-/// ([`scx_planar::one_wall_across`], the pin's `p3::sweeps::joined_free_form`, #26596): a
-/// drawn curve's joints are cut at a corner, and next to a line, an arc or another rational
-/// piece unless the curvature goes on too, so those pieces sweep into their own planes and
-/// cylinders; smooth joints between free-form pieces stay one wall.
-pub(crate) fn cut_where_walls_part(joins: &mut [bool], segments: &[Segment], zone: f64) {
-    let n = segments.len();
-    for (i, joined) in joins.iter_mut().enumerate().take(n) {
-        if !*joined {
-            continue;
-        }
-        let (Some(before), Some(here)) = (segments.get((i + n - 1) % n), segments.get(i)) else {
-            continue;
-        };
-        *joined = scx_planar::one_wall_across(before, here, zone);
-    }
-}
-
 /// The runs of a loop of `n` segments (`joins` in loop order): each its segments' indices in
 /// loop order, a run starting at a segment that does not join the one before it. A loop
 /// whose every segment joins is one run from segment 0.

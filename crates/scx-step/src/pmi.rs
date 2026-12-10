@@ -257,6 +257,26 @@ pub struct Tolerance<I> {
     pub datums: Vec<Compartment>,
     /// The toleranced items, at least one.
     pub items: Vec<I>,
+    /// The frames below this one in a composite tolerance (RP 4.1 §6.9.9, ASME Y14.5 composite
+    /// position and profile): each is related to this frame as its lower frame, with its own
+    /// items, datums and value. A chain of three frames is nested: the middle frame's `lower`
+    /// holds the bottom one. Each frame is a geometric tolerance of its own and counts as one.
+    pub lower: Vec<Tolerance<I>>,
+}
+
+impl<I> Tolerance<I> {
+    /// This frame and every frame below it, each frame before the frames below it.
+    #[must_use]
+    pub fn frames(&self) -> Vec<&Self> {
+        let mut out = vec![self];
+        let mut k = 0;
+        // A flat sweep, so a deep chain costs no recursion here.
+        while let Some(at) = out.get(k).copied() {
+            out.extend(at.lower.iter());
+            k += 1;
+        }
+        out
+    }
 }
 
 /// The size a `DIMENSIONAL_SIZE` gives: its name, one of RP 4.1 Table 4's.
@@ -318,6 +338,65 @@ impl Size {
     }
 }
 
+/// How a `DIMENSIONAL_LOCATION` measures between its two features: its name, one of RP 4.1
+/// Table 1 or Table 2. For features of circular cross section the end each distance runs
+/// from or to (the centre, the inner or the outer side) is part of the name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Location {
+    /// `linear distance`: straight; between circular features, from centre to centre.
+    #[default]
+    Linear,
+    /// `curved distance`: along the feature's curve.
+    Curved,
+    CentreOuter,
+    CentreInner,
+    OuterCentre,
+    OuterOuter,
+    OuterInner,
+    InnerCentre,
+    InnerOuter,
+    InnerInner,
+    /// `linear distance centre`: one end a circular feature's centre, the other not circular.
+    Centre,
+    /// `linear distance inner`: one end a circular feature's inner side, the other not circular.
+    Inner,
+    /// `linear distance outer`: one end a circular feature's outer side, the other not circular.
+    Outer,
+}
+
+/// Each location and its `dimensional_location.name` (RP 4.1 Tables 1 and 2).
+const LOCATIONS: [(Location, &str); 13] = [
+    (Location::Linear, "linear distance"),
+    (Location::Curved, "curved distance"),
+    (Location::CentreOuter, "linear distance centre outer"),
+    (Location::CentreInner, "linear distance centre inner"),
+    (Location::OuterCentre, "linear distance outer centre"),
+    (Location::OuterOuter, "linear distance outer outer"),
+    (Location::OuterInner, "linear distance outer inner"),
+    (Location::InnerCentre, "linear distance inner centre"),
+    (Location::InnerOuter, "linear distance inner outer"),
+    (Location::InnerInner, "linear distance inner inner"),
+    (Location::Centre, "linear distance centre"),
+    (Location::Inner, "linear distance inner"),
+    (Location::Outer, "linear distance outer"),
+];
+
+impl Location {
+    /// Its `dimensional_location.name`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        LOCATIONS
+            .iter()
+            .find(|(k, _)| *k == self)
+            .map_or("", |(_, n)| n)
+    }
+
+    fn of(name: &str) -> Option<Self> {
+        LOCATIONS.iter().find(|(_, n)| *n == name).map(|(k, _)| *k)
+    }
+}
+
 /// What a dimension measures.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Measured<I> {
@@ -335,8 +414,10 @@ pub enum Measured<I> {
         /// Each feature's items.
         features: Vec<Vec<I>>,
     },
-    /// A linear distance between two features.
+    /// A distance between two features.
     Distance {
+        /// How it measures: [`Location::Linear`] unless it says otherwise.
+        location: Location,
         /// One end's items.
         from: Vec<I>,
         /// The other end's items.
@@ -533,9 +614,13 @@ impl<I> Pmi<I> {
                         size: *size,
                         features,
                     }),
-                Measured::Distance { from, to } => {
-                    all(from).and_then(|from| Ok(Measured::Distance { from, to: all(to)? }))
-                }
+                Measured::Distance { location, from, to } => all(from).and_then(|from| {
+                    Ok(Measured::Distance {
+                        location: *location,
+                        from,
+                        to: all(to)?,
+                    })
+                }),
                 Measured::Angle { from, to } => {
                     all(from).and_then(|from| Ok(Measured::Angle { from, to: all(to)? }))
                 }
@@ -552,20 +637,36 @@ impl<I> Pmi<I> {
             }
         }
         for (k, t) in self.tolerances.iter().enumerate() {
-            match all(&t.items) {
-                Ok(items) => out.tolerances.push(Tolerance {
-                    kind: t.kind,
-                    name: t.name.clone(),
-                    value_mm: t.value_mm,
-                    zone: t.zone,
-                    material: t.material,
-                    datums: t.datums.clone(),
-                    items,
-                }),
+            match t.map(&mut all) {
+                Ok(t) => out.tolerances.push(t),
                 Err(x) => left.push((Record::Tolerance(k), x)),
             }
         }
         (out, left)
+    }
+}
+
+impl<I> Tolerance<I> {
+    /// This frame and the frames below it with each item replaced by what `all` makes of it;
+    /// refused with the first item `all` refuses.
+    fn map<J, X>(
+        &self,
+        all: &mut impl FnMut(&[I]) -> Result<Vec<J>, X>,
+    ) -> Result<Tolerance<J>, X> {
+        Ok(Tolerance {
+            kind: self.kind,
+            name: self.name.clone(),
+            value_mm: self.value_mm,
+            zone: self.zone,
+            material: self.material,
+            datums: self.datums.clone(),
+            items: all(&self.items)?,
+            lower: self
+                .lower
+                .iter()
+                .map(|l| l.map(&mut *all))
+                .collect::<Result<_, _>>()?,
+        })
     }
 }
 
@@ -586,10 +687,15 @@ pub enum Skip {
     NoLetters,
     /// A size name not in RP 4.1 Table 4.
     SizeName(String),
-    /// A location this reader does not read (`linear distance` is read).
+    /// A location name not in RP 4.1 Table 1 or Table 2.
     LocationName(String),
     /// A pattern of features with fewer than two features.
     PatternTooSmall,
+    /// A `GEOMETRIC_TOLERANCE_RELATIONSHIP` that is not `composite` (`precedence` and
+    /// `simultaneity` are not recommended, RP 4.1 §6.9.9), or a composite one whose frames
+    /// cannot be read as a chain below a frame (a cycle, a frame below two, or one too deep),
+    /// or whose frame below was itself skipped (that frame is listed with its cause).
+    ToleranceRelationship,
     /// A dimension with no nominal value, or one in the wrong unit.
     NoValue,
     /// A tolerance range that is neither a value nor an ISO 286 class.
@@ -637,6 +743,7 @@ pub fn read(ex: &Exchange) -> Read {
     let r = Reader::new(ex);
     let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
     let mut skipped = Vec::new();
+    let mut done = Done::default();
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
     for (id, e) in ex.instances() {
         let is = |n: &str| e.has(n);
@@ -656,11 +763,44 @@ pub fn read(ex: &Exchange) -> Read {
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
         } else if let Some(kind) = e.records().iter().find_map(|x| ToleranceKind::of(&x.name)) {
+            // A frame below another is read with it.
+            if r.lowers.contains(&id) {
+                continue;
+            }
             match r.tolerance(id, e, kind) {
-                Ok((shape, t)) => parts.entry(shape).or_default().tolerances.push(t),
-                Err(why) => skipped.push(Skipped { entity: id, why }),
+                Ok((shape, mut t)) => {
+                    done.frames.insert(id);
+                    r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
+                    parts.entry(shape).or_default().tolerances.push(t);
+                }
+                Err(why) => {
+                    r.skip_frames(id, &why, &mut done, &mut skipped);
+                }
             }
         }
+    }
+    // What no chain led to: a cycle of frames below one another, or a relationship of one.
+    for &id in &r.lowers {
+        if done.frames.insert(id) {
+            skipped.push(Skipped {
+                entity: id,
+                why: Skip::ToleranceRelationship,
+            });
+        }
+    }
+    for &(rel, _, _) in &r.composites {
+        if done.relationships.insert(rel) {
+            skipped.push(Skipped {
+                entity: rel,
+                why: Skip::ToleranceRelationship,
+            });
+        }
+    }
+    for &rel in &r.other_relationships {
+        skipped.push(Skipped {
+            entity: rel,
+            why: Skip::ToleranceRelationship,
+        });
     }
     if !parts.is_empty() {
         let standards = r.standards();
@@ -798,6 +938,13 @@ struct Reader<'a> {
     ranges: BTreeMap<u64, Vec<u64>>,
     /// Tolerance to its zone form.
     forms: BTreeMap<u64, u64>,
+    /// Each `composite` `GEOMETRIC_TOLERANCE_RELATIONSHIP` (RP 4.1 §6.9.9): the relationship,
+    /// then its relating (upper) and related (lower) frames.
+    composites: Vec<(u64, u64, u64)>,
+    /// The frames below another, by their entity ids.
+    lowers: BTreeSet<u64>,
+    /// The relationships that are not `composite`.
+    other_relationships: Vec<u64>,
 }
 
 type Why<T> = Result<T, Skip>;
@@ -812,11 +959,23 @@ impl<'a> Reader<'a> {
             values: BTreeMap::new(),
             ranges: BTreeMap::new(),
             forms: BTreeMap::new(),
+            composites: Vec::new(),
+            lowers: BTreeSet::new(),
+            other_relationships: Vec::new(),
         };
-        for (_, e) in ex.instances() {
+        for (id, e) in ex.instances() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
             match e.name() {
+                "GEOMETRIC_TOLERANCE_RELATIONSHIP" => {
+                    match (p.first().and_then(Param::as_str), at(2), at(3)) {
+                        (Some("composite"), Some(upper), Some(lower)) => {
+                            r.composites.push((id, upper, lower));
+                            r.lowers.insert(lower);
+                        }
+                        _ => r.other_relationships.push(id),
+                    }
+                }
                 "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE" => {
                     if let Some(aspect) = at(2) {
                         let items = r.usages.entry(aspect).or_default();
@@ -1197,10 +1356,10 @@ impl<'a> Reader<'a> {
             if e.has("ANGULAR_LOCATION") {
                 (shape, Measured::Angle { from, to })
             } else {
-                match p.first().and_then(Param::as_str) {
-                    Some("linear distance") => (shape, Measured::Distance { from, to }),
-                    other => return Err(Skip::LocationName(other.unwrap_or("").to_owned())),
-                }
+                let name = p.first().and_then(Param::as_str).unwrap_or("");
+                let location =
+                    Location::of(name).ok_or_else(|| Skip::LocationName(name.to_owned()))?;
+                (shape, Measured::Distance { location, from, to })
             }
         };
         let angle = matches!(measured, Measured::Angle { .. });
@@ -1355,10 +1514,100 @@ impl<'a> Reader<'a> {
                 material,
                 datums,
                 items,
+                lower: Vec::new(),
             },
         ))
     }
+
+    /// The frames below the frame `id` (RP 4.1 §6.9.9) read onto `t`, each with the frames
+    /// below it. A frame that cannot be read, or that is already below another, is listed in
+    /// `skipped` with its relationship, and the frames below it with it.
+    fn lower_frames(
+        &self,
+        id: u64,
+        t: &mut Tolerance<FileItem>,
+        depth: usize,
+        done: &mut Done,
+        skipped: &mut Vec<Skipped>,
+    ) {
+        for &(rel, upper, lower) in &self.composites {
+            if upper != id {
+                continue;
+            }
+            done.relationships.insert(rel);
+            let read = if depth >= MAX_COMPOSITE_DEPTH || done.frames.contains(&lower) {
+                Err(Skip::ToleranceRelationship)
+            } else {
+                self.frame(lower, depth + 1, done, skipped)
+            };
+            match read {
+                Ok(frame) => t.lower.push(frame),
+                Err(why) => {
+                    skipped.push(Skipped {
+                        entity: rel,
+                        why: why.clone(),
+                    });
+                    self.skip_frames(lower, &why, done, skipped);
+                }
+            }
+        }
+    }
+
+    /// The frame `id` with the frames below it; `Err` with its own cause where it is not read.
+    fn frame(
+        &self,
+        id: u64,
+        depth: usize,
+        done: &mut Done,
+        skipped: &mut Vec<Skipped>,
+    ) -> Why<Tolerance<FileItem>> {
+        let e = self.get(id)?;
+        let kind = e
+            .records()
+            .iter()
+            .find_map(|x| ToleranceKind::of(&x.name))
+            .ok_or(Skip::Broken)?;
+        let (_, mut t) = self.tolerance(id, e, kind)?;
+        done.frames.insert(id);
+        self.lower_frames(id, &mut t, depth, done, skipped);
+        Ok(t)
+    }
+
+    /// Lists the frame `id` as skipped for `why`, and the frames below it, each once with its
+    /// relationship. The frame `id` itself is listed unless it is already done.
+    fn skip_frames(&self, id: u64, why: &Skip, done: &mut Done, skipped: &mut Vec<Skipped>) {
+        let mut stack = vec![id];
+        while let Some(f) = stack.pop() {
+            if done.frames.insert(f) {
+                skipped.push(Skipped {
+                    entity: f,
+                    why: why.clone(),
+                });
+            }
+            for &(rel, upper, lower) in &self.composites {
+                if upper == f && done.relationships.insert(rel) {
+                    skipped.push(Skipped {
+                        entity: rel,
+                        why: why.clone(),
+                    });
+                    stack.push(lower);
+                }
+            }
+        }
+    }
 }
+
+/// What the composite chains of a read have taken so far.
+#[derive(Default)]
+struct Done {
+    /// The frames read or skipped.
+    frames: BTreeSet<u64>,
+    /// The relationships read or skipped.
+    relationships: BTreeSet<u64>,
+}
+
+/// The most frames below one another that are read: a chain longer than any drawing's.
+const MAX_COMPOSITE_DEPTH: usize = 16;
 
 /// How many mm (or radians, for a plane angle unit) one of `unit` is: an SI unit with its
 /// prefix, or a conversion-based unit (an inch, a degree) through its measure.

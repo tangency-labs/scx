@@ -15,7 +15,9 @@
 //! - **A spike of no width.** One straight edge runs back along another, its end vertex inside
 //!   the other, which has no point there. The vertex goes into the other's polyline, so every
 //!   face on that edge has it, and the shared run is two sides that bound nothing between them.
-//!   Only a vertex proved within the zone of the edge is put in, its distance is added to the
+//!   So does each sample of either inside the other's segment along the run (an edge sampled to
+//!   a curved neighbour's size beside one its two planes leave whole), so both runs have the
+//!   same nodes. Only a node proved within the zone of the edge is put in, its distance is added to the
 //!   polyline's chord, and only where the two runs are then one segment, once each way round
 //!   the face: edges that only touch stay refused.
 //! - **A touch.** On a planar face, two curves that meet where their chords cross (not proved
@@ -379,10 +381,11 @@ fn faults(
         let before = inside.len();
         if a.straight() && b.straight() && a.line != b.line {
             for (on, of) in [(a, b), (b, a)] {
+                // Its vertices, and its samples: an edge sampled to its other face's size (a
+                // display mesh's, the pin's `edge_h`) has nodes along the run the edge running
+                // back along it has not.
                 for &v in &of.ends {
-                    if (v as usize) < vertices
-                        && let Some(cut) = vertex_on(on, v, wire, zone)
-                    {
+                    if let Some(cut) = vertex_on(on, v, wire, zone) {
                         inside.push((on, cut));
                     }
                 }
