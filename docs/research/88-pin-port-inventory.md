@@ -77908,3 +77908,49 @@ one face around) to the extrusion of its first section. The stitch refused with 
 - retries: none. slow-downs: none. The only new work is a `closes` check, run where an iso use stands on an
   end of a direction with no period, or where a collapsed use is at a side of a net with no period.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## sliver-rim-stall port slice 2 as built (12-06, area-sliver-rim-stall-1-1): a rail crossing a smooth seam just before its join is read
+
+- **Diagnosis** (Fillet3 after slice 1: `Rib { vertex 43 }`, named `TooLarge` fits 0 on face 23
+  by `faces_fit`; small case: the hole of slice 1's test at `y = 10.5`, wave 3, refused
+  `Rib` on main too). The rim edge on the top has its rail crossing the top's smooth seam
+  onto the r 10 round a little before the rim's join with the edge on the round. The trace
+  stops that rail at a `Boundary`, but `leave` read no crossing (`NoCrossing`). The crossing
+  with the round (`leave/patch.rs` `root`) starts Newton from a foot already on the round. At
+  the seam's double root its step ran past the reach of the trace's bracket (about 1e-6 wide),
+  and the closure cleared Newton's last point before testing the reach. PF2414's fallback (a
+  foot on the surface within the screen's reach is screened and proved, its undecided double
+  root read across the edge's fence) never saw it, so the result read "no root near". The
+  rail was then not rolled on, its piece ended at the seam, and the join's rib, cut at the
+  link's section on the round, met no rail's end (`InsertError::Rib`).
+- **Built.** The reach is tested before `last` is cleared, so the point stepped from is
+  kept as Newton's last. On the surface, it is screened and tested as a singular `F'` is;
+  the proof is undecided, and the crossing is read across the seam's swept fence (PF2631),
+  as at the rim's other end, where Newton stopped short. The rail then rolls on to the join
+  (slice 1's piece). No retry, no tolerance or budget changed.
+- **Effect.** Fillet3 (the capture) builds: one solid, Full check with no findings (five SSI
+  pairs undecided), taking off 162.3 mm³. Fillet4 (the capture) answers Ok too (its Full
+  check not run to the end here). The small cases `y = 10.5` wave 3 and `y = 12` r 3 wave 5
+  build.
+- **Cost** (Fillet3, release, instructions:u atom + core, blend only):
+  - main: 1.22e12, refused (stall) at 63 s;
+  - slice 1: 8.05e12, refused (`Rib`) at 408 s;
+  - now: 3.86e12, built, 305-316 s. That is past SolidCraft's 300 s bar, so it is a
+    slow-down to file.
+  - Its first 150 s, profiled (LBR call stacks) by inclusive share: the chain's shared and
+    closing nets (`geom::chain_faces`, `Ctx::shared_net`, `Blend::to_nurbs_across`,
+    `net::decide` / `certify`, `system_series`) 43%; the march's rail spans
+    (`Blend::rail_span`, `span_by`, `net::span_solved`) 32%; its knots
+    (`station_knot_from`, `knot_over`, `net::knot`) 24%. Self time is the series
+    arithmetic in `Ser` (mul, sub, add) at about 66%. These shares overlap, because the
+    roll-on pieces are marched from the chain's faces.
+- Added work on cases that already built (side-channel count over the scx-blend suite, cut
+  short before its end): one existing test takes the new route
+  (`ball_regular::a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius`,
+  twice: one screen and one proof each, where before it had passed over the candidate), and
+  it still passes in the full suite run.
+- Tests: `rim_onto_spline_round::a_hole_rim_crosses_onto_the_round_just_before_its_join`
+  (the hole at `y = 10.5`, wave 3; it refused `Rib` on main). The two tests share one
+  builder (`rounds_into_one_solid`).
+- Ledger: no rows moved. retries: none. sampled: none new. solidcore bugs: none.
+  pin-shape: none.
