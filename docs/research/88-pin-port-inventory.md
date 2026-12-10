@@ -76273,3 +76273,58 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
 - **Cost** (instructions:u, one pinned core, best of 3, the union alone, process cost subtracted, test profile with debug assertions on; main 90e04a19 vs this branch): 1.001e-5 48.21M -> 48.76M (+1.1%: the fit of the chord on the cylinder); 5e-5 unchanged (7.69M both). The pin's union at 1.001e-5 (release probe, one call per process): 400.0M; scx 0.12x.
 - **Tests.** `boss_over_edge`: `a_boss_over_the_edge_within_the_coincidence_drops_its_sliver` (1.001e-5, 1.5e-5, 1.9e-5: pin counts, LensDropped, raise bounded by the gap, volume, Full + contract) and `a_boss_over_the_edge_past_the_coincidence_keeps_its_sliver` (5e-5, 1e-4: 9 faces, Full + contract). Removed on purpose: `a_boss_over_the_edge_past_the_contact_tolerance_keeps_its_sliver`, which asserted the 9-face body at 1.001e-5 that fails the Full check; the new tests assert the pin's 8-face body there. This is the small scx-boolean case that reaches the lens collapse (test-gaps line of PF2204 BC2-3). scx-boolean 906/906; t_rig booleans pass.
 - Mapping: `relate_coincident_edges`, `Relations::relate_edges` notes (still replaced). sampled: none. retries: none (one write; a failed write keeps the lens as main did). slow-downs: +1.1% on the 1.001e-5 union, only where a lens is collapsed. solidcore bugs: none recorded (the pin's 2e-5 body failing its own check is at the allowance exactly). pin-shape: none.
+## draft-wall-cost port slice 1 as built (12-06)
+
+Row SD37 (tier S: a text glyph's drafted extrude, `booleans/831-tapered-extrude-text-glyph`).
+scx-only cost work. No pin function is ported, and no ledger rows move.
+
+- **Re-measured on main first.** When the row was filed, the case spent about 5.9 s in the
+  walls' two-direction certified fit. PF2469 (12-09) builds a polynomial generator's wall ruled
+  between its offset rows, and that removed the fit. The op alone, release with debug
+  assertions off, instructions:u on one pinned core, best of 3, op run minus load-only run, on
+  the main box: scx 2.975 G against the pin's 4.275 G (`extrude` with `DraftCorner::Tangent`,
+  one call per process). That is 0.70x the pin. About three quarters of what remained was the
+  fold check (`DraftWall::of` -> `fold`).
+- **What the slice changes.** The fold check reads the generator's first three derivatives
+  over each piece it halves. It used to read them in a dual of duals of duals over intervals:
+  27 interval coefficients per scalar, two thirds of them a partial that is always zero here.
+  It now reads them once. A NURBS generator uses its own interval jet,
+  `NurbsCurve::jet_centred_over::<Ivl, 3>` (each derivative below the third centred on the
+  next, as the property search reads a piece it halves). A conic or line uses a one-variable
+  `Ser` series. The check's quantities and their `u` derivatives come from those enclosures by
+  their formulas (`shape_over`, `shape_at`), with `G'' x G''` taken as exactly zero. The
+  enclosures are valid, so a piece proved clear holds no fold. The refusals (`NoNormal`,
+  `SelfIntersecting`) are still decided at piece midpoints, as before. The `f64` radius of a
+  refusal reads the series.
+- **Cost:** 2.975 G -> 0.472 G (0.22 s -> 0.045 s), 0.11x the pin. All 32 walls are still
+  `Fold::Clear` and the body has the same 38 faces. A middle step, the series alone without the
+  NURBS jet, gave 1.878 G. Making `Ser`'s division by a constant skip zero coefficients was
+  tried and saved nothing, so it was dropped.
+- **Tests:** added `draft::tests::the_fold_checks_quantities_are_the_closed_forms`, which checks
+  `shape`, `shape_at` and `shape_over` against a parabola's closed forms (`|c|^2`, its
+  derivative, `k . (G' x G'')` and its derivative, at points and over boxes). No tests removed.
+  The scx-surface `procedural::` tests and the scx-taper tests pass.
+- sampled: none. retries: none. slow-downs: none (work removed). solidcore bugs: none.
+  pin-shape: none.
+## offset-fit-cert-6 slice 1 as built (12-06, area-offset-fit-cert-6-1): the deep enclosures take one reciprocal root (PF2467)
+No pin function ported: a cost slice in scx's own certificate (the pin's offset fit is sampled). Profiled first
+(g1414, the random 14/14 loft shell, which now builds, 31 faces): `approximate` over offset sources is 73% of the
+op, its boxes' source enclosures most of it (`partials_over` 28%, `partials_over_deep` 26%, `partials_at` 6%), and
+inside each the products of `BoxJet` jets, the cross product `B_u x B_v` first, then `|m~|`'s root and reciprocal.
+- `Def::jet` at the deep order (`V = 5`) reads `1 / |m~|` by `BoxJet::recip_sqrt` (SFC2-1's series), one
+  composition where the root and then its reciprocal took two, and no wider than their quotient.
+- The cheaper enclosures (`V = 3, 4`) keep the quotient. Their bits give the first boxes' bounds, so the ranks and
+  the knots. Tried there too: g1414 -7.9%, notch -4.8%, but r16806 +1.8%, and the biquadratic of
+  `halving_follows_the_error_where_the_enclosures_are_loose` took 22 by 22 spans against 18 by 18 (test bar 400):
+  tighter first bounds moved the knots both ways. Not taken.
+- Cost (op alone, `cpu_core/instructions/u`, one pinned P-core, dev profile, main 7786e62f4d -> branch; g1414 and
+  r16806 best of 3, notch one run): g1414 99.23G -> 96.98G (-2.3%); r16806 96.54G -> 95.55G (-1.0%); notch
+  462.98G -> 458.02G (-1.1%). Faces, volumes (bit for bit on g1414 and r16806) and check verdicts unchanged: the
+  knots do not move.
+- Tests: `procedural::offset::tests::a_nets_offset_normal_takes_one_reciprocal_root` (a net's offset over a box
+  the fit reads: every deep partial no wider than the quotient's, and holding the closed form's at points). None
+  removed.
+- retries: none. slow-downs: none (every measured case cheaper). sampled: none. solidcore bugs: none.
+  pin-shape: none.
+- Left of PF2467: the cross product `B_u x B_v` is now the largest single part of every offset enclosure; the
+  cheaper enclosures are computed for every box, also for the boxes that then take the deep ones.
