@@ -97,6 +97,7 @@ tags! {
     /// A [`Fullness`] on the wire.
     pub(crate) enum FullnessTag: "fullness" {
         EqualArea = 0, "equal_area";
+        Unimodal = 1, "unimodal";
     }
 }
 
@@ -231,6 +232,7 @@ impl Record for Section {
                 });
                 match fullness {
                     Fullness::EqualArea => w.tag(FullnessTag::EqualArea),
+                    Fullness::Unimodal => w.tag(FullnessTag::Unimodal),
                     #[allow(unreachable_patterns)]
                     _ => return Err(no_record(w, "fullness")),
                 }
@@ -258,6 +260,7 @@ impl Record for Section {
                 };
                 let fullness = match r.tag()? {
                     FullnessTag::EqualArea => Fullness::EqualArea,
+                    FullnessTag::Unimodal => Fullness::Unimodal,
                 };
                 Self::Smooth { order, fullness }
             }

@@ -230,8 +230,8 @@ fn ends<const N: usize>(ctx: &Ctx<'_>, delta: &[R; 4]) -> Result<Jets, Fail> {
     Ok((jet(&p1), jet(&p2)))
 }
 
-/// Whether the blend's Gⁿ section has a series at all: equal area, on supports the ring has
-/// formulas for.
+/// Whether the blend's Gⁿ section has a series at all: equal area or unimodal, on supports
+/// the ring has formulas for.
 pub(super) fn has_series(blend: &Blend) -> bool {
     let kinds = blend
         .supports()
@@ -241,22 +241,27 @@ pub(super) fn has_series(blend: &Blend) -> bool {
         && matches!(
             blend.section(),
             Section::Smooth {
-                fullness: Fullness::EqualArea,
+                fullness: Fullness::EqualArea | Fullness::Unimodal,
                 ..
             }
         )
 }
 
-/// The equal-area weight of order `n` over the span the series `sol` is about: its series
+/// The weight of order `n` and `fullness` over the span the series `sol` is about: its series
 /// along the spine parameter, from the cosine between the radii (the normals' dot product,
 /// free of the feet's travel), and that cosine. `None` where the weight is not decided.
-fn weight_series(n: usize, sol: &Solved, memo: &mut SectionMemo) -> Option<([Ivl; K], Ser)> {
+fn weight_series(
+    fullness: Fullness,
+    n: usize,
+    sol: &Solved,
+    memo: &mut SectionMemo,
+) -> Option<([Ivl; K], Ser)> {
     let [m1, m2] = sol.feet.m;
     let cos = m1.dot(m2);
-    Some((memo.weight_series(n, cos.c)?, cos))
+    Some((memo.weight_series(fullness, n, cos.c)?, cos))
 }
 
-/// An interval holding the equal-area weight of order `n` (the pin's thumbweight) at every
+/// An interval holding the section weight of order `n` (the pin's thumbweight) at every
 /// `t` of the span the series `sol` is about: its series' constant term. `None` where the
 /// section has no series or the weight is not decided.
 pub(super) fn weight_over(
@@ -268,7 +273,10 @@ pub(super) fn weight_over(
     if !has_series(blend) {
         return None;
     }
-    weight_series(n, sol, memo).and_then(|(ws, _)| ws.first().copied())
+    let Section::Smooth { fullness, .. } = blend.section() else {
+        return None;
+    };
+    weight_series(fullness, n, sol, memo).and_then(|(ws, _)| ws.first().copied())
 }
 
 /// The homogeneous control points of the Gⁿ section of order `n` over the span the series
@@ -366,7 +374,10 @@ pub(super) fn controls(
         return Err(Fail::Over);
     }
 
-    let (ws, cos) = weight_series(n, sol, memo).ok_or(Fail::Over)?;
+    let Section::Smooth { fullness, .. } = blend.section() else {
+        return Err(Fail::NoSeries);
+    };
+    let (ws, cos) = weight_series(fullness, n, sol, memo).ok_or(Fail::Over)?;
     // coefficient `k` of the weight reads the cosine's to `k` only, so it holds as far as the cosine does
     let form = form_in(n, Ser::of(ws).to_order(cos.order()));
     let [fa, fb] = &form.g;
