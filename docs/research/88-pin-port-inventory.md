@@ -74645,3 +74645,50 @@ sections). The curvature case's check still reads a higher-order contact as `Not
 `NoProof`; unreachable now that no such fact is stated. Tests: the failing test passes; none
 added or removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
 pin-shape: none.
+
+## cliff-law-cost-2 slice 1 as built (12-06, SD7, area-cliff-law-cost-2-1): a side face stated crossing its support along the rail
+
+After AR-24 the crease take B - W of the cubic cliff law still traced the support plane against
+the region's ruled side face from the rail to its stand-off (`crease_net`'s `ruled`, degree 1
+across): that face stands on the support along the rail, crossing it, and the trace (1 ms) gave a
+curve of 2581 control points along the rail edge, which `runs_along` then proved along W's edge
+(36-47 ms), and the same on the other rail (2 ms + 8-10 ms). The trace only finds the rail again.
+
+- **The Fact.** `Fact::CrossesAlong { operand, edge, own, face }`: as `TangentAlong`, but
+  `own` crosses `face`'s surface along the edge and meets it nowhere else. Checked the same way:
+  stage 2 checks the edge on the face (`EdgeOnFace`), `own` must be bounded by the edge, and
+  stage 4 proves the pair and skips it; a disproved fact is `FalseFact`, surfaces with no proof
+  `BooleanUnsupported::TangentFact`. Neither is traced in its place.
+- **The proof** (`tangent_along::meets_along`, `Contact::Crossing`): the rim row alone within
+  `e` of the plane, every other control point of the whole net one-signed by at least `m`, the
+  degree across at least 1 and its end span a Bézier piece. Then `W >= r (1 - (1 - x)^p) >= r x`
+  (the clamped rim row's B-spline is `(1 - x)^p` over the end span), so a common point has
+  `x <= e / (m r)`, and the strip `δ` and the bar are the tangent proof's. One function for both
+  contacts: the rows in the plane (2 or 1) and the root (square or none) differ.
+- **Caller.** `crease::tangent_facts` states, beside each rail's `TangentAlong`, a
+  `CrossesAlong` for each NURBS face of W other than the round bounded by the rail, on each face
+  of the body on that support (circle sections only, as since the CLC1-2 fix). The side face's
+  stand-off row is the rail moved by `e` along `da`, `da . n = cos(half wedge) > 0`, so it
+  proves with `m` about `e cos(half)`.
+- **Same result.** Geometry identical (Debug dumps of body and changes, cubic and quadratic).
+  The quadratic's body record and changes hash the same; the cubic's differ in one record only:
+  the line edge from (0, 0, 30) along x no longer carries a zero-length `Sampled { owed:
+  ScxRetry }` accuracy, which the skipped pair's trace left (its PF1216 retry). Nothing sampled
+  is now owed there; the edge is the block's own.
+- **Cost**, op only (instructions:u, taskset one core, best of 3, 5 reps minus 0 reps, release
+  with frame pointers, one binary with the facts switched off and on, main box): cubic 4.273G ->
+  3.450G (pin 1.500G: 2.85x -> 2.30x); quadratic 2.236G -> 2.133G (pin 1.518G: 1.47x ->
+  1.41x).
+- **What is left** (perf, cubic, with the facts): the region's net `to_nurbs` 27%, the take's
+  edge-face tests (the block's lines against the round net, `nurbs_hits` global search) 20.5%,
+  `balls_fold` 17% (three calls: the trace route's, `crease::section` over `[0, len]`, and
+  `net_region` over the reach past the cuts, which holds `[0, len]`), the support/end pairs'
+  SSI 19%.
+- Tests: scx-boolean `tangent_along::tests::a_net_crossing_a_plane_along_its_rim_meets_it_only_there`
+  (degrees 1 to 3, rational, rows a rounding off; the plane moved off ten times the bar either
+  way, the next row in the plane, a row through it: not; a ruled face has no tangent proof);
+  `tests/given.rs` `a_crossing_fact_off_the_face_is_refused_and_between_planes_is_unsupported`.
+  The cliff law tests run with the facts. No tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
+  cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
+  place of its trace). solidcore bugs: none. pin-shape: none.

@@ -240,9 +240,10 @@ impl NurbsSite {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum BooleanUnsupported {
-    /// A stated [`Fact::TangentAlong`] of a kind stage 4 has no proof for (row AR-24): a
-    /// support that is not a plane, or a face that is not a NURBS net of degree 2 or more
-    /// across whose end span at the rim is a Bézier piece.
+    /// A stated [`Fact::TangentAlong`] or [`Fact::CrossesAlong`] of a kind stage 4 has no
+    /// proof for (row AR-24, SD7): a support that is not a plane, or a face that is not a
+    /// NURBS net whose end span across at the rim is a Bézier piece, of degree 2 or more
+    /// across for a tangent contact (1 or more for a crossing).
     TangentFact {
         /// The fact.
         fact: Fact,
