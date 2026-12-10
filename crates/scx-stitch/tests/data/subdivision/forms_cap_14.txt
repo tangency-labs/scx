@@ -30,7 +30,7 @@ points
 polynomial
 1 1 0.9999999999999997 0.6666666666666674 0.9999999999999977 0.3333333333333326 1 0 0 1 true 0.0000049592052864633344 certified pcurve_on_surface 0.0000049592052864633344 interval 0
 6 reversed pcurve line 0 1 1 0 0 1 false
-7 forward point 0 1 false 8
+7 forward pcurve line 0 1 0 -1 0 1 false 8
 live curve nurbs
 6
 14 0 0 0 0 0 0 0 1 1 1 1 1 1 1

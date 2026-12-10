@@ -182,6 +182,9 @@ pub enum Scope {
     /// census, PF2570: [`Scope::Full`] 42x to 1510x the pin's `All` on the loft-shell results,
     /// this scope 0.2x to 16x), so a caller that must know them (an export, an explicit
     /// validation, a test about crossing) asks [`Scope::Full`].
+    ///
+    /// A caller that holds the body the feature started from asks [`check_edit`]: the same
+    /// questions, with the gaps asked only of the edges the feature changed (`PF2822`).
     Feature,
 }
 
@@ -1116,7 +1119,7 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
 pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     let mut budget = cx.budget();
-    let found = gaps::run(body, scope, &[], &mut budget, cx.stop)?;
+    let found = gaps::run(body, scope, &[], None, &mut budget, cx.stop)?;
     let (mut list, mut undecided) = (found.list, found.undecided);
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
@@ -1310,6 +1313,15 @@ pub fn check_proved(
 /// surfaces, are taken as decided without being asked ([`pairs_taken`], research 101). Under
 /// every other scope it is [`check`]. Reads only.
 ///
+/// The gaps (an edge against its ends, its uses and its faces) are scoped the same way under
+/// [`Scope::Feature`] (row `PF2822`): asked of the edges [`Brep::edges_since`] lists, those
+/// whose curve, accuracy, ends, fins, end points or accuracies, or faces' surfaces or own
+/// uses differ from `base`'s. Those are everything an edge's gaps read, so every other edge
+/// would get `base`'s answer, and is taken as `base` passed it. The ratio limit
+/// ([`Finding::WideEdge`], [`Finding::WideVertex`]) is still read of every edge and vertex.
+/// A `base` of another resolution scopes nothing. [`check_edit`] is the same check without
+/// the face pairs: [`check`]'s questions, the gaps scoped.
+///
 /// For a caller that holds the body each feature started from: the operation does not check
 /// its own result, the caller asks, with the proofs the operation returned.
 ///
@@ -1323,7 +1335,54 @@ pub fn check_since(
     cx: &mut Cx<'_>,
     scope: Scope,
 ) -> Result<Findings, CheckError> {
-    checked(body, &[], Some((base, cross)), cx, scope)
+    checked(
+        body,
+        &[],
+        Some(Edit {
+            base,
+            pairs: Some(cross),
+        }),
+        cx,
+        scope,
+    )
+}
+
+/// [`check`] of `body`, the result of an edit of `base` (the body the feature started from),
+/// asking what [`check`] asks under `scope` and no more, with the gaps scoped as
+/// [`check_since`] scopes them (row `PF2822`): under [`Scope::Feature`] an edge's gaps are
+/// asked only where [`Brep::edges_since`] lists it, and every other edge is taken as `base`
+/// passed it. No face pair is asked under [`Scope::Feature`], as [`check`] asks none; that is
+/// what sets it apart from [`check_since`], which also asks the pairs the edit could have
+/// changed. Under every other scope it is [`check`]. Reads only.
+///
+/// The findings are [`check`]'s under `scope`, less the gaps `base` already had on edges the
+/// edit left as they were (the caller checked `base` at its own feature). Nothing is carried
+/// between calls: what is reused is found by comparing `body` with `base` record by record
+/// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
+/// scopes nothing, and the result is [`check`]'s.
+///
+/// For a caller that checks each feature of a history as it is built (SolidCraft's
+/// per-feature check): `check_edit(&after, &before, cx, Scope::Feature)`.
+///
+/// # Errors
+///
+/// As [`check`].
+pub fn check_edit(
+    body: &Brep,
+    base: &Brep,
+    cx: &mut Cx<'_>,
+    scope: Scope,
+) -> Result<Findings, CheckError> {
+    checked(body, &[], Some(Edit { base, pairs: None }), cx, scope)
+}
+
+/// The body an edit started from, for [`check_edit`] and [`check_since`]: the gaps are scoped
+/// against `base`, and with `pairs` (the operation's cross proofs) the face pairs of
+/// [`pairs_since`] are asked too.
+#[derive(Clone, Copy)]
+struct Edit<'a> {
+    base: &'a Brep,
+    pairs: Option<&'a [CrossProof]>,
 }
 
 /// Two faces of one body, the lower id first.
@@ -1379,12 +1438,12 @@ pub fn pairs_taken(
     (asked, taken)
 }
 
-/// [`check_proved`], and under [`Scope::Feature`] with a `base` the face pairs of
-/// [`pairs_since`].
+/// [`check_proved`], and under [`Scope::Feature`] with an `edit` the gaps scoped to
+/// [`Brep::edges_since`], and with its `pairs` the face pairs of [`pairs_since`].
 fn checked(
     body: &Brep,
     proved: &[UseProof],
-    base: Option<(&Brep, &[CrossProof])>,
+    edit: Option<Edit<'_>>,
     cx: &mut Cx<'_>,
     scope: Scope,
 ) -> Result<Findings, CheckError> {
@@ -1410,7 +1469,15 @@ fn checked(
         face: s.face,
         counts: [s.vertices, s.edges, s.faces, s.loops],
     }));
-    let found = gaps::run(body, scope, proved, &mut budget, cx.stop)?;
+    // Under `Scope::Feature` with a base, the gaps of the edges whose own records read
+    // otherwise than in `base` (`Brep::edges_since`); every other edge's are `base`'s.
+    let since = edit
+        .filter(|_| scope == Scope::Feature)
+        .and_then(|e| Some((e.base, body.changed_since(e.base)?)));
+    let only = since
+        .as_ref()
+        .map(|(base, since)| body.edges_since(base, since));
+    let found = gaps::run(body, scope, proved, only.as_deref(), &mut budget, cx.stop)?;
     let clear = clearance::run(body, &mut budget, cx.stop)?;
     let twins = clearance::edges(body, &mut budget, cx.stop)?;
     let chained = clearance::chains(body, &mut budget, cx.stop)?;
@@ -1435,10 +1502,13 @@ fn checked(
     let mut knees = Vec::new();
     let mut vanishing_touches = Vec::new();
     if scope.own_result() {
-        let pairs = match base {
+        let pairs = match edit {
             _ if scope.face_pairs() => Some(cross::pairs(body)),
-            Some((base, cross)) => Some(pairs_taken(body, base, cross).0),
-            None => None,
+            Some(Edit {
+                base,
+                pairs: Some(cross),
+            }) => Some(pairs_taken(body, base, cross).0),
+            _ => None,
         };
         if let Some(pairs) = pairs {
             let crossed = cross::run_pairs(body, &pairs, true, &mut budget, cx.stop)?;

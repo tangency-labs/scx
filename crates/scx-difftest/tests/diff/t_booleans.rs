@@ -654,7 +654,7 @@ static HEALED_RECORDS: std::sync::LazyLock<Vec<Json>> = std::sync::LazyLock::new
         .collect()
 });
 
-/// The record opened as `scx_rig` opens a traced record, or under the heal where [`HEALED`]
+/// The record opened as `scx_rig` opens a traced record (under the drivers' proofs), or under the heal where [`HEALED`]
 /// lists it.
 fn open(record: &Json, doc: &Document) -> Result<Brep, String> {
     let t = tree(record)?;
@@ -664,9 +664,7 @@ fn open(record: &Json, doc: &Document) -> Result<Brep, String> {
             .map(|o| o.body)
             .map_err(|e| format!("open: {e}"));
     }
-    scx_rig::record::open(&t, &mut PlainCx::new().cx(doc))
-        .map(|o| o.body)
-        .map_err(|l| l.why().to_owned())
+    crate::proofs::open_record(&t, doc).map(|o| o.body)
 }
 
 pub(super) fn scx_volume(b: &Brep) -> Result<f64, String> {

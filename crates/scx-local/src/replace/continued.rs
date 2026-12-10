@@ -14,7 +14,7 @@
 //! domain at the resolution's zone: taken only where every point of the patch is proved
 //! within the zone of it (a certified bound, not a sample).
 
-use scx_brep::FaceId;
+use scx_brep::{EdgeShape, FaceId};
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::Boundary;
@@ -38,9 +38,14 @@ impl Work<'_, '_> {
             if moving.contains(&f) {
                 continue;
             }
+            // A pole's collapsed edge is the face's alone too, but is no seam (PF2813).
             let mut seam = false;
             for u in face.uses() {
-                seam |= self.around(u.record().edge)?.iter().all(|&g| g == f);
+                let e = u.record().edge;
+                if matches!(u.edge().shape(), EdgeShape::Collapsed) {
+                    continue;
+                }
+                seam |= self.around(e)?.iter().all(|&g| g == f);
             }
             if seam {
                 continue;

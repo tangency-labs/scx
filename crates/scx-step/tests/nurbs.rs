@@ -463,3 +463,44 @@ fn a_stop_set_during_a_build_ends_it_promptly() {
         assert!(late < Duration::from_secs(1), "{late:?}");
     });
 }
+
+/// PF2813: an open Duffy triangle's sheet (a net quadratic across, linear along, its side
+/// `u = 0` collapsed to the apex) read from STEP, which writes no pole edge: the loop of
+/// three edges would jump along the collapsed side, which `finish` refuses, so the writer
+/// names the joint `PoleNeedsEdge` and the reader inserts the pole's collapsed edge there.
+/// The sheet builds with one collapsed edge, and every loop closes in uv.
+#[test]
+fn an_open_nets_pole_read_without_its_edge_gets_one() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let (apex, b, c) = ([-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 2.0, 0.0]);
+    let mid = |p: [f64; 3]| [-0.5, p[1], 0.3];
+    let pts = vec![apex, apex, mid(b), mid(c), b, c];
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap();
+    let on = Surface::Nurbs(std::sync::Arc::new(n.clone()));
+    let loops = scx_brep::iso_face::box_loops(&n.domain()).unwrap();
+    let (sheet, _) = scx_brep::iso_face::iso_sheet(
+        &on,
+        &n,
+        loops,
+        true,
+        &mut scx_num::budget::Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap();
+    let w = write(&sheet);
+    let ex = parse(&w.text).unwrap().exchange;
+    let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let body = &imp.built[0].body;
+    let poles = body
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .count();
+    assert_eq!(poles, 1);
+    for face in body.faces() {
+        assert_eq!(face.uses().count(), 4);
+    }
+}
