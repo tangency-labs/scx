@@ -2255,25 +2255,64 @@ impl<'a> Search<'a> {
                 self.signs.push((t, delta.lo > self.tol));
                 continue;
             }
+            // How far the feet of a box past the extent but within a side's band may lie from
+            // the side in space, read once (PF2739, below). perf: one more enclosure of the
+            // first partials per such box (the nurbs_hits tests +0.28% instructions, with
+            // PF2739's band per direction).
+            let band = within(&k, &self.on_clip(job, self.clip));
+            let reach = (band && !within(&k, &self.clip) && self.past_side(&k, &self.clip))
+                .then(|| self.reach_past(job, self.clip, k, tm))
+                .flatten();
+            // A box wholly past the extent where, at every `t`, `|delta|` plus the length of a
+            // foot's path back to the side is past `tol` (its least `|delta|` plus least reach
+            // are): the test below, which reads both from above, holds for no piece of it, so
+            // it leaves past the side, as a box past the band does (above), without being cut
+            // to the floor to find that out.
+            if !meets(&k, &self.clip) && reach.is_some_and(|r| delta.mig() + r.lo > self.tol) {
+                self.exits.push(t);
+                continue;
+            }
             let (_, dc) = self.curve(t, self.origin(tm));
             let at_floor = width(t) * mag(dc) <= floor;
-            if !within(&k, &job.clip) && !at_floor && !self.near_inside(job, k, delta, tm) {
+            if !within(&k, &job.clip) && !at_floor && !self.near_inside(job, job.clip, k, delta, tm)
+            {
                 let [lo, hi] = halves(t).ok_or(Halt::Undecided(tm))?;
                 stack.push((hi, sub));
                 stack.push((lo, sub));
                 continue;
             }
+            // On the side (PF2008) only where the curve lies within `tol` of the side itself in
+            // space: `|delta|` plus how far the feet reach past the side, `out`
+            // ([`Self::reach_past`] against the extent, as [`Self::near_inside`] reads it). A
+            // foot box within the side's band in the uv alone may still be `tol` off the sheet
+            // and `tol` past the side, about 1.27 `tol` from the face (cb-review-1, PF2739). A
+            // monotone piece keeps its stretch where `|delta| <= tol - out`; a turning one (at
+            // the floor, kept as `delta` may be within `tol`, below) where its least `|delta|`
+            // may be within `tol - out`. A piece not at the floor got here by `near_inside` over
+            // its whole `delta`, which holds against the extent too. A box not proved on the
+            // side that meets the extent reaches past it; one wholly past the extent leaves it,
+            // as a box past the band does (above). Past only a seam side, the surface goes on
+            // across the seam: on the side, as before.
+            let mut within_tol = self.tol;
             let feet = if within(&k, &self.clip) {
                 Feet::Inside
-            } else if within(&k, &self.on_clip(job, self.clip)) {
+            } else if band && !self.past_side(&k, &self.clip) {
                 Feet::OnSide
-            } else {
+            } else if let Some(out) = reach.map(|r| r.hi).filter(|&out| {
+                out < self.tol && (excludes_zero(slope) || delta.mig() + out <= self.tol)
+            }) {
+                within_tol = self.tol - out;
+                Feet::OnSide
+            } else if meets(&k, &self.clip) {
                 Feet::Past
+            } else {
+                self.exits.push(t);
+                continue;
             };
             let crease = self.at_crease(k);
             let uv = Point2::new(km[0].mid(), km[1].mid());
             if excludes_zero(slope) {
-                self.monotone(job, y, t, k, slope, (feet, crease), budget)?;
+                self.monotone(job, y, t, k, slope, (feet, crease, within_tol), budget)?;
                 continue;
             }
             let near_all = delta.lo >= -self.tol && delta.hi <= self.tol;
@@ -2505,26 +2544,41 @@ impl<'a> Search<'a> {
     }
 
     /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within
-    /// `tol` of the patch inside `job.clip` itself: `|delta|` plus how far a foot may lie past
-    /// the clip (in each direction the overshoot times the largest magnitude of the partial
-    /// over `k`) is within `tol`. A curve along the patch's edge whose feet stay tight across
-    /// it then stops being cut there, not at the floor.
-    fn near_inside(&self, job: &Job, k: [Ivl; 2], delta: Ivl, tm: f64) -> bool {
-        let Some(j) = self.surface::<1>(job, k, self.origin(tm)) else {
-            return false;
-        };
-        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
-            return false;
-        };
-        let past = |x: Ivl, c: Ivl| (c.lo - x.lo).max(0.0) + (x.hi - c.hi).max(0.0);
+    /// `tol` of the patch inside `clip` (`job.clip`, or the extent) itself: `|delta|` plus
+    /// [`Self::reach_past`] is within `tol`. A curve along the patch's edge whose feet stay
+    /// tight across it then stops being cut there, not at the floor.
+    fn near_inside(&self, job: &Job, clip: [Ivl; 2], k: [Ivl; 2], delta: Ivl, tm: f64) -> bool {
+        self.reach_past(job, clip, k, tm)
+            .is_some_and(|out| delta.mag() + out.hi <= self.tol)
+    }
+
+    /// How far, in space, a foot in `k` lies from its nearest point of `clip`, enclosed: at
+    /// most, in each direction the overshoot past `clip` times the largest length of the
+    /// partial over `k` hulled with its nearest point of `clip` (the path from a foot back to
+    /// the clip); at least, the gap from `clip` to the nearest foot times the least length
+    /// there. (Before PF2739's rework the bound took the partial's largest component, short of
+    /// its length by up to `sqrt 3`.) `None` where the partials are not had
+    /// or not finite.
+    fn reach_past(&self, job: &Job, clip: [Ivl; 2], k: [Ivl; 2], tm: f64) -> Option<Ivl> {
+        let back =
+            |x: Ivl, c: Ivl| x.hull(Ivl::new(x.lo.clamp(c.lo, c.hi), x.hi.clamp(c.lo, c.hi)));
         let [ku, kv] = k;
-        let [cu, cv] = job.clip;
-        let out = past(ku, cu) * mag(su) + past(kv, cv) * mag(sv);
-        out.is_finite() && delta.mag() + out <= self.tol
+        let [cu, cv] = clip;
+        let j = self.surface::<1>(job, [back(ku, cu), back(kv, cv)], self.origin(tm))?;
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let past = |x: Ivl, c: Ivl| (c.lo - x.lo).max(0.0) + (x.hi - c.hi).max(0.0);
+        let gap = |x: Ivl, c: Ivl| (c.lo - x.hi).max(0.0) + (x.lo - c.hi).max(0.0);
+        // the length of each partial, enclosed (not its largest component)
+        let speed = |[x, y, z]: V3| Vec3::new(x, y, z).norm();
+        let (su, sv) = (speed(su), speed(sv));
+        let out = past(ku, cu) * su.hi + past(kv, cv) * sv.hi;
+        let least = gap(ku, cu) * su.lo + gap(kv, cv) * sv.lo;
+        (out.is_finite() && least.is_finite()).then(|| Ivl::new(least.min(out), out))
     }
 
     /// A piece of `t` over which `delta` is monotone (`slope` excludes 0): its crossing
-    /// where the ends' signs may differ, and its stretch within `tol`.
+    /// where the ends' signs may differ, and its stretch where `|delta|` is within `tol`
+    /// (`self.tol`, or less for feet past a side of the extent, [`Self::feet`]).
     #[expect(clippy::too_many_arguments, reason = "the piece and its proof, taken")]
     fn monotone(
         &mut self,
@@ -2533,7 +2587,7 @@ impl<'a> Search<'a> {
         t: Ivl,
         k: [Ivl; 2],
         slope: Ivl,
-        (feet, crease): (Feet, bool),
+        (feet, crease, tol): (Feet, bool, f64),
         budget: &mut Budget,
     ) -> Result<(), Halt> {
         let hint = k.map(Ivl::mid);
@@ -2545,12 +2599,11 @@ impl<'a> Search<'a> {
         let (dlo, dhi) = (end(self, t.lo)?, end(self, t.hi)?);
         // Monotone, so `delta` lies between its ends' values over the piece.
         let span = dlo.hull(dhi);
-        if span.lo > self.tol || span.hi < -self.tol {
-            self.signs.push((t, span.lo > self.tol));
+        if span.lo > tol || span.hi < -tol {
+            self.signs.push((t, span.lo > tol));
             return Ok(());
         }
         let (m, big) = (slope.mig(), slope.mag());
-        let tol = self.tol;
         // `delta` from its low end: between `dlo + m s` and `dlo + M s` rising (falling
         // mirrored), `s = t - t.lo`; within `tol` only between these.
         let (a, b) = if slope.lo > 0.0 {

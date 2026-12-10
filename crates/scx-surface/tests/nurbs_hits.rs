@@ -1949,7 +1949,7 @@ fn quadratic(pts: Vec<[f64; 3]>) -> (Curve, Extent1d) {
 /// off` at once, runs along the side in the patch's plane for `t` in `[1, 2]`, then rises as
 /// `z = (t - 2)^2` (gu-review-1's probe B, row PF2739). Where `off` is half a tolerance its
 /// feet lie a quarter tolerance past the side in `u`, within `tol` in space: the curve is on
-/// the patch to `z = tol`, `t = 2.001`, however fast the patch runs along the side. With one
+/// the patch to `hypot(z, off) = tol`, however fast the patch runs along the side. With one
 /// band for both directions, `tol / 10` in `u` on the patch whose `|S_v|` is 10, the run past
 /// `t = 1` was dropped as past the side. Three tolerances out, it meets the patch only about its
 /// start.
@@ -1971,7 +1971,19 @@ fn a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises() {
         let (c, ce) = along(0.5 * TOL);
         let got = hits(&c, &ce, &s, &se);
         let got = got.unwrap_or_else(|e| panic!("{fast} {swap}: {e:?}"));
-        same(&stretches(&got), &[[0.0, 2.001]]);
+        // Within `tol` of the face to `hypot(z, off) = tol`, `t = 2 + sqrt(0.75e-6)`; read
+        // to `|delta| + reach past the side <= tol`, `z <= tol - off`, `t = 2 + sqrt(0.5e-6)`
+        // (cb-review-1, PF2739: the side read by the sum, not the hypotenuse; before, the
+        // run went on to `z = tol`, 1.12 tol from the face).
+        let [[lo, hi]] = stretches(&got)[..] else {
+            panic!("{fast} {swap}: {got:?}");
+        };
+        let (short, truth) = (2.0 + 0.5e-6_f64.sqrt(), 2.0 + 0.75e-6_f64.sqrt());
+        assert!(lo.abs() <= 4.0 * TOL, "{fast} {swap}: {got:?}");
+        assert!(
+            short - 4.0 * TOL <= hi && hi <= truth + 4.0 * TOL,
+            "{fast} {swap}: {got:?}"
+        );
         let (c, ce) = along(3.0 * TOL);
         // only about its start, as a point or a short overlap
         let got = hits(&c, &ce, &s, &se).unwrap();
@@ -1981,4 +1993,164 @@ fn a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises() {
         };
         assert!(got.iter().all(|h| end(h) < 1.0), "{fast} {swap}: {got:?}");
     }
+}
+
+/// The distance from `p` to the flat face `0 <= x <= xm`, `0 <= y <= ym`, `z = 0`.
+fn to_rect(p: Point3, xm: f64, ym: f64) -> f64 {
+    let dx = (p.x - xm).max(-p.x).max(0.0);
+    let dy = (p.y - ym).max(-p.y).max(0.0);
+    fmath::hypot(fmath::hypot(dx, dy), p.z)
+}
+
+/// The largest distance to the face, by `to`, over the curve at each hit (an overlap read at
+/// 401 points along it), in tolerances.
+fn farthest(c: &Curve, got: &[CurveSurfaceHit], to: &dyn Fn(Point3) -> f64) -> f64 {
+    got.iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Overlap { t } => (0..=400)
+                .map(|i| to(c.point(t.min() + (t.max() - t.min()) * f64::from(i) / 400.0)))
+                .fold(0.0, f64::max),
+            CurveSurfaceHit::Point { t, .. } => to(c.point(*t)),
+        })
+        .fold(0.0, f64::max)
+        / TOL
+}
+
+/// A straight quadratic B-spline from `a` to `b` (a NURBS curve, not a line), `t` in `[0, 1]`.
+fn straight(a: [f64; 3], b: [f64; 3]) -> (Curve, Extent1d) {
+    let m = [
+        (a[0] + b[0]) / 2.0,
+        (a[1] + b[1]) / 2.0,
+        (a[2] + b[2]) / 2.0,
+    ];
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = NurbsCurve::new(k, vec![a, m, b], None).unwrap();
+    (c.into(), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+/// Either no hit, or undecided: never a hit farther than `tol` from the face.
+fn no_far_hit(c: &Curve, ce: &Extent1d, s: &Surface, se: &Extent2d, to: &dyn Fn(Point3) -> f64) {
+    match hits(c, ce, s, se) {
+        Ok(got) => assert!(
+            got.is_empty() || farthest(c, &got, to) <= 1.0,
+            "{got:?}: {} tol",
+            farthest(c, &got, to)
+        ),
+        Err(SurfaceError::Undecided { .. }) => {}
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+/// A curve along a side of a flat patch, `a` tolerances past the side in the plane and `b`
+/// above it, is within `tol` of the face only where `hypot(a, b) <= 1`. A foot past the side
+/// within its band in the uv is on the side (PF2008) only where `|delta|` plus the feet's
+/// reach past the side, in space, is within `tol`; else such a curve, about 1.27 tol from
+/// the face at `a = b = 0.9`, read as an overlap on the even patch (`|S_v|` 0.02, main) and,
+/// with the band per direction, on uneven ones too (cb-review-1, row PF2739). It is no hit
+/// now (a foot box not proved on the side leaves past it, as one past the band does); the
+/// test also admits undecided. The curve in the plane within `tol` of the side (`b = 0`) stays an overlap
+/// along it, on every patch, as a line and as a NURBS curve, and along a `v` side too.
+#[test]
+fn a_curve_off_the_sheet_and_past_the_side_is_no_overlap() {
+    let tests = [
+        // (patch across a u side: speed along it; v side)
+        (0.02, false),
+        (10.0, false),
+        (10.0, true),
+    ];
+    for (fast, v_side) in tests {
+        let (s, se, xm, ym) = if v_side {
+            let (s, se) = flat(2.0, fast, 1.0, 0.5);
+            (s, se, 2.0, fast / 2.0)
+        } else {
+            let (s, se) = flat(2.0, fast, 0.5, 1.0);
+            (s, se, 1.0, fast)
+        };
+        let to = |p: Point3| to_rect(p, xm, ym);
+        let along = |a: f64, b: f64| {
+            if v_side {
+                let y = ym + a * TOL;
+                ([0.4, y, b * TOL], [1.6, y, b * TOL])
+            } else {
+                let x = xm + a * TOL;
+                ([x, 0.2 * fast, b * TOL], [x, 0.8 * fast, b * TOL])
+            }
+        };
+        for (a, b) in [(0.5, 0.0), (0.9, 0.0)] {
+            let (p, q) = along(a, b);
+            let (c, ce) = straight(p, q);
+            let got = hits(&c, &ce, &s, &se).unwrap_or_else(|e| panic!("{fast} {a} {e:?}"));
+            same(&stretches(&got), &[[0.0, 1.0]]);
+            if !v_side {
+                let l = line(p, [q[0] - p[0], q[1] - p[1], q[2] - p[2]]);
+                let ce = Extent1d::new(0.0, 1.0).unwrap();
+                let got = hits(&l, &ce, &s, &se).unwrap_or_else(|e| panic!("{fast} {a} {e:?}"));
+                same(&stretches(&got), &[[0.0, 1.0]]);
+            }
+        }
+        for (a, b) in [(0.9, 0.9), (0.5, 0.99), (0.99, 0.5), (1.01, 0.0)] {
+            let (p, q) = along(a, b);
+            let (c, ce) = straight(p, q);
+            no_far_hit(&c, &ce, &s, &se, &to);
+            if !v_side {
+                let l = line(p, [q[0] - p[0], q[1] - p[1], q[2] - p[2]]);
+                no_far_hit(&l, &Extent1d::new(0.0, 1.0).unwrap(), &s, &se, &to);
+            }
+        }
+    }
+}
+
+/// A short curve along the side, off the sheet and past the side (cb-review-1 P5), and one
+/// that starts just inside the side at `0.9 tol` above the sheet and slowly leaves past it
+/// (P6): no hit reaches farther than `tol` from the face (the branch before this read P5 as
+/// an overlap 1.27 tol away, and P6's overlap ran on to 1.04 tol). At `0.5 tol` above the
+/// sheet the leaving curve is within `tol` of the face to past the side, and stays an overlap
+/// from its start to there (main reads it so).
+#[test]
+fn short_and_leaving_curves_by_the_side_have_no_far_hit() {
+    for fast in [10.0, 100.0] {
+        let (s, se) = flat(2.0, fast, 0.5, 1.0);
+        let to = |p: Point3| to_rect(p, 1.0, fast);
+        for len in [0.0005, 0.02] {
+            for (a, b) in [(0.9, 0.9), (0.99, 0.5)] {
+                let (x, y0) = (1.0 + a * TOL, 0.3 * fast);
+                let (c, ce) = straight([x, y0, b * TOL], [x, y0 + len, b * TOL]);
+                no_far_hit(&c, &ce, &s, &se, &to);
+            }
+        }
+        for b in [0.5, 0.9] {
+            let x0 = 1.0 - 1e-7;
+            let (c, ce) = straight(
+                [x0, 0.2 * fast, b * TOL],
+                [x0 + 0.05 * 1e-4, 0.2 * fast + 0.05, b * TOL],
+            );
+            no_far_hit(&c, &ce, &s, &se, &to);
+            if b == 0.5 {
+                // within `tol` of the face from its start to past the side: it stays a hit
+                let got = hits(&c, &ce, &s, &se).unwrap_or_else(|e| panic!("{fast}: {e:?}"));
+                let run = stretches(&got);
+                assert!(
+                    run.len() == 1 && run[0][0] <= 4.0 * TOL && run[0][1] >= 0.02,
+                    "{fast}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A flat bilinear patch, `x = su * u` and `y = sv * v`, over `u` in `[0, eu]`, `v` in
+/// `[0, ev]`.
+fn flat(su: f64, sv: f64, eu: f64, ev: f64) -> (Surface, Extent2d) {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, sv, 0.0],
+        [su, 0.0, 0.0],
+        [su, sv, 0.0],
+    ];
+    let n = NurbsSurface::new(k(), k(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+    (
+        Surface::from(n),
+        Extent2d::from_bounds(0.0, 0.0, eu, ev).unwrap(),
+    )
 }

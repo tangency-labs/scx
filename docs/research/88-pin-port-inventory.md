@@ -78993,3 +78993,54 @@ No pin function ported: a soundness gap in scx's own curve-surface search (`scx_
 - retries: none (`feet_in`'s hull is the one box its Empty proof needs, not a second try). slow-downs: one more
   first-partial enclosure per job whose feet pass a side, and Krawczyk images over foot boxes hulled with the band
   (the measurements above: at most +0.23%). sampled: none. solidcore bugs: none. pin-shape: none.
+## clip-band-3 as built (12-06, PF2739 rework after cb-review-1, area-clip-band-2): on the side only within tol in space
+No pin function ported: the rework of clip-band-1 (above) that cb-review-1 asked for (rulings 12-10 "PF2739 cb-review-1").
+- Cause: `Search::feet` labelled a stretch's feet on the side (`Feet::OnSide`, PF2008) wherever its foot box lay within
+  the side's band in the uv, separately from `|delta| <= tol`. A curve `tol` off the sheet and `tol` past the side,
+  about 1.27 tol from the face, read as an Overlap: on main on even patches (`|S_v|` 0.02 against `|S_u|` 2), and with
+  the band per direction on uneven ones too (cb-review-1 P1, P5; P6's leaving curve ran on to 1.04 tol).
+- Fix: a box past a non-seam side is on it only where `|delta|` plus the feet's reach past the side, in space, is within
+  `tol`. `Search::reach_past` (split from `near_inside`, which now calls it; one implementation) encloses that reach:
+  at most the overshoot times the partial's length over the box hulled back to the side (the foot's path to the side),
+  at least the gap times the least length. A monotone piece keeps its stretch where `|delta| <= tol - reach`
+  (`monotone` takes the tolerance); a turning piece at the floor where its least `|delta|` plus the reach is within
+  `tol` (the same "may be within tol" test the floor keeps a stretch by). A box not proved on the side that meets the
+  extent reaches past it (`Past`, as before for a box past the band); one wholly past the extent leaves past the side
+  (an exit, as a box past the band does). A box wholly past the extent whose least `|delta|` plus least reach is past
+  `tol` leaves at once, not cut to the floor first (no sub-piece could pass the test). Past only a seam side, the
+  surface goes on: on the side, as before. `reach_past` reads the partial's length, not its largest component (open
+  item (3) of clip-band-1, short by up to sqrt 3); the corner (open item (2)) now sums both directions' reach.
+- Truth (the reviewer's probes, 298 lines, main / clip-band-1 / this tip): no hit farther than tol from the face
+  except P3's 9 (below, unchanged from main). The 31 far overlaps (1.04-1.27 tol) are now no hit (21) or a shorter run
+  within tol (P6 b 0.9: [0, 0.04], 0.906 tol). Decided none to Undecided trades: clip-band-1 had 29 (P1 fast 10-200
+  off the sheet), this tip has none; 18 of main's Undecided (P1 fast 1 and 2) are now no hit. True hits kept: every
+  curve in the plane within tol of a side (P1, P1b; 15 that main missed stay found), the rim crossings (P4), P6 b 0.5
+  ([0, 0.12], 0.707 tol at its end, where `|delta| + reach = tol`; main [0, 0.0625] on uneven patches). Lost: 6 curves 0.99 tol from the face (a = b = 0.7,
+  P1 fast 0.02 and P5 fast 0.02/2), which main read as an overlap: the sum `|delta| + reach` (1.4 tol) is the
+  ruled test, and it is stricter than the distance (the hypotenuse) by up to sqrt 2. The probe run takes 0.45 s
+  (clip-band-1: 309 s + 214 s, most at the floor to `ALONG_PIECES`).
+- Tests: new `nurbs_hits::a_curve_off_the_sheet_and_past_the_side_is_no_overlap` (P1, P1b: a = 0.5, 0.9 in the plane
+  overlap [0, 1], line and NURBS; a, b = 0.9/0.9, 0.5/0.99, 0.99/0.5 and 1.01/0 have no hit farther than tol) and
+  `nurbs_hits::short_and_leaving_curves_by_the_side_have_no_far_hit` (P5, P6; P6 at 0.5 tol stays an overlap from its
+  start to past the side). Changed expectation: `nurbs_hits::a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises`
+  expected the run to `t = 2.001` (`z = tol`, 1.12 tol from the face, read past the side by 0.5 tol); it now ends
+  between `2 + sqrt(0.5e-6)` (`z = tol - off`, the sum rule) and `2 + sqrt(0.75e-6)` (the true distance). No test
+  removed. `an_arc_touching_a_wall_along_its_bottom_edge_touches_it_once` (PF2008) and
+  `line_nurbs_truth::a_line_past_the_rim_is_no_hit_and_one_below_it_crosses_twice` pass unchanged. t_rig: count file
+  unchanged (blessed, no diff). scx-surface: 1354 tests pass.
+- Open: (1) `Search::band` answers `[0, 0]` where `Search::surface` (or `slack_uv`'s enclosure) fails over the grown
+  clip, so the PF2008 band is lost there and a foot rounding past the side drops as past it (as before PF2008).
+  (2) P3 (a line 0.5 tol above the sheet crossing a side in the plane, ending inside) reads Overlap [0, 0.500001] on
+  main, clip-band-1 and this tip: the run's last 1e-6 in `t` lies 1.077 tol from the face. The run's end at the edge
+  is read past the side by one touch pad (`exits_at`, `TOUCH_REL`), not by this band; not changed here. (3) The sum
+  rule loses curves between `tol / sqrt 2` and `tol` from the face off a side (above); a certified hypotenuse needs
+  a bound on the angle between the normal and the foot's path to the side (post-parity).
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions, main cca19ee470 vs this tip
+  (clip-band-1 and the rework together), the new and changed tests and the PF2008 arc test skipped on both):
+  `nurbs_hits::` 43,250,101,951 -> 43,371,036,744 (+0.28%); `nurbs_curve_hits::` 9,094,783,206 -> 9,134,826,516
+  (+0.44%); `line_nurbs_truth::` 5,160,460,387 -> 5,168,763,448 (+0.16%); scx-boolean
+  `nurbs::nurbs_faces_reach_their_stage` 21,026,035,072 -> 21,046,644,640 (+0.10%);
+  `nurbs::a_rim_lying_on_part_of_a_nurbs_wall` 431,426,611 -> 431,420,292 (-0.00%).
+- retries: none. slow-downs: one more first-partial enclosure (`reach_past`) per foot box past a side within its
+  band (the measurements above: at most +0.44%, `// perf:` at `Search::band`); the far curves that clip-band-1 cut to
+  `ALONG_PIECES` now leave early (the probe run 523 s -> 0.45 s). sampled: none. solidcore bugs: none. pin-shape: none.
