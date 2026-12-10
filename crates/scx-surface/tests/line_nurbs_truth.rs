@@ -420,15 +420,41 @@ fn turning_the_sphere_about_its_axis_changes_no_hit() {
     assert!((a[1].1.x - x).abs() <= 4.0 * tol, "{a:?}");
 }
 
-/// A hit is a point within the tolerance of the surface whose foot lies in the extent (the
-/// `nurbs_hits` module docs: a foot that leaves the extent marks an edge): a line passing the rim off the surface, within the tolerance of the
-/// rim, is no hit (meeting the rim is the face's edge's question), and the same line just
-/// below the rim crosses the wall at x = ∓1.
+/// A hit is a point within the tolerance of the surface whose foot lies in the extent, or
+/// past a side of it within the coincidence read in the uv across that side (PF2008: a foot
+/// within it of a side is on the side). A line crossing the cylinder's extension half a
+/// tolerance above the rim crosses the face on its rim, its uv on `v = 1` (row PF2739: the
+/// band across the rim is `tol / |S_v|`, no longer the smaller `tol / |S_u|` of the turning
+/// direction, which dropped it). One past the rim by the tolerance or more is no hit, and the
+/// same line just below the rim crosses the wall at x = ∓1. The band is the certified one, so
+/// it stops short of `tol`: the enclosure of the rational arcs' `|S_v|` (exactly 1) bounds it
+/// by about `sqrt 2`, and a line `0.71 tol` above the rim and more is no hit.
 #[test]
 fn a_line_past_the_rim_is_no_hit_and_one_below_it_crosses_twice() {
     let tol = 1e-3;
     let cyl = cylinder(1.0, TAU, 1.0);
-    for h in [0.5, 0.9, 3.0] {
+    let h = 0.5;
+    let z = 1.0 + h * tol;
+    let c = line([-2.0, 0.0, z], [4.0, 0.0, 0.0]);
+    let got = hits(&c, [0.0, 1.0], &cyl, tol).unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    for (hit, w) in got.iter().zip([0.25, 0.75]) {
+        let CurveSurfaceHit::Point {
+            t,
+            uv,
+            point,
+            contact,
+        } = hit
+        else {
+            panic!("{got:?}");
+        };
+        assert_eq!(*contact, Contact::Crossing, "{got:?}");
+        assert!((t - w).abs() * 4.0 <= 4.0 * tol, "{got:?}");
+        assert_eq!(uv.y, 1.0, "{got:?}");
+        // within the tolerance of the line
+        assert!(hypot(point.y, point.z - z) <= tol, "{got:?}");
+    }
+    for h in [1.0 + 1e-9, 1.5, 3.0] {
         let c = line([-2.0, 0.0, 1.0 + h * tol], [4.0, 0.0, 0.0]);
         assert_eq!(hits(&c, [0.0, 1.0], &cyl, tol).unwrap(), vec![], "h {h}");
     }

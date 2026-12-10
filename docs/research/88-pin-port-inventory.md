@@ -79053,6 +79053,138 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: none (one O(vertices + triangles) pass per axis
   replaces one O(triangles) scan; the crossed tests got cheaper, fewer axes read wrongly).
   solidcore bugs: none. pin-shape: none.
+## clip-band-1 as built (12-06, PF2739, area-clip-band-1): the side band of `nurbs_hits` per direction
+No pin function ported: a soundness gap in scx's own curve-surface search (`scx_surface::nurbs_hits`, PF2008's band).
+- Cause: a foot past a side of the extent was kept as on the side within one uv band, `tol / max(|S_u|, |S_v|)`. On a
+  patch whose speeds differ a lot, the faster direction's speed held the slower one to a fraction of `tol`, so a foot
+  within `tol` of the side in space was dropped as past it. gu-review-1's probe B (a flat patch, `|S_u| = 2`,
+  `|S_v| = 10`; a curve 0.5 tol outside the side `x = 1` in the patch's plane for `t` in `[1, 2]`, then rising as
+  `z = (t - 2)^2`) gave Overlap `[0, 1]` (a Tangent point at `t = 0` since PF2712), missing the run to `t = 2.001`.
+- Fix: `no_width::slack_uv` gives the band per direction, `tol / |S_u|` past a u side and `tol / |S_v|` past a v side
+  (`no_width::slack`, which scx-ssi reads, is its smaller and unchanged). `Search::band` bounds each speed over the band
+  itself, not only the clip: first over the job's clip, then over the clip grown by that slack on the surface's pieces
+  there (`Search::surface`, as a foot past the clip is read), each direction keeping the smaller slack. Before, the
+  speeds were bounded over the clip only, while the band lies outside it. `Search::feet_in` proves "no foot" over its
+  foot box hulled with the search box's band, the box the proof needs, stated up front: before, it proved nothing
+  where the box did not already hold the band, and with the wider band across a slow direction the four 23570
+  screwed-disc cases (the groove's line at r 11 ending tangent on the ramp's ridge, scx-rig
+  `a_sector_groove_less_its_screwed_disc_*`) stopped `Undecided` at the floor there, refused `Unsupported(nurbs)`.
+- Truth: probe B and its transpose now give Overlap `[0, 2.001]`, as the isotropic patch (`|S_v| = 2`) already did;
+  three tolerances out, it still meets the patch only at its start (a Tangent point at `t = 0`, as on main).
+- Tests: new `nurbs_hits::a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises` (u side, v side,
+  isotropic; 0.5 tol and 3 tol out). Changed expectation (none removed):
+  `line_nurbs_truth::a_line_past_the_rim_is_no_hit_and_one_below_it_crosses_twice` expected no hit for a line 0.5 and
+  0.9 tol above a cylinder's rim. Its pass came from the narrow band (the rational arcs' `|S_u|` bound over 2). By
+  PF2008, a line within tol of the rim crosses the face on it: h = 0.5 now gives two Crossings with uv on `v = 1`,
+  each within tol of the line; h = 1 + 1e-9, 1.5 and 3 give no hit (coordinator ruling 12-10).
+- Open: (1) the band is the certified one. On the cylinder the enclosure bounds the rational arcs' `|S_v|` (exactly 1) by
+  about sqrt 2, so lines from 0.725 tol to tol above the rim are no hit (scan in steps of 0.025). This is sound, and
+  accepted as within resolution. (2) At a corner, a foot past both sides by their full slacks may lie up to 2 tol
+  from the corner, as with the single band before. (3) `near_inside` scales the overshoot by the largest
+  component of the partial, not its length (pre-existing; not changed here).
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions, base 91754bb201 vs branch,
+  the new and changed tests skipped on both): `nurbs_hits::` 47,178,549,413 -> 47,219,232,044 (+0.09%);
+  `nurbs_curve_hits::` 9,138,611,886 -> 9,159,858,813 (+0.23%); `line_nurbs_truth::` 5,175,745,403 -> 5,183,663,521
+  (+0.15%); scx-boolean `nurbs::nurbs_faces_reach_their_stage` 21,063,544,556 -> 21,080,414,968 (+0.08%);
+  `nurbs::a_rim_lying_on_part_of_a_nurbs_wall` 435,049,511 -> 435,014,679 (-0.01%). The 23570 cases build again
+  (t_rig: 4 x built truth).
+- retries: none (`feet_in`'s hull is the one box its Empty proof needs, not a second try). slow-downs: one more
+  first-partial enclosure per job whose feet pass a side, and Krawczyk images over foot boxes hulled with the band
+  (the measurements above: at most +0.23%). sampled: none. solidcore bugs: none. pin-shape: none.
+## clip-band-3 as built (12-06, PF2739 rework after cb-review-1, area-clip-band-2): on the side only within tol in space
+No pin function ported: the rework of clip-band-1 (above) that cb-review-1 asked for (rulings 12-10 "PF2739 cb-review-1").
+- Cause: `Search::feet` labelled a stretch's feet on the side (`Feet::OnSide`, PF2008) wherever its foot box lay within
+  the side's band in the uv, separately from `|delta| <= tol`. A curve `tol` off the sheet and `tol` past the side,
+  about 1.27 tol from the face, read as an Overlap: on main on even patches (`|S_v|` 0.02 against `|S_u|` 2), and with
+  the band per direction on uneven ones too (cb-review-1 P1, P5; P6's leaving curve ran on to 1.04 tol).
+- Fix: a box past a non-seam side is on it only where `|delta|` plus the feet's reach past the side, in space, is within
+  `tol`. `Search::reach_past` (split from `near_inside`, which now calls it; one implementation) encloses that reach:
+  at most the overshoot times the partial's length over the box hulled back to the side (the foot's path to the side),
+  at least the gap times the least length. A monotone piece keeps its stretch where `|delta| <= tol - reach`
+  (`monotone` takes the tolerance); a turning piece at the floor where its least `|delta|` plus the reach is within
+  `tol` (the same "may be within tol" test the floor keeps a stretch by). A box not proved on the side that meets the
+  extent reaches past it (`Past`, as before for a box past the band); one wholly past the extent leaves past the side
+  (an exit, as a box past the band does). A box wholly past the extent whose least `|delta|` plus least reach is past
+  `tol` leaves at once, not cut to the floor first (no sub-piece could pass the test). Past only a seam side, the
+  surface goes on: on the side, as before. `reach_past` reads the partial's length, not its largest component (open
+  item (3) of clip-band-1, short by up to sqrt 3); the corner (open item (2)) now sums both directions' reach.
+- Truth (the reviewer's probes, 298 lines, main / clip-band-1 / this tip): no hit farther than tol from the face
+  except P3's 9 (below, unchanged from main). The 31 far overlaps (1.04-1.27 tol) are now no hit (21) or a shorter run
+  within tol (P6 b 0.9: [0, 0.04], 0.906 tol). Decided none to Undecided trades: clip-band-1 had 29 (P1 fast 10-200
+  off the sheet), this tip has none; 18 of main's Undecided (P1 fast 1 and 2) are now no hit. True hits kept: every
+  curve in the plane within tol of a side (P1, P1b; 15 that main missed stay found), the rim crossings (P4), P6 b 0.5
+  ([0, 0.12], 0.707 tol at its end, where `|delta| + reach = tol`; main [0, 0.0625] on uneven patches). Lost: 6 curves 0.99 tol from the face (a = b = 0.7,
+  P1 fast 0.02 and P5 fast 0.02/2), which main read as an overlap: the sum `|delta| + reach` (1.4 tol) is the
+  ruled test, and it is stricter than the distance (the hypotenuse) by up to sqrt 2. The probe run takes 0.45 s
+  (clip-band-1: 309 s + 214 s, most at the floor to `ALONG_PIECES`).
+- Tests: new `nurbs_hits::a_curve_off_the_sheet_and_past_the_side_is_no_overlap` (P1, P1b: a = 0.5, 0.9 in the plane
+  overlap [0, 1], line and NURBS; a, b = 0.9/0.9, 0.5/0.99, 0.99/0.5 and 1.01/0 have no hit farther than tol) and
+  `nurbs_hits::short_and_leaving_curves_by_the_side_have_no_far_hit` (P5, P6; P6 at 0.5 tol stays an overlap from its
+  start to past the side). Changed expectation: `nurbs_hits::a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises`
+  expected the run to `t = 2.001` (`z = tol`, 1.12 tol from the face, read past the side by 0.5 tol); it now ends
+  between `2 + sqrt(0.5e-6)` (`z = tol - off`, the sum rule) and `2 + sqrt(0.75e-6)` (the true distance). No test
+  removed. `an_arc_touching_a_wall_along_its_bottom_edge_touches_it_once` (PF2008) and
+  `line_nurbs_truth::a_line_past_the_rim_is_no_hit_and_one_below_it_crosses_twice` pass unchanged. t_rig: count file
+  unchanged (blessed, no diff). scx-surface: 1354 tests pass.
+- Open: (1) `Search::band` answers `[0, 0]` where `Search::surface` (or `slack_uv`'s enclosure) fails over the grown
+  clip, so the PF2008 band is lost there and a foot rounding past the side drops as past it (as before PF2008).
+  (2) P3 (a line 0.5 tol above the sheet crossing a side in the plane, ending inside) reads Overlap [0, 0.500001] on
+  main, clip-band-1 and this tip: the run's last 1e-6 in `t` lies 1.077 tol from the face. The run's end at the edge
+  is read past the side by one touch pad (`exits_at`, `TOUCH_REL`), not by this band; not changed here. (3) The sum
+  rule loses curves between `tol / sqrt 2` and `tol` from the face off a side (above); a certified hypotenuse needs
+  a bound on the angle between the normal and the foot's path to the side (post-parity).
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions, main cca19ee470 vs this tip
+  (clip-band-1 and the rework together), the new and changed tests and the PF2008 arc test skipped on both):
+  `nurbs_hits::` 43,250,101,951 -> 43,371,036,744 (+0.28%); `nurbs_curve_hits::` 9,094,783,206 -> 9,134,826,516
+  (+0.44%); `line_nurbs_truth::` 5,160,460,387 -> 5,168,763,448 (+0.16%); scx-boolean
+  `nurbs::nurbs_faces_reach_their_stage` 21,026,035,072 -> 21,046,644,640 (+0.10%);
+  `nurbs::a_rim_lying_on_part_of_a_nurbs_wall` 431,426,611 -> 431,420,292 (-0.00%).
+- retries: none. slow-downs: one more first-partial enclosure (`reach_past`) per foot box past a side within its
+  band (the measurements above: at most +0.44%, `// perf:` at `Search::band`); the far curves that clip-band-1 cut to
+  `ALONG_PIECES` now leave early (the probe run 523 s -> 0.45 s). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## clip-band-4 as built (12-06, PF2739 after clip-band-3, area-clip-band-4): a none past a side must be proved far
+No pin function ported: the fix the coordinator ruled on 12-10 ("PF2739 clip-band-3"). clip-band-3 read 6 curves 0.99 tol
+from the face as none (a = b = 0.7: cb-review-1 P1 fast 0.02, P5 fast 0.02 and 2), because the sum `|delta| + reach`
+(1.4 tol) is past `tol`. The sum is an upper bound on the distance, so it proves a hit; it does not prove a none.
+- Proved far: `Search::far_past`. The distance is at least `hypot(least |delta|, least reach)`, with outward-rounded
+  squares. A box wholly past the extent is dropped as far (an exit, as before) only where this is past `tol`.
+- Unsure: a piece that is dropped (as an exit) but not proved far goes in `Search::unsure`. This covers a box that leaves
+  early (sum past `tol`), a box at the floor wholly past the extent that the sum doesn't read as on the side, and a box
+  whose reach isn't had. A monotone piece past a side also records as unsure the part where `|delta|` may be within
+  `Search::far_delta` (`sqrt(tol^2 - least reach^2)`, rounded up). Every unsure piece has to be reached by a run, either
+  directly or through unsure pieces that touch it (`Search::unsure_reached`, in `answer`). Where one is, it is where the
+  run ends: between the sum's end and the proved-far start. Where none is, the answer is `Undecided`. The cases inside
+  `tol` are not decided as hits, because the hypotenuse is not certified as an upper bound: that needs a bound on the
+  angle between the normal and the foot's path to the side (clip-band-3's open item 3, still open).
+- `reach_past`'s least reach is now certified on non-square partials. Past a u side it is the gap times the height of
+  the partials' parallelogram over `S_v`, `|S_u x S_v| / |S_v|`, rounded down. Before, it was the gap times `|S_u|`, which
+  over-reads by `1/sin` of the angle between the partials. Past a corner it is the larger of the two directions' values
+  (before, their sum, which is no lower bound).
+- Probes (cb-review-1's 298 lines, main / clip-band-3 / this tip; each none and Undecided also reads the curve's least
+  distance to the face, at 4001 points): 20 none -> Undecided, every one 0.990 tol from the face (a = b = 0.7). Of these,
+  6 were overlaps on main (P1 fast 0.02 nurbs; P5 fast 0.02 len 0.0005/0.005, fast 2 len 0.0005/0.005/0.02), 3 were
+  Undecided on main (P1 fast 1, 2; P5 fast 2 len 0.1), and 11 were none on main too (P1 fast 10/100/200; P5 fast 10 and
+  100, all lengths). Nothing else moved: every hit is kept, including P6's leaving overlaps (their unsure tails meet the
+  run), and so are the 9 far P3 lines (open item 2 of clip-band-3).
+- Not fixed: 10 nones within `tol` are still there, the same on main, clip-band-3 and this tip. They come from main's
+  drop of a foot box that is past the side's band in the uv (`feet`, before `delta` is read), not from the sum rule.
+  P2 corner a = 0.5, 0.7, b = 0 on all four patches (0.707 and 0.99 tol: a line that passes the corner within `tol`), and
+  P5 fast 0.02 len 0.02 and 0.1 a = b = 0.7 (0.99 tol: a box that runs past the v side's end as well). One try, which cut
+  such boxes and read them unsure at the floor, turned 39 proved-far nones and P6's hits into Undecided, so it was
+  dropped. That drop needs the same far proof, with `delta` read first (row to file). A sheared patch
+  (`x = 2u`, `y = 2u + 0.02 v`, side `x = 1`) shows the same drop at a = 0.99, b = 0 (none, 0.99 tol), and an overlap
+  1.109 tol from the face at a = 0.5, b = 0.99, the same on clip-band-3 (main not run).
+- Open: the hypotenuse lower bound is exact on a flat sheet and first order on a curved one. Its second-order term,
+  about `|delta| reach^2 kappa`, is not bounded (the in-extent decisions read `|delta|` at the foot the same way).
+- Tests: new `nurbs_hits::a_curve_within_tol_past_the_side_but_not_proved_on_it_is_never_none`. It covers a = b = 0.7,
+  long and short curves, fast 0.02/2/100, which must be Undecided or a hit within `tol`, and a = b = 0.9 (1.27 tol),
+  which must be none. No test removed and no expectation changed. `nurbs_hits::`, `line_nurbs_truth::` and
+  `nurbs_curve_hits::` pass (68).
+- retries: none. slow-downs: instructions:u, best of 3, one pinned core, test build. This change over clip-band-3:
+  +0.02% (nurbs_hits::), +0.02% (nurbs_curve_hits::), +0.01% (line_nurbs_truth::), +0.03% and +0.02% (scx-boolean
+  nurbs faces / rim). The whole branch over main 9c178e1252: +0.31%, +0.47%, +0.18%, +0.10%, +0.02%. The test that
+  decides each unsure piece costs one sort per call that has any. sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2686 as built (12-06, area-sculpt-thick-1): a sculpted sheet thickened past its bend is refused as a fold
 
 - **Gap.** SolidCraft's `thicken_a_saved_sculpted_refined_form_keeps_source_and_requires_a_valid_solid`
