@@ -89,3 +89,33 @@ fn thickened_subdivision_sheets_close_into_a_solid() {
     // Before PF1773 the 32 joins searched each gap to 1e-9: over a minute.
     assert!(out.done.report.work < 100_000, "{}", out.done.report.work);
 }
+
+/// The Forms caps SolidCraft stitches (PF2623, captured from its tests): 24 sheets of a
+/// subdivision cap close into 24 faces, and 19 sheets of another (degree-6 trim edges beside
+/// cubic ones, refined fits beside unrefined ones, and fits run backwards whose reflected
+/// knots are one rounding step off) into 32. Every joined pair is two fits of one edge, read
+/// off their Bezier segments: no gap is searched to 1e-9 (before PF2623 four pairs of the
+/// first and sixteen of the second were, 25 s and 5 s on a test build).
+#[test]
+fn forms_cap_sheets_close_with_every_gap_read_off_the_points() {
+    for (name, n, faces, joined, work) in [
+        ("forms_regions", 24, 24, 48, 100_000),
+        ("forms_cap", 19, 32, 36, 10_000),
+    ] {
+        let out = run(&sheets(name, n), Want::Closed);
+        eprintln!("{name}: work {}", out.done.report.work);
+        assert_eq!(out.done.body.faces().len(), faces, "{name}");
+        assert_eq!(out.report.joined.len(), joined, "{name}");
+        assert!(out.report.left.is_empty(), "{name}: {:?}", out.report.left);
+        // read off the points: within rounding of the fits' own agreement, never a 1e-9
+        // search's bracket
+        for j in &out.report.joined {
+            assert!(j.gap.mm() <= 1e-12, "{name}: {j:?}");
+        }
+        assert!(
+            out.done.report.work < work,
+            "{name}: {}",
+            out.done.report.work
+        );
+    }
+}
