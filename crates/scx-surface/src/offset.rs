@@ -72,8 +72,8 @@ use scx_num::units::Length;
 
 use crate::UvMap;
 use crate::procedural::{
-    Definition, FaceRegion, Fold, Offset, OffsetProof, Procedural, ProceduralError, Revolution,
-    RevolvedError, WholeBox, revolution_offset,
+    Definition, FaceRegion, Fold, Offset, Procedural, ProceduralError, Revolution, RevolvedError,
+    WholeBox, revolution_offset,
 };
 use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
@@ -390,9 +390,23 @@ impl Surface {
             Self::Torus(s) => s.offset(d).map(|(k, m)| (Self::Torus(k), m)),
             Self::Procedural(p) => match p.definition() {
                 Definition::Revolution(r) => revolved(self, r, d, aim, budget, stop),
-                _ => defined(self, d, ([over, over], &WholeBox), aim, budget, stop),
+                _ => defined(
+                    self,
+                    d,
+                    ([over, over], &WholeBox),
+                    (aim, Proofs::Prove),
+                    budget,
+                    stop,
+                ),
             },
-            Self::Nurbs(_) => defined(self, d, ([over, over], &WholeBox), aim, budget, stop),
+            Self::Nurbs(_) => defined(
+                self,
+                d,
+                ([over, over], &WholeBox),
+                (aim, Proofs::Prove),
+                budget,
+                stop,
+            ),
         }
     }
 
@@ -404,6 +418,9 @@ impl Surface {
     /// offset is folded into its base's where its box holds `over` and its fold check's
     /// holds `regular`, proved over the whole of it.
     ///
+    /// Under [`Proofs::Defer`] a fitted net is the pin's sampled fit ([`Offset::regular_on`],
+    /// row PF2827); every other kind is the same under both.
+    ///
     /// # Errors
     ///
     /// As [`Surface::offset`], the fold over `regular`; [`Offset::regular_on`]'s where
@@ -413,15 +430,27 @@ impl Surface {
         d: Length,
         [over, regular]: [Extent2d; 2],
         region: &dyn FaceRegion,
-        aim: f64,
+        (aim, proofs): (f64, Proofs),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Self, UvMap), OffsetError> {
         match self {
-            Self::Nurbs(_) => defined(self, d, ([over, regular], region), aim, budget, stop),
-            Self::Procedural(p) if !matches!(p.definition(), Definition::Revolution(_)) => {
-                defined(self, d, ([over, regular], region), aim, budget, stop)
-            }
+            Self::Nurbs(_) => defined(
+                self,
+                d,
+                ([over, regular], region),
+                (aim, proofs),
+                budget,
+                stop,
+            ),
+            Self::Procedural(p) if !matches!(p.definition(), Definition::Revolution(_)) => defined(
+                self,
+                d,
+                ([over, regular], region),
+                (aim, proofs),
+                budget,
+                stop,
+            ),
             _ => self.offset(d, over, aim, budget, stop),
         }
     }
@@ -464,7 +493,7 @@ fn defined(
     s: &Surface,
     d: Length,
     ([over, regular], region): ([Extent2d; 2], &dyn FaceRegion),
-    aim: f64,
+    aim: (f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Surface, UvMap), OffsetError> {
@@ -507,10 +536,7 @@ fn folded(s: &Surface, [over, regular]: [Extent2d; 2]) -> Option<&Offset> {
     let Definition::Offset(o) = p.definition() else {
         return None;
     };
-    let clear = match o.proof() {
-        OffsetProof::Certified => true,
-        OffsetProof::Unproven { fold, .. } => fold == Fold::Clear,
-    };
+    let clear = o.proof().fold() == Fold::Clear;
     let within = |inner: Extent2d, outer: Extent2d| {
         let (a, b, c, e) = (outer.min(), outer.max(), inner.min(), inner.max());
         a.x <= c.x && a.y <= c.y && e.x <= b.x && e.y <= b.y

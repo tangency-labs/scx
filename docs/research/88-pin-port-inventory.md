@@ -80506,3 +80506,56 @@ load); scx's remaining 3604 op is `intersect_curve_ranged` (62%) and faceface SS
 
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (the
 same path); under Defer the open falls (above). solidcore bugs: none. pin-shape: none.
+
+## fast-offset-fit-1 slice 1 as built (12-10, area-fast-offset-fit-1): offset nets deferred under Proofs::Defer (PF2827)
+
+Design: research 99 §9.1a option (b) (PF1433 moved up). With "Certify geometry" off the pin fits an
+offset sheet by `sheets::sampled_offset` (#25785): each patch is judged by `sampled_patch_bound`, twice
+the largest gap at the middles of 7 by 7 equal parts. scx does the same only when the caller asks for
+`Proofs::Defer`, and only on the join route (ruling 12-10: thicken, moved rounds, extend and step stay
+Prove).
+- `scx_surface::approximate_deferred` runs approximate's one search driver with a new `Measure`
+  (`Stated`): 7x7 middles per cell (`STATED_SAMPLES`), `STATED_FACTOR` 2 times the worst gap, stated
+  as `Bound::Unproven`, split across the direction the source sags more (the pin splits across the
+  direction the exact offset bends more). No certificate is taken.
+- `OffsetProof::Deferred { ended, fold }`: the net is the stated fit, the fold check is proved as
+  under Prove (a fold still refuses). `Offset::regular_on`, `capped`, `Surface::offset_regular_on`
+  and scx-offset's `offset_with` take `(aim, Proofs)`; every caller but the join passes Prove.
+  `Procedural::proof()` is `NetProof::Deferred { estimate, basis: Deferred { OffsetFit } }`, so no
+  Prove reader takes the net as certified.
+- `meets::meet_surface` accepts a deferred net within the aim under Defer (a certified one under
+  Prove); `join::replaced_on_nets` notes the deferral (`cx.defer(Owed::OffsetFit)`, new Owed 187).
+  The pin's fallback to `certified_offset` where the sampled fit misses is not ported (ruling 12-10):
+  a deferred search that misses stays unproven and refuses as under Prove.
+- scx-record: the offset's `ended` tag gains four deferred values (`deferred`, `deferred_cap`,
+  `deferred_floor`, `deferred_no_room`, tags 4-7); `OffsetWritten::deferred` reads the net back with
+  its stated estimate and does not prove it.
+- Open (F4): the shell's faces are the nets themselves, so nothing in the body records the gap to the
+  exact offset and `op::deferred(body)` is empty for a deferred shell; only the scratch notes it.
+Ledger: `sheets::sampled_offset` not-needed -> partial (no certified fallback; join route only),
+`sheets::sampled_patch_bound` -> ported (`approximate::Stated`), `offset_definition::sampled_sheet_surface`
+-> partial.
+Cost (instructions:u, one pinned core, release build, one call per process, same host; main =
+bb5f7e4d71, branch on ba2e71ffc1, which differs only in scx-boolean split_faces; run-to-run noise
+about +-2.5%, star14 Prove op 39.95-41.76G over four main runs). The shell op, main Defer -> branch
+Defer: rail (T-5172) 373.6G -> 288.4G (-23%), r3669 5.57G -> 4.61G (-17%), r16806 91.2G -> 53.8G
+(-41%), notch 449.2G -> 297.0G (-34%), l3495 112.7G -> 101.5G (-10%), star14 40.3G -> 37.0G (-8%),
+p1212 31.0G -> 31.6G (+2%, noise), p1224 22.6G -> 22.2G. Prove op main -> branch is within noise on
+every case (rail 371.9G -> 378.8G, notch 456.9G -> 438.7G). The Full check of the result (the
+crossing gate included), Defer, main -> branch: rail 539.0G -> 546.6G (+1.4%: the +39% seen with a
+sampled fit in the loft-shell profile does not come back), r3669 -12%, r16806 -29%, notch -36%,
+p1212 53.8G -> 57.3G (+6.5%), others within 1%. 566 swept bar (rig case, op and check, whole
+process): Prove 97.7G -> 95.5G, Defer 91.0G -> 89.4G. Outcomes: every case builds the same face
+count in both modes and the same verdict category; notch's check under Defer warns 40 undecided
+(Prove 16, main Defer 8): the deferred nets' estimated bounds leave more gaps undecided (the
+body records no deferral to say why, the F4 gap above). The rig's 211 shell lines are byte-identical
+to main's under Prove and under Defer (no refusal moves); scx-surface, scx-record, scx-offset and
+scx-num tests pass.
+Tests: scx-surface procedural offset `a_deferred_offset_states_twice_what_it_measures_and_proves_close_to_it`
+(the pin's `sampled_offsets_state_twice_what_they_measure_and_prove_close_to_it`: the pin's parabolas
+and quarter cylinder at aims 1e-7, 1e-5, 1e-3: stated within the aim, certified gap within the pin's
+`UNCERTIFIED_CEILING` 10 times the stated, `NetProof::Deferred` owing OffsetFit),
+`a_deferred_net_reads_back_deferred_and_unproved`; scx-record offset
+`a_deferred_offset_round_trips_deferred` (reversed and moved). Removed: none.
+sampled: none (OffsetFit is a Deferred kind, listed apart). retries: none (the pin's certified
+fallback is not ported). slow-downs: none under Prove. solidcore bugs: none. pin-shape: none.

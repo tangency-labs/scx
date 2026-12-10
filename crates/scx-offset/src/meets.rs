@@ -10,7 +10,11 @@
 //!
 //! - **The net is the face.** It is fitted within the resolution's approximation tolerance
 //!   (the bar a fitted entity is held to, half the zone) and must be certified there, folds
-//!   included; otherwise [`NetWhy::Uncertified`].
+//!   included; otherwise [`NetWhy::Uncertified`]. Under `Proofs::Defer` (row PF2827, research
+//!   99 §9.1a option (b)) the net is fitted by the pin's sampled rule and stands in where a
+//!   certified one would (its stated estimate within the bar, folds still proved); the join
+//!   records the deferral (`Owed::OffsetFit`). A deferred search that misses is refused as
+//!   under Prove: the pin's retry certified is not ported.
 //! - **Room to grow.** An outward offset moves a face's edges past its old box. The base is
 //!   continued past its domain where it must be ([`scx_surface::extend`], the same surface
 //!   on the old domain), and the net is fitted over the face's box grown past each side by
@@ -70,7 +74,8 @@ pub(crate) enum Meet {
     /// `Proofs::Defer` (`Owed::FitWithin`, row PF2826): the caller notes the deferral on the
     /// face (`Cx::defer_at`), as no record of the surface carries the fit's distance.
     Deferred(Surface),
-    /// The certified net that stands in for the face's offset: the face must end inside it.
+    /// The certified net (deferred under `Proofs::Defer`, module docs) that stands in for
+    /// the face's offset: the face must end inside it.
     /// With the exact offset it stands in for (its base grown by the extension margin), on
     /// which a tangent-ended crease's stations are solved ([`crate::stations`]).
     Net {
@@ -78,7 +83,8 @@ pub(crate) enum Meet {
         net: Surface,
         /// The exact offset.
         exact: Surface,
-        /// The net's certified bound from the exact offset (its fit accuracy).
+        /// The net's certified bound from the exact offset (its fit accuracy); the sampled
+        /// rule's stated estimate where the net is deferred.
         bound: f64,
     },
     /// The fitted net of a round moved along its normals, and its rails on it.
@@ -159,7 +165,7 @@ pub(crate) fn meet_surface(
         along,
         (reach, regular),
         Apex::Remade,
-        aim,
+        (aim, proofs),
         budget,
         stop,
     )?;
@@ -172,7 +178,13 @@ pub(crate) fn meet_surface(
     let Definition::Offset(o) = p.definition() else {
         return Ok(Meet::No(NetWhy::Uncertified));
     };
-    if !(o.proof().is_certified() && o.bound() <= aim) {
+    // Under `Proofs::Defer` the net's bound is the pin's sampled estimate (row PF2827), taken
+    // where a certified one would be; under Prove only a certified net is.
+    let taken = match proofs {
+        Proofs::Prove => o.proof().is_certified(),
+        Proofs::Defer => o.proof().is_deferred_within(),
+    };
+    if !(taken && o.bound() <= aim) {
         return Ok(Meet::No(NetWhy::Uncertified));
     }
     let net = Surface::Nurbs(Arc::new(closed_where_base_is(o.net(), &base, o.over())));

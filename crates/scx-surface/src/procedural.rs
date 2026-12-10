@@ -1946,10 +1946,7 @@ impl Procedural {
             {
                 Ended::Floor
             }
-            Definition::Offset(o) => match o.proof() {
-                OffsetProof::Unproven { ended, .. } => ended,
-                OffsetProof::Certified => Ended::Within,
-            },
+            Definition::Offset(o) => o.proof().ended(),
             _ => Ended::Within,
         };
         Ok(Self {
@@ -2092,12 +2089,22 @@ impl Procedural {
     /// [`Offset::proof`]'s, not this.
     /// A blend net built under [`scx_num::Proofs::Defer`] is [`NetProof::Deferred`], with its
     /// largest sampled distance ([`crate::blend::BlendNet::deferred`]).
+    /// So is an offset's net fitted under it ([`OffsetProof::Deferred`]), with its estimate.
     #[must_use]
     pub fn proof(&self) -> NetProof {
         if let Definition::Blend(b) = &self.def
             && let Some((estimate, basis)) = b.base().deferred()
         {
             return NetProof::Deferred { estimate, basis };
+        }
+        // an offset fitted under `Proofs::Defer` (row PF2827)
+        if let Definition::Offset(o) = &self.def
+            && let Some(basis) = o.proof().deferred()
+        {
+            return NetProof::Deferred {
+                estimate: self.bound,
+                basis,
+            };
         }
         match self.ended {
             Ended::Within => NetProof::Certified { bound: self.bound },
