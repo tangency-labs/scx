@@ -294,6 +294,10 @@ pub enum Unsupported {
     /// A face on a NURBS surface whose boundary meets itself (a seam of a closed surface), or
     /// that has an end of its domain no knot insertion reaches.
     NurbsFace,
+    /// A face on a procedural surface whose net is a fit of its definition (a path sweep, a
+    /// surface in a volume, an offset, a draft wall), not an exact image: a face on the net
+    /// would owe the fit's read, which [`face`](crate::face) does not record.
+    FittedSurface,
     /// The construction needs a surface kind this build does not have yet (step 5's).
     NeedsKind {
         /// The kind.
@@ -530,6 +534,7 @@ impl MakeError {
             Self::Refused(Refusal::SelfIntersecting { .. }) => "self_intersecting",
             Self::Refused(Refusal::UvBox { .. }) => "uv_box",
             Self::Unsupported(Unsupported::NurbsFace) => "nurbs_face",
+            Self::Unsupported(Unsupported::FittedSurface) => "fitted_surface",
             Self::Refused(Refusal::Polyhedron(_)) => "polyhedron",
             Self::Refused(Refusal::NurbsSolid(_)) => "nurbs_solid",
             Self::Refused(Refusal::Cavity(_)) => "cavity",
@@ -666,6 +671,10 @@ impl fmt::Display for MakeError {
                     "a face on a NURBS surface whose boundary meets itself is not made yet"
                 )
             }
+            Self::Unsupported(Unsupported::FittedSurface) => write!(
+                f,
+                "a face on a procedural surface with no exact NURBS image (a fitted net) is not made yet"
+            ),
             Self::Refused(Refusal::Polyhedron(e)) => write!(f, "the polyhedron: {e}"),
             Self::Refused(Refusal::NurbsSolid(e)) => write!(f, "the NURBS solid: {e}"),
             Self::Refused(Refusal::Cavity(e)) => write!(f, "the cavity: {e}"),

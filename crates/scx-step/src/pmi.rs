@@ -47,6 +47,7 @@ use scx_p21::exchange::{Instance, Param};
 use crate::import::Built;
 
 pub mod counts;
+pub mod elements;
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -82,6 +83,10 @@ pub enum FileItem {
     Vertex(u64),
     /// The centre of symmetry of an `ADVANCED_FACE`.
     Centre(u64),
+    /// Supplemental geometry the file names instead of a face, an edge or a vertex (RP 4.1
+    /// §6.8: a point, a curve or a curve set, a surface, an axis, or a whole solid), by its
+    /// entity id. No imported body has it, so [`on_bodies`] leaves a record with it out.
+    Geometry(u64),
 }
 
 /// A material modifier, on a tolerance or a datum reference.
@@ -570,7 +575,7 @@ impl<I> Pmi<I> {
 pub enum Skip {
     /// A shape aspect no usage names an item of.
     NoItems,
-    /// A usage names something that is not a face, an edge or a vertex.
+    /// A usage names something that is not a face, an edge, a vertex or supplemental geometry.
     NotAnItem {
         /// The entity named.
         entity: u64,
@@ -715,6 +720,7 @@ pub fn on_bodies(pmi: &Pmi<FileItem>, built: &[Built]) -> (Pmi<On>, Vec<(Record,
             FileItem::Face(id) => faces.get(&id).cloned(),
             FileItem::Edge(id) => edges.get(&id).cloned(),
             FileItem::Vertex(id) => vertices.get(&id).cloned(),
+            FileItem::Geometry(_) => None,
             FileItem::Centre(id) => match faces.get(&id).map(Vec::as_slice) {
                 Some(
                     [
@@ -744,6 +750,30 @@ const COMPOSITES: [&str; 7] = [
     "ALL_AROUND_SHAPE_ASPECT",
     "BETWEEN_SHAPE_ASPECT",
     "DATUM_FEATURE",
+];
+
+/// The geometric representation items a usage may name as supplemental geometry (RP 4.1 §6.8)
+/// or, for a feature of a whole body, as its solid.
+const SUPPLEMENTAL: [&str; 19] = [
+    "CARTESIAN_POINT",
+    "LINE",
+    "CIRCLE",
+    "ELLIPSE",
+    "PARABOLA",
+    "HYPERBOLA",
+    "B_SPLINE_CURVE",
+    "TRIMMED_CURVE",
+    "COMPOSITE_CURVE",
+    "POLYLINE",
+    "GEOMETRIC_SET",
+    "GEOMETRIC_CURVE_SET",
+    "PLANE",
+    "CYLINDRICAL_SURFACE",
+    "B_SPLINE_SURFACE",
+    "AXIS1_PLACEMENT",
+    "AXIS2_PLACEMENT_3D",
+    "MANIFOLD_SOLID_BREP",
+    "BREP_WITH_VOIDS",
 ];
 
 /// Push `item` unless `out` has it.
@@ -1026,7 +1056,14 @@ impl<'a> Reader<'a> {
             "ADVANCED_FACE" => FileItem::Face(id),
             "EDGE_CURVE" => FileItem::Edge(id),
             "VERTEX_POINT" => FileItem::Vertex(id),
-            _ => return Err(Skip::NotAnItem { entity: id }),
+            _ => {
+                let e = self.get(id)?;
+                if SUPPLEMENTAL.iter().any(|n| e.has(n)) {
+                    FileItem::Geometry(id)
+                } else {
+                    return Err(Skip::NotAnItem { entity: id });
+                }
+            }
         })
     }
 

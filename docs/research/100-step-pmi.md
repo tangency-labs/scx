@@ -287,9 +287,54 @@ What the check found on the 16 NIST files, and what was done:
 The census test's file list now leaves out `ftc_08 ... ap242-e1-tg` (the tessellated variant of
 the same part, which the corpus manifest holds as a 17th AP242 file).
 
-## Left for later
+## Slice 8: element-level validation properties (12-10, area-step-pmi-4-2)
 
-- Element-level PMI validation properties (RP 4.1 §10.1.2).
+RP 4.1 §10.1.2, in the form the NIST files carry (every file with validation properties states
+`affected area`, `datum references` and, for edges, `affected curve length`). With validation
+properties on, each datum (its `DATUM`), dimension and geometric tolerance gets a `pmi
+validation property` on the element itself, one `REPRESENTATION` of:
+- `affected area`: the sum of the areas of the faces its items name, each face once
+  (`scx_mass::face_area`), an `AREA_MEASURE` in the square millimetre `DERIVED_UNIT` the part's
+  own area uses; a centre counts its cylinder face; a vertex adds nothing;
+- `affected curve length`: the length of its edges, each once (`scx_mass::edge_length`), a
+  `LENGTH_MEASURE` in millimetres;
+- `datum references` (tolerances only): the letters of its datum frame, `,` between
+  compartments and `-` within a common datum (`A,B,C`; `A-B,C`); `none` for a tolerance with no
+  datum, as NIST writes it. Modifiers are not part of it.
+Each figure is written only where the integrator's own estimate is within the accuracy asked
+(`WriteOptions::validation`), as the part's volume and area are; otherwise it is left out and
+listed in `Written::omitted` as `Omitted::Affected { record, error }`, the record's other figures
+still written. A face integrated by scx's own retry (PF1222) is noted in `Written::pmi_owed`.
+`pmi::elements::stated(&Exchange)` reads the three figures back, in millimetres, for a caller to
+check against the bodies it built.
+
+Not written: `equivalent unicode string` and `number of PMI presentation elements`. Both
+describe the presentation of an element (the NIST files give them only with their annotation
+presentation: a text such as `FCF` plus symbol glyphs and `\w` separators, and a count of the
+element's presentation entities). scx-step writes no presentation, so there is no string to
+state, and the RP's glyph and separator forms are not in the sources at hand (no
+invented format). It lands with presentation PMI.
+
+## Slice 9: supplemental geometry as an item (12-10, area-step-pmi-4-3)
+
+A usage may name something that is none of a face, an edge or a vertex: supplemental geometry
+(RP 4.1 §6.8: a trimmed curve, a composite curve, a curve set, a point, a plane) or, for a feature
+of a whole body, its solid (NIST ctc_02 8 points, ctc_04, ctc_05, ftc_06 20 trimmed curves,
+ftc_10, stc_09 111, stc_10 and four `MANIFOLD_SOLID_BREP`s: 34 records skipped as `NotAnItem`).
+`FileItem::Geometry(entity)` is such an item: the record reads with it, by the file's entity id
+(a new variant of a public enum). No imported body has it, so `on_bodies` leaves a record with
+one out and lists it with that item, as with any item that came in as nothing. The kinds taken
+are those of `SUPPLEMENTAL` (points, lines and conics, B-spline curves and surfaces, trimmed and
+composite curves, polylines, geometric sets and curve sets, planes and cylindrical surfaces,
+axis placements, solids); any other entity still skips as `NotAnItem`. Writing supplemental
+geometry is not ported: the ruling (Q3) keeps a centre's axis out of the file.
+
+All 34 now read: datums 102 of 102, dimensions 262 of 267 (the 4 directed locations included),
+tolerances 348 of 362; in all 712 of 731 records read (from 678). What is skipped is a centre
+of two half-cylinder faces (stc_07, 10), no value (5) and no items (4).
+
+## Left for later
+- `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - Locations other than `linear distance`.
 - Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
   union.

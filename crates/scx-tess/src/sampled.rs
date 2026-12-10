@@ -264,13 +264,22 @@ pub(crate) fn longest(extent: f64, chord: f64) -> f64 {
 /// ([`TessSpec::angle_at`]); [`ASPECT`] times that, kept between [`MIN_LEN_FRACTION`] of
 /// `most` and `most`, and no less than the chord. `most` where the face has no bend.
 pub(crate) fn side_cap(b: &Bends, spec: &TessSpec, most: f64) -> f64 {
-    let chord = spec.chord().mm();
-    if !(b.k.is_finite() && b.k > 0.0) {
+    if !b.k.is_finite() {
         return most;
     }
-    let r = 1.0 / b.k;
+    cap_at(b.k, spec.chord().mm(), |r| spec.angle_at(r), most)
+}
+
+/// [`side_cap`] of a face whose normal turns at most `k` per mm under the chord `chord` and
+/// the turning bound `turn` at a radius ([`TessSpec::angle_at`]): `most` where it does not
+/// turn, `most`'s [`MIN_LEN_FRACTION`] (at least the chord) where `k` is not finite (an apex).
+pub(crate) fn cap_at(k: f64, chord: f64, turn: impl Fn(f64) -> Option<f64>, most: f64) -> f64 {
+    if k.is_nan() || k <= 0.0 {
+        return most;
+    }
+    let r = 1.0 / k;
     let mut across = sqrt(8.0 * r * chord);
-    if let Some(a) = spec.angle_at(r) {
+    if let Some(a) = turn(r) {
         across = across.min(r * a);
     }
     most.min((ASPECT * across).max(most * MIN_LEN_FRACTION))

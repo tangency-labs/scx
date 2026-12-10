@@ -98,7 +98,7 @@ fn r(id: u64) -> Param {
 
 /// The millimetre to the power `exponent`, as the `kind` (`VOLUME_UNIT`, `AREA_UNIT`) it is,
 /// shared.
-fn derived(w: &mut Writer, kind: &str, exponent: f64) -> Result<u64, P21Error> {
+pub(crate) fn derived(w: &mut Writer, kind: &str, exponent: f64) -> Result<u64, P21Error> {
     let mm = super::millimetre(w)?;
     let element = w.add(Instance::simple(
         "DERIVED_UNIT_ELEMENT",

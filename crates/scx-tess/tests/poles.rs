@@ -188,12 +188,14 @@ fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
     }
 }
 
-/// The sampled display mesh sizes each NURBS face as the pin does (`solidcore-tess`
+/// The sampled display mesh sizes each curved face as the pin does (`solidcore-tess`
 /// `mesher::size::face_size`: no lattice side longer than a fifth of the body, nor than twice
 /// the side its bend asks across it), so it lays about as many triangles as the pin's display
 /// mesh of the same body at the same display tolerance: the pin's 624 and 308 (its
-/// `solidcore_tess::plan`, measured for row PF2598), within 30%. Read at the bends alone (the
-/// lattice no longer than its sag allows) the counts were 412 and 126.
+/// `solidcore_tess::plan`, measured for row PF2598) and 572 (the full round's cylinders and
+/// planes, measured for row PF2607), within 30%. Read at the bends alone (the lattice no longer
+/// than its sag allows) the counts were 412 and 126, and the full round's proved lattice laid
+/// 4690.
 #[test]
 fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
     for (name, text, pin) in [
@@ -206,6 +208,11 @@ fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
             "last row",
             include_str!("data/round_closed_at_its_last_row.txt"),
             308.0,
+        ),
+        (
+            "full round",
+            include_str!("data/full_round_rails_share_a_run.txt"),
+            572.0,
         ),
     ] {
         let body = read(text);

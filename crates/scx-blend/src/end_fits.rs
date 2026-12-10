@@ -25,6 +25,11 @@
 //! **Not asked.** An edge of the end face that is a support's too: the blend meets a support
 //! only along its rail, so such an edge meets the rib at its ends, and a rail that leaves its
 //! support is a [`Overflow::Leaves`] already. An edge whose box is clear of the rib's (most).
+//! A seam of the end face (the face on both its sides, row `PF2610`): the face goes on across
+//! it, so the rib crossing it leaves one face that the plain trim cuts, as the pin's
+//! `boundary_requires_cut` asks no cut there (a seam is neither concave nor sharp). A torus
+//! groove's seam can pass beside a rim's end vertex, and asking it sent the chamfer to the
+//! crease trim, which takes only a plane end face.
 //!
 //! **A loop with no contact** is wholly on one side of the rib. It is cut off where the segment
 //! from the end's vertex to a point of it starts between the supports and reaches the point
@@ -170,7 +175,11 @@ fn beside<'a>(
     let mut edges: Vec<_> = face
         .uses()
         .map(scx_brep::Use::edge)
-        .filter(|e| !e.fins().any(|f| supports.contains(&f.face)) && meets_box(*e, &first))
+        .filter(|e| {
+            !e.fins().any(|f| supports.contains(&f.face))
+                && !seam_of(*e, face.id())
+                && meets_box(*e, &first)
+        })
         .collect();
     if !arc || (edges.is_empty() && face.loops().len() < 2) {
         return Some((first, edges));
@@ -178,6 +187,11 @@ fn beside<'a>(
     let along = around(rib, reach)?;
     edges.retain(|e| meets_box(*e, &along));
     Some((along, edges))
+}
+
+/// Whether `edge` is a seam of the end face `face` (module docs, **Not asked**).
+fn seam_of(edge: Edge<'_>, face: scx_brep::FaceId) -> bool {
+    edge.fins().len() == 2 && edge.fins().all(|f| f.face == face)
 }
 
 /// The box of `rib`, grown by `reach`.

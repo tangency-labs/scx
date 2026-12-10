@@ -104,9 +104,11 @@ pub fn extrude(
 /// as given to [`Region::new`]) goes on the curve of segment `i - 1` (a loop's first on its
 /// last), as the pieces of one ellipse or spline do. A missing entry is `false`.
 ///
-/// Each run of segments of one curve makes one wall, the run cut where the pin cuts a drawn
-/// curve ([`scx_planar::one_wall_across`]: at a corner, and next to a line or an arc unless the
-/// curvature goes on): the linear extrusion of the one
+/// Each run of segments of one curve makes one wall, the run cut where the pin's extrusion
+/// cuts a drawn curve ([`cut_where_pin_parts`]: kept only between lines that carry on
+/// straight, whose wall is the one plane of the one line they are, and between free-form
+/// pieces of one degree that go on smoothly; a line, an arc or a circle keeps its own plane or
+/// cylinder): any other run's wall is the linear extrusion of the one
 /// B-spline the run's pieces are, exactly ([`joined_pieces`](crate::loft::joined_pieces),
 /// raised to the run's highest degree where pieces differ), with one rim edge at each height
 /// and uprights only where runs meet; a loop that is one run all round makes one wall with
@@ -238,6 +240,7 @@ pub fn extrude_sheet_joined(
         [lo, hi],
         &at,
         profile.closed(),
+        Lines::Part,
         &mut Pins::none(),
     )?;
     Ok(Made {
@@ -269,6 +272,7 @@ pub(crate) fn extrude_walls(
             [lo, hi],
             &at,
             true,
+            Lines::Part,
             &mut Pins::none(),
         )?;
     }
@@ -316,6 +320,67 @@ pub(crate) fn free_form_degree(s: &Segment) -> Option<usize> {
 #[must_use]
 pub(crate) fn one_curve_kinds(before: &Segment, here: &Segment) -> bool {
     free_form_degree(before).is_some_and(|d| free_form_degree(here) == Some(d))
+}
+
+/// The pin's bar, relative to the lengths, within which a line carries on from the one before
+/// it in one straight line (`solidcraft_math::numbered::continues_straight`): the gap at their
+/// joint and the cross product of their directions.
+const STRAIGHT_ON: f64 = 1e-9;
+
+/// Whether the line `b` carries on from the line `a` in the same straight line, the pin's
+/// `continues_straight` (#1788), which `whole_side_pieces` merges into one line: the joint
+/// within [`STRAIGHT_ON`] of both lengths, the directions alike and their turn within
+/// rounding of none. Anything but two lines is not.
+#[must_use]
+pub(crate) fn continues_straight(a: &Segment, b: &Segment) -> bool {
+    let (Segment::Line { start: a0, end: a1 }, Segment::Line { start: b0, end: b1 }) = (*a, *b)
+    else {
+        return false;
+    };
+    let (u, v) = (a1 - a0, b1 - b0);
+    let (lu, lv) = (u.length(), v.length());
+    lu > 0.0
+        && lv > 0.0
+        && (b0 - a1).length() <= STRAIGHT_ON * (lu + lv)
+        && u.x * v.x + u.y * v.y > 0.0
+        && (u.x * v.y - u.y * v.x).abs() <= STRAIGHT_ON * lu * lv
+}
+
+/// Whether lines that carry on straight join ([`cut_where_pin_parts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lines {
+    /// They make one wall, the plane of the one line they are: a solid's walls, the pin's
+    /// `extrude_whole_sides` (`merged_lines(continues_straight)`, #1788).
+    Merge,
+    /// Each keeps its own wall: a sheet's, the pin's `extrude_sheet_whole_curves`, which
+    /// joins only free-form pieces.
+    Part,
+}
+
+/// `joins` (in loop order) kept only where the pin's extrusion keeps one wall across the
+/// joint (`kernel-solidcore`'s `whole_side_pieces`, then `p3::sweeps::joined_free_form`): two
+/// lines that carry on straight ([`continues_straight`]), which the run's wall sweeps as the
+/// one line they are, into one plane (only for [`Lines::Merge`]); two free-form pieces of one degree
+/// ([`one_curve_kinds`]) where one wall goes on across the joint
+/// ([`scx_planar::one_wall_across`]). Every other joint is cut, so a line keeps its plane and
+/// an arc its cylinder, also between arcs of one circle or at a G2 joint with a cubic.
+pub(crate) fn cut_where_pin_parts(
+    joins: &mut [bool],
+    segments: &[Segment],
+    zone: f64,
+    lines: Lines,
+) {
+    let n = segments.len();
+    for (i, joined) in joins.iter_mut().enumerate().take(n) {
+        if !*joined {
+            continue;
+        }
+        let (Some(before), Some(here)) = (segments.get((i + n - 1) % n), segments.get(i)) else {
+            continue;
+        };
+        *joined = (lines == Lines::Merge && continues_straight(before, here))
+            || (one_curve_kinds(before, here) && scx_planar::one_wall_across(before, here, zone));
+    }
 }
 
 /// `joins` (in loop order) kept only where one wall goes on across the joint
@@ -430,7 +495,17 @@ fn component_into(
         let n = l.segments().len();
         let at = |i: usize| given(in_loop, turned, n, i);
         let joined = joins_in_loop(joins.get(k).map_or(&[], Vec::as_slice), turned, n);
-        let ring = ring(asm, place, l.segments(), &joined, [lo, hi], &at, true, pins)?;
+        let ring = ring(
+            asm,
+            place,
+            l.segments(),
+            &joined,
+            [lo, hi],
+            &at,
+            true,
+            Lines::Merge,
+            pins,
+        )?;
         let mut as_given = ring.walls.clone();
         if turned {
             as_given.reverse();
@@ -777,13 +852,19 @@ fn ring(
     [lo, hi]: [f64; 2],
     at: &dyn Fn(usize) -> SegmentRef,
     closed: bool,
+    lines: Lines,
     pins: &mut Pins,
 ) -> Result<Ring, MakeError> {
     let mut joins = joins.to_vec();
     if !closed && let Some(first) = joins.first_mut() {
         *first = false;
     }
-    cut_where_walls_part(&mut joins, segments, asm.doc().resolution().zone().mm());
+    cut_where_pin_parts(
+        &mut joins,
+        segments,
+        asm.doc().resolution().zone().mm(),
+        lines,
+    );
     // a pinch's vertex starts a run: its upright is shared with the other loops there
     for (j, s) in joins.iter_mut().zip(segments) {
         if pins.is(s.start()) {
@@ -835,7 +916,11 @@ fn ring(
         ) else {
             return Err(MakeError::Defect(Defect::Interval));
         };
-        if run.len() == 1 {
+        if let Some(s) = straight_run(segments, run)? {
+            bottom.push(rim(asm, place, &s, lo, [b, bn], at(i))?);
+            top.push(rim(asm, place, &s, hi, [t, tn], at(i))?);
+            curves.push(None);
+        } else if run.len() == 1 {
             let s = segment(i)?;
             bottom.push(rim(asm, place, s, lo, [b, bn], at(i))?);
             top.push(rim(asm, place, s, hi, [t, tn], at(i))?);
@@ -871,7 +956,11 @@ fn ring(
         .zip(&uprights_next)
     {
         let i = *run.first().ok_or(MakeError::Defect(Defect::Interval))?;
-        let s = segment(i)?;
+        let s = match straight_run(segments, run)? {
+            Some(line) => line,
+            None => *segment(i)?,
+        };
+        let s = &s;
         let face = if let Some(rims) = curve {
             extruded_wall(asm, rims, [lo, hi], [b, t], [(here, up), (there, up_next)])?
         } else if s.is_general() {
@@ -912,6 +1001,25 @@ fn ring(
         walls,
         run_of,
     })
+}
+
+/// A run of more than one segment, all lines ([`cut_where_pin_parts`] keeps only lines that
+/// carry on straight together), as the one line from its first start to its last end, as the
+/// pin's `merged_lines` makes it; none for any other run.
+fn straight_run(segments: &[Segment], run: &[usize]) -> Result<Option<Segment>, MakeError> {
+    let (Some(&first), Some(&last)) = (run.first(), run.last()) else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    if run.len() < 2 {
+        return Ok(None);
+    }
+    let lines = run
+        .iter()
+        .all(|&i| matches!(segments.get(i), Some(Segment::Line { .. })));
+    let (Some(a), Some(b)) = (segments.get(first), segments.get(last)) else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    Ok(lines.then(|| Segment::line(a.start(), b.end())))
 }
 
 /// The run `run` of `segments` as the one B-spline its pieces are, at `lo` and at `hi`: the
