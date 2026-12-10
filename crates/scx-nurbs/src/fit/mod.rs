@@ -18,6 +18,7 @@
 //! | `refit_within`, `WithinFit` (`within`) | [`fit_within`] on any [`CurveFn`], [`Fitted`] with a [`SpanBound`] per span |
 //! | `interp_knots_and_tangents` with a knot vector, its parameters on the knots' domain | [`interpolate_near_knots`] ([`NearKnots`]), [`parameters_on`] |
 //! | `approx_closed_conditions` | [`interpolate_closed`] |
+//! | `cad_nurbs::spline_space::Interpolant` (`new`, `lowest`, `fit`), `Cond` | [`Confluent`], [`Cond`] |
 //! | `cad_nurbs::interpolation::closed_curve` (#3184; the kernel's `geom::spline_interpolation::closed_curve`), its dense pivoted solve | [`interpolate_periodic`] (`periodic`, its own dense solve: the end rows couple both ends) |
 //! | the tangent magnitudes of `interp_first_derivs` and `interp_knots_and_tangents` | [`polygon_length`], [`scaled_tangent`] |
 //! | `calc_matrix`, `cpts_with_matrix`, `cpts_from_srf_data` (one LU kept for many solves) | [`interpolate_on`] per solve: a banded factor is not kept between solves, a surface fit pushes its rows again |
@@ -29,6 +30,7 @@
 mod along;
 mod band;
 mod conditions;
+mod confluent;
 mod ends;
 mod error;
 mod interp;
@@ -45,6 +47,7 @@ pub use conditions::{
     NearKnots, interpolate_closed, interpolate_near_knots, parameters_on, polygon_length,
     scaled_tangent,
 };
+pub use confluent::{Cond, Confluent};
 pub use ends::{End, MAX_END_ORDER, Spline};
 pub use error::FitError;
 pub use interp::{hermite_knots, interpolate, interpolate_on, interpolate_tangents};

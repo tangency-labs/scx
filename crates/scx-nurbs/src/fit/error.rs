@@ -211,6 +211,18 @@ pub enum FitError {
         /// The most allowed.
         most: usize,
     },
+    /// A confluent condition whose parameter is not finite or lies outside the domain
+    /// ([`Confluent`](super::Confluent)).
+    Condition {
+        /// The condition's index.
+        index: usize,
+    },
+    /// Two averaged knots of [`Confluent::lowest`](super::Confluent::lowest) coincide, or one
+    /// falls on an end of the domain: four or more conditions at one parameter.
+    Crowded {
+        /// The knot.
+        at: f64,
+    },
     /// The certificate of a fit to a B-spline source failed.
     Deviation(DeviationError),
     /// The budget ran out.
@@ -268,7 +280,9 @@ impl FitError {
             | Self::Multiplicity
             | Self::HeldKnot { .. }
             | Self::EvenDegree { .. }
-            | Self::TooManyPoints { .. } => ErrorKind::Refused,
+            | Self::TooManyPoints { .. }
+            | Self::Condition { .. }
+            | Self::Crowded { .. } => ErrorKind::Refused,
         }
     }
 
@@ -311,6 +325,8 @@ impl FitError {
             Self::HeldKnot { .. } => "held_knot",
             Self::EvenDegree { .. } => "even_degree",
             Self::TooManyPoints { .. } => "too_many_points",
+            Self::Condition { .. } => "condition",
+            Self::Crowded { .. } => "crowded",
             Self::Deviation(_) => "deviation",
             Self::Exhausted(_) => "exhausted",
             Self::Stopped(_) => "stopped",
@@ -452,6 +468,14 @@ impl fmt::Display for FitError {
             Self::TooManyPoints { count, most } => {
                 write!(f, "{count} data points, at most {most} taken")
             }
+            Self::Condition { index } => write!(
+                f,
+                "condition {index}: its parameter is not finite or lies outside the domain"
+            ),
+            Self::Crowded { at } => write!(
+                f,
+                "averaged knots meet at {at}: four or more conditions at one parameter"
+            ),
             Self::Deviation(e) => write!(f, "{e}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped(e) => write!(f, "{e}"),
