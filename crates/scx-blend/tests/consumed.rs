@@ -541,42 +541,100 @@ fn cube_corner() -> (Brep, [Vec<EdgeId>; 3]) {
     (cube, [x, y, z])
 }
 
-/// Row `PF1271`, the pin's `overflow_goes_first_on_a_cube_corner_matches_the_closed_form`
-/// (`wr634_overflow_first.rs`): R21 on the x edge is wider than both its faces all across,
-/// so it goes first and takes them whole, and with them the y edge (on z = 0) and the z edge
-/// (on y = 0), asked at R5: those two are removed, and the body is the R21's alone (the pin's
-/// `dropped`, `[false, true, true]`). Asked in either order.
+/// The cube corner's R21 with its y and z edges asked at `rs` as well (row `PF2798`): the
+/// volume of the intersection of the three single rounds, `ys` the uprights asked (1 or 2).
+/// Each upright's round takes `x < xb(z) = rs - sqrt(rs^2 - (rs - z)^2)` for `z < rs` (the y
+/// edge; the z edge alike in `y`) from what the R21 leaves, the strip of `y` from
+/// `21 - sqrt(441 - (21 - z)^2)` to 20 at height `z`. For `rs` under `21 - sqrt(220.5)`
+/// (about 6.15) the two uprights' rounds meet only where the R21 took everything (`y, z <
+/// rs` lies outside its circle), so each takes its own part: the R21's volume less `n`
+/// times `int xb(z) (sqrt(441 - (21 - z)^2) - 1) dz` from where the circle meets `y = 20`,
+/// `z0 = 21 - sqrt(440)`, to `rs`; with `z = z0 + u^2` the square root's end is smooth.
+fn carried(rs: f64, ys: f64) -> f64 {
+    assert!(rs < 21.0 - 220.5_f64.sqrt());
+    let z0 = 21.0 - 440.0_f64.sqrt();
+    let xb = |z: f64| rs - (rs * rs - (rs - z) * (rs - z)).max(0.0).sqrt();
+    let strip = |z: f64| (441.0 - (21.0 - z) * (21.0 - z)).max(0.0).sqrt() - 1.0;
+    let f = |u: f64| {
+        let z = z0 + u * u;
+        xb(z) * strip(z) * 2.0 * u
+    };
+    let (nodes, panels) = (crate::knife_tip_loop::gauss_legendre(24), 64);
+    let (a, b) = (0.0, (rs - z0).sqrt());
+    let step = (b - a) / f64::from(panels);
+    let taken: f64 = (0..panels)
+        .map(|k| {
+            let mid = a + step * (f64::from(k) + 0.5);
+            nodes
+                .iter()
+                .map(|&(t, w)| 0.5 * step * w * f(mid + 0.5 * step * t))
+                .sum::<f64>()
+        })
+        .sum();
+    r21_corner().0 - ys * taken
+}
+
+/// Clean under the full check, as well as [`sound`].
+fn full(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+}
+
+/// Rows `PF1271` and `PF2798` (docs/07 §12, the owner's selection-intent ruling): R21 on the
+/// x edge is wider than both its faces all across, so it goes first and takes them whole,
+/// and with them the y edge (on z = 0) and the z edge (on y = 0), asked at R5 or R3. The pin
+/// drops those two (its `dropped`, `[false, true, true]`, the pin's
+/// `overflow_goes_first_on_a_cube_corner_matches_the_closed_form`, `wr634_overflow_first.rs`;
+/// docs/12 `overflowed-round-drops-an-asked-edge`). They are carried instead: each
+/// upright's round alone, intersected with the R21's, to the intersection of the single
+/// rounds ([`carried`]), Full-clean, its faces named by its ask. Asked in either order, and
+/// with one upright alone. Before PF2798 scx built the R21 alone here and listed both
+/// uprights removed.
 #[test]
-fn a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes() {
+fn a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried() {
     let (cube, [x, y, z]) = cube_corner();
     let (v, a) = r21_corner();
-    let alone = check(&cube, &[round(x.clone(), 21.0)], v, a, 5);
-    let asks = [
-        round(x.clone(), 21.0),
-        round(y.clone(), 5.0),
-        round(z.clone(), 5.0),
-    ];
-    let both = check(&cube, &asks, v, a, 5);
-    assert_eq!(
-        scx_record::encode(&both).unwrap(),
-        scx_record::encode(&alone).unwrap()
-    );
-    let got = run(&cube, &asks);
-    assert_eq!(got.removed, [y[0], z[0]]);
-    assert!(got.made.iter().all(|m| m.ask() == 0 && m.chain() == 0));
-    // the removed edges asked first: reported in the order asked, the faces named by the
-    // R21's place
-    let asks = [
-        round(z.clone(), 5.0),
-        round(x.clone(), 21.0),
-        round(y.clone(), 5.0),
-    ];
-    let got = run(&cube, &asks);
-    assert_eq!(got.removed, [z[0], y[0]]);
-    assert!(got.made.iter().all(|m| m.ask() == 1));
-    close(vol(&got.done.body), v);
-    // a single ask removes nothing
-    assert!(run(&cube, &[round(x, 21.0)]).removed.is_empty());
+    check(&cube, &[round(x.clone(), 21.0)], v, a, 5);
+    for rs in [5.0, 3.0] {
+        let asks = [
+            round(x.clone(), 21.0),
+            round(y.clone(), rs),
+            round(z.clone(), rs),
+        ];
+        let got = run(&cube, &asks);
+        let out = &got.done.body;
+        sound(out);
+        full(out);
+        close(vol(out), carried(rs, 2.0));
+        assert_eq!(out.faces().len(), 7, "rs {rs}");
+        for ask in 0..3 {
+            assert!(got.made.iter().any(|m| m.ask() == ask), "rs {rs} ask {ask}");
+        }
+        let again = run(&cube, &asks);
+        assert_eq!(
+            scx_record::encode(out).unwrap(),
+            scx_record::encode(&again.done.body).unwrap()
+        );
+        // the uprights asked first: the same body, the faces named by their places
+        let asks = [
+            round(z.clone(), rs),
+            round(x.clone(), 21.0),
+            round(y.clone(), rs),
+        ];
+        let got = run(&cube, &asks);
+        sound(&got.done.body);
+        close(vol(&got.done.body), carried(rs, 2.0));
+        assert!(got.made.iter().any(|m| m.ask() == 0 && m.edge() == z[0]));
+        assert!(got.made.iter().any(|m| m.ask() == 2 && m.edge() == y[0]));
+        // one upright
+        let got = run(&cube, &[round(x.clone(), 21.0), round(y.clone(), rs)]);
+        full(&got.done.body);
+        close(vol(&got.done.body), carried(rs, 1.0));
+        assert_eq!(got.done.body.faces().len(), 6, "rs {rs}");
+    }
 }
 
 /// Row `PF1271`, what is left blended after: the pin's
@@ -584,9 +642,10 @@ fn a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes() {
 /// out. A boss r4 stands on the cube's top at (12, 12), 3 tall, its top rim asked at r0.3
 /// beside the corner's R21 and R5s. The R21 goes first; the boss lies inside its circle (its
 /// farthest point, (y, z) = (8, 23), is 13.2 from (21, 21)), so its rim is left whole and
-/// rounded in the second pass. The volume is the corner's plus what the boss adds with its
-/// round, the same boss rounded on the plain cube less the cube's 8000 (the two blends are
-/// apart); the y and z edges are removed, the rim is not.
+/// rounded in the second pass. The y and z edges, which the pin drops, are carried (row
+/// `PF2798`). The volume is the carried corner's ([`carried`]) plus what the boss adds with
+/// its round, the same boss rounded on the plain cube less the cube's 8000 (the blends are
+/// apart).
 #[test]
 fn what_the_lead_leaves_is_rounded_after_it() {
     let boss = combine(
@@ -613,7 +672,6 @@ fn what_the_lead_leaves_is_rounded_after_it() {
         (fmath::hypot(q.x - 12.0, q.y - 12.0) - 4.0).abs() < 1e-9 && (q.z - 23.0).abs() < 1e-9
     });
     let alone = run(&boss, &[round(rim.clone(), 0.3)]);
-    assert!(alone.removed.is_empty());
     let boss_adds = vol(&alone.done.body) - 8000.0;
     let x = edges_where(&boss, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
     let y = edges_where(&boss, |q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
@@ -626,8 +684,9 @@ fn what_the_lead_leaves_is_rounded_after_it() {
     ];
     let got = run(&boss, &asks);
     sound(&got.done.body);
-    assert_eq!(got.removed, [y[0], z[0]]);
-    close(vol(&got.done.body), r21_corner().0 + boss_adds);
-    assert!(got.made.iter().any(|m| m.ask() == 0));
-    assert!(got.made.iter().any(|m| m.ask() == 1));
+    full(&got.done.body);
+    close(vol(&got.done.body), carried(5.0, 2.0) + boss_adds);
+    for ask in 0..4 {
+        assert!(got.made.iter().any(|m| m.ask() == ask), "ask {ask}");
+    }
 }

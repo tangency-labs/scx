@@ -80314,3 +80314,49 @@ may be deferred):
 **Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
+## PF2798 as built (12-06, area-intent-blend-1): an asked edge the lead round swallows is carried, not dropped
+
+- **Row.** `PF2798`, from the owner's selection-intent ruling (docs/07 §12, generalising
+  `PF2689`). `overflow_first` (row `PF1271`, the pin's `overflow_first`) blended the Off lead
+  first and listed every other asked edge it took away whole in `Blended::removed`, never
+  rounded (the pin's `dropped`). `saddle_first` (row `PF2160`) had the same pattern, latent.
+- **Truth.** The intersection of the single rounds (`PF2689`, mitre-adv-1). On a 20 mm cube
+  with the x edge at the origin R21 and the y and z uprights R5: A (R21 alone) 6107.529370,
+  B and C (an upright alone) 7892.699082 each, A∩B∩C by the Boolean 6053.122712 (7 faces,
+  Full-clean), A∩B 6080.326041 (6 faces). With one upright, the two asks blended in one pass
+  (the overflow-first split switched off in a probe) give the crease trim's 6080.326041, the
+  same body by another route; with both, that pass refuses the three-round corner
+  (`Unrolled` `Corner`). Rounding the successor edge (where the R21 meets x = 0) at R5
+  instead gives 5950.700789: it takes 156.83 from A where the uprights' rounds take 54.41,
+  so it is not the carry. The pin: 6107.529370, `dropped [false, true, true]`, valid.
+- **Built.** `insert::carry_swallowed`: after the passes, each swallowed edge's round alone
+  on the body asked (its ask's size, section and turn rule) is intersected with the passes'
+  body; the faces the passes made are carried through the Boolean
+  (`keep_features::carry_made`), the round's own faces are named by its ask and that ask's
+  chain, and the changes compose. It is taken only where every chain of the plan is convex
+  (a round takes material away, so the joint request is the intersection); otherwise, or
+  where the round alone or the Boolean does not finish, `InsertError::Swallowed { edge,
+  cause: SwallowedWhy }` names the pick (`Adds`, `Alone`, `Boolean`). The branch builds the
+  probes at the truth: R21 with R5 uprights 6053.122712, one upright 6080.326041, R25 with R5
+  5326.936183, R21 with R3 6093.065399, R8 5926.900953, R12 5620.185943, all Full-clean.
+- **Retired.** `Blended::removed`, `OpenBlended::removed` and every pass-through
+  (`touching_faces`, `closed_turn`, `rollover::cusp`, `blended_fans`, `carry_on`,
+  `keep_features`, `split_back`, `split_support`, and insert's `seams_across`, `blend_asked`,
+  `blend_clean`, `blend_off_by`, `blend_turned_back`, `blend_placed`, `blend_lawful`,
+  `crossing_in_turns`, `in_turns`, `blend_seams`, `on_edited`, `settled`). touching_faces'
+  "an asked edge is removed where a larger round took all the cut left of it" went with it:
+  its inner pass now carries such an edge itself.
+- **Mapping.** `solidcore_ops::blend::overflow_first` -> `scx_blend::insert::overflow_first`
+  (partial as before; the `dropped` report not ported: replaced by `carry_swallowed`).
+  `solidcore_ops::blend::mixed_saddle_passes` -> `scx_blend::insert::saddle_first` (whole;
+  the swallowed edge carried likewise).
+- **Tests.** `consumed.rs`: `a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes`
+  (proved the three asks built the R21 alone, bit-equal, and listed y and z removed) is
+  renamed `..._and_the_edges_it_takes_are_carried` and re-expected: R5 and R3 uprights to a
+  quadrature of the three regions (`carried`), Full-clean, 7 faces (6 with one upright),
+  every ask naming faces, either ask order, bit-equal on a repeat.
+  `what_the_lead_leaves_is_rounded_after_it` re-expected to the carried corner plus the boss.
+  The `removed.is_empty()` assertions in `basin_walls.rs`, `overflow.rs`,
+  `overflow_first.rs` (two) and `touching_flat.rs` are gone with the field (nothing left to
+  assert). The pin's `overflow_goes_first_on_a_cube_corner_matches_the_closed_form` stays
+  ported as the consumed.rs test, with the answer the ruling gives.
