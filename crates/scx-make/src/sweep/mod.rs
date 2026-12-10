@@ -60,6 +60,7 @@ mod along;
 mod bent;
 mod bridges;
 mod cornered;
+mod merged;
 pub(crate) use cornered::stitched_face;
 mod gap;
 mod placed;
@@ -1352,7 +1353,10 @@ pub fn sweep(
 /// procedural walls (PF2617).
 ///
 /// The routes by shape laws (a twist, an end scale) and by rails sweep a wall per segment,
-/// as the pin's controlled sweep does.
+/// as the pin's controlled sweep does. On the routes that join, lines the joins join that
+/// carry on one another in a straight line are swept as the one line they are, one plane or
+/// one ruled wall named by each of them (PF2632, the pin's `merged_lines(continues_straight)`,
+/// as [`extrude_joined`](crate::extrude_joined) merges them).
 ///
 /// # Errors
 ///
@@ -1360,6 +1364,28 @@ pub fn sweep(
 /// [`Unsupported::JoinedRun`] ([`JoinedRoute::Pinched`]) for a run of a pinched region on
 /// the procedural walls, which does not join one yet.
 pub fn sweep_joined(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    path: &Path,
+    frame: &PathFrame,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let reads = |f: &PathFrame| lawless_parallel(f) || *f == PathFrame::Shaped(Shape::PLAIN);
+    if (reads(frame) || upright_square(frame, path).is_some_and(|f| reads(&f)))
+        && let Some(m) = merged::merged(profile, joins)?
+    {
+        let made = joined_region(&m.region, &m.joins, plane, path, frame, cx)?;
+        return Ok(Made {
+            body: made.body,
+            faces: merged::named(made.faces, &m.from),
+        });
+    }
+    joined_region(profile, joins, plane, path, frame, cx)
+}
+
+/// [`sweep_joined`] of a profile whose straight runs are merged (module `merged`).
+fn joined_region(
     profile: &Region,
     joins: &[Vec<bool>],
     plane: &Frame,

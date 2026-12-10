@@ -74258,3 +74258,35 @@ Tests (`tests/sweep_joined.rs`):
 - Unit test `bent::tests::a_run_cut_by_the_axis_joins_its_parts_on_each_side`: a cubic in
   three spans, cut at `x = 15` inside the middle span, joins its two parts on each side, and
   an unasked joint stays parted.
+
+### PF2632 slice 1 as built (area-sweep-joined-2-2)
+
+In whole-sides mode the pin's `whole_side_pieces` runs `merged_lines(continues_straight)`
+on every loop, so lines that carry on in one straight line are swept as one line. PF2619
+did this for `extrude_joined`, in `cut_where_pin_parts` with `Lines::Merge`. This slice
+does it for `sweep_joined`. The new module `sweep::merged` rebuilds the profile before the
+sweep, with each straight run merged into one `Segment::line`. Each loop keeps the
+orientation it was given, and starts at a segment that no run carries into. A joint at a
+pinch stays. The module records, for each given segment, its index in the merged loop.
+After the sweep, `named` spreads `SweepFaces::walls` and `CornerFaces::leads` back over the
+original segments, so every line of a run names the run's one wall.
+
+The merge applies only on the routes that read joins: plain, kept parallel with no law, or
+a direction square to the path. The controlled routes read no joins, as in the pin. As
+`extrude_joined` does, it merges only where the joins ask. The pin merges straight runs
+whether or not they are asked. scx follows PF2619's reading so that extrude and sweep agree.
+If the unasked merge is wanted, change it for both together.
+
+Open chains (`sweep_open_joined`) do not merge. The pin's sheet sweep (`joining`) joins only
+free-form pieces, as `extrude_sheet_joined` does (`Lines::Part`).
+
+Cost: when no straight run is asked, the only added work is one pass over the joins. When a
+run is asked, the profile is rebuilt with one `Region::new`, and the sweep then has fewer
+walls to build.
+
+Tests (`tests/sweep_joined.rs`): `collinear_lines_joined_sweep_one_plane` (one plane, the
+volume `60 x 20` exactly, an unasked joint keeps two),
+`collinear_lines_of_a_turned_loop_name_one_wall_along_an_arc` (a clockwise loop as given,
+along a line and a quarter arc: one wall fewer per piece, the same volume as apart, Full
+clean), `collinear_lines_kept_parallel_round_a_corner_name_one_wall` (procedural run by run,
+the volume `60 x 30`).

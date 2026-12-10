@@ -593,3 +593,104 @@ fn a_joined_run_past_a_bend_s_axis_refuses_as_the_unjoined_sweep() {
     );
     assert_eq!(a.name(), w.name());
 }
+
+/// A 10 by 6 rectangle whose bottom is drawn as two lines meeting at `x = 4`, counter-clockwise
+/// from the origin (`clockwise` reverses the loop as given, the split then at segments 3, 4).
+fn split_rectangle(clockwise: bool) -> Region {
+    let corners = [
+        p(0.0, 0.0),
+        p(4.0, 0.0),
+        p(10.0, 0.0),
+        p(10.0, 6.0),
+        p(0.0, 6.0),
+    ];
+    let mut segs: Vec<Segment> = (0..5)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 5]))
+        .collect();
+    if clockwise {
+        segs = segs.iter().rev().map(Segment::reversed).collect();
+    }
+    region(segs)
+}
+
+/// PF2632, the pin's whole sides (`merged_lines(continues_straight)`, #1788): two lines the
+/// joins join that carry on straight sweep as the one line they are, one plane named by both;
+/// the volume is `60 x 20` exactly, as apart; a joint not asked keeps two planes.
+#[test]
+fn collinear_lines_joined_sweep_one_plane() {
+    let r = split_rectangle(false);
+    let route = up(20.0);
+    let w = joined(
+        &r,
+        &[vec![false, true, false, false, false]],
+        &route,
+        &plain(),
+    );
+    assert_eq!(w.body.faces().len(), 4 + 2);
+    clean(&w.body, Class::Solid);
+    one_wall(&w, &[0, 1]);
+    close(volume(&w.body), 60.0 * 20.0, 1e-12);
+    let a = joined(&r, &[vec![true, false, true, true, true]], &route, &plain());
+    assert_eq!(a.body.faces().len(), 5 + 2);
+    assert_eq!(apart(&r, &route, &plain()).body.faces().len(), 5 + 2);
+}
+
+/// The loop given clockwise (the region turns it): the split's segments as given (3 and 4,
+/// the joint at 4) name one wall on each piece of a line and a quarter arc, one wall fewer per
+/// piece than apart, the same volume.
+#[test]
+fn collinear_lines_of_a_turned_loop_name_one_wall_along_an_arc() {
+    let r = split_rectangle(true);
+    let (l, radius) = (20.0, 30.0);
+    let route = path(&[
+        Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 0.0, l),
+        },
+        Piece::Arc {
+            centre: Point3::new(-radius, 0.0, l),
+            axis: -UnitVec3::Y,
+            start: Point3::new(0.0, 0.0, l),
+            angle: FRAC_PI_2,
+        },
+    ]);
+    let w = joined(
+        &r,
+        &[vec![false, false, false, false, true]],
+        &route,
+        &plain(),
+    );
+    let a = apart(&r, &route, &plain());
+    assert_eq!(w.body.faces().len() + 2, a.body.faces().len());
+    clean(&w.body, Class::Solid);
+    one_wall(&w, &[3, 4]);
+    close(volume(&w.body), volume(&a.body), 1e-9);
+}
+
+/// Kept parallel round a corner (the procedural walls, run by run): one wall per path run
+/// over both lines.
+#[test]
+fn collinear_lines_kept_parallel_round_a_corner_name_one_wall() {
+    let r = split_rectangle(false);
+    let corner = Point3::new(0.0, 0.0, 20.0);
+    let route = path(&[
+        Piece::Line {
+            from: Point3::ORIGIN,
+            to: corner,
+        },
+        Piece::Line {
+            from: corner,
+            to: corner + Vec3::new(10.0, 10.0, 10.0),
+        },
+    ]);
+    let w = joined(
+        &r,
+        &[vec![false, true, false, false, false]],
+        &route,
+        &parallel(),
+    );
+    assert_eq!(w.body.faces().len(), 2 * 4 + 2);
+    clean(&w.body, Class::Solid);
+    one_wall(&w, &[0, 1]);
+    close(volume(&w.body), 60.0 * 30.0, 1e-9);
+}
