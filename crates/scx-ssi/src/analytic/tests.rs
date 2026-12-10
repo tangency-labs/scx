@@ -372,8 +372,11 @@ fn a_screw_wall_meets_a_coaxial_cylinder_along_a_helix() {
         assert!(pcurve_of(&x[0].curve, &w, x[0].span, res).is_ok());
         assert!(pcurve_of(&x[0].curve, &c, x[0].span, res).is_ok());
     }
+    // Off the axis by a thousandth: not the helices' route but the net section's (PF2651),
+    // one curve over the three turns, from the inner row inside the rod to the outer outside.
     let [(w, we), (c, ce)] = flank_and_rod(4.2, 1e-3);
-    assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
+    let r = intersect(&w, &we, &c, &ce, coarse(), res);
+    assert_eq!(curves(&r).len(), 1, "{r:?}");
 }
 
 /// A screw wall of `profile` over `[0, 2]` (a two-span polyline, knots `0, 1, 2`), three turns

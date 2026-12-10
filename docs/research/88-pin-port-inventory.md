@@ -75453,3 +75453,67 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
+
+## thread-check port slice 2 as built (12-06, area-thread-check-2-1): PF2651, a thread's flanks against a cylinder crossing its axis
+
+- Ledger question: as slice 1, the pin's check asks no face-pair question, and its boolean reads
+  this pair with SMLib's general intersector on the net; scx's `Scope::Full` crossing check is
+  beyond the pin. Ledger: no rows moved.
+- Cause: SolidCraft's PF2614 case 3 (a thread in a hole running into a cross bore) left three
+  flank/bore pairs `SsiRefused{Procedural}`: no closed form took a screw sweep against a cylinder
+  off its axis, and the traced path refuses a procedural face read as its net.
+- Entry: `scx_ssi::analytic::screw_cross::wall_cylinder`, through `intersect`'s (Procedural,
+  Cylinder) arms. The route is chosen up front from the axes (`screw::on_axis`, the helices'
+  existing alignment test, factored out): on the axis `screw::screw_cylinder` as before, off it
+  `screw_cross::section`. Not a fallback: each pair takes one route.
+- The form: on the net the wall is affine in `v` per turn parameter `t`, so with the boundary
+  rows `X_0`, `X_1` the cylinder's level `w^2 (rho^2 - R^2) = a s^2 + b s + c` is a quadratic in
+  the strip parameter `s` with Bernstein quartics in `t` per span. Row roots (Bernstein roots of
+  `c` and `a + b + c`) cut the turn into windows: opposite signs, one crossing; both inside, none
+  (convex in `s`); both outside, none when the middle coefficient is positive, else the general
+  way. A crossing window's root is no rational function of `t`, so it is fitted per piece as a
+  degree-4 polynomial `s~(t)` at Chebyshev-Lobatto points and certified: with `e = G(t, s~)`,
+  `d = G_s(t, s~)` as exact Bernstein products, the root lies within `2E/D` of `s~` where
+  `D^2 > 4AE`. It is the root inside the strip exactly where `d`'s sign is the outer row's:
+  the rows' opposite signs leave one root inside, where `G_s` has the outer row's sign, and a
+  quadratic's two roots have `G_s` of opposite signs. (A first form asked the other root to lie
+  farther than the strip is wide; that failed wherever the curve brushes a row, as a trimmed
+  face's box row does at the trim's extreme.) A piece over the goal (half the room
+  the net's bound and rounding leave) is halved: refinement by a stated error bound, decided by
+  the certificate, at most 16 halvings (`DEPTH`), else the general way. The curve is the net's
+  point at `s~` (exact rational, degree 6) with an exact wall pcurve, clipped to the cylinder's
+  extent by `screw_plane`'s `Cutter` clip (new `Cutter::Cylinder`, clip only).
+- A window at an end of the face's extent where a row is within rounding of the cylinder (the
+  face box's slop past a row root) is passed over only when each row travels at most the goal
+  over it and the other row is proved inside, or outside with the middle coefficient: the only
+  section there is beside the root that ends the neighbouring curve (`Ctx::slop`). On the
+  capture this took the last two of the three pairs.
+- Coaxial: `screw_cylinder` returned `None` (the general way, "as the pin's") when every helix
+  clipped out of the extents. Its roots are every crossing of the profile with the radius over
+  the wall's `v`, each helix clipped to the turn, the heights (with the tolerance) and the
+  angles, so it now answers `Empty`. A flank cut back by a bore against a small piece of that
+  bore (or of the crest cylinder) was `SsiRefused{Procedural}` in the check.
+- Truth: new scx-make `thread_in_bore::a_thread_cut_into_a_wall_meets_a_cross_bore_decided`
+  (the tube's bore at 3.6, between root and crest, so the thread cuts the wall and its flanks
+  run into the cross bore): on main three pairs were `SsiRefused{Procedural}` (cross bore vs
+  flank, and two coaxial ones); now `Scope::Full` has no findings and nothing undecided, and the
+  cut plus the common part make the tube's volume to 1e-9. The crest-only test now also asserts
+  nothing undecided (it held on main too). On SolidCraft's PF2614-3 capture the three Procedural
+  pairs are answered; the one size-0 `Unresolved` of the bore and hole wall near the seam vertex
+  (PF2652, P) remains, a general-SSI pair untouched here.
+- Unit tests (`analytic/screw_cross_tests.rs`, against the definitions: slice 1's flank, a radius
+  20 cylinder along x): curves run row to row (odd count), every point on the cylinder and the
+  flank within 1e-5, `near` under 1e-5; the cylinder first gives the same curves reversed; a
+  clear cylinder is empty. Changed: `tests::a_screw_wall_meets_a_coaxial_cylinder_along_a_helix`
+  asserted a rod 1e-3 off the axis went the general way; it is now one curve on the net. No tests
+  removed.
+- Cost (instructions:u, one core, best of 3, test profile with debug assertions, whole test,
+  base main vs this tip, same host): crest-only test 20.389G -> 20.213G (-0.9%); cut test, run
+  to the end on both (assertions off) 75.109G -> 78.929G (+5.1%): the check now builds the
+  sections of the pairs it refused. Pin: not measured (the pin's check asks no face-pair
+  question; the boolean's pair is SMLib's general intersector).
+- sampled: none (the fit is certified). retries: none; the fit's halving is refinement by a
+  stated error bound (the certificate), at most `DEPTH` 16 deep, declared in the doc.
+  slow-downs: +5.1% on the cut test (above); pairs going the general way before now run the
+  net section (Bernstein products per span, a few fits per crossing window). solidcore bugs:
+  none. pin-shape: none.
