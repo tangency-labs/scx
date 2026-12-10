@@ -74044,6 +74044,29 @@ Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2
 one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
 twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
 procedural pairs undecided as for `sweep`).
+## SD8 cone-wall cost slice 1 as built (12-06)
+
+Branch `area-cone-wall-cost-2-1` (cone-wall-cost-2, after cone-wall-cost-1's prototype; SD8 ruling 12-10 (a)).
+
+- `scx_blend::cone_wall`: the caps stand on the edge's end faces' planes at the edge's ends (`end_plane`, normal along the
+  edge), not square to the edge `CAP_AT` past them. `W` is then bounded by those planes as written, so the
+  `W ∩ slab` Boolean, the "cap wholly past its end face" check and the slab's sample points are gone; `B \ W` is the
+  one Boolean. `CAP_AT` is renamed `MARCH_TO`: it now only stops the march short of a fold past an end.
+- The two refusals the prototype added (turn 0.4 r1.8, turn 0.2 r1.2, `section` finding no piece): each rail's crossing
+  of a cap's plane was taken at the first end within `tol` (`corner::crossing_in_spans`), 2e-6 to 5e-6 off the
+  plane, so the rail's end (the section's far end) missed the cone's circle by more than `tol`. Square caps hid it
+  (the crossing's off is near linear there and the secant lands on it). Now `corner::crossing_settled` refines the
+  same bracket until it no longer shrinks and takes the end nearer the plane; `crossing_in_spans` keeps its old stop
+  for its other callers, bit for bit (one shared `crossing_refined`).
+- Volumes: all 14 built cone-wall cases (12 rounds, 2 chamfers) are bit-identical to main's (12 printed digits),
+  Solid; within 1e-9 of the quadrature truths in `tests/cone_wall.rs`.
+- Cost: op only, release (debug assertions off), 7-8% less on the cases reaching `W` (docs/13 SD8 slice 1 table);
+  1.7-2.7x the pin's release op, 5.2x at turn 0.2 r2.
+- Tests: `corner::crossing::a_settled_crossing_lies_on_the_plane_to_rounding` (new). The cone-wall volume tests
+  (`tests/cone_wall.rs`, against quadrature and pin volumes) and the curved-edge strip
+  (`rails_off_faces::a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall`) cover the route. None
+  removed.
+- sampled: none. retries: none. slow-downs: none (7-8% faster). solidcore bugs: none. pin-shape: none.
 
 ### fillet-curv-cost port slice 2 as built (12-06, area-fillet-curv-cost-2-1): SD3, a knot's box test read from its station's proof
 
