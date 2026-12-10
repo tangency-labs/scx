@@ -2518,11 +2518,12 @@ fn scale(
 }
 
 /// The largest edge-parameter step over `[lo, hi]` that keeps the pcurve `curve`'s segments
-/// within `side` in the face's scaled `uv`: the least of its [`steps`].
+/// within `side` in the face's scaled `uv`, from enclosures of its first derivative over
+/// [`PIECES`] pieces: the least step over them.
 pub(crate) fn step(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> f64 {
-    steps(grid, curve, lo, hi)
-        .iter()
-        .fold(f64::INFINITY, |m, s| m.min(s.most))
+    cut(lo, hi)
+        .map(|(a, b)| piece_step(grid, curve, a, b))
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// An edge-parameter step that holds over `[lo, hi]`.
@@ -2534,38 +2535,76 @@ pub(crate) struct Step {
     pub(crate) most: f64,
 }
 
-/// The largest edge-parameter step on each of sixteen pieces of `[lo, hi]` that keeps the
-/// pcurve `curve`'s segments inside the piece within `side` in the face's scaled `uv` there,
-/// from enclosures of its first derivative over the piece (PF2649): a face whose grid is fine
-/// only near one end asks for short segments only there.
-pub(crate) fn steps(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> Vec<Step> {
-    let (su, sv) = grid.mesh;
-    let n = 16;
-    let mut out = Vec::with_capacity(n as usize);
-    for k in 0..n {
-        let a = lo + (hi - lo) * f64::from(k) / f64::from(n);
-        let b = lo + (hi - lo) * f64::from(k + 1) / f64::from(n);
-        if a.partial_cmp(&b) != Some(core::cmp::Ordering::Less) {
-            continue;
+/// The pieces [`step`] reads a pcurve over.
+const PIECES: u32 = 16;
+
+/// `[lo, hi]` cut into [`PIECES`] even pieces, from `lo` to `hi` exactly, leaving out any that
+/// rounding makes empty.
+fn cut(lo: f64, hi: f64) -> impl Iterator<Item = (f64, f64)> {
+    let at = move |k: u32| {
+        if k == PIECES {
+            hi
+        } else {
+            lo + (hi - lo) * f64::from(k) / f64::from(PIECES)
         }
-        let j = curve.enclose_jet_over(a, b);
-        let [d] = j.d;
-        let p = j.point;
-        let side = grid.side_or_span(grid.bend_at(
-            Point2::new(p.x.lo, p.y.lo),
-            Point2::new(p.x.hi, p.y.hi),
-            1,
-            true,
-        ));
-        let q = hypot(d.x.mag() * su, d.y.mag() * sv) * (1.0 + 4.0 * f64::EPSILON);
-        let step = if q > 0.0 { side / q } else { f64::INFINITY };
-        out.push(Step {
-            lo: a,
-            hi: b,
-            most: step,
-        });
+    };
+    (0..PIECES)
+        .map(move |k| (at(k), at(k + 1)))
+        .filter(|(a, b)| a.partial_cmp(b) == Some(core::cmp::Ordering::Less))
+}
+
+/// The largest edge-parameter step on `[a, b]` that keeps the pcurve `curve`'s segments inside
+/// it within `side` in the face's scaled `uv` there, from enclosures of its point and first
+/// derivative over it; infinite where the derivative is zero.
+fn piece_step(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64) -> f64 {
+    let (su, sv) = grid.mesh;
+    let j = curve.enclose_jet_over(a, b);
+    let [d] = j.d;
+    let p = j.point;
+    let side = grid.side_or_span(grid.bend_at(
+        Point2::new(p.x.lo, p.y.lo),
+        Point2::new(p.x.hi, p.y.hi),
+        1,
+        true,
+    ));
+    let q = hypot(d.x.mag() * su, d.y.mag() * sv) * (1.0 + 4.0 * f64::EPSILON);
+    if q > 0.0 { side / q } else { f64::INFINITY }
+}
+
+/// The segments a step of `most` asks for over `[a, b]`, unrounded.
+fn asked(a: f64, b: f64, most: f64) -> f64 {
+    ((b - a) / most).ceil()
+}
+
+/// The largest edge-parameter steps that keep the pcurve `curve`'s segments inside each
+/// interval within `side` in the face's scaled `uv` there (PF2649): [`step`]'s pieces, each
+/// cut again into [`PIECES`] while it asks for more segments than that and its parts' own
+/// steps ask for fewer in all. A face whose grid is fine only near one end of the edge asks
+/// for short segments only there. A part's step is the larger of its own and its piece's,
+/// both holding over it.
+pub(crate) fn steps(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> Vec<Step> {
+    let mut out = Vec::with_capacity(PIECES as usize);
+    for (a, b) in cut(lo, hi) {
+        finer(grid, curve, a, b, piece_step(grid, curve, a, b), &mut out);
     }
     out
+}
+
+/// `[a, b]` with step `most` to `out`, or its parts as [`steps`] cuts them.
+fn finer(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64, most: f64, out: &mut Vec<Step>) {
+    let whole = asked(a, b, most);
+    if whole > f64::from(PIECES) {
+        let parts: Vec<(f64, f64, f64)> = cut(a, b)
+            .map(|(c, d)| (c, d, piece_step(grid, curve, c, d).max(most)))
+            .collect();
+        if parts.iter().map(|&(c, d, m)| asked(c, d, m)).sum::<f64>() < whole {
+            for (c, d, m) in parts {
+                finer(grid, curve, c, d, m, out);
+            }
+            return;
+        }
+    }
+    out.push(Step { lo: a, hi: b, most });
 }
 
 /// A cell row's boundary segments by height (PF2627): the row `[v0, v1]` cut into even bands,
@@ -3384,6 +3423,47 @@ mod tests {
             reach: Memo::none(),
         };
         (surface, grid)
+    }
+
+    /// PF2649: a grid fine only in its first cell asks a pcurve along it for short steps only
+    /// there. The steps run from end to end, each within the side over its own interval and
+    /// never below the least step all along, and they ask for far fewer segments.
+    #[test]
+    fn a_pcurve_is_asked_for_short_steps_only_where_its_grid_is_fine() {
+        let (_, mut grid) = creased();
+        let cells = 64;
+        grid.creases.clear();
+        grid.us = (0..=cells)
+            .map(|i| f64::from(i) / f64::from(cells))
+            .collect();
+        grid.vs = vec![0.0, 1.0];
+        let tight = Bend {
+            m: 1e6,
+            q: [1e6; 3],
+            ..Bend::ZERO
+        };
+        grid.m = (0..cells)
+            .map(|i| if i == 0 { tight } else { Bend::ZERO })
+            .collect();
+        grid.fine = (0..cells).map(|_| OnceCell::new()).collect();
+        let along = Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap());
+        let least = step(&grid, &along, 0.0, 1.0);
+        let got = steps(&grid, &along, 0.0, 1.0);
+        assert_eq!(got.first().unwrap().lo, 0.0);
+        assert_eq!(got.last().unwrap().hi, 1.0);
+        for w in got.windows(2) {
+            assert_eq!(w[0].hi, w[1].lo);
+        }
+        for s in &got {
+            let bend = grid.bend_at(Point2::new(s.lo, 0.5), Point2::new(s.hi, 0.5), 1, true);
+            assert!(
+                s.most >= least && s.most <= grid.side_or_span(bend),
+                "{s:?}"
+            );
+        }
+        let total: f64 = got.iter().map(|s| asked(s.lo, s.hi, s.most)).sum();
+        let all = asked(0.0, 1.0, least);
+        assert!(total * 8.0 < all, "{total} against {all}");
     }
 
     /// The polygon `ring` in `surface`'s `uv`, its points and its segments in turn.

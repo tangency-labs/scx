@@ -75560,3 +75560,30 @@ face mesh beside it got them too.
   is unchanged.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none. solidcore
   bugs: none. pin-shape: none.
+
+## edge-classify-cost port slice 5 as built (12-06)
+
+PF2649, continued. After slice 4, each of the two long edges still had 5,744 samples. All of
+them were in the first and last sixteenth, because a sixteenth's step is its least, and
+the grid is fine only near the edge's ends.
+
+- **`grid::steps`** cuts a piece that asks for more than sixteen segments into sixteen again,
+  and keeps the parts when their own steps ask for fewer segments in all. It repeats while
+  that holds. A part's step is the larger of its own and its piece's: both hold over it,
+  since a part's box lies in its piece's box. Each round lowers the piece's count, so it
+  ends. `cut` now ends exactly at `hi`, so the steps cover the edge to its end. `grid::step`
+  is unchanged.
+- **Why it holds.** This is slice 4's argument on each part: a segment inside a part with a
+  step at most `side / q` over that part lies in the part's `uv` box, within its side.
+- **Counts** (against slice 3; no edge gets more samples): body8 92,687 -> 878 (e91 45,955
+  -> 137, e92 45,954 -> 129); body9 93,310 -> 1,195 (e86 -> 137, e87 -> 129, e102 540 -> 169);
+  body10 93,337 -> 1,222. The other changed edges are as in slice 4.
+- **Cost** (instructions:u, display_plan; slice 3 -> 4 -> 5): body8 46.5G -> 8.3G -> 5.2G,
+  body9 57.6G -> 19.5G -> 16.7G, body10 39.2G -> 19.1G -> 16.7G. Wall time on one core:
+  3.7 s -> 0.9 s -> 0.3 s, 4.6 s -> 1.8 s -> 0.7 s, 3.3 s -> 1.7 s -> 0.7 s. Triangles:
+  213,876 -> 30,256, 269,356 -> 85,126, 269,280 -> 85,070.
+- Tests: `grid::tests::a_pcurve_is_asked_for_short_steps_only_where_its_grid_is_fine`. The
+  grid is fine in its first cell of 64. The steps run end to end, each is within the side
+  over its own interval and no shorter than `step`, and they ask for under an eighth of the
+  segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
+  pin-shape: none.
