@@ -72690,6 +72690,44 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
   (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
   pin-shape: none.
 
+## thread-rim-chamfer-1 slice 1 as built (12-06, area-thread-rim-chamfer-1-1): PF2588, a threaded rim's chamfer is the cut by its cone
+
+An equal chamfer of a bore's rim (or a boss's) that a modelled thread's groove crosses was
+refused at the corner where the groove's curve leaves the crest's arc (`EndKind::AtSmooth`,
+row BL10), and a pick of one of the groove's curves stalled in the march (PF2589). SolidCraft's
+solidcore after the pin (tangency-labs/solidcraft#12993) reads that event before the blend runs
+and builds the chamfer as the boolean cut by the chamfer's cone: the countersink of the bore as
+it was before it was threaded, which commutes with the thread's cut.
+
+- `scx-blend/src/rim_cone.rs` ports `solidcore-blend` `rim_cone` (`plan`, `threaded_rim`,
+  `RimCone`: `section_of`, `ring_volume`, `takes_only_the_ring`, `holds_only_the_ring`,
+  `cone_faces`) and `solidcore-ops` `blend/rim_cone` (`chamfer_by_cone`, `cut_by_cone`, `tool`).
+  The pin's constants `MARGIN` (1/8), `SAME_AXIS` (1e-9) and `RING_SLACK` (1e-6) are ported
+  under their names.
+- Wired in `insert.rs` `blend_uncut` right after the turned-over chamfers, where the pin's
+  `blend_impl_in` tries it. It applies to equal chamfers of one distance on a chord section with
+  no setbacks. An edge asked twice goes on to the plan's `Twice` refusal, as the pin refuses a
+  repeat before its cone.
+- Refusals are `InsertError::RimCone { edge, cause: RimConeError }`. A cone that holds more than
+  the ring, or holds a face that is neither the cone's nor the rim's, is
+  `RunsIntoMaterial` ("the blend runs off a face into the material", the pin's `TooLarge` with
+  `RunsIntoMaterial`).
+- Each cone face is a `MadeFace` of the crest's arc. Its definition is the chamfer of that arc on
+  the unthreaded bore: chord, supports the flat face and the crest's cylinder, rails the
+  chamfer's feet, `Size::Offsets([depth, d])`. Changes are re-mapped by `carry_on::own`.
+- One simplification: the pin's check of the rim loop's kind (outer or hole) against the arc's
+  side is not repeated. A convex arc's side fixes the loop's kind, so that check always agreed.
+- Not ported in this slice: `chamfer_end_by_cone`, the bolt end's cut (`Within::TheThreadsOwn`).
+  It is a separate entry SolidCraft calls for a bolt's end chamfer; it is follow-up work.
+- Ledger: no rows moved. `rim_cone` came after the pin, so the ledger has no rows for it.
+- Truth (tests/threaded_rim.rs): the pin's `threaded_rod` fixture and a tapped M12 bore. Each
+  chamfer's volume matches the plain part chamfered by the blend and then threaded, to 1e-9. The
+  material removed is at most the closed-form ring `pi d^2 (r +- d/3)`. Each result passes
+  `scx_check` (Import scope) and has the same cone-face count as the truth. A chamfer whose cone
+  reaches past the block's sides is refused, and an edge picked twice is refused.
+- sampled: none. retries: none. slow-downs: none (a topology-only read on every equal chamfer
+  before the blend; where it applies, a revolve, two Booleans and a volume instead of a refusal).
+  solidcore bugs: none. pin-shape: none.
 ### fillet-curv-cost port slice 1 as built (12-06, area-fillet-curv-cost-1-1): SD3, the scan's ball progress in `f64`
 
 - `scx_surface::Blend::progress` (the rolling-ball scan's check 2, `scx_blend::trace::ball_regular::judge`) for a ball
