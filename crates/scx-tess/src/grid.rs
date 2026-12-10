@@ -193,6 +193,10 @@ pub(crate) struct Grid {
     /// of the bends read at sample points, and each triangle held by its sag measured at its
     /// middle and its sides' middles ([`crate::sampled::sag`]).
     sampled: bool,
+    /// The longest a sampled grid's lattice side may be, in mm ([`crate::sampled::side_cap`],
+    /// the pin's one size per face); `None` for a proved grid and a flat net. A cap on the
+    /// lattice and the edges' steps only: no triangle is held to it.
+    cap: Option<f64>,
 }
 
 /// The NURBS net of `surface` over the box, and its gap from the surface: a NURBS surface is
@@ -1226,34 +1230,46 @@ fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Near> {
 /// and each of its edges read the same one.
 #[derive(Debug)]
 pub(crate) struct Grids {
-    grids: Vec<OnceCell<Option<Box<Grid>>>>,
+    faces: Vec<OnceCell<Option<Box<Grid>>>>,
     quality: Quality,
+    /// The longest side of a sampled grid's lattice in this body
+    /// ([`crate::sampled::longest`]); unread for proved grids.
+    most: f64,
 }
 
 impl Grids {
     /// Proved grids ([`Grid::of`]) for the faces of `body`.
     pub(crate) fn new(body: &Brep) -> Self {
-        Self::of_quality(body, Quality::Proved)
+        Self {
+            faces: vec![OnceCell::new(); body.face_slots()],
+            quality: Quality::Proved,
+            most: f64::INFINITY,
+        }
     }
 
     /// Grids for the faces of `body`: proved ([`Grid::of`]) or, for a display mesh only,
     /// sampled ([`Grid::sampled`]).
-    pub(crate) fn of_quality(body: &Brep, quality: Quality) -> Self {
+    pub(crate) fn of_quality(body: &Brep, spec: &TessSpec, quality: Quality) -> Self {
+        let most = match quality {
+            Quality::Proved => f64::INFINITY,
+            Quality::Sampled => crate::sampled::longest(crate::extent(body), spec.chord().mm()),
+        };
         Self {
-            grids: vec![OnceCell::new(); body.face_slots()],
+            faces: vec![OnceCell::new(); body.face_slots()],
             quality,
+            most,
         }
     }
 
     /// [`Grid::of`] `face`, of the body, under the one spec these are asked with ([`Grid::sampled`]
     /// for sampled grids).
     pub(crate) fn of(&self, face: Face<'_>, spec: &TessSpec) -> Option<&Grid> {
-        self.grids
+        self.faces
             .get(face.id().index())?
             .get_or_init(|| {
                 match self.quality {
                     Quality::Proved => Grid::of(face, spec),
-                    Quality::Sampled => Grid::sampled(face, spec),
+                    Quality::Sampled => Grid::sampled(face, spec, self.most),
                 }
                 .map(Box::new)
             })
@@ -1283,8 +1299,10 @@ impl Grid {
     /// read. One cell over the face's box, its bends the largest read at the pin's sample
     /// points ([`crate::sampled::bends`]), so the lattice is even at one side per face, as the
     /// pin's (`solidcore-tess` `mesher::size::face_size`); the creases as [`Grid::of`] finds
-    /// them on the net. `None` for a kind with no net or a box of no area.
-    pub(crate) fn sampled(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
+    /// them on the net. Its lattice side is capped by the pin's size for its bends
+    /// ([`crate::sampled::side_cap`], `most` the body's longest side), but for a flat net. `None`
+    /// for a kind with no net or a box of no area.
+    pub(crate) fn sampled(face: Face<'_>, spec: &TessSpec, most: f64) -> Option<Self> {
         let surface = face.surface();
         let net = match surface {
             Surface::Nurbs(n) => &**n,
@@ -1300,7 +1318,12 @@ impl Grid {
         // A C0 knot line whose hinge is small is no crease, as for a proved grid; its hinge
         // is in the sag measured.
         let (creases, _, _) = creases_of(net, lo, hi, Some(MERGE * chord));
-        let b = crate::sampled::bends(surface, lo, hi, scale);
+        let flat = crate::sampled::flat(surface);
+        let b = if flat {
+            crate::sampled::Bends::ZERO
+        } else {
+            crate::sampled::bends(surface, lo, hi, scale)
+        };
         let bend = Bend {
             m: b.m,
             turn: b.turn,
@@ -1331,6 +1354,7 @@ impl Grid {
             fine: vec![OnceCell::from(bend)],
             own: None,
             sampled: true,
+            cap: (!flat).then(|| crate::sampled::side_cap(&b, spec, most)),
         };
         let widths = [((hi.x - lo.x) * scale.0, (hi.y - lo.y) * scale.1)];
         let aspect = grid.aspect_of(&[bend], &[f64::INFINITY], &widths, 1);
@@ -1447,6 +1471,7 @@ impl Grid {
             fine: Vec::new(),
             own: None,
             sampled: false,
+            cap: None,
         };
         // The spans' own bounds, then each span cut so a cell is about `CELL` lattice sides
         // across at that bound, and each cell bounded on its own.
@@ -1853,6 +1878,9 @@ impl Grid {
         if let Some(e) = self.edge {
             s = s.min(SIDE * e / long);
         }
+        if let Some(h) = self.cap {
+            s = s.min(h / long);
+        }
         s
     }
 
@@ -1914,6 +1942,12 @@ impl Grid {
             .iter()
             .find(|t| t.1 <= fewest + 1.0)
             .map_or(1.0, |t| t.0)
+    }
+
+    /// Whether the grid's bounds are sampled ([`Grid::sampled`], a display mesh only): its
+    /// triangles' boundary sides are marked for [`crate::sampled::sag`] ([`Corners::rim`]).
+    pub(crate) const fn is_sampled(&self) -> bool {
+        self.sampled
     }
 
     /// [`Grid::side`] at `bend`, or the box's span where that is not finite.
@@ -3050,6 +3084,7 @@ mod tests {
             uv,
             at: uv.map(|q| surface.point(q)),
             pole: [false; 3],
+            rim: [false; 3],
         };
         let (mut asks, mut held) = (0, 0);
         for (k, w) in [1e-4, 1e-3, 4e-3, 2e-2, 0.1, 0.4].into_iter().enumerate() {
@@ -3190,6 +3225,7 @@ mod tests {
             fine: vec![OnceCell::new(), OnceCell::new()],
             own: None,
             sampled: false,
+            cap: None,
         };
         (surface, grid)
     }

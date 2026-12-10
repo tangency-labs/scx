@@ -14,7 +14,7 @@
     clippy::float_cmp
 )]
 
-use core::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, SQRT_2, TAU};
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -1686,5 +1686,170 @@ fn a_tilted_chain_along_a_smooth_path_carried_both_ways_by_an_arc_is_revolved() 
     ] {
         let (body, _) = swept_procedural(&arched, &tilted(facing_back), pieces);
         near(area_of(&body), want, 1e-9);
+    }
+}
+
+/// The area of the bent chain's walls (`(0, 0)`, `(0, 2)`, `(1.5, 2)` on [`xy`]) round
+/// [`quarter`] by `frame`, from the frame law written out here, not the kernel's: the arc's
+/// point `c + R(phi) (P0 - c)`, `R` the turn by `phi` about the arc's axis, and the profile
+/// point `q` placed by `law(phi, q)` about it; `|S_phi x S_v|` by central differences
+/// (`h = 1e-5`, error about `1e-10`), integrated by composite five-point Gauss-Legendre.
+fn framed_walls_area(law: impl Fn(f64, [f64; 3]) -> [f64; 3]) -> f64 {
+    let turn = |phi: f64, x: [f64; 3]| {
+        // about -X: (y, z) turned by -phi seen from +X
+        let (s, c) = fmath::sin_cos(phi);
+        [x[0], c * x[1] + s * x[2], -s * x[1] + c * x[2]]
+    };
+    let surface = |phi: f64, q: [f64; 3]| {
+        let p = turn(phi, [0.0, -5.0, 0.0]);
+        let w = law(phi, q);
+        [p[0] + w[0], 5.0 + p[1] + w[1], p[2] + w[2]]
+    };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let gl = [
+        (0.0, 0.568_888_888_888_888_9),
+        (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    ];
+    let h = 1e-5;
+    let mut total = 0.0;
+    for (a, b) in [([0.0, 0.0], [0.0, 2.0]), ([0.0, 2.0], [1.5, 2.0])] {
+        let at = |v: f64| [a[0] + (b[0] - a[0]) * v, a[1] + (b[1] - a[1]) * v, 0.0];
+        let (np, nv) = (64, 8);
+        for i in 0..np {
+            for j in 0..nv {
+                for &(x, wx) in &gl {
+                    for &(y, wy) in &gl {
+                        let dp = FRAC_PI_2 / f64::from(np);
+                        let phi = dp * (f64::from(i) + 0.5 + 0.5 * x);
+                        let v = (f64::from(j) + 0.5 + 0.5 * y) / f64::from(nv);
+                        let d = |f: &dyn Fn(f64) -> [f64; 3]| {
+                            let (p, m) = (f(h), f(-h));
+                            [0, 1, 2].map(|k| (p[k] - m[k]) / (2.0 * h))
+                        };
+                        let su = d(&|e| surface(phi + e, at(v)));
+                        let sv = d(&|e| surface(phi, at(v + e)));
+                        let n = cross(su, sv);
+                        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                        total += len * wx * wy * 0.25 * dp / f64::from(nv);
+                    }
+                }
+            }
+        }
+    }
+    total
+}
+
+/// A frame law: the profile point `q` placed at the arc angle `phi`.
+type Law = dyn Fn(f64, [f64; 3]) -> [f64; 3];
+
+/// PF2580 (framed-sweep-band-1): the bent chain round the quarter turn by a twist, an end
+/// scale or an upright direction off the arc's axis is swept on procedural path-sweep walls
+/// fitted within about `5e-6` of their definitions, the walls' recorded accuracies the same.
+/// Each face's accuracy on its net then reaches the allowance, which refused the pair at
+/// once (`SsiRefused`, `Procedural`). The bands along their crease read the definitions
+/// (scx-check `band` module doc, "Procedural definitions"), where the two walls' images are
+/// both the motion of the chain's corner and so are linked directly, and the Full check
+/// decides the pair, finding nothing. The areas match the frame law's, integrated here.
+#[test]
+fn a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions() {
+    use scx_make::Orientation;
+    let bent = chain(&[[0.0, 0.0], [0.0, 2.0], [1.5, 2.0]]);
+    let rot_z = |a: f64, q: [f64; 3]| {
+        let (s, c) = fmath::sin_cos(a);
+        [c * q[0] - s * q[1], s * q[0] + c * q[1], q[2]]
+    };
+    // the arc turns its minimising frame rigidly about its axis, as `turn` does the point
+    let turn = |phi: f64, x: [f64; 3]| {
+        let (s, c) = fmath::sin_cos(phi);
+        [x[0], c * x[1] + s * x[2], -s * x[1] + c * x[2]]
+    };
+    let upright = Vec3::new(1.0, 1.0, 0.0).normalized().unwrap();
+    let d = [FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0];
+    let cases: [(&str, Shape, Box<Law>); 3] = [
+        (
+            "twist",
+            Shape {
+                twist: 0.3,
+                ..Shape::PLAIN
+            },
+            Box::new(move |phi, q| turn(phi, rot_z(0.3 * phi / FRAC_PI_2, q))),
+        ),
+        (
+            "end scale",
+            Shape {
+                end_scale: 0.95,
+                ..Shape::PLAIN
+            },
+            Box::new(move |phi, q| {
+                let k = 1.0 - 0.05 * phi / FRAC_PI_2;
+                turn(phi, q.map(|x| k * x))
+            }),
+        ),
+        (
+            "upright",
+            Shape {
+                orientation: Orientation::Direction {
+                    along: upright,
+                    least_sine: 0.0,
+                },
+                ..Shape::PLAIN
+            },
+            // [t, r, t x r], `r` the unit part of `d` square to the tangent `t`, from the
+            // start's [Z, d, Z x d]
+            Box::new(move |phi, q| {
+                let t = turn(phi, [0.0, 0.0, 1.0]);
+                let td = t[0] * d[0] + t[1] * d[1] + t[2] * d[2];
+                let a = [0, 1, 2].map(|k| d[k] - t[k] * td);
+                let la = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+                let r = a.map(|x| x / la);
+                let b = [
+                    t[1] * r[2] - t[2] * r[1],
+                    t[2] * r[0] - t[0] * r[2],
+                    t[0] * r[1] - t[1] * r[0],
+                ];
+                // F0^T q with F0 = [Z, d, Z x d], Z x d = (-d.y, d.x, 0)
+                let (c0, c1, c2) = (q[2], q[0] * d[0] + q[1] * d[1], -q[0] * d[1] + q[1] * d[0]);
+                [0, 1, 2].map(|k| t[k] * c0 + r[k] * c1 + b[k] * c2)
+            }),
+        ),
+    ];
+    for (name, shape, law) in cases {
+        let made = sweep_open(
+            &bent,
+            &xy(),
+            &path(&[quarter()]),
+            &PathFrame::Shaped(shape),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        // two procedural walls whose accuracy on their nets, their own and twice the pad,
+        // reaches the allowance `1e-5`
+        let pads: Vec<f64> = made
+            .body
+            .faces()
+            .map(|f| match f.surface() {
+                scx_surface::Surface::Procedural(p) => p.bound(),
+                _ => panic!("{name}: a wall not procedural"),
+            })
+            .collect();
+        assert_eq!(pads.len(), 2, "{name}");
+        assert!(pads.iter().all(|&p| 3.0 * p >= 1e-5), "{name}: {pads:?}");
+        let found =
+            scx_check::check(&made.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{name}: {found:?}");
+        assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
+        assert_eq!(found.class, Class::Sheet, "{name}");
+        let truth = framed_walls_area(law);
+        let got = area_of(&made.body);
+        near(got, truth, 1e-6);
     }
 }
