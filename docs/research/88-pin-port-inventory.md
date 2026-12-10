@@ -74644,6 +74644,81 @@ and without agree, Full clean). Removed: none.
 sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
 the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
 
+## cliff-law-cost-1 slice 2 as built (12-06, AR-24, area-cliff-law-cost-1-2): a face pair tangent along an edge, stated and checked
+
+The split after slice 1 (cubic cliff law, crease take B - W, 212 ms instrumented): stage 4's SSI of
+each support plane against the round's net, 30 and 32 ms (a tangent contact along the rail), then
+`runs_along` proving the traced curve (one of 2581 control points, 36 ms) along W's rail edge; the
+rest is transverse pairs and stage 2. Instrumented, the two support pairs add nothing to stage 4's
+answer (no section, no point, no stretch): their trace only rediscovers the rail, which stage 2's
+edge-face test already spans. The blend knows the contact: the round is tangent to the support
+along its rim by construction.
+
+- **The Fact.** `Fact::TangentAlong { operand, edge, own, face }`: `edge` of `operand` lies on
+  `face` of the other operand, and `own` (a face of `operand` the edge bounds) is tangent to it
+  along the edge, meeting it nowhere else. General: any blend can state it for its rail on its
+  support; nothing crease-specific. `own` not bounded by the edge is a false fact.
+- **A claim, checked in the Boolean.** Stage 2 checks the edge on `face` as `EdgeOnFace` does
+  (`curve_on_surface`; a fact the roots find leaving is `FalseFact`). Stage 4 proves for the pair
+  (`own`, `face`) that the surfaces meet only along the net's rim (`tangent_along`), then skips
+  the pair without tracing. Disproved: `BooleanRefusal::FalseFact`. Surfaces with no proof here
+  (a support that is not a plane, a net of degree under 2 across or whose end span at the rim
+  is not a Bézier piece):
+  `BooleanUnsupported::TangentFact`. Neither falls back to tracing.
+- **The proof (plane, NURBS net).** `h = n . (x - p0)`; the net's direction across is clamped,
+  of degree `p >= 2`, its end span at the rim a Bézier piece (inner knot of multiplicity `>= p`,
+  as a blend's arc split at double knots is), so there the basis is Bernstein and rows 0 and 1
+  have no support past it (past it `W = 1`, no zero). The rim row and the next lie within `e` of the plane; every
+  other control point of the **whole net** (every span along the rim, so one sign over all of
+  them, not per span; never cut to the pair's box, which is stronger than clipping to the plane
+  face's trimmed extent: no branch anywhere on the net is hidden) has
+  `s h >= m > 0`. Then `s h >= -e + m W`, `W` the rational share of the rows off the plane,
+  and `W >= r P(X >= 2) >= r x^2` (`r` the least weight over the greatest, in the bound;
+  `X ~ Bin(p, x)`, its tail grows with `p` and is `x^2` at `p = 2`). So a common point has
+  `x <= ρ = sqrt(e / (m r))` (`x` across the end span), within `δ = ρ L max |S_across|` of the
+  rim (`L` the end span's length) (the partial enclosed
+  over the strip by the net face's range along). Proved when `δ` is at most a quarter of the
+  pair's coincidence (PF693's strip bar). All in `Ivl`.
+- **Caller.** `crease::take` states `TangentAlong` for each edge of W's round (a procedural net)
+  whose control points lie on one of the round's planar supports, with each face of the body on
+  that plane, through `boolean_given`.
+- **Readings** (the support pairs, net across: degree 2, knots `0 0 0 .5 .5 1 1 1`, a split arc):
+  cubic `e = 7.1e-15` (face 1) and `5.8e-15` (face 5), `m = 0.527`; quadratic `e = 7.1e-15`,
+  `7.95e-15`, `m = 0.412`; `ρ` about `1.2e-7` to `1.4e-7` of the end span, `δ` about 1e-6 mm,
+  under the bar (coincidence 1e-5 mm, a quarter 2.5e-6).
+- **Same result.** With and without the facts, the blend's body record (`scx_record::encode`),
+  its changes, made faces and fills hash the same, both cases. Instrumented before the change, the
+  two support pairs gave stage 4 no section, point or stretch: their trace only rediscovered the
+  rail.
+- **Cost**, op only (instructions:u, one pinned core, best of 3, N = 5 reps minus 0, release
+  with frame pointers, about 2% above plain release): cubic 5.408G -> 4.272G (pin 1.500G: 3.61x
+  -> 2.85x); quadratic 3.036G -> 2.237G (pin 1.518G: 2.00x -> 1.47x). Before slice 1: 8.548G and
+  3.128G.
+- Tests: scx-boolean `tangent_along::tests` (a net tangent along its rim, degrees 2 to 4, rows a
+  rounding off it, the other rim, a split arc's two spans, rational; the plane moved off by ten
+  times the bar's strip either way, through the net, a row on both sides: not; a plane pair, a
+  net pair, degree 1 across, a single interior knot: no proof); `tests/given.rs`
+  `a_tangent_fact_on_an_edge_off_the_face_is_refused` (an edge off the face, `own` not bounded by
+  the edge: `FalseFact`) and `a_tangent_fact_between_planes_is_unsupported`
+  (`BooleanUnsupported::TangentFact`). The law tests' cliff cases run with the facts stated. No
+  tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (one pass over
+  a net's control points per stated pair, in place of its trace). solidcore bugs: none.
+  pin-shape: none.
+
+### cliff-law-cost-1 slice 2 fix (12-06, area-cliff-law-cost-1-2): the fact only for a circle section
+
+CI on slice 2 failed `end_section::a_law_or_curvature_round_under_the_lip`: its "curvature r4"
+round (a G2 section, row PF1753) was refused `FalseFact` for the `TangentAlong` stated on its
+rail. A Gⁿ section meets its supports to a higher order, so the net's third row across lies on
+the plane too, and `tangent_along` (rows past the rim's two strictly off the plane) reads that
+as no tangent contact. `crease::tangent_facts` now states the fact only for a `Section::Circle`
+round, the first-order contact the check proves; a smooth, chord or conic section states none
+and its pairs are traced as on main. A stated fact no longer turns a built case into a refusal
+on any section scx's crease builds today. Cost unchanged on the cliff law cases (circle
+sections). The curvature case's check still reads a higher-order contact as `Not`, not
+`NoProof`; unreachable now that no such fact is stated. Tests: the failing test passes; none
+added or removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
 ## union-edge-cost-5 slice 2 as built (12-06, area-union-edge-cost-5-2): SD36, curves proved to run together refused up front by proved_places
 
 SD36, tier P late. No pin function is ported; no ledger row moves.
