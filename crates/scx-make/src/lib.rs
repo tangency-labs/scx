@@ -86,8 +86,8 @@ pub use cylinder::{CylinderFaces, cylinder};
 pub use editable::{Editable, EditableError, EditableUnsupported, editable_sheet};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
 pub use extrude::{
-    ExtrudeFaces, SheetWalls, Span, extrude, extrude_joined, extrude_sheet, extrude_sheet_joined,
-    ruled_net,
+    DrawnFaces, ExtrudeFaces, SheetWalls, Span, extrude, extrude_drawn, extrude_joined,
+    extrude_sheet, extrude_sheet_joined, ruled_net,
 };
 pub use face::{Bound, face};
 pub use face_nurbs::{nurbs_sheet, nurbs_sheet_on_plane};

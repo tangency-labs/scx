@@ -1190,7 +1190,7 @@ fn polish(p: &Atom, q: &Atom, at: Point2) -> Point2 {
 /// end, and the stretch between is within the resolution of both. Cut at the end too, the
 /// two atoms share that stretch as one piece, as a coincident one, rather than leave each
 /// a sliver whose midpoint tests on the other.
-fn lies_on(a: &Atom, e: Point2, zone: f64) -> bool {
+pub(crate) fn lies_on(a: &Atom, e: Point2, zone: f64) -> bool {
     match a.geo {
         Geo::Line => {
             let t = param(a, e);
