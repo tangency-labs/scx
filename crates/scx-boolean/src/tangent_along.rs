@@ -913,4 +913,67 @@ mod tests {
             Contact::Crossing
         )));
     }
+
+    /// The ring of degree 1 along (period 0.7) and degree 1 across: row 0 at z = -e (the
+    /// rim, a rounding below the plane z = 0), row 1 = row 0 + (0, -1, 1 + e); the end
+    /// column's row 1 moved by `gap` in -y (closed only to the stated scale).
+    fn ring_of_period_0_7(e: f64, gap: f64) -> NurbsSurface<3> {
+        use scx_nurbs_surface::ParamAxis;
+        let u = KnotVector::new(1, vec![0.0, 0.0, 0.175, 0.35, 0.525, 0.7, 0.7]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let cols = [(5.0, 0.0), (10.0, 0.0), (5.0, 10.0), (0.0, 0.0), (5.0, 0.0)];
+        let mut points = Vec::new();
+        for (i, &(x, y)) in cols.iter().enumerate() {
+            let g = if i == 4 { gap } else { 0.0 };
+            points.push([x, y, -e]);
+            points.push([x, y - 1.0 - g, 1.0]);
+        }
+        NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None)
+            .unwrap()
+            .with_stated_period(ParamAxis::U)
+            .unwrap()
+    }
+
+    /// PF2736 review (oc-review-1): a face box starting 1.8e-16 below copy 5's cut of a ring
+    /// closed only to its stated scale (where lo / 0.7 rounds to 5). With the end side of
+    /// the box dropped, the crossing was Proved with a bar the face's own common point at
+    /// u = lo passed by 4.8e-8 of it. Whatever comes back, a proof must hold that point.
+    #[test]
+    fn a_box_just_below_a_copys_cut_proves_no_strip_its_face_passes() {
+        use scx_nurbs::Approach;
+        let n = ring_of_period_0_7(1e-9, 1e-7);
+        let s = Surface::Nurbs(std::sync::Arc::new(n.clone()));
+        let lo = 3.499_999_999_999_999_6_f64;
+        assert!(lo < 3.5 && (lo / 0.7).floor() == 5.0);
+        let uv = Extent2d::from_bounds(lo, 0.0, 3.6, 1.0).unwrap();
+        // The face meets the plane at u = lo (read on the end side, as the evaluator reads
+        // it) where the ruled column crosses z = 0; its distance from the rim there.
+        let a = [Approach::Above, Approach::Above];
+        let at = |p: [f64; 2]| n.point(p, a).unwrap();
+        let (rim, top) = (at([lo, 0.0]), at([lo, 1.0]));
+        let hit = at([lo, -rim[2] / (top[2] - rim[2])]);
+        let dist = (0..3)
+            .map(|c| (hit[c] - rim[c]) * (hit[c] - rim[c]))
+            .sum::<f64>()
+            .sqrt();
+        // Bars a little above and below the true distance (a wide bar first gives the
+        // scale): no proof may come back with a bar the face passes.
+        let Tangent::Proved { delta } = meets_along(&plane(0.0), &s, &uv, 1.0, Contact::Crossing)
+        else {
+            panic!("no proof at a wide bar");
+        };
+        for reach in [
+            4.0 * delta * (1.0 + 1e-9),
+            4.0 * dist * (1.0 - 1e-9),
+            4.0 * dist,
+        ] {
+            let got = meets_along(&plane(0.0), &s, &uv, reach, Contact::Crossing);
+            assert!(
+                !(matches!(got, Tangent::Proved { .. }) && dist > 0.25 * reach),
+                "Proved {got:?} with bar {:e}, but the face meets the plane at u = {lo:?} \
+                 {dist:e} from the rim",
+                0.25 * reach
+            );
+        }
+    }
 }

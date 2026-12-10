@@ -77703,3 +77703,37 @@ every triangle corner's jet).
   reads a box across the cut today, so no result moves.
 - retries: none. slow-downs: see the cost lines in the slice report. sampled: none. solidcore bugs: none.
   pin-shape: none.
+
+## own-copy-2 slice 1 as built (12-06, PF2736 review fix): a range's copy is found where its floor misrounds
+
+- Found by oc-review-1 on own-copy-1 slice 1 (design sound, one defect). `ParamDomain::wrapped` (scx-num domain.rs)
+  took the copy of `lo` as `floor((lo - base) / P)`. The quotient rounds, so the floor is one copy too high when `lo`
+  lies just below a copy's cut: period 0.7, `lo` = 3.4999999999999996 is 1.8e-16 below 5 * 0.7, yet `lo / 0.7`
+  rounds to 5. `lo - 5P` is then negative, was clamped to `base`, and the end side was dropped:
+  `wrapped(lo, 3.6)` gave `[(0, 0.1000000000000001)]`, while `lo` is read at 0.6999999999999997. Through
+  `partials_over_copies`, over a ring closed only to its stated scale (end column moved 1e-7), 40 sampled order-1
+  partials fell outside the enclosure, and `tangent_along` proved a crossing with a bar the face's own common point
+  at `u = lo` passed by 4.8e-8 of it.
+- Fix: new `ParamDomain::turns(t)`, the copy `t` lies in: the floor, stepped back one where `t` moved by it (rounded
+  down) falls below `base`, on one where it reaches the end (the floor can round low when `t - base` rounds).
+  `wrapped` takes its first part's copy from it. `shift` now adds back the product's error (`k * P = kp + e1`): it
+  only stepped one rounding past it, and `e1` is many roundings of the result when `t` lies copies away (the sweep
+  test found `lo` = -28.00000000000001 shifted 41 periods of 0.7 put 1e-15 above its exact place); the result is
+  stepped out twice. The same floor sat in two more places, both moved to `turns`: `NurbsSurface::parts`
+  (eval_over.rs, which moves the range by its own copy count and zips it with `wrapped`'s parts, so a copy off would
+  have met no part) and `NurbsSurface::knot_lines` (surface.rs, which walked copies from the floor's and missed the
+  cut just above such an `lo`). Only what is accepted narrows: a box now holds the side its start is read on.
+- Tests: scx-num `domain::tests::wrapped_keeps_a_range_start_just_below_a_copys_cut` (the reviewer's case: two
+  parts, the end part holding `lo`), `...::wrapped_holds_both_ends_of_ranges_about_every_cut` (periods 0.7, 0.3 from
+  0.3 and from -0.2, 2 pi; ranges starting or ending within a few roundings of each of 240 cuts, three widths: both
+  ends held to two roundings; fails with either the old floor or the old `shift`). scx-nurbs-surface
+  `enclose::tests::copies_hold_the_partials_of_a_ring_closed_to_its_scale` (the reviewer's enclosure probe: exact,
+  gap 1e-7 and two rational rings, eight boxes; every sampled partial on both sides inside, where the misrounded box
+  missed 40), `...::a_range_just_below_a_copys_cut_lists_the_cut` (`knot_lines`). scx-boolean
+  `tangent_along::tests::a_box_just_below_a_copys_cut_proves_no_strip_its_face_passes` (the reviewer's
+  Proved-past-bar probe: no proof with a bar the face passes at `u = lo`). None removed. The reviewer's false-fact
+  probe (a true tangency read `Not`) is PF2753, a separate row, not taken here.
+- retries: none (the copy is chosen up front from the shifted end, not after a failure). slow-downs: `turns` adds
+  one `shift` (two_prod + two_sum) and two compares per call of `wrapped`, `parts` (periodic range off the domain
+  only) and `knot_lines` (two calls); not measured (a few flops each). sampled: none. solidcore bugs: none (the pin
+  has no `wrapped`). pin-shape: none.

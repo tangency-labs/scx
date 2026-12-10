@@ -1269,3 +1269,110 @@ fn basis_derivatives_hold_the_bernstein_values() {
         ))
     ));
 }
+
+/// A ring of degree 1 along u (period 0.7, which no binary fraction divides), degree 1
+/// across v; the cut sits in the middle of a straight side. Row 1 is row 0 plus (0, -1, 1);
+/// the end column's row 1 is moved by `gap` in y (closed only to the stated scale), and
+/// column 2 carries weight `w`.
+fn ring_of_period_0_7(gap: f64, w: f64) -> NurbsSurface<3> {
+    let u = KnotVector::new(1, vec![0.0, 0.0, 0.175, 0.35, 0.525, 0.7, 0.7]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let cols = [(5.0, 0.0), (10.0, 0.0), (5.0, 10.0), (0.0, 0.0), (5.0, 0.0)];
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for (i, &(x, y)) in cols.iter().enumerate() {
+        let g = if i == 4 { gap } else { 0.0 };
+        points.push([x, y, 0.0]);
+        points.push([x, y - 1.0 - g, 1.0]);
+        let wi = if i == 2 { w } else { 1.0 };
+        weights.extend([wi, wi]);
+    }
+    let wn = (w != 1.0).then(|| Net::new(5, 2, weights).unwrap());
+    NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), wn)
+        .unwrap()
+        .with_stated_period(ParamAxis::U)
+        .unwrap()
+}
+
+/// The order-1 partials at points of the box (both sides of each u) that the enclosure of
+/// `partials_over_copies` misses.
+fn copies_misses(s: &NurbsSurface<3>, uv: [Ivl; 2], n: u32) -> Vec<String> {
+    let enc = s.partials_over_copies::<1>(uv, About::Middle).unwrap();
+    let [u, v] = uv;
+    let mut us: Vec<f64> = (0..=n)
+        .map(|k| u.lo + (u.hi - u.lo) * f64::from(k) / f64::from(n))
+        .collect();
+    us.extend([u.lo, u.hi]);
+    let mut out = Vec::new();
+    for &uu in &us {
+        for k in 0..=4 {
+            let vv = v.lo + (v.hi - v.lo) * f64::from(k) / 4.0;
+            for side in [Approach::Below, Approach::Above] {
+                let j = s.jet::<1>([uu, vv], [side, Approach::Above]).unwrap();
+                for (a, b) in [(0, 0), (1, 0), (0, 1)] {
+                    let (x, e) = (j.get(a, b).unwrap(), enc.get(a, b).unwrap());
+                    for c in 0..3 {
+                        if !(e[c].lo <= x[c] && x[c] <= e[c].hi) {
+                            out.push(format!(
+                                "u {uu:?} v {vv} {side:?} ({a},{b})[{c}] {} not in {:?}",
+                                x[c], e[c]
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// PF2736 review (oc-review-1): over a ring closed only to its stated scale, the enclosure
+/// of a box on any copy, across the cut or a period wide holds the partials read at every
+/// point of it. The box starting at 3.4999999999999996 lies 1.8e-16 below copy 5's cut,
+/// where lo / 0.7 rounds to 5: before `ParamDomain::wrapped` stepped back a copy, the end
+/// side was dropped and the end column's cross partial (-1.0000001) fell outside.
+#[test]
+fn copies_hold_the_partials_of_a_ring_closed_to_its_scale() {
+    let lo = 3.499_999_999_999_999_6_f64;
+    assert!(lo < 3.5 && (lo / 0.7).floor() == 5.0);
+    let v = Ivl::new(0.0, 0.25);
+    for (name, s) in [
+        ("exact", ring_of_period_0_7(0.0, 1.0)),
+        ("gap 1e-7", ring_of_period_0_7(1e-7, 1.0)),
+        ("rational 1e-6", ring_of_period_0_7(1e-7, 1e-6)),
+        ("rational 1e6", ring_of_period_0_7(1e-7, 1e6)),
+    ] {
+        for (box_name, u) in [
+            ("straddle", Ivl::new(-0.2, 0.2)),
+            ("just under a period", Ivl::new(-0.35 + 1e-12, 0.35 - 1e-12)),
+            ("a period", Ivl::new(-0.35, 0.35)),
+            ("just over", Ivl::new(-0.35, 0.35 + 1e-12)),
+            ("twice", Ivl::new(-0.7, 0.7)),
+            ("next copy across cut", Ivl::new(1.3, 1.5)),
+            ("start just below copy 5's cut", Ivl::new(lo, 3.6)),
+            ("end just below copy 5's cut", Ivl::new(3.4, lo)),
+        ] {
+            let m = copies_misses(&s, [u, v], 64);
+            assert!(
+                m.is_empty(),
+                "{name} / {box_name}: {} misses, first {}",
+                m.len(),
+                m[0]
+            );
+        }
+    }
+}
+
+/// PF2736 review: a range starting 1.8e-16 below copy 5's cut (where lo / 0.7 rounds to 5)
+/// crosses that cut, and its knot lines list it; the quotient's own floor started the walk
+/// at copy 5 and missed it.
+#[test]
+fn a_range_just_below_a_copys_cut_lists_the_cut() {
+    let s = ring_of_period_0_7(1e-7, 1.0);
+    let lo = 3.499_999_999_999_999_6_f64;
+    let at: Vec<f64> = s.knot_lines(ParamAxis::U, lo, 3.6).map(|l| l.at).collect();
+    assert_eq!(at, vec![5.0 * 0.7], "{at:?}");
+    // From further below, as before.
+    let at: Vec<f64> = s.knot_lines(ParamAxis::U, 3.3, 3.6).map(|l| l.at).collect();
+    assert_eq!(at, vec![4.0 * 0.7 + 0.525, 5.0 * 0.7], "{at:?}");
+}

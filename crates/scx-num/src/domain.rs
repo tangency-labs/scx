@@ -203,6 +203,33 @@ impl ParamDomain {
         }
     }
 
+    /// The whole periods `t` lies from the base period: the `k` that puts `t - k·period` in
+    /// `[base, base + period]`, up to a rounding at either end (where the two ends are one
+    /// parameter). `None` for a direction that is not periodic, or `t` not finite.
+    ///
+    /// `floor((t - base) / period)` alone is one copy off where the quotient rounds across
+    /// a whole number (PF2736 review: period 0.7, `t` = 3.4999999999999996 lies 1.8e-16
+    /// below 5 * 0.7, yet `t / 0.7` rounds to 5); `t` moved by it, rounded down, says which
+    /// way, and one step takes it back.
+    #[must_use]
+    pub fn turns(&self, t: f64) -> Option<f64> {
+        let Self::Periodic { period, base } = *self else {
+            return None;
+        };
+        if !t.is_finite() {
+            return None;
+        }
+        let k = ((t - base) / period).floor();
+        let at = shift(t, k, period, f64::next_down);
+        Some(if at < base {
+            k - 1.0
+        } else if at >= base + period {
+            k + 1.0
+        } else {
+            k
+        })
+    }
+
     /// The range `[lo, hi]` of a periodic direction moved by whole periods into the one
     /// from its `base`: the whole period when the range spans one, else the range shifted,
     /// split in two where it runs over the period's end, each end rounded outward and kept
@@ -210,7 +237,8 @@ impl ParamDomain {
     /// the period, or one not finite.
     ///
     /// The parts hold every parameter of the range taken into the period, so an enclosure
-    /// of a periodic kind over them holds its values over the range.
+    /// of a periodic kind over them holds its values over the range. The first part is the
+    /// range moved by [`ParamDomain::turns`] of `lo` periods, the second by one more.
     #[must_use]
     pub fn wrapped(&self, lo: f64, hi: f64) -> Option<Vec<(f64, f64)>> {
         let Self::Periodic { period, base } = *self else {
@@ -223,7 +251,7 @@ impl ParamDomain {
         if hi - lo >= period {
             return Some(vec![(base, end)]);
         }
-        let k = ((lo - base) / period).floor();
+        let k = self.turns(lo)?;
         let (a, b) = (
             shift(lo, k, period, f64::next_down),
             shift(hi, k, period, f64::next_up),
@@ -289,10 +317,20 @@ impl ParamDomain {
 
 /// `x - k·period`, exact when the product and difference are (a range ending on a knot then
 /// stays on it, so its box takes no neighbouring span), else rounded outward by `out`.
+///
+/// The exact value is `s + e2 - e1` (`k·period = kp + e1`, `x - kp = s + e2`). The product's
+/// error `e1` is up to half a rounding of `k·period`, many of the result's when `x` lies
+/// copies away, so it is added back, not only stepped past (PF2736 review: lo = -28.00000000000001
+/// shifted 41 periods of 0.7 came out 1e-15 above its exact place). The two corrections and
+/// the sum round by under one rounding of the result together; `out` is taken twice.
 fn shift(x: f64, k: f64, period: f64, out: fn(f64) -> f64) -> f64 {
     let (kp, e1) = crate::eft::two_prod(k, period);
     let (s, e2) = crate::eft::two_sum(x, -kp);
-    if e1 == 0.0 && e2 == 0.0 { s } else { out(s) }
+    if e1 == 0.0 && e2 == 0.0 {
+        s
+    } else {
+        out(out(s + (e2 - e1)))
+    }
 }
 
 /// The parameter domain of a surface: one [`ParamDomain`] per direction.
@@ -343,6 +381,93 @@ mod tests {
         assert_eq!(two.len(), 2);
         assert!(two[0].0 <= 0.875 && two[0].1 == 1.0);
         assert!(two[1].0 == 0.0 && 0.125 <= two[1].1);
+    }
+
+    /// `x` taken into the period by whole periods, to a rounding or two: `x - base` split
+    /// into its rounded value and error (`two_sum`), the rounded value's remainder exact
+    /// (`rem_euclid` is `fmod`, then one rounded add when negative), the error added back.
+    fn home(d: ParamDomain, x: f64) -> f64 {
+        let ParamDomain::Periodic { period, base } = d else {
+            unreachable!()
+        };
+        let (q, e) = crate::eft::two_sum(x, -base);
+        let r = q.rem_euclid(period) + e;
+        let r = if r < 0.0 {
+            r + period
+        } else if r >= period {
+            r - period
+        } else {
+            r
+        };
+        base + r
+    }
+
+    /// Whether a part holds `x` to two roundings of it (what `home` may be off by; a copy
+    /// off, or a shift off by its product's error, is many more); a cut itself may be held
+    /// at either end of the period, the two ends being one parameter.
+    fn holds(d: ParamDomain, parts: &[(f64, f64)], x: f64) -> bool {
+        let ParamDomain::Periodic { period, base } = d else {
+            unreachable!()
+        };
+        let end = base + period;
+        let slack = 2.0 * (x.abs().next_up() - x.abs()).max(end.abs().next_up() - end.abs());
+        let on = |x: f64| parts.iter().any(|&(a, b)| a - slack <= x && x <= b + slack);
+        on(x) || (x - base <= slack && on(end)) || (end - x <= slack && on(base))
+    }
+
+    #[test]
+    fn wrapped_keeps_a_range_start_just_below_a_copys_cut() {
+        // PF2736 review: lo / 0.7 rounds to 5, but lo lies 1.8e-16 below 5 * 0.7, so it is
+        // read at the period's end. The old floor put it at -4e-16, clamped it to 0 and
+        // dropped the end side: wrapped(lo, 3.6) was [(0, 0.1)].
+        let d = ParamDomain::periodic(0.7, 0.0).unwrap();
+        let lo = 3.499_999_999_999_999_6_f64;
+        assert_eq!((lo / 0.7).floor(), 5.0);
+        let parts = d.wrapped(lo, 3.6).unwrap();
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(parts[0].0 <= home(d, lo) && parts[0].1 == 0.7, "{parts:?}");
+        assert!(parts[1].0 == 0.0 && home(d, 3.6) <= parts[1].1, "{parts:?}");
+        // The parts stay as narrow as the range, give or take a rounding.
+        assert!(parts[0].1 - parts[0].0 + parts[1].1 - parts[1].0 < 3.6 - lo + 1e-14);
+    }
+
+    #[test]
+    fn wrapped_holds_both_ends_of_ranges_about_every_cut() {
+        // Ranges starting and ending a few roundings either side of copies' cuts, for
+        // periods and bases that do not divide evenly: both ends' readings are held.
+        for (period, base) in [
+            (0.7, 0.0),
+            (0.3, 0.3),
+            (0.3, -0.2),
+            (crate::math::TWO_PI, 0.0),
+        ] {
+            let d = ParamDomain::periodic(period, base).unwrap();
+            for n in -40..200_i32 {
+                let cut = base + f64::from(n) * period;
+                let mut x = cut;
+                for _ in 0..3 {
+                    x = x.next_down();
+                }
+                for _ in 0..7 {
+                    for w in [1e-9, 0.1 * period, 0.9 * period] {
+                        for (lo, hi) in [(x, x + w), (x - w, x)] {
+                            let Some(parts) = d.wrapped(lo, hi) else {
+                                continue;
+                            };
+                            for e in [lo, hi] {
+                                assert!(
+                                    holds(d, &parts, home(d, e)),
+                                    "period {period} base {base}: wrapped({lo:?}, {hi:?}) = \
+                                     {parts:?} misses {e:?} (read at {:?})",
+                                    home(d, e)
+                                );
+                            }
+                        }
+                    }
+                    x = x.next_up();
+                }
+            }
+        }
     }
 
     #[test]
