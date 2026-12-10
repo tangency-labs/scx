@@ -127,8 +127,9 @@
 //!
 //! **A pole face past its band** (row `PF2643`, its adversarial review of 12-10). Where the
 //! band is narrower than the reach (a loft chamfer's last knot span, 0.0045 mm against a reach
-//! of 0.19 mm), the rest of the face cannot be proved past it. Where no run's rest is proved
-//! past in space (the band reading above, tried first over every run), [`pole_read`] reads
+//! of 0.19 mm), the rest of the face cannot be proved past it. Where some cell's rest is not
+//! proved past in space on any run (the band reading above, tried first for the whole face),
+//! [`pole_read`] reads, for every cell,
 //! the factor over a run `[0, λ1]` only and the face past the run, to its far end across, on
 //! the surface's own chart ([`rest_read`]): cells halved up to [`REST_HALVINGS`] times, each
 //! proved past `reach + gap` of `A'` in the plane, or read as a regular face is read
@@ -1391,22 +1392,44 @@ pub(super) fn local(
                 (sa, own[0], feet[0])
             };
             // With a seam the run's points are `M`'s moved by up to `gap`: a point read in one
-            // bin's directions from `A'` may lie in a neighbour's past the inner disc (whose
-            // radius is past `seam`), so each bin takes the hull over those within
-            // `asin(gap / seam)` (row `PF2643`).
+            // bin's directions from `A'` may lie in a neighbour's past the inner disc. The inner
+            // disc's radius about `V'` is past `seam`, so about `A'` past `seam - off`, `off`
+            // bounding `|A' - V'|`, and the direction from `A'` moves by at most
+            // `asin(gap / (seam - off - gap))`: each bin takes the hull over its neighbours
+            // within that angle (row `PF2643`; review of 12-10: measured from `A'`).
             let straddled;
             let read = if seam > 0.0 && read.gap > 0.0 {
+                let [ax, ay, az] = p.apex();
+                let off = (Point3::new(ax, ay, az) - v).length() * (1.0 + 4.0 * f64::EPSILON);
+                let room = (seam - off - read.gap) * (1.0 - 4.0 * f64::EPSILON);
+                let sine = if room > read.gap {
+                    (read.gap / room * (1.0 + 4.0 * f64::EPSILON)).min(1.0)
+                } else {
+                    1.0
+                };
                 straddled = PoleRead {
-                    bins: straddle(&read.bins, fmath::asin((read.gap / seam).min(1.0))),
+                    bins: straddle(&read.bins, fmath::asin(sine)),
                     ..read.clone()
                 };
                 &straddled
             } else {
                 read
             };
-            let Some(t) = pole_tangent(read, p, regular, [e1, e2, n], v, r, k == 0) else {
+            let Some(mut t) = pole_tangent(read, p, regular, [e1, e2, n], v, r, k == 0) else {
                 return Local::Tangent { vertex, at: v, r };
             };
+            // The pole face's gap moves the point compared along the plane, anywhere in the
+            // ball: the regular face's height there by its gradient bound over the ball times
+            // `gap` (row `PF2654`; review of 12-10: not `T`'s gradient).
+            let (gx, gy) = grads
+                .get(1 - k)
+                .copied()
+                .unwrap_or_else(|| (Ivl::from(0.0), Ivl::from(0.0)));
+            let g_ball = (gx.mag() * gx.mag() + gy.mag() * gy.mag()).sqrt();
+            t.d0 = (t.d0 + g_ball * read.gap) * (1.0 + 16.0 * f64::EPSILON);
+            if !t.d0.is_finite() {
+                return Local::Tangent { vertex, at: v, r };
+            }
             e = e.max(t.off);
             let Some(inner) = inner_for(e) else {
                 return Local::Tangent { vertex, at: v, r };
@@ -2028,6 +2051,23 @@ fn ratio_into(bins: &mut [Option<Ivl>], touched: &Dirs, ratio: Ivl) {
 /// corner open, where a cell is not read (no reading, `|P|` not kept from zero), its rest is
 /// not proved past, or `m~ . n` is not of one sign over every cell (review conditions 4, 5).
 fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> Option<PoleRead> {
+    // One pass for the whole face (review of 12-10): every cell by the band reading, else
+    // every cell on the face's own chart, so a face never mixes `M`-only strips with a seam.
+    pole_read_by(s, p, own, reach, false).or_else(|| pole_read_by(s, p, own, reach, true))
+}
+
+/// [`pole_read`] by one route for every cell: the band reading (`chart` false: the face past
+/// each run proved past `reach + gap` of `A` in space) or the chart route (`chart` true: the
+/// face past each run read on its own chart, [`rest_read`], with the run's plane reach in
+/// `delta` for every cell).
+#[allow(clippy::too_many_lines)]
+fn pole_read_by(
+    s: &Surface,
+    p: &PoleFactor,
+    own: Option<Extent2d>,
+    reach: f64,
+    chart: bool,
+) -> Option<PoleRead> {
     // perf: on setback3 (two pole corners, each read twice: sizing, then the ball) this adds
     // about 562M instructions to the Full check, against a pin build and check of 0.13 s in
     // all (SD255; 88, "split-gaps-6 slice 1"); the cells and runs are read afresh each time.
@@ -2105,12 +2145,12 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
         // to its far end across, read on its own chart or proved past `reach + gap` of `A'` in
         // the plane ([`rest_read`], row `PF2643`). With no face past the run (one span across,
         // `λ1 = 1`) the far side itself is proved past so.
-        // Two passes over the runs: first the band reading of rows `PF2382`/`PF2624` as it was
-        // (the face past the run proved past `reach + gap` of `A` in space, so no point past
-        // the run is in the ball and none is read), then the face past the run read on its
-        // own chart ([`rest_read`]).
+        // By this call's route: the band reading of rows `PF2382`/`PF2624` (the face past the
+        // run proved past `reach + gap` of `A` in space, so no point past the run is in the
+        // ball and none is read), or the face past the run read on its own chart
+        // ([`rest_read`]).
         let mut found = None;
-        'runs: for chart in [false, true] {
+        {
             for lam1 in POLE_RUNS {
                 let (uv, side) = box_of(along, run_of(lam1));
                 let Some(read) = p.plane_reading_over(uv, side) else {
@@ -2142,21 +2182,19 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
                 let Some(rest) = rest else {
                     continue;
                 };
-                // the run's plane distance: `λ |P|` at most, and the face within `gap` of `M`.
-                // Only where some of the face past the run is read (within the reach): where
-                // every rest cell is past, every point of the face within the reach is read on
-                // `M`, there is no seam inside the reach, and the band's own gap treatment
-                // holds (0).
-                let delta = if rest.is_empty() {
-                    0.0
-                } else {
+                // the run's plane distance: `λ |P|` at most, and the face within `gap` of `M`;
+                // on the chart route for every cell, an empty rest included (review of
+                // 12-10); 0 on the band route, whose rest is all past in space
+                let delta = if chart {
                     let lam = p.lambda(run_of(lam1)).mag();
                     let [px, py] = read.along;
                     let pm = (px.mag() * px.mag() + py.mag() * py.mag()).sqrt();
                     lam * pm * (1.0 + 8.0 * f64::EPSILON) + gap * (1.0 + 16.0 * f64::EPSILON)
+                } else {
+                    0.0
                 };
                 found = Some((uv, side, read, rest, delta));
-                break 'runs;
+                break;
             }
         }
         // The cell's `m~` along `n`, of one sign. A cell not read (no run holds its part of the
@@ -2431,13 +2469,7 @@ fn pole_tangent(
     let hr = (h0.mag() * h0.mag() + 2.0 * h1.mag() * h1.mag() + h2.mag() * h2.mag()).sqrt();
     let scale = v.x.abs().max(v.y.abs()).max(v.z.abs()).max(1.0);
     let eps = 1024.0 * f64::EPSILON;
-    // the pole face's gap moves the point compared along the plane too: the regular face's
-    // height there by `gt gap` at most (row `PF2654`)
-    let d0 = ((t - apex).dot(n).abs()
-        + gt * delta
-        + 0.5 * hr * delta * delta
-        + read.gap
-        + gt * read.gap)
+    let d0 = ((t - apex).dot(n).abs() + gt * delta + 0.5 * hr * delta * delta + read.gap)
         * (1.0 + eps)
         + eps * scale;
     let g = (gt + hr * delta + read.lean) * (1.0 + eps) + 4.0 * f64::EPSILON;
