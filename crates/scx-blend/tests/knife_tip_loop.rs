@@ -248,25 +248,93 @@ fn a_loop_through_two_knife_tips_at_8_is_refused_with_no_section_at_the_tip() {
     assert!((opened_volume(8.0) - 22902.959113978177).abs() < 1e-6);
 }
 
-/// Row `PF2590` (c): SolidCraft's body has the sphere's seam at -X (its revolve), so the
-/// loop's vertex is at the other knife tip; the round must not depend on that. Each seam
-/// placement, at r 2, 3.7 and 6, rounds to the opening's volume. WIP: at 6 with the seam at
-/// -X, edge 9's own march stalls where its planes fold near t = 53.06 (the middle probe of
-/// `planes_may_fold` misses the fold); the fold decider over the whole edge is owed.
-#[test]
-#[ignore = "PF2590 WIP: planes_may_fold needs a proved decider over the whole edge"]
-fn the_round_does_not_depend_on_the_sphere_s_seam() {
-    for x in [1.0, -1.0] {
-        let f = Frame::new(
-            Point3::ORIGIN,
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(x, 0.0, 0.0),
-        )
-        .unwrap();
-        let body = cut_with_sphere(&f);
-        for r in [2.0, 3.7, 6.0] {
-            let (v, truth) = (rounded(&body, r), opened_volume(r));
-            assert!((v - truth).abs() < 1e-6, "seam x {x} r {r}: {v} != {truth}");
+/// The loop rounded at radius `r`, the body checked clean: its volume, and how far that may
+/// stand from the opening's by the round's own stated accuracy: each round face is traced
+/// within the document's approximation tolerance of the rolling ball's surface, so its
+/// volume within that times the round faces' area, plus the volume's own error estimate.
+fn rounded_with_bar(body: &Brep, r: f64) -> (f64, f64) {
+    let asks = [BlendAsk {
+        edges: loop_edges(body),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend_with(body, &asks, &BlendOptions::default(), &mut cx)
+        .unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+    let out = &done.done.body;
+    let found = scx_check::check(out, &mut cx, scx_check::Scope::Import).unwrap();
+    assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+    let acc = RelAccuracy::new(1e-9).unwrap();
+    let v = volume(
+        out,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    // the round's faces: those on neither the sphere nor the cylinder
+    let mut round = 0.0;
+    for f in out.faces() {
+        let Some(bx) = f.uv_extent() else { continue };
+        let p = f.surface().point(bx.mid());
+        let on_sphere = ((p - Point3::ORIGIN).length() - 25.0).abs() < 1e-6;
+        let on_bar = (fmath::hypot(p.x, p.z - 10.1) - 15.0).abs() < 1e-6;
+        if !(on_sphere || on_bar) {
+            let a = scx_mass::face_area(
+                f,
+                acc,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let a = a.unwrap();
+            round += a.value + a.error;
         }
     }
+    (v.value, doc.resolution().approx().mm() * round + v.error)
+}
+
+/// The loop rounded at `r` with the sphere's seam at `x` times +X: within the round's stated
+/// accuracy ([`rounded_with_bar`]) of the opening's volume.
+fn rounds_to_the_opening(x: f64, r: f64) {
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(x, 0.0, 0.0),
+    )
+    .unwrap();
+    let body = cut_with_sphere(&f);
+    let ((v, bar), truth) = (rounded_with_bar(&body, r), opened_volume(r));
+    assert!(
+        (v - truth).abs() <= bar,
+        "seam x {x} r {r}: {v} != {truth} within {bar}"
+    );
+}
+
+/// Row `PF2590` (c): SolidCraft's body has the sphere's seam at -X (its revolve), so the
+/// loop's vertex is at the other knife tip; the round must not depend on that. Each seam
+/// placement at r 2 and 3.7, and the seam at +X at 6, rounds to the opening's volume within
+/// the round's stated accuracy ([`rounded_with_bar`]). At 3.7 the two builds stand -5.45e-5
+/// and +2.44e-4 from the opening's 34486.367224 (its quadrature converged to 1e-10 at 24x64,
+/// 32x128 and 48x256 nodes): the round faces lie up to 4.5e-6 from the true rolling ball,
+/// within the 5e-6 traced to, and their deviation integrated over their area is exactly the
+/// volume's gap.
+#[test]
+fn the_round_does_not_depend_on_the_sphere_s_seam() {
+    for (x, r) in [(1.0, 2.0), (-1.0, 2.0), (1.0, 3.7), (-1.0, 3.7), (1.0, 6.0)] {
+        rounds_to_the_opening(x, r);
+    }
+}
+
+/// Row `PF2590` (c): the seam at -X at r 6 stalls: edge 9's normal plane turns tangent to the
+/// centres' path at t 53.1 (the stations' branch ends there; `κ (x - c) · N` stays under 0.3
+/// on it). The piecewise proof does not prove that run (its box fails there), and the
+/// decision left to row PF1724's probes keeps the edge's march, which stalls.
+#[test]
+#[ignore = "PF2590 (c): the seam at -X at r 6 still stalls on the edge's march"]
+fn the_round_with_the_seam_at_minus_x_at_6_does_not_stall() {
+    rounds_to_the_opening(-1.0, 6.0);
 }

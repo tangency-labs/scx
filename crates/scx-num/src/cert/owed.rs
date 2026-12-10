@@ -109,4 +109,5 @@ owed_kinds! {
     SingularPiece = 180, "singular_piece", "none";
     UnreadSpan = 181, "unread_span", "none";
     SampledDisplayMesh = 183, "sampled_display_mesh", "solidcore_tess::mesher::sag::refine";
+    FoldUnproved = 185, "fold_unproved", "none";
 }
