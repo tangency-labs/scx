@@ -74243,3 +74243,23 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
 - sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
+## cross-proof-3 slice 1 as built (12-06, area-cross-proof-3-1): PF2597 slice 3 item 1, the blend names the faces it only trims
+
+Beyond-pin work (research 101 slice 3, item 1); no ledger row moves. `scx_blend::blend_proved`
+(new, `proof.rs`) returns `blend_with`'s result with a `CrossProof::by_origin`: each result
+face whose record is its given face's own, or which is that face with only its rounded
+edges' strips cut off along rails (same surface and loop count; every edge a piece of an old
+one or a rail shared with a rolled round of a removed edge; no owed record), is `Inherited`.
+Decided after the build, no route trusted. Item 2 (Met for traced end-face ribs) not built.
+
+Cost (research 101 has the table): check on the ten fillet cases 78.176 G -> 78.166 G; op
++21-50 k instructions a call (+0.15% on cov, the smallest; under 0.1% elsewhere), paid only by
+`blend_proved` callers.
+
+Tests (scx-blend `cross_proof`): `faces_a_blend_only_trims_are_named_and_faces_it_grows_are_not`
+(block, L concave, two full roll-overs: face areas as the oracle, a named face never grows),
+`the_check_takes_a_blend_s_proof_without_changing_a_verdict` (census adds up, Feature with
+and without agree, Full clean). Removed: none.
+
+sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
+the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
