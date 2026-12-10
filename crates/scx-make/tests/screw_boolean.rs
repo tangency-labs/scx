@@ -15,7 +15,7 @@
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use scx_bodyq::{PointClass, classify_point, pick};
+use scx_bodyq::{PointClass, classify_point, pick, tight_body_box, tight_box_charged};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind, UseGeom};
@@ -809,6 +809,11 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
     );
     let want = 20.0 * PI;
     assert!((volume(&cut) - want).abs() <= 1e-6 * want);
+    // SolidCraft's `perf_screwed_disc_groove`: the cut's tight box ran past 7 minutes (PF1689).
+    // The groove lies inside the sector, so the box is the sector's: `8 cos(pi / 3) <= x <=
+    // 12`, `0 <= y <= 12 sin(pi / 3)`, `-1 <= z <= 1`.
+    let s = 12.0 * fmath::sin(PI / 3.0);
+    assert_boxed_in_bounded_work("cut", &cut, [4.0, 0.0, -1.0, 12.0, s, 1.0]);
     for wall in [0.5, -0.5] {
         let circle = Segment::circle(Point2::new(10.0, 0.0), 1.0, Sense::Forward);
         let disc = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
@@ -1301,3 +1306,126 @@ fn threads_on_one_helix_a_half_turn_apart_combine() {
 fn threads_on_one_helix_a_quarter_turn_apart_combine() {
     threads_a_phase_apart_combine(0.5 * PI, 1e-5);
 }
+
+/// The work a body's tight box may take: the sum of its faces' own boxes, each searched
+/// whole, bounds the body pass, which reads each face once and passes over what the box so
+/// far holds. SolidCraft measures every body it makes (`Body::exact_bounds`), so a box that
+/// runs on is a hang there (PF1689).
+fn assert_boxed_in_bounded_work(what: &str, body: &Brep, truth: [f64; 6]) {
+    let doc = Document::default();
+    let (stop, mut budget) = (Stop::new(), Budget::new(1 << 40));
+    for f in body.faces() {
+        tight_box_charged(
+            body,
+            Entity::Face(f.id()),
+            &mut Scratch::new(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{what}: face {:?}: {e:?}", f.id()));
+    }
+    let faces = budget.used();
+    let settings = Settings::new().with_budget(faces);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = tight_body_box(body, &mut cx)
+        .unwrap_or_else(|e| panic!("{what}: in the faces' work {faces}: {e:?}"));
+    let zone = doc.resolution().zone().mm();
+    let (l, h) = (got.min(), got.max());
+    let sides = [l.x, l.y, l.z, h.x, h.y, h.z];
+    for i in 0..6 {
+        // The box holds the body and is past it by at most twice the zone.
+        let past = if i < 3 {
+            truth[i] - sides[i]
+        } else {
+            sides[i] - truth[i]
+        };
+        assert!(
+            (0.0..=2.0 * zone).contains(&(past + 1e-12)),
+            "{what}: side {i}: {sides:?} vs {truth:?}"
+        );
+    }
+}
+
+/// SolidCraft's M10 thread (`perf_thread_m10_union`): the ISO ridge, a trapezoid from radius
+/// `r0` to 5 with a flat of `P / 8` at its crest, screwed six turns at pitch 1.5 about z,
+/// united with its core, a cylinder of radius `rc` over `0 <= z <= 12`. The union, its mass
+/// and its tight box took milliseconds, seconds and over 7 minutes (PF1689); each is now
+/// bounded, with the closed forms: the ridge outside the core by Pappus (a screw of a
+/// meridian section sweeps `2 pi turns int r dA`, the section clipped at `rc`), the core
+/// `pi rc^2 12`, the box `|x|, |y| <= 5` (the crest) by `0 <= z <= 12` (the core).
+#[test]
+fn an_m10_thread_ridge_on_its_core_unites_measures_and_boxes_in_bounded_work() {
+    let doc = Document::default();
+    let (pitch, turns, r0, z0, rc) = (
+        1.5,
+        6.0,
+        4.038_101_183_952_088_f64,
+        0.850_897_459_621_555_9_f64,
+        4.188_101_183_952_088_f64,
+    );
+    let (crest_lo, crest_hi) = (1.406_25, 1.593_75);
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [
+        p(r0, z0),
+        p(5.0, crest_lo),
+        p(5.0, crest_hi),
+        p(r0, 3.0 - z0),
+    ];
+    let sides = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
+    let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let xz = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let axis = ScrewAxis {
+        origin: Point3::ORIGIN,
+        direction: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let motion = Screw {
+        pitch,
+        turns,
+        law: vec![],
+    };
+    let ridge = screw(&region, &xz, axis, &motion, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let core = cylinder(
+        &up,
+        Length::from_mm(rc),
+        Length::from_mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let union = run(&core, &ridge, BooleanOp::Union);
+    // The section outside the core: the flanks cut at `rc`, symmetric about z = 1.5.
+    let za = z0 + (rc - r0) / (5.0 - r0) * (crest_lo - z0);
+    let clipped = [(rc, za), (5.0, crest_lo), (5.0, crest_hi), (rc, 3.0 - za)];
+    let moment: f64 = (0..4)
+        .map(|i| {
+            let ((x0, y0), (x1, y1)) = (clipped[i], clipped[(i + 1) % 4]);
+            (x0 + x1) * (x0 * y1 - x1 * y0) / 6.0
+        })
+        .sum();
+    let want = PI * rc * rc * 12.0 + 2.0 * PI * turns * moment.abs();
+    let spec = scx_mass::MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let mut budget = Budget::new(MASS_WORK);
+    let m = scx_mass::mass(
+        &union,
+        &spec,
+        &mut Scratch::new(),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("mass: {e:?}"));
+    assert!(
+        (m.volume - want).abs() <= m.error.volume.max(1e-9 * want),
+        "{} +- {} vs {want}",
+        m.volume,
+        m.error.volume
+    );
+    assert_boxed_in_bounded_work("union", &union, [-5.0, -5.0, 0.0, 5.0, 5.0, 12.0]);
+}
+
+/// The work the M10 union's mass may take at 1e-9: about 2.4 times the 437,333 it took on
+/// 12-10 (SolidCraft's call allows `1 << 32`).
+const MASS_WORK: u64 = 1 << 20;

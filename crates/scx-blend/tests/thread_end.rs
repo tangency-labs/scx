@@ -230,12 +230,16 @@ fn chamfer_end(b: &Brep, e: &ThreadEnd) -> Result<EndChamfered, RimConeError> {
     chamfer_end_by_cone(b, e, &mut PlainCx::new().cx(&doc()))
 }
 
-/// The body passes the full check: no finding.
+/// The body passes the full check: no finding and no pair undecided (row `PF2616`).
 fn whole(b: &Brep, what: &str) {
     let doc = doc();
-    let found =
-        scx_check::check(b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Import).unwrap();
-    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    let found = scx_check::check(b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "{what}: {:?} undecided {:?}",
+        found.list,
+        found.undecided
+    );
 }
 
 /// The cone faces of `b`.

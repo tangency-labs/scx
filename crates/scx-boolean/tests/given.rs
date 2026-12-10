@@ -388,3 +388,51 @@ fn incidences_are_sorted_and_each_once() {
     .collect();
     assert_eq!(f.facts(), &[on(B, e[0], fa.top), on(B, e[1], fa.top)]);
 }
+
+fn tangent(operand: Operand, edge: EdgeId, own: FaceId, face: FaceId) -> Fact {
+    Fact::TangentAlong {
+        operand,
+        edge,
+        own,
+        face,
+    }
+}
+
+/// A stated tangent contact whose edge does not lie on the face (a rail not on its support)
+/// is refused as false by stage 2's test of the edge, never traced.
+#[test]
+fn a_tangent_fact_on_an_edge_off_the_face_is_refused() {
+    let (a, fa, b, fb) = stacked();
+    let side = edges(&b, fb.sides[0])
+        .into_iter()
+        .find(|e| !edges(&b, fb.bottom).contains(e) && !edges(&b, fb.top).contains(e))
+        .unwrap();
+    let top = edges(&b, fb.top)[0];
+    for lie in [
+        tangent(B, side, fb.sides[0], fa.top),
+        tangent(B, top, fb.top, fa.top),
+        // `own` not bounded by the edge.
+        tangent(B, edges(&b, fb.bottom)[0], fb.top, fa.top),
+    ] {
+        let facts: Incidences = [lie].into_iter().collect();
+        assert_eq!(refused(&given(&a, &b, BooleanOp::Union, &facts)), lie);
+    }
+}
+
+/// A tangent contact between two planes has no proof in stage 4 (it asks a plane and a
+/// NURBS net): refused as unsupported, typed, never traced in its place.
+#[test]
+fn a_tangent_fact_between_planes_is_unsupported() {
+    let (a, fa, b, fb) = stacked();
+    let e = edges(&b, fb.bottom)[0];
+    let fact = tangent(B, e, fb.bottom, fa.top);
+    let facts: Incidences = [fact].into_iter().collect();
+    match given(&a, &b, BooleanOp::Union, &facts) {
+        Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::TangentFact {
+            fact: f,
+        })) => {
+            assert_eq!(f, fact);
+        }
+        other => panic!("not refused as unsupported: {other:?}"),
+    }
+}
