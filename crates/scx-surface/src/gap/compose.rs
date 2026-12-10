@@ -13,6 +13,14 @@
 //! - `B_i^m(s(t))` as `C(m, i) s^i (1 - s)^(m-i)` by Bernstein products, and `S(p(t))` as
 //!   `sum_i B_i^m(s) sum_j Q_ij B_j^n(r)` (Farin, *Curves and Surfaces for CAGD*, §5).
 //!
+//! **A plane's chart** (row SD237). A pcurve that is a 3-D line or NURBS curve through a
+//! plane's chart at the curve's own parameter (a fill's edges, whose parameters are its
+//! plane's coordinates, `scx_repair::patch_loop`) is the affine image of the curve, so its
+//! piece is the curve's homogeneous Bernstein coefficients mapped ([`chart_piece`]),
+//! rational where the curve is. A weighted `s = x / W` gives
+//! `W^m B_i^m(s) = C(m, i) x^i (W - x)^(m-i)`, one factor `W^(m+n)` for every term of
+//! `S(p(t))`'s homogeneous form, which its ratio cancels; the degree is the polynomial one's.
+//!
 //! **Several cells.** Where the pcurve's control hull meets more than one cell, each has its
 //! own polynomial over the whole piece ([`Node`]). At every `t` the surface is the polynomial
 //! of a cell `p(t)` lies in, so the largest of the cells' bounds holds. A periodic direction
@@ -46,7 +54,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use scx_curve::{Curve, Curve2};
+use scx_curve::{ChartKind, Curve, Curve2, OnChart, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::interval::{Ivl, round_down, round_up};
@@ -251,31 +259,143 @@ fn span_piece<const K: usize>(
     piece(knots.get(first..=s + p + 1)?, p, p, &pts, ab)
 }
 
-/// The pcurve's piece over `[a, b]` as Bernstein forms of `u` and `v`; `None` for a
-/// rational pcurve, one crossing a knot, or a kind other than a line or a NURBS curve.
-fn pcurve_piece(pcurve: &Curve2, (a, b): (f64, f64)) -> Option<[Poly; 2]> {
+/// A pcurve's piece over a part of its parameter as Bernstein forms over `[0, 1]`: `u` and
+/// `v`, and where it is rational its weight `w`, `u` and `v` then weighted (the pcurve is
+/// `(u / w, v / w)`).
+struct UvPiece {
+    u: Poly,
+    v: Poly,
+    w: Option<Poly>,
+}
+
+/// The pcurve's piece over `[a, b]`; `None` for a rational NURBS pcurve, one crossing a
+/// knot, or a kind other than a line, a NURBS curve or a plane's chart of a line or a NURBS
+/// curve ([`chart_piece`]).
+fn pcurve_piece(pcurve: &Curve2, (a, b): (f64, f64)) -> Option<UvPiece> {
     let ab = (Ivl::from(a), Ivl::from(b));
     match pcurve {
         Curve2::Line(_) => {
             let ends = [ab.0, ab.1].map(|t| pcurve.point_over(t));
-            Some([
-                ends.iter().map(|p| p.x).collect(),
-                ends.iter().map(|p| p.y).collect(),
-            ])
+            Some(UvPiece {
+                u: ends.iter().map(|p| p.x).collect(),
+                v: ends.iter().map(|p| p.y).collect(),
+                w: None,
+            })
         }
         Curve2::Nurbs(n) if n.weights().is_none() => {
             let (p, knots) = (n.degree(), n.knots());
             let s = one_span(knots, p, a, b)?;
             let bern = span_piece(knots, p, s, |i| n.points().get(i).copied(), ab)?;
-            Some([column(&bern, 0)?, column(&bern, 1)?])
+            Some(UvPiece {
+                u: column(&bern, 0)?,
+                v: column(&bern, 1)?,
+                w: None,
+            })
         }
+        Curve2::OnChart(o) => chart_piece(o, ab),
         _ => None,
     }
 }
 
-/// `B_i^m(x(t))` for `i` in `0..=m`, from `x`'s Bernstein coefficients.
-fn basis_of(x: &[Ivl], m: usize) -> Option<Vec<Scaled>> {
-    let rest: Vec<Ivl> = x.iter().map(|&c| one() - c).collect();
+/// The 3-D curve of a pcurve through a plane's chart at the curve's own parameter, where it
+/// is a line or a NURBS curve; `None` for any other chart or curve, or a pcurve moved by a
+/// [`ParamShift`].
+pub(super) fn on_plane(o: &OnChart) -> Option<&Curve> {
+    let plane = matches!(o.chart().kind(), ChartKind::Plane) && o.shift() == ParamShift::NONE;
+    let kind = matches!(o.curve(), Curve::Line(_) | Curve::Nurbs(_));
+    (plane && kind).then_some(o.curve())
+}
+
+/// [`on_plane`]'s pcurve over `ab`, inside one span of its curve. A plane's chart inverse
+/// is affine, `(u, v) = ((C - O).x, (C - O).y)` with the frame's origin and axes (the
+/// chart's own formula, row SD237), and an affine map takes the homogeneous Bernstein
+/// coefficients `(P, W)` of a curve to the pcurve's, `((P - O W).x, (P - O W).y, W)`: the
+/// pcurve is rational exactly where the curve is, with the curve's weights. In interval
+/// arithmetic (every rounding of the map enclosed); exact, with no remainder term.
+fn chart_piece(o: &OnChart, ab: (Ivl, Ivl)) -> Option<UvPiece> {
+    let (points, w): (Vec<[Ivl; 3]>, Option<Poly>) = match on_plane(o)? {
+        Curve::Line(l) => (
+            [ab.0, ab.1]
+                .map(|t| l.point_over(t))
+                .map(|p| [p.x, p.y, p.z])
+                .to_vec(),
+            None,
+        ),
+        Curve::Nurbs(n) => {
+            let (p, knots) = (n.degree(), n.knots());
+            let s = one_span(knots, p, ab.0.lo, ab.1.hi)?;
+            match (n.weighted_points(), n.weights()) {
+                (Some(h), Some(ws)) => {
+                    let at = |i: usize| {
+                        let &[x, y, z] = h.get(i)?;
+                        Some([x, y, z, *ws.get(i)?])
+                    };
+                    let c = span_piece(knots, p, s, at, ab)?;
+                    (
+                        c.iter().map(|&[x, y, z, _]| [x, y, z]).collect(),
+                        Some(c.iter().map(|&[.., w]| w).collect()),
+                    )
+                }
+                _ => (
+                    span_piece(knots, p, s, |i| n.points().get(i).copied(), ab)?,
+                    None,
+                ),
+            }
+        }
+        _ => return None,
+    };
+    let f = o.chart().frame();
+    let origin = f.origin();
+    let [ox, oy, oz] = [origin.x, origin.y, origin.z].map(Ivl::from);
+    let along = |axis: scx_num::vector3d::Vec3| -> Option<Poly> {
+        let [ax, ay, az] = [axis.x, axis.y, axis.z].map(Ivl::from);
+        points
+            .iter()
+            .enumerate()
+            .map(|(k, &[x, y, z])| {
+                let wk = match &w {
+                    Some(w) => *w.get(k)?,
+                    None => one(),
+                };
+                Some((x - ox * wk) * ax + (y - oy * wk) * ay + (z - oz * wk) * az)
+            })
+            .collect()
+    };
+    Some(UvPiece {
+        u: along(f.x().as_vec())?,
+        v: along(f.y().as_vec())?,
+        w,
+    })
+}
+
+/// The hull of a piece's values over `[0, 1]`: of its coefficients, or of their ratios to
+/// the weight's where weighted (`x / w` is a convex combination of them where every
+/// weight is positive: Farouki and Rajan 1987); `None` where a weight is not proved
+/// positive.
+fn hull_over(x: &[Ivl], w: Option<&[Ivl]>) -> Option<(f64, f64)> {
+    let Some(w) = w else {
+        return Some(hull(x));
+    };
+    let mut out = (f64::INFINITY, f64::NEG_INFINITY);
+    for (&c, &d) in x.iter().zip(w) {
+        if !(d.lo > 0.0) {
+            return None;
+        }
+        let r = c / d;
+        out = (out.0.min(r.lo), out.1.max(r.hi));
+    }
+    Some(out)
+}
+
+/// `B_i^m(x(t))` for `i` in `0..=m`, from `x`'s Bernstein coefficients; where `x` is
+/// weighted by `w`, `W^m B_i^m(x / W) = C(m, i) x^i (W - x)^(m - i)`: every `B_i` of one
+/// cell takes the same factor `W^m`, and `W^(m + n)` in all, which the homogeneous ratio
+/// `S = sum w Q B B / sum w B B` cancels.
+fn basis_of(x: &[Ivl], w: Option<&[Ivl]>, m: usize) -> Option<Vec<Scaled>> {
+    let rest: Vec<Ivl> = match w {
+        Some(w) => x.iter().zip(w).map(|(&c, &d)| d - c).collect(),
+        None => x.iter().map(|&c| one() - c).collect(),
+    };
     let powers = |x: &[Ivl]| -> Option<Vec<Scaled>> {
         let x = Scaled::of(x)?;
         let mut out = vec![Scaled::of(&[one()])?];
@@ -736,7 +856,9 @@ struct Node {
     surface: Vec<[Ivl; 4]>,
     /// The pcurve in the cell's `[0, 1]^2`, where its hull leaves it on a side at which the
     /// surface is another polynomial.
-    uv: Option<Vec<[Ivl; 2]>>,
+    uv: Option<Vec<[Ivl; 3]>>,
+    /// Whether `uv` is weighted (its third coordinate the weight), else the weight is 1.
+    weighted: bool,
     /// Those sides, below and above in each direction.
     sides: [(bool, bool); 2],
     depth: u32,
@@ -772,6 +894,22 @@ impl Node {
         };
         for (k, &(below, above)) in self.sides.iter().enumerate() {
             let x = column(uv, k).unwrap_or_default();
+            // A weighted pcurve's values by its ratios ([`hull_over`]): where a weight is not
+            // proved positive, no side is proved, as for an end outside.
+            let x = if self.weighted {
+                let w = column(uv, 2).unwrap_or_default();
+                let ratios: Option<Poly> = x
+                    .iter()
+                    .zip(&w)
+                    .map(|(&c, &d)| (d.lo > 0.0).then(|| c / d))
+                    .collect();
+                let Some(r) = ratios else {
+                    return Some([false; 2]);
+                };
+                r
+            } else {
+                x
+            };
             let (lo, hi) = hull(&x);
             if (below && hi < 0.0) || (above && lo > 1.0) {
                 return None;
@@ -845,6 +983,7 @@ impl Node {
             ends,
             surface,
             uv,
+            weighted: self.weighted,
             sides: self.sides,
             depth: self.depth + 1,
         };
@@ -905,7 +1044,8 @@ type Nets = Vec<((usize, usize), Vec<Vec<[Ivl; 4]>>)>;
 
 impl PcurveOnCells<'_> {
     /// Whether the edge has a closed form at all: the curve a line, a circle, an ellipse or a
-    /// NURBS curve, the pcurve a line or a polynomial NURBS curve, and the difference of no
+    /// NURBS curve, the pcurve a line, a polynomial NURBS curve or a plane's chart of a line
+    /// or a NURBS curve ([`on_plane`]), and the difference of no
     /// more than degree [`MOST`]. Asked once an edge, so an edge of any other kind builds no
     /// piece only to drop it.
     pub(super) fn composes(&self) -> bool {
@@ -918,6 +1058,12 @@ impl PcurveOnCells<'_> {
         let pcurve = match self.0.pcurve {
             Curve2::Line(_) => 1,
             Curve2::Nurbs(n) if n.weights().is_none() => n.degree(),
+            // A plane's chart of a curve: of the curve's degree, rational where it is.
+            Curve2::OnChart(o) => match on_plane(o) {
+                Some(Curve::Line(_)) => 1,
+                Some(Curve::Nurbs(n)) => n.degree(),
+                _ => return false,
+            },
             _ => return false,
         };
         let surface = self.0.n.degree(ParamAxis::U) + self.0.n.degree(ParamAxis::V);
@@ -1046,8 +1192,9 @@ impl PcurveOnCells<'_> {
         nets: &mut Nets,
         heap: &mut BinaryHeap<Node>,
     ) -> Option<f64> {
-        let [u, v] = pcurve_piece(self.0.pcurve, ab)?;
-        let (hu, hv) = (hull(&u), hull(&v));
+        let UvPiece { u, v, w } = pcurve_piece(self.0.pcurve, ab)?;
+        let w = w.as_deref();
+        let (hu, hv) = (hull_over(&u, w)?, hull_over(&v, w)?);
         let [ku, kv] = self.0.kept;
         if self.0.net.is_some_and(|p| {
             let on = |(lo, hi), kept| kept_to(Ivl::new(lo, hi), kept);
@@ -1065,8 +1212,8 @@ impl PcurveOnCells<'_> {
             cells
                 .iter()
                 .map(|c| {
-                    let x = self.in_cell(x, axis, c)?;
-                    let basis = basis_of(&x, degree)?;
+                    let x = self.in_cell(x, w, axis, c)?;
+                    let basis = basis_of(&x, w, degree)?;
                     Some((*c, x, basis))
                 })
                 .collect::<Option<Vec<_>>>()
@@ -1080,7 +1227,9 @@ impl PcurveOnCells<'_> {
                 let net = net_of(nets, self.0.n, (cu.span, cv.span))?;
                 let sides = [(cu.below, cu.above), (cv.below, cv.above)];
                 let leaves = [lu, lv].into_iter().zip(sides).any(|(x, (below, above))| {
-                    let (lo, hi) = hull(x);
+                    let Some((lo, hi)) = hull_over(x, w) else {
+                        return true;
+                    };
                     (below && !(lo >= 0.0)) || (above && !(hi <= 1.0))
                 });
                 let mut node = Node {
@@ -1088,7 +1237,15 @@ impl PcurveOnCells<'_> {
                     blur: 0.0,
                     ends: (Ivl::from(ab.0), Ivl::from(ab.1)),
                     surface: composed(net, bu, bv)?,
-                    uv: leaves.then(|| lu.iter().zip(lv).map(|(&x, &y)| [x, y]).collect()),
+                    uv: leaves.then(|| {
+                        let wk = |k: usize| w.and_then(|w| w.get(k).copied()).unwrap_or_else(one);
+                        lu.iter()
+                            .zip(lv)
+                            .enumerate()
+                            .map(|(k, (&x, &y))| [x, y, wk(k)])
+                            .collect()
+                    }),
+                    weighted: w.is_some(),
                     sides,
                     depth: 0,
                 };
@@ -1102,15 +1259,23 @@ impl PcurveOnCells<'_> {
         Some(lower)
     }
 
-    /// Values along `axis` mapped so that the cell is `[0, 1]`.
-    fn in_cell(&self, x: &[Ivl], axis: ParamAxis, c: &Cell) -> Option<Poly> {
+    /// Values along `axis` mapped so that the cell is `[0, 1]`; weighted by `wt` where
+    /// given, `(x - (shift + lo) W) / (hi - lo)`, the weight kept.
+    fn in_cell(&self, x: &[Ivl], wt: Option<&[Ivl]>, axis: ParamAxis, c: &Cell) -> Option<Poly> {
         let knots = self.0.n.knots(axis);
         let (lo, hi) = (
             Ivl::from(*knots.get(c.span)?),
             Ivl::from(*knots.get(c.span + 1)?),
         );
         let w = hi - lo;
-        Some(x.iter().map(|&t| (t.sub_ulp(c.shift) - lo) / w).collect())
+        let Some(wt) = wt else {
+            return Some(x.iter().map(|&t| (t.sub_ulp(c.shift) - lo) / w).collect());
+        };
+        let at = c.shift + lo;
+        x.iter()
+            .zip(wt)
+            .map(|(&t, &d)| Some((t - at * d) / w))
+            .collect()
     }
 }
 

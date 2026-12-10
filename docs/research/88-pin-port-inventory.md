@@ -77074,3 +77074,24 @@ was refused with `Defect(Loops)`: the pcurve writer found a loop on the needle's
   branch); no extra solves. The repro op went from refused to built.
 - retries: none. slow-downs: none. sampled: none (the refit's existing `Owed::TracedSpan`). solidcore bugs: none.
   pin-shape: none.
+
+## shell-g2-cost-3 slice 2 as built (12-10, area-shell-g2-cost-3-1): a plane's chart of a curve composes (SD237)
+No pin function ported: a cost slice in scx's own gap certificate. Profiled first (shell 1.25 under the G2 corner,
+`shell_under_g2_corner`): `moved_edges` spent about 2.3 s in `pcurve_edge_gap` on the carried edges whose fill
+faces are planar. Their pcurves are `OnChart` over the plane (the fill loop's edge curve seen through the plane's
+affine chart), which `compose` refused, so every such edge took the net search.
+- `compose` now takes a plane's chart (no parameter shift) of a line or NURBS curve: the chart is affine, so each
+  span's piece is the curve's Bernstein points projected on the frame's axes, `(C - O w) . x` and `(C - O w) . y`,
+  with the weights kept for a rational curve. A weighted piece's hull is its ratio hull (the homogeneous points'
+  convex combination); a cell whose weights are not all positive is refused, as before. Cut points include the
+  curve's knots, so each piece is one polynomial span.
+- Cost (op alone, `cpu_core/instructions/u`, one pinned P-core, release, shell run minus load run, best of 2):
+  344.78G -> 287.02G (-16.8%; wall 19.4 s -> 13.6 s). The carried edges' gaps took about 2.3 s and now about
+  85 ms. Faces and check verdicts unchanged; recorded gaps on all 9 carried edges identical or tighter (3 tighter:
+  the closed form's hull replaces the net's bound).
+- Tests: `gap::compose::tests::a_plane_charts_pcurve_composes_rational_or_not` (24 seeded cases, polynomial and
+  rational, the composed gap checked against sampled distances) and `only_a_plane_charts_pcurve_composes` (a
+  cylinder's chart still refuses). None removed.
+- SolidCraft coil (PF2729): not reached. Its gaps are a procedural screw's pcurve field (`Way::Field`), not a
+  plane's chart; this slice does not change them.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
