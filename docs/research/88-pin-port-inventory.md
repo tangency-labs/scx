@@ -79392,4 +79392,36 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
   tests: the row comes from a SolidCraft test. No tests removed.
 - sampled: none. retries: the route runs inside the existing `Winds` chain of
   `build::splice` (Owed::ScxRetry PF1251, recorded by `late`); no new retry. slow-downs: none.
+
+## PF2692 as built (12-06, area-thread-tip-1): a trim a rounding past a face's knot is read from the face
+
+- **Case.** SolidCraft's `a_thread_on_a_boss_never_cuts_into_the_plate_below`, its last
+  variant: an M10 thread (pitch 1.5) cut into a boss of radius 5 on a plate, the boss's top
+  end chamfered, the groove easing out radially over its last 1.25 turns (ISO 3508 short
+  runout). The subtract returned Ok, and the app's validity check failed on the body's
+  volume: `Defect(StepControl)` on one groove flank. The body itself has no Full finding.
+- **Cause.** The flank starts on the radial law's knot `u = 62.7252...` (turn 9.983), an
+  interior C0 crease of the screw's procedural net. The subtract stores its trim along the
+  boss's cylinder one ulp below that knot. `scx-mass` read the samples of that sliver window
+  from the net's span below the knot, whose `S_u` differs, so `G` jumped by 7.5e-4 of itself
+  where `u` reached the knot, and the outer rule hit its depth limit.
+- **Rule.** `Cell::within` takes the face's extent `(start, end)`. Where the window lies
+  below the face's first cell line, and `start` is that line to within the pcurve's rounding
+  bound, the window is in the first cell and read on the line from above. The mirror holds at
+  the last line (read from below, PF2015's rule). A face well past its lines keeps the old
+  cell. This is a reading rule only: no retry, no new tolerance beyond the pcurve rounding
+  bound the cell lines already use.
+- **Result.** The threaded boss is class Solid with no Full findings. Its volume measures at
+  1e-10 with no retry (`owed: None`): boss minus threaded equals the groove's common part to
+  1e-8. The SolidCraft test passes against the branch. The pin was not compared: its
+  integrator differs, and the case is a SolidCraft one.
+- **Costs** (instructions:u, one pinned core, test binaries in release, one host):
+  - the mass bands suite, every face integrated: main 242.338G, branch 242.341G (+0.001%);
+  - the new test: main stops at `StepControl` after 66.72G; the branch measures all three
+    volumes in 72.82G.
+- Tests: `scx-mass` `face::tests::a_trim_a_rounding_past_the_faces_first_line_is_read_from_the_face`
+  (new; both ends and the far case). `scx-make`
+  `thread_tip_ease::a_chamfered_boss_with_a_short_runout_thread_measures_its_volume` (new;
+  the case rebuilt in scx terms; fails on main with `StepControl`). No tests removed.
+- sampled: none. retries: none. slow-downs: none (+0.001% on the bands suite).
   solidcore bugs: none. pin-shape: none.
