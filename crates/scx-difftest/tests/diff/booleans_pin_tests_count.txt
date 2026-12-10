@@ -276,7 +276,7 @@ pin_tests/pt-3277f57044a10b59#0 built pin=built owed=CoincidentRange
 pin_tests/pt-32889f9dcf336751#0 built pin=built owed=RunAlongSampled
 pin_tests/pt-32ad5c34c01524fd#0 built pin=built -
 pin_tests/pt-32b66fde1dc39502#0 built pin=built -
-pin_tests/pt-32c43c79d5991da7#0 unsupported pin=built touch_spread
+pin_tests/pt-32c43c79d5991da7#0 built pin=built -
 pin_tests/pt-32f900e7f9ab872f#0 built pin=built -
 pin_tests/pt-33dc9a0a9c466933#0 built pin=built -
 pin_tests/pt-34319f230b2094c2#0 built pin=built -
@@ -886,7 +886,7 @@ pin_tests/pt-a5d1396d12f99a53#0 built pin=built -
 pin_tests/pt-a631e9fa064872f5#0 built pin=built -
 pin_tests/pt-a67142f2d9b9f25b#0 built pin=built -
 pin_tests/pt-a67902b3068608b5#0 built pin=built -
-pin_tests/pt-a6db8cbc18066bf6#0 unsupported pin=built touch_spread
+pin_tests/pt-a6db8cbc18066bf6#0 built pin=built -
 pin_tests/pt-a6f06c314613552f#0 built pin=built -
 pin_tests/pt-a6fb868052c19849#0 built pin=built -
 pin_tests/pt-a71c18a1c5ecb756#0 built pin=built -
@@ -1000,7 +1000,7 @@ pin_tests/pt-bf9426e326013a57#0 built pin=built -
 pin_tests/pt-bfdc643ea36a1b0a#0 built pin=built -
 pin_tests/pt-c01939aab96794e3#0 built pin=built -
 pin_tests/pt-c0517ddca17fc243#0 built pin=built -
-pin_tests/pt-c05f08755e2939c1#0 unsupported pin=built touch_spread
+pin_tests/pt-c05f08755e2939c1#0 built pin=built -
 pin_tests/pt-c07016a613c3282b#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-c074aa441bdc3774#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-c095687f5af87bb2#0 built pin=built -
@@ -1028,7 +1028,7 @@ pin_tests/pt-c485daccec8315dc#0 built pin=built -
 pin_tests/pt-c4939a7af3468939#0 built pin=built -
 pin_tests/pt-c49b7e73a901db64#0 built pin=built -
 pin_tests/pt-c4b5d1d0dcdfcef1#0 built pin=built -
-pin_tests/pt-c4daf309a1664c03#0 unsupported pin=built touch_spread
+pin_tests/pt-c4daf309a1664c03#0 built pin=built -
 pin_tests/pt-c4e0915604bd13fe#0 built pin=built -
 pin_tests/pt-c4e4b9db3e52233d#0 built pin=built -
 pin_tests/pt-c4edc71fd20b242a#0 built pin=built owed=NurbsEdgeFoot
@@ -1116,7 +1116,7 @@ pin_tests/pt-d4579db1ded6b09a#0 built pin=built -
 pin_tests/pt-d47e0671e1b91fe1#0 built pin=built -
 pin_tests/pt-d5163c36da9c9aae#0 built pin=built -
 pin_tests/pt-d540c6190a44777b#0 built pin=built owed=NurbsEdgeFoot
-pin_tests/pt-d59e2222c41fafea#0 unsupported pin=built touch_spread
+pin_tests/pt-d59e2222c41fafea#0 built pin=built -
 pin_tests/pt-d5fbb561739ab696#0 built pin=built -
 pin_tests/pt-d60cc5d5ab2d6404#0 built pin=built -
 pin_tests/pt-d6ba979ee35a2554#0 built pin=built -
@@ -1133,7 +1133,7 @@ pin_tests/pt-d83b53f03635a623#0 built pin=built -
 pin_tests/pt-d866d940910eddb5#0 built pin=built -
 pin_tests/pt-d8b7ae5c4dbfdaf3#0 built pin=built -
 pin_tests/pt-d9127cac1e410a86#0 built pin=built owed=ScxRetry
-pin_tests/pt-d99c287c94666d45#0 unsupported pin=built touch_spread
+pin_tests/pt-d99c287c94666d45#0 built pin=built -
 pin_tests/pt-d9b9394693304246#0 built pin=built -
 pin_tests/pt-d9f0f86e305e7fe2#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-da593440daf6648c#0 built pin=built -
