@@ -17,12 +17,13 @@ use scx_brep::op::PlainCx;
 
 use scx_bodyq::{PointClass, classify_point, pick, tight_body_box, tight_box_charged};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_make::{Screw, ScrewAxis, Span, Turn, block, cylinder, extrude, revolve, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -1271,7 +1272,9 @@ fn thread_started(ang: f64) -> Brep {
 /// from the definitions, and the second's end rulings inside the first's wall get their
 /// exact pcurves. The overlap is the turn both reach, `(1 - ang / 2 pi) 11 pi`, so union,
 /// common and difference in either order have the closed forms, which the pin's volumes
-/// match. `uv` is how far the pcurves of a loop may stand apart where they meet.
+/// match. `uv` is how far the pcurves of a loop may stand apart where they meet. No run is
+/// left to its samples: each piece of one thread's helix along the other's edge is proved by
+/// the screws' exact phased map (PF1730).
 fn threads_a_phase_apart_combine(ang: f64, uv: f64) {
     let whole = 11.0 * PI;
     let common = (1.0 - ang / (2.0 * PI)) * whole;
@@ -1283,7 +1286,22 @@ fn threads_a_phase_apart_combine(ang: f64, uv: f64) {
     ] {
         for (o, x, y) in [("ab", &a, &b), ("ba", &b, &a)] {
             let what = format!("{ang:.3} {which:?} {o}");
-            assert_cut_within(&what, &run(x, y, which), want, uv);
+            let got = run(x, y, which);
+            assert_cut_within(&what, &got, want, uv);
+            // every shared helix proved along its edge (PF1730: by the screws' phased map), so
+            // no edge owes the run's proof or the pin's retry of it
+            let owed: Vec<_> = sampled_warnings(&got)
+                .into_iter()
+                .filter(|w| {
+                    matches!(
+                        w.kind,
+                        WarningKind::Sampled {
+                            owed: Owed::RunAlongSampled | Owed::PinRetry
+                        }
+                    )
+                })
+                .collect();
+            assert!(owed.is_empty(), "{what}: {owed:?}");
         }
     }
 }
