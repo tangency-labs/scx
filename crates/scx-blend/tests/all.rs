@@ -97,6 +97,7 @@ mod geom;
 mod grazing;
 mod groove_overflow;
 mod hair_off_end;
+mod hell_chamfer;
 mod hole_rim;
 mod hole_rim_mitre;
 mod hole_rim_on_chamfer;

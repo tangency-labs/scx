@@ -711,8 +711,7 @@ fn fractions() -> impl Iterator<Item = f64> {
 /// The verdict on the piece of `curve` over `t` against `faces`; `ends` are the points cut at
 /// its two ends, `None` at an open one. `read` is the distance a stage-2 span was read at
 /// ([`Span::read`]), by which its open ends are judged ([`left_at_rim`]); `None` for a section.
-/// `from` is the span's own edge, of which `curve` is the curve (a stage-2 span); `None` for
-/// a section.
+/// `from` is what `curve` is a stretch of where it is a screw wall's row ([`Source`]).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn judge(
     ops: Operands<'_>,
@@ -722,7 +721,7 @@ fn judge(
     t: Extent1d,
     ends: [Option<&Point>; 2],
     read: Option<f64>,
-    from: Option<(Side, EdgeId)>,
+    from: Option<Source<'_>>,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1011,54 +1010,86 @@ fn line_on_line(
     })
 }
 
-/// The distance proved between the piece of `from`'s curve over `t` and the edge `ed`, along
-/// the path of parameter pairs the screws' exact phased map gives, where both are rows of
-/// screw walls of one helix up to a phase (PF1684, two threads on one helix; PF1730):
-/// `None` where they are not of that kind, decided from the kinds and the records before any
-/// bound is read, and [`runs_along`] then proves them on their curves.
+/// What a piece judged along an edge is a stretch of, where it is a row of a screw wall
+/// ([`phased_rows`], PF1730).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Source<'a> {
+    /// A stage-2 span's own edge: its curve is the piece's, its uses give the rows.
+    Edge(Side, EdgeId),
+    /// A section's rows a closed form gave with it, on each face of the pair where it gave
+    /// one ([`IntersectionCurve::pcurves`]).
+    Rows([Option<Row<'a>>; 2]),
+}
+
+/// A row of a screw wall a piece's curve stands on: the pcurve (an iso line of the net on
+/// the curve's parameter), the wall, and the curve's certified gap from the wall's points on
+/// it.
+pub(crate) type Row<'a> = (&'a Curve2, &'a scx_surface::Procedural, f64);
+
+/// A closed form's given pcurve as an iso row of a net ([`Row`]): a degree-1 line of two
+/// points at one `v`, written as the line it is. `None` for any other pcurve.
+fn iso_line(pc: &NurbsCurve<2>) -> Option<Curve2> {
+    let (&[p0, p1], None, 1) = (pc.points(), pc.weights(), pc.degree()) else {
+        return None;
+    };
+    let d = pc.domain();
+    let su = (p1[0] - p0[0]) / (d.max() - d.min());
+    if p0[1] != p1[1] || !(su.is_finite() && su != 0.0) {
+        return None;
+    }
+    let origin = Point2::new(p0[0] - su * d.min(), p0[1]);
+    Some(Curve2::Line(
+        scx_curve::Line2::new(origin, scx_num::vector2d::Vec2::new(su, 0.0)).ok()?,
+    ))
+}
+
+/// The distance proved between the piece of `curve` over `t`, a row of a screw wall `from`
+/// names, and the edge `ed`, along the path of parameter pairs the screws' exact phased map
+/// gives, where both are rows of screw walls of one helix up to a phase (PF1684, two threads
+/// on one helix; PF1730): `None` where they are not of that kind, decided from the kinds and
+/// the records before any bound is read, and [`runs_along`] then proves them on their curves.
 ///
 /// The kind: both curves NURBS and neither the other (nor its reversal: a copy is proved on
-/// its control points), each with a use on a screw wall whose pcurve is a row of the net
-/// (`u` affine in the edge's parameter, `v` fixed), its bound certified, and the wall of
-/// `ed`'s use written from `from`'s by [`scx_surface::phased_row`] (one axis line and pitch,
-/// no law, the angles inside the turn by `reach`). A procedural wall is its definition ([`scx_surface::Procedural`]), so at each
-/// `t` the piece stands within its use's bound of `from`'s wall's helix at the angle its row
-/// reads; that helix is `ed`'s wall's one a phase on within [`scx_surface::PhasedRow::apart`]
-/// at the angle the phased pcurve gives it; and `ed`'s curve stands within its use's bound of
-/// that point at the parameter `s` its row reads there. The pcurve's `u` is monotone in `t`
-/// (a rational line between breaks, positive weights), and so is `s`, so the pairs `(t, s)`
-/// are a paired path and the gap along it is the sum, with its rounding: one point of the
-/// helix's path is paired with the other's at the angle to the rounding of the map, which
-/// moves a point by the angles' rounding at the curves' size (`phased_map`'s own allowance).
-/// No sampling and no inversion: the pin proves the two nets along a paired path
-/// (`curves_stay_within`); this proves them on the definitions they are rows of, the same
-/// answer (the nets are two approximations of one helix half a span apart, so no
-/// span-by-span bound holds).
+/// its control points); the piece a row of a screw wall (an iso line of the net, `u` affine
+/// in the curve's parameter, `v` fixed) with a certified gap: a stage-2 span's edge by a use
+/// ([`screw_row`]), a section by the pcurve its closed form gave; `ed` the same by a use; and
+/// `ed`'s wall written from the piece's by [`scx_surface::phased_row`] (one axis line and
+/// pitch, no law, the angles inside the turn by `reach`). A procedural wall is its definition
+/// ([`scx_surface::Procedural`]), so at each `t` the piece stands within its gap of its
+/// wall's helix at the angle its row reads; that helix is `ed`'s wall's one a phase on within
+/// [`scx_surface::PhasedRow::apart`] at the angle the phased pcurve gives it; and `ed`'s
+/// curve stands within its use's bound of that point at the parameter `s` its row reads
+/// there. The pcurve's `u` is monotone in `t` (a rational line between breaks, positive
+/// weights), and so is `s`, so the pairs `(t, s)` are a paired path and the gap along it is
+/// the sum, with its rounding: one point of the helix's path is paired with the other's at
+/// the angle to the rounding of the map, which moves a point by the angles' rounding at the
+/// curves' size (`phased_map`'s own allowance). No sampling and no inversion: the pin proves
+/// the two nets along a paired path (`curves_stay_within`); this proves them on the
+/// definitions they are rows of, the same answer (the nets are two approximations of one
+/// helix half a span apart, so no span-by-span bound holds).
 fn phased_rows(
     ops: Operands<'_>,
     ed: Edge<'_>,
-    from: (Side, EdgeId),
+    curve: &Curve,
+    from: Source<'_>,
     t: Extent1d,
     reach: f64,
 ) -> Option<f64> {
-    let eb = ops.of(from.0).edge(from.1)?;
-    let (
-        EdgeShape::Curve {
-            curve: a @ Curve::Nurbs(na),
-            interval,
-        },
-        EdgeShape::Curve {
-            curve: b @ Curve::Nurbs(_),
-            ..
-        },
-    ) = (ed.shape(), eb.shape())
+    let EdgeShape::Curve {
+        curve: a @ Curve::Nurbs(na),
+        interval,
+    } = ed.shape()
     else {
         return None;
     };
-    if a == b || a.reversed() == *b {
+    if !matches!(curve, Curve::Nurbs(_)) || a == curve || a.reversed() == *curve {
         return None;
     }
-    eb.uses().filter_map(screw_row).find_map(|(rb, wb, gb)| {
+    let rows: Vec<Row<'_>> = match from {
+        Source::Edge(side, e) => ops.of(side).edge(e)?.uses().filter_map(screw_row).collect(),
+        Source::Rows(rows) => rows.into_iter().flatten().collect(),
+    };
+    rows.into_iter().find_map(|(rb, wb, gb)| {
         ed.uses().filter_map(screw_row).find_map(|(ra, wa, ga)| {
             let Curve2::Line(l) = ra else {
                 return None;
@@ -1100,7 +1131,7 @@ fn phased_rows(
 
 /// A use's pcurve on a procedural wall with its bound ([`phased_rows`]), certified only: a
 /// sampled one bounds nothing, and none states no bound here.
-fn screw_row(u: Use<'_>) -> Option<(&Curve2, &scx_surface::Procedural, f64)> {
+fn screw_row(u: Use<'_>) -> Option<Row<'_>> {
     let bound = u
         .bound()
         .filter(|r| matches!(r.basis, Basis::Certified(_)))?
@@ -1159,10 +1190,11 @@ const fn along(proved: bool) -> RunProof {
 /// (the pin's `tail_gap_within_vertex_ball`, which raises the edge's tolerance to the gap a
 /// piece's tail keeps inside a vertex's ball).
 ///
-/// - **Rows of one helix** ([`phased_rows`], PF1730): where the piece is a stretch of the
-///   edge `from` (a stage-2 span) and both edges are rows of screw walls of one helix up to
-///   a phase, neither a copy of the other, the screws' exact phased map pairs them; chosen
-///   from the kinds and the records before any proof is tried.
+/// - **Rows of one helix** ([`phased_rows`], PF1730): where the piece is a screw wall's row
+///   (`from`: a stage-2 span's edge, or a section a closed form gave as a row) and the edge
+///   is a row of a screw wall of the same helix up to a phase, neither a copy of the other,
+///   the screws' exact phased map pairs them; chosen from the kinds and the records before
+///   any proof is tried.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 pub(crate) fn runs_along(
     ops: Operands<'_>,
@@ -1171,7 +1203,7 @@ pub(crate) fn runs_along(
     curve: &Curve,
     t: Extent1d,
     ends: [Option<&Point>; 2],
-    from: Option<(Side, EdgeId)>,
+    from: Option<Source<'_>>,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1195,7 +1227,7 @@ pub(crate) fn runs_along(
         .map(|(x, m)| (m.gap + x.distance(m.at)) * (1.0 + gamma(2)))
         .fold(0.0_f64, f64::max);
     let reach = ops.coincidence(recorded(ed.accuracy()), acc).max(held);
-    if let Some(gap) = from.and_then(|f| phased_rows(ops, ed, f, t, reach)) {
+    if let Some(gap) = from.and_then(|f| phased_rows(ops, ed, curve, f, t, reach)) {
         return Ok(along(gap <= reach));
     }
     let (e0, e1) = (interval.min(), interval.max());
@@ -4350,6 +4382,20 @@ fn sections(
         };
         Some(Curve2::Nurbs(Arc::new(p)))
     });
+    // The rows a closed form gave the curve on a screw wall, as iso lines ([`Source::Rows`]).
+    let lines: [Option<(Curve2, f64)>; 2] = [0, 1].map(|k| {
+        let g = c.pcurves.get(k)?.as_ref()?;
+        Some((iso_line(&g.curve)?, g.gap.mm()))
+    });
+    let rows = (!closed).then(|| {
+        Source::Rows([0, 1].map(|k| {
+            let (line, gap) = lines.get(k)?.as_ref()?;
+            match of.get(k)?.face.surface() {
+                Surface::Procedural(wall) => Some((line, &**wall, *gap)),
+                _ => None,
+            }
+        }))
+    });
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
         // From a merged point back to it and never past its reach: the point itself, not a
@@ -4379,7 +4425,7 @@ fn sections(
         {
             continue;
         }
-        match judge(ops, ix, of, &curve, t, at, None, None, acc, budget, stop)? {
+        match judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)? {
             Verdict::Drop => {}
             Verdict::Along(side, e) => {
                 if let [Some(i), Some(j)] = ends {
@@ -6111,7 +6157,7 @@ fn lying(
             t,
             at,
             Some(span.read),
-            Some((span.side, span.edge)),
+            Some(Source::Edge(span.side, span.edge)),
             worst,
             budget,
             stop,

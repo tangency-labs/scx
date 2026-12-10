@@ -372,8 +372,11 @@ fn a_screw_wall_meets_a_coaxial_cylinder_along_a_helix() {
         assert!(pcurve_of(&x[0].curve, &w, x[0].span, res).is_ok());
         assert!(pcurve_of(&x[0].curve, &c, x[0].span, res).is_ok());
     }
+    // Off the axis by a thousandth: not the helices' route but the net section's (PF2651),
+    // one curve over the three turns, from the inner row inside the rod to the outer outside.
     let [(w, we), (c, ce)] = flank_and_rod(4.2, 1e-3);
-    assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
+    let r = intersect(&w, &we, &c, &ce, coarse(), res);
+    assert_eq!(curves(&r).len(), 1, "{r:?}");
 }
 
 /// A screw wall of `profile` over `[0, 2]` (a two-span polyline, knots `0, 1, 2`), three turns
@@ -1246,6 +1249,46 @@ fn two_ring_tori_bends_in_a_row_touch_along_the_meridian() {
                     "{p:?}"
                 );
             }
+        }
+    }
+}
+
+/// PF1730: the helix a screw wall meets a coaxial cylinder along is the wall's row through
+/// the profile's point at the radius, and the closed form gives that row with it as the
+/// wall's pcurve: a line at the profile's parameter there (the flank from 4 by 0.4 reaches
+/// 4.2 at `v = 0.5`), on the wall's side of the pair only, whose image on the wall's
+/// definition stands within its stated gap of the curve all along. The Boolean proves a run
+/// of it along a row of a wall of the same helix from that.
+#[test]
+fn a_screw_wall_and_coaxial_cylinder_give_the_helix_its_row_on_the_wall() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let [(w, we), (c, ce)] = flank_and_rod(4.2, 0.0);
+    let Surface::Procedural(wp) = &w else {
+        panic!()
+    };
+    for (k, (a, ae, b, be)) in [(&w, &we, &c, &ce), (&c, &ce, &w, &we)]
+        .into_iter()
+        .enumerate()
+    {
+        let r = intersect(a, ae, b, be, coarse(), res);
+        let x = curves(&r);
+        assert_eq!(x.len(), 1, "{x:?}");
+        assert!(x[0].pcurves[1 - k].is_none(), "the cylinder's side: {k}");
+        let g = x[0].pcurves[k].as_ref().expect("the wall's row");
+        assert_eq!((g.curve.degree(), g.curve.points().len()), (1, 2), "{k}");
+        let gap = g.gap.mm();
+        assert!(
+            gap > 0.0 && gap < 1e-5,
+            "{k}: gap {gap} past the resolution"
+        );
+        let span = x[0].span;
+        for i in 0..=48 {
+            let t = span.min() + span.length() * f64::from(i) / 48.0;
+            let [u, v] = g.curve.point(t, scx_nurbs::Approach::Above).unwrap();
+            assert!((v - 0.5).abs() < 1e-15, "{k}: v {v} at {t}");
+            let on = wp.point(Point2::new(u, v));
+            let d = on.distance(x[0].curve.point(t));
+            assert!(d <= gap, "{k}: {d} past {gap} at {t}");
         }
     }
 }
