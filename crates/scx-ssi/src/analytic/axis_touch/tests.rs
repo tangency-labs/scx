@@ -109,3 +109,43 @@ fn revolutions_on_two_axes_are_not_taken() {
     let (far, fe) = turned(arch(0.5, 1.0), Vec3::new(0.0, 1.0, 1e-3), [0.0, FRAC_PI_2]);
     assert_eq!(apart(&near, &ne, &far, &fe, TOL), None);
 }
+
+/// `g` moved by `d`.
+fn moved(g: &NurbsCurve<3>, d: [f64; 3]) -> NurbsCurve<3> {
+    NurbsCurve::new(
+        KnotVector::new(3, g.knots().to_vec()).unwrap(),
+        g.points()
+            .iter()
+            .map(|p| [0, 1, 2].map(|i| p[i] + d[i]))
+            .collect(),
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn sides_reaching_the_axis_at_two_heights_are_apart() {
+    // The far half moved 1 along the axis: both poles on the axis, a unit apart.
+    let (near, ne) = turned(arch(0.0, 0.5), Vec3::Y, [0.0, FRAC_PI_2]);
+    let (far, fe) = turned(
+        moved(&arch(0.5, 1.0), [0.0, 1.0, 0.0]),
+        Vec3::Y,
+        [0.0, FRAC_PI_2],
+    );
+    for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
+        assert_eq!(apart(x, xe, y, ye, TOL), Some(Intersection::Empty));
+    }
+}
+
+#[test]
+fn a_side_that_comes_within_reach_of_the_axis_without_a_pole_is_not_taken() {
+    // The far half moved half the tolerance off the axis at the apex's height: within `r0` of
+    // the near pole, but no pole of its own, so no touch is claimed.
+    let (near, ne) = turned(arch(0.0, 0.5), Vec3::Y, [0.0, FRAC_PI_2]);
+    let (far, fe) = turned(
+        moved(&arch(0.5, 1.0), [0.5 * TOL, 0.0, 0.0]),
+        Vec3::Y,
+        [0.0, FRAC_PI_2],
+    );
+    assert_eq!(apart(&near, &ne, &far, &fe, TOL), None);
+}
