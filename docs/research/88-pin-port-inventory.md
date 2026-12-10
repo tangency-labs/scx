@@ -73620,6 +73620,57 @@ start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) t
   now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
   none.
 
+## bl16-overflow-1 port slice 1 as built (12-10, PF2602)
+
+The #851 knife-edge plate (the pin's `issue_2403_chain_over_end_curve` part) with its top front edge, the arc's top edge and the upright at the arc rounded together at r. Past r = 21 (sqrt 2 - 1), about 8.70, the arc round's ball at the arc's middle has its top foot past the back edge (y = 0). scx traced each lone edge from its middle only, so it read the round as off the top face all across (`Overflow::Off`), and the crease trim refused the roll at the three-edge ball corner (`RollWhy::Corner`, BL16). The pin traces every edge from its end sections (`c3_trace_start`) and builds every r below the plate's height (r 9, 9.5, 9.9 and 9.999 built, check clean; r 10 code 4; r 12 and up code 3, Fill Corner).
+
+- `trace::started`: a chain of one open edge (`lone`: one link, no joins) whose middle starts outside is tried from a quarter in from each end (`lone_starts`), the same restart loop as PT15e's joined quarters. The ends themselves are not tried. A round off its face at both quarters stays `Off`.
+- `plan`: a lone edge traced from a quarter keeps that trace only where every rail leaves onto a plane face holding the vertex at that end (`lone_on_end_faces`: the end face cuts the round there). Any other leave goes back to `Off`, for the roll, the crease trim and the traces past the face as on main. Without this, four built or refused-by-name cases moved: keep_features boss astride (built, then TooLarge), smooth_end_crease cusp cap (built, then RibTrace), short_end torus end (Crowded changed), cone_wall r 2.5 (Off became Leaves). perf: on a lone edge that stays off, the quarter's run is traced, then dropped (not measured yet).
+- WIP: at r 10 exactly (the front round takes the whole 10-high front face) the corner now fails `CornerSolve { cause: Trim }`, a Defect. Main refused r 10 as Unrolled (the arc chain Off). It needs a typed refusal before this lands.
+- `geom::rail_past_end_face` (PF2332) read each rail at the span nearest the edge's middle. For a lone edge started off its middle, that point is past the end face by construction (the rail leaves onto the end face before the middle). It now reads at the run's first station (`Trace::lone_start`), where the feet are on their faces.
+- Truth: `quadric_ball::knife`'s section closed form, generalised in r (23 -> 21 + r, straight height 10 - r). It agrees with the pin's volumes to 3e-15 at r 2, 5, 8, 9, 9.5, 9.9 and 9.999. scx builds r 9 to 9.999 at 10 faces, Full clean, within 1e-10 of it. r 10 and 12 refuse (CornerSolve Trim, Off at the front). r 2 to 8.5 are unchanged (same volumes to the bit as main).
+- Mapping: pin `fillet_solver::p4::c3_trace_start` -> `scx_blend::trace::started` + `lone_starts` (partial: the pin starts at the end sections themselves; scx starts at quarters, as PT15e does for joined links).
+- sampled: none. retries: none (the quarter stations are first-station choices made before any march, like PT15e's; no refusal is redone). pin-shape: none.
+
+## bl16-overflow-2 port slice 1 as built (12-10, PF2602)
+
+This finishes bl16-overflow-1's WIP (its section above). The r 10 Defect is now a typed refusal, the quarter start is narrowed, and the costs are measured.
+
+- r 10, the plate's height. The corner's ball takes the whole upright: the upright is the straight edge between the front plane and the arc's cylinder, and the top plane is square to it, so the ball's centre is `r` below the top. `taken_whole::corners_take` (the pin's `corner_takes_per_radius`) read only corners of three planes. It now also reads a corner beside a curved face where the face across the edge is a plane square to it (`square_across`, one radius per radius).
+  - The blend is refused before the build as `TooLarge`, naming 9.99 (the height less 1000 accuracies of 1e-5). r 10, 10.001 and 12 refuse this way, in both edge orders.
+  - The pin fails at r 10 inside its build ("Unable to map new Fillet Edge back to Edge in Target Brep", code 4; docs/12 `corner-takes-upright-internal-failure`). It refuses r 12 with code 3.
+  - Any other corner beside a curved face gives no limit. It is never guessed.
+- Pin probes (same pin) on a 30 x 20 x 10 box:
+  - one top edge alone builds at r 10 and past it;
+  - two top edges meeting at a corner also build at r 10 and past it;
+  - a top edge with its upright refuses at r 10.
+  So a rail lying on its face's far edge is not refused by itself. Only a corner that takes the edge is.
+- The quarter start is narrowed to a lone edge that ends at a corner of the blend: a vertex where another asked edge ends (`Chain::cornered`, `plan::at_a_corner`).
+  - The first CI run, with the start on every lone edge, refused `851-fillet-arc-top-edge-full-wall-height#3` (the arc round alone at r 10, built at truth on main and by the pin) as `geom_passes_over_end_face` fits 9.99. The quarter run's run-out end judged the ball too large.
+  - The same run moved `pt-f42bab1c55cb5bed#0` within its rank.
+  - It also made two refused cases dear: cone_wall r 2.5 went from 0.228G to 2.910G, the quarter trace being run and then dropped. open_round_seam seam 125 r 12 went from 0.529G to 4.162G and refused at the corner (`End(RunsOut)`) instead of `Unrolled`; the pin's answer there, TooLarge 8.367, matches neither.
+  - A lone edge whose two ends run out now keeps main's route, the plan past the face, as before.
+- Full scx-blend run (1972 tests, before the narrowing): the four cases bl16-overflow-1 saw move without the plane-end-face guard all pass.
+- Costs. Instructions:u on one pinned core, best of 3. The op is the full run less a skip run, scx built with debug assertions off. The pin is one call per process less a load-only run.
+
+| case | main (70e2d53d5f) | branch | pin |
+|---|---|---|---|
+| knife r 9 (built) | refused (BandsCross; 1.864G on fccbb2f7) | 0.604G | 1.713G |
+| knife r 9.999 (built) | refused (BandsCross; 3.563G on fccbb2f7) | 1.960G | 1.823G |
+| knife r 10 (refused) | 2.385G | 0.0006G (TooLarge) | code 4 |
+| knife r 12 (refused) | 0.073G | 0.0006G (TooLarge) | code 3 |
+| open_round_seam seam 125 r 12 (refused, Unrolled) | 0.06543G | 0.06544G | TooLarge 8.367 |
+| cone_wall r 2.5 (refused) | 0.04335G | 0.04335G | |
+| cone_wall r 3 (refused) | 0.04389G | 0.04389G | |
+| cone_wall r 4 (refused) | 0.04102G | 0.04104G | |
+
+  The built knife cases cost 0.35x and 1.07x the pin. The refused cases cost what they cost on main, within 0.05%: a lone edge with both ends running out reads only `at_a_corner`, and the knife's r 10 and 12 are refused before the build.
+
+- Tests: `quadric_ball::the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge` now asserts `TooLarge` naming 9.99 at r 10, 10.001 and 12, in both orders. Removed: none.
+- Mapping:
+  - pin `fit_size::corner_takes_per_radius` -> `scx_blend::taken_whole::corners_take` + `square_across` (whole, plus the curved-face corner the pin does not read);
+  - `c3_trace_start` stays partial (the quarter start, at blend corners only).
+- sampled: none. retries: none. solidcore bugs: `corner-takes-upright-internal-failure` (docs/12). pin-shape: none.
 ## union-edge-cost-4 slice 1 as built (12-06, area-union-edge-cost-4-1): SD36, proved_apart encloses each piece once
 
 **Case.** The failed proof `nurbs_hits::extruded::clear_of` pays first where a NURBS curve crosses an extruded wall (88 union-edge-cost-3: +6.28M a call on a NURBS circle of radius 20 crossing the 6848 ellipse wall), and every other `Curve::proved_apart` / `proved_disjoint` caller.

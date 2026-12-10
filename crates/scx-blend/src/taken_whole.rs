@@ -26,7 +26,11 @@
 //! planes of its edges do not bound the face (the pin's "toward the middle" normal can point
 //! out of it), so the programme's answer is not the face's deepest point; those keep the
 //! blend as it was. A chamfer's fit is named in its own size (its setback), the pin's in its
-//! ball's radius; the two agree between square faces.
+//! ball's radius; the two agree between square faces. The pin takes an edge's corners only
+//! between three planes; here also a corner beside a curved face where the face across the
+//! edge is a plane square to it (row `PF2602`: the #851 knife-edge plate's upright at its
+//! arc, rounded with the arc's and the front's top edges at its height, 10, which the pin
+//! fails inside its build, its code 4, and scx failed at the corner as a defect).
 
 // the pin's NaN-safe tests (`!(a > b)`) are kept as written
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -261,7 +265,8 @@ fn sized_edges(asks: &[BlendAsk]) -> BTreeMap<EdgeId, &BlendAsk> {
 /// A convex or concave corner of three planes whose three edges are all asked at one ball
 /// ends their rounds on the plane through its ball's centre `c = V + r u` (`<n_f, u> = -1`
 /// for the faces' outward normals) square to each edge, so the edge `e` loses `r <u, e>`
-/// there ([`corner_of`]); 0 at any other vertex. Once its ends take, at the edge's ball, its
+/// there ([`corner_of`]); beside a curved face, one radius where the face across the edge is
+/// a plane square to it ([`square_across`], row `PF2602`); 0 at any other vertex. Once its ends take, at the edge's ball, its
 /// whole length to within its accuracy (past it where both ends take: there the two corners
 /// meet as one ball, a full round that builds), the blend is refused as too large
 /// on that edge, naming the length over what its ends take per radius, less the pin's fit
@@ -305,14 +310,17 @@ pub(crate) fn corners_take(
         let ends = [(edge.start().id(), pa, pb), (edge.end().id(), pb, pa)];
         let mut corners = Vec::new();
         for (v, at, to) in ends {
-            if let Some(u) = corner_of(body, v, &sized) {
-                let Some(along) = (to - at).normalized().map(UnitVec3::as_vec) else {
-                    continue;
-                };
-                let per = u.dot(along).max(0.0);
-                if per > 0.0 {
-                    corners.push((v, per));
-                }
+            let Some(along) = (to - at).normalized().map(UnitVec3::as_vec) else {
+                continue;
+            };
+            let per = match corner_of(body, v, &sized) {
+                Some(u) => u.dot(along).max(0.0),
+                // row PF2602: a corner beside a curved face, across a plane square to the edge
+                None if square_across(body, v, e, along, &sized) => 1.0,
+                None => continue,
+            };
+            if per > 0.0 {
+                corners.push((v, per));
             }
         }
         if corners.is_empty() {
@@ -425,6 +433,52 @@ fn corner_of(body: &Brep, v: VertexId, sized: &BTreeMap<EdgeId, &BlendAsk>) -> O
         return None;
     }
     Some((b.cross(c) + c.cross(a) + a.cross(b)) * (-1.0 / det))
+}
+
+/// Row `PF2602`: whether the corner at `v` takes straight edge `e` (running from `v` along
+/// the unit `along`) one radius per radius where [`corner_of`] does not read it because a
+/// face beside `e` is curved: `v` ends exactly three edges, all asked, between exactly three
+/// faces, and the face that does not hold `e` is a plane square to `e` (to the pin's slack).
+/// The corner's ball touches that plane, so its centre lies one radius from it along `e`,
+/// whatever the other two faces are: `<u, along> = 1`. Any other corner beside a curved face
+/// gives no limit (its centre needs the ball solved), never a guess.
+fn square_across(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    along: Vec3,
+    sized: &BTreeMap<EdgeId, &BlendAsk>,
+) -> bool {
+    let Some(vertex) = body.vertex(v) else {
+        return false;
+    };
+    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+    let mut held: BTreeSet<FaceId> = BTreeSet::new();
+    let mut n = 0;
+    for edge in vertex.edges() {
+        if !sized.contains_key(&edge.id()) {
+            return false;
+        }
+        faces.extend(edge.fins().map(|f| f.face));
+        if edge.id() == e {
+            held.extend(edge.fins().map(|f| f.face));
+        }
+        n += 1;
+    }
+    if n != 3 || faces.len() != 3 || held.len() != 2 {
+        return false;
+    }
+    let mut across = faces.difference(&held);
+    let (Some(&p), None) = (across.next(), across.next()) else {
+        return false;
+    };
+    let Some(face) = body.face(p) else {
+        return false;
+    };
+    let Surface::Plane(plane) = face.surface() else {
+        return false;
+    };
+    plane.frame().z().as_vec().dot(along).abs() >= 1.0 - SLACK
 }
 
 /// Whether the polygon of `corners` (in order) is convex: every turn the same way, none
