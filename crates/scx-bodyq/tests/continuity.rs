@@ -3,7 +3,7 @@
 //! from the drops measured, on the pin's box and round cases (the round as a stadium's
 //! tangent arcs), two arcs tangent inside one another (the curvature's sign), a cylinder's
 //! caps and seam, and a kink at the angle tolerance; `seam_stations` (row PF2214) station by
-//! station on the same edges.
+//! station on the same edges; a net cut into cells along an edge (PF2648).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,18 +15,21 @@ use crate::along_common;
 use crate::common::nurbs_twin;
 
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 use along_common::{between, deg, doc, extrude_polygon, nested_arcs, seams, stadium};
 use scx_bodyq::{
     BodyqError, BodyqRefusal, Continuity, ContinuityTolerances, Limit, Order, Station, continuity,
     seam_stations,
 };
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, cylinder};
 
 fn tol() -> ContinuityTolerances {
@@ -461,4 +464,53 @@ fn one_station_is_the_start_and_each_drop_is_charged() {
         seam_stations(&body, e, 4, &mut short, &Stop::new()),
         Err(BodyqError::Exhausted { .. })
     ));
+}
+
+/// `body` with the NURBS face `f`'s net given interior knots at `at` along u: the same
+/// surface, cut into more cells.
+fn refined(body: &Brep, f: FaceId, at: &[f64]) -> Brep {
+    let face = body.faces().find(|x| x.id() == f).unwrap();
+    let Surface::Nurbs(n) = face.surface() else {
+        panic!("not a net")
+    };
+    let mut net: NurbsSurface<3> = (**n).clone();
+    for &t in at {
+        net = net.insert_knot(ParamAxis::U, t, 1).unwrap();
+    }
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// PF2648: a net read through an edge whose pcurve crosses its knot lines answers as the
+/// same net in one cell, at a bounded cost. A piece that ends where the pcurve crosses a line
+/// has a box past the line by its rounding: read on the hull of the partials over the box,
+/// it was split down to the rounding, with the part past the line kept at each halving.
+#[test]
+fn a_net_cut_into_cells_along_the_edge_answers_as_one_cell_at_a_bounded_cost() {
+    let (body, e, f) = along_common::nurbs_meets_plane();
+    let lines = [0.1, 1.0 / 7.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.8, 0.9];
+    let cut = refined(&body, f, &lines);
+    let charged = |b: &Brep| {
+        let mut budget = Budget::unlimited();
+        let c = continuity(b, e, &tol(), &mut budget, &Stop::new()).unwrap();
+        (c, budget.used())
+    };
+    let (one, one_cost) = charged(&body);
+    let (many, cost) = charged(&cut);
+    assert_eq!(many.proved, Some(Order::G0), "{many:?}");
+    assert_eq!(refuted_at(&many), Order::G1);
+    assert_eq!(many.proved, one.proved);
+    near(&many, Order::G0, 0.0, 1e-9);
+    near(&many, Order::G1, 0.25 * std::f64::consts::PI, 1e-9);
+    unread_past_g2(&many);
+    // a few pieces per line, not a split to the rounding at each (615 before, 46 after)
+    assert!(
+        cost <= one_cost + 4 * lines.len() as u64,
+        "{cost} vs {one_cost}"
+    );
 }

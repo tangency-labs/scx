@@ -43,13 +43,14 @@ use core::f64::consts::TAU;
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Definition, Generator, Motion, Procedural, Surface};
 
 use super::coaxial::{Form, Revolution};
-use super::{Contact, Intersection, IntersectionCurve};
+use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
 
 /// Bisection steps per crossing of a height: enough to reach the last bit of a parameter.
 const BISECTIONS: usize = 128;
@@ -69,6 +70,19 @@ pub(super) const MIN_SINE: f64 = 1e-3;
 /// The most whole turns of a helix cut by a face short of a whole turn: a longer helix goes
 /// the general way.
 pub(super) const MAX_TURNS: f64 = 4096.0;
+
+/// How far the revolution `rev`'s axis stands off the screw `m`'s over the reach, and the
+/// reach, where it is on the screw's axis: a thousandth of the tolerance `tol` over the reach,
+/// and that much added to each curve's deviation ([`screw_cylinder`]). `None` for an axis off
+/// the screw's, which `screw_cross` cuts: the two routes are chosen up front by this test.
+pub(super) fn on_axis(m: &scx_surface::Screw, rev: &Revolution, tol: f64) -> Option<(f64, f64)> {
+    let (o, k) = (m.origin(), m.axis().as_vec());
+    let w = o - rev.axes.o;
+    let reach = rev.reach + w.length();
+    let off = (w - rev.axes.z * w.dot(rev.axes.z)).length();
+    let tilt = rev.axes.z.cross(k).length();
+    (off <= 1e-3 * tol && tilt * reach <= 1e-3 * tol).then_some((off + tilt * reach, reach))
+}
 
 /// The wall `wall` over `we` cut by the cylinder `cyl` (the surface `c`) over `ce`, within
 /// `tol` mm (module docs): `Some` pieces when the module's cases hold and a helix lies inside
@@ -100,17 +114,8 @@ pub(super) fn screw_cylinder(
     if !(radius > 0.0 && a1 > a0) {
         return None;
     }
-    // The cylinder's axis against the screw's: a thousandth of the tolerance over the reach,
-    // and that much added to each curve's deviation.
     let (o, k) = (m.origin(), m.axis().as_vec());
-    let w = o - rev.axes.o;
-    let reach = rev.reach + w.length();
-    let off = (w - rev.axes.z * w.dot(rev.axes.z)).length();
-    let tilt = rev.axes.z.cross(k).length();
-    let misaligned = off + tilt * reach;
-    if !(off <= 1e-3 * tol && tilt * reach <= 1e-3 * tol) {
-        return None;
-    }
+    let (misaligned, reach) = on_axis(m, &rev, tol)?;
     let range = sweep.range();
     let lo = we.min().y.max(range.min());
     let hi = we.max().y.min(range.max());
@@ -192,23 +197,51 @@ pub(super) fn screw_cylinder(
         if !(forward.abs() > 0.0) {
             return None;
         }
-        let curve = Curve::Nurbs(if forward > 0.0 { path } else { path.reversed() }.into());
+        let path = if forward > 0.0 { path } else { path.reversed() };
+        // The curve is the net's row through the crossing at `v0`, on the net's `u` (run back
+        // where reversed), so its pcurve on the wall is that row, `u = +-t` at `v0`, and its
+        // image is the definition's point there, within the net's bound of the curve and the
+        // crossing's rounding (PF1730: the Boolean then proves a run of it along a row of a
+        // wall of the same helix from the definitions).
+        let on_wall = {
+            let d = path.domain();
+            let (d0, d1) = (d.min(), d.max());
+            let su = forward.signum();
+            GivenPcurve {
+                curve: NurbsCurve::new(
+                    KnotVector::new(1, vec![d0, d0, d1, d1]).ok()?,
+                    vec![[su * d0, v0], [su * d1, v0]],
+                    None,
+                )
+                .ok()?,
+                gap: Length::from_mm(wall.bound() + rounding),
+            }
+        };
+        let curve = Curve::Nurbs(path.into());
+        let pcurves = if wall_first {
+            [Some(on_wall), None]
+        } else {
+            [None, Some(on_wall)]
+        };
         for [s0, s1] in pieces {
             let span = if forward > 0.0 {
                 Extent1d::new(s0, s1)?
             } else {
                 Extent1d::new(-s1, -s0)?
             };
-            curves.push(IntersectionCurve::new(
-                curve.clone(),
-                span,
-                Contact::Transversal,
-            ));
+            curves.push(IntersectionCurve {
+                pcurves: pcurves.clone(),
+                ..IntersectionCurve::new(curve.clone(), span, Contact::Transversal)
+            });
         }
     }
-    // Nothing inside the extents: the general intersector decides, as the pin's.
+    // Nothing inside the extents: every crossing of the profile with the radius over the
+    // wall's `v` gave its helix, and each was clipped to the turn, the heights (with the
+    // tolerance) and the angles, so the surfaces do not meet within them (PF2651: a trimmed
+    // flank against a piece of a bore, which the general way cannot read on a procedural
+    // face).
     if curves.is_empty() {
-        return None;
+        return Some(Intersection::Empty);
     }
     Some(Intersection::Pieces {
         curves,

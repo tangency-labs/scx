@@ -797,6 +797,21 @@ fn a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_
                     )),
             "{d_links}: {report:?}"
         );
+        // no edge between two pieces of one plane: a section end cuts its planar support
+        // only from the vertex to the rail (row PF2659), as the pin's section face meets it
+        for e in done.edges() {
+            let sides: Vec<_> = e
+                .fins()
+                .filter_map(|f| done.face(f.face).map(|x| x.surface().clone()))
+                .collect();
+            assert!(
+                !(sides.len() == 2
+                    && matches!(sides[0], Surface::Plane(_))
+                    && sides[0] == sides[1]),
+                "{d_links}: {:?} between two pieces of one plane",
+                e.id()
+            );
+        }
         let v = volume(&done);
         assert!(
             (v - pin).abs() < 1e-9 * before,

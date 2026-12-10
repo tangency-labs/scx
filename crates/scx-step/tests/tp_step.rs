@@ -8740,6 +8740,16 @@ fn a_closed_circle_beside_a_quarter_line_keeps_one_edge_and_checks_cleanly() {
 /// The pin's `cube_with_its_top_plane_lifted`: a 10 mm cube stating `uncertainty`, its top
 /// face's PLANE written `lift` above the four LINEs and vertices that bound it.
 fn cube_with_its_top_plane_lifted(lift: f64, uncertainty: f64) -> Exchange {
+    turned_cube_with_its_top_plane_lifted(lift, uncertainty, |p| p)
+}
+
+/// [`cube_with_its_top_plane_lifted`] with every corner moved by `at` (a rigid motion), the
+/// top plane through its moved first corner plus `lift` along the moved top's unit normal.
+fn turned_cube_with_its_top_plane_lifted(
+    lift: f64,
+    uncertainty: f64,
+    at: impl Fn(V) -> V,
+) -> Exchange {
     let corners: [V; 8] = [
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
@@ -8749,7 +8759,8 @@ fn cube_with_its_top_plane_lifted(lift: f64, uncertainty: f64) -> Exchange {
         [10.0, 0.0, 10.0],
         [10.0, 10.0, 10.0],
         [0.0, 10.0, 10.0],
-    ];
+    ]
+    .map(&at);
     // Each face's corners counter-clockwise seen from outside; the top one is the second.
     let cycles: [[usize; 4]; 6] = [
         [0, 3, 2, 1],
@@ -8781,7 +8792,17 @@ fn cube_with_its_top_plane_lifted(lift: f64, uncertainty: f64) -> Exchange {
         let x = sub3(q, p);
         let normal = cross3(x, sub3(r, q));
         let bound = w.bound(&oes, true, true);
-        let origin = if f == 1 { [p[0], p[1], p[2] + lift] } else { p };
+        let origin = if f == 1 {
+            let n = normal;
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            [
+                p[0] + lift * n[0] / len,
+                p[1] + lift * n[1] / len,
+                p[2] + lift * n[2] / len,
+            ]
+        } else {
+            p
+        };
         let plane = w.plane(origin, normal, x);
         faces.push(w.face(&[bound], plane, true));
     }
@@ -9073,5 +9094,39 @@ fn a_spline_tube_whose_seam_lies_a_sliver_inside_its_period_imports_closed() {
             "{a}: {:?}",
             b.notes
         );
+    }
+}
+
+/// Row PF2658: the lifted cube turned about two axes and moved off the origin, so its corners,
+/// lines and plane are rounded. The top plane's closed-form gap (PF2235) is read to its last
+/// digits, and the exact pcurve writer's own reading of the same distance, at a rounded sample
+/// point, stood up to 5e-15 above it: the writer then found the edge off the face past its
+/// reach and the body refused `pcurve_off_surface` (on 356 of 400 such turns; SolidCraft
+/// extracts 25538, 26140 and 26145 the same way, which the pin builds). The edge's recorded
+/// gap is raised to the writer's reading, still a bound, and the body builds with the four
+/// top edges raised to the lift.
+#[test]
+fn a_turned_cube_with_its_top_lifted_records_the_gap_its_writer_reads() {
+    for (a, b, lift) in [
+        (0.2233, 0.3639, 3.027e-4),
+        (1.3878, 0.9674, 9.299e-4),
+        (1.196, 0.868, 2.916e-3),
+    ] {
+        let (sa, ca) = (fmath::sin(a), fmath::cos(a));
+        let (sb, cb) = (fmath::sin(b), fmath::cos(b));
+        let at = move |p: V| {
+            let (x, y, z) = (p[0] + 3.3, p[1] - 7.1, p[2] + 12.9);
+            let (x, y) = (ca * x - sa * y, sa * x + ca * y);
+            let (y, z) = (cb * y - sb * z, sb * y + cb * z);
+            [x + 101.0, y + 57.0, z - 33.0]
+        };
+        let s = built(&turned_cube_with_its_top_plane_lifted(lift, 1e-5, at));
+        assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{lift}: {:?}", s.notes);
+        let mut raised: Vec<u64> = s.raised.iter().map(|r| r.entity).collect();
+        raised.dedup();
+        assert_eq!(raised.len(), 4, "{lift}: {:?}", s.raised);
+        for r in &s.raised {
+            assert!((r.after - lift).abs() <= 1e-9 * lift, "{lift}: {r:?}");
+        }
     }
 }

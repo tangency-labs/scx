@@ -45,7 +45,7 @@
 //! `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
 //! since its enclosure of the turn is too loose to be a free floor (research 72 §14.15).
 
-use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{asin, atan2, cosh, sin, sinh_cosh};
@@ -58,7 +58,7 @@ use scx_surface::{CurveKind, Surface, SurfaceKind};
 
 use crate::curved::Rules;
 use crate::error::{GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
-use crate::grid::{self, Grid, Grids};
+use crate::grid::{self, Grid, Grids, Step};
 use crate::ids::{edge_index, face_index};
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 
@@ -157,6 +157,52 @@ pub fn sample_edge(
     sample_edge_for(edge, spec, |_| true, None, budget, stop)
 }
 
+/// [`sample_edge`] for many edges of one body under one spec: each NURBS face's grid
+/// ([`crate::grid`]) is built when an edge of it first asks and read by its other edges, where
+/// [`sample_edge`] builds it again for every edge. The samples are [`sample_edge`]'s.
+#[derive(Debug)]
+pub struct EdgeSampler<'b> {
+    body: &'b Brep,
+    spec: TessSpec,
+    grids: Grids,
+}
+
+impl<'b> EdgeSampler<'b> {
+    /// A sampler of `body`'s edges under `spec`.
+    ///
+    /// # Errors
+    ///
+    /// [`TessRefusal::Resolution`] for a body of another resolution than the spec's.
+    pub fn new(body: &'b Brep, spec: &TessSpec) -> Result<Self, TessError> {
+        spec.check(body.resolution())?;
+        Ok(Self {
+            body,
+            spec: spec.clone(),
+            grids: Grids::new(body),
+        })
+    }
+
+    /// [`sample_edge`] of the body's edge `edge`, charged as there.
+    ///
+    /// # Errors
+    ///
+    /// [`TessRefusal::NoEdge`] for an id that is not a live edge; otherwise as
+    /// [`sample_edge`].
+    pub fn sample(
+        &self,
+        edge: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<EdgeSamples, TessError> {
+        let e = self.body.edge(edge).ok_or_else(|| {
+            TessError::Refused(TessRefusal::NoEdge {
+                edge: edge_index(edge),
+            })
+        })?;
+        sample_edge_for(e, &self.spec, |_| true, Some(&self.grids), budget, stop)
+    }
+}
+
 /// [`sample_edge`] for the faces `meshed` keeps: a face it leaves out sets no need.
 pub(crate) fn sample_edge_for(
     edge: Edge<'_>,
@@ -172,7 +218,7 @@ pub(crate) fn sample_edge_for(
     };
     let id = edge.id();
     let mut face_len = f64::INFINITY;
-    let mut param_step = f64::INFINITY;
+    let mut param_steps = Vec::new();
     let mut breaks = Vec::new();
     for u in edge.uses().filter(|u| meshed(u.face().id())) {
         match face_need(u.face().surface(), spec) {
@@ -219,7 +265,7 @@ pub(crate) fn sample_edge_for(
                 })?;
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (lo, hi) = (interval.min(), interval.max());
-                    param_step = param_step.min(grid::step(grid, curve, lo, hi));
+                    param_steps.extend(grid::steps(grid, curve, lo, hi));
                     // A crossing not proved found could leave a triangle across the
                     // crease, where neither bound is proved: the face is refused here,
                     // before any of it is meshed.
@@ -245,7 +291,7 @@ pub(crate) fn sample_edge_for(
         edge_length: spec.edge_length().map(Length::mm),
         slope: 0.0,
         face_len,
-        param_step,
+        param_steps,
         least: if start == end { 3 } else { 2 },
         zone: spec.resolution().zone().mm(),
     };
@@ -441,6 +487,53 @@ fn halve(
     )
 }
 
+/// The least of `steps` over any part of `[lo, hi]`, infinite for none.
+fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
+    steps
+        .iter()
+        .filter(|s| s.lo < hi && lo < s.hi)
+        .fold(f64::INFINITY, |m, s| m.min(s.most))
+}
+
+/// `p` with steps no longer than `steps` allow, to `out` (PF2649). Uniform at the least step
+/// anywhere on it, as before, unless cutting it where the steps' intervals end inside it, each
+/// part given its share of `p`'s count or more as its own steps ask, needs fewer segments: a
+/// face fine only near one end of a long edge asked for its finest step all along it.
+fn stepped(id: EdgeId, p: Piece, steps: &[Step], out: &mut Vec<Piece>) -> Result<(), TessError> {
+    let len = p.hi - p.lo;
+    let n = whole(id, len / least_step(steps, p.lo, p.hi))?;
+    if p.count >= n {
+        out.push(p);
+        return Ok(());
+    }
+    let mut cuts: Vec<f64> = steps
+        .iter()
+        .flat_map(|s| [s.lo, s.hi])
+        .filter(|&t| p.lo < t && t < p.hi)
+        .collect();
+    cuts.sort_unstable_by(f64::total_cmp);
+    cuts.dedup();
+    let mut parts = Vec::with_capacity(cuts.len() + 1);
+    let mut lo = p.lo;
+    for hi in cuts.into_iter().chain([p.hi]) {
+        let share = whole(id, p.count as f64 * (hi - lo) / len)?;
+        let own = whole(id, (hi - lo) / least_step(steps, lo, hi))?;
+        parts.push(Piece {
+            lo,
+            hi,
+            count: share.max(own),
+            ..p
+        });
+        lo = hi;
+    }
+    if parts.iter().map(|q| q.count).sum::<u64>() < n {
+        out.extend(parts);
+    } else {
+        out.push(Piece { count: n, ..p });
+    }
+    Ok(())
+}
+
 /// The samples of `curve` over `[lo, hi]` holding `need`.
 fn samples(
     id: EdgeId,
@@ -472,12 +565,14 @@ fn samples(
         }
     };
     let mut plan = plan;
-    if need.param_step.is_finite() {
-        // More segments than the curve's own need: its chord bound still holds.
-        for p in &mut plan.pieces {
-            let n = whole(id, (p.hi - p.lo) / need.param_step)?;
-            p.count = p.count.max(n);
+    if !need.param_steps.is_empty() {
+        // More segments than the curve's own need: its chord bound still holds, each step
+        // inside one it holds for.
+        let mut pieces = Vec::with_capacity(plan.pieces.len());
+        for p in plan.pieces {
+            stepped(id, p, &need.param_steps, &mut pieces)?;
         }
+        plan.pieces = pieces;
     }
     // Each break a sample: its piece cut there, each part's count its share, rounded up. A
     // break within a billionth of the curve's span of a cut already made (another face's
@@ -591,8 +686,9 @@ struct Need {
     /// merged).
     slope: f64,
     face_len: f64,
-    /// The longest parameter step a NURBS face's `uv` allows ([`grid::step`]).
-    param_step: f64,
+    /// The longest parameter steps a NURBS face's `uv` allows, each over its interval
+    /// ([`grid::steps`]); none for no NURBS face.
+    param_steps: Vec<Step>,
     /// Parameters that must be samples, ascending: where a pcurve crosses a NURBS face's
     /// crease ([`Grid::crease_params`]).
     breaks: Vec<f64>,
@@ -885,6 +981,7 @@ fn nurbs(
             chord: need.chord - 2.0 * c.gap,
             slope: c.slope,
             breaks: Vec::new(),
+            param_steps: Vec::new(),
             ..*need
         };
         let plan = spans(edge, &c.shape, lo, hi, &read, budget).map(|mut plan| {
@@ -922,22 +1019,26 @@ fn spans(
         if let &[a, b] = w {
             let fan = fans.over(a, b);
             let span = enclose(curve, still, fan, a, b, budget)?;
-            runs.extend(merge(grow(curve, still, fan, span, need, 0, budget)?, need));
+            let merged = merge(grow(curve, still, fan, span, need, 0, budget)?, need);
+            // A run with no count keeps none through `across` (it joins only runs of one
+            // segment), so the plan is refused below at the first run with no count or too
+            // many: refuse it now, with the same answer, before the spans after it are
+            // enclosed (PF2649).
+            if merged.iter().any(|r| !r.raw(need).is_finite()) {
+                for run in runs.iter().chain(&merged) {
+                    count(edge, run, need)?;
+                }
+            }
+            runs.extend(merged);
         }
     }
     let mut pieces = across(curve, runs, need, budget)?
         .into_iter()
         .map(|run| {
-            let raw = run.raw(need);
-            if !raw.is_finite() {
-                return Err(TessError::Unsupported(TessUnsupported::NoBound {
-                    edge: edge_index(edge),
-                }));
-            }
-            Ok(Piece {
+            count(edge, &run, need).map(|count| Piece {
                 lo: run.lo,
                 hi: run.hi,
-                count: whole(edge, raw)?,
+                count,
                 m2: run.m2,
                 kink: run.kink,
             })
@@ -978,6 +1079,17 @@ fn spans(
     Ok(Plan { pieces, chord })
 }
 
+/// The segments `run` needs, rounded up: refused where its bounds give none or too many.
+fn count(edge: EdgeId, run: &Bound, need: &Need) -> Result<u64, TessError> {
+    let raw = run.raw(need);
+    if !raw.is_finite() {
+        return Err(TessError::Unsupported(TessUnsupported::NoBound {
+            edge: edge_index(edge),
+        }));
+    }
+    whole(edge, raw)
+}
+
 /// The most a chord over a parameter step `h` leaves the curve, each way, where `|C''| <= m2`
 /// between knots and the jumps of `C'` at the knots inside add to `kink`. The gap `e` between
 /// the curve and the chord at the same parameter is zero at both ends and has
@@ -990,6 +1102,14 @@ fn sag(m2: f64, kink: f64, h: f64) -> f64 {
 
 /// The most of the angle bound a merged curve's tangents may lie from the curve's.
 const TILT: f64 = 1.0 / 16.0;
+
+/// How far a merged curve's tangents may lie from the curve's where its speed is at least
+/// `speed`, against the angle bound `angle`: `None` where that takes [`TILT`] of it or more.
+/// It only grows as `speed` falls.
+fn tilt(need: &Need, angle: f64, speed: f64) -> Option<f64> {
+    let tilt = need.slope / speed * HALF_PI * ROUNDING;
+    (tilt.partial_cmp(&(TILT * angle)) == Some(core::cmp::Ordering::Less)).then_some(tilt)
+}
 
 /// Enclosures of a NURBS curve's derivatives over `[lo, hi]`.
 #[derive(Debug, Clone, Copy)]
@@ -1031,10 +1151,9 @@ impl Bound {
         // the angle.
         let angle = match need.angle {
             Some(a) if need.slope > 0.0 => {
-                let tilt = need.slope / self.least_speed * HALF_PI * ROUNDING;
-                if tilt.partial_cmp(&(TILT * a)) != Some(core::cmp::Ordering::Less) {
+                let Some(tilt) = tilt(need, a, self.least_speed) else {
                     return f64::INFINITY;
-                }
+                };
                 Some(a - 2.0 * tilt)
             }
             a => a,
@@ -1069,6 +1188,16 @@ impl Bound {
             k = k.max(turn(angle));
         }
         k
+    }
+
+    /// Whether no piece of the interval can have a count: the tilt of a merged curve's
+    /// tangents ([`Need::slope`]) takes too much of the angle even at the curve's greatest
+    /// speed here, `m1`, which bounds every piece's least speed from above (PF2649).
+    fn tilt_bars(&self, need: &Need) -> bool {
+        match need.angle {
+            Some(a) if need.slope > 0.0 => tilt(need, a, self.m1).is_none(),
+            _ => false,
+        }
     }
 
     /// The most the tangent turns over the whole interval: `h M2 / m1` where the speed is
@@ -1379,7 +1508,8 @@ fn grow(
 ) -> Result<Vec<Bound>, TessError> {
     let raw = own.raw(need);
     let mid = 0.5 * (own.lo + own.hi);
-    if depth == MAX_DEPTH || raw <= LEAF || !(own.lo < mid && mid < own.hi) {
+    // no half can do better where the merged curve's tilt bars every piece (PF2649)
+    if depth == MAX_DEPTH || raw <= LEAF || !(own.lo < mid && mid < own.hi) || own.tilt_bars(need) {
         return Ok(vec![own]);
     }
     let left = enclose(curve, still, fan, own.lo, mid, budget)?;
@@ -1535,7 +1665,7 @@ mod tests {
             edge_length: None,
             slope: 0.0,
             face_len: f64::INFINITY,
-            param_step: f64::INFINITY,
+            param_steps: Vec::new(),
             breaks: Vec::new(),
             least,
             zone: 0.0,
@@ -2214,6 +2344,82 @@ mod tests {
         let mut b = Budget::new(3);
         let e = samples(id(), &cubic(), 0.0, 1.0, &need(1e-3, 2), &mut b).unwrap_err();
         assert_eq!(e, TessError::Exhausted { limit: 3 });
+    }
+
+    #[test]
+    fn a_merged_curve_whose_tilt_bars_every_piece_is_refused_after_one_enclosure() {
+        // A merged curve's tangents may lie so far from the curve's that even its greatest
+        // speed leaves no angle: no piece of any span can have a count, so the first span is
+        // read once and the plan refused, not halved to the depth limit span by span
+        // (PF2649).
+        let Curve::Nurbs(n) = cubic() else {
+            unreachable!()
+        };
+        let mut nd = need(1e-3, 2);
+        nd.angle = Some(0.2);
+        nd.slope = 1e6;
+        let mut b = Budget::new(1 << 20);
+        let Err(e) = spans(id(), &n, 0.0, 1.0, &nd, &mut b) else {
+            panic!("a barred tilt has no plan")
+        };
+        assert_eq!(
+            e,
+            TessError::Unsupported(TessUnsupported::NoBound {
+                edge: edge_index(id())
+            })
+        );
+        assert_eq!(b.used(), 1);
+        // A small tilt still bounds the angle, and the plan is the one with no tilt or more.
+        nd.slope = 1e-9;
+        let mut b = Budget::new(1 << 20);
+        let tilted = spans(id(), &n, 0.0, 1.0, &nd, &mut b).unwrap();
+        nd.slope = 0.0;
+        let mut b = Budget::new(1 << 20);
+        let plain = spans(id(), &n, 0.0, 1.0, &nd, &mut b).unwrap();
+        let total = |p: &Plan| p.pieces.iter().map(|q| q.count).sum::<u64>();
+        assert!(total(&tilted) >= total(&plain));
+    }
+
+    #[test]
+    fn a_step_fine_only_near_the_ends_cuts_the_piece_there_and_holds_every_step() {
+        // A face's grid fine only in the first and last sixteenth of the edge (PF2649): the
+        // piece is cut where the steps' intervals end, every segment is within the step over
+        // its own part and within the piece's own step, and there are far fewer segments than
+        // the least step all along would give.
+        let p = Piece {
+            lo: 0.0,
+            hi: 16.0,
+            count: 4,
+            m2: 0.0,
+            kink: 0.0,
+        };
+        let steps: Vec<Step> = (0..16)
+            .map(|k| Step {
+                lo: f64::from(k),
+                hi: f64::from(k + 1),
+                most: if k == 0 || k == 15 { 1e-3 } else { 0.5 },
+            })
+            .collect();
+        let mut out = Vec::new();
+        stepped(id(), p, &steps, &mut out).unwrap();
+        assert_eq!(out.first().unwrap().lo, p.lo);
+        assert_eq!(out.last().unwrap().hi, p.hi);
+        for w in out.windows(2) {
+            assert_eq!(w[0].hi, w[1].lo);
+        }
+        let own = (p.hi - p.lo) / p.count as f64;
+        for q in &out {
+            let h = (q.hi - q.lo) / q.count as f64;
+            assert!(h <= least_step(&steps, q.lo, q.hi) && h <= own, "{q:?}");
+        }
+        let total: u64 = out.iter().map(|q| q.count).sum();
+        assert_eq!(total, 2 * 1000 + 14 * 2);
+        // Steps alike all along: the piece stays one, at the least of them.
+        let even: Vec<Step> = steps.iter().map(|s| Step { most: 0.5, ..*s }).collect();
+        let mut out = Vec::new();
+        stepped(id(), p, &even, &mut out).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].count, 32);
     }
 
     #[test]
