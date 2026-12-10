@@ -327,6 +327,76 @@ fn the_normals_agree_on_both_sides_of_a_spines_knot() {
     }
 }
 
+/// A wall that is a parabola along `x` on each side of its knot line `x = 1/2`, bent up
+/// before it and down after it.
+fn bent_wall() -> NurbsSurface<3> {
+    let points = [(0.0, 0.02), (0.25, 0.0), (0.75, 0.0), (1.0, -0.05)]
+        .into_iter()
+        .flat_map(|(x, z)| [-1.0, 2.0].map(|y| [x, y, z]))
+        .collect();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap()
+}
+
+/// Row PF2589: a rail that crosses a support's knot line and crosses it back (a foot that
+/// dips into a cluster of knots and out again) puts the run on the far side between the two
+/// joints and on the near side again past the second. Each region's support is cut to the
+/// side the nearest joint on the line names; the farther joint used to cut the last region to
+/// the middle's side first, after which the near side's cut found the support wholly on the
+/// other side and the net was refused.
+#[test]
+fn a_line_crossed_and_crossed_back_cuts_each_region_to_its_own_side() {
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(bent_wall()))),
+                Side::Front,
+                edge_rail(),
+            ),
+            Support::new(
+                Arc::new(Surface::Plane(Plane::new(f))),
+                Side::Front,
+                edge_rail(),
+            ),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, 0.1, 0.1), Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+        Size::Constant(mm(0.1)),
+        Section::Circle,
+    )
+    .unwrap();
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot: 0.5,
+    };
+    let i = |a: f64, b: f64| scx_num::interval::Ivl { lo: a, hi: b };
+    // down across the line at 0.3 (the stations before it above the line), back up at 0.7
+    let down = NetJoint::new(0.3, line, false, i(0.29, 0.31), [i(0.0, 1.0); 4]).unwrap();
+    let up = NetJoint::new(0.7, line, true, i(0.69, 0.71), [i(0.0, 1.0); 4]).unwrap();
+    let at = super::JointsAt::of(run(0.0, 1.0), &[down, up])
+        .unwrap()
+        .unwrap();
+    let regions = at.regions(&b, run(0.0, 1.0)).unwrap();
+    let domains: Vec<[f64; 2]> = regions
+        .iter()
+        .map(|(r, _)| {
+            let Surface::Nurbs(n) = r.supports()[0].surface() else {
+                panic!("{r:?}");
+            };
+            let d = n.knot_vector(ParamAxis::U).domain();
+            [d.min(), d.max()]
+        })
+        .collect();
+    assert_eq!(domains, [[0.5, 1.0], [0.0, 0.5], [0.5, 1.0]]);
+}
+
 /// Truth row (`PF790`): across a knot line of a support where only its second derivatives
 /// jump, the spans on both sides are certified and each one's bound is at least the stored
 /// net's distance from the blend. The wall is a parabola along `x` on each side of `x = 1/2`,
@@ -334,13 +404,7 @@ fn the_normals_agree_on_both_sides_of_a_spines_knot() {
 #[test]
 fn a_bound_holds_on_both_sides_of_a_supports_knot_line() {
     const R: f64 = 0.1;
-    let points = [(0.0, 0.02), (0.25, 0.0), (0.75, 0.0), (1.0, -0.05)]
-        .into_iter()
-        .flat_map(|(x, z)| [-1.0, 2.0].map(|y| [x, y, z]))
-        .collect();
-    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
-    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-    let wall = NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap();
+    let wall = bent_wall();
     let f = Frame::new(
         Point3::ORIGIN,
         Vec3::new(0.0, 1.0, 0.0),

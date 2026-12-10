@@ -62,7 +62,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap};
 
 use std::collections::BTreeMap;
 
@@ -355,6 +355,9 @@ impl Work<'_, '_> {
         let mut found = None;
         'cuts: for (cut, other) in [(f, g), (g, f)] {
             let s = self.surface_of(cut)?.clone();
+            if self.carries(c, &s, old, corners)? {
+                continue;
+            }
             let o = self.surface_of(other)?.clone();
             for p in self.hits(c, &s, old, corners)? {
                 if a.distance(p) <= self.tol
@@ -377,6 +380,24 @@ impl Work<'_, '_> {
         };
         split.curve = Some((link, run));
         Ok(Some(split))
+    }
+
+    /// Whether the given curve `c` lies on surface `s` over the run [`Work::hits`] asks about
+    /// ([`Work::run_about`]): [`carried_on`] at the zone (row `PF2752`).
+    fn carries(
+        &mut self,
+        c: &Curve,
+        s: &Surface,
+        old: Point3,
+        corners: &[Point3; 8],
+    ) -> Result<bool, LocalError> {
+        if c.as_line().is_some() {
+            return Ok(false);
+        }
+        let Some(run) = self.run_about(c, old, corners)? else {
+            return Ok(false);
+        };
+        carried_on(c, &run, s, self.res.zone().mm(), self.budget, self.stop)
     }
 
     /// The new edge's curve where a ridge face is curved: the piece of the two faces'
@@ -995,6 +1016,45 @@ fn touches(c: &Curve, t: f64, s: &Surface, uv: Point2, tol: f64) -> bool {
     along.is_finite() && lengths > 0.0 && along <= fmath::sin(scx_surface::MARGIN_ANGLE) * lengths
 }
 
+/// Whether curve `c`, not a line, lies on surface `s` within `zone` over `run`, proved by the
+/// certified gap ([`curve_surface_gap`], row `PF2752`): the face a given curve is carried on,
+/// which gives no crossing, as [`intersect_curve`](scx_surface::intersect_curve) answers such
+/// a curve by an overlap. On a NURBS surface the intersector reads it by the pin's coincidence
+/// check, sampled, and leaves it undecided ([`SurfaceError::Undecided`](scx_surface::SurfaceError));
+/// the gap decides it. A line is `false` here: it keeps the intersector's own answer (the pin's
+/// line intersector answers it before any coincidence check). So is a curve the gap does not
+/// prove on (refuted, straddling the zone, or a surface the gap has no arm for): it goes to the
+/// intersector as any curve off the face does. The route is chosen by the proof, up front; it
+/// is not a retry.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] when stopped; the budget running out.
+fn carried_on(
+    c: &Curve,
+    run: &Extent1d,
+    s: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    if c.as_line().is_some() {
+        return Ok(false);
+    }
+    match curve_surface_gap(c, run, s, Aim::near(zone), budget, stop) {
+        Ok(gap) => Ok(gap.exceeds(zone) == Some(false)),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(x),
+            ..
+        }) => Err(scx_curve::CurveError::Exhausted(x).into()),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(LocalError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1121,5 +1181,141 @@ mod tests {
             held(&[arc(-half, 2.0 * half)], [a, off]),
             Held::None
         ));
+    }
+
+    /// The zone the `PF2752` tests decide at (the scx default resolution's order).
+    const ZONE: f64 = 1e-5;
+
+    fn decided(c: &Curve, run: [f64; 2], s: &Surface) -> bool {
+        let run = Extent1d::new(run[0], run[1]).unwrap();
+        carried_on(c, &run, s, ZONE, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// The whole domain of `s`, its open direction `-h..h`.
+    fn whole(s: &Surface, h: f64) -> Extent2d {
+        let side = |d: scx_num::domain::ParamDomain| match d {
+            scx_num::domain::ParamDomain::Periodic { period, base, .. } => (base, base + period),
+            scx_num::domain::ParamDomain::Bounded(e) => (e.min(), e.max()),
+            _ => (-h, h),
+        };
+        let d = s.domain();
+        let (u, v) = (side(d.u), side(d.v));
+        Extent2d::from_bounds(u.0, v.0, u.1, v.1).unwrap()
+    }
+
+    /// What the intersector answers `c` over `run` on `s` (over all of `s`).
+    fn met(
+        c: &Curve,
+        run: [f64; 2],
+        s: &Surface,
+    ) -> Result<Vec<scx_surface::CurveSurfaceHit>, scx_surface::SurfaceError> {
+        let res = scx_num::units::Resolution::new(Length::from_mm(ZONE)).unwrap();
+        scx_surface::intersect_curve(
+            c,
+            &Extent1d::new(run[0], run[1]).unwrap(),
+            s,
+            &whole(s, 10.0),
+            res,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    /// Row PF2752: an arc of a circle round a cylinder of radius 3 at height 1.5, on the
+    /// cylinder itself and on its exact rational NURBS form, is proved on both by the gap. On
+    /// the NURBS form the intersector's search reads it by the pin's coincidence check and
+    /// leaves it undecided, the refusal `given_split` met; on the cylinder it answers the
+    /// overlap. The same arc of radius 3 + 10 zones is proved off both.
+    #[test]
+    fn an_arc_round_a_cylinder_is_proved_on_it_and_one_beside_it_off() {
+        let axis = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let cyl = Surface::from(
+            scx_surface::Cylinder::new(axis, Length::from_mm(3.0), Sense::Forward).unwrap(),
+        );
+        let net = Surface::from(cyl.to_nurbs(&whole(&cyl, 10.0)).unwrap());
+        let arc = |r: f64| {
+            Curve::Circle(
+                Circle::new(
+                    Frame::new(Point3::new(0.0, 0.0, 1.5), Vec3::Z, Vec3::X).unwrap(),
+                    Length::from_mm(r),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            )
+        };
+        let run = [0.3, 2.1];
+        assert!(decided(&arc(3.0), run, &cyl), "on the cylinder");
+        assert!(decided(&arc(3.0), run, &net), "on its NURBS form");
+        assert!(
+            !decided(&arc(3.0 + 10.0 * ZONE), run, &cyl),
+            "beside the cylinder"
+        );
+        assert!(
+            !decided(&arc(3.0 + 10.0 * ZONE), run, &net),
+            "beside its NURBS form"
+        );
+        assert!(
+            matches!(
+                met(&arc(3.0), run, &net),
+                Err(scx_surface::SurfaceError::Undecided { .. })
+            ),
+            "the search leaves it undecided"
+        );
+        let on_cyl = met(&arc(3.0), run, &cyl).unwrap();
+        assert!(
+            on_cyl
+                .iter()
+                .all(|h| matches!(h, scx_surface::CurveSurfaceHit::Overlap { .. })),
+            "{on_cyl:?}"
+        );
+    }
+
+    /// Row PF2752: the parabola `(s, s, s^2)`, a quadratic Bezier spline, lies on the saddle
+    /// `z = u v` over the unit square (its diagonal `u = v`): proved on by the gap, where the
+    /// intersector's search leaves it undecided. Raised by 10 zones it is proved off; a line
+    /// on the saddle (its ruling `u = 1`) is left to the intersector, which answers it.
+    #[test]
+    fn a_spline_on_a_nurbs_face_is_proved_on_it_and_one_beside_it_off() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let saddle = Surface::from(
+            NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap(),
+        );
+        let spline = |lift: f64| {
+            Curve::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(
+                    KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                    vec![[0.0, 0.0, lift], [0.5, 0.5, lift], [1.0, 1.0, 1.0 + lift]],
+                    None,
+                )
+                .unwrap(),
+            ))
+        };
+        let run = [0.0, 1.0];
+        for s in [0.0, 0.25, 0.5, 1.0] {
+            let p = spline(0.0).point(s);
+            assert!((p.z - p.x * p.y).abs() < 1e-15, "{p:?}");
+        }
+        assert!(decided(&spline(0.0), run, &saddle), "on the saddle");
+        assert!(!decided(&spline(10.0 * ZONE), run, &saddle), "above it");
+        assert!(
+            matches!(
+                met(&spline(0.0), run, &saddle),
+                Err(scx_surface::SurfaceError::Undecided { .. })
+            ),
+            "the search leaves it undecided"
+        );
+        let ruling = Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::Y).unwrap());
+        assert!(
+            !decided(&ruling, run, &saddle),
+            "a line is the intersector's"
+        );
     }
 }

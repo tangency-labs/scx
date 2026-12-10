@@ -406,8 +406,17 @@ fn the_longer_of_two_elliptic_arcs_is_split_where_the_shorter_ends() {
             assert_eq!(report.class, scx_check::Class::Solid, "{case}");
             with_cx(|cx| scx_check::contract(&b, cx, Contacts::Refused)).unwrap();
             let got = vol_within(&b, 1e-10);
+            // the chords are fitted nets, each within the approximation tolerance (5e-6) of
+            // its round over about 90 mm² of face: 4.5e-4 mm³, 1.3e-7 of the volume, is all
+            // the truth is known to (the rails' Taylor-form certificates, row PF2589, laid
+            // other nets within it: 1.9e-9 off `want`, de Boor's 4.6e-10); the circles' are
+            // exact
+            let bar = match section {
+                Section::Chord => 1.3e-7,
+                _ => 1e-9,
+            };
             assert!(
-                (got - want).abs() <= 1e-9 * want,
+                (got - want).abs() <= bar * want,
                 "{case}: {got}, not {want}"
             );
             assert_lengths(&case, &b, [l_plate, l_wall]);
