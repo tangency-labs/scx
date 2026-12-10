@@ -1318,16 +1318,23 @@ impl Extrusion {
             Shape::Closed(Closed::Line { d, .. }) => {
                 d.cross(along).length() <= FLAT * d.length() * len
             }
-            Shape::Closed(Closed::Conic { a, b, .. }) => {
-                let n = a.cross(b);
-                n.dot(along).abs() <= FLAT * n.length() * len
-            }
+            Shape::Closed(Closed::Conic { a, b, .. }) => Self::conic_runs_flat(a, b, along),
             Shape::Nurbs(_) | Shape::Meridian(_) => false,
         };
         if flat {
             return Err(ProceduralError::Flat);
         }
         Ok(Self { profile, along, v })
+    }
+
+    /// Whether the conic `o + a cos t + b sin t` extruded along `along` runs within its own
+    /// plane, to 16 roundings of the angle: the extrusion [`Extrusion::new`] refuses as
+    /// [`ProceduralError::Flat`]. Its sweep is then a part of that plane, so a caller decides
+    /// up front to write it as plane strips instead.
+    #[must_use]
+    pub fn conic_runs_flat(a: Vec3, b: Vec3, along: Vec3) -> bool {
+        let n = a.cross(b);
+        n.dot(along).abs() <= FLAT * n.length() * along.length()
     }
 
     /// The extrusion vector: `S_v`.

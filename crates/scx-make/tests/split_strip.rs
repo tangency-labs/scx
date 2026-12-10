@@ -22,24 +22,24 @@
 
 use std::sync::Arc;
 
-use scx_boolean::curve_sweep::{Piece, Swept, sweep};
+use scx_boolean::curve_sweep::{Foot, Piece, Sample, Swept, sweep, sweep_direction};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_make::{Bound, Made, MakeError, Refusal, block, face};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, UnitVec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Plane, Surface};
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -262,4 +262,113 @@ fn off_piece(c: &Curve, p: Point2) -> f64 {
     }
     best = 0.5 * (lo + hi);
     d(best)
+}
+
+/// SolidCraft's curved sheet (`split_face_tests::sheet`, PF2694): the cylinder of radius 29
+/// about the z axis through `(20, -21)`, from `(0, 0)` to `(40, 0)` across and `z` in
+/// `[0, 30]`; its front outward. The angles of its sides about the axis.
+fn curved_sheet(cx: &mut Cx<'_>) -> (Made<FaceId>, [f64; 2]) {
+    let frame = Frame::new(Point3::new(20.0, -21.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let cyl = Cylinder::new(frame, Length::from_mm(29.0), Sense::Forward).unwrap();
+    let (a0, a1) = (
+        scx_num::fmath::atan2(21.0, 20.0),
+        scx_num::fmath::atan2(21.0, -20.0),
+    );
+    let u = |t: f64| cyl.from_step(Point2::new(t, 0.0)).x;
+    let b = Extent2d::from_bounds(u(a0), 0.0, u(a1), 30.0).unwrap();
+    let made = face(&Surface::Cylinder(cyl), &Bound::Box(b), cx).unwrap();
+    (made, [a0, a1])
+}
+
+/// The sheet's faces' areas, ascending.
+fn face_areas(b: &Brep) -> Vec<f64> {
+    let mut a: Vec<f64> = b
+        .faces()
+        .map(|f| {
+            face_area(
+                f,
+                RelAccuracy::new(1e-12).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .collect();
+    a.sort_by(f64::total_cmp);
+    a
+}
+
+/// SolidCraft's `split_face_by_a_3d_arc_halves_a_curved_sheet` (PF2694): the sheet's own
+/// section at `z = 15`, an arc through `(0, 0)`, `(20, 8)` and `(40, 0)`, swept along the
+/// sheet's mean normal there, which lies in the arc's plane. Its sweep is that plane's strip
+/// across the arc's run, so it halves the sheet: two faces of half its area each (the
+/// sheet's symmetry about `z = 15`), cut where the plane `z = 15` itself cuts it.
+#[test]
+fn a_curved_sheet_split_by_its_own_section_arc_is_halved() {
+    with_cx(|cx| {
+        let (made, [a0, a1]) = curved_sheet(cx);
+        let whole = 29.0 * (a1 - a0) * 30.0;
+        let frame = Frame::new(Point3::new(20.0, -21.0, 15.0), Vec3::Z, Vec3::X).unwrap();
+        let arc = Piece {
+            curve: Curve::Circle(
+                Circle::new(frame, Length::from_mm(29.0), Sense::Forward).unwrap(),
+            ),
+            span: Extent1d::new(a0, a1).unwrap(),
+        };
+        // The sheet's normal at samples along the arc: their mean is the sweep.
+        let samples: Vec<Sample> = (0..=8)
+            .map(|i| {
+                let t = a0 + (a1 - a0) * f64::from(i) / 8.0;
+                let at = arc.curve.point(t);
+                let normal = Vec3::new(at.x - 20.0, at.y + 21.0, 0.0);
+                Sample {
+                    at,
+                    feet: vec![Foot { at, normal }],
+                }
+            })
+            .collect();
+        let dir = sweep_direction(&samples, None).unwrap();
+        assert!(
+            dir.as_vec().z.abs() < 1e-15,
+            "the sweep lies in the arc's plane"
+        );
+        let pad = 100.0;
+        let reach =
+            Extent3d::from_bounds(-pad, -pad, -pad, 40.0 + pad, 8.0 + pad, 30.0 + pad).unwrap();
+        let strips = sweep(std::slice::from_ref(&arc), dir, &reach).unwrap();
+        let sheets: Vec<Made<FaceId>> =
+            strips.iter().map(|s| strip_sheet(s, cx).unwrap()).collect();
+        let tools: Vec<Tool<'_>> = sheets
+            .iter()
+            .map(|m| Tool::Sheet {
+                sheet: &m.body,
+                facing: m.faces,
+            })
+            .collect();
+        let done = split_faces(&made.body, &[made.faces], &tools, cx).unwrap();
+        let halves = face_areas(&done.body);
+        assert_eq!(halves.len(), 2, "{halves:?}");
+        for h in &halves {
+            assert!(
+                (h - whole / 2.0).abs() <= 1e-9 * whole,
+                "{halves:?} of {whole}"
+            );
+        }
+        // The plane z = 15 itself cuts the sheet the same way.
+        let plane = Surface::Plane(Plane::new(frame));
+        let by_plane =
+            split_faces(&made.body, &[made.faces], &[Tool::Surface(&plane)], cx).unwrap();
+        let want = face_areas(&by_plane.body);
+        for (h, w) in halves.iter().zip(&want) {
+            assert!((h - w).abs() <= 1e-9 * whole, "{halves:?} vs {want:?}");
+        }
+        let found = scx_check::check(&done.body, cx, Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        assert_eq!(found.class, Class::Sheet);
+    });
 }
