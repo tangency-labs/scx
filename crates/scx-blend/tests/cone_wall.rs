@@ -738,6 +738,13 @@ fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
 /// faces between taken off, the pieces sewn in. At the pin's volumes (pin ba1011fe0d,
 /// `blend` with every SolidCraft fix, all valid there) within 1e-9 relative, Solid under the
 /// full check.
+///
+/// The same chamfers on the first two links (cone-wall-chain-2 slice 2): the arc's edge runs
+/// on tangentially into the upright's (the torus face into the cylinder), an end the chain
+/// does not ask (`EndKind::AtSmooth`), which the pin cuts by the chain's section through the
+/// vertex and closes by a flat face (WR-674 `section_end`, `section_end_face`). Before, scx
+/// refused it (that end has no end face), and an earlier draft that ran the sheet on past
+/// the vertex gave the three-link volume.
 #[test]
 fn a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_its_creases() {
     let doc = Document::default();
@@ -754,29 +761,33 @@ fn a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_
         .value
     };
     let before = volume(&body);
-    for (d, pin) in [
-        (1.45, 83.620_567_186_233),
-        (1.5, 82.151_436_122_785),
-        (1.55, 80.597_403_609_715),
+    for (links, d, pin) in [
+        (3, 1.45, 83.620_567_186_233),
+        (3, 1.5, 82.151_436_122_785),
+        (3, 1.55, 80.597_403_609_715),
+        (2, 1.45, 89.112_481_409_796),
+        (2, 1.5, 88.113_873_496_501),
+        (2, 1.55, 87.057_470_433_576),
     ] {
+        let d_links = format!("{links} links {d}");
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let ask = BlendAsk {
-            edges: edges.clone(),
+            edges: edges[..links].to_vec(),
             size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(d))),
             section: Section::Chord,
         };
         let done = blend(&body, &[ask], &mut cx)
-            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .unwrap_or_else(|e| panic!("{d_links}: {e:?}"))
             .done
             .body;
         let report = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
-        assert_eq!(report.class, Class::Solid, "{d}: {report:?}");
+        assert_eq!(report.class, Class::Solid, "{d_links}: {report:?}");
         // nothing found; at 1.45 the rail on the cone crosses the far side 0.04 above the
         // bottom, and the full check leaves the sliver of cone face there against the chamfer
         // undecided at that tip (one pair, `SsiRefused`; row PF2629), which 1.5 and 1.55
         // decide
-        assert!(report.list.is_empty(), "{d}: {report:?}");
+        assert!(report.list.is_empty(), "{d_links}: {report:?}");
         assert!(
             report.undecided.is_empty()
                 || (d == 1.45
@@ -784,12 +795,12 @@ fn a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_
                         report.undecided.as_slice(),
                         [scx_check::Undecided::SsiRefused { .. }]
                     )),
-            "{d}: {report:?}"
+            "{d_links}: {report:?}"
         );
         let v = volume(&done);
         assert!(
             (v - pin).abs() < 1e-9 * before,
-            "{d}: {v} against the pin's {pin}"
+            "{d_links}: {v} against the pin's {pin}"
         );
     }
 }

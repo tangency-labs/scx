@@ -42,8 +42,13 @@
 //! faces' surfaces continued (`bound_open_fillet_ends`): past its end the sheet may run on
 //! inside the material, beside the end face, where no face of the body cuts it. Here each
 //! end face's plane is one more tool of the same split, and the pieces past it (on the side
-//! away from the chain) are dropped. An end with no one end face, or a curved one, refuses
-//! the sheet, as the crease trim refuses it.
+//! away from the chain) are dropped. An end where the chain's edge runs on tangentially into
+//! an edge not asked ([`EndKind::AtSmooth`](crate::EndKind::AtSmooth)) is the pin's section
+//! end (WR-674, `fillet_cliff_overflow::section_end`): the sheet is cut there by the chain's
+//! section through the vertex, square to its edge, the faces at the vertex (which the sheet
+//! only touches there) cut nothing, and the lamina is closed by the flat face from that
+//! section to the vertex (`section_end_face`; [`Inside::sewn_into`]). Any other end with no
+//! one end face, or a curved one, refuses the sheet, as the crease trim refuses it.
 //!
 //! **Where the kept boundary lies** ([`Inside::on`], step 4's input): an edge a wall's cut
 //! made lies on that wall (the split's lineage, `Origin::Operand(1, Face(g))`); an edge an
@@ -61,14 +66,16 @@ use std::sync::Arc;
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, Cut as BoolCut, Tool, imprint_curves, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
+};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_stitch::{StitchError, Want};
@@ -135,16 +142,125 @@ pub struct CreaseSheet {
     faces: Vec<SheetFace>,
     /// The chain's bend: a convex round's sheet lies in the material it takes off.
     bend: Bend,
-    /// Each end of the chain's end face, with its plane, normal toward the chain (the pin
-    /// bounds a chain's open ends by their end faces' surfaces continued).
-    ends: Vec<(FaceId, Cut)>,
+    /// Each end of the chain: what bounds it, with its plane, normal toward the chain (the
+    /// pin bounds a chain's open ends by their end faces' surfaces continued, or a section
+    /// end by its section through the vertex).
+    ends: Vec<(EndBy, Cut)>,
     /// Each face's blend, as [`Self::faces`].
     blends: Vec<Blend>,
     /// The ask the chain is of.
     ask: usize,
 }
 
+/// What bounds an end of a chain's sheet ([`CreaseSheet`]'s ends).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndBy {
+    /// The end face's plane continued (the pin's `bound_open_fillet_ends` by the end face).
+    Face(FaceId),
+    /// The chain's section through its end vertex, square to its edge there, where the
+    /// edge runs on tangentially into an edge not asked (the plan's
+    /// [`EndKind::AtSmooth`](crate::EndKind::AtSmooth); the pin's WR-674 section end,
+    /// `fillet_cliff_overflow::section_end`): the sheet is cut there and closed by the flat
+    /// face from its section to the vertex (`section_end_face`).
+    Section(VertexId),
+}
+
 impl CreaseSheet {
+    /// The plane of the section end at `v`, if the chain ends there by its section.
+    fn section_of(&self, v: VertexId) -> Option<Cut> {
+        self.ends
+            .iter()
+            .find_map(|&(by, c)| (by == EndBy::Section(v)).then_some(c))
+    }
+
+    /// `body` with the supports at each section end cut by its plane (the faces of the
+    /// sheet's supports at the vertex, [`split_faces`] by the plane): the section of the
+    /// material the round takes off there, which the flat face closing the lamina meets
+    /// ([`Inside::section_face`]). `body` as it is where the chain has no section end;
+    /// `None` where the cut is refused.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn sectioned(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Sectioned>, InsertError> {
+        let mut faces: Vec<FaceId> = Vec::new();
+        let mut planes: Vec<(Cut, Surface)> = Vec::new();
+        for &(by, c) in &self.ends {
+            let EndBy::Section(v) = by else {
+                continue;
+            };
+            let Some(x) = body.vertex(v) else {
+                return Ok(None);
+            };
+            faces.extend(
+                x.edges()
+                    .flat_map(|e| e.fins().map(|f| f.face))
+                    .filter(|f| self.faces.iter().any(|s| s.faces.contains(f))),
+            );
+            let Some(plane) = section_plane(c) else {
+                return Ok(None);
+            };
+            planes.push((c, plane));
+        }
+        if planes.is_empty() {
+            return Ok(Some(Sectioned {
+                body: body.clone(),
+                changes: Changes::default(),
+                edges: Vec::new(),
+            }));
+        }
+        faces.sort_unstable();
+        faces.dedup();
+        let tools: Vec<Tool<'_>> = planes.iter().map(|(_, p)| Tool::Surface(p)).collect();
+        let done = match split_faces(body, &faces, &tools, cx) {
+            Ok(d) => d,
+            Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+            Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        // the section of the supports: their edges on one of the planes (ends and middle),
+        // made by the cut or there before it (a support ending on the plane)
+        let tol = cx.doc.resolution().approx().mm();
+        let on_plane = |e: EdgeId| {
+            done.body.edge(e).is_some_and(|x| {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    return false;
+                };
+                let at = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+                planes.iter().any(|(c, _)| {
+                    at.iter()
+                        .all(|&q| (q - c.at).dot(c.normal).abs() <= tol * c.normal.length())
+                })
+            })
+        };
+        let mut edges: Vec<EdgeId> = Vec::new();
+        for f in faces {
+            let pieces = done
+                .changes
+                .faces
+                .split_of(f)
+                .map_or_else(|| vec![f], |s| s.pieces.clone());
+            for g in pieces {
+                let Some(face) = done.body.face(g) else {
+                    continue;
+                };
+                for lp in face.loops() {
+                    for u in lp.uses() {
+                        let e = u.record().edge;
+                        if !edges.contains(&e) && on_plane(e) {
+                            edges.push(e);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Some(Sectioned {
+            body: done.body,
+            changes: done.changes,
+            edges,
+        }))
+    }
+
     /// The lamina: every face's both sides outside.
     #[must_use]
     pub const fn body(&self) -> &Brep {
@@ -174,6 +290,19 @@ impl CreaseSheet {
         }
         // the faces that hold a rail cut nothing: the sheet meets them only along it
         let mut held: Vec<FaceId> = self.faces.iter().flat_map(|f| f.faces).collect();
+        // at a section end the faces at its vertex cut nothing either: the edge runs on
+        // into theirs tangentially, so the sheet only touches them at the section, which
+        // bounds it there (the pin's cut at an open end drops a touching section)
+        for &(by, _) in &self.ends {
+            if let EndBy::Section(v) = by {
+                held.extend(
+                    body.vertex(v)
+                        .into_iter()
+                        .flat_map(scx_brep::Vertex::edges)
+                        .flat_map(|e| e.fins().map(|f| f.face)),
+                );
+            }
+        }
         held.sort_unstable();
         held.dedup();
         let Ok(walls) = body.without_faces(&held, cx.doc) else {
@@ -183,11 +312,21 @@ impl CreaseSheet {
         // 2 and on), as the pin cuts a chain's open ends by their end faces' surfaces before
         // the trim
         let mut ends: Vec<Surface> = Vec::with_capacity(self.ends.len());
-        for &(g, _) in &self.ends {
-            let Some(f) = body.face(g) else {
-                return Ok(None);
-            };
-            ends.push(f.surface().clone());
+        for &(by, c) in &self.ends {
+            match by {
+                EndBy::Face(g) => {
+                    let Some(f) = body.face(g) else {
+                        return Ok(None);
+                    };
+                    ends.push(f.surface().clone());
+                }
+                EndBy::Section(_) => {
+                    let Some(plane) = section_plane(c) else {
+                        return Ok(None);
+                    };
+                    ends.push(plane);
+                }
+            }
         }
         let mut tools: Vec<Tool<'_>> = Vec::with_capacity(ends.len() + 1);
         if let Some(facing) = walls.faces().next() {
@@ -316,18 +455,22 @@ impl CreaseSheet {
                 };
                 if op == walls && first_end > 1 {
                     cut.push(g);
-                } else if let Some(&(g, _)) = (op.raw() as usize)
+                } else if let Some(&(by, _)) = (op.raw() as usize)
                     .checked_sub(first_end)
                     .and_then(|k| self.ends.get(k))
                 {
-                    end = Some(g);
+                    end = Some(by);
                 }
             }
             // a wall's cut lies on that face, an end plane's alone past its face (where the
             // two make one cut, the end face is the wall: on it)
             match (end, cut.is_empty()) {
-                (Some(g), true) => {
+                (Some(EndBy::Face(g)), true) => {
                     on.push((e.id(), Lies::Past(g)));
+                    continue;
+                }
+                (Some(EndBy::Section(v)), true) => {
+                    on.push((e.id(), Lies::Section(v)));
                     continue;
                 }
                 (_, false) => {
@@ -373,13 +516,28 @@ impl CreaseSheet {
                     curve.point(interval.max()),
                 ];
                 let reach = sf.bound + tol;
+                let on_plane =
+                    |c: &Cut| at.iter().all(|&q| (q - c.at).dot(c.normal).abs() <= reach);
+                // a section end's plane through a section of the sheet's own (a piece's end
+                // where it swaps supports at the vertex): that section is the end
+                if let Some(&(EndBy::Section(v), _)) = self
+                    .ends
+                    .iter()
+                    .find(|(by, c)| matches!(by, EndBy::Section(_)) && on_plane(c))
+                {
+                    on.push((e.id(), Lies::Section(v)));
+                    continue;
+                }
                 held.extend(
                     self.ends
                         .iter()
                         .filter(|(_, c)| {
                             at.iter().all(|&q| (q - c.at).dot(c.normal).abs() <= reach)
                         })
-                        .map(|&(g, _)| g),
+                        .filter_map(|&(by, _)| match by {
+                            EndBy::Face(g) => Some(g),
+                            EndBy::Section(_) => None,
+                        }),
                 );
             }
             let [one] = held.as_slice() else {
@@ -419,6 +577,9 @@ pub enum Lies {
     /// chain end, cut off by the end face's plane continued. The pin's extension of that
     /// face is bounded by it (step 5).
     Past(FaceId),
+    /// On the chain's section through this end vertex, in the material: the sheet's end at
+    /// a section end ([`EndBy::Section`]), closed by the flat face from it to the vertex.
+    Section(VertexId),
 }
 
 impl Inside {
@@ -445,7 +606,10 @@ impl Inside {
     /// off (the pin's `trim_sheet_into`, steps 4 to 6; module docs), with what changed from
     /// `body`: each free edge imprinted on the faces it lies on, the faces between the
     /// imprint and the blended edges taken off, and the lamina stitched into what is left
-    /// as a solid. Each kept piece is made along its link's edge. `None` where an edge lies
+    /// as a solid. At a section end the supports are first cut by its plane
+    /// ([`CreaseSheet::sectioned`]) and the flat face closing the lamina there
+    /// ([`Inside::section_face`]) is stitched in with it. Each kept piece is made along its
+    /// link's edge. `None` where an edge lies
     /// past an end face (the pin's extension of that face is not built here), or an
     /// imprint, the take-off or the stitch is refused.
     ///
@@ -460,13 +624,39 @@ impl Inside {
     ) -> Result<Option<(Brep, Changes)>, InsertError> {
         let mut chain: Vec<EdgeId> = sheet.faces.iter().map(SheetFace::edge).collect();
         chain.dedup();
-        let Some(imprint) = self.imprinted(body, &chain, cx)? else {
+        let Some(cut) = sheet.sectioned(body, cx)? else {
+            return Ok(None);
+        };
+        let chain: Vec<EdgeId> = chain
+            .into_iter()
+            .flat_map(|e| {
+                cut.changes
+                    .edges
+                    .split_of(e)
+                    .map_or_else(|| vec![e], |s| s.pieces.clone())
+            })
+            .collect();
+        let Some(imprint) = self.imprinted(&cut, &chain, cx)? else {
             return Ok(None);
         };
         let Some(open) = imprint.taken_off(cx) else {
             return Ok(None);
         };
-        let done = match scx_stitch::stitch(&[&open, &self.body], Want::Solid, cx) {
+        let mut closers = Vec::new();
+        for (e, lies) in &self.on {
+            if let Lies::Section(v) = lies {
+                let Some(c) = sheet.section_of(*v) else {
+                    return Ok(None);
+                };
+                let Some(f) = self.section_face(&imprint, *e, *v, c, *cx.doc) else {
+                    return Ok(None);
+                };
+                closers.push(f);
+            }
+        }
+        let mut parts: Vec<&Brep> = vec![&open, &self.body];
+        parts.extend(closers.iter());
+        let done = match scx_stitch::stitch(&parts, Want::Solid, cx) {
             Ok(s) => s.done,
             Err(StitchError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
             Err(StitchError::Cancelled) => return Err(InsertError::Stopped),
@@ -520,7 +710,7 @@ impl Inside {
             .map(scx_brep::Edge::id)
             .filter(|e| result.edge(*e).is_none() && !stitched.edges.removed.contains(e))
             .collect();
-        let mut vertices: Vec<scx_brep::VertexId> = ib
+        let mut vertices: Vec<VertexId> = ib
             .vertices()
             .map(scx_brep::Vertex::id)
             .filter(|v| result.vertex(*v).is_none() && !stitched.vertices.removed.contains(v))
@@ -543,12 +733,16 @@ impl Inside {
     /// refused.
     fn imprinted(
         &self,
-        body: &Brep,
+        cut: &Sectioned,
         chain: &[EdgeId],
         cx: &mut Cx<'_>,
     ) -> Result<Option<Imprint>, InsertError> {
+        let body = &cut.body;
         let mut by_face: Vec<(FaceId, Vec<BoolCut>)> = Vec::new();
         for (e, lies) in &self.on {
+            if matches!(lies, Lies::Section(_)) {
+                continue;
+            }
             let Lies::On(faces) = lies else {
                 return Ok(None);
             };
@@ -568,8 +762,8 @@ impl Inside {
         }
         by_face.sort_by_key(|(f, _)| *f);
         let mut out = body.clone();
-        let mut changes: Option<Changes> = None;
-        let mut edges: Vec<EdgeId> = Vec::new();
+        let mut changes: Option<Changes> = Some(cut.changes.clone());
+        let mut edges: Vec<EdgeId> = cut.edges.clone();
         let mut chain = chain.to_vec();
         for (f, cuts) in by_face {
             cx.stop.check()?;
@@ -615,6 +809,111 @@ impl Inside {
         }))
     }
 
+    /// The flat face closing the lamina at the section end at `v` (the pin's
+    /// `section_end_face`): on the section's plane `c`, bounded by the lamina's section edge
+    /// `e` and the two edges of the body's section through `v` from its ends to the vertex
+    /// (the section's cut of the supports, [`CreaseSheet::sectioned`], cut at the rails by
+    /// the imprint), as one open face whose edges are those curves. `None` where those
+    /// edges are not found or the face is not written.
+    fn section_face(
+        &self,
+        imprint: &Imprint,
+        e: EdgeId,
+        v: VertexId,
+        c: Cut,
+        doc: scx_brep::Document,
+    ) -> Option<Brep> {
+        let edge = self.body.edge(e)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let ends = [curve.point(interval.min()), curve.point(interval.max())];
+        let b = &imprint.body;
+        let at = b.vertex(v)?.point();
+        let near = doc.resolution().approx().mm();
+        // the edge of the body's section from the vertex to each end of the lamina's
+        let leg = |p: Point3| -> Option<RegionEdge> {
+            b.vertex(v)?.edges().find_map(|x| {
+                if !imprint.edges.contains(&x.id()) {
+                    return None;
+                }
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    return None;
+                };
+                let [a, z] = x.ends();
+                let other = if a == v { z } else { a };
+                if (b.vertex(other)?.point() - p).length() > near {
+                    return None;
+                }
+                Some(RegionEdge {
+                    curve: curve.clone(),
+                    over: *interval,
+                    ends: if a == v { [2, 3] } else { [3, 2] },
+                    accuracy: x.accuracy().map(|r| Arc::new(*r)),
+                })
+            })
+        };
+        let mut l0 = leg(ends[0])?;
+        let mut l1 = leg(ends[1])?;
+        // vertices: the lamina edge's start (0), end (1), the vertex (2); each leg's far
+        // end is that end of the lamina edge
+        let far = |l: &mut RegionEdge, k: usize| {
+            for i in &mut l.ends {
+                if *i == 3 {
+                    *i = k;
+                }
+            }
+        };
+        far(&mut l0, 0);
+        far(&mut l1, 1);
+        let section = RegionEdge {
+            curve: curve.clone(),
+            over: *interval,
+            ends: [0, 1],
+            accuracy: edge.accuracy().map(|r| Arc::new(*r)),
+        };
+        // the loop: start -> end along the section, end -> vertex, vertex -> start
+        let sense = |l: &RegionEdge, from: usize| {
+            if l.ends[0] == from {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            }
+        };
+        let uses = vec![
+            RegionUse {
+                edge: 0,
+                sense: Sense::Forward,
+                pcurve: None,
+                bound: None,
+            },
+            RegionUse {
+                edge: 2,
+                sense: sense(&l1, 1),
+                pcurve: None,
+                bound: None,
+            },
+            RegionUse {
+                edge: 1,
+                sense: sense(&l0, 2),
+                pcurve: None,
+                bound: None,
+            },
+        ];
+        let face = RegionFace {
+            surface: section_plane(c)?,
+            uses,
+        };
+        let (made, _) = open_sheet(
+            &[ends[0], ends[1], at],
+            vec![section, l0, l1],
+            vec![face],
+            doc,
+        )
+        .ok()?;
+        Some(made)
+    }
+
     /// The first of `sheet`'s chain edges whose round keeps no piece (the pin's
     /// `trim_sheet_into`, step 3): the blend keeps no length of that edge, larger than the
     /// faces allow (`CornersTakeWholeEdge`, `OverflowKeepsNothing`); `None` where every edge
@@ -628,6 +927,17 @@ impl Inside {
                 .any(|&(_, i)| sheet.faces.get(i).is_some_and(|f| f.edge == e))
         })
     }
+}
+
+/// A body with its supports cut by the sheet's section ends' planes
+/// ([`CreaseSheet::sectioned`]).
+struct Sectioned {
+    body: Brep,
+    /// What the cut changed.
+    changes: Changes,
+    /// The edges the cut made: the section of the supports, which bounds what the round
+    /// takes off at a section end.
+    edges: Vec<EdgeId>,
 }
 
 /// A body with a lamina's boundary imprinted on it ([`Inside::imprinted`]).
@@ -868,13 +1178,57 @@ pub(crate) fn sheet_of(
     else {
         return Ok(None);
     };
-    for v in [v0, v1] {
-        let Some(end) = crate::crease_trim::end_face_plane(body, v, &chain_faces, keep) else {
+    for (v, link) in [(v0, first), (v1, last)] {
+        // where the chain's edge runs on tangentially into an edge not asked, the pin's
+        // section end (WR-674): cut by the section through the vertex, square to the edge
+        if let Some(crate::CornerKind::End(crate::EndKind::AtSmooth { .. })) =
+            plan.corner(v).map(crate::Corner::kind)
+        {
+            let Some(cut) = section_at(body, link.edge(), v, keep) else {
+                return Ok(None);
+            };
+            sheet.ends.push((EndBy::Section(v), cut));
+            continue;
+        }
+        let Some((g, cut)) = crate::crease_trim::end_face_plane(body, v, &chain_faces, keep) else {
             return Ok(None);
         };
-        sheet.ends.push(end);
+        sheet.ends.push((EndBy::Face(g), cut));
     }
     Ok(Some(sheet))
+}
+
+/// The section of the chain's edge `e` at its end vertex `v`: the plane through the vertex
+/// square to the edge's tangent there, its normal turned toward `keep` (the pin's
+/// `fillet_cliff_overflow::section_end`); `None` where the edge has no tangent there.
+fn section_at(body: &Brep, e: EdgeId, v: VertexId, keep: Point3) -> Option<Cut> {
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let at = body.vertex(v)?.point();
+    let [a, _] = edge.ends();
+    let (t, side) = if a == v {
+        (interval.min(), Approach::Above)
+    } else {
+        (interval.max(), Approach::Below)
+    };
+    let mut normal: Vec3 = curve.tangent_dir(t, side)?.into();
+    if (keep - at).dot(normal) < 0.0 {
+        normal *= -1.0;
+    }
+    Some(Cut { at, normal })
+}
+
+/// The plane of a section end's cut.
+fn section_plane(c: Cut) -> Option<Surface> {
+    let hints = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let frame = Frame::toward_first(c.at, c.normal, &hints)?;
+    Some(Surface::Plane(scx_surface::Plane::new(frame)))
 }
 
 /// `piece`'s certified net, turned to agree with its first support, as a [`Placed`] taken
