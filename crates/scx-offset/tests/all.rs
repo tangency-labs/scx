@@ -8,6 +8,7 @@ mod chamfers_consumed;
 mod crossing_lenses;
 mod crossing_loops;
 mod draft_edge_flip;
+mod draft_gusset;
 mod draft_notch;
 mod draft_passed;
 mod draft_rounded_rim;

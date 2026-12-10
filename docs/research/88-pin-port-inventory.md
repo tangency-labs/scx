@@ -78821,6 +78821,42 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
 
+## PF2680 as built (12-06, draft-gusset-1): a drafted gusset bracket with both root rounds
+
+- **Row.** PF2680 (tier S, a SolidCraft refusal): the #26102 gusset bracket, its root rounds
+  R4, drafted 1.5 degrees about z = 0 (SolidCraft `draft_gusset_bracket_with_root_rounds_builds_all_cases`;
+  pin `gusset_bracket_with_root_rounds_drafts_all_configurations`). On main the base round
+  alone drafts; with both rounds the draft refuses `Blend { why: Chain }`.
+- **Cause and port.**
+  - `scx-offset` `analytic()` (pin `OffsetFacesExecutive::collect`): under a draft a round
+    of a chain that is itself drafted was still counted as a carried member, so the chain
+    refused. The pin skips moved faces when it identifies the blends beside them. Now the
+    drafted members leave the chain, and the rest follows. A round whose rulings all run
+    between drafted faces follows with its chain too: there is no stayed face for it to keep.
+  - Following, the base round comes off alone beside the wall round it is mitred with. The
+    pin does this with `trim_neighbours::remove`; 88 records that as replaced by
+    `delete_faces`. `delete_faces` refused `Junction` there. The gap has four runs, and the
+    wall's foot is a kept junction (two spokes onto a face met only there). The new closure
+    `kept_side` handles it. The two opposite runs meet in a side edge (base top with the
+    gusset side). Its far end `T'` merges the other two junctions, as in `meet_edge`. Its
+    near end `T` is reached from the kept junction by an edge on its own runs' section, as
+    in `kept_corner`. `Candidate` now carries a list of new edges. Where `kept_side` finds
+    no closure, main's `Junction` refusal stands.
+- **Result.** All three cases build `Class::Solid` under the full check. Each matches the
+  body made the other way round (round after the draft) and the pin's probe at ba1011fe0d,
+  in face count and in volume to 1e-9: base only 12 and 157270.8672838885; both rounds,
+  planar walls 13 and 157509.3798288742; with the wall round 13 and 157677.48629716164
+  (SolidCraft expects 157677.486297).
+- **Costs** (instructions:u, one pinned core, best of 3, op only; scx test profile with
+  debug assertions off, pin probe in release, one host):
+  - base only: pin 4703.6M, main 10.57M, branch 10.55M;
+  - both, planar: pin 15632.5M, main refuses at 2.10M, branch builds at 39.7M;
+  - with the wall round: pin 21945.2M, main refuses at 2.09M, branch builds at 5490.5M
+    (0.25x the pin).
+- Tests: `scx-offset` `draft_gusset::` (three tests, new); `scx-blend`
+  `delete_chamfer::a_gusset_base_root_round_deleted_beside_the_wall_root_round_leaves_that_round`
+  (new). This covers the test gap for #26171 (the gusset draft). No tests removed.
+- sampled: none. retries: none. slow-downs: none (two refusals now build, under the pin).
 ## PF2697 as built (12-06): the lowest confluent interpolant
 
 - **Row.** SolidCraft's `spline_space::tests::interpolation_meets_values_and_derivatives`

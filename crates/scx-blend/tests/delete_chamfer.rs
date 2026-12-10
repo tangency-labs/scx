@@ -508,6 +508,45 @@ fn gusset_root_rounds_deleted_give_the_sharp_bracket() {
     }
 }
 
+/// The pin's `trim_neighbours` route at #26102's draft (row `PF2680`): the base's R 4 root
+/// round alone deleted beside the wall's, which it is mitred with, gives the bracket with the
+/// wall's root round only. The round's end at the wall's foot is a kept junction (the base's
+/// top, the wall and the wall round meet there): the wall round runs down onto the base's top
+/// from it, and the gusset's side meets the top in the side edge.
+#[test]
+fn a_gusset_base_root_round_deleted_beside_the_wall_root_round_leaves_that_round() {
+    let sharp = bracket();
+    let base_root = nearest_edge(&sharp, [-15.0, 4.0, 10.0]);
+    let wall_root = nearest_edge(&sharp, [-50.0, 4.0, 45.0]);
+    let both = blended(
+        &sharp,
+        vec![base_root, wall_root],
+        Size::Radius(mm(4.0)),
+        Section::Circle,
+    );
+    let walled = blended(
+        &sharp,
+        vec![wall_root],
+        Size::Radius(mm(4.0)),
+        Section::Circle,
+    );
+    // the base's round: the curved face that reaches no higher than its radius over the top
+    let base_round: Vec<FaceId> = root_rounds(&both)
+        .into_iter()
+        .filter(|&f| {
+            both.face(f).unwrap().uses().all(|u| {
+                match both.edge(u.record().edge).unwrap().shape() {
+                    EdgeShape::Curve { curve, interval } => curve.point(interval.mid()).z < 14.5,
+                    EdgeShape::Collapsed => true,
+                }
+            })
+        })
+        .collect();
+    assert_eq!(base_round.len(), 1, "{base_round:?}");
+    let back = deleted(&both, &base_round, vol(&walled), walled.faces().count());
+    assert_eq!(back.edges().count(), walled.edges().count());
+}
+
 /// The pin's `trim_neighbours_batch_defeature_translates_pending_feature_ids`: the bracket
 /// with a blind pocket 10 x 10 x 4 cut up from its underside and the base's root round, both
 /// taken off in one call, gives the sharp bracket.
