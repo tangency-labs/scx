@@ -76264,3 +76264,27 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
   Full: Solid, clean, under 150 000 units). No tests removed.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
+
+## bool-seam-merge slice 1 as built (12-06, area-bool-seam-merge-2-1): PF2234, a line edge crossing a small sphere twice
+
+- **Ruling (12-10).** Build the pin's topology (vertices at the two crossings, the cut circle kept, no stretch between them), with the crossings proved by the closed-form line/sphere roots. Recording a 2.17e-5 spread (the design above, point (2)) is dropped. Two crossings are never merged by tolerance.
+- **Roots.** `faceface::line_sphere_roots` solves `|o + t d - c|^2 = r^2` about the line's nearest point to the centre, with outward rounding (`Ivl`). The graze's roots hold the pin's vertices to 1e-18. Every use asks that the two enclosures part and lie farther apart than the reach. Unproved roots keep the old path and its refusal.
+- **Stage 2 (contact.rs).** The intersector reads a line that dips less than the reach into a sphere as one `Tangent` hit at its nearest approach. Where the roots are proved and that hit lies between them, the hit becomes the edge's two `Crossing` hits, and each is placed as any crossing (`proved_crossings`). The sphere's own edges can be near such a line (the graze: the sphere's seam passes 2.08e-6 over the box edge). Where the line is between its crossings and farther than the reach from both, those near-edge contacts are dropped (`inside_own_ball`): the point is on the sphere and the line is inside it, so the pin makes no vertex there.
+- **Stage 4 (faceface.rs).** Between proved crossings the line is inside the ball, so:
+  - `stretch` makes no span of it on the sphere;
+  - `crossing_runs` opens no window there;
+  - a tangent point's oblique cut is not taken as the crossing where another point lies on the curve within the reach (`sections`).
+- **Results.**
+  - Graze (`a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids`): Union, Intersect and Subtract all build, one solid each, Full-proved, and the volumes add up. The pin's L, R and top vertices are present to 1e-16. Counts: scx Union 7/19/13, Intersect 6/15/10, Subtract 6/15/10; the pin 8/22/16, 6/16/12, 6/16/12. The differences are representation, not missing crossings:
+    - The box's corner, 9.8e-6 outside the sphere (under the 1e-5 coincidence), is one vertex with the circle's crossing of the y-min plane. The pin keeps the crossing apart at x 1.2769e-3.
+    - The pin's sphere seam has vertices where it meets the other cut circles; scx's seam does not.
+  - api_cases `sphere_box_edges_cases`: the shallow cap (delta 6e-5) and the three shallow twice-crossings now build to the quadrature's volumes. These are 12 `touch_spread` refusals gone. `SPHERE_EDGE_REFUSED` is empty.
+  - The shallow cap's counts equal the deeper cap's, as the pin's `sphere_box_edge_cutting_a_shallow_cap` says of its own. Absolute counts differ from the pin's [7,17,13] by the same seam representation.
+- **Ledger.** `booleans_pin_tests_count`: pt-32c43c79, pt-a6db8cbc, pt-c05f0875, pt-c4daf309, pt-d59e2222 and pt-d99c287c move from `unsupported touch_spread` to built. No other row moved. `booleans_corpus_progress` and the rig (`booleans/`) are unchanged.
+- **Cost** (side-channel count of closed-form root pairs, test profile): 131 over the whole `pin_tests_booleans_progress` run, 14 over `booleans_corpus_progress`. Each is a few dozen interval operations, so there is no measurable slow-down. Only line edges near spheres pay anything.
+- **Tests.**
+  - ops_cases: graze `GRAZE_REFUSED` is now empty, and `GRAZE_PIN_VERTICES` checks L, R and top against the pin to 1e-16.
+  - api_cases: `SPHERE_EDGE_REFUSED` is now empty. New: `a_shallow_cap_is_built_as_the_deeper_one`.
+  - faceface `line_sphere_tests`: the graze's roots against the pin; a line a hair inside a unit sphere and one a hair outside it.
+  - Removed, on purpose: the 3 graze and 12 sphere-edge `touch_spread` expectations; they now build.
+- sampled: none. retries: none. slow-downs: none (above). solidcore bugs: none. pin-shape: none.
