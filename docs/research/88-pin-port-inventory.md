@@ -73460,3 +73460,21 @@ start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) t
 - sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
   now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
   none.
+
+## union-edge-cost-4 slice 1 as built (12-06, area-union-edge-cost-4-1): SD36, proved_apart encloses each piece once
+
+**Case.** The failed proof `nurbs_hits::extruded::clear_of` pays first where a NURBS curve crosses an extruded wall (88 union-edge-cost-3: +6.28M a call on a NURBS circle of radius 20 crossing the 6848 ellipse wall), and every other `Curve::proved_apart` / `proved_disjoint` caller.
+
+**Cause.** The proof is depth-bound, not pair-bound: on the crossing pair (projected, gap 1e-6, also 0.1) the search dives to a pair of pieces whose distance straddles the gap, neither clear nor nearer, and stops at depth `2 DEPTH` after about 110 visits (never the 4096-pair cap). Each visit cost about 79k instructions: two boxes (`enclose_over`) and, where the boxes overlap, two hulls (`hull_points`), each a blossom of its piece; one piece of each pair is its parent's, enclosed again.
+
+**Fix.** The search hands the unsplit piece's box and (lazily computed) hull points to both child pairs (`Held`, shared). The same functions of the same pieces: the same bits, the same answers. `hulls_apart` takes the hull points. No pin function moves (the pin's `on_face::apart` test unchanged); ledger unchanged.
+
+**Brief item 3 (dropped).** A sound early "not clear" exit (a pair whose boxes are within the gap at their farthest points) was built and measured: 8.73M -> 8.66M (-0.7%) on the failed proof, because the search reaches the gap-straddling pair before any pair is that near; a pair nearer than the gap needs boxes under it (about 57 halvings at 1e-6), so even best-first order would save at most about a tenth. Not committed.
+
+**Results.** Rig 6848 #2 result body hash identical (84e53fb7b67b3609, 5 faces). CI's rig job passes.
+
+**Cost (instructions:u, op alone, release build, one pinned core, best of 3, run less the run stopped before the op).** Failed proof alone (`proved_apart`, projected circle against projected ellipse, base 68892460fd vs branch): gap 1e-6 8.51M -> 4.78M (-44%); gap 0.1 9.50M -> 5.16M (-46%). Rig 6848 #2, main box (base binary from 68892460fd, branch on e16ca1cbf2): 877.65M -> 877.62M, within noise (base runs 877.6M-885.1M; `clear_of` proves early there); the pin 272.5e6 (another host's count, 88 union-edge-cost-1). The `// perf:` figure at `clear_of` (+6.3M) is from before this slice; the failed proof now costs about 4.8M where it cost 8.5M.
+
+**Tests.** scx-curve `pt43_truth::curves_are_proved_a_gap_apart_up_to_their_distance` also asks crossing circles with a gap (0.05: not apart). Removed: none.
+
+sampled: none. retries: none. slow-downs: none (less work per visit; one Rc and one lazy cell per piece). solidcore bugs: none. pin-shape: none.
