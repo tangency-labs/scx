@@ -73740,6 +73740,33 @@ SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
   budget until one answers; neither is called again after a refusal (each goes on from where it stopped), and what
   is answered is what either gives alone. slow-downs: peg +0.09%, upright +0.41%, elbows +1.5% and +2.0% (the trial's
   boxes taken beside halving's on pairs halving proves), measured above. sampled: none. solidcore bugs: none.
+## cliff-law-cost-1 slice 1 as built (12-06, area-cliff-law-cost-1-1): SD7, a Bézier rail along a net row on other knots
+
+- Profile (cubic law 2, 4, 9, 11 on the 10 x 20 x 30 block, release, one core): 47% of the two
+  crease Booleans' time was `pcurve_edge_gap` of the rail (the law's cubic, `crease_net::law_rail`)
+  against its pcurve along the round net's v rim: four rail pieces at about 150 ms each, the
+  branch-and-bound search, because `nurbs::iso_row_gap` takes only a curve on the row's own knots.
+- Change: `scx_surface::gap::nurbs::iso_row_gap` takes a polynomial Bézier curve on other knots
+  of the row (no higher degree, same domain, clamped, run forwards on the row's own parameter):
+  `bezier_on_knots` writes the curve on the row's knots, raised to its degree then each point the
+  blossom at the row's knots (de Boor's identity), all in `Ivl`, and the existing control-point
+  bound holds with those points. Exact up to the intervals' rounding; no new constant, no sampled
+  step. Everything else (the curve's own knots, reversed rows, shifted or drifting trims) as
+  before; a curve it does not take goes on to the search as before.
+- Results: geometry identical (no edge or surface changes). The four rail uses' recorded gaps
+  fall from 2.1e-8..3.9e-8 (the search's bracket) to 4.5e-13..6.9e-13 (the closed form), both
+  certified.
+- Cost, op only (instructions:u, one pinned core, best of 3, N reps minus 0 reps, release with
+  frame pointers; the pin's figures from sd-remeasure-3 are plain release, about 2% fewer):
+  cubic 8.548G -> 5.408G (pin 1.500G: 5.70x -> 3.61x); quadratic 3.128G -> 3.036G (pin 1.518G:
+  2.06x -> 2.00x).
+- Tests: scx-surface `gap::tests::a_bezier_along_a_row_on_other_knots_is_bounded_by_its_points_on_the_rows_knots`
+  (a cubic on a quintic row with two inserted knots: bounded to rounding with no search, moved by
+  h bounded by h, a rational curve and a lower-degree row not taken). Law tests unchanged and
+  passing (`law::a_curved_law_past_a_cliff_*`). No tests removed.
+- Ledger: no rows moved (a speed change to scx-only code; no pin function).
+- sampled: none. retries: none. slow-downs: none (one closed-form check before the search on a
+  Bézier edge along a row; returns at once on the knots' ends otherwise). solidcore bugs: none.
   pin-shape: none.
 
 ## step-pmi port slice 7 as built (12-06, area-step-pmi-4-1): checking a file's PMI counts (PF2622)
@@ -73796,3 +73823,357 @@ test (parse + read of 16 files, test profile, one pinned core, best of 3) 6.3957
 instructions:u (-0.08%, noise); writing unchanged. sampled: none. retries: none. slow-downs:
 none (one name match per item that is not a face, edge or vertex). solidcore bugs: none.
 pin-shape: none.
+## display-mesh-2 port slice 1 as built (12-06, area-display-mesh-2-1): PF2607, the pin's display sizing
+
+- **What.** A sampled grid ([`Grid::sampled`], display mesh only) now caps its lattice side at the pin's one size per
+  face (`solidcore-tess` `mesher::size::face_size` / `Rules::for_curvature`): `scx_tess::sampled::side_cap` takes the
+  normal's turn per mm along `u` and along `v`, the larger (the pin's `k_max`, here `Bends::k` from the partials the
+  9 by 9 samples already read, not differences a thousandth of the box apart), and gives `ASPECT` (2) times the side
+  it asks across (the sag chord `sqrt(8 r tol)`, or `r a` where `TessSpec::angle_at` binds, which is the pin's floor
+  test), kept between `MIN_LEN_FRACTION` (1/4) of the body's longest side and that side, and no less than the chord.
+  The body's longest side is `sampled::longest`: a fifth of `scx_tess::extent`, at least the chord, none for no extent
+  (`Rules::new`'s `max_len`). `Grid::side` takes the cap as the lattice triangle's longest side, so the edges' steps
+  beside the face (`grid::step`) and the aspect choice follow it; no triangle is held to it, as in the pin, where it
+  only spaces the lattice and the edges. A flat net has none (the pin's `planar` gives no size).
+- **Pin -> scx.**
+  - `mesher::size::face_size` -> `Grid::sampled` + `sampled::{bends, side_cap}` (partial: analytic curved faces in
+    `display_mesh` keep `curved::Rules`' proved lattice, without the pin's cap).
+  - `mesher::size::Rules::for_curvature` -> `sampled::side_cap` (whole, for the display mesh).
+  - `mesher::size::Rules::new` -> `sampled::longest` (its longest side; the chord and angle stay `TessSpec`'s).
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, (20 calls - 0) / 20, best of 3, one core,
+  same host; display tolerance `MeshTolerance::display_of`; pin figures from slice 1 above):
+
+  | body (tests/data) | pin tris / instr | main tris / instr | branch tris / instr |
+  | --- | --- | --- | --- |
+  | rounds_close_to_a_corner | 624 / 28-34M | 412 / 28.9M | 612 / 33.6M |
+  | round_closed_at_its_last_row | 308 / 14-15M | 126 / 12.0M | 226 / 14.6M |
+  | round_closed_at_both_ends | refused | 300 / 15.0M | 300 / 15.0M |
+  | lofted_tube_rounded_corners | not built | 3620 / 255.6M | 3620 / 255.7M |
+
+  The largest stated sag of each body is unchanged (1.49e-2, 1.42e-2, 1.39e-2, 0.73 mm, each within its chord). The
+  pin's own largest deviation on these bodies was not measured (its probe from slice 1 is gone). The proved plan is
+  untouched (`Grids::new` sets no cap and reads no extent).
+- **Tests.** `sampled::tests::a_cylinders_lattice_side_is_sized_by_its_radius` (the pin's
+  `a_cylinder_is_sized_by_its_radius`, on an exact rational quarter cylinder: `k = 1/r`, and its four closed-form
+  sizes), `sampled::tests::a_tiny_radius_does_not_shrink_the_side_below_a_quarter_of_the_longest` (the pin's
+  `a_tiny_radius_does_not_shrink_the_side_below_the_floor`), `poles::a_sampled_display_mesh_lays_about_the_pins_triangles`
+  (the two bodies within 30% of the pin's counts; fails on main at 412 and 126). The pin's `a_plane_has_no_size_cap`
+  is covered by scx's planes not being grids, and a flat net's `None` cap by
+  `a_flat_spline_has_no_bend_and_a_twisted_one_its_own`. Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the display mesh lays more
+  triangles where the pin's cap binds (+16% and +22% instructions on the two bodies, both within the pin's range);
+  the proved plan is unchanged. solidcore bugs: none. pin-shape: none.
+
+### display-mesh-2 port slice 2 as built (12-06, area-display-mesh-2-2)
+
+- **What it does.** The pin's `mesher::sag::refine` splits and measures only the sides inside the face: a side on the
+  face's boundary is an edge's segment, held by the edge's own samples and shared with the face beside, and no point put
+  inside the triangle moves it. `curved::refine` now marks each triangle's boundary sides (`Corners::rim`, from the
+  face's boundary segments) when the grid is sampled (`Grid::is_sampled`, a display mesh only), and `sampled::sag`
+  leaves those sides' middles out; the triangle's middle and its inner sides are measured as before. The proved plan
+  and every other `refine` caller pass `false` and mark nothing.
+- **Pin -> scx.**
+  - `mesher::sag::refine`'s boundary-side skip -> `curved::refine` (`rims`) + `sampled::sag` (whole). Ledger row
+    `sag::refine` partial -> ported.
+  - `mesher::sag::overlapping_seam_edges` stays replaced: scx's loop weld keeps a seam's two copies one point each and
+    the CDT keeps them as constraint segments, so no side is laid twice; now tested on the sampled display mesh too.
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, as slice 1; base the slice-1 tip):
+
+  | body (tests/data) | slice 1 tris / instr | slice 2 tris / instr |
+  | --- | --- | --- |
+  | rounds_close_to_a_corner | 612 / 33.59M | 612 / 33.57M |
+  | round_closed_at_its_last_row | 226 / 14.64M | 226 / 14.60M |
+  | round_closed_at_both_ends | 300 / 14.98M | 300 / 14.99M |
+  | lofted_tube_rounded_corners | 3620 / 255.7M | 3620 / 254.5M |
+
+  Counts and largest stated sags are unchanged on these bodies (their lattice and the slice-1 cap bind before a
+  boundary side's sag does).
+- **Tests.** `sampled::tests` (the sag test: a diagonal on the boundary is not measured, the middle is),
+  `poles::a_sampled_display_mesh_fills_a_nurbs_face_crossing_itself_on_its_surface` (the pin's
+  `a_face_crossing_itself` loop as a hole in a bumped NURBS sheet: refused by the mesh, filled leniently by the display
+  mesh with `Owed::LenientFill`, points inside on the bump, every point on the patch, sags within the chord; the pin's
+  `a_curved_face_crossing_itself_is_filled_on_its_surface`), `nurbs::a_sampled_display_mesh_across_a_nurbs_seam_is_closed`
+  (one-wall NURBS cylinder and sphere: closed and manifold at two chords). Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: none (-0.5% to +0.1%).
+  solidcore bugs: none. pin-shape: none.
+## framed-sweep-band-1 slice 1 as built (12-06, area-framed-sweep-band-1-1): PF2580, framed sweep walls banded on their definitions
+
+- Before: an open chain swept round a quarter turn with any frame other than the plain one (twist 0.3, end scale 0.95, Direction (1,1,0) upright) left the crease between its two procedural walls undecided (`SsiRefused { cause: Procedural { operand: 0 } }`). The walls are fitted within about 5e-6 and their edges carry the same bound, so each face's net accuracy (acc + 2 pad, about 1.5e-5) passed the 1e-5 allowance, and the pair was refused before any band. The plain frame and Direction along x become exact revolutions (SD55) and were already clean.
+- Change (scx-check `cross.rs`, `cross/band.rs`): the PF2461 definition band now covers framed sweeps. Where the pads leave no band, a face read on its definition, with its own accuracy under the allowance, is no longer refused for its net's. Its bands are read on the definition, and the pair is refused as before only where a shared edge is left unbanded. On such side bands (`Laid::defined`) the images link (PF1541) is taken whenever its certified gap is under the two accuracies together. Tubes keep the floored-only rule.
+- Proof from the frame law: every wall is one motion of the profile, `S(u, v) = M(u, g(v))`; the frame's turn, the twist and the scale act on `C(v) - P0` alike (`PathMotion`). Both walls' images along the shared edge are therefore `M(u, g)` at the chain's corner, and the link's gap is certified by `images_apart`. Upright needs the link: 3.3e-6 per side leaves a least bound of 9.997e-6 against 1e-5. All three frame kinds are proved; none is left undecided.
+- Mapping: no pin ledger key. The pin has no certified check; this is scx-check only.
+- Cost: Full check, scx main 48651b7efa against the branch, test profile, instructions:u best of 3 on one core: twist 0.72e9 -> 5.81e9, end scale 0.64e9 -> 5.13e9, upright 0.94e9 -> 9.22e9 (proves at 128 pieces). The pairs were refused at once before and are now decided. Declared as SD297 (docs/13, `// perf: SD297` at the site); the lever is a frame-law cancellation of the two images.
+- Tests: added `sweep_open.rs` `a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions` (three frames). Each case checks two procedural walls past the net room, a Full check that is clean with nothing undecided, a Sheet, and area against an independent frame-law oracle (`framed_walls_area`: the motion written out, composite Gauss-Legendre) within 1e-6 relative. `band.rs`'s two `banded` unit calls pass `defined: false` and are unchanged otherwise. None removed.
+- sampled: none. retries: none. slow-downs: SD297 (above). solidcore bugs: none. pin-shape: none.
+## PF2611 design (12-10, area-sweep-joined-1, for adversarial review): one sweep wall over a joined run
+
+**What the pin does.** SolidCraft's `kernel::sweep_whole_sides` / `sweep_sheet_whole_curves`
+(and `sweep_sheet_point_path_whole_curves`) mark each profile segment that goes on the curve of
+the one before (`whole_side_pieces`: free-form segments of one degree that `one_curve` says are
+spans of one spline or ellipse; collinear lines merged first) as `Piece::joins_previous`, and
+`kernel::smlib_sweeps::sweep` hands SMLib one B-spline per run (`curves` ->
+`ops::sweep::join_profile_pieces`, every inner knot at full multiplicity, speed kept through each
+joint), so each run sweeps one wall, named by every segment of the run (`curve_pieces`). That
+holds on every route of the plain and the translated sweep (`swept_open`, `cornered`,
+`swept_run`). A sweep that places the profile at stations (a twist, an end scale, rails, an
+orientation direction: `sweep_controlled`) uses `pieces(region.loops())`, every segment its own
+wall, whatever the joins say; `sweep_whole_sides`'s doc says so ("swept as `sweep_with` sweeps
+it"). The helical gear (SolidCraft `cmd::gears`: `solid.sweep` along a straight line with a
+twist) is such a sweep: in the pin its walls are one per span. The 14 SolidCraft tests: 8 gear
+tests (twisted line), 2 `solid.sweep` and 2 `surface.sweep` along one straight line (plain), 2
+picks surviving a spline change (plain, same paths).
+
+**Entry points** (scx-make, beside `sweep` / `sweep_open`, the convention of `extrude_joined`):
+
+    pub fn sweep_joined(profile: &Region, joins: &[Vec<bool>], plane: &Frame, path: &Path,
+                        frame: &PathFrame, cx: &mut Cx<'_>) -> Result<Made<SweepFaces>, MakeError>
+    pub fn sweep_open_joined(profile: &Polycurve, joins: &[bool], plane: &Frame, path: &Path,
+                             frame: &PathFrame, cx: &mut Cx<'_>) -> Result<Made<SweepFaces>, MakeError>
+
+`joins[l][i]` (loop `l` numbered as `SweepFaces::walls` numbers it, segment `i` as given to
+`Region::new`; `joins[i]` along the chain) says segment `i` goes on the curve of segment `i - 1`
+(a closed loop's first on its last); a missing entry is `false`. `sweep` is `sweep_joined` with
+no joins and `sweep_open` is `sweep_open_joined` with none: one implementation, the same body
+(tested). No new value types: the joins are the same `Vec<bool>` per loop as `extrude_joined`,
+`extrude_sheet_joined` and `revolve_joined` take, read with the same helpers
+(`extrude::joins_in_loop` for a turned loop, `extrude::runs_of`). The join rule is the pin's
+(`whole_side_pieces`, `free_form_degree`; review 12-10): a joint asked for joins only between two
+free-form segments of one degree (a conic or an ellipse arc 2, a cubic 3, a Bezier its degree), now the shared
+helper `extrude::one_curve_kinds` (PF2619 moves `extrude_joined` onto it). A line or an arc keeps
+its own plane, cylinder or torus, mixed degrees part, and no tangent is read: the caller's word
+is the joint, as in the pin. Not `cut_where_walls_part` (`one_wall_across`), whose curvature rule
+joins collinear lines, arcs of one circle and G2 line-to-cubic joints, and would break the
+on-axis vertex, `split_touches` and the spindle arcs. The pin's merge of collinear lines into one
+line (a plane either way) is not done here: an open item. `SweepFaces` is unchanged: `walls[piece][loop][segment]` gives every segment of a
+run its run's wall (the same `Wall::Face`), which is the pin's per-wall segment set read the other
+way, as `ExtrudeFaces::walls` does.
+
+**How a run sweeps (the plain walls, module `walls`).** A run's pieces are joined once, in the
+profile's plane, into the one B-spline they are (`extrude::piece_nurbs` each, lifted to `z = 0`,
+then `loft::joined_pieces` within the zone, as `extrude_joined` does; one degree by the rule
+above). Each section places that curve by its
+affine `Place` (a rigid station, or a mitre's stretch at a corner between lines): an affine image
+of a NURBS curve is its control points moved, weights and knots kept, so every section's rim is
+exact and all rims share one knot vector. Then, per path piece, exactly as a general segment's wall
+is made today:
+- line piece: the ruled net between the run's rims at the two sections (`extrude::ruled_net`,
+  as `general_rim` walls are; exact, since the swept surface over a line piece is the cylinder
+  over the curve and both sections are affine images of it);
+- arc piece: the exact revolution of the run's rim about the arc's axis (`revolution`, as
+  `revolved_rim`), with the same reach rule as any general segment (kept off the axis by `near`,
+  `Refusal::TightArc` otherwise);
+- a corner between lines: the mitre section is the run's rim on the bisecting plane, as for any
+  segment.
+Topology: vertices only at run starts (and an open chain's last end), one section edge per run
+per section, one edge along each piece per run start. A loop that is one run all round is one
+wall with one seam, at its first segment's start, built as a whole circle's loop is (one segment
+closing on itself). The geometric checks (reach, tight arc, the on-axis vertex rule, the hull)
+keep reading the given segments: a run is the same point set as its segments. The short-piece
+check skips the joints inside a run, which are no edges. A joint the on-axis rule keeps on an
+arc piece's axis stays a vertex (the run is cut there), and an axis touch splits only arcs, so
+`split_touches` never meets a run.
+
+**Routes.** Decided up front from the same inputs as `sweep` decides them; no route is tried
+after another fails.
+- Plain frame, `walls::build` / `build_open` (a straight line, lines and arcs, corners between
+  lines, closed paths): joined as above. `ends::plain`'s two halves and `cornered`'s runs sweep
+  the same profile with the same joins by `walls::build`, so they carry the joins with no change
+  of their own (their cuts and unions act on the bodies). Slice 1.
+- `bent` (a profile past a bend's centre): it cuts the profile by the planar Boolean, so the
+  given segment numbering is lost; slice 1 refuses a run there by name
+  (`Unsupported::JoinedRun { route: JoinedRoute::Bent }`, a new typed cause), only where a run
+  of two or more segments survives the rule (joins that leave none sweep as `sweep`); PF2617
+  maps the cut's lineage back to the runs.
+- Shape laws (twist, end scale, orientation) and rails, and the helix skin: the pin sweeps every
+  segment as its own wall here, so `sweep_joined` builds what `sweep` builds and every segment
+  names its own wall. This is the gears' route (`screwed`, the exact screw, for a twist along one
+  line). Joining them (one procedural generator per run) would be beyond the pin: post-parity row.
+- `Orientation::Parallel` with no twist and no scale is the pin's translated sweep, which does
+  join (`sweep` with `translate`): in scx it is the procedural `along` route, as is a plain
+  profile carried from where it lies or along a helix. PF2617 joins them (one procedural sweep
+  surface per run, its generator the run's B-spline); until then a surviving run there is
+  refused `Unsupported::JoinedRun { route: JoinedRoute::Along }`.
+- Free-form path pieces (SolidCraft's `PathSeg::Curve` / `Bezier`, `sweep_sheet_point_path_whole_curves`):
+  `scx_paths::sweep_point_path`'s skin. PF2618 (a `joins` argument there, the loft's
+  `Section::joins` already carries runs). Not reached by the 14 tests.
+
+**Certification.** Every surface is exact: `joined_pieces` is exact (control points in a row,
+inner knots at full multiplicity, only each piece's parameter scaled), an affine image of a NURBS
+curve is exact, a ruled net between two exact rims on one knot vector holds both rims to the bit,
+and the revolution is procedural. No `Owed` tag, no sampled site. The body passes the Full check
+(tests assert `scx_check` Full clean).
+
+**Errors, typed.** `sweep`'s own, plus: `MakeError::Loft` (the joining's refusal) for a run whose
+pieces cannot be one B-spline, at the run's first segment, as `extrude_joined`;
+`Unsupported::JoinedRun { route }` for the two routes above not joined yet (Bent, Along), so
+nothing is silently swept a wall per segment where the pin joins. No new `Defect`, no retry, no
+fallback.
+
+**Truth for the tests.** (1) The pin's `a_sweep_with_whole_sides_makes_one_wall_over_the_spans_of_one_curve`
+(a cubic split in three spans and a line, up a straight path 20): faces 1 + 1 + 2 against 3 + 1 + 2,
+volume = area x 20, the area by the cubic's closed form (Green's theorem on the Bézier), Full clean.
+(2) The same profile along a line then a tangent arc (straight-plus-arc path): volume by Pappus,
+`A L + A rho theta` (`rho` the centroid's distance from the arc's axis), against the joined and
+the unjoined body. (3) A closed loop that is one run (an ellipse in two halves, a closed spline):
+one wall, one seam. (4) An open chain (`sweep_open_joined`): one sheet face over the spline, its
+area against the unjoined sheet's. (5) A corner between lines (mitred): volume against the
+unjoined body and by the closed form of the two prisms cut at the bisector. (6) A twisted
+straight sweep (the gear route) with joins: the same body as `sweep` (pin parity), volume
+`A L`. (7) Joins on `bent` and on a parallel frame refused by name.
+
+**SolidCraft adapter** (coord/swap-time-solidcraft.md): `sweep_whole_sides` -> `scx_make::sweep_joined`,
+`sweep_sheet_whole_curves` -> `scx_make::sweep_open_joined` (one call per chain), the joins built
+exactly as the adapter builds them for `extrude_joined` (`ExtrudeSides::Whole`).
+
+### PF2611 slice 1 as built (area-sweep-joined-1-1)
+
+`scx_make::sweep_joined` / `sweep_open_joined` (`sweep` and `sweep_open` are their empty-joins
+calls). In `sweep::walls`, `mark_joins` takes each asked joint the pin's rule keeps
+(`extrude::one_curve_kinds`, shared for PF2619) between whole, adjacent segments; the short-piece
+check skips those joints; after the checks `join_runs` stores each run as one item (its first
+segment as placeholder, the run's B-spline in the profile plane, its end, its member segments),
+cutting at a vertex the on-axis rule keeps and renumbering `on_axis` and the turns. The rims
+(`general_rim`, `nurbs_rim`), the walls (ruled net, revolution, oblique) and the corner point of an
+open chain read the run's curve; `walls()` names the run's face for every member. The joins pass
+through `ends::plain` (both halves) and `cornered` (each run of the path). `Unsupported::JoinedRun
+{ Bent | Along }` fires only when `Profile::has_run` finds a surviving run: on `bent`, on a
+parallel frame with no laws, and on a plain profile off the plain walls (carried from where it
+lies, or along a helix). Shape laws, rails and the screw read no joins (pin parity, the gears).
+Tests: `scx-make/tests/sweep_joined.rs` (8): the pin test (faces 4 against 6, area x 20 by exact
+Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2 x_c)`, a loop of
+one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
+twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
+procedural pairs undecided as for `sweep`).
+
+## groove-chamfer-sc-1 slice 1 as built (12-10, area-groove-chamfer-sc-1-1): PF2610, a rim chamfer beside a torus groove whose seam is the tube's top parallel
+
+SolidCraft's grooved cylinder (a torus groove cut through the top, the rim three arcs) refused
+the rim chamfer with `blend_unrolled NotPlane`: its torus face's seam is the parallel at the
+tube's top, which meets the wall just below the rim's ends either side of the groove, where
+scx's own body has the torus seam at the outer equator. Three steps refused in turn:
+
+- `end_fits` (pin `boundary_requires_cut`): the end face's own seam beside the corner was asked
+  as an overflow and sent the chamfer to the crease trim, which takes only a plane end face.
+  A seam (the end face on both sides) is now not asked (`end_fits::seam_of`); the pin asks no
+  cut at a seam.
+- `fit::largest_size_on_its_faces` (pin `fit_size::largest_size_on_its_faces`): the wall/torus
+  curve split at the seam's vertex left its far piece sized as a boundary of the face, a fit of
+  0.10 at the seam's vertex. The side edge's walk across seam vertices
+  (`chain::side_chain`, the pin's `side_edge_chain_to`) is now skipped with the side edge
+  (`fit::side_chains`). A walk that does not read leaves the continuation sized as before
+  (not a retry; the stricter answer).
+- `geom` (pin `fillet_geom::p2::on_across_closed_seam`): the cut of the end face crosses its
+  seam. `Ctx::across_end_seams` makes such an `EndAt::Cut` (a side edge whose walk crosses the
+  end face's seam, the rail ending past the seam's vertex) an `EndAt::Cuts` of the face twice,
+  the seam between; insert's `run_past` (PF1003) then drops the swallowed side edge and its far
+  vertex, and re-ends the seam at the cuts' meeting and the walk's next piece at the rail's end.
+- Tests (tests/torus_groove_rim_chamfer.rs): `rim_arcs_beside_a_groove_seamed_at_its_top_chamfer_to_the_derived_volume`,
+  the groove made by revolving the tube's circle seamed at its top (`Segment::circle_seamed_at`)
+  and the cylinder seamed at SolidCraft's frame, chamfered at d = 0.3, 0.6, 1, 2 to SolidCraft's
+  derived volumes (1e-7), Full Solid, contract clean. The existing test now shares the helper.
+- Ledger: notes on the three rows above. sampled: none. retries: none (one non-retry fallback
+  in `fit::side_chains`, above). solidcore bugs: none filed (the pin's sizing reads as
+  seam-dependent, but the pin builds SolidCraft's body, so it is not shown to bite).
+## display-mesh-2 port slice 1 as built (12-06, area-display-mesh-2-1): PF2607, the pin's display sizing
+
+- **What.** A sampled grid ([`Grid::sampled`], display mesh only) now caps its lattice side at the pin's one size per
+  face (`solidcore-tess` `mesher::size::face_size` / `Rules::for_curvature`): `scx_tess::sampled::side_cap` takes the
+  normal's turn per mm along `u` and along `v`, the larger (the pin's `k_max`, here `Bends::k` from the partials the
+  9 by 9 samples already read, not differences a thousandth of the box apart), and gives `ASPECT` (2) times the side
+  it asks across (the sag chord `sqrt(8 r tol)`, or `r a` where `TessSpec::angle_at` binds, which is the pin's floor
+  test), kept between `MIN_LEN_FRACTION` (1/4) of the body's longest side and that side, and no less than the chord.
+  The body's longest side is `sampled::longest`: a fifth of `scx_tess::extent`, at least the chord, none for no extent
+  (`Rules::new`'s `max_len`). `Grid::side` takes the cap as the lattice triangle's longest side, so the edges' steps
+  beside the face (`grid::step`) and the aspect choice follow it; no triangle is held to it, as in the pin, where it
+  only spaces the lattice and the edges. A flat net has none (the pin's `planar` gives no size).
+- **Pin -> scx.**
+  - `mesher::size::face_size` -> `Grid::sampled` + `sampled::{bends, side_cap}` (partial: analytic curved faces in
+    `display_mesh` keep `curved::Rules`' proved lattice, without the pin's cap).
+  - `mesher::size::Rules::for_curvature` -> `sampled::side_cap` (whole, for the display mesh).
+  - `mesher::size::Rules::new` -> `sampled::longest` (its longest side; the chord and angle stay `TessSpec`'s).
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, (20 calls - 0) / 20, best of 3, one core,
+  same host; display tolerance `MeshTolerance::display_of`; pin figures from slice 1 above):
+
+  | body (tests/data) | pin tris / instr | main tris / instr | branch tris / instr |
+  | --- | --- | --- | --- |
+  | rounds_close_to_a_corner | 624 / 28-34M | 412 / 28.9M | 612 / 33.6M |
+  | round_closed_at_its_last_row | 308 / 14-15M | 126 / 12.0M | 226 / 14.6M |
+  | round_closed_at_both_ends | refused | 300 / 15.0M | 300 / 15.0M |
+  | lofted_tube_rounded_corners | not built | 3620 / 255.6M | 3620 / 255.7M |
+
+  The largest stated sag of each body is unchanged (1.49e-2, 1.42e-2, 1.39e-2, 0.73 mm, each within its chord). The
+  pin's own largest deviation on these bodies was not measured (its probe from slice 1 is gone). The proved plan is
+  untouched (`Grids::new` sets no cap and reads no extent).
+- **Tests.** `sampled::tests::a_cylinders_lattice_side_is_sized_by_its_radius` (the pin's
+  `a_cylinder_is_sized_by_its_radius`, on an exact rational quarter cylinder: `k = 1/r`, and its four closed-form
+  sizes), `sampled::tests::a_tiny_radius_does_not_shrink_the_side_below_a_quarter_of_the_longest` (the pin's
+  `a_tiny_radius_does_not_shrink_the_side_below_the_floor`), `poles::a_sampled_display_mesh_lays_about_the_pins_triangles`
+  (the two bodies within 30% of the pin's counts; fails on main at 412 and 126). The pin's `a_plane_has_no_size_cap`
+  is covered by scx's planes not being grids, and a flat net's `None` cap by
+  `a_flat_spline_has_no_bend_and_a_twisted_one_its_own`. Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the display mesh lays more
+  triangles where the pin's cap binds (+16% and +22% instructions on the two bodies, both within the pin's range);
+  the proved plan is unchanged. solidcore bugs: none. pin-shape: none.
+
+### display-mesh-2 port slice 2 as built (12-06, area-display-mesh-2-2)
+
+- **What it does.** The pin's `mesher::sag::refine` splits and measures only the sides inside the face: a side on the
+  face's boundary is an edge's segment, held by the edge's own samples and shared with the face beside, and no point put
+  inside the triangle moves it. `curved::refine` now marks each triangle's boundary sides (`Corners::rim`, from the
+  face's boundary segments) when the grid is sampled (`Grid::is_sampled`, a display mesh only), and `sampled::sag`
+  leaves those sides' middles out; the triangle's middle and its inner sides are measured as before. The proved plan
+  and every other `refine` caller pass `false` and mark nothing.
+- **Pin -> scx.**
+  - `mesher::sag::refine`'s boundary-side skip -> `curved::refine` (`rims`) + `sampled::sag` (whole). Ledger row
+    `sag::refine` partial -> ported.
+  - `mesher::sag::overlapping_seam_edges` stays replaced: scx's loop weld keeps a seam's two copies one point each and
+    the CDT keeps them as constraint segments, so no side is laid twice; now tested on the sampled display mesh too.
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, as slice 1; base the slice-1 tip):
+
+  | body (tests/data) | slice 1 tris / instr | slice 2 tris / instr |
+  | --- | --- | --- |
+  | rounds_close_to_a_corner | 612 / 33.59M | 612 / 33.57M |
+  | round_closed_at_its_last_row | 226 / 14.64M | 226 / 14.60M |
+  | round_closed_at_both_ends | 300 / 14.98M | 300 / 14.99M |
+  | lofted_tube_rounded_corners | 3620 / 255.7M | 3620 / 254.5M |
+
+  Counts and largest stated sags are unchanged on these bodies (their lattice and the slice-1 cap bind before a
+  boundary side's sag does).
+- **Tests.** `sampled::tests` (the sag test: a diagonal on the boundary is not measured, the middle is),
+  `poles::a_sampled_display_mesh_fills_a_nurbs_face_crossing_itself_on_its_surface` (the pin's
+  `a_face_crossing_itself` loop as a hole in a bumped NURBS sheet: refused by the mesh, filled leniently by the display
+  mesh with `Owed::LenientFill`, points inside on the bump, every point on the patch, sags within the chord; the pin's
+  `a_curved_face_crossing_itself_is_filled_on_its_surface`), `nurbs::a_sampled_display_mesh_across_a_nurbs_seam_is_closed`
+  (one-wall NURBS cylinder and sphere: closed and manifold at two chords). Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: none (-0.5% to +0.1%).
+  solidcore bugs: none. pin-shape: none.
+
+### display-mesh-2 port slice 3 as built (12-06, area-display-mesh-2-3)
+
+- **What it does.** The pin's `face_size` sizes every curved face of a display mesh, analytic ones too. In
+  `display_mesh` a cylinder's, cone's, sphere's or torus's lattice is now spaced at most the pin's size of its sharpest
+  bend (`curved::Rules::spacing`: a cylinder's, sphere's or torus's tightest radius, a cone's smallest circle over the
+  face, its normal turning `1 / (rho slant)` per mm there; `sampled::cap_at`, the slice-1 formula). It spaces the
+  lattice only (the ruled lattice's rows and the round lattice's side); no triangle is held to it, and the proved plan
+  (`most` infinite) is unchanged.
+- **Pin -> scx.** `mesher::size::face_size` for analytic faces -> `Rules::with_most` + `Rules::spacing` (partial: the
+  pin's edges also take the smaller size of their two faces; scx caps edges beside a NURBS face but not beside an
+  analytic one. Capping them through `edge.rs`'s `face_len` was tried and cracked the full round's and the notched
+  block's meshes, so it is left out).
+- **Triangles and cost** (release, instructions:u per `display_mesh` call as slice 1; base the slice-2 tip; pin: one
+  call per process, plan run minus build-only run, `solidcore_tess::plan` + `evaluate`):
+
+  | body (tests/data) | pin tris / instr | slice 2 tris / instr | slice 3 tris / instr |
+  | --- | --- | --- | --- |
+  | full_round_rails_share_a_run | 572 / about 18M | 4690 / 52.2M | 572 / 16.1M |
+  | rails_run_along_each_other | not measured | 1454 / 24.4M | 774 / 34.0M |
+  | strips_rounds_leave_between | not measured | 782 / 9.16M | 782 / 9.15M |
+  | rounds_close_to_a_corner | 624 / 28-34M | 612 / 33.6M | 612 / 33.6M |
+
+  The full round's count is the pin's exactly. Its largest stated sag goes from 6.2e-3 to 7.5e-3 mm and the notched
+  block's from 4.8e-2 to 6.1e-2 mm, both within their chords (0.071 and 0.062 mm).
+- **Tests.** `poles::a_sampled_display_mesh_lays_about_the_pins_triangles` gains the full round, held to the pin's 572
+  within 30% (4690 before). Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
+  takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
+  bugs: none. pin-shape: none.

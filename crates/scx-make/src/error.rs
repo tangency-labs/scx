@@ -244,6 +244,18 @@ pub enum Refusal {
     },
 }
 
+/// A sweep route that does not join runs of segments yet ([`Unsupported::JoinedRun`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JoinedRoute {
+    /// A plain profile reaching past the centre of an arc piece, swept apart across the
+    /// axis (module `sweep::bent`): the planar cut renumbers the profile's segments.
+    Bent,
+    /// A profile kept parallel along the path with no twist or scale, on the procedural walls
+    /// (module `sweep::along`), which the pin's translated sweep joins.
+    Along,
+}
+
 /// Valid input this build does not make yet, by name.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -294,6 +306,13 @@ pub enum Unsupported {
     /// SolidCraft's `sweep_sheet_with` sweeps a controlled chain along one smooth run only
     /// (KC-18 item 4).
     OpenFrameAtCorner,
+    /// A sweep with runs of segments joined into one wall each
+    /// ([`sweep_joined`](crate::sweep_joined)) on a route that does not join them yet, rather
+    /// than sweep them a wall per segment where the pin joins them (PF2611).
+    JoinedRun {
+        /// The route.
+        route: JoinedRoute,
+    },
     /// An arc whose circle crosses the axis outside the arc, where its revolution is not
     /// made: a whole spindle torus, or (a sweep) an arc that ends on the axis.
     SpindleTorus {
@@ -520,6 +539,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::NeedsKind { .. }) => "needs_kind",
             Self::Unsupported(Unsupported::RailsAtCorner) => "rails_at_corner",
             Self::Unsupported(Unsupported::OpenFrameAtCorner) => "open_frame_at_corner",
+            Self::Unsupported(Unsupported::JoinedRun { .. }) => "joined_run",
             Self::Refused(Refusal::CrossesAxis { .. }) => "crosses_axis",
             Self::Refused(Refusal::Turn { .. }) => "turn",
             Self::Unsupported(Unsupported::SpindleTorus { .. }) => "spindle_torus",
@@ -668,6 +688,14 @@ impl fmt::Display for MakeError {
             Self::Unsupported(Unsupported::OpenFrameAtCorner) => write!(
                 f,
                 "an open sweep by shape laws or guide rails is along one smooth run only"
+            ),
+            Self::Unsupported(Unsupported::JoinedRun { route }) => write!(
+                f,
+                "a sweep {} does not join a run of segments into one wall yet",
+                match route {
+                    JoinedRoute::Bent => "past the centre of a bend",
+                    JoinedRoute::Along => "kept parallel along the path",
+                }
             ),
             Self::Refused(Refusal::CrossesAxis { at }) => {
                 write!(f, "{at} crosses the axis of the revolve")
