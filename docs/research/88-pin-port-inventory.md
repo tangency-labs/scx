@@ -77409,3 +77409,34 @@ Without 3 the first step fails: lines whose plane distance at `λ1` is below `ρ
 - `a_pole_face_whose_middle_line_stays_within_the_reach_in_the_plane_is_not_read`: a steep bowl with its middle line pinched to a hundredth. Main's band route read it at reach 0.5 (checked with the new condition switched off on a scratch tree). It is now refused, and read at reach 0.3, which the middle line leaves in the plane. This is the face (b) gives up: it is probably a graph (nothing winds), but nothing proves it.
 
 sampled: none. retries: none (the run search gains a condition; no answer is redone). slow-downs: none. The run's end line is read (one `plane_reading_over`, more where it is halved) before `past_reach`, and a run that fails it skips `past_reach`. Measured with `instructions:u`, base vs head, twice each, identical both times: scx-blend `setback3_has_the_pin_s_volume_and_area` 1499.7M -> 1486.1M (-13.7M), `setback3_split_far_round` 3011.6M -> 2983.6M (-28.0M), `every_crease_of_a_square_to_circle_loft_chamfers_alike` 62883.93M -> 62883.95M (+0.02M). Side-channel counts on scx-check `loft_tip`: up to 4608 end-line readings against 1536 run readings and 768 `past_reach` calls per test. solidcore bugs: none. pin-shape: none (no pin function: scx's own corner reader).
+## thicken-1 as built (12-10, PF2720, area-thicken-1): a closed crease met only by seams ends where a seam crosses it
+No pin function ported: a gap in scx's own `thicken` (`scx_offset::thicken`, research 74 §91). The pin thickens a closed
+sheet through its shell executive (`solidcore_ops::offset::thicken_closed`, `shell_brep_simple` with an offset solid); scx
+thickens it in layers. SolidCraft's closed ring of hexagonal section (six cone and plane faces, a regular hexagon of side
+10 about radius 40 turned a whole turn) thickened `Out(2)` was refused `Unsupported(Sheet(Corner{vertex 0}))`.
+- Cause: every crease of such a sheet is a closed circle (a corner of the section turned) whose one vertex is met only by
+  the seams of the two faces beside it. `Read::corner` placed a vertex where creases end only on a wall plane or a third
+  face's offset plane, and found neither. The refit of the crease's image then had no rule for a closed edge (its two
+  ends one point, read as a collapse).
+- Fix: where no wall or third face ends the crease, and the crease is a closed circle or ellipse, the vertex's offset is
+  where a seam's image (a line on its face's offset) crosses the crease's image: the conic's point on the plane through
+  the line and the conic's centre, the one of the two opposite points on the line (`Read::seam_on_crease`, closed form).
+  It must lie on every face's offset round the vertex, as any corner. A closed conic image is refitted to one whole turn
+  from that point. Nothing else changes: the new branch runs only where `corner` refused before.
+- Truth: Pappus over the section's two offset hexagons (creases met by `Join::Extend`) about its centroid. Inward (the
+  sheet's `Out`) 26676.79469513232, outward 33641.78425379171; scx builds both to 1e-12, and the pin's `thicken_closed`
+  builds the same ring to the same volumes (26676.794695132317, 33641.7842537917). SolidCraft's body builds 12 faces at
+  26676.79469513231.
+- Tests: `thicken_closed_crease::a_hexagonal_ring_sheet_thickens_both_ways_to_a_hollow_solid` (toward the centre, away,
+  and both ways 1 + 1) and `...::a_rectangular_ring_sheet_thickens_both_ways_to_a_hollow_solid` (cylinders and plane
+  annuli), each held to its Pappus volume, one solid region, class Solid and equal bytes on a second run. Changed:
+  `ec3_matrix::thicken_of_a_closed_turned_sheet` expected both cells `REFUSED Sheet`; they now build to TRUTH, and the
+  "normals in" cell now runs `Thicken::In` (it compared the `Out` result with the inward volume, a cell that could
+  never hold once the thicken built). None removed. No pin test: the pin's thicken_closed tests are ported in
+  `thicken_closed` (sphere, cube, torus; no creases).
+- Cost (instructions:u, one pinned core, best of 3, op alone = run minus load-only run): scx 706M inward, 663M outward
+  (test profile, debug assertions on, an upper bound); the pin's `thicken_closed` 14.57G inward, 13.39G outward
+  (release): about 0.05x. Main refused it in 6 ms (SolidCraft's figure).
+- Left: SolidCraft's three weld tests that thicken curved open sheets (`OffsetUnsupported::Sheet`, variant not captured)
+  have no operands; not reproduced here.
+- retries: none. slow-downs: none (refused before). sampled: none. solidcore bugs: none. pin-shape: none.
