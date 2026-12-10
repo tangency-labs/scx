@@ -489,6 +489,14 @@ pub enum InsertError {
         /// Why.
         cause: crate::touching_faces::TouchingError,
     },
+    /// An equal chamfer of a rim a modelled thread's groove crosses, built as the cut by the
+    /// chamfer's cone (row `PF2588`, [`crate::rim_cone`]), was not cut.
+    RimCone {
+        /// The crest's arc the plan was found on.
+        edge: EdgeId,
+        /// Why.
+        cause: crate::RimConeError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -942,6 +950,7 @@ impl InsertError {
             | Self::Fans { cause, .. }
             | Self::ClosedTurn { cause, .. } => cause.kind(),
             Self::Touching { cause, .. } => cause.kind(),
+            Self::RimCone { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -973,6 +982,7 @@ impl InsertError {
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::Touching { .. } => "blend_touching_faces",
+            Self::RimCone { .. } => "blend_rim_cone",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -1213,6 +1223,7 @@ impl fmt::Display for InsertError {
                 f,
                 "the closed edge meeting itself at an angle is not split in two: {cause} (row PF1930)"
             ),
+            Self::RimCone { cause, .. } => write!(f, "{cause}"),
             Self::Touching { cause, .. } => write!(
                 f,
                 "two flat faces only touch at this corner, and the round between them, which the edges' rounds end on, is not cut ahead of them: {cause} (row PF2082)"
@@ -1949,6 +1960,16 @@ fn blend_uncut(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     if let Some(made) = turned_over_in_turns(body, asks, opts, cx)? {
+        return Ok(made);
+    }
+    // an equal chamfer of a bore's rim (or a boss's) that a modelled thread's groove crosses,
+    // an event of the geometry, read where the pin reads it (after the turned-over chamfers):
+    // the blend refuses every such rim, where the flat face narrows to a point beside the
+    // groove, so there the chamfer is the cut by its cone and nothing else is tried (row
+    // `PF2588`, [`crate::rim_cone::chamfer_by_cone`]); on any other edge it does not apply
+    // perf: a read of the topology and the faces' kinds on every equal chamfer (no
+    // evaluation); where it applies, a revolve, two Booleans and a volume (PF2588)
+    if let Some(made) = crate::rim_cone::chamfer_by_cone(body, asks, opts, cx)? {
         return Ok(made);
     }
     if let Some(made) = crossing_ends_in_turns(body, asks, opts, cx)? {

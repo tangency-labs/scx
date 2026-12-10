@@ -589,12 +589,20 @@ fn upright_frame(t: Vec3, d: Vec3) -> [Vec3; 3] {
 
 /// `w`, drawn in the upright frame `f0` at the start, carried into the upright frame at the
 /// unit tangent `t` of the direction `d`: `F(t) F0^T w`.
+///
+/// With `s = t . d`, the part of `d` square to `t` is `d - t s`, of length `sqrt(1 - s^2)`
+/// for unit `t` and `d`, and `t x r` is `(t x d) / sqrt(1 - s^2)`: one reciprocal root for
+/// the frame, products of `t` with the constant `d`, and the reciprocal met with `w`'s
+/// components before `t`, not jets in `t` multiplied together (SD25: an upright sweep round
+/// an arc spent its certified fit in this frame).
 fn upright<T: Trig>(f0: &[Vec3; 3], t: Vec3<T>, d: UnitVec3, w: Vec3<T>) -> Vec3<T> {
     let d = d.as_vec().map(T::lift);
-    let across = d - t * t.dot(d);
-    let r = across / across.dot(across).sqrt();
+    let s = t.dot(d);
+    let inv = (T::lift(1.0) - s * s).recip_sqrt();
     let [e0, e1, e2] = f0.map(|e| e.map(T::lift));
-    t * e0.dot(w) + r * e1.dot(w) + t.cross(r) * e2.dot(w)
+    // t a0 + r a1 + (t x r) a2, with r a1 = d q1 - t s q1 and (t x r) a2 = (t x d) q2
+    let (q1, q2) = (inv * e1.dot(w), inv * e2.dot(w));
+    t * (e0.dot(w) - s * q1) + d * q1 + t.cross(d) * q2
 }
 
 /// The least and most `t . d` over `legs` with their arc lengths (as
