@@ -22,6 +22,7 @@ use scx_brep::{Brep, Document, FaceSide};
 use scx_make::{LawFault, MakeError, Orientation, Path, PathFrame, Piece, Refusal, Shape, sweep};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -644,4 +645,137 @@ fn a_tilted_square_s_procedural_walls_are_banded_on_their_definitions() {
     .unwrap();
     assert!(found.list.is_empty(), "{found:?}");
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+}
+
+/// A circle of radius `r` about the plane's origin.
+fn disc(r: f64) -> Region {
+    region(
+        vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
+        Vec::new(),
+    )
+}
+
+/// PF2805: a path that leaves and comes back `d` behind its start (cs-review-1's back-loop:
+/// up 10, a half turn of radius 5, down past the start, a quarter turn, and back across
+/// behind it). A disc of radius `r < d` square to the path clears itself and is built; turned
+/// 60 degrees about the binormal it sticks out behind its start cap by `r sin 60 > d - r`
+/// into the returning tube (the pin builds that body, which Full finds crossing itself), and
+/// is refused, at the start and at the return.
+#[test]
+fn an_oblique_profile_that_would_meet_itself_where_the_path_comes_back_is_refused() {
+    for (r, d) in [(0.5_f64, 0.55_f64), (1.0, 1.1)] {
+        let y = -d;
+        let back = path(&[
+            Piece::Line {
+                from: p(0.0, 0.0, 0.0),
+                to: p(0.0, 10.0, 0.0),
+            },
+            Piece::Arc {
+                centre: p(5.0, 10.0, 0.0),
+                axis: -UnitVec3::Z,
+                start: p(0.0, 10.0, 0.0),
+                angle: PI,
+            },
+            Piece::Line {
+                from: p(10.0, 10.0, 0.0),
+                to: p(10.0, y + 5.0, 0.0),
+            },
+            Piece::Arc {
+                centre: p(5.0, y + 5.0, 0.0),
+                axis: -UnitVec3::Z,
+                start: p(10.0, y + 5.0, 0.0),
+                angle: FRAC_PI_2,
+            },
+            Piece::Line {
+                from: p(5.0, y, 0.0),
+                to: p(-10.0, y, 0.0),
+            },
+        ]);
+        for theta in [0.0_f64, 60.0] {
+            let th = theta.to_radians();
+            let plane = Frame::new(
+                p(0.0, 0.0, 0.0),
+                Vec3::new(fmath::sin(th), fmath::cos(th), 0.0),
+                Vec3::Z,
+            )
+            .unwrap();
+            let got = sweep(
+                &disc(r),
+                &plane,
+                &back,
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut PlainCx::new().cx(&doc()),
+            );
+            if theta == 0.0 {
+                assert_closed(&got.unwrap().body);
+                continue;
+            }
+            let e = got.unwrap_err();
+            let MakeError::Refused(Refusal::MeetsItself { first, second }) = e else {
+                panic!("r {r}: {e:?}");
+            };
+            assert!(first < 0.05 && second > 0.75, "r {r}: {first} {second}");
+        }
+    }
+}
+
+/// PF2805 lets through what keeps clear: a disc carried 350 degrees round one arc (its end
+/// caps 1.7 apart, under the two reaches, but each section of one arc crosses every other's
+/// plane one way), and a U-turn whose runs lie 8 apart, both turned well off square.
+#[test]
+fn an_oblique_profile_round_a_near_ring_or_a_u_turn_is_built() {
+    let th = 60.0_f64.to_radians();
+    let ring = path(&[Piece::Arc {
+        centre: p(0.0, 0.0, 0.0),
+        axis: UnitVec3::Z,
+        start: p(10.0, 0.0, 0.0),
+        angle: 350.0_f64.to_radians(),
+    }]);
+    let plane = Frame::new(
+        p(10.0, 0.0, 0.0),
+        Vec3::new(fmath::sin(th), fmath::cos(th), 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    let made = sweep(
+        &disc(1.5),
+        &plane,
+        &ring,
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
+    let th = 70.0_f64.to_radians();
+    let u_turn = path(&[
+        Piece::Line {
+            from: p(0.0, 0.0, 0.0),
+            to: p(20.0, 0.0, 0.0),
+        },
+        Piece::Arc {
+            centre: p(20.0, 4.0, 0.0),
+            axis: UnitVec3::Z,
+            start: p(20.0, 0.0, 0.0),
+            angle: PI,
+        },
+        Piece::Line {
+            from: p(20.0, 8.0, 0.0),
+            to: p(0.0, 8.0, 0.0),
+        },
+    ]);
+    let plane = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(fmath::cos(th), fmath::sin(th), 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    let made = sweep(
+        &disc(1.0),
+        &plane,
+        &u_turn,
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
 }

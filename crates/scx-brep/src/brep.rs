@@ -14,7 +14,7 @@ use scx_num::units::Resolution;
 use crate::body::{BodyCells, FaceTree, Seed};
 use crate::draft::Draft;
 use crate::id::{EdgeId, Entity, FaceId, IdMap, RegionId, ShellId, VertexId};
-use crate::op::owing;
+use crate::op::{Removed, owing};
 use crate::record::{EdgeAdj, EdgeGeom, FaceRecord, ShellRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
@@ -143,6 +143,7 @@ impl Brep {
                 a
             }),
             vertices: rebuilt(&self.t.vertices, Clone::clone),
+            removed: self.t.removed.clone(),
         };
         (Self::from_tables(t, self.resolution, self.oriented), map)
     }
@@ -181,6 +182,24 @@ impl Brep {
     #[must_use]
     pub fn outside(&self) -> Region<'_> {
         Finished::look(self.at().region(RegionId::OUTSIDE))
+    }
+
+    /// The features thinner than the resolution that the operations making this body left
+    /// out (12-10 sub-resolution ruling (a), (d)), each with its area and the bound it puts
+    /// on how far the body's volume may stand from the exact one ([`Removed`]), in the order
+    /// they were left out. A body made from a draft of another carries that body's list on
+    /// (an operation's result answers for every feature left out on its way). An operation
+    /// whose result is built from several bodies, or afresh from one, carries the list of
+    /// each body it is built from, in operand order ([`Draft::carry_removed`], PF2821): the
+    /// Boolean's, the intersection's wire, the section, the stitch, the sew. A body read only
+    /// as a reference (a split's, trim's or imprint's tool, a squeeze's or a narrowing's other
+    /// operand, a law strip's stop) is not carried: its features are not in the result. Empty for a body nothing was left out
+    /// of. Saved and reloaded with the body (`scx-record`, format 15).
+    ///
+    /// [`Draft::carry_removed`]: crate::Draft::carry_removed
+    #[must_use]
+    pub fn removed(&self) -> &[Removed] {
+        &self.t.removed
     }
 
     /// The live regions in id order, the outside first.

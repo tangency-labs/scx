@@ -1,10 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! The tables a body is made of, shared by a [`Brep`](crate::Brep) and its
-//! [`Draft`](crate::Draft)s: cloning bumps six reference counts (01 §2.3).
+//! [`Draft`](crate::Draft)s: cloning bumps six reference counts (01 §2.3)
+//! and copies the short list of features left out ([`crate::Brep::removed`]).
 
 use std::sync::Arc;
 
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
+use crate::op::Removed;
 use crate::record::{EdgeAdj, EdgeGeom, FaceRecord, RegionRecord, ShellRecord, VertexRecord};
 use crate::table::Table;
 
@@ -21,6 +23,9 @@ pub(crate) struct Tables {
     pub(crate) edges: Table<EdgeId, EdgeGeom>,
     pub(crate) adjacency: Table<EdgeId, EdgeAdj>,
     pub(crate) vertices: Table<VertexId, VertexRecord>,
+    /// The features thinner than the resolution the operations that made the body left out
+    /// ([`crate::Brep::removed`]), in the order they were left out.
+    pub(crate) removed: Vec<Removed>,
 }
 
 impl Tables {
@@ -33,6 +38,7 @@ impl Tables {
             edges: Table::default(),
             adjacency: Table::default(),
             vertices: Table::default(),
+            removed: Vec::new(),
         }
     }
 }

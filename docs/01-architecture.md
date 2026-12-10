@@ -1039,6 +1039,10 @@ impl Document {
   (format version 14): the spine's pieces, then the ordinary blend face with the own curve as its
   spine. Older records wrote a joined spine as one NURBS curve and read back as that; they are not
   converted (no compatibility codec), and a body built again on open writes the new kind.
+- A body's removed-feature records (`Brep::removed`, the sub-resolution ruling's clause (d)) are
+  stored after its vertex table from format version 15 (PF2820), so a saved and reloaded body
+  keeps the volume bound its mass report and certificate read. A record of version 14 or older
+  has no list and reads with none.
 
 **C9. Session or no session.**
 

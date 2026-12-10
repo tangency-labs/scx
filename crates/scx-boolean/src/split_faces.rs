@@ -39,7 +39,8 @@
 //!    answered ([`SplitUnsupported::Crossing`]). Sections that are one stretch (the same
 //!    ends, and points along each on the other) are one cut, made by every tool on it;
 //!    sections that share only part of a stretch are each parted where the other ends
-//!    inside it, and the pieces on the shared stretch are one cut (PF2456), as the pin's
+//!    inside it, and the pieces on the shared stretch are one cut (PF2456), however many
+//!    tools are stacked on it (PF2809), as the pin's
 //!    merge classifies a later curve's stretch onto the edge an earlier one made. A shared
 //!    stretch not answered so (a whole closed cut, or no end of either inside the other)
 //!    is refused ([`SplitRefusal::ToolsOverlap`]).
@@ -610,9 +611,11 @@ fn closed(
             continue;
         };
         let Meet::At(roots) = roots else {
-            // x lies in y's plane: on y's own curve, they overlap; else they do not meet.
-            let mid = x.curve.point(0.5 * (x.t.min() + x.t.max()));
-            return Ok(Some(if on_cut(y, mid, coin, budget, stop)? {
+            // x lies in y's plane, so both are pieces of the face's section by that plane:
+            // they overlap where they share more than an end (PF2809: a cut inside the other
+            // from a shared end has its middle off the other's when it is the shorter); else
+            // they do not meet.
+            return Ok(Some(if pieces_overlap(c, d, coin, budget, stop)? {
                 Meet::Along
             } else {
                 Meet::At(Vec::new())
@@ -660,11 +663,12 @@ fn same_stretch(
     Ok(true)
 }
 
-/// Whether two arcs of one circle share more than their ends: an end of one strictly inside
-/// the other (within `coin` of it, not of its ends), or a middle of one on the other. Two
-/// arcs that overlap in part hold an end of one inside the other; one inside the other, or
-/// both the same, hold a middle on the other.
-fn arcs_overlap(
+/// Whether two pieces of one curve (two arcs of one circle, two stretches of one line, two
+/// pieces of a face's section by one plane) share more than their ends: an end of one
+/// strictly inside the other (within `coin` of it, not of its ends), or a middle of one on the
+/// other. Two pieces that overlap in part hold an end of one inside the other; one inside the
+/// other, or both the same, hold the inner one's middle on the other.
+fn pieces_overlap(
     c: &Cut,
     d: &Cut,
     coin: f64,
@@ -857,7 +861,7 @@ fn crossed(
                 // circles on a planar face, else the cuts' pcurves met in the face's uv.
                 let meet = match touching {
                     _ if one => {
-                        if arcs_overlap(c, d, coin, budget, cx.stop)? {
+                        if pieces_overlap(c, d, coin, budget, cx.stop)? {
                             Meet::Along
                         } else {
                             // Arcs of one circle end to end: they meet at their shared ends.
@@ -1031,6 +1035,8 @@ fn crossed(
         }
     }
     from.resize(out.len(), owner);
+    // A pair with a cut gone as another's twin is answered by that other's own pairs.
+    partial.retain(|&(i, j, ..)| !gone.contains(&i) && !gone.contains(&j));
     let out = shared_pieces(out, &from, &partial, coin, budget, cx.stop)?;
     Ok((out, owed))
 }
@@ -1065,40 +1071,45 @@ fn overlap_marks(
 }
 
 /// The pieces with each pair of cuts that share part of a stretch (`partial`, by the cut
-/// index `from` names each piece by) made one on it: a piece of the later cut that is the
-/// same stretch as a piece of the earlier is dropped, and its tools go to the kept piece,
-/// as [`crossed`]'s twins. A pair with no such pieces is refused
-/// ([`SplitRefusal::ToolsOverlap`]): the stretch they share is not one piece of each.
+/// index `from` names each piece by) made one on it: pieces of the two cuts that are the same
+/// stretch are one class, and every class keeps its first piece, which takes the tools of the
+/// others, as [`crossed`]'s twins. Classes join across pairs, so a stretch that any number of
+/// stacked tools share is one piece made by each of them (PF2809). A pair with no such
+/// pieces is refused ([`SplitRefusal::ToolsOverlap`]): the stretch they share is not one
+/// piece of each.
 fn shared_pieces(
-    mut out: Vec<Cut>,
+    out: Vec<Cut>,
     from: &[usize],
     partial: &[(usize, usize, [usize; 2], FaceId)],
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Cut>, BooleanError> {
-    let mut dropped: BTreeSet<usize> = BTreeSet::new();
+    // Each piece's class, by the least piece in it (a union-find, the root the least).
+    let mut root: Vec<usize> = (0..out.len()).collect();
+    let find = |root: &[usize], mut q: usize| -> Result<usize, BooleanError> {
+        loop {
+            let r = *root.get(q).ok_or_else(defect)?;
+            if r == q {
+                return Ok(q);
+            }
+            q = r;
+        }
+    };
     for &(i, j, tools, face) in partial {
         let mut merged = false;
         for q in (0..out.len()).filter(|&q| from.get(q) == Some(&j)) {
-            if dropped.contains(&q) {
-                continue;
-            }
             for p in (0..out.len()).filter(|&p| from.get(p) == Some(&i)) {
-                if dropped.contains(&p) {
-                    continue;
-                }
                 let (Some(x), Some(y)) = (out.get(p), out.get(q)) else {
                     return Err(defect());
                 };
                 if !same_stretch(x, y, coin, budget, stop)? {
                     continue;
                 }
-                let mut more = vec![(y.tool, y.tool_face)];
-                more.extend(y.also.iter().copied());
-                out.get_mut(p).ok_or_else(defect)?.also.extend(more);
-                dropped.insert(q);
                 merged = true;
+                let (a, b) = (find(&root, p)?, find(&root, q)?);
+                let (lo, hi) = (a.min(b), a.max(b));
+                *root.get_mut(hi).ok_or_else(defect)? = lo;
                 break;
             }
         }
@@ -1106,12 +1117,30 @@ fn shared_pieces(
             return Err(refused(SplitRefusal::ToolsOverlap { tools, face }));
         }
     }
-    Ok(out
-        .into_iter()
-        .enumerate()
-        .filter(|(q, _)| !dropped.contains(q))
-        .map(|(_, c)| c)
-        .collect())
+    // Each piece not its class's first gives its tools to that first piece.
+    let mut more: BTreeMap<usize, Vec<(usize, FaceId)>> = BTreeMap::new();
+    for q in 0..out.len() {
+        let r = find(&root, q)?;
+        if r != q {
+            let y = out.get(q).ok_or_else(defect)?;
+            let to = more.entry(r).or_default();
+            to.push((y.tool, y.tool_face));
+            to.extend(y.also.iter().copied());
+        }
+    }
+    let mut kept = Vec::with_capacity(out.len());
+    for (q, mut c) in out.into_iter().enumerate() {
+        if find(&root, q)? != q {
+            continue;
+        }
+        for t in more.remove(&q).into_iter().flatten() {
+            if t != (c.tool, c.tool_face) && !c.also.contains(&t) {
+                c.also.push(t);
+            }
+        }
+        kept.push(c);
+    }
+    Ok(kept)
 }
 
 /// Where `c` and `d` cross on a planar face by the planar crossings of their atoms (each

@@ -123,7 +123,7 @@ pub fn section(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItem
     let doc = *cx.doc;
     same_document(body, doc)?;
     let Some(tool) = tool(body, &plane, doc)? else {
-        return nothing(doc);
+        return nothing(body, doc);
     };
     match kind {
         Kind::Solid => solid(body, &tool, Beside::Touches, cx),
@@ -198,7 +198,7 @@ pub fn face_section(
     let doc = *cx.doc;
     same_document(body, doc)?;
     let Some(tool) = tool(body, &plane, doc)? else {
-        return nothing(doc);
+        return nothing(body, doc);
     };
     sheet(body, &tool, Some(face), cx)
 }
@@ -248,9 +248,11 @@ fn kind(body: &Brep) -> Result<Kind, BooleanError> {
     }
 }
 
-/// A body of nothing, of `doc`.
-fn nothing(doc: Document) -> Result<Done<NoItems>, BooleanError> {
-    let (body, changes) = Draft::new()
+/// A body of nothing, of `doc`, answering for the features `body` left out (PF2821).
+fn nothing(body: &Brep, doc: Document) -> Result<Done<NoItems>, BooleanError> {
+    let mut draft = Draft::new();
+    draft.carry_removed(body);
+    let (body, changes) = draft
         .finish(&doc)
         .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
     Ok(Done::new(body, changes, Report::empty(0)))

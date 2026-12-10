@@ -329,12 +329,16 @@ fn the_round_does_not_depend_on_the_sphere_s_seam() {
     }
 }
 
-/// Row `PF2590` (c): the seam at -X at r 6 stalls: edge 9's normal plane turns tangent to the
-/// centres' path at t 53.1 (the stations' branch ends there; `κ (x - c) · N` stays under 0.3
-/// on it). The piecewise proof does not prove that run (its box fails there), and the
-/// decision left to row PF1724's probes keeps the edge's march, which stalls.
+/// Rows `PF2688`, `PF2644` (SolidCraft's body, the sphere's seam at -X, at r 6): edge 9's
+/// normal plane turns tangent to the centres' path at t 53.06, where the stations' branch
+/// ends (`κ (x - c) · N` stays under 0.3 on it), so the edge's own march stalled there an ulp
+/// at a time. No station is proved there, so the run goes on the centre curve, decided up
+/// front. The top edge's sections across the +X knife tip then include balls whose sphere
+/// foot lies past the sphere's pole (another root of the ball's equations, outside
+/// the body), which the band-cut check had judged a cut (`TooLarge`, fits 5.48); they are not
+/// judged now. The round builds to the opening's volume, as with the seam at +X. The pin
+/// refuses it (docs/12 `round-refused-on-a-seam`).
 #[test]
-#[ignore = "PF2590 (c): the seam at -X at r 6 still stalls on the edge's march"]
-fn the_round_with_the_seam_at_minus_x_at_6_does_not_stall() {
+fn the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening() {
     rounds_to_the_opening(-1.0, 6.0);
 }
