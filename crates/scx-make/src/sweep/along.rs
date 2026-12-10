@@ -76,8 +76,8 @@ use scx_surface::{
 use super::{LawFault, Orientation, Placement, Shape};
 use crate::Made;
 use crate::assembly::Assembly;
-use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::extrude::{given, segment_nurbs};
+use crate::error::{Defect, JoinedRoute, MakeError, Refusal, Unsupported};
+use crate::extrude::{given, one_curve_kinds, piece_nurbs, runs_of, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{ccw_sweep, circle_nurbs};
 use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length, reach};
@@ -158,16 +158,19 @@ struct Pin {
     rail: Option<Vec<Rail>>,
 }
 
-/// A profile loop: its walls in the stored order, its vertices' points at the start and
-/// at the end (vertex `i` at the start of stored segment `i`), and where each wall goes in
-/// [`SweepFaces::walls`].
+/// A profile loop: its walls in the stored order (one per segment, or one per run of
+/// segments joined, PF2617), its vertices' points at the start and at the end (vertex `i` at
+/// the start of wall `i`), and where each wall goes in [`SweepFaces::walls`].
 struct Lp {
     walls: Vec<Wall>,
     /// its vertices in the profile's plane: a pinch among them is shared with the loops there
     at: Vec<Point2>,
     starts: Vec<Point3>,
     ends: Vec<Point3>,
-    given: Vec<usize>,
+    /// By wall: the segments (as given) it stands for, one but a joined run's (PF2617).
+    given: Vec<Vec<usize>>,
+    /// The loop's segment count: [`SweepFaces::walls`] names a face for each.
+    segments: usize,
     /// An open chain's run: one more vertex than walls, its two end vertices free.
     open: bool,
 }
@@ -200,6 +203,7 @@ fn interval(a: f64, b: f64) -> Result<Extent1d, MakeError> {
 /// - A [`Defect`] when a surface or the body does not finish, or [`MakeError::Full`].
 pub(super) fn build(
     profile: Profile<'_>,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     shape: &Shape,
@@ -258,6 +262,7 @@ pub(super) fn build(
         Profile::Region(r) if !r.pinches().is_empty() => Some(r),
         _ => None,
     };
+    let joins = stored_joins(profile, joins, pinched.is_some())?;
 
     // A parallel profile's sections lie in parallel planes the path crosses one way, so no
     // two meet; one square to the path turns about an arc's axis, which it must not reach.
@@ -297,6 +302,7 @@ pub(super) fn build(
             on_line: straight && pinched.is_none() && !(parallel || oblique),
             zone,
             shape,
+            joins: &joins,
         },
     )?;
 
@@ -417,6 +423,7 @@ pub(super) fn build(
 /// turns back across it.
 pub(super) fn build_runs(
     region: &Region,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     shape: &Shape,
@@ -424,6 +431,7 @@ pub(super) fn build_runs(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = doc.resolution();
     let zone = res.zone().mm();
+    let joins = stored_joins(Profile::Region(region), joins, !region.pinches().is_empty())?;
     let mut pieces: Vec<Vec<Piece>> = vec![Vec::new()];
     // where each run starts along the path
     let mut run_at = vec![0.0];
@@ -492,6 +500,7 @@ pub(super) fn build_runs(
                 on_line: false,
                 zone,
                 shape,
+                joins: &joins,
             },
         )?;
         let length = run.length();
@@ -624,6 +633,9 @@ struct Drawn<'a> {
     on_line: bool,
     zone: f64,
     shape: &'a Shape,
+    /// By loop, in the stored order: which segments go on the curve of the one before
+    /// ([`Profile::stored_joins`]); empty for none.
+    joins: &'a [Vec<bool>],
 }
 
 /// A profile's loops as walls ([`loops_of`]).
@@ -648,6 +660,7 @@ fn loops_of(profile: Profile<'_>, drawn: &Drawn<'_>) -> Result<Drawing, MakeErro
         on_line,
         zone,
         shape,
+        joins,
     } = *drawn;
     let unit = interval(0.0, 1.0)?;
     let mut loops = Vec::new();
@@ -656,7 +669,7 @@ fn loops_of(profile: Profile<'_>, drawn: &Drawn<'_>) -> Result<Drawing, MakeErro
     let mut hull: Vec<Point3> = Vec::new();
     // an open chain's two ends, which may move along its carried plane ([`one_way`])
     let mut tips: Vec<Point3> = Vec::new();
-    for (segments, turned, id) in profile.loops() {
+    for (l, (segments, turned, id)) in profile.loops().into_iter().enumerate() {
         let n = segments.len();
         let mut walls = Vec::with_capacity(n);
         for (i, s) in segments.iter().enumerate() {
@@ -786,9 +799,21 @@ fn loops_of(profile: Profile<'_>, drawn: &Drawn<'_>) -> Result<Drawing, MakeErro
             }
             walls.push(wall);
         }
+        let open = profile.open();
+        let Joined {
+            mut walls,
+            starts: firsts,
+            given: members,
+        } = joined_walls(
+            walls,
+            (segments, id, turned),
+            joins.get(l).map_or(&[][..], Vec::as_slice),
+            open,
+            drawn,
+        )?;
+        let n = walls.len();
         // A band takes its vertices' paths from the walls beside it, which must be of another
         // kind (an open chain's end vertex has none): else the arc's wall is procedural.
-        let open = profile.open();
         let candidate: Vec<bool> = walls.iter().map(|w| w.axial.is_some()).collect();
         let beside = |k: usize| candidate.get(k).is_some_and(|&c| !c);
         for (i, w) in walls.iter_mut().enumerate() {
@@ -806,25 +831,172 @@ fn loops_of(profile: Profile<'_>, drawn: &Drawn<'_>) -> Result<Drawing, MakeErro
         if let (true, Some(first), Some(last)) = (open, segments.first(), last) {
             tips.extend([lift(first.start()), lift(last)]);
         }
-        let at: Vec<Point2> = segments.iter().map(Segment::start).chain(last).collect();
-        let starts: Vec<Point3> = at.iter().copied().map(lift).collect();
-        let ends: Vec<Point3> = segments
+        let at: Vec<Point2> = firsts
             .iter()
-            .map(Segment::start)
+            .filter_map(|&i| segments.get(i).map(Segment::start))
             .chain(last)
-            .map(place)
             .collect();
-        let given = (0..n).map(|i| given(id, turned, n, i).segment).collect();
+        let starts: Vec<Point3> = at.iter().copied().map(lift).collect();
+        let ends: Vec<Point3> = at.iter().copied().map(place).collect();
         loops.push(Lp {
             walls,
             at,
             starts,
             ends,
-            given,
+            given: members,
+            segments: segments.len(),
             open,
         });
     }
     Ok(Drawing { loops, hull, tips })
+}
+
+/// The runs `joins` (as given) asks for, in each loop's stored order
+/// ([`Profile::stored_joins`]); none where none survives the pin's rule.
+///
+/// # Errors
+///
+/// [`Unsupported::JoinedRun`] ([`JoinedRoute::Pinched`]) for a run in a `pinched` region:
+/// its walls and rims are walked by segment through the pinches (PF2617 left it).
+fn stored_joins(
+    profile: Profile<'_>,
+    joins: &[Vec<bool>],
+    pinched: bool,
+) -> Result<Vec<Vec<bool>>, MakeError> {
+    if !profile.has_run(joins) {
+        return Ok(Vec::new());
+    }
+    if pinched {
+        return Err(MakeError::Unsupported(Unsupported::JoinedRun {
+            route: JoinedRoute::Pinched,
+        }));
+    }
+    Ok(profile.stored_joins(joins))
+}
+
+/// Names `face` for each segment of a wall's `members` (one, or a joined run's) in `per`.
+fn name(
+    per: &mut [Option<FaceId>],
+    members: Option<&Vec<usize>>,
+    face: FaceId,
+) -> Result<(), MakeError> {
+    for &g in members.ok_or(MakeError::Defect(Defect::Interval))? {
+        *per.get_mut(g).ok_or(MakeError::Defect(Defect::Interval))? = Some(face);
+    }
+    Ok(())
+}
+
+/// A loop's walls with its runs joined ([`joined_walls`]).
+struct Joined {
+    walls: Vec<Wall>,
+    /// By wall: its first stored segment, whose start is the wall's first vertex.
+    starts: Vec<usize>,
+    /// By wall: the segments (as given) it stands for.
+    given: Vec<Vec<usize>>,
+}
+
+/// The walls of a loop of `segments` (stored order, one wall each) with each run that
+/// `asked` (stored order, [`Profile::stored_joins`]) asks for and the pin's rule keeps
+/// ([`one_curve_kinds`]: free-form segments of one degree; `sweep_whole_sides`) made one
+/// wall (PF2617): its generator the run's one B-spline ([`piece_nurbs`] each in the profile's
+/// plane, [`joined_pieces`](crate::loft::joined_pieces) within the zone, as the plain walls
+/// join a run), placed as `drawn` lifts it at the start and places it at the end (an affine image of
+/// the curve: its control points moved, its knots and weights kept, so both rims share one
+/// knot vector), run back from its end unless drawn `with` the loop, as every generator is. An open chain's
+/// first segment starts a run.
+///
+/// # Errors
+///
+/// The joining's refusal ([`MakeError::Loft`]) for a run whose pieces cannot be one B-spline.
+fn joined_walls(
+    walls: Vec<Wall>,
+    (segments, id, turned): (&[Segment], LoopId, bool),
+    asked: &[bool],
+    open: bool,
+    drawn: &Drawn<'_>,
+) -> Result<Joined, MakeError> {
+    let Drawn {
+        lift,
+        place,
+        with,
+        zone,
+        ..
+    } = *drawn;
+    let n = segments.len();
+    let joined: Vec<bool> = (0..n)
+        .map(|i| {
+            n > 1
+                && !(open && i == 0)
+                && asked.get(i).copied().unwrap_or(false)
+                && segments
+                    .get((i + n - 1) % n)
+                    .zip(segments.get(i))
+                    .is_some_and(|(b, h)| one_curve_kinds(b, h))
+        })
+        .collect();
+    let at = |i: usize| given(id, turned, n, i);
+    if !joined.contains(&true) {
+        return Ok(Joined {
+            walls,
+            starts: (0..n).collect(),
+            given: (0..n).map(|i| vec![at(i).segment]).collect(),
+        });
+    }
+    let mut each: Vec<Option<Wall>> = walls.into_iter().map(Some).collect();
+    let runs = runs_of(&joined, n);
+    let mut out = Joined {
+        walls: Vec::with_capacity(runs.len()),
+        starts: Vec::with_capacity(runs.len()),
+        given: Vec::with_capacity(runs.len()),
+    };
+    for run in runs {
+        let Some(&first) = run.first() else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        out.starts.push(first);
+        out.given.push(run.iter().map(|&i| at(i).segment).collect());
+        if let [one] = run.as_slice() {
+            out.walls.push(
+                each.get_mut(*one)
+                    .and_then(Option::take)
+                    .ok_or(MakeError::Defect(Defect::Interval))?,
+            );
+            continue;
+        }
+        let pieces = run
+            .iter()
+            .map(|&i| {
+                let s = segments.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+                piece_nurbs(s, &|q: Point2| [q.x, q.y, 0.0], at(i))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let curve = crate::loft::joined_pieces(&pieces, zone)?;
+        let moved = |by: &dyn Fn(Point2) -> Point3| -> Result<NurbsCurve<3>, MakeError> {
+            let points = curve
+                .points()
+                .iter()
+                .map(|&[x, y, _]| by(Point2::new(x, y)).to_array())
+                .collect();
+            let c = NurbsCurve::new(
+                curve.knot_vector().clone(),
+                points,
+                curve.weights().map(<[f64]>::to_vec),
+            )
+            .map_err(scx_curve::CurveError::Nurbs)?;
+            Ok(if with { c } else { c.reversed() })
+        };
+        let generator = moved(lift)?;
+        let range = generator.domain();
+        out.walls.push(Wall {
+            generator: Curve::Nurbs(Arc::new(generator)),
+            range,
+            end: Curve::Nurbs(Arc::new(moved(place)?)),
+            round: None,
+            conic: None,
+            axial: None,
+        });
+    }
+    Ok(out)
 }
 
 /// What every loop's walls share along one smooth path: its motion, the profile's way
@@ -874,6 +1046,7 @@ fn loop_walls(
         pinched,
     } = *run;
     if let ([w], [g]) = (lp.walls.as_slice(), lp.given.as_slice())
+        && let [g] = g.as_slice()
         && let Some(r) = w.round
     {
         let (face, rim0, rim1) = round_wall(asm, &r, (t0, length), zone)?;
@@ -1074,7 +1247,7 @@ fn loop_walls(
         }
         rims1.push(asm.edge(w.end.clone(), w.range, ends1)?);
     }
-    let mut per: Vec<Option<FaceId>> = vec![None; n];
+    let mut per: Vec<Option<FaceId>> = vec![None; lp.segments];
     let mut ring = Vec::with_capacity(n);
     for (i, (w, s)) in lp.walls.iter().zip(&surfaces).enumerate() {
         let pc = |o: Point2, d: Vec2, iv: Extent1d| -> Result<UseGeom, MakeError> {
@@ -1128,12 +1301,7 @@ fn loop_walls(
             ));
             let face = asm.face_records(band.surface, vec![LoopRecord::new(uses)])?;
             ring.push(face);
-            let slot = lp
-                .given
-                .get(i)
-                .and_then(|&g| per.get_mut(g))
-                .ok_or(MakeError::Defect(Defect::Interval))?;
-            *slot = Some(face);
+            name(&mut per, lp.given.get(i), face)?;
             continue;
         }
         let s = s.as_ref().ok_or(MakeError::Defect(Defect::Interval))?;
@@ -1158,12 +1326,7 @@ fn loop_walls(
             vec![LoopRecord::new(uses)],
         )?;
         ring.push(face);
-        let slot = lp
-            .given
-            .get(i)
-            .and_then(|&g| per.get_mut(g))
-            .ok_or(MakeError::Defect(Defect::Interval))?;
-        *slot = Some(face);
+        name(&mut per, lp.given.get(i), face)?;
     }
     Ok(Walled {
         faces: per

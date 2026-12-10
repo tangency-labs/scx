@@ -195,8 +195,11 @@ pub fn revolve_with(
 /// given to [`Region::new`]) goes on the curve of segment `i - 1` (a loop's first on its
 /// last), as the pieces of one ellipse or spline do. A missing entry is `false`.
 ///
-/// Each run of segments of one curve turns as one wall: the exact procedural revolution of
-/// the one B-spline the run's pieces are ([`joined_pieces`](crate::loft::joined_pieces),
+/// Each run of segments of one curve turns as one wall, the run cut where the pin's revolve
+/// cuts it (`cut_where_pin_parts` with lines parted: kept only between
+/// free-form pieces of one degree that go on smoothly; a line, an arc or a circle turns as its
+/// own wall unless [`RevolveOptions::join_arcs`] joins arcs of one circle): the exact
+/// procedural revolution of the one B-spline the run's pieces are ([`joined_pieces`](crate::loft::joined_pieces),
 /// raised to the run's highest degree where pieces differ), [`RevolveFaces::walls`] giving
 /// each segment its run's wall: the pin's `ops::sweep::join_profile_pieces`, which
 /// SolidCraft's revolve joins its runs with (`kernel::smlib_sweeps::revolution_curves`). A run
@@ -685,7 +688,11 @@ impl Plan {
             {
                 *first = false;
             }
-            crate::extrude::cut_where_walls_part(&mut joined, lp, zone);
+            // The pin's Revolve joins only free-form pieces of one degree the caller calls one
+            // curve (`kernel-solidcore` `revolved`, `free_form_degree`), and lines never: a
+            // line turns as its own plane or cone, and arcs of one circle join only through
+            // `join_arcs` above (PF2636).
+            crate::extrude::cut_where_pin_parts(&mut joined, lp, zone, crate::extrude::Lines::Part);
             for item in curve_runs(runs, &joined, lp, profile.open) {
                 let run = match item {
                     Item::Arcs(run) => run,

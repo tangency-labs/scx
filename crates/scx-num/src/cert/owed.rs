@@ -109,4 +109,6 @@ owed_kinds! {
     SingularPiece = 180, "singular_piece", "none";
     UnreadSpan = 181, "unread_span", "none";
     SampledDisplayMesh = 183, "sampled_display_mesh", "solidcore_tess::mesher::sag::refine";
+    FoldUnproved = 185, "fold_unproved", "none";
+    KnotRayStrand = 184, "knot_ray_strand", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve";
 }

@@ -3827,6 +3827,7 @@ fn run<R: Reach>(
             .iter()
             .zip(&tracer.vanish)
             .any(|(j, v)| j.is_none() && v.is_none());
+    let mut fold_unproved = false;
     let traced = match first_at(&tracer, budget) {
         // the middle's foot is off its face while an end's section has both feet on
         // theirs: the ball rolls across within the link, and the pin traces the centre
@@ -3889,8 +3890,8 @@ fn run<R: Reach>(
         // centre curve takes (`lims` none, row `PF1087`), marched on past each open end by the
         // reach. Where no centre spine is built, the edge's own march as below.
         Ok(at_first)
-            if centre_start
-                && planes_may_fold(
+            if centre_start && {
+                let (folds, owed) = planes_may_fold(
                     curve,
                     moving(&tracer.blend, lims, tol),
                     centre_distances(
@@ -3902,12 +3903,16 @@ fn run<R: Reach>(
                         budget,
                         stop,
                     )?,
-                    [ta, tb],
+                    ([ta, tb], at_first.t()),
                     |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
+                    centre_over_piece(&tracer.blend, &at_first),
                     tol,
                     budget,
                     stop,
-                )? =>
+                )?;
+                fold_unproved = owed;
+                folds
+            } =>
         {
             // past an open end the centre curve itself runs on, by the reach; a link joined
             // at both ends runs over its own limits on it, as far as the edge's march would
@@ -3918,6 +3923,10 @@ fn run<R: Reach>(
                 Some(r) => r,
                 None => marched(&tracer, at_first, lims, budget),
             }
+        }
+        // row PF2590 (c): an edge march the fold decision chose without its proof owes it
+        Ok(at_first) if fold_unproved => {
+            marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::FoldUnproved))
         }
         Ok(at_first) => marched(&tracer, at_first, lims, budget),
         Err(none @ TraceError::Station { .. }) if centre_start => {
@@ -4051,6 +4060,40 @@ fn centre_at(
         .map(|st| st.centre()))
 }
 
+/// Row `PF2590` (c): [`planes_may_fold`]'s centre over a piece of `t`, enclosed by
+/// [`Blend::centre_over`] on the branch of stations from `first` (the middle station): each
+/// piece is seeded from the station already solved at its end nearer the middle, and its far
+/// end's and middle's stations are solved from it (and kept, to seed the next piece). `None`
+/// where a station is not found or the box is not proved.
+fn centre_over_piece<'b>(
+    blend: &'b Blend,
+    first: &Station,
+) -> impl FnMut([f64; 2], f64, &mut Budget) -> Result<Option<Vec3<Ivl>>, TraceError> + 'b {
+    let mut solved = vec![*first];
+    move |[lo, hi], from, budget| {
+        let Some(near) = solved.iter().find(|s| s.t() == from).copied() else {
+            return Ok(None);
+        };
+        let far = if from == lo { hi } else { lo };
+        budget.charge(2)?;
+        let (Ok(mid), Ok(end)) = (
+            blend.station_from(0.5 * (lo + hi), near.uv()),
+            blend.station_from(far, near.uv()),
+        ) else {
+            return Ok(None);
+        };
+        let ends = if from == lo {
+            [&near, &end]
+        } else {
+            [&end, &near]
+        };
+        let centre = blend.centre_over([lo, hi], &mid, ends);
+        solved.push(mid);
+        solved.push(end);
+        Ok(centre)
+    }
+}
+
 /// Row `PF1724`: whether the edge's own stations' planes may fold over the run `[a, b]` (the
 /// link and the run-on past its open ends: a spline continued as its end pieces' own
 /// polynomials, as the march's spine is) for the centre `near` to `far` from the edge
@@ -4060,35 +4103,38 @@ fn centre_at(
 /// `κ (x - c) · N` passes 1. With the centre `d` from the edge that can happen only where
 /// `κ d` reaches 1 somewhere (`κ far`) and stays under it somewhere else (`κ near`); an edge
 /// of one curvature (a line, a circle) never folds. Where `κ far` reaches 1 (certified as the
-/// zeros of `far κ - 1`, [`Curve::property_zeros`], to `tol / far`), the fold also needs
-/// `κ (x - c) · N` itself to reach 1: the centre `centre(t)` is solved at each such zero and
-/// between them where `κ far` stays above 1 (an unsolved one within the `link` counts as
-/// folding), and where none reaches 1 the planes are taken not to fold
-/// (the traced SolidCraft cases `report-peg-concave-round-then-front-round-r2` edge 1 and
-/// `report-peg-front-and-concave-rounds-together-r5` edge 18: the ball outside the peg's
-/// bend, `κ d` passing 1 while `(x - c) · N` stays below 0; main's edge march builds both).
-/// A centre not solved within the link counts as one that may fold. Distances and sides are read
-/// at stations, not bounded between them: a fold this misses is refused by the march's own
-/// fold test (`Folds`), not retried.
+/// zeros of `far κ - 1`, [`Curve::property_zeros`], to `tol / far`), the edge's own march is
+/// taken only where it is proved over the whole run (row `PF2590` (c), [`pieces_hold`]):
+/// `centre(piece, from)` encloses the centre over each piece of `t` on the stations' branch
+/// from the middle `tm` (Krawczyk's test, [`Blend::centre_over`]; `None` where not proved), and
+/// `κ (x - c) · N` enclosed from it stays under 1 on every piece.
+/// Where pieces are not proved, there the decision is row `PF1724`'s, as before row `PF2590` (c): probes
+/// at the crossings of `κ far` and between them, each `centre_at(t)` solved from the middle
+/// station (a fold where `κ (x - c) · N` reaches 1, or where no section is found within the
+/// `link`), undone where `κ near` stays over 1 all along. Returns whether the planes may fold
+/// (then the centre curve's route, the pin's) and whether the edge's march so chosen owes
+/// the proof (`Owed::FoldUnproved`).
 /// A route choice, not a claim: the run on either route is certified by its own march.
+#[allow(clippy::too_many_arguments)]
 fn planes_may_fold(
     curve: &Curve,
     ([a, b], still_end): ([f64; 2], bool),
     [near, far]: [f64; 2],
-    link: [f64; 2],
-    mut centre: impl FnMut(f64, &mut Budget) -> Result<Option<Point3>, TraceError>,
+    (link, tm): ([f64; 2], f64),
+    mut centre_at: impl FnMut(f64, &mut Budget) -> Result<Option<Point3>, TraceError>,
+    mut centre: impl FnMut([f64; 2], f64, &mut Budget) -> Result<Option<Vec3<Ivl>>, TraceError>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, TraceError> {
+) -> Result<(bool, bool), TraceError> {
     use scx_curve::{Property, PropertyError, Zero};
     // a line's planes are parallel, a circle's curvature is the same all round (kd passes
     // one nowhere): by their definition neither folds, no search asked
     if matches!(curve, Curve::Line(_) | Curve::Circle(_)) || !(near > tol) {
-        return Ok(false);
+        return Ok((false, false));
     }
     let Some(over) = Extent1d::new(a, b).filter(|o| o.length() > 0.0) else {
-        return Ok(false);
+        return Ok((false, false));
     };
     // the run-on's spine: a spline's end pieces continued; a continuation refused (a weight
     // that turns non-positive) leaves the edge's own route, as before this row
@@ -4096,7 +4142,7 @@ fn planes_may_fold(
         Curve::Nurbs(n) if over.min() < n.domain().min() || over.max() > n.domain().max() => {
             match n.extended(over) {
                 Ok(x) => Some(Curve::Nurbs(Arc::new(x))),
-                Err(_) => return Ok(false),
+                Err(_) => return Ok((false, false)),
             }
         }
         _ => None,
@@ -4162,13 +4208,49 @@ fn planes_may_fold(
         }
         Ok(Some(out))
     };
-    // `κ far` reaches 1 somewhere (crossing it, or over it from the start); `κ near` staying
-    // under it somewhere (crossing it, or under it from the start) is read after the probes
+    // `κ far` reaches 1 somewhere (crossing it, or over it from the start)
     let Some(mut at) = zeros(far, budget)? else {
-        return Ok(false);
+        return Ok((false, false));
     };
     if at.is_empty() && kappa(a) * far < 1.0 {
-        return Ok(false);
+        return Ok((false, false));
+    }
+    // row PF2590 (c): past that gate the edge's own march is taken only where it is proved
+    // to hold over the whole run, piece by piece: Krawczyk's test over each piece of `t`
+    // proves one station there on the branch from the middle (`centre`, which encloses its
+    // centre over the piece), and `φ = κ (x - c) · N`, enclosed from that centre and the
+    // curve's jet over the piece, stays under 1 on every piece (the planes never fold over
+    // the centre's path). Where a piece is not proved (its box test fails, as where the edge's planes turn tangent to
+    // the centres' path and the branch ends: the knife-tip loop's edge 9 at t 53.1 with the
+    // sphere's seam at -X; or `φ` straddles 1 down to the least piece) the decision is row
+    // PF1724's probes, below, as before this row: the centre route is no safe fallback (on
+    // the knife-tip loop it refuses rounds the edge's march builds), and an edge march so
+    // chosen owes the proof (`Owed::FoldUnproved`)
+    let mut sides = [false; 2];
+    let proved = pieces_hold(
+        over,
+        tm,
+        budget,
+        |piece, from, budget| {
+            let Some(x) = centre(piece, from, budget)? else {
+                return Ok(None);
+            };
+            let jet = curve.enclose_derivs_over::<2>(Ivl::new(piece[0], piece[1]));
+            let [d1, d2] = jet.d;
+            let s2 = d1.dot(d1);
+            let k = (d2 - d1 * (d2.dot(d1) / s2)) * (Ivl::from(1.0) / s2);
+            let p = jet.point;
+            let off = Vec3::new(x.x - p.x, x.y - p.y, x.z - p.z);
+            Ok(Some(k.dot(off)))
+        },
+        &mut sides,
+    )?;
+    // proved under 1 on every piece: the planes never fold. Proved over 1 on every piece is
+    // left to the probes as well: the knife-tip loop's edge 9 at r 6 (`knife_tip_loop.rs`,
+    // the sphere's seam at +X) is proved over 1 all along, and its edge march is refused
+    // (TooLarge) where the centre route the probes choose builds
+    if proved && sides == [true, false] {
+        return Ok((false, false));
     }
     // the centre's side where `κ far` reaches 1: at each crossing, and between crossings (and
     // the run's ends) where `κ far` stays over 1
@@ -4192,7 +4274,7 @@ fn planes_may_fold(
     let probes: Vec<f64> = at.iter().copied().chain(inside).collect();
     let mut folds = false;
     for t in probes {
-        match centre(t, budget)? {
+        match centre_at(t, budget)? {
             // `κ (x - c) · N` reaches 1 here
             Some(x) if bend(t).dot(x - curve.point(t)) >= 1.0 => {
                 folds = true;
@@ -4215,9 +4297,66 @@ fn planes_may_fold(
     // as it can only undo one (the same answer as reading it first, without its search
     // where none is found)
     if folds && kappa(a) * near >= 1.0 && zeros(near, budget)?.is_none_or(|z| z.is_empty()) {
-        return Ok(false);
+        return Ok((false, true));
     }
-    Ok(folds)
+    Ok((folds, !folds))
+}
+
+/// The least share of the run a piece of [`pieces_hold`] is halved to.
+const LEAST_PIECE: f64 = 1.0 / 65536.0;
+
+/// The pieces [`pieces_hold`] starts the run with, each side of its middle.
+const FIRST_PIECES: f64 = 8.0;
+
+/// Row `PF2590` (c): whether `phi` (`κ (x - c) · N` enclosed over a piece of `t`, `None`
+/// where its station is not proved there) is proved off 1 on every piece of `over`, read
+/// outward from `tm` so that each piece is seeded from the station at its end `from` nearer
+/// `tm`; a piece that does not decide is halved down to [`LEAST_PIECE`] of the run, and the
+/// next piece tried at twice the width just proved (up to the first pieces'). `sides`
+/// records which side of 1 the pieces lie on (`[under, over]`). Out of budget or stopped is
+/// refused so.
+fn pieces_hold(
+    over: Extent1d,
+    tm: f64,
+    budget: &mut Budget,
+    mut phi: impl FnMut([f64; 2], f64, &mut Budget) -> Result<Option<Ivl>, TraceError>,
+    sides: &mut [bool; 2],
+) -> Result<bool, TraceError> {
+    let (a, b) = (over.min(), over.max());
+    let tm = tm.clamp(a, b);
+    let least = (b - a) * LEAST_PIECE;
+    let step = (b - a) / FIRST_PIECES;
+    // each side of the middle: (the far end of the run, the direction)
+    for (end, dir) in [(b, 1.0), (a, -1.0)] {
+        let (mut from, mut width) = (tm, step);
+        while dir * (end - from) > 0.0 {
+            let mut to = if dir * (end - (from + dir * width)) <= 0.0 {
+                end
+            } else {
+                from + dir * width
+            };
+            loop {
+                budget.charge(1)?;
+                let piece = if dir > 0.0 { [from, to] } else { [to, from] };
+                match phi(piece, from, budget)? {
+                    Some(v) if v.hi < 1.0 => {
+                        sides[0] = true;
+                        break;
+                    }
+                    Some(v) if v.lo > 1.0 => {
+                        sides[1] = true;
+                        break;
+                    }
+                    _ if (to - from).abs() > least => to = 0.5 * (from + to),
+                    _ => return Ok(false),
+                }
+            }
+            // the next piece starts at twice the width just proved, up to the first pieces'
+            width = (2.0 * (to - from).abs()).min(step);
+            from = to;
+        }
+    }
+    Ok(true)
 }
 
 /// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, else at the
@@ -7469,6 +7608,16 @@ impl<'a> Tracer<'a> {
         let mut short = None;
         for _ in 0..SAMPLED_HALVINGS {
             let h = (t1 - cur.t()).abs();
+            // the step rounds to nothing at `cur` (the least step under `cur`'s ulp): the
+            // rails' system turns singular here faster than the march can follow, as at a
+            // fold of the edge's planes, so the leg stalls typed, not as a span out of order
+            if !(h > 0.0) {
+                return Err(TraceError::Stalled {
+                    edge: self.edge,
+                    t: cur.t(),
+                    step: least,
+                });
+            }
             let tried = self.knot_at_once(cur, t1, budget);
             // the part of the step to try next
             let part = match &tried {
@@ -7526,19 +7675,29 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
         budget.charge(1)?;
-        let st = self
-            .blend
-            .station_from(t1, cur.ahead(t1 - cur.t()))
-            .map_err(|cause| TraceError::Station {
-                edge: self.edge,
-                cause,
-            })?;
+        let (seed, side) = (cur.ahead(t1 - cur.t()), arriving(t1 - cur.t()));
+        let station = |cause| TraceError::Station {
+            edge: self.edge,
+            cause,
+        };
         let rail = |cause| TraceError::Rail {
             edge: self.edge,
             cause,
         };
-        budget.charge(1)?;
-        let knot = self.rail_knot(&st, arriving(t1 - cur.t())).map_err(rail)?;
+        let knot = if self.sampled() {
+            let st = self.blend.station_from(t1, seed).map_err(station)?;
+            budget.charge(1)?;
+            self.rail_knot(&st, side)
+        } else {
+            // the knot's box test at the point is the station's own proof (row SD3)
+            let (_, knot) = self
+                .blend
+                .station_knot_from(t1, seed, side)
+                .map_err(station)?;
+            budget.charge(1)?;
+            knot.and_then(|k| self.joined(&k).map(|()| k))
+        }
+        .map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
         if matches!(self.blend.size(), DefSize::Setbacks(_)) {
@@ -8027,6 +8186,13 @@ mod tests {
         p - out * (d / out.length())
     }
 
+    /// [`toward_origin`] enclosed over the piece `[lo, hi]` (as a vector from the origin).
+    fn toward_origin_over(c: &Curve, [lo, hi]: [f64; 2], d: f64) -> Vec3<Ivl> {
+        let p = c.point_over(Ivl::new(lo, hi));
+        let out = Vec3::new(p.x, p.y, p.z);
+        out - out * (Ivl::from(d) / out.dot(out).sqrt())
+    }
+
     /// Row `PF1718`: a sampled trace joined at one station in a valley stands from the true
     /// rolling ball by at most [`valley_gap`]. Truth: a ball of radius 2 under the plane
     /// `z = 0` against a wall kinked at `x = 0` into a valley by `theta` (`y = 0`, then the
@@ -8117,8 +8283,24 @@ mod tests {
         let half = core::f64::consts::FRAC_PI_2;
         let tol = 1e-9;
         let mut folds = |c: &Curve, run: [f64; 2], d: f64| {
-            let at = |t: f64, _: &mut Budget| Ok(Some(toward_origin(c, t, d)));
-            planes_may_fold(c, (run, false), [d, d], run, at, tol, &mut budget, &stop).unwrap()
+            let at =
+                |piece: [f64; 2], _: f64, _: &mut Budget| Ok(Some(toward_origin_over(c, piece, d)));
+            let pt = |t: f64, _: &mut Budget| Ok(Some(toward_origin(c, t, d)));
+            let tm = 0.5 * (run[0] + run[1]);
+            let link = (run, tm);
+            planes_may_fold(
+                c,
+                (run, false),
+                [d, d],
+                link,
+                pt,
+                at,
+                tol,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+            .0
         };
         assert!(folds(&ellipse, [0.0, half], 1.0));
         assert!(!folds(&ellipse, [0.0, half], 0.25));
@@ -8155,26 +8337,33 @@ mod tests {
         };
         let run = [dom.min(), dom.max()];
         for d in [1.0, 0.25] {
-            let mut asked = Vec::new();
-            let mut folds = |still_end: bool, asked: &mut Vec<f64>| {
-                let at = |t: f64, _: &mut Budget| {
-                    asked.push(t);
+            let asked = std::sync::Mutex::new(Vec::new());
+            let mut folds = |still_end: bool| {
+                let pt = |t: f64, _: &mut Budget| {
+                    asked.lock().unwrap().push(t);
                     Ok(Some(toward_origin(&c, t, d)))
+                };
+                let at = |piece: [f64; 2], _: f64, _: &mut Budget| {
+                    asked.lock().unwrap().extend(piece);
+                    Ok(Some(toward_origin_over(&c, piece, d)))
                 };
                 planes_may_fold(
                     &c,
                     (run, still_end),
                     [d, d],
-                    run,
+                    (run, 0.5 * (run[0] + run[1])),
+                    pt,
                     at,
                     1e-9,
                     &mut budget,
                     &stop,
                 )
                 .unwrap()
+                .0
             };
-            let forward = folds(false, &mut asked);
-            let reversed = folds(true, &mut asked);
+            let forward = folds(false);
+            let reversed = folds(true);
+            let asked = asked.into_inner().unwrap();
             assert_eq!(forward, reversed, "{d}");
             assert_eq!(forward, d == 1.0, "{d}");
             assert!(
@@ -8205,8 +8394,24 @@ mod tests {
         );
         let run = [0.0, core::f64::consts::FRAC_PI_2];
         let mut folds = |d: [f64; 2]| {
-            let at = |t: f64, _: &mut Budget| Ok(Some(toward_origin(&ellipse, t, d[1])));
-            planes_may_fold(&ellipse, (run, false), d, run, at, 1e-9, &mut budget, &stop).unwrap()
+            let at = |piece: [f64; 2], _: f64, _: &mut Budget| {
+                Ok(Some(toward_origin_over(&ellipse, piece, d[1])))
+            };
+            let pt = |t: f64, _: &mut Budget| Ok(Some(toward_origin(&ellipse, t, d[1])));
+            let link = (run, 0.5 * (run[0] + run[1]));
+            planes_may_fold(
+                &ellipse,
+                (run, false),
+                d,
+                link,
+                pt,
+                at,
+                1e-9,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+            .0
         };
         assert!(!folds([0.4, 0.4]));
         assert!(folds([0.4, 0.6]));
@@ -8234,18 +8439,23 @@ mod tests {
         );
         let run = [0.0, core::f64::consts::FRAC_PI_2];
         let mut folds = |side: Option<f64>| {
-            let at = |t: f64, _: &mut Budget| Ok(side.map(|d| toward_origin(&ellipse, t, d)));
+            let at = |piece: [f64; 2], _: f64, _: &mut Budget| {
+                Ok(side.map(|d| toward_origin_over(&ellipse, piece, d)))
+            };
+            let pt = |t: f64, _: &mut Budget| Ok(side.map(|d| toward_origin(&ellipse, t, d)));
             planes_may_fold(
                 &ellipse,
                 (run, false),
                 [1.0, 1.0],
-                run,
+                (run, 0.5 * (run[0] + run[1])),
+                pt,
                 at,
                 1e-9,
                 &mut budget,
                 &stop,
             )
             .unwrap()
+            .0
         };
         assert!(folds(Some(1.0)));
         assert!(!folds(Some(-1.0)));

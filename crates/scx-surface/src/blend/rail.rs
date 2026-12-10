@@ -854,6 +854,43 @@ fn hermite(a: &RailKnot, b: &RailKnot, t: f64) -> [f64; 4] {
 }
 
 impl Blend {
+    /// Row `PF2590` (c): the ball's centre enclosed at every `t` of `[lo, hi]` on the one
+    /// branch of stations through `ends` and `mid` (stations at `lo`, `hi` and between):
+    /// Krawczyk's test over the run, seeded at `mid`, proves one root of the system at each
+    /// `t` in its box, and both ends' stations lie in that box, so the run's stations are one
+    /// branch joining them. `None` where that is not proved (the box test fails, as where the
+    /// spine's planes turn tangent to the centres' path and the branch ends, or an end lies
+    /// outside the box).
+    #[must_use]
+    pub fn centre_over(
+        &self,
+        [lo, hi]: [f64; 2],
+        mid: &Station,
+        ends: [&Station; 2],
+    ) -> Option<Vec3<Ivl>> {
+        if !(lo < hi) {
+            return None;
+        }
+        let x = |s: &Station| {
+            let [p, q] = s.uv();
+            [p.x, p.y, q.x, q.y]
+        };
+        let (m, [a, b]) = (x(mid), ends.map(x));
+        let radius: [f64; 4] = core::array::from_fn(|i| {
+            let c = at4(m, i);
+            sweep((at4(a, i) - c).abs().max((at4(b, i) - c).abs()), c)
+        });
+        let (centre, region) = station::centre_over(self, Ivl::new(lo, hi), m, radius)?;
+        let inside = |y: [f64; 4]| {
+            (0..4).all(|i| {
+                let r = at4i(region, i);
+                let v = at4(y, i);
+                r.lo <= v && v <= r.hi
+            })
+        };
+        (inside(a) && inside(b)).then_some(centre)
+    }
+
     /// The station at `t` with Newton started at `seed` (each support's uv) in place of the
     /// rails' points (the trace seeds from the rail it is building).
     ///
@@ -888,10 +925,46 @@ impl Blend {
     /// reached; [`RailError::KnotLine`] where the proof's box met a NURBS support's interior
     /// knot line.
     pub fn rail_knot(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
+        let (t, x) = (s.t(), station_x(s));
+        self.knot_over(s, side, station::over_met(self, Ivl::from(t), side, x))
+    }
+
+    /// [`Blend::station_from`] and [`Blend::rail_knot`] at that station, `side` as there: the
+    /// same station and the same knot, bit for bit, the knot's box test at the point taken
+    /// from the station's own proof, which is that test on the same boxes (row SD3), where
+    /// the spine reads alike from both sides at `t`.
+    ///
+    /// # Errors
+    ///
+    /// [`Blend::station_from`]'s; the knot's are [`Blend::rail_knot`]'s.
+    pub fn station_knot_from(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+        side: Approach,
+    ) -> Result<(Station, Result<RailKnot, RailError>), StationError> {
+        let [p, q] = seed;
+        let (st, over) = station::solve_over(self, t, [p.x, p.y, q.x, q.y])?;
+        let over = if side == Approach::Above || station::reads_alike(self, t) {
+            over
+        } else {
+            station::over_met(self, Ivl::from(t), side, station_x(&st))
+        };
+        let knot = self.knot_over(&st, side, over);
+        Ok((st, knot))
+    }
+
+    /// [`Blend::rail_knot`] at `s` from the box test `over` at the point.
+    fn knot_over(
+        &self,
+        s: &Station,
+        side: Approach,
+        over: Result<Over, station::Miss>,
+    ) -> Result<RailKnot, RailError> {
         let t = s.t();
         let x = station_x(s);
         let ts = Ivl::from(t);
-        let ov = station::over_met(self, ts, side, x).map_err(|miss| match miss {
+        let ov = over.map_err(|miss| match miss {
             station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })?;

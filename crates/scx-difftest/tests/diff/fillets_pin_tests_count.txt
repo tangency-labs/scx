@@ -741,7 +741,7 @@ pt-6ed697ea8d9a9db5#0 built - pin=refused -
 pt-6ee083166c54fc4d#0 built - pin=built -
 pt-6eeedf509ed76187#0 built - pin=built -
 pt-6f067a24a67b4b10#0 built - pin=built -
-pt-6f3a7fc59b261c24#0 built - pin=built -
+pt-6f3a7fc59b261c24#0 built sampled pin=built owed=FoldUnproved
 pt-6f3fe1d3a10d5f8d#0 built - pin=built -
 pt-6f41a7f98046a6a4#0 built - pin=built -
 pt-6f4d8b5b5838e972#0 refused - pin=refused blend_too_large
@@ -919,7 +919,7 @@ pt-899cc6b30c6958c3#0 built - pin=built -
 pt-89d944fe3bfe54ea#0 refused - pin=refused blend_too_small
 pt-8a472ca8f0e47972#0 built - pin=refused -
 pt-8a52d2540b797b78#0 built - pin=built -
-pt-8aafe5fa1bce0479#0 built - pin=built -
+pt-8aafe5fa1bce0479#0 built sampled pin=built owed=FoldUnproved
 pt-8ab36a242c443e65#0 built - pin=built -
 pt-8aca77cefa96a4b6#0 built - pin=built -
 pt-8acd4f75f7519fe7#0 built - pin=built -
@@ -1213,7 +1213,7 @@ pt-b4a8530f0cc871e3#0 built - pin=built -
 pt-b4ad25238911013a#0 built - pin=built -
 pt-b4b16a1efbd0bfc3#0 built - pin=built -
 pt-b4f409cf76cdbb08#0 built - pin=built -
-pt-b527babfa5f81020#0 built - pin=built -
+pt-b527babfa5f81020#0 built sampled pin=built owed=FoldUnproved
 pt-b529ebe2e0d058e4#0 built - pin=built -
 pt-b53f05909eae8110#0 built sampled pin=built owed=RibTrace
 pt-b54071a15ab651ab#0 built - pin=built -

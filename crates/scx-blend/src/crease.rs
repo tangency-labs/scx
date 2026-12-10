@@ -164,7 +164,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, boolean, boolean_given};
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, UvSide, VertexId,
@@ -187,7 +187,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{
     Blend, ExactRound, Law, LawRound, Measure, NetError, Section, Support, linear,
 };
-use scx_surface::{ProceduralError, Surface, pcurve_of};
+use scx_surface::{Definition, ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::EndWall;
@@ -609,6 +609,16 @@ pub(crate) fn crease(
                 } => Some((*t, *centre)),
                 _ => None,
             };
+            // over a chain of more than one link, with no fold (row PF2558, ruled 12-09): the
+            // pin's own route, its sheet traced past the faces, trimmed at the creases and
+            // sewn in ([`crate::crease_sheet::sheet_trim`]); one-link walls keep their closed
+            // form. Chosen from the plan's chain, not a second try
+            if fold.is_none()
+                && let [planned] = plan.chains()
+                && planned.chain().links().len() > 1
+            {
+                return crate::crease_sheet::sheet_trim(body, asks, budget, cx)?.ok_or(e);
+            }
             return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
         }
         // a wall no closed form takes (PF1302): the same region from the traced sheet, with no
@@ -1217,6 +1227,72 @@ fn prepare(
     })
 }
 
+/// The tangent contacts of region `w` (its round face `round`, a blend net) with `at`, the
+/// body the region is taken from: each edge of the round that lies on one of `r`'s planar
+/// supports, on each face of `at` on that plane. The supports are planes the round was
+/// built tangent to, its rails on them (`crease_net::law_rail`); the Boolean proves each.
+///
+/// Only a circle section is stated: the ball's arc is tangent to its supports to the first
+/// order, the contact the Boolean proves (the net's rows past the rim's two off the plane).
+/// A Gⁿ section meets them to a higher order (row PF1753), which that proof does not take
+/// (its third row lies on the plane too, read as no tangent contact), and a chord crosses
+/// them; a conic's net is not known to keep its third row off. None of those is stated, and
+/// their pairs are traced as before.
+fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> Incidences {
+    let Some(face) = w.face(round) else {
+        return Incidences::NONE;
+    };
+    let Surface::Procedural(p) = face.surface() else {
+        return Incidences::NONE;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return Incidences::NONE;
+    };
+    if b.base().blend().section() != Section::Circle {
+        return Incidences::NONE;
+    }
+    let zone = at.resolution().zone().mm();
+    let mut facts = Vec::new();
+    for support in r.faces {
+        let Some(s) = body.face(support).map(|f| f.surface().clone()) else {
+            continue;
+        };
+        let Surface::Plane(plane) = &s else {
+            continue;
+        };
+        let (o, z) = (plane.frame().origin(), *plane.frame().z());
+        for u in face.uses() {
+            let edge = u.edge();
+            let EdgeShape::Curve { curve, .. } = edge.shape() else {
+                continue;
+            };
+            // The rail is the law's polynomial on the support (`law_rail`): its control
+            // points lie on the plane.
+            let Curve::Nurbs(n) = curve else {
+                continue;
+            };
+            let on = n.points().iter().all(|q| {
+                let d = Point3::new(q[0], q[1], q[2]) - o;
+                d.dot(z).abs() <= zone
+            });
+            if !on {
+                continue;
+            }
+            for f in at.faces() {
+                if f.surface() == &s {
+                    facts.push(Fact::TangentAlong {
+                        operand: Operand::from_raw(1),
+                        edge: edge.id(),
+                        own: round,
+                        face: f.id(),
+                    });
+                }
+            }
+        }
+    }
+    facts.into_iter().collect()
+}
+
 /// The Booleans of [`crease`]: each region of `ready` taken away from `body`, and the checks
 /// of what they changed.
 fn take(
@@ -1280,12 +1356,17 @@ fn take(
         cx.stop.check()?;
         let pasts = cuts_of.get(i).copied().unwrap_or([None; 2]);
         let ran_on = pasts.iter().flatten().map(|(_, v)| *v).next();
-        // perf: PF1215 (SD7): a curved law's net region costs 3.3-21.4x the pin's op, nearly
-        // all of it this Boolean's tangent contact between each support plane and the net
-        // along its v rim (the rail)
+        // The region's rails lie on the supports, its round tangent to them there: stated
+        // to the Boolean, which proves each such pair meets only along its rail and does not
+        // trace it (row AR-24; PF1215, SD7: the trace of that tangent contact was most of a
+        // curved law's cost).
+        // perf: PF1215 (SD7): a curved law past a cliff still costs 2.85x the pin's op (cubic
+        // 2, 4, 9, 11; quadratic 2, 6, 11 1.47x) after AR-24; the rest is the region's net,
+        // the traced rail's proof along W's edge and the transverse pairs.
+        let facts = tangent_facts(body, r, w, *round, &at);
         // a Boolean that does not finish, run on or not, answers its own typed cause (row
         // PF1965: a run-on's was named `Cap`, which hid an `SsiPair` refusal)
-        let done = match boolean(&at, w, op, cx) {
+        let done = match boolean_given(&at, w, op, &facts, cx) {
             Ok(done) => done,
             Err(e) => {
                 return Err(InsertError::Crease {

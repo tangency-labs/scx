@@ -20,7 +20,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::Curve;
-use crate::proximity::{TangentCone, angle, hull_points};
+use crate::proximity::{Reparam, TangentCone, angle, hull_points};
 
 /// How many reaches long a piece is when it is no longer halved.
 pub(crate) const LEAF: f64 = 64.0;
@@ -246,13 +246,40 @@ impl Curve {
         reach: f64,
         stop: &Stop,
     ) -> Result<Option<Vec<Place>>, Stopped> {
-        let (Some(mut x), Some(mut y)) = (Pieces::of(self, over), Pieces::of(other, other_over))
-        else {
+        let (Some(x), Some(y)) = (Pieces::of(self, over), Pieces::of(other, other_over)) else {
             return Ok(None);
         };
         if !(reach > 0.0 && reach.is_finite()) {
             return Ok(None);
         }
+        let pad = x
+            .get(0)
+            .zip(y.get(0))
+            .map_or(f64::INFINITY, |(a, b)| a.pad.max(b.pad));
+        if self.straight_along(over, other, other_over, reach)
+            || self.runs_along(over, other, other_over, reach, pad)
+        {
+            stop.check()?;
+            return Ok(None);
+        }
+        self.searched(x, y, other, over, other_over, reach, stop)
+    }
+
+    /// [`Curve::proved_places`] by the search alone, the pieces made.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the search's own inputs, read at once"
+    )]
+    fn searched(
+        &self,
+        mut x: Pieces<'_>,
+        mut y: Pieces<'_>,
+        other: &Self,
+        over: Extent1d,
+        other_over: Extent1d,
+        reach: f64,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Place>>, Stopped> {
         let mut seen = 0;
         let left = near(&mut x, &mut y, reach, || {
             stop.check()?;
@@ -302,6 +329,119 @@ impl Curve {
         }
         places.sort_by(|x, y| x.at[0].min().total_cmp(&y.at[0].min()));
         Ok(Some(places))
+    }
+
+    /// Whether this curve over `over` and `other` over `other_over` are two straight segments
+    /// ([`Curve::as_line`]) that the search of [`Curve::proved_places`] is sure to leave
+    /// unproved (row SD36): decided up front, so that the search, which would halve the two
+    /// down to pieces [`LEAF`] reaches long all along where they run together until it runs
+    /// out of pairs, is not made. The answer is the same, `None`; only its cost differs.
+    ///
+    /// An end of each lies within half the reach of the other's, so the pieces that hold
+    /// those two points are never set aside (their hulls hold the points, and a piece is set
+    /// aside only when every point of it is proved more than the reach from every point of
+    /// the other), and the search either gives up or ends with a place holding both. A
+    /// segment's cone over any part of it is its own direction, within the cone's half angle
+    /// ([`Curve::tangent_cone`]), so the cones of that place part by no more than the
+    /// segments' directions do, turned as the place's shared end turns them: the same way
+    /// where it has none or the ends of one name (both starts, both ends), the other way
+    /// where it has a start of one and the end of the other. Each turn that place could be
+    /// asked with (a shared end needs the two ends within the reach, so every pair of ends
+    /// within twice the reach is counted) parts the directions by less than half of
+    /// [`PART`], so the place is refused whichever it is, as are a cone that cannot be had
+    /// and a search that gives up.
+    /// Whether this curve over `over` and `other` over `other_over` are proved to run within
+    /// half the reach of each other over a stretch too long for the search of
+    /// [`Curve::proved_places`] to finish within its pairs (row SD36): decided up front, and
+    /// the search, which would run to [`MAX_PAIRS`] and give up, is not made. The answer is
+    /// the same, `None`; only its cost differs. `pad` bounds the rounding of the pieces'
+    /// hulls, and must be within the reach.
+    ///
+    /// **The condition.** A monotone map from this curve's parameters to the other's under
+    /// which each point `t` of a stretch of `over`, mapped into `other_over`, has the other's
+    /// point there within half the reach, the stretch's points spanning more than
+    /// `4 LEAF MAX_PAIRS` reaches. Nothing in it is about bases or tangents: the search gives
+    /// up before it looks at a cone. Any two curves that meet it are refused by the search:
+    /// the pair of pieces holding `t` and its mapped point is made at every halving (the
+    /// first pair holds both, and halving one piece makes a pair with each half), and is
+    /// never set aside (its hulls hold the two points, and a pair is set aside only when
+    /// every point of one is proved more than the reach from every point of the other), so
+    /// a search that finishes leaves one for every point of the stretch. Its pieces are at
+    /// most [`LEAF`] reaches from their first hull point, so the points of each are within
+    /// about twice that of each other: the left pieces that cover the stretch number at
+    /// least its span over that, twice [`MAX_PAIRS`] (rounding and all), more pairs than
+    /// the search looks at.
+    ///
+    /// **The bound.** For two NURBS curves the stray at the mapped parameter is bounded by
+    /// [`Reparam::stray_bounds`], for any pair of one degree whose knot ranges a shift or a
+    /// reversal takes one onto the other, whatever their knots and weights; the span is
+    /// taken from the stretch's middle and ends. Other pairs are left to the search, which
+    /// gives the same answer at its own cost.
+    fn runs_along(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        reach: f64,
+        pad: f64,
+    ) -> bool {
+        let (Self::Nurbs(a), Self::Nurbs(b)) = (self, other) else {
+            return false;
+        };
+        if pad.is_nan() || pad > reach {
+            return false;
+        }
+        let domain = a.domain();
+        let pairs = f64::from(u32::try_from(MAX_PAIRS).unwrap_or(u32::MAX));
+        let span = 4.0 * LEAF * reach * pairs;
+        Reparam::stray_bounds(a, b).any(|(map, gap)| {
+            if gap.is_nan() || gap > 0.5 * reach {
+                return false;
+            }
+            let points: Vec<Point3> = [over.min(), over.mid(), over.max()]
+                .into_iter()
+                .filter(|&t| {
+                    domain.contains_value(t, 0.0) && {
+                        let s = map.enclose(t);
+                        other_over.min() <= s.lo && s.hi <= other_over.max()
+                    }
+                })
+                .map(|t| self.point(t))
+                .collect();
+            points
+                .iter()
+                .any(|p| points.iter().any(|q| p.distance(*q) > span))
+        })
+    }
+
+    fn straight_along(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        reach: f64,
+    ) -> bool {
+        let (Some(a), Some(b)) = (self.as_line(), other.as_line()) else {
+            return false;
+        };
+        let (u, v) = (a.direction(), b.direction());
+        let (same, back) = (angle(u, v), angle(u, -v));
+        let ends = [
+            [self.point(over.min()), self.point(over.max())],
+            [other.point(other_over.min()), other.point(other_over.max())],
+        ];
+        let mut near = false;
+        let mut refused = same.min(back) < 0.5 * PART;
+        for (i, p) in ends[0].iter().enumerate() {
+            for (j, q) in ends[1].iter().enumerate() {
+                let d = p.distance(*q);
+                near |= d <= 0.5 * reach;
+                if d <= 2.0 * reach {
+                    refused &= if i == j { same } else { back } < 0.5 * PART;
+                }
+            }
+        }
+        near && refused
     }
 }
 
@@ -421,4 +561,206 @@ pub(crate) fn joined(pairs: Vec<Beside>) -> Vec<Beside> {
         out.push(x);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_num::budget::Stop;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use std::sync::Arc;
+
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::Pieces;
+    use crate::{Curve, Line};
+
+    const REACH: f64 = 1e-5;
+
+    fn segment(p: Point3, q: Point3) -> Curve {
+        Curve::Line(Line::new(p, q - p).unwrap())
+    }
+
+    /// The search's own answer over `[0, 1]`, without the up-front refusal.
+    fn searched(a: &Curve, b: &Curve) -> Option<usize> {
+        let one = Extent1d::new(0.0, 1.0).unwrap();
+        searched_over(a, one, b, one)
+    }
+
+    fn searched_over(a: &Curve, over: Extent1d, b: &Curve, other: Extent1d) -> Option<usize> {
+        let (x, y) = (Pieces::of(a, over).unwrap(), Pieces::of(b, other).unwrap());
+        a.searched(x, y, b, over, other, REACH, &Stop::new())
+            .unwrap()
+            .map(|p| p.len())
+    }
+
+    /// The 6848 ring's ellipse as a NURBS curve, traced back where `back`, moved by `up`,
+    /// with the knots `extra` inserted (the same curve on another basis) and its degree
+    /// raised by `raise`.
+    fn ellipse(back: bool, up: f64, extra: &[f64], raise: usize) -> Curve {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut points = vec![
+            [28.4, 0.0, up],
+            [28.4, 15.2, up],
+            [0.0, 15.2, up],
+            [-28.4, 15.2, up],
+            [-28.4, 0.0, up],
+            [-28.4, -15.2, up],
+            [0.0, -15.2, up],
+            [28.4, -15.2, up],
+            [28.4, 0.0, up],
+        ];
+        if back {
+            points.reverse();
+        }
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let weights = vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0];
+        let mut n =
+            NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, Some(weights)).unwrap();
+        for &u in extra {
+            n = n.insert_knot(u, 1).unwrap();
+        }
+        if raise > 0 {
+            n = n.elevate(raise).unwrap();
+        }
+        Curve::Nurbs(Arc::new(n))
+    }
+
+    /// Row SD36: curves that keep within half the reach of each other at a shift or reversal
+    /// of their parameters, over a stretch too long for the search's pairs, are refused by
+    /// the search alone, on one basis or on two (knots inserted in one, in the other, or in
+    /// both) and on two degrees; every pair refused up front is one of them. The up-front
+    /// test takes those of one degree, and leaves to the search a copy moved past half the
+    /// reach, a stretch too short, and the pair on two degrees.
+    #[test]
+    fn curves_running_together_are_refused_up_front_as_by_the_search() {
+        let e = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let whole = e(0.0, 4.0);
+        let same = |extra: &[f64]| ellipse(false, 0.0, extra, 0);
+        let back = |extra: &[f64]| ellipse(true, 0.0, extra, 0);
+        let moved = |back: bool, up: f64, extra: &[f64]| ellipse(back, up * REACH, extra, 0);
+        // (a, b, over, other, up front, meets the condition)
+        for (k, (a, b, over, other, refused, meets)) in [
+            (same(&[]), back(&[]), whole, whole, true, true),
+            (same(&[]), same(&[]), whole, whole, true, true),
+            (same(&[]), back(&[]), e(0.5, 2.5), e(1.0, 4.0), true, true),
+            (same(&[]), same(&[0.5, 2.7]), whole, whole, true, true),
+            (
+                same(&[]),
+                back(&[1.25, 1.25, 3.875]),
+                whole,
+                whole,
+                true,
+                true,
+            ),
+            (
+                same(&[]),
+                moved(false, 0.3, &[0.25]),
+                whole,
+                whole,
+                true,
+                true,
+            ),
+            (
+                same(&[1.5]),
+                back(&[2.25, 3.5]),
+                e(0.2, 3.1),
+                whole,
+                true,
+                true,
+            ),
+            (
+                same(&[]),
+                ellipse(true, 0.0, &[], 1),
+                whole,
+                whole,
+                false,
+                true,
+            ),
+            (same(&[]), moved(true, 0.6, &[]), whole, whole, false, false),
+            (same(&[]), back(&[]), e(1.0, 1.001), whole, false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pad = Pieces::of(&a, over).unwrap().get(0).unwrap().pad;
+            let up_front = a.runs_along(over, &b, other, REACH, pad);
+            assert_eq!(up_front, refused, "case {k}");
+            assert!(!up_front || meets, "case {k}");
+            if meets {
+                assert_eq!(searched_over(&a, over, &b, other), None, "case {k}");
+            }
+        }
+    }
+
+    /// Row SD36: two straight segments refused up front are refused by the search too, and
+    /// the up-front test takes the pairs that run together.
+    #[test]
+    fn straight_segments_refused_up_front_are_refused_by_the_search() {
+        let one = Extent1d::new(0.0, 1.0).unwrap();
+        let o = Point3::new(30.0, -12.0, 0.4);
+        let (x, y) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(-0.8, 0.6, 0.0));
+        let at = |s: f64, h: f64| o + x * s + y * h;
+        let turn = |r: f64, l: f64| o + (x * fmath::cos(r) + y * fmath::sin(r)) * l;
+        let cases = [
+            // one segment twice, the same way and back, and the shorter along the longer
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                true,
+            ),
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(1.6, 0.0), at(0.0, 0.0)),
+                true,
+            ),
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(0.0, 0.0), at(3.2, 0.0)),
+                true,
+            ),
+            (
+                segment(at(3.2, 0.0), at(0.0, 0.0)),
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                true,
+            ),
+            // one end shared, at an angle too small for the cones to part
+            (
+                segment(o, turn(0.0, 2.0)),
+                segment(o, turn(0.01, 2.0)),
+                true,
+            ),
+            // one end shared at a wide angle, and one segment going on from the other: one
+            // place, at that end
+            (
+                segment(o, turn(0.0, 2.0)),
+                segment(o, turn(0.5, 2.0)),
+                false,
+            ),
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(1.6, 0.0), at(3.2, 0.0)),
+                false,
+            ),
+            // side by side, three reaches apart: no end near
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(0.0, 3.0 * REACH), at(1.6, 3.0 * REACH)),
+                false,
+            ),
+        ];
+        for (k, (a, b, refused)) in cases.iter().enumerate() {
+            let up_front = a.straight_along(one, b, one, REACH);
+            assert_eq!(up_front, *refused, "case {k}");
+            if up_front {
+                assert_eq!(searched(a, b), None, "case {k}");
+            }
+        }
+        assert_eq!(searched(&cases[5].0, &cases[5].1), Some(1));
+        assert_eq!(searched(&cases[6].0, &cases[6].1), Some(1));
+    }
 }

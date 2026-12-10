@@ -394,6 +394,7 @@ pub(crate) fn meet(
     let given = Given::of(ops, facts)?;
     let mut found = interfere_given(ops, &given, budget, stop)?;
     given.judge_edges(ops, &found, budget, stop)?;
+    found.tangent = given.tangent_pairs();
     let ff = match face_face_sampled(ops, &mut found, budget, stop) {
         Ok(ff) => ff,
         Err(e) => return Err(found.after_feet(e)),
@@ -432,6 +433,9 @@ pub(crate) struct Interference {
     /// The NURBS faces stage 2 read as the plane or cylinder they are (PF907, PF2242),
     /// for stage 4 to read on from.
     pub(crate) readings: crate::reading::Readings,
+    /// The face pairs stated tangent along an edge ([`Fact::TangentAlong`](crate::Fact::TangentAlong)),
+    /// for stage 4 to prove and skip (row AR-24).
+    pub(crate) tangent: Vec<crate::given::TangentPair>,
 }
 
 impl Interference {
@@ -528,5 +532,6 @@ pub(crate) fn interfere_pairs(
         feet,
         ranged,
         readings: found.readings,
+        tangent: Vec::new(),
     })
 }

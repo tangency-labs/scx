@@ -74,7 +74,11 @@
 //! covers the boss's foot, the fill meets the boss's walls in a sharp edge, not a ball rolled
 //! over the boss). A cut under the fill is refused as [`KeepError::SealedCut`], naming the cut
 //! and the asked edge: the fill would seal its mouth, and neither a closed cavity nor the
-//! cut filled (as the pin fills it) is the kept feature, a hole open to the outside.
+//! cut filled (as the pin fills it) is the kept feature, a hole open to the outside. A cut
+//! that runs on through the body (its faces reach the support again, a hole through the
+//! floor) is not sealed: its walls, upright on a plane, run on through the fill, as
+//! `R0 \ (C \ B)` with `C` its footprint's prism through everything ([`Through`], row
+//! `PF2614`; the pin sections its sheet by a cut's walls whatever lies past them).
 //!
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
 //! tolerance (30 and 45 degrees in its tests); a cone narrowing away from the face is inside
@@ -178,6 +182,21 @@ struct Feature {
     faces: Vec<FaceId>,
     /// A boss's column (`None` for a cut).
     column: Option<Column>,
+    /// A through cut in a concave round's band: its walls continued through the fill.
+    through: Option<Through>,
+}
+
+/// A cut in a concave round's band that runs on through the body (a hole whose faces, from
+/// its walls, reach the support again; PF2614): its walls, planes and cylinders along the
+/// support's normal, continued through the round's fill. The kept set is `R0 \ (C \ B)`,
+/// `C` the footprint's prism through everything: the round less its fill over the cut, the
+/// pin's sheet sectioned by the cut's walls (`keep_features_in_bands` takes every inner loop
+/// of a cut, its walls alone).
+struct Through {
+    /// The footprint's frame: origin on the support, z along its normal.
+    frame: Frame,
+    /// The footprint in that frame.
+    segs: Vec<Segment>,
 }
 
 /// A boss's column: what of the body stands in it is put back on the round.
@@ -426,12 +445,21 @@ pub(crate) fn ahead(
                     let Some(foot) = foot else {
                         continue;
                     };
-                    let Some(feature) =
-                        feature(body, support, &rim, &asked, foot, size, &mut budget, cx)?
+                    let concave = bend == Bend::Concave;
+                    let Some(feature) = feature(
+                        body,
+                        support,
+                        &rim,
+                        &asked,
+                        foot,
+                        (size, concave),
+                        &mut budget,
+                        cx,
+                    )?
                     else {
                         continue;
                     };
-                    if bend == Bend::Concave && feature.column.is_none() {
+                    if concave && feature.column.is_none() && feature.through.is_none() {
                         return Err(InsertError::Kept {
                             face: support,
                             cause: KeepError::SealedCut {
@@ -1353,7 +1381,10 @@ type Planar = (Vec3, Frame, Option<Vec<Segment>>);
 /// off from the rest of the body by the rim, and a boss's column; `None` where the rim is not
 /// all of one bend, the faces reach the support or an asked edge, a boss stands on a curved
 /// support (`planar` is `None`), or a boss leaving its column reaches below its support's
-/// plane (module docs).
+/// plane (module docs). In a `concave` round's band a cut whose faces reach the support or
+/// an asked edge runs on through the body: it is kept as [`Through`] where its walls are
+/// planes, cylinders or swept NURBS along the support's normal on a plane with a footprint of
+/// segments (PF2614), else `None` as before.
 #[allow(clippy::too_many_arguments)]
 fn feature(
     body: &Brep,
@@ -1361,7 +1392,7 @@ fn feature(
     rim: &[scx_brep::EdgeId],
     asked: &BTreeSet<scx_brep::EdgeId>,
     (planar, footbox): (Option<Planar>, Extent3d),
-    size: f64,
+    (size, concave): (f64, bool),
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Feature>, InsertError> {
@@ -1396,7 +1427,8 @@ fn feature(
     let rims: BTreeSet<_> = rim.iter().copied().collect();
     let mut faces: BTreeSet<FaceId> = walls.clone();
     let mut front: Vec<FaceId> = walls.iter().copied().collect();
-    while let Some(f) = front.pop() {
+    let mut leaks = false;
+    'flood: while let Some(f) = front.pop() {
         budget.charge(1)?;
         let Some(face) = body.face(f) else {
             return Ok(None);
@@ -1407,11 +1439,13 @@ fn feature(
                 continue;
             }
             if asked.contains(&e.id()) {
-                return Ok(None);
+                leaks = true;
+                break 'flood;
             }
             for fin in e.fins() {
                 if fin.face == support {
-                    return Ok(None);
+                    leaks = true;
+                    break 'flood;
                 }
                 if faces.insert(fin.face) {
                     front.push(fin.face);
@@ -1419,12 +1453,41 @@ fn feature(
             }
         }
     }
+    if leaks {
+        // a through cut, kept only in a concave round's band, its walls continued along the
+        // support's normal
+        if boss || !concave {
+            return Ok(None);
+        }
+        let Some((normal, frame, Some(segs))) = planar else {
+            return Ok(None);
+        };
+        let reach = footbox.max_length();
+        let upright = walls.iter().all(|&w| {
+            body.face(w).is_some_and(|face| {
+                matches!(
+                    face.surface(),
+                    Surface::Plane(_) | Surface::Cylinder(_) | Surface::Nurbs(_)
+                )
+            }) && inside_column(body, w, &walls, normal, &frame, reach, zone)
+        });
+        if !upright {
+            return Ok(None);
+        }
+        return Ok(Some(Feature {
+            support,
+            faces: walls.into_iter().collect(),
+            column: None,
+            through: Some(Through { frame, segs }),
+        }));
+    }
     let faces: Vec<FaceId> = faces.into_iter().collect();
     if !boss {
         return Ok(Some(Feature {
             support,
             faces,
             column: None,
+            through: None,
         }));
     }
     // a boss: only on a plane, its walls continued along the plane's normal (module docs)
@@ -1514,6 +1577,7 @@ fn feature(
             footbox,
             over,
         }),
+        through: None,
     }))
 }
 
@@ -1689,11 +1753,12 @@ pub(crate) fn blend_kept(
         here.unwrap_or(Origin::Free)
     };
     // the cuts: what is left of the round in the body
-    if kept.features.iter().any(|f| f.column.is_none()) {
+    let blind = |f: &&Feature| f.column.is_none() && f.through.is_none();
+    if kept.features.iter().any(|f| blind(&f)) {
         let face = kept
             .features
             .iter()
-            .find(|f| f.column.is_none())
+            .find(blind)
             .map_or(first, |f| f.support);
         // perf: SD91: under a law round this Boolean (the round's NURBS face against the
         // planes it is tangent to) costs about 32x the round itself, 17.9x the pin's whole op
@@ -1837,6 +1902,48 @@ pub(crate) fn blend_kept(
             }
         };
         let mapped = operand_origins(step.changes, of_tool);
+        carry_made(&mut made, &mut fills, &mapped, &step.body);
+        changes = changes.then(mapped, &step.body, |o| o);
+        at = step.body;
+    }
+    // the through cuts: the round less its fill in each cut's prism, `R0 \ (C \ B)`
+    for f in &kept.features {
+        let Some(Through { frame, segs }) = &f.through else {
+            continue;
+        };
+        let o = frame.origin();
+        let up: Vec3 = frame.z().into();
+        // the prism runs past the round and the body each way
+        let Some(whole) = at
+            .bounding_box()
+            .into_iter()
+            .chain(body.bounding_box())
+            .reduce(Extent3d::union)
+        else {
+            continue;
+        };
+        let reach = corners(whole)
+            .into_iter()
+            .map(|c| (c - o).dot(up).abs())
+            .fold(0.0, f64::max)
+            + whole.max_length();
+        let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
+            .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
+        let span = Span::new(Length::from_mm(-reach), Length::from_mm(reach));
+        let column = extrude(&region, frame, span, cx)
+            .map_err(|e| refuse(f.support)(KeepError::Make(e)))?
+            .body;
+        // perf: SD302: the walls' delete, the blend without them and these two Booleans take
+        // the edge-contact round r 3 over a hole through its floor from 40.82M (main, the hole
+        // bridged) to 172.13M instructions (4.2x; pin figure not measured); trimming the round
+        // at the cut's walls directly would save the Booleans
+        let tool = boolean(&column, body, BooleanOp::Subtract, cx)
+            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        let step = boolean(&at, &tool.body, BooleanOp::Subtract, cx)
+            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        work += tool.report.work + step.report.work;
+        // the cut's walls continued through the fill are new faces
+        let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
         carry_made(&mut made, &mut fills, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
         at = step.body;

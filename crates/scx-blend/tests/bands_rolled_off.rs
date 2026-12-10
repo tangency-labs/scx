@@ -21,6 +21,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -122,29 +123,67 @@ fn part(r1: f64, hx: f64, hz: f64, hr: f64) -> Brep {
     })
 }
 
+/// The volume the foot's round `r` adds to the L step 3 wide (its rim rounded 2) drilled r 0.2
+/// through the strip at `(0.5, *, 3)`, with the hole run on through the fill: the ball (centre
+/// `(r, cy)`) touches the wall `x = 0` and the rim's circle (centre `(1, -2)`, radius 2), so
+/// its section is the area under its arc over the strip (`0 <= x <= 1`) and over the rim's
+/// circle (to the contact `xc`), less the fill over the hole's disc. The fill's height over
+/// the floor is `cy - sqrt(r^2 - (x - r)^2)`, smooth across the disc, so the disc is taken in
+/// its angle (`x = 0.5 + 0.2 sin t`, chord `0.4 cos t`) by Simpson's rule, n = 4000.
+fn foot_fill_over_hole(r: f64) -> f64 {
+    let big = 2.0;
+    let cy = ((r + big) * (r + big) - (r - 1.0) * (r - 1.0)).sqrt() - big;
+    let xc = 1.0 + (r - 1.0) * big / (r + big);
+    // The integral of sqrt(rr^2 - u^2) from 0 to u.
+    let quarter =
+        |u: f64, rr: f64| (u * (rr * rr - u * u).sqrt() + rr * rr * fmath::asin(u / rr)) / 2.0;
+    let under = |a: f64, b: f64| cy * (b - a) - (quarter(b - r, r) - quarter(a - r, r));
+    let rim = -big * (xc - 1.0) + quarter(xc - 1.0, big) - quarter(0.0, big);
+    let section = under(0.0, 1.0) + under(1.0, xc) - rim;
+    let h = |x: f64| cy - (r * r - (x - r) * (x - r)).sqrt();
+    let n = 4000_u32;
+    let half = core::f64::consts::FRAC_PI_2;
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let t = -half + core::f64::consts::PI * f64::from(i) / f64::from(n);
+            let w = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * h(0.5 + 0.2 * fmath::sin(t)) * 0.08 * fmath::cos(t) * fmath::cos(t)
+        })
+        .sum();
+    10.0 * section - sum * core::f64::consts::PI / f64::from(n) / 3.0
+}
+
 /// The L step 3 wide (its rim rounded 2), drilled r 0.2 through the strip at `(0.5, *, 3)`:
-/// the wall's foot rounded 1.5 or 1.1 would roll over the strip onto the rim, whole along the
+/// the wall's foot rounded 1.5 or 1.1 rolls over the strip onto the rim, whole along the
 /// edge. The pin refuses it (`TrimLeaks`: the faces the rails enclose reach past them) and,
 /// with the hole's rim rounded 0.05 too, refuses both (`NoRoom`, its rolled-off loop); the
-/// hole's rim alone builds (pin 1640.786896165431926). scx refuses the foot's roll, the face
-/// not being a strip, with or without the hole's round; the hole's rim alone builds as the
-/// pin's.
+/// hole's rim alone builds (pin 1640.786896165431926). scx builds the foot's round alone with
+/// the hole run on through its fill, a cut through the body in a concave round's band
+/// (PF2614 case 2), to the closed form [`foot_fill_over_hole`]: the pin's refusal is its
+/// trim, not the part. With the hole's round too it refuses, the face not being a strip; the
+/// hole's rim alone builds as the pin's.
 #[test]
-fn a_round_rolling_off_a_drilled_strip_is_refused_with_or_without_the_hole_s_round() {
+fn a_round_rolling_off_a_drilled_strip_runs_the_hole_through_its_fill_and_is_refused_with_the_hole_s_round()
+ {
     let p = part(2.0, 0.5, 3.0, 0.2);
     assert!((vol(&p) - 1640.787608005179891).abs() < 1e-9, "{}", vol(&p));
     let foot = edge_at(&p, Point3::new(0.0, 0.0, 5.0));
     let rim = edge_at(&p, Point3::new(0.5, 0.0, 3.2));
     for r in [1.5, 1.1] {
-        for (name, asks) in [
-            ("both", vec![(foot, r), (rim, 0.05)]),
-            ("foot", vec![(foot, r)]),
-        ] {
-            match rounds(&p, &asks) {
-                Ok(b) => panic!("r {r} {name}: built V {:.15}", vol(&b.done.body)),
-                Err(e) => println!("r {r} {name}: {e:?}"),
-            }
+        match rounds(&p, &[(foot, r), (rim, 0.05)]) {
+            Ok(b) => panic!("r {r} both: built V {:.15}", vol(&b.done.body)),
+            Err(e) => println!("r {r} both: {e:?}"),
         }
+        let foot_alone = rounds(&p, &[(foot, r)]).unwrap();
+        let (got, want) = (vol(&foot_alone.done.body), vol(&p) + foot_fill_over_hole(r));
+        println!("r {r} foot: V {got:.15} want {want:.15}");
+        assert!((got - want).abs() < 1e-9, "r {r} foot: {got} vs {want}");
     }
     let alone = rounds(&p, &[(rim, 0.05)]).unwrap();
     let v = vol(&alone.done.body);
