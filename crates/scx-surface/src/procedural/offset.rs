@@ -1126,10 +1126,19 @@ impl Def<'_> {
         // The partials are in the offset's (u, v): a flip turns its axis's slope, and with
         // it the cross product, which [`eval`](Self::eval) reads in the base's.
         let m = if fu == fv { m } else { m.map(|c| -c) };
-        let len = (m[0].sqr() + m[1].sqr() + m[2].sqr()).sqrt();
         let d = BoxJet::lift(self.distance);
-        // One reciprocal for the three quotients, each `c * (1 / len)` as `c / len` is.
-        let r = BoxJet::lift(1.0) / len;
+        let len2 = m[0].sqr() + m[1].sqr() + m[2].sqr();
+        // The deep enclosures (`V = 5`, `partials_over_deep`) read `1 / |m~|` by its own
+        // series (`BoxJet::recip_sqrt`): one composition where the root and its reciprocal
+        // took two, and no wider than their quotient. The cheaper ones keep the quotient,
+        // each `c * (1 / len)` as `c / len` is: their bits set the cells' ranks, so the
+        // knots, and the series there moved them both ways (88 "offset-fit-cert-6 slice 1
+        // as built": a biquadratic's offset 18 by 18 spans -> 22 by 22).
+        let r = if V > 4 {
+            len2.recip_sqrt()
+        } else {
+            BoxJet::lift(1.0) / len2.sqrt()
+        };
         let n = m.map(|c| (c * r).clip(-1.0, 1.0));
         let p = Point3::new(
             b[0].to_order::<V>() + d * n[0],
