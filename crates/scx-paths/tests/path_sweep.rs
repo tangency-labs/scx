@@ -1802,3 +1802,302 @@ fn a_circle_along_a_spline_with_a_bend_between_its_radius_and_its_control_polygo
         panic!("a radius past the tightest bend: {folded:?}");
     };
 }
+
+/// The seam of a coil (a circle of radius 2 about (20, 0, 0) on XZ, one turn of pitch 8 about
+/// Z): the screw's path row through (22, 0, 0), a helix of radius 22 held as Bezier spans,
+/// as the path of its edge ([`scx_paths::edge_segs`]).
+fn coil_seam() -> PointPath {
+    let doc = doc();
+    let section = Region::new(
+        vec![Segment::circle(Point2::new(20.0, 0.0), 2.0, Sense::Forward)],
+        Vec::new(),
+        doc.resolution(),
+    )
+    .unwrap();
+    let xz = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let coil = run(|cx| {
+        scx_paths::sweep_helix(
+            &section,
+            &xz,
+            Point3::ORIGIN,
+            Vec3::Z,
+            &scx_paths::Helix {
+                pitch: 8.0,
+                turns: 1.0,
+                law: &[],
+            },
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let seam = coil
+        .edges()
+        .map(|e| scx_paths::edge_segs(&coil, e.id()).unwrap())
+        .find(|s| {
+            s.first().unwrap().start().distance(p3(22.0, 0.0, 0.0)) < 1e-9
+                && s.last().unwrap().end().distance(p3(22.0, 0.0, 8.0)) < 1e-9
+        })
+        .unwrap();
+    assert!(seam.iter().all(|s| matches!(s, PathSeg::Bezier(_))));
+    PointPath {
+        pieces: vec![PathPiece::Segs(seam)],
+    }
+}
+
+/// PF2693: a plain profile not square to a free-form path where it starts is carried rigidly
+/// from where it lies (the pin's curve sweep; `scx_make::sweep` along lines and arcs,
+/// PF1046). Along the coil's seam (a helix of radius R = 22, pitch p = 8, held as Bezier
+/// spans whose start tangent is 2.9e-5 rad off the helix's), a circle of radius r = 0.5
+/// drawn square to the helix (so oblique to the spans by that much), and one drawn on XZ
+/// (leaning by g = atan(p / 2 pi R), its normal either way), both build. The volume a plane
+/// region sweeps with its centroid on the path, carried rigidly, is its area times the path's
+/// length times `|n . t0|` (the normal's part along the start tangent, which the rigid
+/// rotation-minimising carry keeps); against the helix itself, pi r^2 L and pi r^2 2 pi R,
+/// within the spans' tangent error (1 - cos 2.9e-5 and 2.9e-5 tan g, under 2e-6).
+#[test]
+fn an_oblique_profile_is_carried_along_a_coil_seam() {
+    use core::f64::consts::TAU;
+    let (r, big_r, p) = (0.5, 22.0, 8.0);
+    let path = coil_seam();
+    let segs = path.segs().unwrap();
+    let length: f64 = segs.iter().map(|s| s.length().unwrap()).sum();
+    let t0 = segs[0].tangents().unwrap().0.normalized().unwrap().as_vec();
+    let helix = Vec3::new(0.0, TAU * big_r, p)
+        .normalized()
+        .unwrap()
+        .as_vec();
+    // the spans' start tangent is off the helix's: the profile square to it is oblique
+    assert!((t0 - helix).length() > 1e-5, "{t0:?}");
+    let at = p3(22.0, 0.0, 0.0);
+    let area = PI * r * r;
+    let square = plane(at, helix);
+    let leaning = Frame::new(at, Vec3::Y, Vec3::X).unwrap();
+    let back = Frame::new(at, -Vec3::Y, Vec3::X).unwrap();
+    for (what, pl, helix_volume) in [
+        (
+            "square to the helix",
+            &square,
+            area * TAU * (big_r * big_r + (p / TAU) * (p / TAU)).sqrt(),
+        ),
+        ("leaning", &leaning, area * TAU * big_r),
+        ("leaning, facing back", &back, area * TAU * big_r),
+    ] {
+        let (body, basis, _) = sweep(&circle(r), pl, &path, Shape::PLAIN).unwrap();
+        assert_eq!(
+            basis,
+            Some(Basis::Sampled {
+                owed: Owed::PathSkin
+            }),
+            "{what}"
+        );
+        let v = volume(&body);
+        let carried = area * length * pl.z().dot(t0).abs();
+        // the skin between stations (Sampled): 1.5e-8 leaning
+        near(v, carried, 5e-8, what);
+        near(v, helix_volume, 2e-6, what);
+    }
+}
+
+/// PF2693: an oblique profile whose walls would not cross its plane one way is refused as
+/// the exact sweep refuses one (`LawFault::Crossing`): the coil's radial plane holds the
+/// helix's tangent (the spans' to rounding), so the bend carries its points back across it. A plane holding a straight
+/// span's tangent is `Refusal::Placement`, as before; laws still need a square profile.
+#[test]
+fn an_oblique_profile_that_would_fold_is_refused() {
+    let path = coil_seam();
+    let at = p3(22.0, 0.0, 0.0);
+    // the radial plane holds the helix's tangent at the start
+    let along = Frame::new(at, Vec3::X, Vec3::Y).unwrap();
+    let e = sweep(&circle(0.5), &along, &path, Shape::PLAIN).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Law(
+                scx_make::LawFault::Crossing { .. }
+            )))
+        ),
+        "{e:?}"
+    );
+    // a straight span along Z and a plane holding Z: it sweeps nothing
+    let straight = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 1.0),
+            p3(0.0, 0.0, 2.0),
+            p3(0.0, 0.0, 3.0),
+        ])
+        .unwrap(),
+    ]);
+    let flat = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let e = sweep(&circle(0.5), &flat, &straight, Shape::PLAIN).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
+        ),
+        "{e:?}"
+    );
+    let leaning = Frame::new(at, Vec3::Y, Vec3::X).unwrap();
+    let twisted = Shape {
+        twist: 1.0,
+        ..Shape::PLAIN
+    };
+    let e = sweep(&circle(0.5), &leaning, &path, twisted).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
+        ),
+        "{e:?}"
+    );
+}
+
+/// PF2805 on the skin route: cs-review-1's back-loop as Bezier spans (up 10, round a half
+/// turn of radius 5, down past the start, round and back across `d` behind it). A disc of
+/// radius `r < d` square to the path clears itself and is built; turned 60 degrees about the
+/// binormal it sticks out behind its start cap into the returning tube (the pin skins it, and
+/// Full finds the body crossing itself) and is refused, between the start and the return. A
+/// U-turn whose runs lie 8 apart is built leaning 60 degrees.
+#[test]
+fn an_oblique_profile_that_would_meet_itself_where_the_path_comes_back_is_refused() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    for (r, d) in [(0.5_f64, 0.55_f64), (1.0, 1.1)] {
+        let y = -d;
+        let back = segs(vec![
+            cubic([
+                p3(0.0, 0.0, 0.0),
+                p3(0.0, 3.0, 0.0),
+                p3(0.0, 7.0, 0.0),
+                p3(0.0, 10.0, 0.0),
+            ]),
+            cubic([
+                p3(0.0, 10.0, 0.0),
+                p3(0.0, 16.0, 0.0),
+                p3(10.0, 16.0, 0.0),
+                p3(10.0, 10.0, 0.0),
+            ]),
+            cubic([
+                p3(10.0, 10.0, 0.0),
+                p3(10.0, 4.0, 0.0),
+                p3(10.0, y, 0.0),
+                p3(4.0, y, 0.0),
+            ]),
+            cubic([
+                p3(4.0, y, 0.0),
+                p3(0.0, y, 0.0),
+                p3(-5.0, y, 0.0),
+                p3(-10.0, y, 0.0),
+            ]),
+        ]);
+        for theta in [0.0_f64, 60.0] {
+            let th = theta.to_radians();
+            let plane = Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(fmath::sin(th), fmath::cos(th), 0.0),
+                Vec3::Z,
+            )
+            .unwrap();
+            let got = sweep(&circle(r), &plane, &back, Shape::PLAIN);
+            if theta == 0.0 {
+                solid(&got.unwrap().0);
+                continue;
+            }
+            let e = got.unwrap_err();
+            let PathSweepCause::Make(MakeError::Refused(Refusal::MeetsItself { first, second })) =
+                e
+            else {
+                panic!("r {r}: {e:?}");
+            };
+            assert!(first < 0.05 && second > 0.75, "r {r}: {first} {second}");
+        }
+    }
+    let u_turn = segs(vec![
+        cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(10.0, 0.0, 0.0),
+            p3(10.0, 0.0, 0.0),
+            p3(20.0, 0.0, 0.0),
+        ]),
+        cubic([
+            p3(20.0, 0.0, 0.0),
+            p3(25.4, 0.0, 0.0),
+            p3(25.4, 8.0, 0.0),
+            p3(20.0, 8.0, 0.0),
+        ]),
+        cubic([
+            p3(20.0, 8.0, 0.0),
+            p3(10.0, 8.0, 0.0),
+            p3(10.0, 8.0, 0.0),
+            p3(0.0, 8.0, 0.0),
+        ]),
+    ]);
+    let th = 60.0_f64.to_radians();
+    let plane = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(fmath::cos(th), fmath::sin(th), 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    solid(
+        &sweep(&circle(1.0), &plane, &u_turn, Shape::PLAIN)
+            .unwrap()
+            .0,
+    );
+}
+
+/// PF2805 lets through what keeps clear: a disc carried 350 degrees round a ring of five
+/// cubic spans (radius 10) turned 60 degrees off square, its end caps 1.7 apart, under the
+/// two reaches (each section crosses the planes of those near it one way, and the ends' planes
+/// lie apart); and a thin disc leaning 75 degrees along a space S-curve.
+#[test]
+fn an_oblique_profile_round_a_near_ring_or_an_s_curve_is_built() {
+    let (n, step) = (5_u32, 350.0_f64.to_radians() / 5.0);
+    let h = 4.0 / 3.0 * fmath::tan(step / 4.0) * 10.0;
+    let at = |a: f64| p3(10.0 * fmath::cos(a), 10.0 * fmath::sin(a), 0.0);
+    let tan = |a: f64| Vec3::new(-fmath::sin(a), fmath::cos(a), 0.0);
+    let ring = segs(
+        (0..n)
+            .map(|i| {
+                let (a0, a1) = (step * f64::from(i), step * f64::from(i + 1));
+                SpaceBezier::cubic([at(a0), at(a0) + tan(a0) * h, at(a1) - tan(a1) * h, at(a1)])
+                    .unwrap()
+            })
+            .collect(),
+    );
+    let th = 60.0_f64.to_radians();
+    let plane = Frame::new(
+        p3(10.0, 0.0, 0.0),
+        Vec3::new(fmath::sin(th), fmath::cos(th), 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    solid(&sweep(&circle(1.5), &plane, &ring, Shape::PLAIN).unwrap().0);
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let s_curve = segs(vec![
+        cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(6.0, 0.0, 0.0),
+            p3(4.0, 10.0, 2.0),
+            p3(10.0, 10.0, 3.0),
+        ]),
+        cubic([
+            p3(10.0, 10.0, 3.0),
+            p3(16.0, 10.0, 4.0),
+            p3(14.0, 20.0, 0.0),
+            p3(20.0, 20.0, 1.0),
+        ]),
+    ]);
+    let th = 75.0_f64.to_radians();
+    let plane = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(fmath::cos(th), fmath::sin(th), 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    solid(
+        &sweep(&circle(0.3), &plane, &s_curve, Shape::PLAIN)
+            .unwrap()
+            .0,
+    );
+}
