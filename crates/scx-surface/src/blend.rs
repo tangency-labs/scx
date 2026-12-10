@@ -278,6 +278,10 @@ pub enum Fullness {
     /// the default).
     #[default]
     EqualArea,
+    /// The unique weight at which the symmetric planar section has zero curvature second
+    /// derivative at its midpoint (`kappa''(1/2) = 0`), producing a unimodal curvature profile
+    /// without the double-hump overshoot of [`Fullness::EqualArea`].
+    Unimodal,
     /// The section's radius of curvature at its middle (parameter 1/2) is this length.
     MiddleRadius(Length),
 }

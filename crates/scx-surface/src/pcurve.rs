@@ -436,6 +436,30 @@ pub fn phased_row(
     phased_helix(ma, qa, mb, (qb, rb.y), (ra.x, sa), over, reach)
 }
 
+/// How far apart the definition's points of the screw wall `wall`'s row at `v` stand between
+/// the net's `u0` and `u1` at most (PF1730): the helix's length between them, `sqrt(rho^2 +
+/// lambda^2) |theta(u1) - theta(u0)|` for the profile point's distance `rho` from the axis
+/// and the lift `lambda` per radian, the angles read exactly from the net's `u`
+/// ([`crate::Screw::turn_at`], the end spans past the turn as the definition reads them),
+/// with its rounding. `None` where the wall is no sweep of a line by a screw without a law,
+/// or the length is not finite.
+#[must_use]
+pub fn row_path(wall: &Procedural, v: f64, u0: f64, u1: f64) -> Option<f64> {
+    let (m, o, d, _) = line_sweep(wall)?;
+    if !m.law().is_none_or(crate::RadialLaw::is_nought) {
+        return None;
+    }
+    let k = m.axis().as_vec();
+    let w = o + d * v - m.origin();
+    let rho = (w - k * w.dot(k)).length();
+    let lambda = m.pitch() / TAU;
+    // the angles' rounding, as `Screw::phased_map` allows it
+    let (t0, t1) = (m.turn_at(u0), m.turn_at(u1));
+    let turn = (t1 - t0).abs() + 64.0 * f64::EPSILON * (t0.abs() + t1.abs());
+    let length = (rho * rho + lambda * lambda).sqrt() * turn * (1.0 + gamma(8));
+    length.is_finite().then_some(length)
+}
+
 /// The exact pcurve on the screw wall `onto` of an edge that is a row of the screw wall
 /// `from` and lies on `onto` where no pcurve of `onto`'s names its row ([`phased_row`]
 /// reads the `v` from one): BB2's fine thread, a corner path of one prism lying inside a

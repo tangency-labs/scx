@@ -69,6 +69,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
+- [`foot-round-over-drilled-strip-refused`](#foot-round-over-drilled-strip-refused): a concave round rolling over a drilled strip onto the next round is refused (TrimLeaks) though the part builds to a closed form.
+- [`law-corner-at-seam-zone-lost`](#law-corner-at-seam-zone-lost): a rolling-ball law round whose law corner falls on a closed edge's seam loses the corner ball's zone there (5 faces where the union of balls has 6).
 - [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
 - [`kept-boss-below-support-plane-lost`](#kept-boss-below-support-plane-lost): a boss in a round's band that reaches below the plane it stands on is lost: the round is built as if it were not there.
 - [`law-round-on-closed-rim-invalid`](#law-round-on-closed-rim-invalid): a varying radius law round on a cylinder's closed rim gives a body that fails solidcore's own check and is far too small.
@@ -2819,3 +2821,25 @@ Evidence: scx-blend tests/knuckle_cap.rs `a_round_or_chamfer_on_a_knuckle_cap_ci
 
 Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge`; research 88, "bl16-overflow-2 port slice 1 as built". Current pin.
 
+
+### `law-corner-at-seam-zone-lost`
+
+**A rolling-ball law round whose law corner falls on a closed edge's seam loses the corner ball's zone there.**
+
+- Input: the cone r 3 to r 0.5, 30 high (`solid.cone`), its top rim rounded by a rolling-ball law 0.07 at the rim's vertex, 0.14 halfway round and 0.07 back at the vertex (degree 1, knots 0, 0, 0.5, 1, 1; SolidCraft's `a_variable_round_peaking_halfway_round_a_cone_rim_builds_at_every_height`).
+- Truth: the round is the boundary of the union of its balls. At a law minimum, each side's characteristic circle on the corner ball leans towards its own larger balls, so the circles part. The zone of the corner ball's sphere between them is inside no other ball, so it bounds the union. That is checked by dense sampling with `scx_testkit::ball_sweep`, together with the two sides' circle planes in closed form. The zone is far wider than the resolution, so the round as two faces meeting on one curve leaves a gap. Expected: 6 faces (the cone's 3, the round's 2 pieces, the corner sphere). The same law turned half a turn puts its minimum at an interior corner, where both solidcore and scx build the zone.
+- solidcore: 5 faces. Its law corners are found only at interior knots of the skin (`law_corners.rs`, `find_law_corner_pieces`: `.filter(|&(i, (_, &m))| i > 0 && i < last && m >= degree)`), so a corner at the closed skin's start and end is never one, and the round is closed across it without the zone.
+- scx: 6 faces, the zone as the corner ball's sphere between the two circles (`law_corner`, `Dip`). Test: `crates/scx-blend/tests/law_peak_on_cone_rim.rs`, `a_law_minimum_on_a_rim_s_seam_keeps_the_corner_ball_s_zone` (both laws).
+- Evidence: SolidCraft's test asserts 5 (it passes on solidcore); research 88, "wrong-answers-1 slice 2 as built".
+- Seen: current pin.
+
+### `foot-round-over-drilled-strip-refused`
+
+**A concave round that rolls over a strip drilled through, onto the next round, is refused although the part has one correct answer.**
+
+- Input: the L step along z (0..10): the strip `y = 0`, `0 <= x <= 3`, below the wall `x = 0`, its rim at `(3, 0)` rounded 2, drilled r 0.2 along y through the strip at `(0.5, *, 3)`. The wall's foot is rounded 1.5 (or 1.1) alone.
+- Truth: the ball touches the wall and the rim round's circle (centre `(1, -2)`, radius 2). The round adds its section times 10 (the area under the ball's arc over the strip and over the rim's circle, up to the contact) less the fill over the hole's disc, with the hole run on through the fill. Fill height over the floor is `cy - sqrt(r^2 - (x - r)^2)`, and the disc is integrated in its angle. That gives 1645.118607226806489 for r 1.5 and 1643.344112223816637 for r 1.1, from a part of 1640.787608005179891.
+- solidcore: refuses (`TrimLeaks`: the faces the rails enclose reach past them). The refusal comes from its trim, not from the part.
+- scx: builds 1645.118607226806716 (r 1.5) and 1643.344112223816637 (r 1.1), keeping the hole as a cut through the body in a concave round's band (PF2614 case 2). Test: `crates/scx-blend/tests/bands_rolled_off.rs`, `a_round_rolling_off_a_drilled_strip_runs_the_hole_through_its_fill_and_is_refused_with_the_hole_s_round`. With the hole's rim rounded 0.05 too, both refuse.
+- Evidence: research 88, "wrong-answers-1 slice 1 as built".
+- Seen: current pin.

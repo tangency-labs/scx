@@ -436,3 +436,39 @@ fn a_tangent_fact_between_planes_is_unsupported() {
         other => panic!("not refused as unsupported: {other:?}"),
     }
 }
+
+/// A stated crossing contact (SD7) is checked as a tangent one: an edge off the face, or
+/// `own` not bounded by the edge, is refused as false by stage 2; two planes crossing along
+/// the edge have no proof in stage 4 (it asks a plane and a NURBS net), refused as
+/// unsupported. Neither is traced in its place.
+#[test]
+fn a_crossing_fact_off_the_face_is_refused_and_between_planes_is_unsupported() {
+    let (a, fa, b, fb) = stacked();
+    let crossing = |edge, own, face| Fact::CrossesAlong {
+        operand: B,
+        edge,
+        own,
+        face,
+    };
+    let top = edges(&b, fb.top)[0];
+    for lie in [
+        crossing(top, fb.top, fa.top),
+        crossing(edges(&b, fb.bottom)[0], fb.top, fa.top),
+    ] {
+        let facts: Incidences = [lie].into_iter().collect();
+        assert_eq!(refused(&given(&a, &b, BooleanOp::Union, &facts)), lie);
+    }
+    // b's bottom edge on a's top, b's side face square to it there.
+    let e = edges(&b, fb.bottom)
+        .into_iter()
+        .find(|e| edges(&b, fb.sides[0]).contains(e))
+        .unwrap();
+    let fact = crossing(e, fb.sides[0], fa.top);
+    let facts: Incidences = [fact].into_iter().collect();
+    match given(&a, &b, BooleanOp::Union, &facts) {
+        Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::TangentFact {
+            fact: f,
+        })) => assert_eq!(f, fact),
+        other => panic!("not refused as unsupported: {other:?}"),
+    }
+}

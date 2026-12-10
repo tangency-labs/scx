@@ -350,6 +350,39 @@ impl Frame {
     }
 }
 
+/// Where the rails `Pa + s Ta` and `Pb + t Tb` cross, least squares: `(s, t, X)`, `X` the
+/// middle of the two nearest points. Refuses rails that run parallel or cross behind their
+/// ends.
+pub(super) fn rails_cross(
+    pa: Point3,
+    ta: Vec3,
+    pb: Point3,
+    tb: Vec3,
+) -> Result<(f64, f64, Vec3), FillError> {
+    let a11 = ta.dot(ta);
+    let a12 = -ta.dot(tb);
+    let a22 = tb.dot(tb);
+    let d = pb - pa;
+    let b1 = ta.dot(d);
+    let b2 = -tb.dot(d);
+    let det = a11 * a22 - a12 * a12;
+    let crossing = det.abs() > 1.0e-12;
+    if !crossing {
+        return Err(refuse(PlanarFillRefusal::RailsParallel));
+    }
+    let s = (b1 * a22 - a12 * b2) / det;
+    let t = (a11 * b2 - a12 * b1) / det;
+    let ahead = s > 0.0 && t > 0.0;
+    if !ahead {
+        return Err(refuse(PlanarFillRefusal::RailsCrossBehind));
+    }
+    Ok((
+        s,
+        t,
+        ((pa - Point3::ORIGIN) + ta * s + (pb - Point3::ORIGIN) + tb * t) * 0.5,
+    ))
+}
+
 /// The base points, the fields across them and the rails' distances to their crossings
 /// (module docs; the pin's spring curve on face `m`: the parabola of patch `m`'s rail end
 /// `Pa`, patch `m - 1`'s `Pb` and their crossing `X`, its middle the base point).
@@ -365,25 +398,7 @@ fn domain(rails: &[Rail], frame: &Frame) -> Result<Domain, FillError> {
         };
         let (pa, pb) = (ra.ends[0], rb.ends[1]);
         let (ta, tb) = (ra.dirs[0], rb.dirs[1]);
-        // the rails' crossing: Pa + s Ta = Pb + t Tb, least squares
-        let a11 = ta.dot(ta);
-        let a12 = -ta.dot(tb);
-        let a22 = tb.dot(tb);
-        let d = pb - pa;
-        let b1 = ta.dot(d);
-        let b2 = -tb.dot(d);
-        let det = a11 * a22 - a12 * a12;
-        let crossing = det.abs() > 1.0e-12;
-        if !crossing {
-            return Err(refuse(PlanarFillRefusal::RailsParallel));
-        }
-        let s = (b1 * a22 - a12 * b2) / det;
-        let t = (a11 * b2 - a12 * b1) / det;
-        let ahead = s > 0.0 && t > 0.0;
-        if !ahead {
-            return Err(refuse(PlanarFillRefusal::RailsCrossBehind));
-        }
-        let x = ((pa - Point3::ORIGIN) + ta * s + (pb - Point3::ORIGIN) + tb * t) * 0.5;
+        let (s, t, x) = rails_cross(pa, ta, pb, tb)?;
         let mid = ((pa - Point3::ORIGIN) + (pb - Point3::ORIGIN)) * 0.5;
         let base = mid + (x - mid) * 0.5;
         let between = frame.in_plane(pa - pb);

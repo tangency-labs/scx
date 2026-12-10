@@ -35,6 +35,7 @@ pub(super) mod form;
 pub(super) mod tay;
 #[cfg(test)]
 mod tests;
+mod unimodal;
 
 /// A station's section: the curve from foot 0 to foot 1, and for a Gⁿ section its weight.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,17 +98,21 @@ impl SectionMemo {
         self.roots.is_empty()
     }
 
-    /// The series of the equal-area weight of order `n` along the variable `s` the cosine `x`
-    /// between the radii is a series of (the pin's `sm_GnInvert` over intervals): every
-    /// coefficient encloses the exact one at each point `x` covers, the weight's own proved
-    /// root over the half angles of the whole run being `w(0)`. `None` where the cosine
-    /// leaves `(-1, 1)`, a weight or an integral is not decided, or a coefficient is not
-    /// finite.
+    /// The series of the weight of order `n` and `fullness` along the variable `s` the cosine
+    /// `x` between the radii is a series of: every coefficient encloses the exact one at each
+    /// point `x` covers. `None` where the fullness has no series, the cosine leaves `(-1, 1)`,
+    /// a weight or an integral is not decided, or a coefficient is not finite.
     pub(super) fn weight_series(
         &mut self,
+        fullness: Fullness,
         n: usize,
         x: [Ivl; cells::SERIES],
     ) -> Option<[Ivl; cells::SERIES]> {
+        match fullness {
+            Fullness::Unimodal => return unimodal::weight_series(n, x),
+            Fullness::EqualArea => {}
+            Fullness::MiddleRadius(_) => return None,
+        }
         let u = tay::half_angle(&tay::Tay { c: x });
         let target = tay::target(&u);
         let u0 = u.at(0);
@@ -387,6 +392,20 @@ fn smooth(
                 area::WeightFailure::Undecided => SectionError::WeightUndecided {
                     order,
                     half_angle: u,
+                },
+            })?;
+            Ok(SectionCurve {
+                curve: smooth_curve(n, w, &jets)?,
+                weight: Some(w),
+                proved: Some(proved),
+            })
+        }
+        Fullness::Unimodal => {
+            let (w, proved) = unimodal::unimodal_weight(n, x).map_err(|f| match f {
+                area::WeightFailure::NoWedge => SectionError::NoWedge { cos: x },
+                area::WeightFailure::Undecided => SectionError::WeightUndecided {
+                    order,
+                    half_angle: 0.5 * acos_clamped(x),
                 },
             })?;
             Ok(SectionCurve {
