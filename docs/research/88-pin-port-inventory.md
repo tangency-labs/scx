@@ -76346,3 +76346,39 @@ inside each the products of `BoxJet` jets, the cross product `B_u x B_v` first, 
   pin-shape: none.
 - Left of PF2467: the cross product `B_u x B_v` is now the largest single part of every offset enclosure; the
   cheaper enclosures are computed for every box, also for the boxes that then take the deep ones.
+
+## step-export-cost-2 slice 2 as built (12-06): SD242, centred `C''` in the analytic gap field
+
+- **What.** `ToSurface`'s curve jet over a piece (`Source::loc`, the `Jet` kind: a NURBS curve,
+  or a cancelling conic's `alt`) read `C''` in the basis form. It now reads it through
+  `gap::nurbs::jet2_centred`, as the NURBS gap fields do (research 80, EC2d; PF2338): `C''` met
+  with `C''(m) + C'''(i) (i - m)`, a certified enclosure never wider than the basis form's. A
+  point's jet is read as before. The chord bounds come down sooner, so the search cuts fewer
+  pieces; every bracket still holds the gap.
+- **Composes with SR1-1** (PF2658, the gap pass records the larger of the certified gap and the
+  writer's reading): measured on main with SR1-1 in. Without SR1-1 this change alone also made
+  25538, 26140 and 26145 build again (the basis-form bound had tipped a pcurve gap past its
+  allowance); with both, the tighter `C''` lowers the certified side and SR1-1's max keeps the
+  writer's reading.
+- **Results.** Same outcomes and face counts on the 16 step-perf4 extracts; volumes equal to
+  about 1e-13 relative; definite Full findings unchanged. Recorded accuracies are tighter in
+  places (certified), so body hashes change and Full's undecided at-allowance entries move
+  between edges: 27369 +1 (PcurveOffEdge e210), 25780 +1 (PcurveOffEdge e101), 26180 -1
+  (FacesCross f112), 25604 -1 (PcurveOffEdge e78), 25430 EdgeOffFace e37/e483 -> e56, 25461
+  EdgeOffFace e142/e501 -> PcurveOffEdge e142, 25538 EdgeOffFace e368 -> e522 (PcurveOffEdge
+  e522 gone, FacesCross f156 new), 25572 EdgeOffFace e412 -> e453 (PcurveOffEdge e453 -> e468,
+  FacesCross f130 new, one SsiRefused fewer). Each is a check bracket straddling its edge's
+  certified allowance (AtAllowance), not a fault.
+- **Cost**, whole STEP import, instructions:u, one core, best of 3, release probe, main
+  be209aa3dd -> branch: 26809 28.98G -> 26.04G (-10.1%; pin full 16.45G: 1.76x -> 1.58x);
+  25538 34.74G -> 30.93G (-11.0%; pin 78.4G); 25572 36.62G -> 32.76G (-10.5%); 25430 46.02G ->
+  44.65G; 25461 46.85G -> 45.18G; 25604 3.824G -> 3.600G; 25780 10.14G -> 9.857G; 26140
+  3.249G -> 3.244G; 26145 2.627G -> 2.576G; 26972 1.278G -> 1.271G (pin 1.013G, 1.25x); the
+  rest equal or lower (26188 +0.0001%, noise).
+- Tests: scx-surface `gap::tests::a_nurbs_arc_on_a_cylinder_is_decided_within_a_zone_in_few_points`
+  (a rational quarter circle on a coaxial cylinder at radii 40, 400, 4000: decided within a 1e-5
+  zone, its zero gap held, in fewer points than the basis form's 501, 1025, 2049; now 447, 942,
+  1978). No tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (a third-order
+  read and one point read per piece in place of the second-order read; fewer pieces). solidcore
+  bugs: none. pin-shape: none.
