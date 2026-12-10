@@ -149,7 +149,8 @@
 //! - the apart cone's apex offset is read with the disc cut out (`seam + B / m`, `B` the two
 //!   faces' heights on the disc's circle, [`seam_heights`]);
 //! - a shared edge's band decides only where its mean-value segments stay outside the disc;
-//! - the tangent read's bins take their neighbours within `asin(gap / seam)` ([`straddle`]).
+//! - the tangent read's bins take their neighbours within `asin(gap / (seam - off - gap))`
+//!   about `A'` ([`straddle`]).
 //!
 //! `jet1_over` encloses each knot piece's one-sided partials, so cells across a knot of full
 //! multiplicity are read soundly.
@@ -2441,7 +2442,8 @@ fn pole_pair(
 /// `T` (gradient `g_T` from its normal, Hessian `H` enclosed over its chart box reaching
 /// past the ball and `|T - A|`) and moved to `A`: with `δ = |T - A|`,
 /// `|h_r(A') - h_r(T') - g_T . (A' - T')| <= |H| δ² / 2` and `|grad h_r(A') - g_T| <= |H| δ`,
-/// so `D_0 <= |(T - A) . n| + |g_T| δ + |H| δ² / 2` (plus the stored gap) and
+/// so `D_0 <= |(T - A) . n| + |g_T| δ + |H| δ² / 2` (plus the stored gap, and `kmax gap² + lean gap`
+/// with `2 kmax gap` in the slope, the pole face being read at `ρ ± gap`) and
 /// `|grad D| <= |g_T| + |H| δ + lean`. The frame is `f64`-normalised: a few ulps of every
 /// term are added. `None` where the regular face's normal, Hessian or slope is not read.
 fn pole_tangent(
@@ -2469,10 +2471,19 @@ fn pole_tangent(
     let hr = (h0.mag() * h0.mag() + 2.0 * h1.mag() * h1.mag() + h2.mag() * h2.mag()).sqrt();
     let scale = v.x.abs().max(v.y.abs()).max(v.z.abs()).max(1.0);
     let eps = 1024.0 * f64::EPSILON;
-    let d0 = ((t - apex).dot(n).abs() + gt * delta + 0.5 * hr * delta * delta + read.gap)
+    // `c` holds at `ρ_M`, but the face point is read at `ρ_M ± gap`: the height bound
+    // gains `kmax (2 ρ gap + gap²) + lean gap`, as `lean_lift` and `pole_pair` carry it
+    // (review of 12-10)
+    let d0 = ((t - apex).dot(n).abs()
+        + gt * delta
+        + 0.5 * hr * delta * delta
+        + read.gap
+        + read.kmax * read.gap * read.gap
+        + read.lean * read.gap)
         * (1.0 + eps)
         + eps * scale;
-    let g = (gt + hr * delta + read.lean) * (1.0 + eps) + 4.0 * f64::EPSILON;
+    let g = (gt + hr * delta + read.lean + 2.0 * read.kmax * read.gap) * (1.0 + eps)
+        + 4.0 * f64::EPSILON;
     let off = (apex - v).length() * (1.0 + eps) + read.gap;
     #[allow(clippy::cast_precision_loss)]
     let step = core::f64::consts::TAU / BINS as f64;
