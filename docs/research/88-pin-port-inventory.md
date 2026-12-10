@@ -74767,3 +74767,47 @@ Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger r
 - **Cost.** Writing: one extra empty-vector check per tolerance; reading: one pass over the
   file's relationship entities already in the single `Reader::new` pass, no extra pass.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+### wrong-answers-1 slice 1 as built (12-06): a hole through the floor under a concave round (PF2614 case 2)
+
+SolidCraft's `edge_contact_round_is_cut_by_a_hole_in_the_floor`: a hole r 0.8 through the
+floor 1 from a rib's wall, under the edge-contact round r 3 of the rib's foot edge. Main built
+the round straight across the hole (added 13.746538748877875, the uncut round's), because
+`keep_features::feature` reached the support from the hole's walls through the plate's bottom
+face and took the hole for no feature, so the blend ran as if it were not there.
+
+The pin's `keep_features_on` takes every inner-loop cut by its walls alone and sections the
+round's sheet by them, concave rounds included. Here a cut whose faces reach the support (or an
+asked edge) again, in a concave round's band, on a plane, with walls that are planes, cylinders or
+swept NURBS along the normal (`inside_column`) and a footprint of segments, is kept as
+`Through`: its walls are deleted, the body without them is blended (`R0`), and the kept set is
+`R0 \ (C \ B)` with `C` the footprint's prism through everything. A blind cut under the fill
+stays `KeepError::SealedCut` (ruled 12-05). A convex round's through cut is unchanged.
+
+Mapping: pin `keep_features::FilletSession::keep_features_on` -> scx
+`scx_blend::keep_features::{feature, blend_kept}` (partial: through cuts in concave bands now
+taken; leaning or conical through walls still take the blend as it is).
+
+Truth: the added volume is `20 * edge_contact_section(3, 1)` less the fill over the hole's disc,
+integrated in closed form across x and by Simpson's rule along y (the integrand is smooth):
+13.138234524007567. scx gives 13.138234524007544. SolidCraft's 13.138233867 is a midpoint sum
+of the same integral.
+
+Tests added: `edge_contact::an_edge_contact_round_over_a_hole_through_the_floor_runs_through_its_fill`,
+`keep_features::a_hole_through_the_body_in_a_concave_round_s_band_runs_through_the_fill`
+(plain concave round r 3, the step's fill less its fill over the disc, less the hole). Removed: none.
+
+Cost: the op on the capture went from 40.82M (main, wrong) to 172.13M instructions:u (4.2x).
+Test-profile build, one pinned core, best of 3, op minus load-only. Pin not measured.
+
+sampled: none. retries: none. slow-downs: SD302 (above: the delete, the second blend and two
+Booleans). solidcore bugs: none (the pin cuts the hole too). pin-shape: none.
+
+Test changed on purpose: `bands_rolled_off::a_round_rolling_off_a_drilled_strip_is_refused_with_or_without_the_hole_s_round`
+is now `..._runs_the_hole_through_its_fill_and_is_refused_with_the_hole_s_round`. It proved the
+foot round r 1.5 and r 1.1 over a drilled strip refused (the pin refuses with `TrimLeaks`). With
+the hole kept through the fill, scx now builds the foot round alone. That build is checked against a
+closed form (the ball's section between the wall and the rim's circle, less the fill over the
+hole's disc): r 1.5 gives 1645.118607226806716 against 1645.118607226806489, and r 1.1 gives
+1643.344112223816637 against 1643.344112223816637. The foot round together with the hole's round
+still refuses (`NotStrip`), and the hole's rim alone builds as the pin's.
