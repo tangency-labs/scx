@@ -74643,3 +74643,22 @@ and without agree, Full clean). Removed: none.
 
 sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
 the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
+## step-pmi port slice 10 as built (12-06, area-step-pmi-5-1): locations, composite tolerances, per-part counts (PF2622)
+
+Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger row moves.
+- **What.** `Location` (13 names of RP 4.1 Tables 1-2) on `Measured::Distance`; `Tolerance::lower`
+  (composite tolerances, §6.9.9) written, read, counted and given element figures per frame;
+  `Skip::ToleranceRelationship` for what cannot be chained. API: `Measured::Distance` gains
+  `location`, `Tolerance` gains `lower`, `Skip` gains a variant (all `#[non_exhaustive]` or
+  pre-swap value types).
+- **Tests.** Added: `every_location_name_of_the_tables_writes_and_reads_back`,
+  `a_composite_tolerance_is_frames_related_by_composite_relationships`,
+  `composite_relationships_that_do_not_chain_are_skipped_with_their_frames`,
+  `counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums` and
+  `an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_stay` (the two
+  gaps step-pmi-4 filed). Changed: the NIST census counts a frame as a tolerance (totals
+  unchanged: 712 of 731 read); `the_counts_the_nist_files_state_...` no longer expects stc_06's
+  4 composite tolerances to differ and asserts the composite figures per file. Removed: none.
+- **Cost.** Writing: one extra empty-vector check per tolerance; reading: one pass over the
+  file's relationship entities already in the single `Reader::new` pass, no extra pass.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.

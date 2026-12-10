@@ -418,11 +418,11 @@ impl Out<'_, '_, '_> {
                 }
                 self.add("DIMENSIONAL_SIZE", vec![r(group), s(size.name())])?
             }
-            Measured::Distance { from, to } => {
+            Measured::Distance { location, from, to } => {
                 let (from, to) = (self.aspect(rec, from)?, self.aspect(rec, to)?);
                 self.add(
                     "DIMENSIONAL_LOCATION",
-                    vec![s("linear distance"), s(""), r(from), r(to)],
+                    vec![s(location.name()), s(""), r(from), r(to)],
                 )?
             }
             Measured::Angle { from, to } => {
@@ -447,7 +447,7 @@ impl Out<'_, '_, '_> {
         let affected: Vec<On> = match &d.measured {
             Measured::Size { items, .. } => items.clone(),
             Measured::Pattern { features, .. } => features.concat(),
-            Measured::Distance { from, to } | Measured::Angle { from, to } => {
+            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
                 from.iter().chain(to).copied().collect()
             }
         };
@@ -666,8 +666,28 @@ impl Out<'_, '_, '_> {
         Ok(id)
     }
 
+    /// A geometric tolerance and the frames below it (RP 4.1 §6.9.9): each frame is a
+    /// tolerance of its own, related to the frame above by a `composite` relationship.
     fn tolerance(&mut self, k: usize, t: &Tolerance<On>) -> R<()> {
         let rec = Record::Tolerance(k);
+        let upper = self.frame(rec, t)?;
+        // Each frame is written before its frames below, so a relationship names both.
+        let mut stack = vec![(upper, t)];
+        while let Some((above, t)) = stack.pop() {
+            for lower in &t.lower {
+                let id = self.frame(rec, lower)?;
+                self.add(
+                    "GEOMETRIC_TOLERANCE_RELATIONSHIP",
+                    vec![s("composite"), s(""), r(above), r(id)],
+                )?;
+                stack.push((id, lower));
+            }
+        }
+        Ok(())
+    }
+
+    /// One frame: a geometric tolerance with its zone and validation property.
+    fn frame(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
         let no = |c: PmiCause| E::Pmi((rec, c));
         if t.datums.len() > 3 {
             return Err(no(PmiCause::TooManyDatums));
@@ -741,7 +761,8 @@ impl Out<'_, '_, '_> {
         } else {
             references.join(",")
         };
-        self.element(rec, tolerance, &t.items, Some(&references))
+        self.element(rec, tolerance, &t.items, Some(&references))?;
+        Ok(tolerance)
     }
 
     /// The element's validation property (RP 4.1 §10.1.2), when validation properties are on: a
