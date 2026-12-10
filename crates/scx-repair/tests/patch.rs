@@ -435,9 +435,36 @@ fn picks_that_are_not_one_open_loop_are_refused() {
         .map(scx_brep::Edge::id)
         .find(|e| !open.contains(e))
         .unwrap();
-    assert_eq!(
+    // Picks not all open are a rim (row PF2701); these two are no loop.
+    assert!(matches!(
         cause(picked(&b, &[open[0], closed], Continuity::G0)),
-        PatchCause::NotOpen { edge: closed }
+        PatchCause::NotALoop { .. }
+    ));
+    // The bottom's rim, between two faces each, is patched alone only at G0 (the pin's "an
+    // edge of the loop lies between two faces: g1 and up need the one face beside it").
+    let bottom: Vec<EdgeId> = b
+        .faces()
+        .map(|f| {
+            f.record()
+                .loops
+                .iter()
+                .flat_map(|l| &l.uses)
+                .map(|u| u.edge)
+                .collect::<Vec<_>>()
+        })
+        .find(|es| es.iter().all(|e| !open.contains(e)))
+        .unwrap();
+    let lowest = *bottom.iter().min().unwrap();
+    for g in [Continuity::G1, Continuity::G2] {
+        assert_eq!(
+            cause(picked(&b, &bottom, g)),
+            PatchCause::NotOpen { edge: lowest }
+        );
+    }
+    let gone = EdgeId::from_raw(10_000);
+    assert_eq!(
+        cause(picked(&b, &[open[0], gone], Continuity::G0)),
+        PatchCause::NotOpen { edge: gone }
     );
     assert!(matches!(
         cause(picked(&b, &open[..2], Continuity::G0)),
@@ -464,6 +491,69 @@ fn picks_that_are_not_one_open_loop_are_refused() {
         .unwrap_err(),
         RepairError::Cause(RepairCause::OtherDocument)
     );
+}
+
+/// Row PF2701 (the pin's `patch_edges` on any loop, SolidCraft's Patch dialog on a solid's
+/// edges): the closed box's top rim, between two faces each, is patched alone at G0: a sheet
+/// of one plane face, area 10 x 20, on the rim's four edges (kept), every one open, no
+/// solid; the box's faces are removed in its changes and the patch's face is new; the same
+/// bytes run again.
+#[test]
+fn a_closed_boxs_top_rim_is_patched_alone_by_its_plane() {
+    let d = doc();
+    let m = block(&d);
+    let rim: Vec<EdgeId> = m
+        .body
+        .face(m.faces.top)
+        .unwrap()
+        .record()
+        .loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .map(|u| u.edge)
+        .collect();
+    let p = picked(&m.body, &rim, Continuity::G0).unwrap();
+    let again = picked(&m.body, &rim, Continuity::G0).unwrap();
+    assert_eq!(
+        format!("{:?}", p.done.body),
+        format!("{:?}", again.done.body)
+    );
+    let s = &p.done.body;
+    assert_eq!(p.holes.len(), 1);
+    let h = &p.holes[0];
+    assert_eq!(h.fill, Fill::Plane);
+    let mut sorted = rim.clone();
+    sorted.sort_unstable();
+    let mut got = h.edges.clone();
+    got.sort_unstable();
+    assert_eq!(got, sorted);
+    assert_eq!((s.faces().count(), s.edges().count()), (1, 4));
+    assert_eq!(h.faces, s.faces().map(|f| f.id()).collect::<Vec<_>>());
+    let mut open = open_edges(s);
+    open.sort_unstable();
+    assert_eq!(open, sorted, "the rim's own edges, each open");
+    assert_eq!(s.regions().filter(|r| r.is_solid()).count(), 0);
+    let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
+    assert!(findings.is_clean(), "{:?}", findings.list);
+    let area = scx_mass::area(
+        s,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((area - 200.0).abs() < 1e-9, "{area}");
+    let c = &p.done.changes;
+    let mut box_faces: Vec<FaceId> = m.body.faces().map(|f| f.id()).collect();
+    box_faces.sort_unstable();
+    assert_eq!(c.faces.removed, box_faces);
+    assert!(
+        c.faces.origins(h.faces[0]).is_some(),
+        "the patch's face is new"
+    );
+    assert!(c.edges.created.is_empty() && c.edges.removed.len() == 8);
 }
 
 fn capped(b: &Brep, support: &Brep, face: FaceId, within: f64) -> Result<Patched, RepairError> {

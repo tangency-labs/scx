@@ -98,6 +98,22 @@
 //! field is refused. At G0 through points a crown is refused as the pin refuses it
 //! ([`PatchCause::CrownAtG0`]).
 //!
+//! **A rim** ([`patch_loop`] on edges not all open, row PF2701, the pin's `patch_edges`,
+//! which fills any closed loop of a body's edges as a new one-face sheet). Picks that are one
+//! loop of the body's edges, some of them between two faces (a solid's rim) or none, are no
+//! hole: closing the body there would put a third face on an edge (and a fill over a
+//! solid's face, as over the cut cylinder of SolidCraft's Patch dialog case, lies on it).
+//! So the patch is made alone: a draft of the body with every face, shell and inner region
+//! removed and every edge and vertex off the loop, its loop edges kept with no fins, takes
+//! the patch as a hole's would be taken (a plane, Coons or n-sided patch at G0; through
+//! points or crowned by the matched or general fill), its faces outside on both sides. The
+//! loop runs from its lowest edge, the edge's own way (the pin runs from the last edge
+//! picked). The result is the sheet; its changes remove the body's faces and its other
+//! edges and vertices, keep or replace the loop's edges as a hole's, and make the patch's
+//! faces. G1 and G2 read the one face beside each edge, which a rim edge has not: refused
+//! ([`PatchCause::NotOpen`]), as the pin refuses them. [`patch_on_face`] closes a hole, so
+//! its rim must be open.
+//!
 //! **A cap on a support** ([`patch_on_face`], the pin's `patch_edges_on_face` and
 //! `supported_cap_chain`, SolidCraft's matched Forms cap, row KC-19). The one loop picked is
 //! closed by a face on the surface of a face of another body, the support, kept as it is
@@ -124,7 +140,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map};
 use scx_brep::op::{Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Given,
-    LoopRecord, Origin, UseGeom, VertexId,
+    LoopRecord, Origin, RegionId, ShellRecord, UseGeom, VertexId,
 };
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
@@ -316,7 +332,14 @@ pub fn patch_holes(
         points: &[],
         crown: 0.0,
     };
-    patch(body, &loops, Route::Fill(asked), on_failure, cx)
+    patch(
+        body,
+        &loops,
+        Route::Fill(asked),
+        Host::Holes,
+        on_failure,
+        cx,
+    )
 }
 
 /// The one hole of `body` whose open edges are `edges` patched to meet the faces round it
@@ -329,11 +352,22 @@ pub fn patch_holes(
 /// ([`Fill::Iso`], row PF1848); at G0 with no points by a plane, or else the height field
 /// crowned ([`Fill::Matched`]).
 ///
+/// **A rim** (row PF2701, the pin's `patch_edges`, which fills any closed loop of a body's
+/// edges): picks that are one loop of the body's edges but not all open (the rim of a
+/// solid, or edges between two sheet faces) are not a hole of the body, so the body is not
+/// closed in place: the result is the patch alone, a sheet whose edges are the loop's (kept
+/// or replaced as a hole's are) and whose faces are new, the body's faces and its other
+/// edges and vertices removed (see the [module](self)). The loop runs from its lowest edge
+/// the edge's own way. Only G0 is filled there, with or without points or a crown, as the
+/// pin fills it: G1 and G2 need the one face beside each edge, so a rim edge asked them is
+/// [`PatchCause::NotOpen`] (the pin's "an edge of the loop lies between two faces").
+///
 /// # Errors
 ///
 /// [`RepairError::Cause`] with [`RepairCause::Patch`]: [`PatchCause::NoEdges`],
-/// [`PatchCause::NotOpen`], [`PatchCause::NotALoop`] and [`PatchCause::NotOneLoop`] for
-/// picks that are not one hole, [`PatchCause::Neighbour`] for a tangent patch beside a face
+/// [`PatchCause::NotOpen`] (an edge not the body's, or a rim edge at G1 or G2),
+/// [`PatchCause::NotALoop`] and [`PatchCause::NotOneLoop`] for
+/// picks that are not one loop, [`PatchCause::Neighbour`] for a tangent patch beside a face
 /// that is neither plane nor cylinder, [`PatchCause::Patch`] with the matched fill's
 /// refusals of the points ([`scx_make::PatchRefusal::MatchPoints`],
 /// [`scx_make::PatchRefusal::PointOutside`], [`scx_make::PatchUnsupported::PointsOff`]),
@@ -364,13 +398,26 @@ pub fn patch_loop(
             points: points.len(),
         });
     }
-    let loops = one_loop(body, edges)?;
+    let (loops, host) = one_loop(body, edges, true)?;
+    // G1 and up read the one face beside each edge, which a rim edge does not have.
+    if let Host::Rim { not_open } = host
+        && continuity != Continuity::G0
+    {
+        return refuse(PatchCause::NotOpen { edge: not_open });
+    }
     let asked = Asked {
         continuity,
         points,
         crown,
     };
-    patch(body, &loops, Route::Fill(asked), OnItemFailure::Stop, cx)
+    patch(
+        body,
+        &loops,
+        Route::Fill(asked),
+        host,
+        OnItemFailure::Stop,
+        cx,
+    )
 }
 
 /// The one hole of `body` whose open edges are `edges` closed by a cap on `support`'s face
@@ -405,21 +452,42 @@ pub fn patch_on_face(
             within,
         })));
     }
-    let loops = one_loop(body, edges)?;
+    // The support cap closes the body's hole: its rim must be open (the pin's
+    // `supported_cap_chain` takes free edges only).
+    let (loops, host) = one_loop(body, edges, false)?;
     let on = On {
         body: support,
         face,
         // Never below the zone: what the body cannot tell apart is on it.
         within: Length::from_mm(w.max(res.zone().mm())),
     };
-    patch(body, &loops, Route::Support(&on), OnItemFailure::Stop, cx)
+    patch(
+        body,
+        &loops,
+        Route::Support(&on),
+        host,
+        OnItemFailure::Stop,
+        cx,
+    )
 }
 
-/// `edges` as the one hole they must be: [`patch_loop`]'s and [`patch_on_face`]'s picks.
-fn one_loop(
-    body: &Brep,
-    edges: &[EdgeId],
-) -> Result<Vec<Result<Vec<Run>, PatchCause>>, RepairError> {
+/// The loops of a body's holes, each a loop of runs or why it is not one.
+type Loops = Vec<Result<Vec<Run>, PatchCause>>;
+
+/// Where a patch goes: joined into the body at its hole, or alone on a rim (row PF2701).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    /// The body's holes, closed in place.
+    Holes,
+    /// A loop not all open: the patch alone on its edges; `not_open` is its lowest edge
+    /// that is not open.
+    Rim { not_open: EdgeId },
+}
+
+/// `edges` as the one loop they must be: [`patch_loop`]'s and [`patch_on_face`]'s picks.
+/// All open, it is a hole of the body; otherwise, when `rim` allows it, a rim
+/// ([`Host::Rim`]), else [`PatchCause::NotOpen`].
+fn one_loop(body: &Brep, edges: &[EdgeId], rim: bool) -> Result<(Loops, Host), RepairError> {
     let refuse = |c| RepairError::Cause(RepairCause::Patch(c));
     let mut picked: Vec<EdgeId> = edges.to_vec();
     picked.sort_unstable();
@@ -427,16 +495,117 @@ fn one_loop(
     if picked.is_empty() {
         return Err(refuse(PatchCause::NoEdges));
     }
+    let mut not_open = None;
     for &edge in &picked {
-        if body.edge(edge).is_none_or(|e| e.fins().count() != 1) {
+        let Some(e) = body.edge(edge) else {
+            return Err(refuse(PatchCause::NotOpen { edge }));
+        };
+        if not_open.is_none() && e.fins().count() != 1 {
+            not_open = Some(edge);
+        }
+    }
+    if let Some(edge) = not_open {
+        if !rim {
             return Err(refuse(PatchCause::NotOpen { edge }));
         }
+        let runs = rim_loop(body, &picked).map_err(refuse)?;
+        return Ok((vec![Ok(runs)], Host::Rim { not_open: edge }));
     }
     let loops = loops(body, &picked)?;
     if loops.len() != 1 {
         return Err(refuse(PatchCause::NotOneLoop { edges: picked }));
     }
-    Ok(loops)
+    Ok((loops, Host::Holes))
+}
+
+/// The rim `picked` (ascending, each once) as one loop of runs from its lowest edge, run the
+/// edge's own way, then on round the loop (the pin's `picked_loop`, which starts from the
+/// last edge picked): every vertex must end exactly two of the picks, else
+/// [`PatchCause::NotALoop`] (an edge that closes on itself ends its vertex twice), and the
+/// picks must be one loop, else [`PatchCause::NotOneLoop`].
+fn rim_loop(body: &Brep, picked: &[EdgeId]) -> Result<Vec<Run>, PatchCause> {
+    let mut ends = Vec::with_capacity(picked.len());
+    let mut at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+    for (i, &id) in picked.iter().enumerate() {
+        let Some(e) = body.edge(id) else {
+            return Err(PatchCause::NotOpen { edge: id });
+        };
+        let [a, b] = e.ends();
+        ends.push([a, b]);
+        at.entry(a).or_default().push(i);
+        at.entry(b).or_default().push(i);
+    }
+    if let Some((&vertex, _)) = at.iter().find(|(_, l)| l.len() != 2) {
+        return Err(PatchCause::NotALoop {
+            edges: picked.to_vec(),
+            vertex,
+        });
+    }
+    let mut used = vec![false; picked.len()];
+    let mut runs: Vec<Run> = Vec::with_capacity(picked.len());
+    let (mut i, mut from) = (0, ends.first().map_or(VertexId::from_raw(0), |e| e[0]));
+    while let (Some(&edge), Some(&[a, b])) = (picked.get(i), ends.get(i)) {
+        if let Some(u) = used.get_mut(i) {
+            *u = true;
+        }
+        let (sense, start, end) = if a == from {
+            (Sense::Forward, a, b)
+        } else {
+            (Sense::Reversed, b, a)
+        };
+        runs.push(Run {
+            edge,
+            sense,
+            start,
+            end,
+        });
+        from = end;
+        let next = at.get(&end).and_then(|l| {
+            l.iter()
+                .copied()
+                .find(|&j| !used.get(j).copied().unwrap_or(true))
+        });
+        match next {
+            Some(j) if runs.first().is_none_or(|r| r.start != end) => i = j,
+            _ => break,
+        }
+    }
+    if runs.len() != picked.len() {
+        return Err(PatchCause::NotOneLoop {
+            edges: picked.to_vec(),
+        });
+    }
+    Ok(runs)
+}
+
+/// A draft of `body` holding only the loop `runs` (row PF2701): every face, shell, solid or
+/// void region, and every edge and vertex off the loop removed; the loop's edges kept with
+/// no fins, for the patch to use. Returns the draft and the new outside shell the patch's
+/// faces bound on both sides.
+fn rim_draft(body: &Brep, runs: &[Run]) -> Result<(Draft, scx_brep::ShellId), RepairError> {
+    let bug = || RepairError::Defect(RepairDefect::Draft);
+    let keep_edges: BTreeSet<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    let keep_vertices: BTreeSet<VertexId> = runs.iter().flat_map(|r| [r.start, r.end]).collect();
+    let mut t = body.edit();
+    for f in body.faces() {
+        t.remove_face(f.id()).ok_or_else(bug)?;
+    }
+    for e in body.edges().filter(|e| !keep_edges.contains(&e.id())) {
+        t.remove_edge(e.id()).ok_or_else(bug)?;
+    }
+    for v in body.vertices().filter(|v| !keep_vertices.contains(&v.id())) {
+        t.remove_vertex(v.id()).ok_or_else(bug)?;
+    }
+    for s in body.shells() {
+        t.remove_shell(s.id()).ok_or_else(bug)?;
+    }
+    for r in body.regions().filter(|r| r.id() != RegionId::OUTSIDE) {
+        t.remove_region(r.id()).ok_or_else(bug)?;
+    }
+    let shell = t
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .map_err(|_| bug())?;
+    Ok((t, shell))
 }
 
 /// What fills a hole: a patch as asked, or a cap on a support.
@@ -469,6 +638,7 @@ fn patch(
     body: &Brep,
     loops: &[Result<Vec<Run>, PatchCause>],
     route: Route<'_>,
+    host: Host,
     on_failure: OnItemFailure,
     cx: &mut Cx<'_>,
 ) -> Result<Patched, RepairError> {
@@ -476,13 +646,33 @@ fn patch(
     let mut budget = cx.budget();
     let mut failed: Vec<Skipped<PatchCause>> = Vec::new();
     let mut placed: Vec<(usize, Vec<EdgeId>, Placed)> = Vec::new();
-    let mut dr = body.edit();
+    // A rim's patch is made alone: the draft holds the loop's edges only (row PF2701).
+    let (mut dr, rim) = match host {
+        Host::Holes => (body.edit(), None),
+        Host::Rim { .. } => {
+            let runs = loops
+                .first()
+                .and_then(|l| l.as_ref().ok())
+                .ok_or(RepairError::Defect(RepairDefect::Draft))?;
+            let (d, shell) = rim_draft(body, runs)?;
+            (d, Some(shell))
+        }
+    };
     for (item, lp) in loops.iter().enumerate() {
         let at = budget.used();
         // Each hole is tried on its own copy, kept only when the whole of it is placed.
         let mut trial = dr.clone();
         let made = match lp {
-            Ok(runs) => place(body, &mut trial, runs, route, *cx.doc, &mut budget, cx.stop),
+            Ok(runs) => place(
+                body,
+                &mut trial,
+                runs,
+                route,
+                rim,
+                *cx.doc,
+                &mut budget,
+                cx.stop,
+            ),
             Err(cause) => Err(Fail::Item(cause.clone())),
         };
         match made {
@@ -831,13 +1021,16 @@ fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError)
 
 /// One hole filled in `t`: a cap on its support when `route` names one; else a plane face
 /// when the loop is certified on a plane, otherwise MK11's patch joined in place. On failure
-/// `t` is left part-edited, for the caller to drop.
+/// `t` is left part-edited, for the caller to drop. With `rim`, the loop is a rim's
+/// (row PF2701): `t` holds its edges with no fins, and the patch's faces bound `rim` on both
+/// sides.
 #[allow(clippy::too_many_arguments)]
 fn place(
     body: &Brep,
     t: &mut Draft,
     runs: &[Run],
     route: Route<'_>,
+    rim: Option<scx_brep::ShellId>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -865,14 +1058,19 @@ fn place(
     budget
         .charge(1)
         .map_err(|_| Fail::Error(RepairError::Exhausted { item: 0, work: 0 }))?;
-    // The patch's faces take the sides of the face round the hole.
-    let first = runs.first().ok_or_else(defect)?;
-    let round = body
-        .edge(first.edge)
-        .and_then(|e| e.fins().next())
-        .ok_or_else(defect)?
-        .face;
-    let face_sides = body.face(round).ok_or_else(defect)?.record().sides;
+    // The patch's faces take the sides of the face round the hole; a rim's patch stands
+    // alone, the outside on both sides.
+    let face_sides = if let Some(shell) = rim {
+        [shell; 2]
+    } else {
+        let first = runs.first().ok_or_else(defect)?;
+        let round = body
+            .edge(first.edge)
+            .and_then(|e| e.fins().next())
+            .ok_or_else(defect)?
+            .face;
+        body.face(round).ok_or_else(defect)?.record().sides
+    };
     let zone = doc.resolution().zone();
     // G2, G1 on a loop standing as a height field over its plane (row PF1792), and any fill
     // through points (row PF1797) take the matched fill; G1 elsewhere the pin's general fill
@@ -881,7 +1079,17 @@ fn place(
     // fill where it lays the loop out (PF1799), else refused.
     // A crown (G1 or higher, `patch_loop`) takes the general fill wherever it lays the loop out.
     if continuity != Continuity::G0 || !points.is_empty() {
-        if let Some(placed) = place_matched(body, t, runs, face_sides, asked, doc, budget, stop)? {
+        if let Some(placed) = place_matched(
+            body,
+            t,
+            runs,
+            face_sides,
+            rim.is_some(),
+            asked,
+            doc,
+            budget,
+            stop,
+        )? {
             return Ok(placed);
         }
         if !points.is_empty() {
@@ -921,7 +1129,17 @@ fn place(
     // field over its plane is refused, as the pin refuses it (a plane is taken above,
     // whatever the crown).
     if crown != 0.0 {
-        return match place_matched(body, t, runs, face_sides, asked, doc, budget, stop)? {
+        return match place_matched(
+            body,
+            t,
+            runs,
+            face_sides,
+            rim.is_some(),
+            asked,
+            doc,
+            budget,
+            stop,
+        )? {
             Some(placed) => Ok(placed),
             None => Err(Fail::Item(PatchCause::Patch {
                 edges,
@@ -973,6 +1191,7 @@ fn place(
             inner: &inner,
             pieces: None,
             face_sides,
+            alone: rim.is_some(),
         },
         doc,
         budget,
@@ -1154,13 +1373,15 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
 /// through points, PF1910 at G1 without) on a loop it lays out (three or more corners, its
 /// sides running corner to corner over one edge or several, or a loop of fewer than three
 /// corners in four pieces), else `None`, for the caller's tangent n-sided patch or refusal. On a height field this fill meets the pin's angle (its
-/// `a_five_sided_window_fills_g1` holds under 0.1 degree).
+/// `a_five_sided_window_fills_g1` holds under 0.1 degree). `alone` for a rim's patch
+/// (row PF2701, as [`place`]'s `rim`).
 #[allow(clippy::too_many_arguments)]
 fn place_matched(
     body: &Brep,
     t: &mut Draft,
     runs: &[Run],
     face_sides: [scx_brep::ShellId; 2],
+    alone: bool,
     asked: Asked<'_>,
     doc: Document,
     budget: &mut Budget,
@@ -1386,6 +1607,7 @@ fn place_matched(
                 inner: &[],
                 pieces: by_run,
                 face_sides,
+                alone,
             },
             doc,
             budget,
@@ -1752,6 +1974,9 @@ struct Sheet<'a> {
     /// they are found from the hole's corners.
     pieces: Option<Vec<Vec<EdgeId>>>,
     face_sides: [scx_brep::ShellId; 2],
+    /// A rim's patch, made alone (row PF2701): the draft's loop edges have no face round
+    /// them to rejoin.
+    alone: bool,
 }
 
 /// Each border edge of the patch sheet with the hole's run it lies on.
@@ -1963,12 +2188,18 @@ fn join_in(
     let mut es: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     let mut touched: BTreeSet<FaceId> = BTreeSet::new();
     for (i, r) in s.runs.iter().enumerate() {
-        let round = body
-            .edge(r.edge)
-            .and_then(|e| e.fins().next())
-            .ok_or_else(defect)?
-            .face;
-        touched.insert(round);
+        // The face round the hole, whose loop takes the patch's edges; none round a rim.
+        let round = if s.alone {
+            None
+        } else {
+            let f = body
+                .edge(r.edge)
+                .and_then(|e| e.fins().next())
+                .ok_or_else(defect)?
+                .face;
+            touched.insert(f);
+            Some(f)
+        };
         let mine: Vec<&Border> = border.iter().filter(|b| b.run == i).collect();
         let old = body.edge(r.edge).ok_or_else(defect)?.ends();
         let placeholder = UseGeom::Point(Point2::new(0.0, 0.0));
@@ -2002,19 +2233,21 @@ fn join_in(
             if at != r.start {
                 return Err(defect());
             }
-            let found = t
-                .edit_face(round, |f| {
-                    for l in &mut f.loops {
-                        if let Some(at) = l.uses.iter().position(|u| u.edge == r.edge) {
-                            l.uses.splice(at..=at, uses.iter().cloned());
-                            return true;
+            if let Some(round) = round {
+                let found = t
+                    .edit_face(round, |f| {
+                        for l in &mut f.loops {
+                            if let Some(at) = l.uses.iter().position(|u| u.edge == r.edge) {
+                                l.uses.splice(at..=at, uses.iter().cloned());
+                                return true;
+                            }
                         }
-                    }
-                    false
-                })
-                .ok_or_else(defect)?;
-            if !found {
-                return Err(defect());
+                        false
+                    })
+                    .ok_or_else(defect)?;
+                if !found {
+                    return Err(defect());
+                }
             }
             t.remove_edge(r.edge).ok_or_else(defect)?;
         } else if let [one] = mine.as_slice() {
@@ -2026,17 +2259,19 @@ fn join_in(
             h.shape = g.shape.clone();
             h.ends = ends;
             h.accuracy.clone_from(&g.accuracy);
-            t.edit_face(round, |f| {
-                for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                    if u.edge == r.edge {
-                        if flip {
-                            u.sense = u.sense.reversed();
+            if let Some(round) = round {
+                t.edit_face(round, |f| {
+                    for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                        if u.edge == r.edge {
+                            if flip {
+                                u.sense = u.sense.reversed();
+                            }
+                            u.geom = placeholder.clone();
                         }
-                        u.geom = placeholder.clone();
                     }
-                }
-            })
-            .ok_or_else(defect)?;
+                })
+                .ok_or_else(defect)?;
+            }
             es.insert(one.edge, r.edge);
         } else if let [a, b] = mine.as_slice() {
             // The halves replace the hole's edge, round the face the other way: from the
@@ -2079,19 +2314,21 @@ fn join_in(
                     EdgeUse::new(*x, sense, placeholder.clone())
                 })
                 .collect();
-            let found = t
-                .edit_face(round, |f| {
-                    for l in &mut f.loops {
-                        if let Some(at) = l.uses.iter().position(|u| u.edge == r.edge) {
-                            l.uses.splice(at..=at, uses.iter().cloned());
-                            return true;
+            if let Some(round) = round {
+                let found = t
+                    .edit_face(round, |f| {
+                        for l in &mut f.loops {
+                            if let Some(at) = l.uses.iter().position(|u| u.edge == r.edge) {
+                                l.uses.splice(at..=at, uses.iter().cloned());
+                                return true;
+                            }
                         }
-                    }
-                    false
-                })
-                .ok_or_else(defect)?;
-            if !found {
-                return Err(defect());
+                        false
+                    })
+                    .ok_or_else(defect)?;
+                if !found {
+                    return Err(defect());
+                }
             }
             t.remove_edge(r.edge).ok_or_else(defect)?;
         } else {

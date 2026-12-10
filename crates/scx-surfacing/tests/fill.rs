@@ -396,7 +396,8 @@ fn picks_that_are_not_one_open_loop_fail_at_the_patch() {
         ),
         "{c:?}"
     );
-    // A block's own edge is no hole's.
+    // One edge of a block is no loop (a loop of a solid's edges is a rim, patched alone,
+    // row PF2701).
     let solid = block();
     let (stage, c) = cause(with_cx(|cx| {
         patch_edges(
@@ -411,7 +412,7 @@ fn picks_that_are_not_one_open_loop_fail_at_the_patch() {
         matches!(
             c,
             FillCause::Patch(RepairError::Cause(RepairCause::Patch(
-                PatchCause::NotOpen { .. }
+                PatchCause::NotALoop { .. }
             )))
         ),
         "{c:?}"
