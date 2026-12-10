@@ -110,6 +110,17 @@ impl<'a> Cx<'a> {
         self.scratch.note_deferred();
         Basis::Deferred { owed }
     }
+
+    /// [`Cx::defer`] for a skipped proof whose bound no record of the result carries (a fit's
+    /// distance from what it stands for, inside a surface): the deferral is also noted for
+    /// the operation to record on its result when it finishes ([`settle`]), at `at` as
+    /// [`Brep::owe`](crate::Brep) places a note (a face's first edge that owes no proof), so
+    /// [`deferred`] lists it. Call it only on the path [`Cx::proves`] sends to the skip.
+    pub fn defer_at(&mut self, owed: Owed, at: Option<Entity>) -> Basis {
+        let basis = self.defer(owed);
+        self.scratch.owed.push(Owing { owed, at, basis });
+        basis
+    }
 }
 
 /// The owned pieces of a [`Cx`] for a caller with no settings, memo or cancellation of its own:
@@ -524,7 +535,11 @@ impl Scratch {
     /// decided, or `None` where it is no one entity. The operation records the notes on its
     /// result when it finishes ([`settle`]).
     pub fn owe(&mut self, owed: Owed, at: Option<Entity>) {
-        self.owed.push(Owing { owed, at });
+        self.owed.push(Owing {
+            owed,
+            at,
+            basis: Basis::Sampled { owed },
+        });
     }
 
     /// Where the notes of an operation starting now begin: an operation takes this at its start
@@ -721,6 +736,13 @@ pub enum WarningKind {
         /// The missing proof.
         owed: Owed,
     },
+    /// A proof the operation skipped under [`Proofs::Defer`] (research 99) could not be
+    /// placed on the result (a body with no edge, [`Cx::defer_at`]): `owed` names it. An
+    /// entity whose record is [`Basis::Deferred`] is listed by [`deferred`] instead.
+    Deferred {
+        /// The skipped proof.
+        owed: Owed,
+    },
     /// The face was a lens: bounded by two edges alone, between the same two vertices,
     /// within their reaches of each other all along, so no face at the resolution. It is
     /// left out and `gone` made one with `kept`, the faces either side meeting along `kept`
@@ -867,13 +889,18 @@ pub fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
     })
 }
 
-/// A proof an operation owes for a retry it took ([`Scratch::owe`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A proof an operation owes for a retry it took ([`Scratch::owe`]), or one it deferred
+/// under [`Proofs::Defer`] where no record of the result would carry it ([`Cx::defer_at`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Owing {
-    /// The proof owed: [`Owed::PinRetry`] or [`Owed::ScxRetry`].
+    /// The proof owed: [`Owed::PinRetry`] or [`Owed::ScxRetry`] for a retry; the skipped
+    /// proof's kind for a deferral.
     pub owed: Owed,
-    /// The entity of the result the retry made or decided, if one.
+    /// The entity of the result the retry made or decided, or whose proof was deferred, if one.
     pub at: Option<Entity>,
+    /// What the note records: [`Basis::Sampled`] for a retry, [`Basis::Deferred`] for a
+    /// deferral.
+    pub basis: Basis,
 }
 
 /// Where an operation's notes begin in a [`Scratch`] ([`Scratch::owed_mark`]).
@@ -912,10 +939,13 @@ pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Op
     }
     let mut out = Vec::new();
     for n in notes {
-        if !body.owe(n.at, n.owed) {
+        if !body.owe(n.at, n.basis) {
             out.push(Warning {
                 entity: Entity::Region(crate::RegionId::OUTSIDE),
-                kind: WarningKind::Sampled { owed: n.owed },
+                kind: match n.basis {
+                    Basis::Deferred { owed } => WarningKind::Deferred { owed },
+                    _ => WarningKind::Sampled { owed: n.owed },
+                },
             });
         }
     }

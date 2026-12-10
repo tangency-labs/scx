@@ -607,8 +607,9 @@ fn replaced_on_nets(
     let stop = cx.stop;
     let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let zone = body.resolution().zone().mm();
+    let proofs = cx.settings.proofs;
     let made = offsets_by(body, asks, stop, |face, along| {
-        meet_surface(face, along, &distances, aim, zone, budget, stop)
+        meet_surface(face, along, &distances, (aim, proofs), zone, budget, stop)
     })
     .map_err(OffsetError::Faces)?;
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());
@@ -623,6 +624,14 @@ fn replaced_on_nets(
             Meet::Exact(s) => {
                 nets |= matches!(s, Surface::Nurbs(_));
                 with.push((face, s));
+            }
+            // A revolution's offset whose meridian fit was deferred (row PF2826): the fit's
+            // distance from the exact offset is in no record, so the face carries the note
+            // (settled by `offset_faces`, on its first edge that owes no proof).
+            Meet::Deferred(s) => {
+                nets |= matches!(s, Surface::Nurbs(_));
+                with.push((face, s));
+                let _ = cx.defer_at(Owed::FitWithin, Some(scx_brep::Entity::Face(face)));
             }
             Meet::Net { net, exact, bound } => {
                 nets = true;

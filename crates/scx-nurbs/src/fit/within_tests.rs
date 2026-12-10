@@ -3,7 +3,7 @@
 //! analytic source, or from a B-spline source's own exact evaluation), never against the pin's
 //! output. The pin's `within.rs` tests are ported; the analytic sources are new.
 
-use super::within::{Memo, Source, Unplugged, Work, search, search_by};
+use super::within::{Memo, Plug, Source, Unplugged, Work, search, search_by};
 use super::*;
 use crate::{Approach, KnotVector, NurbsCurve};
 use scx_num::budget::{Budget, Stop};
@@ -361,7 +361,7 @@ fn the_verdicts_search_is_every_spans_to_the_bit() {
             };
             let run = |work| {
                 let mut budget = Budget::unlimited();
-                let none = None::<&mut Unplugged>;
+                let none = Plug::<Unplugged>::None;
                 let f = search_by(source, &aim, most, work, none, &mut budget, &Stop::new());
                 let f = f.unwrap();
                 (format!("{f:?}"), budget.used())
@@ -1132,4 +1132,159 @@ fn a_memo_hit_equals_a_recompute() {
     assert_eq!(asked(), before, "a hit asks the source again");
     // A neighbouring parameter is its own key, not the same entry.
     assert_ne!(ibits(&hot.at(0.7)), ibits(&hot.at(0.7000000000000001)));
+}
+
+/// Row PF2480 (research 99, fast mode): [`fit_within_under`] under [`Proofs::Prove`] is
+/// [`fit_within`], to the bit and for the same evaluations, and says nothing was deferred.
+#[test]
+fn a_fit_under_prove_is_the_certified_search_to_the_bit() {
+    use scx_num::cert::Proofs;
+    let run = |src: &dyn Fn(&mut Budget) -> (Fitted<3>, Fitted<3>)| {
+        let mut budget = Budget::unlimited();
+        let (a, b) = src(&mut budget);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        assert_eq!(a.deferred, None);
+    };
+    for within in [1e-2, 1e-4, 1e-6] {
+        let aim = FitAim {
+            within,
+            degree: 3,
+            start: None,
+            end: None,
+        };
+        let circle = analytic(Circle, 0.0, 2.0);
+        let opaque = Opaque(pin_sources().remove(0));
+        run(&|b| {
+            let a = fit_within(&circle, &aim, b, &Stop::new()).unwrap();
+            let u = fit_within_under(&circle, &aim, Proofs::Prove, b, &Stop::new()).unwrap();
+            (a, u)
+        });
+        run(&|b| {
+            let a = fit_within(&opaque, &aim, b, &Stop::new()).unwrap();
+            let u = fit_within_under(&opaque, &aim, Proofs::Prove, b, &Stop::new()).unwrap();
+            (a, u)
+        });
+    }
+}
+
+/// Row PF2480: under [`Proofs::Defer`] the same search halves by each span's sampled estimate
+/// and ends within the aim, marked deferred (`Basis::Deferred` owing `FitWithin`). Judged
+/// against the closed form: the fit is within the aim of the source at 64 points of every span
+/// (the estimate is no bound, but on these smooth sources twice what is seen covers the
+/// distance). Twice what is seen is above a tight certificate, so a deferred fit can take
+/// more spans than the certified one (up to twice on the helix at 1e-6), each round for less
+/// work. A polynomial B-spline source keeps FT1's certificate: the certified search.
+#[test]
+fn a_deferred_fit_is_marked_and_within_its_aim_of_the_closed_form() {
+    use scx_num::cert::{Basis, Owed, Proofs};
+    fn check<const D: usize>(source: &impl CurveFn<D>, within: f64, held: bool, what: &str) {
+        let (start, end) = if held {
+            let t = |at: f64| {
+                let j = source.eval(Jet2::variable(Ivl::from(at)));
+                j.map(|c| c.d1.mid())
+            };
+            let d = source.domain();
+            (Some(t(d.min())), Some(t(d.max())))
+        } else {
+            (None, None)
+        };
+        let aim = FitAim {
+            within,
+            degree: 3,
+            start,
+            end,
+        };
+        let (mut proved_used, mut deferred_used) = (Budget::unlimited(), Budget::unlimited());
+        let proved = fit_within(source, &aim, &mut proved_used, &Stop::new()).unwrap();
+        let fast = fit_within_under(
+            source,
+            &aim,
+            Proofs::Defer,
+            &mut deferred_used,
+            &Stop::new(),
+        )
+        .unwrap();
+        let at = format!("{what} at {within}, held {held}");
+        assert_eq!(fast.ended, Ended::Within, "{at}");
+        if source.as_nurbs().is_some_and(|c| !c.is_rational()) {
+            // FT1's hull is kept: the certified search, to the bit
+            assert_eq!(format!("{fast:?}"), format!("{proved:?}"), "{at}");
+            assert_eq!(deferred_used.used(), proved_used.used(), "{at}");
+            return;
+        }
+        assert_eq!(
+            fast.deferred,
+            Some(Basis::Deferred {
+                owed: Owed::FitWithin
+            }),
+            "{at}"
+        );
+        assert!(fast.bound <= within, "{at}: estimate {}", fast.bound);
+        let c = &fast.curve;
+        for s in &fast.spans {
+            let (a, b) = (s.span.min(), s.span.max());
+            for i in 0..=64 {
+                let t = a + (b - a) * f64::from(i) / 64.0;
+                let gap = length(sub(source.eval(t), c.point(t, Approach::Above).unwrap()));
+                assert!(gap <= within, "{at}: {gap} at {t}");
+            }
+        }
+        let (lo, hi) = (source.domain().min(), source.domain().max());
+        assert_eq!(
+            c.point(lo, Approach::Above).unwrap(),
+            source.eval(lo),
+            "{at}"
+        );
+        assert_eq!(
+            c.point(hi, Approach::Below).unwrap(),
+            source.eval(hi),
+            "{at}"
+        );
+    }
+    for within in [1e-2, 1e-4, 1e-6] {
+        for held in [false, true] {
+            check(&analytic(Circle, 0.0, 2.0), within, held, "circle");
+            check(&analytic(Ellipse, -1.0, 2.5), within, held, "ellipse");
+            check(&analytic(Helix, 0.0, 6.0), within, held, "helix");
+            check(&analytic(Involute, 0.5, 2.0), within, held, "involute");
+            check(&analytic(Parabola, -3.0, 3.0), within, held, "parabola");
+            for (i, s) in pin_sources().into_iter().enumerate() {
+                check(
+                    &Opaque(s.clone()),
+                    within,
+                    held,
+                    &format!("opaque pin source {i}"),
+                );
+                check(&s, within, held, &format!("pin source {i}"));
+            }
+        }
+    }
+}
+
+/// Row PF2480: under [`Proofs::Defer`] an aim under the source's rounding (half its widest
+/// enclosure at an end) stops after one fit, [`Ended::Floor`], as the certified search does:
+/// the floor is the source's, the same in both.
+#[test]
+fn a_deferred_fit_below_the_floor_stops_after_one_fit() {
+    use scx_num::cert::Proofs;
+    for source in pin_sources() {
+        let source = Opaque(source);
+        let aim = FitAim {
+            within: f64::MIN_POSITIVE,
+            degree: 3,
+            start: None,
+            end: None,
+        };
+        for proofs in [Proofs::Prove, Proofs::Defer] {
+            let f = fit_within_under(
+                &source,
+                &aim,
+                proofs,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!((f.fits, f.ended), (1, Ended::Floor), "{proofs:?}");
+        }
+    }
 }

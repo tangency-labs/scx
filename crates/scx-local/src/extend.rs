@@ -121,6 +121,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -1905,6 +1906,7 @@ impl Grow<'_, '_> {
             self.owed.push(Owing {
                 owed,
                 at: Some(Entity::Face(face)),
+                basis: Basis::Sampled { owed },
             });
         }
         let far = side_at(by.to, side);

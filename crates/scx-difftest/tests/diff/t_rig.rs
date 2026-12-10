@@ -348,9 +348,7 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
     let mut lines = Vec::new();
     let mut opened: BTreeMap<String, Result<Opened, String>> = BTreeMap::new();
     for (k, r) in &recs {
-        let o = tree(r).and_then(|t| {
-            scx_rig::record::open(&t, &mut PlainCx::new().cx(&doc)).map_err(|l| l.why().to_owned())
-        });
+        let o = tree(r).and_then(|t| crate::proofs::open_record(&t, &doc));
         opened.insert(k.clone(), o);
     }
     let mut saves = Saves::default();

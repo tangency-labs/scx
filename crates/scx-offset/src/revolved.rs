@@ -27,6 +27,7 @@ use std::sync::Arc;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
+use scx_num::Proofs;
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
@@ -217,6 +218,7 @@ fn offset_group(
             face.surface(),
             along.mm(),
             aim,
+            Proofs::Prove,
             budget,
             stop,
         ))

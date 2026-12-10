@@ -61,6 +61,7 @@ use core::fmt;
 
 use std::sync::Arc;
 
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
@@ -449,7 +450,10 @@ fn revolved(
     if dd == 0.0 {
         return Ok((s.clone(), UvMap::IDENTITY));
     }
-    let made = revolution_offset(r, dd, aim, budget, stop).map_err(OffsetError::Revolved)?;
+    // `Surface::offset` holds no operation's context: proved (row PF2826 defers through
+    // `offset_revolved` only where a caller notes the deferral).
+    let made = revolution_offset(r, dd, aim, Proofs::Prove, budget, stop)
+        .map_err(OffsetError::Revolved)?;
     Ok((made.surface, UvMap::IDENTITY))
 }
 
