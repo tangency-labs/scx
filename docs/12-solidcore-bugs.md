@@ -225,6 +225,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-coincident-conics-meet-not-overlap`](#near-coincident-conics-meet-not-overlap): two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.
 - [`inside-round-fill-not-counted-breaks-through`](#inside-round-fill-not-counted-breaks-through): an outer round over a thin wall, with the inside corner rounded in the same blend, is refused for breaking through where the inside round meets another round, ends on an oblique face or runs skew to it, though the inside round fills what the outer one opens.
 - [`crossing-bands-refused-ridge-valid`](#crossing-bands-refused-ridge-valid): rounds or chamfers whose bands cross on a wall thinner than both (R1 both sides of a 1.26 wall, 0.8 chamfers crossing by 0.024 at a ring's corners) are refused, though the blends meeting at a ridge are a valid body.
+- [`region-overlap-past-resolution-read-as-touch`](#region-overlap-past-resolution-read-as-touch): a planar cut whose edge reaches 1.4 resolutions into a panel past its edge leaves a notch that deep in scx; solidcore reads the two edges as touching and leaves the panel whole.
 
 **Suspected**
 
@@ -2007,6 +2008,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ### `near-coincident-conics-meet-not-overlap`
 
 **Two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.** Two ellipses of semi-axes 20 and 12, the second moved `1e-11` or `1e-13` along its major axis or turned `1e-12` about its centre, cross exactly at the ends of the minor axis; two circles of radius 20 whose centres are `1e-11` apart cross on the line square to the centres' offset; two circles tangent to within `2e-11` touch at one point. solidcore's `curve::crossings` (tolerance `1e-6` and `1e-9`) gives each pair one crossing at parameter 0, reading the pair as the same curve within its tolerance. scx's `scx_planar::crossings` gives the meets that hold the closed-form crossing parameters (one simple meet at the minor vertex, one at 45 degrees, one meet of multiplicity 2 at the touch), in tens to a couple of hundred units (PF2411). The pairs do cross there, so scx keeps its meets (coordinator ruling, correct over pin). Evidence: scx-planar `near_conics::`. Current pin.
+
+### `region-overlap-past-resolution-read-as-touch`
+
+**A planar cut whose edge reaches 1.4 resolutions into a panel past its edge leaves a notch that deep in scx; solidcore reads the two edges as touching and leaves the panel whole.**
+
+- Input: SolidCraft's `sheet.fold` trimming a panel (a trapezoid whose bottom edge runs along y = y0) with a relief cut (a rectangle 64 wide whose top edge is at y0 + 1.4e-7), Subtract, resolution 1e-7 (gist `repro-pf2615-fold-leaning`). scx's own form: scx-planar `fold_pieces::a_cut_a_little_over_the_resolution_into_a_panel_notches_it` (a 58-wide cut 1.5e-7 in).
+- Truth: the cut's top edge lies 1.4e-7 inside the panel, more than the resolution, so the difference is the panel less a 64 by 1.4e-7 strip: its outline has the notch's three sides, and its area is the panel's less 64 x 1.4e-7 (closed form).
+- solidcore: `planar_regions_boolean_with_history` (tolerance 1e-7) answers the panel unchanged, four sides, as if the two edges were one (how it reads them was not traced).
+- scx: builds the notched panel (PF2719; before it, refused `Undecided`, the cut's sides inside the panel being only 1.4e-7 long). The notch is what the input holds at the resolution asked for; an answer without it would raise the tolerance. A caller whose edges carry more error than the resolution it passes gets the slivers that error makes.
+- Seen: current pin (ba1011fe0d).
 
 ### `inside-round-fill-not-counted-breaks-through`
 

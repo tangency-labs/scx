@@ -77055,6 +77055,41 @@ radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two s
   went from a 1.1 ms refusal to 27 ms, as the op now goes on into the near-coincident walls (5e-6 already takes
   36 to 47 ms on main). sampled: none. solidcore bugs: the pin's empty common part, `thin-lens-intersection-empty`
   (same class). pin-shape: none.
+
+
+## PF2719 as built (12-06, planar-fold-1): a folded sheet's planar booleans decided
+
+SolidCraft's `sheet.fold` refused two planar booleans `Undecided` in 0 ms (gist
+`repro-pf2615-fold-leaning`, `repro-pf2615-fold-ellipse`). Two causes, both in scx-planar
+`boolean.rs`, both fixed here (no second row).
+
+- **Leaning folds (Subtract, lines only).** The relief cut's top edge lies 1.4e-7 inside the
+  panel (resolution 1e-7), so each of its sides crosses the panel's edge 1.4e-7 from its end.
+  `arrange` placed that piece by its midpoint, 7e-8 from the edge: `Boundary`, undecided. Now
+  `by_ends`: where the midpoint is on the boundary, an end proved more than the resolution
+  from it places the piece (every crossing with that region is a cut, so the piece is on one
+  side between its ends); ends proved on two sides, or neither clear, stay undecided. The
+  answer is the panel with a 64 x 1.4e-7 notch; the pin leaves the panel whole
+  (bug:region-overlap-past-resolution-read-as-touch). Built in 0.86 M instructions (op only)
+  against the pin's 7.2 M.
+- **Elliptical cut-out across the fold (Union).** The hole's outline comes from six arcs of
+  six ellipses (each piece's, a rounding apart; the strip's two ~8e-8 off). `ring` joins
+  consecutive pieces on one curve within the resolution, and here joined all but one
+  junction (`same_ellipse` is not transitive), so one run went all the way round and became
+  one arc closing on itself (`Short`, undecided). Now such a closed run is a segment per
+  stretch on one curve exactly (`Geo` equal); a run on one curve throughout keeps the old
+  answer. The hole is six arcs, as the pin's six conics; outer four lines, as the pin's.
+  9.1 M instructions against the pin's 48.2 M.
+- Costs (instructions:u, one pinned core, best of 3; scx a release probe, the pin's
+  `planar_regions_boolean_with_history` release probe, op minus load): leaning 0.86 M vs pin
+  7.21 M; ellipse 9.13 M vs pin 48.24 M. Built cases: no added work (the new branches run
+  only where main refused: a midpoint on the boundary, a closed run).
+- Tests: scx-planar `fold_pieces` (4, own geometry): a cut 1.5 resolutions into a panel
+  notches it (8 sides, the notch's three, area closed form), the sliver the two share is kept
+  (Intersect, area 58 x 1.5e-7), a cut 1.5 resolutions below leaves the panel (was decided
+  before), a hole on three ellipses 0.6 and 1.2 resolutions apart is three arcs (centres
+  checked, area to 1e-5). The first, second and fourth fail on main. No pin tests (a fix row).
+- Ledger: no rows moved. sampled: none. retries: none. slow-downs: none. pin-shape: none.
 ## weld-proj-1 as built (12-10, PF2717, area-weld-proj-1): a closed branch's refit keeps its ends along it
 No pin function ported: a fix in scx's own refit of a loose traced branch (`hermite_spans`, BO40). SolidCraft's
 weld projection (a sheet cylinder r 50 combined with a needle cylinder r about 5e-4 under a sheet-intersect rule)
