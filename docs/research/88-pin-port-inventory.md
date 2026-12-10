@@ -75783,3 +75783,46 @@ the grid is fine only near the edge's ends.
   over its own interval and no shorter than `step`, and they ask for under an eighth of the
   segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+
+### law-seam-check-1 slice 1 as built (12-06): PF2670, the law minimum's corner zone re-checked
+
+SolidCraft argued that wrong-answers-1 slice 2 has the wrong sign. Their argument: at a law
+minimum the leaving side's characteristic circle sits behind the corner ball's centre
+(`(p - c).c' = -r r'_+`) and the arriving side's sits ahead of it, so every point of the
+corner ball is inside a neighbour and there should be 5 faces. On that view a sphere zone
+belongs at a maximum instead. Their algebra holds when `c'` is the same on both sides of the
+corner, as it is for balls on a fixed spine. A rolling ball's centre moves with its radius
+(`c = e + r b`, `|b| = 1/sin(half angle) > 1`), so `c' = e' + r' b` jumps at the corner. Write
+`x = (p - c).e'` and `y = (p - c).b`. At a minimum with slopes `±a`, a corner-ball point is
+uncovered iff `x + a y <= -r a` and `x - a y >= r a`. These hold together only for `y <= -r`,
+the part of the ball facing the edge, between its two face contacts. At a maximum they cannot
+both hold there.
+
+Independent check (not `ball_sweep`): 40,000 Fibonacci points on the corner ball, each tested
+against 200,000 balls along the whole edge, with each ball's centre taken from its radius on
+the real curved rim path. A point is exposed when its depth is above 1e-13; the sampling error
+is about 3.5e-10.
+
+| family | part of the corner ball | law minimum: exposed | law maximum: exposed |
+|---|---|---|---|
+| fixed spine (SolidCraft's model) | whole ball | 0 / 40000 | 1800 / 40000 |
+| rolling ball, right-angle straight edge | edge-facing part | 124 / 5861 (up to +3.6e-8) | 0 / 5861 |
+| rolling ball, cone rim h 30 (the case) | edge-facing part | 117 / 5279 (up to +2.4e-7) | 0 / 5279 |
+
+On the rim, the exposed points span ±1.25e-3 mm along the edge. The first-order bound gives
+1.28e-3. At the maximum, the 2530 points exposed over the whole ball are on its back, inside
+the material.
+
+The first slice's oracle has no sign error. `touch_plane` is `(x - c).c' = -r r'`.
+`rim_ball`'s `c'` carries the `k r'` and `-r'` terms, and the zone is sampled on the
+edge-facing meridians. Verdict: 6 faces stand. `law_split::cut` is unchanged.
+`law-corner-at-seam-zone-lost` stands, and its entry in docs/12 now gives the reason. No
+SolidCraft result changes. Their test's 5 faces is the pin's answer.
+
+Tests added: `ball_sweep::tests::{a_rolling_ball_s_corner_zone_shows_at_a_law_minimum_only,
+balls_on_a_fixed_spine_show_the_corner_ball_at_a_law_maximum_only}`. Both test the corner
+ball's point facing the edge, at a minimum and at a maximum. For the rolling ball the closed
+form is `|p - c(t)| = sqrt(t^2 + (r0 + sqrt2 a |t|)^2)`. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (test and docs only). solidcore bugs:
+law-corner-at-seam-zone-lost (reason added). pin-shape: none.
