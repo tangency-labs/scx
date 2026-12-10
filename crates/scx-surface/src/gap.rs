@@ -2633,6 +2633,12 @@ pub fn pcurve_edge_gap(
     };
     let cells = compose::PcurveOnCells(&field);
     if cells.composes() {
+        // A plane's chart of a NURBS curve is a polynomial only inside the curve's spans.
+        if let Curve2::OnChart(o) = pcurve
+            && let Some(Curve::Nurbs(c)) = compose::on_plane(o)
+        {
+            breaks.extend_from_slice(c.knots());
+        }
         let cuts = cuts_in(lo, hi, &breaks, |_, _| 1);
         let found = cells
             .gap(&cuts, aim, budget, stop)
