@@ -573,6 +573,26 @@ impl Run {
         b
     }
 
+    /// [`Run::bound_at`] where a span holds `t` (or the run is a closed form), else `None`
+    /// (row `PF2639`): a rail end's own bound, for the insert's reach there.
+    #[must_use]
+    pub fn bound_held(&self, t: f64) -> Option<f64> {
+        if let Some(c) = &self.closed {
+            return Some(c.bound);
+        }
+        let mut held = None;
+        for s in &self.spans {
+            let [lo, hi] = s.t();
+            if lo <= t && t <= hi {
+                for j in 0..2 {
+                    let b = s.bound().get(j).copied().unwrap_or(f64::INFINITY);
+                    held = Some(held.map_or(b, |h: f64| h.max(b)));
+                }
+            }
+        }
+        held
+    }
+
     /// [`Run::bound`] over the rails as built, `over[j]` of rail `j` (row `TB16`): only
     /// the spans that meet a rail's built run count. A rail trimmed short of its traced
     /// run (a run-out's crossing, row `BL35`) leaves out the spans past its end, where the
