@@ -97,6 +97,14 @@ impl<const W: usize> BoxJet<W> {
     /// The largest `i` and the largest `j` of a coefficient `(i, j)` that is not an exact
     /// zero (`(0, 0)` for a jet of zeros): every coefficient past either is zero.
     fn reach(&self) -> (usize, usize) {
+        // perf: a jet in both variables (an offset's, an in-volume image's) has both top pure
+        // terms, so its reach is the whole jet after two tests, not every coefficient's
+        // (sweep-fit-cost-4: the full scan cost an offset's fit 0.7% and an in-volume
+        // image's 0.5%, release).
+        let top = W - 1;
+        if !is_zero(self.at(top, 0)) && !is_zero(self.at(0, top)) {
+            return (top, top);
+        }
         let mut out = (0, 0);
         for (i, row) in self.c.iter().enumerate() {
             for (j, x) in row.iter().enumerate().take(W - i) {

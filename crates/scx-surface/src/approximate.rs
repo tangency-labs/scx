@@ -298,6 +298,19 @@ pub trait SurfaceFn<const D: usize> {
     fn deep_is_costly(&self) -> bool {
         false
     }
+
+    /// Whether a box's first evaluation takes [`partials_over_deep`](Self::partials_over_deep)
+    /// at once, where it is not costly, and reads its cheaper enclosures from it (lowered to
+    /// order 3 over the box, and the order-3 jet at the centre lowered to order 2) instead of
+    /// evaluating [`partials_over`](Self::partials_over) and
+    /// [`partials_at`](Self::partials_at) as well. Both are enclosures of the same partials of
+    /// the same definition, so either certifies the bound; they may differ in rounding (the
+    /// deeper jet carries its series' remainders one order further), so a fit whose boxes take
+    /// them at once may place its knots differently by rounding. False by default; a source
+    /// opts in where measured cheaper (a path sweep's motion, SD25).
+    fn deep_serves_partials(&self) -> bool {
+        false
+    }
 }
 
 /// A surface known only by its points in `f64`, for [`approximate_sampled`]: nothing about
@@ -1334,11 +1347,41 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         let source = self.source;
         let taken = match self.taken.entry(key) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(self.last.remove(&key).unwrap_or_else(|| Taken {
-                over: source.partials_over(u, v),
-                at: source.partials_at(mu, mv),
-                deep: None,
-            })),
+            Entry::Vacant(e) => {
+                let t = if let Some(t) = self.last.remove(&key) {
+                    t
+                } else {
+                    // A first box (need 0) takes the deep enclosures below whatever its
+                    // cheaper bound, where they are not costly, and a half of a box they
+                    // helped is likely to take them too; a source whose deep ones serve
+                    // for its cheaper ones (`SurfaceFn::deep_serves_partials`) then gives
+                    // both from the deep evaluations alone, and whether the box meets the
+                    // deep form is decided below as before. perf: a half that closes on
+                    // the cheaper bound evaluates the deeper jet for nothing; measured
+                    // cheaper or level on every path sweep tried (release, op alone: SD25
+                    // 1080.8M without the path's deep jets, 756.6M with them; no case slower).
+                    let at_once = (need == 0.0 || tight == Tight::Helped)
+                        && !source.deep_is_costly()
+                        && source.deep_serves_partials();
+                    match at_once.then(|| source.partials_over_deep(u, v)).flatten() {
+                        Some(over) => {
+                            budget.charge(2)?;
+                            let at = source.partials_over(cu, cv);
+                            Taken {
+                                over: lower(&over),
+                                at: lower(&at),
+                                deep: Some(Box::new(Deep { at, over })),
+                            }
+                        }
+                        None => Taken {
+                            over: source.partials_over(u, v),
+                            at: source.partials_at(mu, mv),
+                            deep: None,
+                        },
+                    }
+                };
+                e.insert(t)
+            }
         };
         let (f, fm) = (taken.over, taken.at);
         // The fit's partials over the box and at its centre, to order 4 (the deep form's

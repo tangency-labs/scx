@@ -55,6 +55,8 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
 use scx_num::math::Affine;
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
@@ -65,7 +67,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::base::placed;
 use super::{Motion, ProceduralError, Profile, Shape};
-use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
+use crate::approximate::{BoxJet, Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::frames::{Path, Piece, Rotation};
 
 /// How a [`PathMotion`] turns the profile as it follows the path (module docs).
@@ -752,6 +754,27 @@ impl SurfaceFn<3> for Source<'_> {
             ParamAxis::U => &self.kinks,
             ParamAxis::V => &[],
         }
+    }
+
+    /// The definition's box jet run to total order 4 for a path's motion (research 75
+    /// §13.79b): `F - S`'s Taylor form about a box's centre then cancels the fit's low-order
+    /// terms, where the order-3 enclosures over the box keep the profile's spread across it
+    /// in `F_uuu` and `F_uuv` (SD25: an upright square's walls, `F` linear in `v`, the fit's
+    /// first boxes 300 times the error). A screw's motion gives none.
+    fn partials_over_deep(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
+        match self.motion {
+            Motion::Path(_) => Some(BoxJet::partials(
+                &self.eval(BoxJet::<5>::variable(u, 0), BoxJet::<5>::variable(v, 1)),
+            )),
+            Motion::Screw(_) => None,
+        }
+    }
+
+    /// The deep jet is [`SurfaceFn::partials_over`]'s box jet run one order further, and on a
+    /// path's motion it is cheap: a first box takes it at once (SD25: the op 1080.8M without
+    /// the deep jets, 756.6M with them taken at once on first boxes and helped halves).
+    fn deep_serves_partials(&self) -> bool {
+        true
     }
 
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {

@@ -76012,6 +76012,84 @@ the grid is fine only near the edge's ends.
   over its own interval and no shorter than `step`, and they ask for under an eighth of the
   segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+## sweep-fit-cost-4 slice 1 as built (12-06): SD25, a path sweep's deep jets taken at once
+
+SD25 (an upright `Direction` law sweep of a square round a quarter bend of radius 30) spends its op in the walls'
+certified fits. A box's cheaper enclosures (the order-3 box jet over it and the order-2 jet at its centre) keep the
+profile's spread across the box in `F_uuu` and `F_uuv`, so on a path sweep the fit's first boxes miss the aim by
+about 300 times and split, where the order-4 Taylor form (research 75 §13.79b) closes them.
+
+- `procedural::path::Source::partials_over_deep`: the definition's box jet to total order 4 for a path's motion
+  (`BoxJet<5>`); a screw's gives none, as before.
+- `SurfaceFn::deep_serves_partials` (default false; true for a path's motion): a box that is a first box (need 0)
+  or a half of a box the deep form helped takes the deep enclosures at once and reads its cheaper ones from them
+  (lowered to order 3 over the box, and the order-3 jet at the centre lowered to order 2), not evaluating
+  `partials_over` and `partials_at` as well. Both enclose the same partials of the same definition, so either
+  certifies the bound; they differ in rounding, so knots may move by rounding.
+- `BoxJet::reach` returns the whole jet after two tests when both top pure terms are non-zero (a jet in both
+  variables: an offset's, an in-volume image's), not after scanning every coefficient.
+
+Halves at once cost no more than first boxes only on every case measured (sweep-fit-cost-3/4's on/off runs), so no
+test to choose between them was added.
+
+**Results.** Measured with a probe: volume `1e-10`, the Full check, the nets' knots, and each procedural face's
+certified bound (its pad), deep jets on vs off (off is main's fit; the reach shortcut changes no value).
+
+| case | knots u (on / off) | volume (on = off) | Full on: list, undecided | Full off | pads on | pads off |
+|---|---|---|---|---|---|---|
+| SD25 | 38, 38, 39, 39 / 39 x4 | 4712.388980384689 (truth `100 * 15 pi`) | 0, 10 | 0, 10 | 4.73-4.98e-6 | 4.94-4.99e-6 |
+| twist quarter bend (`tw`) | 39 x4 / 39 x4 | 4712.388980384690 | 0, **3** | 0, 0 | 2.59-2.99e-6, one 4.65e-6 | 2.86-3.17e-6 |
+| end scale 1.5 bend (`sc`, SD141) | 39 x4 / 39 x4 | 7461.282552275758 | 0, 0 | 0, 9 | 1.57-2.30e-6 | 4.16-4.99e-6 |
+| line + end-scale bend (`sc141`) | 42 x4 / 41, 42 x3 | ...765 / ...763 (2e-16 rel) | 0, 2 | 0, 9 | 1.38-2.18e-6 | 3.95-4.61e-6 |
+| SD29, SD55, SD59, SD93 cases (q, acb, lac) | unchanged | unchanged | clean | clean | unchanged | unchanged |
+
+Every bound stays under the fit's aim `5e-6`. All faces but one get tighter; `tw`'s third wall loosens from
+`3.12e-6` to `4.65e-6` (same knot count, other places). That leaves three of its face pairs undecided by the Full
+check (`SsiRefused { Procedural }`, faces 0-2, 2-4, 2-5), where main decides them: the band on the walls'
+definitions is taken only where the pads alone leave no band (`band::pads_leave_no_band`), and between that and a
+band the pads decide, the pair goes to the intersector, which has no procedural enclosure. A check-side gap, not a
+fit error, filed as PF2671; `sc` and `sc141` go the other way (9 undecided to 0 and 2).
+
+Two scx-make tests' premises moved with the tighter fits (changed on purpose, both still Full clean):
+`sweep_along::a_tilted_square_s_procedural_walls_are_banded_on_their_definitions` (pads `1.53e-6`, `4.95e-6`,
+`1.53e-6`, `4.96e-6` -> `1.37e-6`, `1.22e-6`, `1.37e-6`, `1.08e-6`: the pads now decide the creases, the premise
+"twice the pads reach the allowance" becomes "within the aim") and
+`sweep_open::a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions` (end scale 0.95: pads
+`4.89e-6`, `4.93e-6` -> `4.51e-6`, `2.56e-6`; the twist and upright cases keep the old premise). No accuracy is lost
+in either: the bounds fall.
+
+**Cost.** Op alone (full run minus the load-only run), instructions:u, one pinned core (perf run inside the pinning), best
+of 3, release build of a probe. "main" is the branch with the deep jets and the reach shortcut switched off (the
+same binary).
+
+| case | main | branch | change |
+|---|---|---|---|
+| SD25 | 1095.4M | 756.6M | -30.9% (pin `sweep_controlled` 460.5M: 2.38x -> 1.64x) |
+| twist quarter bend | 1325.8M | 712.6M | -46.3% |
+| end scale bend (SD141) | 520.5M | 263.0M | -49.5% |
+| line + end-scale bend | 512.2M | 277.1M | -45.9% |
+| SD59 | 88.34M | 54.37M | -38.5% |
+| SD29 | 1.708M | 1.707M | 0 |
+| SD55 | 0.3978M | 0.3978M | 0 |
+| SD93 quarter / arc back / line-arc-line | 0.634M / 1.1296M / 1.0344M | 0.634M / 1.1302M / 1.0345M | 0 / +0.05% / 0 |
+| SD131's twisted toothed sweep (sweep only) | 361.91M | 361.91M | 0 |
+| offset fit (reach only) | 18973.5M | 18839.0M | -0.71% |
+| in-volume image fit (reach only) | 66206.1M | 65851.0M | -0.54% |
+
+SD280 (a 191G-instruction fillet op) not measured. Earlier figures for these cases from the predecessor's runs
+summed perf's per-core-type lines with the pinning outside perf; a run sometimes lost one line, which made the
+small cases' figures unreliable (SD55 +1.2% there, level here).
+
+**Tests.** Added `path::tests::the_deep_jet_holds_the_cheaper_ones`: over boxes across joints, on one piece and at
+a profile break, the lowered deep jet overlaps `partials_over`, the order-3 jet at the centre overlaps
+`partials_at`, both hold the definition's points, and both hold the centre's first partials by second-order
+one-sided differences from each side. The last box's centre `v = 2.25` is the circle profile's quarter-arc break
+(`0.25`, range `[0, 1]`): the profile is `C1` there and `F_vv` steps (`z`: `+9.94` above, `-9.94` below), so a
+central difference misses `F_v` by `h` times a quarter of the step (`5e-5` at `h = 1e-5`, which an earlier draft of
+the test hit); the test asserts the step and that the jet at the break is the side above's. Changed: the two
+scx-make tests above. Removed: none.
+
+retries: none. slow-downs: none over 0.5% (table). sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## stitch-gap-cost-1 slice 1 as built (12-06, area-stitch-gap-cost-1-1): PF2623, fits of one edge bounded span for span
 
