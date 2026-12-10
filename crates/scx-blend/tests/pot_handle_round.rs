@@ -168,5 +168,11 @@ fn a_handle_junction_cut_at_the_pots_seam_rounds_clean() {
         after > before,
         "the concave junction round adds material: {after} vs {before}"
     );
-    // PIN_LINE
+    // the pin's answer, SolidCraft's own test run on it: 4201542.964612473 (joined
+    // 4197016.198073505)
+    let pin = 4_201_542.964_612_473;
+    assert!(
+        (after - pin).abs() < 1e-8 * pin,
+        "{after} vs the pin's {pin}"
+    );
 }

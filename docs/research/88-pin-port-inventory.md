@@ -78474,3 +78474,40 @@ loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided 
   to the intersector, which was main's only route). slow-downs: one certified gap search per
   face for a non-line given curve at a given split; lines pay one `as_line` check (figures in
   the slice report). solidcore bugs: none. pin-shape: none.
+
+## PF2687 as built (12-06)
+
+- Case: SolidCraft's `a_revolved_arc_split_by_a_handle_path_keeps_one_face_and_takes_its_round`. A pot (the R100 ball
+  less its cap, revolved, its seam at +X) has a handle (an r 17.5 circle swept along a line, an arc and a leg) joined
+  to it. The junction is rounded R15. scx built a body that fails its own Full check: `CurveShape` `InnerPoles` on
+  the round's rail at `t = 30.442563999054443` (edges 21/22), the same parameter SolidCraft reported.
+- Cause: the Boolean cuts the junction's intersection curve at the ball's seam. The curve has a knot of full
+  multiplicity there (`30.442563999054443`), but the edges end one rounding past it (`30.442563999054446`, the next
+  float). The round crosses the ball's seam, so its net is the pin's sampled fit (`Owed::TraceAtSeam`). Its spans
+  were cut at the spine's knot and at the run's end, one float apart. Every control point of the rails' last span
+  lay within the inner pole zone of its first.
+- Fix (scx-surface `blend::net`):
+  - `drop_end_slivers` takes the net's `How`. Under the sampled fit (sampled or deferred) it also drops a spine knot
+    that leaves a sliver beside the run's own end, as `drop_pole_cuts` already does beside a joint. The pin's
+    sampled fit has no such knot (its leader is the fitted centre line), and a sampled span proves nothing across it.
+  - A certified net keeps the knot (two polynomials meet there) and now refuses by name with
+    `NetError::EndSliver { t }` (`blend_net_end_sliver`), the twin of `joint_sliver`'s refusal. Before this it
+    built a body that fails Full.
+- Volume: scx 4201542.96468; the pin 4201542.96461 (SolidCraft's own commands, run on the pin's engine), 1.7e-11
+  apart. Joined before the round: scx 4197016.19807, the pin 4197016.19807. The round adds 4526.77.
+- Not fixed here (filed as a suggestion): the Boolean ends an edge one rounding past the knot its own seam cut
+  writes. An edge end on that knot would leave no sliver for any consumer.
+- Tests:
+  - New: scx-blend `pot_handle_round::a_handle_junction_cut_at_the_pots_seam_rounds_clean`. The case rebuilt in
+    scx terms, the junction picked as SolidCraft picks it (nearest edge to `(81.4, 17.5, 133.1)`). Full check
+    clean, volume above the joined body's and against the pin's. It fails on main with the two `CurveShape`
+    findings.
+  - New: scx-surface `blend::net::tests::a_run_ending_a_rounding_past_a_spines_knot_leaves_no_sliver`. Sampled and
+    deferred drop the knot; certified keeps it and `end_sliver` names the end; a gap past the zone, or an end that is
+    a joint, is no sliver.
+  - None removed. No pin tests to port: the pin has no such knot.
+- retries: none (the certified refusal is decided once, from the knots, before any span is fitted).
+- slow-downs: not measured. The change adds one predicate per net end and removes one span from the affected nets.
+- sampled: no new site. The dropped knot lies in nets already recorded as sampled (`Owed::TraceAtSeam` here; any
+  `How::Sampled` or `How::Deferred` net, which carries its own tag).
+- solidcore bugs: none. pin-shape: none.
