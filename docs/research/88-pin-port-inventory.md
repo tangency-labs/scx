@@ -78768,3 +78768,48 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
   SolidCraft test. No tests removed.
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
+
+## PF2765 as built (12-06, area-ruled-tangent-1): a rim run's unjoined end leaves the box across its side
+
+- Cause. A cylinder sheet's rounded rim, thickened Out 0.03 (PF2760's captures 1 and 3, and case 2's second call at
+  0.012): the ruled wall's rim lies on the cylinder only to about `1.2e-8`, drifting either side, and the wall's ask
+  box starts `1.1e-7` inside that rim. Along the box's side the field (the cylinder's form over the wall) is the
+  drift less the wall's inward step there. Over the rim's second-last knot span the drift is outward, and the box
+  side holds exact zeros, which the trace settles as a rim span (a run along the side). Over the last span, up to
+  the vertex, the drift is inward, and the wall is proved inside the cylinder at the side, so there is no zero there
+  and nothing to trace. The run's end at the knot stayed `Open::Loose` (waiting for a traced chain to carry it
+  inward), and since it lies inside the cylinder's box, `runs_from` refused it (`Unresolved`, size 0). The march
+  fallback refused it too. Nothing here depends on the rim's direction: case 2's tangent at that knot is not axial.
+- Fix (`field::leave_rim`). A rim run's end that no traced chain continues becomes `Open::Rim`, provided no other
+  chain end and no touch lies within the tolerance of it, and the ask has no floors or overlaps; the clip then cuts
+  it as the net side's rim (`Cut::RimNet`).
+- Proof. The run lies on the box's side, every vertex within the coincidence of both surfaces (`rim_within`), and
+  every exact zero of its squares lies within the span's strip of that side. The trace is complete over its
+  pieces: every exact zero lies on an arc, in a span's strip, at a touch or in a floor, and the boxes no piece
+  covers are apart from the field side's. A curve leaving the side into the box at that end would be an arc ending
+  on the rim there, which would be a chain end within the tolerance. With none, every zero near the end lies in the
+  strip on the run's side of it, and none lies past it, so the crossing meets the box's side there and leaves.
+- This widens what the check accepts: a fresh review is owed before merge (the coordinator starts it).
+- Results (scx, test profile): the three captures, rebuilt from their sheets as a local probe (not in the repo),
+  are Solid with no Full findings. Before the fix, captures 1, 3 and 2-2 each left one `SsiRefused`.
+- `thicken_off_iso` at Full is a different gap: a net against a net, sizes 9e-6 to 2e-5, no field side. It is
+  split off as row PF2773 and not touched here.
+- Tests:
+  - New scx-ssi `general::tests::rim_leave`: a reversed cylinder r 50 against a ruled wall over a two-span cubic
+    helix rim, non-axial, its inner control points moved `3e-8` out on the first span and in on the second, with
+    the wall's box from `v = 1e-7`. The field path itself must answer with one branch, and every branch point must
+    lie within 1e-5 of both surfaces. Before the fix, the field path refused it `Unresolved` size 0 (`intersect`
+    answered only through the march fallback).
+  - New scx-offset `thicken_cylinder_rim::a_tube_stadium_rounded_by_a_radial_slot_thickens`: the captures' stadium
+    shape, a strip trimmed inside a radial slot (a U: the half tube below the axis's level and its two tangent
+    planes), at both senses, Out 0.03 and In 0.5. It must be Full-clean with 6 faces, and its volume must match
+    `A |(R + t)^2 - R^2| / 2` with `A` the band plus the half round. It does not rebuild the captures' rim drift,
+    so it passed before the fix as well.
+  - Tightened: `thicken_cylinder_rim`'s `full_but_pf2765` (PF2769's whole-round zone and halved-thickness tests),
+    which allowed one sheet-to-wall `SsiRefused { Unresolved }`, is now `full_clean`: Full must find nothing.
+  - None removed.
+- Cost. `leave_rim` runs once per field-path ask that has a rim run with a loose end. It costs one surface
+  evaluation per chain end and touch, plus a comparison per pair. No other path changes. Asks with no rim runs do
+  no added work.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none (scx-only check-side
+  decision; the pin has no such reading).

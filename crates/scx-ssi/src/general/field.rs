@@ -4123,10 +4123,100 @@ fn rim_runs(
     out
 }
 
+/// The loose ends of `chains`, in the net side's uv.
+fn loose_ends(chains: &[Chain]) -> Vec<Point2> {
+    let mut out = Vec::new();
+    for c in chains {
+        let Some([a, b]) = c.ends else { continue };
+        if a == Open::Loose
+            && let Some(v) = c.verts.first()
+        {
+            out.push(v.0);
+        }
+        if b == Open::Loose
+            && let Some(v) = c.verts.last()
+        {
+            out.push(v.0);
+        }
+    }
+    out
+}
+
+/// Row PF2765: a rim run's end that no traced chain continues ([`join_rim_runs`]) is where
+/// the crossing leaves the traced extent across the side the run lies on: it is on the rim
+/// ([`Open::Rim`]), not loose, when no other chain's end, no touch and no floor lies within
+/// the tolerance of it (the caller passes no floors and no overlaps).
+///
+/// The proof. The run lies on a side of the extent, every vertex of it within the
+/// coincidence of both surfaces ([`Rules::rim_within`]), and each
+/// square it comes from holds its exact zeros within the span's strip of that side
+/// ([`RimSpan`]). The trace is complete over its pieces: every exact zero of the field in
+/// a piece lies on a traced arc, in a rim span's strip, at a touch or in a floor, and the
+/// net side's boxes no piece covers are apart from the field side's (no crossing there). A
+/// curve that left the side into the extent at the run's end would be an arc from the
+/// squares beside it, ending on the rim there: a chain end within the tolerance, which
+/// the run would join or this test would see. With none, every zero near the end lies
+/// within the strip of the side, on the run's squares' side of the end; the squares past
+/// it hold none. The crossing therefore meets the extent's side there and leaves it, as a
+/// run's end on another side of the extent does: the end is on the rim, and the clip treats
+/// it as the net side's rim (`Cut::RimNet`).
+///
+/// A thickened cylinder sheet's rounded rim, its ruled wall at 0.03 (tests `rim_leave`): the
+/// wall's rim lies on the cylinder within `1.2e-8`, so the field along the box's side, `1e-7`
+/// inside the wall's rim, changes sign with that drift. Over the rim's last knot span before
+/// the vertex the wall is proved inside the cylinder at the side: no zero, no span, and the
+/// run from the span before ended loose inside the cylinder's box (refused `Unresolved`,
+/// size 0, the march refusing too).
+fn leave_rim(ns: &Surface, chains: &mut [Chain], run_ends: &[Point2], near: &[Near], tol: f64) {
+    if run_ends.is_empty() {
+        return;
+    }
+    let same =
+        |a: Point2, b: Point2| a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits();
+    // Every chain end, with its chain and side, in space.
+    let ends: Vec<(usize, usize, Point3)> = chains
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.ends.is_some())
+        .flat_map(|(k, c)| {
+            [c.verts.first(), c.verts.last()]
+                .into_iter()
+                .enumerate()
+                .filter_map(move |(e, v)| v.map(|v| (k, e, ns.point(v.0))))
+        })
+        .collect();
+    let mut set = Vec::new();
+    for (k, c) in chains.iter().enumerate() {
+        let Some(open) = c.ends else { continue };
+        for (e, v) in [c.verts.first(), c.verts.last()].into_iter().enumerate() {
+            let Some(&(p, _)) = v else { continue };
+            if open.get(e) != Some(&Open::Loose) || !run_ends.iter().any(|&r| same(r, p)) {
+                continue;
+            }
+            let at = ns.point(p);
+            let crowded = ends
+                .iter()
+                .any(|&(j, f, q)| (j, f) != (k, e) && (q - at).length() <= tol)
+                || near.iter().any(|n| (ns.point(n.uv) - at).length() <= tol);
+            if !crowded {
+                set.push((k, e));
+            }
+        }
+    }
+    for (k, e) in set {
+        if let Some(c) = chains.get_mut(k)
+            && let Some(open) = c.ends.as_mut()
+            && let Some(x) = open.get_mut(e)
+        {
+            *x = Open::Rim;
+        }
+    }
+}
+
 /// Joins each rim run's loose end to the traced chain whose end on the rim lies at the
 /// same place (the curve leaves the rim into the extent there), then adds the runs to
 /// `chains`. An end no chain continues stays [`Open::Loose`], refused by [`runs`] unless
-/// it lies outside the field side's extent.
+/// it lies outside the field side's extent or [`leave_rim`] proves it on the rim.
 fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
     let near = |a: Point2, b: Point2| {
         (a.x - b.x).abs() + (a.y - b.y).abs() <= 1e-12 * (1.0 + a.x.abs() + a.y.abs())
@@ -4854,8 +4944,11 @@ pub(super) fn traced(
     let boxes: Vec<Extent2d> = slivers.iter().map(|s| s.1).collect();
     let mut chains =
         link(ne, &arcs, &ports, &boxes).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
+    // The rim runs' loose ends, before any traced chain continues them (row PF2765).
+    let mut run_ends: Vec<Point2> = Vec::new();
     if !spans.is_empty() {
         let runs = rim_runs(ns, ne, &spans, tol, bar);
+        run_ends = loose_ends(&runs);
         join_rim_runs(&mut chains, runs);
     }
     // A closed loop no deeper than the coincidence is a touch (04 11-30, SS4 thin lens),
@@ -4966,6 +5059,9 @@ pub(super) fn traced(
     // node at most there), and the crossing chain is split there; any other is refused.
     if let Some(e) = joins.iter().find(|e| !joined_at(e, &chains, &abouts, base)) {
         return Err(unresolved_at(ns.point(e.mid()), tol));
+    }
+    if floors.is_empty() && overlaps.is_empty() {
+        leave_rim(ns, &mut chains, &run_ends, &near, tol);
     }
     // Owed::BandNode (row PF2450): a square read on a remade field inside its exact band
     // makes the answer Sampled (the exact surfaces' branch count at the node is owed). A later
