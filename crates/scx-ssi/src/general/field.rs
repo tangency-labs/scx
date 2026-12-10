@@ -5110,6 +5110,23 @@ pub(super) fn traced(
                     };
                 }
             }
+            // A run that ends on the rim at a vertex its bound misses the bar by (row PF2606:
+            // dprism's cylinder and corner patch, tangent along their shared edge, whose run
+            // leaves the vertex the edge ends at with a bound of 1.7e-4) is bounded there as at a
+            // node: where a common tangency of crossing kind is proved at that vertex, the
+            // spans beside it are held in a ball about it ([`away_from_nodes`]). The proof is
+            // the node's own (`touch_end`), asked only for an end past the bar.
+            for (k, (slot, end)) in nodes.iter_mut().zip(ends).enumerate() {
+                if slot.is_some() || !matches!(end, End::Rim(_)) {
+                    continue;
+                }
+                let v = if k == 0 { vs.first() } else { vs.last() };
+                let Some(v) = v.filter(|v| v.err > out.bar) else {
+                    continue;
+                };
+                *slot = touch_end([sa, sb], [ea, eb], v.p, 0.0, out.floor, budget, stop)?
+                    .and_then(|(t, c)| (c == NodeContact::Crossing).then_some(t));
+            }
             if let Some(b) = branch(
                 &out,
                 vs,
