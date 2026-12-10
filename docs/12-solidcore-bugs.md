@@ -2855,3 +2855,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: faces the normals by the adapter's rule (`scx_make::loft::rails::section_normals`), and refuses (`Turning`) only a plane along the loft and square to its neighbour, where the adapter turns it by the residue's sign. Builds, certified, with the same body for every facing of the far section. Test: `crates/scx-make/tests/loft_rails.rs`, `a_quarter_bend_on_rails_builds_whichever_way_its_far_section_faces`.
 - Evidence: research 88, "rail-twice-1 slice 1 as built" (PF2724).
 - Seen: current pin.
+
+### `face-section-at-pole-refused`
+
+**A face section through a sphere's pole is refused as a direction along the face's normal.**
+
+- Input: the sphere r 20 about the origin (`solid.sphere`), `face_section_along` on its face at the pole `(0, 0, 20)` along `+Y`.
+- Truth: the sphere's normal at the pole is `+Z`, which `+Y` is square to. The plane through the pole holding `+Z` and `+Y` is `x = 0`, and it cuts the face along the great circle of radius 20, length `2 pi 20`.
+- solidcore: refuses, "face section: the direction runs along the face's normal". It takes the normal as `du x dv` of the surface's parameterisation (`point_path::face_section_along`), and `du` is zero at the pole.
+- scx: builds the great circle (`surface.normal` takes the pole's normal from the sphere's form). Test: `crates/scx-paths/tests/helix.rs`, `a_face_is_cut_through_a_point_on_its_boundary`.
+- Evidence: a pin probe on the current pin; research 88, "PF2723 slice 1 as built".
+- Seen: current pin.

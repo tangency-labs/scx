@@ -27,8 +27,8 @@
 
 use std::sync::Arc;
 
-use scx_bodyq::{BodyqError, OnFace, project_curve_onto_body};
-use scx_brep::{Brep, FaceId, UvSide};
+use scx_bodyq::{BodyqError, OnFace, Picked, pick_at, project_curve_onto_body};
+use scx_brep::{Brep, Entity, EntityKind, FaceId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -39,7 +39,6 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
-use scx_surface::{Inversion, SurfaceError};
 
 use crate::error::Caused;
 
@@ -202,30 +201,20 @@ pub fn project_onto_face(
         .bounding_box()
         .map_or(0.0, |b| (b.max() - b.min()).length())
         .max(1e-9);
-    // The face the point is on: the nearest whose region holds the foot.
-    let mut best: Option<(f64, FaceId)> = None;
-    for f in body.faces() {
-        let domain = f.uv_box();
-        let foot = match f
-            .surface()
-            .invert(face_at, None, domain.as_ref(), budget, stop)
-        {
-            Ok(Inversion::Inside(foot) | Inversion::Outside(foot)) => foot,
-            // A spent budget or a set stop ends the projection; any other refusal is a face
-            // the point is not on.
-            Err(SurfaceError::Exhausted(x)) => return Err(ProjectCause::Body(x.into())),
-            Err(SurfaceError::Stopped) => return Err(ProjectCause::Body(BodyqError::Cancelled)),
-            Err(_) => continue,
-        };
-        let d = foot.point.distance(face_at);
-        if d <= size * 1e-3 + 1e-6
-            && f.contains_uv(foot.at) == Some(UvSide::Inside)
-            && best.is_none_or(|(bd, _)| d < bd)
-        {
-            best = Some((d, f.id()));
-        }
-    }
-    let (_, face) = best.ok_or(ProjectCause::NoFace)?;
+    // The face the point is on: the nearest, by its distance to the trimmed face, within the
+    // pin's picking reach (`smlib_sweeps::pick_reach`), record order breaking a tie. The
+    // distance counts a foot on the face's boundary (PF2723: a sphere's pole, where the foot's
+    // uv lies on the collapsed edge's pcurve, so is neither inside nor outside its loops).
+    let reach = Length::from_mm(size * 1e-3 + 1e-6);
+    let picked = pick_at(body, &[face_at], EntityKind::Face, reach, budget, stop)
+        .map_err(ProjectCause::Body)?;
+    let face = match picked.first().and_then(|hits| hits.first()) {
+        Some(Picked {
+            entity: Entity::Face(face),
+            ..
+        }) => *face,
+        _ => return Err(ProjectCause::NoFace),
+    };
     let mut pieces = Vec::new();
     for s in segs {
         let (curve, extent) = curve_of(frame, s)?;
