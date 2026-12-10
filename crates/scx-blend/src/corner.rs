@@ -3603,51 +3603,7 @@ fn section_spoke(
 ) -> Option<SpokePiece> {
     let (mut budget, stop) = (Budget::new(SECTION_WORK), Stop::new());
     let near = res.approx().mm();
-    let mut foot = |p: Point3| -> Option<(Point2, Point2)> {
-        let s = support
-            .invert(p, None, None, &mut budget, &stop)
-            .ok()?
-            .into_foot();
-        let q = ps
-            .invert(p, None, None, &mut budget, &stop)
-            .ok()?
-            .into_foot();
-        (s.distance <= near && q.distance <= near).then_some((s.at, q.at))
-    };
-    let (s0, p0) = foot(at)?;
-    let (s1, p1) = foot(point)?;
-    let mut uv_s = [s0, s1];
-    let uv_p = [p0, p1];
-    // the second end's uv brought within half a period of the first's, so that the box
-    // between them holds the short way across a seam
-    let domain = support.domain();
-    for (period, pick) in [(domain.u.period(), 0_usize), (domain.v.period(), 1_usize)] {
-        if let Some(period) = period {
-            let (a, b) = if pick == 0 {
-                (uv_s[0].x, &mut uv_s[1].x)
-            } else {
-                (uv_s[0].y, &mut uv_s[1].y)
-            };
-            *b += period * ((a - *b) / period).round();
-        }
-    }
-    let boxed = |[a, b]: [Point2; 2], grow: f64| {
-        let (lo, hi) = (
-            Point2::new(a.x.min(b.x), a.y.min(b.y)),
-            Point2::new(a.x.max(b.x), a.y.max(b.y)),
-        );
-        // as wide across as along (row PF1160): a section between two points of nearly one
-        // parameter line bows off that line, out of a box as thin as the points span there
-        let wide = grow * (hi.x - lo.x).max(hi.y - lo.y) + 1e-6;
-        let pad = scx_num::vector2d::Vec2::new(wide, wide);
-        scx_num::extent2d::Extent2d::from_corners(lo - pad, hi + pad)
-    };
-    // within the support's own bounded parameters (row `PF1250`): the spoke lies on the face,
-    // inside them, and a box past a NURBS net's rim has cells the intersector cannot
-    // enclose, so it refused the whole pair (the plane square to a round's end at its rim
-    // corner, where the section leaves along the rim)
-    let se = within_domain(boxed(uv_s, 0.25)?, &domain)?;
-    let pe = boxed(uv_p, 1.0)?;
+    let (se, pe) = section_windows(ps, point, support, at, res, &mut budget, &stop)?;
     let fine = Resolution::new(res.approx()).unwrap_or(res);
     let (curves, owed): (Vec<(Curve, Option<Curve2>)>, Option<Owed>) =
         match scx_ssi::analytic::section_by_plane(support, &se, plane, &pe, fine) {
@@ -3663,7 +3619,9 @@ fn section_spoke(
             ),
             scx_surface::Closed::Solved(_) => return None,
             _ => {
-                let traced = scx_ssi::general::intersect(
+                // every branch past the tolerance is dropped (`spoke_traced`), so the
+                // intersector leaves such a branch as traced rather than refit it (row SD293)
+                let traced = scx_ssi::general::intersect_within(
                     support,
                     &se,
                     ps,
@@ -3681,13 +3639,7 @@ fn section_spoke(
                 let curves = traced
                     .branches
                     .into_iter()
-                    .filter(|b| {
-                        let c = &b.certificate;
-                        c.curve.to_surfaces() <= within
-                        && c.on_surface.iter().all(|o| {
-                            !matches!(o, scx_ssi::general::OnSurface::Within(w) if !(*w <= within))
-                        })
-                    })
+                    .filter(|b| spoke_traced(b, within))
                     .map(|b| {
                         let [on_support, _] = b.pcurves;
                         (Curve::Nurbs(b.curve), Some(on_support))
@@ -3733,6 +3685,77 @@ fn section_spoke(
         }
     }
     None
+}
+
+/// Whether [`section_spoke`] keeps the general intersector's branch `b`: certified to `within`
+/// on both surfaces, where they cross and on each. A crossing branch past it is dropped
+/// whether or not it was refitted, which is why the spoke asks
+/// [`scx_ssi::general::intersect_within`].
+fn spoke_traced(b: &scx_ssi::general::Branch, within: Length) -> bool {
+    let c = &b.certificate;
+    c.curve.to_surfaces() <= within
+        && c.on_surface
+            .iter()
+            .all(|o| !matches!(o, scx_ssi::general::OnSurface::Within(w) if !(*w <= within)))
+}
+
+/// The uv windows [`section_spoke`] traces the cap's plane `ps` across `support` in: about the
+/// feet of the rail's end `at` and the vertex `point` on each, the support's taken the short
+/// way across a seam and kept inside its bounded parameters. `None` where either point is
+/// off either surface by more than the approximation tolerance.
+fn section_windows(
+    ps: &Surface,
+    point: Point3,
+    support: &Surface,
+    at: Point3,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(scx_num::extent2d::Extent2d, scx_num::extent2d::Extent2d)> {
+    let near = res.approx().mm();
+    let mut foot = |p: Point3| -> Option<(Point2, Point2)> {
+        let s = support
+            .invert(p, None, None, budget, stop)
+            .ok()?
+            .into_foot();
+        let q = ps.invert(p, None, None, budget, stop).ok()?.into_foot();
+        (s.distance <= near && q.distance <= near).then_some((s.at, q.at))
+    };
+    let (s0, p0) = foot(at)?;
+    let (s1, p1) = foot(point)?;
+    let mut uv_s = [s0, s1];
+    let uv_p = [p0, p1];
+    // the second end's uv brought within half a period of the first's, so that the box
+    // between them holds the short way across a seam
+    let domain = support.domain();
+    for (period, pick) in [(domain.u.period(), 0_usize), (domain.v.period(), 1_usize)] {
+        if let Some(period) = period {
+            let (a, b) = if pick == 0 {
+                (uv_s[0].x, &mut uv_s[1].x)
+            } else {
+                (uv_s[0].y, &mut uv_s[1].y)
+            };
+            *b += period * ((a - *b) / period).round();
+        }
+    }
+    let boxed = |[a, b]: [Point2; 2], grow: f64| {
+        let (lo, hi) = (
+            Point2::new(a.x.min(b.x), a.y.min(b.y)),
+            Point2::new(a.x.max(b.x), a.y.max(b.y)),
+        );
+        // as wide across as along (row PF1160): a section between two points of nearly one
+        // parameter line bows off that line, out of a box as thin as the points span there
+        let wide = grow * (hi.x - lo.x).max(hi.y - lo.y) + 1e-6;
+        let pad = scx_num::vector2d::Vec2::new(wide, wide);
+        scx_num::extent2d::Extent2d::from_corners(lo - pad, hi + pad)
+    };
+    // within the support's own bounded parameters (row `PF1250`): the spoke lies on the face,
+    // inside them, and a box past a NURBS net's rim has cells the intersector cannot
+    // enclose, so it refused the whole pair (the plane square to a round's end at its rim
+    // corner, where the section leaves along the rim)
+    let se = within_domain(boxed(uv_s, 0.25)?, &domain)?;
+    let pe = boxed(uv_p, 1.0)?;
+    Some((se, pe))
 }
 
 /// The most points [`spoke_holds`] evaluates to prove one spoke on its support: a line or an
@@ -7551,6 +7574,61 @@ mod spokes {
         let foot = Point3::new(8.0, 7.0, (9.0 - (rho - 10.0) * (rho - 10.0)).sqrt());
         let curve = spoke_on(&plane, &support, point, foot);
         assert!(matches!(curve, Curve::Nurbs(_)), "{curve:?}");
+    }
+
+    /// Row SD293: the spoke's tracing asks `intersect_within`, which leaves a crossing branch
+    /// past the tolerance as traced instead of refitting it; the spoke drops every such branch
+    /// either way (`spoke_traced`), so the branches it keeps are those of `intersect`, to the
+    /// bit, and the traced spiric spoke is one of them.
+    #[test]
+    fn the_spoke_keeps_the_same_branches_whether_or_not_loose_ones_are_refitted() {
+        let support = torus();
+        let plane = cut(Point3::new(8.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let point = Point3::new(8.0, 6.0, 3.0);
+        let rho = (64.0_f64 + 49.0).sqrt();
+        let foot = Point3::new(8.0, 7.0, (9.0 - (rho - 10.0) * (rho - 10.0)).sqrt());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (se, pe) =
+            section_windows(&plane, point, &support, foot, res(), &mut budget, &stop).unwrap();
+        let within = res().approx();
+        let kept = |within_only: bool| {
+            let ask = if within_only {
+                scx_ssi::general::intersect_within
+            } else {
+                scx_ssi::general::intersect
+            };
+            let traced = ask(
+                &support,
+                &se,
+                &plane,
+                &pe,
+                [Accuracy::ZERO; 2],
+                res(),
+                within,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let kept: Vec<_> = traced
+                .branches
+                .into_iter()
+                .filter(|b| spoke_traced(b, within))
+                .collect();
+            (kept, traced.owed)
+        };
+        let (refitted, owed) = kept(false);
+        assert!(!refitted.is_empty());
+        assert_eq!(kept(true), (refitted.clone(), owed));
+        let Surface::Plane(p) = &plane else { panic!() };
+        let piece = section_spoke(p, &plane, point, &support, foot, res()).unwrap();
+        assert!(
+            refitted.iter().any(|b| {
+                let c = Curve::Nurbs(b.curve.clone());
+                c == piece.curve || c.reversed() == piece.curve
+            }),
+            "{:?}",
+            piece.curve
+        );
     }
 
     /// A circle lies in the cap's plane by its frame (`proved_in_plane`): its own plane, or

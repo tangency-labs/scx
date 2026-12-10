@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The plane or cylinder a NURBS face is, where a certificate proves it (`PF907`), and the
+//! The plane, cylinder or torus a NURBS face is, where a certificate proves it (`PF907`), and the
 //! closed forms' answer to a pair read so.
 //!
 //! A sweep or a loft writes a flat or round wall as a net. The general intersector has no
@@ -42,7 +42,7 @@ use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::widened;
 use crate::geom::{Operands, Side, surface_foot};
 
-/// The plane or cylinder a NURBS face is.
+/// The plane, cylinder or torus a NURBS face is.
 #[derive(Debug, Clone)]
 pub(crate) struct Reading {
     /// The surface, its normal the net's.
@@ -712,7 +712,7 @@ fn on_both(
     Ok(None)
 }
 
-/// The plane or cylinder `face`, a NURBS face, is within [`Resolution::approx`] over its uv
+/// The plane, cylinder or torus `face`, a NURBS face, is within [`Resolution::approx`] over its uv
 /// box; `None` where none is proved.
 fn read(
     ops: Operands<'_>,
@@ -726,9 +726,10 @@ fn read(
     let (Some(acc), Ok(view)) = (Accuracy::new(res.approx()), face_surface(body, face.id())) else {
         return Ok(None);
     };
-    // Only a plane or a cylinder is read ([`placed`]), so the kinds after them in the
-    // recognizer's order (a cone, a torus) are not tried: no answer changes (SD13).
-    let found = match view.recognized_kinds(acc, RecognizeKinds::UpToCylinder, budget, stop) {
+    // A plane, a cylinder or a torus is read ([`placed`]); a cone is not, so the recognizer
+    // never pays a cone's certificate (SD13: a whole NURBS torus cut by a plane is the closed
+    // form's section, not a general march).
+    let found = match view.recognized_kinds(acc, RecognizeKinds::AllButCone, budget, stop) {
         Ok(Some(r)) if r.deviation <= acc.length() => r,
         Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
         Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
@@ -801,6 +802,14 @@ fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d,
             }))?;
             Some((on.clone(), over, open))
         }
+        // The whole of its uv, one turn each way: it holds any net's image. Never open: a
+        // coincident piece on it goes to the general intersector ([`round_uv`] walks only a
+        // cylinder's).
+        Surface::Torus(_) => Some((
+            on.clone(),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?,
+            false,
+        )),
         _ => None,
     }
 }
@@ -836,6 +845,37 @@ mod tests {
                     let q = Point2::new(end * f64::from(i) / 8.0, -20.0 + 17.5 * f64::from(j));
                     assert!(surface.point(q).distance(net.point(q)) < 1e-12);
                     assert!(over.contains_point(q, 1e-12), "{sense:?} {q:?} {over:?}");
+                }
+            }
+        }
+    }
+
+    /// A whole torus's net read as the torus is given all of its uv, never open, and the
+    /// torus there is the net (SD13).
+    #[test]
+    fn a_whole_torus_net_is_given_its_whole_uv() {
+        let frame = Frame::new(
+            Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.3, 0.4, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let on =
+                scx_surface::Torus::new(frame, Length::from_mm(6.0), Length::from_mm(2.0), sense)
+                    .unwrap();
+            let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let net = Surface::Nurbs(std::sync::Arc::new(on.to_nurbs(&uv).unwrap()));
+            let (surface, over, open) = placed(&net, uv, &Surface::Torus(on)).unwrap();
+            assert!(!open);
+            for i in 0..=8 {
+                for j in 0..=8 {
+                    let q = Point2::new(f64::from(i) / 8.0, f64::from(j) / 8.0);
+                    assert!(
+                        surface.point(q).distance(net.point(q)) < 1e-12,
+                        "{sense:?} {q:?}"
+                    );
+                    assert!(over.contains_point(q, 0.0), "{sense:?} {q:?} {over:?}");
                 }
             }
         }

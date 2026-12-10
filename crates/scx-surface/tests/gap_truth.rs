@@ -649,3 +649,34 @@ fn a_search_asked_an_allowance_then_a_width_ends_where_the_width_alone_does() {
         }
     }
 }
+
+/// A traced edge of many short polynomial spans over its own pcurve on a plane, lifted off
+/// it by `h` along the normal, has the gap `h` at every parameter (an affine map takes the
+/// pcurve's control points to the edge's less the lift). Its interval jets are finite on
+/// every piece, so the gap is bounded by them alone (row PF2578: the control hulls are met
+/// only where they are not, as on a rational span one ulp long, the test above), and holds
+/// `h` to the width asked, on and off the plane.
+#[test]
+fn a_traced_edge_over_its_pcurve_is_its_lift() {
+    let f = tilted();
+    let plane = Surface::Plane(Plane::new(f));
+    let spans = 300;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..spans).map(|i| f64::from(i) / f64::from(spans)));
+    knots.extend([1.0; 4]);
+    let n = knots.len() - 4;
+    let uv: Vec<[f64; 2]> = (0..n)
+        .map(|i| {
+            let s = i as f64 / (n - 1) as f64;
+            [3.0 * s, 0.4 * fmath::sin(7.0 * s) + 0.05 * (i % 3) as f64]
+        })
+        .collect();
+    let pcurve = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots.clone()).unwrap(), uv.clone(), None).unwrap(),
+    ));
+    for h in [0.0, 1e-3, 0.25] {
+        let local: Vec<(f64, f64, f64)> = uv.iter().map(|&[x, y]| (x, y, h)).collect();
+        let edge = nurbs(3, knots.clone(), pts(&f, &local), None);
+        holds(pgap(&plane, &pcurve, &edge, over(0.0, 1.0)), h);
+    }
+}

@@ -84,7 +84,7 @@ use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
-use scx_num::jet::{Jet2, chord, norm, square as sq, vector_bound, vector_bound_kinked};
+use scx_num::jet::{CurveJet, Jet2, chord, norm, square as sq, vector_bound, vector_bound_kinked};
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
@@ -2467,11 +2467,18 @@ impl PcurveField<'_> {
             return if bound.is_nan() { f64::INFINITY } else { bound };
         }
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
-        // The edge's jets met with its control hulls (row PF1602, pt-7985d500): a rational
-        // span a few ulps long (a traced row's last, after a triple knot) has a weight box
-        // reaching zero in the interval evaluator, so its point is the whole line and the
-        // piece, too short to cut, would never be bounded; the hull of positive weights is.
-        let c = self.curve.enclose_derivs_over::<2>(i);
+        // The edge's jets, met with its control hulls where the interval evaluator's are not
+        // finite (row PF1602, pt-7985d500): a rational span a few ulps long (a traced row's
+        // last, after a triple knot) has a weight box reaching zero there, so its point is
+        // the whole line and the piece, too short to cut, would never be bounded; the hull
+        // of positive weights is. A finite enclosure is kept as it is: the hulls on every
+        // piece were a quarter of a round's op (row PF2578, `report-peg-step-front-round-r2`).
+        let c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
+        let c = if curve_jet_finite(&c) {
+            c
+        } else {
+            self.curve.enclose_derivs_over::<2>(i)
+        };
         let natural = || {
             let natural = direct(self.surface, p.point, ivl3(c.point)).mag();
             if natural.is_nan() {
@@ -2533,6 +2540,12 @@ impl PcurveField<'_> {
             jets.min(natural())
         }
     }
+}
+
+/// Whether every coordinate of `c`'s point and derivatives is a finite interval.
+fn curve_jet_finite<const K: usize>(c: &CurveJet<K, Ivl>) -> bool {
+    let v = |x: Ivl, y: Ivl, z: Ivl| x.is_finite() && y.is_finite() && z.is_finite();
+    v(c.point.x, c.point.y, c.point.z) && c.d.iter().all(|d| v(d.x, d.y, d.z))
 }
 
 /// The largest distance `|S(p(t)) - C(t)|` over `over` between a pcurve's image on
