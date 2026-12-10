@@ -2454,6 +2454,51 @@ mod self_chart {
     }
 }
 
+/// SD242: the one-read jet the NURBS gap fields take ([`nurbs::jet2_centred`]) is the
+/// second-order jet with its `C''` centred ([`nurbs::second_about_middle`]), to the bit: on a
+/// polynomial and a rational curve, over pieces inside a span, across a knot and at a point.
+#[test]
+fn the_one_read_centred_jet_is_the_two_read_one_bit_for_bit() {
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.55, 1.0, 1.0, 1.0, 1.0];
+    let pts = vec![
+        [100.0, 0.0, 0.0],
+        [101.0, 2.0, 0.5],
+        [103.0, 2.5, -0.25],
+        [104.0, 1.0, 1.0],
+        [106.0, -1.0, 0.0],
+        [107.0, 0.5, 0.75],
+    ];
+    let weights = vec![1.0, 0.8, 1.3, 0.9, 1.1, 1.0];
+    let poly = NurbsCurve::new(
+        KnotVector::new(3, knots.clone()).unwrap(),
+        pts.clone(),
+        None,
+    );
+    let rat = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, Some(weights));
+    let bits = |v: Vec3<Ivl>| [v.x, v.y, v.z].map(|x| (x.lo.to_bits(), x.hi.to_bits()));
+    for c in [poly, rat] {
+        let c = Curve::Nurbs(Arc::new(c.unwrap()));
+        for (lo, hi) in [
+            (0.01, 0.02),
+            (0.3, 0.3001),
+            (0.41, 0.54),
+            (0.5, 0.6),
+            (0.25, 0.25),
+            (0.9, 1.0),
+        ] {
+            let i = Ivl::new(lo, hi);
+            let mut two = c.jet_over::<Ivl, 2>(i, Approach::Above);
+            two.d[1] = nurbs::second_about_middle(&c, i, two.d[1]);
+            let one = nurbs::jet2_centred(&c, i);
+            let p = |q: scx_num::vector3d::Point3<Ivl>| bits(Vec3::new(q.x, q.y, q.z));
+            assert_eq!(p(one.point), p(two.point), "point over [{lo}, {hi}]");
+            assert_eq!(bits(one.d[0]), bits(two.d[0]), "C' over [{lo}, {hi}]");
+            assert_eq!(bits(one.d[1]), bits(two.d[1]), "C'' over [{lo}, {hi}]");
+        }
+    }
+}
+
 /// Research 80 (`EC2d`): on a piece a tenth of a span of a many-knot cubic row far from the origin, the
 /// centred `C''` lies inside the basis form's, is much narrower, and still holds `C''`
 /// sampled across the piece.

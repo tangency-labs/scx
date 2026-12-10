@@ -524,17 +524,19 @@ impl<const D: usize> NurbsCurve<D> {
         let mut c = [[zero; D]; K];
         let Some(weights) = self.weights() else {
             // C^(k) = sum_i N^(k)[i] P[i].
-            for (&b, q) in n0.iter().zip(points) {
-                c0 = blend_about(c0, b, q, 1.0, o);
-            }
             // The derivatives' basis functions sum to zero, so at a point they are taken
             // about [`derivative_origin`]: each term is then of the points' spread over the
             // knot gaps, not of their distance from the origin over the gaps, whose
             // rounding would swamp a short span's derivative far from the origin.
             let od = o.or_else(|| derivative_origin(points));
-            for (ck, row) in c.iter_mut().zip(&nd) {
-                for (&b, q) in row.iter().zip(points) {
-                    *ck = blend_about(*ck, b, q, 1.0, od);
+            // Each point moved once, for every order (SD242): each sum is over the points in
+            // the same order as one order at a time, so the same bits.
+            for (i, q) in points.iter().enumerate() {
+                let qd = about(q, 1.0, od);
+                let q0 = if o.is_some() { qd } else { about(q, 1.0, o) };
+                c0 = blend_by(c0, *n0.get(i)?, q0);
+                for (ck, row) in c.iter_mut().zip(&nd) {
+                    *ck = blend_by(*ck, *row.get(i)?, qd);
                 }
             }
             return Some((moved(c0, o), c));
@@ -576,9 +578,10 @@ impl<const D: usize> NurbsCurve<D> {
                 }
                 *rest.first_mut()? = v / d0;
             }
-            c0 = blend_about(c0, r0, q, 1.0, o);
+            let q = about(q, 1.0, o);
+            c0 = blend_by(c0, r0, q);
             for (ck, &rk) in c.iter_mut().zip(&col) {
-                *ck = blend_about(*ck, rk, q, 1.0, o);
+                *ck = blend_by(*ck, rk, q);
             }
         }
         Some((moved(c0, o), c))
@@ -666,6 +669,27 @@ fn blend_about<T: Ranged, const D: usize>(
     };
     for ((x, &a), &b) in c.iter_mut().zip(q).zip(&o) {
         *x = *x + alpha * (T::lift(a) - T::lift(w) * T::lift(b));
+    }
+    c
+}
+
+/// The point `q` (weighted by `w` when it is a weighted point, else `w = 1`) moved by `-o`,
+/// `q - w o` taken in `T` (so enclosed), or `q` itself for no `o`: [`blend_about`]'s term
+/// before it is scaled, for [`blend_by`] where one point is blended into several sums.
+fn about<T: Ranged, const D: usize>(q: &[f64; D], w: f64, o: Option<[f64; D]>) -> [T; D] {
+    let mut r = q.map(T::lift);
+    if let Some(o) = o {
+        for (x, &b) in r.iter_mut().zip(&o) {
+            *x = *x - T::lift(w) * T::lift(b);
+        }
+    }
+    r
+}
+
+/// `c + alpha q` for `q` already moved ([`about`]): [`blend_about`]'s bits.
+fn blend_by<T: Ranged, const D: usize>(mut c: [T; D], alpha: T, q: [T; D]) -> [T; D] {
+    for (x, a) in c.iter_mut().zip(q) {
+        *x = *x + alpha * a;
     }
     c
 }
@@ -1345,5 +1369,60 @@ mod tests {
                 assert_eq!(f[k][0].to_bits(), want.to_f64().to_bits(), "{p} {k}");
             }
         }
+    }
+
+    /// SD242: a polynomial piece's jet over a scalar moves each control point once for every
+    /// order (`jet_span`); its sums are the ones taken one order at a time, each point moved
+    /// again per order, bit for bit: over intervals narrow and wide (moved about the piece's
+    /// first point) and at points (the point unmoved, the derivatives about
+    /// [`super::derivative_origin`]), up to the third derivative.
+    #[test]
+    fn a_pieces_jet_moves_each_point_once_with_the_same_bits() {
+        use super::{FULL, blend_about, derivative_origin, derivs_over, moved, origin};
+        fn per_order(c: &NurbsCurve<3>, u: Ivl, span: usize) -> Option<[[Ivl; 3]; 4]> {
+            let p = c.degree();
+            let zero = Ivl::from(0.0);
+            let mut n0 = [zero; FULL];
+            let mut nd = [[zero; FULL]; 3];
+            derivs_over(c.knot_vector().window(span)?, u, &mut n0, &mut nd)?;
+            let points = c.points().get(span - p..=span)?;
+            let o = origin(u, points);
+            let mut c0 = [zero; 3];
+            for (&b, q) in n0.iter().zip(points) {
+                c0 = blend_about(c0, b, q, 1.0, o);
+            }
+            let od = o.or_else(|| derivative_origin(points));
+            let mut d = [[zero; 3]; 3];
+            for (ck, row) in d.iter_mut().zip(&nd) {
+                for (&b, q) in row.iter().zip(points) {
+                    *ck = blend_about(*ck, b, q, 1.0, od);
+                }
+            }
+            Some([moved(c0, o), d[0], d[1], d[2]])
+        }
+        let ib = |v: [Ivl; 3]| v.map(|x| (x.lo.to_bits(), x.hi.to_bits()));
+        let mut rng = Rng::new(17);
+        let mut seen = 0;
+        for data in curves(7).into_iter().filter(|d| d.weights.is_none()) {
+            let c = ours(&data);
+            for (i, _) in intervals(&mut rng, &data) {
+                let (lo, hi) = c.knot_vector().ends();
+                if !(i.lo >= lo && i.hi <= hi) {
+                    continue;
+                }
+                let span = c.knot_vector().span_of(i.lo, Approach::Above);
+                let (Some(want), Some((point, d))) =
+                    (per_order(&c, i, span), c.jet_span::<Ivl, FULL, 3>(i, span))
+                else {
+                    continue;
+                };
+                assert_eq!(ib(point), ib(want[0]), "{c} point over {i:?}");
+                for (k, (got, w)) in d.iter().zip(&want[1..]).enumerate() {
+                    assert_eq!(ib(*got), ib(*w), "{c} order {} over {i:?}", k + 1);
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen > 20, "{seen} pieces compared");
     }
 }
