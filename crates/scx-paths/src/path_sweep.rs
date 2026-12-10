@@ -30,6 +30,17 @@
 //!   of curvature, a free-form span's read from its certified greatest curvature
 //!   (module `bend`, PF1091; `Refusal::TightArc`, as `scx_make::sweep` reads its arcs). The
 //!   pin skins such a bend and folds the walls (a departure, 04 12-06).
+//! - **An oblique plain profile** (PF2693): with the plain frame along a smooth open path, a
+//!   profile whose plane is not square to the path where it starts is carried rigidly from
+//!   where it lies, as the pin's curve sweep carries it (and `scx_make::sweep` along lines
+//!   and arcs, PF1046): the frame starts from its axes taken square to the start's tangent,
+//!   so every section is the profile moved by the same rotation-minimising motion. Its walls
+//!   fold unless they cross its carried plane one way; a point `w` off the path crosses at
+//!   `n . t0 + kappa w . (n x B)` per unit of path, so the bend rule above, read for the reach
+//!   over `|n . t0|`, proves they do (`Walk::lean`), refused as the exact sweep refuses
+//!   (`LawFault::Crossing`). A plane holding the start's tangent is `Refusal::Placement`. A
+//!   profile drawn square to a helix whose edge is held as spans a hair off it (a coil's seam,
+//!   2.9e-5 rad) so builds as drawn, not moved square.
 //! - **A closed path** (its end within the zone of its start; the pin's `ends_meet` and
 //!   `sweep_ends_coincide`) closes smoothly or on a corner (below). Its last section must
 //!   come back onto its first: the frame carried round a path that does not lie in a plane
@@ -121,7 +132,7 @@
 //! | `smlib_sweeps::sweep` along a free-form path: `Brep::sweep_placed` -> `sweep::joined`, `create_curve_sweep_with_placements`, `prepare_curve_sweep`, `create_sweep_scale` | the free-form route above, Sampled [`Owed::PathSkin`] |
 //! | the curve sweep's closed-path stitch (`curve_swept`'s `stitch_faces`, `sweep_ends_coincide`, `path_leaves_its_start`) | the closed route above |
 //! | a corner between free-form runs (`smooth_runs`, `cornered`; `create_sweep_scale` skins through it) | the mitred runs above (a departure), a closed path's closing corner too |
-//! | `prepare_curve_sweep` with `profile_at_path_start` (the profile kept where it lies, #1450) | the plane moved onto the path's start in itself, the region with it (`re_origin`); along lines and arcs with the plain frame, a start off the profile's plane or a plane not square to it is carried rigidly from where it lies (`scx_make::sweep`, PF1046), as the pin does; along a free-form path or by laws, `Refusal::Placement` (a departure) |
+//! | `prepare_curve_sweep` with `profile_at_path_start` (the profile kept where it lies, #1450) | the plane moved onto the path's start in itself, the region with it (`re_origin`); along lines and arcs with the plain frame, a start off the profile's plane or a plane not square to it is carried rigidly from where it lies (`scx_make::sweep`, PF1046), as the pin does; along a smooth open free-form path the plain frame carries a profile not square to it rigidly too (PF2693), its walls held to cross its plane one way (`Walk::lean`); by laws or rails, or along a closed or cornered free-form path, `Refusal::Placement` (a departure) |
 //! | `profile_motions` (the fork's `pOptPlacements`) | [`PathSwept::placed`] |
 //! | `sweep_end_curves` (cap curves as the side faces' iso curves at the ends) | the open path's caps are the end sections themselves: `loft`'s, or `scx_make::sheet` of the end section stitched on |
 //! | `surfaces.rs sweep_sheet_point_path_with` (an open chain; `imp::cornered` sewing the free-form runs) | [`sweep_point_path_open`]: `scx_make::sweep_open` along lines and arcs by the plain frame, else one `loft_sheet` per run stitched at the mitres (the app leaves its runs unsewn, docs/12 `sheet-arc-corner-sewn-over`) |
@@ -145,6 +156,7 @@ use scx_make::{
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
+use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -282,14 +294,16 @@ pub struct PathSwept {
 /// origin is the path's start, or the path's start lies on it (the region is then moved in
 /// its plane so that it is, every point of the profile where it was: the pin's
 /// `profile_at_path_start`); for a perpendicular or direction orientation its z axis is the
-/// start's tangent. [`PathSwept::placed`] reports where the profile went.
+/// start's tangent, but the plain frame carries a profile at any angle to a smooth open path
+/// rigidly (PF2693, module docs). [`PathSwept::placed`] reports where the profile went.
 ///
 /// # Errors
 ///
 /// [`PathSweepCause::Path`] for a path that does not convert, [`PathSweepCause::Segments`]
 /// for none or more than [`MAX_PATH_SEGMENTS`]; along lines and arcs by shape laws,
 /// `scx_make::sweep`'s refusals as [`PathSweepCause::Make`]; along a free-form path or by
-/// rails, `Refusal::MitresMeet`, `Refusal::Placement` and the laws' or the rails' refusals
+/// rails, `Refusal::MitresMeet`, `Refusal::Placement`, `LawFault::Crossing` for an oblique
+/// plain profile whose walls would fold, and the laws' or the rails' refusals
 /// (`scx_make::placement_at`, `scx_make::RailGuide`, `scx_make::Rails::cut_at`),
 /// [`PathSweepCause::Segment`], the loft's refusals, and
 /// [`PathSweepCause::Boolean`] for a hole; along a closed or cornered one or by rails,
@@ -618,9 +632,39 @@ fn swept(
         PathFrame::Shaped(shape) => shape.end_scale.max(1.0),
         PathFrame::Railed { .. } => 1.0,
     };
+    let walk = Walk::new(&segs, res, reach * most)?;
+    let lean = walk.lean(plane, start, frame)?;
     // a profile square to the path must not reach a bend's centre of curvature (PF1091),
-    // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`)
+    // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`); an
+    // oblique one's walls must cross its plane one way, the same rule for its reach read
+    // through its lean ([`Walk::lean`]), refused as the exact sweep refuses an oblique
+    // profile that folds (`LawFault::Crossing`, at the piece's start), under
+    // `SweepFold::Allow` too (the fold route cuts square sections)
     let folds = match frame {
+        PathFrame::Shaped(_) if lean > 1.0 => {
+            let crossing = |piece: usize| -> PathSweepCause {
+                let before = walk.lengths.iter().take(piece).fold(0.0, |a, l| a + l);
+                let stop = Stop::At(before / walk.total);
+                MakeError::Refused(Refusal::Law(scx_make::LawFault::Crossing { stop })).into()
+            };
+            if let Some(piece) = crate::bend::tight_at_a_start(&segs, reach * lean, zone) {
+                return Err(crossing(piece));
+            }
+            crate::bend::clear_of_bends(
+                &segs,
+                reach * lean,
+                zone,
+                SweepFold::Refuse,
+                budget,
+                cx.stop,
+            )
+            .map_err(|e| match e {
+                PathSweepCause::Make(MakeError::Refused(Refusal::TightArc { piece, .. })) => {
+                    crossing(piece)
+                }
+                e => e,
+            })?
+        }
         PathFrame::Shaped(shape)
             if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
         {
@@ -628,7 +672,6 @@ fn swept(
         }
         _ => Vec::new(),
     };
-    let walk = Walk::new(&segs, res, reach * most)?;
     // a chain by a controlled frame runs along one smooth run only, as SolidCraft's
     // `sweep_sheet_with` refuses it (KC-18 item 4); a region's skins through corners (PF1275)
     // (a closed path's closing join is no corner to SolidCraft's `smooth_runs`)
@@ -1015,6 +1058,41 @@ impl<'a> Walk<'a> {
         })
     }
 
+    /// How far a plain profile drawn oblique to the path at its start leans (PF2693): `1 /
+    /// |n . t0|`, `n` its plane's normal and `t0` the start's unit tangent; `1` for a profile
+    /// square to the path (within [`G1_TANGENTS`]), for laws or rails, and along a closed path
+    /// or one with a corner (which take only a square profile, [`Walk::stations`]).
+    ///
+    /// The profile is carried rigidly by the rotation-minimising frame, which turns at `kappa
+    /// B` per unit of path (`B` the binormal): its point `w` off the path crosses its carried
+    /// plane at `n . t + kappa w . (n x B)`, where `n . t` stays `n . t0` and the second term
+    /// is at most `kappa |w|`. So the walls cross the plane one way, and do not fold, wherever
+    /// `kappa` times the reach stays under `|n . t0|`: the bend rule (module `bend`) for the
+    /// reach divided by `|n . t0|`. For a square profile that is the bend rule itself.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Placement`] for a plane that holds the start's tangent (`|n . t0|` not
+    /// past its rounding, `gamma(8)`): the profile lies along the path and sweeps nothing.
+    fn lean(
+        &self,
+        plane: &Frame,
+        (p0, t0): (Point3, UnitVec3),
+        frame: &PathFrame,
+    ) -> Result<f64, PathSweepCause> {
+        let tilt = (plane.z().as_vec() - t0.as_vec()).length();
+        let plain = matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN);
+        if !plain || tilt <= G1_TANGENTS || self.closed || !self.corners.is_empty() {
+            return Ok(1.0);
+        }
+        let across = plane.z().dot(*t0).abs();
+        if across.is_nan() || across <= gamma(8) {
+            let offset = plane.origin().distance(p0);
+            return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());
+        }
+        Ok(1.0 / across)
+    }
+
     /// The corner at join `join` (segment `join` to `join + 1`; a closed path's closing join
     /// is the last segment to the first), as `corner_turn` reads it.
     fn corner(&self, join: usize) -> Result<scx_make::Corner, PathSweepCause> {
@@ -1146,7 +1224,16 @@ impl<'a> Walk<'a> {
                 ..
             })
         );
-        if !(offset <= zone && (!square || tilt <= G1_TANGENTS)) {
+        // A plain profile not square to the path is carried rigidly from where it lies along
+        // a smooth open path (PF2693), as the pin's curve sweep carries it and as
+        // `scx_make::sweep` does along lines and arcs (PF1046); [`Walk::lean`] proved the walls
+        // cross its plane one way. Laws, rails, corners and closed paths still need it
+        // square.
+        let oblique = tilt > G1_TANGENTS
+            && matches!(laws, Laws::Shaped(shape) if **shape == Shape::PLAIN)
+            && !self.closed
+            && self.corners.is_empty();
+        if !(offset <= zone && (!square || oblique || tilt <= G1_TANGENTS)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());
         }
         let (twist, rail_points) = match laws {
@@ -1176,7 +1263,18 @@ impl<'a> Walk<'a> {
         // The frame chain: the reference axis r carried by double reflection, turned at a
         // corner by the corner's rotation (the arriving and the leaving station both kept),
         // and round a closed path its closing turn spread over the path (module docs).
-        let mut r = plane.x().as_vec();
+        // the reference axis at the start, square to the tangent: the plane's own x axis, or
+        // for an oblique profile its x (else y) axis taken square to the tangent
+        let r0 = if oblique {
+            let square_to = |v: Vec3| (v - t0v * v.dot(t0v)).normalized();
+            square_to(plane.x().as_vec())
+                .or_else(|| square_to(plane.y().as_vec()))
+                .ok_or(PathSweepCause::Station)?
+                .as_vec()
+        } else {
+            plane.x().as_vec()
+        };
+        let mut r = r0;
         let (mut x, mut t) = (p0, t0v);
         let mut prev = 0.0;
         let mut chain = Vec::with_capacity(at.len() + self.corners.len());
@@ -1259,8 +1357,7 @@ impl<'a> Walk<'a> {
             Ok::<_, PathSweepCause>(Station {
                 at: c.at,
                 tangent,
-                turn: frame_rotation((t0, plane.x().as_vec()), (tangent, normal))
-                    .ok_or(PathSweepCause::Station)?,
+                turn: frame_rotation((t0, r0), (tangent, normal)).ok_or(PathSweepCause::Station)?,
             })
         };
         // Rails: the section each run starts from, the run before's arriving section turned

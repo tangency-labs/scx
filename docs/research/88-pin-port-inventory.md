@@ -79425,3 +79425,65 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
   the case rebuilt in scx terms; fails on main with `StepControl`). No tests removed.
 - sampled: none. retries: none. slow-downs: none (+0.001% on the bands suite).
   solidcore bugs: none. pin-shape: none.
+
+## PF2693 as built (12-06, area-coil-sweep-1): an oblique plain profile is carried along a free-form path
+
+- **Case.** SolidCraft sweeps a circle (r 0.5) along the seam of a coil (a circle of radius 2
+  about (20, 0, 0) on XZ, screwed about Z, pitch 8). The seam is the screw's path row through
+  (22, 0, 0), a helix of radius 22 held as Bezier spans. The profile is drawn square to the
+  helix, (0, 2 pi R, p) normalised. The spans' start tangent is 2.89e-5 rad off that, so main
+  refused `Placement { tilt: 2.89e-5 }`: along a free-form path a profile had to be square to
+  the start within `G1_TANGENTS` (1e-8). The profile drawn on XZ (leaning by atan(p / 2 pi R))
+  was refused the same way.
+- **Decision.** No angular tolerance. Moving a 0.5 profile square would shift it by 1.45e-5,
+  more than the zone, so a tolerance would not have been honest either. The pin's curve sweep
+  (`prepare_curve_sweep` with `profile_at_path_start`) carries the profile rigidly from where it
+  lies, at any angle. `scx_make::sweep` already does this along lines and arcs (PF1046). The skin
+  route now does the same for the plain frame along a smooth open free-form path. The frame
+  starts from the plane's x axis taken square to the start tangent (y if x lies along the
+  tangent), so every section is the drawn profile moved by the same rotation-minimising motion.
+  Laws, rails, cornered paths and closed paths still refuse `Placement`, as on lines and arcs.
+- **No fold (`Walk::lean`).** Carried rigidly, a profile point `w` crosses its carried plane at
+  `n . t0 + kappa w . (n x B)` per unit of path. So the walls cross one way wherever
+  `kappa reach < |n . t0|`. That is the PF1091 bend rule for `reach / |n . t0|`. For a square
+  profile it is the bend rule itself. A failure is refused as the exact sweep refuses an oblique
+  fold, `LawFault::Crossing` at the piece's start fraction. A plane holding the start tangent
+  (`|n . t0|` not past `gamma(8)`) stays `Placement`. Before the certified search,
+  `bend::tight_at_a_start` reads each span's curvature at its start. Where that already passes
+  the limit, the bend is tight, and the search is skipped. Without this the search spends its
+  gap (a quarter of the zone as a radius) at a limit near zero, and the coil's radial plane took
+  3.49G to refuse.
+- **Closed forms.** A region carried rigidly with its centroid on the path sweeps area x path
+  length x `|n . t0|`. Square to the spans this is the pipe, pi r^2 L. Leaning, it is
+  pi r^2 n 2 pi R against the helix, within the spans' tangent error. For one turn of the seam,
+  scx gives:
+  - square: 108.7478, the carried form to 1e-8 and pi r^2 L to 2e-6;
+  - leaning: 108.565828, the carried form to 1.5e-8 (the skin) and pi r^2 2 pi R to 2e-6.
+
+  The pin gives 108.747283 square (4.6e-6 low) and 108.570931 leaning (4.8e-5 high).
+- **Costs** (instructions:u, best of 3, release on both sides, one host, op only, one turn):
+
+  | case | pin | main | branch |
+  |---|---|---|---|
+  | square to the helix | 10.91G | refused at 33.30G | 34.73G (3.18x pin) |
+  | leaning (XZ) | 10.64G | refused at 32.28G | 35.82G (3.37x pin) |
+  | radial plane (lies along) | n/a | refused at 32.26G | refused at 0.014G |
+  | square to the spans (unchanged route) | n/a | 34.77G | 34.73G |
+
+  The oblique carry adds nothing measurable over the square route. Both are over 1.5x the pin
+  because the PF1091 certified bend search dominates: main refuses at about 33G before any
+  station, and the skin itself is about 2.5G. That search is beyond the pin and predates this
+  row. SD row requested.
+- **Tests.** In `scx-paths` `tests/path_sweep.rs`, both new:
+  - `an_oblique_profile_is_carried_along_a_coil_seam`: square, leaning and facing back, against
+    the carried and the helix closed forms;
+  - `an_oblique_profile_that_would_fold_is_refused`: the radial plane is `Crossing`, a plane
+    along a straight span is `Placement`, and a twist law is still `Placement`.
+
+  No pin tests: the row comes from a SolidCraft test. No tests removed. `t_rig`
+  `SCX_RIG_ONLY=sweep`: 234 lines, all as blessed.
+- sampled: none new (the skin stays `Sampled` `Owed::PathSkin`). retries: none. slow-downs:
+  refused cases that now build, at 3.2-3.4x the pin (the bend search above). solidcore bugs:
+  none. pin-shape: none.
+- **Open.** The coil seam's spans start 2.89e-5 rad off the helix tangent, while their points
+  lie within the resolution. The screw's path rows carry no tangent bound. Not filed.

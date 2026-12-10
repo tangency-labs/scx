@@ -124,6 +124,33 @@ pub(crate) fn clear_of_bends(
     Ok(folds)
 }
 
+/// The first piece of `segs` whose curvature met at its start is already at or past the limit
+/// for `reach` (the limit [`clear_of_bends`] holds every piece to): a tight bend found without
+/// the certified search. Read first for an oblique profile (PF2693), whose reach through its
+/// lean may be so large that the search would spend its gap, a quarter of the zone as a
+/// radius at a limit near zero, proving what one point shows.
+pub(crate) fn tight_at_a_start(segs: &[PathSeg], reach: f64, zone: f64) -> Option<usize> {
+    let limit = 1.0 / (reach + zone);
+    segs.iter().position(|seg| match *seg {
+        PathSeg::Line { .. } => false,
+        PathSeg::Arc {
+            a, centre, axis, ..
+        } => {
+            let d = a - centre;
+            axis.normalized()
+                .map(|k| (d - k.as_vec() * k.as_vec().dot(d)).length())
+                .is_some_and(|radius| radius - reach <= zone)
+        }
+        PathSeg::Bezier(b) => curve_of(&b).is_some_and(|curve| {
+            let [d1, d2] = curve.jet::<2>(0.0, Approach::Above).d;
+            {
+                let speed = d1.length();
+                d1.cross(d2).length() >= limit * speed * speed * speed
+            }
+        }),
+    })
+}
+
 /// The span as a curve on `[0, 1]`: one Bezier piece of its degree, rational with its weights.
 fn curve_of(b: &SpaceBezier) -> Option<Curve> {
     let n = b.degree();
