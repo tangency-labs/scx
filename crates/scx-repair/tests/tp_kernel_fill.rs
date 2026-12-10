@@ -18,6 +18,10 @@
 //!
 //! (The pin integrates its own fill's height as the check; a fill is not unique, so only these
 //! bounds are truth.)
+//!
+//! The same rim picked on the cut solid itself, its edges between two faces each, is patched
+//! alone as the pin's `patch_edges` patches any loop (row PF2701): a one-face sheet on the
+//! rim, its area the cylinder's inside the rim.
 #![allow(
     missing_docs,
     clippy::pedantic,
@@ -39,7 +43,9 @@ use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_repair::{Fill, OnItemFailure, patch_holes};
+use scx_repair::{
+    Continuity, Fill, OnItemFailure, PatchCause, RepairCause, RepairError, patch_holes, patch_loop,
+};
 use scx_stitch::{Want, open_edges, stitch};
 use scx_surface::Surface;
 use scx_testkit::bodies::made::{self, Region, Segment, Span, extrude};
@@ -240,6 +246,80 @@ fn check_fill(name: &str, corners: &[[f64; 2]]) {
     );
 }
 
+/// Row PF2701, SolidCraft's `patch_dialog_fills_a_loop_of_edges_that_is_not_planar` (the
+/// pin's `patch_edges` on any loop): the rim of the closed cut square, its four edges each
+/// between the cylinder's face and a wall, picked on the solid itself. The pin fills it as a
+/// new one-face sheet on the loop; here the same: the Coons patch alone, its four edges the
+/// rim's (each open), no solid, clean, the same bytes again; its area is the cylinder's
+/// inside the rim, `28 x 40 x 2 asin(14 / 40)`, to the Coons patch's dip (SolidCraft holds
+/// it to 1e-2; held here to 1e-4). The solid is read, not changed. At G1 the rim is refused
+/// by name: its edges have two faces beside them.
+#[test]
+fn a_solids_rim_is_patched_alone() {
+    let d = doc();
+    let square = [[-14.0, -14.0], [14.0, -14.0], [14.0, 14.0], [-14.0, 14.0]];
+    let (solid, _) = cup(&square, &d);
+    let wall = solid
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let mut rim: Vec<EdgeId> = wall
+        .record()
+        .loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .map(|u| u.edge)
+        .collect();
+    rim.sort_unstable();
+    assert_eq!(rim.len(), 4);
+    let run = |g| with_cx(&d, |cx| patch_loop(&solid, &rim, g, &[], 0.0, cx));
+    let p = run(Continuity::G0).unwrap();
+    let again = run(Continuity::G0).unwrap();
+    assert_eq!(
+        format!("{:?}", p.done.body),
+        format!("{:?}", again.done.body)
+    );
+    let s = &p.done.body;
+    assert_eq!(p.holes.len(), 1);
+    let h = &p.holes[0];
+    assert_eq!((h.fill, h.faces.len()), (Fill::Coons, 1));
+    assert!(h.joins.is_empty());
+    assert_eq!((s.faces().count(), s.edges().count()), (1, 4));
+    let mut open = open_edges(s);
+    open.sort_unstable();
+    assert_eq!(open, rim, "the rim's edges, each open");
+    assert_eq!(s.regions().filter(|r| r.is_solid()).count(), 0);
+    let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
+    assert!(findings.is_clean(), "{:?}", findings.list);
+    let area = scx_mass::area(
+        s,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let want = 28.0 * 40.0 * 2.0 * (14.0f64 / 40.0).asin();
+    assert!((area - want).abs() < want * 1e-4, "{area} vs {want}");
+    assert_eq!(
+        run(Continuity::G1).unwrap_err(),
+        RepairError::Cause(RepairCause::Patch(PatchCause::NotOpen { edge: rim[0] }))
+    );
+    // Crowned at G0: the matched fill crowned, alone too.
+    let p = with_cx(&d, |cx| {
+        patch_loop(&solid, &rim, Continuity::G0, &[], 0.5, cx)
+    })
+    .unwrap();
+    let h = &p.holes[0];
+    assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1));
+    let mut open = open_edges(&p.done.body);
+    open.sort_unstable();
+    assert_eq!(open, rim);
+    let findings = with_cx(&d, |cx| scx_check::check(&p.done.body, cx, Scope::Import)).unwrap();
+    assert!(findings.is_clean(), "{:?}", findings.list);
+}
+
 #[test]
 fn regular_rims_of_three_to_eight_sides_fill_and_close_the_cup() {
     for n in 3..=8 {
@@ -373,7 +453,7 @@ fn a_crowned_cup_fills_its_middle_and_keeps_its_rim() {
     let rim = open_edges(&open);
     let fill = |crown: f64| {
         let p = with_cx(&d, |cx| {
-            scx_repair::patch_loop(&open, &rim, scx_repair::Continuity::G0, &[], crown, cx)
+            patch_loop(&open, &rim, Continuity::G0, &[], crown, cx)
         })
         .unwrap_or_else(|e| panic!("crown {crown}: {e:?}"));
         let s = p.done.body.clone();

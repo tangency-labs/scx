@@ -12,9 +12,18 @@
 mod common;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape};
+use std::sync::Arc;
+
+use scx_brep::iso_face::{box_loops, iso_sheet};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
+use scx_num::budget::Budget;
 use scx_num::budget::Stop;
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_stitch::{Stitched, Want, stitch};
+use scx_surface::Surface;
 
 /// The sheets `<name>_00.txt` and on, `n` of them, read from `scx_record` text.
 fn sheets(name: &str, n: usize) -> Vec<Brep> {
@@ -70,6 +79,87 @@ fn sculpted_subdivision_sheets_sew_every_shared_edge() {
     joined_tight(&out);
     // Before PF1773 each joined pair's gap was searched to 1e-9: 10 s for these 8 edges.
     assert!(out.done.report.work < 100_000, "{}", out.done.report.work);
+}
+
+/// Where each of `face`'s uses starts and ends in uv, in the loop's order: a pcurve's ends in
+/// the use's sense, a point twice.
+fn uv_ends(face: scx_brep::Face<'_>) -> Vec<Vec<(bool, [Point2; 2])>> {
+    let ends = |u: scx_brep::Use<'_>| match u.geom() {
+        UseGeom::Point(p) => [*p, *p],
+        UseGeom::Pcurve { curve, interval } => {
+            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+            match u.sense() {
+                Sense::Forward => [a, b],
+                Sense::Reversed => [b, a],
+            }
+        }
+    };
+    let collapsed = |u: scx_brep::Use<'_>| matches!(u.edge().shape(), EdgeShape::Collapsed);
+    face.loops()
+        .map(|l| l.uses().map(|u| (collapsed(u), ends(u))).collect())
+        .collect()
+}
+
+/// A Duffy triangle on the side `B C` of the point `apex`: a net quadratic across (`u`) and
+/// linear along (`v`), its side `u = 0` collapsed to `apex`, bulged by `lift` between; as a
+/// sheet, the pole a collapsed edge used along that side (SolidCraft's `pole_triangle`, a
+/// singular subdivision corner recharted).
+fn duffy(apex: [f64; 3], lift: f64, flip: bool) -> Brep {
+    let (mut b, mut c) = ([0.0, 0.0, 0.0], [0.0, 2.0, 0.0]);
+    if flip {
+        (b, c) = (c, b);
+    }
+    let mid = |p: [f64; 3]| [0.5 * apex[0], p[1], lift];
+    let points = vec![apex, apex, mid(b), mid(c), b, c];
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let on = Surface::Nurbs(Arc::new(n.clone()));
+    let loops = box_loops(&n.domain()).unwrap();
+    iso_sheet(
+        &on,
+        &n,
+        loops,
+        true,
+        &mut Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+    .0
+}
+
+/// The sewn sheets keep each pole's line (PF2699): two Duffy triangles on one side, sewn
+/// there, each with its pole a collapsed edge used along the net's collapsed side, from
+/// where its loop meets the pole to where it leaves, so each loop closes in uv. The stitch
+/// wrote a pole again as a point, as it writes a periodic net's only where it can choose the
+/// turn; with no period the loop then jumped along the pole, and the display mesh took the
+/// jump for a side of the face with both ends at the pole's vertex: one of its triangles had
+/// the vertex twice, and its chord was another's too (SolidCraft's extruded Form,
+/// `live_extrusion_feedback_*`).
+#[test]
+fn sewn_poles_keep_their_lines() {
+    let sheets = [
+        duffy([-1.0, 1.0, 0.0], 0.3, false),
+        duffy([1.0, 1.0, 0.0], 0.3, true),
+    ];
+    let out = run(&sheets, Want::Sheets);
+    assert_eq!(out.report.joined.len(), 1);
+    let mut poles = 0;
+    for face in out.done.body.faces() {
+        for lp in uv_ends(face) {
+            for (k, &(collapsed, [start, end])) in lp.iter().enumerate() {
+                let (_, [next, _]) = lp[(k + 1) % lp.len()];
+                assert!(end.distance(next) <= 1e-12, "{end:?} {next:?}");
+                if collapsed {
+                    poles += 1;
+                    assert_eq!(start.x, 0.0);
+                    assert_eq!(end.x, 0.0);
+                    assert_eq!((start.y - end.y).abs(), 1.0);
+                }
+            }
+        }
+    }
+    assert_eq!(poles, 2);
 }
 
 /// The 16 sheets of a subdivision face thickened by 2 (sharp) close into one solid: 16

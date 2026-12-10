@@ -52,6 +52,8 @@
 use core::fmt;
 
 use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -80,7 +82,7 @@ mod through;
 pub use across::crossings;
 pub use lift::LiftGone;
 pub use split::{SeamSplit, SplitJoin, join_across_seam, seam_split};
-pub use through::turn_seam_through;
+pub use through::{turn_seam_through, turn_seam_through_fitting};
 
 /// How many times a piece of a curve is halved before its hull is taken as the whole turn.
 pub const SPLIT_DEPTH: u32 = 12;
@@ -1564,6 +1566,25 @@ fn write_all(
     edges: &[(EdgeId, EdgeShape)],
     vertices: &[(VertexId, Point3)],
 ) -> Result<(), SeamError> {
+    write_all_fitting(draft, doc, surface, neighbours, edges, vertices, None)
+}
+
+/// [`write_all`], a face whose exact writer asks for a fit ([`PcurveWriteError::NeedsFit`])
+/// written by the fitting writer instead ([`Draft::write_pcurves_fitting`]) where `fit` gives
+/// its budget: every fitted use proved with no raise (its gap certified within D10's sum,
+/// its edge's reach, the zone and its certified off-surface gap), else the
+/// exact writer's refusal stands. A face carrying a fitted pcurve (an intersection curve
+/// the Boolean fitted) turns so; its fitted uses are the same curves on the same surface,
+/// turned.
+fn write_all_fitting(
+    draft: &mut Draft,
+    doc: Document,
+    surface: (FaceId, Surface),
+    neighbours: &[FaceId],
+    edges: &[(EdgeId, EdgeShape)],
+    vertices: &[(VertexId, Point3)],
+    mut fit: Option<(&mut Budget, &Stop)>,
+) -> Result<(), SeamError> {
     let mut saved = Saved {
         faces: Vec::new(),
         edges: Vec::new(),
@@ -1591,10 +1612,21 @@ fn write_all(
     let (face, s) = surface;
     draft.edit_face(face, |r| r.surface = s);
     for &f in core::iter::once(&face).chain(neighbours) {
-        if let Err(cause) = draft.write_pcurves(f, &doc) {
-            saved.restore(draft);
-            return Err(SeamError::Pcurves { face: f, cause });
-        }
+        let cause = match (draft.write_pcurves(f, &doc), fit.as_mut()) {
+            (Ok(()), _) => continue,
+            (Err(cause @ PcurveWriteError::NeedsFit { .. }), Some((budget, stop))) => {
+                match draft.write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop) {
+                    Ok(fitted) if fitted.iter().all(|u| u.proved && u.raise.is_none()) => {
+                        continue;
+                    }
+                    Ok(_) => cause,
+                    Err(other) => other,
+                }
+            }
+            (Err(cause), _) => cause,
+        };
+        saved.restore(draft);
+        return Err(SeamError::Pcurves { face: f, cause });
     }
     Ok(())
 }

@@ -67,7 +67,7 @@ use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Cone, Cylinder, Plane, Surface};
+use scx_surface::{Cone, Cylinder, Plane, Surface, WholeBox};
 
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy,
@@ -76,7 +76,7 @@ use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::stations::{Far, sampled_record, station_meet};
-use crate::surface::{clamped, offset_over};
+use crate::surface::{clamped, fold_on, offset_over};
 use crate::sweep;
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the lowest
@@ -193,7 +193,9 @@ enum Moved {
 ///   the sheet;
 /// - [`OffsetError::Faces`] for a face whose offset collapses (a cylinder, sphere or tube
 ///   thickened past its radius, a cone past its apex), unless the sheet is one of
-///   revolution whose thickened meridian is one region off the axis (built from that);
+///   revolution whose thickened meridian is one region off the axis (built from that), and
+///   for a NURBS face whose offset is proved to fold on the face ([`Part::Fold`](crate::Part::Fold),
+///   the pin's fold test, row `PF2686`);
 /// - [`OffsetError::Unsupported`]: [`SheetWhy`] for a sheet not built, [`Join::Round`],
 ///   [`OffsetUnsupported::TopologyChanges`] where the thickened faces cross, an edge of the
 ///   offset turns back, or a spline sheet is not proved clear of itself (it folds, it meets
@@ -653,6 +655,47 @@ impl Read {
         Ok(read)
     }
 
+    /// No NURBS face of `group` folds moved to either height of `[lo, hi]` along its up side
+    /// ([`fold_on`] over the face's box, as each layer's offset reads it). A face with no box
+    /// is left to the sweep's refusal.
+    fn folds(
+        &self,
+        body: &Brep,
+        group: &[FaceId],
+        [lo, hi]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), OffsetError> {
+        for &f in group {
+            let face = body.face(f).ok_or_else(defect)?;
+            if !matches!(face.surface(), Surface::Nurbs(_)) {
+                continue;
+            }
+            let Some(over) = face
+                .uv_box()
+                .and_then(|b| clamped(b, &face.surface().domain()))
+            else {
+                continue;
+            };
+            let sigma = sigma_of(&self.sigma, f)?;
+            for h in [lo, hi] {
+                if h == 0.0 {
+                    continue;
+                }
+                fold_on(
+                    face.surface(),
+                    Length::from_mm(h * sigma),
+                    over,
+                    &WholeBox,
+                    budget,
+                    stop,
+                )
+                .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face: f, cause }))?;
+            }
+        }
+        Ok(())
+    }
+
     /// The faces of `group`, on one spline surface, do not meet themselves swept along their
     /// up side over `span` (`crate::sweep`). Faces on other surfaces are checked against them
     /// on the built solid (`gate`).
@@ -731,6 +774,13 @@ impl Read {
         if sweep::one_to_one(net, closed, heights, budget, stop)? {
             return Ok(owed);
         }
+        // The pin runs its fold test on each face's offset before anything is built
+        // (`refuse_singular_or_folding_offset`, WR-718). Here the sweep comes first and the
+        // fold test runs only to name its refusal: a group thickened past a radius of
+        // curvature on a face is refused as that fold (row `PF2686`). A sweep that passes
+        // leaves the fold to each layer's own offset, the same test over the same box, so
+        // which refusal is made does not depend on the order.
+        self.folds(body, group, [lo, hi], budget, stop)?;
         Err(OffsetError::Unsupported(
             OffsetUnsupported::TopologyChanges {
                 faces: group.to_vec(),

@@ -10,8 +10,10 @@
 //! pin samples 33 points along each edge. The picks are validated as the pin's: one to 10,000 of them, every one
 //! finite; a crown in `[MIN_CROWN, MAX_CROWN]`; at most 10,000 continuity picks and
 //! [`MAX_FILL_POINTS`] points, all finite; each continuity pick on an edge of the loop. The
-//! edges then go to [`scx_repair::patch_loop`], which refuses edges that are not one open
-//! loop by name and patches the hole with the faces round it ([`scx_repair`]'s module notes):
+//! edges then go to [`scx_repair::patch_loop`], which refuses edges that are not one loop
+//! by name, patches a loop of edges not all open (a solid's rim) alone, a new sheet at G0
+//! as the pin's `patch_edges` does (row PF2701), and patches a hole with the faces round it
+//! ([`scx_repair`]'s module notes):
 //! a plane, a Coons or n-sided patch, with G1 asked the n-sided patch made tangent to the
 //! planes and cylinders round it, and with G2 the pin's curvature-matching fill (or a typed
 //! refusal where no grid meets its tolerances). Points to pass through, at G0, G1 or G2, go

@@ -44,7 +44,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
@@ -940,6 +941,42 @@ impl Draft {
         }
         *self = backup;
         Err(Refusal::Left(Why::Uses))
+    }
+
+    /// [`Draft::join_edges_at_anew`], a face whose exact writer asks for a fit
+    /// ([`PcurveWriteError::NeedsFit`]: a fitted intersection curve of a Boolean's draft)
+    /// written by the fitting writer on `budget` instead
+    /// ([`Draft::write_pcurves_fitting`]), every fitted use proved with no raise: its gap
+    /// certified within D10's sum, its edge's reach, the zone and its certified off-surface
+    /// gap, not within the reach alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::join_edges_at_anew`]; [`Why::Uses`] also where a fit is not proved or is
+    /// raised (past D10's sum). The draft is unchanged.
+    pub fn join_edges_at_fitting(
+        &mut self,
+        vertex: VertexId,
+        doc: &Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<EdgeJoin, Refusal> {
+        let backup = self.clone();
+        let (join, faces) = self.join_edges_at_rewriting(vertex)?;
+        for f in faces {
+            let ok = match self.write_pcurves(f, doc) {
+                Ok(()) => true,
+                Err(PcurveWriteError::NeedsFit { .. }) => self
+                    .write_pcurves_fitting(f, doc, Proofs::Prove, budget, stop)
+                    .is_ok_and(|fitted| fitted.iter().all(|u| u.proved && u.raise.is_none())),
+                Err(_) => false,
+            };
+            if !ok {
+                *self = backup;
+                return Err(Refusal::Left(Why::Uses));
+            }
+        }
+        Ok(join)
     }
 
     /// Joins the two edges at `vertex` where their curves are different: the pin's

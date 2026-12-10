@@ -20,11 +20,13 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
 use scx_curve::Curve2;
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::Length;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_stitch::{Want, stitch};
 use scx_surface::Surface;
+use scx_tess::{TessSpec, display_plan};
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
@@ -169,4 +171,34 @@ fn a_row_at_another_parameter_stitches_on_a_fitted_pcurve_within_its_bound() {
         "one face keeps its iso line, the other is fitted"
     );
     clean(&body);
+}
+
+/// A Duffy triangle with its pole at `apex` over the side `b c`: quadratic across (`u`),
+/// linear along (`v`), its side `u = 0` collapsed to `apex` and bulged by 0.3 between.
+fn duffy(apex: [f64; 3], b: [f64; 3], c: [f64; 3]) -> NurbsSurface<3> {
+    let mid = |p: [f64; 3]| [0.5 * (apex[0] + p[0]), p[1], 0.3];
+    let pts = vec![apex, apex, mid(b), mid(c), b, c];
+    NurbsSurface::new(bezier(2), bezier(1), Net::new(3, 2, pts).unwrap(), None).unwrap()
+}
+
+/// Two Duffy triangles sewn on their far sides, run opposite ways (the pole triangles a
+/// singular subdivision corner is recharted into, PF2699), mesh for display. The stitch
+/// wrote each pole's use again as a point: with no period along the pole there is no turn
+/// to choose, and the loop jumped from where it meets the pole to where it leaves. The
+/// mesher took the jump for a side of the face with both ends at the pole's vertex, so a
+/// triangle had that vertex twice, and the plan refused the face (a chord of its triangles
+/// is another face's too). Now each pole is used along the net's collapsed side and the
+/// loop closes in uv.
+#[test]
+fn sewn_pole_triangles_mesh() {
+    let (b, c) = ([0.0, 0.0, 0.0], [0.0, 2.0, 0.0]);
+    let left = sheet(duffy([-1.0, 1.0, 0.0], b, c));
+    let right = sheet(duffy([1.0, 1.0, 0.0], c, b));
+    let out = with_cx(|cx| stitch(&[&left, &right], Want::Sheets, cx).unwrap());
+    let body = &out.done.body;
+    clean(body);
+    assert_eq!(shared(body).1.len(), 2);
+    let spec = TessSpec::new(Length::from_mm(0.01), body.resolution()).unwrap();
+    let (_, stats) = display_plan(body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
 }

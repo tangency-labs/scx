@@ -719,12 +719,23 @@ impl Cell {
 
     /// The cell as [`Self::of`], its upper line marked [`Self::last`] where it is `end`, the
     /// face's extent's end.
-    fn within(lines: &[f64], u: f64, end: f64) -> Self {
+    ///
+    /// The face's extent `(start, end)` may pass its first or last line by a rounding of `u`
+    /// alone: a trim that starts on the line and is stored a rounding below it. A window in
+    /// that sliver is in the face's first (last) cell, and its samples are read on the line
+    /// from the face's side, never from the net's span past it (PF2692: a thread's groove
+    /// flank, its trim one ulp below the radial law's knot where the face starts, was read
+    /// from the span below, and `G` jumped by 7.5e-4 of itself where `u` reached the knot).
+    fn within(lines: &[f64], u: f64, (start, end): (f64, f64)) -> Self {
+        let sliver = |line: f64, at: f64| (line - at).abs() <= gamma(PCURVE_ROUNDINGS) * at.abs();
+        let u = match (lines.first(), lines.last()) {
+            (Some(&first), _) if u < first && sliver(first, start) => first,
+            (_, Some(&last)) if u >= last && last < end && sliver(last, end) => last.next_down(),
+            _ => u,
+        };
         let cell = Self::of(lines, u);
-        Self {
-            last: cell.hi == end,
-            ..cell
-        }
+        let last = cell.hi == end || (end > cell.hi && sliver(cell.hi, end));
+        Self { last, ..cell }
     }
 
     /// Where and from which side the surface is read for a sample at `u` with rounding `du`.
@@ -1657,7 +1668,7 @@ fn attempt(
                 _ => None,
             };
             let (from, to) = (p.point(a), p.point(b));
-            let cell = Cell::within(&cell_lines, p.point(0.5 * (a + b)).x, u_hi);
+            let cell = Cell::within(&cell_lines, p.point(0.5 * (a + b)).x, (u_lo, u_hi));
             let small = (to.x - from.x).abs() <= SMALL * (u_hi - u_lo)
                 && (to.y - from.y).abs() <= SMALL * (v_hi - v_lo);
             // On a plane `G` is a polynomial of degree 4 at most in `(u, v)`, and along a
@@ -1967,7 +1978,7 @@ mod tests {
         assert!(surface_breaks(&surface, Dir::U, 0.0, 1.0).is_empty());
         let lines = cell_lines(&surface, Dir::U, 0.0, 1.0);
         assert_eq!(lines, vec![0.0, 1.0]);
-        let cell = Cell::within(&lines, 0.5, 1.0);
+        let cell = Cell::within(&lines, 0.5, (0.0, 1.0));
         let (u, side) = cell.read(1.0, 1e-15);
         assert_eq!((u, side), (1.0, Approach::Below));
         let su = |side| {
@@ -1977,6 +1988,51 @@ mod tests {
         // the face's own slope, not the span past the crease
         assert_eq!(su(side), 0.0);
         assert_eq!(su(Approach::Above), 1.0);
+    }
+
+    /// PF2692: a face that starts on a crease knot (a thread groove's flank, on the radial
+    /// law's knot where the face begins) and whose trim is stored a rounding below it has a
+    /// window in that sliver; it lies in the face's first cell and its samples are read on the
+    /// knot from above, the face's own slope, not the span below. The same at the face's end
+    /// from below. A face that truly runs past a line keeps the cell it is in.
+    #[test]
+    fn a_trim_a_rounding_past_the_faces_first_line_is_read_from_the_face() {
+        // degree 1 in `u`: the knot at 1 is a crease, the net turns there
+        let points: Vec<[f64; 3]> = [[0.0, 1.0], [1.0, 0.0], [2.0, 0.0]]
+            .iter()
+            .flat_map(|[x, z]| (0..2).map(move |j| [*x, f64::from(j), *z]))
+            .collect();
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 2, points).unwrap();
+        let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        // the face spans `u` in [1, 2], its trim's lowest sample one ulp below the knot
+        let start = 1.0_f64.next_down();
+        let lines = cell_lines(&surface, Dir::U, start, 2.0);
+        assert_eq!(lines, vec![1.0, 2.0]);
+        let du = point_rounding(Point2::new(start, 0.5), 0.0);
+        let cell = Cell::within(&lines, start, (start, 2.0));
+        assert_eq!((cell.lo, cell.hi, cell.last), (1.0, 2.0, true));
+        let (u, side) = cell.read(start, du);
+        assert_eq!((u, side), (1.0, Approach::Above));
+        let su = |u, side| {
+            let jet = surface.jet::<1>(Point2::new(u, 0.5), [side, Approach::Above]);
+            jet.get(1, 0).unwrap().z
+        };
+        // the face's own slope; the cell below would read the span past the crease
+        assert_eq!(su(u, side), 0.0);
+        let below = Cell::of(&lines, start).read(start, du);
+        assert_eq!(su(below.0, below.1), -1.0);
+        // the end, mirrored: a face on [0, 1] whose trim reaches one ulp past the knot
+        let end = 1.0_f64.next_up();
+        let lines = cell_lines(&surface, Dir::U, 0.0, end);
+        assert_eq!(lines, vec![0.0, 1.0]);
+        let cell = Cell::within(&lines, end, (0.0, end));
+        assert_eq!((cell.lo, cell.hi, cell.last), (0.0, 1.0, true));
+        assert_eq!(cell.read(end, du), (1.0, Approach::Below));
+        // a face that runs well below its first line keeps the cell it is in
+        let cell = Cell::within(&[1.0, 2.0], 0.5, (0.0, 2.0));
+        assert_eq!((cell.lo, cell.hi), (f64::NEG_INFINITY, 1.0));
     }
 
     /// PF1779, SD139: a sample within its rounding of its cell's line is read from the cell's
@@ -1993,7 +2049,7 @@ mod tests {
         // line, from the face's side (PF2015).
         assert_eq!(cell.read(1.0, du), (1.0, Approach::Above));
         assert_eq!(
-            Cell::within(&lines, 0.5, 1.0).read(1.0, du),
+            Cell::within(&lines, 0.5, (0.0, 1.0)).read(1.0, du),
             (1.0, Approach::Below)
         );
         for u in [-1e-16, 0.0] {

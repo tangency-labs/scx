@@ -17,7 +17,7 @@
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::Bound;
+use scx_make::{Bound, Span};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -27,6 +27,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, Thicken, thicken};
+use scx_planar::{Polycurve, Segment};
 use scx_surface::{Cylinder, Surface};
 
 /// The tube's radius, the weld sheets' own.
@@ -96,6 +97,49 @@ fn trimmed(target: &Brep, keep: Point3) -> Brep {
     let sheet = scx_boolean::trim(target, &tool(), &[keep], &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
+    assert_eq!(sheet.faces().len(), 1);
+    sheet
+}
+
+/// The radial slot: the half of the radial tube below its axis's level and the two planes
+/// tangent to it along its sides, running up past the strip (a U, open upward, extruded
+/// along the radial direction from inside the strip's tube to past it), as SolidCraft's
+/// resistance seam rounds its zone's ends (row `PF2765`).
+fn slot() -> Brep {
+    let frame = Frame::new(at(Z0) - radial() * 10.0, radial(), -Vec3::Z).unwrap();
+    let (top, p) = (-(H + 5.0), |x: f64, y: f64| Point2::new(x, y));
+    let u = Polycurve::new(
+        vec![
+            Segment::line(p(top, RHO), p(0.0, RHO)),
+            Segment::arc(p(0.0, 0.0), p(0.0, RHO), p(0.0, -RHO), Sense::Reversed),
+            Segment::line(p(0.0, -RHO), p(top, -RHO)),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    let span = Span::new(mm(0.0), mm(20.0));
+    scx_make::extrude_sheet(&u, &frame, span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The strip cut inside the radial slot: a stadium's lower half, its sides axial lines that
+/// the spline the half tube cuts leaves tangentially at the axis's level.
+/// A reversed tube's `v` runs down its axis: its strip's bounds are the heights negated.
+fn stadium(sense: Sense) -> Brep {
+    let (z0, z1) = (Z0 - 5.0, Z0 + H);
+    let (v0, v1) = match sense {
+        Sense::Forward => (z0, z1),
+        Sense::Reversed => (-z1, -z0),
+    };
+    let sheet = scx_boolean::trim(
+        &strip(sense, v0, v1),
+        &slot(),
+        &[at(Z0 + H - 1.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     assert_eq!(sheet.faces().len(), 1);
     sheet
 }
@@ -191,6 +235,18 @@ fn a_tube_strip_notched_by_a_radial_tube_thickens() {
     judge("notch", notch, angle() * H - half_round(), 8);
 }
 
+/// The stadium's lower half (SolidCraft's resistance seam, captures 1 and 3 of PF2760): the
+/// rim's spline leaves each axial side tangentially, where the crossing of the layer and the
+/// spline's ruled wall runs along the layer's uv box side (row `PF2765`). Its area is the
+/// band between the planes, `2 asin(RHO / R)` in angle, `H` high, and the half round. The
+/// captures' drift of the rim off the tube is not rebuilt here: scx-ssi's `rim_leave` holds
+/// the refused ask itself.
+#[test]
+fn a_tube_stadium_rounded_by_a_radial_slot_thickens() {
+    let band = 2.0 * fmath::asin(RHO / R) * H;
+    judge("stadium", stadium, band + half_round(), 6);
+}
+
 /// The zone inside the radial tube above its axis's level (SolidCraft's edge zone): the
 /// spline and one arc.
 #[test]
@@ -205,21 +261,12 @@ fn round() -> Brep {
     trimmed(&strip(Sense::Forward, Z0 - 5.0, Z0 + 5.0), at(Z0))
 }
 
-/// Full finds nothing on `body`, and decides all but at most one sheet-to-wall crossing near
-/// the closed rim's vertex: the undecided `SsiRefused { Unresolved }` between the sheet's
-/// face and the ruled wall that row `PF2765` owns (tighten to `is_clean` when it lands).
-fn full_but_pf2765(body: &Brep, what: &str) {
+/// Full finds nothing on `body` and decides every pair (row `PF2765` decided the sheet-to-wall
+/// crossing near the closed rim's vertex).
+fn full_clean(body: &Brep, what: &str) {
     let found = scx_check::check(body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
     assert_eq!(found.class, Class::Solid, "{what}");
-    assert!(found.list.is_empty(), "{what}: {found:?}");
-    assert!(found.undecided.len() <= 1, "{what}: {found:?}");
-    assert!(
-        found.undecided.iter().all(|u| {
-            matches!(u, scx_check::Undecided::SsiRefused { .. })
-                && format!("{u:?}").contains("Unresolved")
-        }),
-        "{what}: {found:?}"
-    );
+    assert!(found.is_clean(), "{what}: {found:?}");
 }
 
 /// The whole round, out and in: the sheet, its offset and the one ruled wall, with the
@@ -230,7 +277,7 @@ fn a_tube_zone_whole_inside_a_radial_tube_thickens() {
     let area = 2.0 * half_round();
     for (how, t) in [(Thicken::Out(mm(0.03)), 0.03), (Thicken::In(mm(0.5)), -0.5)] {
         let body = thick(&sheet, how);
-        full_but_pf2765(&body, &format!("{how:?}"));
+        full_clean(&body, &format!("{how:?}"));
         assert_eq!(body.faces().len(), 3, "{how:?}");
         let other = R + t;
         let want = area * (other * other - R * R).abs() / 2.0;
@@ -257,7 +304,7 @@ fn a_round_thickened_by_halves_builds_until_its_wall_sides_run_together() {
         match thicken_with(&sheet, Thicken::Out(mm(t))) {
             Ok(body) => {
                 assert!(t > scx_surface::SECTION_TOL, "{t}");
-                full_but_pf2765(&body, &format!("{t}"));
+                full_clean(&body, &format!("{t}"));
                 let other = R + t;
                 let want = area * (other * other - R * R) / 2.0;
                 let got = vol(&body);
