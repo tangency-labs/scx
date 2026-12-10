@@ -47,11 +47,12 @@ fn section(aim: f64) -> Meridian {
     let source = half_disc();
     let stretch = source.domain();
     Meridian::new(
-        source,
+        &source,
         stretch,
         &screw(),
         radial().normalized().unwrap(),
         aim,
+        0.0,
     )
     .unwrap()
 }
@@ -155,12 +156,20 @@ fn a_section_off_its_frame_is_refused() {
     let stretch = source.domain();
     let tilted = (radial() + Vec3::Z * 1e-3).normalized().unwrap();
     assert_eq!(
-        Meridian::new(Arc::clone(&source), stretch, &screw(), tilted, 1e-6).unwrap_err(),
+        Meridian::new(&source, stretch, &screw(), tilted, 1e-6, 0.0).unwrap_err(),
         ProceduralError::Section(SectionFault::Radial)
     );
     let past = Extent1d::new(stretch.min(), stretch.max() + 0.1).unwrap();
     assert_eq!(
-        Meridian::new(source, past, &screw(), radial().normalized().unwrap(), 1e-6).unwrap_err(),
+        Meridian::new(
+            &source,
+            past,
+            &screw(),
+            radial().normalized().unwrap(),
+            1e-6,
+            0.0
+        )
+        .unwrap_err(),
         ProceduralError::Section(SectionFault::Stretch)
     );
 }
@@ -175,7 +184,7 @@ fn the_placed_section_holds_its_certified_bound() {
     let lambda = PITCH / TAU;
     for phase in [0.0, 1.3, TAU * 0.777_777_777_777_777_8] {
         let aim = 2.5e-6;
-        let (pc, bound) = m.placed(&s, phase, aim).unwrap();
+        let (pc, bound) = m.placed(&s, phase, m.fit().domain(), aim).unwrap();
         assert!(bound <= aim, "{bound} past the aim at {phase}");
         let d = pc.domain();
         let mut most = 0.0_f64;
@@ -195,4 +204,56 @@ fn the_placed_section_holds_its_certified_bound() {
         }
         assert!(most <= bound, "{most} past {bound} at {phase}");
     }
+}
+
+/// The half disc grown past its ridges by a reach: the stretch's ends are nodes of the fit,
+/// each grown end stands the reach from its end's point, the continuation lies on the disc's
+/// circle, and the fit holds its certified bound over the grown range.
+#[test]
+fn a_grown_section_continues_on_its_circle() {
+    let source = half_disc();
+    let stretch = source.domain();
+    let reach = 0.02;
+    let centre = (radial() * 10.0).to_point() + Vec3::new(0.0, 0.0, 0.305_555_555_555_555_6);
+    let m = Meridian::new(
+        &source,
+        stretch,
+        &screw(),
+        radial().normalized().unwrap(),
+        2.5e-6,
+        reach,
+    )
+    .unwrap();
+    let d = m.fit().domain();
+    assert!(d.min() < stretch.min() && stretch.max() < d.max(), "{d:?}");
+    for (end, grown) in [(stretch.min(), d.min()), (stretch.max(), d.max())] {
+        let at = m.point(end, Approach::Above);
+        let fitted = Point3::from_array(m.fit().point(end, Approach::Above).unwrap());
+        assert!(
+            (at - fitted).length() <= 1e-13,
+            "fit off the section at {end}"
+        );
+        let far = (m.point(grown, Approach::Above) - at).length();
+        assert!(
+            (far - reach).abs() <= 1e-12 * reach.max(1.0),
+            "{far} at {grown}"
+        );
+    }
+    let mut most = 0.0_f64;
+    for i in 0..=20_000 {
+        let w = d.min() + (d.max() - d.min()) * f64::from(i) / 20_000.0;
+        let exact = m.point(w, Approach::Above);
+        let fitted = Point3::from_array(m.fit().point(w, Approach::Above).unwrap());
+        most = most.max((exact - fitted).length());
+        let p = Point3::from_array(m.source().point(w, Approach::Above).unwrap());
+        assert!(
+            ((p - centre).length() - 1.0).abs() <= 1e-12,
+            "off the circle at {w}"
+        );
+        assert!(
+            (p.z - centre.z).abs() <= 1e-12,
+            "off the disc's plane at {w}"
+        );
+    }
+    assert!(most <= m.bound(), "{most} past {}", m.bound());
 }

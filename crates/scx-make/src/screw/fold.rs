@@ -26,7 +26,9 @@
 //! there. A face is bounded by its two ends' helices and its arc placed at both ends of the
 //! turn, each given its pcurve: a helix its net row, an arc its placed section
 //! ([`scx_surface::Procedural::placed_section`]), so nothing on the wall is fitted; the caps
-//! are bounded by the arcs.
+//! are bounded by the arcs. Each wall's section continues past its arc's cuts (the profile's
+//! own continuation), so its surface reaches past the face's ridges, where the wall turns
+//! sharply onto its neighbour: a point near a ridge has its foot inside the surface.
 //!
 //! Deviations: the pin has none (written for solidcorex). No recursion: pieces are
 //! halved on explicit stacks, at most [`HALVINGS`] times each and [`PIECES`] in a decision.
@@ -39,7 +41,7 @@ use scx_brep::{EdgeId, FaceId, Given, VertexId};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::gamma;
-use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::consts::{MAX_ACCURACY_RATIO, PARALLEL_ANGLE_RAD};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -646,6 +648,10 @@ pub(super) fn build(
 ) -> Result<Made<ScrewFaces>, MakeError> {
     let doc = cx.doc;
     let approx = doc.resolution().approx().mm();
+    // Each wall's surface reaches past its face's ridges by twice the largest accuracy an
+    // entity of an operation may carry: a point within that of the face has its foot on the
+    // surface, never past its side.
+    let reach = 2.0 * MAX_ACCURACY_RATIO * doc.resolution().zone().mm();
     let carry = &plan.carry;
     let (o, k) = (carry.origin, carry.axis);
     let total = plan.motion.turn().max();
@@ -725,10 +731,11 @@ pub(super) fn build(
                 .ok_or(MakeError::Defect(Defect::Interval))?;
             let stretch = Extent1d::new(t0, t1).ok_or(MakeError::Defect(Defect::Interval))?;
             let sweep = Sweep::meridian(
-                Arc::clone(c),
+                c,
                 stretch,
                 fold.radial,
                 approx * SECTION_SHARE,
+                reach,
                 screw.clone(),
             )
             .map_err(procedural)?;
@@ -831,7 +838,7 @@ pub(super) fn build(
             let arc_at = |edge: EdgeId, phase: f64, sense: Sense| -> Result<Given, MakeError> {
                 let (pcurve, record) = arc
                     .surface
-                    .placed_section(phase, approx * PLACED_SHARE)
+                    .placed_section(phase, interval, approx * PLACED_SHARE)
                     .map_err(procedural)?;
                 Ok(Given {
                     edge,

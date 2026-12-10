@@ -85,6 +85,9 @@ pub enum SectionFault {
     },
     /// The screw moves the profile by a radial law, which carries no section onto itself.
     Law,
+    /// The section is not continued past its stretch by its reach: a reach not finite and
+    /// non-negative, or the profile's continuation leaves its own form (a weight not positive).
+    Reach,
 }
 
 impl SectionFault {
@@ -107,6 +110,7 @@ impl SectionFault {
             Self::Cusp => "section_cusp",
             Self::NotWithin { .. } => "section_not_within",
             Self::Law => "section_law",
+            Self::Reach => "section_reach",
         }
     }
 }
@@ -127,6 +131,7 @@ impl fmt::Display for SectionFault {
                 "the section's fit stopped at {bound}, past its aim {aim}"
             ),
             Self::Law => f.write_str("a radial law carries no meridian section onto itself"),
+            Self::Reach => f.write_str("the section is not continued past its stretch by its reach"),
         }
     }
 }
@@ -177,23 +182,37 @@ fn norm_hi(v: IVec) -> f64 {
 
 impl Meridian {
     /// The section of `source` over `stretch` (its own parameter) for `screw`, about the
-    /// unit `radial` direction, fitted within `aim`.
+    /// unit `radial` direction, continued past each end of `stretch` until it stands `reach`
+    /// from that end's point ([`Meridian::grown`]), fitted within `aim`. The stretch's ends
+    /// are nodes of the fit, so its rows there are the section's points.
     ///
     /// # Errors
     ///
     /// [`ProceduralError::Section`]: [`SectionFault::Law`] for a screw with a radial law,
-    /// [`SectionFault::Radial`], [`SectionFault::Stretch`], [`SectionFault::HalfPlane`],
-    /// [`SectionFault::Cusp`], and [`SectionFault::NotWithin`] where the spans' budget ends
-    /// first; [`ProceduralError::NotFinite`] for an aim not finite and positive.
+    /// [`SectionFault::Radial`], [`SectionFault::Stretch`], [`SectionFault::Reach`],
+    /// [`SectionFault::HalfPlane`], [`SectionFault::Cusp`], and [`SectionFault::NotWithin`]
+    /// where the spans' budget ends first; [`ProceduralError::NotFinite`] for an aim not
+    /// finite and positive.
     pub(crate) fn new(
-        source: Arc<NurbsCurve<3>>,
+        source: &NurbsCurve<3>,
         stretch: Extent1d,
         screw: &Screw,
         radial: UnitVec3,
         aim: f64,
+        reach: f64,
     ) -> Result<Self, ProceduralError> {
-        let mut m = Self::framed(source, stretch, screw, radial, aim)?;
-        let nodes = m.halved(stretch, aim, |piece| {
+        let grown = Self::framed(Arc::new(source.clone()), stretch, screw, radial, aim)?
+            .grown(stretch, reach)?;
+        // the source's own breaks: its continuation's joints are smooth to every order
+        let mut breaks = breaks(source);
+        breaks.extend([(stretch.min(), false), (stretch.max(), false)]);
+        let source = Arc::new(
+            source
+                .extended(grown)
+                .map_err(|_| fault(SectionFault::Reach))?,
+        );
+        let mut m = Self::framed(source, grown, screw, radial, aim)?;
+        let nodes = Self::halved(grown, &breaks, aim, |piece| {
             let piece = m.hermite(piece)?;
             m.enclose(&piece, aim)
         })?;
@@ -285,6 +304,54 @@ impl Meridian {
             fit: Arc::new(chord),
             bound: f64::INFINITY,
         })
+    }
+
+    /// `stretch` grown past each end to the first parameter found, by doubling then halving
+    /// from the first-order guess `reach / |M'|`, where the section stands `reach` from the
+    /// end's point; past the source's domain the source is its end piece's polynomial (the
+    /// exact continuation, [`NurbsCurve::extended`]). A wall's face ends at its stretch, its
+    /// surface reaches on, so a point near the face's side has its foot inside the surface.
+    fn grown(&self, stretch: Extent1d, reach: f64) -> Result<Extent1d, ProceduralError> {
+        if !(reach.is_finite() && reach >= 0.0) {
+            return Err(fault(SectionFault::Reach));
+        }
+        if reach == 0.0 {
+            return Ok(stretch);
+        }
+        let past = |end: f64, out: f64, side: Approach| -> Result<f64, ProceduralError> {
+            let (p0, d0) = self.point_and_tangent(end, side)?;
+            let far = |s: f64| {
+                self.point_and_tangent(end + out * s, side)
+                    .map(|(p, _)| (p - p0).length() >= reach)
+            };
+            let (mut lo, mut hi) = (0.0, reach / d0.length());
+            if !(hi.is_finite() && hi > 0.0) {
+                return Err(fault(SectionFault::Cusp));
+            }
+            let mut doublings = 0_u32;
+            while !far(hi)? {
+                doublings += 1;
+                if doublings > MAX_DEPTH {
+                    return Err(fault(SectionFault::Reach));
+                }
+                (lo, hi) = (hi, 2.0 * hi);
+            }
+            loop {
+                let mid = 0.5 * (lo + hi);
+                if !(lo < mid && mid < hi) {
+                    break;
+                }
+                if far(mid)? {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            Ok(end + out * hi)
+        };
+        let lo = past(stretch.min(), -1.0, Approach::Below)?;
+        let hi = past(stretch.max(), 1.0, Approach::Above)?;
+        Extent1d::new(lo, hi).ok_or_else(|| fault(SectionFault::Reach))
     }
 
     /// The profile curve.
@@ -383,23 +450,26 @@ impl Meridian {
         Ok((point, e * r1 + k * (z1 - self.lambda * a1)))
     }
 
-    /// The nodes of a C1 cubic Hermite fit over `stretch`: its ends and the source's knots
-    /// inside it (flagged where the source is only C0 there, a triple knot), each span halved
-    /// while `gap` of the fit over its two nodes is past `aim`, at most [`MAX_FIT_SPANS`].
+    /// The nodes of a C1 cubic Hermite fit over `stretch`: its ends and the `breaks` inside
+    /// it (flagged where the section is only C0 there, a triple knot), each span halved while
+    /// `gap` of the fit over its two nodes is past `aim`, at most [`MAX_FIT_SPANS`].
     fn halved(
-        &self,
         stretch: Extent1d,
+        breaks: &[(f64, bool)],
         aim: f64,
         gap: impl Fn(&[(f64, bool)]) -> Result<f64, ProceduralError>,
     ) -> Result<Vec<(f64, bool)>, ProceduralError> {
         let (w0, w1) = (stretch.min(), stretch.max());
-        let degree = self.source.degree();
         let mut nodes: Vec<(f64, bool)> = vec![(w0, true)];
-        for (u, mult) in self.source.knot_vector().breakpoints() {
-            if u > w0 && u < w1 {
-                nodes.push((u, mult >= degree));
+        nodes.extend(breaks.iter().filter(|b| b.0 > w0 && b.0 < w1));
+        nodes.sort_by(|x, y| x.0.total_cmp(&y.0));
+        nodes.dedup_by(|x, y| {
+            let same = x.0 == y.0;
+            if same {
+                y.1 |= x.1;
             }
-        }
+            same
+        });
         nodes.push((w1, true));
         let triple: Vec<f64> = nodes.iter().filter(|n| n.1).map(|n| n.0).collect();
         let mut stack: Vec<(f64, f64)> = nodes
@@ -565,9 +635,9 @@ impl Meridian {
         (norm_hi(second), moving)
     }
 
-    /// The pcurve, in its sweep's chart (`u` the screw's net parameter, `v = w`), of the
-    /// profile placed at the turn `phase`, and the certified distance of its image from that
-    /// placed profile. The placed point `P(w)` turned by `phase` is the screw of `M(w)` at
+    /// The pcurve over `over` (a part of the fit's domain), in its sweep's chart (`u` the
+    /// screw's net parameter, `v = w`), of the profile placed at the turn `phase`, and the
+    /// certified distance of its image from that placed profile. The placed point `P(w)` turned by `phase` is the screw of `M(w)` at
     /// `theta = phase + a(w)`, so the pcurve is `(U(w), w)`, `U` the net's parameter at
     /// `theta` (on its span, `U = m + tan((theta - m) / 2) / s`). The curve is the C1 cubic
     /// Hermite fit of `(U, w)` at nodes halved until within `aim`; its distance
@@ -579,7 +649,8 @@ impl Meridian {
     ///
     /// # Errors
     ///
-    /// [`ProceduralError::Section`]: [`SectionFault::HalfPlane`], and
+    /// [`ProceduralError::Section`]: [`SectionFault::Stretch`] for `over` past the fit's
+    /// domain, [`SectionFault::HalfPlane`], and
     /// [`SectionFault::NotWithin`] where the spans' budget ends first;
     /// [`ProceduralError::NotFinite`] for an aim or phase not finite, or a distance not
     /// certified finite.
@@ -587,14 +658,18 @@ impl Meridian {
         &self,
         screw: &Screw,
         phase: f64,
+        over: Extent1d,
         aim: f64,
     ) -> Result<(NurbsCurve<2>, f64), ProceduralError> {
         if !(aim.is_finite() && aim > 0.0 && phase.is_finite()) {
             return Err(ProceduralError::NotFinite);
         }
-        let stretch = self.fit.domain();
+        let d = self.fit.domain();
+        if !(d.min() <= over.min() && over.max() <= d.max()) {
+            return Err(fault(SectionFault::Stretch));
+        }
         let place = Placing::new(self, screw, phase);
-        let nodes = self.halved(stretch, aim, |piece| {
+        let nodes = Self::halved(over, &breaks(&self.source), aim, |piece| {
             let piece = hermite(piece, |w, side| place.at(w, side))?;
             place.enclose(&piece, aim, true)
         })?;
@@ -845,6 +920,16 @@ impl<'a> Placing<'a> {
         }
         Ok((Ivl::from(worst) + Ivl::from(off_v) * Ivl::from(speed)).hi)
     }
+}
+
+/// The breakpoints of `c` inside its domain, flagged where it is only C0 there.
+fn breaks(c: &NurbsCurve<3>) -> Vec<(f64, bool)> {
+    let (d, degree) = (c.domain(), c.degree());
+    c.knot_vector()
+        .breakpoints()
+        .filter(|&(u, _)| u > d.min() && u < d.max())
+        .map(|(u, mult)| (u, mult >= degree))
+        .collect()
 }
 
 /// A span's `x` scale `2 tan(w / 4) / w`, enclosed.

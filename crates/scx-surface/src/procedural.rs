@@ -1403,21 +1403,27 @@ impl Sweep {
     /// axis: the wall the screw makes of the profile, in the chart where the profile is
     /// carried back into the half-plane along `radial` (a regular chart where the motion runs
     /// along the profile, which the profile's own chart is not). The section's fit is held
-    /// within `aim` of it; the net's bound adds it to the screw's.
+    /// within `aim` of it; the net's bound adds it to the screw's. The section is continued
+    /// past each end of `stretch` until it stands `reach` from that end's point (past the
+    /// source's domain, its end piece's polynomial): the sweep's `v` range is the grown
+    /// stretch, so a face ending at `stretch` has its surface beyond its sides, and the
+    /// stretch's ends are nodes of the fit (their rows are the section's helices).
     ///
     /// # Errors
     ///
     /// [`ProceduralError::Section`] for a section refused ([`SectionFault`]); those of
     /// [`Sweep::new`].
     pub fn meridian(
-        source: Arc<NurbsCurve<3>>,
+        source: &NurbsCurve<3>,
         stretch: Extent1d,
         radial: UnitVec3,
         aim: f64,
+        reach: f64,
         screw: Screw,
     ) -> Result<Self, ProceduralError> {
-        let m = Meridian::new(source, stretch, &screw, radial, aim)?;
-        Self::meridian_of(m, stretch, Motion::Screw(screw))
+        let m = Meridian::new(source, stretch, &screw, radial, aim, reach)?;
+        let range = m.fit().domain();
+        Self::meridian_of(m, range, Motion::Screw(screw))
     }
 
     fn meridian_of(m: Meridian, range: Extent1d, motion: Motion) -> Result<Self, ProceduralError> {
@@ -2034,7 +2040,8 @@ impl Procedural {
     }
 
     /// A meridian screw wall's pcurve of its profile placed at the turn `phase`
-    /// ([`Sweep::meridian`]): `(u, v)` over the profile's parameter (the sweep's `v`), its
+    /// ([`Sweep::meridian`]): `(u, v)` over `over`, a part of the profile's parameter (the
+    /// sweep's `v`), its
     /// image within `aim` of the placed profile, and the record its use carries: the net's
     /// bound ([`Self::row_record`]) with that certified distance added.
     ///
@@ -2046,6 +2053,7 @@ impl Procedural {
     pub fn placed_section(
         &self,
         phase: f64,
+        over: Extent1d,
         aim: f64,
     ) -> Result<(NurbsCurve<2>, Recorded), ProceduralError> {
         let not = ProceduralError::Generator { kind: "meridian" };
@@ -2055,7 +2063,7 @@ impl Procedural {
         let (Shape::Meridian(m), Some(screw)) = (&sweep.profile.shape, sweep.screw()) else {
             return Err(not);
         };
-        let (curve, bound) = m.placed(screw, phase, aim)?;
+        let (curve, bound) = m.placed(screw, phase, over, aim)?;
         let record = self
             .use_record(|net| (Ivl::from(net) + Ivl::from(bound)).hi)
             .ok_or(ProceduralError::NotFinite)?;
