@@ -262,3 +262,130 @@ fn an_inner_control_point_on_the_axis_is_refused() {
         "{e:?}"
     );
 }
+
+/// `r` turned whole with `joins` and with none (`revolve_joined` as `options` say), on the
+/// tilted frame: the joined body must be the plain one, wall for wall and to the bit in
+/// volume, where the pin's revolve joins nothing.
+fn joins_nothing(r: &Region, joins: &[Vec<bool>], options: RevolveOptions) {
+    let frame = frames()[1];
+    let turn = |joins: &[Vec<bool>]| {
+        revolve_joined(
+            r,
+            joins,
+            &frame,
+            Turn::Full,
+            options,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+    };
+    let (plain, joined) = (turn(&[]), turn(joins));
+    let bad = violations(&joined.body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(plain.faces.walls, joined.faces.walls);
+    assert_eq!(plain.body.faces().len(), joined.body.faces().len());
+    assert_eq!(volume(&plain.body, &frame), volume(&joined.body, &frame));
+}
+
+#[test]
+fn an_arc_and_a_cubic_drawn_as_one_curve_turn_as_their_own_walls() {
+    // A quarter arc about (8, 3) from (8, 0) to (11, 3) carried on by a cubic to (8, 7) with
+    // the arc's tangent and curvature 1/3 (G2). The pin's revolve joins only free-form pieces
+    // of one degree (`kernel-solidcore` `revolved`, `free_form_degree`), so the arc keeps its
+    // torus and the cubic its own wall (PF2636; before it the two turned as one B-spline).
+    let segs = vec![
+        Segment::line(p([4.0, 0.0]), p([8.0, 0.0])),
+        Segment::arc(
+            p([8.0, 3.0]),
+            p([8.0, 0.0]),
+            p([11.0, 3.0]),
+            scx_num::frame::Sense::Forward,
+        ),
+        Segment::cubic(
+            p([11.0, 3.0]),
+            p([11.0, 4.5]),
+            p([10.25, 6.0]),
+            p([8.0, 7.0]),
+        ),
+        Segment::line(p([8.0, 7.0]), p([4.0, 7.0])),
+        Segment::line(p([4.0, 7.0]), p([4.0, 0.0])),
+    ];
+    let r = region(segs);
+    let joins = vec![vec![false, false, true, false, false]];
+    joins_nothing(&r, &joins, RevolveOptions::default());
+    let m = made(&r, &joins, &frames()[0], Turn::Full);
+    assert_eq!(m.body.faces().len(), 5);
+    assert_ne!(m.faces.walls[0][1], m.faces.walls[0][2]);
+}
+
+#[test]
+fn collinear_lines_drawn_as_one_curve_turn_as_their_own_walls() {
+    // The rectangle 4 <= rho <= 8, 0 <= h <= 6 with its outer side drawn in two collinear
+    // pieces marked as one curve: the pin's revolve merges no lines (only pieces along the
+    // axis, `axis_run`) and joins none, so each piece turns as its own cylinder (PF2636;
+    // before it the two turned as one B-spline wall).
+    let segs = vec![
+        Segment::line(p([4.0, 0.0]), p([8.0, 0.0])),
+        Segment::line(p([8.0, 0.0]), p([8.0, 2.0])),
+        Segment::line(p([8.0, 2.0]), p([8.0, 6.0])),
+        Segment::line(p([8.0, 6.0]), p([4.0, 6.0])),
+        Segment::line(p([4.0, 6.0]), p([4.0, 0.0])),
+    ];
+    let r = region(segs);
+    let joins = vec![vec![false, false, true, false, false]];
+    joins_nothing(&r, &joins, RevolveOptions::default());
+    let m = made(&r, &joins, &frames()[0], Turn::Full);
+    assert_eq!(m.body.faces().len(), 5);
+    let want = PI * (64.0 - 16.0) * 6.0;
+    let got = volume(&m.body, &frames()[0]);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+}
+
+/// The rectangle 4 <= rho <= 8, 0 <= h <= 6 with a half circle about (8, 3) of radius 3 on
+/// its outer side, drawn as two quarter arcs, and Pappus's whole-turn volume.
+fn half_disc_slot() -> (Vec<Segment>, f64) {
+    let fwd = scx_num::frame::Sense::Forward;
+    let segs = vec![
+        Segment::line(p([4.0, 0.0]), p([8.0, 0.0])),
+        Segment::arc(p([8.0, 3.0]), p([8.0, 0.0]), p([11.0, 3.0]), fwd),
+        Segment::arc(p([8.0, 3.0]), p([11.0, 3.0]), p([8.0, 6.0]), fwd),
+        Segment::line(p([8.0, 6.0]), p([4.0, 6.0])),
+        Segment::line(p([4.0, 6.0]), p([4.0, 0.0])),
+    ];
+    // The rectangle's ring, and the half disc's area times its centroid's circle
+    // (centroid at rho = 8 + 4 r / 3 pi).
+    let r: f64 = 3.0;
+    let half = 0.5 * PI * r * r;
+    let v = PI * (64.0 - 16.0) * 6.0 + half * 2.0 * PI * (8.0 + 4.0 * r / (3.0 * PI));
+    (segs, v)
+}
+
+#[test]
+fn arcs_of_one_circle_drawn_as_one_curve_join_only_as_join_arcs_says() {
+    // Two quarter arcs of one circle marked as one curve: the pin's revolve joins them only
+    // through `join_arcs` (`join_profile_arcs`, #18538), never as a B-spline, so with it they
+    // turn as the circle's one torus wall and without it as two (PF2636).
+    let (segs, v) = half_disc_slot();
+    let r = region(segs);
+    let joins = vec![vec![false, false, true, false, false]];
+    for frame in frames() {
+        let m = made(&r, &joins, &frame, Turn::Full);
+        assert_eq!(m.body.faces().len(), 4);
+        assert_eq!(m.faces.walls[0][1], m.faces.walls[0][2]);
+        let got = volume(&m.body, &frame);
+        assert!((got - v).abs() <= 1e-8 * v, "{got} vs {v}");
+    }
+    let apart = RevolveOptions { join_arcs: false };
+    joins_nothing(&r, &joins, apart);
+    let m = revolve_joined(
+        &r,
+        &joins,
+        &frames()[0],
+        Turn::Full,
+        apart,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    assert_eq!(m.body.faces().len(), 5);
+    assert_ne!(m.faces.walls[0][1], m.faces.walls[0][2]);
+}

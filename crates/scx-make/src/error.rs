@@ -248,12 +248,14 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JoinedRoute {
-    /// A plain profile reaching past the centre of an arc piece, swept apart across the
-    /// axis (module `sweep::bent`): the planar cut renumbers the profile's segments.
-    Bent,
-    /// A profile kept parallel along the path with no twist or scale, on the procedural walls
-    /// (module `sweep::along`), which the pin's translated sweep joins.
-    Along,
+    /// A pinched region ([`Region::with_pinches`](scx_planar::Region::with_pinches)) on the
+    /// procedural walls (module `sweep::along`), whose walls and rims are walked segment by
+    /// segment through the pinches.
+    Pinched,
+    /// An open chain on the skin through the stations (a plain or parallel chain along a path
+    /// with a helix piece), lofted as one sheet through sections that do not take joins yet;
+    /// the pin sweeps it along the helix and joins.
+    Skin,
 }
 
 /// Valid input this build does not make yet, by name.
@@ -702,8 +704,8 @@ impl fmt::Display for MakeError {
                 f,
                 "a sweep {} does not join a run of segments into one wall yet",
                 match route {
-                    JoinedRoute::Bent => "past the centre of a bend",
-                    JoinedRoute::Along => "kept parallel along the path",
+                    JoinedRoute::Pinched => "of a pinched region",
+                    JoinedRoute::Skin => "of an open chain along a helix",
                 }
             ),
             Self::Refused(Refusal::CrossesAxis { at }) => {

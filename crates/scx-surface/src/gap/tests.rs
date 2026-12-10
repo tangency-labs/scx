@@ -514,6 +514,62 @@ fn nurbs_curves_of_one_net_are_bounded_by_their_points() {
     assert!(free(&a, &b, Aim::Width(W)).is_err());
 }
 
+/// One curve over two ranges a rounding apart at their ends (two pieces of one cut curve,
+/// SD300: PF2558's lamina edge and its imprint): the gap is bounded by the overhangs'
+/// enclosures with no search (no budget), a NURBS curve and a circle alike, both ways round.
+/// The bound holds the true gap (each overhang's far end from the other range's end) and is
+/// no wider than the width. Ranges that do not overlap search.
+#[test]
+fn one_curve_over_two_close_ranges_is_bounded_by_its_overhangs() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let f = tilted();
+    let pts: Vec<[f64; 3]> = [(0.0, 0.0), (0.4, 1.0), (0.8, -1.0), (1.6, 0.0)]
+        .iter()
+        .map(|&(x, y)| {
+            let p = at(&f, x, y, 0.0);
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let nurbs = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    let round = circle(&f, (0.5, 0.0, 0.0), 2.0);
+    let free = |c: &Curve, a: Extent1d, b: Extent1d| {
+        curve_curve_gap(
+            c,
+            &a,
+            c,
+            &b,
+            Aim::Width(W),
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+    };
+    let d = 1e-10;
+    for (c, lo, hi) in [(&nurbs, 0.0, 1.0), (&round, 0.3, 2.0)] {
+        // `a` runs past `b` at both ends by `d`, `b` lies within `a`
+        let (a, b) = (over(lo, hi), over(lo + d, hi - d));
+        let truth = (c.point(lo) - c.point(lo + d))
+            .length()
+            .max((c.point(hi) - c.point(hi - d)).length());
+        let r = free(c, a, b).unwrap();
+        holds(r, truth);
+        assert!(r.upper() > 0.0, "{r:?}");
+        assert_eq!(free(c, b, a).unwrap().upper(), 0.0);
+        // overlapping, each past the other at one end
+        let (a, b) = (over(lo, hi - d), over(lo + d, hi));
+        holds(
+            free(c, a, b).unwrap(),
+            (c.point(lo) - c.point(lo + d)).length(),
+        );
+        holds(
+            free(c, b, a).unwrap(),
+            (c.point(hi) - c.point(hi - d)).length(),
+        );
+    }
+    // apart: not one stretch, so a search (which has no budget here)
+    assert!(free(&nurbs, over(0.0, 0.4), over(0.6, 1.0)).is_err());
+}
+
 /// Two fits of one edge where one is the other with knots inserted (PF2391: a refined sheet
 /// stitched beside an unrefined one): the coarser net refined to the finer's knots bounds
 /// the gap with no search (no budget), forwards and backwards, polynomial or stored with one

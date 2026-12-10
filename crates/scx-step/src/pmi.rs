@@ -41,6 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_num::frame::Frame;
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
@@ -257,6 +258,26 @@ pub struct Tolerance<I> {
     pub datums: Vec<Compartment>,
     /// The toleranced items, at least one.
     pub items: Vec<I>,
+    /// The frames below this one in a composite tolerance (RP 4.1 §6.9.9, ASME Y14.5 composite
+    /// position and profile): each is related to this frame as its lower frame, with its own
+    /// items, datums and value. A chain of three frames is nested: the middle frame's `lower`
+    /// holds the bottom one. Each frame is a geometric tolerance of its own and counts as one.
+    pub lower: Vec<Tolerance<I>>,
+}
+
+impl<I> Tolerance<I> {
+    /// This frame and every frame below it, each frame before the frames below it.
+    #[must_use]
+    pub fn frames(&self) -> Vec<&Self> {
+        let mut out = vec![self];
+        let mut k = 0;
+        // A flat sweep, so a deep chain costs no recursion here.
+        while let Some(at) = out.get(k).copied() {
+            out.extend(at.lower.iter());
+            k += 1;
+        }
+        out
+    }
 }
 
 /// The size a `DIMENSIONAL_SIZE` gives: its name, one of RP 4.1 Table 4's.
@@ -318,6 +339,65 @@ impl Size {
     }
 }
 
+/// How a `DIMENSIONAL_LOCATION` measures between its two features: its name, one of RP 4.1
+/// Table 1 or Table 2. For features of circular cross section the end each distance runs
+/// from or to (the centre, the inner or the outer side) is part of the name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Location {
+    /// `linear distance`: straight; between circular features, from centre to centre.
+    #[default]
+    Linear,
+    /// `curved distance`: along the feature's curve.
+    Curved,
+    CentreOuter,
+    CentreInner,
+    OuterCentre,
+    OuterOuter,
+    OuterInner,
+    InnerCentre,
+    InnerOuter,
+    InnerInner,
+    /// `linear distance centre`: one end a circular feature's centre, the other not circular.
+    Centre,
+    /// `linear distance inner`: one end a circular feature's inner side, the other not circular.
+    Inner,
+    /// `linear distance outer`: one end a circular feature's outer side, the other not circular.
+    Outer,
+}
+
+/// Each location and its `dimensional_location.name` (RP 4.1 Tables 1 and 2).
+const LOCATIONS: [(Location, &str); 13] = [
+    (Location::Linear, "linear distance"),
+    (Location::Curved, "curved distance"),
+    (Location::CentreOuter, "linear distance centre outer"),
+    (Location::CentreInner, "linear distance centre inner"),
+    (Location::OuterCentre, "linear distance outer centre"),
+    (Location::OuterOuter, "linear distance outer outer"),
+    (Location::OuterInner, "linear distance outer inner"),
+    (Location::InnerCentre, "linear distance inner centre"),
+    (Location::InnerOuter, "linear distance inner outer"),
+    (Location::InnerInner, "linear distance inner inner"),
+    (Location::Centre, "linear distance centre"),
+    (Location::Inner, "linear distance inner"),
+    (Location::Outer, "linear distance outer"),
+];
+
+impl Location {
+    /// Its `dimensional_location.name`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        LOCATIONS
+            .iter()
+            .find(|(k, _)| *k == self)
+            .map_or("", |(_, n)| n)
+    }
+
+    fn of(name: &str) -> Option<Self> {
+        LOCATIONS.iter().find(|(_, n)| *n == name).map(|(k, _)| *k)
+    }
+}
+
 /// What a dimension measures.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Measured<I> {
@@ -335,8 +415,10 @@ pub enum Measured<I> {
         /// Each feature's items.
         features: Vec<Vec<I>>,
     },
-    /// A linear distance between two features.
+    /// A distance between two features.
     Distance {
+        /// How it measures: [`Location::Linear`] unless it says otherwise.
+        location: Location,
         /// One end's items.
         from: Vec<I>,
         /// The other end's items.
@@ -404,6 +486,107 @@ pub struct Dimension<I> {
     pub datum: Option<String>,
 }
 
+/// The shape of a placed datum target (RP 4.1 §6.6.1, Table 10), sizes in mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TargetShape {
+    /// A point of contact.
+    Point,
+    /// A line of contact, `length` along the placement's x axis.
+    Line {
+        /// Its length.
+        length: f64,
+    },
+    /// A circular area, `diameter` across.
+    Circle {
+        /// Its diameter.
+        diameter: f64,
+    },
+    /// The outline of a circle in the placement's x-y plane, `diameter` across.
+    CircularCurve {
+        /// Its diameter.
+        diameter: f64,
+    },
+    /// A rectangular area, `length` along the placement's x axis and `width` along its y.
+    Rectangle {
+        /// Its length.
+        length: f64,
+        /// Its width.
+        width: f64,
+    },
+}
+
+impl TargetShape {
+    /// The `description` of its `PLACED_DATUM_TARGET_FEATURE`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Point => "point",
+            Self::Line { .. } => "line",
+            Self::Circle { .. } => "circle",
+            Self::CircularCurve { .. } => "circular curve",
+            Self::Rectangle { .. } => "rectangle",
+        }
+    }
+
+    /// The area the target is, mm²: a circle's or a rectangle's; none for a point, a line or
+    /// a curve.
+    #[must_use]
+    pub fn area(self) -> Option<f64> {
+        match self {
+            Self::Circle { diameter } => Some(core::f64::consts::FRAC_PI_4 * diameter * diameter),
+            Self::Rectangle { length, width } => Some(length * width),
+            _ => None,
+        }
+    }
+
+    /// The length the target is, mm: a line's, or a circular curve's circumference; none for
+    /// the rest.
+    #[must_use]
+    pub fn length(self) -> Option<f64> {
+        match self {
+            Self::Line { length } => Some(length),
+            Self::CircularCurve { diameter } => Some(core::f64::consts::PI * diameter),
+            _ => None,
+        }
+    }
+}
+
+/// What a datum target is: a placed shape, or explicit geometry (RP 4.1 §6.6.1-2).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TargetKind<I> {
+    /// A point, line, circle, circular curve or rectangle placed by an `AXIS2_PLACEMENT_3D`
+    /// named `orientation`, with its sizes.
+    Placed {
+        /// Which, and how big.
+        shape: TargetShape,
+        /// Where it is: the origin is its centre (a point, a circle, a rectangle), its
+        /// start-to-end middle (a line), z the surface's normal pointing away from the
+        /// material, x its length direction.
+        at: Frame,
+        /// The features it lies on (`FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`); a file may name
+        /// none.
+        on: Vec<I>,
+        /// The direction it may move in (`movable direction`, §6.6.4); none if fixed.
+        movable: Option<[f64; 3]>,
+    },
+    /// An `area` target: the face or faces that are the area.
+    Area(Vec<I>),
+    /// A `curve` target: the curves that are the target.
+    Curve(Vec<I>),
+}
+
+/// A datum target (RP 4.1 §6.6): a point, line or limited area of the part that takes part in
+/// establishing a datum.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target<I> {
+    /// The letters of the datum it helps establish, one of the part's datums.
+    pub datum: String,
+    /// Its number in the datum (`A1`'s `1`); not empty, each once per datum.
+    pub id: String,
+    /// What it is.
+    pub kind: TargetKind<I>,
+}
+
 /// The dimensioning standard a part's PMI follows, one of the values RP 4.1 §4 (Figure 1)
 /// accepts: a document named by its product and, for ASME, its edition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,6 +644,8 @@ pub struct Pmi<I> {
     pub dimensions: Vec<Dimension<I>>,
     /// Its geometric tolerances.
     pub tolerances: Vec<Tolerance<I>>,
+    /// Its datum targets.
+    pub targets: Vec<Target<I>>,
 }
 
 impl<I> Default for Pmi<I> {
@@ -470,6 +655,7 @@ impl<I> Default for Pmi<I> {
             datums: Vec::new(),
             dimensions: Vec::new(),
             tolerances: Vec::new(),
+            targets: Vec::new(),
         }
     }
 }
@@ -483,13 +669,18 @@ pub enum Record {
     Dimension(usize),
     /// A tolerance.
     Tolerance(usize),
+    /// A datum target.
+    Target(usize),
 }
 
 impl<I> Pmi<I> {
     /// Whether it has no record (a standard alone is not written).
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.datums.is_empty() && self.dimensions.is_empty() && self.tolerances.is_empty()
+        self.datums.is_empty()
+            && self.dimensions.is_empty()
+            && self.tolerances.is_empty()
+            && self.targets.is_empty()
     }
 
     /// Each record with each item replaced by what `f` makes of it (none, one or several);
@@ -533,9 +724,13 @@ impl<I> Pmi<I> {
                         size: *size,
                         features,
                     }),
-                Measured::Distance { from, to } => {
-                    all(from).and_then(|from| Ok(Measured::Distance { from, to: all(to)? }))
-                }
+                Measured::Distance { location, from, to } => all(from).and_then(|from| {
+                    Ok(Measured::Distance {
+                        location: *location,
+                        from,
+                        to: all(to)?,
+                    })
+                }),
                 Measured::Angle { from, to } => {
                     all(from).and_then(|from| Ok(Measured::Angle { from, to: all(to)? }))
                 }
@@ -552,20 +747,61 @@ impl<I> Pmi<I> {
             }
         }
         for (k, t) in self.tolerances.iter().enumerate() {
-            match all(&t.items) {
-                Ok(items) => out.tolerances.push(Tolerance {
-                    kind: t.kind,
-                    name: t.name.clone(),
-                    value_mm: t.value_mm,
-                    zone: t.zone,
-                    material: t.material,
-                    datums: t.datums.clone(),
-                    items,
-                }),
+            match t.map(&mut all) {
+                Ok(t) => out.tolerances.push(t),
                 Err(x) => left.push((Record::Tolerance(k), x)),
             }
         }
+        for (k, t) in self.targets.iter().enumerate() {
+            let kind = match &t.kind {
+                TargetKind::Placed {
+                    shape,
+                    at,
+                    on,
+                    movable,
+                } => all(on).map(|on| TargetKind::Placed {
+                    shape: *shape,
+                    at: *at,
+                    on,
+                    movable: *movable,
+                }),
+                TargetKind::Area(items) => all(items).map(TargetKind::Area),
+                TargetKind::Curve(items) => all(items).map(TargetKind::Curve),
+            };
+            match kind {
+                Ok(kind) => out.targets.push(Target {
+                    datum: t.datum.clone(),
+                    id: t.id.clone(),
+                    kind,
+                }),
+                Err(x) => left.push((Record::Target(k), x)),
+            }
+        }
         (out, left)
+    }
+}
+
+impl<I> Tolerance<I> {
+    /// This frame and the frames below it with each item replaced by what `all` makes of it;
+    /// refused with the first item `all` refuses.
+    fn map<J, X>(
+        &self,
+        all: &mut impl FnMut(&[I]) -> Result<Vec<J>, X>,
+    ) -> Result<Tolerance<J>, X> {
+        Ok(Tolerance {
+            kind: self.kind,
+            name: self.name.clone(),
+            value_mm: self.value_mm,
+            zone: self.zone,
+            material: self.material,
+            datums: self.datums.clone(),
+            items: all(&self.items)?,
+            lower: self
+                .lower
+                .iter()
+                .map(|l| l.map(&mut *all))
+                .collect::<Result<_, _>>()?,
+        })
     }
 }
 
@@ -582,14 +818,22 @@ pub enum Skip {
     },
     /// A centre of symmetry not derived from one face.
     CentreNotOfOneFace,
-    /// A datum feature with no datum letters.
+    /// A datum feature with no datum letters, or a datum target related to no datum.
     NoLetters,
+    /// A datum target whose description is none of the placed shapes (RP 4.1 Table 10) or the
+    /// explicit `area` and `curve`.
+    TargetKind(String),
     /// A size name not in RP 4.1 Table 4.
     SizeName(String),
-    /// A location this reader does not read (`linear distance` is read).
+    /// A location name not in RP 4.1 Table 1 or Table 2.
     LocationName(String),
     /// A pattern of features with fewer than two features.
     PatternTooSmall,
+    /// A `GEOMETRIC_TOLERANCE_RELATIONSHIP` that is not `composite` (`precedence` and
+    /// `simultaneity` are not recommended, RP 4.1 §6.9.9), or a composite one whose frames
+    /// cannot be read as a chain below a frame (a cycle, a frame below two, or one too deep),
+    /// or whose frame below was itself skipped (that frame is listed with its cause).
+    ToleranceRelationship,
     /// A dimension with no nominal value, or one in the wrong unit.
     NoValue,
     /// A tolerance range that is neither a value nor an ISO 286 class.
@@ -637,6 +881,7 @@ pub fn read(ex: &Exchange) -> Read {
     let r = Reader::new(ex);
     let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
     let mut skipped = Vec::new();
+    let mut done = Done::default();
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
     for (id, e) in ex.instances() {
         let is = |n: &str| e.has(n);
@@ -655,12 +900,50 @@ pub fn read(ex: &Exchange) -> Read {
                 Ok((shape, d)) => parts.entry(shape).or_default().dimensions.push(d),
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
-        } else if let Some(kind) = e.records().iter().find_map(|x| ToleranceKind::of(&x.name)) {
-            match r.tolerance(id, e, kind) {
-                Ok((shape, t)) => parts.entry(shape).or_default().tolerances.push(t),
+        } else if is("PLACED_DATUM_TARGET_FEATURE") || is("DATUM_TARGET") {
+            match r.target(id, e) {
+                Ok((shape, t)) => parts.entry(shape).or_default().targets.push(t),
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
+        } else if let Some(kind) = e.records().iter().find_map(|x| ToleranceKind::of(&x.name)) {
+            // A frame below another is read with it.
+            if r.lowers.contains(&id) {
+                continue;
+            }
+            match r.tolerance(id, e, kind) {
+                Ok((shape, mut t)) => {
+                    done.frames.insert(id);
+                    r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
+                    parts.entry(shape).or_default().tolerances.push(t);
+                }
+                Err(why) => {
+                    r.skip_frames(id, &why, &mut done, &mut skipped);
+                }
+            }
         }
+    }
+    // What no chain led to: a cycle of frames below one another, or a relationship of one.
+    for &id in &r.lowers {
+        if done.frames.insert(id) {
+            skipped.push(Skipped {
+                entity: id,
+                why: Skip::ToleranceRelationship,
+            });
+        }
+    }
+    for &(rel, _, _) in &r.composites {
+        if done.relationships.insert(rel) {
+            skipped.push(Skipped {
+                entity: rel,
+                why: Skip::ToleranceRelationship,
+            });
+        }
+    }
+    for &rel in &r.other_relationships {
+        skipped.push(Skipped {
+            entity: rel,
+            why: Skip::ToleranceRelationship,
+        });
     }
     if !parts.is_empty() {
         let standards = r.standards();
@@ -798,6 +1081,19 @@ struct Reader<'a> {
     ranges: BTreeMap<u64, Vec<u64>>,
     /// Tolerance to its zone form.
     forms: BTreeMap<u64, u64>,
+    /// Each `composite` `GEOMETRIC_TOLERANCE_RELATIONSHIP` (RP 4.1 §6.9.9): the relationship,
+    /// then its relating (upper) and related (lower) frames.
+    composites: Vec<(u64, u64, u64)>,
+    /// The frames below another, by their entity ids.
+    lowers: BTreeSet<u64>,
+    /// The relationships that are not `composite`.
+    other_relationships: Vec<u64>,
+    /// Each property definition of a definition (a shape aspect), by the definition.
+    properties: BTreeMap<u64, Vec<u64>>,
+    /// Property definition to its `SHAPE_DEFINITION_REPRESENTATION`'s representation.
+    shapes: BTreeMap<u64, u64>,
+    /// Datum target to the feature aspect it lies on (`FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`).
+    target_features: BTreeMap<u64, u64>,
 }
 
 type Why<T> = Result<T, Skip>;
@@ -812,11 +1108,41 @@ impl<'a> Reader<'a> {
             values: BTreeMap::new(),
             ranges: BTreeMap::new(),
             forms: BTreeMap::new(),
+            composites: Vec::new(),
+            lowers: BTreeSet::new(),
+            other_relationships: Vec::new(),
+            properties: BTreeMap::new(),
+            shapes: BTreeMap::new(),
+            target_features: BTreeMap::new(),
         };
-        for (_, e) in ex.instances() {
+        for (id, e) in ex.instances() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
             match e.name() {
+                "PROPERTY_DEFINITION" => {
+                    if let Some(definition) = at(2) {
+                        r.properties.entry(definition).or_default().push(id);
+                    }
+                }
+                "SHAPE_DEFINITION_REPRESENTATION" => {
+                    if let (Some(property), Some(rep)) = (at(0), at(1)) {
+                        r.shapes.insert(property, rep);
+                    }
+                }
+                "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP" => {
+                    if let (Some(feature), Some(target)) = (at(2), at(3)) {
+                        r.target_features.entry(target).or_insert(feature);
+                    }
+                }
+                "GEOMETRIC_TOLERANCE_RELATIONSHIP" => {
+                    match (p.first().and_then(Param::as_str), at(2), at(3)) {
+                        (Some("composite"), Some(upper), Some(lower)) => {
+                            r.composites.push((id, upper, lower));
+                            r.lowers.insert(lower);
+                        }
+                        _ => r.other_relationships.push(id),
+                    }
+                }
                 "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE" => {
                     if let Some(aspect) = at(2) {
                         let items = r.usages.entry(aspect).or_default();
@@ -1087,6 +1413,117 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// The datum target `id` (a `PLACED_DATUM_TARGET_FEATURE` or a `DATUM_TARGET`) and its
+    /// part's shape: its datum's letters, its number, and a placed shape's placement and sizes
+    /// (the `SHAPE_REPRESENTATION_WITH_PARAMETERS` of its property definition) or an explicit
+    /// target's geometry (its usages).
+    fn target(&self, id: u64, e: &Instance) -> Why<(u64, Target<FileItem>)> {
+        let p = e.params();
+        let shape = self.shape(id).ok_or(Skip::Broken)?;
+        let word = p.get(1).and_then(Param::as_str).unwrap_or("");
+        let number = p.get(4).and_then(Param::as_str).unwrap_or("").to_owned();
+        let datum = self.letters(id).ok_or(Skip::NoLetters)?;
+        let kind = match (e.has("DATUM_TARGET"), word) {
+            (true, "area") => TargetKind::Area(self.items(id)?),
+            (true, "curve") => TargetKind::Curve(self.items(id)?),
+            (true, _) => return Err(Skip::TargetKind(word.to_owned())),
+            (false, _) => self.placed(id, word)?,
+        };
+        Ok((
+            shape,
+            Target {
+                datum,
+                id: number,
+                kind,
+            },
+        ))
+    }
+
+    /// A placed datum target of description `word`: where it is and how big, from the
+    /// representation of its property definition (RP 4.1 §6.6.1, Table 10), and the feature it
+    /// lies on.
+    fn placed(&self, id: u64, word: &str) -> Why<TargetKind<FileItem>> {
+        let rep = self
+            .properties
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .find_map(|property| self.shapes.get(property))
+            .ok_or(Skip::Broken)?;
+        let rep = self.get(*rep)?;
+        let context = rep.params().get(2).and_then(Param::as_ref_id);
+        let units = crate::units::resolve(self.ex, context, None)
+            .map_err(|_| Skip::NoValue)?
+            .units;
+        let (mut at, mut movable) = (None, None);
+        let (mut length, mut width, mut diameter) = (None, None, None);
+        for item in rep
+            .params()
+            .get(1)
+            .and_then(Param::as_list)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(Param::as_ref_id)
+        {
+            let x = self.get(item)?;
+            if x.name() == "AXIS2_PLACEMENT_3D" {
+                if at.is_none() && x.params().first().and_then(Param::as_str) == Some("orientation")
+                {
+                    let placement = scx_p21::part42::read::Reader::new(self.ex, units)
+                        .placement(item)
+                        .map_err(|_| Skip::Broken)?;
+                    at = Some(crate::geom::frame(&placement).ok_or(Skip::Broken)?);
+                }
+            } else if x.name() == "DIRECTION"
+                && x.params().first().and_then(Param::as_str) == Some("movable direction")
+            {
+                let ratios = x.params().get(1).and_then(Param::as_list).unwrap_or(&[]);
+                if let [a, b, c] = ratios {
+                    movable = Some([
+                        a.as_f64().ok_or(Skip::Broken)?,
+                        b.as_f64().ok_or(Skip::Broken)?,
+                        c.as_f64().ok_or(Skip::Broken)?,
+                    ]);
+                }
+            } else if let Ok((v, label, false)) = self.measure(item) {
+                match label.as_str() {
+                    "target length" => length = Some(v),
+                    "target width" => width = Some(v),
+                    "target diameter" => diameter = Some(v),
+                    _ => {}
+                }
+            }
+        }
+        let size = |v: Option<f64>| v.ok_or(Skip::NoValue);
+        let shape = match word {
+            "point" => TargetShape::Point,
+            "line" => TargetShape::Line {
+                length: size(length)?,
+            },
+            "circle" => TargetShape::Circle {
+                diameter: size(diameter)?,
+            },
+            "circular curve" => TargetShape::CircularCurve {
+                diameter: size(diameter)?,
+            },
+            "rectangle" => TargetShape::Rectangle {
+                length: size(length)?,
+                width: size(width)?,
+            },
+            other => return Err(Skip::TargetKind(other.to_owned())),
+        };
+        let on = match self.target_features.get(&id) {
+            Some(feature) => self.items(*feature)?,
+            None => Vec::new(),
+        };
+        Ok(TargetKind::Placed {
+            shape,
+            at: at.ok_or(Skip::Broken)?,
+            on,
+            movable,
+        })
+    }
+
     fn datum(&self, id: u64) -> Why<Datum<FileItem>> {
         let letters = self.letters(id).ok_or(Skip::NoLetters)?;
         Ok(Datum {
@@ -1197,10 +1634,10 @@ impl<'a> Reader<'a> {
             if e.has("ANGULAR_LOCATION") {
                 (shape, Measured::Angle { from, to })
             } else {
-                match p.first().and_then(Param::as_str) {
-                    Some("linear distance") => (shape, Measured::Distance { from, to }),
-                    other => return Err(Skip::LocationName(other.unwrap_or("").to_owned())),
-                }
+                let name = p.first().and_then(Param::as_str).unwrap_or("");
+                let location =
+                    Location::of(name).ok_or_else(|| Skip::LocationName(name.to_owned()))?;
+                (shape, Measured::Distance { location, from, to })
             }
         };
         let angle = matches!(measured, Measured::Angle { .. });
@@ -1355,10 +1792,100 @@ impl<'a> Reader<'a> {
                 material,
                 datums,
                 items,
+                lower: Vec::new(),
             },
         ))
     }
+
+    /// The frames below the frame `id` (RP 4.1 §6.9.9) read onto `t`, each with the frames
+    /// below it. A frame that cannot be read, or that is already below another, is listed in
+    /// `skipped` with its relationship, and the frames below it with it.
+    fn lower_frames(
+        &self,
+        id: u64,
+        t: &mut Tolerance<FileItem>,
+        depth: usize,
+        done: &mut Done,
+        skipped: &mut Vec<Skipped>,
+    ) {
+        for &(rel, upper, lower) in &self.composites {
+            if upper != id {
+                continue;
+            }
+            done.relationships.insert(rel);
+            let read = if depth >= MAX_COMPOSITE_DEPTH || done.frames.contains(&lower) {
+                Err(Skip::ToleranceRelationship)
+            } else {
+                self.frame(lower, depth + 1, done, skipped)
+            };
+            match read {
+                Ok(frame) => t.lower.push(frame),
+                Err(why) => {
+                    skipped.push(Skipped {
+                        entity: rel,
+                        why: why.clone(),
+                    });
+                    self.skip_frames(lower, &why, done, skipped);
+                }
+            }
+        }
+    }
+
+    /// The frame `id` with the frames below it; `Err` with its own cause where it is not read.
+    fn frame(
+        &self,
+        id: u64,
+        depth: usize,
+        done: &mut Done,
+        skipped: &mut Vec<Skipped>,
+    ) -> Why<Tolerance<FileItem>> {
+        let e = self.get(id)?;
+        let kind = e
+            .records()
+            .iter()
+            .find_map(|x| ToleranceKind::of(&x.name))
+            .ok_or(Skip::Broken)?;
+        let (_, mut t) = self.tolerance(id, e, kind)?;
+        done.frames.insert(id);
+        self.lower_frames(id, &mut t, depth, done, skipped);
+        Ok(t)
+    }
+
+    /// Lists the frame `id` as skipped for `why`, and the frames below it, each once with its
+    /// relationship. The frame `id` itself is listed unless it is already done.
+    fn skip_frames(&self, id: u64, why: &Skip, done: &mut Done, skipped: &mut Vec<Skipped>) {
+        let mut stack = vec![id];
+        while let Some(f) = stack.pop() {
+            if done.frames.insert(f) {
+                skipped.push(Skipped {
+                    entity: f,
+                    why: why.clone(),
+                });
+            }
+            for &(rel, upper, lower) in &self.composites {
+                if upper == f && done.relationships.insert(rel) {
+                    skipped.push(Skipped {
+                        entity: rel,
+                        why: why.clone(),
+                    });
+                    stack.push(lower);
+                }
+            }
+        }
+    }
 }
+
+/// What the composite chains of a read have taken so far.
+#[derive(Default)]
+struct Done {
+    /// The frames read or skipped.
+    frames: BTreeSet<u64>,
+    /// The relationships read or skipped.
+    relationships: BTreeSet<u64>,
+}
+
+/// The most frames below one another that are read: a chain longer than any drawing's.
+const MAX_COMPOSITE_DEPTH: usize = 16;
 
 /// How many mm (or radians, for a plane angle unit) one of `unit` is: an SI unit with its
 /// prefix, or a conversion-based unit (an inch, a degree) through its measure.

@@ -20,23 +20,25 @@ const PROPERTY: &str = "pmi validation property";
 /// One of the part-level counts of RP 4.1 Table 22.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Count {
-    /// `number of semantic pmi elements`: the datums, dimensions and geometric tolerances
-    /// together (a size on a datum feature counts once here and once in each of its own).
+    /// `number of semantic pmi elements`: the datums, dimensions, geometric tolerances and datum
+    /// targets together (a size on a datum feature counts once here and once in each of its
+    /// own).
     Elements,
     /// `number of dimensional locations`: distances and angles.
     Locations,
     /// `number of dimensional sizes`.
     Sizes,
-    /// `number of geometric tolerances`.
+    /// `number of geometric tolerances`: every frame of a composite tolerance counts.
     Tolerances,
-    /// `number of composite tolerances`: not read, so always counted as none.
+    /// `number of composite tolerances`: the `composite` relationships, one for each frame
+    /// below another.
     CompositeTolerances,
     /// `number of datums`.
     Datums,
     /// `number of datum features`: the name older files give the datums' count (NIST's
     /// `ctc_01`, `stc_07`), the same figure here.
     DatumFeatures,
-    /// `number of datum targets`: not read, so always counted as none.
+    /// `number of datum targets`: the placed and the explicit ones.
     DatumTargets,
 }
 
@@ -82,6 +84,7 @@ impl<I> Pmi<I> {
     pub fn counts(&self) -> [(Count, u64); 7] {
         use super::Measured::{Angle, Distance};
         let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
+        let frames: usize = self.tolerances.iter().map(|t| t.frames().len()).sum();
         let locations = self
             .dimensions
             .iter()
@@ -93,14 +96,17 @@ impl<I> Pmi<I> {
         [
             (
                 Count::Elements,
-                n(self.datums.len() + self.dimensions.len() + self.tolerances.len()),
+                n(self.datums.len() + self.dimensions.len() + frames + self.targets.len()),
             ),
             (Count::Locations, n(locations)),
             (Count::Sizes, n(self.dimensions.len() - locations)),
-            (Count::Tolerances, n(self.tolerances.len())),
-            (Count::CompositeTolerances, 0),
+            (Count::Tolerances, n(frames)),
+            (
+                Count::CompositeTolerances,
+                n(frames - self.tolerances.len()),
+            ),
             (Count::Datums, n(datums)),
-            (Count::DatumTargets, 0),
+            (Count::DatumTargets, n(self.targets.len())),
         ]
     }
 }
@@ -217,7 +223,9 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
         let Some((shape, kinds)) = reader.kinds_and_shape(s.entity, e) else {
             continue;
         };
-        for kind in kinds.iter().chain(&[Count::Elements]) {
+        // A composite relationship is no element of its own: its frames are.
+        let element = !kinds.contains(&Count::CompositeTolerances);
+        for kind in kinds.iter().chain(element.then_some(&Count::Elements)) {
             *skipped.entry((shape, *kind)).or_default() += 1;
         }
     }
@@ -258,7 +266,17 @@ impl Reader<'_> {
         const SIZE_DATUM: &[Count] = &[Count::Sizes, Count::Datums, Count::DatumFeatures];
         let aspect_shape = |a: Option<u64>| a.and_then(|a| self.shape(a)).unwrap_or(0);
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
-        if e.has("DATUM_FEATURE") && !e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
+        if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
+            Some((aspect_shape(Some(id)), &[Count::DatumTargets]))
+        } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
+            // Only a composite one is counted; the part is the upper frame's.
+            let upper = self.composites.iter().find(|c| c.0 == id)?.1;
+            let gt = self.ex.get(upper)?;
+            let gt = gt
+                .record("GEOMETRIC_TOLERANCE")
+                .unwrap_or_else(|| gt.params());
+            Some((aspect_shape(at(gt, 3)), &[Count::CompositeTolerances]))
+        } else if e.has("DATUM_FEATURE") && !e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             Some((aspect_shape(Some(id)), DATUM))
         } else if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             Some((aspect_shape(Some(id)), SIZE_DATUM))

@@ -124,10 +124,12 @@ fn rolls_over_at_the_cusp(r: f64, pin: f64) {
         .map(|w| w.kind)
         .collect();
     assert!(
-        owed.iter().all(|k| *k
-            == WarningKind::Sampled {
-                owed: Owed::RibTangentEnd
-            }),
+        // the edge march the fold decision chose without its proof owes `FoldUnproved` (row
+        // `PF2590` (c)); the recorded rib owes `RibTangentEnd`
+        owed.iter()
+            .all(|k| [Owed::RibTangentEnd, Owed::FoldUnproved]
+                .into_iter()
+                .any(|o| *k == WarningKind::Sampled { owed: o })),
         "r{r}: {owed:?}"
     );
 }
@@ -585,10 +587,11 @@ fn the_cone_s_peg_rolls_over_at_the_cusp() {
     let out = turned_peg_rounded(Wall::Line, [[10.0, 9.0], [8.0, 20.0]]).unwrap();
     let got = measure(&out.done.body).unwrap();
     assert!((got.volume - 11288.786414).abs() < 1e-5, "{got:?}");
-    assert!(sampled_warnings(&out.done.body).iter().all(|w| w.kind
-        == WarningKind::Sampled {
-            owed: Owed::RibTangentEnd
-        }));
+    assert!(sampled_warnings(&out.done.body).iter().all(|w| {
+        [Owed::RibTangentEnd, Owed::FoldUnproved]
+            .into_iter()
+            .any(|o| w.kind == WarningKind::Sampled { owed: o })
+    }));
 }
 
 /// The peg with its cylinder as its NURBS image.
