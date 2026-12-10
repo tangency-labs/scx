@@ -61,6 +61,7 @@ mod contact;
 pub mod control_spline;
 mod cross;
 mod curve_regions;
+mod drawn;
 mod ellipse_arc;
 mod erode;
 pub mod error;
@@ -115,6 +116,7 @@ pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, cr
 pub use curve_regions::{
     CurveRegion, CurveRegions, CurveRegionsError, region_of_curves, regions_in_frame,
 };
+pub use drawn::Drawn;
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};

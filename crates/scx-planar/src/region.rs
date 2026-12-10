@@ -77,10 +77,10 @@ pub struct Region {
 
 /// A loop being checked: its id and its segments, and whether it is an open chain (no joint
 /// from its last segment back to its first).
-struct Pending {
-    id: LoopId,
-    segments: Vec<Segment>,
-    open: bool,
+pub(crate) struct Pending {
+    pub(crate) id: LoopId,
+    pub(crate) segments: Vec<Segment>,
+    pub(crate) open: bool,
 }
 
 /// A chain of segments end to end, open or closed, validated as [`Region::new`] validates a
@@ -119,7 +119,7 @@ impl Polycurve {
             segments,
             open: false,
         };
-        check_numbers(&l)?;
+        check_numbers(&l, true)?;
         l.open = match (l.segments.first(), l.segments.last()) {
             (Some(Segment::Circle { .. }), _) => false,
             (Some(first), Some(last)) => {
@@ -248,7 +248,7 @@ impl Region {
         .collect();
         let r = res.zone().mm();
         for l in &loops {
-            check_numbers(l)?;
+            check_numbers(l, true)?;
         }
         for l in &mut loops {
             close(l, r)?;
@@ -555,7 +555,8 @@ const MAX_COORD: f64 = 1e9;
 /// The least non-zero coordinate magnitude accepted, keeping the orientation sign exact.
 const MIN_COORD: f64 = 1e-100;
 
-fn check_numbers(l: &Pending) -> Result<(), PlanarError> {
+/// The numbers of loop `l` checked, and (`circles_alone`) each whole circle alone in its loop.
+pub(crate) fn check_numbers(l: &Pending, circles_alone: bool) -> Result<(), PlanarError> {
     if l.segments.is_empty() {
         return Err(PlanarError::Empty { in_loop: l.id });
     }
@@ -574,7 +575,8 @@ fn check_numbers(l: &Pending) -> Result<(), PlanarError> {
             return Err(PlanarError::OutOfRange { at });
         }
     }
-    if l.segments.len() > 1
+    if circles_alone
+        && l.segments.len() > 1
         && let Some(segment) = l
             .segments
             .iter()
@@ -591,7 +593,7 @@ fn check_numbers(l: &Pending) -> Result<(), PlanarError> {
 }
 
 /// Checks each joint closes within `res` and makes it exact.
-fn close(l: &mut Pending, res: f64) -> Result<(), PlanarError> {
+pub(crate) fn close(l: &mut Pending, res: f64) -> Result<(), PlanarError> {
     let n = l.segments.len();
     let res2 = Iv::exact(res).sq();
     let starts: Vec<Point2> = l.segments.iter().map(Segment::start).collect();
@@ -709,7 +711,7 @@ pub fn touching_pairs(
     .collect();
     let r = res.zone().mm();
     for l in &loops {
-        check_numbers(l)?;
+        check_numbers(l, true)?;
     }
     for l in &mut loops {
         close(l, r)?;

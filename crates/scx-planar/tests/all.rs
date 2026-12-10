@@ -17,6 +17,7 @@ mod control_spline;
 mod crossings;
 mod curve_pinches;
 mod curve_regions;
+mod drawn_loops;
 mod edge_projection;
 mod edge_segment;
 mod ellipse_arc;
