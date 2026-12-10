@@ -12,15 +12,20 @@
 //! the group's span the continued supports are the faces. The first member's own parameter
 //! is the spine's; each later link is read through its joint's map.
 
+use std::sync::Arc;
+
 use super::{Run, Tracer, join_link, own_closes, placeholder};
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, RailSpan, Spine, rail_curve_closed};
+use scx_surface::Surface;
+use scx_surface::blend::{Blend, RailSpan, Spine, Support, rail_curve_closed};
 
 use crate::TraceError;
 use crate::chain::curve_of;
+use crate::unroll;
 
 /// The run over a group ([`joined_run`]) and, for each link after the first, the spine
 /// parameter at that link's own parameter.
@@ -101,6 +106,8 @@ fn march_joined(
     let (mut link, mut at_end) = (e, end);
     let mut joint = if end == 0 { edge_t[0] } else { edge_t[1] };
     let mut maps = Vec::with_capacity(links.len());
+    // the faces whose own seam a joint is on (row PF2703): the rails cross it there
+    let mut at_seam = [false; 2];
     for &next in links {
         let shared = body
             .edge(link)
@@ -123,6 +130,9 @@ fn march_joined(
             return Ok(None);
         };
         maps.push((p.joint, p.at, p.scale));
+        for (slot, f) in at_seam.iter_mut().zip(first.faces) {
+            *slot |= on_own_seam(body, shared, f);
+        }
         // the next join is at the far end of this link, the end away from the vertex shared
         let edge = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
         at_end = usize::from(edge.start().id() == shared);
@@ -144,13 +154,38 @@ fn march_joined(
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);
     }
-    let blend = Blend::new(
-        first.blend.supports().clone(),
-        spine,
-        first.blend.size(),
-        first.blend.section(),
-    )
-    .map_err(|cause| TraceError::Blend { cause })?;
+    // a support whose own seam the rails cross at a joint is unrolled across it, as a
+    // single link's rails crossing its face's seam (`crate::unroll`, research 80 `BL45f`): its
+    // middle copy is the face's own surface, so the first link's spans read on it as they are;
+    // one that does not close exactly keeps its group apart
+    let mut supports = first.blend.supports().clone();
+    let mut unrolled = [None, None];
+    for ((s, slot), crossed) in supports.iter_mut().zip(&mut unrolled).zip(at_seam) {
+        if !crossed {
+            continue;
+        }
+        // an analytic surface reads its period itself
+        let Surface::Nurbs(n) = s.surface() else {
+            continue;
+        };
+        let Some((axis, l)) = unroll::closed_axis(n) else {
+            return Ok(None);
+        };
+        let Some(u) = unroll::unrolled(n, axis, l) else {
+            return Ok(None);
+        };
+        let surface = Arc::new(Surface::Nurbs(Arc::new(u)));
+        *s = match s.analytic() {
+            Some(a) => {
+                Support::standing_for(surface, s.side(), s.rail().clone(), Arc::new(a.clone()))
+            }
+            None => Support::new(surface, s.side(), s.rail().clone()),
+        };
+        *slot = Some((axis, l));
+    }
+    let at_seam = unrolled.iter().any(Option::is_some);
+    let blend = Blend::new(supports, spine, first.blend.size(), first.blend.section())
+        .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
         body,
         edge: e,
@@ -165,9 +200,13 @@ fn march_joined(
         runs_out: [false; 2],
         settles: false,
         past: [true, true],
-        unrolled: [None, None],
+        unrolled,
         swapped: [None, None],
-        sampled: first.sampled,
+        // across an unrolled seam the trace is the pin's sampled one, as a single link's
+        // (research 80 `SE1j`)
+        sampled: first
+            .sampled
+            .or_else(|| at_seam.then_some(Owed::TraceAtSeam)),
     };
     // each rail's control at the span's end the march leaves from
     let seeds = span
@@ -237,7 +276,18 @@ fn march_joined(
         lims,
         // the group's face is its net: no closed form is read off the joined spine
         exact: None,
+        sampled: tracer.sampled,
         ..run.clone()
     };
     Ok(Some(out))
+}
+
+/// Whether an edge with `face` on both sides (its seam) ends at `v`.
+fn on_own_seam(body: &Brep, v: VertexId, face: FaceId) -> bool {
+    body.vertex(v).is_some_and(|x| {
+        x.edges().any(|e| {
+            let mut fs = e.fins().map(|f| f.face);
+            matches!((fs.next(), fs.next(), fs.next()), (Some(a), Some(b), None) if a == b && a == face)
+        })
+    })
 }

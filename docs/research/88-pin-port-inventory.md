@@ -77015,3 +77015,37 @@ radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two s
   went from a 1.1 ms refusal to 27 ms, as the op now goes on into the near-coincident walls (5e-6 already takes
   36 to 47 ms on main). sampled: none. solidcore bugs: the pin's empty common part, `thin-lens-intersection-empty`
   (same class). pin-shape: none.
+
+
+## chamfer-beyond-pin slice 2 as built (12-10, PF2703): a blend is one face across a support's seam
+
+- **Row.** PF2703, beyond the pin by the SolidCraft owner's ruling (12-10), from SolidCraft's
+  `hell_with_a_chamfer` (Chamfer4). HC1-1 (row PF2646) matched the pin's three faces: the pin
+  splits its fillet geometry where a rail crosses a support's edge, a seam edge too, and
+  `geom/groups.rs` `on_a_seam` kept groups from joining at a Join on a seam's vertex.
+- **Rule.** A group's members join across a Join on a support's seam as across any other
+  (`paths`); only a group that closes on itself is cut at its seam Joins
+  (`cut_rings_at_seams`), since its one face would be closed and a closed face keeps its seam.
+- **Trace.** The joined run marches the first member's run on across the joints. Across the
+  elliptic wall's seam its NURBS support (periodic) failed: the march's rail knot at the
+  joint jumped 1.2e-4 (tolerance 5e-6; the spine turns by 0 there), and marched as the pin's
+  sampled trace it lost its station once past the seam (u = -0.034, residual 0.063). The
+  joined run now unrolls a NURBS support whose own seam a joint is on (`crate::unroll`, as a
+  single link's rails crossing its face's seam, research 80 `BL45f`), and the trace is then
+  the pin's sampled one (`Owed::TraceAtSeam`, research 80 `SE1j`). An analytic support reads
+  its period itself.
+- **HC1**: 2 faces (the pin's 3), the pin's volume to 1e-9.
+  `open_shaft_flat`: 5 faces, 9 edges, 6 vertices (the pin's 6, 11, 7), the pin's volumes.
+- **Cost** (SD310, P late; budget units, the least budget that builds, bisected to 500):
+  open_shaft_flat's round fit 47,374 -> 51,768 (+9.3%), chamfer fit 30,289 -> 35,170
+  (+16.1%); the test's `FIT_BUDGET` 48,000 -> 54,500. HC1's Chamfer4 test 6.7 s -> 12.5 s
+  (test profile, one run each).
+- **Tests**: `hell_chamfer.rs`
+  `a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam` (replaces
+  `..._makes_a_face_per_edge_as_the_pin`, on purpose: it asserted the pin's split, which this
+  row replaces); `open_shaft_flat.rs` every build now asserts 5, 9, 6. `seam_neighbour.rs`
+  unchanged and passing.
+- sampled: the joined run across an unrolled NURBS seam, `Owed::TraceAtSeam` (pin method
+  `FilletIntersector::test_span_accuracy`, as for a single link across its face's seam).
+  retries: none (the route is chosen from the joint's seam up front). slow-downs: SD310.
+  solidcore bugs: `seam-split-blend-face` (new). pin-shape: none.

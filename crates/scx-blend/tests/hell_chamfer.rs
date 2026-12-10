@@ -1,15 +1,17 @@
 // Written for solidcorex. Apache-2.0.
-//! SolidCraft's `hell_with_a_chamfer` reduced to scx bodies (rows `PF2646`, `PF2647`).
+//! SolidCraft's `hell_with_a_chamfer` reduced to scx bodies (rows `PF2646`, `PF2647`, `PF2703`).
 //!
-//! **PF2646.** A disc of radius 24.2 joined to a bar by arcs of radius 21 (Extrude1 and
-//! Fillet1), cut through along y by an elliptic hole whose wall is one face with its seam at
-//! the ellipse's major-axis end (Extrude3). The hole's `-y` rim is three edges: one on the
+//! **PF2646, PF2703.** A disc of radius 24.2 joined to a bar by arcs of radius 21 (Extrude1
+//! and Fillet1), cut through along y by an elliptic hole whose wall is one face with its seam
+//! at the ellipse's major-axis end (Extrude3). The hole's `-y` rim is three edges: one on the
 //! arc's wall and two on the disc's cylinder, split by the wall's seam. Chamfered 5 all round,
-//! it makes three faces, as the pin's does: the pin's fillet geometry is split where a rail
-//! crosses an edge of its support (`split_fillet_geom`), a seam edge too, so the two faces
-//! between the wall and the disc meet in an edge at the seam (`geom/groups.rs` `on_a_seam`).
-//! The volume is the pin's for the same features (SolidCraft's design with the other features
-//! suppressed, run on the pin).
+//! the pin makes three faces: its fillet geometry is split where a rail crosses an edge of its
+//! support (`split_fillet_geom`), a seam edge too. scx makes two (row `PF2703`, docs/12
+//! `seam-split-blend-face`): a seam is where the wall's parameter wraps, no edge of its shape,
+//! so the two pieces on the cylinder, on the same two supports, are one surface, traced on
+//! across the seam with the wall unrolled there (`geom/groups.rs` `on_a_seam`,
+//! `trace/joined_run.rs`). The volume is the pin's for the same features (SolidCraft's design
+//! with the other features suppressed, run on the pin).
 //!
 //! **PF2647.** A bar `|y| <= 10` ending in a half disc of radius 10, its other end's corners cut
 //! 3 at 45 degrees onto a boss `|y| <= 7` (Chamfer2 and Extrude2), `0 <= z <= 20`. The bottom
@@ -180,7 +182,7 @@ const PIN_HOLED: f64 = 108_467.933_354_975_82;
 const PIN_CHAMFERED: f64 = 107_842.485_382_202_74;
 
 #[test]
-fn a_chamfer_round_a_rim_split_at_the_walls_seam_makes_a_face_per_edge_as_the_pin() {
+fn a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam() {
     let body = holed();
     assert!((vol(&body) - PIN_HOLED).abs() <= 1e-9 * PIN_HOLED);
     let rim = rim_minus_y(&body);
@@ -188,12 +190,13 @@ fn a_chamfer_round_a_rim_split_at_the_walls_seam_makes_a_face_per_edge_as_the_pi
     let done = chamfered(&body, rim.clone(), 5.0);
     let b = &done.done.body;
     full_clean(b);
-    // one face per rim edge: the two on the disc meet at the wall's seam, as the pin's
+    // one face on the arc's wall and one on the disc across the wall's seam (the pin's three
+    // split the disc's at the seam)
     let mut faces: Vec<_> = done.made.iter().map(scx_blend::MadeFace::face).collect();
     faces.sort_unstable();
     faces.dedup();
-    assert_eq!(faces.len(), 3);
-    assert_eq!(b.faces().count(), body.faces().count() + 3);
+    assert_eq!(faces.len(), 2);
+    assert_eq!(b.faces().count(), body.faces().count() + 2);
     let got = vol(b);
     assert!(
         (got - PIN_CHAMFERED).abs() <= 1e-9 * PIN_CHAMFERED,
