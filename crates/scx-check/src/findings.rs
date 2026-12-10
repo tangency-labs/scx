@@ -107,7 +107,9 @@ use std::collections::BTreeSet;
 
 use crate::knee::Knee;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, UseProof, VertexId};
+use scx_brep::{
+    Brep, CrossProof, CrossWhy, EdgeId, Entity, FaceId, Fin, ShellId, UseProof, VertexId,
+};
 use scx_curve::{PropertyError, ShapeTest, Undecided as CurveUndecided};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
@@ -873,6 +875,60 @@ pub fn faces_cross_new(
     })
 }
 
+/// The face pairs of `body` [`faces_cross_since`] asks: [`faces_cross`]'s pairs (boxes
+/// meeting, the lower id first) with at least one face the edit from `base` could have moved
+/// ([`Brep::changed_since`]: a face that differs, or a face at an edge or at the edges of a
+/// vertex that differs). Every pair, as [`faces_cross`]'s, when the two bodies have different
+/// resolutions. Decided from the records before any pair is asked.
+#[must_use]
+pub fn pairs_since(body: &Brep, base: &Brep) -> Vec<(FaceId, FaceId)> {
+    let all = cross::pairs(body);
+    let Some(since) = body.changed_since(base) else {
+        return all;
+    };
+    let moved: BTreeSet<FaceId> = crate::touched_faces(body, &since).into_iter().collect();
+    all.into_iter()
+        .filter(|(a, b)| moved.contains(a) || moved.contains(b))
+        .collect()
+}
+
+/// The face-pair part of [`check`] at [`Scope::Full`] ([`Finding::FacesCross`],
+/// [`Finding::ShellsTouch`] and their undecided), on the pairs an edit from `base` could have
+/// changed ([`pairs_since`]): each face that differs from `base`'s, or sits at an edge or
+/// vertex that differs, against every face its box meets. A pair of two faces the edit left
+/// as they were is `base`'s pair, so it crosses in `body` only if it crossed in `base`; that is
+/// not asked again, as [`contract_since`](crate::contract_since) does not read again what
+/// `base` passed. Reads only; the work is charged to a fresh budget of `cx`'s settings as
+/// [`faces_cross`] charges it.
+///
+/// # Errors
+///
+/// As [`faces_cross`].
+pub fn faces_cross_since(
+    body: &Brep,
+    base: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let (class, _) = classify(body);
+    let pairs = pairs_since(body, base);
+    let crossed = cross::run_pairs(body, &pairs, true, &mut budget, cx.stop)?;
+    let mut list = crossed.list;
+    let mut undecided = crossed.undecided;
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok(Findings {
+        list,
+        undecided,
+        class,
+        spent: Spent {
+            work: budget.used(),
+        },
+        knees: Vec::new(),
+    })
+}
+
 /// [`faces_cross`] on the pairs of `body` that are not in `decided`: for a caller that has
 /// already decided some pairs by its own construction before building the body (a thickened
 /// sheet's two layers of one surface, proved apart by its sweep, row `PF1465`). The pairs are
@@ -1179,6 +1235,96 @@ pub fn check_proved(
     cx: &mut Cx<'_>,
     scope: Scope,
 ) -> Result<Findings, CheckError> {
+    checked(body, proved, None, cx, scope)
+}
+
+/// [`check`] of `body`, the result of an edit of `base` (an operation's input, the body
+/// before the feature), that under [`Scope::Feature`] also asks the face pairs the edit could
+/// have changed ([`pairs_since`]) where [`Scope::Full`] asks every pair: whether a face the
+/// edit made or moved crosses another face or touches another shell. A pair of two faces the
+/// edit left as they were is `base`'s, and is taken as `base` passed it. Of the pairs left, a
+/// pair a live proof in `cross` names, and a pair the tube lemma decides from its two
+/// surfaces, are taken as decided without being asked ([`pairs_taken`], research 101). Under
+/// every other scope it is [`check`]. Reads only.
+///
+/// For a caller that holds the body each feature started from: the operation does not check
+/// its own result, the caller asks, with the proofs the operation returned.
+///
+/// # Errors
+///
+/// As [`check`].
+pub fn check_since(
+    body: &Brep,
+    base: &Brep,
+    cross: &[CrossProof],
+    cx: &mut Cx<'_>,
+    scope: Scope,
+) -> Result<Findings, CheckError> {
+    checked(body, &[], Some((base, cross)), cx, scope)
+}
+
+/// Two faces of one body, the lower id first.
+pub type FacePair = (FaceId, FaceId);
+
+/// Why [`check_since`] took a pair as decided without asking it (research 101).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Taken {
+    /// A live proof the operation returned names it ([`CrossProof`]), for this reason.
+    Proof(CrossWhy),
+    /// One face is a tube (a cylinder, torus or sphere) and the other's surface keeps clear
+    /// of its spine: re-proved here from the two surfaces, never taken from the op.
+    Tube,
+}
+
+/// The pairs [`check_since`] asks of `body` as an edit of `base`, and those of
+/// [`pairs_since`] it takes as decided instead, each with why: a pair named by a proof in
+/// `cross` whose two faces, and the edges and vertices round them, are as they were in the
+/// body the proof was made on ([`Brep::changed_since`]); then a pair the tube lemma decides
+/// (`rolled`). Decided from the records and the surfaces before any pair is asked.
+#[must_use]
+pub fn pairs_taken(
+    body: &Brep,
+    base: &Brep,
+    cross: &[CrossProof],
+) -> (Vec<FacePair>, Vec<(FacePair, Taken)>) {
+    let live: Vec<(&CrossProof, BTreeSet<FaceId>)> = cross
+        .iter()
+        .filter_map(|p| {
+            let since = body.changed_since(p.of())?;
+            Some((p, crate::touched_faces(body, &since).into_iter().collect()))
+        })
+        .collect();
+    let (mut asked, mut taken) = (Vec::new(), Vec::new());
+    for (a, b) in pairs_since(body, base) {
+        let proved = live.iter().find_map(|(p, moved)| {
+            (!moved.contains(&a) && !moved.contains(&b))
+                .then(|| p.why(a, b))
+                .flatten()
+        });
+        if let Some(why) = proved {
+            taken.push(((a, b), Taken::Proof(why)));
+            continue;
+        }
+        if let (Some(fa), Some(fb)) = (body.face(a), body.face(b))
+            && crate::rolled::clear(body, fa, fb)
+        {
+            taken.push(((a, b), Taken::Tube));
+            continue;
+        }
+        asked.push((a, b));
+    }
+    (asked, taken)
+}
+
+/// [`check_proved`], and under [`Scope::Feature`] with a `base` the face pairs of
+/// [`pairs_since`].
+fn checked(
+    body: &Brep,
+    proved: &[UseProof],
+    base: Option<(&Brep, &[CrossProof])>,
+    cx: &mut Cx<'_>,
+    scope: Scope,
+) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     let mut budget = cx.budget();
     let uses: usize = body
@@ -1222,8 +1368,13 @@ pub fn check_proved(
     undecided.extend(order.undecided);
     let mut knees = Vec::new();
     if scope.own_result() {
-        if scope.face_pairs() {
-            let crossed = cross::run(body, true, &mut budget, cx.stop)?;
+        let pairs = match base {
+            _ if scope.face_pairs() => Some(cross::pairs(body)),
+            Some((base, cross)) => Some(pairs_taken(body, base, cross).0),
+            None => None,
+        };
+        if let Some(pairs) = pairs {
+            let crossed = cross::run_pairs(body, &pairs, true, &mut budget, cx.stop)?;
             list.extend(crossed.list);
             undecided.extend(crossed.undecided);
         }

@@ -10,7 +10,7 @@ use super::*;
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_step::pmi::{
     Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi, Qualifier,
-    Read, Record, Size, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
+    Read, Record, Size, Skip, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
 };
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
@@ -346,7 +346,9 @@ fn used(ex: &Exchange, aspect: u64) -> Vec<u64> {
         ) && u.params()[2].as_ref_id() == Some(aspect)
         {
             match &u.params()[4] {
-                Param::List(l) => out.extend(l.iter().map(rid)),
+                Param::Typed { name, value } if name == "SET_REPRESENTATION_ITEM" => {
+                    out.extend(value.as_list().unwrap().iter().map(rid));
+                }
                 p => out.push(rid(p)),
             }
         }
@@ -1113,7 +1115,11 @@ fn a_feature_of_several_faces_is_one_usage_and_equal_datum_systems_are_one() {
     assert_ne!(systems[0].1.params()[0], systems[1].1.params()[0]);
     let usages = named(ex, "ITEM_IDENTIFIED_REPRESENTATION_USAGE");
     assert_eq!(usages.len(), 1);
-    assert_eq!(usages[0].1.params()[4].as_list().unwrap().len(), 2);
+    let Param::Typed { name, value } = &usages[0].1.params()[4] else {
+        panic!("{:?}", usages[0].1.params()[4]);
+    };
+    assert_eq!(name, "SET_REPRESENTATION_ITEM");
+    assert_eq!(value.as_list().unwrap().len(), 2);
     assert_eq!(read_pmi(ex).parts[0].pmi, on_file(&w, &pmi));
 }
 
@@ -1364,8 +1370,32 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
             None
         }
     };
-    for file in files {
+    // What is read of each file (datums, dimensions, tolerances), so a reading lost shows.
+    // The rest is skipped for a cause the record cannot hold: supplemental geometry
+    // (`NotAnItem`), a common datum (`DatumReference`), a centre derived from several faces, no
+    // value or no items in the file (research 100, slice 3).
+    const READ: [(&str, [usize; 3]); 16] = [
+        ("ctc_01", [3, 8, 6]),
+        ("ctc_02", [6, 7, 22]),
+        ("ctc_03", [6, 9, 13]),
+        ("ctc_04", [8, 7, 6]),
+        ("ctc_05", [2, 2, 6]),
+        ("ftc_06", [6, 20, 27]),
+        ("ftc_07", [5, 17, 26]),
+        ("ftc_08", [11, 10, 31]),
+        ("ftc_09", [8, 21, 31]),
+        ("ftc_10", [11, 23, 35]),
+        ("ftc_11", [2, 6, 4]),
+        ("stc_06", [6, 17, 25]),
+        ("stc_07", [3, 41, 12]),
+        ("stc_08", [8, 7, 28]),
+        ("stc_09", [8, 20, 25]),
+        ("stc_10", [9, 21, 31]),
+    ];
+    for (file, (short, want)) in files.into_iter().zip(READ) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.contains(short), "{name} {short}");
+        let mut got_read = [0; 3];
         let bytes = std::fs::read(&file).unwrap();
         let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
         let got = read_pmi(&ex);
@@ -1394,8 +1424,135 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
                 .filter(|s| class(ex.get(s.entity).unwrap()) == Some(c))
                 .count();
             assert_eq!(read + skipped, census, "{name} {c:?}");
+            got_read[c as usize] = read;
             line.push_str(&format!(" {c:?} {read}/{census}"));
         }
         eprintln!("{line}, skipped {whys:?}");
+        assert_eq!(got_read, want, "{name}");
     }
+}
+
+/// A file in the CAx-IF forms (RP 4.1 §6.4, §6.5.1-2) that `on_file`'s round trips never
+/// write: a datum feature written as a complex composite unit of two single-face aspects, a
+/// tolerance on a group whose members are that datum feature and an aspect of a typed
+/// `SET_REPRESENTATION_ITEM`, and a datum feature whose face is named on its `DATUM` (as NIST
+/// ctc_02 writes). Each reads its components' faces, each once, in file order.
+#[test]
+fn composite_aspects_read_the_items_of_their_components() {
+    let text = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+#1=PRODUCT_DEFINITION_SHAPE('','',$);
+#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,#12,#13),$);
+#11=ADVANCED_FACE('',(),$,.T.);
+#12=ADVANCED_FACE('',(),$,.T.);
+#13=ADVANCED_FACE('',(),$,.T.);
+#20=DATUM('',$,#1,.F.,'A');
+#21=(COMPOSITE_SHAPE_ASPECT()DATUM_FEATURE()SHAPE_ASPECT('','unified geometric item',#1,.T.));
+#22=SHAPE_ASPECT('',$,#1,.T.);
+#23=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#22,#10,#11);
+#24=SHAPE_ASPECT('',$,#1,.T.);
+#25=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#24,#10,#12);
+#26=SHAPE_ASPECT_RELATIONSHIP('',$,#21,#22);
+#27=SHAPE_ASPECT_RELATIONSHIP('',$,#21,#24);
+#28=SHAPE_ASPECT_RELATIONSHIP('',$,#21,#20);
+#30=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#1,.T.);
+#31=SHAPE_ASPECT_RELATIONSHIP('',$,#30,#21);
+#32=SHAPE_ASPECT('',$,#1,.T.);
+#33=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#32,#10,SET_REPRESENTATION_ITEM((#13,#11)));
+#34=SHAPE_ASPECT_RELATIONSHIP('',$,#30,#32);
+#40=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#41);
+#41=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#42=FLATNESS_TOLERANCE('flat','',#40,#30);
+#50=DATUM('',$,#1,.F.,'B');
+#51=DATUM_FEATURE('',$,#1,.T.);
+#52=SHAPE_ASPECT_RELATIONSHIP('',$,#51,#50);
+#53=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#50,#10,#13);
+ENDSEC;
+END-ISO-10303-21;
+";
+    let got = read_pmi(&parse(text).unwrap().exchange);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts.len(), 1);
+    assert_eq!(got.parts[0].shape, 1);
+    let pmi = &got.parts[0].pmi;
+    assert_eq!(
+        pmi.datums,
+        vec![
+            Datum {
+                letters: "A".into(),
+                items: vec![FileItem::Face(11), FileItem::Face(12)],
+            },
+            Datum {
+                letters: "B".into(),
+                items: vec![FileItem::Face(13)],
+            },
+        ]
+    );
+    let [t] = pmi.tolerances.as_slice() else {
+        panic!("{:?}", pmi.tolerances);
+    };
+    assert_eq!(t.kind, ToleranceKind::Flatness);
+    assert_eq!(
+        t.items,
+        vec![FileItem::Face(11), FileItem::Face(12), FileItem::Face(13)]
+    );
+}
+
+/// Every size of RP 4.1 Table 4 writes its own `dimensional_size.name` and reads back as
+/// itself; a name outside the table is skipped with that name.
+#[test]
+fn every_size_name_of_the_table_writes_and_reads_back() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let face = on(0, Item::Face(plane(&b, 2, 10.0)));
+    let sizes = [
+        (Size::CurveLength, "curve length"),
+        (Size::Diameter, "diameter"),
+        (Size::SphericalDiameter, "spherical diameter"),
+        (Size::Radius, "radius"),
+        (Size::SphericalRadius, "spherical radius"),
+        (Size::ToroidalMinorDiameter, "toroidal minor diameter"),
+        (Size::ToroidalMajorDiameter, "toroidal major diameter"),
+        (Size::ToroidalMinorRadius, "toroidal minor radius"),
+        (Size::ToroidalMajorRadius, "toroidal major radius"),
+        (
+            Size::ToroidalHighMajorDiameter,
+            "toroidal high major diameter",
+        ),
+        (
+            Size::ToroidalLowMajorDiameter,
+            "toroidal low major diameter",
+        ),
+        (Size::ToroidalHighMajorRadius, "toroidal high major radius"),
+        (Size::ToroidalLowMajorRadius, "toroidal low major radius"),
+        (Size::Thickness, "thickness"),
+    ];
+    let pmi = Pmi {
+        dimensions: sizes
+            .iter()
+            .map(|&(size, _)| {
+                let items = vec![face];
+                dim(Measured::Size { size, items }, 10.0, None, None, None)
+            })
+            .collect(),
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+    let written: Vec<String> = named(&w.exchange, "DIMENSIONAL_SIZE")
+        .iter()
+        .map(|(_, e)| e.params()[1].as_str().unwrap().to_owned())
+        .collect();
+    let names: Vec<&str> = sizes.iter().map(|s| s.1).collect();
+    assert_eq!(written, names);
+    let got = read_pmi(&w.exchange);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    let text = w.text.replace("'curve length'", "'arc length'");
+    let got = read_pmi(&parse(&text).unwrap().exchange);
+    assert_eq!(got.skipped.len(), 1);
+    assert_eq!(got.skipped[0].why, Skip::SizeName("arc length".into()));
 }

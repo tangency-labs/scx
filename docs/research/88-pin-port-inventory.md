@@ -73085,6 +73085,51 @@ sampled: none. retries: none (route chosen up front; where `proved_apart` does n
 - retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
   is two faces sharing it, scx's B-rep form).
 
+## cross-proof-1 slice 1 as built (12-06, area-cross-proof-1-1): PF2597, the check takes crossing proofs
+
+Beyond-pin work (research 101); no ledger row moves. scx-brep gains `CrossProof` and
+`CrossWhy`: face pairs of one body an op proved do not cross, bound to the body they were
+proved on. scx-check gains `check_since(body, base, cross, cx, scope)` (PF2575's entry, with
+proofs), `pairs_since`, `faces_cross_since` and `pairs_taken`. Under `Scope::Feature` it asks
+the pairs with a face that differs from the base, less the pairs a live proof names (a face
+changed since the proof's body loses it), and less the pairs the tube lemma settles
+(`rolled`: a cylinder, torus or sphere face against a face it shares an edge with, whose
+surface keeps at least `r - m` from the tube's spine, m a sixteenth of the pair's least
+reach; closed-form bounds in outward-rounded interval arithmetic). Full and every other scope
+are unchanged.
+
+Cost: check-only, on PF2575's 13 cases (research 101 has the table). Feature + cross_new over
+Feature, median 3.17x -> 2.27x, worst 43.58x -> 43.57x; summed 78.7 G -> 77.1 G. 95 pairs
+taken, all Tube. Op cost unchanged (no op code). No op passes proofs yet: that is slice 2.
+
+Tests (scx-check): `faces_cross::an_edit_that_makes_faces_cross_is_caught_since_its_base`
+(PF2575's, ported), `a_stale_proof_cannot_hide_a_crossing` (a proof made on another body,
+and one kept past an edge's re-recorded accuracy, still has its pairs asked and the crossings
+found), `a_round_against_its_flat_supports_is_taken_by_the_tube_lemma` (8 Tube pairs; Feature
+and Full agree); `rolled::tests` (line spine against a plane and a cylinder, circle spine
+against a plane and a cylinder, each with a case just inside the margin that is not taken).
+Removed: none.
+
+sampled: none. retries: none. slow-downs: none (Feature without a base is unchanged).
+solidcore bugs: none. pin-shape: none.
+## step-pmi port slice 3 as built (12-06, area-step-pmi-3-1): reading what NIST writes (PF2596)
+
+`scx_step::pmi::read` now reads the AP242 structures the NIST census skipped (research 100,
+slice 3): composite aspects (a feature of several faces, multiple features, groups, all around,
+between, a datum on a group in both RP forms) take their components' items; a complex aspect's
+shape and description come from its `SHAPE_ASPECT` record; a typed `SET_REPRESENTATION_ITEM` is
+read; `Size` has all 14 names of RP 4.1 Table 4; a datum feature with no items of its own takes
+those its `DATUM` names. One write is schema-wrong and fixed: the IIRU set is written typed
+(ISO 10303-21 §12.1.8). Read share of the 16 NIST AP242 files: 280 -> 666 of 727 records
+(datum features 102/102, dimensions 236/263, tolerances 328/362); the rest skip typed (34
+supplemental geometry, 10 centre of two faces, 8 common datum, 5 no value, 4 no items). No
+ledger row moves (solidcore has no PMI). Tests: 2 added
+(`composite_aspects_read_the_items_of_their_components`,
+`every_size_name_of_the_table_writes_and_reads_back`), the census asserts each file's read
+counts; none removed. Cost: census test (parse + read of 16 files) 6.30825G -> 6.31275G
+instructions:u (+4.49M, +0.07%, one pinned core, test profile); writing and importing without
+PMI unchanged. sampled: none. retries: none (the datum-usage reading is an order fixed before
+reading). slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## split-nurbs-cost-3 slice 1 as built (12-06, SD13, PF1243): the exact pcurve of a circle on a quarter-arc row
 
 No pin function ported: a cost slice. After SNC2-2 the box top meets the whole NURBS torus in the
@@ -73125,6 +73170,45 @@ the outer equator on both seam rows and a parallel between the rows are not). Re
 sampled: none (exact; certified by `lifted` as before). retries: none. slow-downs: a circle's
 pcurve on a NURBS face whose knots are not a quarter-arc turn pays one knot vector scan per
 direction before the fit (the three other cases above unchanged). solidcore bugs: none.
+pin-shape: none.
+
+## split-nurbs-cost-3 slice 2 as built (12-06, SD13, PF1243): a circle run along a NURBS edge proved a circle
+
+No pin function ported: a cost slice. `scx_boolean::faceface::runs_along` proved the box top's
+section circle R 8 along the whole NURBS torus's seam edge (its outer equator, a whole rational
+quadratic circle) on the paired path (`Curve::proved_along`), a third of the equator op after
+slice 1. A circle against a circle already had the closed form `circles_run_along` (the pin's
+`CoplanarCircles::arcs_within`). A circle against a NURBS edge now first asks
+`Curve::as_arc_within` (new: `as_arc` with the largest proved piece distance `h` returned; the
+pin's `create_analytic_curve`) for the edge's circle within the reach; where the edge is one and
+the two circles are within half the reach, `circles_run_along` runs through that circle with `h`
+added to its bound `D` (rounded up): a whole circle within `D + h` of a closed edge, an open arc
+within `2D + 2g + 2h`. Otherwise the paired path as before.
+
+Cost (instructions:u, release, one pinned core of the main box, op alone less the load-only run):
+
+| case | main 3124f1038e | slice 1 | slice 2 |
+|---|---|---|---|
+| box top through the whole NURBS torus's equator | 646.3e6 | 414.8e6 | 210.9e6 (0.61x the pin's 347.6e6) |
+| torus inside the box | 8.16e6 | 8.15e6 | 8.16e6 |
+| NURBS tube r 3 through [0, 10]^3 (`nurbs_tube`) | 20.36e6 | 20.36e6 | 20.36e6 |
+| NURBS sphere r 5 cut at z = 1.5 | 285.7e6 | 285.7e6 | 285.7e6 |
+| box top at z = 1 through the NURBS torus | 527.6e6 | 527.5e6 | 527.5e6 |
+
+Results: every case hashes the same as slice 1 (the run-along verdicts are the same; only the
+proof's route differs).
+
+Tests: `scx-curve/tests/as_arc_truth.rs::the_proved_distance_holds_the_curve` (an exact circle's
+bound is within the tolerance; a circle with its middle weights 1e-7 off is read within 1e-3 and
+its sampled distance from the circle read, past 1e-8, is within the bound; asked within half
+that distance there is no arc). `split::a_box_by_a_whole_nurbs_torus` runs the equator case
+through the new arm. Removed: none.
+
+sampled: none (`as_arc`'s Bernstein bounds and the closed form are certified). retries: none (the
+route is chosen from the edge's geometry: proved a circle and near, the closed form; else the
+paired path, the shape of the existing circle-circle arm). slow-downs: a circle against a degree
+2 rational edge that is no circle, or not near, now pays `as_arc_within` before the paired path
+(`// perf: SD13` at the arm); the three other cases above unchanged. solidcore bugs: none.
 pin-shape: none.
 ## PF2593 as built (12-06)
 
@@ -73333,3 +73417,46 @@ nothing reaches a result from the far side, and stage 2 needs no new test: the i
   scan is not measured on smooth suites.
 - retries: none. sampled: no new site (the route is `rim_curves`'s existing `Owed::BoundaryCurve`). solidcore bugs:
   none. pin-shape: none.
+## thread-end-chamfer-1 slice 1 as built (12-06, area-thread-end-chamfer-1-1): PF2604, a thread's chamfered end is the cut by its cone
+
+SolidCraft's solidcore after the pin (tangency-labs/solidcraft#12993) builds a Thread's chamfered
+start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) through
+`solidcore_ops::blend::chamfer_end_by_cone`, which its `smlib_chamfer_end` (kernel-api
+`Modelling::chamfer_end`, `EndChamfer`) calls: the same cone cut as the threaded rim's chamfer
+(`thread-rim-chamfer-1`), laid out from the thread's numbers rather than read from the rim's edges.
+
+- Pin -> scx: `solidcore-blend rim_cone::RimCone::at_end -> scx_blend::rim_cone::RimCone::at_end
+  (whole)`; `rim_cone::section_with -> rim_cone::section_with (whole; section_of now calls it)`;
+  `solidcore-ops blend::rim_cone::chamfer_end_by_cone -> scx_blend::chamfer_end_by_cone (whole)`;
+  `blend::rim_cone::Within -> rim_cone::Within (whole)`; `cut_by_cone -> rim_cone::cut_by_cone
+  (whole: now shared by both entries, the rim's made-face naming stays in chamfer_by_cone)`.
+- Entry: `scx_blend::chamfer_end_by_cone(&Brep, &ThreadEnd, &mut Cx) -> Result<EndChamfered,
+  RimConeError>`. `ThreadEnd` is SolidCraft's `EndChamfer` field for field (`wall: Option<Length>`,
+  `None` for its `f64::INFINITY`). `EndChamfered` holds the `Done` and the faces on the cone
+  (empty where the part's own end already clears the cone: not refused, as the pin). Its cone
+  faces are made from nothing (`Origin::Free`): no edge was picked.
+- `Within::TheThreadsOwn`: no intersection and no volume of the material within the section (the
+  thread's end is whatever surfaces it has); the rim's route keeps `OnlyTheRing`.
+- `at_end`: the centre is moved onto the nearest plane square to the axis within half the
+  chamfer; the margin is the pin's `MARGIN`, or half the wall left past the chamfer's foot where
+  that is less (a shallow tapped hole). Zone: the body's recorded zone, as `plan` takes it; the
+  pin's `max(brep zone, 1e-9 size)` floor and its bounding box are not repeated (scx's zone is the
+  body's own accuracy).
+- `RimCone.crest` moved out of the struct (`plan` returns `(RimCone, EdgeId)`): an end has no
+  picked crest.
+- Refusals: `RimConeError::NoSection` (Refused) where the numbers make no section (the pin's
+  `Error::Argument`); `LeavesNone`; the revolve's and Booleans' causes.
+- Ledger: no rows moved (post-pin code, no ledger rows).
+- Tests (tests/thread_end.rs, truth = the plain end chamfered by the blend, its ring in closed form
+  `pi d h (r -+ d/3)`, then threaded): the M10 bolt's 1 x 45 end, both ends (axis up and down);
+  a 30-degree end (0.5 along, 0.5 sqrt 3 down; truth by `Chamfer::Distances`); a tapped M10 bore's
+  entry chamfer (bore); each volume to 1e-9, `scx_check` Import clean, the truth's cone-face count,
+  removed volume some and at most the ring. A plain end (and a centre 1e-4 off the face) takes
+  exactly the ring; an end already chamfered past the cone takes nothing; numbers with no section
+  are refused typed. Unit tests: the pin's `an_unequal_section_runs_on_the_cone_through_both_feet`
+  and `a_threads_end_needs_a_finite_centre_and_axis` (ported), plus the centre's move onto the end
+  face and the shallow wall's margin. The pin's only test of the ops entry
+  (`a_threaded_rims_edge_picked_twice_is_refused`) is the rim's, already ported in TRC1-1.
+- sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
+  now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
+  none.

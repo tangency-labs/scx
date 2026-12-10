@@ -20,16 +20,20 @@ use std::f64::consts::{FRAC_PI_4, SQRT_2};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_check::{CheckError, Finding, Findings, Scope, Undecided};
+use scx_brep::{Brep, CrossProof, CrossWhy, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_check::{CheckError, Finding, Findings, Scope, Taken, Undecided};
 use scx_curve::ParamShift;
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Recorded};
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::UvMap;
+use scx_testkit::bodies::made::{self, Span};
 use scx_testkit::bodies::{Kind, generate};
 
 const ACC: f64 = 1e-5;
@@ -552,4 +556,176 @@ fn feature_and_full_agree_where_no_faces_cross() {
         "{:?}",
         feature.list
     );
+}
+
+/// PF2575: `check_since` at `Scope::Feature` asks the face pairs an edit could have changed.
+/// The poking cavity read as an edit of the cavity it was made from (the void's eight
+/// vertices, twelve edges and six faces moved): the four crossings `Scope::Full` finds are
+/// found, though plain `Scope::Feature` asks no pair; only pairs with a void face are asked
+/// (none of the outer box's six against each other); and the same body read as an edit of
+/// itself asks no pair at all.
+#[test]
+fn an_edit_that_makes_faces_cross_is_caught_since_its_base() {
+    let base = finish(generate(Kind::Cavity, 0, 1).unwrap().draft);
+    let (b, wall, near) = poking(10.0 * ACC);
+    let full = found(&b, Scope::Full);
+    let full_cross: Vec<&Finding> = crosses(&full);
+    assert_eq!(full_cross.len(), 4, "{:?}", full.list);
+    assert!(crosses(&found(&b, Scope::Feature)).is_empty());
+
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let since = scx_check::check_since(&b, &base, &[], &mut cx, Scope::Feature).unwrap();
+    assert_eq!(crosses(&since), full_cross);
+    for &(n, _) in &near {
+        assert!(
+            crosses(&since).iter().any(
+                |x| matches!(x, Finding::FacesCross { a, b: c, .. } if (*a, *c) == pair(wall, n))
+            ),
+            "{n:?}"
+        );
+    }
+
+    let moved: BTreeSet<FaceId> = b.changed_since(&base).unwrap().faces.into_iter().collect();
+    assert_eq!(moved.len(), 6);
+    let asked = scx_check::pairs_since(&b, &base);
+    assert!(!asked.is_empty());
+    assert!(
+        asked
+            .iter()
+            .all(|(x, y)| moved.contains(x) || moved.contains(y)),
+        "{asked:?}"
+    );
+    assert!(asked.len() < scx_check::pairs_since(&b, &nothing()).len());
+
+    assert!(scx_check::pairs_since(&b, &b).is_empty());
+    let same = scx_check::check_since(&b, &b, &[], &mut cx, Scope::Feature).unwrap();
+    assert!(crosses(&same).is_empty());
+    assert_eq!(same.list, found(&b, Scope::Feature).list);
+}
+
+/// The empty body: a base every face of a body is new against.
+fn nothing() -> Brep {
+    finish(scx_brep::Draft::new())
+}
+
+/// Feature asks of `b` as an edit of `base`, with `cross`.
+fn since(b: &Brep, base: &Brep, cross: &[CrossProof]) -> Findings {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check_since(b, base, cross, &mut cx, Scope::Feature).unwrap()
+}
+
+/// PF2597 (research 101): a proof whose body is not the one checked proves nothing. A proof
+/// made on the unpoked cavity naming every one of its pairs, handed to the check of the
+/// poking cavity: the void's faces differ from the proof's body, so every pair with one of
+/// them is asked and the four crossings are found as without the proof. The same proof
+/// with every pair of the poking body itself, made on that body, is taken for every pair
+/// (a live proof is believed; the op is answerable for it), and named in `pairs_taken`.
+#[test]
+fn a_stale_proof_cannot_hide_a_crossing() {
+    let base = finish(generate(Kind::Cavity, 0, 1).unwrap().draft);
+    let (b, _, near) = poking(10.0 * ACC);
+    let full_cross = crosses(&found(&b, Scope::Full)).len();
+    assert_eq!(full_cross, 4);
+
+    let every = |x: &Brep| {
+        let all = scx_check::pairs_since(x, &nothing());
+        CrossProof::new(x, all.into_iter().map(|p| (p, CrossWhy::Met)))
+    };
+    let stale = every(&base);
+    assert_eq!(
+        crosses(&since(&b, &base, std::slice::from_ref(&stale))).len(),
+        4
+    );
+    let (asked, taken) = scx_check::pairs_taken(&b, &base, &[stale]);
+    assert_eq!(asked, scx_check::pairs_since(&b, &base));
+    assert!(taken.iter().all(|(_, w)| *w == Taken::Tube));
+
+    // a proof on the right body, with an edge of one void face recorded anew after it:
+    // the faces at that edge are asked again, every other pair is still taken
+    let face = near[0].0;
+    let edge = b
+        .face(face)
+        .unwrap()
+        .loops()
+        .next()
+        .unwrap()
+        .uses()
+        .next()
+        .unwrap()
+        .edge()
+        .id();
+    let at: BTreeSet<FaceId> = b.edge(edge).unwrap().fins().map(|f| f.face).collect();
+    let mut d = b.edit();
+    d.edge_mut(edge).unwrap().accuracy = recorded(2.0 * ACC);
+    let after = finish(d);
+    let live = every(&b);
+    let (asked, _) = scx_check::pairs_taken(&after, &base, std::slice::from_ref(&live));
+    assert!(!asked.is_empty());
+    assert!(
+        asked.iter().all(|(x, y)| at.contains(x) || at.contains(y)),
+        "{asked:?}"
+    );
+
+    let (asked, taken) = scx_check::pairs_taken(&b, &base, std::slice::from_ref(&live));
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(taken.iter().all(|(_, w)| *w == Taken::Proof(CrossWhy::Met)));
+    assert!(crosses(&since(&b, &base, &[live])).is_empty());
+}
+
+/// A rounded square, 20 mm, corners of 4 mm, extruded 10 mm: each corner's cylinder wall
+/// meets its two flat walls along tangent lines, and the tube lemma (research 101) takes
+/// those eight pairs from their surfaces: each plane lies at the radius from the axis. The
+/// caps cross the axis, so their pairs with the corners are asked. Feature with the lemma
+/// finds what Full finds on the face pairs (nothing).
+#[test]
+fn a_round_against_its_flat_supports_is_taken_by_the_tube_lemma() {
+    let doc = Document::default();
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let (s, r) = (20.0, 4.0);
+    let segs = vec![
+        Segment::line(p(r, 0.0), p(s - r, 0.0)),
+        Segment::arc(p(s - r, r), p(s - r, 0.0), p(s, r), Sense::Forward),
+        Segment::line(p(s, r), p(s, s - r)),
+        Segment::arc(p(s - r, s - r), p(s, s - r), p(s - r, s), Sense::Forward),
+        Segment::line(p(s - r, s), p(r, s)),
+        Segment::arc(p(r, s - r), p(r, s), p(0.0, s - r), Sense::Forward),
+        Segment::line(p(0.0, s - r), p(0.0, r)),
+        Segment::arc(p(r, r), p(0.0, r), p(r, 0.0), Sense::Forward),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let mm = Length::from_mm;
+    let made = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc).unwrap();
+    let b = made.body;
+    let walls = &made.faces.walls[0];
+    let (asked, taken) = scx_check::pairs_taken(&b, &nothing(), &[]);
+    let tube: BTreeSet<(FaceId, FaceId)> = taken
+        .iter()
+        .filter(|(_, w)| *w == Taken::Tube)
+        .map(|(p, _)| *p)
+        .collect();
+    let want: BTreeSet<(FaceId, FaceId)> = (0..8)
+        .filter(|i| i % 2 == 1)
+        .flat_map(|i| {
+            [
+                pair(walls[i], walls[i - 1]),
+                pair(walls[i], walls[(i + 1) % 8]),
+            ]
+        })
+        .collect();
+    assert_eq!(tube, want);
+    assert_eq!(taken.len(), 8);
+    for cap in [made.faces.start, made.faces.end] {
+        for i in (1..8).step_by(2) {
+            assert!(asked.contains(&pair(cap, walls[i])), "{cap:?} {i}");
+        }
+    }
+    let full = found(&b, Scope::Full);
+    let with = since(&b, &nothing(), &[]);
+    let pairs = |f: &Findings| f.list.iter().filter(|x| face_pair(x)).count();
+    assert_eq!(pairs(&with), pairs(&full));
+    assert_eq!(pairs(&full), 0);
 }
