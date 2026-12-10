@@ -630,9 +630,41 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
 // ---------------------------------------------------------------------------------------
 // scx
 
-/// The record opened as `scx_rig` opens a traced record.
+/// The pin-test records scx opens under [`Trust::Heal`](scx_import_sc::Trust::Heal), each its
+/// bodies file (under `pin_tests/booleans/bodies`) and slot (PF2240): imported parts whose
+/// stated tolerances their geometry breaks, which the pin opens trusted without measuring.
+/// `a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool`: the #17595 cube whose
+/// spline edge e1 lies 3.3e-3 off spline face 0, past its tolerance of 2.8e-3 plus the
+/// face's 4.06e-4 (the pin's Edge test 13); the heal restates the edge's accuracy from its
+/// certified gap. Every other record opens exactly, as `scx_rig` opens a traced record.
+const HEALED: [(&str, &str); 2] = [
+    ("71005b3bdf57b410.bodies.json.gz", "b1"),
+    ("4c850cf83a983a80.bodies.json.gz", "b0"),
+];
+
+/// [`HEALED`]'s records, read once.
+static HEALED_RECORDS: std::sync::LazyLock<Vec<Json>> = std::sync::LazyLock::new(|| {
+    let dir = crate::pin_cases::pin_tests().join("booleans");
+    HEALED
+        .iter()
+        .map(|(file, slot)| {
+            let case = serde_json::json!({ "records": format!("bodies/{file}") });
+            records(&dir, &case)[*slot].clone()
+        })
+        .collect()
+});
+
+/// The record opened as `scx_rig` opens a traced record, or under the heal where [`HEALED`]
+/// lists it.
 fn open(record: &Json, doc: &Document) -> Result<Brep, String> {
-    scx_rig::record::open(&tree(record)?, &mut PlainCx::new().cx(doc))
+    let t = tree(record)?;
+    if HEALED_RECORDS.iter().any(|h| h == record) {
+        let r = scx_import_sc::record::Brep::from_value(&t).map_err(|e| format!("record: {e}"))?;
+        return scx_import_sc::open(&r, scx_import_sc::Trust::Heal, &mut PlainCx::new().cx(doc))
+            .map(|o| o.body)
+            .map_err(|e| format!("open: {e}"));
+    }
+    scx_rig::record::open(&t, &mut PlainCx::new().cx(doc))
         .map(|o| o.body)
         .map_err(|l| l.why().to_owned())
 }

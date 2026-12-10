@@ -898,10 +898,21 @@ impl Curve {
             about: prop.about(),
             tol,
         };
+        // A range that closes on itself (a whole circle) ends where it starts: its last end is
+        // its first, asked once.
+        let closes = (self.point(over.max()) - self.point(over.min())).length() <= tol;
         let mut out = Vec::new();
-        for w in cuts.windows(2) {
+        let n = cuts.len().saturating_sub(1);
+        for (i, w) in cuts.windows(2).enumerate() {
             let [a, b] = *w else { continue };
-            s.piece(a, b, budget, stop, &mut out)?;
+            s.piece(
+                a,
+                b,
+                [true, !(closes && i + 1 == n)],
+                budget,
+                stop,
+                &mut out,
+            )?;
         }
         Ok(joined(out))
     }
@@ -1043,15 +1054,18 @@ impl Curve {
 }
 
 impl Search<'_> {
-    /// The zeros in the piece `[a, b]` (inside one break), into `out`.
+    /// The zeros in the piece `[a, b]` (inside one break), into `out`; its ends are asked as
+    /// zeros to rounding ([`Self::end_zeros`]) where `ends` says.
     fn piece(
         &self,
         a: f64,
         b: f64,
+        ends: [bool; 2],
         budget: &mut Budget,
         stop: &Stop,
         out: &mut Vec<Zero>,
     ) -> Result<()> {
+        let first = out.len();
         // Right halves wait under left ones, so the zeros come out in order.
         let mut stack = vec![(a, b)];
         let units = piece_units(self.curve);
@@ -1091,7 +1105,44 @@ impl Search<'_> {
             stack.push((mid, hi));
             stack.push((lo, mid));
         }
+        self.end_zeros(a, b, ends, first, out);
         Ok(())
+    }
+
+    /// The ends of the piece `[a, b]` that are zeros to rounding but were not found, added to
+    /// `out` (whose zeros from `first` on are the piece's). The float at a piece's end stands
+    /// for the curve's own end or break (an arc's pi or 2 pi), where `F` may be zero though
+    /// its value at the float is not: a half circle's end at the float nearest 2 pi is 2.4e-16
+    /// times its radius off the plane through its ends, one sign with the rest of the piece,
+    /// so the search finds no crossing there. An end counts when `F` enclosed over the
+    /// float's rounding (its relative epsilon either side, through the slope enclosed there)
+    /// holds zero and lies within the tolerance, and any touch value is within it too. An end
+    /// a found zero already reaches (within that rounding) is not added again, and a break
+    /// shared by two pieces, added by both at one parameter, is kept once by [`joined`].
+    fn end_zeros(&self, a: f64, b: f64, ends: [bool; 2], first: usize, out: &mut Vec<Zero>) {
+        for (t, ask) in [a, b].into_iter().zip(ends) {
+            if !ask {
+                continue;
+            }
+            let u = t.abs() * f64::EPSILON;
+            let found = out
+                .get(first..)
+                .unwrap_or_default()
+                .iter()
+                .any(|z| z.start() - 4.0 * u <= t && t <= z.end() + 4.0 * u);
+            if found {
+                continue;
+            }
+            let e = self.at_ivl(t, a, b);
+            let near = e.f + e.slope * Ivl::new(-u, u);
+            if holds_zero(near)
+                && -self.tol <= near.lo
+                && near.hi <= self.tol
+                && self.touch_within(e.touch)
+            {
+                out.push(Zero::At(t));
+            }
+        }
     }
 
     /// `F` over `[lo, hi]` in the centred form `F(m) + F'(m) (t - m) + F''(ξ)/2 (t - m)²`

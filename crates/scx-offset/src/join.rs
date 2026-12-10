@@ -658,6 +658,15 @@ fn replaced_on_nets(
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let (mut given, mut records) = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
     crate::smooth::carried_end_images(body, (&given, &records), &new, &mut images, budget, stop);
+    // A chord a lens collapse left off its curved face moves with its plane (row `PF2667`).
+    crate::coincident::off_chords(
+        body,
+        &alongs,
+        &new,
+        (&mut given, &mut records),
+        budget,
+        stop,
+    );
     if !nets {
         return Ok(scx_local::replace_faces_opened(
             body,

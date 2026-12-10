@@ -178,25 +178,36 @@ fn apart(body: &Brep, a: Face<'_>, b: Face<'_>) -> bool {
         let Surface::Plane(plane) = p.surface() else {
             return false;
         };
-        let Some(bx) = q.bounding_box() else {
+        let o = plane.point(Point2::new(0.0, 0.0));
+        let Some([lo, hi]) = shrunk_span(body, q, o, plane.normal(Point2::new(0.0, 0.0)).as_vec())
+        else {
             return false;
         };
-        let o = plane.point(Point2::new(0.0, 0.0));
-        let [lo, hi] = bx.span_along(o, plane.normal(Point2::new(0.0, 0.0)).as_vec());
-        // the margin `q`'s box was grown by (at most what `Face::bounding_box` added), less
-        // a rounding of the projection's arithmetic
-        let reach = [bx.min(), bx.max(), o]
-            .iter()
-            .flat_map(|p| p.to_array().map(f64::abs))
-            .fold(1.0, f64::max);
-        // `Face::bounding_box` grows by the face's rim (its accuracy, its edges' and their
-        // end vertices' records), not by the face's accuracy alone: taking back only the
-        // latter left a recorded rim edge's growth in the box (PF2329, research 98).
-        let rim = q.rim_accuracy().unwrap_or(Accuracy::ZERO);
-        let grown = rim.length().mm() + res.zone().mm() - 64.0 * f64::EPSILON * reach;
-        lo + grown >= -allowed || hi - grown <= allowed
+        lo >= -allowed || hi <= allowed
     };
     side(a, b) || side(b, a)
+}
+
+/// How far face `q` reaches from `o` along `normal`, `[low, high]` (as many lengths as
+/// `normal` is long): its box's span ([`Extent3d::span_along`]) shrunk by the margin
+/// [`Face::bounding_box`] grew it by (the face's rim records and the body's resolution), less
+/// a rounding of the projection's arithmetic. The face lies between the two; `None` where it
+/// has no box.
+///
+/// [`Extent3d::span_along`]: scx_num::extent3d::Extent3d::span_along
+pub(crate) fn shrunk_span(body: &Brep, q: Face<'_>, o: Point3, normal: Vec3) -> Option<[f64; 2]> {
+    let bx = q.bounding_box()?;
+    let [lo, hi] = bx.span_along(o, normal);
+    let reach = [bx.min(), bx.max(), o]
+        .iter()
+        .flat_map(|p| p.to_array().map(f64::abs))
+        .fold(1.0, f64::max);
+    // `Face::bounding_box` grows by the face's rim (its accuracy, its edges' and their end
+    // vertices' records), not by the face's accuracy alone: taking back only the latter left
+    // a recorded rim edge's growth in the box (PF2329, research 98).
+    let rim = q.rim_accuracy().unwrap_or(Accuracy::ZERO);
+    let grown = rim.length().mm() + body.resolution().zone().mm() - 64.0 * f64::EPSILON * reach;
+    Some([lo + grown, hi - grown])
 }
 
 /// The faces across a blend face's edges that lie on one of its supports' surfaces: the two
