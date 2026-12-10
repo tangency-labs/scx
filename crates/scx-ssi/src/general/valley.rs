@@ -233,8 +233,10 @@ enum Test {
     /// A crossing below the floor, past the coincidence, beside these floor vertices (in the
     /// net side's uv): no tangency there.
     Deep(Vec<Point2>),
-    /// A square whose floor lies on its lower edge, which the square below holds.
-    Shoulder,
+    /// A square whose floor lies on its lower edge, which the square below holds: the part of
+    /// the square holding its exact zeros (the band above that edge, where known; else the
+    /// whole square, `None`), which a sliver touch over that floor must hold too (row PF2606).
+    Shoulder(Option<Extent2d>),
     Floor(Floor),
 }
 
@@ -252,6 +254,9 @@ struct Sq {
 pub(super) struct Valleys {
     pub(super) floors: Vec<Floor>,
     pub(super) crossings: Vec<Extent2d>,
+    /// Each shoulder's zone in the net side's uv: where its exact zeros lie, which the floor
+    /// below answers ([`Test::Shoulder`]).
+    pub(super) shoulders: Vec<Extent2d>,
 }
 
 /// The floors of the piece over `uv` with field `g` (weights `wk`), or `None` when the
@@ -284,7 +289,7 @@ pub(super) fn piece(
     }];
     let mut floors = Vec::new();
     let mut crossings = Vec::new();
-    let mut shoulders = false;
+    let mut shoulders = Vec::new();
     while let Some(q) = todo.pop() {
         budget.charge(1)?;
         stop.check()?;
@@ -333,8 +338,11 @@ pub(super) fn piece(
                         }
                         None => return Ok(None),
                     },
-                    Test::Shoulder => {
-                        shoulders = true;
+                    Test::Shoulder(zone) => {
+                        let Some(z) = zone.or_else(|| q_uv(uv, &q)) else {
+                            return Ok(None);
+                        };
+                        shoulders.push(z);
                         settled = true;
                         break;
                     }
@@ -355,8 +363,11 @@ pub(super) fn piece(
                     floors.push(f);
                     continue;
                 }
-                Some(Test::Shoulder) => {
-                    shoulders = true;
+                Some(Test::Shoulder(zone)) => {
+                    let Some(z) = zone.or_else(|| q_uv(uv, &q)) else {
+                        return Ok(None);
+                    };
+                    shoulders.push(z);
                     continue;
                 }
                 _ => {}
@@ -406,7 +417,13 @@ pub(super) fn piece(
         }
     }
     // A piece with no floor of its own and none beside it is left to its trace.
-    Ok((!floors.is_empty() || shoulders).then_some(Valleys { floors, crossings }))
+    Ok(
+        (!floors.is_empty() || !shoulders.is_empty()).then_some(Valleys {
+            floors,
+            crossings,
+            shoulders,
+        }),
+    )
 }
 
 /// A square's own coincidence and exact bounds from its box in space and its part of the net
@@ -966,11 +983,36 @@ fn test(
             .iter()
             .fold(f64::INFINITY, |a, &x| a.min(x));
         let sink = Ivl::from(h.err) * Ivl::from(h.err) / (Ivl::from(2.0) * Ivl::from(lambda));
-        return Ok(if (Ivl::from(low) - Ivl::from(eg) - sink).lo > -cw {
-            Test::Shoulder
+        if (Ivl::from(low) - Ivl::from(eg) - sink).lo <= -cw {
+            return Ok(Test::Split);
+        }
+        // Its zone (row PF2606): along each column `sigma g >= g_0 - H d + lambda d^2 / 2`,
+        // `g_0 >= low - eg` the lower edge's value and `|h| <= H = 2 err` there (its
+        // coefficients within `err`, and `err` more for the form's own), so every exact zero
+        // (`sigma g <= exact W^k`) has `d <= (H + sqrt(H^2 + 2 lambda (exact W^k - low +
+        // eg))) / lambda`.
+        let hh = Ivl::from(2.0) * Ivl::from(h.err);
+        let x = Ivl::from(m.exact) * Ivl::from(range(&wk).hi) - Ivl::from(low) + Ivl::from(eg);
+        let lam = Ivl::from(lambda);
+        let disc = hh * hh + Ivl::from(2.0) * lam * x;
+        let reach = if disc.hi < 0.0 {
+            0.0
         } else {
-            Test::Split
-        });
+            ((hh + Ivl::new(disc.lo.max(0.0), disc.hi).sqrt()) / lam).hi
+        };
+        // In the net side's uv: the square's lower edge `d = 0` (`across[0]`) to `reach` of its
+        // height above it, rounded outward; the whole square where that is not below 1.
+        let (su, sv) = square_uv(uv, q);
+        let (along, across) = if across_t { (su, sv) } else { (sv, su) };
+        let top = (Ivl::from(across[0])
+            + Ivl::from(reach) * (Ivl::from(across[1]) - Ivl::from(across[0])))
+        .hi;
+        let zone = if reach.is_finite() && reach < 1.0 && top.is_finite() {
+            square_box(along, [across[0], top.min(across[1])], across_t)
+        } else {
+            None
+        };
+        return Ok(Test::Shoulder(zone));
     }
     let (hu, hv) = h.f.degrees();
     let eh = casteljau_err(&h, hu + hv);
@@ -1120,18 +1162,33 @@ fn test(
                     a.max((Ivl::from(v1.0) - Ivl::from(v0.0)).mag())
                 });
             let hu = range(&h.deriv_u()).mag();
+            // A floor on an edge (`fixed`) has its vertices there, the exact floor on either
+            // side: `|h| / lambda` counted twice.
+            let off = if fixed.is_some() {
+                Ivl::from(2.0) * Ivl::from(hv_max)
+            } else {
+                Ivl::from(hv_max)
+            };
+            // The vertices' uv (`to_uv`, a `lerp`) rounded: a few ulps of the square's bound.
+            let ulps = 4.0 * f64::EPSILON * across[0].abs().max(across[1].abs());
             let reach = (((Ivl::from(m.exact) * Ivl::from(range(&wk).hi) - Ivl::from(least))
                 * Ivl::from(2.0)
                 / lam)
                 .sqrt()
-                + (Ivl::from(hv_max) + Ivl::from(hu) * Ivl::from(dx_max)) / lam)
-                * Ivl::from(lc);
-            let band = if reach.hi.is_finite() {
+                + (off + Ivl::from(hu) * Ivl::from(dx_max)) / lam)
+                * Ivl::from((Ivl::from(across[1]) - Ivl::from(across[0])).mag())
+                + Ivl::from(ulps);
+            // Only where the floor crosses every column of the square (`[ua, ub]` the whole
+            // side): a column outside the span has its least value on an edge, which `least`
+            // does not bound, and its zeros are not banded here.
+            let band = if reach.hi.is_finite() && ua == 0.0 && ub == 1.0 {
                 reach.hi
             } else {
                 f64::INFINITY
             };
-            let band = if across_t {
+            let band = if !band.is_finite() {
+                [f64::INFINITY; 2]
+            } else if across_t {
                 [f64::INFINITY, band]
             } else {
                 [band, f64::INFINITY]
@@ -1655,7 +1712,7 @@ fn contact(
             }
             if ok && sag <= 0.5 * m.bar {
                 if shoulder {
-                    return Ok(Some(Test::Shoulder));
+                    return Ok(Some(Test::Shoulder(None)));
                 }
                 if let Some(k) = clip {
                     let boxed = (along, across);
@@ -1734,7 +1791,12 @@ fn corner_floor(
     // A square that holds the curve at a corner only: its zeros lie within the band of the
     // curve in the squares beside it, which answer it.
     let Some((span, cut)) = k.span else {
-        return Some(Test::Shoulder);
+        return Some(Test::Shoulder(Extent2d::from_bounds(
+            k.su[0].min(k.su[1]),
+            k.sv[0].min(k.sv[1]),
+            k.su[0].max(k.su[1]),
+            k.sv[0].max(k.sv[1]),
+        )));
     };
     let is_cut = |u: f64| cut == Some(u);
     let kept: Vec<(f64, f64)> = verts
@@ -2106,6 +2168,10 @@ impl Floor {
         let [a, _] = &self.ends;
         self.sliver().then_some(())?;
         let [bu, bv] = self.band;
+        // No band known.
+        if bu.is_infinite() && bv.is_infinite() {
+            return None;
+        }
         let square = self.square?;
         // The floor's vertices widened by the band, met with the square.
         let hull = self

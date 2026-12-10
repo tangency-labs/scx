@@ -78223,3 +78223,38 @@ a period.
 
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2606 sweep-circle-loop-5 slice 1 review fixes (12-06, area-sweep-circle-loop-5-1): a sliver touch holds its shoulders
+
+The review of `055c3210eb` (scl-review-2, about 470 probes, no wrong answer) found two gaps in
+the written proof of the sliver touch; both are closed here.
+
+- F1, shoulders. A sliver floor on its square's edge (`fixed`) has a shoulder across that edge
+  whose exact zeros lie outside the floor's zone, and nothing bounded them. On the boss's crease
+  it is real: the floor at `u = 0.75` is answered with the square `[0.75, 0.75 + 1.6e-7]` beside
+  it a shoulder. A shoulder (`Test::Shoulder`) now carries its zone: along each column
+  `sigma g >= g_0 - H d + lambda d^2 / 2` with `g_0` at least its lower edge's least coefficient
+  less the form's rounding and `|h| <= H = 2 err` on that edge, so every exact zero has
+  `d <= (H + sqrt(H^2 + 2 lambda (exact W^k - low + eg))) / lambda`; the zone is the square up
+  to that height (the whole square where it is not below 1, and for the contact and corner
+  shoulders, which have no such bound). `valley::Valleys` returns the zones, and `field::traced`
+  passes every zone meeting a sliver's zone (within 64 ulps) to `sliver_box`, which spans them
+  in `t` and must hold them.
+- F2, columns outside the span. A floor crossing only part of its square's columns (`[ua, ub]`
+  not the whole side) gets no band: a column outside the span has its least value on an edge,
+  which `least` does not bound. `Floor::sliver_at` answers `None` for a floor with no band.
+- The nits: the band counts `|h| / lambda` twice for a floor on an edge, uses the square's
+  height in intervals, and adds four ulps of the square's bound for the vertices' rounded uv;
+  `sliver_box` checks the box's actual reach from `p` in `s` and takes its half-width less four
+  ulps of `p.s`, so the rounded bounds stay within it.
+
+Tests: scx-ssi `rim_touch` (both) pass, with the shoulder now in the box. The reviewer's probe
+(groups A-D, 4.5/2, 45/20, 450/200, 4500/2000, 2/1.9, 40/2, 4500/20) gives the same verdict on
+every row as before: no WRONG, and no answered lone touch lost. No new test: the crease's
+shoulder is the case, and the probe rows are a review tool, not a suite.
+
+Cost: one interval quadratic per shoulder, and a scan of the shoulders per sliver floor.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: none measured (the shoulder zone is a few interval operations per
+  shoulder square). sampled: none. solidcore bugs: none. pin-shape: none.

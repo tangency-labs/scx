@@ -347,7 +347,9 @@ pub(crate) fn apart(
 /// theorem along the two legs of a uv path from `p`, the partials' certified bounds over
 /// `B`). `B` must hold the zone, so every exact zero of the floor is within `tol` of
 /// `S(p)`. `None` when any of that is not proved (a larger part whose zone reaches past
-/// `w`: the floor stays, and refuses).
+/// `w`: the floor stays, and refuses). `shoulders` are the zones of the shoulders the floor
+/// answers that meet its zone ([`valley::Valleys`]): their exact zeros are the floor's too,
+/// so `B` spans them in `t` as well and must hold them.
 ///
 /// `w` is `(tol - |S_t| w_t) / |S_s|` with the partials over the zone, then again with
 /// them over the box that gives: a box inside that one, whose bounds are no larger, so the
@@ -356,6 +358,7 @@ fn sliver_box(
     ns: &Surface,
     ne: &Extent2d,
     zone: &Extent2d,
+    shoulders: &[Extent2d],
     p: Point2,
     tol: f64,
 ) -> Option<Extent2d> {
@@ -367,6 +370,7 @@ fn sliver_box(
     } else {
         return None;
     };
+    let zone = &shoulders.iter().fold(*zone, |z, x| z.union(*x));
     let ((t_lo, t_hi), (q_lo, q_hi), (s_lo, s_hi), ps, pt) = if s_axis == 0 {
         (
             (zone.y_min(), zone.y_max()),
@@ -409,9 +413,12 @@ fn sliver_box(
             (j.sv.norm(), j.su.norm())
         })
     };
+    // Less the rounding of `p.s +- w` (a few ulps of `p.s`), so the box's actual reach from
+    // `p` stays within it.
+    let ulps = 4.0 * f64::EPSILON * ps.abs();
     let reach = |b: Extent2d| -> Option<f64> {
         let (js, jt) = partials(b)?;
-        let w = ((Ivl::from(tol) - jt * Ivl::from(wt)) / js).lo;
+        let w = ((Ivl::from(tol) - jt * Ivl::from(wt)) / js - Ivl::from(ulps)).lo;
         (w > 0.0 && w.is_finite()).then_some(w)
     };
     let w1 = reach(*zone)?;
@@ -420,7 +427,11 @@ fn sliver_box(
     let (a, b) = span(w);
     let bx = make(a, b)?;
     let (js, jt) = partials(bx)?;
-    let within = (js * Ivl::from(w) + jt * Ivl::from(wt)).hi <= tol;
+    // The box's actual reach from `p` in `s`, its bounds rounded outward past `w`.
+    let ws = (Ivl::from(ps) - Ivl::from(a))
+        .mag()
+        .max((Ivl::from(b) - Ivl::from(ps)).mag());
+    let within = (js * Ivl::from(ws) + jt * Ivl::from(wt)).hi <= tol;
     (within && bx.contains_point(p, 0.0) && a <= q_lo && q_hi <= b).then_some(bx)
 }
 
@@ -4598,6 +4609,8 @@ pub(super) fn traced(
     let mut near = Vec::new();
     let mut spans = Vec::new();
     let mut floors = Vec::new();
+    // The shoulders the floors answer (row PF2606: a sliver touch holds those meeting it).
+    let mut shoulders: Vec<Extent2d> = Vec::new();
     // The squares the cells' traces proved a saddle about them (row PF2415).
     let mut abouts: Vec<Extent2d> = Vec::new();
     // The node groups on the cells' inner edges left to the floor join (row PF2528).
@@ -4744,6 +4757,7 @@ pub(super) fn traced(
             Ok(PieceOut::Cell(o)) => o,
             Ok(PieceOut::Floors(f)) => {
                 floors.extend(f.floors);
+                shoulders.extend(f.shoulders);
                 crossing_squares
                     .extend(f.crossings.into_iter().map(|r| (r, piece.partners.clone())));
                 continue;
@@ -4818,10 +4832,20 @@ pub(super) fn traced(
     // the touch when it lies whole in the box, else refused (below).
     let mut slivers = Vec::new();
     floors.retain(|f| {
-        let Some(b) = f
-            .sliver_at()
-            .and_then(|(zone, p)| Some((p, sliver_box(ns, ne, &zone, p, tol)?)))
-        else {
+        let Some(b) = f.sliver_at().and_then(|(zone, p)| {
+            // The shoulders meeting the zone, within a few ulps of their common line.
+            let near = 64.0
+                * f64::EPSILON
+                * [zone.x_min(), zone.x_max(), zone.y_min(), zone.y_max()]
+                    .iter()
+                    .fold(1.0_f64, |a, x| a.max(x.abs()));
+            let met: Vec<Extent2d> = shoulders
+                .iter()
+                .filter(|x| !x.are_disjoint(&zone, near))
+                .copied()
+                .collect();
+            Some((p, sliver_box(ns, ne, &zone, &met, p, tol)?))
+        }) else {
             return true;
         };
         slivers.push(b);
