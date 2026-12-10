@@ -484,3 +484,94 @@ fn a_lofted_tubes_rounded_corners_are_not_over_meshed() {
         mesh.triangles.len()
     );
 }
+
+/// The sampled display mesh (row PF2598) of the bumped block: closed and outward as the
+/// oracle checks, its volume within chord times area of the exact volume, every point of the
+/// NURBS top on its surface, each triangle of the top within the chord of the surface at a
+/// lattice of points over it (measured across the top's plane, at least the distance), its
+/// stated sags within the chord, and the same body twice the same mesh.
+#[test]
+fn a_sampled_display_mesh_of_a_nurbs_top_is_closed_and_near_its_surface() {
+    use scx_tess::{DisplayMesh, display_mesh};
+    let (body, top) = bumped();
+    let acc = RelAccuracy::new(1e-10).unwrap();
+    let stop = Stop::new();
+    let vol = volume(
+        &body,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap()
+    .value;
+    let ar = area(
+        &body,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap()
+    .value;
+    let surface = body.face(top).unwrap().surface().clone();
+    let uv_of = top_uv(top);
+    let doc = Document::default();
+    let flat = generate(Kind::Block, 0, 1).unwrap().draft;
+    let flat = flat.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let plane = flat.face(top).unwrap().surface().clone();
+    let p0 = plane.point(Point2::new(0.0, 0.0));
+    let n: Vec3 = (plane.point(Point2::new(1.0, 0.0)) - p0)
+        .cross(plane.point(Point2::new(0.0, 1.0)) - p0)
+        .normalized()
+        .unwrap()
+        .into();
+    // How far `p` lies from the top along the plane's normal: at least its distance.
+    let off = |p: scx_num::vector3d::Point3| (p - surface.point(uv_of(p))).dot(n).abs();
+    let make = |chord: f64| -> DisplayMesh {
+        display_mesh(&body, &spec(chord), &mut Budget::unlimited(), &stop)
+            .unwrap()
+            .0
+    };
+    for chord in [0.05, 0.005, 0.0005] {
+        let mesh = make(chord);
+        let m = oracle::Mesh {
+            vertices: mesh.positions().iter().map(|q| [q.x, q.y, q.z]).collect(),
+            triangles: mesh.triangles().to_vec(),
+        };
+        let v = oracle::violations(&m, oracle::Limits::default());
+        assert!(v.is_empty(), "chord {chord}: {v:?}");
+        let gap = oracle::volume_gap(&m, vol, oracle::chord_bound(chord, ar));
+        assert!(gap.holds(), "chord {chord}: {gap:?}");
+        for (f, s) in mesh.sag() {
+            assert!(
+                s.mm() <= chord * (1.0 + 1e-9),
+                "chord {chord}: {f:?} sag {s:?}"
+            );
+        }
+        let mut on_top = 0;
+        let mut worst = 0.0_f64;
+        for (k, t) in mesh.triangles().iter().enumerate() {
+            if mesh.face_of()[k] != scx_tess::face_index(top) {
+                continue;
+            }
+            on_top += 1;
+            let [a, b, c] = t.map(|i| mesh.positions()[i as usize]);
+            for p in [a, b, c] {
+                assert!(off(p) <= 1e-12, "chord {chord}: corner {p:?} off the top");
+            }
+            for i in 0..=8 {
+                for j in 0..=8 - i {
+                    let (s, t) = (f64::from(i) / 8.0, f64::from(j) / 8.0);
+                    worst = worst.max(off(a + (b - a) * s + (c - a) * t));
+                }
+            }
+        }
+        assert!(on_top >= 2, "chord {chord}: {on_top} triangles");
+        assert!(
+            worst <= chord,
+            "chord {chord}: a triangle {worst} off the top"
+        );
+    }
+    assert_eq!(make(0.005), make(0.005));
+}

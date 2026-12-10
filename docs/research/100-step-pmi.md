@@ -1,6 +1,7 @@
 # 100. AP242 semantic PMI in scx-step: write and read (PF2596)
 
-Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1). Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
+(area-step-pmi-3-1) reads the NIST structures the census skipped. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -56,9 +57,11 @@ ruled (12-09) that this code may come into scx. It is ported here.
 | `CIRCULAR_RUNOUT_TOLERANCE` | a trailing `$` (an angle attribute) | the long form gives it no attribute of its own; NIST writes none | the inherited attributes only |
 | `TOLERANCE_VALUE` | refused only for upper < lower | WR1: upper > lower, strictly | equal limits refused (`step_pmi_deviations`) |
 | tolerance magnitude | refused at 0 | `geometric_tolerance` WR1: magnitude >= 0 | 0 written (a zero tolerance at a material condition is a real callout) |
+| `ITEM_IDENTIFIED_REPRESENTATION_USAGE` | the set of items as a bare list | `identified_item` is a select; a defined type in a select is typed (ISO 10303-21 §12.1.8; RP 4.1 §6.5.1 writes it so) | `SET_REPRESENTATION_ITEM((...))` (slice 3) |
 
 The reader still accepts SolidCraft's forms: several GISUs on one aspect, `DATUM` letters in the
-identification, and a `COMPOSITE_SHAPE_ASPECT` described as `pattern of features`.
+identification, a `COMPOSITE_SHAPE_ASPECT` described as `pattern of features`, and (slice 3) the
+set of items as a bare list.
 
 ## Tests
 
@@ -117,10 +120,78 @@ with a typed cause; none is lost and nothing panics. Read / census on 12-10:
 Read plus skipped equals the census for every file and class. Most skips are `NoItems`: aspects whose items the files reach by other routes (composite
 aspects, usages on other representations). Raising the read share is slice 3.
 
+## Slice 3: reading what NIST writes (12-10, area-step-pmi-3-1)
+
+Five readings, biggest skip cause first:
+
+1. **Composite aspects.** An aspect with no usage of its own that is a `composite_shape_aspect`
+   (or a subtype: group, unit, continuous, all around, between) or a `datum_feature` (a composite
+   unit, RP 4.1 §6.5.2) has the items of its components: what its `SHAPE_ASPECT_RELATIONSHIP`s
+   relate to, without the `DATUM` a datum feature establishes, recursively, each item once, in
+   file order. This covers a feature of several faces (§6.5.1), multiple features (§6.4), a
+   datum on a group, written as a complex instance or the older way (§6.5.2), all around and
+   between. A pattern's features are the group's components the same way, so a pattern datum
+   feature no longer counts its `DATUM` as a feature.
+2. **Complex aspects.** The `of_shape` and description of a complex instance are read from its
+   `SHAPE_ASPECT` record (before, its first record: a complex datum feature went to part 0 and a
+   complex pattern was not seen).
+3. **Typed item sets.** An `ITEM_IDENTIFIED_REPRESENTATION_USAGE` naming
+   `SET_REPRESENTATION_ITEM((...))` is read (every NIST file with several faces on one aspect
+   writes it so); the writer now writes it too (schema table above).
+4. **Every size of RP 4.1 Table 4.** `Size` has all 14 names (curve length, spherical and toroidal
+   sizes, thickness); the writer writes the name it is given. A name outside the table stays
+   `SizeName`.
+5. **A datum feature's items on its datum.** Where a datum feature has neither usages nor
+   components, the usages of the `DATUM` it establishes are its items (NIST ctc_02, ftc_06 and
+   stc_08 put the face there). This is a reading order fixed before reading, not a retry: a usage
+   on the datum that names supplemental geometry is still `NotAnItem`.
+
+Read / census after slice 3 (before: the table above):
+
+| file | datum features | dimensions | tolerances | skips |
+|---|---|---|---|---|
+| ctc_01 e1 | 3/3 | 8/12 | 6/6 | NoValue 4 |
+| ctc_02 e2 | 6/6 | 7/7 | 22/22 | none |
+| ctc_03 e2 | 6/6 | 9/10 | 13/13 | NoValue 1 |
+| ctc_04 e1 | 8/8 | 7/9 | 6/7 | NotAnItem 3 |
+| ctc_05 e1 | 2/2 | 2/6 | 6/10 | DatumReference 3, NotAnItem 5 |
+| ftc_06 e2 | 6/6 | 20/24 | 27/28 | NoItems 1, NotAnItem 4 |
+| ftc_07 e2 | 5/5 | 17/17 | 26/27 | NoItems 1 |
+| ftc_08 e2 | 11/11 | 10/10 | 31/33 | DatumReference 2 |
+| ftc_09 e1 | 8/8 | 21/22 | 31/31 | NotAnItem 1 |
+| ftc_10 e2 | 11/11 | 23/26 | 35/40 | DatumReference 1, NoItems 1, NotAnItem 6 |
+| ftc_11 e2 | 2/2 | 6/6 | 4/4 | none |
+| stc_06 e3 | 6/6 | 17/17 | 25/25 | none |
+| stc_07 e3 | 3/3 | 41/41 | 12/22 | CentreNotOfOneFace 10 |
+| stc_08 e3 | 8/8 | 7/7 | 28/30 | DatumReference 1, NoItems 1 |
+| stc_09 e3 | 8/8 | 20/22 | 25/27 | NotAnItem 4 |
+| stc_10 e2 | 9/9 | 21/27 | 31/37 | DatumReference 1, NotAnItem 11 |
+
+In all: datum features 50 -> 102 of 102, dimensions 109 -> 236 of 263, tolerances 121 -> 328 of
+362 (280 -> 666 of 727 records). The census test now also asserts each file's read counts, so a
+lost reading shows. What is left is skipped for a cause the record cannot hold or the file does
+not give:
+
+- `NotAnItem` 34: usages naming supplemental geometry (trimmed curves, curve sets, planes), not a
+  face, edge or vertex.
+- `CentreNotOfOneFace` 10 (stc_07): a centre derived from a feature of two half-cylinder faces;
+  `Item::Centre` names one face.
+- `DatumReference` 8: common datums (`COMMON_DATUM_LIST`, `A-B`); `DatumRef` holds one datum.
+- `NoValue` 5: no `DIMENSIONAL_CHARACTERISTIC_REPRESENTATION` in the file.
+- `NoItems` 4: aspects nothing names (no usage, no component).
+
+The read records keep no mark of a group (each feature on its own) against a union (the features
+as one), RP 4.1 §6.5.2: SolidCraft's annotation names faces, and a record's items are its faces.
+
+Tests: `composite_aspects_read_the_items_of_their_components` (a file in the RP forms: a complex
+composite datum feature, a group with a nested composite and a typed set, a datum feature named
+on its datum; items checked against the file's own graph) and
+`every_size_name_of_the_table_writes_and_reads_back` (14 names written and read back; an unknown
+name skips with it). The round trip, refusal and census tests check the typed set.
+
 ## Left for later
 
-- Slice 3: reader robustness on the NIST corpus (the `NoItems` routes above, `Broken` references,
-  common datums), ID_ATTRIBUTE, validation properties and the standard reference (ruling Q4).
-- Sizes other than diameter and radius.
+- ID_ATTRIBUTE, validation properties and the standard reference (ruling Q4).
 - Locations other than `linear distance`.
-- Common datums and datum targets.
+- Common datums and datum targets (8 NIST skips), a centre of several faces (10), group against
+  union.

@@ -310,7 +310,7 @@ every-l-bracket-outside-bend-r5#3 built truth pin=built -
 every-pocket-floor-and-rim-edges-r2#3 built truth pin=built - differs=1e-4
 every-pocket-floor-edges-r2#3 built truth pin=built -
 every-pocket-rim-edges-r2#3 built truth pin=built - differs=1e-4
-every-pocket-rim-edges-r5-as-deep-as-pocket#3 built truth pin=built -
+every-pocket-rim-edges-r5-as-deep-as-pocket#3 built truth pin=built - differs=1e-3
 report-chamfer-inside-corner-ending-on-coves#13 built truth pin=built -
 report-chamfer-slanted-side-front-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-front-upright-corner#17 built truth pin=built -

@@ -82,7 +82,7 @@ use crate::geom::{
 };
 use crate::imprint::unbounded;
 use crate::points::Point;
-use crate::reading::{Answer, Readings};
+use crate::reading::Answer;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
 pub(crate) const REFINE: u32 = 3;
@@ -2316,14 +2316,38 @@ fn same_sphere(
     if d + dr > reach || (d + dr).is_nan() {
         return Ok(None);
     }
+    in_both(faces, [ua, ub], budget, |_, turned, uv| {
+        let (kf, kt, bt) = if turned { (kb, ka, ua) } else { (ka, kb, ub) };
+        Ok(match kt.invert(kf.point(uv), Some(bt)) {
+            Inversion::Inside(foot) => Some(foot.at),
+            Inversion::Outside(_) => None,
+        })
+    })
+}
+
+/// The region two faces on one surface share, as [`SharedRegion::InBothFaces`]: the middles
+/// of a [`SAME_SPHERE_LATTICE`] lattice's cells over each face's uv box `[ua, ub]`, `a`'s
+/// first, whose point is proved inside that face ([`Face::contains_uv`]) and whose image on
+/// the other face (`to_other(budget, turned, uv)`, `turned` where the point is `b`'s; `None` where it
+/// has none there) is proved inside that face too; at most [`SAME_SPHERE_POINTS`]. `None`
+/// where no lattice point is in both. The caller has proved the surfaces one within the
+/// coincidence, so a point inside both faces is in the region they share; the points place
+/// it for the readers that ask at points ([`same_sense`], the guard), the faces' own edges
+/// lying on each other outline it ([`same_sphere`], `reading::own_uv`).
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`]: one unit per lattice point tried; `to_other`'s.
+pub(crate) fn in_both(
+    faces: [Face<'_>; 2],
+    [ua, ub]: [&Extent2d; 2],
+    budget: &mut Budget,
+    mut to_other: impl FnMut(&mut Budget, bool, Point2) -> Result<Option<Point2>, BooleanError>,
+) -> Result<Option<SharedRegion>, BooleanError> {
     let [fa, fb] = faces;
     let mut at: Vec<[Point2; 2]> = Vec::new();
     let n = SAME_SPHERE_LATTICE;
-    let sides = [
-        (fa, ka, ua, fb, kb, ub, false),
-        (fb, kb, ub, fa, ka, ua, true),
-    ];
-    for (from, kf, bf, to, kt, bt, turned) in sides {
+    for (from, bf, to, turned) in [(fa, ua, fb, false), (fb, ub, fa, true)] {
         let (lo, hi) = (bf.min(), bf.max());
         for i in 0..n * n {
             if at.len() >= SAME_SPHERE_POINTS {
@@ -2338,13 +2362,13 @@ fn same_sphere(
             if from.contains_uv(uv) != Some(UvSide::Inside) {
                 continue;
             }
-            let Inversion::Inside(foot) = kt.invert(kf.point(uv), Some(bt)) else {
+            let Some(foot) = to_other(budget, turned, uv)? else {
                 continue;
             };
-            if to.contains_uv(foot.at) != Some(UvSide::Inside) {
+            if to.contains_uv(foot) != Some(UvSide::Inside) {
                 continue;
             }
-            at.push(if turned { [foot.at, uv] } else { [uv, foot.at] });
+            at.push(if turned { [foot, uv] } else { [uv, foot] });
         }
     }
     Ok((!at.is_empty()).then_some(SharedRegion::InBothFaces(at)))
@@ -2669,6 +2693,8 @@ impl Found {
     /// net's uv (stage 5 fits one).
     fn read(answer: &Answer) -> Option<Self> {
         let mut found = Self::closed(answer.met.clone())?;
+        // A twisted net's coincidence, placed by points inside both faces (PF2538).
+        found.coincident.extend(answer.in_both.clone());
         // A pcurve in the reading's uv is none in the net's.
         found.given.fill([None, None]);
         for (c, _) in &mut found.curves {
@@ -3401,7 +3427,7 @@ fn pairs(
         added.push(seed.point.clone());
         beside.extend(seed.spans.iter().copied());
     }
-    let mut readings = Readings::default();
+    let mut readings = found.readings.clone();
     for &(fa, fb) in &found.pairs {
         stop.check()?;
         let (Some(face_a), Some(face_b), Some(pa), Some(pb)) = (
@@ -3462,7 +3488,8 @@ fn pairs(
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
         // No closed form here: the pair is dropped when its faces provably cannot touch
         // (`apart`, a few hundred box tests). Else a NURBS face is read as the plane or
-        // cylinder it is, where that is proved and gives a closed form ([`Readings`]). Else
+        // cylinder it is, where that is proved and gives a closed form
+        // ([`Readings`](crate::reading::Readings), read on from stage 2's). Else
         // the general intersector (73 row SM9) answers it, or refuses with its own cause.
         // This is the tangent contact's third tier too (BO22: stated facts, then the closed
         // forms, then tracing): a valley the intersector cannot trace is its `Untraced` or

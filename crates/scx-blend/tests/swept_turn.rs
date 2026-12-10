@@ -690,3 +690,56 @@ fn auto_mitres_a_turn_beside_a_round_exactly_its_radius_long() {
         );
     }
 }
+
+/// SolidCraft's `the_default_sweeps_a_turn_the_mitre_cannot_build` (row `PF2594`): the boss
+/// with a 5 x 5 x 3 notch cut into the plate at `(8.4, 3.4, 8)`, its corner 1.6 from the boss's
+/// corner at `(15, 10)` along each axis, the base loop rounded at `r = 2`. The mitre's foot at
+/// that corner is the 2 x 2 square beside it, which the notch's corner reaches into: the plan
+/// reads rail 0 of the `y = 10` round leaving the plate at `x = 13.4`, past the vertex, and the
+/// mitre is refused there as the pin refuses it. The swept turn's foot is the quarter disc of
+/// radius 2, 2.263 from the notch: its rails end on the sections through the vertex, so that
+/// leave is none of its blend (`swept_short`), and Swept, Auto and `MitreFirst` (the mitre, then
+/// Auto's turns on the untouched body, owing `PinRetry`) build the plate and boss less the notch
+/// (5 x 5 x 2 of the plate), `12500 - 50 + 40 A + 2 pi M` at `r = 2`: SolidCraft's closed
+/// form, the three one body to the last bit.
+#[test]
+fn a_notch_beside_the_boss_corner_refuses_the_mitre_and_the_swept_turn_builds() {
+    let b = op(
+        &boss(),
+        &bx([8.4, 3.4, 8.0], [5.0, 5.0, 3.0]),
+        BooleanOp::Subtract,
+    );
+    let blend = |turn| {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let opts = BlendOptions {
+            turn,
+            ..BlendOptions::default()
+        };
+        blend_with(&b, &round(edges_at(&b, &BASE), 2.0), &opts, &mut cx)
+    };
+    let e = blend(TurnChoice::Mitre).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::Unrolled {
+                why: scx_blend::RollWhy::Concave,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    // r = 2: the round's section 4 A and the corner's 8 M
+    let want = 12500.0 - 50.0 + 40.0 * 4.0 * A + 2.0 * PI * 8.0 * M;
+    let mut bits = Vec::new();
+    for turn in [TurnChoice::Swept, TurnChoice::Auto, TurnChoice::MitreFirst] {
+        let done = blend(turn).unwrap().done;
+        sound(&done.body);
+        assert_eq!(tori(&done.body), vec![(2.0, 2.0); 4], "{turn:?}");
+        let v = vol(&done.body);
+        assert!(rel(v, want) < 1e-9, "{turn:?}: {v} against {want}");
+        bits.push(v.to_bits());
+    }
+    assert!(bits.windows(2).all(|w| w[0] == w[1]), "{bits:?}");
+}

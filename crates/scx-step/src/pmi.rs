@@ -15,7 +15,9 @@
 //! AP242 ed4 long form's rules:
 //! - a feature's items are one `GEOMETRIC_ITEM_SPECIFIC_USAGE` per representation, or an
 //!   `ITEM_IDENTIFIED_REPRESENTATION_USAGE` with the set where it has several there (UR2: one
-//!   usage per representation and aspect); the reader takes several usages too;
+//!   usage per representation and aspect), the set a typed `SET_REPRESENTATION_ITEM`; the
+//!   reader takes several usages too, and the items of a composite aspect's components
+//!   (RP 4.1 §6.4, §6.5.1-2);
 //! - a datum feature is a `DATUM_FEATURE` related to its `DATUM` (name `''`, WR4; the letters
 //!   are its identification) by a `SHAPE_ASPECT_RELATIONSHIP`;
 //! - a datum system is a `DATUM_SYSTEM` of `DATUM_REFERENCE_COMPARTMENT`s, primary first,
@@ -234,21 +236,62 @@ pub struct Tolerance<I> {
     pub items: Vec<I>,
 }
 
-/// The size a `DIMENSIONAL_SIZE` gives.
+/// The size a `DIMENSIONAL_SIZE` gives: its name, one of RP 4.1 Table 4's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
 pub enum Size {
-    /// `diameter`.
+    CurveLength,
     Diameter,
-    /// `radius`.
+    SphericalDiameter,
     Radius,
+    SphericalRadius,
+    ToroidalMinorDiameter,
+    ToroidalMajorDiameter,
+    ToroidalMinorRadius,
+    ToroidalMajorRadius,
+    ToroidalHighMajorDiameter,
+    ToroidalLowMajorDiameter,
+    ToroidalHighMajorRadius,
+    ToroidalLowMajorRadius,
+    Thickness,
 }
 
+/// Each size and its `dimensional_size.name` (RP 4.1 Table 4).
+const SIZES: [(Size, &str); 14] = [
+    (Size::CurveLength, "curve length"),
+    (Size::Diameter, "diameter"),
+    (Size::SphericalDiameter, "spherical diameter"),
+    (Size::Radius, "radius"),
+    (Size::SphericalRadius, "spherical radius"),
+    (Size::ToroidalMinorDiameter, "toroidal minor diameter"),
+    (Size::ToroidalMajorDiameter, "toroidal major diameter"),
+    (Size::ToroidalMinorRadius, "toroidal minor radius"),
+    (Size::ToroidalMajorRadius, "toroidal major radius"),
+    (
+        Size::ToroidalHighMajorDiameter,
+        "toroidal high major diameter",
+    ),
+    (
+        Size::ToroidalLowMajorDiameter,
+        "toroidal low major diameter",
+    ),
+    (Size::ToroidalHighMajorRadius, "toroidal high major radius"),
+    (Size::ToroidalLowMajorRadius, "toroidal low major radius"),
+    (Size::Thickness, "thickness"),
+];
+
 impl Size {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Diameter => "diameter",
-            Self::Radius => "radius",
-        }
+    /// Its `dimensional_size.name`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        SIZES
+            .iter()
+            .find(|(k, _)| *k == self)
+            .map_or("", |(_, n)| n)
+    }
+
+    fn of(name: &str) -> Option<Self> {
+        SIZES.iter().find(|(_, n)| *n == name).map(|(k, _)| *k)
     }
 }
 
@@ -465,7 +508,7 @@ pub enum Skip {
     CentreNotOfOneFace,
     /// A datum feature with no datum letters.
     NoLetters,
-    /// A size this reader does not read (diameter and radius are read).
+    /// A size name not in RP 4.1 Table 4.
     SizeName(String),
     /// A location this reader does not read (`linear distance` is read).
     LocationName(String),
@@ -517,7 +560,7 @@ pub fn read(ex: &Exchange) -> Read {
     let r = Reader::new(ex);
     let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
     let mut skipped = Vec::new();
-    let shape_of = |aspect: u64| r.refp(aspect, 2).unwrap_or(0);
+    let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
     for (id, e) in ex.instances() {
         let is = |n: &str| e.has(n);
         if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
@@ -608,6 +651,25 @@ pub fn on_bodies(pmi: &Pmi<FileItem>, built: &[Built]) -> (Pmi<On>, Vec<(Record,
     })
 }
 
+/// The shape aspects whose items are their components' (ed4: `composite_shape_aspect` and its
+/// subtypes, and `datum_feature`, a composite unit by RP 4.1 §6.5.2).
+const COMPOSITES: [&str; 7] = [
+    "COMPOSITE_SHAPE_ASPECT",
+    "COMPOSITE_GROUP_SHAPE_ASPECT",
+    "COMPOSITE_UNIT_SHAPE_ASPECT",
+    "CONTINUOUS_SHAPE_ASPECT",
+    "ALL_AROUND_SHAPE_ASPECT",
+    "BETWEEN_SHAPE_ASPECT",
+    "DATUM_FEATURE",
+];
+
+/// Push `item` unless `out` has it.
+fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
+    if !out.contains(&item) {
+        out.push(item);
+    }
+}
+
 /// The file's relations the records need, gathered once.
 struct Reader<'a> {
     ex: &'a Exchange,
@@ -645,7 +707,18 @@ impl<'a> Reader<'a> {
                 "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE" => {
                     if let Some(aspect) = at(2) {
                         let items = r.usages.entry(aspect).or_default();
-                        match p.get(4) {
+                        // A set of items is a `SET_REPRESENTATION_ITEM` (a defined type in a
+                        // select, so typed: ISO 10303-21 §12.1.8); a bare list is read too.
+                        let item = match p.get(4) {
+                            Some(Param::Typed { name, value })
+                                if name == "SET_REPRESENTATION_ITEM"
+                                    || name == "LIST_REPRESENTATION_ITEM" =>
+                            {
+                                Some(&**value)
+                            }
+                            x => x,
+                        };
+                        match item {
                             Some(Param::List(l)) => {
                                 items.extend(l.iter().filter_map(Param::as_ref_id));
                             }
@@ -691,34 +764,104 @@ impl<'a> Reader<'a> {
         self.ex.get(id).ok_or(Skip::Broken)
     }
 
-    /// Reference parameter `k` of `id`'s first record.
-    fn refp(&self, id: u64, k: usize) -> Option<u64> {
-        self.ex.get(id)?.params().get(k)?.as_ref_id()
+    /// The shape aspect attributes of `id`: a simple instance's own, a complex one's
+    /// `SHAPE_ASPECT` record.
+    fn aspect(&self, id: u64) -> Option<&'a [Param]> {
+        let e = self.ex.get(id)?;
+        if e.is_complex() {
+            e.record("SHAPE_ASPECT")
+        } else {
+            Some(e.params())
+        }
     }
 
-    /// The items of the shape aspect `aspect`.
+    /// The `of_shape` of the shape aspect `id`.
+    fn shape(&self, id: u64) -> Option<u64> {
+        self.aspect(id)?.get(2)?.as_ref_id()
+    }
+
+    /// The items of the shape aspect `aspect`, in file order, each once: those its usages
+    /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
+    /// geometric elements, a group, all around, between), those of its component aspects.
     fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
-        if self.get(aspect)?.has("CENTRE_OF_SYMMETRY") {
+        let mut out = Vec::new();
+        self.gather(aspect, &mut out, &mut BTreeSet::new())?;
+        if out.is_empty() {
+            return Err(Skip::NoItems);
+        }
+        Ok(out)
+    }
+
+    fn gather(&self, aspect: u64, out: &mut Vec<FileItem>, seen: &mut BTreeSet<u64>) -> Why<()> {
+        if !seen.insert(aspect) {
+            return Ok(());
+        }
+        let e = self.get(aspect)?;
+        if e.has("CENTRE_OF_SYMMETRY") {
             let source = self
                 .derived_from
                 .get(&aspect)
                 .ok_or(Skip::CentreNotOfOneFace)?;
             return match self.usages.get(source).map(Vec::as_slice) {
                 Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
-                    Ok(vec![FileItem::Centre(*face)])
+                    push_new(out, FileItem::Centre(*face));
+                    Ok(())
                 }
                 _ => Err(Skip::CentreNotOfOneFace),
             };
         }
-        let list = self.usages.get(&aspect).ok_or(Skip::NoItems)?;
-        list.iter()
-            .map(|&id| match self.get(id)?.name() {
-                "ADVANCED_FACE" => Ok(FileItem::Face(id)),
-                "EDGE_CURVE" => Ok(FileItem::Edge(id)),
-                "VERTEX_POINT" => Ok(FileItem::Vertex(id)),
-                _ => Err(Skip::NotAnItem { entity: id }),
-            })
+        if let Some(list) = self.usages.get(&aspect) {
+            for &id in list {
+                push_new(out, self.item(id)?);
+            }
+            return Ok(());
+        }
+        let parts = self.components(aspect);
+        if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
+            for m in parts {
+                self.gather(m, out, seen)?;
+            }
+            return Ok(());
+        }
+        // A datum feature with neither: some writers name its items on the `DATUM` it
+        // establishes (NIST ctc_02, ftc_06, stc_08).
+        if e.has("DATUM_FEATURE") {
+            for d in self.related.get(&aspect).into_iter().flatten() {
+                if self.get(*d)?.has("DATUM")
+                    && let Some(list) = self.usages.get(d)
+                {
+                    for &id in list {
+                        push_new(out, self.item(id)?);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return Ok(());
+            }
+        }
+        Err(Skip::NoItems)
+    }
+
+    /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature
+    /// establishes.
+    fn components(&self, aspect: u64) -> Vec<u64> {
+        self.related
+            .get(&aspect)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|m| self.ex.get(*m).is_some_and(|e| !e.has("DATUM")))
             .collect()
+    }
+
+    /// The face, edge or vertex `id`.
+    fn item(&self, id: u64) -> Why<FileItem> {
+        Ok(match self.get(id)?.name() {
+            "ADVANCED_FACE" => FileItem::Face(id),
+            "EDGE_CURVE" => FileItem::Edge(id),
+            "VERTEX_POINT" => FileItem::Vertex(id),
+            _ => return Err(Skip::NotAnItem { entity: id }),
+        })
     }
 
     /// The letters of the datum the datum feature `feature` establishes.
@@ -779,10 +922,9 @@ impl<'a> Reader<'a> {
     }
 
     fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>)> {
-        let size_of = |name: Option<&str>| match name {
-            Some("diameter") => Ok(Size::Diameter),
-            Some("radius") => Ok(Size::Radius),
-            other => Err(Skip::SizeName(other.unwrap_or("").to_owned())),
+        let size_of = |name: Option<&str>| {
+            let name = name.unwrap_or("");
+            Size::of(name).ok_or_else(|| Skip::SizeName(name.to_owned()))
         };
         let mut datum = None;
         let (shape, measured) = if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
@@ -811,13 +953,17 @@ impl<'a> Reader<'a> {
             let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
             let size = size_of(p.get(1).and_then(Param::as_str))?;
             let aspect = p.first().and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-            let shape = self.refp(aspect, 2).ok_or(Skip::Broken)?;
+            let shape = self.shape(aspect).ok_or(Skip::Broken)?;
             let a = self.get(aspect)?;
             let pattern = a.has("COMPOSITE_GROUP_SHAPE_ASPECT")
                 || (a.has("COMPOSITE_SHAPE_ASPECT")
-                    && a.params().get(1).and_then(Param::as_str) == Some("pattern of features"));
+                    && self
+                        .aspect(aspect)
+                        .and_then(|p| p.get(1))
+                        .and_then(Param::as_str)
+                        == Some("pattern of features"));
             if pattern {
-                let members = self.related.get(&aspect).map_or(&[][..], Vec::as_slice);
+                let members = self.components(aspect);
                 if members.len() < 2 {
                     return Err(Skip::PatternTooSmall);
                 }
@@ -843,7 +989,7 @@ impl<'a> Reader<'a> {
             ) else {
                 return Err(Skip::Broken);
             };
-            let shape = self.refp(from, 2).ok_or(Skip::Broken)?;
+            let shape = self.shape(from).ok_or(Skip::Broken)?;
             let (from, to) = (self.items(from)?, self.items(to)?);
             if e.has("ANGULAR_LOCATION") {
                 (shape, Measured::Angle { from, to })
@@ -935,7 +1081,7 @@ impl<'a> Reader<'a> {
             return Err(Skip::NoMagnitude);
         }
         let aspect = gt.get(3).and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-        let shape = self.refp(aspect, 2).ok_or(Skip::Broken)?;
+        let shape = self.shape(aspect).ok_or(Skip::Broken)?;
         let items = self.items(aspect)?;
         // The datum system: a simple instance of a kind with datums carries it after the
         // inherited four; a complex one in its datum reference record.

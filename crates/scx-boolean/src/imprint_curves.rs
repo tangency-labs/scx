@@ -370,6 +370,7 @@ pub(crate) fn imprint_kept(
         touched: crate::contact::Touched::default(),
         feet: std::collections::BTreeSet::new(),
         ranged: std::collections::BTreeSet::new(),
+        readings: crate::reading::Readings::default(),
     };
     let ff = FaceFace {
         sections: kept

@@ -182,7 +182,14 @@ impl Out<'_, '_> {
                 )?,
                 _ => self.add(
                     "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
-                    vec![s(""), Param::Unset, r(aspect), r(rep), refs(&ids)],
+                    // A defined type in a select is typed (ISO 10303-21 §12.1.8).
+                    vec![
+                        s(""),
+                        Param::Unset,
+                        r(aspect),
+                        r(rep),
+                        Param::typed("SET_REPRESENTATION_ITEM", refs(&ids)),
+                    ],
                 )?,
             };
         }

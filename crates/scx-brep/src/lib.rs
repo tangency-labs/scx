@@ -27,6 +27,7 @@ mod cells;
 mod changes;
 mod check;
 mod content;
+mod cross_proof;
 mod document;
 mod draft;
 pub mod error;
@@ -56,6 +57,7 @@ pub use changes::{
     Carry, Changes, Coincidence, EntityChanges, LineageError, Merge, Operand, Origin, Origins,
     Split, Touch, Tracked, carry,
 };
+pub use cross_proof::{CrossProof, CrossWhy};
 pub use document::Document;
 pub use draft::{
     Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, Left, Refusal, ReverseError, SplitError,
@@ -87,6 +89,7 @@ const _: () = {
     ok::<FinishCause>();
     ok::<GeometryCause>();
     ok::<Changes>();
+    ok::<CrossProof>();
     ok::<EntityChanges<FaceId>>();
     ok::<Origins>();
     ok::<Split<EdgeId>>();

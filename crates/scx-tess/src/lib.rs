@@ -17,6 +17,11 @@
 //! of spline rectangles whose triangle sides run along given paths, for a profile drawn on
 //! a Forms skin.
 //!
+//! A sampled display mesh ([`display_mesh`], [`DisplayMesh`]): opt-in, for drawing on screen
+//! only, its NURBS faces' chord error measured at sample points as the pin's display mesher's
+//! is, not proved; its own type, never a [`Mesh`], so export, mass and checks keep the proved
+//! mesh.
+//!
 //! Display isoparm lines ([`isoparms`], the pin's `iso`): lines of constant `u` and `v` inside
 //! each face's parameter box, cut by the display mesh's triangles in `(u, v)` and drawn on them.
 //!
@@ -50,6 +55,7 @@ mod guided;
 mod ids;
 mod iso;
 mod plan;
+mod sampled;
 mod shape;
 mod spec;
 mod stats;
@@ -65,5 +71,6 @@ pub use guided::mesh_with_guides;
 pub use ids::{edge_id, edge_index, face_id, face_index};
 pub use iso::isoparms;
 pub use plan::display_plan;
+pub use sampled::{DisplayMesh, display_mesh};
 pub use tolerance::{extent, spec_for};
 pub use wire::wireframe;

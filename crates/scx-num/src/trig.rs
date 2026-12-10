@@ -182,6 +182,14 @@ pub trait Trig: Ranged {
     #[must_use]
     fn sqrt(self) -> Self;
 
+    /// `1 / sqrt(x)`: by default the quotient of 1 by [`Trig::sqrt`], bit for bit. A ring
+    /// carrying derivatives may run its own series (one composition where the quotient of
+    /// the root takes two); it must hold every value the quotient's does.
+    #[must_use]
+    fn recip_sqrt(self) -> Self {
+        Self::lift(1.0) / self.sqrt()
+    }
+
     /// The angle of `(x, y)` in `[-pi, pi]` ([`fmath::atan2`](crate::fmath::atan2)); for an
     /// interval box an enclosure of the angles of its points, `[-pi, pi]` when the box meets
     /// the cut (the negative x axis), holds the origin or holds a NaN; for a jet the chain

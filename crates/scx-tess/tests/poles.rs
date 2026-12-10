@@ -24,7 +24,9 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{CollapseCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_record::{Limits, read_text};
 use scx_surface::{Plane, Surface};
-use scx_tess::{Mesh, MeshTolerance, PlanStats, TessSpec, display_plan, extent, plan, tessellate};
+use scx_tess::{
+    Mesh, MeshTolerance, PlanStats, TessSpec, display_mesh, display_plan, extent, plan, tessellate,
+};
 use scx_testkit::mesh as oracle;
 
 /// Chords as shares of the body's diagonal, near together: at which of them a triangle along a
@@ -130,6 +132,50 @@ fn rounds_closed_to_a_point_are_meshed_whole_at_the_display_angle() {
         let o = oracle::Mesh {
             vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
             triangles: m.triangles,
+        };
+        let bad = oracle::violations(&o, oracle::Limits::default());
+        assert!(bad.is_empty(), "{name}: {bad:?}");
+        let gap = oracle::volume_gap(
+            &o,
+            volume_of(&body),
+            oracle::chord_bound(tol.chord, o.area()),
+        );
+        assert!(gap.holds(), "{name}: {gap:?}");
+    }
+}
+
+/// The sampled display mesh (row PF2598) of the rounds that close to a point, at the display
+/// tolerance (the rows SD146 measure): every face is meshed, the mesh has no violation, its
+/// volume is the body's within the chord, and every stated sag is within the chord.
+#[test]
+fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
+    for (name, text) in [
+        ("corner", include_str!("data/rounds_close_to_a_corner.txt")),
+        (
+            "last row",
+            include_str!("data/round_closed_at_its_last_row.txt"),
+        ),
+        (
+            "both ends",
+            include_str!("data/round_closed_at_both_ends.txt"),
+        ),
+    ] {
+        let body = read(text);
+        let size = extent(&body);
+        let tol = MeshTolerance::display_of(size);
+        let spec = tol.spec(size, body.resolution()).unwrap();
+        let (d, stats) =
+            display_mesh(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(stats.unmeshed.is_empty(), "{name}: {:?}", stats.unmeshed);
+        for (f, s) in d.sag() {
+            assert!(
+                s.mm() <= tol.chord * (1.0 + 1e-9),
+                "{name}: {f:?} sag {s:?}"
+            );
+        }
+        let o = oracle::Mesh {
+            vertices: d.positions().iter().map(|p| [p.x, p.y, p.z]).collect(),
+            triangles: d.triangles().to_vec(),
         };
         let bad = oracle::violations(&o, oracle::Limits::default());
         assert!(bad.is_empty(), "{name}: {bad:?}");
