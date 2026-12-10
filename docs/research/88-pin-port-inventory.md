@@ -78189,3 +78189,37 @@ floor it proves. `link` checks a port against the boxes only when there are any.
 
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2606 sweep-circle-loop-4 slice 2 as built (12-06, area-sweep-circle-loop-4-1): a period window from the face's own seam
+
+Causes 1 and 2 of the hull change's fallout (scx-boolean `cross_bore::bores_off_the_axis_pass_the_full_check`,
+F0xF7 at seam `3.154`, bore radius `0.8`; scx-local `defeature::a_rod_off_under_a_boss_closes_the_boss_s_foot_on_its_own_cylinder`,
+F5xF8). scx-check `cross::inner` cuts a face's box to one period of a periodic direction
+(`o.1 = o.1.min(o.0 + p)`) when the box is wider. With the hull change the bore's box is
+rounded outward past the period: its `u` box starts `9.5e-13` below `-p`, so the cut window
+ends `9.5e-13` short of the seam at `u = 0`. Every curve crossing the seam is then asked up to
+a window edge a rounding off its vertex there, and the intersector certifies that piece of no
+length far worse than the rest (`2.0e-5` on cross_bore against `tol = 1e-5`; `3.2e-3` on the
+rod). The check's held bound takes the worst piece, so the pair reads as crossing.
+
+The change (scx-check `cross::inner`): where the face has a seam in that direction (a pcurve
+of an edge only this face uses that is a `Line2` with no component across the direction, at
+its origin's coordinate exactly), the window is one period between two copies of that seam,
+the candidate covering most of the box among those within the box's excess. Faces with no
+such seam keep the old cut. Any window of one period covers every point of the surface, so
+the asked set is the same surface; only where its edges fall changes. The seam's coordinate
+is taken from the line's origin, not its enclosure (the enclosure is a few ulps wide).
+
+Tests: both named tests fail on the hull branch and pass with this; `cross_bore`'s other three
+still pass. No new test: the two are the cases.
+
+Not fixed here: cause 3 (scx-blend `split_invariance::dprism_none_round`, F14xF16 `5.3e-4`),
+the strip-edge-at-a-vertex form of the same symptom, still fails.
+
+Removed: none.
+
+Cost: one walk over the face's uses per periodic direction cut, only when the box is wider than
+a period.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
