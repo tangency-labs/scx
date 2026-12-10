@@ -153,6 +153,8 @@ mod coaxial;
 mod extruded;
 mod flat;
 mod generator;
+mod meridian_apart;
+mod meridian_plane;
 mod mirrored;
 mod nodal;
 mod oblique;
@@ -553,6 +555,15 @@ pub fn intersect(
         | (Surface::Sphere(_), Surface::Procedural(_)) => {
             oblique::own_circle(a, ae, b, be, tol.mm())
                 .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol))
+        }
+        // A revolution's face and a NURBS face across the plane of its end meridian, the
+        // generator reaching the axis at a pole on the face (row PF2641). perf: a definition
+        // match per NURBS-procedural pair; for a revolution with a pole on the face, its
+        // generator's NURBS and the net's points against each end plane.
+        (Surface::Procedural(_), Surface::Nurbs(_))
+        | (Surface::Nurbs(_), Surface::Procedural(_)) => {
+            meridian_apart::apart(a, ae, b, be, tol.mm())
+                .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
         }
         _ => coaxial::coaxial(a, ae, b, be, tol),
     }

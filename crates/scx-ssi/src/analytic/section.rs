@@ -116,6 +116,14 @@ pub(super) fn section(
         return Closed::Solved(answer);
     }
     if let Surface::Procedural(q) = s
+        && let Some(answer) = super::meridian_plane::section(q, se, plane, pe, tol, order)
+    {
+        // A plane through a revolution's axis: the generator turned into its halves (PF2641).
+        // perf: a definition match, the generator's NURBS and its reach per revolution-plane
+        // pair; the half-plane test only where the plane holds the axis.
+        return Closed::Solved(answer);
+    }
+    if let Surface::Procedural(q) = s
         && let Definition::Revolution(r) = q.definition()
         && let Some(h) = hyperboloid::Hyperboloid::of(r, se)
     {

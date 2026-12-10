@@ -76319,3 +76319,53 @@ inside each the products of `BoxJet` jets, the cross product `B_u x B_v` first, 
   pin-shape: none.
 - Left of PF2467: the cross product `B_u x B_v` is now the largest single part of every offset enclosure; the
   cheaper enclosures are computed for every box, also for the boxes that then take the deep ones.
+## PF2641 slice 2 as built (12-06, area-shared-rim-fact-2-1): the joined run past a bend's axis
+
+- **Diagnosis** (the arch past a bend, now `a_joined_run_past_a_bend_s_axis_builds_exact`).
+  After slice 1 the joined sweep refused at the next stretch: its start edge (the whole section
+  at `x = 15`, on both sides' walls through their pole) was Undecided against the near side's
+  wall at `t = 1.5`, the pole; past that, the stretch's start cap (a plane through the bend's
+  axis) against that wall was Unresolved; and once built, the Full check could not decide each
+  stretch's wall against the near side's wall near the pole `(15, 9, 20)` (the two tangent
+  there, within the tolerance over an area).
+- **Built.** Three closed forms, each the generator turned into a plane through the axis
+  (`Revolution::half_plane` proves the generator in one half-plane; `turn_to`, `turn_within`,
+  `turned_curve`, `turned_point` turn it exactly, a rigid map on its control points):
+  - scx-surface `intersect::across_axis`: a NURBS curve in a plane through a revolution's
+    axis running across it, against the revolution reaching the axis at a pole: the curve's
+    `Curve::meetings` with each turned generator whose turn is on the face, a half off the
+    face met only at the axis points (a touch). An overlap whose proof is owed is refused
+    (`Undecided`), never a partial answer. Read by `reads_exactly_along` and
+    `curve_on_surface` too.
+  - scx-ssi `analytic::meridian_plane`: a plane holding a revolution's axis: the turned
+    generators on the face, each shown inside the plane's extent by its control points;
+    `Transversal`, run along `n_a x n_b`. From `section` before the other procedural forms.
+  - scx-ssi `analytic::meridian_apart`: a revolution with a pole on the face, turned under a
+    half turn, and a NURBS surface whose control points all lie across the plane of one of
+    the face's end meridians: they meet only in that plane, so the answer is the end meridian
+    against the surface (`intersect_curve`); an overlap is `Tangent` where the normals part by
+    no more than `tol / reach`, else `Transversal`. From `analytic::intersect`'s
+    procedural-NURBS arms. scx-check now asks the closed forms for a procedural-NURBS pair
+    too (`asks_closed_forms`), so the check and the builder share this answer.
+- **Joined sweep now** builds: 7 faces, Full-clean, Solid, volume 7255.867875869988 against
+  the exact `40 A - 2 M + M pi/2` (`A = 936/5`, `M = 17307/32`, the stretches' overlap `2 M`,
+  Pappus for the near side), 1e-15 relative. Unjoined still refuses (the middle span's wall
+  against the far side's revolution, tangent along the rim, Unresolved at the span joint
+  `(20.44, 8, 20)`): PF2641's rest.
+- **Pin.** The pin unites the parts with SMLib's Boolean; nothing to port. Not run on this
+  input.
+- Tests: scx-surface `across_axis` (4: a section across a cone's pole on the whole cone, a
+  half-turn face holds one half, a line through the pole touches it, one above it misses);
+  scx-ssi `meridian` (2: a plane through the axis both orders and a third of a turn; a patch
+  across the end plane, tangent and crossing, both orders); scx-make
+  `a_joined_run_past_a_bend_s_axis_builds_exact` (was `..._refuses_as_the_unjoined_sweep`,
+  same input: joined now asserted built, clean and exact; unjoined still a `CornerJoin`
+  refusal; the old same-name assertion is dropped on purpose, the two no longer agree).
+- Ledger: no rows moved. sampled: none. retries: none. fallbacks: `meridian_apart` and
+  `meridian_plane` answer `None` (the general intersector's, as before) where their route's
+  conditions fail or the meridian against the net is not answered, as `turned` does (PF1551).
+  slow-downs: none measurable. Counted over the scx-make and scx-boolean suites (2289
+  tests): `meridian_plane` entered 3024 times (a definition match), past it 453 (the
+  generator's NURBS, its reach, the plane test); `meridian_apart` entered 54, past the pole
+  test 10; `AcrossAxis::of` past the definition and pole tests 28. Each past-the-gate call
+  is a pass over a few control points. solidcore bugs: none. pin-shape: none.
