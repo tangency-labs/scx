@@ -419,6 +419,7 @@ impl Pair<'_> {
         Ok(Traced {
             branches: m.branches,
             nodes: m.nodes,
+            owed: m.owed,
             ..Traced::default()
         })
     }

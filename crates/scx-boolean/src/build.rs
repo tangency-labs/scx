@@ -927,15 +927,16 @@ fn merge(
 
 /// Whether the surfaces of two kept faces' operand faces coincide over their uv boxes.
 ///
-/// For two planes the closed form tests the first box alone against the second plane
-/// (`section::plane_plane`), so the planes are asked both ways: each box on the other plane.
-/// Two planes a hair apart in angle are one over a short face's box and apart over a long
-/// one's: PF2592, a sweep's run carried 0.008 mm past a corner of 2.3e-5 rad beside the next
-/// run's 30 mm wall, 6.9e-4 mm off at its far end. One merged face would be written on the
+/// The closed form is asked both ways round and both must answer coincident, so the merge
+/// does not depend on which face is met first. For two planes the closed form tests the
+/// first box alone against the second plane (`section::plane_plane`): two planes a hair
+/// apart in angle are one over a short face's box and apart over a long one's (PF2592, a
+/// sweep's run carried 0.008 mm past a corner of 2.3e-5 rad beside the next run's 30 mm
+/// wall, 6.9e-4 mm off at its far end), and one merged face would be written on the
 /// survivor's plane and miss the other's far edge. The closed form's own answer stays as it
 /// is: its intersection callers (the thin-lens guard of `thin_lens`) read a coincidence over
-/// the first box, and other kinds are not asked twice (the cone pair answers a crossing for
-/// two copies of one cone with the shorter box first: a separate defect).
+/// the first box. Every other kind answers alike either way round (PF2605 made the cone
+/// pair's one-cone test independent of the order), so for them the second ask only confirms.
 ///
 /// # Errors
 ///
@@ -949,11 +950,13 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     };
     let (s0, s1, a0, a1) = (f0.surface(), f1.surface(), f0.accuracy(), f1.accuracy());
     let coincident = |x| matches!(x, Closed::Solved(Intersection::Coincident(_)));
-    let planes = matches!((s0, s1), (Surface::Plane(_), Surface::Plane(_)));
-    // perf: a second closed form per pair of plane faces met across an edge, asked only
-    // when the first finds them coincident (cached per operand-face pair).
+    // Both ways round, so the answer does not hang on which face is met first: two planes'
+    // closed form reads only the first face's box against the other plane (PF2592), and a
+    // merge needs each box on the other surface. perf: a second closed form per pair of
+    // faces met across an edge, asked only when the first finds them coincident (cached per
+    // operand-face pair).
     Ok(coincident(ops.closed_form([s0, s1], [&u0, &u1], a0, a1)?)
-        && (!planes || coincident(ops.closed_form([s1, s0], [&u1, &u0], a1, a0)?)))
+        && coincident(ops.closed_form([s1, s0], [&u1, &u0], a1, a0)?))
 }
 
 /// Whether the loops of the flat NURBS face `f` can be written on `plane`, without the

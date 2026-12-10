@@ -19,7 +19,10 @@
 //!    and kept when its two points on the surface are within the coincidence. A pair that
 //!    stays singular (a touch, or a shared stretch) is [`CutUnsupported::Undecided`]. Two
 //!    lines along one line that only share an end meet there and nowhere else
-//!    (`end_to_end`, `PF937`).
+//!    (`end_to_end`, `PF937`). Two curves of any kind that share an end and are proved to
+//!    leave it to opposite sides (a chain's rail continued from one piece onto the next,
+//!    tangent at the joint, `PF2558`) meet there and nowhere near it (`shared_end`); only
+//!    the rest of their ranges is halved.
 //! 3. **What is kept.** Between consecutive meets a stretch is kept when its middle lies
 //!    inside the face ([`scx_brep::Face::contains_uv`], proved); a curve with nothing kept is
 //!    [`CutRefusal::Misses`], an open end inside the face that meets nothing
@@ -302,7 +305,21 @@ pub(crate) fn meets(
         Vec::new()
     };
     let mut found: Vec<(f64, f64)> = Vec::new();
-    let mut stack = vec![([t[0].min(), t[0].max()], [t[1].min(), t[1].max()], 0_u32)];
+    let whole = ([t[0].min(), t[0].max()], [t[1].min(), t[1].max()]);
+    let mut stack = vec![(whole.0, whole.1, 0_u32)];
+    // two curves that share an end and leave it apart (a chain's joint): that end is their
+    // one meet near it, and only the rest of the two ranges is searched
+    if let Some(shared) = shared_end(c, t, surface, coin) {
+        found.push(shared.at);
+        stack.clear();
+        let [na, nb] = shared.near;
+        if let Some(far) = far_of(whole.0, na) {
+            stack.push((far, whole.1, 0));
+        }
+        if let Some(far) = far_of(whole.1, nb) {
+            stack.push((na, far, 0));
+        }
+    }
     let mut looked = 0_usize;
     while let Some((sa, sb, depth)) = stack.pop() {
         looked += 1;
@@ -386,6 +403,86 @@ pub(crate) fn meets(
         out.push((s, u));
     }
     Ok(Some(out))
+}
+
+/// Two curves' shared end ([`shared_end`]).
+struct SharedEnd {
+    /// The ends' parameters.
+    at: (f64, f64),
+    /// The range next to the end on each curve over which it is the only meet.
+    near: [[f64; 2]; 2],
+}
+
+/// The part of `whole` outside `near`, which holds one of its ends: `None` where `near` is
+/// all of it.
+fn far_of(whole: [f64; 2], near: [f64; 2]) -> Option<[f64; 2]> {
+    if near[0] <= whole[0] && near[1] >= whole[1] {
+        None
+    } else if near[0] <= whole[0] {
+        Some([near[1], whole[1]])
+    } else {
+        Some([whole[0], near[0]])
+    }
+}
+
+/// The one meet of two curves that share an end (their points there within the
+/// coincidence) and leave it apart, as a chain's rail does at the joint of two of its
+/// pieces: the ends' parameters, and the range next to the end on each curve over which
+/// that is proved. Over each such range the curve's certified derivative, taken into the
+/// range from the end, has a positive part along `d` (for the first curve) or along `-d`
+/// (for the second), `d` the first curve's direction into its range at the end: each moves
+/// steadily away from the end, the two to opposite sides of the line through it square to
+/// `d`, so the two pieces meet nowhere but at the end (within the ends' own gap, the same
+/// place). Each range is halved toward its end until that holds (at most [`DEPTH`] times);
+/// `None` where no ends are shared or it never holds (the halving search then decides).
+fn shared_end(
+    c: [&Curve2; 2],
+    t: [Extent1d; 2],
+    surface: &Surface,
+    coin: f64,
+) -> Option<SharedEnd> {
+    let ends = |t: Extent1d| [(t.min(), 1.0), (t.max(), -1.0)];
+    let ((s, sa), (u, sb)) = ends(t[0])
+        .into_iter()
+        .flat_map(|p| ends(t[1]).map(|q| (p, q)))
+        .find(|((s, _), (u, _))| {
+            surface
+                .point(c[0].point(*s))
+                .distance(surface.point(c[1].point(*u)))
+                <= coin
+        })?;
+    // the first curve's direction into its range at the end
+    let j = c[0].enclose_jet_over(s, s).d[0];
+    let (dx, dy) = (sa * j.x.mid(), sa * j.y.mid());
+    if !(dx.is_finite() && dy.is_finite()) || (dx == 0.0 && dy == 0.0) {
+        return None;
+    }
+    // each curve's range next to its end, halved until it moves steadily away along its way
+    let near = |curve: &Curve2, span: Extent1d, at: f64, sign: f64, way: f64| -> Option<[f64; 2]> {
+        let whole = [span.min(), span.max()];
+        let mut w = whole[1] - whole[0];
+        for _ in 0..=DEPTH {
+            let r = if sign > 0.0 {
+                [at, (at + w).min(whole[1])]
+            } else {
+                [(at - w).max(whole[0]), at]
+            };
+            let j = curve.enclose_jet_over(r[0], r[1]).d[0];
+            let along = j.x.times_point(sign * way * dx) + j.y.times_point(sign * way * dy);
+            if along.lo > 0.0 {
+                return Some(r);
+            }
+            w *= 0.5;
+        }
+        None
+    };
+    let [ta, tb] = t;
+    let na = near(c[0], ta, s, sa, 1.0)?;
+    let nb = near(c[1], tb, u, sb, -1.0)?;
+    Some(SharedEnd {
+        at: (s, u),
+        near: [na, nb],
+    })
 }
 
 /// The one meet of two lines along one line that share an end and run opposite ways from
