@@ -121,6 +121,18 @@ pub enum PmiCause {
     DatumNotOnASize,
     /// A datum system compartment with no datum, or one datum twice.
     Compartment,
+    /// A datum target with no number, or a number the datum already has.
+    TargetId {
+        /// The datum's letters.
+        datum: String,
+        /// The number as given.
+        id: String,
+    },
+    /// A movable direction of a datum target that is not finite or has no length.
+    TargetMovable,
+    /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
+    /// (RP 4.1 §6.6.2).
+    TargetGeometry,
 }
 
 impl PmiCause {
@@ -146,6 +158,9 @@ impl PmiCause {
             Self::PatternTooSmall => "step_pmi_pattern_too_small",
             Self::DatumNotOnASize => "step_pmi_datum_not_on_a_size",
             Self::Compartment => "step_pmi_compartment",
+            Self::TargetId { .. } => "step_pmi_target_id",
+            Self::TargetMovable => "step_pmi_target_movable",
+            Self::TargetGeometry => "step_pmi_target_geometry",
         }
     }
 }
@@ -200,6 +215,16 @@ impl fmt::Display for PmiCause {
             Self::PatternTooSmall => f.write_str("a pattern needs two features or more"),
             Self::DatumNotOnASize => f.write_str("only a size's feature establishes a datum"),
             Self::Compartment => f.write_str("a compartment needs its datums, each once"),
+            Self::TargetId { datum, id } => write!(
+                f,
+                "datum target `{id}` of datum `{datum}` is empty or already written"
+            ),
+            Self::TargetMovable => {
+                f.write_str("a movable direction needs finite ratios, not all 0")
+            }
+            Self::TargetGeometry => {
+                f.write_str("an area or curve datum target names geometry that is not written")
+            }
         }
     }
 }
@@ -359,6 +384,7 @@ impl fmt::Display for WriteError {
                     Record::Datum(k) => ("datum", k),
                     Record::Dimension(k) => ("dimension", k),
                     Record::Tolerance(k) => ("tolerance", k),
+                    Record::Target(k) => ("datum target", k),
                 };
                 write!(f, "PMI {what} {k} of part {part} does not write")
             }

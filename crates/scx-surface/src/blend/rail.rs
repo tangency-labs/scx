@@ -854,6 +854,43 @@ fn hermite(a: &RailKnot, b: &RailKnot, t: f64) -> [f64; 4] {
 }
 
 impl Blend {
+    /// Row `PF2590` (c): the ball's centre enclosed at every `t` of `[lo, hi]` on the one
+    /// branch of stations through `ends` and `mid` (stations at `lo`, `hi` and between):
+    /// Krawczyk's test over the run, seeded at `mid`, proves one root of the system at each
+    /// `t` in its box, and both ends' stations lie in that box, so the run's stations are one
+    /// branch joining them. `None` where that is not proved (the box test fails, as where the
+    /// spine's planes turn tangent to the centres' path and the branch ends, or an end lies
+    /// outside the box).
+    #[must_use]
+    pub fn centre_over(
+        &self,
+        [lo, hi]: [f64; 2],
+        mid: &Station,
+        ends: [&Station; 2],
+    ) -> Option<Vec3<Ivl>> {
+        if !(lo < hi) {
+            return None;
+        }
+        let x = |s: &Station| {
+            let [p, q] = s.uv();
+            [p.x, p.y, q.x, q.y]
+        };
+        let (m, [a, b]) = (x(mid), ends.map(x));
+        let radius: [f64; 4] = core::array::from_fn(|i| {
+            let c = at4(m, i);
+            sweep((at4(a, i) - c).abs().max((at4(b, i) - c).abs()), c)
+        });
+        let (centre, region) = station::centre_over(self, Ivl::new(lo, hi), m, radius)?;
+        let inside = |y: [f64; 4]| {
+            (0..4).all(|i| {
+                let r = at4i(region, i);
+                let v = at4(y, i);
+                r.lo <= v && v <= r.hi
+            })
+        };
+        (inside(a) && inside(b)).then_some(centre)
+    }
+
     /// The station at `t` with Newton started at `seed` (each support's uv) in place of the
     /// rails' points (the trace seeds from the rail it is building).
     ///

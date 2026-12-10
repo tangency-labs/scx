@@ -27,7 +27,7 @@ use scx_planar::{Region, RegionBooleanError, Segment};
 use super::walls::{self, SweepFaces};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
-use crate::error::{Defect, JoinedRoute, MakeError, Unsupported};
+use crate::error::{Defect, MakeError, Unsupported};
 use crate::frames::{Path, Piece, Stop};
 use crate::revolve::Wall;
 
@@ -43,12 +43,7 @@ pub(super) fn plain(
     let doc = *cx.doc;
     let res = doc.resolution();
     if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
-        if walls::Profile::Region(profile).has_run(joins) {
-            return Err(MakeError::Unsupported(Unsupported::JoinedRun {
-                route: JoinedRoute::Bent,
-            }));
-        }
-        return super::bent::plain(profile, plane, path, cx);
+        return super::bent::plain(profile, joins, plane, path, cx);
     }
     if super::cornered::takes(path, res) {
         return super::cornered::plain(profile, joins, plane, path, cx);
