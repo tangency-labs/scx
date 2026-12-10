@@ -72418,6 +72418,16 @@ the existing route, not a retry after a failure). slow-downs: equator +0.007% (a
 rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
 the pin signs shells by its own volume).
 
+## blend-trace-cost-2 slice 1 (12-06, area-blend-trace-cost-2-1): SD293, the spoke's trace and where the op goes
+
+Row SD293 (the single ruling round on `cone_wall.rs`'s `arc_wedge`, PF2559). Profiled at r 1.0 and r 1.3 with frame pointers; the figures and the split are in docs/13 SD293 (12-10 entries).
+
+- Measuring: the op is measured in the test profile, with `debug_assertions` on, and the pin's probe is a release build. Without them (same opt level) the op is r 1.0 3.579e9 (1.7x the pin's 2.048e9) and r 1.3 4.894e9 (2.3x the pin's 2.146e9), against 5.376e9 and 7.248e9 with them. Most of that third is row BL28's neighbour check in `room::breaks`, debug builds only (23% of the profiled op at r 1.0, 30% at r 1.3).
+- Change: `corner.rs`'s `section_spoke` asks `scx_ssi::general::intersect_within` in place of `intersect`. It drops every branch past the approximation tolerance (curve or either surface), now named `spoke_traced`, and asks with that same tolerance, so a crossing branch past it, which `intersect_within` leaves unrefitted, is dropped either way, and every branch it keeps is `intersect`'s to the bit. The one difference: a refit no longer spends the spoke's fixed budget (`SECTION_WORK`) on a branch it then drops, so the later inversions have that budget too, never less. `section_windows` is the spoke's uv windows, split out so the test can ask both intersectors over them. Not on `arc_wedge`'s path, so the op figures are unchanged.
+- Read, not switched: `crease_ring.rs` (a loose branch is kept, its certificate the crease's accuracy), `mixed/three_two.rs` (the branch through the vertex, whatever its certificate), `turn.rs` `traced_rounds` (a loose branch into a tangent end goes to the pin's sampled check, `Owed::RibTangentEnd`) and `traced_mitre` (refuses a loose branch only after its feet pass the side point's and the rails' reach tests, which a refit's move can change, so its outcome is not the same either way).
+- Mapping: none (no pin function moves; `compact` and `intersect_within` are scx's own). Ledger unchanged.
+- tests: scx-blend `corner::spokes::the_spoke_keeps_the_same_branches_whether_or_not_loose_ones_are_refitted` (new: over the spiric spoke's windows, the branches `spoke_traced` keeps from `intersect_within` equal `intersect`'s to the bit, owed alike, and the spoke is one of them). Removed: none.
+- sampled: none. retries: none. slow-downs: none added (removes work only; SD293 stays open at 1.7-2.3x the pin release-to-release, 2.6-3.4x as measured before). solidcore bugs: none. pin-shape: none.
 ## blend-seams-17 slice 2 as built (12-06, area-blend-seams-17-2): PF2544, rounds in seam groups
 
 - **Cause of the three `touching_pipes` refusals** (`RibNeedsGeneral { edge 18, face 31 }` with rounds admitted). Two
