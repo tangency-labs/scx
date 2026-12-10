@@ -41,7 +41,11 @@
 //!   (S - C) . S_v) = 0` by Krawczyk over `Y` for every `t` in `T` at once, where `Y` is
 //!   first a box about the Newton foot of the curve's middle point (hulled with the box's
 //!   `U x V`) and then `U x V` grown by an eighth, and the proved box is re-proved over its own
-//!   growth while that halves it. Proved, every `t` in `T` has exactly one foot in `Y` (and
+//!   growth while that halves it. Past the patch's clip `Y` is enclosed on the surface's
+//!   own pieces where it is C1 across ([`Search::surface`]), not on the patch's polynomial
+//!   continued over the next patch; past a crease, as past the extent, the patch continues.
+//!   A Krawczyk image that misses a `Y` holding `U x V`'s coincidence proves no foot of `T`
+//!   in the box, which is dropped. Proved, every `t` in `T` has exactly one foot in `Y` (and
 //!   every point where the curve meets the patch in the box is one), so the curve's signed
 //!   distance `delta(t) = (C - S) . n` to that sheet is a smooth function of `t` with
 //!   `delta' = C' . n`. `T` is then cut, each piece searching only the growth of its parent's
@@ -936,6 +940,15 @@ impl SolutionObject for NoObject {
     }
 }
 
+/// What a search box's feet are ([`Search::feet_in`]).
+#[derive(Debug, Clone, Copy)]
+enum Found {
+    /// Proved over the first box, in the second.
+    Feet([Ivl; 2], [Ivl; 2]),
+    /// None in the box.
+    Empty,
+}
+
 /// A crossing found: its `t` and `uv`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Root {
@@ -1285,16 +1298,114 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// `S - o` and its partials to order `N` over `uv` on the patch's piece.
+    /// `S - o` and its partials to order `N` over `uv`: on the patch's piece inside its clip,
+    /// and past a side of the clip on the surface's own pieces there (the hull of each over
+    /// its part), so a foot box reaching into the next patch is proved on that patch, not on
+    /// this one's polynomial continued past their knot; past a crease the piece before it
+    /// continues ([`Self::parts`]).
     fn surface<const N: usize>(
         &self,
         job: &Job,
         uv: [Ivl; 2],
         o: [f64; 3],
     ) -> Option<SurfaceJet<[Ivl; 3], N>> {
-        self.n
-            .partials_over_piece::<N>(job.span, uv, About::Point(o))
-            .ok()
+        let [u, v] = uv;
+        let [cu, cv] = job.clip;
+        let [su, sv] = job.span;
+        if within(&[u, v], &[cu, cv]) {
+            return self
+                .n
+                .partials_over_piece::<N>(job.span, uv, About::Point(o))
+                .ok();
+        }
+        let pu = self.parts(ParamAxis::U, u, cu, su)?;
+        let pv = self.parts(ParamAxis::V, v, cv, sv)?;
+        let mut out: Option<SurfaceJet<[Ivl; 3], N>> = None;
+        for &(iu, xu) in &pu {
+            for &(iv, xv) in &pv {
+                let j = self
+                    .n
+                    .partials_over_piece::<N>([iu, iv], [xu, xv], About::Point(o))
+                    .ok()?;
+                out = Some(match out {
+                    None => j,
+                    Some(h) => SurfaceJet::from_fn(|i, k| match (h.get(i, k), j.get(i, k)) {
+                        (Some(a), Some(b)) => {
+                            let [a0, a1, a2] = a;
+                            let [b0, b1, b2] = b;
+                            [a0.hull(b0), a1.hull(b1), a2.hull(b2)]
+                        }
+                        _ => h.point(),
+                    }),
+                });
+            }
+        }
+        out
+    }
+
+    /// `x` cut into the pieces of the surface along `axis`, each with its span, in order: the
+    /// part inside `clip` on the patch's span `own`, the parts past it on the spans they lie
+    /// in, walking out from the clip while the surface is C1 across each knot passed
+    /// (multiplicity below `p`). Past a crease the piece before it continues to `x`'s end, as
+    /// the search reads a crease as it reads the extent's side ([`Self::at_crease`]); past
+    /// the domain the end span continues. `None` where a span is not found.
+    fn parts(&self, axis: ParamAxis, x: Ivl, clip: Ivl, own: usize) -> Option<Vec<(usize, Ivl)>> {
+        let kv = self.n.knot_vector(axis);
+        let knots = kv.knots();
+        let p = self.n.degree(axis);
+        let smooth = |k: f64| knots.iter().filter(|&&q| q == k).count() < p;
+        // `[lo, hi]` walking out from the clip (`up`: from `lo`), its parts in that order
+        let side = |lo: f64, hi: f64, up: bool| -> Option<Vec<(usize, Ivl)>> {
+            let a = kv.span(lo, Approach::Above).ok()?;
+            let b = kv.span(hi, Approach::Below).ok()?.max(a);
+            let mut spans: Vec<usize> = (a..=b)
+                .filter(|&i| matches!((knots.get(i), knots.get(i + 1)), (Some(k0), Some(k1)) if k0 < k1))
+                .collect();
+            if !up {
+                spans.reverse();
+            }
+            let mut out: Vec<(usize, Ivl)> = Vec::new();
+            let mut cur = own;
+            for i in spans {
+                let (k0, k1) = (*knots.get(i)?, *knots.get(i + 1)?);
+                let part = Ivl::new(if i == a { lo } else { k0 }, if i == b { hi } else { k1 });
+                if i != cur {
+                    if !smooth(if up { k0 } else { k1 }) {
+                        let rest = if up {
+                            Ivl::new(part.lo, hi)
+                        } else {
+                            Ivl::new(lo, part.hi)
+                        };
+                        out.push((cur, rest));
+                        break;
+                    }
+                    cur = i;
+                }
+                out.push((i, part));
+            }
+            Some(out)
+        };
+        let mut out: Vec<(usize, Ivl)> = Vec::new();
+        if x.lo < clip.lo {
+            let mut below = side(x.lo, x.hi.min(clip.lo), false)?;
+            below.reverse();
+            out.extend(below);
+        }
+        let (lo, hi) = (x.lo.max(clip.lo), x.hi.min(clip.hi));
+        if lo <= hi {
+            out.push((own, Ivl::new(lo, hi)));
+        }
+        if x.hi > clip.hi {
+            out.extend(side(x.lo.max(clip.hi), x.hi, true)?);
+        }
+        let mut joined: Vec<(usize, Ivl)> = Vec::new();
+        for (i, part) in out {
+            match joined.last_mut() {
+                Some(last) if last.0 == i => last.1 = last.1.hull(part),
+                _ => joined.push((i, part)),
+            }
+        }
+        Some(joined)
     }
 
     /// `C - o` and `C'` over `t` (a NURBS curve's met with its control hulls over `t`,
@@ -1457,15 +1568,34 @@ impl<'a> Search<'a> {
     /// The box holding the one foot in `y` of every `t` in `ts`, proved by Krawczyk (module
     /// docs); `None` where the test does not prove it.
     fn foot_over(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
+        let [ku, kv] = self.foot_image(job, y, ts)?;
+        let [yu, yv] = y;
+        let inside = |k: Ivl, y: Ivl| k.lo > y.lo && k.hi < y.hi;
+        (inside(ku, yu) && inside(kv, yv)).then(|| [meet(ku, yu), meet(kv, yv)])
+    }
+
+    /// Krawczyk's image of `y` for the feet of `ts`.
+    fn foot_image(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
         let o = self.origin(ts.mid());
         let m = y.map(Ivl::mid);
         let (gm, cm) = self.foot_middle(job, m, ts, o)?;
         let c = mids(&cm).inverse_of_columns()?;
         let (_, cols) = self.foot_system(job, y, ts, o)?;
-        match k_test(&m, &c, &gm, &cols, &y) {
-            Test::Unique(k) => Some(k),
-            _ => None,
+        let (cx, _) = contraction(&c, &rows(&cols));
+        Some(k_operator(&m, &c, &gm, &cx, &y))
+    }
+
+    /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are:
+    /// proved in a box ([`Self::foot_tight`]), or none in `y` where Krawczyk's image of `y`
+    /// misses it (the image holds every foot in `y`) and `y` holds `uv`'s coincidence past
+    /// the extent's sides ([`Self::on_clip`]): no foot of `ts` lies in the box, nor on a side
+    /// there. `None` where neither is proved.
+    fn feet_in(&self, job: &Job, y: [Ivl; 2], ts: Ivl, uv: [Ivl; 2]) -> Option<Found> {
+        if let Some(k) = self.foot_tight(job, y, ts) {
+            return Some(Found::Feet(y, k));
         }
+        let k = self.foot_image(job, y, ts)?;
+        (finite(&k) && !meets(&k, &y) && within(&self.on_clip(job, uv), &y)).then_some(Found::Empty)
     }
 
     /// [`Search::foot_over`], then tightened: the one foot in `y` lies in `k`, so a proof
@@ -1499,13 +1629,7 @@ impl<'a> Search<'a> {
     /// certified Krawczyk test, with no looser terms; 2. one image, then one
     /// [`Self::foot_tight`]; 3. the box never leaves `y`.
     fn foot_known(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
-        let o = self.origin(ts.mid());
-        let m = y.map(Ivl::mid);
-        let (gm, cm) = self.foot_middle(job, m, ts, o)?;
-        let c = mids(&cm).inverse_of_columns()?;
-        let (_, cols) = self.foot_system(job, y, ts, o)?;
-        let (cx, _) = contraction(&c, &rows(&cols));
-        let image = k_operator(&m, &c, &gm, &cx, &y);
+        let image = self.foot_image(job, y, ts)?;
         if !meets(&image, &y) {
             return None;
         }
@@ -1731,7 +1855,7 @@ impl<'a> Search<'a> {
                     .foot_boxes(job, &x)
                     .into_iter()
                     .flatten()
-                    .find_map(|y| self.foot_tight(job, y, t).map(|k| (y, k)))
+                    .find_map(|y| self.feet_in(job, y, t, [u, v]))
                     .or_else(|| {
                         // only on small boxes: a wider box splits for less
                         if e.reach.iter().fold(0.0_f64, |m, &r| m.max(r)) > FOOT_PATH_FLOORS * floor
@@ -1739,9 +1863,12 @@ impl<'a> Search<'a> {
                             return None;
                         }
                         let y = self.foot_path(job, &x)?;
-                        self.foot_tight(job, y, t).map(|k| (y, k))
+                        self.foot_tight(job, y, t).map(|k| Found::Feet(y, k))
                     });
-                if let Some((y, k)) = found {
+                if let Some(Found::Empty) = found {
+                    continue;
+                }
+                if let Some(Found::Feet(y, k)) = found {
                     // The feet of `T` lie in `k`: none in `U x V` where `k` misses it, so the
                     // box holds nothing, but the feet in `k` are another box's to analyse
                     // (row `PT45d`: marking `y` proved there skipped that box, and a curve
