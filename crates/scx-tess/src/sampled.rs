@@ -325,19 +325,28 @@ pub(crate) fn flat(surface: &Surface) -> bool {
 /// each measured along the surface normal at the mean of its corners' `uv` (in `u` the mean of
 /// those off a pole, as [`middle`]), the whole distance where there is no normal (the pin's
 /// `mesher::sag::triangle_sag`). `None` where one does not evaluate.
+///
+/// A side on the face's boundary ([`Corners::rim`]) is not measured: it is an edge's segment,
+/// which the edge's own samples hold to the chord and the face beside shares, and no point put
+/// inside the triangle moves it (the pin's `mesher::sag::refine` splits and measures only the
+/// sides inside the face). The triangle's middle still is, as every inner side's.
 pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<f64> {
     let [a, b, c] = t.at;
     let [qa, qb, qc] = t.uv;
     let [pa, pb, pc] = t.pole;
     let half = |x: Point3, y: Point3| x + (y - x) * 0.5;
+    let [ra, rb, rc] = t.rim;
     let at = [
-        (middle(t.uv, t.pole), a + ((b - a) + (c - a)) / 3.0),
-        (between(qa, qb, pa, pb), half(a, b)),
-        (between(qb, qc, pb, pc), half(b, c)),
-        (between(qc, qa, pc, pa), half(c, a)),
+        (false, middle(t.uv, t.pole), a + ((b - a) + (c - a)) / 3.0),
+        (ra, between(qa, qb, pa, pb), half(a, b)),
+        (rb, between(qb, qc, pb, pc), half(b, c)),
+        (rc, between(qc, qa, pc, pa), half(c, a)),
     ];
     at.into_iter()
-        .try_fold(0.0_f64, |most, (q, x)| Some(most.max(off(surface, q, x)?)))
+        .filter(|&(rim, _, _)| !rim)
+        .try_fold(0.0_f64, |most, (_, q, x)| {
+            Some(most.max(off(surface, q, x)?))
+        })
 }
 
 /// The middle of the side from `p` to `q`, in `u` the end's off a pole where one is on one.
@@ -533,6 +542,7 @@ mod tests {
             uv,
             at: uv.map(|q| s.point(q)),
             pole: [false; 3],
+            rim: [false; 3],
         };
         // At the diagonal's middle `(1/2, 1/2)`: the surface point is `(2, 1.5, z/4)`, the
         // chord's `(2, 1.5, z/2)`, apart `z/4` in z, along the unit normal `n/|n|` with
@@ -549,5 +559,14 @@ mod tests {
             (got - diag.max(centre)).abs() <= 1e-14,
             "{got} {diag} {centre}"
         );
+        // The diagonal on the face's boundary (an edge's segment) is not measured: the middle
+        // is, and the other two sides lie on the surface.
+        let rim = Corners {
+            rim: [false, false, true],
+            ..t
+        };
+        let got = sag(&s, &rim).unwrap();
+        assert!((got - centre).abs() <= 1e-14, "{got} {centre}");
+        assert!(centre < diag);
     }
 }

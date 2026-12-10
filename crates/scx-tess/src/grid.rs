@@ -1944,6 +1944,12 @@ impl Grid {
             .map_or(1.0, |t| t.0)
     }
 
+    /// Whether the grid's bounds are sampled ([`Grid::sampled`], a display mesh only): its
+    /// triangles' boundary sides are marked for [`crate::sampled::sag`] ([`Corners::rim`]).
+    pub(crate) const fn is_sampled(&self) -> bool {
+        self.sampled
+    }
+
     /// [`Grid::side`] at `bend`, or the box's span where that is not finite.
     fn side_or_span(&self, bend: Bend) -> f64 {
         let s = self.side(bend);
@@ -3078,6 +3084,7 @@ mod tests {
             uv,
             at: uv.map(|q| surface.point(q)),
             pole: [false; 3],
+            rim: [false; 3],
         };
         let (mut asks, mut held) = (0, 0);
         for (k, w) in [1e-4, 1e-3, 4e-3, 2e-2, 0.1, 0.4].into_iter().enumerate() {

@@ -73782,3 +73782,36 @@ SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
 - sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the display mesh lays more
   triangles where the pin's cap binds (+16% and +22% instructions on the two bodies, both within the pin's range);
   the proved plan is unchanged. solidcore bugs: none. pin-shape: none.
+
+### display-mesh-2 port slice 2 as built (12-06, area-display-mesh-2-2)
+
+- **What it does.** The pin's `mesher::sag::refine` splits and measures only the sides inside the face: a side on the
+  face's boundary is an edge's segment, held by the edge's own samples and shared with the face beside, and no point put
+  inside the triangle moves it. `curved::refine` now marks each triangle's boundary sides (`Corners::rim`, from the
+  face's boundary segments) when the grid is sampled (`Grid::is_sampled`, a display mesh only), and `sampled::sag`
+  leaves those sides' middles out; the triangle's middle and its inner sides are measured as before. The proved plan
+  and every other `refine` caller pass `false` and mark nothing.
+- **Pin -> scx.**
+  - `mesher::sag::refine`'s boundary-side skip -> `curved::refine` (`rims`) + `sampled::sag` (whole). Ledger row
+    `sag::refine` partial -> ported.
+  - `mesher::sag::overlapping_seam_edges` stays replaced: scx's loop weld keeps a seam's two copies one point each and
+    the CDT keeps them as constraint segments, so no side is laid twice; now tested on the sampled display mesh too.
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, as slice 1; base the slice-1 tip):
+
+  | body (tests/data) | slice 1 tris / instr | slice 2 tris / instr |
+  | --- | --- | --- |
+  | rounds_close_to_a_corner | 612 / 33.59M | 612 / 33.57M |
+  | round_closed_at_its_last_row | 226 / 14.64M | 226 / 14.60M |
+  | round_closed_at_both_ends | 300 / 14.98M | 300 / 14.99M |
+  | lofted_tube_rounded_corners | 3620 / 255.7M | 3620 / 254.5M |
+
+  Counts and largest stated sags are unchanged on these bodies (their lattice and the slice-1 cap bind before a
+  boundary side's sag does).
+- **Tests.** `sampled::tests` (the sag test: a diagonal on the boundary is not measured, the middle is),
+  `poles::a_sampled_display_mesh_fills_a_nurbs_face_crossing_itself_on_its_surface` (the pin's
+  `a_face_crossing_itself` loop as a hole in a bumped NURBS sheet: refused by the mesh, filled leniently by the display
+  mesh with `Owed::LenientFill`, points inside on the bump, every point on the patch, sags within the chord; the pin's
+  `a_curved_face_crossing_itself_is_filled_on_its_surface`), `nurbs::a_sampled_display_mesh_across_a_nurbs_seam_is_closed`
+  (one-wall NURBS cylinder and sphere: closed and manifold at two chords). Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: none (-0.5% to +0.1%).
+  solidcore bugs: none. pin-shape: none.
