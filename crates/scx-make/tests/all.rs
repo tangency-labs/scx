@@ -159,3 +159,4 @@ mod tube_caps_union;
 mod utah_teapot;
 mod vertex_on_spline_rim;
 mod wedge;
+mod weld_cap_round;
