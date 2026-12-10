@@ -2925,3 +2925,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds the filled body at every `d` from 1.1e-5 to 1.9e-5, in both orders, 10 faces, 1261.65375582670, clean under the full check and its contract, the hole's bottom rim kept as the shank's edge with its accuracy raised to `d` (PF2672). Test: `crates/scx-boolean/tests/interference.rs`, `a_screw_off_its_hole_within_its_bands_fills_its_crevice`.
 - Evidence: research 88, "lens-screw-1 slice 1 as built".
 - Seen: current pin.
+
+### `pin-coincident-no-drop-drops-touches`
+
+**A curve the coincidence check reads as lying on a NURBS face, but which lies on it nowhere, is answered as meeting it nowhere, though it touches it.**
+
+- Input: a fusion seam's cap along a half circle of radius 1.55 (the dome 3 wide and 0.24 high: a whole turn about each end's normal, a half turn about the path's centre), the spots and the half turn joined by union. Each spot's rim circle (radius 1.5 at z = -1) is tangent to the half turn's spindle wall at the two corners of its extent on that side (x = -0.05 and -3.05) and starts at one of them.
+- Truth: the rim meets the wall at those two tangent points. The union is the half turn (by Pappus) plus one cap, 3.2047369896764115.
+- solidcore (ba1011fe0d, probe): `Surface::global_curve_intersect_from` runs `simple_coincidence_checker_from` (mid and ends, all on the wall) and answers by `coincident_drop`'s ranges, none: no meeting, the two touches lost. Its union still builds the right volume here, 3.2047369896764115.
+- scx: with no stretch on the surface the curve is searched as any other, and the certified search finds both touches; the union builds Full-clean at the closed form. Test: `crates/scx-make/tests/fusion_arc.rs`, `a_spots_rim_touches_the_half_turns_wall_at_two_corners`.
+- Evidence: research 88, "PF2675 as built".
+- Seen: current pin.

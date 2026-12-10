@@ -99,6 +99,7 @@ mod swept_bar_shell;
 mod thicken_closed;
 mod thicken_closed_crease;
 mod thicken_creases;
+mod thicken_cylinder_rim;
 mod thicken_hood;
 mod thicken_mixed;
 mod thicken_off_iso;

@@ -78511,3 +78511,46 @@ loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided 
 - sampled: no new site. The dropped knot lies in nets already recorded as sampled (`Owed::TraceAtSeam` here; any
   `How::Sampled` or `How::Deferred` net, which carries its own tag).
 - solidcore bugs: none. pin-shape: none.
+## PF2675 as built (12-06, area-weld-arc-1): a curve touching a NURBS face at the coincidence check's samples only is searched
+
+- **Case.** SolidCraft's `weld_fusion` test `a_fusion_seam_site_takes_the_arcs_the_weld_builds`: the cap of a fusion seam along a half circle of radius 1.55 (the dome, 3 wide and 0.24 high, turned a whole turn about the normal at each end, and a half turn about the path's centre along it). The dome's circle (radius 4.8075) crosses the half turn's axis, so its wall is a spindle torus's outer arc, a procedural wall read through its NURBS net. Each spot's rim circle is tangent to that wall at the two corners of its extent on the spot's side (the wall's rims there are circles of radius 0.05 and 3.05) and starts at one of them. scx refused the join "operand 1: f1: NURBS geometry is not intersected yet (edge on surface)".
+- **Cause.** `nurbs_hits::searched`: the pin's coincidence check (`Search::coincident`, ported from `Surface::simple_coincidence_checker_from`) samples the circle at its middle, which is one touch, and its ends, which are the other, and reads it as lying on the wall. The stretches (`Search::stretches`, the pin's `coincident_drop`) find none, and the call was left `Undecided`.
+- **Pin.** `Surface::global_curve_intersect_from` answers such a curve by its drop's ranges, none: no meeting at all, the touches lost. Its join builds, 3.2047369896764115 (the pin probe, `solidcore_ops::sweep::revolve` and `boolean::union_all`).
+- **scx.** With the stretches none, the curve lies on the surface nowhere (to the walk's step, which `Owed::CoincidentRange` already owes), so it is searched as any other curve: the certified search finds the two tangent touches, or leaves the call undecided. No new sampled site; the search's answer is certified. The join builds Full-clean, 3.2047369896764115, equal to the closed form (the half turn by Pappus plus one spot's cap) and to the pin. Departs from the pin on purpose: the pin's empty answer drops two real touches (truth over pin; docs/12 `pin-coincident-no-drop-drops-touches`).
+- **Reach.** Only calls that were refused `Undecided` change (`intersect_curve_ranged`: the Boolean's edge-face test and `scx-ssi`'s rims); a call that answered before answers the same.
+- **Tests.** `scx-make/tests/fusion_arc.rs`: the cap's join (both orders, closed-form volumes, Full check); the rim against the wall's net, two tangent touches at x = -0.05 and -3.05; the zone's join (cones and planes, which built before too). No pin test covers this route (the pin's answer is SolidCraft's test only).
+- **Cost** (instructions:u, one pinned core, best of 3, debug assertions off): the two joins as SolidCraft makes them, scx 5.57e9 against the pin's 0.99e9 (5.6x). One search of the rim against the wall is 0.68e9, three of them run in the join (counted); the search near the corner touches is the bulk (`Search::foot_system`, Krawczyk feet). Over 1.5x the pin: SD320, not fixed here.
+## PF2760 as built (12-06, area-weld-thick-1): a cylinder sheet's spline rim thickens on its exact image
+SolidCraft's weld zones (three captures on 2ae83d65d8: a resistance seam, an edge zone held a hair past the band,
+a seam along a tube's axis) are faces of a tube (r 50) trimmed by a second, radial tube, so part of each rim is a
+NURBS curve on the cylinder. `thicken` refused every such rim `Sheet(Edge)`: `Read::of` admitted a rim that is no
+line or circle only on a spline face or on a plane or sphere (PF1466), and `certified_image` mapped a spline only
+by those two surfaces' similarities.
+- A cylinder's offset moves `x` to `a + (x - a)(R + d) / R`, `a` its foot on the axis: on the surface it is the
+  affine map that scales the part square to the axis and keeps the axial part. A NURBS rim mapped by it (control
+  points mapped, knots and weights kept) is its exact image at its own parameter, as on a sphere. So
+  `sheets::similar_image` takes a cylinder too (the scale read from the start point's move, refused `Off` where
+  that move is not square to the axis), `thicken::moves_affine` (was `moves_similar`) admits cylinder faces, and the
+  rim's wall is the existing PF1466 route: a plane where the rim and its normals lie in one, else ruled between the
+  rim and its image (`spline_rim::ruled`, the pin's `build_side_wall_of_edgeuse_with`). The pin images such a rim by
+  `curve_on_surfaces` (a sampled fit); here it is exact, nothing sampled.
+- The three captures now build (scx, Out 0.03 / 0.024 / 0.03): Solid, 6 / 4 / 6 faces, no Full findings. Case 2 is
+  Full-clean. Cases 1 and 3 leave one Full undecided each, `SsiRefused { Unresolved }` between the sheet face and the
+  ruled wall near the vertex where the rim leaves the axial ruling tangentially (the crossing runs along the
+  cylinder face's uv-box side there): a check-side gap, row `PF2765`. The same kind of undecided is on the PF718
+  ruled walls today (`thicken_off_iso` at Full). Volumes match `area t (1 - t / 2R)` of the sheet (the tube is
+  reversed, so Out moves inward) to 5e-14 relative.
+- Tests: new scx-offset `thicken_cylinder_rim` (a strip notched by a radial tube, and the zone inside it; Out 0.03
+  and In 0.5 on a cylinder of each sense; Full-clean, face counts, volume against `A |(R + t)^2 - R^2| / 2` with
+  the half round by Gauss quadrature, within 1e-7). Changed: the `sheets` unit test
+  `a_spline_on_a_sphere_or_plane_moves_by_the_similarity`, renamed `..._sphere_plane_or_cylinder_moves_by_the_affine_map`:
+  its cylinder case was the refusal `Kind`; it now checks the mapped points, an axial move refused `Off`, and a torus
+  still refused `Kind`. None removed. The gist sheets stay out of the repo (run as a local probe).
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op = run minus load-only
+  run): the three captures 2.78e9 / 2.21e9 / 2.76e9 (main refuses them at once). Of that the walls and layers are
+  about 3.4e7 / 2.1e7 / 3.4e7; the rest is the existing faces-cross gate (`gate`) running the general intersector on
+  the ruled walls (`// perf:` at the gate). The pin's op is not measured: these sheets exist only as scx records,
+  and there is no scx-to-pin record writer. By construction the image is one affine map of the rim's control points
+  where the pin fits `curve_on_surfaces`.
+- retries: none. slow-downs: the gate's cost above, on cases that refused before (declared). sampled: none.
+  solidcore bugs: none. pin-shape: none.

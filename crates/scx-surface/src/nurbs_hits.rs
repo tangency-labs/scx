@@ -13,7 +13,9 @@
 //!   walked through the floor to [`ALONG_PIECES`] (80 `BO41` as built). [`intersect_ranged`]
 //!   answers it by the stretches of the curve that lie on the surface
 //!   ([`Search::stretches`]: the pin's `coincident_drop`, sampled, owing
-//!   [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange); 80 `BO23m`).
+//!   [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange); 80 `BO23m`). Where it
+//!   finds none (a curve touching the surface at the check's samples only, PF2675), the curve
+//!   is searched as any other.
 //! - **In a flat patch.** A line in the plane of a patch whose net is flat within `tol` is
 //!   answered by the places it passes the patch's sides in that plane ([`flat::along_flat_patch`]),
 //!   before any search: the boxes below would follow it down to the floor where it crosses a
@@ -387,17 +389,26 @@ fn searched(
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
     if !is_line(c) && search.coincident(budget)? {
-        if ranged {
-            let ranges = search.stretches(budget)?;
-            if !ranges.is_empty() {
-                let hits = ranges
-                    .into_iter()
-                    .map(|t| CurveSurfaceHit::Overlap { t })
-                    .collect();
-                return Ok((hits, true));
-            }
+        if !ranged {
+            return Err(SurfaceError::Undecided { t: ce.mid() });
         }
-        return Err(SurfaceError::Undecided { t: ce.mid() });
+        let ranges = search.stretches(budget)?;
+        if !ranges.is_empty() {
+            let hits = ranges
+                .into_iter()
+                .map(|t| CurveSurfaceHit::Overlap { t })
+                .collect();
+            return Ok((hits, true));
+        }
+        // PF2675: the check samples a few points, and a curve touching the surface at some of
+        // them (a circle tangent to a wall at two corners of its extent and at its own start)
+        // reads as lying on it, where the stretches, walked over every piece, find none. Such
+        // a curve lies on the surface nowhere (to the walk's step, as the stretches owe), so
+        // it is searched as any other curve: the certified search decides its touches, or
+        // leaves the call undecided. The pin answers it by its drop's ranges, none: no
+        // meeting at all (`Surface::global_curve_intersect`), the touches lost.
+        // perf: the stretches' walk, then the search, on such a curve (SD320: 5.6x the pin on a
+        // fusion cap's join, the search's feet near the tangent corners).
     }
     search.run(budget).map_err(SurfaceError::from)?;
     let hits = search.answer(budget).map_err(SurfaceError::from)?;
