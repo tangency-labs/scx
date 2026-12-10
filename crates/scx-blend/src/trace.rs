@@ -4523,7 +4523,9 @@ enum Pieces {
     Hold,
     /// A least piece whose station is proved but whose `φ` straddles 1.
     Straddles,
-    /// A least piece with no station proved on the branch (row PF2688).
+    /// A least piece with no station proved on the branch (row PF2688). A proxy for the
+    /// branch ending: the end is not derived from the station system turning singular
+    /// (row PF2781).
     Unsolved,
 }
 
