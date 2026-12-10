@@ -78475,6 +78475,36 @@ loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided 
   face for a non-line given curve at a given split; lines pay one `as_line` check (figures in
   the slice report). solidcore bugs: none. pin-shape: none.
 
+## offset-stack-land-13 slice 1 as built (12-06, area-offset-stack-land-13-1): two PF2409 fixes that stand alone
+
+Two commits of the PF2409 offset stack that do not need the rest of it, landed on their own. The
+stack itself (every offset NURBS face continued Ruled, with the per-side Natural gate ruled 12-10) is
+not landed: see the PF2409 handoff note for its two open blockers.
+
+- **scx-bodyq: a piece across a net's knot line is read on each cell's polynomial.** PF2648 read a
+  piece cut at a knot line on the middle cell's polynomial, widened by how far the net's partials may
+  be from it past the line. Where a partial jumps at the line (a knot of full multiplicity: the
+  parametrisation only C0 there, however smooth the face) that widening is the jump, which no halving
+  shrinks, so a G1 edge's tangency stayed `Undecided` along the line (26766's R5 round beside its
+  flats). `along_uses` still reads the one widened reading first; where it leaves the claim open, it
+  reads the piece on the middle cell's polynomial and on each part's own cell's polynomial, each
+  continued along the piece as Taylor models, and holds the claim where every pair of reads holds
+  (each parameter's pcurve point lies in one of those cells). A part meeting a second line has no
+  split. Other callers of `read_over` are unchanged.
+- **scx-nurbs-surface: a Natural growth past a side keeps the period along it.** `SideRows::grown`
+  kept the source's period along the side for its mirror, tangent, curvature and ruled routes
+  (`finish`), but the Natural route returned `extended_bounded`'s net with none, so a revolved net
+  continued Natural past a meridian end no longer closed round its axis (the face replacement then
+  has no seam rule: on the stack, 4567's spline vase went to `ReplaceUnsupported::Seam`). Natural
+  continues each row on its own points alone, so closed rows stay closed; it now keeps the period
+  like the others (`along_periods`).
+- tests: scx-bodyq `a_net_whose_partial_jumps_at_a_knot_line_is_tangent_to_its_floor` (new fixture
+  `kinked_net_beside_plane`: Undecided before, Tangent with bound < 1e-9 after); scx-nurbs-surface
+  `a_period_along_the_side_goes_on_past_it` now asks Natural too (fails before). No tests removed.
+- sampled: none (proofs). retries: none. slow-downs: none where the widened read holds (the same work
+  as before); where it leaves the claim open, one more cell read per part of the piece. scx-blend
+  mixed_end_overflow's instructions:u unchanged to 1e-7 (measured on the stack). solidcore bugs:
+  none. pin-shape: none.
 ## edge-acc-1 slice 1 as built (12-06, PF2744, area-edge-acc-1): an unrecorded edge is within the zone
 No pin function ported: a soundness fix in scx's own check (scx-check). No ledger keys.
 - Cause (wts-review-1): an edge, vertex or use with no record lies within the body's resolution, not on its

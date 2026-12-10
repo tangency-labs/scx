@@ -45,7 +45,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
-use crate::net_use::NetUse;
+use crate::net_use::{NetUse, Reading};
 
 /// The Taylor models' coefficient count: degree 5 in a piece's parameter.
 pub(crate) const N: usize = 6;
@@ -1243,6 +1243,7 @@ pub(crate) enum Ask {
 /// field's foot, or a net's point at its pcurve's), its oriented unit normal there where
 /// asked (a field's always: its foot is read through it) and, for a bend claim, its normal
 /// section's curvature across the edge.
+#[derive(Clone, Copy)]
 struct Read<T> {
     foot: Vec3<T>,
     n: Option<Vec3<T>>,
@@ -1387,23 +1388,39 @@ impl Side<'_> {
                 let (p, dp) = pd?;
                 f.read(*p, *dp, ask)
             }
-            Self::Net(n) => {
-                let r = n.read_over(lo, hi, ask)?;
-                Some(Read {
-                    foot: r.point(),
-                    n: if ask >= Ask::Normal {
-                        Some(n.normal(&r)?)
-                    } else {
-                        None
-                    },
-                    bend: if ask == Ask::Bend {
-                        Some(n.bend(&r)?)
-                    } else {
-                        None
-                    },
-                })
-            }
+            Self::Net(n) => Self::read_of(n, &n.read_over(lo, hi, ask)?, ask),
         }
+    }
+
+    /// A net's piece across a knot line read on each cell the pcurve's box meets
+    /// ([`NetUse::read_over_cells`]): reads that together cover the piece. `None` for a field,
+    /// and for a net's piece with no such split.
+    fn split_reads(&self, lo: f64, hi: f64, ask: Ask) -> Option<Vec<Read<Tm>>> {
+        match self {
+            Self::Field(_) => None,
+            Self::Net(n) => n
+                .read_over_cells(lo, hi, ask)?
+                .iter()
+                .map(|r| Self::read_of(n, r, ask))
+                .collect(),
+        }
+    }
+
+    /// What `ask` asks of a net's reading `r`.
+    fn read_of(n: &NetUse<'_>, r: &Reading<Tm>, ask: Ask) -> Option<Read<Tm>> {
+        Some(Read {
+            foot: r.point(),
+            n: if ask >= Ask::Normal {
+                Some(n.normal(r)?)
+            } else {
+                None
+            },
+            bend: if ask == Ask::Bend {
+                Some(n.bend(r)?)
+            } else {
+                None
+            },
+        })
     }
 
     /// Whether the side is read from the edge curve's point (a field), so that a piece's
@@ -1489,20 +1506,44 @@ impl Claim {
             stop,
             |lo, hi| {
                 let pd = if curve { edge.piece(lo, hi) } else { None };
-                let reads = a.read_over(pd.as_ref(), lo, hi, ask).zip(b.read_over(
-                    pd.as_ref(),
-                    lo,
-                    hi,
-                    ask,
-                ));
-                let Some([qa, qb]) = reads.and_then(|(ra, rb)| self.measure_reads([ra, rb])) else {
+                let ra = a.read_over(pd.as_ref(), lo, hi, ask);
+                let rb = b.read_over(pd.as_ref(), lo, hi, ask);
+                if let Some([qa, qb]) = ra.zip(rb).and_then(|(ra, rb)| self.measure_reads([ra, rb]))
+                {
+                    let q = [qa.range(), qb.range()];
+                    if let AtPoint::Holds = self.judge(q) {
+                        return OnPiece::Holds(self.bracket(q));
+                    }
+                }
+                // a net's piece across a knot line, where its one widened read leaves the claim
+                // open: read on each cell's polynomial instead, each covering the parameters
+                // whose pcurve point lies in its cell, so the claim holds on the piece where it
+                // holds on every pair (a jump in the partials at the line, row PF2409)
+                let (sa, sb) = (a.split_reads(lo, hi, ask), b.split_reads(lo, hi, ask));
+                if sa.is_none() && sb.is_none() {
+                    return OnPiece::Open;
+                }
+                let (Some(ras), Some(rbs)) = (
+                    sa.or_else(|| ra.map(|r| vec![r])),
+                    sb.or_else(|| rb.map(|r| vec![r])),
+                ) else {
                     return OnPiece::Open;
                 };
-                let q = [qa.range(), qb.range()];
-                match self.judge(q) {
-                    AtPoint::Holds => OnPiece::Holds(self.bracket(q)),
-                    _ => OnPiece::Open,
+                let mut held: Option<Ivl> = None;
+                for ra in &ras {
+                    for rb in &rbs {
+                        let Some([qa, qb]) = self.measure_reads([*ra, *rb]) else {
+                            return OnPiece::Open;
+                        };
+                        let q = [qa.range(), qb.range()];
+                        let AtPoint::Holds = self.judge(q) else {
+                            return OnPiece::Open;
+                        };
+                        let r = self.bracket(q);
+                        held = Some(held.map_or(r, |h| h.hull(r)));
+                    }
                 }
+                held.map_or(OnPiece::Open, OnPiece::Holds)
             },
             |t| match self.measure_uses_at(edge, sides, t) {
                 Some(q) => self.judge(q),

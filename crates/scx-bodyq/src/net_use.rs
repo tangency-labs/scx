@@ -262,6 +262,27 @@ impl<'a> NetUse<'a> {
     /// first partials too for [`Ask::Normal`], the second ones too for [`Ask::Bend`]. `None`
     /// where they cannot be had.
     pub(crate) fn read_over(&self, lo: f64, hi: f64, ask: Ask) -> Option<Reading<Tm>> {
+        self.read_over_with(lo, hi, ask, false)?.into_iter().next()
+    }
+
+    /// [`NetUse::read_over`] as readings that together cover the piece: where the piece's box
+    /// meets a knot line of the net and each part of it past the middle's cell lies in one
+    /// cell of its own, the middle cell's polynomial along the piece (the net wherever the
+    /// pcurve stays in that cell) and, for each part past it, its own cell's polynomial along
+    /// the piece (the net wherever the pcurve lies in that part). The pcurve's
+    /// point at every parameter of the piece lies in the middle cell or in one of the parts,
+    /// so a claim that holds on every reading holds on the piece. Unlike the one widened
+    /// reading, a part past a line where the net's partials jump (a knot of full
+    /// multiplicity, the parametrisation only C0 across it however smooth the face) costs
+    /// nothing at a piece cut at the line (26766's R5 round, its G1 edges' proofs open at
+    /// such a line however fine the halving, row PF2409). `None` where the box meets no line
+    /// or a part meets a second one: [`NetUse::read_over`]'s one reading is all there is.
+    pub(crate) fn read_over_cells(&self, lo: f64, hi: f64, ask: Ask) -> Option<Vec<Reading<Tm>>> {
+        self.read_over_with(lo, hi, ask, true)
+    }
+
+    /// [`NetUse::read_over`] (`split` false) or [`NetUse::read_over_cells`] (true).
+    fn read_over_with(&self, lo: f64, hi: f64, ask: Ask, split: bool) -> Option<Vec<Reading<Tm>>> {
         let span = Span::of(lo, hi);
         let at = self
             .pcurve
@@ -302,14 +323,49 @@ impl<'a> NetUse<'a> {
             Some(cell) => (cell, Vec::new()),
             None => self.middle_cell(uv)?,
         };
+        // each part past the cell on its own cell's polynomial along the piece (the net
+        // wherever the pcurve lies in that part), where each lies in one cell
+        let parts: Vec<[usize; 2]> = if split {
+            if past.is_empty() {
+                return None;
+            }
+            past.iter()
+                .map(|&(part, beyond)| self.part_cell(part, beyond))
+                .collect::<Option<_>>()?
+        } else {
+            Vec::new()
+        };
         // the net off the cell's polynomial over the parts past it, per partial read
-        let off = if past.is_empty() {
+        let off = if past.is_empty() || split {
             None
         } else {
-            Some(self.off_cell(cell, &past)?)
+            let boxes: Vec<[Ivl; 2]> = past.iter().map(|&(part, _)| part).collect();
+            Some(self.off_cell(cell, &boxes)?)
         };
+        let d = [du, dv];
+        let mut out = vec![self.on_cell(cell, u, v, uv, d, ask, off.as_ref())?];
+        for c in parts {
+            out.push(self.on_cell(c, u, v, uv, d, ask, None)?);
+        }
+        Some(out)
+    }
+
+    /// The reading along the piece on `cell`'s polynomial continued over the box `uv` (the
+    /// pcurve's models `u`, `v`, its derivative `d`), each partial widened by `off` where
+    /// given ([`NetUse::off_cell`]).
+    #[allow(clippy::too_many_arguments)] // the cell, the piece's models and box, the ask
+    fn on_cell(
+        &self,
+        cell: [usize; 2],
+        u: Tm,
+        v: Tm,
+        uv: [Ivl; 2],
+        d: [Tm; 2],
+        ask: Ask,
+        off: Option<&SurfaceJet<[f64; 3], 2>>,
+    ) -> Option<Reading<Tm>> {
         let widen = |p: Vec3<Tm>, a: usize, b: usize| -> Option<Vec3<Tm>> {
-            let Some(off) = &off else { return Some(p) };
+            let Some(off) = off else { return Some(p) };
             let [x, y, z] = off.get(a, b)?;
             let by = |m: Tm, d: f64| m + Tm::of(Ivl::new(-d, d));
             Some(Vec3::new(by(p.x, x), by(p.y, y), by(p.z, z)))
@@ -344,7 +400,7 @@ impl<'a> NetUse<'a> {
             point,
             first,
             second,
-            d: [du, dv],
+            d,
         })
     }
 
@@ -415,7 +471,13 @@ impl<'a> NetUse<'a> {
     /// is from it. A piece that ends where its pcurve crosses a knot line has a box past the
     /// line by its rounding only, and halving keeps that end: read on the hull of the
     /// partials over the box, such a piece was split down to the rounding (PF2648).
-    fn middle_cell(&self, uv: [Ivl; 2]) -> Option<([usize; 2], Vec<[Ivl; 2]>)> {
+    /// Each part comes with the side of the cell's lines it lies past, per axis (`None` on
+    /// an axis it does not lie past).
+    #[allow(clippy::type_complexity)] // the cell, and each part with its sides
+    fn middle_cell(
+        &self,
+        uv: [Ivl; 2],
+    ) -> Option<([usize; 2], Vec<([Ivl; 2], [Option<Approach>; 2])>)> {
         // the span of the range's middle, and its ends where they are interior knot lines
         let bounds = |axis: ParamAxis, r: Ivl, side: Approach| -> Option<(usize, f64, f64)> {
             let kv = self.net.knot_vector(axis);
@@ -440,19 +502,55 @@ impl<'a> NetUse<'a> {
         let (iv, vlo, vhi) = bounds(ParamAxis::V, vr, sv)?;
         let mut past = Vec::new();
         if ur.lo < ulo {
-            past.push([Ivl::new(ur.lo, ulo), vr]);
+            past.push(([Ivl::new(ur.lo, ulo), vr], [Some(Approach::Below), None]));
         }
         if ur.hi > uhi {
-            past.push([Ivl::new(uhi, ur.hi), vr]);
+            past.push(([Ivl::new(uhi, ur.hi), vr], [Some(Approach::Above), None]));
         }
         let inside = Ivl::new(ur.lo.max(ulo), ur.hi.min(uhi));
         if vr.lo < vlo {
-            past.push([inside, Ivl::new(vr.lo, vlo)]);
+            past.push((
+                [inside, Ivl::new(vr.lo, vlo)],
+                [None, Some(Approach::Below)],
+            ));
         }
         if vr.hi > vhi {
-            past.push([inside, Ivl::new(vhi, vr.hi)]);
+            past.push((
+                [inside, Ivl::new(vhi, vr.hi)],
+                [None, Some(Approach::Above)],
+            ));
         }
         Some(([iu, iv], past))
+    }
+
+    /// The spans `[u, v]` of the one cell a part past a cell's line lies in
+    /// ([`NetUse::middle_cell`]): on an axis it lies past, the span on that side of the line
+    /// it starts from (`beyond`), else as [`NetUse::cell`] reads it. `None` where the part
+    /// meets another interior knot line.
+    fn part_cell(&self, part: [Ivl; 2], beyond: [Option<Approach>; 2]) -> Option<[usize; 2]> {
+        let span = |axis: ParamAxis, r: Ivl, side: Approach, past: Option<Approach>| {
+            let kv = self.net.knot_vector(axis);
+            let d = kv.domain();
+            let crossed = kv
+                .knots()
+                .iter()
+                .any(|&k| k > d.min() && k < d.max() && k > r.lo && k < r.hi);
+            if crossed {
+                return None;
+            }
+            match past {
+                // the part's far end, on the far side of the line it starts from
+                Some(Approach::Above) => kv.span(r.lo, Approach::Above).ok(),
+                Some(Approach::Below) => kv.span(r.hi, Approach::Below).ok(),
+                None => kv.span(0.5 * (r.lo + r.hi), side).ok(),
+            }
+        };
+        let [su, sv] = self.side;
+        let [bu, bv] = beyond;
+        Some([
+            span(ParamAxis::U, part[0], su, bu)?,
+            span(ParamAxis::V, part[1], sv, bv)?,
+        ])
     }
 
     /// Per partial to order 2, per coordinate: the farthest the net's partial may be from the

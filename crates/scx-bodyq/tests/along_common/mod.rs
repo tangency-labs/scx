@@ -241,6 +241,97 @@ impl Sheet {
     }
 }
 
+/// A flat net beside the floor, in its plane: `S(u, v) = (x(u), -2 v, 0)`, `x` piecewise
+/// linear with a knot of full multiplicity at `u = 0.3` (`x(0.3) = 1`, `x(1) = 4`), so its
+/// partial along the edge jumps there (10/3 to 30/7) though the face is one flat sheet; the
+/// pcurves read the net at the edge's own points (pieces cut where they cross the knot line,
+/// at `t = 0.25` along the floor's edge). Returns the sheet, the edge with the floor and the
+/// net's face. The two faces are tangent along the edge: their normals agree exactly.
+pub fn kinked_net_beside_plane() -> (Brep, EdgeId, FaceId) {
+    let floor = Surface::Plane(Plane::new(Frame::WORLD));
+    let col = |x: f64| [[x, 0.0, 0.0], [x, -2.0, 0.0]];
+    let patch = Surface::Nurbs(Arc::new(
+        NurbsSurface::<3>::new(
+            KnotVector::new(1, vec![0.0, 0.0, 0.3, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, [col(0.0), col(1.0), col(4.0)].concat()).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let line2 = |o: [f64; 2], d: [f64; 2]| {
+        Curve2::Line(Line2::new(Point2::new(o[0], o[1]), Vec2::new(d[0], d[1])).unwrap())
+    };
+    // piecewise linear pcurves, their knot where the edge crosses x = 1
+    let broken = |knot: f64, pts: [[f64; 2]; 3]| {
+        Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, knot, 1.0, 1.0]).unwrap(),
+                pts.to_vec(),
+                None,
+            )
+            .unwrap(),
+        ))
+    };
+    let body = first_finished(|ta, tb| {
+        let mut s = Sheet::new();
+        let a = s.vertex(pt([0.0, 0.0, 0.0]));
+        let b = s.vertex(pt([4.0, 0.0, 0.0]));
+        let fa = s.vertex(pt([4.0, 4.0, 0.0]));
+        let fb = s.vertex(pt([0.0, 4.0, 0.0]));
+        let pa = s.vertex(pt([4.0, -2.0, 0.0]));
+        let pb = s.vertex(pt([0.0, -2.0, 0.0]));
+        let e = s.line(a, b);
+        let f1 = s.line(b, fa);
+        let f2 = s.line(fa, fb);
+        let f3 = s.line(fb, a);
+        let p1 = s.line(b, pa);
+        let p2 = s.line(pa, pb);
+        let p3 = s.line(pb, a);
+        s.face(
+            floor.clone(),
+            &[
+                (e, Sense::Forward),
+                (f1, Sense::Forward),
+                (f2, Sense::Forward),
+                (f3, Sense::Forward),
+            ],
+            ta,
+        );
+        s.face_with(
+            patch.clone(),
+            vec![
+                (
+                    e,
+                    Sense::Reversed,
+                    broken(0.25, [[0.0, 0.0], [0.3, 0.0], [1.0, 0.0]]),
+                ),
+                (p3, Sense::Reversed, line2([0.0, 1.0], [0.0, -1.0])),
+                (
+                    p2,
+                    Sense::Reversed,
+                    broken(0.75, [[1.0, 1.0], [0.3, 1.0], [0.0, 1.0]]),
+                ),
+                (p1, Sense::Reversed, line2([1.0, 0.0], [0.0, 1.0])),
+            ],
+            tb,
+        );
+        s
+    });
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap()
+        .id();
+    let plane = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let e = between(&body, plane, face)[0];
+    (body, e, face)
+}
+
 /// The first of the four ways to write two faces' loops that `finish` takes.
 fn first_finished(build: impl Fn(bool, bool) -> Sheet) -> Brep {
     let mut why = Vec::new();
