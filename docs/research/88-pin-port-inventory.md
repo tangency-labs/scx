@@ -81084,3 +81084,66 @@ crossings that have no true intersection. It does not, so no code changed.
 - Not checked: turned torus/torus pairs (`Touch::bends`); the same tolerance reading applies.
 - Cost: none (test only). sampled: none. retries: none. slow-downs: none. solidcore bugs:
   none. pin-shape: none. No tests removed.
+
+## PF2748 as built (12-06): sub-resolution strips held, the within_plane film held, the strip cubes' empty intersection refused
+
+Rebuilt on PF2784's final tip (`a dropped sheet must leave the result's connectivity as it was`); merges after it.
+pinch-excuse-1's first version (on PF2784's older tip) is replaced: on this base strips already go through PF2783's
+`removed::films` as lone pairs (FeatureRemoved warning, area x zone bound), so its strip film map, `Thin::strip`, the
+two-plane film reading in `flat_gap`, the accuracy raise for strips and the Film record for coincident walls/gaps
+(a duplicate of PF2783's record; SR1-1: films within the zone get no raise) are dropped.
+
+**What the row named, and what was found.** The row named two excuses that drop a film with nothing checked:
+`pinched_corner`'s `within_plane` (PF2740) and PF1647's flat top a hair under. On PF2784's tip the flat top is a
+coincident pair, recorded by PF2783 and held by PF2784; the tilted top within the zone (`tilted_film`) is read by
+`classify::strips` (PF2751) as one strip with the plate's top, recorded by PF2783 but not held: `build::selected`
+put only coincident pairs' films into the sheets. Wrong body on PF2784: the plate `[0,10]^2 x [0,5]` less a slot
+`x [3,7]` through the bottom and across all of y, its top 2e-6 / 8e-6 under the plate's top at x = 3 / 7: exact one
+solid (the film joins the halves), built as two.
+
+**Changes (scx-boolean).**
+- `build::selected`: the walls opened and gaps closed PF2783 reads on strips (each strip's operand faces) join the
+  coincident pairs' in `Thin`, so their dropped pieces are held to the result's connectivity (`sheets_held`).
+  Lone pieces (a piece lying on a face of the other side, no strip, no coincident pair) are not held: doing so
+  refuses all ten of the pin's grooved-target wedge cuts (`t_booleans`, #22878/#21931), whose kept groove sliver
+  lies on the wedge's plane.
+- `guard::pinched_corner`'s `within_plane` excuse now returns the film (bound = the farthest corner from the plane,
+  with rounding, strictly under the zone, ruling (e)) as a `Reading::Film`: a wall of the sheets (held) and a `Film`
+  record, as a coincident pair's PF2684 film. No test reaches this excuse now that tilted tops are strips; it is kept
+  consistent, not exercised.
+- `guard::sheets_held`: an empty result with a wall dropped is a lump removed whole: refused `ThinnerThanResolution`
+  (ruling (c), coordinator 12-10 for the strip cubes). PF2784 left empty results as built, open for review.
+
+**Results.** Tilted slot across the plate (2e-6/8e-6, 8e-6/2e-6, 5e-6/5.5e-6): refused (was 2 solids). Open at one
+end: 1 solid, volume within PF2783's recorded bound of the exact. Tilted pocket, flat top, PF2784's tests: unchanged.
+Strip cubes intersections (narrow A at 9 offsets, wider A at 9, imported accuracies at 3, pocketed at 4): refused where
+the pin returns empty (docs/12 `sub-resolution-lump-refused-where-the-pin-empties`); unions and differences unchanged.
+Not yet held (row asked): the NURBS-edge strip cubes (d 2e-6 to 9.99e-6) are read as lone pieces, their film
+recorded but not held, intersection empty; below the collapse offsets (d 1e-7 to 5e-7) nothing is read, intersection
+empty, nothing recorded. Both remove a sub-resolution lump whole.
+
+**Tests.** Added in `tilted_film.rs`: `a_tilted_film_that_alone_joins_two_halves_is_refused`,
+`a_tilted_top_past_the_resolution_is_not_dropped`. Already covered: the tilted pocket's record
+(`removed_features::a_tilted_top_within_the_zone_opens_the_film_and_records_it`), the flat top's
+(`removed_features::a_tool_top_a_hair_under_the_blocks_opens_the_film_and_records_it`). Re-expected in
+`strip_cubes.rs`: the intersections above refused; `a_strip_union_is_one_solid_and_its_intersection_empty_across_offsets`
+renamed `..._refused_across_offsets`, `imported_accuracies_union_to_one_solid_and_intersect_empty` renamed
+`..._and_refuse_the_intersection` (same cases, the intersection's expectation changed on purpose). No test removed.
+scx-boolean's whole test program: 980 passed; scx-difftest t_rig, t_booleans, t_boolean_inputs, t_slice*,
+t_split_cases: 29 passed.
+
+**Cost** (whole test, instructions:u, best of 3, one pinned core, test profile with debug assertions, PF2784 tip
+c807caa1c0 vs head, same host): tilted pocket opened (4 builds) 41.99M -> 41.56M (-1.0%); film/pinched-corner
+agreement 39.10M -> 36.67M (-6.2%); refused tilted tops 17.18M -> 15.91M (-7.4%); ridge 52.41M -> 52.49M (+0.2%);
+PF2783 tilted top record 23.56M -> 23.63M (+0.3%); flat top record 36.14M -> 38.82M (+7.4%); below-collapse cubes
+84.99M -> 93.09M (+9.5%); wider box with hole/notch unions 100.05M -> 103.41M (+3.4%), crossings 92.67M -> 92.89M
+(+0.2%); wider box across offsets 350.20M -> 350.67M (+0.1%); NURBS-edge cubes 317.71M -> 318.66M (+0.3%);
+`films_that_change_no_connectivity_are_dropped` 3740.6M -> 3630.9M (-2.9%); strip cubes with the intersection now
+refused 242.49M -> 256.50M (+5.8%), imported accuracies 78.67M -> 81.41M (+3.5%). The below-collapse case reads no
+contact, film or strip and runs none of the changed code, so moves of up to about 10% either way here are the build's
+code layout, not added work. The added work: per strip one set insert and its sheet's region lookups on the built
+body; per `within_plane` film one record; per empty result nothing. Not measured against the pin (the strip-cube
+intersections refuse where the pin returns empty; the slot is refused where scx built a wrong body).
+
+retries: none. slow-downs: none found beyond layout noise (figures above). sampled: none. solidcore bugs:
+`sub-resolution-lump-refused-where-the-pin-empties` (behaviour difference). pin-shape: none.

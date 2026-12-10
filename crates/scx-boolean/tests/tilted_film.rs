@@ -180,3 +180,85 @@ fn the_film_excuse_and_the_pinched_corner_agree_on_a_top_a_hair_under() {
         assert!(thinner(&got), "{t:?}: {:?}", got.map(|b| b.faces().count()));
     }
 }
+
+/// The plate less the prism of `profile` over `y` in `span`, held to the contract (a
+/// manifold), with the bound the result records on its volume for what it left out
+/// (`PF2783`, [`Brep::removed`]; 0 for nothing).
+fn cut(profile: &[[f64; 2]], span: [f64; 2]) -> Result<(Brep, f64), BooleanError> {
+    let doc = Document::default();
+    let plate = prism(
+        &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+        &Frame::WORLD,
+        [0.0, 5.0],
+        doc,
+    );
+    let side = Frame::new(
+        Point3::new(0.0, span[1], 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let tool = prism(profile, &side, [0.0, span[1] - span[0]], doc);
+    let mut px = PlainCx::new();
+    let cx = &mut px.cx(&doc);
+    let done = boolean(&plate, &tool, BooleanOp::Subtract, cx)?;
+    scx_check::contract(&done.body, cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("contract {e:?}"));
+    let bound = done.body.removed().iter().map(|r| r.bound).sum();
+    Ok((done.body, bound))
+}
+
+/// A slot through the plate's bottom under `x` in `[3, 7]`, its top `t0` under the plate's
+/// top at `x = 3` and `t1` at `x = 7`.
+fn through([t0, t1]: [f64; 2]) -> Vec<[f64; 2]> {
+    vec![[3.0, -1.0], [7.0, -1.0], [7.0, 5.0 - t1], [3.0, 5.0 - t0]]
+}
+
+fn solids(b: &Brep) -> usize {
+    b.regions().filter(|r| r.is_solid()).count()
+}
+
+/// Brett's sub-resolution ruling (c): the film over a slot through the plate is the only
+/// bridge between its two halves. The tilted top is read as a strip with the plate's top
+/// (`PF2751`) and the film between them dropped; that splits the body (2 solids where the
+/// exact one is 1), so it is refused `ThinnerThanResolution`; it was built in two (`PF2748`,
+/// tr-review-2's F3b tilted). Open at one end, the slot leaves the plate one piece around it
+/// and the film a skin of it: built, the film recorded (`PF2783`) with a bound covering the
+/// volume it took.
+#[test]
+fn a_tilted_film_that_alone_joins_two_halves_is_refused() {
+    for t in [[2e-6, 8e-6], [8e-6, 2e-6], [5e-6, 5.5e-6]] {
+        let got = cut(&through(t), [-1.0, 11.0]).map(|(b, _)| solids(&b));
+        assert!(
+            matches!(
+                got,
+                Err(BooleanError::Refused(
+                    BooleanRefusal::ThinnerThanResolution { .. }
+                ))
+            ),
+            "{t:?}: {got:?}"
+        );
+        let (open, bound) =
+            cut(&through(t), [3.0, 11.0]).unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
+        assert_eq!(solids(&open), 1, "{t:?}");
+        // 4 x 7 x 5 opened; the exact body keeps the film, 28 x the mean thickness.
+        let exact = 140.0 - 28.0 * 0.5 * (t[0] + t[1]);
+        assert!(
+            bound > 0.0 && (lost(&open) - exact).abs() <= bound,
+            "{t:?}: lost {}, bound {bound}",
+            lost(&open)
+        );
+    }
+}
+
+/// Clause (e): nothing past the resolution is removed: a top under the plate's by more than
+/// the resolution at its far end is not built opened. (A top reaching exactly the resolution
+/// there, 9e-6 to 1e-5, is still read as a strip and dropped: the boundary is `PF2788`'s to
+/// settle.)
+#[test]
+fn a_tilted_top_past_the_resolution_is_not_dropped() {
+    for t in [[9e-6, 1.0001e-5], [2e-6, 1.2e-5], [1e-5, 1.5e-5]] {
+        let got = cut(&block(t), [3.0, 7.0]);
+        assert!(got.is_err(), "{t:?}: {:?}", got.map(|(b, r)| (lost(&b), r)));
+    }
+}
