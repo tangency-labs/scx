@@ -78955,3 +78955,25 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: none (one O(vertices + triangles) pass per axis
   replaces one O(triangles) scan; the crossed tests got cheaper, fewer axes read wrongly).
   solidcore bugs: none. pin-shape: none.
+## PF2762, PF2763 as built (lens-seam-1, 12-06)
+
+The screw-in-hole crevice collapse (PF2672) in `scx-boolean` `build/lens.rs`, made seam-independent, with crevices it cannot collapse refused.
+
+- **PF2763, the cause.** On the seated screw with its shank's seam turned up the crevice (+y), the seam's end splits the shank's rim under the head into two arcs. The lens under the head then has three uses, and `lens()` needs two. The hole-wall strip's run along the shank's wall also passes the seam's end, so its run is not consecutive in the shank face's loop. Both stayed open. The full check read that body as clean, and the same body on its made seam as `FacesCross`. The clean reading is the wrong one: `EdgesWithinCoincidence` pairs only single edges with the same two vertices, so it misses one edge lying along a chain of two that a seam vertex splits. That check-side miss is PF2767 and is not on this branch.
+- **PF2763, the fix.** `seam_split` finds a face whose loop passes a seam end of a cylinder neighbour `g`, between two uses of `g`. When the face reads as a lens across the split (`lens_along_chain`: the single edge is cut at the foot of the seam vertex, and each half runs alongside its piece within the reaches summed) or as a strip, `unseam` turns `g`'s seam through a rim vertex away from the face (`seam_target`: the farthest arc-only vertex about the axis, ties to the lower id). It uses `scx_brep::seam::turn_seam_through_fitting`, new: the shank face holds the Boolean's fitted intersection curves, which the exact writer refuses. Then it joins the two pieces (`Draft::join_edges_at_fitting`, new). Each fitted use must be proved within its edge's reach. The joined edge's reach is the wider of the two. `g`'s edges are measured again against the turned surface (`remeasure`): the hole's bottom rims, 1e-5 off the shank, were a few 1e-15 inside their accuracy and lie past it once the frame turns. Those are raised as `Measured`, with `AccuracyRaised` warnings. If the turn or the join is refused, or the face does not collapse after the turn, the op refuses `ThinnerThanResolution`.
+- **PF2762.** `strip()` becomes `crevice()`. A face on a cylinder lies under one cylinder neighbour `across`, which bounds the most of its uses and is the only face that does. Every shared edge folds back. The spread is proved as before, now over every use: a certified gap for edges `across` does not bound, and `across`'s own use bound for those it does (not the edge's accuracy, which an earlier collapse may have raised). A strip is one loop with one far edge, and collapses as before. Any other crevice, or a strip whose collapse does not write, is held. At the end of the pass it is refused when it is still a crevice and one of its edges was raised by a collapse in this pass. That raise is what widens the check's coincidence past the crevice's width (`FacesCross`). A crevice that no collapse touched is left as main built it: the plain shank's slit through the plate is Full-clean on main, and `a_screw_off_its_hole_within_its_bands_is_built_in_both_orders` keeps building it. The drill at the strip's end and the slot within 5e-6 of its end vertex are now refused in both orders.
+- Tests (interference.rs): `a_screw_whose_seam_runs_up_its_crevice_fills_it_as_on_its_made_seam` covers seams at pi/2, 1 and -pi/2, d 1.5e-5 and 1.9e-5, both orders: one strip and one lens collapsed, Full clean with nothing undecided, contract, volume within the crevice bound of the made seam's. `a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution` covers the drill and the slot, both d, both orders. No tests removed.
+- Cost (op-only instructions:u, best of 3, one core; main a250bce76a / head):
+  - seated 1.5e-5: 749M / 750M
+  - seated 1.9e-5: 742M / 743M
+  - plain shank 1.5e-5: 344M / 344M
+  - drilled 1.5e-5: 1024M / 1069M, +4.4% (now refused)
+  - seam pi/2, 1.5e-5: 505M / 987M
+  - seam pi/2, 1.9e-5: 456M / 991M
+
+  On the seam cases main left the lens and the crevice open; the same body on the made seam costs 750M, so these run +32% over it. The turn and the join rewrites are about 100M of that. This is SD321, with a `// perf:` note at the site.
+- sampled: none.
+- retries: none. The turn is chosen up front from the lens or strip proof, and a refused turn refuses the op.
+- slow-downs: SD321. The crevice gate is cheap on other faces (+0.1% on the seated cases).
+- solidcore bugs: none.
+- pin-shape: none.

@@ -754,3 +754,136 @@ fn a_tilted_screw_s_crevice_past_its_edges_reaches_is_kept() {
         }
     }
 }
+
+/// The screw of [`seated`] with its shank's seam turned to `seam` radians about its axis from
+/// +x (the made cylinder's seam runs along its frame's x).
+fn seated_screw(d: f64, seam: f64) -> Brep {
+    let doc = Document::default();
+    let f = Frame::new(
+        Point3::new(0.0, -d, -5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0),
+    )
+    .unwrap();
+    let shank = cylinder(&f, mm(SHANK), mm(6.0), &doc).unwrap().body;
+    let head = cylinder(&at(0.0, 0.0, 0.0), mm(HEAD), mm(2.0), &doc)
+        .unwrap()
+        .body;
+    built(&head, &shank, BooleanOp::Union)
+}
+
+/// The union's collapses: its strips' and lenses' kept edges, counted.
+fn collapses(warnings: &[scx_brep::op::Warning]) -> [usize; 2] {
+    let n = |strip: bool| {
+        warnings
+            .iter()
+            .filter(|w| match w.kind {
+                WarningKind::StripDropped { .. } => strip,
+                WarningKind::LensDropped { .. } => !strip,
+                _ => false,
+            })
+            .count()
+    };
+    [n(true), n(false)]
+}
+
+/// A screw off its hole by 1.5 and 1.9 zones, its shank's seam turned into the crevice
+/// (PF2763: at +y, the seam's end splits the shank's rim under the head's lens, and the
+/// strip's run along the shank's wall passes it) and to either side of it: its lens and its
+/// crevice collapse as on the made seam (-y, away from the crevice), the seam turned off
+/// them first, in both orders. Before, the seam's end left the lens a face of three edges
+/// and the strip's run broken, both kept; the full check read the open crevice as clean
+/// where it was split by the seam's end and as `FacesCross` where it was not. The body is
+/// the made seam's: one strip and one lens collapsed, the full check clean, the volume the
+/// made seam's within the crevice's bound.
+#[test]
+fn a_screw_whose_seam_runs_up_its_crevice_fills_it_as_on_its_made_seam() {
+    use core::f64::consts::FRAC_PI_2;
+    for d in [1.5e-5, 1.9e-5] {
+        let (plate, _) = seated(d);
+        let made = built(&plate, &seated_screw(d, 0.0), BooleanOp::Union);
+        let want = volume(&made);
+        for seam in [FRAC_PI_2, 1.0, -FRAC_PI_2] {
+            let screw = seated_screw(d, seam);
+            for (k, (a, b)) in [(&plate, &screw), (&screw, &plate)].into_iter().enumerate() {
+                let what = format!("{d} seam {seam} order {k}");
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = boolean(a, b, BooleanOp::Union, &mut cx).unwrap();
+                assert_eq!(
+                    collapses(&done.report.warnings),
+                    [1, 1],
+                    "{what}: {:?}",
+                    done.report.warnings
+                );
+                let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+                scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused).unwrap();
+                let got = volume(&done.body);
+                assert!(
+                    (got - want).abs() <= crevice_bound(d),
+                    "{what}: {got}, {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A screw off its hole by 1.5 and 1.9 zones whose crevice's end is cut (PF2762,
+/// ls-review-2): a radial drill of radius 0.1 into the shank at the angle where the crevice
+/// closes, through the plate's bottom; or a slot 1.5e-5 wide beside that end, within 5e-6 of
+/// its vertex. The crevice's far side is then more than one edge, the drill's or the slot's
+/// wall with the plate's bottom: no strip to collapse onto the hole's wall, and kept it is a
+/// void under the resolution that the full check reads as the two walls crossing
+/// (`FacesCross`, main's body). The union is refused as thinner than the resolution, in
+/// both orders.
+#[test]
+fn a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution() {
+    let doc = Document::default();
+    for d in [1.5e-5, 1.9e-5] {
+        let (plate, _) = seated(d);
+        let screw = seated_screw(d, 0.0);
+        // The angle from +x at which the shank's wall leaves the hole's by one zone.
+        let end = fmath::asin(1e-5 / d);
+        let drill = {
+            let f = Frame::new(
+                Point3::new(0.0, -d, -3.0),
+                Vec3::new(fmath::cos(end), fmath::sin(end), 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap();
+            cylinder(&f, mm(0.1), mm(3.0), &doc).unwrap().body
+        };
+        let slot = {
+            let a = end + 5e-6 / SHANK;
+            let n = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+            let o = Point3::new(0.0, -d, -3.5) + n * (SHANK - 0.1);
+            let f = Frame::new(o, Vec3::new(0.0, 0.0, 1.0), n).unwrap();
+            block(&f, [mm(0.2), mm(1.5e-5), mm(1.5)], &doc)
+                .unwrap()
+                .body
+        };
+        for (cut, tool) in [("drill", &drill), ("slot", &slot)] {
+            let cut_screw = built(&screw, tool, BooleanOp::Subtract);
+            for (k, (a, b)) in [(&plate, &cut_screw), (&cut_screw, &plate)]
+                .into_iter()
+                .enumerate()
+            {
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = boolean(a, b, BooleanOp::Union, &mut cx).map(|_| ());
+                assert!(
+                    matches!(
+                        got,
+                        Err(BooleanError::Refused(
+                            BooleanRefusal::ThinnerThanResolution { .. }
+                        ))
+                    ),
+                    "{d} {cut} order {k}: {got:?}"
+                );
+            }
+        }
+    }
+}

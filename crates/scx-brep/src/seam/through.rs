@@ -21,6 +21,7 @@
 use core::f64::consts::TAU;
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -31,7 +32,7 @@ use scx_surface::Surface;
 use super::lift::{Ends, at_height, move_end};
 use super::{
     FaceRead, Hull, Layout, Rims, Rotation, SeamError, Turned, carried, chain, layout, moves,
-    read_draft, seam_frame, turned_surface, write_all,
+    read_draft, seam_frame, turned_surface, write_all_fitting,
 };
 use crate::document::Document;
 use crate::draft::Draft;
@@ -62,6 +63,38 @@ pub fn turn_seam_through(
     to: VertexId,
     join: bool,
     doc: &Document,
+) -> Result<Turned, SeamError> {
+    through(draft, face, to, join, *doc, None)
+}
+
+/// [`turn_seam_through`], a face whose pcurves the exact writer cannot write (a fitted
+/// intersection curve of a Boolean's draft) written by the fitting writer on `budget`
+/// instead, each fitted use proved within its edge's reach (no raise).
+///
+/// # Errors
+///
+/// As [`turn_seam_through`]; [`SeamError::Pcurves`] also where a fit is not proved within
+/// its edge's reach.
+pub fn turn_seam_through_fitting(
+    draft: &mut Draft,
+    face: FaceId,
+    to: VertexId,
+    join: bool,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Turned, SeamError> {
+    through(draft, face, to, join, *doc, Some((budget, stop)))
+}
+
+/// [`turn_seam_through`], fitting where `fit` gives a budget.
+fn through(
+    draft: &mut Draft,
+    face: FaceId,
+    to: VertexId,
+    join: bool,
+    doc: Document,
+    fit: Option<(&mut Budget, &Stop)>,
 ) -> Result<Turned, SeamError> {
     let zone = doc.resolution().zone().mm();
     let read = read_draft(draft, face, zone)?;
@@ -223,19 +256,20 @@ pub fn turn_seam_through(
         .map(|(id, _, after)| (*id, after.clone()))
         .collect();
     let points: Vec<_> = vertices.iter().map(|&(id, _, after)| (id, after)).collect();
-    if let Err(err) = write_all(
+    if let Err(err) = write_all_fitting(
         draft,
-        *doc,
+        doc,
         (face, now.clone()),
         &neighbours,
         &shapes,
         &points,
+        fit,
     ) {
         *draft = backup;
         return Err(err);
     }
     let joins = if join {
-        chain::join_inner(draft, &[left], *doc)
+        chain::join_inner(draft, &[left], doc)
     } else {
         Vec::new()
     };
