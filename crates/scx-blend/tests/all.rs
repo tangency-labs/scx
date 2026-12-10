@@ -175,6 +175,7 @@ mod pocket_corner;
 mod pocket_rims;
 mod pole_chamfer;
 mod pole_rim;
+mod pot_handle_round;
 mod quadric_ball;
 mod quadric_stand_in;
 mod query;

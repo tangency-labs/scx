@@ -366,6 +366,13 @@ pub enum NetError {
         /// The joint's spine parameter.
         t: f64,
     },
+    /// A certified net whose run ends beside an interior knot of the spine, the span between
+    /// them a sliver the curve check reads as an inner pole of a rail (row PF2687): neither
+    /// end can go, the knot ending two polynomials and the run's end being the face's.
+    EndSliver {
+        /// The run's end.
+        t: f64,
+    },
     /// A net's parts, read back, are not a net's ([`BlendNet::from_parts`]).
     Parts(PartsCause),
     /// The net's first or last knot is not the end of the run it was built over.
@@ -390,6 +397,7 @@ impl NetError {
             Self::Refused
             | Self::ContactNeedsExact { .. }
             | Self::Joint { .. }
+            | Self::EndSliver { .. }
             | Self::NotProved { .. }
             | Self::Parts(_)
             | Self::Ends { .. } => ErrorKind::Refused,
@@ -412,6 +420,7 @@ impl NetError {
             Self::ContactNeedsExact { .. } => "blend_net_contact_needs_exact",
             Self::Parts(_) => "blend_net_parts",
             Self::Joint { .. } => "blend_net_joint",
+            Self::EndSliver { .. } => "blend_net_end_sliver",
             Self::NotProved { .. } => "blend_net_not_proved",
             Self::Ends { .. } => "blend_net_ends",
             Self::Offset(_) => "blend_net_offset",
@@ -435,6 +444,10 @@ impl fmt::Display for NetError {
             Self::Joint { t } => {
                 write!(f, "the net across the rail joint at t = {t} is not proved")
             }
+            Self::EndSliver { t } => write!(
+                f,
+                "the run ends at t = {t} beside a knot of the spine, leaving a sliver span"
+            ),
             Self::NotProved { t: [a, b], bound } => write!(
                 f,
                 "the stored net is not proved over t = [{a}, {b}]: the bound reached is {bound:e}"
@@ -1950,9 +1963,15 @@ fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> 
 /// within the curve check's inner pole zone ([`INNER_POLE_ZONE`], the pin's
 /// `HasInternalPole`) of its first, and the check fails it. Such an end is no span end: the
 /// span runs from the cut before it to the run's end, and is held to the allowance as any
-/// other. An interior knot of the spine is kept (the series of its two sides are of two
-/// polynomials), as is the run's end.
-fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2]) {
+/// other. The run's end is kept.
+///
+/// An interior knot of the spine is kept by a certified net (the series of its two sides are
+/// of two polynomials; [`end_sliver`] refuses it there). The sampled fit (`how` samples)
+/// drops it too, as at a joint ([`drop_pole_cuts`]): the pin's sampled fit has no such knot
+/// (its leader is the fitted centre line), and a sampled span proves nothing across it. Row
+/// PF2687: an edge cut by the Boolean at a closed face's seam ends one rounding (`3.6e-15`)
+/// past the knot its intersection curve has there, and the round over it stopped there.
+fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2], how: How) {
     let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
     let pole = |a: &Knot, b: &Knot| {
         [rail_point(a.q.first()), rail_point(a.q.last())]
@@ -1963,7 +1982,8 @@ fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2]) {
     let sliver = |knots: &[Knot], at: usize, end: usize| {
         knots.len() > 2
             && knots.get(at).is_some_and(|c| {
-                !breaks::at_spine_knot(spine, c.t) && knots.get(end).is_some_and(|e| pole(c, e))
+                (how.samples() || !breaks::at_spine_knot(spine, c.t))
+                    && knots.get(end).is_some_and(|e| pole(c, e))
             })
     };
     let n = knots.len();
@@ -1973,6 +1993,32 @@ fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2]) {
     if outer[0] && sliver(knots, 1, 0) {
         knots.remove(1);
     }
+}
+
+/// The run's own end beside which an interior knot of the spine leaves a sliver span in a
+/// certified net, after [`drop_end_slivers`] (row PF2687): every control point of a rail's
+/// span between the knot and the end lies within the curve check's inner pole zone
+/// ([`INNER_POLE_ZONE`]) of its first, so the check fails it. Neither end can go: the knot
+/// ends two polynomials, and the run's end is the face's. The sampled fit drops the knot
+/// ([`drop_end_slivers`]); a certified net is refused there, as beside a joint
+/// ([`joint_sliver`]).
+fn end_sliver(spine: &Spine, knots: &[Knot], outer: [bool; 2]) -> Option<f64> {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    let pole = |a: &Knot, b: &Knot| {
+        [rail_point(a.q.first()), rail_point(a.q.last())]
+            .into_iter()
+            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+    };
+    let n = knots.len();
+    let sliver = |at: usize, end: usize| {
+        let (c, e) = (knots.get(at)?, knots.get(end)?);
+        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
+    };
+    outer[1]
+        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
+        .flatten()
+        .or_else(|| outer[0].then(|| sliver(1, 0)).flatten())
 }
 
 /// Feet nearer than this already make one point, as the check reads a nearly singular side
@@ -2743,7 +2789,12 @@ impl Blend {
             .iter()
             .map(|&t| knot(self, layout, t, &mut memo, how))
             .collect::<Result<Vec<_>, _>>()?;
-        drop_end_slivers(self.spine(), &mut knots, [true, true]);
+        drop_end_slivers(self.spine(), &mut knots, [true, true], how);
+        if how == How::Certified
+            && let Some(t) = end_sliver(self.spine(), &knots, [true, true])
+        {
+            return Err(NetError::EndSliver { t });
+        }
         meet_at_ends(&mut knots, tolerance, [true, true]);
         let pieces = Open::between(&knots).collect();
         finish(
@@ -2868,7 +2919,12 @@ impl Blend {
         }
         let n = laid.len();
         for (k, knots) in laid.iter_mut().enumerate() {
-            drop_end_slivers(self.spine(), knots, [k == 0, k + 1 == n]);
+            drop_end_slivers(self.spine(), knots, [k == 0, k + 1 == n], how);
+            if how == How::Certified
+                && let Some(t) = end_sliver(self.spine(), knots, [k == 0, k + 1 == n])
+            {
+                return Err(NetError::EndSliver { t });
+            }
         }
         let mut done: Vec<Laid> = Vec::new();
         for (k, ((b, run), mut knots)) in regions.iter().zip(laid).enumerate() {
