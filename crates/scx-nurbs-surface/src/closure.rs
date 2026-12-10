@@ -467,6 +467,42 @@ pub fn ends_within(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
 /// Whether the rational curves on one knot vector with points `p`, weights `w` and points
 /// `q`, weights `v` are within `tol` at every parameter, their weights apart ([`ends_within`]).
 ///
+/// The domain's length along `axis` where `s` closes exactly across it: the end iso curves
+/// are one curve ([`ends_within`] at `0.0`: the same control points and weights, bit for
+/// bit) and the length `b - a` is an exact difference. Then `S(a, v) = S(b, v)` at every
+/// `v`, and `s` read with that length as its period ([`NurbsSurface::with_period`]) is
+/// continuous across its seam with no gap at all. `None` where either fails.
+#[must_use]
+pub fn closed_exactly(s: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
+    let d = s.knot_vector(axis).domain();
+    let (l, err) = eft::two_sum(d.max(), -d.min());
+    if !(err == 0.0 && l.is_finite() && l > 0.0) {
+        return None;
+    }
+    // The first point of each end row, before the end curves are taken: an open surface's
+    // differ, and most surfaces asked are open.
+    let points = s.points();
+    let last = match axis {
+        ParamAxis::U => points.get(points.nrows().saturating_sub(1), 0),
+        ParamAxis::V => points.get(0, points.ncols().saturating_sub(1)),
+    };
+    if points.get(0, 0) != last {
+        return None;
+    }
+    ends_within(s, axis, 0.0).then_some(l)
+}
+
+/// The one axis along which `s` closes exactly ([`closed_exactly`]), with its length; `None`
+/// where neither or both do.
+#[must_use]
+pub fn closed_exactly_axis(s: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
+    match [ParamAxis::U, ParamAxis::V].map(|axis| closed_exactly(s, axis)) {
+        [Some(l), None] => Some((ParamAxis::U, l)),
+        [None, Some(l)] => Some((ParamAxis::V, l)),
+        _ => None,
+    }
+}
+
 /// At a parameter the curves are `C = sum a_i P_i` and `D = sum b_i Q_i`, `a_i = N_i w_i / sum
 /// N_j w_j` and `b_i` the same with `v`, both convex weights (all positive). With `v_i = w_i
 /// (1 + e_i)`, `|e_i| <= e < 1`, `b_i = a_i (1 + e_i) / (1 + E)` for `E = sum a_j e_j`, so
