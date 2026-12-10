@@ -806,23 +806,7 @@ fn round_loops(
         if pts.len() < 3 {
             return Err(FlushDoubt::Loops);
         }
-        // Each step along one chart axis, snapped so it is exactly along it; the closing
-        // step must already be.
-        let first = *pts.first().ok_or(FlushDoubt::Loops)?;
-        let mut prev = first;
-        for q in pts.iter_mut().skip(1) {
-            if (q.x - prev.x).abs() <= within {
-                q.x = prev.x;
-            } else if (q.y - prev.y).abs() <= within {
-                q.y = prev.y;
-            } else {
-                return Err(FlushDoubt::Edge);
-            }
-            prev = *q;
-        }
-        if prev.x != first.x && prev.y != first.y {
-            return Err(FlushDoubt::Loops);
-        }
+        on_axes(&mut pts, within)?;
         let segs = pts
             .iter()
             .zip(pts.iter().cycle().skip(1))
@@ -834,6 +818,40 @@ fn round_loops(
         return Err(FlushDoubt::Loops);
     }
     Ok(loops)
+}
+
+/// A loop's points in a round chart, each step snapped onto the chart axis it runs along
+/// within `within`; the closing step too, by moving the last point, which must leave the
+/// step into it along its axis (PF2681: a pin's wall whose top circle ends 6.7e-16 in the
+/// chart from where its seam starts). [`FlushDoubt::Edge`] for a step along neither axis,
+/// [`FlushDoubt::Loops`] for a closing step that cannot be snapped so.
+fn on_axes(pts: &mut [Point2], within: f64) -> Result<(), FlushDoubt> {
+    let first = *pts.first().ok_or(FlushDoubt::Loops)?;
+    let mut prev = first;
+    for q in pts.iter_mut().skip(1) {
+        if (q.x - prev.x).abs() <= within {
+            q.x = prev.x;
+        } else if (q.y - prev.y).abs() <= within {
+            q.y = prev.y;
+        } else {
+            return Err(FlushDoubt::Edge);
+        }
+        prev = *q;
+    }
+    if prev.x == first.x || prev.y == first.y {
+        return Ok(());
+    }
+    let [.., before, last] = pts else {
+        return Err(FlushDoubt::Loops);
+    };
+    if (last.x - first.x).abs() <= within && before.y == last.y {
+        last.x = first.x;
+    } else if (last.y - first.y).abs() <= within && before.x == last.x {
+        last.y = first.y;
+    } else {
+        return Err(FlushDoubt::Loops);
+    }
+    Ok(())
 }
 
 /// Whether two chart points are more than `within` apart along either axis.
@@ -884,4 +902,50 @@ fn area(chart: &Chart, r: &Region) -> f64 {
         .flat_map(Loop::segments)
         .map(|s| piece(s.start(), s.end()))
         .sum()
+}
+
+#[cfg(test)]
+mod on_axes_tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_closing_within_the_coincidence_is_snapped_onto_its_axis() {
+        let turn = TAU * 3.0;
+        // SolidCraft's chamfered pin's wall: its top circle ends 6.7e-16 from the seam's foot.
+        let mut pts = [
+            Point2::new(0.0, 0.0),
+            Point2::new(turn, 0.0),
+            Point2::new(turn, 8.5),
+            Point2::new(6.661338147750939e-16, 8.5),
+        ];
+        assert_eq!(on_axes(&mut pts, 1e-5), Ok(()));
+        assert_eq!(pts[3], Point2::new(0.0, 8.5));
+        // Off by more than the coincidence: no loop of the chart.
+        let mut far_off = [
+            Point2::new(0.0, 0.0),
+            Point2::new(turn, 0.0),
+            Point2::new(turn, 8.5),
+            Point2::new(2e-5, 8.5),
+        ];
+        assert_eq!(on_axes(&mut far_off, 1e-5), Err(FlushDoubt::Loops));
+        // A last point whose snap would move its own step off its axis.
+        let mut corner = [
+            Point2::new(0.0, 0.0),
+            Point2::new(0.0, 8.5),
+            Point2::new(5.0, 8.5),
+            Point2::new(5.0, 1e-6),
+            Point2::new(2.0, 1e-6),
+        ];
+        assert_eq!(on_axes(&mut corner, 1e-5), Err(FlushDoubt::Loops));
+        // One the snap leaves on its step's axis: closed.
+        let mut along = [
+            Point2::new(0.0, 0.0),
+            Point2::new(turn, 0.0),
+            Point2::new(turn, 8.5),
+            Point2::new(1.0, 8.5),
+            Point2::new(1.0, 1e-6),
+        ];
+        assert_eq!(on_axes(&mut along, 1e-5), Ok(()));
+        assert_eq!(along[4], Point2::new(1.0, 0.0));
+    }
 }
