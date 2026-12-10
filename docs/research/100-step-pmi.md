@@ -333,8 +333,77 @@ All 34 now read: datums 102 of 102, dimensions 262 of 267 (the 4 directed locati
 tolerances 348 of 362; in all 712 of 731 records read (from 678). What is skipped is a centre
 of two half-cylinder faces (stc_07, 10), no value (5) and no items (4).
 
+## Slice 10: locations, composite tolerances, per-part counts (12-10, area-step-pmi-5-1)
+
+- **Locations (RP 4.1 §5.1.1, Tables 1 and 2).** `Measured::Distance` gains `location:
+  Location`, one of the 13 names of `dimensional_location.name`: `linear distance` (the
+  default), `curved distance`, the eight `linear distance <end> <end>` of features with a
+  circular cross section (centre, inner, outer) and the three single-end ones for a circular
+  feature against a non-circular one. The writer writes the name given; the reader takes all
+  13, and a name outside the tables still skips as `LocationName`. All 48 NIST locations are
+  `linear distance`, so no census figure moves. API: the variant gains a field (a
+  struct-literal change at the swap).
+- **Composite tolerances (RP 4.1 §6.9.9).** `Tolerance::lower: Vec<Tolerance<I>>` holds the
+  frames related below a frame by `GEOMETRIC_TOLERANCE_RELATIONSHIP('composite', '', upper,
+  lower)`; each frame is a geometric tolerance of its own (value, zone, datums, items), a chain
+  of three nests. The writer writes every frame, each with its own validation property, then
+  the relationships; `Pmi::counts` counts a frame as a geometric tolerance and a link as a
+  composite one (`number of composite tolerances`, no longer 0), and the datum references and
+  elements follow per frame. The reader chains the file's relationships: a frame below another
+  is read with it, not as a tolerance of its own. What cannot be chained is listed, never lost,
+  as `Skip::ToleranceRelationship` on the relationship or frame: a relationship that is not
+  `composite` (`precedence`, `simultaneity`: not recommended), a cycle, a frame below two
+  frames (read below the first in file order), a chain deeper than 16, and the frames and links
+  below a frame that is itself skipped (its cause). Counts: the 22 composite tolerances of
+  NIST stated by ctc_04, ftc_06, ftc_07, stc_06, stc_08 now equal the relationships read;
+  stc_07 states 6 and reads 4, the two others being links of frames it skips (a centre of two
+  faces, ruling Q-b), accounted by the skips.
+- **Centre of several faces.** Unchanged by ruling Q-b: it stays the typed skip
+  `CentreNotOfOneFace` (stc_07, 10 records); a record has no way to hold one centre of
+  several faces, and one centre per face would be a different meaning.
+- **Per-part counts and element figures, tested.** Two coverage gaps of slices 7-8 are now
+  tests: a two-part assembly stating its counts per part (a wrong figure is found on its part
+  only; the older `number of datum features` is the datums' figure), and `Omitted::Affected`
+  at an accuracy no estimate can meet (each record listed once per element, the other figures
+  and the counts written). A refusal of the integrator on a face (the `error: Some` path) is
+  not exercised: no face of the test bodies makes it refuse.
+
+## Slice 11: datum targets (12-10, area-step-pmi-5-2)
+
+RP 4.1 §6.6. `Pmi::targets: Vec<Target<I>>`; a `Target` is a datum's letters, its number in the
+datum (`A1`'s `1`) and a `TargetKind`:
+- **Placed** (`PLACED_DATUM_TARGET_FEATURE`, Table 10): a `TargetShape` (`Point`, `Line`,
+  `Circle`, `CircularCurve`, `Rectangle`, with their sizes in mm), a placement `at: Frame` (an
+  `AXIS2_PLACEMENT_3D` named `orientation`: z the surface normal pointing away from the
+  material, x the length direction), the features it lies on (`on`, a
+  `FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`; a file may name none, as NIST ctc_05) and an
+  optional `movable` direction (§6.6.4).
+- **Explicit** (`DATUM_TARGET`, §6.6.2): `Area` or `Curve` with the items its usages name.
+  Their geometry is supplemental, so they are read only: the writer refuses them
+  (`step_pmi_target_geometry`), as it writes no supplemental geometry (ruling Q3).
+
+The writer writes each placed target after the datums and sizes (it relates to its `DATUM` by a
+`SHAPE_ASPECT_RELATIONSHIP` named `datum target`), its placement and sizes in the
+`SHAPE_REPRESENTATION_WITH_PARAMETERS` of a property definition on the target, and its
+feature relationship. With validation properties it states what the target is, as RP 4.1
+§10.1.2 asks for "the length or area of the target geometry": a circle's or rectangle's area,
+a line's or circular curve's length, nothing for a point. `Pmi::counts` counts `number of
+datum targets` (no longer 0) and each target as an element. New write refusals: `step_pmi_target_id`
+(no number, or the datum's number twice), `step_pmi_target_movable`, `step_pmi_target_geometry`;
+an unknown datum is `step_pmi_unknown_datum`, a size not positive `step_pmi_not_a_length`.
+
+The reader reads the placement through the part 42 reader with the units of the representation
+context, so a file in inches gives millimetres. A target skips with `TargetKind` (a
+description outside the tables), `NoLetters` (no datum), `NoValue` (a size missing, or no
+length and plane-angle units in the context) or `Broken` (no geometry or an unreadable
+placement). All 21 NIST targets read (ctc_02 9, ctc_05 2, ftc_06 6, ftc_10 4 explicit areas),
+and the files' own `number of datum targets` (ctc_02 9, ftc_06 6) now equal the targets read.
+
+Tests: `datum_targets_of_every_shape_are_written_with_their_placement_and_read_back`,
+`explicit_and_unplaced_datum_targets_read_and_the_rest_skip_with_a_cause`, six refusal cases in
+`pmi_that_cannot_be_written_refuses_the_whole_write`, and the NIST census and counts tests
+check the targets.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
-- Locations other than `linear distance`.
-- Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
-  union.
+- A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.

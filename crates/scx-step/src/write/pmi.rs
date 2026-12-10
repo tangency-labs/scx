@@ -19,7 +19,7 @@ use super::error::PmiCause;
 use super::{WriteError, r, refs, s};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
-    Record, Standard, Tolerance, Zone,
+    Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
 };
 
 /// What one body of the part wrote.
@@ -77,6 +77,8 @@ struct Out<'w, 'a, 'm> {
     at: &'a Anchors<'a>,
     datums: BTreeMap<String, u64>,
     systems: BTreeMap<String, u64>,
+    /// The (datum letters, number) of each datum target written.
+    targets: BTreeSet<(String, String)>,
     /// With validation properties: how to measure what each element affects.
     measure: Option<Measure<'m>>,
     done: Written,
@@ -108,6 +110,7 @@ pub(crate) fn write(
         at,
         datums: BTreeMap::new(),
         systems: BTreeMap::new(),
+        targets: BTreeSet::new(),
         measure: validation,
         done: Written::default(),
     };
@@ -122,6 +125,10 @@ pub(crate) fn write(
     // Dimensions before tolerances: a sized feature may establish a datum a frame names.
     for (k, d) in pmi.dimensions.iter().enumerate() {
         out.dimension(k, d).map_err(|e| e.into_write(fail))?;
+    }
+    // Targets after the datums (and sizes) that may establish theirs.
+    for (k, t) in pmi.targets.iter().enumerate() {
+        out.target(k, t).map_err(|e| e.into_write(fail))?;
     }
     for (k, t) in pmi.tolerances.iter().enumerate() {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
@@ -418,11 +425,11 @@ impl Out<'_, '_, '_> {
                 }
                 self.add("DIMENSIONAL_SIZE", vec![r(group), s(size.name())])?
             }
-            Measured::Distance { from, to } => {
+            Measured::Distance { location, from, to } => {
                 let (from, to) = (self.aspect(rec, from)?, self.aspect(rec, to)?);
                 self.add(
                     "DIMENSIONAL_LOCATION",
-                    vec![s("linear distance"), s(""), r(from), r(to)],
+                    vec![s(location.name()), s(""), r(from), r(to)],
                 )?
             }
             Measured::Angle { from, to } => {
@@ -447,7 +454,7 @@ impl Out<'_, '_, '_> {
         let affected: Vec<On> = match &d.measured {
             Measured::Size { items, .. } => items.clone(),
             Measured::Pattern { features, .. } => features.concat(),
-            Measured::Distance { from, to } | Measured::Angle { from, to } => {
+            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
                 from.iter().chain(to).copied().collect()
             }
         };
@@ -666,8 +673,121 @@ impl Out<'_, '_, '_> {
         Ok(id)
     }
 
+    /// A placed datum target (RP 4.1 §6.6): a `PLACED_DATUM_TARGET_FEATURE` related to its
+    /// datum, with its placement and sizes as a `SHAPE_REPRESENTATION_WITH_PARAMETERS` of its
+    /// property definition, and related to the feature it lies on.
+    fn target(&mut self, k: usize, t: &Target<On>) -> R<()> {
+        let rec = Record::Target(k);
+        let no = |c: PmiCause| E::Pmi((rec, c));
+        let TargetKind::Placed {
+            shape,
+            at,
+            on,
+            movable,
+        } = &t.kind
+        else {
+            return Err(no(PmiCause::TargetGeometry));
+        };
+        let datum = *self.datums.get(&t.datum).ok_or_else(|| {
+            no(PmiCause::UnknownDatum {
+                letters: t.datum.clone(),
+            })
+        })?;
+        if t.id.is_empty() || !self.targets.insert((t.datum.clone(), t.id.clone())) {
+            return Err(no(PmiCause::TargetId {
+                datum: t.datum.clone(),
+                id: t.id.clone(),
+            }));
+        }
+        let sizes = match *shape {
+            TargetShape::Point => vec![],
+            TargetShape::Line { length } => vec![("target length", length)],
+            TargetShape::Circle { diameter } | TargetShape::CircularCurve { diameter } => {
+                vec![("target diameter", diameter)]
+            }
+            TargetShape::Rectangle { length, width } => {
+                vec![("target length", length), ("target width", width)]
+            }
+        };
+        for &(_, v) in &sizes {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(no(PmiCause::NotALength { value: v }));
+            }
+        }
+        if let Some(d) = movable
+            && !(d.iter().all(|v| v.is_finite()) && d.iter().any(|v| *v != 0.0))
+        {
+            return Err(no(PmiCause::TargetMovable));
+        }
+        let aspect = self.add(
+            "PLACED_DATUM_TARGET_FEATURE",
+            vec![
+                s(""),
+                s(shape.word()),
+                r(self.at.pds),
+                logical(true),
+                s(&t.id),
+            ],
+        )?;
+        self.add(
+            "SHAPE_ASPECT_RELATIONSHIP",
+            vec![s(""), s("datum target"), r(aspect), r(datum)],
+        )?;
+        // Where it is and how big: the placement named `orientation` and the sizes, in a
+        // representation of the target's property definition (Table 10).
+        let property = self.add("PROPERTY_DEFINITION", vec![s(""), Param::Unset, r(aspect)])?;
+        let mut items = vec![super::axis_item(self.w, "orientation", at)?];
+        for (name, v) in sizes {
+            items.push(self.measure_item(v, false, name)?);
+        }
+        if let Some(d) = movable {
+            let ratios = d.iter().map(|&v| real(v)).collect();
+            items.push(self.add(
+                "DIRECTION",
+                vec![s("movable direction"), Param::List(ratios)],
+            )?);
+        }
+        let rep = self.add(
+            "SHAPE_REPRESENTATION_WITH_PARAMETERS",
+            vec![s(""), refs(&items), r(self.at.ctx)],
+        )?;
+        self.add("SHAPE_DEFINITION_REPRESENTATION", vec![r(property), r(rep)])?;
+        if !on.is_empty() {
+            let feature = self.aspect(rec, on)?;
+            self.add(
+                "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP",
+                vec![s(""), Param::Unset, r(feature), r(aspect)],
+            )?;
+        }
+        // What it affects is what it is (§10.1.2): its area or length.
+        if self.measure.is_some() {
+            self.state(aspect, shape.area(), shape.length(), None)?;
+        }
+        Ok(())
+    }
+
+    /// A geometric tolerance and the frames below it (RP 4.1 §6.9.9): each frame is a
+    /// tolerance of its own, related to the frame above by a `composite` relationship.
     fn tolerance(&mut self, k: usize, t: &Tolerance<On>) -> R<()> {
         let rec = Record::Tolerance(k);
+        let upper = self.frame(rec, t)?;
+        // Each frame is written before its frames below, so a relationship names both.
+        let mut stack = vec![(upper, t)];
+        while let Some((above, t)) = stack.pop() {
+            for lower in &t.lower {
+                let id = self.frame(rec, lower)?;
+                self.add(
+                    "GEOMETRIC_TOLERANCE_RELATIONSHIP",
+                    vec![s("composite"), s(""), r(above), r(id)],
+                )?;
+                stack.push((id, lower));
+            }
+        }
+        Ok(())
+    }
+
+    /// One frame: a geometric tolerance with its zone and validation property.
+    fn frame(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
         let no = |c: PmiCause| E::Pmi((rec, c));
         if t.datums.len() > 3 {
             return Err(no(PmiCause::TooManyDatums));
@@ -741,7 +861,8 @@ impl Out<'_, '_, '_> {
         } else {
             references.join(",")
         };
-        self.element(rec, tolerance, &t.items, Some(&references))
+        self.element(rec, tolerance, &t.items, Some(&references))?;
+        Ok(tolerance)
     }
 
     /// The element's validation property (RP 4.1 §10.1.2), when validation properties are on: a
@@ -832,6 +953,18 @@ impl Out<'_, '_, '_> {
         if let Some(error) = failed {
             self.done.unstated.push(Unstated { record: rec, error });
         }
+        self.state(entity, area, length, references)
+    }
+
+    /// The `pmi validation property` of `entity` stating the figures it is given: the affected
+    /// area, the affected curve length and a tolerance's datum references; none if it has none.
+    fn state(
+        &mut self,
+        entity: u64,
+        area: Option<f64>,
+        length: Option<f64>,
+        references: Option<&str>,
+    ) -> R<()> {
         let mut figures = Vec::new();
         if let Some(v) = area {
             let unit = super::validation::derived(self.w, "AREA_UNIT", 2.0)?;
