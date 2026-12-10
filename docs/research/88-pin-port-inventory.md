@@ -75454,6 +75454,42 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
 
+### round-hole-r125-1 slice 1 as built (12-06): a floor hole astride a concave round's contact line (PF2660)
+
+SolidCraft's `edge_contact_round_is_cut_by_a_hole_in_the_floor`, first pass: the same rib and
+hole r 0.8 at (2, 8) as wrong-answers-1 slice 1, under the edge-contact round R 1.25. Its
+contact line lies `c = sqrt 1.5` from the wall, inside the hole (x 0.2 to 1.8 from the wall),
+so the footprint is astride the contact line. `keep_features::ahead` kept only footprints
+whole inside a constant round's strip, so the hole took the blend as it is, and the round,
+rolling into the hole, refused `Unrolled { OffFace }`.
+
+The pin's `keep_features_on` sections the sheet by a cut's walls wherever the band reaches
+them. Now a constant concave round on a planar strip also reads a footprint astride its
+contact line, its near side inside the strip (`Across::Near(false)`, the law strip's reading),
+and keeps it only where `feature` makes it a through cut (`Through`, `R0 \ (C \ B)`). A boss or a
+blind cut astride still takes the blend as it is, as before.
+
+Mapping: pin `keep_features::FilletSession::keep_features_on` -> scx
+`scx_blend::keep_features::ahead` (partial: a through cut astride a concave rim's ring is
+left).
+
+Truth: the added volume is `20 * edge_contact_section(1.25, 1)` (6.159284512489416) less the
+fill over the part of the hole's disc short of `c` (0.164967360699141, closed form across x,
+Simpson along y split where the chord's far end crosses `c`): 5.994317151790275. scx matches
+to 1e-11 and the body checks Solid with refused contacts.
+
+Tests added: `edge_contact::an_edge_contact_round_over_a_hole_across_its_contact_line_runs_through_its_fill`
+(the shared body is now `rib_with_floor_hole`, and `fill_over_floor_disc` clips at `c`).
+Removed: none.
+
+Cost (test-profile build, one pinned core, best of 3, whole test including the Full check and
+volume): main refused at 35.56M instructions:u; the branch builds at 337.78M. The R 3 test is
+unchanged (428.80M both). The op alone and the pin were not measured; the route is SD302's.
+The astride read adds one more footprint read on a concave constant strip only where the
+whole read fails.
+
+sampled: none. retries: none. slow-downs: the built case's cost above (SD302's route; it
+refused before). solidcore bugs: none. pin-shape: none.
 ## edge-classify-cost port slices 1-2 as built (12-06)
 
 SolidCraft hell_with_a_chamfer (PF2648, PF2649): after each rebuild, SolidCraft classifies
