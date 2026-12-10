@@ -77240,6 +77240,87 @@ was refused with `Defect(Loops)`: the pcurve writer found a loop on the needle's
   read once; no fit, no march). solidcore bugs: `chamfer-notch-past-narrow-end-face` (new).
   pin-shape: none.
 
+## rail-crossing-4 slice 2 as built (12-06, area-rail-crossing-4-2): PF2639, edge 52 crosses the lens's seam onto the floor
+
+After slice 1 the sliver rim refused at edge 52's joins (vertices 33 and 34, `Rib`): edge 52's
+rails ended at the vertex sections, 0.46 mm (vertex 33) and 1.81 mm (vertex 34) from the rails of
+the floor's links (edges 46 and 45), which had been merged only by slice 1's old, wide reach.
+
+**The answer, derived before building it.** Face 19 is a lens, a blend net between edge 37 (a
+spline in the floor plane, face 11, where the lens meets the floor in a G1 seam) and edge 52 (on
+the wall, face 24), narrowing to its tips at vertices 33 and 34. Edge 52's ball rolls on the lens
+and the wall; its rail on the lens cannot reach the tip, so before the tip it crosses edge 37 onto
+the floor. Past that crossing the ball touches the floor and the wall: the supports of edge 46's
+run (floor and wall) at vertex 33. Balls tangent to two surfaces form one family, so edge 52's
+round past its crossing is edge 46's round run on past vertex 33, and the join of the two runs
+belongs at the crossing section, not the vertex's. There the lens is tangent to the floor, so the
+ball touches the lens with the floor's normal. At vertex 33: ball centre (-32.4941, 77.4333,
+18.0), floor foot (-32.4941, 77.4333, 20), wall foot (-33.6414, 77.4333, 16.3618), 2 from the
+centre; the vertex section's floor foot was at y 76.977, the crossing at edge 52's t 0.6607. At
+vertex 34 the same with edge 45: floor foot at y 75.6887.
+
+**Built** (`leave.rs` `leave_fenced`). PF2631 crossed a rail on a plane support over a spline in
+it by the spline's swept fence (`fence::swept`, the spline swept along the plane's normal, a NURBS
+surface crossed by `patch::root`). Edge 52's case is the mirror: the rail is on the curved support
+(the lens) and the plane is across the seam. Where no candidate crossed, an analytic plane across
+a smooth seam (checked by `crate::sides`, `TraceError::Smooth`) over a spline edge is now crossed
+by the same swept fence; `fence::swept` takes the plane across as well as the support's plane
+(module table row added). As that analytic double root is, it is read only where `seams` reads
+smooth-seam crossings (`plan_across_seams` and its chained roll-ons): read on every pass, it
+also crossed `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#8` onto its plane in
+the first pass, whose roll-on piece is not built (built sampled -> unsupported); gated, that
+case is unchanged. And it is read only where the chain runs on at that end, the other rail
+ending in a `TraceEnd::Join` with the next link: read where the chain ends at a smooth End, it
+crossed `run_out::the_front_edge_of_a_round_beside_a_cubic_wall_rounds_as_the_pin`'s rail onto
+the top plane 0.07 mm short of the End (the arc running on, unasked, into the top front line),
+and the plan refused `ContinuesTangentially` where the pin caps the round there (row PF2414);
+gated, that rail is left as before and the cap cuts it. The leave is then on the floor, and the plan's existing row PF1029 path
+("the next link joins at the crossing") ends edge 52's run on the crossing sections, t [0.6607,
+30.646], and runs edges 46 and 45 on past their vertices to the same sections: the rails' ends
+coincide (to 1e-6 in the test; the floor's points at z 20, y 77.4333 and 75.6887). No new
+constant. Retry/fallback: a fence root that `patch::root` leaves undecided is not read (the rail
+stays unread there, as before this row), the same as PF2631's.
+
+**Result.** The round builds: Full check class Solid, no findings, two face-pair intersections
+undecided (faces 16/27 and 16/32 near (-23.59, 62.24, 19.99), at vertex 28's end, a lens sliver
+about 1e-5 across, where edge 49's rail stays on lens 16 and meets the corner rounds; not this
+slice's end). Face 19 is left as the lens between edge 37 and the round's rail. Volume 1730.889
+-> 1335.736, 395.15 removed (23%: the rim is acute, the wall about 35 degrees to the floor at
+the joins, on a 17 x 16 mm floor). The pin's volume for this round is not recorded (its test
+asserts the body's validity list is empty), so the truth is derived independently of scx's
+insert and nets: the removed section integrated along the four runs. In the plane of each
+section's ball centre and feet, the region between the ball's arc and each support's own
+section (marched on the support surface from its foot to the edge's point), its area times the
+step of its centroid, 4000 sections a run: 384.4 (edges 46 and 45 66.2 and 65.4, 49 and 52
+132.0 and 120.8), 2.7% under scx's; the planar sections, the corner patches at vertex 28's end
+and the runs' joins are what it leaves out. Tangent planes at the feet in place of the supports
+give 672 and were rejected: the wall curves strongly (at vertex 33 the floor's foot is 3.76 mm
+from the edge where the planes put it 6.34 mm).
+
+**Costs.** The sliver rim's plan: 19.6 s -> 36.9 s in release (the floor's links run on past
+their vertices and edge 52's run is re-traced from the crossings); the whole call, a refusal at
+the insert after about 280 s before, now builds in 218 to 328 s wall in release (two runs, the
+host's load differing). Other cases: the new block runs
+only where `seams` is read, no candidate crossed, and a plane lies across a spline edge:
+instructions:u, one pinned core, best of 3, test profile, main c6300bcf vs this tip:
+`bspline_ball::a_ball_narrower_than_the_nurbs_round_rolls_as_on_the_cylinder` 42.4772e9 ->
+42.4819e9 (+0.011%, noise), `pf1297_pin_built_corners::the_pentagonal_pyramid_rounded_everywhere_builds_as_the_pin_s`
+8.223968e9 -> 8.223973e9.
+
+**Tests.** `sliver_rim_spline_wall`: `the_rails_crossing_of_the_spline_seam_is_proved` becomes
+`the_rails_cross_both_spline_seams_and_join_at_the_crossings` (the plan; still asserts the edge-31
+crossing is proved by the plan succeeding, and adds edge 52's ends: Join at 33 and 34, the same
+points as edge 46's and 45's ends, on the floor at the crossing, at least 0.4 mm past the vertex
+section; about 34 s in the test profile, was about 20 s). `the_sliver_rim_round_builds` is no
+longer ignored for a refusal; it checks Full (Solid, no findings) and the removed volume in
+(365, 420) by the integral above, and is slow tier (`#[ignore]`, about 270 s in the test
+profile, PF2589). No test removed.
+
+**Bless.** Six `fillets_pin_tests` rows, sampled to certified (pt-1cb7cda72d4af867,
+pt-89577b2d9fea4f7f from RibTrace; pt-41de3c2bab6a72d4, pt-69768b68ace662ae, pt-69980e4bf8b47b18,
+pt-8060d36b21a6e12e from ScxRetry): a re-bless of stale rows (PF2734), not this slice's; a bless
+of main 09eca52c's own code lands them the same. Every other row in fillets_corpus, bt_fillets,
+fillets_pin_tests and blend_replay is unchanged.
 ## shell-g2-cost-3 slice 2 as built (12-10, area-shell-g2-cost-3-1): a plane's chart of a curve composes (SD237)
 No pin function ported: a cost slice in scx's own gap certificate. Profiled first (shell 1.25 under the G2 corner,
 `shell_under_g2_corner`): `moved_edges` spent about 2.3 s in `pcurve_edge_gap` on the carried edges whose fill
@@ -77328,3 +77409,88 @@ refused (`SsiPair`, `Unresolved` beside the cap's apex), and its twin's Full che
   face is singular, which was left open before. Declared with `// perf:` in `corner::local` and `cross::pair`.
 - retries: none. slow-downs: the cells above, and `corner::spent` for one face where only its hole is found
   (declared). sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2721 as built (12-06, offset-face-1): a cylinder face whose seam steps round a parallel offsets
+No pin function ported: a fix in scx's own replace (`scx-local` `replace.rs`). SolidCraft's `solid.offset_face`
+of a bore by -1 (`remove_history_again_and_again_reopens_the_same_body_every_time`) refused
+`Local(Unsupported(Replace(Seam { face })))` in 0 ms.
+- Cause: the bore runs through a block and a plate united on it, the two bores coaxial but with their seams at
+  different angles. The union keeps one cylinder face whose seam runs up one ruling, round part of the parallel
+  where the two bores met (an edge with the face on both sides), and up the other ruling. `Work::seam` gave every
+  cylinder seam a ruling, and `Work::lone_point` had no rule for a cylinder, so the two vertices where a ruling
+  turns onto the parallel (each with only the bore round it) refused `Seam`.
+- Fix: a cylinder seam that runs along `v` (`runs_along_v`) is a ruling as before; one whose ends and middle
+  stand at one height along an axis the new cylinder keeps (`cylinder_parallel`, within the resolution) is the
+  new cylinder's parallel at that height; any other refuses `Seam`, as before. A lone vertex whose edges are
+  rulings and parallels of its cylinder, at least one of each (`lone_turns`), goes on its new ruling (the `u`
+  `seam_start` gives it) at its old height. Decided from the geometry up front: no retry.
+- Truth: the offset bore is the coaxial cylinder of radius `5 - d`; the volume changes by
+  `pi ((5 - d)^2 - 25) h`. The SolidCraft repro body now builds (15 faces).
+- Tests: scx-offset `offset_bore_seam_step::bore_with_a_stepped_seam_offsets` (own geometry: block 60 x 40 x 20
+  and plate 40 x 40 x 3 each bored r 5, seams at 0.6131 and 0 rad, united; checks the face's seam is three edges,
+  then offsets the bore by -1 and +1: Full-clean solid, volume to the closed form within 1e-9). It fails on main
+  with the SolidCraft refusal. No pin tests (a fix row). None removed.
+- Ledger: no rows moved. sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+## corner-pole-read-2 slice 1 as built (12-06, area-corner-pole-read-2-1): PF2654 rest, the band route's graph proof
+
+**The gap.** `corner::local` needs a pole face, read by its factor `M = A + λ R`, to be a graph over the pole's plane where the ball reads it: `edge_ball`'s mean-value step `|h(x) - h(x')| <= 2 acc G`, the apart cone and the tangent expansions all compare heights at one plane point. On the chart route (pass 2, PF2643) the radial level-set argument gives it. On the band route (pass 1, PF2382/PF2624) it was open (corner-pole-read-1's option (a)): the face past the run is proved past the reach in space, so an along line may leave the ball before its plane distance reaches a given level, and the level set `{ρ = ρ0}` may be several arcs whose directions overlap.
+
+**Route: option (b).** On the band route, a run `[0, λ1]` is taken for an along cell only where `M` on the run's end line `λ = λ1` lies past `reach + gap` of `A'` in the plane (`run_end_past`). Its plane offset is `λ (P + δP)`, held by `λ` times `PlaneReading::along` (`P` widened by the plane slack `ε0`), so its distance is at least `|λ| min |along|`, rounded down 8 ulps. The line is read over the along cell, halved along up to `NEAR_HALVINGS` times where one enclosure is too loose. A run that fails moves to the next `λ1` of `POLE_RUNS`, as a run whose rest is not past does. This is the existing run search, with one more condition: not a retry. Option (c), the boundary-image and degree argument, was not taken. It needs certified disjointness of three boundary curves' images and a degree argument at the collapsed side, where `F` is not a local homeomorphism. (b) reuses the chart route's proof as written.
+
+**Proof.** Setting: `D` is the union over along cells of `[cell] x [0, λ1(cell)]` in `(t, λ)`, and `F(t, λ)` is `M`'s projection on the plane, about `A'`. The band route now proves, for every cell:
+1. `ρ = λ |R⊥|` grows strictly in `λ` over the run (`radial_over > 0`: `dρ²/dλ = 2 λ (|P|² + (λ / λ_c) P . P_c)`, positive for `λ > 0`);
+2. `m~ . n` is of one sign, the same in every cell (`slope_of`; a sign change returns `None`), so `F`'s Jacobian `(S_t x S_λ) . n = λ m~ . n` is of one sign for `λ > 0`;
+3. (new) `ρ(t, λ1(cell)) > ρ* = reach + gap` for every `t` of the cell.
+
+`local` adds:
+
+4. the directions of `D`'s points miss a bin (`read.dirs` not full).
+
+At a `t` shared by two cells, 1 holds on both runs, so `ρ(t, ·)` is strictly increasing on `[0, λ1(t)]`, with `λ1(t)` the larger.
+- *Level curve.* Fix `0 < ρ0 <= ρ*`. By 1 and 3, `ρ(t, ·)` runs strictly from 0 at `λ = 0` to past `ρ0` within `[0, λ1(t)]`, so it takes `ρ0` at exactly one `λ = φ(t)`. `φ` is continuous: `ρ` is continuous on the band, and every limit point `λ*` of `φ(t_n)` has `ρ(t, λ*) = ρ0` with `λ* <= λ1(t)` (`λ1(t)` is upper semicontinuous, cells being closed), so `λ* = φ(t)`. The level set in `D` is the one curve `γ(t) = (t, φ(t))` over the whole along range.
+- *Direction along it.* `D` minus the side is simply connected, so the direction from `A'` has a continuous lift `Θ` there. By 4 its range is an interval shorter than `2π`, so two points share a direction exactly when they share `Θ`. Where `M` is `C¹`, the implicit function theorem gives `dΘ(γ(t))/dt = -det ∂(ρ, Θ)/∂(t, λ) / ρ_λ = -λ (m~ . n) / (ρ² ρ_λ)`, which by 1 and 2 is of one sign. At a knot along, both one-sided partials give that sign. The run lies in one span across, so no knot across falls inside it. So `Θ ∘ γ` is strictly monotone, and no two points of `γ` share a direction.
+- *So:* two points of `D` with `0 < ρ <= ρ*` and the same projection have the same `ρ` and `Θ`, and so are one point. `ρ = 0` only on the side, which is `A'`. `F` is injective on `D ∩ {ρ <= ρ*}`.
+- *The ball's points.* A point `X(t, λ)` of the face in the ball lies within the reach of `A`. Points past each cell's run are proved past `reach + gap` in space (`past_reach`), so `(t, λ) ∈ D`. `M(t, λ)` lies within `gap` of it, so within `reach + gap` of `A`, and in the plane `ρ <= ρ*`. So every point of `M` that `local` pairs with a face point (`edge_ball`'s gap transfer, the expansions at `ρ ± gap`) lies where `M` is a graph, with `m~`'s gradient enclosure `G` over it.
+
+Without 3 the first step fails: lines whose plane distance at `λ1` is below `ρ0` cut the level set into arcs. Monotone `Θ` on each arc no longer orders the arcs, and two of them may overlap.
+
+**The other open item, `pole_tangent`'s `G gap`.** It was built in corner-pole-read-1 slice 1 (merged): `local` adds the regular face's gradient bound over the ball times the pole face's gap to `D_0` after `pole_tangent` (review fix 3), and `pole_tangent` carries the pole face's own `kmax gap² + lean gap` and `2 kmax gap` (second review). I checked it on main; nothing is left.
+
+**Not covered here** (filed before, unchanged): PF2704, the mean-value segments of `edge_ball` leaving the graph's footprint. Injectivity says `M` is a graph over `F(D ∩ {ρ <= ρ*})`, not that a segment between two of its points stays over it.
+
+**Tests** (scx-check `cross::corner`):
+- `a_band_read_pole_face_s_run_ends_past_its_reach_in_the_plane`: the octant read by the band route alone (no seam), and `run_end_past` on its quarter line past 0.05, not past 1.5.
+- `a_pole_face_folded_over_itself_in_the_plane_is_not_read`: built to be non-injective. A seven-row quadratic fan: its first line winds 120 degrees forward across its last, a straight line at 70 degrees, while the middle lines are short and rise out of the ball. The test finds the two points within the reach with one projection (bisection) and checks that neither route reads the face, so the corner is Open. Main's band route refused it too: with the run read as one box, its enclosure of `m~ . n` over the wound run holds zero. I did not find a fold that main's enclosures accept. Folding needs the run's `R` to turn, which widens the run's one-box enclosure.
+- `a_pole_face_whose_middle_line_stays_within_the_reach_in_the_plane_is_not_read`: a steep bowl with its middle line pinched to a hundredth. Main's band route read it at reach 0.5 (checked with the new condition switched off on a scratch tree). It is now refused, and read at reach 0.3, which the middle line leaves in the plane. This is the face (b) gives up: it is probably a graph (nothing winds), but nothing proves it.
+
+sampled: none. retries: none (the run search gains a condition; no answer is redone). slow-downs: none. The run's end line is read (one `plane_reading_over`, more where it is halved) before `past_reach`, and a run that fails it skips `past_reach`. Measured with `instructions:u`, base vs head, twice each, identical both times: scx-blend `setback3_has_the_pin_s_volume_and_area` 1499.7M -> 1486.1M (-13.7M), `setback3_split_far_round` 3011.6M -> 2983.6M (-28.0M), `every_crease_of_a_square_to_circle_loft_chamfers_alike` 62883.93M -> 62883.95M (+0.02M). Side-channel counts on scx-check `loft_tip`: up to 4608 end-line readings against 1536 run readings and 768 `past_reach` calls per test. solidcore bugs: none. pin-shape: none (no pin function: scx's own corner reader).
+## thicken-1 as built (12-10, PF2720, area-thicken-1): a closed crease met only by seams ends where a seam crosses it
+No pin function ported: a gap in scx's own `thicken` (`scx_offset::thicken`, research 74 §91). The pin thickens a closed
+sheet through its shell executive (`solidcore_ops::offset::thicken_closed`, `shell_brep_simple` with an offset solid); scx
+thickens it in layers. SolidCraft's closed ring of hexagonal section (six cone and plane faces, a regular hexagon of side
+10 about radius 40 turned a whole turn) thickened `Out(2)` was refused `Unsupported(Sheet(Corner{vertex 0}))`.
+- Cause: every crease of such a sheet is a closed circle (a corner of the section turned) whose one vertex is met only by
+  the seams of the two faces beside it. `Read::corner` placed a vertex where creases end only on a wall plane or a third
+  face's offset plane, and found neither. The refit of the crease's image then had no rule for a closed edge (its two
+  ends one point, read as a collapse).
+- Fix: where no wall or third face ends the crease, and the crease is a closed circle or ellipse, the vertex's offset is
+  where a seam's image (a line on its face's offset) crosses the crease's image: the conic's point on the plane through
+  the line and the conic's centre, the one of the two opposite points on the line (`Read::seam_on_crease`, closed form).
+  It must lie on every face's offset round the vertex, as any corner. A closed conic image is refitted to one whole turn
+  from that point. Nothing else changes: the new branch runs only where `corner` refused before.
+- Truth: Pappus over the section's two offset hexagons (creases met by `Join::Extend`) about its centroid. Inward (the
+  sheet's `Out`) 26676.79469513232, outward 33641.78425379171; scx builds both to 1e-12, and the pin's `thicken_closed`
+  builds the same ring to the same volumes (26676.794695132317, 33641.7842537917). SolidCraft's body builds 12 faces at
+  26676.79469513231.
+- Tests: `thicken_closed_crease::a_hexagonal_ring_sheet_thickens_both_ways_to_a_hollow_solid` (toward the centre, away,
+  and both ways 1 + 1) and `...::a_rectangular_ring_sheet_thickens_both_ways_to_a_hollow_solid` (cylinders and plane
+  annuli), each held to its Pappus volume, one solid region, class Solid and equal bytes on a second run. Changed:
+  `ec3_matrix::thicken_of_a_closed_turned_sheet` expected both cells `REFUSED Sheet`; they now build to TRUTH, and the
+  "normals in" cell now runs `Thicken::In` (it compared the `Out` result with the inward volume, a cell that could
+  never hold once the thicken built). None removed. No pin test: the pin's thicken_closed tests are ported in
+  `thicken_closed` (sphere, cube, torus; no creases).
+- Cost (instructions:u, one pinned core, best of 3, op alone = run minus load-only run): scx 706M inward, 663M outward
+  (test profile, debug assertions on, an upper bound); the pin's `thicken_closed` 14.57G inward, 13.39G outward
+  (release): about 0.05x. Main refused it in 6 ms (SolidCraft's figure).
+- Left: SolidCraft's three weld tests that thicken curved open sheets (`OffsetUnsupported::Sheet`, variant not captured)
+  have no operands; not reproduced here.
+- retries: none. slow-downs: none (refused before). sampled: none. solidcore bugs: none. pin-shape: none.

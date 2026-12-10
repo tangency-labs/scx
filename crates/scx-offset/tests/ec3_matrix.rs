@@ -307,8 +307,8 @@ const EXPECT: &[(&str, &str)] = &[
     ("tangent shell", "TRUTH"),
     ("tangent offset", "TRUTH"),
     ("tangent sweep", "TRUTH"),
-    ("thicken closed sheet (normals out)", "REFUSED Sheet"),
-    ("thicken closed sheet (normals in)", "REFUSED Sheet"),
+    ("thicken closed sheet (normals out)", "TRUTH"),
+    ("thicken closed sheet (normals in)", "TRUTH"),
     ("tolerance 1x shell wall", "REFUSED Thickness"),
     ("tolerance 1x offset", "TRUTH"),
     ("tolerance 2x shell wall", "TRUTH"),
@@ -1095,9 +1095,9 @@ fn thicken_of_a_closed_turned_sheet() {
     )
     .unwrap()
     .body;
-    let out = |t: f64| {
+    let run = |how: scx_offset::Thicken| {
         with_cx(|cx| {
-            scx_offset::thicken(&sheet, scx_offset::Thicken::Out(mm(t)), Join::Extend, cx)
+            scx_offset::thicken(&sheet, how, Join::Extend, cx)
                 .map(|d| d.body)
                 .map_err(|e| format!("{e:?}"))
         })
@@ -1107,9 +1107,11 @@ fn thicken_of_a_closed_turned_sheet() {
     let outward = PI * (4.2f64 * 4.2 - 1.8 * 1.8) * 3.4 - PI * 12.0 * 3.0;
     // normals in: the sheet less its inward offset
     let inward = PI * 12.0 * 3.0 - PI * (3.8f64 * 3.8 - 2.2 * 2.2) * 2.6;
-    let r = out(t);
-    println!("CELL thicken detail: {r:?}");
+    // PF2720: the closed creases (the rectangle's corners turned) end where the walls' seams
+    // cross them, so both sides build; the sheet's natural normals point out.
+    let r = run(scx_offset::Thicken::Out(mm(t)));
     c.cell("thicken closed sheet (normals out)", &r, outward, 1e-9);
+    let r = run(scx_offset::Thicken::In(mm(t)));
     c.cell("thicken closed sheet (normals in)", &r, inward, 1e-9);
     c.done();
 }

@@ -641,6 +641,55 @@ fn leave_fenced(
         }
     }
 
+    // row PF2639: PF2631's swept fence the other way round, a rail on a curved support
+    // reaching a smooth seam onto a plane across along a spline in that plane (SolidCraft's
+    // sliver rim: the lens face 19 tangent to the top plane along edge 37). The plane's form
+    // has a double root along the seam and no sign change, so where nothing crossed, the
+    // spline swept along the plane's normal ([`fence::swept`]) is crossed by the NURBS
+    // system, as for a plane support's spline above; the support meets that fence in the
+    // spline (both hold it, the fence square to the support's tangent plane along it). Read
+    // only across a smooth seam ([`crate::sides`]) and, as the analytic face's double root
+    // below, only where `seams` reads such crossings (a pass without them leaves the rail
+    // on, as before); and only where the chain runs on at this end, the other rail joining
+    // the next link there ([`crate::TraceEnd::Join`]): the rail crossing onto the plane meets
+    // that link's supports (the floor's edge beyond the lens's tip, row PF1029's join at the
+    // crossing). Where the chain ends instead, the cap cuts the round as the pin's does and
+    // the rail is left as before (`run_out`'s round beside a cubic wall, whose rail reaches
+    // the top plane 0.07 mm short of the End where the arc runs on, unasked, into the top
+    // front line). Where the system proves no crossing the rail stays unread, as before
+    let joins = run
+        .ends()
+        .get(usize::from(j == 0))
+        .and_then(|other| other.get(end))
+        .is_some_and(|x| matches!(x, TraceEnd::Join { .. }));
+    if best.is_none() && seams && joins {
+        for (k, c) in candidates.iter().enumerate() {
+            let Across::Analytic(across) = c.across else {
+                continue;
+            };
+            let Some(swept) = fence::swept(across, c) else {
+                continue;
+            };
+            stop.check()?;
+            let scale = lv.station(bracket[0], budget)?.offsets();
+            let scale = scale[0].abs().max(scale[1].abs());
+            match crate::sides(body, c.edge, scale, budget, stop) {
+                Err(TraceError::Smooth { .. }) => {}
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                _ => continue,
+            }
+            match patch::root(&lv, c, &swept, bracket, budget, stop) {
+                Ok(Some(root)) => {
+                    if lv.offer(&mut best, k, c, root, end, budget, stop)? {
+                        fenced.push(k);
+                    }
+                }
+                Ok(None) | Err(TraceError::Undecided { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     // an analytic face across a smooth seam, or a cusp where the faces fold back onto each
     // other tangentially, meets the rail in a double root, no sign change of its form: where
     // nothing else crossed, it is read across the edge's fence (rows BL16u, BL63b), as a NURBS

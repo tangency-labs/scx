@@ -42,7 +42,9 @@
 //! net (the convex side of a crease beside a spline face: the net is not extended); a spline
 //! face's smooth edge or seam off its iso lines; a crease sharp over part of its length only
 //! (the hood corner's, smooth at its ends);
-//! a crease ending at a vertex that is not met by a plane, or a closed crease; [`Join::Round`]; a layer whose topology changes
+//! a crease ending at a vertex that is not met by a plane, or a closed crease met by more than
+//! smooth edges (one met only by its faces' seams, as round a ring of polygonal section, ends
+//! where a seam's image crosses its image, row `PF2720`); [`Join::Round`]; a layer whose topology changes
 //! (a face collapsing, an edge turning back) is refused, not trimmed, except for a sheet
 //! of revolution, which is read in a meridian half-plane instead
 //! (`thick_section`: a bend thickened toward its centre past its radius).
@@ -1292,7 +1294,13 @@ impl Read {
             };
             // On a conic each end is read in the turn nearest the image's interval so far (the
             // edge's own, or the crease's ends moved up, `crease_meet`).
+            // A closed crease (row `PF2720`) runs one whole turn from its vertex.
+            let closed = a == b && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_));
             let (ta, tb) = match curve {
+                _ if closed => {
+                    let ta = nearest_turn(ta, interval.min());
+                    (ta, ta + core::f64::consts::TAU)
+                }
                 Curve::Circle(_) | Curve::Ellipse(_) => (
                     nearest_turn(ta, interval.min()),
                     nearest_turn(tb, interval.max()),
@@ -1300,6 +1308,7 @@ impl Read {
                 _ => (ta, tb),
             };
             let long = match curve {
+                _ if closed => true,
                 Curve::Line(l) => (tb - ta) * l.direction().length() > zone,
                 _ => tb > ta && (pb - pa).length() > zone,
             };
@@ -1374,27 +1383,37 @@ impl Read {
                 .find(|(k, _)| *k != f && *k != g)
                 .and_then(|(k, _)| faces.get(k)),
         };
-        let Some(Surface::Plane(pl)) = target else {
-            return Err(fail());
-        };
-        let n = pl.frame().z().as_vec();
-        let p = match curve {
-            Curve::Line(line) => {
-                let across = line.direction().dot(n);
-                if across.abs() <= SAME * line.direction().length() {
-                    return Err(fail());
+        // A closed crease met only by smooth edges (a seam of each face beside it, as round
+        // a hexagonal ring's crease circles, row `PF2720`): no wall or third face ends it, so
+        // the vertex's offset is where a smooth edge's image (a line on its face's offset)
+        // crosses the crease's image, in closed form.
+        let p = if let Some(target) = target {
+            let Surface::Plane(pl) = target else {
+                return Err(fail());
+            };
+            let n = pl.frame().z().as_vec();
+            match curve {
+                Curve::Line(line) => {
+                    let across = line.direction().dot(n);
+                    if across.abs() <= SAME * line.direction().length() {
+                        return Err(fail());
+                    }
+                    let t = (pl.frame().origin() - line.origin()).dot(n) / across;
+                    line.point(t)
                 }
-                let t = (pl.frame().origin() - line.origin()).dot(n) / across;
-                line.point(t)
+                Curve::Circle(_) | Curve::Ellipse(_) => {
+                    conic_on_plane(curve, pl.frame().origin(), n, vertex.point())
+                        .ok_or_else(fail)?
+                }
+                Curve::Nurbs(_) => {
+                    nurbs_on_plane(curve, pl, vertex.point(), body.resolution(), budget, stop)?
+                        .ok_or_else(fail)?
+                }
+                _ => return Err(fail()),
             }
-            Curve::Circle(_) | Curve::Ellipse(_) => {
-                conic_on_plane(curve, pl.frame().origin(), n, vertex.point()).ok_or_else(fail)?
-            }
-            Curve::Nurbs(_) => {
-                nurbs_on_plane(curve, pl, vertex.point(), body.resolution(), budget, stop)?
-                    .ok_or_else(fail)?
-            }
-            _ => return Err(fail()),
+        } else {
+            self.seam_on_crease(body, v, curve, edges)
+                .ok_or_else(fail)?
         };
         for (k, _) in round {
             let s = faces.get(k).ok_or_else(defect)?;
@@ -1403,6 +1422,71 @@ impl Read {
             }
         }
         Ok(p)
+    }
+
+    /// Where the image of a smooth edge at `v` (a line on its face's offset) crosses the
+    /// image `crease` of the closed crease there, a circle or an ellipse: the conic's point on
+    /// the plane through the line and the conic's centre (a line meeting a conic lies in
+    /// one such plane, which cuts the conic at two points opposite each other), the one on
+    /// the line. `None` where the crease is not closed, no smooth edge's image at `v` is a
+    /// line, or the line passes through the centre along the conic's plane.
+    fn seam_on_crease(
+        &self,
+        body: &Brep,
+        v: VertexId,
+        crease: &Curve,
+        edges: &BTreeMap<EdgeId, EdgeShape>,
+    ) -> Option<Point3> {
+        if !matches!(crease, Curve::Circle(_) | Curve::Ellipse(_)) {
+            return None;
+        }
+        let vertex = body.vertex(v)?;
+        let closed = vertex.edges().any(|e| {
+            matches!(self.kinds.get(&e.id()), Some(Kind::Crease(_))) && e.ends() == [v, v]
+        });
+        if !closed {
+            return None;
+        }
+        let half = core::f64::consts::FRAC_PI_2;
+        let (p0, p1, p2) = (
+            crease.point(0.0),
+            crease.point(half),
+            crease.point(core::f64::consts::PI),
+        );
+        let centre = p0 + (p2 - p0) * 0.5;
+        let across = (p0 - centre).cross(p1 - centre);
+        let line = vertex.edges().find_map(|e| match self.kinds.get(&e.id()) {
+            Some(Kind::Smooth(_)) => match edges.get(&e.id()) {
+                Some(EdgeShape::Curve {
+                    curve: Curve::Line(l),
+                    ..
+                }) => Some(*l),
+                _ => None,
+            },
+            _ => None,
+        })?;
+        let d = line.direction();
+        let to_centre = centre - line.origin();
+        // The plane through the line and the centre; through the line across the conic's
+        // plane where the line passes through the centre.
+        let mut n = d.cross(to_centre);
+        if n.length() <= SAME * d.length() * to_centre.length().max(1.0) {
+            n = d.cross(across);
+        }
+        let size = n.length();
+        if size <= SAME * d.length() * across.length() {
+            return None;
+        }
+        let n = n * (1.0 / size);
+        let foot = |q: Point3| {
+            let w = q - line.origin();
+            (w - d * (w.dot(d) / d.dot(d))).length()
+        };
+        let near = line.origin();
+        let p = conic_on_plane(crease, line.origin(), n, near)?;
+        // The other crossing is the point opposite; take the one on the line.
+        let q = centre + (centre - p);
+        Some(if foot(q) < foot(p) { q } else { p })
     }
 }
 
