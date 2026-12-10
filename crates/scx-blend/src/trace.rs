@@ -6942,6 +6942,18 @@ impl<'a> Tracer<'a> {
                 });
             }
             let t1 = if h >= rem { limit } else { cur.t() + dir * h };
+            // on a piece cut at a knot line, a step whose feet turn back across the line goes
+            // on on the whole supports, where it meets the line as a knot line again; not at
+            // the joint itself, whose first span owes it ([`Blend::turned_back`], row PF2589)
+            if here.entry.is_none_or(|j| j.t != cur.t())
+                && let Some(whole) = here.blend.turned_back(cur.ahead(t1 - cur.t()))
+            {
+                here = Tracer {
+                    blend: whole,
+                    entry: None,
+                    ..here
+                };
+            }
             // a span ends at a break of what its proof reads
             let asked = (t1 - cur.t()).abs();
             let t1 = if here.sampled() {
@@ -7006,7 +7018,8 @@ impl<'a> Tracer<'a> {
                     },
                 ) => {
                     held = [None, None];
-                    here = here.cross_or_shorten(
+                    let vanishes = here.vanishes(dir).is_some();
+                    match here.cross_or_shorten(
                         &mut cur,
                         &mut leg,
                         &mut h_prev,
@@ -7015,7 +7028,18 @@ impl<'a> Tracer<'a> {
                         refused,
                         budget,
                         stop,
-                    )?;
+                    ) {
+                        Ok(next) => here = next,
+                        // toward a vanishing end the supports turn tangent and the station's
+                        // box test widens past every step, until its box meets a knot line
+                        // the feet never reach: no shorter step and no joint gets on, so the
+                        // leg closes there as at any other failure toward that end (PF2589,
+                        // pt-e80367ff40f5f541)
+                        Err(err @ TraceError::Rail { .. }) if vanishes => {
+                            return self.close(&cur, dir, leg, back.as_ref(), err, budget, stop);
+                        }
+                        Err(err) => return Err(err),
+                    }
                     continue;
                 }
                 Err(err) if !here.inside_edge(t1) => {

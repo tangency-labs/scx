@@ -154,7 +154,7 @@ impl Ser {
 
     /// `self + o`, exact where either is an exact zero series (the other as it is, to the
     /// fewer coefficients held): `x + 0 = x`, so no rounding is owed (row SD4).
-    fn plus(self, o: Self) -> Self {
+    pub(super) fn plus(self, o: Self) -> Self {
         let n = self.n.min(o.n);
         if o.is_exact_zero() {
             self.to_order(n)
@@ -162,18 +162,6 @@ impl Ser {
             o.to_order(n)
         } else {
             self + o
-        }
-    }
-
-    /// `self - o`, exact where either is an exact zero series, as [`Ser::plus`].
-    fn minus(self, o: Self) -> Self {
-        let n = self.n.min(o.n);
-        if o.is_exact_zero() {
-            self.to_order(n)
-        } else if self.is_exact_zero() {
-            (-o).to_order(n)
-        } else {
-            self - o
         }
     }
 
@@ -575,53 +563,6 @@ impl<T: Ring> Div for D1<T> {
     }
 }
 
-/// The de Boor triangle's two steps over series duals (`super::deboor`, row SD4), with a
-/// partial that is an exact zero kept exact: through the `v` steps no point depends on `u`,
-/// and a `u` ratio has no `v` partial. Rounded outward, such a zero became a 1e-300-wide
-/// series that every later product carried in full. Every other operation is the ring's.
-impl D1<Ser> {
-    /// De Boor's ratio `(t - lo) / (hi - lo)` and its partials, a zero partial of `t` left
-    /// an exact zero (`0 / w = 0` for a width `w` apart from zero).
-    pub(super) fn ratio(t: Self, lo: f64, hi: f64) -> Self {
-        let (l, h) = (Ser::lift(lo), Ser::lift(hi));
-        let w = h - l;
-        let apart = w.value().lo > 0.0 || w.value().hi < 0.0;
-        // by the one reciprocal, as the dual's quotient takes it
-        let r = Ser::lift(1.0) / w;
-        let over = |x: Ser| {
-            if apart && x.is_exact_zero() {
-                Ser::lift(0.0).to_order(x.n.min(w.n))
-            } else {
-                x * r
-            }
-        };
-        Self {
-            f: (t.f - l) * r,
-            u: over(t.u),
-            v: over(t.v),
-        }
-    }
-
-    /// `b + alpha (c - b)`, de Boor's step, each sum with an exact zero partial exact.
-    pub(super) fn lerp(b: Self, alpha: Self, c: Self) -> Self {
-        let d = Self {
-            f: c.f.minus(b.f),
-            u: c.u.minus(b.u),
-            v: c.v.minus(b.v),
-        };
-        let step = Self {
-            f: alpha.f * d.f,
-            u: (alpha.f * d.u).plus(alpha.u * d.f),
-            v: (alpha.f * d.v).plus(alpha.v * d.f),
-        };
-        Self {
-            f: b.f.plus(step.f),
-            u: b.u.plus(step.u),
-            v: b.v.plus(step.v),
-        }
-    }
-}
-
 impl<T: Ring> Ring for D1<T> {
     fn lift(d: f64) -> Self {
         Self {
@@ -698,38 +639,6 @@ mod tests {
         for (k, &w) in want.iter().enumerate() {
             let c = q.at(k);
             assert!(c.lo <= w && w <= c.hi, "{k}: {c:?}");
-        }
-    }
-
-    /// De Boor's steps over series duals keep an exact zero partial exact and agree with
-    /// the ring's operations on the rest: a `v` ratio has no `u` partial, so neither has a
-    /// step along `v` between points that depend on nothing (row SD4).
-    #[test]
-    fn triangle_steps_keep_exact_zero_partials() {
-        let v = Ser::of(core::array::from_fn(|k| match k {
-            0 => Ivl::new(0.4, 0.45),
-            1 => Ivl::new(0.9, 1.1),
-            2 => Ivl::new(-0.1, 0.05),
-            _ => zero(),
-        }));
-        let t = D1::variable(v, 1);
-        let alpha = D1::ratio(t, 0.25, 1.0);
-        assert!(alpha.u.is_exact_zero(), "{:?}", alpha.u);
-        let plain = (t - D1::lift(0.25)) / (D1::lift(1.0) - D1::lift(0.25));
-        let (b, c) = (D1::lift(3.0), D1::lift(-2.0));
-        let step = D1::lerp(b, alpha, c);
-        let ring = b + plain * (c - b);
-        assert!(step.u.is_exact_zero(), "{:?}", step.u);
-        assert!(!ring.u.is_exact_zero());
-        for k in 0..K {
-            // each coefficient within the ring's, which only adds rounding
-            for (x, y) in [(step.f, ring.f), (step.v, ring.v), (alpha.f, plain.f)] {
-                let (a, w) = (x.at(k), y.at(k));
-                assert!(w.lo <= a.lo && a.hi <= w.hi, "{k}: {a:?} {w:?}");
-            }
-            // the ring's own `u` holds zero, only widened
-            let z = ring.u.at(k);
-            assert!(z.lo <= 0.0 && 0.0 <= z.hi, "{k}: {z:?}");
         }
     }
 
