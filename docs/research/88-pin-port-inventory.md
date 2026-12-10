@@ -72690,6 +72690,45 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
   (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
   pin-shape: none.
 
+### fillet-curv-cost port slice 1 as built (12-06, area-fillet-curv-cost-1-1): SD3, the scan's ball progress in `f64`
+
+- `scx_surface::Blend::progress` (the rolling-ball scan's check 2, `scx_blend::trace::ball_regular::judge`) for a ball
+  of one constant radius now takes `c'` and `c''` as the pin's `judge_ball_at` does (its steps 2 and 3 with the constant
+  ball's law `r' = r'' = 0`): the supports' jets to third order at the feet (`FootJet::at`, the pin's `face_jet_at`:
+  unit normal toward the centre and its first and second partials), `x'` from `O_1 = O_2` differentiated once with
+  `w . c' = 1`, `w = n_1 x n_2 / |n_1 x n_2|`, then `c''` from the twice-differentiated system, both by
+  `scx_algo::krawczyk::solve4`. Before, every judged station solved the station's whole system to third order in
+  interval series (`station::over` + `station_solved`) and read the middles. Other sizes (laws: `progress_at`,
+  `balls_fold`) keep the series route; the feet/arc tail is shared (`least_progress`).
+- Pin -> scx: `ball_regular::face_jet_at -> scx_surface::blend::net::FootJet::at (whole)`; `ball_regular::judge_ball_at
+  -> scx_blend::trace::ball_regular::judge + scx_surface::blend::net::ball_progress (steps 2-3 for a constant ball;
+  the law branch stays on the series)`; `ball_regular::solve4 -> scx_algo::krawczyk::solve4 (duplicate of; its
+  singular test is a pivot under 1e-13 of A's largest entry where the pin's is det over Hadamard's bound <= 1e-12:
+  both answer None only at a degenerate station, which is then not judged)`.
+- Bits: the ratio `f_tt / |c'|^2` does not depend on how the centre's curve is parametrised (`f_t = 0` on the
+  section), so the value is the series reading's up to rounding: the new test reads both routes at 9 stations x 2
+  (feet, arc) on a square edge's round on a turning spine, a bore's rim and a round on a cubic x quadratic NURBS wall,
+  and they agree within 1e-9. A verdict can move only where the progress is within rounding of zero.
+  One count line moved (blessed): `every-fillet-after-fillet-curvature-front-then-side-r3#3` stays `refused truth`
+  (`trace_too_tight`, pin refused too) and its advice "an offset below X fits" goes 1.8107764 -> 1.8108650 (5e-5
+  relative). X is bisected on the station's regular verdict, whose progress near the focal radius (where `c'` grows
+  as the margin shrinks) is now the pin's own `f64` reading instead of the series' middle; neither is proved there.
+- Cost (instructions:u, one pinned core, best of 3, op alone: blend_with of call 3 repeated N times minus 0 times,
+  no check, no volume; pin: recorder run with the call's row removed minus the same run stopped before
+  `blend_ordered`; release, same host):
+
+  | Case (call 3) | pin | scx main 0ecb2caf | branch | branch / pin |
+  |---|---|---|---|---|
+  | `18823-...-s1p75-top5p15-d0p376-bands-apart` | 0.746G | 3.785G | 2.265G | 3.04 |
+  | `18823-...-s1p75-top5p2-d0p3557-bands-apart` | 0.763G | 3.811G | 2.291G | 3.00 |
+
+  Where the rest goes (LBR profile, branch, top5p15): the trace's march and knot proofs (~34% inclusive, half of it
+  `rail_knot`'s series), the Boolean meet in the insert and crease trim (~22%), the crease trim's sheet (~8%).
+- Tests: `blend::net::tests::a_balls_progress_from_the_feet_jets_is_the_series_progress` (new); the closed form
+  `blend_exact::the_progress_round_a_boss_and_in_a_hole_is_bounded_from_above` now runs the new route. None removed.
+- retries: none. slow-downs: none (removes work on every judged constant ball). sampled: none (the reading was and is
+  the pin's unproved `f64` reading, under the scan's existing Owed tags). solidcore bugs: none.
+  pin-shape: none (the pin's own closed-form derivatives in scx types).
 ## union-edge-cost-3 slice 1 as built (12-06, area-union-edge-cost-3-1): SD36, a curve proved clear of an extruded wall in its cross-section
 
 **Case.** Rig `booleans/6848-ellipse-ring-joined-taller-round-its-plate` #2 (SD36). Op alone on the recorded operands (instructions:u, one pinned core, best of 3, the run less the same run stopped before the op), main dbc2d6202e: scx 1.325e9; the pin ba1011fe0d 272.5e6 (88 union-edge-cost-1).
