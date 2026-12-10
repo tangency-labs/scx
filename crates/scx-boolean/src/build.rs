@@ -33,7 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::MergeFaces;
+use scx_brep::op::{MergeFaces, Removed, Warning, WarningKind};
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -100,8 +100,9 @@ pub(crate) struct Built {
     pub(crate) body: Brep,
     pub(crate) changes: Changes,
     pub(crate) cells: Option<BTreeMap<RegionId, Membership>>,
-    /// What the build says besides: each lens it collapsed (PF2204).
-    pub(crate) warnings: Vec<scx_brep::op::Warning>,
+    /// What the build says besides: each lens it collapsed (PF2204), each face of a film it
+    /// left out (PF2783).
+    pub(crate) warnings: Vec<Warning>,
     /// The edges whose accuracy a collapsed lens raised.
     pub(crate) raised: Vec<scx_brep::op::Raise>,
     /// Each face of `body` that is a piece of one operand face alone, with that face: every
@@ -413,6 +414,33 @@ fn selected(
             partners.insert(f, p);
         }
     }
+    // PF2783: each lone piece lying on a face of the other side, and each strip, read before
+    // the selection removes it: where it is a side of a film, its vertices and its area.
+    // A strip's pair of pieces ([`Classes::strips`]) is asked the same way, at `a`'s piece.
+    let strips = cls.strips.iter().filter_map(|&[pa, pb]| {
+        let &(_, g) = cls.owner.get(&pb)?;
+        Some((pa, g))
+    });
+    let mut lone_pieces = Vec::new();
+    for (f, g) in cls.lying.iter().map(|(&f, &g)| (f, g)).chain(strips) {
+        let (Some(&(side, of)), Some(face)) = (cls.owner.get(&f), m.draft.face(f)) else {
+            continue;
+        };
+        let at = face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .filter_map(scx_brep::Use::start)
+            .map(scx_brep::Vertex::point)
+            .collect();
+        let area = face.uv_box().map_or(f64::INFINITY, |b| {
+            crate::removed::area_over(face.surface(), b)
+        });
+        let faces = match side {
+            Side::A => [of, g],
+            Side::B => [g, of],
+        };
+        lone_pieces.push(crate::removed::Lone { faces, at, area });
+    }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
     for (&f, &(side, of)) in order.chain(lone_last) {
@@ -482,6 +510,30 @@ fn selected(
                 m.draft.remove_face(f);
             }
         }
+    }
+    // PF2783: a coincident pair's film that the selection leaves out (a wall between two
+    // voids opened, a gap between two solids closed), where no piece of the pair on either
+    // face is kept: each piece left out is named, and the result records the film's area
+    // and its bound on the volume.
+    let mut warnings: Vec<Warning> = Vec::new();
+    for film in crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)? {
+        let on: Vec<FaceId> = [(Side::A, film.faces[0]), (Side::B, film.faces[1])]
+            .iter()
+            .flat_map(|key| m.pieces.get(key).into_iter().flatten().copied())
+            .filter(|p| matches!(cls.class.get(p), Some(Class::On { .. })))
+            .collect();
+        if on.is_empty() || on.iter().any(|p| kept.contains_key(p)) {
+            continue;
+        }
+        warnings.extend(on.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved { how: film.how },
+        }));
+        m.draft.note_removed(Removed {
+            how: film.how,
+            area: film.area,
+            bound: film.area * ops.a.resolution().zone().mm(),
+        });
     }
     // A solid kept elsewhere is bounded by a kept face that lies within coincidence of no
     // face of the other side: a face of a coincident pair may itself bound only the sliver
@@ -642,8 +694,8 @@ fn selected(
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, budget, stop)?;
     // PF2204: a lens under the coincidence is one edge; a cellular build keeps its walls.
-    let (warnings, raised) = if cellular {
-        (Vec::new(), Vec::new())
+    let raised = if cellular {
+        Vec::new()
     } else {
         let (w, r) = lens::lenses(&mut m, doc, budget, stop)?;
         for x in &w {
@@ -651,8 +703,14 @@ fn selected(
                 kept.remove(&f);
             }
         }
-        (w, r)
+        warnings.extend(w);
+        r
     };
+    // The tool's features left out on its way are the result's too (`a`'s come with its
+    // draft).
+    for &r in ops.b.removed() {
+        m.draft.note_removed(r);
+    }
     if cellular {
         let solid: BTreeMap<FaceId, [bool; 2]> = kept
             .iter()
