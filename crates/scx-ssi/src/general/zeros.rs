@@ -1010,6 +1010,22 @@ fn saddle_in([a, b, c]: [Ivl; 3], grad: [Ivl; 2]) -> bool {
     k.iter().all(|k| k.lo > 0.0 && k.hi < 1.0)
 }
 
+/// The levels the band rule splits a square at most ([`Cell::classify`], row PF2726): a
+/// side 256 times smaller.
+const BAND_LEVELS: u8 = 8;
+
+/// How many times the band rule lets the Hessian's determinant spread past its middle's size.
+const BAND_SPREAD: f64 = 256.0;
+
+/// Whether a Hessian's determinant `a c - b^2` looks negative: its middle below 0, its spread
+/// within [`BAND_SPREAD`] times the middle's size. It proves nothing ([`Square::saddle`]
+/// does); it only chooses where the band rule splits.
+fn looks_indefinite([a, b, c]: [Ivl; 3]) -> bool {
+    let det = a * c - b * b;
+    let mid = det.mid();
+    mid < 0.0 && det.hi - det.lo < BAND_SPREAD * -mid
+}
+
 /// The length of a box's diagonal, an upper bound.
 pub(super) fn diagonal(b: &Extent3d) -> f64 {
     let d = b.size();
@@ -1056,6 +1072,9 @@ pub(super) struct Square {
     /// `g` and `wk` were made over this square's own net, about its middle
     /// ([`Rules::about`]), or split from a square whose were.
     pub(super) local: bool,
+    /// The levels this square lies below the first square split by the band rule
+    /// ([`Class::Band`]), 0 above it: at [`BAND_LEVELS`] the rule splits no further.
+    pub(super) band: u8,
 }
 
 impl Square {
@@ -1179,6 +1198,9 @@ enum Class {
     /// PF2450).
     About(Bounded, Bounded, bool),
     Split,
+    /// Split by the band rule ([`Cell::classify`], row PF2726): a square within the margin
+    /// whose Hessian looks indefinite but is not proved so.
+    Band,
     /// Split, its squares in a loop ([`Critical::Loop`]).
     Loop,
     /// A rim square whose zeros are its rim edge ([`RimSpan`]).
@@ -1590,7 +1612,19 @@ impl<R: Rules> Cell<'_, R> {
             }
             return Ok((Class::Split, bbox));
         }
+        // A square within the margin that is neither a graph nor a proved saddle is refused,
+        // unless its Hessian looks indefinite (row PF2726): the determinant's middle below 0
+        // and its spread within [`BAND_SPREAD`] times that. The bounds narrow as the square
+        // halves (the third derivatives' share halves with the side), so such a square is
+        // split, at most [`BAND_LEVELS`] levels, to let the certified test
+        // ([`Square::saddle`]) prove the saddle at a tangent crossing on a fitted net. Only
+        // that proof makes a node; the rule chooses where to split, and at its cap the square
+        // is refused as before. A tangent run's determinant is 0 to its spread, so it is
+        // refused at once.
         if band {
+            if R::CRITICAL && q.band < BAND_LEVELS && looks_indefinite(q.hessian()) {
+                return Ok((Class::Band, bbox));
+            }
             return Err(self.stall(StallWhy::EdgeOn, q, bbox));
         }
         Ok((Class::Split, bbox))
@@ -3514,6 +3548,7 @@ impl Trace {
                 hess: None,
                 in_loop: false,
                 local: false,
+                band: 0,
             }],
             ..Self::default()
         }
@@ -3599,8 +3634,9 @@ impl Trace {
                 self.graph.push((q, over_s));
                 self.boxes.push(bbox);
             }
-            Class::Split => split_into(cell, &q, bbox, false, &mut self.todo)?,
-            Class::Loop => split_into(cell, &q, bbox, true, &mut self.todo)?,
+            Class::Split => split_into(cell, &q, bbox, false, false, &mut self.todo)?,
+            Class::Band => split_into(cell, &q, bbox, false, true, &mut self.todo)?,
+            Class::Loop => split_into(cell, &q, bbox, true, false, &mut self.todo)?,
             Class::Rim(span) => self.rims.push(((q.i, q.j, q.level), span)),
             Class::Corner(spans) => {
                 self.rims
@@ -3672,7 +3708,7 @@ impl Trace {
                 let mut keep_nodes = Vec::with_capacity(self.nodes.len());
                 for (k, (sq, b)) in self.nodes.drain(..).enumerate() {
                     if failed_nodes.contains(&k) {
-                        split_into(cell, &sq, Some(b), false, &mut self.todo)?;
+                        split_into(cell, &sq, Some(b), false, false, &mut self.todo)?;
                     } else {
                         keep_nodes.push((sq, b));
                     }
@@ -3682,7 +3718,7 @@ impl Trace {
                 let mut keep_boxes = Vec::with_capacity(self.graph.len());
                 for (k, (sq, b)) in self.graph.drain(..).zip(self.boxes.drain(..)).enumerate() {
                     if failed.contains(&k) {
-                        split_into(cell, &sq.0, b, false, &mut self.todo)?;
+                        split_into(cell, &sq.0, b, false, false, &mut self.todo)?;
                     } else {
                         keep.push(sq);
                         keep_boxes.push(b);
@@ -3704,6 +3740,7 @@ fn split_into<R: Rules>(
     q: &Square,
     bbox: Option<Extent3d>,
     looped: bool,
+    band: bool,
     todo: &mut Vec<Square>,
 ) -> Result<(), Halt<R::Error>> {
     // A proved saddle has at most one critical point and no loop: one already within the
@@ -3746,6 +3783,7 @@ fn split_into<R: Rules>(
             hess,
             in_loop: q.in_loop || looped,
             local: q.local,
+            band: q.band + u8::from(band || q.band > 0),
         });
     }
     Ok(())

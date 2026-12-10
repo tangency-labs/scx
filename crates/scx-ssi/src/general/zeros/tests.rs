@@ -806,3 +806,36 @@ fn a_node_group_proves_only_a_non_degenerate_saddle_inside_its_box() {
     };
     assert!(!proves_a_node(&within), "a saddle within its rounding");
 }
+
+/// The band rule (row PF2726) splits only a square whose Hessian looks indefinite: the
+/// determinant's middle below 0 and its spread within `BAND_SPREAD` times that. A near
+/// tangent run, whose determinant is tiny but not negative, or negative only within its
+/// spread, is refused at once as before; a crossing whose determinant is clearly negative is
+/// split, and the saddle is then left to the certified test.
+#[test]
+fn the_band_rule_splits_only_a_hessian_that_looks_indefinite() {
+    let x = Ivl::new;
+    // A tangent run: g_ss ~ curvature, g_tt ~ 0, g_st ~ 0; the determinant is 0 to rounding.
+    assert!(!looks_indefinite([
+        x(0.5, 0.5),
+        x(-1e-12, 1e-12),
+        x(-1e-12, 1e-12)
+    ]));
+    // Tiny and not negative at its middle.
+    assert!(!looks_indefinite([
+        x(0.5, 0.5),
+        x(0.0, 0.0),
+        x(1e-14, 3e-14)
+    ]));
+    // Negative at its middle, but its spread far past that.
+    assert!(!looks_indefinite([
+        x(0.5, 0.5),
+        x(0.0, 0.0),
+        x(-1e-3, 9.9e-4)
+    ]));
+    // A crossing: indefinite, not yet proved over the square (the determinant reaches 0).
+    let crossing = [x(0.5, 0.5), x(-0.1, 0.1), x(-0.3, 0.05)];
+    assert!(looks_indefinite(crossing));
+    let [a, b, c] = crossing;
+    assert!((a * c - b * b).hi >= 0.0);
+}
