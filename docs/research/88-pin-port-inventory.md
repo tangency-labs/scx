@@ -78509,3 +78509,51 @@ by those two surfaces' similarities.
   where the pin fits `curve_on_surfaces`.
 - retries: none. slow-downs: the gate's cost above, on cases that refused before (declared). sampled: none.
   solidcore bugs: none. pin-shape: none.
+
+## PF2678 as built (12-06, area-twist-pcurve-1): pieces of one periodic procedural face join across its seam
+
+- **Case.** SolidCraft's `moving_component_with_planar_sweep_path_recomputes_twisted_cut_pattern`
+  (after the path sketch moves): a hub cylinder r 15, height 40, cut by a circle r 3 centred 2
+  off a straight path up `z`, twisted a half turn, then by its circular pattern of four. The
+  circle reaches across the twist axis, so `scx_make::sweep` builds the procedural twisted
+  wall (`along`), not the screw. The wall is one face round the tube; its surface records the
+  closed conic profile's whole turn as a period in `v`. On main the cut refused: "operand 1:
+  f8: a new loop needs a fitted pcurve".
+- **Cause.** The hub's wall cuts the tube wall into pieces on both sides of its seam. The merge
+  joins pieces of one operand face across the seam, and `spliced` writes the joined loops.
+  The section edges have no exact pcurve on a procedural surface. For one operand face,
+  `spliced` reuses the pcurves imprint wrote and certified, moved by whole periods, only on
+  analytic surfaces and on NURBS surfaces that record a period (PF46, PF717). Procedural
+  surfaces were always refused there (`NeedsFit`).
+- **Rule.** A procedural surface that records a period is treated the same as such a NURBS
+  surface. By definition it takes a place a period away to itself, so the pieces' given
+  pcurves are moved by whole periods. Each one's gap is certified on the joined face as
+  before (`fitted_loops`, `certified`). A procedural face with no period (the screw coil's
+  common part in `screw_boolean`) is still refused. This follows the pin: its twisted sweep
+  (`sweep_controlled`) is a closed skin, and SMLib's Boolean gives the cut as one face.
+- **Result.** It builds. The volume of the single cut is 27740.6835282 (stated error 3.6e-5
+  at 1e-6). The closed form is 27740.6835314 (the lens of the turned disc with the hub,
+  integrated slice by slice). The pin gives 27740.683531487, valid, 5 faces; scx gives 4
+  faces. The pattern's four cuts match the closed form to within the stated error. The full
+  check of the first cut finds nothing. It is class Solid, and its undecided pairs are only
+  `SsiRefused { Procedural }` on the twisted wall, which the tool alone has on main too
+  (PF2671).
+- **Costs** (instructions:u, one pinned core, best of 3, op only; scx built in release, pin
+  probe built in release, one host):
+  - pin: 1643.4M;
+  - main: refuses at 2425.8M;
+  - branch: builds at 2978.3M. That is 1.81x the pin and +22.8% over main's refusal.
+  The added work is the joined face's loop write (about 7% of the op by samples). The rest is
+  the existing imprint route: march certification, and pcurve gap searches on the procedural
+  face. That route already put main's refusal at 1.48x the pin.
+- **Open.**
+  - `scx-mass` gives `Defect(StepControl)` on the joined twisted face at a relative accuracy
+    of 1e-8 or tighter. It integrates at 1e-6 and 1e-7. Row requested.
+  - The full check of the patterned bodies takes 10 to 40 s each on the test profile, all
+    in the checker's procedural pairs. Row requested.
+  - The op is over 1.5x the pin. SD row requested.
+- Tests: `scx-make` `twisted_cut::a_hub_cut_by_a_twisted_circle_off_its_path_and_its_pattern_is_the_closed_form`
+  (new; the full check on the first cut only, for time). No pin tests: the row comes from a
+  SolidCraft test. No tests removed.
+- sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
+  solidcore bugs: none. pin-shape: none.
