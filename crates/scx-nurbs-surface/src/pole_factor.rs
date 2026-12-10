@@ -258,15 +258,17 @@ impl NurbsSurface<3> {
         self.poles_by(Fan::Leaning)
     }
 
-    /// Every collapsed side's factor in the frame of the axis `n` (unit): as
-    /// [`NurbsSurface::leaning_pole_factors`], with `n` given rather than the widest pair's
-    /// normal, the leaving directions' part along it carried in the residual alike (row
-    /// `PF2624`: two faces collapsed to one point, read over one plane). A side whose surface's
-    /// normal there points against `n` is factored about `-n`, as any factor is turned to its
-    /// surface's normal's side.
+    /// Every collapsed side's factor in the given frame `[e1, e2, n]` (orthonormal,
+    /// right-handed: another factor's [`PoleFactor::frame`]), as
+    /// [`NurbsSurface::leaning_pole_factors`] with the frame given rather than built from the
+    /// widest pair's normal, the leaving directions' part along `n` carried in the residual
+    /// alike (row `PF2624`: two faces collapsed to one point, read over one plane). A side
+    /// whose surface's normal there points against `n` is turned as any factor is, to
+    /// `[e1, -e2, -n]`. The whole frame is taken, not `n` alone, so a frame that was itself
+    /// turned is matched bit for bit.
     #[must_use]
-    pub fn pole_factors_about(&self, n: [f64; 3]) -> Vec<PoleFactor> {
-        self.poles_by(Fan::About(n))
+    pub fn pole_factors_about(&self, frame: [[f64; 3]; 3]) -> Vec<PoleFactor> {
+        self.poles_by(Fan::About(frame))
     }
 
     fn poles_by(&self, fan: Fan) -> Vec<PoleFactor> {
@@ -289,9 +291,9 @@ enum Fan {
     Plane,
     /// Any fan, its part off the plane carried in the residual (row `PF2515`).
     Leaning,
-    /// Any fan, about the given unit axis, its part along that axis carried in the residual
+    /// Any fan, in the given frame `[e1, e2, n]`, its part along `n` carried in the residual
     /// as [`Fan::Leaning`]'s (row `PF2624`).
-    About([f64; 3]),
+    About([[f64; 3]; 3]),
 }
 
 impl PoleFactor {
@@ -458,7 +460,7 @@ impl PoleFactor {
             return None;
         }
         let n = match fan {
-            Fan::About(n) => n,
+            Fan::About([_, _, n]) => n,
             Fan::Plane | Fan::Leaning => widest.0.map(|x| x / widest.1),
         };
         let largest = leaving.iter().map(|&v| length(v)).fold(0.0_f64, f64::max);
@@ -470,18 +472,23 @@ impl PoleFactor {
         if fan == Fan::Plane && off > gamma(64) * largest + f64::MIN_POSITIVE {
             return None;
         }
-        // A frame on the plane: `e1` square to `n` and to the axis `n` leans least along.
-        let [ax, ay, az] = n.map(f64::abs);
-        let axis = if ax <= ay && ax <= az {
-            [1.0, 0.0, 0.0]
-        } else if ay <= az {
-            [0.0, 1.0, 0.0]
+        // A frame on the plane: `e1` square to `n` and to the axis `n` leans least along (the
+        // given frame's for `Fan::About`).
+        let [e1, e2] = if let Fan::About([e1, e2, _]) = fan {
+            [e1, e2]
         } else {
-            [0.0, 0.0, 1.0]
+            let [ax, ay, az] = n.map(f64::abs);
+            let axis = if ax <= ay && ax <= az {
+                [1.0, 0.0, 0.0]
+            } else if ay <= az {
+                [0.0, 1.0, 0.0]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            let e1 = cross(n, axis);
+            let e1 = e1.map(|x| x / length(e1));
+            [e1, cross(n, e1)]
         };
-        let e1 = cross(n, axis);
-        let e1 = e1.map(|x| x / length(e1));
-        let e2 = cross(n, e1);
         // `P_x`, `P_y` and `Z` along each row, each written in degree `q` with the weights.
         let along = |f: &Bernstein2| f.elevate(0, q).ok();
         let mut cells: Vec<Option<[f64; 3]>> = vec![None; rows * cols];

@@ -87,10 +87,11 @@
 //! lift (the linear part `lean r` added to the apexes' offset), and its gradient for the
 //! apart cone. Any cell not read, the `λ` bound past the band, or the fan turning a whole turn
 //! leaves the corner open. In the tangent case both faces are expanded about the pole `A`
-//! ([`pole_tangent`], review condition 7): the pole face's second derivative along a ray
-//! from `A` is `2 c_b` exactly, `c_b` its quotient's hull over the bin's cells; the regular
-//! face is read at its foot `T` and moved to `A` by its gradient and Hessian bound times
-//! `|T - A|`, `lean` added to the slope. Both faces collapsed: see below. [`widest`] does not read it (its sizing
+//! ([`pole_tangent`], review condition 7): at each point of the pole face at `ρ` from `A` in
+//! a bin, its height is within `c_b ρ² ± lean ρ` of zero, `c_b` its quotient's hull over the
+//! bin's cells (a pointwise bound: `c` moves with `λ` as well as the direction, so it is
+//! never differentiated along a ray); the regular face is read at its foot `T` and moved to
+//! `A` by its gradient and Hessian bound times `|T - A|`, `lean` added to the slope. Both faces collapsed: see below. [`widest`] does not read it (its sizing
 //! stays on the faces' own charts, and a vanishing face's as it is). A pole that is one point
 //! in the Cartesian net but whose stored homogeneous points round (setback3's) is read as the
 //! surface `(P, w)`; the face as evaluated lies within [`PoleFactor::face_gap`] of it, added
@@ -98,17 +99,24 @@
 //!
 //! **Two faces collapsed to the vertex** (row `PF2624`: a loft to a point with a tangent
 //! tip, four rational walls each collapsed to the apex, where every wall's tangent plane is
-//! the same). Both faces have a pole at `V`. The second is factored again about the first's
-//! axis `n` ([`scx_nurbs_surface::NurbsSurface::pole_factors_about`]): the same frame, bit
-//! for bit (it is derived from `n` alone), its leaving directions' part along `n` carried in
-//! its residual and so in its readings' `lean`, as a leaning fan's is. Where the frames are
-//! not equal bit for bit (the second's normal turned against `n`) or the two poles are not
-//! one point, the corner is open, as before. Both faces are then read as a pole face is,
-//! over the one plane: orientation, slopes, sectors and, at a tangent contact, the
-//! expansion about `A`, where each face's height is within `c_f ρ² + lean_f ρ` of zero
-//! (`c_f` per bin, exact in the quadratic), so `D`'s second derivative along a ray in a bin
-//! is within `2 (c_a - c_b)` with `D_0` the faces' gaps and `|grad D|` their leans
-//! ([`pole_pair`]). Opposite walls lie in sectors that share no bin, and adjacent walls
+//! the same). Both faces have a pole at `V`. The second is factored again in the first's
+//! frame ([`scx_nurbs_surface::NurbsSurface::pole_factors_about`], given the whole frame, so
+//! a first frame that was turned to its surface's normal is matched too), its leaving
+//! directions' part along `n` carried in its residual and so in its readings' `lean`, as a
+//! leaning fan's is. Where the frames are not equal bit for bit (the second's normal turned
+//! against `n`) or the two poles are not one point, the corner is open, as before. Both
+//! faces are then read as a pole face is, over the one plane: orientation, slopes, sectors
+//! and the expansion about `A`, where at each point of the surface read `M_f` at `ρ` in a
+//! bin the height is within `c_f ρ² ± lean_f ρ` of zero (`c_f` the bin's enclosure), a
+//! pointwise bound, not a second derivative. The face as evaluated `X_f` lies within
+//! [`PoleFactor::face_gap`] `γ_f` of `M_f` (at least the stored points' rounding, about
+//! 1e-15 on the loft's walls), so the bound is moved to `X_f`'s own `ρ` and direction: `ρ`
+//! moves by at most `γ_f`, adding `|c_f| (2 ρ γ_f + γ_f²)` and `lean_f γ_f + γ_f`, and the
+//! direction by at most `asin(γ_f / (ρ - γ_f))`, which past the inner disc is less than a
+//! bin, so `c_f` is taken over the bin and its two neighbours ([`pole_pair`]; review of
+//! 12-10, the gap's radial term and bin straddle). `D` is not differentiable at the tip, so the apart cone's argument (the
+//! mean value theorem along a gradient) is not made there: with both faces read by their
+//! factors, the expansion is always used. Opposite walls lie in sectors that share no bin, and adjacent walls
 //! along a shared edge are decided by that edge's band ("A shared edge decides its own
 //! band", below), so the asks no longer reach the tip, where the intersector's edge solves
 //! found the faces' common point along a whole collapsed side and swept it box by box.
@@ -1239,7 +1247,12 @@ pub(super) fn local(
     let mut cone_dirs = Dirs::none();
     // The height difference's gradient over the disc.
     let (dx, dy) = (grads[0].0 - grads[1].0, grads[0].1 - grads[1].1);
-    let tangent = if let Some((g0, gl)) = cone(dx, dy) {
+    // With both faces read by their factors `D` is not differentiable at the tip, so the
+    // apart argument is not made: the pair is always expanded (module doc, "Two faces
+    // collapsed to the vertex").
+    let both_poles = matches!(pole_reads, [Some(_), Some(_)]);
+    let apart = if both_poles { None } else { cone(dx, dy) };
+    let tangent = if let Some((g0, gl)) = apart {
         // Apart: D is monotone along every gradient of the box, so its zeros in the disc
         // are one curve; two of them differ by a direction square to a gradient of the box
         // (mean value theorem), both ways.
@@ -1261,11 +1274,11 @@ pub(super) fn local(
         if let [Some(ra), Some(rb)] = &pole_reads {
             // Both faces read by their factors about the one pole (module doc, "Two faces
             // collapsed to the vertex").
-            let Some(t) = pole_pair([ra, rb], poles.iter().flatten().next(), v) else {
+            let Some((t, straddle)) = pole_pair([ra, rb], poles.iter().flatten().next(), v) else {
                 return Local::Tangent { vertex, at: v, r };
             };
             e = e.max(t.off);
-            let Some(inner) = inner_for(e) else {
+            let Some(inner) = inner_for(e).filter(|&x| x > straddle) else {
                 return Local::Tangent { vertex, at: v, r };
             };
             let need = 2.0 * (t.d0 + t.g * inner) / (inner * inner);
@@ -1559,14 +1572,18 @@ fn pole_at_foot(s: &Surface, foot: Point2) -> Option<PoleFactor> {
     pole_at_foot_about(s, foot, None)
 }
 
-/// [`pole_at_foot`], the factor read in the frame of the unit axis `about` where it is given
+/// [`pole_at_foot`], the factor read in the frame `about` where it is given
 /// ([`scx_nurbs_surface::NurbsSurface::pole_factors_about`], row `PF2624`).
-fn pole_at_foot_about(s: &Surface, foot: Point2, about: Option<[f64; 3]>) -> Option<PoleFactor> {
+fn pole_at_foot_about(
+    s: &Surface,
+    foot: Point2,
+    about: Option<[[f64; 3]; 3]>,
+) -> Option<PoleFactor> {
     let Surface::Nurbs(net) = s else {
         return None;
     };
     let factors = match about {
-        Some(n) => net.pole_factors_about(n),
+        Some(frame) => net.pole_factors_about(frame),
         None => net.leaning_pole_factors(),
     };
     let mut on = factors.into_iter().filter(|p| {
@@ -1585,8 +1602,7 @@ fn pole_at_foot_about(s: &Surface, foot: Point2, about: Option<[f64; 3]>) -> Opt
 /// unless its frame is `first`'s bit for bit (its surface's normal there on `n`'s side) and its
 /// pole is `first`'s point bit for bit.
 fn second_pole(s: &Surface, foot: Point2, first: &PoleFactor) -> Option<PoleFactor> {
-    let [_, _, n] = first.frame();
-    let second = pole_at_foot_about(s, foot, Some(n))?;
+    let second = pole_at_foot_about(s, foot, Some(first.frame()))?;
     (second.frame() == first.frame() && second.apex() == first.apex()).then_some(second)
 }
 
@@ -1919,48 +1935,97 @@ struct PoleTangent {
     d0: f64,
     /// A bound on `|grad D(A')|`, the pole face's linear part `lean` included.
     g: f64,
-    /// Per direction bin from `A`, `D`'s second derivative along the bin's directions
-    /// enclosed (`t^T H t - 2 c_b`, signed as `D = h_a - h_b`); `None` where the pole face has
-    /// no point in the bin's directions within the reach.
+    /// Per direction bin from `A`, a pointwise enclosure of `D`'s quadratic coefficient
+    /// times two: at each point at `ρ` from `A` in the bin, `D` is within `q ρ² / 2 ± (g ρ +
+    /// D_0)` (`t^T H t - 2 c_b`, signed as `D = h_a - h_b`; `2 (c_a - c_b)` for
+    /// [`pole_pair`], over neighbouring bins where a face has a gap). Not a second derivative along a ray: `c` moves with `λ` too. `None`
+    /// where a pole face has no point in the bin's directions within the reach.
     q: Vec<Option<Ivl>>,
 }
 
 /// Two faces both read by their factors about one pole `A` in one frame (module doc, "Two
-/// faces collapsed to the vertex", row `PF2624`). Each face's height over the plane is
-/// within `c_f(θ) ρ² ± lean_f ρ` of zero about `A` (`c_f` enclosed per bin of directions from
-/// `A`, [`PoleRead::bins`]), the face as evaluated within `gap_f` of the surface read, so
-/// `D = h_a - h_b` is within `(c_a - c_b) ρ² ± (lean_a + lean_b) ρ ± (gap_a + gap_b)`: the
-/// [`PoleTangent`] with `D_0` the gaps, `|grad D|` the leans and `q = 2 (c_a - c_b)` per bin,
-/// `None` in a bin where either face has no point. No expansion is moved: both are about `A`
-/// already. `None` where a term is not finite.
+/// faces collapsed to the vertex", row `PF2624`). At each point of the surface read `M_f` at
+/// `ρ` from `A` in a bin, its height over the plane is within `c_f ρ² ± lean_f ρ` of zero
+/// (`c_f` that bin's [`PoleRead::bins`]). The face as evaluated `X_f` is within `γ_f`
+/// ([`PoleRead::gap`]) of it: with `ρ'` the point of `X_f`'s own distance,
+/// `|ρ² - ρ'²| <= 2 ρ' γ_f + γ_f²`, so its height is within `c_f ρ'² ± ((lean_f + 2 k_f γ_f)
+/// ρ' + γ_f (1 + lean_f) + k_f γ_f²)` (`k_f = max |c_f|`), `c_f` from the bin of `M_f`'s
+/// direction, within `asin(γ_f / (ρ' - γ_f))` of `X_f`'s. `D = h_a - h_b` at a point of both
+/// faces is then the [`PoleTangent`] with `D_0` and `|grad D|` the sums of those terms and
+/// `q = 2 (c_a - c_b)` per bin, each `c_f` over the bin and its two neighbours where `γ_f >
+/// 0` (`None` only where none of them has a point of the face). The second value is the
+/// least `ρ'` past which the direction moves by less than a bin, so the neighbours hold it:
+/// [`local`] uses `q` only past an inner disc wider than it. No expansion is moved: both are
+/// about `A` already. `None` where a term is not finite. Every term is a sum and product of
+/// non-negative `f64`s (`kmax`, `lean` and `γ` are themselves upper bounds), rounded up by
+/// `1024` ulps, far more than their few roundings.
 ///
 /// The bound is pointwise, per bin, at each point of the faces: `c_f` is never differentiated
 /// along a ray nor taken as a function of `θ` alone (on the band it moves with `λ` too), so
 /// `q` here is not a second derivative. [`local`] uses it only as `|D| >= |q| ρ² / 2 - g ρ -
 /// D_0` at each `ρ`, which keeps a zero out of a bin past `inner` once it does at `inner`.
-fn pole_pair(reads: [&PoleRead; 2], p: Option<&PoleFactor>, v: Point3) -> Option<PoleTangent> {
-    let [ra, rb] = reads;
+fn pole_pair(
+    reads: [&PoleRead; 2],
+    p: Option<&PoleFactor>,
+    v: Point3,
+) -> Option<(PoleTangent, f64)> {
     let [ax, ay, az] = p?.apex();
     let apex = Point3::new(ax, ay, az);
     let scale = v.x.abs().max(v.y.abs()).max(v.z.abs()).max(1.0);
     let eps = 1024.0 * f64::EPSILON;
-    let d0 = (ra.gap + rb.gap) * (1.0 + eps) + eps * scale;
-    let g = (ra.lean + rb.lean) * (1.0 + eps) + 4.0 * f64::EPSILON;
-    let off = (apex - v).length() * (1.0 + eps) + ra.gap.max(rb.gap);
-    let two = Ivl::from(2.0);
-    let q = ra
-        .bins
+    let d0 = reads
         .iter()
-        .zip(&rb.bins)
-        .map(|(ca, cb)| Some(two * ((*ca)? - (*cb)?)))
+        .map(|r| r.gap * (1.0 + r.lean) + r.kmax * r.gap * r.gap)
+        .sum::<f64>()
+        * (1.0 + eps)
+        + eps * scale;
+    let g = reads
+        .iter()
+        .map(|r| r.lean + 2.0 * r.kmax * r.gap)
+        .sum::<f64>()
+        * (1.0 + eps)
+        + 4.0 * f64::EPSILON;
+    let [ra, rb] = reads;
+    let off = (apex - v).length() * (1.0 + eps) + ra.gap.max(rb.gap);
+    // A face's `c` at `X_f`'s bin: its own, or with a gap the hull over its neighbours too.
+    let widened = |r: &PoleRead| -> Vec<Option<Ivl>> {
+        if r.gap == 0.0 {
+            return r.bins.clone();
+        }
+        (0..BINS)
+            .map(|i| {
+                [(i + BINS - 1) % BINS, i, (i + 1) % BINS]
+                    .into_iter()
+                    .filter_map(|j| r.bins.get(j).copied().flatten())
+                    .reduce(Ivl::hull)
+            })
+            .collect()
+    };
+    let two = Ivl::from(2.0);
+    let q = widened(ra)
+        .into_iter()
+        .zip(widened(rb))
+        .map(|(ca, cb)| Some(two * (ca? - cb?)))
         .collect();
-    (d0.is_finite() && g.is_finite() && off.is_finite()).then_some(PoleTangent { off, d0, g, q })
+    // `asin(γ / (ρ' - γ)) < bin` exactly when `ρ' > γ / sin(bin) + γ`: past that the direction
+    // moves by less than a bin (0 without a gap), rounded up
+    #[allow(clippy::cast_precision_loss)]
+    let step = core::f64::consts::TAU / BINS as f64;
+    let gap = ra.gap.max(rb.gap);
+    let straddle = if gap == 0.0 {
+        0.0
+    } else {
+        // `fmath::sin` within an ulp or two; the bin's sine rounded down by `eps` first
+        (gap / (fmath::sin(step) * (1.0 - eps)) + gap) * (1.0 + eps)
+    };
+    (d0.is_finite() && g.is_finite() && off.is_finite() && straddle.is_finite())
+        .then_some((PoleTangent { off, d0, g, q }, straddle))
 }
 
 /// Both faces about the pole `A` (review condition 7). The pole face's height is
 /// `c(θ) ρ² + lean ρ` about `A` (`ρ` the distance from `A` in the plane, `c` enclosed per
-/// bin of directions from `A`: [`PoleRead::bins`]), exact in the quadratic, so its
-/// second derivative along a ray from `A` is `2 c_b`. The regular face is read at its foot
+/// bin of directions from `A`: [`PoleRead::bins`]), a pointwise bound at each point of the
+/// bin, not a second derivative along a ray (`c` moves with `λ` too). The regular face is read at its foot
 /// `T` (gradient `g_T` from its normal, Hessian `H` enclosed over its chart box reaching
 /// past the ball and `|T - A|`) and moved to `A`: with `δ = |T - A|`,
 /// `|h_r(A') - h_r(T') - g_T . (A' - T')| <= |H| δ² / 2` and `|grad h_r(A') - g_T| <= |H| δ`,
@@ -4170,19 +4235,20 @@ mod tests {
     /// A wall of the tangent-tip loft (row `PF2624`): degree 1 along `u` between the sides
     /// from `a` and `b` (corners of the square at z = 0) and degree 2 in `v`, a quarter
     /// ellipse from the corner up to `(corner, 30)` and in to the apex `(0, 0, 30)`, weights
-    /// `1, sqrt(1/2), 1`; the side `v = 1` collapsed to the apex. `lift` moves the apex row.
-    fn wall(a: [f64; 2], b: [f64; 2], lift: f64) -> Surface {
+    /// `1, sqrt(1/2), 1`; the side `v = 1` collapsed to the apex. `lift` moves the apex row's
+    /// two points, from `a`'s and from `b`'s, up.
+    fn wall(a: [f64; 2], b: [f64; 2], lift: [f64; 2]) -> Surface {
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::{Net, NurbsSurface};
         let c = core::f64::consts::FRAC_1_SQRT_2;
-        let row = |p: [f64; 2]| {
+        let row = |p: [f64; 2], lift: f64| {
             [
                 [p[0], p[1], 0.0],
                 [p[0], p[1], 30.0],
                 [0.0, 0.0, 30.0 + lift],
             ]
         };
-        let pts = row(a).into_iter().chain(row(b)).collect();
+        let pts = row(a, lift[0]).into_iter().chain(row(b, lift[1])).collect();
         let s = (|| {
             NurbsSurface::new(
                 KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?,
@@ -4226,7 +4292,7 @@ mod tests {
     /// The four walls of the tangent-tip loft, counter-clockwise from the side at y = -10.
     fn walls() -> [Surface; 4] {
         let k = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
-        [0, 1, 2, 3].map(|i| wall(k[i], k[(i + 1) % 4], 0.0))
+        [0, 1, 2, 3].map(|i| wall(k[i], k[(i + 1) % 4], [0.0; 2]))
     }
 
     /// The bin of the direction `(x, y)` in the plane.
@@ -4265,7 +4331,7 @@ mod tests {
             let Some(rb) = pole_read(&w[other], &pb, None, reach) else {
                 panic!("wall {other} is read")
             };
-            let Some(t) = pole_pair([&ra, &rb], Some(&pa), apex) else {
+            let Some((t, _)) = pole_pair([&ra, &rb], Some(&pa), apex) else {
                 panic!("the pair is expanded")
             };
             assert!(
@@ -4341,7 +4407,7 @@ mod tests {
         ) else {
             panic!("wall 1 across either axis is read")
         };
-        let (Some(tv), Some(tu)) = (
+        let (Some((tv, _)), Some((tu, _))) = (
             pole_pair([&ra, &rv], Some(&pa), apex),
             pole_pair([&ra, &ru], Some(&pa), apex),
         ) else {
@@ -4368,13 +4434,13 @@ mod tests {
             panic!("the first wall's pole")
         };
         assert!(second_pole(&w[1], foot, &pa).is_some());
-        let lifted = wall([10.0, -10.0], [10.0, 10.0], 1e-9);
+        let lifted = wall([10.0, -10.0], [10.0, 10.0], [1e-9; 2]);
         assert!(
             pole_at_foot(&lifted, foot).is_some(),
             "the lifted wall has a pole"
         );
         assert!(second_pole(&lifted, foot, &pa).is_none());
-        let turned = wall([10.0, 10.0], [10.0, -10.0], 0.0);
+        let turned = wall([10.0, 10.0], [10.0, -10.0], [0.0; 2]);
         assert!(
             pole_at_foot(&turned, foot).is_some(),
             "the turned wall has a pole"
@@ -4388,5 +4454,111 @@ mod tests {
             "the wall across u has a pole"
         );
         assert!(second_pole(&turned_u, foot_u, &pa).is_none());
+    }
+
+    /// Row `PF2624`, review fix 1 (ruled 12-10: the gap carried, not refused): a face's gap
+    /// widens the pair's `D_0` and `|grad D|` by its radial terms, takes each bin's `c` over
+    /// its neighbours (the bin straddle), and sets the least inner disc past which that holds;
+    /// a gap too big for a bin leaves the corner open. A wall whose apex row's second point is
+    /// 1e-13 above the first (within the pole's tolerance, so a pole at the first wall's apex
+    /// in its frame) has a gap of about 1e-13, the loft's own walls one of about 1e-15 (their
+    /// stored points' rounding).
+    #[test]
+    fn a_pole_pair_s_gap_widens_its_expansion_and_its_least_inner_disc() {
+        let w = walls();
+        let foot = Point2::new(0.5, 1.0);
+        let Some(pa) = pole_at_foot(&w[0], foot) else {
+            panic!("the first wall's pole")
+        };
+        let Some(pb) = second_pole(&w[1], foot, &pa) else {
+            panic!("the second wall's pole")
+        };
+        let nudged = wall([10.0, -10.0], [10.0, 10.0], [0.0, 1e-13]);
+        let Some(pn) = second_pole(&nudged, foot, &pa) else {
+            panic!("the nudged wall has a pole in the first's frame")
+        };
+        let (Some(ga), Some(gn)) = (pa.face_gap(), pn.face_gap()) else {
+            panic!("the gaps")
+        };
+        assert!(ga > 0.0 && ga < 1e-14 && gn > 1e-14, "{ga:e} {gn:e}");
+        let reach = 0.5;
+        let (Some(ra), Some(rb), Some(rn)) = (
+            pole_read(&w[0], &pa, None, reach),
+            pole_read(&w[1], &pb, None, reach),
+            pole_read(&nudged, &pn, None, reach),
+        ) else {
+            panic!("the walls are read")
+        };
+        let apex = Point3::new(0.0, 0.0, 30.0);
+        let (Some((t, st)), Some((tn, sn))) = (
+            pole_pair([&ra, &rb], Some(&pa), apex),
+            pole_pair([&ra, &rn], Some(&pa), apex),
+        ) else {
+            panic!("both pairs are expanded")
+        };
+        // the radial terms: D_0 >= the gaps, |grad D| >= the leans plus 2 k gap
+        assert!(
+            tn.d0 >= ra.gap + rn.gap && tn.d0 > t.d0,
+            "{} {}",
+            tn.d0,
+            t.d0
+        );
+        let radial = ra.lean + rn.lean + 2.0 * (ra.kmax * ra.gap + rn.kmax * rn.gap);
+        assert!(tn.g >= radial && tn.g > t.g, "{} {}", tn.g, t.g);
+        // the straddle: each bin's q holds its neighbours' unwidened ones, and the least
+        // inner disc is past gap / sin(bin)
+        #[allow(clippy::cast_precision_loss)]
+        let step = core::f64::consts::TAU / BINS as f64;
+        assert!(st >= ra.gap / fmath::sin(step) && sn >= rn.gap / fmath::sin(step));
+        assert!(sn > st, "{sn:e} {st:e}");
+        let two = Ivl::from(2.0);
+        for (i, q) in tn.q.iter().enumerate() {
+            let Some(q) = *q else { continue };
+            for j in [(i + BINS - 1) % BINS, i, (i + 1) % BINS] {
+                if let (Some(ca), Some(cn)) = (ra.bins[j], rn.bins[j]) {
+                    let own = two * (ca - cn);
+                    assert!(q.lo <= own.lo && own.hi <= q.hi, "bin {i} from {j}");
+                }
+            }
+        }
+        // A gap too big for a bin: past no inner disc the reach allows.
+        let mut wide = rn.clone();
+        wide.gap = 0.2;
+        let Some((_, sw)) = pole_pair([&ra, &wide], Some(&pa), apex) else {
+            panic!("the wide pair is expanded")
+        };
+        assert!(sw > reach, "{sw}");
+    }
+
+    /// Row `PF2624`, review fix 4: a first face whose own factor was turned to its surface's
+    /// normal (frame `[e1, -e2, -n]`, `e1` built from the unturned `n`) is matched too, the
+    /// second factored in that whole frame. The wall at x = 10 with its pole across `u` has
+    /// its widest pair's normal against its surface's, so its own factor is turned; built
+    /// from its `n` alone, `e1` would be the other way and no wall would match it.
+    #[test]
+    fn a_turned_first_frame_is_matched_whole() {
+        let w = walls();
+        let foot = Point2::new(0.5, 1.0);
+        let Some(pa) = pole_at_foot(&w[0], foot) else {
+            panic!("the first wall's pole")
+        };
+        let side_u = transposed([10.0, 10.0], [10.0, -10.0]);
+        let foot_u = Point2::new(1.0, 0.5);
+        let Some(pu) = pole_at_foot(&side_u, foot_u) else {
+            panic!("the wall across u has a pole")
+        };
+        let ([e1u, _, nu], [e1a, _, na]) = (pu.frame(), pa.frame());
+        let dot = nu.iter().zip(na).map(|(x, y)| x * y).sum::<f64>();
+        assert!(dot > 0.999, "one normal side: {nu:?} {na:?}");
+        assert!(e1u != e1a, "the first factor is turned: {e1u:?} {e1a:?}");
+        for other in [0, 2] {
+            let Some(pb) = second_pole(&w[other], foot, &pu) else {
+                panic!("wall {other} is factored in the turned frame")
+            };
+            assert!(pb.frame() == pu.frame() && pb.apex() == pu.apex());
+        }
+        // the turned wall against the first stays open
+        let turned = wall([10.0, 10.0], [10.0, -10.0], [0.0; 2]);
+        assert!(second_pole(&turned, foot, &pu).is_none());
     }
 }
