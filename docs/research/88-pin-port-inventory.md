@@ -78821,6 +78821,68 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
 
+## PF2694 as built (12-06, area-arc-split-2-1): an arc swept in its own plane is plane strips
+
+- **What was refused.** SolidCraft's `split_face_by_a_3d_arc_halves_a_curved_sheet` sweeps
+  the sheet's own section at z = 15 (an arc through (0, 0), (20, 8), (40, 0), radius 29)
+  along the sheet's mean normal there, which lies in the arc's plane. `curve_sweep::sweep`
+  sent the arc to `extruded`, and `Extrusion::new` refused it as `ProceduralError::Flat`,
+  read as `SweepRefusal::AlongSweep(0)`. Reproduced on main with
+  `split_strip::a_curved_sheet_split_by_its_own_section_arc_is_halved`. The pin
+  (`geom::curve_sweep::extruded_rows`) refuses only when all control points lie on a line
+  along the sweep, so it writes a flat rational patch here.
+- **Fix.** For a circle or ellipse piece whose plane holds the sweep, `sweep` now calls
+  `flat_strips` instead of `extruded`. The test is `Extrusion::conic_runs_flat` (new, in
+  scx-surface), the same predicate `Extrusion::checked` refuses with, so the route is chosen
+  up front and is exactly the old refusal's set. `flat_strips` parts the span at the folds
+  (the angles where the tangent runs along the sweep: `g(t) = (a.w) cos t + (b.w) sin t`
+  across the sweep turns at `atan2(b.w, a.w) + k pi`) and writes each part as its chord's
+  `line_strip`.
+- **Why it is exact.** Between two folds `g` is monotone, so the part's points sweep the
+  band of the plane from `g(start)` to `g(end)`: the chord's strip as a point set. The
+  part's travel crosses the sweep the chord's way, so its left (`dir x C'`) is the chord's
+  front. Parts on the two sides of a fold cover the fold's side of the band twice with
+  opposite fronts, as the swept sheet is folded there (the pin's patch is folded the same
+  way). Each strip is a separate tool, and `split_faces` makes one edge where two tools cut
+  the same stretch (PF2456).
+- **Thin parts.** A part ending within a hair of a fold has a band thinner than its ends'
+  rounding, so the chord read from rounded points has no reliable direction. A part whose
+  run across (read from `g` in closed form, `2 r sin(mid - fold) sin(half)`) is within
+  `1e-9 (1 + chord)` (the pin's no-area band in `extruded_rows`) is left out. Its band lies
+  inside the neighbour's past the same fold, because `g` runs monotone away from a fold. A
+  piece whose every part is thin is refused `AlongSweep`, as before.
+- **Truth.** The sheet is symmetric about z = 15, so each half has area / 2:
+  29 x 2 atan(20/21) x 30 / 2 = 662.0810962. Both halves match that within 1e-9 relative,
+  and they match the split of the same sheet by the plane z = 15 itself. Full check: clean,
+  class Sheet.
+- **Costs** (instructions:u, one pinned core, best of 3, test profile with debug assertions
+  on, one host; op = sweep_direction + sweep + strip sheets + split_faces, minus a run that
+  only makes the sheet):
+  - main: refuses in `sweep` at 0.016M;
+  - branch: builds at 2.577M (a newly built case).
+  - pin: not measured. Split Face is SolidCraft's (its kernel's flat-patch route over its old
+    SMLib boolean); solidcore has only the `geom::curve_sweep` helpers, no split-face entry.
+  Cases that do not reach the new route add one cross product per conic piece (the flat
+  test); `heights` reads the same axes through `conic_axes`, the same numbers.
+- **Tests.** `scx-boolean` `curve_sweep::tests`:
+  `an_arc_in_a_plane_that_holds_the_sweep_is_its_chords_plane_strip` (both senses),
+  `a_fold_parts_an_in_plane_arc_into_strips_of_opposite_fronts`,
+  `a_whole_circle_in_the_sweeps_plane_is_two_strips_across_its_diameter` (folds at the span
+  ends: two strips; folds inside: three, 5, 10 and 5 across),
+  `a_part_beside_a_fold_with_no_strip_is_left_out` (and an all-hair piece refused
+  `AlongSweep`), `an_ellipse_arc_in_the_sweeps_plane_is_strips_between_its_folds`,
+  `the_plane_route_is_the_extrusions_flat_refusal_exactly` (1e-17 tilt: strips; 1e-12:
+  extrusion). `scx-make` `split_strip::a_curved_sheet_split_by_its_own_section_arc_is_halved`
+  (SolidCraft's test in scx terms). No pin tests: the pin has no in-plane arc test, and the
+  row comes from a SolidCraft test. No tests removed.
+- **Not done.** A NURBS piece in a plane that holds the sweep still goes to `extruded`,
+  which does not refuse it (the extrusion's flat test reads only lines and conics); its
+  surface is folded where the curve's tangent runs along the sweep. Not reached by any case
+  here; a row may be wanted.
+- sampled: none. retries: none (the route is chosen from the conic's plane before any
+  build). slow-downs: the op as above (a refusal that now builds); not measured against the
+  pin (no pin entry). solidcore bugs: none. pin-shape: none.
+
 ## PF2680 as built (12-06, draft-gusset-1): a drafted gusset bracket with both root rounds
 
 - **Row.** PF2680 (tier S, a SolidCraft refusal): the #26102 gusset bracket, its root rounds
