@@ -75453,3 +75453,29 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
+## helix-net-cost-1 slice 2 as built (12-06, area-helix-net-cost-1-2): PF1730, sections on a screw wall's row
+
+No pin function maps (the pin's `curve_piece_runs_along_edge` is `faceface::runs_along`); no
+ledger row moves.
+- **What.** After slice 1 the sections (curves a face pair's intersection gives, with no
+  edge of their own) still took the paired path on the two nets (`Curve::proved_along`)
+  when judged along a helix edge of the other thread: about 60-70% of the op. The screw
+  wall / coaxial cylinder closed form (`scx_ssi` `screw_cylinder`) now gives its helix the
+  wall's row it is (`m.path(p)`, the net's row through the crossing at `v0`) as the wall's
+  pcurve: a line `u = +-t` at `v0`, gap the net's bound plus the crossing's rounding.
+  `faceface::sections` reads such a given pcurve as an iso row (`iso_line`) and hands it to
+  `judge` as `Source::Rows`; `phased_rows` then proves the run from the definitions exactly
+  as for a stage-2 span (slice 1). Chosen from the kinds and the given pcurves up front;
+  closed sections and any other closed form keep the paired path.
+- **Tests.** Added:
+  `analytic::tests::a_screw_wall_and_coaxial_cylinder_give_the_helix_its_row_on_the_wall`
+  (closed form: the row's `v` is the flank's parameter at the radius, 0.5; its image on the
+  definition within the stated gap at 49 points, either order). Existing
+  `threads_a_phase_apart_combine` (half and quarter turn, no `RunAlongSampled`/`PinRetry`)
+  covers the Boolean. Removed: none.
+- **Cost** (instructions:u, op only, one pinned core, scx test build with debug-assertions
+  off, best of 3, load-only run subtracted): half turn union 2.04G -> 0.80G, common
+  1.78G -> 0.54G, difference 1.78G -> 0.54G (pin 3.46G / 2.25G / 2.25G); quarter turn union
+  2.23G -> 0.82G, common 2.01G -> 0.60G, difference 1.99G -> 0.59G (pin 11.28G / 10.86G).
+- sampled: none. retries: none. slow-downs: none measured; added work = one iso-line read per
+  given pcurve per section. solidcore bugs: none. pin-shape: none.
