@@ -646,6 +646,8 @@ pub fn write(
                 .collect();
             let anchors = pmi::Anchors {
                 part: pi,
+                pd: d,
+                pctx,
                 pds,
                 mm: unit_ids[0],
                 rad: unit_ids[1],

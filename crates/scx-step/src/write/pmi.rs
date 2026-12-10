@@ -15,7 +15,7 @@ use super::error::PmiCause;
 use super::{WriteError, r, refs, s};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
-    Record, Tolerance, Zone,
+    Record, Standard, Tolerance, Zone,
 };
 
 /// What one body of the part wrote.
@@ -32,6 +32,8 @@ pub(crate) struct BodyOut<'a> {
 /// What the part's PMI points at.
 pub(crate) struct Anchors<'a> {
     pub part: usize,
+    pub pd: u64,
+    pub pctx: u64,
     pub pds: u64,
     pub mm: u64,
     pub rad: u64,
@@ -85,6 +87,7 @@ pub(crate) fn write(w: &mut Writer, at: &Anchors<'_>, pmi: &Pmi<On>) -> Result<(
     for (k, t) in pmi.tolerances.iter().enumerate() {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
+    out.context(pmi.standard).map_err(|e| e.into_write(fail))?;
     Ok(())
 }
 
@@ -435,6 +438,78 @@ impl Out<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The part's geometric dimensioning and tolerancing context, an additional context of its
+    /// product definition, and the dimensioning `standard` applied to it as a document
+    /// equivalent to the standard's product or edition (RP 4.1 §4, Figure 1).
+    fn context(&mut self, standard: Option<Standard>) -> R<()> {
+        // The part's own context, so that each part's document applies to its part only; the
+        // rest is shared with an equal one written before.
+        let app = self.shared(
+            "APPLICATION_CONTEXT",
+            vec![s("geometrical dimensioning and tolerancing representation")],
+        )?;
+        let gdt = self.add(
+            "PRODUCT_DEFINITION_CONTEXT",
+            vec![s(""), r(app), s("design")],
+        )?;
+        let role = self.shared(
+            "PRODUCT_DEFINITION_CONTEXT_ROLE",
+            vec![s("additional context"), Param::Unset],
+        )?;
+        self.add(
+            "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION",
+            vec![r(self.at.pd), r(gdt), r(role)],
+        )?;
+        let Some(standard) = standard else {
+            return Ok(());
+        };
+        let product = self.shared(
+            "PRODUCT",
+            vec![
+                s(standard.product()),
+                s(""),
+                Param::Unset,
+                refs(&[self.at.pctx]),
+            ],
+        )?;
+        self.shared(
+            "PRODUCT_RELATED_PRODUCT_CATEGORY",
+            vec![s("document"), Param::Unset, refs(&[product])],
+        )?;
+        // ISO's document is its product; ASME's an edition, a formation of it. The document's
+        // type follows (document_product_equivalence WR2, WR3).
+        let (related, kind) = match standard.edition() {
+            Some(edition) => (
+                self.shared(
+                    "PRODUCT_DEFINITION_FORMATION",
+                    vec![s(edition), Param::Unset, r(product)],
+                )?,
+                "configuration controlled document version",
+            ),
+            None => (product, "configuration controlled document"),
+        };
+        let kind = self.shared("DOCUMENT_TYPE", vec![s(kind)])?;
+        // Named by its edition or product, so that two standards are two documents.
+        let id = standard.edition().unwrap_or_else(|| standard.product());
+        let document = self.shared("DOCUMENT", vec![s(id), s(""), Param::Unset, r(kind)])?;
+        self.shared(
+            "DOCUMENT_PRODUCT_EQUIVALENCE",
+            vec![s("equivalence"), Param::Unset, r(document), r(related)],
+        )?;
+        let applied = self.add(
+            "APPLIED_DOCUMENT_REFERENCE",
+            vec![r(document), s(""), refs(&[gdt])],
+        )?;
+        let mandatory = self.shared("OBJECT_ROLE", vec![s("mandatory"), Param::Unset])?;
+        self.add("ROLE_ASSOCIATION", vec![r(mandatory), r(applied)])?;
+        Ok(())
+    }
+
+    /// Adds an instance, or gives an earlier one with the same text.
+    fn shared(&mut self, name: &str, params: Vec<Param>) -> R<u64> {
+        Ok(self.w.add(Instance::simple(name, params))?)
     }
 
     /// The `DATUM` of `d` and its modifiers, as a datum reference's base and modifiers.

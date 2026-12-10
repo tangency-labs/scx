@@ -73407,3 +73407,18 @@ compartment or a repeated datum refuses (`step_pmi_compartment`). NIST read shar
 (solidcore has no PMI). Tests: 1 added (`a_common_datum_is_one_compartment_of_a_common_datum_list`)
 and 2 refusal cases; none removed. sampled: none. retries: none. slow-downs: none (one match on a
 compartment's base per compartment). solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 5 as built (12-06, area-step-pmi-3-3): the dimensioning standard (PF2596)
+
+Ruling Q4's extras (research 100, slice 5). `Pmi::standard: Option<Standard>` (RP 4.1 §4
+Figure 1: ASME Y14.5-2009, ASME Y14.5M-1994, ISO 1101) writes as a document applied to the
+part's own GD&T context (an additional context of its product definition, written for every part
+with records) and reads back per part. ID_ATTRIBUTE is not written: the ed4 rule
+`unique_gdt_element_id_constraint` (all shape aspects of a shape with ids, or none) and
+`general_datum_reference` WR3 (no id on a compartment) cannot both hold on a part with a datum
+system. No ledger row moves (solidcore has no PMI). Tests: 2 added
+(`each_part_reads_back_its_own_dimensioning_standard`, `nist_files_read_the_standard_they_apply`);
+none removed. sampled: none. retries: none. slow-downs: a part with PMI writes 4 more entities
+(13 with a standard, the document chain shared between parts); the reader makes one more pass
+over the file's instances when it has PMI.
+solidcore bugs: none. pin-shape: none.

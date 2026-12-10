@@ -10,7 +10,7 @@ use super::*;
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi,
-    Qualifier, Read, Record, Size, Skip, Tolerance, ToleranceKind, Zone, on_bodies,
+    Qualifier, Read, Record, Size, Skip, Standard, Tolerance, ToleranceKind, Zone, on_bodies,
     read as read_pmi,
 };
 use scx_step::write::PmiCause;
@@ -141,6 +141,7 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let top = edge(&b, |p| (p[2] - 10.0).abs() < 1e-9 && p[1].abs() < 1e-9);
     let corner = vertex(&b, [0.0; 3]);
     let pmi = Pmi {
+        standard: Some(Standard::Asme2009),
         datums: vec![
             Datum {
                 letters: "A".into(),
@@ -1655,4 +1656,143 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
         vec![common, to("C", None)]
     );
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+}
+
+/// Each part's dimensioning standard is a document applied to the part's own geometrical
+/// dimensioning and tolerancing context, equivalent to an ASME edition (a formation, the document
+/// type a version) or to ISO 1101's product (the document type unversioned), RP 4.1 §4; each
+/// part of an assembly reads back its own, and a part with none has the context and no document.
+#[test]
+fn each_part_reads_back_its_own_dimensioning_standard() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let standards = [
+        Some(Standard::Asme2009),
+        Some(Standard::Asme1994),
+        Some(Standard::Iso1101),
+        None,
+    ];
+    let pmi = |standard| Pmi {
+        standard,
+        tolerances: vec![tol(
+            ToleranceKind::Flatness,
+            "F1",
+            0.05,
+            Zone::Width,
+            None,
+            vec![],
+            vec![on(0, Item::Face(plane(&b, 2, 0.0)))],
+        )],
+        ..Pmi::default()
+    };
+    let mut parts = vec![Part {
+        name: "Root",
+        bodies: vec![],
+        children: (1..=standards.len())
+            .map(|part| Child {
+                part,
+                placement: at([50.0 * part as f64, 0.0, 0.0]),
+                name: "",
+            })
+            .collect(),
+        pmi: Pmi::default(),
+    }];
+    for (k, &standard) in standards.iter().enumerate() {
+        parts.push(Part {
+            name: ["A", "B", "C", "D"][k],
+            bodies: vec![Body::new("Block", &b)],
+            children: vec![],
+            pmi: pmi(standard),
+        });
+    }
+    let opts = WriteOptions::default().without_validation();
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let ex = &w.exchange;
+    // One context per part with PMI, each an additional context of its product definition.
+    let gdt: Vec<u64> = named(ex, "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION")
+        .iter()
+        .map(|(_, a)| rid(&a.params()[1]))
+        .collect();
+    assert_eq!(gdt.len(), 4);
+    for &c in &gdt {
+        let app = get(ex, rid(&get(ex, c).params()[1]));
+        assert_eq!(
+            app.params()[0].as_str(),
+            Some("geometrical dimensioning and tolerancing representation")
+        );
+    }
+    // The documents: one per standard, each applied to one context, with the type its
+    // equivalence asks for.
+    let applied = named(ex, "APPLIED_DOCUMENT_REFERENCE");
+    assert_eq!(applied.len(), 3);
+    for (_, a) in &applied {
+        let items = a.params()[2].as_list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(gdt.contains(&rid(&items[0])));
+    }
+    assert_eq!(named(ex, "ROLE_ASSOCIATION").len(), 3);
+    let equivalences = named(ex, "DOCUMENT_PRODUCT_EQUIVALENCE");
+    assert_eq!(equivalences.len(), 3);
+    for (_, e) in &equivalences {
+        let document = get(ex, rid(&e.params()[2]));
+        let kind = get(ex, rid(&document.params()[3])).params()[0]
+            .as_str()
+            .unwrap();
+        let related = get(ex, rid(&e.params()[3]));
+        let (product, edition) = match related.name() {
+            "PRODUCT_DEFINITION_FORMATION" => (
+                get(ex, rid(&related.params()[2])),
+                related.params()[0].as_str(),
+            ),
+            _ => (related, None),
+        };
+        let standard = Standard::ALL
+            .into_iter()
+            .find(|s| Some(s.product()) == product.params()[0].as_str() && s.edition() == edition)
+            .unwrap();
+        let versioned = standard.edition().is_some();
+        assert_eq!(
+            kind,
+            if versioned {
+                "configuration controlled document version"
+            } else {
+                "configuration controlled document"
+            }
+        );
+    }
+    let got = read_pmi(ex);
+    assert_eq!(got.skipped, vec![]);
+    let read: Vec<Option<Standard>> = got.parts.iter().map(|p| p.pmi.standard).collect();
+    assert_eq!(read, standards);
+}
+
+/// NIST's stc_07 names ASME Y14.5-2009 with a colon (`ASME Y14.5:2009`) and reads as it; the
+/// other files apply no dimensioning standard RP 4.1 §4 names (ASME Y14.41 is a presentation
+/// standard), so they read none.
+#[test]
+fn nist_files_read_the_standard_they_apply() {
+    let Some(dir) = nist_dir() else {
+        return;
+    };
+    for (file, want) in [
+        ("nist_stc_07_asme1_ap242-e3.stp", Some(Standard::Asme2009)),
+        ("nist_ftc_10_asme1_ap242-e2.stp", None),
+    ] {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
+        let got = read_pmi(&ex);
+        assert!(!got.parts.is_empty());
+        assert!(got.parts.iter().all(|p| p.pmi.standard == want), "{file}");
+    }
+}
+
+/// The NIST PMI files' folder under `SCX_CORPUS_CACHE`, if it is there.
+fn nist_dir() -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(std::env::var_os("SCX_CORPUS_CACHE")?)
+        .join("nist-pmi/NIST-PMI-STEP-Files");
+    if dir.is_dir() {
+        Some(dir)
+    } else {
+        eprintln!("no NIST PMI files under SCX_CORPUS_CACHE: not read");
+        None
+    }
 }

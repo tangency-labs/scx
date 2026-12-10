@@ -2,7 +2,7 @@
 
 Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
 (area-step-pmi-3-1) reads the NIST structures the census skipped; slice 4 (area-step-pmi-3-2) adds
-common datums. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+common datums; slice 5 (area-step-pmi-3-3) the dimensioning standard (ruling Q4). Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -211,9 +211,44 @@ Tests: `a_common_datum_is_one_compartment_of_a_common_datum_list` (`A(M)-B|C` wr
 its elements, their datums and modifiers checked in the file's graph, and read back equal) and
 two refusal cases (empty compartment, one datum twice).
 
+## Slice 5: the dimensioning standard; no ID_ATTRIBUTE (12-10, area-step-pmi-3-3)
+
+Ruling Q4's extras, read against the ed4 long form:
+
+- **Standard reference (written).** `Pmi::standard: Option<Standard>`, one of RP 4.1 §4
+  Figure 1's values: `Asme2009` (product `ASME Y14.5`, edition `ASME Y14.5-2009`), `Asme1994`
+  (`ASME Y14.5M-1994`), `Iso1101` (product `ISO 1101`, no edition). A part with records gets
+  its own `PRODUCT_DEFINITION_CONTEXT` in the application context `geometrical dimensioning and
+  tolerancing representation`, an `additional context` of its product definition (the RP says
+  this context is required whenever GD&T is present); with a standard, a `DOCUMENT` is applied
+  to that context (`APPLIED_DOCUMENT_REFERENCE`, `ROLE_ASSOCIATION` `mandatory`) and is a
+  `DOCUMENT_PRODUCT_EQUIVALENCE` of the standard's edition (`PRODUCT_DEFINITION_FORMATION`,
+  document type `configuration controlled document version`, WR3) or, for ISO, its product
+  (type `configuration controlled document`, WR2; the RP: no formation for ISO), the product in
+  category `document`; the document's id is the edition (or ISO's product), so two standards
+  are two documents. The document chain is shared between parts; each part's context is its
+  own, so two parts with two standards read back their own. A standard is written and read
+  with the part's records; alone it writes nothing. The reader also takes an edition written
+  with a colon (`ASME Y14.5:2009`, NIST stc_07); other documents (ASME Y14.41, ISO 16792:
+  presentation standards) read as no standard. SolidCraft offers ASME Y14.5-2018, which
+  Figure 1 does not list: it has no `Standard` value until the RP names it.
+- **ID_ATTRIBUTE (not written).** The ed4 global rule `unique_gdt_element_id_constraint` asks,
+  per `PRODUCT_DEFINITION_SHAPE`, that either every shape aspect on it has an id or none does,
+  and the same of geometric tolerances; but `general_datum_reference` WR3 forbids an id on a
+  `DATUM_REFERENCE_COMPARTMENT` or `DATUM_REFERENCE_ELEMENT`, which are shape aspects of the
+  same shape. A part with a datum system so cannot carry ids without failing one rule or the
+  other, and ids on only the parts without one would be a second form for no reader's gain.
+  The RP's recommendation yields to the schema here; the reader ignores ids.
+- **Validation properties.** Left for the next slice (RP 4.1 §10.1).
+
+Tests: `each_part_reads_back_its_own_dimensioning_standard` (an assembly of four parts, three
+standards and none: contexts, documents, document types and equivalences checked in the file's
+graph, each part read back) and `nist_files_read_the_standard_they_apply` (stc_07 reads
+`Asme2009`, ftc_10 none).
+
 ## Left for later
 
-- ID_ATTRIBUTE, validation properties and the standard reference (ruling Q4).
+- Semantic PMI validation properties (ruling Q4, RP 4.1 §10.1).
 - Locations other than `linear distance`.
 - Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
   union.

@@ -397,9 +397,57 @@ pub struct Dimension<I> {
     pub datum: Option<String>,
 }
 
+/// The dimensioning standard a part's PMI follows, one of the values RP 4.1 §4 (Figure 1)
+/// accepts: a document named by its product and, for ASME, its edition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Standard {
+    /// ASME Y14.5-2009.
+    Asme2009,
+    /// ASME Y14.5M-1994.
+    Asme1994,
+    /// ISO 1101 (ISO names the document, with no edition).
+    Iso1101,
+}
+
+impl Standard {
+    /// Every standard.
+    pub const ALL: [Self; 3] = [Self::Asme2009, Self::Asme1994, Self::Iso1101];
+
+    /// The document's product id.
+    #[must_use]
+    pub const fn product(self) -> &'static str {
+        match self {
+            Self::Asme2009 | Self::Asme1994 => "ASME Y14.5",
+            Self::Iso1101 => "ISO 1101",
+        }
+    }
+
+    /// The edition, the id of the product's formation; ISO has none and no formation.
+    #[must_use]
+    pub const fn edition(self) -> Option<&'static str> {
+        match self {
+            Self::Asme2009 => Some("ASME Y14.5-2009"),
+            Self::Asme1994 => Some("ASME Y14.5M-1994"),
+            Self::Iso1101 => None,
+        }
+    }
+
+    /// The standard of a document's product and edition; an ASME edition may also be written
+    /// with a colon (`ASME Y14.5:2009`, as NIST's `stc_07` does).
+    fn of(product: &str, edition: Option<&str>) -> Option<Self> {
+        let edition = edition.map(|e| e.replacen(':', "-", 1));
+        Self::ALL
+            .into_iter()
+            .find(|s| s.product() == product && s.edition() == edition.as_deref())
+    }
+}
+
 /// The semantic PMI of one part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pmi<I> {
+    /// The dimensioning standard, written and read with the part's records.
+    pub standard: Option<Standard>,
     /// Its datums.
     pub datums: Vec<Datum<I>>,
     /// Its dimensions.
@@ -411,6 +459,7 @@ pub struct Pmi<I> {
 impl<I> Default for Pmi<I> {
     fn default() -> Self {
         Self {
+            standard: None,
             datums: Vec::new(),
             dimensions: Vec::new(),
             tolerances: Vec::new(),
@@ -430,19 +479,23 @@ pub enum Record {
 }
 
 impl<I> Pmi<I> {
-    /// Whether it has no record.
+    /// Whether it has no record (a standard alone is not written).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.datums.is_empty() && self.dimensions.is_empty() && self.tolerances.is_empty()
     }
 
     /// Each record with each item replaced by what `f` makes of it (none, one or several);
-    /// a record with an item `f` refuses is left out, listed with the first refusal.
+    /// a record with an item `f` refuses is left out, listed with the first refusal. The
+    /// standard is kept.
     pub fn map<J, X>(
         &self,
         mut f: impl FnMut(&I) -> Result<Vec<J>, X>,
     ) -> (Pmi<J>, Vec<(Record, X)>) {
-        let mut out = Pmi::default();
+        let mut out = Pmi {
+            standard: self.standard,
+            ..Pmi::default()
+        };
         let mut left = Vec::new();
         let mut all = |items: &[I]| -> Result<Vec<J>, X> {
             let mut v = Vec::new();
@@ -599,6 +652,16 @@ pub fn read(ex: &Exchange) -> Read {
                 Ok((shape, t)) => parts.entry(shape).or_default().tolerances.push(t),
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
+        }
+    }
+    if !parts.is_empty() {
+        let standards = r.standards();
+        for (&shape, pmi) in &mut parts {
+            let pd = ex
+                .get(shape)
+                .and_then(|e| e.params().get(2))
+                .and_then(Param::as_ref_id);
+            pmi.standard = pd.and_then(|pd| standards.get(&pd).copied());
         }
     }
     Read {
@@ -779,6 +842,65 @@ impl<'a> Reader<'a> {
 
     fn get(&self, id: u64) -> Why<&'a Instance> {
         self.ex.get(id).ok_or(Skip::Broken)
+    }
+
+    /// The dimensioning standard of each product definition that has one (RP 4.1 §4): a
+    /// document applied to a context the product definition is associated with, equivalent to
+    /// a standard's product (ISO) or edition (ASME). Another document is no standard. One pass
+    /// over the file.
+    fn standards(&self) -> BTreeMap<u64, Standard> {
+        let refs_at = |e: &Instance, k: usize| -> Vec<u64> {
+            match e.params().get(k) {
+                Some(Param::List(l)) => l.iter().filter_map(Param::as_ref_id).collect(),
+                Some(p) => p.as_ref_id().into_iter().collect(),
+                None => Vec::new(),
+            }
+        };
+        let (mut contexts, mut applied, mut equivalent) = (Vec::new(), Vec::new(), Vec::new());
+        for (_, e) in self.ex.instances().filter(|(_, e)| !e.is_complex()) {
+            let at = |k| refs_at(e, k);
+            match e.name() {
+                "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION" => contexts.push((at(0), at(1))),
+                "APPLIED_DOCUMENT_REFERENCE" => applied.push((at(0), at(2))),
+                "DOCUMENT_PRODUCT_EQUIVALENCE" => equivalent.push((at(2), at(3))),
+                _ => {}
+            }
+        }
+        let str_at = |id: u64, k: usize| {
+            self.ex
+                .get(id)
+                .and_then(|e| e.params().get(k))
+                .and_then(Param::as_str)
+        };
+        let standard_of = |related: u64| {
+            let e = self.ex.get(related)?;
+            match e.name() {
+                "PRODUCT" => Standard::of(str_at(related, 0)?, None),
+                "PRODUCT_DEFINITION_FORMATION" => {
+                    let product = e.params().get(2)?.as_ref_id()?;
+                    Standard::of(str_at(product, 0)?, Some(str_at(related, 0)?))
+                }
+                _ => None,
+            }
+        };
+        let mut out = BTreeMap::new();
+        for (pd, context) in &contexts {
+            let documents = applied
+                .iter()
+                .filter(|(_, items)| items.iter().any(|i| context.contains(i)))
+                .flat_map(|(d, _)| d);
+            let found = documents.into_iter().find_map(|d| {
+                equivalent
+                    .iter()
+                    .filter(|(doc, _)| doc.contains(d))
+                    .flat_map(|(_, related)| related)
+                    .find_map(|&r| standard_of(r))
+            });
+            if let (Some(&pd), Some(standard)) = (pd.first(), found) {
+                out.entry(pd).or_insert(standard);
+            }
+        }
+        out
     }
 
     /// The datum a datum reference compartment or element `r` names, with its material
