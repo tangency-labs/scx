@@ -74643,6 +74643,20 @@ and without agree, Full clean). Removed: none.
 
 sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
 the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
+## extrude-join-rule-1 slice 2 as built (12-06, area-extrude-join-rule-1-2): PF2636, revolve joins by the pin's rule
+
+`scx_make::revolve_joined` (and `revolve_open`'s joins) used `cut_where_walls_part`, which kept a caller-marked joint wherever `one_wall_across` held. So collinear lines, a line or arc meeting a cubic at G2, and (with `join_arcs` off) arcs of one circle turned as one B-spline wall. The pin's Revolve (`kernel-solidcore` `build.rs` `revolved`, for `RevolveProfile::JoinFreeForm` / `JoinArcsAndFreeForm`) marks `joins_previous` only between free-form segments of one degree that `one_curve` calls one curve. It merges lines only along the axis (`merged_lines(axis_run)`, which scx's axis handling covers), and joins arcs of one circle only through `join_arcs` (`join_profile_arcs`, #18538).
+
+Mapping:
+- `build.rs::revolved` (the joins rule) -> `scx_make::revolve` profile loop, which calls `extrude::cut_where_pin_parts` with `Lines::Part` (whole).
+- `cut_where_walls_part` is removed: it had no other caller left (one implementation per behaviour). `one_wall_across` still applies inside `cut_where_pin_parts`.
+
+Tests (scx-make `revolve_runs`), each checked against the plain revolve (no joins), wall for wall and to the bit in volume:
+- `an_arc_and_a_cubic_drawn_as_one_curve_turn_as_their_own_walls`;
+- `collinear_lines_drawn_as_one_curve_turn_as_their_own_walls` (and Pappus's volume);
+- `arcs_of_one_circle_drawn_as_one_curve_join_only_as_join_arcs_says`: one torus wall with `join_arcs`, Pappus's volume; two without it.
+
+No existing expectation changed.
 ## step-pmi port slice 10 as built (12-06, area-step-pmi-5-1): locations, composite tolerances, per-part counts (PF2622)
 
 Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger row moves.
