@@ -810,39 +810,45 @@ fn a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere() {
 
 /// The fill an edge-contact round of a rib `h` high at `r` puts over the disc of radius `rho`
 /// centred `x0` from the rib's wall on the floor: the section's height
-/// `z(x) = r - sqrt(r^2 - (c - x)^2)` (`x` from the wall, `x < c`) integrated over the disc.
-/// Across `x` the integral is closed, `F(x) = r x + (u sqrt(r^2 - u^2) + r^2 asin(u / r)) / 2`
-/// with `u = c - x`; along `y = y0 + rho sin(t)` the chord is `rho cos(t)` and the integrand
-/// is smooth in `t` (the disc inside `x < c`), so Simpson's rule is exact to rounding.
+/// `z(x) = r - sqrt(r^2 - (c - x)^2)` (`x` from the wall, `x < c`, none past `c`) integrated
+/// over the disc. Across `x` the integral is closed, `F(x) = r x + (u sqrt(r^2 - u^2) + r^2
+/// asin(u / r)) / 2` with `u = c - x`, taken from the chord's near end to its far end or `c`;
+/// along `y = y0 + rho sin(t)` the chord is `rho cos(t)`, and the integrand is smooth in `t`
+/// on each span where the far end stays on one side of `c` (split at `rho cos(t) = c - x0`),
+/// so Simpson's rule on each span is exact to rounding.
 fn fill_over_floor_disc(r: f64, h: f64, (x0, rho): (f64, f64)) -> f64 {
     let c = (r * r - (r - h) * (r - h)).sqrt();
-    assert!(x0 + rho < c, "the disc lies under the round");
+    assert!(
+        x0 - rho > 0.0 && x0 < c,
+        "the disc's near half lies under the round"
+    );
     let big_f = |x: f64| {
         let u = c - x;
         r * x + (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r)) / 2.0
     };
     let g = |t: f64| {
         let half = rho * fmath::cos(t);
-        (big_f(x0 + half) - big_f(x0 - half)) * rho * fmath::cos(t)
+        (big_f((x0 + half).min(c)) - big_f(x0 - half)) * rho * fmath::cos(t)
     };
-    let n = 2000;
-    let (a, b) = (-PI / 2.0, PI / 2.0);
-    let step = (b - a) / f64::from(n);
-    let inner: f64 = (1..n)
-        .map(|i| f64::from(if i % 2 == 1 { 4 } else { 2 }) * g(a + step * f64::from(i)))
-        .sum();
-    (g(a) + g(b) + inner) * step / 3.0
+    let simpson = |a: f64, b: f64| {
+        let n = 2000;
+        let step = (b - a) / f64::from(n);
+        let inner: f64 = (1..n)
+            .map(|i| f64::from(if i % 2 == 1 { 4 } else { 2 }) * g(a + step * f64::from(i)))
+            .sum();
+        (g(a) + g(b) + inner) * step / 3.0
+    };
+    if x0 + rho <= c {
+        return simpson(-PI / 2.0, PI / 2.0);
+    }
+    // the far end crosses `c` at `|t| = t1`: clipped inside, free outside
+    let t1 = fmath::acos((c - x0) / rho);
+    simpson(-PI / 2.0, -t1) + simpson(-t1, t1) + simpson(t1, PI / 2.0)
 }
 
-/// SolidCraft's `edge_contact_round_is_cut_by_a_hole_in_the_floor` (row `PF2614`): a hole
-/// r 0.8 through the floor at (2, 8), 1 from the rib's wall, under the edge-contact round
-/// r 3 (its reach `c = sqrt 5` from the wall covers the whole hole). The hole runs on through
-/// the round's fill: the added volume is the uncut round's less its fill over the hole,
-/// 13.138234524007567 (main bridged the hole: the uncut 13.746538748877875). SolidCraft's
-/// own figure, 13.138233867, is its midpoint sum of the same integral.
-#[test]
-fn an_edge_contact_round_over_a_hole_through_the_floor_runs_through_its_fill() {
-    let (r, h) = (3.0, 1.0);
+/// The rib's plate with a hole r 0.8 through the floor at (2, 8), 1 from the rib's wall, and
+/// the rib's foot edge.
+fn rib_with_floor_hole(h: f64) -> (Brep, EdgeId) {
     let plate = rib(h);
     let doc = Document::default();
     let axis = Frame::new(
@@ -861,10 +867,38 @@ fn an_edge_contact_round_over_a_hole_through_the_floor_runs_through_its_fill() {
     .unwrap()
     .body;
     let e = edge_at(&body, Point3::new(1.0, 0.0, 0.0));
+    (body, e)
+}
+
+/// SolidCraft's `edge_contact_round_is_cut_by_a_hole_in_the_floor` (row `PF2614`): a hole
+/// r 0.8 through the floor at (2, 8), 1 from the rib's wall, under the edge-contact round
+/// r 3 (its reach `c = sqrt 5` from the wall covers the whole hole). The hole runs on through
+/// the round's fill: the added volume is the uncut round's less its fill over the hole,
+/// 13.138234524007567 (main bridged the hole: the uncut 13.746538748877875). SolidCraft's
+/// own figure, 13.138233867, is its midpoint sum of the same integral.
+#[test]
+fn an_edge_contact_round_over_a_hole_through_the_floor_runs_through_its_fill() {
+    let (r, h) = (3.0, 1.0);
+    let (body, e) = rib_with_floor_hole(h);
     let got = rounded(&body, &[(vec![e], r)]).unwrap();
     let out = &got.done.body;
     sound(out);
     let want = 20.0 * edge_contact_section(r, h) - fill_over_floor_disc(r, h, (1.0, 0.8));
     close(want, 13.138_234_524_007_567, 1e-14);
+    close(vol(out) - vol(&body), want, 1e-11);
+}
+
+/// The same test's first pass, R 1.25 (row `PF2660`): the round's reach `c = sqrt 1.5` from
+/// the wall ends inside the hole (x 0.2 to 1.8 from the wall), so the hole crosses the
+/// round's contact line on the floor. The added volume is the uncut round's less its fill
+/// over the part of the hole's disc short of `c`.
+#[test]
+fn an_edge_contact_round_over_a_hole_across_its_contact_line_runs_through_its_fill() {
+    let (r, h) = (1.25, 1.0);
+    let (body, e) = rib_with_floor_hole(h);
+    let got = rounded(&body, &[(vec![e], r)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let want = 20.0 * edge_contact_section(r, h) - fill_over_floor_disc(r, h, (1.0, 0.8));
     close(vol(out) - vol(&body), want, 1e-11);
 }

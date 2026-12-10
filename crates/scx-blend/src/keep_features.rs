@@ -78,7 +78,11 @@
 //! that runs on through the body (its faces reach the support again, a hole through the
 //! floor) is not sealed: its walls, upright on a plane, run on through the fill, as
 //! `R0 \ (C \ B)` with `C` its footprint's prism through everything ([`Through`], row
-//! `PF2614`; the pin sections its sheet by a cut's walls whatever lies past them).
+//! `PF2614`; the pin sections its sheet by a cut's walls whatever lies past them). A constant
+//! round's through cut astride its contact line, its near side inside the strip, is kept the
+//! same way (row `PF2660`): the walls section the sheet wherever they cross it, so the set is
+//! the round less its fill over the part of the footprint short of the contact line. Any other
+//! feature astride a constant round's contact line takes the blend as it is.
 //!
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
 //! tolerance (30 and 45 degrees in its tests); a cone narrowing away from the face is inside
@@ -437,15 +441,29 @@ pub(crate) fn ahead(
                         (None, None) => continue,
                     };
                     let rim: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
+                    let concave = bend == Bend::Concave;
+                    // a constant concave round's strip also reads a footprint astride its
+                    // contact line, its near side inside: kept only as a through cut (PF2660)
+                    let astride_band = match (along, normal) {
+                        (Along::Line(dir), Some(_)) if concave && law.is_none() => {
+                            Some(Band::strip(a, b, dir, foot, Across::Near(false)))
+                        }
+                        _ => None,
+                    };
+                    let mut astride = false;
                     let foot = match normal {
                         Some(normal) => footprint(l, band, normal, zone)
+                            .or_else(|| {
+                                let wide = astride_band.as_ref()?;
+                                astride = true;
+                                footprint(l, wide, normal, zone)
+                            })
                             .map(|(frame, segs, footbox)| (Some((normal, frame, segs)), footbox)),
                         None => curved_footprint(l, band, zone).map(|footbox| (None, footbox)),
                     };
                     let Some(foot) = foot else {
                         continue;
                     };
-                    let concave = bend == Bend::Concave;
                     let Some(feature) = feature(
                         body,
                         support,
@@ -459,6 +477,10 @@ pub(crate) fn ahead(
                     else {
                         continue;
                     };
+                    // astride, anything but a through cut takes the blend as it is
+                    if astride && feature.through.is_none() {
+                        continue;
+                    }
                     if concave && feature.column.is_none() && feature.through.is_none() {
                         return Err(InsertError::Kept {
                             face: support,
