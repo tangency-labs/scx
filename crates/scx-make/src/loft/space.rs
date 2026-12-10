@@ -27,7 +27,7 @@
 //! it lies in or none. The sections are made compatible and skinned open, at their chord
 //! lengths, of degree `min(3, sections - 1)`: the plain loft. A section's normal is its
 //! plane's, or for a section in space the plain loft's direction of travel there (the
-//! central difference of its rows' middles); each is turned to agree with the one before.
+//! central difference of its rows' middles); each is faced as [`section_normals`] faces them.
 //!
 //! A rail meets a planar section where it crosses the plane, the nearest point of the curve
 //! within the larger of the resolution and the loft's tolerance (`PF2320`; the pin holds it
@@ -80,7 +80,7 @@ use super::build::LoftCertificate;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
-use super::rails::{Anchor, MAX_RAILS, Parts, Railed, Reach, middle};
+use super::rails::{Anchor, MAX_RAILS, Parts, Railed, Reach, heading, middle, section_normals};
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -341,24 +341,17 @@ fn held(
         Ok(skin(wires, v, degree, &open)?)
     };
     let plain = skin_of(&compatible, &v)?.surface;
-    let mut normals: Vec<Vec3> = Vec::with_capacity(sections.len());
-    for (k, (s, &vk)) in sections.iter().zip(&v).enumerate() {
-        let n = match s.plane {
-            Some((_, n)) => n.as_vec(),
-            None => {
-                middle(
-                    &plain,
-                    &v,
-                    &plain.iso(ParamAxis::V, vk).map_err(LoftError::from)?,
-                    vk,
-                    k,
-                )?
-                .1
-            }
-        };
-        let prev = normals.last().copied().unwrap_or(n);
-        normals.push(if n.dot(prev) < 0.0 { -n } else { n });
-    }
+    let planes: Vec<Option<Vec3>> = sections
+        .iter()
+        .map(|s| s.plane.map(|(_, n)| n.as_vec()))
+        .collect();
+    let normals = section_normals(&planes, |k| {
+        let vk = v
+            .get(k)
+            .copied()
+            .ok_or_else(|| refused(LoftRefusal::Guide { wire: k }))?;
+        heading(&plain, &v, vk, k)
+    })?;
     let any_space = sections.iter().any(|s| s.plane.is_none());
     let reach = Reach::new(res, tolerance);
     let crossed: Vec<Rail> = rails

@@ -474,3 +474,106 @@ fn a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam() {
     assert!(report.is_clean(), "{report:?}");
     assert_eq!(report.class, scx_check::Class::Solid);
 }
+
+/// The rational quadratic quarter arc from `a` round the corner `c` to `b`.
+fn quarter(a: [f64; 3], c: [f64; 3], b: [f64; 3]) -> NurbsCurve<3> {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![a, c, b],
+        Some(vec![1.0, w, 1.0]),
+    )
+    .unwrap()
+}
+
+/// The polyline through `n + 1` points evenly round the quarter circle about `(75, 0, 0)` in
+/// the plane `y = 0` of radius `r`, from `(75 - r, 0, 0)` to `(75, 0, r)`.
+fn quarter_polyline(r: f64, n: usize) -> NurbsCurve<3> {
+    let points: Vec<[f64; 3]> = (0..=n)
+        .map(|i| {
+            let a = core::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+            [75.0 - r * fmath::cos(a), 0.0, r * fmath::sin(a)]
+        })
+        .collect();
+    let mut knots = vec![0.0; 2];
+    knots.extend((1..n).map(|i| i as f64 / n as f64));
+    knots.extend([1.0; 2]);
+    NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap()
+}
+
+// PF2724 (SolidCraft's railed-loft shells; the pin's SolidCraft adapter faces the normals as
+// here, #12031): a circle of radius 25 bent a quarter turn about the axis through (75, 0, 0)
+// along y, between its two sections, on rails round the outside (radius 100) and the inside
+// (radius 50) of the bend. The far section's plane is square to the near one's, its normal
+// along x give or take a rounding residue of either sign, or facing back along -x (its sketch
+// drawn the other way). Each rail crosses the middle station's plane once: the plane square
+// to the sections' normals turned half way, (1, 0, 1) / sqrt 2. The residue's sign used to
+// turn the far normal back to -x, and the station's plane with it to (-1, 0, 1) / sqrt 2,
+// which the outer rail crosses twice: the loft was refused `RailCrossing { Twice }`.
+//
+// Each build is checked, certified within its tolerance and on its rails (sampled); every
+// facing gives the same body (volume to 1e-9). The loft has no closed form (its stations are
+// the seam-matched plain loft's rows, scaled between the rails, not the torus's circles), so
+// the rails' two forms, the arcs and SolidCraft's polylines of 75 and 31 spans, are held to
+// one volume within their tolerances' worth (1e-3 relative). The polylines' kinks need
+// SolidCraft's tolerance, 1e-4 of the loft's size (150): at 1e-3 their stations stop at the
+// cap (`RailPastStationCap`, as the pin's do).
+#[test]
+fn a_quarter_bend_on_rails_builds_whichever_way_its_far_section_faces() {
+    let residue = fmath::cos(core::f64::consts::FRAC_PI_2);
+    let far = |z: Vec3, x: Vec3| {
+        Section::new(
+            Frame::new(Point3::new(75.0, 0.0, 75.0), z, x).unwrap(),
+            circle(25.0),
+        )
+    };
+    let facings = [
+        far(Vec3::new(1.0, 0.0, -residue), Vec3::new(0.0, 1.0, 0.0)),
+        far(Vec3::new(1.0, 0.0, residue), Vec3::new(0.0, 1.0, 0.0)),
+        far(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+        far(Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
+    ];
+    let rail_sets = [
+        (
+            vec![
+                quarter([-25.0, 0.0, 0.0], [-25.0, 0.0, 100.0], [75.0, 0.0, 100.0]),
+                quarter([25.0, 0.0, 0.0], [25.0, 0.0, 50.0], [75.0, 0.0, 50.0]),
+            ],
+            1e-3,
+        ),
+        (
+            vec![quarter_polyline(100.0, 75), quarter_polyline(50.0, 31)],
+            1.5e-2,
+        ),
+    ];
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap()).with_about(Point3::ORIGIN);
+    let mut volumes = Vec::new();
+    for (rails, tol) in &rail_sets {
+        let first = volumes.len();
+        for section in &facings {
+            let sections = [Section::new(level(0.0), circle(25.0)), section.clone()];
+            let m = railed(&sections, rails, *tol).unwrap();
+            assert_valid(&m.body);
+            assert_certified(&m, 2, *tol);
+            for rail in rails {
+                let off = sampled_off(&m, rail, 40);
+                assert!(off <= *tol, "{off}");
+            }
+            let v = mass(
+                &m.body,
+                &spec,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .volume;
+            volumes.push(v);
+        }
+        for v in &volumes[first..] {
+            assert!((v - volumes[first]).abs() <= 1e-9 * v, "{volumes:?}");
+        }
+    }
+    let (arcs, polylines) = (volumes[0], volumes[facings.len()]);
+    assert!((arcs - polylines).abs() <= 1e-3 * arcs, "{volumes:?}");
+}
