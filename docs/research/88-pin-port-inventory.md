@@ -72689,3 +72689,19 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
   (`Owed::SurfaceHealth`), the skin `Owed::PathSkin`; no new kind (the restrict is exact). solidcore bugs: none
   (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
   pin-shape: none.
+
+## union-edge-cost-3 slice 1 as built (12-06, area-union-edge-cost-3-1): SD36, a curve proved clear of an extruded wall in its cross-section
+
+**Case.** Rig `booleans/6848-ellipse-ring-joined-taller-round-its-plate` #2 (SD36). Op alone on the recorded operands (instructions:u, one pinned core, best of 3, the run less the same run stopped before the op), main dbc2d6202e: scx 1.325e9; the pin ba1011fe0d 272.5e6 (88 union-edge-cost-1).
+
+**Cause.** `intersect_curve_ranged` calls that ask a closed elliptic rim against an extruded NURBS wall it does not touch (the plate's rims against the ring's concentric wall 1.6 away, from `contact::ef` and the rims search) went to the box search, whose boxes of an elliptic quarter overlap the other wall's and part only after thousands of pieces (5-13 ms each).
+
+**Fix.** `nurbs_hits::extruded::clear_of`, tried after the on-wall readings (`along_extrusion`, `on_profile`) and before the search: the patch over its clip lies within its pairs' spread `e` of the cylinder over its first row (`sweep`); a point's distance to that cylinder is at least its projection's distance to the projected profile in a plane across the sweep (projection along the sweep is an affine map of control points, weights kept). So where `Curve::proved_apart` (certified hulls, the pin's `on_face::apart` test) proves the projected curve and the projected profile `tol + e + r` apart (`r` the projections' rounding, `gamma(16)` of four times the largest coordinate), the curve meets the patch nowhere: no hit, nothing searched. Otherwise the search runs as before. An exact read chosen up front, not a retry. No pin function moves (the pin searches); ledger unchanged.
+
+**Results.** The same answers: the rig case's result body is bit-identical (hash of its Debug dump, main vs branch, 5 faces). t_rig booleans (491 lines): every line as on main; one differs from `rig_count.txt` on main too (3437 #2 refused `thinner_than_resolution`, blessed unsupported `touch_spread`; main dbc2d6202e gives the same refusal).
+
+**Cost (op alone, as above).** 6848 #2: 1.325e9 -> 0.926e9 (-30.1%); the pin 272.5e6, now 3.40x (was 4.86x). Added work: where the projections do not part (a NURBS curve that meets or nears an extruded wall), `proved_apart` runs until a pair of pieces reaches depth 64 or 4096 pairs and then fails: measured on a NURBS circle of radius 20 crossing the case's ellipse wall (the test's), 161.6M -> 167.9M instructions a call (+6.28M, +3.9%). Corpora not measured (case-cost is the coordinator's batch). A sound early exit (stop once a pair of boxes is within the gap with both diagonals added: proved near) would cut that; not built.
+
+**Tests.** scx-surface `nurbs_hits::a_rim_beside_an_extruded_wall_is_clear_of_it` (the case's ellipse wall; ellipses 1.6 outside and inside it at five heights below, on and above the wall, each no hit within a budget of 64 units, which the search on main exceeds; a NURBS circle of radius 20 still crosses the wall four times at the closed form's `x`). Removed: none.
+
+sampled: none. retries: none (route chosen up front; where `proved_apart` does not prove, the search is the route the call took on main). slow-downs: a NURBS curve that crosses or nears an extruded wall pays the failed proof first: +6.28M instructions a call (+3.9%) on the test's crossing circle; corpora not measured (coordinator's case-cost batch). solidcore bugs: none. pin-shape: none.

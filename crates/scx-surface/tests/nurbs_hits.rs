@@ -1151,6 +1151,102 @@ fn a_closed_rim_of_an_extruded_wall_lies_on_it_proved() {
     assert!(matches!(ranged(wider, ce), Ok((h, _)) if h.is_empty()));
 }
 
+/// SD36: a closed elliptic rim 1.6 outside an extruded elliptic wall (rig booleans 6848's plate
+/// rim beside the ring's outer wall), below, beside and above the wall's height, is clear of it,
+/// proved in the wall's cross-section before any search (`nurbs_hits::extruded::clear_of`):
+/// within a budget of the readings' few units, where the search took thousands of pieces. A
+/// circle that crosses the wall's ellipse still meets it, at the four crossings the closed form
+/// gives (`x^2/a^2 + y^2/b^2 = 1` with `x^2 + y^2 = r^2`).
+#[test]
+fn a_rim_beside_an_extruded_wall_is_clear_of_it() {
+    let wall = ellipse_rim(0.0);
+    let w: Vec<f64> = wall.weights().unwrap().to_vec();
+    let points = wall
+        .points()
+        .iter()
+        .flat_map(|&[x, y, _]| [[x, y, 0.0], [x, y, 3.2]])
+        .collect();
+    let weights = w.iter().flat_map(|&w| [w, w]).collect();
+    let n = NurbsSurface::new(
+        wall.knot_vector().clone(),
+        KnotVector::new(1, vec![0.0, 0.0, 3.2, 3.2]).unwrap(),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let se = n.domain();
+    let s = Surface::from(n);
+    let ce = Extent1d::new(0.0, 4.0).unwrap();
+    // a control point's side of each axis, 0 on it
+    let sign = |x: f64| if x == 0.0 { 0.0 } else { x.signum() };
+    let grown = |z: f64, by: f64| {
+        let r = ellipse_rim(z);
+        let moved: Vec<[f64; 3]> = r
+            .points()
+            .iter()
+            .map(|&[x, y, z]| [x + by * sign(x), y + by * sign(y), z])
+            .collect();
+        scx_nurbs::NurbsCurve::new(
+            r.knot_vector().clone(),
+            moved,
+            r.weights().map(<[f64]>::to_vec),
+        )
+        .unwrap()
+    };
+    for z in [-1.0, 0.0, 1.6, 3.2, 5.0] {
+        for by in [1.6, -1.6] {
+            let got = scx_surface::intersect_curve_ranged(
+                &Curve::Nurbs(grown(z, by).into()),
+                &ce,
+                &s,
+                &se,
+                zone(),
+                &mut Budget::new(64),
+                &Stop::new(),
+            );
+            assert!(
+                matches!(&got, Ok((h, false)) if h.is_empty()),
+                "{z} {by}: {got:?}"
+            );
+        }
+    }
+    // a NURBS circle of radius 20 about the axis at height 1.6 (the rim's nine points with
+    // both semi-axes 20) crosses the ellipse four times
+    let r = 20.0;
+    let (a, b) = (28.4_f64, 15.2_f64);
+    let x = a * ((r * r - b * b) / (a * a - b * b)).sqrt();
+    let rim = ellipse_rim(1.6);
+    let circle = scx_nurbs::NurbsCurve::new(
+        rim.knot_vector().clone(),
+        rim.points()
+            .iter()
+            .map(|&[px, py, pz]| [r * sign(px), r * sign(py), pz])
+            .collect(),
+        rim.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap();
+    let got = scx_surface::intersect_curve_ranged(
+        &Curve::Nurbs(circle.into()),
+        &ce,
+        &s,
+        &se,
+        zone(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let xs: Vec<f64> = got
+        .0
+        .iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Point { point, .. } => point.x.abs(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(xs.len(), 4, "{got:?}");
+    assert!(xs.iter().all(|&px| (px - x).abs() < 1e-6), "{xs:?} vs {x}");
+}
+
 /// `PF1575`: the cubic wall of `scx-blend`'s traced-wall plate (profile (10, 0.8) -> cubic ->
 /// (0, 6), extruded along z), continued past its face as the round's trace continues it, with
 /// the face's uv box reaching v = 3 + 5.3e-14: past the net's knot at 3 by more than the
