@@ -21,7 +21,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::op::{Raise, Warning, WarningKind};
-use scx_brep::{Document, EdgeId, EdgeShape, Entity, FaceId, Given, UseGeom};
+use scx_brep::{
+    Document, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Given, LoopRecord, UseGeom, UvSide,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::certified::gamma;
@@ -35,7 +37,8 @@ use scx_nurbs::Approach;
 use scx_stitch::{Run, alongside};
 use scx_surface::{Aim, Surface, curve_surface_gap};
 
-use crate::error::BooleanError;
+use crate::error::{BooleanError, BooleanRefusal};
+use crate::geom::Side;
 use crate::imprint::Imprint;
 
 /// A face of the draft that collapses, as [`lens`] or [`strip`] reads it: `face` is left
@@ -61,6 +64,14 @@ struct Collapse {
 /// face it newly bounds by up to its certified gap there (and its new use's fitted
 /// pcurve's): where that passes its reach, its accuracy is raised to it (`Measured`), with
 /// a [`Raise`] and a [`WarningKind::AccuracyRaised`] warning.
+///
+/// A strip that passes its spread test but whose `across` does not cover its footprint
+/// refuses the op, [`BooleanRefusal::ThinnerThanResolution`] naming the strip's and
+/// `across`'s operand faces (see [`collapse`]).
+///
+/// The pair tests read each edge's reach as it was before this op ([`Reaches`]): an edge
+/// raised by one collapse does not license the next (a tilted screw's crevice, 2.2e-5 wide,
+/// read against its top rim raised to 1.9e-5 by the lens over it, ls-review-1).
 pub(crate) fn lenses(
     m: &mut Imprint,
     doc: Document,
@@ -68,6 +79,7 @@ pub(crate) fn lenses(
     stop: &Stop,
 ) -> Result<(Vec<Warning>, Vec<Raise>), BooleanError> {
     let mut raised = Vec::new();
+    let reaches = Reaches::of(m, doc);
     let mut todo: BTreeSet<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
     let mut out = Vec::new();
     while let Some(f) = todo.pop_first() {
@@ -75,7 +87,8 @@ pub(crate) fn lenses(
         if m.draft.face(f).is_none() {
             continue;
         }
-        let Some(c) = lens(m, f, doc, budget, stop).or_else(|| strip(m, f, doc, budget, stop))
+        let Some(c) = lens(m, f, &reaches, doc, budget, stop)
+            .or_else(|| strip(m, f, &reaches, doc, budget, stop))
         else {
             continue;
         };
@@ -94,6 +107,35 @@ pub(crate) fn lenses(
     Ok((out, raised))
 }
 
+/// Each edge's reach as the op found it, before any collapse raised it: its recorded
+/// accuracy, at least the zone. The bar a pair test sets ([`lens`], [`strip`]) is the sum of
+/// these, so a collapse's raise (the gap it measured, not a reach the edge was built to)
+/// widens no later collapse.
+struct Reaches {
+    zone: f64,
+    of: std::collections::BTreeMap<EdgeId, f64>,
+}
+
+impl Reaches {
+    fn of(m: &Imprint, doc: Document) -> Self {
+        let zone = doc.resolution().zone().mm();
+        let of = m
+            .draft
+            .edges()
+            .map(|e| {
+                let acc = e.geometry().accuracy.as_deref();
+                (e.id(), acc.map_or(zone, |r| r.acc.length().mm().max(zone)))
+            })
+            .collect();
+        Self { zone, of }
+    }
+
+    /// The reach of `e` before the op's collapses: the zone for an edge it does not hold.
+    fn reach(&self, e: EdgeId) -> f64 {
+        self.of.get(&e).copied().unwrap_or(self.zone)
+    }
+}
+
 /// Makes the collapse `c`: `c.across`'s loops written again with `c.kept` in the place of
 /// the run of `c.gone`, with the uses it has given as they are, so only the new use is
 /// fitted (or exact). A use whose fit is not proved, or that cannot be written at all, keeps
@@ -110,10 +152,12 @@ fn collapse(
     let zone = doc.resolution().zone().mm();
     let defect = super::defect;
     let [k0, k1] = m.draft.edge(c.kept).ok_or_else(defect)?.geometry().ends;
-    let (surface, loops, given) = {
+    let (surface, loops, given, at) = {
         let g = m.draft.face(c.across).ok_or_else(defect)?;
         let rec = g.record();
         let mut loops: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(rec.loops.len());
+        // The loop that held the run.
+        let mut held = None;
         for lp in &rec.loops {
             let uses: Vec<(EdgeId, Sense)> = lp.uses.iter().map(|u| (u.edge, u.sense)).collect();
             let gone = |e: EdgeId| c.gone.contains(&e);
@@ -163,6 +207,7 @@ fn collapse(
                     turned.push(u);
                 }
             }
+            held = Some(loops.len());
             loops.push(turned);
         }
         let given: Vec<Given> = rec
@@ -181,7 +226,7 @@ fn collapse(
                 UseGeom::Point(_) => None,
             })
             .collect();
-        (g.surface().clone(), loops, given)
+        (g.surface().clone(), loops, given, held.ok_or_else(defect)?)
     };
     // `kept` lies off the surface of `across` by up to its certified gap there, `far`.
     // Where that passes its reach, the writer would leave it off an exact surface rather
@@ -222,6 +267,33 @@ fn collapse(
         )
         .ok()
         .filter(|(_, fitted)| fitted.iter().all(|u| u.proved));
+    // A strip's run given up, `across` no longer covers the strip's footprint on its own
+    // surface where something else of it lay there (a hole's mouth in the shank's wall
+    // under the crevice, ls-review-1): it would be left outside the face ([`covers`]). The
+    // strip kept is no answer either: its walls lie within the reaches of its edges, a void
+    // thinner than the resolution that the full check reads as one surface run into
+    // itself. So the op refuses (coordinator 12-10); the body right at the resolution, the
+    // mouth capped by the strip's wall, is PF2756.
+    if let Some((written, fitted)) = &written
+        && c.strip
+        && !covers(m, c, &surface, (written, fitted), at, zone, budget)?
+    {
+        let of = |f: FaceId| {
+            m.pieces
+                .iter()
+                .find(|(_, pieces)| pieces.contains(&f))
+                .map(|(&key, _)| key)
+        };
+        let faces = match (of(c.face), of(c.across)) {
+            (Some((Side::A, x)), Some((Side::B, y))) | (Some((Side::B, y)), Some((Side::A, x))) => {
+                [x, y]
+            }
+            _ => return Err(defect()),
+        };
+        return Err(BooleanError::Refused(
+            BooleanRefusal::ThinnerThanResolution { faces },
+        ));
+    }
     let Some((written, fitted)) = written else {
         m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy = before;
         return Ok(false);
@@ -291,6 +363,141 @@ fn collapse(
     Ok(true)
 }
 
+/// Whether `c.across`, written again with `c.kept` in the place of the run (`written`, the
+/// run's loop at `at`), still holds all it held but the strip's footprint on its surface,
+/// and that footprint held nothing else of it: the region `R` the face gives up, between
+/// the run and `kept`'s new pcurve, holds no other loop or edge of `across`.
+///
+/// Proved in two parts, on `across`'s region as it stands (the run's loop not yet
+/// rewritten):
+/// - `kept`'s new pcurve lies inside that region: each piece of it is proved inside
+///   ([`scx_brep::Face::side_of_cell`] of its certified enclosure in uv), a piece the
+///   boundary may reach split in two. So it crosses no loop or edge of `across` and lies
+///   in no hole. A piece at an end of the pcurve that the boundary reaches (it meets the
+///   run there, at a vertex of both) is taken when its image ([`Surface::box_over`]) lies
+///   within that vertex's reach, and the gap of `kept`'s pcurve image from `kept`, of it:
+///   within the resolution of the vertex, nothing is resolved. Such a piece is split until
+///   it is (it shrinks to the pcurve's end, which lies within those of the vertex). A piece away from the ends still near the boundary when its uv extent is
+///   under the zone both ways (on a cylinder, `u` and `v` are lengths) keeps the face:
+///   `kept` runs within the resolution of an edge of `across`.
+/// - So every other loop lies wholly inside `R` or wholly outside it, and one point of it
+///   tells which: its sample (the middle of its first use with a pcurve, as the full
+///   check's nesting test reads it) lies on the same side of the run's loop alone as of
+///   the loop written, both proved; else it lies in `R` (or the sides do not show) and
+///   the face is kept.
+///
+/// `R` lies inside the region, bounded by the run on one side and `kept` on the other, so
+/// an edge of the run's own loop in `R` would leave `kept` outside the region: the first
+/// part refuses it. One unit of work is charged per piece and per point asked.
+#[allow(clippy::too_many_arguments)]
+fn covers(
+    m: &Imprint,
+    c: &Collapse,
+    surface: &Surface,
+    (written, fitted): (&[scx_brep::ExactLoop], &[scx_brep::FittedUse]),
+    at: usize,
+    zone: f64,
+    budget: &mut Budget,
+) -> Result<bool, BooleanError> {
+    let defect = super::defect;
+    let face = m.draft.face(c.across).ok_or_else(defect)?;
+    let rec = face.record();
+    let (Some(new), Some(old)) = (
+        written.get(at).map(scx_brep::ExactLoop::record),
+        rec.loops.get(at),
+    ) else {
+        return Ok(false);
+    };
+    let Some(UseGeom::Pcurve { curve, interval }) =
+        new.uses.iter().find(|u| u.edge == c.kept).map(|u| &u.geom)
+    else {
+        return Ok(false);
+    };
+    // The image of the pcurve's end lies within its fit's bound (or `far`, the edge's
+    // certified gap from the surface, raised into its accuracy) of the edge's end, and that
+    // within the vertex's reach of the vertex.
+    let kept = m.draft.edge(c.kept).ok_or_else(defect)?.geometry();
+    let off = fitted
+        .iter()
+        .filter(|u| u.edge == c.kept)
+        .map(|u| u.bound)
+        .chain(kept.accuracy.as_deref().map(|r| r.acc.length().mm()))
+        .fold(c.far, f64::max);
+    let ends = kept.ends.map(|v| {
+        m.draft.vertex(v).map(|v| {
+            let r = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+            (v.point(), r + off)
+        })
+    });
+    let [Some(e0), Some(e1)] = ends else {
+        return Err(defect());
+    };
+    // Whether the box `b` lies within `r` of `p`: its farthest corner.
+    let within = |b: scx_num::extent3d::Extent3d, (p, r): (scx_num::vector3d::Point3, f64)| {
+        let (lo, hi) = (b.min(), b.max());
+        let far = |a: f64, b: f64, c: f64| (a - c).abs().max((b - c).abs());
+        let d = Vec3::new(
+            far(lo.x, hi.x, p.x),
+            far(lo.y, hi.y, p.y),
+            far(lo.z, hi.z, p.z),
+        );
+        d.length() * (1.0 + gamma(4)) <= r
+    };
+    let aim = zone / 64.0;
+    let (first, last) = (interval.min(), interval.max());
+    let mut todo = vec![(first, last)];
+    while let Some((s, t)) = todo.pop() {
+        budget.charge(1)?;
+        // Each side within `aim` of a point the piece reaches: grown by it, an enclosure.
+        let Some(extent) = curve.extent_over(s, t, aim) else {
+            return Ok(false);
+        };
+        let Some(cell) = extent.expanded(aim) else {
+            return Ok(false);
+        };
+        match face.side_of_cell(cell) {
+            Some(UvSide::Inside) => continue,
+            Some(UvSide::Near) => {}
+            Some(UvSide::Outside) | None => return Ok(false),
+        }
+        if (s == first || t == last)
+            && surface
+                .box_over(cell)
+                .is_some_and(|b| within(b, e0) || within(b, e1))
+        {
+            continue;
+        }
+        let (lo, hi) = (extent.min(), extent.max());
+        let mid = 0.5 * (s + t);
+        let end = s == first || t == last;
+        if (!end && hi.x - lo.x < zone && hi.y - lo.y < zone) || !(s < mid && mid < t) {
+            return Ok(false);
+        }
+        todo.push((s, mid));
+        todo.push((mid, t));
+    }
+    // One loop alone, as a face's only loop.
+    let alone = |lp: &LoopRecord| FaceRecord::new(surface.clone(), rec.sides, vec![lp.clone()]);
+    let (old, new) = (alone(old), alone(new));
+    for (i, lp) in rec.loops.iter().enumerate() {
+        if i == at {
+            continue;
+        }
+        let Some(p) = lp.uses.iter().find_map(|u| match &u.geom {
+            UseGeom::Pcurve { curve, interval } => Some(curve.point(interval.mid())),
+            UseGeom::Point(_) => None,
+        }) else {
+            return Ok(false);
+        };
+        budget.charge(1)?;
+        match (old.contains_uv(p), new.contains_uv(p)) {
+            (Some(a @ (UvSide::Inside | UvSide::Outside)), Some(b)) if a == b => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 /// How face `f` collapses, where it is a lens: on a plane, a cylinder or a cone (where its
 /// loop bounds only what lies between its edges), one loop of two uses of two edges between
 /// the same two vertices, running opposite ways round it, each used by one other face (not
@@ -300,6 +507,7 @@ fn collapse(
 fn lens(
     m: &Imprint,
     f: FaceId,
+    reaches: &Reaches,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -350,8 +558,7 @@ fn lens(
     if ga == gb {
         return None;
     }
-    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
-    let tol = reach(ea.accuracy.as_deref()) + reach(eb.accuracy.as_deref());
+    let tol = reaches.reach(a) + reaches.reach(b);
     let run = |e: &scx_brep::EdgeGeom| match &e.shape {
         EdgeShape::Curve { curve, interval } => {
             Run::new(curve.clone(), [interval.min(), interval.max()], true)
@@ -398,7 +605,7 @@ fn lens(
 /// three uses or more of distinct edges, each used by one other face; every edge but one
 /// bounds one face `across` beside it, also on a cylinder, and the one left, `kept`, bounds
 /// another. Every point of the face lies within its spread (below) of the surface of
-/// `across`, and that is within the reaches of `kept` and of the widest of the others
+/// `across`, and that is within the reaches ([`Reaches`]) of `kept` and of the widest of the others
 /// summed, as a lens's two edges are ([`lens`]): the face is no face at the resolution, and
 /// `across` runs along `kept` in the place of the others. The screw union's hole-wall strip
 /// (`seated` at 1.1e-5 to 1.5e-5): once the lens under the head is collapsed, the hole's
@@ -418,6 +625,7 @@ fn lens(
 fn strip(
     m: &Imprint,
     f: FaceId,
+    reaches: &Reaches,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -539,16 +747,15 @@ fn strip(
     let spread =
         (far + acc(eg.accuracy.as_deref()) + acc(kept_use.bound.as_deref()) + height * tilt + past)
             * (1.0 + gamma(8));
-    let reach = |r: Option<&Recorded>| acc(r).max(zone);
     let mut widest = 0.0_f64;
     let mut gone = Vec::with_capacity(lp.uses.len() - 1);
     for u in &lp.uses {
         if u.edge != kept {
-            widest = widest.max(reach(m.draft.edge(u.edge)?.geometry().accuracy.as_deref()));
+            widest = widest.max(reaches.reach(u.edge));
             gone.push(u.edge);
         }
     }
-    if spread.is_nan() || spread > reach(eg.accuracy.as_deref()) + widest {
+    if spread.is_nan() || spread > reaches.reach(kept) + widest {
         return None;
     }
     if !gone

@@ -647,3 +647,78 @@ fn a_screw_off_its_hole_within_its_bands_fills_its_crevice() {
         }
     }
 }
+
+/// The plate with a screw whose shank is drilled under its crevice (ls-review-1): a blind
+/// radial hole of radius 0.2 at z = -1.5 into the shank's +y side, off its hole by 1.5 and
+/// 1.9 zones (1e-5). The drill's mouth is a loop of the shank's wall in the strip's
+/// footprint, so collapsing the strip would leave it outside the face (PF2672's first cut
+/// built that, failing the full check `LoopNotNested`), and keeping the strip leaves a void
+/// thinner than the resolution (main's body, its full check reading the crevice's walls as
+/// one surface). The union is refused as thinner than the resolution, in both orders; the
+/// body capped at the resolution is PF2756.
+#[test]
+fn a_screw_drilled_under_its_crevice_is_refused_as_thinner_than_the_resolution() {
+    let doc = Document::default();
+    for d in [1.5e-5, 1.9e-5] {
+        let (plate, [_, screw]) = seated(d);
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, -1.5),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let drill = cylinder(&f, mm(0.2), mm(3.0), &doc).unwrap().body;
+        let drilled = built(&screw, &drill, BooleanOp::Subtract);
+        for (a, b) in [(&plate, &drilled), (&drilled, &plate)] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(a, b, BooleanOp::Union, &mut cx).map(|_| ());
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(
+                        BooleanRefusal::ThinnerThanResolution { .. }
+                    ))
+                ),
+                "{d}: {got:?}"
+            );
+        }
+    }
+}
+
+/// The plate with a screw whose shank is tilted in its hole (ls-review-1): 1.9 zones off at
+/// the head, leaning 1e-6 and 1.5e-6 rad toward +y, so the crevice is 2.2e-5 and 2.35e-5
+/// wide at the plate's bottom, wider than the summed reaches of its edges (the zone each,
+/// 2e-5). The lens under the head is collapsed and its kept edge (the crevice's top) raised
+/// to its gap; the strip test reads the reaches as they were before the op, so that raise
+/// does not license the strip: it is kept, in both orders.
+#[test]
+fn a_tilted_screw_s_crevice_past_its_edges_reaches_is_kept() {
+    let doc = Document::default();
+    let (plate, _) = seated(0.0);
+    for s in [1e-6_f64, 1.5e-6] {
+        let n = (1.0 + s * s).sqrt();
+        let o = Point3::new(0.0, -1.9e-5 - 5.0 * s, -5.0);
+        let f = Frame::new(o, Vec3::new(0.0, s / n, 1.0 / n), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let shank = cylinder(&f, mm(SHANK), mm(6.0 * n), &doc).unwrap().body;
+        let head = cylinder(&at(0.0, 0.0, 0.0), mm(HEAD), mm(2.0), &doc)
+            .unwrap()
+            .body;
+        let screw = built(&head, &shank, BooleanOp::Union);
+        for (a, b) in [(&plate, &screw), (&screw, &plate)] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(a, b, BooleanOp::Union, &mut cx).unwrap();
+            assert!(
+                !done
+                    .report
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w.kind, WarningKind::StripDropped { .. })),
+                "{s}: {:?}",
+                done.report.warnings
+            );
+            scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused).unwrap();
+        }
+    }
+}
