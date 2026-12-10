@@ -744,6 +744,29 @@ pub(crate) fn curvature_vector(s: &Surface, uv: Point2, b: Vec3) -> Option<Vec3>
     k.is_finite().then_some(n * k)
 }
 
+/// Whether a side edge's crease of first-order sines `first` (the faces running on into each
+/// other) is below what a ball of radius `size` resolves: the balls on either face, continued
+/// over the crease, stand within the body's zone of each other, one place
+/// ([`crate::join_gap::behind`]'s first-order angle, #16627's, held to the zone rather than
+/// the Join's twice it: a rail run on over the crease then stays within the zone of the face
+/// across, which a Full check holds every edge to). The sines are certified to their rounding
+/// from the reading's unit vectors; a crease the bound leaves undecided is not unseen. Read
+/// only of side edges, the edges a round's rails cross or run beside ([`sides_across`],
+/// [`tangent`]); a blended edge is read to [`ROUNDING`] ([`decide_sides`]), so no round that
+/// builds refuses as smooth (12-10 ruling). Row `PF2725`: a groove's wall profile whose line
+/// and arc meet within `4e-8` rad, read sharp past [`ROUNDING`], put a side edge's Join where
+/// the rails cross a seam the pin reads smooth (its `EFF_ZERO_SQRT`).
+fn unseen_crease(body: &Brep, first: [f64; 2], size: f64) -> bool {
+    let zone = body.resolution().zone().mm();
+    let angle = crate::join_gap::behind(size, zone, TANGENCY_TOL);
+    let most = fmath::sin(angle) * (1.0 - gamma(4));
+    let rounding = scx_num::certified::dot_error(
+        scx_num::certified::unit_error(),
+        scx_num::certified::unit_error(),
+    );
+    size > 0.0 && first.iter().all(|x| x.abs() + rounding < most)
+}
+
 /// The side of each face's surface the ball lies on, from the reading (the knife-edge
 /// rule; pin `sector_sides`): to first order, the side of surface `i` the other face runs
 /// into, `sign(b_(1-i) . n_i)`; where that does not show and the faces run on into each
@@ -819,10 +842,51 @@ pub fn sides(
     decide_sides(body, edge, &r, size).map(|(s, _)| s)
 }
 
+/// [`decide_sides`] of a side edge: smooth also where its faces, not both planes, run on into
+/// each other with a crease a ball of `size` does not resolve ([`unseen_crease`]).
+fn decide_across(
+    body: &Brep,
+    e: EdgeId,
+    r: &Reading,
+    size: f64,
+) -> Result<([Side; 2], Option<f64>), TraceError> {
+    let [n0, n1] = r.n;
+    let [b0, b1] = r.into;
+    // two planes meet on their exact line, and the rounds beside it turn on their exact
+    // planar mitre however slight the fold (the 12-07 `PF1613` ruling, option (c))
+    if b0.dot(b1) <= 0.0
+        && !crate::join_gap::planar_walls(body, e)?
+        && unseen_crease(body, [b1.dot(n0), b0.dot(n1)], size)
+    {
+        return Err(TraceError::Smooth { edge: e });
+    }
+    decide_sides(body, e, r, size)
+}
+
+/// [`sides`] of a side edge, beside or across a round of `size` (not one it rounds): also
+/// [`TraceError::Smooth`] where the faces, not both planes, fold by less than the round
+/// resolves ([`unseen_crease`]).
+///
+/// # Errors
+///
+/// As [`sides`].
+pub(crate) fn sides_across(
+    body: &Brep,
+    edge: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Side; 2], TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
+    decide_across(body, edge, &r, size).map(|(s, _)| s)
+}
+
 /// Whether `edge`'s two faces meet tangentially at its middle, running on into each other
 /// (a smooth seam) or folding back onto each other (a cusp): either way a rail crossing the
 /// edge meets the face across in a double root ([`crate::leave`]'s fence). `size` is as
-/// [`sides`]'.
+/// [`sides_across`]': `edge` is a side edge the rail crosses, read smooth where its crease is
+/// one the round does not resolve.
 ///
 /// # Errors
 ///
@@ -836,7 +900,7 @@ pub(crate) fn tangent(
 ) -> Result<bool, TraceError> {
     let (_, [a, b]) = curve_of(body, edge)?;
     let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
-    match decide_sides(body, edge, &r, size) {
+    match decide_across(body, edge, &r, size) {
         Ok((_, gap)) => Ok(gap.is_some()),
         Err(TraceError::Smooth { .. } | TraceError::Osculating { .. }) => Ok(true),
         Err(e) => Err(e),

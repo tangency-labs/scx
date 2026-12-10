@@ -3089,7 +3089,8 @@ fn corner_at(
             return Ok(CornerKind::Join(JoinKind::Plain));
         }
         for &o in &others {
-            if character(body, o, size, budget, stop)? != Character::Smooth {
+            // the side edges between the two rounds' other faces
+            if side_character(body, o, size, budget, stop)? != Character::Smooth {
                 return Ok(CornerKind::Join(JoinKind::Cliff));
             }
         }
@@ -3348,7 +3349,7 @@ fn side_at(
     let &[o] = others else {
         return Ok(SideAt::Smooth);
     };
-    if character(body, o, size, budget, stop)? == Character::Smooth {
+    if side_character(body, o, size, budget, stop)? == Character::Smooth {
         return Ok(SideAt::Smooth);
     }
     let Some(pair) = pair else {
@@ -3598,6 +3599,32 @@ pub(crate) fn character(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Character, PlanError> {
+    character_by(body, e, size, budget, stop, false)
+}
+
+/// [`character`] of a side edge beside a round of `size`, read by
+/// [`crate::chain::sides_across`]: smooth also where its faces fold by less than the round
+/// resolves (row `PF2725`, 12-10 ruling).
+fn side_character(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Character, PlanError> {
+    character_by(body, e, size, budget, stop, true)
+}
+
+/// [`character`], the sides read as a side edge's ([`crate::chain::sides_across`]) where
+/// `across`.
+fn character_by(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    across: bool,
+) -> Result<Character, PlanError> {
     let edge = body.edge(e).ok_or(PlanError::Read {
         edge: e,
         cause: TraceError::NoEdge { edge: e },
@@ -3609,7 +3636,12 @@ pub(crate) fn character(
         // a seam: one face on both sides
         return Ok(Character::Smooth);
     }
-    let side = match sides(body, e, size, budget, stop) {
+    let read = if across {
+        crate::chain::sides_across(body, e, size, budget, stop)
+    } else {
+        sides(body, e, size, budget, stop)
+    };
+    let side = match read {
         Ok(s) => s,
         Err(TraceError::Smooth { .. }) => return Ok(Character::Smooth),
         Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),

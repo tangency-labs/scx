@@ -891,7 +891,7 @@ pub(crate) fn joins_across(
 ///
 /// [`TraceError::NoEdge`] or [`TraceError::NotTwoFaces`] where `side` does not have two
 /// faces.
-fn planar_walls(body: &Brep, side: EdgeId) -> Result<bool, TraceError> {
+pub(crate) fn planar_walls(body: &Brep, side: EdgeId) -> Result<bool, TraceError> {
     let edge = body.edge(side).ok_or(TraceError::NoEdge { edge: side })?;
     let fins: Vec<_> = edge.fins().collect();
     let [f0, f1] = match fins.as_slice() {
