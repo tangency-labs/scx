@@ -76897,3 +76897,58 @@ and three were Off, and the corner was refused.
   generator's NURBS, its reach, the plane test); `meridian_apart` entered 54, past the pole
   test 10; `AcrossAxis::of` past the definition and pole tests 28. Each past-the-gate call
   is a pass over a few control points. solidcore bugs: none. pin-shape: none.
+
+## rail-crossing-4 slice 1 as built (12-06, area-rail-crossing-4-1): PF2639, the roll-on piece's first knot and a rail end's own vertex reach
+
+SolidCraft's sliver rim (PF2590 case a; `tests/sliver_rim_spline_wall.rs`, its body in
+`tests/data/`): the r 2 round on edges 49, 45, 46 and 52 of a wall (face 24) standing on the top
+plane (face 11), with two lens faces (16 and 19, blend nets) tangent to the plane along splines
+31 and 37. After PF2631 proved the rails' crossings of edge 31, the call refused twice more
+before the insert. Built by rail-crossing-1, -2 and -3-r; rebased and finished here.
+
+**Cause 1, the roll-on piece's first knot** (`trace/roll_on.rs` `march_piece`). Edge 46's piece
+past its crossing of 31 starts on face 16 at the end of its net's section (v = 1), where the net's
+interval jet over the knot's probe box encloses no normal: the box test gave no step and the march
+asked an empty first span (`RollOn { Rail { Order { t: [t, t] } } }`). The main trace already
+sends such a first knot to the pin's sampled trace up front (row BB1b, `Tracer::contracted`,
+`Owed::TraceContraction`); the piece now makes the same check at its first knot. No new constant,
+no retry: the route is decided before the march.
+
+**Cause 2, one vertex for two rail ends** (`insert.rs`). The insert told new vertices apart within
+`vertex_reach(tol, bound)`, `bound` the largest certified bound of any span of any run. On the
+sliver rim runs 49 and 52 (10481 and 21944 spans over the wall's 554-knot net) carry a few short
+interior spans with loose bounds (1.80, 1.76, 0.62, 0.23 mm; PF2713) while their ends are at
+1e-6 to 1e-11, so the reach was 1.803 mm and the piece's crossing end and join end on face 24,
+1.70 mm apart, became one vertex: `Loop { face 24 }`. Each end and cut of a rail in `rails()` now
+asks with its own reach, `Reach::Local(vertex_reach(tol, Run::bound_held(t)))`, the bound of the
+spans that hold its parameter (a roll-on piece, traced apart from the runs, by its rail's bound),
+never wider than the whole reach. Two local asks are one vertex within the larger of their two
+reaches; a local ask against a vertex made by any other use, and every other caller
+(`Reach::Wide`), keep the whole reach. The call then refuses at edge 52's joins (`Rib`): the old
+reach had also merged rails up to 1.8 mm apart there (slice 2).
+
+**Difftest.** `pin_tests_fillets`: `pt-93414cfccd70516c` (a drafted ellipse rim) refused
+`blend_rib`, now `blend_loop`, both refusals (the pin builds it): the whole reach merged two of
+its rail ends there too; blessed. `fillets_corpus`, `bt_fillets`, `blend_replay`: unchanged
+(rail-crossing-3-r's run on this code).
+
+**Tests.** `insert::tests::a_rail_end_is_told_apart_by_its_own_reach` (unit: the face-24 ends,
+1.70 apart with bounds 1e-6 and 1e-11 under a whole reach of 1.803, stay two vertices; a rail end
+still meets another use's vertex within the whole reach; the wide reach holds against every
+vertex); `size::a_runs_bound_held_at_t_is_the_spans_that_hold_it` (a marched chamfer run: the
+bound held at a span's middle is that span's, at every span end it equals `bound_at`, past the
+spans `None`); `sliver_rim_spline_wall::the_rails_crossing_of_the_spline_seam_is_proved` now asks
+the plan alone (about 20 s; the whole call runs about 260 s more of face-net work, PF2589);
+`the_sliver_rim_round_builds` stays ignored. No pin tests: scx's own route (BB1b, the insert's
+reach). Removed: none.
+
+retries: none (the BB1b check is an up-front route, as in the main trace). slow-downs: the
+reach lookup scans the run's spans once per rail end and cut: instructions:u, one pinned core,
+best of 3, test profile (debug assertions on), main 36ec47bb vs this tip:
+`bspline_ball::a_ball_narrower_than_the_nurbs_round_rolls_as_on_the_cylinder` 42.1873e9 ->
+42.1884e9 (+0.003%, noise), `pf1297_pin_built_corners::the_pentagonal_pyramid_rounded_everywhere_builds_as_the_pin_s`
+8.22407e9 -> 8.22403e9 (-0.001%). The sliver rim call now runs on to its next refusal (about
+280 s in release, was 19 s): a refused case running further, toward a build (slice 2).
+sampled: the piece's first knot routed to the sampled trace carries `Owed::TraceContraction`
+(trace/roll_on.rs, the BB1b site's tag; sliver rim edge 46's and 45's pieces). solidcore bugs:
+none. pin-shape: none.
