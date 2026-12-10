@@ -75474,3 +75474,56 @@ No pin function maps here: the pin has no full check. No ledger row moves.
   only where a failing band comes up.
 - sampled: none. retries: none. slow-downs: none measured (the added reads run only at
   both-collapsed corners, which were open before). solidcore bugs: none. pin-shape: none.
+
+## loft-tip-fix-1 slice 1 as built (12-06, area-loft-tip-fix-1-1): PF2624 review fixes
+
+The adversarial review of loft-tip-survey-1 slice 1 found it sound with fixes (ruled 12-10).
+This slice makes them. It corrects the section above where the two disagree.
+
+- **Gaps carried, not refused (fix 1, ruled 12-10 option (a)).** The bounds `pole_read`
+  proves hold for the surface read, `M_f`. The face as evaluated, `X_f`, lies within
+  `γ_f = face_gap` of it. The walls of the loft carry `γ ≈ 9.4e-16` from their stored
+  points' rounding (the middle row's weight is `sqrt(1/2)`), so the earlier "the apex row is
+  exact, gap 0" was wrong, and a strict `γ = 0` rule leaves all six pairs refused at the tip.
+  `pole_pair` now moves the bound to `X_f`'s own radius `ρ'` and direction:
+  - Radial term. `|ρ_M² - ρ'²| <= 2 ρ' γ + γ²`, so the face's height is within
+    `c ρ'² ± ((lean + 2 k γ) ρ' + γ (1 + lean) + k γ²)` (`k = kmax = max |c|`). These terms
+    are summed into `g` and `D_0`. Every term is a sum and product of non-negative upper
+    bounds, rounded up by 1024 ulps.
+  - Bin straddle. `M_f`'s direction is within `asin(γ / (ρ' - γ))` of `X_f`'s, which is less
+    than one bin exactly when `ρ' > γ / sin(bin) + γ` (the bin's sine is rounded down and
+    the bound rounded up). Past that radius, each face's `c` is the hull over the bin and
+    its two neighbours. A bin is `None` only where none of the three has a point. `local`
+    takes the pair only with an inner disc wider than that radius; otherwise the corner
+    stays undecided (`Tangent`). At `γ = 0` everything is as before.
+- **No apart cone at the tip (fix 2).** With both faces read by their factors, `D` is not
+  differentiable at the tip. The apart cone's mean-value argument is not made there; the
+  pair is always expanded.
+- **Pointwise docs (fix 3).** The corner module doc, the `PoleTangent.q` doc and the
+  `pole_tangent` doc no longer say "second derivative along a ray" or "`2 c_b` exactly".
+  They state the pointwise bound. "No graph assumption" (above) is true of `pole_pair`
+  only. `edge_ball`'s graph-ness for pole faces is PF2654 (corner-pole-read-1).
+- **Whole frame (fix 4).** `NurbsSurface::pole_factors_about` takes the first factor's whole
+  frame `[e1, e2, n]`, not just `n`. A first factor that was turned to its surface's normal
+  (`[e1, -e2, -n]`, with `e1` built from the unturned `n`) is now matched. Built from `n`
+  alone, the second's `e1` came out the other way and nothing matched.
+- **Tests.**
+  - `corner::tests::a_pole_pair_s_gap_widens_its_expansion_and_its_least_inner_disc`: a
+    wall nudged 1e-13 at one apex point. It checks the radial terms in `D_0` and `g`, each
+    bin's `q` holding its neighbours' unwidened ones, the least inner disc past
+    `γ / sin(bin)`, and a 0.2 gap whose least disc is past the reach (open).
+  - `corner::tests::a_turned_first_frame_is_matched_whole`: the transposed wall at x = 10
+    has a turned own factor. Walls 0 and 2 now match it; the turned wall does not.
+  - `loft_tip::a_loft_to_a_pyramid_tip_is_never_wrongly_reported`: the loft with straight
+    walls to the apex, built in the test from the tangent-tip record. Volume 4000 in closed
+    form; no findings. The tip stays undecided (six `SsiRefused`), the same with and without
+    fix 2. A pyramid tip that is decided would be a separate row.
+  - Existing tests are kept and adapted: `wall` takes two lifts, and `pole_pair` returns the
+    straddle radius too.
+  - No tests removed.
+- **Cost.** The `loft_tip` tangent-tip test, instructions:u on one pinned core, best of 3,
+  test profile (debug assertions on): 6,498,530,541 before (the survey slice) and
+  6,498,298,184 after (-0.004%, noise). The added work is three hulls per bin, only where a
+  face has a gap.
+- sampled: none. retries: none. slow-downs: none (above). solidcore bugs: none. pin-shape:
+  none.
