@@ -73439,3 +73439,86 @@ The pin's rational form covers each of these sub-quarter arcs with one quadratic
 4. **Cone and hyperbola/parabola** (pin `ConicKind::Hyperbola`/`Parabola`, `ConicPair`), then `stepped_mitre`'s cut on the exact net if it is still a large share. The nodal quartic stays as filed.
 
 Mapping: none moved (design only). Tests added/removed: none. sampled: none. retries: none. slow-downs: none added; SD24 stands at 5.19x and 3.01x (above). solidcore bugs: none. pin-shape: none.
+
+## ssi-fold-tube port slice 1 as built (PF2601)
+
+- Case: SolidCraft's holed block (40 x 30 x 10, a 12 x 5 elliptic hole), a circle of radius 2.5 swept round the top
+  rim under `SweepFold::Allow` and cut by `combine_folded`. Both refusals had one cause. The tube's skin is
+  rational circle sections in u (double knots at 0.25, 0.5, 0.75: only continuous across them), and its lowest
+  line u = 0.5 lies on the hole's wall, so the cut's intersection with the wall runs along that knot line.
+- Survey: the certified survey's edge seeds cannot isolate roots along an edge lying in the other surface (the
+  PF1535 behaviour), so it refuses at every radius. It falls to the pin's own route, `rim_curves` (boundary start
+  points, `Owed::BoundaryCurve`), as r = 2.0 to 2.4 already did. That route's march then failed at r = 2.45 and 2.5:
+  a span whose pcurve straddles u = 0.5 within rounding could not be enclosed. `March::residual`'s second-order
+  Hermite bound needs the second partials bounded over the span's box, and across a C0 line the box's enclosure
+  over both pieces blows up. A split cannot move off a line the pcurve follows. The pin's intersector is a
+  sampled marcher and certifies nothing, so it takes the same span unproved.
+- Fix (scx-ssi `march/certify.rs`): when the span's box crosses a knot line strictly inside it across which the
+  surface is not twice differentiable (multiplicity above degree - 2), `rough_pieces` lists every piece whose cell
+  meets the box. The residual is the greatest of the per-piece bounds, each over the piece's polynomial continued
+  across the box (`partials_over_piece`) and its end terms on that piece. Proof: every point of the span lies in
+  the closed cell of some listed piece. There the surface equals that piece's polynomial, which is smooth over
+  the whole box, so the Hermite error bound holds for it. Boxes crossing no rough line take the old route
+  unchanged. The cut is exact: no tolerance changed.
+- Result: r = 2.5 builds on the closed rim and on each half of a rim split at the minor axis, both passing the
+  Full check. The removed volume matches the closed form within the skin's fit (truth: the swept circle is the
+  r-neighbourhood of the rim, so `P pi r^2 / 4 + 2 pi r^3 / 3` with P the ellipse's perimeter; half of that per
+  half rim). The closed rim is 3.9e-9 relative.
+- Blend replay: `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48` and
+  `#bulge48.05` rose from built sampled (`Owed::RibTrace`) to built truth, re-blessed in `blend_replay_count.txt`.
+- Left: the survey's refusal along a coincident edge stretch still sends these cuts to the sampled pin route (as
+  before for smaller radii). A certified survey treatment of an edge lying in the other surface would remove it.
+- Mapping: no pin function moved (the pin's sampled marcher has no residual; `rim_curves` was already ported).
+  Ledger: no rows moved.
+- Tests: `scx-ssi certify::tests::rough_pieces_list_every_piece_a_box_across_a_rough_line_meets`; `scx-paths
+  tests/fold_cut.rs` `solidcrafts_radius_cuts_round_the_closed_rim_to_the_band` and
+  `solidcrafts_radius_cuts_along_each_half_rim_to_half_the_band`. None removed.
+- Cost: `fold_cut::a_circle_wider_than_a_rims_tightest_bend_cuts_round_it` (r = 2 and 2.2, one core), 260.6e9 ->
+  213.8e9 instructions:u (-18%: spans along the line now certify without the splits that came before). Elsewhere
+  each span residual adds one scan of the box's knots, and takes the old route when it crosses no rough line. That
+  scan is not measured on smooth suites.
+- retries: none. sampled: no new site (the route is `rim_curves`'s existing `Owed::BoundaryCurve`). solidcore bugs:
+  none. pin-shape: none.
+## thread-end-chamfer-1 slice 1 as built (12-06, area-thread-end-chamfer-1-1): PF2604, a thread's chamfered end is the cut by its cone
+
+SolidCraft's solidcore after the pin (tangency-labs/solidcraft#12993) builds a Thread's chamfered
+start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) through
+`solidcore_ops::blend::chamfer_end_by_cone`, which its `smlib_chamfer_end` (kernel-api
+`Modelling::chamfer_end`, `EndChamfer`) calls: the same cone cut as the threaded rim's chamfer
+(`thread-rim-chamfer-1`), laid out from the thread's numbers rather than read from the rim's edges.
+
+- Pin -> scx: `solidcore-blend rim_cone::RimCone::at_end -> scx_blend::rim_cone::RimCone::at_end
+  (whole)`; `rim_cone::section_with -> rim_cone::section_with (whole; section_of now calls it)`;
+  `solidcore-ops blend::rim_cone::chamfer_end_by_cone -> scx_blend::chamfer_end_by_cone (whole)`;
+  `blend::rim_cone::Within -> rim_cone::Within (whole)`; `cut_by_cone -> rim_cone::cut_by_cone
+  (whole: now shared by both entries, the rim's made-face naming stays in chamfer_by_cone)`.
+- Entry: `scx_blend::chamfer_end_by_cone(&Brep, &ThreadEnd, &mut Cx) -> Result<EndChamfered,
+  RimConeError>`. `ThreadEnd` is SolidCraft's `EndChamfer` field for field (`wall: Option<Length>`,
+  `None` for its `f64::INFINITY`). `EndChamfered` holds the `Done` and the faces on the cone
+  (empty where the part's own end already clears the cone: not refused, as the pin). Its cone
+  faces are made from nothing (`Origin::Free`): no edge was picked.
+- `Within::TheThreadsOwn`: no intersection and no volume of the material within the section (the
+  thread's end is whatever surfaces it has); the rim's route keeps `OnlyTheRing`.
+- `at_end`: the centre is moved onto the nearest plane square to the axis within half the
+  chamfer; the margin is the pin's `MARGIN`, or half the wall left past the chamfer's foot where
+  that is less (a shallow tapped hole). Zone: the body's recorded zone, as `plan` takes it; the
+  pin's `max(brep zone, 1e-9 size)` floor and its bounding box are not repeated (scx's zone is the
+  body's own accuracy).
+- `RimCone.crest` moved out of the struct (`plan` returns `(RimCone, EdgeId)`): an end has no
+  picked crest.
+- Refusals: `RimConeError::NoSection` (Refused) where the numbers make no section (the pin's
+  `Error::Argument`); `LeavesNone`; the revolve's and Booleans' causes.
+- Ledger: no rows moved (post-pin code, no ledger rows).
+- Tests (tests/thread_end.rs, truth = the plain end chamfered by the blend, its ring in closed form
+  `pi d h (r -+ d/3)`, then threaded): the M10 bolt's 1 x 45 end, both ends (axis up and down);
+  a 30-degree end (0.5 along, 0.5 sqrt 3 down; truth by `Chamfer::Distances`); a tapped M10 bore's
+  entry chamfer (bore); each volume to 1e-9, `scx_check` Import clean, the truth's cone-face count,
+  removed volume some and at most the ring. A plain end (and a centre 1e-4 off the face) takes
+  exactly the ring; an end already chamfered past the cone takes nothing; numbers with no section
+  are refused typed. Unit tests: the pin's `an_unequal_section_runs_on_the_cone_through_both_feet`
+  and `a_threads_end_needs_a_finite_centre_and_axis` (ported), plus the centre's move onto the end
+  face and the shallow wall's margin. The pin's only test of the ops entry
+  (`a_threaded_rims_edge_picked_twice_is_refused`) is the rim's, already ported in TRC1-1.
+- sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
+  now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
+  none.
