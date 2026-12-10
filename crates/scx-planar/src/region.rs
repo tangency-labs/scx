@@ -75,6 +75,22 @@ pub struct Region {
     rays: Vec<Vec<crate::pinch::Ray>>,
 }
 
+/// A region with lobes ([`Region::parts`], for [`Region::drawn`]): the region of the outer
+/// loop and the holes inside it, and the loops given as holes that lie outside the outer
+/// loop instead, each touching the rest only at pinches. A lobe bounds a region of its own
+/// joined to the first at those points.
+pub(crate) struct Parts {
+    /// The outer loop and the holes inside it, with the pinches where two of them meet.
+    pub(crate) region: Region,
+    /// Each lobe: its index among the holes given, its loop counter-clockwise, and whether
+    /// that turned it.
+    pub(crate) lobes: Vec<(usize, Loop, bool)>,
+    /// The pinches where a lobe meets another loop, each with the rays of every loop
+    /// counter-clockwise round it: the region's loops numbered as in it (the outer loop 0,
+    /// hole `k` at `1 + k`), then the lobes in order.
+    pub(crate) joints: Vec<(Point2, Vec<crate::pinch::Ray>)>,
+}
+
 /// A loop being checked: its id and its segments, and whether it is an open chain (no joint
 /// from its last segment back to its first).
 pub(crate) struct Pending {
@@ -235,6 +251,23 @@ impl Region {
         res: Resolution,
         pinched: bool,
     ) -> Result<Self, PlanarError> {
+        Ok(Self::parts(outer, holes, res, pinched, &[])?.region)
+    }
+
+    /// The checks of [`Region::new`] (`pinched` false) or [`Region::with_pinches`], where hole
+    /// `i` with `may_lobe[i]` may also lie outside the outer loop, a lobe ([`Parts`]): placed
+    /// by a point of it that is not a pinch, outside the outer loop, with the outer loop
+    /// outside it (a point of the outer loop that is not a pinch), and outside every other
+    /// hole and lobe as a hole is. The contact, wedge and ring checks are over every loop,
+    /// lobes included, so a lobe's only contact with the rest is at pinches, its wedge there
+    /// clear of theirs.
+    pub(crate) fn parts(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+        pinched: bool,
+        may_lobe: &[bool],
+    ) -> Result<Parts, PlanarError> {
         let mut loops: Vec<Pending> = core::iter::once(Pending {
             id: LoopId::Outer,
             segments: outer,
@@ -288,7 +321,7 @@ impl Region {
                 }
             }
         }
-        check_nesting(&loops, &pinches)?;
+        let lobe = check_nesting(&loops, &pinches, may_lobe)?;
         let mut out = loops.into_iter().map(|l| {
             let ccw = orientation(&l.segments).ok_or(PlanarError::Undecided { in_loop: l.id })?;
             Ok((l, ccw))
@@ -299,30 +332,76 @@ impl Region {
         let outer_reversed = !outer_ccw;
         let mut holes = Vec::new();
         let mut holes_reversed = Vec::new();
-        for h in out {
+        let mut lobes = Vec::new();
+        for (i, h) in out.enumerate() {
             let (h, ccw) = h?;
-            holes.push(oriented(h.segments, !ccw));
-            holes_reversed.push(ccw);
-        }
-        let outer = oriented(outer.segments, outer_ccw);
-        let mut rays = Vec::with_capacity(pinches.len());
-        if !pinches.is_empty() {
-            let all: Vec<&[Segment]> = core::iter::once(outer.segments.as_slice())
-                .chain(holes.iter().map(|h| h.segments.as_slice()))
-                .collect();
-            for &p in &pinches {
-                rays.push(crate::pinch::order(&all, p, r)?);
+            if lobe.get(i).copied().unwrap_or(false) {
+                lobes.push((i, oriented(h.segments, ccw), !ccw));
+            } else {
+                holes.push(oriented(h.segments, !ccw));
+                holes_reversed.push(ccw);
             }
         }
-        Ok(Self {
-            outer,
-            holes,
-            resolution: res,
-            outer_reversed,
-            holes_reversed,
-            pinches,
-            rays,
+        let outer = oriented(outer.segments, outer_ccw);
+        let starts = |l: &Loop, p: Point2| l.segments.iter().any(|s| s.start() == p);
+        // the region's own pinches, where two of its loops meet; the joints, where a lobe
+        // meets another loop
+        let own: Vec<Point2> = pinches
+            .iter()
+            .copied()
+            .filter(|&p| {
+                core::iter::once(&outer)
+                    .chain(&holes)
+                    .filter(|l| starts(l, p))
+                    .count()
+                    >= 2
+            })
+            .collect();
+        let main: Vec<&[Segment]> = core::iter::once(outer.segments.as_slice())
+            .chain(holes.iter().map(|h| h.segments.as_slice()))
+            .collect();
+        let mut rays = Vec::with_capacity(own.len());
+        for &p in &own {
+            rays.push(crate::pinch::order(&main, p, r)?);
+        }
+        let all: Vec<&[Segment]> = main
+            .iter()
+            .copied()
+            .chain(lobes.iter().map(|(_, l, _)| l.segments.as_slice()))
+            .collect();
+        let mut joints = Vec::new();
+        for &p in &pinches {
+            if lobes.iter().any(|(_, l, _)| starts(l, p)) {
+                joints.push((p, crate::pinch::order(&all, p, r)?));
+            }
+        }
+        Ok(Parts {
+            region: Self {
+                outer,
+                holes,
+                resolution: res,
+                outer_reversed,
+                holes_reversed,
+                pinches: own,
+                rays,
+            },
+            lobes,
+            joints,
         })
+    }
+
+    /// The region of a lobe ([`Parts::lobes`]): its loop, counter-clockwise, checked with the
+    /// rest by [`Region::parts`], and whether that turned it.
+    pub(crate) const fn lobe(outer: Loop, reversed: bool, res: Resolution) -> Self {
+        Self {
+            outer,
+            holes: Vec::new(),
+            resolution: res,
+            outer_reversed: reversed,
+            holes_reversed: Vec::new(),
+            pinches: Vec::new(),
+            rays: Vec::new(),
+        }
     }
 
     /// A hole-free region whose outer loop the caller has proved valid without
@@ -848,10 +927,18 @@ fn shared_joints(
     joints
 }
 
-fn check_nesting(loops: &[Pending], pinches: &[Point2]) -> Result<(), PlanarError> {
+/// Checks every hole is inside the outer loop and none inside another; a hole `i` with
+/// `may_lobe[i]` outside the outer loop is a lobe instead when the outer loop is outside it.
+/// Returns which holes are lobes.
+fn check_nesting(
+    loops: &[Pending],
+    pinches: &[Point2],
+    may_lobe: &[bool],
+) -> Result<Vec<bool>, PlanarError> {
     let Some((outer, holes)) = loops.split_first() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
+    let mut lobe = vec![false; holes.len()];
     // A point of the loop: its first vertex, or where that is a pinch (on another loop),
     // the first vertex that is none, else its first segment's middle (a circle's).
     let vertex = |l: &Pending| {
@@ -870,8 +957,22 @@ fn check_nesting(loops: &[Pending], pinches: &[Point2]) -> Result<(), PlanarErro
         let w = winding(&outer.segments, p).ok_or(PlanarError::Undecided {
             in_loop: LoopId::Outer,
         })?;
-        if w == 0 {
+        if w != 0 {
+            continue;
+        }
+        if !may_lobe.get(i).copied().unwrap_or(false) {
             return Err(PlanarError::HoleOutside { hole: i });
+        }
+        // outside the outer loop, and the outer loop outside it: a lobe
+        let Some(q) = vertex(outer) else { continue };
+        let w = winding(&h.segments, q).ok_or(PlanarError::Undecided {
+            in_loop: LoopId::Hole(i),
+        })?;
+        if w != 0 {
+            return Err(PlanarError::HoleOutside { hole: i });
+        }
+        if let Some(slot) = lobe.get_mut(i) {
+            *slot = true;
         }
     }
     // A hole in another has its box inside the other's, so the boxes overlap: the box tree's
@@ -900,7 +1001,7 @@ fn check_nesting(loops: &[Pending], pinches: &[Point2]) -> Result<(), PlanarErro
             return Err(PlanarError::HoleInHole { outer: i, inner: j });
         }
     }
-    Ok(())
+    Ok(lobe)
 }
 
 fn loop_box(segments: &[Segment]) -> [f64; 4] {
