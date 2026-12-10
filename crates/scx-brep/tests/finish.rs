@@ -1012,3 +1012,101 @@ fn a_wall_lapping_past_its_seam_wraps_whatever_its_foot_vertex_allows() {
         assert_eq!(outcome(lapping_wall(0.5 * zone, foot)), Ok(()), "{foot:?}");
     }
 }
+
+/// The lapping wall (its foot lapping `lap` past the seam, the joints there exact), its
+/// second seam slanting to `lap * top_k` at the top, the top circle running one turn from
+/// that angle, so that its far end stands at the first seam's top vertex only within that
+/// vertex's accuracy `top` (a joint gap at the top row).
+fn slanted_lapping_wall(lap: f64, top_k: f64, top: Option<f64>) -> Draft {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::fmath;
+    use scx_num::units::Accuracy;
+    let r = 1.5;
+    let du = lap / r;
+    let du2 = du * top_k;
+    let mut d = Draft::new();
+    let s = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let at = |a: f64, z: f64| Point3::new(r * fmath::cos(a), r * fmath::sin(a), z);
+    let [a0, a1, c0, c1] = [at(0.0, 0.0), at(du, 0.0), at(0.0, 2.0), at(du2, 2.0)]
+        .map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    d.vertex_mut(c0).unwrap().accuracy = top.map(|mm| {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Stated,
+        })
+    });
+    let circle = |z: f64| {
+        let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let (round, round_top) = (ext(0.0, TAU + du), ext(du2, TAU + du2));
+    let (c_low, c_high) = (circle(0.0), circle(2.0));
+    let bottom = curve_edge(&mut d, &c_low, round, [a0, a1]);
+    let top_edge = curve_edge(&mut d, &c_high, round_top, [c0, c1]);
+    let first = curve_edge(
+        &mut d,
+        &line(at(0.0, 0.0), at(0.0, 2.0)),
+        ext(0.0, 1.0),
+        [a0, c0],
+    );
+    let second = curve_edge(
+        &mut d,
+        &line(at(du, 0.0), at(du2, 2.0)),
+        ext(0.0, 1.0),
+        [a1, c1],
+    );
+    let surface =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    let low = pcurve(&c_low, round, &surface);
+    let high = pcurve(&c_high, round_top, &surface);
+    let end_u = |g: &UseGeom, t: f64| {
+        let UseGeom::Pcurve { curve, .. } = g else {
+            panic!("not a pcurve");
+        };
+        curve.point(t).x
+    };
+    let (past, past2) = (end_u(&low, TAU + du), end_u(&high, TAU + du2));
+    let wall = vec![
+        EdgeUse::new(bottom, Sense::Forward, low),
+        EdgeUse::new(
+            second,
+            Sense::Forward,
+            uv_line(past, 0.0, past2 - past, 2.0, ext(0.0, 1.0)),
+        ),
+        EdgeUse::new(top_edge, Sense::Reversed, high),
+        EdgeUse::new(
+            first,
+            Sense::Reversed,
+            uv_line(0.0, 0.0, 0.0, 2.0, ext(0.0, 1.0)),
+        ),
+    ];
+    d.add_face(FaceRecord::new(
+        surface,
+        [s, s],
+        vec![LoopRecord::new(wall)],
+    ))
+    .unwrap();
+    d
+}
+
+#[test]
+fn a_slanted_wall_lapping_past_its_seam_wraps_whatever_its_top_vertex_allows() {
+    // scn-review-2 on PF2707 slice 2: a joint's gap at the top row, allowed by the top
+    // vertex's accuracy, does not explain the stretch covered twice below it.
+    // With no accuracy at the top vertex the gap is not allowed at all.
+    assert_eq!(
+        refused(slanted_lapping_wall(4.5e-3, 1.001, None)),
+        "edge_end_off_vertex"
+    );
+    for (lap, top_k, top) in [
+        (4.5e-3, 1.001, Some(5e-3)),
+        (4.5e-3, 1.0, Some(5e-3)),
+        (1e-4, 1.01, Some(2e-4)),
+    ] {
+        assert_eq!(
+            refused(slanted_lapping_wall(lap, top_k, top)),
+            "face_wraps",
+            "{lap:e} {top_k} {top:?}"
+        );
+    }
+}

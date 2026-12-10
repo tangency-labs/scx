@@ -77631,6 +77631,44 @@ A pocket whose tool's top is tilted so its near edge lies 0.2 to 3 zones under t
 - The pin (`ba1011fe0d`, probe 12-10): builds the exact manifold for `2e-6, 3e-5`, `5e-6, 4e-3` and ridges `1e-7`, `2e-5` (keeping a wall thinner than the resolution); returns a body neither manifold nor touching for `5e-6, 1.5e-5`, drops the pocket for ridge `5e-6`, opens it for `9e-6, 1.1e-5` and `1.5e-5, 1.5e-5`. docs/12 `pocket-under-a-hair-of-top-torn-or-dropped`.
 - Cost (scx-boolean test build, instructions:u, one pinned core, best of 3, op-only: run with the op less run without it, base 2cff4c8203 vs head on the same host): ridge on the top 2,785,106 -> 2,789,188 (+0.15%); flush block (top on the top) 2,842,391 -> 2,845,442 (+0.11%); block `2e-6, 8e-6` (film) 3,074,312 -> 3,095,224 (+0.68%); block `5e-6, 1.5e-5` 3,229,906 (built, four-fin) -> 1,694,258 (refused). `// perf:` at the convexity reading. No pin comparison for the refused cases (the pin's answers there are wrong or keep a sub-resolution wall).
 - retries: none. sampled: none. pin-shape: none.
+## stealth-census-3 slice 1 as built (12-10, area-stealth-census-3-1): PF2707 slice 2 reworked
+
+stealth-census-2 slice 2 (never merged) after its review, which found the face_wraps widening
+unsound. Ruled 12-10 (coordinator): drop that widening, keep the pole pass with a cap.
+
+- **face_wraps (`one_place`): unchanged from main.** Slice 2's widening of the zone by a
+  joint's measured gap at the stretch's row is dropped: one joint's gap widened the zone for
+  every row read, and a forward gap with one end in the stretch licensed it. It moved no
+  case. #25691 stays an honest face_wraps refusal (its stretch 7.82e-4 covered twice).
+- **pole_not_vertex (`pole_check`, new `pole_pass`).** A use with neither end at a pole
+  passes through it where its lift comes within the zone, decided on the whole pcurve, not
+  the regular samples: pieces of its parameter range are cleared where the surface's box over
+  the pcurve's uv enclosure (`Surface::box_over` of `Curve2::enclose_over`) stands more than
+  the zone from the pole (rounded toward it), else halved after trying the middle's lift. A
+  piece of two neighbouring floats is decided by its ends' lifts. A piece with no enclosure
+  is halved; where the surface has no box even at the piece's middle the middle is taken as
+  the pass (a refusal). The halving examines at most `POLE_PIECES` (256) pieces per use and
+  pole; past it the use is refused PoleNotVertex, not proved off the pole (a work cap that
+  only refuses, not a tolerance). The review's row case (a use running a quarter turn along
+  the row `zone (1 + eps)` from the pole) needed over a million pieces at eps 1e-6 and hung;
+  it now refuses in 10 ms (test build). The census cases clear in at most 8 pieces. The arch
+  counterexample (true pass at t = 9/16 between samples) is refused at 0.5625. Moves #26852
+  (built, 61 faces; its lines pass the sphere's pole 9 um off, budget 15 um).
+- Tests (scx-brep): `a_pcurve_passing_a_pole_within_its_budget_but_off_it_passes`,
+  `a_pcurve_running_along_a_row_just_past_the_zone_from_a_pole_is_decided_promptly`
+  (eps 1e-6, 1e-9: PoleNotVertex), `a_joints_gap_at_the_rows_end_explains_no_stretch_covered_twice`
+  (the review's row-leak and forward-gap walls, g = 2e-5 and 1e-3: wrap), and
+  `finish::a_slanted_wall_lapping_past_its_seam_wraps_whatever_its_top_vertex_allows` (the
+  review's slanted lapping wall: face_wraps; with no top accuracy, edge_end_off_vertex).
+  Slice 1's arch counterexample kept (its pass now reported at 0.5625). No tests removed.
+- Cost (whole probe process, cpu_core instructions:u, release, one pinned core, best of 3,
+  main 6898bd6d2a vs head on one host): #25691 (refused both) 12,205,371,367 ->
+  12,218,086,137 (+0.10%); #26935 2,355,366,343 -> 2,366,471,841 (+0.47%); #27114
+  2,514,046,359 -> 2,520,694,104 (+0.26%); #27111 322,841,913 -> 322,687,708 (-0.05%);
+  #26852 refused 2,488,019,219 -> built 1,805,487,900. The pin's op on #26852: not measured
+  (the census STEP files run through scx's reader only). `// perf:` note at `pole_pass`.
+- sampled: none. retries: none. slow-downs: pole_pass halving (above; at most 256 boxes per
+  use and pole before it refuses). solidcore bugs: none. pin-shape: none.
 ## coil-cost-1 slice 1 as built (12-10, PF2729, area-coil-cost-1-1): a coil's screw reads each turn and profile point once
 
 SolidCraft's `coil_revolutions_arrows_step_whole_turns` steps a coil (a circle r 1.5 at r 20,
@@ -77737,3 +77775,47 @@ every triangle corner's jet).
   one `shift` (two_prod + two_sum) and two compares per call of `wrapped`, `parts` (periodic range off the domain
   only) and `knot_lines` (two calls); not measured (a few flops each). sampled: none. solidcore bugs: none (the pin
   has no `wrapped`). pin-shape: none.
+## PF2751 as built (12-06, area-pfn-flap-1): a flap the strip test drops is no pinched wall
+
+FZ1-1 (`PF2716`) made `classify::strips` read SolidCraft's fuzz-seed-185 flap (the boss's top and the pin's wall, at most 3.8e-6 apart, under the 1e-5 resolution) as one strip, both pieces `On`, so it goes. PFN1-1 (`PF2740`, `guard::pinched_corner`) then asked the boss's rim, the lying piece bounding that strip inside the pin's wall, as a convex edge standing off a face with a wall between, and refused the cut `ThinnerThanResolution`. Main failed two of the three `pf2716` tests.
+
+- `classify::strips` now also returns the indices in `FaceFace::lying` of the lying pieces that bound a strip; `Classes::strip_edges` carries them to `guard::thin_at_contacts`, which does not ask `pinched_corner` for them. The strip's pieces are one place with the face (the 12-07 PF1647 ruling: a wall under the resolution beside a coincident pair merges), so there is no wall to pinch. The strip test runs before the guard (classify, then build), so nothing is reordered; the tangent-line and coincident-pair asks of `thin_at_contacts` are unchanged.
+- Tests: the three `pf2716` tests pass (two were failing on main); the three `tilted_film` tests (PFN1-1's) pass unchanged; scx-boolean's whole test program passes. No tests added or removed (the failing pair is the regression test).
+- Cost: one set insert per strip found and one set lookup per lying piece, on a path that already ran; not measured (no added geometry). The two fuzz-seed-185 cuts now build instead of refusing.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2718 as built (12-06, area-stitch-loft-1): a seam on a closed net with no period is placed as a period's
+No pin function ported. It fixes how scx writes the pcurves of a seam on a NURBS net that closes across its ends
+but records no period. SolidCraft stitched a surface loft (circle r 10 at z 10, square end, to circle r 5 at z 30,
+one face around) to the extrusion of its first section. The stitch refused with `Defect(Pcurve { face 1, LoopOpen
+{ lp 0, at 1, gap 1.0 } })`.
+- Cause: the loft's net closes in `u` (`with_period` proves it), but `with_smooth_periods` gives it no period
+  because the rows beside the cut are not shown smooth. Its seam edge has two uses, at `u = 1` and at `u = 0`.
+  When the stitch rerouted the circle onto the kept edge, it wrote the whole face again. `nurbs_iso` gave no closed
+  form for a row on both sides of a net with no period (ST1: "left to the fit"). The fitter then put one fitted
+  pcurve, on one copy, under both uses, so the loop opened by the whole domain.
+- The pin treats a closed surface as periodic (PR #19561 `is_closed`), so its seam uses move by whole periods.
+- Fix:
+  - `NurbsSurface::closes(axis)`: the closure `with_period` proves, whatever period is recorded.
+  - `nurbs_iso`: on a net that `closes` across the row with no period, it gives the row's line at the start,
+    as it already did for a periodic net. Rows within the tolerance but not proved one curve are still left to the
+    fit.
+  - `place_items` (scx-brep): it places a loop on such a seam as on a periodic surface, using the domain's
+    length across the seam as the period. A use moves by whole lengths to meet the use before it, a pole turns
+    by one length (`net_pole` reads a pole of a closed net too), and the loop moves back onto the domain. A
+    loop that already stands on the domain stays where it is, so a piece at the seam's far end keeps `u = 1`.
+    The
+    loop starts on a use off the seam where it has one. A loop that still stands off the domain goes to the fit,
+    as before.
+- Tests:
+  - New: scx-make `loft_sheet::a_loft_sheet_round_its_seam_stitches_to_the_extrusion_of_its_section`. It builds
+    the loft's four walls, joins them into one net, makes that net a sheet and stitches it to the circle's
+    extrusion. It fails on main with the repro's exact `LoopOpen`.
+  - Changed: scx-surface `pcurve_nurbs_iso::a_seam_row_on_both_sides_is_left_to_the_fit` is renamed
+    `..._is_the_line_at_the_start_of_a_closed_net`. Its seam row is now the exact line at `u = 0`. A row off by
+    1e-7 (not proved closed) is still `NoClosedForm`.
+  - Changed: scx-brep `pcurve::a_turned_nets_poles_are_whole_turns_on_either_axis`. The turned net with no
+    period now writes its seam exactly, its two uses a whole turn apart, where it was `NeedsFit`.
+  - None removed.
+- retries: none. slow-downs: none. The only new work is a `closes` check, run where an iso use stands on an
+  end of a direction with no period, or where a collapsed use is at a side of a net with no period.
+- sampled: none. solidcore bugs: none. pin-shape: none.

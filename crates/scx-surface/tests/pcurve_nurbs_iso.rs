@@ -190,22 +190,42 @@ fn a_curve_off_every_iso_has_no_closed_form() {
     assert!(matches!(r, Err(PcurveError::NoClosedForm { .. })), "{r:?}");
 }
 
-#[test]
-fn a_seam_row_on_both_sides_is_left_to_the_fit() {
-    // The net closed along u (its last row its first): the row is the iso at u = 0 and at
-    // u = 1, and which side a use takes is the face loop's to decide, not the curve's.
+/// The net with its last row along u moved onto its first, plus `off` in z.
+fn closed_along_u(off: f64) -> NurbsSurface<3> {
     let s = surface(false);
     let (rows, cols) = (5, 6);
     let mut pts: Vec<[f64; 3]> = s.points().points().to_vec();
     for j in 0..cols {
-        pts[(rows - 1) * cols + j] = pts[j];
+        let [x, y, z] = pts[j];
+        pts[(rows - 1) * cols + j] = [x, y, z + off];
     }
-    let closed = s.with_points(Net::new(rows, cols, pts).unwrap()).unwrap();
-    let surf = Surface::Nurbs(Arc::new(closed.clone()));
+    s.with_points(Net::new(rows, cols, pts).unwrap()).unwrap()
+}
+
+#[test]
+fn a_seam_row_on_both_sides_is_the_line_at_the_start_of_a_closed_net() {
+    // The net closed along u (its last row its first), with no period: the row is the iso at
+    // u = 0 and at u = 1, one curve on the surface. The line at u = 0 is given, and which copy a
+    // use takes is the face loop's to decide (the pcurve writer, PF2718), as on a net with its
+    // period.
+    let closed = closed_along_u(0.0);
+    assert!(closed.closes(ParamAxis::U) && closed.period(ParamAxis::U).is_none());
     let seam = closed.iso(ParamAxis::U, 0.0).unwrap();
+    is_iso_line(
+        &closed,
+        seam,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        ParamAxis::U,
+        0.0,
+        0.0,
+    );
+    // Rows within the tolerance of each other but apart by more than the rounding are not
+    // proved one curve: which side the curve is on is left to the fit.
+    let near = closed_along_u(1e-7);
+    assert!(!near.closes(ParamAxis::U));
     let r = pcurve_of(
-        &Curve::Nurbs(Arc::new(seam)),
-        &surf,
+        &Curve::Nurbs(Arc::new(near.iso(ParamAxis::U, 0.0).unwrap())),
+        &Surface::Nurbs(Arc::new(near.clone())),
         Extent1d::new(0.0, 1.0).unwrap(),
         res(),
     );

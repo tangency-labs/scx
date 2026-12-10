@@ -28,6 +28,7 @@ use scx_num::cert::Recorded;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
@@ -49,6 +50,11 @@ const SEGMENTS: usize = 8;
 /// Consecutive samples this fraction of a period apart in a closed direction are a jump
 /// (the pin's Edgeuse 7 threshold, on its control points).
 const JUMP: f64 = 0.9;
+
+/// The most pieces [`pole_pass`] examines for one use and one pole: a cap on its work, not
+/// a tolerance. The SolidCraft census uses passing near a pole (PF2707) clear in at most 8;
+/// past the cap the use is refused as passing the pole, so the cap only ever refuses.
+const POLE_PIECES: usize = 256;
 
 /// Probes toward an end at a pole, at `2^-1` to `2^-PROBES` of the interval from it: a
 /// dog-leg shorter than an eighth of the use falls between the regular samples.
@@ -942,7 +948,16 @@ fn use_check(
     }
     if matches!(edge.shape, EdgeShape::Curve { .. }) {
         for p in poles(surface).into_iter().flatten() {
-            pole_check(surface, p, rb + re, curve, &ts, &uvs, cause)?;
+            pole_check(
+                surface,
+                p,
+                rb + re,
+                res.zone().mm(),
+                curve,
+                &ts,
+                &uvs,
+                cause,
+            )?;
         }
     }
     match u.sense {
@@ -962,11 +977,16 @@ fn use_check(
 /// sample at the pole near that end (the regular samples nearer it than the other end, and
 /// probes toward it) has the end's `u`, within `tol` taken to uv by the surface's `v` speed
 /// there; one that does not runs along the pole's line (a dog-leg). A use with no end at
-/// the pole and a regular sample at it passes the pole inside itself.
+/// the pole passes the pole inside itself where its lift comes within `zone` of it,
+/// anywhere along it, not only at the regular samples ([`pole_pass`]); one that comes only
+/// within `tol` stays off the pole, its `u` defined all along it (PF2707: census lines
+/// passing a sphere's pole 9 um off, their budget 15 um).
+#[allow(clippy::too_many_arguments)]
 fn pole_check(
     surface: &Surface,
     p: Pole,
     tol: f64,
+    zone: f64,
     curve: &Curve2,
     ts: &[f64; SEGMENTS + 1],
     uvs: &[Point2; SEGMENTS + 1],
@@ -976,18 +996,18 @@ fn pole_check(
     let ends = [(0, ts[0], uvs[0]), (SEGMENTS, ts[SEGMENTS], uvs[SEGMENTS])];
     let on: [bool; 2] = ends.map(|(_, _, uv)| at_pole(uv));
     if on == [false, false] {
-        for (&s, &uv) in ts.iter().zip(uvs).take(SEGMENTS).skip(1) {
-            if at_pole(uv) {
+        return match pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS]) {
+            Some(s) => {
                 let (face, edge, sense, at) = cause(s);
-                return Err(GeometryCause::PoleNotVertex {
+                Err(GeometryCause::PoleNotVertex {
                     face,
                     edge,
                     sense,
                     at,
-                });
+                })
             }
-        }
-        return Ok(());
+            None => Ok(()),
+        };
     }
     let span = ts[SEGMENTS] - ts[0];
     for (side, &(k_end, t_end, uv_end)) in ends.iter().enumerate() {
@@ -1026,6 +1046,93 @@ fn pole_check(
     Ok(())
 }
 
+/// Where the lift of `curve` over `[a, b]` comes within `zone` of the pole at `pole`, or
+/// `None` where it is proved not to: a piece of the parameter range is clear where the box
+/// holding the surface over the pcurve's enclosure there ([`Surface::box_over`] of
+/// [`Curve2::enclose_over`]) stands more than `zone` from the pole, rounded toward it. A
+/// piece not clear is halved, first trying its middle's lift; a piece too narrow to halve
+/// (two neighbouring floats) is decided by its ends' lifts, its box then their rounding. A
+/// piece with no enclosure is halved like one not clear; where the surface has no box even
+/// at the piece's middle, nothing is proved and the middle is taken as the pass.
+///
+/// The pass is found wherever it is, not only at the regular samples: a pcurve arching
+/// through the pole between two samples that lift a little off it passes through it (a
+/// review's counterexample to PF2707's first rule).
+///
+/// The halving examines at most [`POLE_PIECES`] pieces. A use not cleared by then (one
+/// running along a row just past `zone` from the pole, whose boxes clear it only when ever
+/// finer) is not proved off the pole and is taken as passing it at the piece in hand: a
+/// refusal ([`GeometryCause::PoleNotVertex`]), never a pass.
+// perf: halving runs only where a piece's box comes within `zone` of the pole; a use far
+// from it is cleared by its first box. A use that never clears costs `POLE_PIECES` boxes
+// and lifts before it refuses (PF2707 slice 2: the SolidCraft census cases need at most 8).
+fn pole_pass(
+    surface: &Surface,
+    pole: Point3,
+    zone: f64,
+    curve: &Curve2,
+    a: f64,
+    b: f64,
+) -> Option<f64> {
+    let near = |t: f64| dist(surface.point(curve.point(t)), pole) <= zone;
+    // The squared distance from the pole to `bx`, rounded down, against `zone`'s squared,
+    // rounded up.
+    let clear = |bx: &Extent3d| {
+        let gap = |lo: f64, hi: f64, x: f64| {
+            let below = Ivl::from(lo) - Ivl::from(x);
+            let above = Ivl::from(x) - Ivl::from(hi);
+            Ivl::from(below.lo.max(above.lo).max(0.0))
+        };
+        let (lo, hi) = (bx.min(), bx.max());
+        let [dx, dy, dz] = [
+            gap(lo.x, hi.x, pole.x),
+            gap(lo.y, hi.y, pole.y),
+            gap(lo.z, hi.z, pole.z),
+        ];
+        let z = Ivl::from(zone);
+        (dx * dx + dy * dy + dz * dz).lo > (z * z).hi
+    };
+    let mut todo = vec![(a, b)];
+    let mut pieces = 0usize;
+    while let Some((lo, hi)) = todo.pop() {
+        let mid = lo + 0.5 * (hi - lo);
+        pieces += 1;
+        if pieces > POLE_PIECES {
+            // Not proved off the pole within the cap: refused here, never taken as clear.
+            return Some(mid);
+        }
+        let uv = curve.enclose_over(lo, hi);
+        let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)
+            .and_then(|uv| surface.box_over(uv));
+        match bx {
+            Some(bx) if clear(&bx) => continue,
+            Some(_) => {}
+            None => {
+                // A pcurve's enclosure may have none over a wide piece (a chart's inverse
+                // of a box round the axis) and one over its halves; a surface with no box
+                // even at one point has none to halve to.
+                let m = curve.point(mid);
+                let here = Extent2d::from_bounds(m.x, m.y, m.x, m.y);
+                if here.and_then(|uv| surface.box_over(uv)).is_none() {
+                    return Some(mid);
+                }
+            }
+        }
+        if !(lo < mid && mid < hi) {
+            if let Some(t) = [lo, hi].into_iter().find(|&t| near(t)) {
+                return Some(t);
+            }
+            continue;
+        }
+        if near(mid) {
+            return Some(mid);
+        }
+        todo.push((mid, hi));
+        todo.push((lo, mid));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1052,7 +1159,7 @@ mod tests {
         let uvs = ts.map(|t| curve.point(t));
         let cause = |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at);
         for p in poles(&s).into_iter().flatten() {
-            pole_check(&s, p, 2e-5, curve, &ts, &uvs, cause)?;
+            pole_check(&s, p, 2e-5, 1e-5, curve, &ts, &uvs, cause)?;
         }
         Ok(())
     }
@@ -1264,6 +1371,35 @@ mod tests {
         assert!(sample > 1e-5 && sample < 2e-5, "{sample:e}");
         assert!(matches!(
             poles_of(&arch),
+            Err(GeometryCause::PoleNotVertex { at, .. }) if at == 0.5625
+        ));
+    }
+
+    #[test]
+    fn a_pcurve_passing_a_pole_within_its_budget_but_off_it_passes() {
+        // PF2707 (a SolidCraft census line on a sphere 9 um from its pole, its budget 15 um): a
+        // use rising toward the north pole and back, its ends well below it, lifts within the
+        // pole rules' budget (2e-5 here) of the pole at its top but never onto it, so its `u`
+        // is defined all along it and it passes; one whose top comes within the zone (1e-5
+        // here) of the pole is at the pole there.
+        let s = sphere();
+        let pole = s.point(Point2::new(0.0, 1.0));
+        let off = |dv: f64| dist(s.point(Point2::new(0.25, 1.0 - dv)), pole);
+        let per = off(1e-6) / 1e-6;
+        // A parabola in uv over [0, 1] from (0, 1/2) to (1/2, 1/2), its top `1 - dv` at t = 1/2.
+        let arch = |dv: f64| {
+            let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.5], [0.25, 1.5 - 2.0 * dv], [0.5, 0.5]];
+            Curve2::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+            ))
+        };
+        let dv = 1.5e-5 / per;
+        assert!(off(dv) > 1e-5 && off(dv) < 2e-5, "{}", off(dv));
+        assert_eq!(poles_of(&arch(dv)), Ok(()));
+        let dv = 0.5e-5 / per;
+        assert!(matches!(
+            poles_of(&arch(dv)),
             Err(GeometryCause::PoleNotVertex { at, .. }) if at == 0.5
         ));
     }
@@ -1459,6 +1595,94 @@ mod tests {
         }
         for past in [1.01 * zone, 2.0 * zone, 1e-3] {
             assert_eq!(wraps(past), Some(0), "{past:e}");
+        }
+    }
+
+    #[test]
+    fn a_joints_gap_at_the_rows_end_explains_no_stretch_covered_twice() {
+        // Counterexamples to a widening of the zone by a joint's gap (scn-review-2 on PF2707
+        // slice 2), on the PF670 wall of radius 1.5 and 2 high: the face covers `g` (nearly)
+        // twice with all its joints exact but one, `g` wide, where the stretch is not read,
+        // or one end of a forward gap standing in it. It wraps for `g` past the zone.
+        let r = 1.5;
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap(),
+        );
+        let period = s.domain().u.period().unwrap();
+        let res = Resolution::default();
+        let zone = res.zone().mm();
+        let speed = 2.0 * core::f64::consts::SQRT_2 * core::f64::consts::FRAC_1_PI;
+        let eighth = period / 8.0;
+        for g in [2.0 * zone, 1e-3] {
+            let du = g / speed;
+            let hull = [Some((0.0, period + du)), Some((0.0, 2.0))];
+            // The right side stands 0.999 `du` past the seam from row 0 to 1.9 and reaches
+            // `du` only at row 2, where the top rim meets the left side `g` apart: row 0
+            // covers 0.999 `g` twice, 2 from that joint.
+            let a = 0.999 * du;
+            let mut ring: Vec<Point2> = (0..=8).map(|i| p(f64::from(i) * eighth, 0.0)).collect();
+            ring.extend([p(period + a, 0.0), p(period + a, 1.0), p(period + a, 1.9)]);
+            ring.extend((0..=8).rev().map(|i| p(du + f64::from(i) * eighth, 2.0)));
+            ring.extend([p(0.0, 2.0), p(0.0, 1.0)]);
+            assert_eq!(wrapped(&s, hull, &[ring], res), Some(0), "{g:e}");
+            // The right side slants to `du` past the seam at the top, where the top rim has a
+            // forward gap `g` wide (half a `du` each side of the seam), one end in the stretch.
+            let mut ring: Vec<Point2> = (0..=8).map(|i| p(f64::from(i) * eighth, 0.0)).collect();
+            ring.extend([
+                p(period, 1.0),
+                p(period + du, 2.0),
+                p(period + 0.5 * du, 2.0),
+            ]);
+            ring.extend(
+                (0..=8)
+                    .rev()
+                    .map(|i| p((period - 0.5 * du) * f64::from(i) / 8.0, 2.0)),
+            );
+            ring.push(p(0.0, 1.0));
+            assert_eq!(wrapped(&s, hull, &[ring], res), Some(0), "{g:e}");
+        }
+    }
+
+    /// A polyline in uv through `pts`, its parameter over `[0, 1]`.
+    fn polyline(pts: &[[f64; 2]]) -> Curve2 {
+        let n = pts.len() - 1;
+        let mut k = vec![0.0, 0.0];
+        k.extend((1..n).map(|i| i as f64 / n as f64));
+        k.extend([1.0, 1.0]);
+        let knots = scx_nurbs::KnotVector::new(1, k).unwrap();
+        Curve2::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, pts.to_vec(), None).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn a_pcurve_running_along_a_row_just_past_the_zone_from_a_pole_is_decided_promptly() {
+        // scn-review-2 on PF2707 slice 2: a use climbing from v = 1/2 to the row whose circle
+        // stands `zone (1 + eps)` from the north pole, running a quarter turn along it, and
+        // back down. Proving every piece of the row clear takes boxes ever finer as `eps`
+        // falls (past a million pieces at 1e-6); the halving stops at its cap and refuses, the
+        // use not proved off the pole (it hung without one).
+        let s = sphere();
+        let pole = s.point(Point2::new(0.0, 1.0));
+        let off = |dv: f64| dist(s.point(Point2::new(0.25, 1.0 - dv)), pole);
+        for eps in [1e-6, 1e-9] {
+            let target = 1e-5 * (1.0 + eps);
+            let (mut lo, mut hi) = (0.0_f64, 1e-3_f64);
+            for _ in 0..200 {
+                let m = 0.5 * (lo + hi);
+                if off(m) < target {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+            let dv = hi;
+            let c = polyline(&[[0.0, 0.5], [0.1, 1.0 - dv], [0.35, 1.0 - dv], [0.45, 0.5]]);
+            let r = poles_of(&c);
+            assert!(
+                matches!(r, Err(GeometryCause::PoleNotVertex { .. })),
+                "{eps:e}: {r:?}"
+            );
         }
     }
 

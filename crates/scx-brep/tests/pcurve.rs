@@ -573,7 +573,8 @@ fn turned_net(around: ParamAxis) -> Arc<NurbsSurface<3>> {
 
 /// The face of a whole turned net with its period, bounded by its seam up and back down and
 /// a collapsed edge at each pole, gets the rectangle of its domain, the pole's sides as whole
-/// turns, whichever axis the turn is. The same net with no period leaves its seam to the fit.
+/// turns, whichever axis the turn is. The same net with no period, closed across its seam, gets
+/// the same rectangle (PF2718).
 #[test]
 fn a_turned_nets_poles_are_whole_turns_on_either_axis() {
     for around in [ParamAxis::U, ParamAxis::V] {
@@ -596,21 +597,39 @@ fn a_turned_nets_poles_are_whole_turns_on_either_axis() {
                 .unwrap()
         });
         let uses = vec![(e, FWD), (en, FWD), (e, REV), (es, REV)];
-        let got = d.exact_loops(&Surface::Nurbs(open), std::slice::from_ref(&uses), &doc());
-        assert_eq!(got, Err(PcurveWriteError::NeedsFit { edge: e }));
+        // With no period the net still closes across its seam: each seam use takes the copy
+        // its loop stands at, as by a whole turn (PF2718).
+        let got = d
+            .exact_loops(&Surface::Nurbs(open), std::slice::from_ref(&uses), &doc())
+            .unwrap();
+        let ends_of = |sense: Sense, geom: &UseGeom| {
+            let UseGeom::Pcurve { curve, interval } = geom else {
+                panic!("{geom:?}");
+            };
+            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+            if sense == FWD { [a, b] } else { [b, a] }
+        };
+        // The seam up on one copy and back down on the other, a whole turn apart (the poles'
+        // uses are points here; the face's writer turns them into whole turns).
+        let seam = |k: usize| {
+            let u = &got[0].uses[k];
+            let [a, b] = ends_of(u.sense, &u.geom);
+            if around == ParamAxis::U {
+                [a.x, b.x]
+            } else {
+                [a.y, b.y]
+            }
+        };
+        let (up, down) = (seam(0), seam(2));
+        assert!(up[0] == up[1] && down[0] == down[1], "{up:?} {down:?}");
+        assert_eq!((up[0] - down[0]).abs(), 4.0, "{up:?} {down:?}");
 
         let f = face(&mut d, Surface::Nurbs(net), sides, &[uses]).unwrap();
         let ends: Vec<[Point2; 2]> = d
             .face(f)
             .unwrap()
             .uses()
-            .map(|u| {
-                let UseGeom::Pcurve { curve, interval } = u.geom() else {
-                    panic!("{:?}", u.geom());
-                };
-                let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
-                if u.sense() == FWD { [a, b] } else { [b, a] }
-            })
+            .map(|u| ends_of(u.sense(), u.geom()))
             .collect();
         let mut area = 0.0;
         for (k, &[a, b]) in ends.iter().enumerate() {
