@@ -78061,3 +78061,41 @@ one face around) to the extrusion of its first section. The stitch refused with 
 - retries: none. slow-downs: none. The only new work is a `closes` check, run where an iso use stands on an
   end of a direction with no period, or where a collapsed use is at a side of a net with no period.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2752 as built (12-06)
+
+`split::given_split` (PF2667) looks for the place `W` where a given edge's curve crosses one of its
+two faces. It asked `intersect_curve` about both faces, and that includes the face the curve
+lies on. A line lying on its face gets the intersector's overlap answer, which gives no crossing.
+A curve that is not a line, lying on a NURBS face, goes to `nurbs_hits::searched`. Its
+coincidence check (the pin's, sampled) is not ranged there, so it returns
+`Surface(Undecided { t: mid })`. On main that is the first refusal of the joined slot-to-circle
+loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided { t: 0.5 })))`).
+
+- **Rule.** Before asking the intersector about a face, `given_split` decides whether the given
+  curve (not a line) lies on that face's new surface within the zone, over the run the
+  intersector would be asked about (`Work::run_about`, split out of `Work::crossings`). The
+  decision uses the certified gap (`curve_surface_gap`, `Aim::near(zone)`), in
+  `split::carried_on`. If the gap is proved within the zone, that face is the one the curve is
+  carried on. It gives no crossing, which is what the intersector's overlap answer means, so it
+  is skipped. A line keeps the intersector's own answer, as the pin's line intersector answers
+  first. A curve the gap does not prove on (refuted, straddling the zone, or a surface with no
+  gap arm) goes to the intersector as before. The route is chosen by the proof, before the
+  intersector is asked. It is not a retry.
+- **Result.** The joined loft, both caps open, on main plus this slice: the refusal moves on to
+  PF2722's `Pcurves(LoopOpen)` (gap 0.0578 at t 2, 0.0291 at t 1). With PF2722
+  (`area-shell-slot-both-1`) applied on top, all five `shell_slot_loft` tests pass, the joined
+  duct included. No built case changes: a curve proved on the face is one the intersector
+  answers with an overlap, and those are dropped.
+- **Truth.** The gap is certified. The new tests give exact geometry: an arc of radius 3 round a
+  cylinder of radius 3, and the parabola `(s, s, s^2)` on the saddle `z = u v`.
+- Tests (scx-local `replace::split::tests`): `an_arc_round_a_cylinder_is_proved_on_it_and_one_beside_it_off`
+  (on the analytic cylinder and on its exact NURBS form; 10 zones out is proved off; the
+  intersector leaves the NURBS case Undecided) and
+  `a_spline_on_a_nurbs_face_is_proved_on_it_and_one_beside_it_off` (the quadratic Bezier on the
+  saddle; lifted 10 zones it is proved off; the intersector leaves it Undecided; a ruling line
+  is left to the intersector). No tests removed.
+- sampled: none. retries: none (a proof-chosen route; when the gap is not proved, the curve goes
+  to the intersector, which was main's only route). slow-downs: one certified gap search per
+  face for a non-line given curve at a given split; lines pay one `as_line` check (figures in
+  the slice report). solidcore bugs: none. pin-shape: none.
