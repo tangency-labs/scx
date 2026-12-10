@@ -159,7 +159,7 @@ impl Corner<'_> {
         let mut one_signed = true;
         loop {
             let r = inner * ARC_STEP;
-            if !(r < reach) {
+            if r.partial_cmp(&reach) != Some(core::cmp::Ordering::Less) {
                 // Owed::KnotRayStrand: a lobe of one sign out to the reach, but for runs that
                 // each hold a strand by the lobe's own sign test, forces no hairpin there; the
                 // pin's march walks on across it (ruled 12-10).
