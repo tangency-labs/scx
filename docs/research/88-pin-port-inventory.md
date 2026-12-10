@@ -73085,6 +73085,33 @@ sampled: none. retries: none (route chosen up front; where `proved_apart` does n
 - retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
   is two faces sharing it, scx's B-rep form).
 
+## cross-proof-1 slice 1 as built (12-06, area-cross-proof-1-1): PF2597, the check takes crossing proofs
+
+Beyond-pin work (research 101); no ledger row moves. scx-brep gains `CrossProof` and
+`CrossWhy`: face pairs of one body an op proved do not cross, bound to the body they were
+proved on. scx-check gains `check_since(body, base, cross, cx, scope)` (PF2575's entry, with
+proofs), `pairs_since`, `faces_cross_since` and `pairs_taken`. Under `Scope::Feature` it asks
+the pairs with a face that differs from the base, less the pairs a live proof names (a face
+changed since the proof's body loses it), and less the pairs the tube lemma settles
+(`rolled`: a cylinder, torus or sphere face against a face it shares an edge with, whose
+surface keeps at least `r - m` from the tube's spine, m a sixteenth of the pair's least
+reach; closed-form bounds in outward-rounded interval arithmetic). Full and every other scope
+are unchanged.
+
+Cost: check-only, on PF2575's 13 cases (research 101 has the table). Feature + cross_new over
+Feature, median 3.17x -> 2.27x, worst 43.58x -> 43.57x; summed 78.7 G -> 77.1 G. 95 pairs
+taken, all Tube. Op cost unchanged (no op code). No op passes proofs yet: that is slice 2.
+
+Tests (scx-check): `faces_cross::an_edit_that_makes_faces_cross_is_caught_since_its_base`
+(PF2575's, ported), `a_stale_proof_cannot_hide_a_crossing` (a proof made on another body,
+and one kept past an edge's re-recorded accuracy, still has its pairs asked and the crossings
+found), `a_round_against_its_flat_supports_is_taken_by_the_tube_lemma` (8 Tube pairs; Feature
+and Full agree); `rolled::tests` (line spine against a plane and a cylinder, circle spine
+against a plane and a cylinder, each with a case just inside the margin that is not taken).
+Removed: none.
+
+sampled: none. retries: none. slow-downs: none (Feature without a base is unchanged).
+solidcore bugs: none. pin-shape: none.
 ## step-pmi port slice 3 as built (12-06, area-step-pmi-3-1): reading what NIST writes (PF2596)
 
 `scx_step::pmi::read` now reads the AP242 structures the NIST census skipped (research 100,
