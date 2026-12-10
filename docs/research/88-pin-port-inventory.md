@@ -76970,6 +76970,58 @@ best of 3, test profile (debug assertions on), main 36ec47bb vs this tip:
 sampled: the piece's first knot routed to the sampled trace carries `Owed::TraceContraction`
 (trace/roll_on.rs, the BB1b site's tag; sliver rim edge 46's and 45's pieces). solidcore bugs:
 none. pin-shape: none.
+## hlr-tighten slice 1 as built (12-10, PF2709 and PF2711, area-hlr-tighten-1): Newton runs on while F falls
+
+- **Why the root boxes came out long.** `nurbs_hits::Search::tighten` centres its Krawczyk box
+  on `scx_algo::krawczyk::newton`'s root from the box's middle. `newton` (#15009's, moved)
+  settles where the step no longer shrinks. From a box's middle the second step is often longer
+  than the first: on the rays through the seams of booleans case 1140 (b223, top view; edges
+  65 and 68 against faces 21, 23 and 25) the steps ran 2.6e-3, 3.6e-3, 1.2e-7, 1e-13, so Newton
+  stopped after one step with `|F|` about 1e-3, and Krawczyk's box about that point was up to
+  2.6e-6 long in `t` (0.18 mm with slice 1's split by image, PF2708). The root it gave was the
+  box's middle, so a hit could lie that far from the true crossing.
+- **The fix.** `newton_until(start, settle, at)` with `Settle::Step` (#15009's rule; `newton`
+  calls it, so every other caller and the pin replays `kz_newton`/`kz_newton3` are unchanged
+  to the bit) and `Settle::Residual`: settled only where the step no longer shrinks and
+  neither does `F`'s largest component, that is at the rounding of `F`. A step that grows
+  while `F` falls is Newton on its way in. It is still at most `NEWTON_STEPS`. `tighten` uses
+  `Residual`. This is a stopping rule chosen up front, not a retry: Krawczyk's test still
+  decides the box.
+- **Result.** Seam rays of b223 (edges 65 and 68, 24 points each, every NURBS face; 194 tightened
+  roots): roots left with `|F| > 1e-9` went from 7 to 0, and the widest root box in `t` from
+  2.6e-6 to 4.5e-10. The hit counts and the search's budget units are the same (1 001 223).
+- **Cost**, instructions:u, one host, one pinned core, test profile, best of 3 (all three within
+  1e3): the same probe over every edge of b223 at 8 points each, against every NURBS face, less
+  the load-only run (4 027.8M): 243 216.8M -> 243 310.1M, +93.3M (+0.038%): the extra Newton
+  steps and the residual's max.
+- **PF2711.** `rig_check_slow.txt` said the 1140 boolean's Full check takes 182 s. Re-measured
+  (test profile, `SCX_RIG_ONLY`): 22 s (the case 23 s), as hlr-ray-cost-1 measured on
+  another host (23 s). The line now says 22 s. It is still over the list's 10 s bar, so it stays.
+- Tests: scx-algo `krawczyk::tests::newton_goes_on_past_a_longer_step_while_f_still_falls` (a
+  cubic whose second step is longer: `Step` stops at `|F|` 0.67, `Residual` reaches the root);
+  scx-surface module test
+  `a_root_is_tightened_from_a_start_whose_second_newton_step_is_longer` (the quarter wall from
+  `(0.05, 0.08, 110)`: `newton` stops 16.8 off in `t`, `tighten`'s box holds `t = 100` within
+  1e-9). The quarter wall is now a shared test helper, `quarter_wall`. No tests removed.
+- Ledger: no rows moved (scx-only code). sampled: none. retries: none (a stopping rule).
+  slow-downs: +0.038% on the b223 ray probe; corpora not measured (the batch case-cost run).
+  solidcore bugs: none recorded (the pin's `newton` has the same rule; its callers keep it).
+  pin-shape: none.
+- **Left:** the other callers of `newton` (scx-local reach, scx-blend, scx-ssi, scx-surface
+  net crossings and the feet here) keep #15009's rule; whether they should take `Residual` is
+  a follow-up, not measured here.
+
+## rail-twice-1 slice 1 as built (12-06, area-rail-twice-1): PF2724, a railed loft's station faced by a rounding residue
+
+**Cause.** SolidCraft's railed-loft shells (two tests, one input: two circles of radius 25, the second on the plane through (75, 0, 75) square to the first, two rails bending a quarter turn between them) were refused `RailCrossing { rail 0, Station { span 0, f 0.5 }, Twice }` at every tolerance. The rail does not cross the true station plane twice: it is a false double. `rails::normals` (and `space.rs`'s copy) turned each section's normal to the side of the one before by the sign of `n . prev`; the far normal is (1, 0, -6.1e-17), so the sign was the residue's, the normal turned to -x, and the middle station's plane became square to (-1, 0, 1) / sqrt 2, which the outer rail (bulging out to x = -31) crosses twice. Square to (1, 0, 1) / sqrt 2, the true middle, each rail crosses once. scx had ported solidcore's core rule (`solidcore-sweep` `Loft::new`), which has the same fault (docs/12 `railed-loft-station-faced-by-residue`); the pin's SolidCraft adapter fixed it (#12031).
+
+**Fix.** `scx_make::loft::rails::section_normals`, the adapter's `section_normals` in scx idiom, now faces the normals for both `loft_rails` (and `loft_rails_to_point`) and `loft_rails_space`: planes within 60 degrees turn the short way; farther apart each faces along the plain loft's direction (`rails::heading`, split out of `middle`); a plane along the loft (the pin's `1e-3`) turns the short way from the one before, the first section from the nearest section the loft decides. Every sign read is past a bar of `1e-3` or `0.5`, far past rounding. One departure: where a plane lies along the loft and is square to its neighbour (both to `1e-3`), the adapter turns it by the sign of `n . m` (a residue again); scx refuses `LoftRefusal::Turning`. The loft's direction is asked only where it decides (the first section, and any section 60 degrees or more from the one before). The section-plane crossings (`rails::crossings`) read the plane's own normal: a plane's crossing does not depend on its facing. Where the plain loft has no direction at a section scx refuses (`Shrinks`, as every station there already does); the adapter treats that as undecided.
+
+**Moved.** The SolidCraft input (gist `repro-pf2615-rail-twice`, run on this tip by a local probe, not committed) builds at SolidCraft's tolerance, `rail_tolerance` = 1e-4 of the size 150 = 1.5e-2 (0.10 s; also at 1e-2 and 5e-3), one wall. At 1e-3 and below its polyline rails (75 and 31 spans) stop at the station cap (`RailPastStationCap`, reached 4.8e-3 at 257 wires): the kinks, not the facing; the pin refuses past its cap the same way (PF1775).
+
+**Tests.** `loft::rails::tests::section_normals_face_along_the_loft_and_turn_the_short_way` (the pin's SolidCraft #12032 unit test, three of its four cases; its "no direction at the first section" case is not portable, see Fix); `loft::rails::tests::square_sections_face_along_the_loft_not_by_a_residue` (both residue signs and the flipped plane face along the loft; a plane along the loft square to its neighbour refuses `Turning`); `loft_rails::a_quarter_bend_on_rails_builds_whichever_way_its_far_section_faces` (the bend on rational quarter-arc rails at 1e-3 and on 75/31-span polylines at 1.5e-2, the far plane at -residue, +residue, exact and flipped: built, checked, certified, rails on the skin, one volume per rail form to 1e-9, the two forms within 1e-3). The pin's engine test `a_sections_sketch_facing_does_not_change_a_railed_loft` (#12032) is covered by the flipped facing in the bend test (the hull's sketches are SolidCraft's). scx-make's loft and rail tests (361), scx-offset and scx-paths rail/helix/loft tests (34) pass. Removed: none.
+
+retries: none (one up-front facing per section from the geometry). slow-downs: the loft's direction at the first section (and at any section 60 degrees or more from the one before): two rows and two centroids each. instructions:u, one pinned core, best of 3, test profile (debug assertions on), main c6300bcfcd vs this tip: `loft_rails::one_straight_rail_tapering_similar_squares_gives_the_frustum` 32.814e6 -> 32.906e6 (+0.28%), `loft_rails::a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam` 1078.83e6 -> 1081.88e6 (+0.28%), `loft_rails::six_rails_round_a_circle_to_circle_frustum_stay_on_the_skin` 26.221e6 -> 26.444e6 (+0.85%). Whole test runs, so the op share is at least this. Case-cost not run (coordinator's, per gate batch). sampled: none. solidcore bugs: `railed-loft-station-faced-by-residue` (new). pin-shape: none.
 ## thin-res-1 slice 1 as built (12-06, PF2681): a pin a hair off its hole
 No pin function ported. SolidCraft's `interference_of_a_pin_a_hair_off_its_hole`: a 20 x 20 x 5 plate with a
 radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two share a crescent at most `e` wide,
@@ -77023,3 +77075,57 @@ No pin function ported. This is a different route from the pin's: the pin traces
     - `the_strip_past_a_quarter_of_the_reach_is_no_proof` puts the other face 1e-7 past the plane: proved at reach `4 delta (1 + 1e-9)`, refused at `4 delta (1 - 1e-9)`.
   - No tests removed.
 - **Left of PF2615 B1.** The extrude-cut repro is a separate cause, filed as PF2728: a transversal speck branch 8.4e-8 long at a vertex both operands share, refused by the refit.
+
+
+## PF2719 as built (12-06, planar-fold-1): a folded sheet's planar booleans decided
+
+SolidCraft's `sheet.fold` refused two planar booleans `Undecided` in 0 ms (gist
+`repro-pf2615-fold-leaning`, `repro-pf2615-fold-ellipse`). Two causes, both in scx-planar
+`boolean.rs`, both fixed here (no second row).
+
+- **Leaning folds (Subtract, lines only).** The relief cut's top edge lies 1.4e-7 inside the
+  panel (resolution 1e-7), so each of its sides crosses the panel's edge 1.4e-7 from its end.
+  `arrange` placed that piece by its midpoint, 7e-8 from the edge: `Boundary`, undecided. Now
+  `by_ends`: where the midpoint is on the boundary, an end proved more than the resolution
+  from it places the piece (every crossing with that region is a cut, so the piece is on one
+  side between its ends); ends proved on two sides, or neither clear, stay undecided. The
+  answer is the panel with a 64 x 1.4e-7 notch; the pin leaves the panel whole
+  (bug:region-overlap-past-resolution-read-as-touch). Built in 0.86 M instructions (op only)
+  against the pin's 7.2 M.
+- **Elliptical cut-out across the fold (Union).** The hole's outline comes from six arcs of
+  six ellipses (each piece's, a rounding apart; the strip's two ~8e-8 off). `ring` joins
+  consecutive pieces on one curve within the resolution, and here joined all but one
+  junction (`same_ellipse` is not transitive), so one run went all the way round and became
+  one arc closing on itself (`Short`, undecided). Now such a closed run is a segment per
+  stretch on one curve exactly (`Geo` equal); a run on one curve throughout keeps the old
+  answer. The hole is six arcs, as the pin's six conics; outer four lines, as the pin's.
+  9.1 M instructions against the pin's 48.2 M.
+- Costs (instructions:u, one pinned core, best of 3; scx a release probe, the pin's
+  `planar_regions_boolean_with_history` release probe, op minus load): leaning 0.86 M vs pin
+  7.21 M; ellipse 9.13 M vs pin 48.24 M. Built cases: no added work (the new branches run
+  only where main refused: a midpoint on the boundary, a closed run).
+- Tests: scx-planar `fold_pieces` (4, own geometry): a cut 1.5 resolutions into a panel
+  notches it (8 sides, the notch's three, area closed form), the sliver the two share is kept
+  (Intersect, area 58 x 1.5e-7), a cut 1.5 resolutions below leaves the panel (was decided
+  before), a hole on three ellipses 0.6 and 1.2 resolutions apart is three arcs (centres
+  checked, area to 1e-5). The first, second and fourth fail on main. No pin tests (a fix row).
+- Ledger: no rows moved. sampled: none. retries: none. slow-downs: none. pin-shape: none.
+## weld-proj-1 as built (12-10, PF2717, area-weld-proj-1): a closed branch's refit keeps its ends along it
+No pin function ported: a fix in scx's own refit of a loose traced branch (`hermite_spans`, BO40). SolidCraft's
+weld projection (a sheet cylinder r 50 combined with a needle cylinder r about 5e-4 under a sheet-intersect rule)
+was refused with `Defect(Loops)`: the pcurve writer found a loop on the needle's wall that wound twice.
+- Cause: the branch round the needle's wall is closed (from its seam node round to it), and loose, so it is
+  refitted. Its two ends are one point, so `hermite_spans` took the first span `[lo, hi]` as "short" (ends within
+  `tol`) and oriented both end derivatives by the chord between them, which is rounding (about 1e-9) with no
+  direction. Both came out against the branch, the refit hooked back about 3e-6 at each end, and the imprint,
+  which orders the edges leaving a node by their end tangents, walked the loop the wrong way round.
+- Fix: a span is short only where the guide between its ends also stays within `tol` of the first end (every
+  control point of the knot spans covering it does; the curve lies in their hull). Decided before any solve: no
+  retry. A real short span beside a tangent node is unchanged.
+- Tests: `tests::sampled_span::a_closed_branch_is_refitted_with_its_ends_running_along_it` (the circle where
+  `z = 0` meets a unit cylinder, its last point 1e-9 rad short of its first; both refit end derivatives run along
+  the branch). It fails without the fix. The SolidCraft repro now builds (1 face). None removed.
+- Cost: one pass over a span's control points, only where its ends are within `tol` (the first span of a closed
+  branch); no extra solves. The repro op went from refused to built.
+- retries: none. slow-downs: none. sampled: none (the refit's existing `Owed::TracedSpan`). solidcore bugs: none.
+  pin-shape: none.

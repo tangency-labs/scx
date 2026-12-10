@@ -225,6 +225,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-coincident-conics-meet-not-overlap`](#near-coincident-conics-meet-not-overlap): two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.
 - [`inside-round-fill-not-counted-breaks-through`](#inside-round-fill-not-counted-breaks-through): an outer round over a thin wall, with the inside corner rounded in the same blend, is refused for breaking through where the inside round meets another round, ends on an oblique face or runs skew to it, though the inside round fills what the outer one opens.
 - [`crossing-bands-refused-ridge-valid`](#crossing-bands-refused-ridge-valid): rounds or chamfers whose bands cross on a wall thinner than both (R1 both sides of a 1.26 wall, 0.8 chamfers crossing by 0.024 at a ring's corners) are refused, though the blends meeting at a ridge are a valid body.
+- [`region-overlap-past-resolution-read-as-touch`](#region-overlap-past-resolution-read-as-touch): a planar cut whose edge reaches 1.4 resolutions into a panel past its edge leaves a notch that deep in scx; solidcore reads the two edges as touching and leaves the panel whole.
 
 **Suspected**
 
@@ -2008,6 +2009,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 
 **Two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.** Two ellipses of semi-axes 20 and 12, the second moved `1e-11` or `1e-13` along its major axis or turned `1e-12` about its centre, cross exactly at the ends of the minor axis; two circles of radius 20 whose centres are `1e-11` apart cross on the line square to the centres' offset; two circles tangent to within `2e-11` touch at one point. solidcore's `curve::crossings` (tolerance `1e-6` and `1e-9`) gives each pair one crossing at parameter 0, reading the pair as the same curve within its tolerance. scx's `scx_planar::crossings` gives the meets that hold the closed-form crossing parameters (one simple meet at the minor vertex, one at 45 degrees, one meet of multiplicity 2 at the touch), in tens to a couple of hundred units (PF2411). The pairs do cross there, so scx keeps its meets (coordinator ruling, correct over pin). Evidence: scx-planar `near_conics::`. Current pin.
 
+### `region-overlap-past-resolution-read-as-touch`
+
+**A planar cut whose edge reaches 1.4 resolutions into a panel past its edge leaves a notch that deep in scx; solidcore reads the two edges as touching and leaves the panel whole.**
+
+- Input: SolidCraft's `sheet.fold` trimming a panel (a trapezoid whose bottom edge runs along y = y0) with a relief cut (a rectangle 64 wide whose top edge is at y0 + 1.4e-7), Subtract, resolution 1e-7 (gist `repro-pf2615-fold-leaning`). scx's own form: scx-planar `fold_pieces::a_cut_a_little_over_the_resolution_into_a_panel_notches_it` (a 58-wide cut 1.5e-7 in).
+- Truth: the cut's top edge lies 1.4e-7 inside the panel, more than the resolution, so the difference is the panel less a 64 by 1.4e-7 strip: its outline has the notch's three sides, and its area is the panel's less 64 x 1.4e-7 (closed form).
+- solidcore: `planar_regions_boolean_with_history` (tolerance 1e-7) answers the panel unchanged, four sides, as if the two edges were one (how it reads them was not traced).
+- scx: builds the notched panel (PF2719; before it, refused `Undecided`, the cut's sides inside the panel being only 1.4e-7 long). The notch is what the input holds at the resolution asked for; an answer without it would raise the tolerance. A caller whose edges carry more error than the resolution it passes gets the slivers that error makes.
+- Seen: current pin (ba1011fe0d).
+
 ### `inside-round-fill-not-counted-breaks-through`
 
 **An outer round over a thin wall, with the inside corner rounded in the same blend, is refused for breaking through where the inside round meets another round, ends on an oblique face or runs skew to it, though the inside round fills what the outer one opens.**
@@ -2843,4 +2854,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore: refuses (`TrimLeaks`: the faces the rails enclose reach past them). The refusal comes from its trim, not from the part.
 - scx: builds 1645.118607226806716 (r 1.5) and 1643.344112223816637 (r 1.1), keeping the hole as a cut through the body in a concave round's band (PF2614 case 2). Test: `crates/scx-blend/tests/bands_rolled_off.rs`, `a_round_rolling_off_a_drilled_strip_runs_the_hole_through_its_fill_and_is_refused_with_the_hole_s_round`. With the hole's rim rounded 0.05 too, both refuse.
 - Evidence: research 88, "wrong-answers-1 slice 1 as built".
+- Seen: current pin.
+
+### `railed-loft-station-faced-by-residue`
+
+**solidcore's own railed loft faces a section's normal by the sign of a rounding residue where two sections' planes are square, and refuses the loft when the residue turns the middle station the long way.**
+
+- Input: SolidCraft's railed-loft shells (`shell_of_a_railed_loft_open_at_its_far_end`): a circle of radius 25 on the level plane at the origin, and one on the plane through (75, 0, 75) whose normal is (1, 0, -6.1e-17) (a quarter turn, rounded), held to two rails bending a quarter turn between them in the plane `y = 0`.
+- Truth: the planes are square, so turning from one normal to the next has no short way; the loft runs from the first section towards the second, so the second's normal faces +x and the middle station's plane is square to (1, 0, 1) / sqrt 2. Each rail crosses that plane once, and the loft builds.
+- solidcore (ba1011fe0d, read from the code, not run): `solidcore-sweep` `sweep/loft_rails.rs`, `Loft::new`, turns each normal to the side of the one before (`nn.dot(prev) < 0.0`), so the residue's sign flips the second normal to -x and the middle station's plane to (-1, 0, 1) / sqrt 2. The outer rail crosses that plane twice, and `rail_crossing` refuses it. The pin's SolidCraft adapter (`kernel-solidcore` `loft_rails.rs`, `section_normals`, #12031) faces normals along the loft past 60 degrees and builds it; the core was not changed.
+- scx: faces the normals by the adapter's rule (`scx_make::loft::rails::section_normals`), and refuses (`Turning`) only a plane along the loft and square to its neighbour, where the adapter turns it by the residue's sign. Builds, certified, with the same body for every facing of the far section. Test: `crates/scx-make/tests/loft_rails.rs`, `a_quarter_bend_on_rails_builds_whichever_way_its_far_section_faces`.
+- Evidence: research 88, "rail-twice-1 slice 1 as built" (PF2724).
 - Seen: current pin.
