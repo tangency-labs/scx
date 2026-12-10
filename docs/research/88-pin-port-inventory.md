@@ -75748,3 +75748,37 @@ the grid is fine only near the edge's ends.
   over its own interval and no shorter than `step`, and they ask for under an eighth of the
   segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+
+## stitch-gap-cost-1 slice 1 as built (12-06, area-stitch-gap-cost-1-1): PF2623, fits of one edge bounded span for span
+
+Performance work (tier S, SolidCraft tests past 300 s); no ledger row moves. SolidCraft's Forms cap tests
+stitch the same sheets again and again, and nearly all of each stitch was `scx_stitch::edges::tightened`
+searching joined pairs' gaps to `GAP_WIDTH` (1e-9) with `curve_curve_gap`. Every such pair in the two
+captures is two fits of one shared edge that `shared_net_bound` and `refined_net_bound` (PF1773, PF2391)
+did not take: (1) a fit run backwards beside its neighbour's whose reflected knots `1 - u` are a rounding
+step off the stored ones (knots 0.145833..., 0.854166...), so the exact reflection test fails; (2) a
+degree-6 one-span trim edge beside the neighbour's cubic half; (3) a refined fit run backwards on such
+knots. The SD300 same-curve bound (cone-wall-chain-2) does not reach them (different curves).
+
+**Fix.** `scx_surface::gap::segment_bound` (new, tried after the two net bounds): both curves polynomial
+(or one weight throughout), clamped, split into Bezier segments by Boehm's insertion carried in intervals,
+the lower degree's segments raised to the higher (`elevated`, intervals), and segment `j` of `a` set
+against segment `j` of `b` (forwards) or its last but `j` reversed (backwards). Mapping each span affinely
+onto its partner, both points at a local parameter are the same Bernstein combination, so the farthest
+corresponding pair bounds the directed gap wherever the knots lie. A certified bound, used only where
+it meets the aim; otherwise the search runs as before. No width, budget or tolerance changed.
+
+**Cost.** The two captures (SolidCraft's slow-test inputs, now `scx-stitch/tests/data/subdivision/forms_*`),
+the stitch's own work count and wall time on a test build (debug assertions on), main then branch:
+24-sheet Forms regions cap (SolidCraft's 43.6 s call) 9,074,601 to 51,529 work; 19-sheet Forms cap
+(its 7.8 s call) 1,063,048 to 3,252. Both stitches together took 36.2 s on main and under 0.1 s on the
+branch. The same faces, joins and no left edges on both sides; each joined pair's reported gap is now the
+segment bound (at most 1e-12) in place of a 1e-9 search bracket. Added work: one Boehm split and
+elevation of both curves per joined NURBS pair that the net bounds did not take; where the bound misses
+the aim the search runs as before (SD60, SD77, SD87: the fitted cut lies about 1e-7 from the exact one, so
+its bound cannot meet the 1e-9 width; not covered by this slice).
+
+Tests: `forms_cap_sheets_close_with_every_gap_read_off_the_points` (scx-stitch, both captures, faces,
+joins, gaps and work bounded), and three `gap` unit tests (a fit at a higher degree, knots off by
+rounding, an edge cut short of its knot). None removed. sampled: none. retries: none. slow-downs: none
+(less work). solidcore bugs: none. pin-shape: none.
