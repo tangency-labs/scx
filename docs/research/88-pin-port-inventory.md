@@ -80248,3 +80248,52 @@ sampled: none new (band_cut's existing `BandCutSections` tag covers the sections
 - retries: none. slow-downs: none measured (see costs); `edges_since` adds one word compare
   per changed face's surface and per use of a changed face, under the noise above.
   sampled: none. solidcore bugs: none. pin-shape: none (scx-only).
+
+## PF2822 slice 2 as built (12-06): check_edit, the gaps scoped with no face pair
+
+- **What.** `scx_check::check_edit(body, base, cx, scope)` (new, exported): `check`'s
+  questions under `scope` and no more, with the gaps scoped as `check_since` scopes them
+  (slice 1 above): under `Scope::Feature` an edge's gaps are asked only where
+  `Brep::edges_since(base, ..)` lists it. No face pair is asked, as plain `check(Feature)`
+  asks none (PF2570 ruling); `check_since` keeps its meaning (the same gaps plus the pairs
+  the edit could have changed, PF2575), so no caller or test of it changed. Under every
+  other scope `check_edit` is `check`, findings and work. Internally `checked` takes an
+  `Edit { base, pairs: Option<&[CrossProof]> }`; `check_since` passes `pairs: Some(cross)`.
+- **Why a new entry, not a changed `check_since`.** `check_since` under `Feature` asking
+  pairs is what PF2575 built and what `scx-boolean` `cross_proof` and `scx-check`
+  `faces_cross` test; dropping its pairs would change a documented meaning under callers
+  that want it. A separate name keeps both routes honest about what they ask.
+- **SolidCraft's call.** After each feature, with the body the feature started from:
+  `scx_check::check_edit(&after, &before, cx, Scope::Feature)`. Findings: plain
+  `check(&after, cx, Scope::Feature)`'s, less a gap `before` already had on an edge the
+  feature left as it was (SolidCraft's `inherited` rule drops those anyway). A `before`
+  of another resolution scopes nothing (plain `Feature`).
+- **PF2831.** No state is carried: reuse is by comparing `after` with `before` record by
+  record (`Brep::changed_since`, `edges_since`); the caller holds only `before`, which it
+  already has. No proof records are kept on edges.
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-make` `all` test program,
+  test profile (debug assertions on; scx against scx, no pin side), one host; op = run
+  minus the run that builds the bodies and checks nothing). A 40-station loft with 7 block
+  cuts, then an 8th (temporary probe, not committed):
+  - 24-gon sections (61 faces, 177 edges, 10 asked): plain `check(Feature)` 874.4M,
+    `check_edit` 776.2M (-11.2%), `check_since` 7401M; the gaps alone (`gaps(Feature)`)
+    109.2M, 12.5% of plain. Saved 98.2M of the 103.0M the 167 unasked edges' share
+    would be.
+  - Smooth sections (8 cubics each: curved NURBS walls, the cut's edges intersection
+    curves on them; 43 faces, 111 edges, 10 asked): plain 727.7M, `check_edit` 501.9M
+    (-31.0%), `check_since` 26934M (37x plain); gaps alone 277.1M, 38% of plain. Saved
+    225.8M; the 10 asked edges are the cut's, dearer than the average edge.
+  - So the gap share drops with the edges skipped; on SolidCraft's fuselage (gaps 77% of
+    the check, ~21 s per feature) the check should drop to about the non-gap rest plus
+    the changed edges' gaps. The non-gap tests (clearance, radial, trims, curve shape,
+    loops) are still whole-body.
+- Tests: `scx-check` `gaps_since`: every edit case also checks `check_edit` gives plain
+  `Feature`'s findings and undecided for less work than plain and no more than
+  `check_since`, and against the empty body exactly plain `Feature` (work too); the
+  base's own gap is taken on trust as in `check_since`;
+  `check_edit_is_check_under_every_other_scope` (Import, Stitched, Full equal `check`,
+  work too). `scx-make` `loft_check_since`:
+  `a_cut_in_a_lofted_body_checked_as_an_edit_is_plain_feature_for_less`. No tests removed.
+- retries: none. slow-downs: none (`check_edit` is cheaper than plain `Feature` on every
+  case measured; the record compare is in the figures). sampled: none. solidcore bugs:
+  none. pin-shape: none (scx-only).

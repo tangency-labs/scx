@@ -5,7 +5,8 @@
 //! `Scope::Feature` finds on every body edited from a clean base, a gap planted inside the
 //! edit's region or away from it. Each body is a testkit cavity with every face rewritten
 //! as the NURBS image of its surface (degree raised once), so every use is searched on a
-//! NURBS face as SolidCraft's large lofted bodies are.
+//! NURBS face as SolidCraft's large lofted bodies are. `check_edit` (the same gaps, no face
+//! pair asked) finds what plain `Scope::Feature` finds, at less work.
 
 #![allow(
     missing_docs,
@@ -98,6 +99,14 @@ fn since(b: &Brep, base: &Brep) -> Findings {
     })
 }
 
+fn edit(b: &Brep, base: &Brep) -> Findings {
+    edit_at(b, base, Scope::Feature)
+}
+
+fn edit_at(b: &Brep, base: &Brep, scope: Scope) -> Findings {
+    cx_run(b, |cx| scx_check::check_edit(b, base, cx, scope).unwrap())
+}
+
 /// The gap findings (an edge against its ends, its uses and its faces).
 fn gap_list(f: &Findings) -> Vec<Finding> {
     f.list
@@ -158,6 +167,23 @@ fn same_as_feature(b: &Brep, base: &Brep, want: &BTreeSet<EdgeId>, planted: bool
         "{} vs {}",
         scoped.spent.work,
         every.spent.work
+    );
+    // `check_edit`: every finding plain `Feature` makes (the base is clean), no pair asked,
+    // less work than plain `Feature`; against the empty body it is plain `Feature`.
+    let edited = edit(b, base);
+    assert_eq!(edited.list, plain.list);
+    assert_eq!(edited.undecided, plain.undecided);
+    assert!(
+        edited.spent.work < plain.spent.work,
+        "{} vs {}",
+        edited.spent.work,
+        plain.spent.work
+    );
+    assert!(edited.spent.work <= scoped.spent.work);
+    let whole = edit(b, &nothing());
+    assert_eq!(
+        (&whole.list, &whole.undecided, whole.spent.work),
+        (&plain.list, &plain.undecided, plain.spent.work)
     );
     scoped
 }
@@ -363,4 +389,26 @@ fn a_gap_the_base_had_is_taken_as_the_base_passed_it() {
     };
     assert_eq!(edges(&feature(&b)), BTreeSet::from([old, new]));
     assert_eq!(edges(&since(&b, &base)), BTreeSet::from([new]));
+    assert_eq!(edges(&edit(&b, &base)), BTreeSet::from([new]));
+}
+
+/// `check_edit` scopes the gaps under `Feature` alone: under every other scope it is
+/// `check`, findings and work, though the edit's base would scope them.
+#[test]
+fn check_edit_is_check_under_every_other_scope() {
+    let clean = nurbs_cavity();
+    let fs = faces(&clean);
+    let mut d = clean.clone().into_draft();
+    bump_use(&mut d, fs[0], 50.0 * zone(&clean));
+    let base = finish(d);
+    let mut d = base.clone().into_draft();
+    bump_use(&mut d, fs[5], 50.0 * zone(&base));
+    let b = finish(d);
+    for scope in [Scope::Import, Scope::Stitched, Scope::Full] {
+        let plain = cx_run(&b, |cx| scx_check::check(&b, cx, scope).unwrap());
+        let edited = edit_at(&b, &base, scope);
+        assert_eq!(edited.list, plain.list, "{scope:?}");
+        assert_eq!(edited.undecided, plain.undecided, "{scope:?}");
+        assert_eq!(edited.spent.work, plain.spent.work, "{scope:?}");
+    }
 }

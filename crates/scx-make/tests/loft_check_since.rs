@@ -3,7 +3,8 @@
 //! (row `PF2822`): a twenty-four-sided section lofted through ten stations (twenty-four
 //! NURBS walls, as SolidCraft's fuselages are), then a block subtracted from one wall.
 //! `check_since` under `Scope::Feature` asks the gaps of the edges the cut made or moved
-//! alone, and finds what plain `Scope::Feature` finds, at a fraction of its work.
+//! alone, and finds what plain `Scope::Feature` finds, at a fraction of its work; `check_edit`
+//! asks the same gaps and no face pair, plain `Scope::Feature`'s findings for less.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -107,6 +108,14 @@ pub(crate) fn checked(b: &Brep, base: Option<&Brep>) -> Findings {
     .unwrap()
 }
 
+/// `check_edit` of `b` as an edit of `base` under `Scope::Feature`: SolidCraft's call.
+pub(crate) fn edited(b: &Brep, base: &Brep) -> Findings {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check_edit(b, base, &mut cx, Scope::Feature).unwrap()
+}
+
 /// Every finding but the face pairs', which plain `Feature` does not ask.
 fn not_pairs(f: &Findings) -> Vec<Finding> {
     f.list
@@ -149,4 +158,27 @@ fn a_cut_in_a_lofted_body_asks_the_gaps_of_its_own_edges() {
         scoped.spent.work,
         every.spent.work
     );
+}
+
+/// SolidCraft's per-feature call (`check_edit` under `Scope::Feature`, the body before the
+/// feature as `base`): plain `Feature`'s findings, no face pair asked, the gaps of the cut's
+/// edges alone, so less work than plain `Feature` and than `check_since`.
+#[test]
+fn a_cut_in_a_lofted_body_checked_as_an_edit_is_plain_feature_for_less() {
+    let base = fuselage();
+    let b = cut(&base);
+    let (plain, edit, since) = (
+        checked(&b, None),
+        edited(&b, &base),
+        checked(&b, Some(&base)),
+    );
+    assert_eq!(edit.list, plain.list);
+    assert_eq!(edit.undecided, plain.undecided);
+    assert!(
+        edit.spent.work < plain.spent.work,
+        "{} vs {}",
+        edit.spent.work,
+        plain.spent.work
+    );
+    assert!(edit.spent.work < since.spent.work);
 }
