@@ -2210,6 +2210,13 @@ impl Work<'_, '_> {
                 ) {
                     Ok((p, apex)) => {
                         at_apex.extend(apex);
+                        // A given edge whose curve misses the faces' meet is linked to it
+                        // there (row `PF2667`, [`split`]).
+                        if let Some(c) = &corners
+                            && let Some(s) = self.given_split(v, p, &curves, c)?
+                        {
+                            splits.push(s);
+                        }
                         p
                     }
                     // Faces whose new surfaces leave a gap at the vertex: four planes split it

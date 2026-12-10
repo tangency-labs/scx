@@ -56,11 +56,6 @@ const KNOWN: &[Known] = &[
         kinds: "ShellsTouch,VerticesWithinCoincidence",
         row: "PF2249",
     },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-c883c8017492030a#0",
-        kinds: "EdgesWithinCoincidence",
-        row: "PF2119",
-    },
     // Input defect (ruled 12-09): #15700's folded cavity; both operands already fail
     // FacesCross (and the cavity RadialOrder) at the fold the result's findings sit on. The
     // pin refuses it (EmptyRefuted); ops do not check their operands.

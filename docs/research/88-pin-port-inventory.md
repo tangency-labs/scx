@@ -76012,6 +76012,37 @@ the grid is fine only near the edge's ends.
   over its own interval and no shorter than `step`, and they ask for under an eighth of the
   segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+
+
+## cone-wall-chain-2 slice 4 as built (12-06, area-cone-wall-chain-2-4): PF2662, faces held at a section end are proved past it
+
+**Before** (slices 2 and 3). At a section end, every face at the vertex was held out of the walls, because the sheet
+only touches those faces at the section (the pin's dropped Touching section). A sheet that really crossed such a
+face away from the vertex would not have been cut by it, so a crossing could be missed: a wrong answer, not a
+refusal.
+
+**Now.** A face at the vertex that already holds a rail stays held for that reason. Any other face is held only
+when `past_section` proves up front that it lies past the section. The face's box, shrunk by what
+`Face::bounding_box` grew it by (`room::shrunk_span`, now shared with room's `apart`), must reach no further onto
+the kept side of the plane than the face's coincidence (`coincident` of the body's resolution and the face's
+accuracy). The kept pieces lie on that side, so the face meets them only on the plane, at the sheet's section
+there, which bounds the sheet. Otherwise the sheet is refused (`None`, as the module's other refusals; the
+caller's typed refusal stands). No constant, no fallback. On `arc_wedge` the one such face is the upright's
+cylinder, whose box starts on the section plane (y = the torus top), so it is proved, and the 2-link results are
+unchanged.
+
+**Tests.** `crease_sheet::tests::a_face_at_a_section_end_is_held_only_where_its_box_lies_past_the_section`
+uses a cube's corner. Every face is past a plane facing away from the cube. Against a kept side along -x, the face
+in the plane is proved past it, and the two faces reaching back over it are not. The PF2558 cone_wall test still
+builds the 2-link sizes at the pin's volumes. None removed. room's `apart` is the same arithmetic, moved into
+`shrunk_span`.
+
+**Cost (instructions:u, op alone, release, best of 3, one host and core).** One box per face at a section-end
+vertex that holds no rail (one on arc_wedge 2-link). 2-link 1.45 / 1.5 / 1.55, main then branch: 9,062.47M /
+9,630.65M / 12,122.12M, then 9,062.54M / 9,630.10M / 12,121.47M. The differences (+0.07M, -0.55M, -0.65M) are
+noise, under 0.01%.
+
+sampled: none. retries: none. slow-downs: none (within 0.01%). solidcore bugs: none. pin-shape: none.
 ## sweep-fit-cost-4 slice 1 as built (12-06): SD25, a path sweep's deep jets taken at once
 
 SD25 (an upright `Direction` law sweep of a square round a quarter bend of radius 30) spends its op in the walls'
@@ -76251,3 +76282,67 @@ seam the same way. The middle is now moved onto the clip, still inside the prove
   `spire::a_square_spire_is_the_common_of_two_cubic_extrusions` (SSI Uncertified) and
   `rod_into_thread::the_seams_anywhere_give_the_same_answers` (Unsupported AfterFoot); both pass
   with the old weighing. The split needs rework; SD38 stays open.
+### lens-collapse-1 slice 1 as built (12-06, area-lens-collapse-1-1): PF2254, a lens whose kept edge lies off an exact surface past its reach is collapsed
+
+- **Case.** `boss_over_edge` at 1.001e-5: the boss's foot circle passes the block's +X side by 1.001e-5, so the boss's underside past the side is a lens of two edges, the foot arc and the chord on the side, 1.001e-5 apart at the widest (under the reaches summed, 2e-5). `build::lens` found it and kept the chord (certified gap 1.001e-5 to the boss's cylinder), but the writer refused the chord's new use on the cylinder as `OffSurface` (off by more than its reach, 1e-5, so no fit is made), and the lens stayed: 9 faces, failing the Full check.
+- **The pin.** Probe (current pin, `boolean_union` of the same operands): at 1.001e-5 and 1.5e-5, 8 faces and 18 edges, the sliver gone, the chord kept as one edge of the side, top and cylinder, its tolerance and its vertices' raised to 2.002e-5, level-2 check clean. At 5e-5 and 1e-4 it keeps the sliver (9 faces, clean). At 2e-5 it keeps the sliver and its own level-2 check fails it ("Face has Coincident Edges"). So the pin keeps the edge's own curve and widens its tolerance over the gap (its edge relation, `relate_coincident_edges` / `Relations::relate_edges`: the merged edge takes the larger tolerance).
+- **Rule.** Before the new use is written, the kept edge's accuracy is set to the certified gap `far` (`Measured`) where that passes its reach, so the writer fits its pcurve within it (D10's third part) instead of leaving it off the surface. Decided from the certified gap up front, not on a refusal. A lens whose write still fails or whose fit is unproved is kept, its edge's accuracy put back as it was. The final raise (`Raise`, `AccuracyRaised`) is measured against the accuracy before the lens, as before. scx's raise is the certified gap (1.001e-5, to the gap search's width), not the pin's 2.002e-5.
+- **Results.** 1.001e-5, 1.5e-5, 1.9e-5: 8 faces, 18 edges (the pin's), one `LensDropped`, the kept edge raised to its gap, volume of block plus boss, Full check and contract clean. 5e-5, 1e-4: the sliver stays, 9 faces, clean. 2e-5 exactly: 9 faces, the check undecided at its allowance (gap bracket [1.99978e-5, 2.0e-5], allowed 2e-5); the pin's body there fails its own check.
+- **Cost** (instructions:u, one pinned core, best of 3, the union alone, process cost subtracted, test profile with debug assertions on; main 90e04a19 vs this branch): 1.001e-5 48.21M -> 48.76M (+1.1%: the fit of the chord on the cylinder); 5e-5 unchanged (7.69M both). The pin's union at 1.001e-5 (release probe, one call per process): 400.0M; scx 0.12x.
+- **Tests.** `boss_over_edge`: `a_boss_over_the_edge_within_the_coincidence_drops_its_sliver` (1.001e-5, 1.5e-5, 1.9e-5: pin counts, LensDropped, raise bounded by the gap, volume, Full + contract) and `a_boss_over_the_edge_past_the_coincidence_keeps_its_sliver` (5e-5, 1e-4: 9 faces, Full + contract). Removed on purpose: `a_boss_over_the_edge_past_the_contact_tolerance_keeps_its_sliver`, which asserted the 9-face body at 1.001e-5 that fails the Full check; the new tests assert the pin's 8-face body there. This is the small scx-boolean case that reaches the lens collapse (test-gaps line of PF2204 BC2-3). scx-boolean 906/906; t_rig booleans pass.
+- Mapping: `relate_coincident_edges`, `Relations::relate_edges` notes (still replaced). sampled: none. retries: none (one write; a failed write keeps the lens as main did). slow-downs: +1.1% on the 1.001e-5 union, only where a lens is collapsed. solidcore bugs: none recorded (the pin's 2e-5 body failing its own check is at the allowance exactly). pin-shape: none.
+## draft-wall-cost port slice 1 as built (12-06)
+
+Row SD37 (tier S: a text glyph's drafted extrude, `booleans/831-tapered-extrude-text-glyph`).
+scx-only cost work. No pin function is ported, and no ledger rows move.
+
+- **Re-measured on main first.** When the row was filed, the case spent about 5.9 s in the
+  walls' two-direction certified fit. PF2469 (12-09) builds a polynomial generator's wall ruled
+  between its offset rows, and that removed the fit. The op alone, release with debug
+  assertions off, instructions:u on one pinned core, best of 3, op run minus load-only run, on
+  the main box: scx 2.975 G against the pin's 4.275 G (`extrude` with `DraftCorner::Tangent`,
+  one call per process). That is 0.70x the pin. About three quarters of what remained was the
+  fold check (`DraftWall::of` -> `fold`).
+- **What the slice changes.** The fold check reads the generator's first three derivatives
+  over each piece it halves. It used to read them in a dual of duals of duals over intervals:
+  27 interval coefficients per scalar, two thirds of them a partial that is always zero here.
+  It now reads them once. A NURBS generator uses its own interval jet,
+  `NurbsCurve::jet_centred_over::<Ivl, 3>` (each derivative below the third centred on the
+  next, as the property search reads a piece it halves). A conic or line uses a one-variable
+  `Ser` series. The check's quantities and their `u` derivatives come from those enclosures by
+  their formulas (`shape_over`, `shape_at`), with `G'' x G''` taken as exactly zero. The
+  enclosures are valid, so a piece proved clear holds no fold. The refusals (`NoNormal`,
+  `SelfIntersecting`) are still decided at piece midpoints, as before. The `f64` radius of a
+  refusal reads the series.
+- **Cost:** 2.975 G -> 0.472 G (0.22 s -> 0.045 s), 0.11x the pin. All 32 walls are still
+  `Fold::Clear` and the body has the same 38 faces. A middle step, the series alone without the
+  NURBS jet, gave 1.878 G. Making `Ser`'s division by a constant skip zero coefficients was
+  tried and saved nothing, so it was dropped.
+- **Tests:** added `draft::tests::the_fold_checks_quantities_are_the_closed_forms`, which checks
+  `shape`, `shape_at` and `shape_over` against a parabola's closed forms (`|c|^2`, its
+  derivative, `k . (G' x G'')` and its derivative, at points and over boxes). No tests removed.
+  The scx-surface `procedural::` tests and the scx-taper tests pass.
+- sampled: none. retries: none. slow-downs: none (work removed). solidcore bugs: none.
+  pin-shape: none.
+## offset-fit-cert-6 slice 1 as built (12-06, area-offset-fit-cert-6-1): the deep enclosures take one reciprocal root (PF2467)
+No pin function ported: a cost slice in scx's own certificate (the pin's offset fit is sampled). Profiled first
+(g1414, the random 14/14 loft shell, which now builds, 31 faces): `approximate` over offset sources is 73% of the
+op, its boxes' source enclosures most of it (`partials_over` 28%, `partials_over_deep` 26%, `partials_at` 6%), and
+inside each the products of `BoxJet` jets, the cross product `B_u x B_v` first, then `|m~|`'s root and reciprocal.
+- `Def::jet` at the deep order (`V = 5`) reads `1 / |m~|` by `BoxJet::recip_sqrt` (SFC2-1's series), one
+  composition where the root and then its reciprocal took two, and no wider than their quotient.
+- The cheaper enclosures (`V = 3, 4`) keep the quotient. Their bits give the first boxes' bounds, so the ranks and
+  the knots. Tried there too: g1414 -7.9%, notch -4.8%, but r16806 +1.8%, and the biquadratic of
+  `halving_follows_the_error_where_the_enclosures_are_loose` took 22 by 22 spans against 18 by 18 (test bar 400):
+  tighter first bounds moved the knots both ways. Not taken.
+- Cost (op alone, `cpu_core/instructions/u`, one pinned P-core, dev profile, main 7786e62f4d -> branch; g1414 and
+  r16806 best of 3, notch one run): g1414 99.23G -> 96.98G (-2.3%); r16806 96.54G -> 95.55G (-1.0%); notch
+  462.98G -> 458.02G (-1.1%). Faces, volumes (bit for bit on g1414 and r16806) and check verdicts unchanged: the
+  knots do not move.
+- Tests: `procedural::offset::tests::a_nets_offset_normal_takes_one_reciprocal_root` (a net's offset over a box
+  the fit reads: every deep partial no wider than the quotient's, and holding the closed form's at points). None
+  removed.
+- retries: none. slow-downs: none (every measured case cheaper). sampled: none. solidcore bugs: none.
+  pin-shape: none.
+- Left of PF2467: the cross product `B_u x B_v` is now the largest single part of every offset enclosure; the
+  cheaper enclosures are computed for every box, also for the boxes that then take the deep ones.
