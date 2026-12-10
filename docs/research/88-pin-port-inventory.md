@@ -79053,6 +79053,58 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: none (one O(vertices + triangles) pass per axis
   replaces one O(triangles) scan; the crossed tests got cheaper, fewer axes read wrongly).
   solidcore bugs: none. pin-shape: none.
+
+## PF2701 as built (12-10, area-patchloop-1): a loop of a solid's edges is patched alone
+
+- **Case.** SolidCraft's Patch dialog on the rim of a closed solid (a 28 x 28 x 20 box cut
+  by an r40 cylinder along y through (0, -60, 50): four edges, each between the cylinder's
+  face and a wall). scx `patch_loop` refused it, `NotOpen`, since it took open edges only.
+- **The pin.** Its `patch_edges` (kernel `fill::patch_loop` over `picked_loop` and
+  `patch_body`) never asks whether an edge is open: any closed loop of a body's edges is
+  filled as a new one-face sheet on copies of the loop's edges, history over the body. It
+  neither caps the solid nor splits it. On this case: one face, a sheet, area 798.355
+  (the cylinder inside the rim is 800.960). G1 and up refuse ("an edge of the loop lies
+  between two faces: g1 and up need the one face beside it", `Beside::new`).
+- **Built.** `scx_repair::patch_loop` on picks that are one loop but not all open (a rim)
+  makes the patch alone (`Host::Rim`): `rim_draft` drafts the body with every face, shell,
+  inner region and every edge and vertex off the loop removed, the loop's edges kept with
+  no fins; the hole route's own placing then fills it (plane, Coons, n-sided; matched fill
+  for points or a crown), its faces outside on both sides; `join_in` skips the face round
+  a hole there is none of. `rim_loop` chains the picks from the lowest edge its own way
+  (the pin starts at the last pick), refusing `NotALoop` / `NotOneLoop`. G1 and G2 on a
+  rim refuse `NotOpen` naming the lowest edge that is not open, as the pin refuses them.
+  An all-open loop takes the old route unchanged; `patch_on_face` still needs an open rim
+  (the pin's `supported_cap_chain` takes free edges only).
+- **Result.** The case builds: Coons, one face on the four rim edges, clean, area within
+  1e-4 of 800.960 (the Coons patch of two equal arcs and two lines is the cylinder). The
+  box top rim gives a plane face of area 200. Crowned at G0 builds the matched fill alone.
+- **Changes.** The result's changes remove the body's faces and the edges and vertices off
+  the loop, keep (or replace, for an n-sided patch's halves) the loop's edges, and make the
+  patch's faces: a caller that takes the patch out of the closed body by its new faces
+  (SolidCraft's `patch_alone`) finds every face new.
+- **Costs** (instructions:u, one pinned core, best of 3, op only = run with the op minus
+  the run without; both release; pin on one host, scx on another): the rim case, pin
+  `patch_edges` 2.04M, scx `patch_loop` 1.29M (0.64x). Main refuses it at once (NotOpen),
+  so it has no main figure. Holes (all-open loops) take the old route; the added work is
+  one match on the host per call and a flag per run, not measured.
+- **Tests.** `scx-repair` `tp_kernel_fill::a_solids_rim_is_patched_alone` (new: the
+  SolidCraft case on the cut solid: Coons alone, four open rim edges, no solid, clean,
+  same bytes again, area to 1e-4, G1 refused `NotOpen`, crowned G0 builds the matched fill
+  alone); `patch::a_closed_boxs_top_rim_is_patched_alone_by_its_plane` (new: plane, area
+  200, the box's faces removed in the changes, the patch's face new);
+  `patch::picks_that_are_not_one_open_loop_are_refused` changed on purpose: an open edge
+  with a closed one is now `NotALoop` (it was `NotOpen`, which said only open edges are
+  patched); added the bottom rim refused `NotOpen` at G1 and G2 (the pin's two tests in
+  `fill_general_tests`, G1 and G3 on a closed box's top) and an edge not the body's still
+  `NotOpen`. `scx-surfacing` `fill::picks_that_are_not_one_open_loop_fail_at_the_patch`
+  changed on purpose: one block edge is `NotALoop` (was `NotOpen`). No tests removed.
+- **Found, not fixed.** The open cup's square rim through a point at G0 or G1 (0, 0, 10 or
+  10.5) fails as a `Defect` in the matched fill's normal equations, on the hole route as on
+  the rim (main too); the pin builds through-point fills on its hexagon cup. Row asked of
+  the coordinator.
+- sampled: none new (a crowned rim uses the matched fill's existing `Owed::MatchedFill`
+  site). retries: none. slow-downs: none measured (the rim case was refused). solidcore
+  bugs: none. pin-shape: none.
 ## clip-band-1 as built (12-06, PF2739, area-clip-band-1): the side band of `nurbs_hits` per direction
 No pin function ported: a soundness gap in scx's own curve-surface search (`scx_surface::nurbs_hits`, PF2008's band).
 - Cause: a foot past a side of the extent was kept as on the side within one uv band, `tol / max(|S_u|, |S_v|)`. On a
