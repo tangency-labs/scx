@@ -3945,7 +3945,7 @@ fn the_pins_jumping_trims_are_refused_at_construction() {
 /// SD242: a NURBS arc lying on a cylinder (a rational quadratic quarter circle, coaxial, away
 /// from the origin) is decided within a STEP zone, the bracket holding its zero gap, in fewer
 /// points than with the basis form of `C''`: the piece bounds read the curve's `C''` in its
-/// centred form, as the NURBS gap fields do (research 80, EC2d). Radii 40, 400 and 4000 took
+/// centred form, as the NURBS gap fields do (research 80, `EC2d`). Radii 40, 400 and 4000 took
 /// 501, 1025 and 2049 points with the basis form, 447, 942 and 1978 with the centred one.
 #[test]
 fn a_nurbs_arc_on_a_cylinder_is_decided_within_a_zone_in_few_points() {
