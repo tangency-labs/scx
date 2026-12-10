@@ -73890,3 +73890,16 @@ Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2
 one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
 twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
 procedural pairs undecided as for `sweep`).
+## extrude-join-rule-1 slice 1 as built (12-06, area-extrude-join-rule-1-1): PF2619, extrude joins by the pin's whole_side_pieces rule
+
+`scx_make::extrude_joined` kept a joint wherever `scx_planar::one_wall_across` found G1 and either two free-form pieces or equal curvature. That let collinear lines, two arcs of one circle, and a line or arc meeting a cubic at G2 be joined into one NURBS wall. The pin's Extrude (`kernel-solidcore` `build.rs` `extrude_whole_sides` -> `whole_side_pieces`) joins only free-form segments of one degree (`free_form_degree`: conic 2, cubic 3, Bezier n; line and arc none) that the caller calls one curve. Before that, it merges lines that carry on straight (`merged_lines(continues_straight)`, #1788) into one line, which sweeps to one plane. SMLib's `joined_free_form` (#26596) then cuts what is left at any joint short of G1. The PF2611 design review (rulings 12-10) carries this rule over to extrude.
+
+Mapping:
+- `kernel-solidcore build.rs::free_form_degree` -> `scx_make::extrude::free_form_degree` (whole). `Segment::Ellipse` reads 2: a certifiable pin `Seg2::Conic` comes into scx as an Ellipse. A pin parabola (`Seg2::Conic` of weight 1) comes in as a `Segment::Cubic` and reads 3, so in scx it would join a cubic that the pin parts from it. SolidCraft decides its joins on the pin's `Seg2`, so this matters only for scx-side callers.
+- `build.rs::whole_side_pieces` (the joins rule) -> `scx_make::extrude::one_curve_kinds` + `cut_where_pin_parts` (whole). The helper is shared with sweep_joined (PF2611).
+- `solidcraft_math numbered.rs::continues_straight` -> `scx_make::extrude::continues_straight` (whole). It keeps the pin's 1e-9 relative bar, named `STRAIGHT_ON`.
+- `numbered.rs::merged_lines` -> `scx_make::extrude::straight_run` + `ring` (partial). scx merges only the straight-on lines the caller marks as one curve, not every collinear pair. SolidCraft's scx adapter already merges them before it calls (scx-prototype `kernel/src/scx/ops/profile.rs extrude_region`), so the result is the same. Merging unmarked lines inside `extrude_joined` would change `extrude` (no joins), which is the pin's plain `extrude` and keeps a face per segment.
+- Sheets (`extrude_sheet_joined`) follow the pin's `extrude_sheet_whole_curves` (`joining`): free-form pieces of one degree only, and lines are not merged (`Lines::Part`).
+- `revolve_joined` keeps `cut_where_walls_part` (curvature rule). The pin's Revolve (`JoinArcsAndFreeForm`) joins arcs of one circle, so this slice does not change it.
+
+Ledger: `p3::sweeps::joined_free_form` note updated (stays ported).
