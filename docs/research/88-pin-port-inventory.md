@@ -74132,3 +74132,60 @@ procedural pairs undecided as for `sweep`).
 - sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
+
+## draft-spline-side slice 1 as built (12-09): a drafted wall closes across a smooth seam (PF866)
+
+The rig's booleans/22809 drafts the one side face of a prism on a closed cubic outline (one clamped cubic of eight
+Bezier pieces, a seam at (80/3, 0)). PF866 drafts each face of an outline split into pieces; on one closed face
+the replacement refused, `ReplaceUnsupported::Seam`: the drafted wall's net had no period, so the old seam had no
+image (`replace.rs` `net_seam`).
+
+- `DraftWall::closes` (`scx-surface` `procedural/draft.rs`): a NURBS generator over its whole domain whose
+  extrusion along the pull closes smoothly, proved by `NurbsSurface::with_smooth_periods` (ends one point to the
+  rounding scale, end tangents one direction). The wall reads only `G` and the direction of `G'`, so it closes
+  too. Its `u` is then periodic (`Procedural::domain`), and `with_net_periods` proves the net's period.
+- The net is closed by construction. A ruled wall (`draft/ruled.rs`) closes each row across its ends
+  (`closed_row`: one end point and one end derivative, the mean of the two) and proves the row again against its
+  exact section (`offset_hermite::proved`, `generator_gap`), so the bound is the closed net's. A wall fitted in
+  two directions gives `SurfaceFn::seams` and `close_seams` closes it, as an offset's net. The per-line closing is
+  one function, `approximate::seam_ends`, used by both.
+- The pin (`drafted_extrusion`) closes its two offsets' end points to their middle and certifies the net as built;
+  scx does the same, with the end derivatives matched too.
+- Moved results: rig booleans/22809 `unsupported #1 draft offset_local` -> `built truth` (29229.560066 mm^3, rel
+  1e-6). Every other difftest gate unchanged (746 pass). booleans/3437 landed `refused` in the bless run where
+  `unsupported` is blessed; it has no draft and is not blessed here (board note t5121/3437-move.md).
+- Cost: not measured in instructions (the build server's `perf_event_paranoid` is 4); the scx-offset test drafts
+  the side in 0.59 s wall, the eight-face #23104 draft 0.94 s.
+- Tests: `scx-offset` `pin_move_pm1_4c::a_closed_spline_sides_one_face_drafts_across_its_seam` (new: solid, volume
+  to 1e-7 of `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3`, 3 faces and 3 edges; refused `Seam` on the base);
+  `scx-surface` `procedural::draft::tests::a_smoothly_closed_generators_wall_closes_across_its_seam` (new). Removed:
+  none. retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## draft-spline-side vet fix (12-10): a tangent-only seam closes by its end points (PF866)
+
+On top of the slice above (by @jyviko). `DraftWall::closes` takes any positive factor between the generator's end legs
+(`NurbsSurface::with_smooth_periods`), so a seam that is only tangent-continuous closes too. The ruled rows were closed
+with their end derivatives matched as well (`approximate::seam_ends`), which, for end legs of different lengths, moved
+the generator's row off its exact section by about half the legs' difference: 22809's outline with its first leg 0.98
+or 1.02 times the last refused in `Procedural::new` (`DraftRow`, `NotProved`), where before the slice it built a wall
+with no period.
+
+- `ruled.rs` `closed_row` now closes a row's end points only, to their mean, as the pin's `drafted_extrusion` closes
+  its offsets' end points to their middle; the end derivatives stay as fitted. The net's period needs only that the
+  end rows meet (`with_net_periods`). `seam_ends` stays shared by `close_seams` (an offset's or a two-direction
+  wall's fit, where a round that misses its aim refines the seam's spans).
+- The walls are now base's at every aim probed (same bounds to the bit, same refusals), with the period added. On
+  22809 (exactly C1) the drafted volume moves from about 29229.560066 to 29229.560032 mm^3 (rel 1.2e-9, inside the
+  net's bound; truth 29229.560066 by Steiner's formula).
+- Not reached: at draft_faces' aim (zone x 0.1 = 1e-6) the tangent-only outline refuses `DraftRow` (`NotProved`) in
+  the Hermite offset fit itself, on base too, before any closing (row PF2635).
+- Tests: `scx-surface` `a_smoothly_closed_generators_wall_closes_across_its_seam` gains the tangent-only seams (k
+  0.98, 1.02 at the test's aim: closes, net period 8, net within its bound; they refused `DraftRow` before this fix);
+  `scx-offset` `pin_move_pm1_4c::a_spline_plates_one_side_face_drafts_under_two_bosses_that_nearly_touch` (new,
+  PF2613: #26774's plate with its side one face, the app's form, refused `Seam` before the slice; Full check clean,
+  its closed form to 1e-9). The plate, the drafting and the outline's A0 and L are shared helpers now;
+  `a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch` and
+  `a_closed_spline_sides_one_face_drafts_across_its_seam` check what they checked. Removed: none.
+- Cost (instructions:u, one core, release, the scx-offset tests whole): the slice's walls that do not close pay
+  nothing measurable (#23104's eight faces 11.4984e9 -> 11.4978e9; cylinder, cone and plane drafts within 0.05%).
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
