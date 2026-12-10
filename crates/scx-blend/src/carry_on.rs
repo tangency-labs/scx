@@ -1273,7 +1273,7 @@ fn run_on(
 /// The composed Booleans' changes as the blend's own: each made face is made from its edge,
 /// what came of the prisms and pieces is new, and their coincidences are dropped (the blend
 /// has no other operand).
-fn own(mut c: Changes, made: &[MadeFace]) -> Changes {
+pub(crate) fn own(mut c: Changes, made: &[MadeFace]) -> Changes {
     let map = |o: &Origin| match *o {
         Origin::Operand(..) => Origin::Free,
         o => o,

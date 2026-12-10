@@ -34,7 +34,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_planar::{LoopId, Polycurve, Region, Segment, SegmentRef};
+use scx_planar::{Drawn, LoopId, Polycurve, Region, Segment, SegmentRef};
 use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
 
 use crate::Made;
@@ -355,23 +355,60 @@ pub(crate) fn extrude_into(
     [lo, hi]: [f64; 2],
     ascending: bool,
 ) -> Result<ExtrudeFaces, MakeError> {
+    let mut pins = Pins::of(region.pinches());
+    let (faces, rings) = component_into(asm, region, joins, place, [lo, hi], ascending, &mut pins)?;
+    pins.order(
+        asm,
+        |p| {
+            let k = region
+                .pinches()
+                .iter()
+                .position(|&q| q == p)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            region
+                .pinch_rays(k)
+                .into_iter()
+                .map(|(at, leaving)| Ok((wall_of(&rings, at)?, leaving)))
+                .collect()
+        },
+        [lo, hi],
+    )?;
+    Ok(faces)
+}
+
+/// The wall of segment `at` (numbered as the region orients it) among a region's `rings`
+/// (outer loop first).
+fn wall_of(rings: &[Ring], at: SegmentRef) -> Result<FaceId, MakeError> {
+    let l = match at.in_loop {
+        LoopId::Outer => 0,
+        LoopId::Hole(h) => h + 1,
+    };
+    rings
+        .get(l)
+        .and_then(|r| r.walls.get(at.segment))
+        .copied()
+        .ok_or(MakeError::Defect(Defect::Interval))
+}
+
+/// [`extrude_into`]'s walls and caps of `region`, each vertex at one of `pins` shared with
+/// whatever else goes through it; the uprights there are put in order by the caller, once
+/// every face through them is made. Returns the faces and the rings.
+fn component_into(
+    asm: &mut Assembly<'_>,
+    region: &Region,
+    joins: &[Vec<bool>],
+    place: &Place,
+    [lo, hi]: [f64; 2],
+    ascending: bool,
+    pins: &mut Pins,
+) -> Result<(ExtrudeFaces, Vec<Ring>), MakeError> {
     let mut rings = Vec::with_capacity(1 + region.holes().len());
     let mut walls = Vec::with_capacity(1 + region.holes().len());
-    let mut pins = Pins::of(region.pinches());
     for (k, (l, turned, in_loop)) in loops_of(region).enumerate() {
         let n = l.segments().len();
         let at = |i: usize| given(in_loop, turned, n, i);
         let joined = joins_in_loop(joins.get(k).map_or(&[], Vec::as_slice), turned, n);
-        let ring = ring(
-            asm,
-            place,
-            l.segments(),
-            &joined,
-            [lo, hi],
-            &at,
-            true,
-            &mut pins,
-        )?;
+        let ring = ring(asm, place, l.segments(), &joined, [lo, hi], &at, true, pins)?;
         let mut as_given = ring.walls.clone();
         if turned {
             as_given.reverse();
@@ -398,13 +435,133 @@ pub(crate) fn extrude_into(
     .map(|l| l.iter().rev().map(|&(e, s)| (e, s.reversed())).collect())
     .collect();
     let bottom = asm.face(Surface::Plane(Plane::new(bottom_frame)), &bottom_loops)?;
-    pins.order(asm, region, &rings, [lo, hi])?;
     let (start, end) = if ascending {
         (bottom, top)
     } else {
         (top, bottom)
     };
-    Ok(ExtrudeFaces { start, end, walls })
+    Ok((ExtrudeFaces { start, end, walls }, rings))
+}
+
+/// The faces of an extruded profile as drawn ([`extrude_drawn`]): its region's, and each
+/// lobe's, by role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrawnFaces {
+    /// The region's ([`Drawn::region`]), its walls numbered as built there
+    /// ([`Drawn::given`] maps them to the segments given).
+    pub region: ExtrudeFaces,
+    /// Each lobe's ([`Drawn::lobes`]), in order: its own two caps and its circle's wall
+    /// (`walls[0][0]`; [`Drawn::lobe_given`] names the circle given).
+    pub lobes: Vec<ExtrudeFaces>,
+}
+
+/// Extrudes a profile as drawn ([`scx_planar::Region::drawn`]), placed in `frame`'s `x, y`
+/// plane, along `frame`'s z axis from `span.start` to `span.end`: [`extrude_joined`] of its
+/// region with [`Drawn::joins`], and each lobe's extrusion beside it in the same solid.
+///
+/// A lobe meets the rest only at points ([`Drawn::joints`]), so its caps are faces of their
+/// own (a face is connected), sharing the joint's vertex at each height with the region's
+/// caps; the joint's upright is one straight edge that every wall through it uses, its fins
+/// in the radial order the profile certified, as a region's own pinches are
+/// ([`Region::with_pinches`]). The solid is one body: an outward lobe extrudes to a cylinder
+/// touching the prism along one line, as the pin's one face whose loop passes the joint
+/// twice extrudes.
+///
+/// # Errors
+///
+/// As [`extrude_joined`].
+pub fn extrude_drawn(
+    drawn: &Drawn,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<DrawnFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
+    let region = drawn.region();
+    if region.resolution() != doc.resolution() {
+        return Err(MakeError::Refused(Refusal::Resolution {
+            region: region.resolution(),
+            document: doc.resolution(),
+        }));
+    }
+    let floor = doc.resolution().zone();
+    let (start, end) = (span.start.mm(), span.end.mm());
+    let apart = (end - start).abs();
+    // NaN is not finite and not above the floor, so it is refused here too.
+    if !(start.is_finite() && end.is_finite() && apart.is_finite() && apart > floor.mm()) {
+        return Err(MakeError::Refused(Refusal::Span { start, end, floor }));
+    }
+    let (lo, hi) = if start < end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    let place = Place::of(frame);
+    let mut asm = Assembly::new(doc)?;
+    let mut at: Vec<Point2> = region.pinches().to_vec();
+    for j in drawn.joints() {
+        if !at.contains(&j.at) {
+            at.push(j.at);
+        }
+    }
+    let mut pins = Pins::of(&at);
+    let joins = drawn.joins();
+    let ascending = start < end;
+    let (faces, rings) = component_into(
+        &mut asm,
+        region,
+        &joins,
+        &place,
+        [lo, hi],
+        ascending,
+        &mut pins,
+    )?;
+    let mut lobes = Vec::with_capacity(drawn.lobes().len());
+    let mut lobe_rings = Vec::with_capacity(drawn.lobes().len());
+    for lobe in drawn.lobes() {
+        let (f, r) = component_into(&mut asm, lobe, &[], &place, [lo, hi], ascending, &mut pins)?;
+        lobes.push(f);
+        lobe_rings.push(r);
+    }
+    pins.order(
+        &mut asm,
+        |p| {
+            if let Some(j) = drawn.joints().iter().find(|j| j.at == p) {
+                return j
+                    .rays
+                    .iter()
+                    .map(|r| {
+                        let rings = match r.component.checked_sub(1) {
+                            None => &rings,
+                            Some(l) => lobe_rings
+                                .get(l)
+                                .ok_or(MakeError::Defect(Defect::Interval))?,
+                        };
+                        Ok((wall_of(rings, r.at)?, r.leaving))
+                    })
+                    .collect();
+            }
+            let k = region
+                .pinches()
+                .iter()
+                .position(|&q| q == p)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            region
+                .pinch_rays(k)
+                .into_iter()
+                .map(|(at, leaving)| Ok((wall_of(&rings, at)?, leaving)))
+                .collect()
+        },
+        [lo, hi],
+    )?;
+    Ok(Made {
+        body: asm.finish()?,
+        faces: DrawnFaces {
+            region: faces,
+            lobes,
+        },
+    })
 }
 
 /// A cap's loops along the region's walks ([`Region::walks`]): each step's run's rim edge
@@ -502,8 +659,9 @@ impl Pins {
     }
 
     /// Puts the fins of each pinch's upright in radial order: the order of the segments
-    /// round the pinch that the region certified ([`Region::pinch_rays`]), each segment's
-    /// wall in its ring (`rings`, outer loop first). A wall goes up the upright at its
+    /// round the pinch that the profile certified (`rays` of the pinch's point: each
+    /// segment's wall, and whether the segment leaves the pinch, counter-clockwise; from
+    /// [`Region::pinch_rays`] or [`Drawn::joints`]). A wall goes up the upright at its
     /// segment's end and down it at its start, so a segment arriving at the pinch uses the
     /// upright in the sense it runs from the low vertex to the high one, a leaving one the
     /// other. Counter-clockwise about the plane's normal is counter-clockwise about the
@@ -511,31 +669,21 @@ impl Pins {
     fn order(
         &self,
         asm: &mut Assembly<'_>,
-        region: &Region,
-        rings: &[Ring],
+        rays: impl Fn(Point2) -> Result<Vec<(FaceId, bool)>, MakeError>,
         [lo, hi]: [f64; 2],
     ) -> Result<(), MakeError> {
-        for (k, (_, made)) in self.at.iter().enumerate() {
-            let [Some(low), Some(high)] = *made else {
+        for &(p, made) in &self.at {
+            let [Some(low), Some(high)] = made else {
                 return Err(MakeError::Defect(Defect::Interval));
             };
             let (edge, up) = asm.line(low, high)?;
-            let mut fins = region
-                .pinch_rays(k)
+            let mut fins: Vec<Fin> = rays(p)?
                 .into_iter()
-                .map(|(at, leaving)| {
-                    let l = match at.in_loop {
-                        LoopId::Outer => 0,
-                        LoopId::Hole(h) => h + 1,
-                    };
-                    let face = *rings
-                        .get(l)
-                        .and_then(|r| r.walls.get(at.segment))
-                        .ok_or(MakeError::Defect(Defect::Interval))?;
+                .map(|(face, leaving)| {
                     let sense = if leaving { up.reversed() } else { up };
-                    Ok(Fin { face, sense })
+                    Fin { face, sense }
                 })
-                .collect::<Result<Vec<_>, MakeError>>()?;
+                .collect();
             if (up == Sense::Forward) != (hi > lo) {
                 fins.reverse();
             }

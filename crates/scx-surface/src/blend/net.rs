@@ -92,7 +92,7 @@
 
 use core::fmt;
 
-use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction};
+use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction, solve4};
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
@@ -100,6 +100,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down};
+use scx_num::math::EFF_ZERO;
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
@@ -980,11 +981,19 @@ impl Blend {
     /// (the pin reads the arc for a circular section only). The envelope of the balls folds
     /// back on itself where it is not above zero. Read in `f64` at Newton's section, unproved,
     /// as the pin reads it (row `PF2500`: whether a section is judged does not hang on its
-    /// proof). `None` where the section's series is not had or the centre does not move
+    /// proof). `None` where the derivatives are not had or the centre does not move
     /// (`c' = 0`).
+    ///
+    /// A ball of one constant radius (the only size the pin's scan judges a progress of) takes
+    /// `c'` and `c''` as the pin does, in `f64` from the supports' jets at the feet
+    /// ([`ball_progress`], row `SD3`); any other size from the station's series.
     #[must_use]
     pub fn progress(&self, s: &FeetNear, arc: bool) -> Option<f64> {
-        progress_of(self, s, arc).map(|(least, cp2)| least / cp2)
+        let found = match self.size() {
+            Size::Constant(_) => ball_progress(self, s, arc),
+            _ => progress_of(self, s, arc),
+        };
+        found.map(|(least, cp2)| least / cp2)
     }
 
     /// A certified upper bound on the least progress at the section `s` (its feet as given),
@@ -1041,17 +1050,143 @@ impl Blend {
     }
 }
 
-/// [`Blend::progress`]: the least progress and `|c'|^2`.
+/// [`Blend::progress`] from the station's series: the least progress and `|c'|^2`.
 fn progress_of(blend: &Blend, s: &FeetNear, arc: bool) -> Option<(f64, f64)> {
     let (t, x) = (s.t, feet_x(s));
     let ov = station::over(blend, Ivl::from(t), Approach::Above, x)?;
     let sol = station_solved(blend, Ivl::from(t), Approach::Above, x, &ov, 3)?;
     let mid = |v: Vec3<Ser>, k: usize| Vec3::new(v.x.at(k).mid(), v.y.at(k).mid(), v.z.at(k).mid());
-    let (c, [r, _], [f0, f1]) = (s.centre - Point3::ORIGIN, s.offsets, s.feet);
-    let (f0, f1) = (f0 - Point3::ORIGIN, f1 - Point3::ORIGIN);
     let cp = mid(sol.feet.c, 1);
     let cpp = mid(sol.feet.c, 2) * 2.0;
     let (rp, rpp) = (sol.feet.r.at(1).mid(), 2.0 * sol.feet.r.at(2).mid());
+    least_progress(s, cp, cpp, rp, rpp, arc)
+}
+
+/// A support's surface at a foot to its third partials, with its unit normal toward the
+/// ball's centre and that normal's first and second partials (the pin's `sm_FaceJetAt`,
+/// `ball_regular.rs` `face_jet_at`). `None` at a pole (`S_u x S_v` vanishes) or where a
+/// partial is not had.
+struct FootJet {
+    su: Vec3,
+    sv: Vec3,
+    suu: Vec3,
+    suv: Vec3,
+    svv: Vec3,
+    n: Vec3,
+    nu: Vec3,
+    nv: Vec3,
+    nuu: Vec3,
+    nuv: Vec3,
+    nvv: Vec3,
+}
+
+impl FootJet {
+    fn at(surface: &Surface, uv: Point2, to: Vec3) -> Option<Self> {
+        let d = surface.jet::<3>(uv, [Approach::Above; 2]);
+        let at = |i: usize, j: usize| d.get(i, j);
+        let (su, sv, suu, suv, svv) = (at(1, 0)?, at(0, 1)?, at(2, 0)?, at(1, 1)?, at(0, 2)?);
+        let (suuu, suuv, suvv, svvv) = (at(3, 0)?, at(2, 1)?, at(1, 2)?, at(0, 3)?);
+        let m = su.cross(sv);
+        let dl = m.length();
+        // the pin's pole test
+        if !(dl > EFF_ZERO * su.length() * sv.length()) || !(dl > 0.0) {
+            return None;
+        }
+        let mu = suu.cross(sv) + su.cross(suv);
+        let mv = suv.cross(sv) + su.cross(svv);
+        let muu = suuu.cross(sv) + suu.cross(suv) * 2.0 + su.cross(suuv);
+        let muv = suuv.cross(sv) + suu.cross(svv) + su.cross(suvv);
+        let mvv = suvv.cross(sv) + suv.cross(svv) * 2.0 + su.cross(svvv);
+        let n = m * (1.0 / dl);
+        let (dlu, dlv) = (n.dot(mu), n.dot(mv));
+        let nu = (mu - n * dlu) * (1.0 / dl);
+        let nv = (mv - n * dlv) * (1.0 / dl);
+        let dluu = nu.dot(mu) + n.dot(muu);
+        let dluv = nv.dot(mu) + n.dot(muv);
+        let dlvv = nv.dot(mv) + n.dot(mvv);
+        let nuu = (muu - nu * (2.0 * dlu) - n * dluu) * (1.0 / dl);
+        let nuv = (muv - nu * dlv - nv * dlu - n * dluv) * (1.0 / dl);
+        let nvv = (mvv - nv * (2.0 * dlv) - n * dlvv) * (1.0 / dl);
+        let side = if n.dot(to) < 0.0 { -1.0 } else { 1.0 };
+        Some(Self {
+            su,
+            sv,
+            suu,
+            suv,
+            svv,
+            n: n * side,
+            nu: nu * side,
+            nv: nv * side,
+            nuu: nuu * side,
+            nuv: nuv * side,
+            nvv: nvv * side,
+        })
+    }
+}
+
+/// [`Blend::progress`] of a ball of one constant radius `r`, as the pin's `judge_ball_at`
+/// reads it (its steps 2 and 3, the constant ball's law `r' = r'' = 0`): the feet's motion
+/// `x' = (u_1', v_1', u_2', v_2')` from the offset points' equations `O_1 = O_2`, differentiated
+/// once with the centre's speed along `w = n_1 x n_2` fixed at one, then `c''` from them
+/// differentiated twice. Both are `f64` solves of one 4 x 4 system at the feet, where the
+/// station's series would solve its whole system to the third order in intervals. The ratio
+/// `f_tt / |c'|^2` does not hang on how the centre's curve is parametrised (`f_t = 0` on the
+/// section), so the scan's verdicts are the series' up to rounding. `None` where a foot is at
+/// a pole, the normals are antipodal, or the system is singular (the pin's `Unjudged`).
+fn ball_progress(blend: &Blend, s: &FeetNear, arc: bool) -> Option<(f64, f64)> {
+    let r = s.offsets[0];
+    let [s1, s2] = blend.supports();
+    let jet = |support: &super::Support, k: usize| {
+        let (uv, foot) = (*s.uv.get(k)?, *s.feet.get(k)?);
+        FootJet::at(support.surface(), uv, s.centre - foot)
+    };
+    let (j0, j1) = (jet(s1, 0)?, jet(s2, 1)?);
+    let ou = [j0.su + j0.nu * r, j1.su + j1.nu * r];
+    let ov = [j0.sv + j0.nv * r, j1.sv + j1.nv * r];
+    let w0 = j0.n.cross(j1.n);
+    let dw = w0.length();
+    if !(dw > EFF_ZERO) {
+        return None;
+    }
+    let w = w0 * (1.0 / dw);
+    let row = |k: usize| {
+        let c = |v: Vec3| [v.x, v.y, v.z].get(k).copied().unwrap_or(0.0);
+        [c(ou[0]), c(ov[0]), -c(ou[1]), -c(ov[1])]
+    };
+    let a = [
+        row(0),
+        row(1),
+        row(2),
+        [w.dot(ou[0]), w.dot(ov[0]), 0.0, 0.0],
+    ];
+    let x = solve4(&a, &[0.0, 0.0, 0.0, 1.0]).ok()?;
+    let cp = ou[0] * x[0] + ov[0] * x[1];
+    let uvp = [[x[0], x[1]], [x[2], x[3]]];
+    let kv = [(&j0, uvp[0]), (&j1, uvp[1])].map(|(j, [du, dv])| {
+        (j.suu + j.nuu * r) * (du * du)
+            + (j.suv + j.nuv * r) * (2.0 * du * dv)
+            + (j.svv + j.nvv * r) * (dv * dv)
+    });
+    let g = kv[0] - kv[1];
+    let y = solve4(&a, &[-g.x, -g.y, -g.z, -w.dot(kv[0])]).ok()?;
+    let cpp = kv[0] + ou[0] * y[0] + ov[0] * y[1];
+    least_progress(s, cp, cpp, 0.0, 0.0, arc)
+}
+
+/// The least progress at the section `s` from the centre's first and second derivatives `cp`,
+/// `cpp` and the radius's `rp`, `rpp` (the pin's `judge_ball_at`, from `f_tt` on): over the
+/// feet, and with `arc` over the touch circle's arc between them. With `|c'|^2`; `None` where
+/// the centre does not move.
+fn least_progress(
+    s: &FeetNear,
+    cp: Vec3,
+    cpp: Vec3,
+    rp: f64,
+    rpp: f64,
+    arc: bool,
+) -> Option<(f64, f64)> {
+    let (c, [r, _], [f0, f1]) = (s.centre - Point3::ORIGIN, s.offsets, s.feet);
+    let (f0, f1) = (f0 - Point3::ORIGIN, f1 - Point3::ORIGIN);
     let cp2 = cp.dot(cp);
     if !(cp2 > 0.0) {
         return None;
