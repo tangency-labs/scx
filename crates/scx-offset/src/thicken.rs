@@ -185,8 +185,10 @@ enum Moved {
 ///
 /// # Errors
 ///
-/// - [`OffsetError::Thickness`] for a part not finite or negative, or a total within the
-///   resolution of zero; [`OffsetError::OtherDocument`]; [`OffsetError::NotSheet`] for a
+/// - [`OffsetError::Thickness`] for a part not finite or negative, a total within the
+///   resolution of zero, or a total within the section tolerance
+///   ([`scx_surface::SECTION_TOL`]) where a rim's wall is ruled (its two sides would run
+///   together); [`OffsetError::OtherDocument`]; [`OffsetError::NotSheet`] for a
 ///   body with a solid; [`OffsetError::SideOnPlane`] for a [`Thicken::Toward`] point on
 ///   the sheet;
 /// - [`OffsetError::Faces`] for a face whose offset collapses (a cylinder, sphere or tube
@@ -230,6 +232,14 @@ pub fn thicken(
     let read = Read::of(sheet_body, &mut budget, stop)?;
     let how = read.side(sheet_body, how, &mut budget, stop)?;
     let [lo, hi] = how.span();
+    // A ruled rim wall's two sides are the rim and its image, the thickness apart all along:
+    // within the health check's section tolerance they run together (`SidesOverlap`), so no
+    // such wall passes Full; refused up front, not built (row `PF2769`).
+    if hi - lo <= scx_surface::SECTION_TOL
+        && read.chains.iter().any(|c| matches!(c.wall, Wall::Ruled))
+    {
+        return Err(OffsetError::Thickness { value: hi - lo });
+    }
     // The sheet's own records hold one layer: the sheet where it is, or (both sides grown)
     // the sheet moved back to `lo`, modified with every id kept.
     let (kept, new) = if lo < 0.0 && hi > 0.0 {

@@ -35,7 +35,7 @@ const COS_ONE_DEG: f64 = 0.999_847_695_156_391_3;
 
 /// The section tolerance of the default zone, `2 SM_ZONE_TOL_3D`: below it a vector is zero
 /// (test 1's degenerate partials).
-const XSECT: f64 = 2.0 * ZONE_DEFAULT;
+const XSECT: f64 = super::SECTION_TOL;
 
 /// The approximation tolerance of the default zone, `SM_ZONE_TOL_3D / 2` (tests 5 and 6).
 const APPROX: f64 = 0.5 * ZONE_DEFAULT;
@@ -352,7 +352,7 @@ fn hulled_pieces(c: &Curve) -> Option<Vec<(Extent1d, Extent3d)>> {
 /// before.
 pub(super) fn sides_overlap(s: &NurbsSurface<3>) -> Option<Flaw> {
     // the pin's section tolerance of two boundaries of the default zone: their zones summed
-    let x_tol = 2.0 * ZONE_DEFAULT;
+    let x_tol = XSECT;
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
         if closes(s, axis, Tol::Within(NET_TOL)) {
             return None;
