@@ -72852,8 +72852,14 @@ pin skins one station per degree of turn, 90 stations round the bend, against th
 more, unbounded).
 
 **Cost.** Op alone, instructions:u, one pinned core, best of 3, release: SD25 1664.6M (main) -> 1628.7M (product
-by reach) -> 1313.1M (frame identities) -> 1250.9M (`recip_sqrt`) -> 1126.8M (offset met before `t`), against the
-pin's 813.6M: 2.05x -> 1.38x.
+by reach) -> 1313.1M (frame identities) -> 1250.9M (`recip_sqrt`), against the pin's 813.6M: 2.05x -> 1.54x.
+
+*Corrected (sweep-fit-cost-3, 12-06).* The 1126.8M step above ("offset met before `t`") was not a separate change: the
+reorder is the merged `path::upright`, and the 1126.8M and 1250.9M figures came from two different machines. Measured
+again on one machine, release, op alone, best of 3: the merged code (main 5f456670) is 1121.2M, and the pin's
+`sweep_controlled` alone on the same machine is 460.5M. The pin's 813.6M was its op plus the volume
+(`volume(1e-10)` in the probe's full run, 699.3M on that machine): SD25 is 2.43x the pin op for op, not 1.38x or
+1.54x.
 
 - Tests: `box_jet::tests::the_product_by_reach_is_every_pair_s` (bits against the all-pairs product over `u`-only,
   `v`-only, constant, zero, full and whole jets); `products_quotients_and_functions_hold_the_closed_forms` gains
