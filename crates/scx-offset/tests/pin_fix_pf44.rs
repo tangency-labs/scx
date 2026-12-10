@@ -516,6 +516,55 @@ fn a_boss_overhanging_the_outer_edge_between_the_steps_shells() {
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
+/// PF2667: just past the resolution the union's lens collapse leaves the chord on the side
+/// plane at z = 25, off the boss's cylinder by up to the overhang. Shelled, the chord moves
+/// with the side to x = 29.5 and each moved vertex is linked to it by the side's and the
+/// cylinder's own section, the line x = 29.5, y = +-sqrt(r'^2 - (r' - over)^2) from z = 24.5 to
+/// 25: the pin's 16 faces, 38 edges and 26 vertices (its links are fitted, these exact), and
+/// the result is a solid that passes the full check.
+#[test]
+fn a_boss_overhanging_the_outer_edge_shells_with_its_chord_linked_on_the_side() {
+    for over in [1.00001e-5, 1.001e-5, 1.4e-5] {
+        let b = op(
+            &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+            &cylinder([27.6 + over, 0.0, 25.0], 2.4, 4.8, SEAM),
+            BooleanOp::Union,
+        )
+        .unwrap();
+        let made = with_cx(|cx| shell(&b, &[], mm(-0.5), Join::Extend, cx))
+            .unwrap()
+            .body;
+        assert_eq!(
+            (
+                made.faces().count(),
+                made.edges().count(),
+                made.vertices().count()
+            ),
+            (16, 38, 26),
+            "{over}"
+        );
+        assert_eq!(class(&made), Class::Solid, "{over}");
+        let r: f64 = 1.9;
+        let y = (r * r - (r - over) * (r - over)).sqrt();
+        for s in [-1.0, 1.0] {
+            let (lo, hi) = (
+                Point3::new(29.5, s * y, 24.5),
+                Point3::new(29.5, s * y, 25.0),
+            );
+            let linked = made.edges().any(|e| {
+                let [a, b] = e.geometry().ends;
+                let (Some(a), Some(b)) = (made.vertex(a), made.vertex(b)) else {
+                    return false;
+                };
+                let (a, b) = (a.point(), b.point());
+                (a.distance(lo) < 1e-9 && b.distance(hi) < 1e-9)
+                    || (a.distance(hi) < 1e-9 && b.distance(lo) < 1e-9)
+            });
+            assert!(linked, "{over} {s}");
+        }
+    }
+}
+
 /// PF1187: past the resolution (1e-4, 1e-3, 1e-2) the boss's overhanging bottom stays a face
 /// of the union, and the shell keeps the lens of wall beside it. Over by 1e-4 and 1e-3 at a
 /// wall of 0.5, the cavity's lens face under the boss is 1e-3 wide and its plane's frame
