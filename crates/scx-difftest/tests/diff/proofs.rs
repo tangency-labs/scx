@@ -8,7 +8,10 @@
 //! decision. CI's `fast` job runs them so. The check is the caller's and is not touched: a Full
 //! check proves a deferred use itself.
 
-use scx_brep::op::{Proofs, Settings};
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_import_sc::{Opened, Value};
+use scx_num::budget::Stop;
 
 /// The variable that picks the proofs.
 pub const VAR: &str = "SCX_DIFFTEST_PROOFS";
@@ -64,6 +67,20 @@ pub fn known_worse(case: &str) -> Option<&'static str> {
 #[must_use]
 pub fn settings(limit: u64) -> Settings {
     Settings::new().with_budget(limit).with_proofs(proofs())
+}
+
+/// A traced record (scx-import-sc's value tree) opened as `scx_rig` opens it, under [`proofs`]
+/// (row PF2828): an app opening its document under Defer has its kept trims' gaps stated, as
+/// an operation's are, so the dual-mode gate opens the corpora's operands so too.
+///
+/// # Errors
+///
+/// The rig's reason where the record does not open.
+pub fn open_record(tree: &Value, doc: &Document) -> Result<Opened, String> {
+    let (settings, stop) = (Settings::new().with_proofs(proofs()), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_rig::record::open(tree, &mut cx).map_err(|l| l.why().to_owned())
 }
 
 /// The drivers' settings carry the budget asked and the proofs [`VAR`] picks, and nothing

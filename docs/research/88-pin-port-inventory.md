@@ -80314,3 +80314,49 @@ may be deferred):
 **Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
+
+## PF2828 as built (12-06, area-fast-trim-1): a record opened under Defer states its kept trims' gaps
+
+**Why the given trims stayed proved on 3604 and 002 (sampled-vs-deferred §5.1 #3).** Not the tube
+rule. Logged at `scx_brep::pcurve::given_bound` under `SCX_DIFFTEST_PROOFS=defer` (side-channel,
+not committed): every call the Boolean makes passes `Proofs::Defer` and defers (seen `1e-14` to
+`3e-7` against tubes of `2e-5` and `5e-5`, `2 s` within the tube every time: 3604 6 of 6, 002 484 of
+484). The calls still proved were all `Proofs::Prove` from `scx_import_sc::build::build_as` <-
+`open` <- `scx_rig::record::open`: the drivers open the case's operand records with a `PlainCx`
+(default settings), and `build_as` hard-wired `Proofs::Prove` into its fitting writer (3604: 48
+calls; 002: 512). The profile's classifier puts that open under "op" (its entry frame is not the
+harness's), so the 14.5% and 17% were the operands' open, not the Boolean.
+
+**Change.** `scx_import_sc::build_as` takes `proofs: Proofs` and hands it to
+`Draft::fitted_loops` / `fitted_loops_in_face` (the writer's kept trims, `given_bound`, and its fits,
+PF2481's rule unchanged: `2 s` within the tube states `2 s` `Deferred { PcurveEdgeGap }`, else
+searched as under Prove, so `PastReach` is proved either way). `open` passes `cx.settings.proofs`
+under `Trust::Exact`, and `Proofs::Prove` under `Trust::Heal` (a heal repairs on the gap it finds,
+a decision). `build` (no `Cx`) passes Prove. The `collapses` test at a patch's collapsed side calls
+`pcurve_edge_gap` directly and stays proved. The difftest drivers open corpus operands through
+`proofs::open_record` (the drivers' proofs), in t_booleans, t_fillets and t_rig, so the dual-mode
+gate opens them under Defer too; the heal path keeps its `PlainCx`. Under Prove every path is
+main's (the proofs passed are Prove).
+
+**Tests.** scx-import-sc `open::an_exact_open_under_defer_states_a_kept_trims_gap_and_a_heal_proves_it`
+(the PF2240 bowed trim, 5e-5 off, tube 1.6e-4: Prove certifies `[by, by(1+1/64)]`; Defer states one
+`Deferred { PcurveEdgeGap }` in `[by, 2 by]`, same area; a heal under Defer certifies as Prove; 1e-4
+off, `2 s` past the tube, searched and certified; 2e-4 off refused `PastReach` under both). Pin
+tests: none (the pin's #27716 sampled raise is already PF2481's; no new pin site). Removed: none.
+
+**Cost** (instructions:u, release with frame pointers, one pinned core, perf record split as
+sampled-sites-1's classifier; op = everything under the driver but the check and harness, which
+includes opening the operands):
+
+| case | main Prove | main Defer | branch Prove | branch Defer | Defer vs main Defer |
+|---|---:|---:|---:|---:|---:|
+| booleans 3604 G2 swept tool | 38.87G | 37.08G | 38.88G | 31.84G | -14.1% |
+| booleans 002 M10x1 thread | 20.08G | 20.03G | 20.09G | 16.78G | -16.2% |
+
+pcurve gaps under Defer: 3604 5.37G -> 0.12G, 002 3.42G -> 0.16G. The Full check of the result is
+unchanged (3604 0.09G, 002 1.57G both ways). Branch Prove equals main Prove (noise). The pin's fast
+mode saved 22% on 3604 (certify-profile-1208, op = run minus recorder baseline, so it excludes the
+load); scx's remaining 3604 op is `intersect_curve_ranged` (62%) and faceface SSI (36%), decisions.
+
+sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (the
+same path); under Defer the open falls (above). solidcore bugs: none. pin-shape: none.
