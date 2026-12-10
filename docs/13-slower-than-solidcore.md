@@ -38,6 +38,8 @@ scx `area-split-nurbs-cost-1-1` against solidcore ba1011fe0d and scx main 4bd4eb
 
 **12-06, split-nurbs-cost-2 slice 2 (`area-split-nurbs-cost-2-2`).** A NURBS face that the recognizer certifies as a torus is read as that torus (all of its uv, never open), so the box top meets it in the closed form's circles; the reading skips only the cone. Equator 977.6e6 -> 643.9e6 (1.85x the pin); inside unchanged at 5.4e6. Back volume 236.87050562 (truth 2 pi^2 R r^2 / 2 = 236.87050563; main 236.87050662, 1.0e-6 off). What remains (perf): fitting and certifying the circles' pcurves on the net (`scx_surface::gap::compose`, `fit_pcurve`, `scx_nurbs_surface::enclose`), and the torus certificate.
 
+**12-06, split-nurbs-cost-3 slice 1 (`area-split-nurbs-cost-3-1`).** The inner section circle lies on a control row of the torus's quarter-arc net, so stage 5 gives its exact angle line on the turn's arcs (`scx_surface::pcurve` `turn_iso`) instead of fitting a spline. Main box, release, scx main 3124f1038e against the branch: equator 646.3e6 -> 414.8e6; inside 8.16e6 unchanged (these are the main box's figures; the slice 2 figures of SNC2 came from another host). Three other NURBS splits (the `nurbs_tube`, a NURBS sphere cut at z = 1.5, the torus cut at z = 1) are unchanged and hash the same.
+
 **Follow-up:** SD13 stays open on PF1243.
 
 ### The single round of a cone wall's ruling ending on the tangent torus (SD293, PF2559, scx-blend, 2026-12-09)
