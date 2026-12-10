@@ -86,7 +86,18 @@
 //! the face's sector orientation, its slope over the ball, `2 max |c|` for the inner disc's
 //! lift (the linear part `lean r` added to the apexes' offset), and its gradient for the
 //! apart cone. Any cell not read, the `λ` bound past the band, or the fan turning a whole turn
-//! leaves the corner open. In the tangent case both faces are expanded about the pole `A`
+//! leaves the corner open. `M` is a graph over the plane where the ball needs it (row
+//! `PF2654`): on every along line `t` the plane distance `ρ = λ |P|` grows strictly over the
+//! run (`PoleFactor::radial_over`) from 0 at the side to past `reach + gap` at the run's end
+//! ([`run_end_past`]), so for each `ρ0 <= reach + gap` the level set `{ρ = ρ0}` meets every
+//! along line exactly once, one curve over the whole side; along it the direction from `A'`
+//! turns strictly one way (the plane Jacobian `λ m~ . n` of one sign, `ρ` fixed) and less than
+//! a turn (the directions miss a bin), so no two of its points share a direction. Two points
+//! of `M` within `reach + gap` of `A'` in the plane therefore project apart, and every point
+//! of the face in the ball lies within `gap` of such a point of `M` at its own parameters.
+//! Without the run's end past in the plane an along line may leave the ball in space first,
+//! the level set may be several arcs, and two arcs may overlap in direction: such a run is not
+//! taken. In the tangent case both faces are expanded about the pole `A`
 //! ([`pole_tangent`], review condition 7): at each point of the pole face at `ρ` from `A` in
 //! a bin, its height is within `c_b ρ² ± lean ρ` of zero, `c_b` its quotient's hull over the
 //! bin's cells (a pointwise bound: `c` moves with `λ` as well as the direction, so it is
@@ -154,6 +165,17 @@
 //!
 //! `jet1_over` encloses each knot piece's one-sided partials, so cells across a knot of full
 //! multiplicity are read soundly.
+//!
+//! **A singular foot** (row `PF2715`: SolidCraft's weld tab-slot cap round). A procedural
+//! revolution whose generator meets its axis at `V` has `S_u = 0` there: no normal, so no
+//! plane, and no net whose side is collapsed to `V`, so no pole factor. Where either face is
+//! such a face (procedural, with no normal at its foot), the ball is proved instead by
+//! opposite half-spaces about the plane of an edge the two faces share at `V` (`half_space`
+//! module doc): the other face proved on one side of it, the singular face on the other or
+//! within a certified run of its own boundary in uv, every claim over cells of each face's
+//! uv box read as the intersector asks it (a procedural face as its net, widened by the
+//! net's bound). The ball's radius is sized as above. Where the faces share no such edge or
+//! the cells do not settle, the ball stays open as before.
 //!
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
 //! another, neither a seam nor collapsed (a collapsed edge at `V`, a sphere's pole, is part
@@ -254,6 +276,8 @@ use scx_ssi::general;
 use scx_surface::Surface;
 
 use super::{Bound, box_lower, line_apart};
+
+mod half_space;
 
 /// The least angle, in degrees, at which a branch leaving the vertex is taken to part from a
 /// face's rim (module doc, "The ball"): past the ball such a branch lies outside the face by
@@ -531,6 +555,13 @@ fn leaving(
             Ivl::from(0.0) - d.z,
         )
     })
+}
+
+/// Whether face `f`'s procedural surface `s` is singular at `vertex`'s foot (module doc, "A
+/// singular foot"): no normal there.
+fn singular_at(f: Face<'_>, s: &Surface, vertex: VertexId) -> bool {
+    matches!(s, Surface::Procedural(_))
+        && foot(f, vertex).is_some_and(|x| s.normal(x, [Approach::Above; 2]).is_none())
 }
 
 /// Whether face `f` (read as `s`) is a net with a side collapsed to `vertex` that is read by
@@ -1075,6 +1106,23 @@ pub(super) fn local(
     let room = allowed - gap;
     if room.is_nan() || room <= 0.0 {
         return Local::Open;
+    }
+    // A face singular at its foot (module doc, "A singular foot", row `PF2715`): no plane is
+    // read there, so the ball is proved by opposite half-spaces instead, chosen up front.
+    // perf: a normal at each face's foot per ball, and where one is singular up to
+    // `half_space::CELLS` jets a face (SolidCraft's cap: 1 and about 350), only at a vertex
+    // whose ball was left open before.
+    if let Some(k) = [(a, sa), (b, sb)]
+        .iter()
+        .position(|&(f, s)| singular_at(f, s, vertex))
+    {
+        let Some(v) = body.vertex(vertex).map(scx_brep::Vertex::point) else {
+            return Local::Open;
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
+        let r = ((claim + allowed) / rim).max(least);
+        return half_space::local([a, b], [sa, sb], k, vertex, v, gap, allowed, r);
     }
     let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex, true, true) else {
         return Local::Open;
@@ -1845,6 +1893,47 @@ fn past_reach(s: &Surface, bx: [Ivl; 2], c: Point3, reach: f64) -> bool {
     true
 }
 
+/// Whether every point of `M = A + λ R` on the run's end line, the across parameter `end`
+/// over the along parameters `along`, lies past `reach` of `A'` in the plane (row `PF2654`;
+/// module doc, "A face collapsed to the vertex"): its plane offset is `λ (P + δP)`, held by
+/// `λ` times [`scx_nurbs_surface::PlaneReading::along`], so its distance is at least
+/// `|λ| min |along|`. The line is halved along up to [`NEAR_HALVINGS`] times where one
+/// enclosure is too loose; every piece must be proved past. `high` is the side at the band's
+/// high end (the line read from the run's side of it).
+fn run_end_past(p: &PoleFactor, along: Ivl, end: f64, high: bool, reach: f64) -> bool {
+    let back = if high {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let lam = p.lambda(Ivl::from(end)).mig();
+    if lam.is_nan() || lam <= 0.0 {
+        return false;
+    }
+    let mut pieces = vec![(along, 0_u32)];
+    while let Some((piece, depth)) = pieces.pop() {
+        let (uv, side) = match p.across() {
+            ParamAxis::U => ([Ivl::from(end), piece], [back, Approach::Above]),
+            ParamAxis::V => ([piece, Ivl::from(end)], [Approach::Above, back]),
+        };
+        let past = p.plane_reading_over(uv, side).is_some_and(|r| {
+            let [px, py] = r.along;
+            let least = (px.sqr() + py.sqr()).lo.sqrt();
+            lam * least * (1.0 - 8.0 * f64::EPSILON) > reach
+        });
+        if past {
+            continue;
+        }
+        if depth >= NEAR_HALVINGS {
+            return false;
+        }
+        let mid = piece.lo + 0.5 * (piece.hi - piece.lo);
+        pieces.push((Ivl::new(piece.lo, mid), depth + 1));
+        pieces.push((Ivl::new(mid, piece.hi), depth + 1));
+    }
+    true
+}
+
 /// One cell of a pole face past its run, read on the surface's own chart ([`rest_read`]).
 struct RestCell {
     /// `h / ρ²` over the cell.
@@ -2172,6 +2261,13 @@ fn pole_read_by(
                 // `λ` grows away from the side along its own slope's sign
                 let away = p.slope().signum();
                 let bx = box_of(along, region).0;
+                // The band route's graph argument (row `PF2654`; module doc, "A face collapsed
+                // to the vertex"): `M`'s plane distance at the run's end past `reach + gap` on
+                // every along line, so each level set `{ρ = ρ0}` within it is one curve over
+                // the whole side.
+                if !chart && !run_end_past(p, along, end, high, reach + gap) {
+                    continue;
+                }
                 let rest = if !chart && !flat {
                     past_reach(s, bx, apex, reach + gap).then(Vec::new)
                 } else {
@@ -2757,7 +2853,9 @@ pub(super) fn hole(
     if off.is_nan() || off > 0.5 * r {
         return None;
     }
-    let [su, sv] = super::band::speeds(s, uv)?;
+    // Sizing only, every box below proved in the ball by its own image enclosure: a
+    // procedural face's speeds read on its net, as its box is (row `PF2715`).
+    let [su, sv] = super::band::speeds(&super::as_asked(s).0, uv)?;
     let mut h = [0.25 * r / su, 0.25 * r / sv];
     let positive = |h: f64| h.is_finite() && h > 0.0;
     if !h.into_iter().all(positive) {
@@ -4588,6 +4686,198 @@ mod tests {
         }
         // both axes and both ends
         assert_eq!(seen.len(), 4, "{seen:?}");
+    }
+
+    /// Row `PF2654`: the octant's pole read by the band route alone (the face past the run
+    /// proved past in space, no seam), its run's end proved past the reach in the plane on
+    /// every along line, so the level-set argument makes `M` a graph there; the same end line
+    /// is not past a reach wider than the octant's radius.
+    #[test]
+    fn a_band_read_pole_face_s_run_ends_past_its_reach_in_the_plane() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let (surf, p) = bezier(&[
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([1.0, 0.0, 1.0], c),
+                ([1.0, 0.0, 0.0], 1.0),
+            ],
+            [
+                ([0.0, 0.0, 1.0], c),
+                ([1.0, 1.0, 1.0], c * c),
+                ([1.0, 1.0, 0.0], c),
+            ],
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([0.0, 1.0, 1.0], c),
+                ([0.0, 1.0, 0.0], 1.0),
+            ],
+        ]);
+        let Some(read) = pole_read_by(&surf, &p, None, 0.05, false) else {
+            panic!("the octant's pole is read by the band route")
+        };
+        assert!(read.delta == 0.0 && read.gap == 0.0, "{read:?}");
+        let (b0, b1) = p.band();
+        let high = p.end() == b1;
+        let quarter = if high {
+            b1 - 0.25 * (b1 - b0)
+        } else {
+            b0 + 0.25 * (b1 - b0)
+        };
+        let dom = p.factor().domain();
+        let along = match p.across() {
+            ParamAxis::U => Ivl::new(dom.y_min(), dom.y_max()),
+            ParamAxis::V => Ivl::new(dom.x_min(), dom.x_max()),
+        };
+        // a quarter of the way across the octant is at least sin(pi / 8) > 0.38 from the pole
+        assert!(run_end_past(&p, along, quarter, high, 0.05));
+        assert!(!run_end_past(&p, along, quarter, high, 1.5));
+    }
+
+    /// Row `PF2654`: a pole face that folds over itself in the plane within the reach. The
+    /// along lines in the middle are short in the plane and rise out of the ball, while the
+    /// first line winds forward (its `λ²` term turned 120 degrees on the fan) across the last,
+    /// a straight line at 70 degrees: two points of the face within the reach project to one
+    /// point, and the face past the run `[0, 1/4]` lies past the reach in space. The run's end
+    /// is not past the reach in the plane, so the band route does not read it, nor does the
+    /// chart route (the middle lines never leave the reach in the plane): the corner stays
+    /// open. (Main's band route refused it too, its enclosures over the wound run being too
+    /// wide to keep `m~ . n` from zero; the next test is one main read.)
+    #[test]
+    fn a_pole_face_folded_over_itself_in_the_plane_is_not_read() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        // along `u`, seven rows of `[A, B, C]` across `v`: `M = 2 v (1 - v) B(u) + v² C(u)`
+        let dir = |deg: f64| {
+            let (s, c) = fmath::sin_cos(deg.to_radians());
+            [c, s]
+        };
+        let turned = dir(120.0);
+        let wind = |a: f64| {
+            let [x, y] = dir(a);
+            let [tc, ts] = turned;
+            [20.0 * (x * tc - y * ts), 20.0 * (x * ts + y * tc), 0.0]
+        };
+        let row = |a: f64, kind: u8| -> [[f64; 3]; 3] {
+            let [x, y] = dir(a);
+            match kind {
+                // winding: the `λ²` term 20 times as long, turned 120 degrees
+                0 => [[0.0; 3], [x, y, 0.0], wind(a)],
+                // the middle: short in the plane, rising
+                1 => [[0.0; 3], [1e-3 * x, 1e-3 * y, 0.0], [0.0, 0.0, 20.0]],
+                // straight
+                _ => [[0.0; 3], [x, y, 0.0], [2.0 * x, 2.0 * y, 0.0]],
+            }
+        };
+        let rows = [
+            row(0.0, 0),
+            row(5.0, 0),
+            row(10.0, 0),
+            row(40.0, 1),
+            row(50.0, 1),
+            row(60.0, 2),
+            row(70.0, 2),
+        ];
+        let pts: Vec<[f64; 3]> = rows.iter().flatten().copied().collect();
+        let s = (|| {
+            NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.0, 1.0]).ok()?,
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok()?,
+                Net::new(7, 3, pts).ok()?,
+                None,
+            )
+            .ok()
+        })();
+        let Some(s) = s else {
+            panic!("the net is made")
+        };
+        let mut poles = s.pole_factors();
+        assert_eq!(poles.len(), 1, "one pole");
+        let p = poles.remove(0);
+        let surf = Surface::Nurbs(std::sync::Arc::new(s));
+        let at = |u: f64, v: f64| surf.point(Point2::new(u, v));
+        // The fold: the first line's direction passes 70 degrees (bisected), where the last
+        // line, `2 v` along 70 degrees, has a point at the same plane distance.
+        let angle = |v: f64| {
+            let q = at(0.0, v);
+            fmath::atan2(q.y, q.x).to_degrees()
+        };
+        let (mut lo, mut hi) = (0.05, 0.25);
+        assert!(angle(lo) < 70.0 && angle(hi) > 70.0);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if angle(mid) < 70.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let first = at(0.0, lo);
+        let rho = fmath::hypot(first.x, first.y);
+        let last = at(1.0, 0.5 * rho);
+        let reach = 0.3;
+        assert!(
+            fmath::hypot(first.x - last.x, first.y - last.y) < 1e-9,
+            "{first:?} {last:?}"
+        );
+        assert!(
+            (first - Point3::ORIGIN).length() < reach && (last - Point3::ORIGIN).length() < reach
+        );
+        assert!(pole_read_by(&surf, &p, None, reach, false).is_none());
+        assert!(pole_read(&surf, &p, None, reach).is_none());
+    }
+
+    /// Row `PF2654`: a steep bowl over a quarter-turn fan whose middle along line is pinched
+    /// to a hundredth in the plane, `M = 2 v B(u) + v² (2 B(u) + 200 n)`. Its middle line
+    /// ends about 0.47 from the pole in the plane, inside a reach of 0.5, while every line
+    /// past `v = 1/16` lies past the reach in space (it rises by `200 v²`). The band route
+    /// read it before this row: the run's level sets `{ρ = ρ0}` for `ρ0` past the middle
+    /// line's end are then two arcs, which nothing proved apart in direction. Now the run's
+    /// end must be past the reach in the plane, no run is, and the face is not read (the
+    /// chart route also refuses: the middle line's far end is within the reach).
+    #[test]
+    fn a_pole_face_whose_middle_line_stays_within_the_reach_in_the_plane_is_not_read() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let row = |deg: f64, s: f64| -> [[f64; 3]; 3] {
+            let (y, x) = fmath::sin_cos(deg.to_radians());
+            [
+                [0.0; 3],
+                [s * x, s * y, 0.0],
+                [2.0 * s * x, 2.0 * s * y, 200.0],
+            ]
+        };
+        let rows = [
+            row(0.0, 1.0),
+            row(20.0, 1.0),
+            row(45.0, 0.01),
+            row(70.0, 1.0),
+            row(90.0, 1.0),
+        ];
+        let pts: Vec<[f64; 3]> = rows.iter().flatten().copied().collect();
+        let third = 1.0 / 3.0;
+        let s = (|| {
+            NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, third, 2.0 * third, 1.0, 1.0, 1.0]).ok()?,
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok()?,
+                Net::new(5, 3, pts).ok()?,
+                None,
+            )
+            .ok()
+        })();
+        let Some(s) = s else {
+            panic!("the net is made")
+        };
+        let mut poles = s.pole_factors();
+        assert_eq!(poles.len(), 1, "one pole");
+        let p = poles.remove(0);
+        let surf = Surface::Nurbs(std::sync::Arc::new(s));
+        // the middle line's far end is within the reach in the plane
+        let mid = surf.point(Point2::new(0.5, 1.0));
+        assert!(fmath::hypot(mid.x, mid.y) < 0.5, "{mid:?}");
+        assert!(pole_read_by(&surf, &p, None, 0.5, false).is_none());
+        assert!(pole_read(&surf, &p, None, 0.5).is_none());
+        // a reach the middle line leaves in the plane is read on the band route
+        assert!(pole_read_by(&surf, &p, None, 0.3, false).is_some());
     }
 
     /// Row `PF2643`: a bin widened by the seam's straddle takes the hull of its neighbours

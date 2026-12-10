@@ -80,6 +80,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`lobe-profile-extruded-inside-out`](#lobe-profile-extruded-inside-out): a square drawn as one loop with a disc touching its corner from outside extrudes to a body that passes its check with the disc's volume taken away, negative.
 - [`pin-merges-resolvable-lens`](#pin-merges-resolvable-lens): a round whose rail crosses the edge it runs beside merges the two edges from their shared vertex to the crossing, losing the thin face between them, though it is wider than the coincidence.
 - [`chamfer-notch-past-narrow-end-face`](#chamfer-notch-past-narrow-end-face): a chamfer wider than the small corner cut it ends on is capped on that cut's plane carried on, which notches the boss beyond the cut.
+- [`pocket-under-a-hair-of-top-torn-or-dropped`](#pocket-under-a-hair-of-top-torn-or-dropped): a pocket whose tool's top edge lies a hair under the plate's top is returned as a body that is neither a manifold nor touching solids, or the pocket is dropped whole.
 
 **Wrong intersections, projections and sections**
 
@@ -939,6 +940,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - scx: the chamfer runs on across `E` and is capped where `E` ends (row PF2702, `crates/scx-blend/src/narrow_end.rs`, called from the crease trim's end cut). Rule: the face `F` beyond `E` at that vertex must be one plane square to the support `E`'s edge runs along, or leaning back over it (a face bevelling that support is another blend ending on `E`, which meets this one past `E`: the pin's cut stands, as for the cube's top chamfers past its upright ones); then (1) where `F` crosses the run-out, the cap lies flush on `F`, provided its plane stays past the end vertex's section plane across the section (`d |n . t| >= s_max sqrt(1 - (n . t)^2)`, `d` the run-out to the vertex, `s_max` the section's widest span); (2) otherwise the cap is the plane through that vertex square to the edge; (3) otherwise the pin's cut on `E`'s plane stands. The HC1 shape takes (2), `129 / 2` per end. A narrower boss (`|y| <= 4`) leaves the bar's front `x = -63` as `F` and takes (1), the same answer; that front turned by `theta` about `(-63, -7)` takes (1) with `129 / 2 + (125 / 6) tan(theta)` per end.
 - Evidence: `hell_chamfer.rs`, `a_chamfer_wider_than_its_end_face_runs_on_across_it_to_a_flat_cap`, `..._is_capped_flush_on_the_square_front_face_past_it`, `..._is_capped_on_the_turned_front_face_past_it`, `a_straight_chamfer_wider_than_its_end_faces_runs_on_to_flat_caps_at_both_ends`; research 88, "chamfer-beyond-pin slice 1 as built". Beyond the pin by the SolidCraft owner's ruling (12-10).
 - Seen: current pin.
+
+### `pocket-under-a-hair-of-top-torn-or-dropped`
+
+**A pocket whose tool's top edge lies within the resolution under the plate's top face: solidcore returns a body that is neither a closed manifold nor closed touching solids, or drops the pocket altogether.**
+
+- Input: a plate `[0, 10]^2 x [0, 5]` less a prism swept along `-y` from `y = 7` to `y = 3`: (a) the block `(3, 2 - t0) (7, 2 - t1) (7, 5 - t1) (3, 5 - t0)` in `x, z`, its top `t0` under the plate's top at `x = 3` and `t1` at `x = 7`, with `t0 = 5e-6, t1 = 1.5e-5`; (b) the ridge `(3, 2) (7, 2) (5, 5 - 5e-6)`.
+- Truth: each exact body is one manifold solid with a closed cavity under a wall `t0` (`5e-6`) thick at the line nearest the top, of volume `500 - 48` (a) and `500 - 8 (3 - 5e-6)` (b). By construction. Under the resolution (1e-5) that wall is thinner than the resolution between the outside and the cavity.
+- solidcore: (a) builds 12 faces, 24 edges, lost volume `48.00016`, `brep_is_closed_manifold` false and `brep_is_closed_touching_solids` false, check at Level 2 clean; (b) builds the plate untouched (lost volume 0): the pocket is gone. The neighbouring inputs build the exact manifold (`t0 = 2e-6, t1 = 3e-5`; ridge `1e-7` and `2e-5`) or open the pocket (`t0 = 9e-6, t1 = 1.1e-5`, lost `48.00016`).
+- scx: refuses both `ThinnerThanResolution`, under the PF506 ruling (docs/04, 12-03; `sub-resolution-wall-pinched-to-four-fins`): before PF2740 it closed the wall into an edge of four fins along the near edge (a body touching itself where the exact one is a manifold wall). A top within the resolution of the plate's top everywhere is a film, not a wall, and builds as the pocket opened (as solidcore does for `t0 = 2e-6, t1 = 8e-6`); an edge on the top builds the touching body (`BO31b`); past the resolution, the closed cavity. Test: `crates/scx-boolean/tests/tilted_film.rs`.
+
+Evidence: a probe of the current pin on the inputs above (12-10); research 88, "PF2740 as built". Seen at pin `ba1011fe0d`.
 
 ## Wrong intersections, projections and sections
 
