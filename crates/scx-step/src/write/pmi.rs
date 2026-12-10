@@ -14,8 +14,8 @@ use scx_surface::Surface;
 use super::error::PmiCause;
 use super::{WriteError, r, refs, s};
 use crate::pmi::{
-    Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier, Record,
-    Tolerance, Zone,
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
+    Record, Standard, Tolerance, Zone,
 };
 
 /// What one body of the part wrote.
@@ -32,6 +32,8 @@ pub(crate) struct BodyOut<'a> {
 /// What the part's PMI points at.
 pub(crate) struct Anchors<'a> {
     pub part: usize,
+    pub pd: u64,
+    pub pctx: u64,
     pub pds: u64,
     pub mm: u64,
     pub rad: u64,
@@ -62,8 +64,14 @@ fn logical(b: bool) -> Param {
     Param::Enum(if b { "T" } else { "F" }.to_owned())
 }
 
-/// Writes `pmi` for the part `at` names. Refused with the first record that does not write.
-pub(crate) fn write(w: &mut Writer, at: &Anchors<'_>, pmi: &Pmi<On>) -> Result<(), WriteError> {
+/// Writes `pmi` for the part `at` names, with its validation properties if `validation`.
+/// Refused with the first record that does not write.
+pub(crate) fn write(
+    w: &mut Writer,
+    at: &Anchors<'_>,
+    pmi: &Pmi<On>,
+    validation: bool,
+) -> Result<(), WriteError> {
     let mut out = Out {
         w,
         at,
@@ -84,6 +92,10 @@ pub(crate) fn write(w: &mut Writer, at: &Anchors<'_>, pmi: &Pmi<On>) -> Result<(
     }
     for (k, t) in pmi.tolerances.iter().enumerate() {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
+    }
+    out.context(pmi.standard).map_err(|e| e.into_write(fail))?;
+    if validation {
+        out.counts(pmi).map_err(|e| e.into_write(fail))?;
     }
     Ok(())
 }
@@ -437,15 +449,167 @@ impl Out<'_, '_> {
         Ok(())
     }
 
+    /// The part's geometric dimensioning and tolerancing context, an additional context of its
+    /// product definition, and the dimensioning `standard` applied to it as a document
+    /// equivalent to the standard's product or edition (RP 4.1 §4, Figure 1).
+    fn context(&mut self, standard: Option<Standard>) -> R<()> {
+        // The part's own context, so that each part's document applies to its part only; the
+        // rest is shared with an equal one written before.
+        let app = self.shared(
+            "APPLICATION_CONTEXT",
+            vec![s("geometrical dimensioning and tolerancing representation")],
+        )?;
+        let gdt = self.add(
+            "PRODUCT_DEFINITION_CONTEXT",
+            vec![s(""), r(app), s("design")],
+        )?;
+        let role = self.shared(
+            "PRODUCT_DEFINITION_CONTEXT_ROLE",
+            vec![s("additional context"), Param::Unset],
+        )?;
+        self.add(
+            "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION",
+            vec![r(self.at.pd), r(gdt), r(role)],
+        )?;
+        let Some(standard) = standard else {
+            return Ok(());
+        };
+        let product = self.shared(
+            "PRODUCT",
+            vec![
+                s(standard.product()),
+                s(""),
+                Param::Unset,
+                refs(&[self.at.pctx]),
+            ],
+        )?;
+        self.shared(
+            "PRODUCT_RELATED_PRODUCT_CATEGORY",
+            vec![s("document"), Param::Unset, refs(&[product])],
+        )?;
+        // ISO's document is its product; ASME's an edition, a formation of it. The document's
+        // type follows (document_product_equivalence WR2, WR3).
+        let (related, kind) = match standard.edition() {
+            Some(edition) => (
+                self.shared(
+                    "PRODUCT_DEFINITION_FORMATION",
+                    vec![s(edition), Param::Unset, r(product)],
+                )?,
+                "configuration controlled document version",
+            ),
+            None => (product, "configuration controlled document"),
+        };
+        let kind = self.shared("DOCUMENT_TYPE", vec![s(kind)])?;
+        // Named by its edition or product, so that two standards are two documents.
+        let id = standard.edition().unwrap_or_else(|| standard.product());
+        let document = self.shared("DOCUMENT", vec![s(id), s(""), Param::Unset, r(kind)])?;
+        self.shared(
+            "DOCUMENT_PRODUCT_EQUIVALENCE",
+            vec![s("equivalence"), Param::Unset, r(document), r(related)],
+        )?;
+        let applied = self.add(
+            "APPLIED_DOCUMENT_REFERENCE",
+            vec![r(document), s(""), refs(&[gdt])],
+        )?;
+        let mandatory = self.shared("OBJECT_ROLE", vec![s("mandatory"), Param::Unset])?;
+        self.add("ROLE_ASSOCIATION", vec![r(mandatory), r(applied)])?;
+        Ok(())
+    }
+
+    /// The part's semantic PMI validation properties (RP 4.1 §10.1.1): the number of its
+    /// records and of each PMI type of Table 22, every one given (0 for none), combined in one
+    /// property (§10.3). An integer representation item's value is written as a real (§10.1).
+    fn counts(&mut self, pmi: &Pmi<On>) -> R<()> {
+        let locations = pmi
+            .dimensions
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.measured,
+                    Measured::Distance { .. } | Measured::Angle { .. }
+                )
+            })
+            .count();
+        let counts = [
+            (
+                "number of semantic pmi elements",
+                pmi.datums.len() + pmi.dimensions.len() + pmi.tolerances.len(),
+            ),
+            ("number of dimensional locations", locations),
+            (
+                "number of dimensional sizes",
+                pmi.dimensions.len() - locations,
+            ),
+            ("number of geometric tolerances", pmi.tolerances.len()),
+            ("number of composite tolerances", 0),
+            ("number of datums", self.datums.len()),
+            ("number of datum targets", 0),
+        ];
+        let mut items = Vec::with_capacity(counts.len());
+        for (name, n) in counts {
+            let value = Param::Real(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
+            items.push(self.add("INTEGER_REPRESENTATION_ITEM", vec![s(name), value])?);
+        }
+        let property = self.add(
+            "PROPERTY_DEFINITION",
+            vec![s("pmi validation property"), s(""), r(self.at.pds)],
+        )?;
+        let rep = self.add("REPRESENTATION", vec![s(""), refs(&items), r(self.at.ctx)])?;
+        self.add(
+            "PROPERTY_DEFINITION_REPRESENTATION",
+            vec![r(property), r(rep)],
+        )?;
+        Ok(())
+    }
+
+    /// Adds an instance, or gives an earlier one with the same text.
+    fn shared(&mut self, name: &str, params: Vec<Param>) -> R<u64> {
+        Ok(self.w.add(Instance::simple(name, params))?)
+    }
+
+    /// The `DATUM` of `d` and its modifiers, as a datum reference's base and modifiers.
+    fn datum_base(&self, rec: Record, d: &DatumRef) -> R<(Param, Param)> {
+        let datum = *self.datums.get(&d.letters).ok_or_else(|| {
+            E::Pmi((
+                rec,
+                PmiCause::UnknownDatum {
+                    letters: d.letters.clone(),
+                },
+            ))
+        })?;
+        let modifiers = d.material.map_or(Param::Unset, |m| {
+            Param::List(vec![Param::typed(
+                "SIMPLE_DATUM_REFERENCE_MODIFIER",
+                Param::Enum(m.word().to_owned()),
+            )])
+        });
+        Ok((r(datum), modifiers))
+    }
+
     /// The datum system of `refs`, shared with an equal one written before: named by its
     /// references, as a system's name and shape are unique (UR1).
-    fn system(&mut self, rec: Record, refs_: &[DatumRef]) -> R<u64> {
+    fn system(&mut self, rec: Record, refs_: &[Compartment]) -> R<u64> {
+        let no = |c: PmiCause| E::Pmi((rec, c));
+        for c in refs_ {
+            let repeats =
+                c.0.iter()
+                    .enumerate()
+                    .any(|(k, d)| c.0.iter().skip(k + 1).any(|e| e.letters == d.letters));
+            if c.0.is_empty() || repeats {
+                return Err(no(PmiCause::Compartment));
+            }
+        }
         let name = refs_
             .iter()
-            .map(|d| match d.material {
-                None => d.letters.clone(),
-                Some(Material::Maximum) => format!("{}(M)", d.letters),
-                Some(Material::Least) => format!("{}(L)", d.letters),
+            .map(|c| {
+                c.0.iter()
+                    .map(|d| match d.material {
+                        None => d.letters.clone(),
+                        Some(Material::Maximum) => format!("{}(M)", d.letters),
+                        Some(Material::Least) => format!("{}(L)", d.letters),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("-")
             })
             .collect::<Vec<_>>()
             .join("|");
@@ -453,23 +617,27 @@ impl Out<'_, '_> {
             return Ok(id);
         }
         let mut compartments = Vec::with_capacity(refs_.len());
-        for d in refs_ {
-            let datum = *self.datums.get(&d.letters).ok_or_else(|| {
-                E::Pmi((
-                    rec,
-                    PmiCause::UnknownDatum {
-                        letters: d.letters.clone(),
-                    },
-                ))
-            })?;
-            let modifiers = d.material.map_or(Param::Unset, |m| {
-                Param::List(vec![Param::typed(
-                    "SIMPLE_DATUM_REFERENCE_MODIFIER",
-                    Param::Enum(m.word().to_owned()),
-                )])
-            });
+        for c in refs_ {
+            // One datum is the compartment's base; a common datum is a `COMMON_DATUM_LIST`
+            // of one datum reference element per datum (RP 4.1 §6.9.8).
+            let (base, modifiers) = match c.0.as_slice() {
+                [d] => self.datum_base(rec, d)?,
+                several => {
+                    let mut elements = Vec::with_capacity(several.len());
+                    for d in several {
+                        let (datum, modifiers) = self.datum_base(rec, d)?;
+                        let mut p = self.four("", false);
+                        p.extend([datum, modifiers]);
+                        elements.push(self.add("DATUM_REFERENCE_ELEMENT", p)?);
+                    }
+                    (
+                        Param::typed("COMMON_DATUM_LIST", refs(&elements)),
+                        Param::Unset,
+                    )
+                }
+            };
             let mut p = self.four("", false);
-            p.extend([r(datum), modifiers]);
+            p.extend([base, modifiers]);
             compartments.push(self.add("DATUM_REFERENCE_COMPARTMENT", p)?);
         }
         let mut p = self.four(&name, false);

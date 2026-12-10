@@ -73378,6 +73378,165 @@ nothing reaches a result from the far side, and stage 2 needs no new test: the i
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: none (no code). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## net-slivers port slice 1 as built (12-06): PF2584 + PF2585, the sampled net beside a rail joint
+
+- Case: the plan's drafted ellipse (pt-641ebe9be4ffa493#0; t_ellipse_rim's stand-in). The walls are B-spline fits
+  of the drafted offset, G0 across knot lines at the rim's own knots (k/128), so every rail foot crosses a wall knot
+  line (a rail joint, `Blend::rail_joint_sampled`) a few 1e-7 past a spine knot, and the net (the pin's sampled fit,
+  owing TraceContraction) cut at both. On main the result failed the Full check with 10 findings (CurveShape
+  InnerPoles on rails 12/14/15/16/18/19, CurveShape Radius on 13/17, TrimShape Sharp on face 4 at 0.87499985),
+  and the check took 227 s on a loaded host (slow-listed).
+- PF2585 (`scx_surface::blend::net::share_joint_row`): at a rail joint the two regions' rows were made one by
+  copying the row below into the region above. Across a valley the far piece's foot jumps (6.7e-6 here), so the
+  region above started a jump from its own section, and the sampled fit's excess there, 0.84375 (Hermite h00(1/4))
+  times the jump, did not shrink with halving (5.684e-6 against the 5e-6 allowance at every depth): 12 halvings to
+  the floor, slivers 3.7e-11..7e-8 wide. Both rows are sections of one ball (the join's own condition: centres and
+  other feet agree to 7.2e-12, strip sag 2.8e-12), so the true surface at the joint is the ball's strip between
+  them; the sampled fit now takes the two rows' midpoint, which lies on that strip, and each region's end row is
+  half the jump from its own section. No allowance raised, nothing charged to a bound; the certified path keeps
+  the row below, whose spread its spans already owe (`joints_owed`). Where the feet of the two pieces meet on the
+  line (every joint but a valley's) the rows agree and the midpoint is either.
+- PF2584 (`scx_surface::blend::net::drop_pole_cuts`): under the sampled fit only, a spine knot next to a joint is
+  not a span end when its row and the joint's are within the curve check's inner pole zone at either rail
+  (`scx_curve::INNER_POLE_ZONE`, the pin's `HasInternalPole` zone, which writers that cut a curve beside a vertex
+  already read; `close_spans` reads the same zone). The pin's sampled fit has no such knot (its leader is the
+  fitted centre line), a sampled span is held to its allowance at its sample points whatever lies inside it, and
+  the certified net keeps every spine knot (its series need it). No new constant.
+- Not taken: moving the joint onto the knot (the foot is 2e-5 off the line there, past the tolerance); dropping
+  every spine knot from the sampled fit (the pin's shape, but it reaches every sampled net, not only these slivers).
+- Truth: the result now passes the Full check with no definite finding (Warned, as the swap reads it), check 5.5 s
+  (main box, test profile) and 8.4 s in the suite; volume unchanged within t_ellipse_rim's bounds (taken within the
+  wall fit of the closed form and within 1e-5 of the pin's taken 21.887049212). KNOWN entry and the checks_slow
+  line (PF2125) removed. pt-5cba2cbe32c758ab#0 (PF2139's open case, CurveShape InnerPoles, also a sampled net
+  across joints) now passes the check too (Warned); its KNOWN entry is removed. The other sampled-net cases
+  (owed TraceContraction or TraceAtSeam: 22 more fillets_pin_tests, 7 fillets, 2 fillets_bt) land as on main with
+  their checks passing (run one by one under SCX_CHECKS_SLOW).
+- Cost (instructions:u, one core, best of 3, same host, test profile): the stand-in's whole t_ellipse_rim test
+  (import, two volumes, the blend, the Import check) 26.567G on main, 25.498G on the branch (0.960x): fewer
+  spans, no floor halvings. The added work (one midpoint per joint row, one distance test per region end) is not
+  separately measurable. The pin op on this case was 33.69G (blend-ellipse4, earlier pin), scx's op 19.53G then.
+- retries: none. slow-downs: none (the measured op got cheaper). sampled: no new site (the net stays the pin's
+  sampled fit under Owed::TraceContraction). solidcore bugs: none. pin-shape: none.
+- Mapping: none (a design row; no pin function ported). Ledger rows: none moved.
+- Tests: scx-surface `blend::net::tests::a_sampled_net_shares_the_midpoint_row_at_a_joint`,
+  `a_sampled_net_drops_a_spines_knot_that_leaves_a_pole_beside_a_joint`; the difftest check of pt-641ebe9 (now
+  unlisted and not slow-listed) is the truth test. No test removed.
+## step-pmi port slice 3 as built (12-06, area-step-pmi-3-1): reading what NIST writes (PF2596)
+
+`scx_step::pmi::read` now reads the AP242 structures the NIST census skipped (research 100,
+slice 3): composite aspects (a feature of several faces, multiple features, groups, all around,
+between, a datum on a group in both RP forms) take their components' items; a complex aspect's
+shape and description come from its `SHAPE_ASPECT` record; a typed `SET_REPRESENTATION_ITEM` is
+read; `Size` has all 14 names of RP 4.1 Table 4; a datum feature with no items of its own takes
+those its `DATUM` names. One write is schema-wrong and fixed: the IIRU set is written typed
+(ISO 10303-21 §12.1.8). Read share of the 16 NIST AP242 files: 280 -> 666 of 727 records
+(datum features 102/102, dimensions 236/263, tolerances 328/362); the rest skip typed (34
+supplemental geometry, 10 centre of two faces, 8 common datum, 5 no value, 4 no items). No
+ledger row moves (solidcore has no PMI). Tests: 2 added
+(`composite_aspects_read_the_items_of_their_components`,
+`every_size_name_of_the_table_writes_and_reads_back`), the census asserts each file's read
+counts; none removed. Cost: census test (parse + read of 16 files) 6.30825G -> 6.31275G
+instructions:u (+4.49M, +0.07%, one pinned core, test profile); writing and importing without
+PMI unchanged. sampled: none. retries: none (the datum-usage reading is an order fixed before
+reading). slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 4 as built (12-06, area-step-pmi-3-2): common datums (PF2596)
+
+Ruling Q-a (12-10): `Tolerance::datums` is `Vec<Compartment>`, `Compartment(pub Vec<DatumRef>)`
+(a public type change). A common datum `A-B` writes as a compartment whose base is a typed
+`COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s (RP 4.1 §6.9.8) and reads back; an empty
+compartment or a repeated datum refuses (`step_pmi_compartment`). NIST read share 666 -> 674 of
+727 (tolerances 328 -> 336 of 362; the 8 `DatumReference` skips read). No ledger row moves
+(solidcore has no PMI). Tests: 1 added (`a_common_datum_is_one_compartment_of_a_common_datum_list`)
+and 2 refusal cases; none removed. sampled: none. retries: none. slow-downs: none (one match on a
+compartment's base per compartment). solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 5 as built (12-06, area-step-pmi-3-3): the dimensioning standard (PF2596)
+
+Ruling Q4's extras (research 100, slice 5). `Pmi::standard: Option<Standard>` (RP 4.1 §4
+Figure 1: ASME Y14.5-2009, ASME Y14.5M-1994, ISO 1101) writes as a document applied to the
+part's own GD&T context (an additional context of its product definition, written for every part
+with records) and reads back per part. ID_ATTRIBUTE is not written: the ed4 rule
+`unique_gdt_element_id_constraint` (all shape aspects of a shape with ids, or none) and
+`general_datum_reference` WR3 (no id on a compartment) cannot both hold on a part with a datum
+system. No ledger row moves (solidcore has no PMI). Tests: 2 added
+(`each_part_reads_back_its_own_dimensioning_standard`, `nist_files_read_the_standard_they_apply`);
+none removed. sampled: none. retries: none. slow-downs: a part with PMI writes 4 more entities
+(13 with a standard, the document chain shared between parts); the reader makes one more pass
+over the file's instances when it has PMI.
+solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 6 as built (12-06, area-step-pmi-3-4): PMI validation counts (PF2596)
+
+With validation properties on (the default), a part with PMI writes RP 4.1 §10.1.1's part-level
+counts (all Table 22 types, 0 included) in one combined property (§10.3); research 100, slice 6.
+No ledger row moves (solidcore has no PMI). Tests: 1 added
+(`the_pmi_validation_counts_are_the_files_own`); none removed. sampled: none. retries: none.
+slow-downs: 10 entities per part with PMI when validation properties are on, no measurement or
+geometry work. solidcore bugs: none. pin-shape: none.
+## stepped-chamfer-cost-1 slice 1 as built (12-06, area-stepped-chamfer-cost-1-1): SD24 remeasured; its fix is PF929 (design note)
+
+No code change. This section remeasures SD24, says where the cost goes, and gives the design and slice plan for PF929 as SD24's fix (ruled 12-10 by the coordinator: PF929 to tier P late, built by a successor from this note).
+
+**Remeasure** (main cbb6037830 against the pin ba1011fe0d, same host). instructions:u, one pinned core, best of 3. Release on both sides, so debug assertions are off. The pin is measured one call per process: a run of setup plus one `blend` minus a setup-only run (part, copy, edge picks). Its second and later calls in one process are cached, so N-reps differencing understates it. scx is measured as (2 ops - 0 ops) / 2 on the `stepped_chamfers` part, four edges `DOWN, COVE, SLOPE, UP`, chamfer 1.
+
+| case | pin op | scx op | scx / pin | earlier figure |
+|---|---|---|---|---|
+| tilted front `k 0.1` (two chamfer nets on the cove) | 292.2M | 1515.1M | 5.19x | 4.9x (12-06), 5.8x (12-09, pin by repetition) |
+| `k 0` (analytic cove chamfer + slope net) | 285.0M | 857.5M | 3.01x | 2.4x (12-06), 4.0x (12-09) |
+
+Volumes agree with the pin's to the printed digits: `k 0.1` 32702.745388031 on both sides; `k 0` 33218.773339597 on the pin against 33218.77333960206 in scx.
+
+**Profile** (`k 0.1`, perf with LBR call stacks, release). Shares are of the blend op:
+- `geom::closing_net` takes about 50%: the certified Hermite net (`Blend::to_nurbs_across`, `net::decide`). Inside it, `system_series` and `feet_series` (interval `Ser` arithmetic, `Patch::jet`) take about 45%, and `certify` about 30%.
+- `Tracer::march` takes about 45%: rail stations (`knot_at_once`, `station::solve_from`, `over_box_met`).
+- `turn::stepped_mitre` takes about 17%: the kept net's cut, marched on its widened net, plus `first_meeting`'s NURBS hits.
+These shares overlap, because the march also runs inside `plan::plan_body` and `stepped_mitre`. The flat leaders are `Ser::mul` (13% of samples), `Jet2::mul` (7%), `Ser::add` and interval products.
+
+**Counts** (side-channel prints, not committed). Every edge spine is exact: `DOWN` and `UP` are `Curve::Line`. `COVE` is `Curve::Circle` at `k 0` and `Curve::Ellipse` at `k 0.1`. `SLOPE` is `Curve::Ellipse`.
+- `k 0`: one Hermite net (the slope's, angles 1.392 to 1.699) keeps 46 spans after 61 certificates, 15 of which were over and split. The op runs 10 marches.
+- `k 0.1`: two nets (1.603 to 1.967 and 1.285 to 1.699) keep 128 spans after 170 certificates (42 over). The op runs 12 marches.
+The pin's rational form covers each of these sub-quarter arcs with one quadratic segment.
+
+**Cause.** Both nets are chords between a plane and a cylinder whose edge is an ellipse (the slope's 45 degree plane, and at `k > 0` the tilted front too). The pin classes these `BlendSpine::Conic`. In `class.rs::classify_blend_spine`, that class is a plane with a cylinder not parallel to it, or with a cone whose apex is off the plane. The pin then writes the round as the exact rational surface of the ball's sections, chamfer lines included (`fillet_exact/rational.rs`: `plane_section`, `conic_segment`, `contact_of`, `round_rows`, `rational_spine_parts`; `spine_geom::calc_rational_spine_fillet_geom`). scx's exact rounds stop at the line and circle classes (`scx_surface::blend::exact`). Every conic-class round therefore gets the certified Hermite net, and its rails are marched. The ledger marks the pin's rows `replaced` by that net. PF929 files the port with corpus figures: chamfer slot 0-4 #25 21.05G against 1.126G, round slot r0-9 #25 7.31G against 1.835G. The 12-06 EXACT RATIONAL ROUNDS ruling kept "the conic-spine rational.rs port ... as filed".
+
+### PF929 design (for the successor)
+
+**1. The class, decided up front.** Add `exact::conic_class` (scx-surface `blend/exact.rs` or a sibling `blend/conic.rs`). It applies to a constant `Size` (`Constant`, `Chamfer::Equal`, `Size::Offsets`) with a `Chord` or `Circle` section, where one support is a `Plane` and the other a `Cylinder` with `|n . a| > 0` to rounding (parallel is the line class), or a `Cone` with its apex off the plane. It is decided from the definition alone, as `Blend::exact` is: no try-then-check and no fallback. The ball's centre runs on the conic `O_p ∩ O_q`, where `O_p` is the plane offset by `s_p r_p` and `O_q` is the quadric offset by `s_q r_q`. That conic is the pin's `plane_section` (the quadric restricted in the cutting plane's principal frame, `L N - B^2 = R H`, `plane_section_near` for near-parabolic sections, #25714). An ellipse is `C + cos θ A1 + sin θ A2`. For a cylinder, `θ` is the angle round the axis, which the edge shares (`ellipse_param_about_axis`, #18824). Hyperbola and parabola are the cone's cases. Port the plane-cylinder ellipse first; it is SD24's and PF929's case.
+
+**2. The exact rows.**
+- The spine (the centre conic) is cut into rational quadratic arcs: `Arcs::bezier`, as the revolve net uses. That is the pin's `conic_segment`; the pin halves while weights are not positive, at most 6 levels.
+- Each contact is affine in the arc's homogeneous point (`contact_of`):
+  - plane: `X - r_p s_p n`, with weight `w`;
+  - cylinder: `X - (r_q s_q / R')` times the radial part of `X - w P`, where `R'` is the offset radius, since the centre lies on the offset cylinder;
+  - cone: the pin's `n = ((V - H d) cos^2 a - H d sin^2 a) / (H sin a)`, which raises the degree by its `d` row.
+- A chamfer's two rows are the two contacts, each over its own denominator (`round_rows` `!arc`), with the two offsets (#2950).
+- A circular round's three rows carry the weights `2 G L`, `G L`, `Da Db L`, with `G = Da Db (1 + cos)` (`round_rows` `arc`). That raises `u` to degree 4 for a plane and a cylinder.
+- Store it as every net is stored: Bezier form along `u`, raised to the net's degree, interior knots `degree` times (ruled 12-08, degree-generic readers). Do not port `balance_segment_weights`; its ledger row stays `replaced`.
+
+**3. The certificate.** The surface is the ball's sections in the reals, so a span's bound is its control data's rounding alone. Each stored homogeneous coordinate is within `gamma(n)` of the sum of its terms' magnitudes, with `n` the operations that made it (the conic's frame, the arc's control value, the contact's affine map, the weight's product, the elevation). With `dX`, `dw` those bounds, `R` the reach and `w~` the least weight, the bound is `(max dX + R max dw) / w~`. This is `revolve.rs`'s certificate with a different operation count. It must be checked at build and on reading back (`BlendNet::from_parts`). Like the revolve net, it is recorded exact (`Basis` none), and `Proofs::Defer` changes nothing for it. The pin's after-check "rails on their faces, every point at the radius from the spine" (`RationalRoundOutOfTolerance`) is not ported: the certificate replaces it. Name that in the mapping line.
+
+**4. The leader map (the design point).** scx's station at spine `t` puts the centre in the plane square to the edge at `C(t)`, `(c - C(t)) . C'(t) = 0`. For an oblique ellipse, that is not the ball at cylinder angle `t`. The section plane at angle `θ` is square to the edge's tangent at angle `θ`, but it misses `C(θ)` by `d (1 - n_p . n_q) / n_pz` along the axis. So the net's `u` (the arcs parameter of the conic's `θ`) and the spine's `t` need a leader map, as `Leader::Arcs` is for the revolve net. Add `Leader::Conic { arcs, edge, conic }`:
+- **`u(t)`, closed form.** The centre is `c(θ) = C + cos θ A1 + sin θ A2`, so `(c(θ) - C(t)) . C'(t) = a(t) cos θ + b(t) sin θ + e(t) = 0`. Then `θ = atan2(b, a) ± acos(-e / hypot(a, b))`, taking the root nearest the edge's own angle (the one in the run's angle bracket). That gives `u = arcs.parameter(θ)`.
+- **`t(u)`, a certified 1-D solve.** `θ = arcs.angle(u)`. The edge is an ellipse affine in `(cos t, sin t)`, so `g(t) = (c(θ) - C(t)) . C'(t)` is a trigonometric quadratic in `t`, a quartic in `tan(t/2)`. Solve it by 1-D interval Newton (Krawczyk) on a bracket about `t ≈ θ`. The bracket comes from the same relation's bound: `|t - θ|` is at most the axial miss over the edge's speed. Prove a unique root, and refuse typed (`NetError::Refused`) where it is not proved, decided per read; never fall back.
+- Every reader that asks the net at a spine parameter goes through `Leader::u`. That covers rails, trims, `stations_on`, the turn and corner readers, and `BlendNet::from_parts`. `Leader` is already threaded for the revolve net, so this adds a variant, not new plumbing. Grep `Leader::Arcs` for each reader.
+
+**5. Routing.**
+- **closing_net.** In `Blend::nurbs`, the conic net comes before the Hermite net, next to `to_nurbs_revolved` and `to_nurbs_walled`, under `how != How::Sampled && fit == NetFit::Exact`. `nurbs_across` gets the same check before its joints. A plane and a cylinder have no rail joints, so a run with joints keeps the Hermite route.
+- **trace.** Add the closed-form chord run for a conic spine in `scx_blend::closed`, a sibling of `closed::chord`'s line and circle cases (CC1-1, `SD20`). The rails are the contacts' conics: `Curve::Ellipse` for a plane and a cylinder, each an affine image of `(cos θ, sin θ)`. Their ends are found by the closed-form crossings already used for line and circle runs. Then no stations are marched. The bound is the rows' rounding plus the leader solve's width at the reach's ends and middle. Keep the open-limit rule ("a crossing within its parameter bracket of a limit no link joins is left to the general trace"). The trace is about 45% of the op, so this is the second large share.
+- **stepped_mitre.** With an exact net, the kept net's cut by the other's surface (`march_on` over the widened net, about 17%) can take the net's exact surface. The cut of a rational bi-quadratic by a plane or quadric is still marched or SSI'd, but on 1 to 3 spans instead of the Hermite net's many. Measure it before adding any closed form there.
+
+**Expected.** If both shares go, about 95% of the op (closing_net plus trace, less their overlap), the tilted case should fall from 5.2x towards the pin. Not measured; the successor measures each slice.
+
+### Slice plan
+
+1. **Class and rows** (scx-surface). Add `conic_class` for a plane and an oblique cylinder, with a constant chord and with a circle. Add the centre conic (`plane_section` port), the contact maps, chamfer and round rows over arcs segments, the certificate and `Leader::Conic` with `u(t)` and `t(u)`. Unit tests: rows against the closed-form surface point; `u(t(u)) = u` and `t(u(t)) = t` to rounding; certified bounds of the order of rounding; `t(u)` refuses typed on an unproved bracket. Ledger: `rational::plane_section`, `conic_segment`, `contact_of`, `round_rows`, `conic_point` and `conic_param` go from replaced to ported. About 400 loc.
+2. **Net routing** (scx-surface net, scx-blend geom). Add `to_nurbs_conic` in `Blend::nurbs` and `nurbs_across`, read back in `BlendNet::from_parts`, and check every `Leader` reader. Tests: the `stepped_chamfers` nets (all `two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings` volumes at 1e-9 of the pin's), PF929's slot cases, and a plane-cylinder round's area against an independent integral. Measure SD24 and PF929 op against the pin.
+3. **Trace closed form** (scx-blend closed.rs). Add the conic chord and round run with ellipse rails. Tests: CC1-1's `line_chamfer` pattern for an oblique plane and cylinder (no spans, bound under 1e-9, volume against the prism-minus-wedge closed form where one exists, else the pin). Run t_rig and t_fillets locally first, then CI.
+4. **Cone and hyperbola/parabola** (pin `ConicKind::Hyperbola`/`Parabola`, `ConicPair`), then `stepped_mitre`'s cut on the exact net if it is still a large share. The nodal quartic stays as filed.
+
+Mapping: none moved (design only). Tests added/removed: none. sampled: none. retries: none. slow-downs: none added; SD24 stands at 5.19x and 3.01x (above). solidcore bugs: none. pin-shape: none.
+
 ## ssi-fold-tube port slice 1 as built (PF2601)
 
 - Case: SolidCraft's holed block (40 x 30 x 10, a 12 x 5 elliptic hole), a circle of radius 2.5 swept round the top
@@ -73484,3 +73643,101 @@ agree, Full finds nothing), `a_proof_kept_past_an_edit_is_not_taken_for_the_face
 
 sampled: none (sampled answers are left out of the proof). retries: none. slow-downs: none.
 solidcore bugs: none. pin-shape: none.
+## bl16-overflow-1 port slice 1 as built (12-10, PF2602)
+
+The #851 knife-edge plate (the pin's `issue_2403_chain_over_end_curve` part) with its top front edge, the arc's top edge and the upright at the arc rounded together at r. Past r = 21 (sqrt 2 - 1), about 8.70, the arc round's ball at the arc's middle has its top foot past the back edge (y = 0). scx traced each lone edge from its middle only, so it read the round as off the top face all across (`Overflow::Off`), and the crease trim refused the roll at the three-edge ball corner (`RollWhy::Corner`, BL16). The pin traces every edge from its end sections (`c3_trace_start`) and builds every r below the plate's height (r 9, 9.5, 9.9 and 9.999 built, check clean; r 10 code 4; r 12 and up code 3, Fill Corner).
+
+- `trace::started`: a chain of one open edge (`lone`: one link, no joins) whose middle starts outside is tried from a quarter in from each end (`lone_starts`), the same restart loop as PT15e's joined quarters. The ends themselves are not tried. A round off its face at both quarters stays `Off`.
+- `plan`: a lone edge traced from a quarter keeps that trace only where every rail leaves onto a plane face holding the vertex at that end (`lone_on_end_faces`: the end face cuts the round there). Any other leave goes back to `Off`, for the roll, the crease trim and the traces past the face as on main. Without this, four built or refused-by-name cases moved: keep_features boss astride (built, then TooLarge), smooth_end_crease cusp cap (built, then RibTrace), short_end torus end (Crowded changed), cone_wall r 2.5 (Off became Leaves). perf: on a lone edge that stays off, the quarter's run is traced, then dropped (not measured yet).
+- WIP: at r 10 exactly (the front round takes the whole 10-high front face) the corner now fails `CornerSolve { cause: Trim }`, a Defect. Main refused r 10 as Unrolled (the arc chain Off). It needs a typed refusal before this lands.
+- `geom::rail_past_end_face` (PF2332) read each rail at the span nearest the edge's middle. For a lone edge started off its middle, that point is past the end face by construction (the rail leaves onto the end face before the middle). It now reads at the run's first station (`Trace::lone_start`), where the feet are on their faces.
+- Truth: `quadric_ball::knife`'s section closed form, generalised in r (23 -> 21 + r, straight height 10 - r). It agrees with the pin's volumes to 3e-15 at r 2, 5, 8, 9, 9.5, 9.9 and 9.999. scx builds r 9 to 9.999 at 10 faces, Full clean, within 1e-10 of it. r 10 and 12 refuse (CornerSolve Trim, Off at the front). r 2 to 8.5 are unchanged (same volumes to the bit as main).
+- Mapping: pin `fillet_solver::p4::c3_trace_start` -> `scx_blend::trace::started` + `lone_starts` (partial: the pin starts at the end sections themselves; scx starts at quarters, as PT15e does for joined links).
+- sampled: none. retries: none (the quarter stations are first-station choices made before any march, like PT15e's; no refusal is redone). pin-shape: none.
+
+## bl16-overflow-2 port slice 1 as built (12-10, PF2602)
+
+This finishes bl16-overflow-1's WIP (its section above). The r 10 Defect is now a typed refusal, the quarter start is narrowed, and the costs are measured.
+
+- r 10, the plate's height. The corner's ball takes the whole upright: the upright is the straight edge between the front plane and the arc's cylinder, and the top plane is square to it, so the ball's centre is `r` below the top. `taken_whole::corners_take` (the pin's `corner_takes_per_radius`) read only corners of three planes. It now also reads a corner beside a curved face where the face across the edge is a plane square to it (`square_across`, one radius per radius).
+  - The blend is refused before the build as `TooLarge`, naming 9.99 (the height less 1000 accuracies of 1e-5). r 10, 10.001 and 12 refuse this way, in both edge orders.
+  - The pin fails at r 10 inside its build ("Unable to map new Fillet Edge back to Edge in Target Brep", code 4; docs/12 `corner-takes-upright-internal-failure`). It refuses r 12 with code 3.
+  - Any other corner beside a curved face gives no limit. It is never guessed.
+- Pin probes (same pin) on a 30 x 20 x 10 box:
+  - one top edge alone builds at r 10 and past it;
+  - two top edges meeting at a corner also build at r 10 and past it;
+  - a top edge with its upright refuses at r 10.
+  So a rail lying on its face's far edge is not refused by itself. Only a corner that takes the edge is.
+- The quarter start is narrowed to a lone edge that ends at a corner of the blend: a vertex where another asked edge ends (`Chain::cornered`, `plan::at_a_corner`).
+  - The first CI run, with the start on every lone edge, refused `851-fillet-arc-top-edge-full-wall-height#3` (the arc round alone at r 10, built at truth on main and by the pin) as `geom_passes_over_end_face` fits 9.99. The quarter run's run-out end judged the ball too large.
+  - The same run moved `pt-f42bab1c55cb5bed#0` within its rank.
+  - It also made two refused cases dear: cone_wall r 2.5 went from 0.228G to 2.910G, the quarter trace being run and then dropped. open_round_seam seam 125 r 12 went from 0.529G to 4.162G and refused at the corner (`End(RunsOut)`) instead of `Unrolled`; the pin's answer there, TooLarge 8.367, matches neither.
+  - A lone edge whose two ends run out now keeps main's route, the plan past the face, as before.
+- Full scx-blend run (1972 tests, before the narrowing): the four cases bl16-overflow-1 saw move without the plane-end-face guard all pass.
+- Costs. Instructions:u on one pinned core, best of 3. The op is the full run less a skip run, scx built with debug assertions off. The pin is one call per process less a load-only run.
+
+| case | main (70e2d53d5f) | branch | pin |
+|---|---|---|---|
+| knife r 9 (built) | refused (BandsCross; 1.864G on fccbb2f7) | 0.604G | 1.713G |
+| knife r 9.999 (built) | refused (BandsCross; 3.563G on fccbb2f7) | 1.960G | 1.823G |
+| knife r 10 (refused) | 2.385G | 0.0006G (TooLarge) | code 4 |
+| knife r 12 (refused) | 0.073G | 0.0006G (TooLarge) | code 3 |
+| open_round_seam seam 125 r 12 (refused, Unrolled) | 0.06543G | 0.06544G | TooLarge 8.367 |
+| cone_wall r 2.5 (refused) | 0.04335G | 0.04335G | |
+| cone_wall r 3 (refused) | 0.04389G | 0.04389G | |
+| cone_wall r 4 (refused) | 0.04102G | 0.04104G | |
+
+  The built knife cases cost 0.35x and 1.07x the pin. The refused cases cost what they cost on main, within 0.05%: a lone edge with both ends running out reads only `at_a_corner`, and the knife's r 10 and 12 are refused before the build.
+
+- Tests: `quadric_ball::the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge` now asserts `TooLarge` naming 9.99 at r 10, 10.001 and 12, in both orders. Removed: none.
+- Mapping:
+  - pin `fit_size::corner_takes_per_radius` -> `scx_blend::taken_whole::corners_take` + `square_across` (whole, plus the curved-face corner the pin does not read);
+  - `c3_trace_start` stays partial (the quarter start, at blend corners only).
+- sampled: none. retries: none. solidcore bugs: `corner-takes-upright-internal-failure` (docs/12). pin-shape: none.
+## union-edge-cost-4 slice 1 as built (12-06, area-union-edge-cost-4-1): SD36, proved_apart encloses each piece once
+
+**Case.** The failed proof `nurbs_hits::extruded::clear_of` pays first where a NURBS curve crosses an extruded wall (88 union-edge-cost-3: +6.28M a call on a NURBS circle of radius 20 crossing the 6848 ellipse wall), and every other `Curve::proved_apart` / `proved_disjoint` caller.
+
+**Cause.** The proof is depth-bound, not pair-bound: on the crossing pair (projected, gap 1e-6, also 0.1) the search dives to a pair of pieces whose distance straddles the gap, neither clear nor nearer, and stops at depth `2 DEPTH` after about 110 visits (never the 4096-pair cap). Each visit cost about 79k instructions: two boxes (`enclose_over`) and, where the boxes overlap, two hulls (`hull_points`), each a blossom of its piece; one piece of each pair is its parent's, enclosed again.
+
+**Fix.** The search hands the unsplit piece's box and (lazily computed) hull points to both child pairs (`Held`, shared). The same functions of the same pieces: the same bits, the same answers. `hulls_apart` takes the hull points. No pin function moves (the pin's `on_face::apart` test unchanged); ledger unchanged.
+
+**Brief item 3 (dropped).** A sound early "not clear" exit (a pair whose boxes are within the gap at their farthest points) was built and measured: 8.73M -> 8.66M (-0.7%) on the failed proof, because the search reaches the gap-straddling pair before any pair is that near; a pair nearer than the gap needs boxes under it (about 57 halvings at 1e-6), so even best-first order would save at most about a tenth. Not committed.
+
+**Results.** Rig 6848 #2 result body hash identical (84e53fb7b67b3609, 5 faces). CI's rig job passes.
+
+**Cost (instructions:u, op alone, release build, one pinned core, best of 3, run less the run stopped before the op).** Failed proof alone (`proved_apart`, projected circle against projected ellipse, base 68892460fd vs branch): gap 1e-6 8.51M -> 4.78M (-44%); gap 0.1 9.50M -> 5.16M (-46%). Rig 6848 #2, main box (base binary from 68892460fd, branch on e16ca1cbf2): 877.65M -> 877.62M, within noise (base runs 877.6M-885.1M; `clear_of` proves early there); the pin 272.5e6 (another host's count, 88 union-edge-cost-1). The `// perf:` figure at `clear_of` (+6.3M) is from before this slice; the failed proof now costs about 4.8M where it cost 8.5M.
+
+**Tests.** scx-curve `pt43_truth::curves_are_proved_a_gap_apart_up_to_their_distance` also asks crossing circles with a gap (0.05: not apart). Removed: none.
+
+sampled: none. retries: none. slow-downs: none (less work per visit; one Rc and one lazy cell per piece). solidcore bugs: none. pin-shape: none.
+## survey-halving-cost-3 slice 1 as built (12-06, area-survey-halving-cost-3-1): SD288, halving raced against the trial
+
+SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
+
+- **What.** scx-ssi `Survey::plan`: where `Survey::meet`'s descent stops short of a meeting point, `Survey::race`
+  replaces "halving to `APART_NODES` tries, then the trial solve": rounds `k = 1, 2, 4, ...` of halving up to `k`
+  tries in all, then the trial solve up to `k` boxes in all, each going on from where its last round stopped
+  (`Halving` keeps the parts left; `solve::Solving` / `solve::roots_going_on` keep the boxes left and the roots,
+  and put back the box whose unit ran out), until one answers. Once halving fails at its 64 tries the solve has the
+  rest of its 256. A solve that ends without answering (a refusal, or past its trial) is followed by halving to its
+  last try before the outcome is kept, so a pair halving proves alone is still proved. The valley search runs after
+  the race (before, it ran between halving and the trial); its answer still comes first. Ruled 12-10, option (d);
+  (b), the descent's stop reason, failed on the data (survey-halving-cost-2). No new constant.
+- **Answers.** Each method searches in a fixed order its budget only cuts short, so halving's proof and the trial's
+  outcome are each what that method gives alone. A pair the trial answers before halving would have proved it apart
+  gets the trial's plan where it had none: in the side channel (old order and race on each pair, unlimited budgets)
+  every such pair over difftest went from "apart" to a NoCritical plan with no seeds, which traces nothing.
+- **Costs** (docs/13, "Survey: halving and the trial solve raced"; debug assertions off, whole case): crease block
+  202.85G -> 177.89G (-12.3%; trial first 177.50G), peg +0.09%, upright r0.42 +0.41%, elbows 968 60deg +1.5%,
+  90deg +2.0% (PF700's gain kept: trial first is 1.74x and 1.79x).
+- Tests: `loops::tests::the_race_keeps_what_one_method_alone_gives` (new: over the crossing sheets' pieces and two
+  parallel sheets, a race's Apart is halving's own proof and a kept solve is the whole trial's; the parallel pair is
+  proved in the first round's one try, one unit). `apart::a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial`
+  unit bound 6,800 -> 7,200 (6,785 -> 7,032 measured). `a_crossing_pair_meets_and_a_parallel_pair_does_not` calls
+  the resumable halving. None removed.
+- retries: none in the honesty note's sense. Declared anyway: the race's rounds re-enter both methods with a doubled
+  budget until one answers; neither is called again after a refusal (each goes on from where it stopped), and what
+  is answered is what either gives alone. slow-downs: peg +0.09%, upright +0.41%, elbows +1.5% and +2.0% (the trial's
+  boxes taken beside halving's on pairs halving proves), measured above. sampled: none. solidcore bugs: none.
+  pin-shape: none.

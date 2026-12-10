@@ -79,7 +79,6 @@ fillets_pin_tests:pt-556bb2a64a8cddd6#0 PF2125: 244 s (12-08 pin_tests re-captur
 fillets_pin_tests:pt-56c71368fb3c506f#0 PF2126: 48 s (12-08 survey)
 fillets_pin_tests:pt-5904646f92470417#0 PF2126: 12 s (12-08 pin_tests re-capture)
 fillets_pin_tests:pt-5ba3e9d103f3c406#0 PF2125: not done in 60 s (12-08 survey)
-fillets_pin_tests:pt-641ebe9be4ffa493#0 PF2125: not done in 60 s (12-08 survey)
 fillets_pin_tests:pt-6a74df5ea3a6c1d2#0 PF2125: 112 s (12-08 pin_tests re-capture)
 fillets_pin_tests:pt-6c2faaae7cefacf8#0 PF2125: not done in 60 s (12-08 survey)
 fillets_pin_tests:pt-6f3a7fc59b261c24#0 PF2125: not done in 60 s (12-08 survey)

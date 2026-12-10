@@ -2124,3 +2124,81 @@ fn a_balls_progress_from_the_feet_jets_is_the_series_progress() {
     }
     assert_eq!(judged, 18);
 }
+
+/// A span end at `t` whose row holds the two rail points `rails` (weight one) and a middle
+/// point between them, for the joint rules' unit tests.
+fn rail_knot(t: f64, rails: [[f64; 3]; 2]) -> super::Knot {
+    let [a, b] = rails;
+    let mid: [f64; 3] = core::array::from_fn(|i| 0.5 * (a[i] + b[i]) + 0.1);
+    let q = [a, mid, b].map(|[x, y, z]| [x, y, z, 1.0]).to_vec();
+    super::Knot {
+        t,
+        x: [0.0; 4],
+        after: super::Side {
+            dq: vec![[0.0; 4]; q.len()],
+            exact: None,
+        },
+        q,
+        before: None,
+    }
+}
+
+/// Row `PF2585`: at a rail joint the sampled fit's two regions share the midpoint of their
+/// rows, so each is half the jump from its own section (a valley's foot jumps across it);
+/// a certified net keeps the row below, whose spread its spans owe.
+#[test]
+fn a_sampled_net_shares_the_midpoint_row_at_a_joint() {
+    let below = rail_knot(1.0, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    let above = rail_knot(1.0, [[0.0, 6.7e-6, 0.0], [1.0, 0.0, 0.0]]);
+    for how in [super::How::Sampled, super::How::Deferred] {
+        let (mut b, mut a) = (below.clone(), above.clone());
+        super::share_joint_row(&mut b, &mut a, how);
+        assert_eq!(a.q, b.q, "{how:?}");
+        assert_eq!(a.q[0], [0.0, 3.35e-6, 0.0, 1.0], "{how:?}");
+        assert_eq!(a.q[2], below.q[2], "{how:?}");
+        assert_eq!(
+            (a.after, b.after),
+            (above.after.clone(), below.after.clone())
+        );
+    }
+    let (mut b, mut a) = (below.clone(), above);
+    super::share_joint_row(&mut b, &mut a, super::How::Certified);
+    assert_eq!((&a.q, &b.q), (&below.q, &below.q));
+}
+
+/// Row `PF2584`: under the sampled fit a spine's knot within the curve check's inner pole
+/// zone of a rail joint, at either rail, is not a span end; one past the zone, one that is
+/// not the spine's knot, or one beside an end that is not a joint is kept.
+#[test]
+fn a_sampled_net_drops_a_spines_knot_that_leaves_a_pole_beside_a_joint() {
+    let b = square(1.0, Section::Circle, knotted(1));
+    let zone = scx_curve::INNER_POLE_ZONE;
+    let ends = |gap: f64, knot: f64| {
+        vec![
+            rail_knot(0.5, [[-0.5, 0.0, 0.0], [-0.5, 1.0, 0.0]]),
+            rail_knot(knot, [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            rail_knot(1.0 + 4e-7, [[0.0, 0.0, gap], [0.0, 1.0, 1e-3]]),
+        ]
+    };
+    let ts = |k: &[super::Knot]| k.iter().map(|k| k.t).collect::<Vec<_>>();
+    let mut near = ends(0.9 * zone, 1.0);
+    super::drop_pole_cuts(b.spine(), &mut near, [false, true]);
+    assert_eq!(ts(&near), [0.5, 1.0 + 4e-7]);
+    for (gap, knot, joint) in [
+        (1.1 * zone, 1.0, [false, true]),
+        (0.9 * zone, 1.0 - 1e-7, [false, true]),
+        (0.9 * zone, 1.0, [true, false]),
+    ] {
+        let mut kept = ends(gap, knot);
+        super::drop_pole_cuts(b.spine(), &mut kept, joint);
+        assert_eq!(kept.len(), 3, "{gap} {knot} {joint:?}");
+    }
+    // the joint below the region: the knot after it is dropped the same way
+    let mut after = ends(0.9 * zone, 1.0);
+    after.reverse();
+    for (k, t) in after.iter_mut().zip([0.9, 1.0, 1.5]) {
+        k.t = t;
+    }
+    super::drop_pole_cuts(b.spine(), &mut after, [true, false]);
+    assert_eq!(ts(&after), [0.9, 1.5]);
+}

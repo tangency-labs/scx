@@ -2337,7 +2337,8 @@ fn plan_body(
         let open = !closed && edges.len() > 1;
         let mut chain = Chain::rolled(body, &edges, size_of(first), open)
             .map_err(|cause| PlanError::trace(ask, cause))?
-            .joined_across(&across, &behind);
+            .joined_across(&across, &behind)
+            .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });
@@ -2378,6 +2379,23 @@ fn plan_body(
             trace_on_rims(
                 body, &chain, &a.size, a.section, tolerance, &rims, budget, stop,
             )
+        };
+        // row PF2602: a lone edge traced from a quarter in (its middle's foot off its face)
+        // keeps that trace only where each rail leaves onto a plane end face at its end (the
+        // end face cuts the round there, as the pin's trace from the end sections does);
+        // any other leave stays off its face, for the roll, the crease
+        // trim and the traces past the face, as before
+        // perf: on a lone edge at a corner that stays off, the quarter's run is traced, then
+        // dropped
+        let traced = match traced {
+            Ok(t)
+                if let Some((edge, face)) = t.lone_off()
+                    && !lone_on_end_faces(body, &t, &bridges, neighbours, budget, stop)
+                        .map_err(|cause| PlanError::trace(ask, cause))? =>
+            {
+                Err(TraceError::StartsOutside { edge, face })
+            }
+            t => t,
         };
         // row PF830: a trace stops at the first link whose foot starts off its face, so an open
         // chain walked from one end stops at that end's link where that is off; the other
@@ -4985,6 +5003,51 @@ fn holds_section(body: &Brep, run: &Run, g: FaceId, t: f64, reach: f64) -> bool 
     let within = s.bound() + run.bound_at(t) + reach;
     let on = |q: Point3| n.dot(q - o).abs() <= within;
     s.feet().into_iter().all(on) && (matches!(blend.section(), Section::Chord) || on(s.centre()))
+}
+
+/// Row `PF2602`: whether every rail of a lone edge's run leaves onto a plane face holding the
+/// vertex at that end (an end face, which cuts the round there). A leave not settled is the
+/// plan's [`Overflow::Unsettled`] as on any run.
+///
+/// # Errors
+///
+/// Those of reading the run's leaves ([`crate::leave::leaves_read`]).
+fn lone_on_end_faces(
+    body: &Brep,
+    t: &Trace,
+    bridges: &[crate::tight::Bridge],
+    neighbours: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let [run] = t.runs() else {
+        return Ok(false);
+    };
+    let Some(edge) = body.edge(run.edge()) else {
+        return Ok(false);
+    };
+    let ev = [edge.start().id(), edge.end().id()];
+    let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)) || open_at(body, v));
+    let got = crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)?;
+    Ok(got.read.iter().all(|l| {
+        ev.get(l.end())
+            .is_some_and(|&v| face_holds(body, l.onto(), v))
+            && body
+                .face(l.onto())
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    }))
+}
+
+/// Row `PF2602`: whether edge `e` ends at a vertex where another edge asked in `asks` ends (a
+/// corner of the blend).
+fn at_a_corner(body: &Brep, asks: &[BlendAsk], e: EdgeId) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    [edge.start(), edge.end()].iter().any(|v| {
+        v.edges()
+            .any(|o| o.id() != e && asks.iter().any(|a| a.edges.contains(&o.id())))
+    })
 }
 
 /// Whether a loop of `face` passes through `v`.

@@ -93,6 +93,7 @@
 use core::fmt;
 
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction, solve4};
+use scx_curve::INNER_POLE_ZONE;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
@@ -1832,6 +1833,80 @@ fn meet_at_ends(knots: &mut [Knot], tolerance: f64, ends: [bool; 2]) {
     }
 }
 
+/// The one row two regions of a net share at a rail joint ([`Blend::to_nurbs_across`]): the
+/// net is `C0` there, so the last knot below the joint (`below`, solved on the crossed
+/// support's piece before its line) and the first above it (`above`, on the piece after) take
+/// one row.
+///
+/// A certified net takes the row below, and the spans beside the joint owe the spread of the
+/// sections across it ([`joints_owed`]). The pin's sampled fit owes nothing there and measures
+/// each span against its own region's stations, so it takes the two rows' midpoint (row
+/// `PF2585`). Both rows are sections of one ball: where the march joined the pieces across a
+/// valley (`Blend::rail_joint_sampled`), the foot on the kinked support jumps across it, and
+/// the true surface at the joint is the ball's strip between the two arcs, within
+/// `jump^2 / (8 r)` of their chord. The midpoint lies on that strip, so it is no further from
+/// the blend than either row, and each region's end row is then half the jump from its own
+/// section instead of the whole jump from one of them. Taking the row below left the span
+/// above it over its allowance by the jump alone at every depth (6.7e-6 against 5e-6 on
+/// pt-641ebe9be4ffa493), and halving it to the floor left slivers that the curve check fails.
+/// Where the two pieces' feet meet on the line, as they do but for a valley, the rows agree
+/// and the midpoint is either.
+fn share_joint_row(below: &mut Knot, above: &mut Knot, how: How) {
+    if how.samples() {
+        for (b, a) in below.q.iter_mut().zip(&mut above.q) {
+            let [b0, b1, b2, b3] = *b;
+            let [a0, a1, a2, a3] = *a;
+            let mid = [b0 + a0, b1 + a1, b2 + a2, b3 + a3].map(|x| 0.5 * x);
+            *b = mid;
+            *a = mid;
+        }
+    } else {
+        above.q.clone_from(&below.q);
+    }
+}
+
+/// The spine's knots next to a rail joint that would leave a span an inner pole of the rails,
+/// dropped from a region's first span ends `knots` under the pin's sampled fit (row
+/// `PF2584`). `joint` says which of the region's two ends is a joint.
+///
+/// A knot of the spine ends every span of a certified net, since the series of the two sides
+/// are of two polynomials. A rail joint ends one too, since past it the stations are on
+/// another piece of the crossed support. On a support fitted to the spine's own
+/// parametrisation (a drafted wall's B-spline fit, the walls' knot lines at the rim's
+/// knots), each foot crosses its line a few `1e-7` past the spine's knot, and the span
+/// between the two is a sliver: where a rail moves less than the curve check's inner pole
+/// zone over it ([`INNER_POLE_ZONE`], the pin's `HasInternalPole`, which writers that cut a
+/// curve next to a vertex read too), every control point of that rail's span lies within
+/// the zone of its first and the check fails it. The pin's sampled fit has no such knot (its
+/// leader is the fitted centre line, whose knots are its own), and a sampled span is checked
+/// at its sample points and proves nothing, so where the knot's row and the joint's are
+/// within the zone at either rail the knot is not a span end: the span runs from the knot
+/// before it to the joint, and is held to the allowance as any other. A spine of one smooth
+/// piece across its knot changes nothing; one only `C0` there turns the feet by the turn of
+/// its tangent over less than the zone, which the span's samples read.
+fn drop_pole_cuts(spine: &Spine, knots: &mut Vec<Knot>, joint: [bool; 2]) {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    let pole = |a: &Knot, b: &Knot| {
+        [rail_point(a.q.first()), rail_point(a.q.last())]
+            .into_iter()
+            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+    };
+    let drop = |knots: &[Knot], at: usize, end: usize| {
+        knots.len() > 2
+            && knots.get(at).is_some_and(|c| {
+                breaks::at_spine_knot(spine, c.t) && knots.get(end).is_some_and(|e| pole(c, e))
+            })
+    };
+    let n = knots.len();
+    if joint[1] && drop(knots, n.saturating_sub(2), n.saturating_sub(1)) {
+        knots.remove(n - 2);
+    }
+    if joint[0] && drop(knots, 1, 0) {
+        knots.remove(1);
+    }
+}
+
 /// Feet nearer than this already make one point, as the check reads a nearly singular side
 /// (its effective zero, `1e-12`, the pin's): left as solved ([`meet_at_ends`]).
 const MEET_ZERO: f64 = 1e-12;
@@ -2510,7 +2585,10 @@ impl Blend {
     /// the exact sections checked against the allowance and the span halved while over,
     /// no certificate tried. Every span is [`SpanProof::Unproven`] with
     /// [`Undecided::Sampled`] and its sampled distance; the caller records the face as
-    /// sampled (`Owed::TraceAtSeam`, research 80 `SE1j`).
+    /// sampled (`Owed::TraceAtSeam`, research 80 `SE1j`). At a rail joint the two regions
+    /// share the midpoint of their rows ([`share_joint_row`], row `PF2585`), and a knot of
+    /// the spine that would leave an inner pole beside a joint is not a span end
+    /// ([`drop_pole_cuts`], row `PF2584`).
     ///
     /// # Errors
     ///
@@ -2687,19 +2765,32 @@ impl Blend {
             How::Certified => joints_owed(self, layout, at.all())?,
             How::Sampled | How::Deferred => Vec::new(),
         };
-        let mut done: Vec<Laid> = Vec::new();
-        for (k, (b, run)) in regions.iter().enumerate() {
-            let ts = cuts(b.spine(), *run);
-            let mut knots = ts
-                .iter()
-                .map(|&t| knot(b, layout, t, &mut memo, how))
-                .collect::<Result<Vec<_>, _>>()?;
-            // C0 at the joint: the row before it is this run's first
-            if let (Some(first), Some(last)) =
-                (knots.first_mut(), done.last().and_then(|l| l.rows.last()))
-            {
-                first.q.clone_from(last);
+        let mut laid: Vec<Vec<Knot>> = regions
+            .iter()
+            .map(|(b, run)| {
+                cuts(b.spine(), *run)
+                    .iter()
+                    .map(|&t| knot(b, layout, t, &mut memo, how))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<_, _>>()?;
+        for k in 1..laid.len() {
+            let (below, above) = laid.split_at_mut(k);
+            if let (Some(last), Some(first)) = (
+                below.last_mut().and_then(|r| r.last_mut()),
+                above.first_mut().and_then(|r| r.first_mut()),
+            ) {
+                share_joint_row(last, first, how);
             }
+        }
+        if how.samples() {
+            let n = laid.len();
+            for (k, knots) in laid.iter_mut().enumerate() {
+                drop_pole_cuts(self.spine(), knots, [k > 0, k + 1 < n]);
+            }
+        }
+        let mut done: Vec<Laid> = Vec::new();
+        for (k, ((b, run), mut knots)) in regions.iter().zip(laid).enumerate() {
             meet_at_ends(&mut knots, tolerance, [k == 0, k + 1 == regions.len()]);
             let pieces = Open::between(&knots).collect();
             let mut spans = decide(

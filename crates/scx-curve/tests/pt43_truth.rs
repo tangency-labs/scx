@@ -268,7 +268,7 @@ fn separated_curves_are_proved_disjoint_and_crossing_ones_not() {
 
 /// Two circles in a plane, of radii 5 and 3, centres 8.1 apart: 0.1 apart at the nearest. A
 /// gap under that is proved, the gap itself and one over it are not; nor is any for centres
-/// 7.999 apart, where they cross.
+/// 7.999 apart, where they cross, with or without a gap.
 #[test]
 fn curves_are_proved_a_gap_apart_up_to_their_distance() {
     let all = ext(0.0, TAU);
@@ -286,6 +286,7 @@ fn curves_are_proved_a_gap_apart_up_to_their_distance() {
     assert!(!apart(8.1, 0.1 + 1e-9));
     assert!(!apart(8.1, f64::NAN));
     assert!(!apart(7.999, 0.0));
+    assert!(!apart(7.999, 0.05));
 }
 
 /// Two concentric circles of radii 10 and 10.0002 over the same part of a turn, away from the

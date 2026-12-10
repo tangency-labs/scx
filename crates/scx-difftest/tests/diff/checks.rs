@@ -69,22 +69,6 @@ const KNOWN: &[Known] = &[
         kinds: "FacesCross,LoopsCross,RadialOrder",
         row: "PF2248",
     },
-    Known {
-        case: "fillets_pin_tests:pt-5cba2cbe32c758ab#0",
-        kinds: "CurveShape:InnerPoles",
-        row: "PF2139",
-    },
-    // The rails' NURBS form, not their geometry: the volume is within 2e-6 of the pin
-    // test's closed form, and the pin's own body passes its check. Spine-knot cuts within
-    // 1e-6 of the wall's C0-line joints leave inner-pole spans (PF2584). The sampled net fit
-    // halves the span after a valley joint to its floor, because the joint's section gap
-    // (6.7e-6) does not shrink, and leaves slivers that turn sharply (Radius, Sharp; PF2585).
-    // Slow-listed, so read only under SCX_CHECKS_SLOW.
-    Known {
-        case: "fillets_pin_tests:pt-641ebe9be4ffa493#0",
-        kinds: "CurveShape:InnerPoles,CurveShape:Radius,TrimShape:Sharp",
-        row: "PF2584",
-    },
 ];
 
 /// The check's slow list: `<suite>:<case> <row>: <why>` per line.

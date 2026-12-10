@@ -120,23 +120,28 @@
 //! square to the pieces' sides first, with the ranges of the pieces' own control points (row
 //! `PF965`). Faces that leave a bent edge have no one such direction and go on (row `PF945`).
 //!
-//! So a pair is first halved at most [`APART_NODES`] times, before the valley search, each part
-//! dropped once [`Candidates::apart`] proves it or the pieces' ranges along the direction
-//! between them within their common tangent plane are further apart than the tolerance; the
-//! piece halved is the one whose range along that direction its uv halves narrow most. A
-//! pair every part of which is dropped has no intersection and gets no plan, whatever
-//! critical points it holds (none of them is on the intersection, so none starts or
-//! surrounds a curve of it). The rest go to the solve, which first runs on its own budget of
-//! [`TRIAL`] boxes; a pair with isolated critical points (every crossing pair) finishes
-//! inside it and is answered as before. Halving comes first because a pair the solve cannot
-//! finish spends the whole trial before anything else can drop it: the walls of a bent tube
-//! and its bore (`968-loft-hollow-elbow`, row PF700) are dropped in a few parts each, after
-//! 256 boxes of the trial when the trial ran first. A pair where a descent finds a point of
-//! each piece within the coincidence of the other's ([`Survey::meet`], row SD288) is not
-//! halved: no part holding the two points is ever proved apart, so halving could only fail,
-//! after its tries; a crossing pair the descent does not meet pays them before its solve.
-//! The trial, the descent and the halving are choices of method, not caps: what is
-//! answered never depends on them.
+//! So a pair is halved, at most [`APART_NODES`] times, each part dropped once
+//! [`Candidates::apart`] proves it or the pieces' ranges along the direction between them
+//! within their common tangent plane are further apart than the tolerance; the piece halved is
+//! the one whose range along that direction its uv halves narrow most. A pair every part of
+//! which is dropped has no intersection and gets no plan, whatever critical points it holds
+//! (none of them is on the intersection, so none starts or surrounds a curve of it). The solve
+//! has its own budget of [`TRIAL`] boxes, the trial; a pair with isolated critical points
+//! (every crossing pair) finishes inside it and is answered as before. Neither method can be
+//! told to go first: the walls of a bent tube and its bore (`968-loft-hollow-elbow`, row
+//! PF700) are dropped in a few parts each, after 256 boxes of the trial when the trial ran
+//! first, while on a pair of faces either side of a crease (row SD288) the descent below stops
+//! at a real minimum of the gap, which halving cannot prove apart in its tries, and the solve
+//! answers it in a few boxes. So the two are raced ([`Survey::race`]): rounds of halving and
+//! of the solve, each on a budget that doubles from 1 and going on from where it stopped,
+//! until one answers; once halving has failed, the solve has the rest of its trial. A pair the solve answers first gets the solve's plan
+//! (no critical point, or the critical points found) where halving might later have proved
+//! it apart; both are true of it. A pair where a descent finds a point of each piece within
+//! the coincidence of the other's ([`Survey::meet`], row SD288) is not halved: no part holding
+//! the two points is ever proved apart, so halving could only fail, after its tries. Then the
+//! valley search runs, and the solve if the race did not run it.
+//! The trial, the descent, the halving and the race are choices of method, not caps: the
+//! intersection found never depends on them.
 //!
 //! # Split before the sweep
 //!
@@ -237,7 +242,7 @@ use scx_surface::Surface;
 
 use super::patch::{Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, OFF_MIDDLE, PiecePair};
-use super::solve::{self, Enclosed, System, meets};
+use super::solve::{self, Enclosed, Solving, System, meets};
 use crate::error::{SingularKind, SsiError};
 
 /// The pairs of two surfaces' pieces with what is needed to prove them loop-free and seed
@@ -821,54 +826,60 @@ impl<'s> Survey<'s> {
         self.split_on(p, larger(p), budget, stop)
     }
 
-    /// Whether `pair`, which reached the critical solve, is proved apart by halving it, trying
-    /// at most `nodes` parts (module docs, "Apart before the solve"): every part is apart by
-    /// [`Candidates::apart`] or across the pieces' common tangent plane. `false` is "not
-    /// proved" and leaves the pair to the solve as before.
+    /// Whether the pair `h` halves, which reached the critical solve, is proved apart by halving
+    /// it, trying at most `nodes` parts in all (module docs, "Apart before the solve"): every
+    /// part is apart by [`Candidates::apart`] or across the pieces' common tangent plane.
+    /// `Some(true)` when every part is dropped; `Some(false)` when a part cannot be split, and
+    /// `None` when the next part, or the halves of this one with the parts left, would pass
+    /// `nodes`: neither is a proof, and the pair is left to the solve as before. After `None`,
+    /// `h` holds the parts left, this one again, so a later call with more parts goes on
+    /// exactly as one call with those parts from the start would: the parts are tried in one
+    /// fixed order the count only cuts short.
     ///
     /// # Errors
     ///
     /// [`SsiError::Budget`] and [`SsiError::Stopped`]: one unit per part tried and per child.
+    /// A part whose halves would pass `nodes` is tried again when the halving goes on, and
+    /// charged again.
     fn apart_by_halving(
         &self,
-        pair: &PiecePair,
-        bisector: Vec3,
+        h: &mut Halving,
         nodes: usize,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, SsiError> {
-        let across = across_plane(pair, bisector);
-        let mut stack = vec![*pair];
-        let mut tried = 0;
-        while let Some(p) = stack.pop() {
-            tried += 1;
-            if tried > nodes {
-                return Ok(false);
+    ) -> Result<Option<bool>, SsiError> {
+        while let Some(p) = h.parts.pop() {
+            if h.tried >= nodes {
+                h.parts.push(p);
+                return Ok(None);
             }
+            h.tried += 1;
             budget.charge(1)?;
             stop.check()?;
             if self.found.apart(&p) {
                 continue;
             }
-            if across.is_some_and(|t| self.found.apart_along(&p, t)) {
+            if h.across.is_some_and(|t| self.found.apart_along(&p, t)) {
                 continue;
             }
             // The parts left and this one's two halves would take more tries than are left,
             // so the pair is left to the solve unsplit (the solve answers it either way).
-            if tried + stack.len() + 2 > nodes {
-                return Ok(false);
+            if h.tried + h.parts.len() + 2 > nodes {
+                h.parts.push(p);
+                h.tried -= 1;
+                return Ok(None);
             }
-            let children = match across.and_then(|t| self.halves_across(&p, t)) {
+            let children = match h.across.and_then(|t| self.halves_across(&p, t)) {
                 Some(c) => c,
                 None => match self.split(&p, larger(&p), budget, stop) {
                     Ok(c) => c,
-                    Err(SsiError::Unresolved { .. }) => return Ok(false),
+                    Err(SsiError::Unresolved { .. }) => return Ok(Some(false)),
                     Err(e) => return Err(e),
                 },
             };
-            stack.extend(children.into_iter().rev());
+            h.parts.extend(children.into_iter().rev());
         }
-        Ok(true)
+        Ok(Some(true))
     }
 
     /// Whether a point of each piece of `pair` is found within the coincidence of the other's:
@@ -884,7 +895,7 @@ impl<'s> Survey<'s> {
     /// makes holds the part of each piece that holds its point, so that part pair is never
     /// dropped. It is decided first because it costs a few jets where halving a crossing pair
     /// takes its [`APART_NODES`] tries, each a NURBS split (row SD288). `false` proves nothing:
-    /// halving runs as before.
+    /// halving is raced against the trial solve ([`Survey::race`]).
     ///
     /// # Errors
     ///
@@ -1087,23 +1098,14 @@ impl<'s> Survey<'s> {
         if self.found.apart_square(p) {
             return Ok(Ok(None));
         }
-        // Apart by halving first (module docs, "Apart before the solve", row PF700): a pair
-        // proved apart has no intersection, whatever critical points the solve would find,
-        // and no valley either: a valley is two points of the pieces within the coincidence,
-        // which no part proved apart (by more than the coincidence) can hold.
+        // Apart by halving (module docs, "Apart before the solve", row PF700): a pair proved
+        // apart has no intersection, whatever critical points the solve would find, and no
+        // valley either: a valley is two points of the pieces within the coincidence, which no
+        // part proved apart (by more than the coincidence) can hold.
         // A pair with a point of each piece within the coincidence of the other's cannot be
-        // proved apart, so halving is not run on it (row SD288).
-        if !self.meet(p, budget, stop)?
-            && self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)?
-        {
-            return Ok(Ok(None));
-        }
-        if let Some(c) = self.valley(p, pa, pb, [&ca, &cb], budget, stop)? {
-            return Ok(Ok(Some(Loops::Critical {
-                across,
-                points: vec![c],
-            })));
-        }
+        // proved apart, so halving is not run on it; any other is raced against the trial
+        // solve (row SD288).
+        let met = self.meet(p, budget, stop)?;
         let sys = Crit::new(*pa, *pb, e1, e2);
         let start = [
             ivl_u(&p.a.uv),
@@ -1112,14 +1114,33 @@ impl<'s> Survey<'s> {
             ivl_v(&p.b.uv),
         ];
         let floor = self.found.floor();
-        // The trial solve (module docs, "Apart before the solve"); a caller's budget below the
-        // trial's is the trial's limit, so running out there is the caller's.
-        let mut trial = Budget::new(TRIAL.min(budget.remaining()));
         let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
         let mut stalled = None;
-        let tried = self.critical_roots(&sys, start, &mut stalled, &mut trial, stop);
-        let past = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == TRIAL;
-        budget.charge(if past { TRIAL } else { trial.used() })?;
+        let raced = if met {
+            None
+        } else {
+            match self.race(p, e.as_vec(), &sys, start, &mut stalled, budget, stop)? {
+                Raced::Apart => return Ok(Ok(None)),
+                Raced::Trial(tried, past) => Some((tried, past)),
+            }
+        };
+        if let Some(c) = self.valley(p, pa, pb, [&ca, &cb], budget, stop)? {
+            return Ok(Ok(Some(Loops::Critical {
+                across,
+                points: vec![c],
+            })));
+        }
+        let (tried, past) = if let Some(t) = raced {
+            t
+        } else {
+            // The trial solve (module docs, "Apart before the solve"); a caller's budget below
+            // the trial's is the trial's limit, so running out there is the caller's.
+            let mut trial = Budget::new(TRIAL.min(budget.remaining()));
+            let tried = self.critical_roots(&sys, start, &mut stalled, &mut trial, stop);
+            let past = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == TRIAL;
+            budget.charge(if past { TRIAL } else { trial.used() })?;
+            (tried, past)
+        };
         let roots = match tried {
             Err(SsiError::Budget(_)) if past => {
                 // Pieces larger than the gap at a critical point the search finds cannot be
@@ -1162,6 +1183,76 @@ impl<'s> Survey<'s> {
         Ok(Ok(Some(Loops::Critical { across, points })))
     }
 
+    /// Halving and the trial solve of `pair` raced (module docs, "Apart before the solve", row
+    /// SD288): in rounds `k = 1, 2, 4, ...`, [`Survey::apart_by_halving`] up to `k` tries in
+    /// all, then the critical solve up to `k` boxes in all ([`solve::roots_going_on`]), each
+    /// going on from where its last round stopped; once halving has failed at its
+    /// [`APART_NODES`] tries, the solve has the rest of its whole [`TRIAL`]. [`Raced::Apart`]
+    /// when halving proves the pair apart; else the solve's outcome, as the trial's, once it
+    /// has one: its roots, which answer the pair, or a refusal or [`TRIAL`] boxes spent, after
+    /// which halving is tried to its last try before the outcome is kept. Both methods search
+    /// in a fixed order the budget only cuts short, so a run that answers answers as one run
+    /// on the whole budget would: what the race keeps is what either method alone gives.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`]: every unit of every round is charged.
+    #[allow(clippy::too_many_arguments)]
+    fn race(
+        &self,
+        pair: &PiecePair,
+        bisector: Vec3,
+        sys: &Crit<'_>,
+        start: [Ivl; 4],
+        stalled: &mut Option<f64>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Raced, SsiError> {
+        // perf: each method goes on from where its last round stopped, so the race costs at
+        // most about twice the cheaper method's own cost (plus the part a halving round puts
+        // back), against the sum of both when one runs first (row SD288).
+        let mut halving = Some(Halving::new(pair, bisector));
+        let mut solving = Solving::new(start);
+        // The boxes the solve has taken in earlier rounds.
+        let mut spent = 0;
+        let mut k: u64 = 1;
+        loop {
+            if let Some(h) = &mut halving {
+                let nodes = usize::try_from(k).map_or(APART_NODES, |k| k.min(APART_NODES));
+                match self.apart_by_halving(h, nodes, budget, stop)? {
+                    Some(true) => return Ok(Raced::Apart),
+                    Some(false) => halving = None,
+                    None if nodes == APART_NODES => halving = None,
+                    None => {}
+                }
+            }
+            let n = if halving.is_some() {
+                k.min(TRIAL)
+            } else {
+                TRIAL
+            };
+            // A caller's budget below the round's is the round's limit, so running out there
+            // is the caller's.
+            let mut trial = Budget::new((n - spent).min(budget.remaining()));
+            let tried = self.critical_roots_going_on(&mut solving, sys, stalled, &mut trial, stop);
+            let out = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == n - spent;
+            if out && n < TRIAL {
+                budget.charge(n - spent)?;
+                spent = n;
+                k *= 2;
+                continue;
+            }
+            budget.charge(if out { TRIAL - spent } else { trial.used() })?;
+            if let Some(h) = &mut halving
+                && tried.is_err()
+                && self.apart_by_halving(h, APART_NODES, budget, stop)? == Some(true)
+            {
+                return Ok(Raced::Apart);
+            }
+            return Ok(Raced::Trial(tried, out));
+        }
+    }
+
     /// The critical system's roots over `start`, as [`solve::roots`]; a box at the resolution
     /// that the solve cannot decide is refused as there, with `stalled` set to a lower bound of
     /// the gap `|S_A - S_B|` over it when that bound is above the tolerance (module docs, "A
@@ -1175,9 +1266,22 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<ProvedRoot<4>>, SsiError> {
+        self.critical_roots_going_on(&mut Solving::new(start), sys, stalled, budget, stop)
+    }
+
+    /// [`Survey::critical_roots`] carried on from where `solving` stopped
+    /// ([`solve::roots_going_on`]).
+    fn critical_roots_going_on(
+        &self,
+        solving: &mut Solving<4>,
+        sys: &Crit<'_>,
+        stalled: &mut Option<f64>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<ProvedRoot<4>>, SsiError> {
         let tol = self.found.tolerance();
         *stalled = None;
-        solve::roots_deciding(sys, start, self.found.floor(), budget, stop, |x, _| {
+        solve::roots_going_on(solving, sys, self.found.floor(), budget, stop, |x, _| {
             *stalled = sys.jets(x).and_then(|(a, b)| {
                 let gap = (a.p - b.p).norm().lo;
                 (gap.is_finite() && gap > tol).then_some(gap)
@@ -1608,6 +1712,35 @@ fn across_plane(p: &PiecePair, bisector: Vec3) -> Option<Vec3> {
         return None;
     }
     Some(t.normalized()?.as_vec())
+}
+
+/// A halving of a pair in progress ([`Survey::apart_by_halving`]): the parts left, the last tried first.
+struct Halving {
+    /// The direction within the pieces' common tangent plane between them, if any.
+    across: Option<Vec3>,
+    /// The parts not yet tried, the next on top.
+    parts: Vec<PiecePair>,
+    /// The parts tried so far.
+    tried: usize,
+}
+
+impl Halving {
+    /// The halving of `pair` about the bisector of its normal cones, no part tried.
+    fn new(pair: &PiecePair, bisector: Vec3) -> Self {
+        Self {
+            across: across_plane(pair, bisector),
+            parts: vec![*pair],
+            tried: 0,
+        }
+    }
+}
+
+/// What [`Survey::race`] settled.
+enum Raced {
+    /// Halving proved the pair apart.
+    Apart,
+    /// The trial solve's outcome, and whether it spent its whole [`TRIAL`] (past it).
+    Trial(Result<Vec<ProvedRoot<4>>, SsiError>, bool),
 }
 
 /// The most parts [`Survey::apart_by_halving`] tries before leaving a pair to the critical
@@ -2955,10 +3088,9 @@ mod tests {
         for p in &pairs {
             assert!(s.meet(p, &mut budget, &stop).unwrap(), "{p:?}");
             let e = Vec3::new(0.0, 0.0, 1.0);
-            assert!(
-                !s.apart_by_halving(p, e, APART_NODES, &mut budget, &stop)
-                    .unwrap()
-            );
+            let halved =
+                s.apart_by_halving(&mut Halving::new(p, e), APART_NODES, &mut budget, &stop);
+            assert_ne!(halved.unwrap(), Some(true));
         }
         let (low, high) = (flat(0.0), flat(0.01));
         let s = survey_of(&low, &high, &whole);
@@ -2969,5 +3101,76 @@ mod tests {
         );
         assert!(found.apart(&p));
         assert!(!s.meet(&p, &mut budget, &stop).unwrap());
+    }
+
+    /// Row SD288: [`Survey::race`] keeps what one of its methods alone gives: halving's proof
+    /// on [`APART_NODES`] tries, or the trial solve's outcome on its whole [`TRIAL`], never
+    /// anything else. Over the pieces of the crossing sheets above (both with the bisector
+    /// `z`) and of the two flat sheets `0.01` apart: a pair the race answers apart is proved
+    /// apart by halving alone, and a solve it keeps is the whole trial's, root for root. The
+    /// flat pair is proved apart in the first round's one try, for one unit.
+    #[test]
+    fn the_race_keeps_what_one_method_alone_gives() {
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let stop = Stop::new();
+        let e = Vec3::new(0.0, 0.0, 1.0);
+        let (e1, e2) = across(e);
+        let check = |s: &Survey<'_>, p: &PiecePair| {
+            let [sa, sb] = s.surfaces;
+            let sys = Crit::new(
+                Patch::new(sa, &p.a.uv).unwrap(),
+                Patch::new(sb, &p.b.uv).unwrap(),
+                e1,
+                e2,
+            );
+            let start = [
+                ivl_u(&p.a.uv),
+                ivl_v(&p.a.uv),
+                ivl_u(&p.b.uv),
+                ivl_v(&p.b.uv),
+            ];
+            let mut budget = Budget::unlimited();
+            let mut stalled = None;
+            let raced = s
+                .race(p, e, &sys, start, &mut stalled, &mut budget, &stop)
+                .unwrap();
+            let mut alone = Budget::unlimited();
+            let halved = s
+                .apart_by_halving(&mut Halving::new(p, e), APART_NODES, &mut alone, &stop)
+                .unwrap()
+                == Some(true);
+            let mut trial = Budget::new(TRIAL);
+            let tried = s.critical_roots(&sys, start, &mut stalled, &mut trial, &stop);
+            match raced {
+                Raced::Apart => assert!(halved, "{p:?}"),
+                Raced::Trial(r, past) => {
+                    // Past the trial, the error's limit is the last round's; the outcome is
+                    // the same.
+                    assert_eq!(past, matches!(tried, Err(SsiError::Budget(_))));
+                    if !past {
+                        assert_eq!(format!("{r:?}"), format!("{tried:?}"), "{p:?}");
+                    }
+                    if r.is_err() {
+                        assert!(!halved, "{p:?}");
+                    }
+                }
+            }
+            budget.used()
+        };
+        let (line, arch) = (flat(-0.1), arched());
+        let s = survey_of(&line, &arch, &whole);
+        let pairs = s.candidates().pairs().to_vec();
+        assert!(!pairs.is_empty());
+        for p in &pairs {
+            check(&s, p);
+        }
+        let (low, high) = (flat(0.0), flat(0.01));
+        let s = survey_of(&low, &high, &whole);
+        let found = s.candidates();
+        let p = PiecePair::new(
+            found.piece_of_a(whole).unwrap(),
+            found.piece_of_b(whole).unwrap(),
+        );
+        assert_eq!(check(&s, &p), 1);
     }
 }
