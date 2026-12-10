@@ -756,7 +756,7 @@ pub fn pcurve_standing(
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
-        let periodic = |a: ParamAxis| s.period(a).is_some();
+        let periodic = |a: ParamAxis| seamed(s, a);
         let pc = iso_line(c, s, periodic, points[0], over, tol).ok_or(no_form)?;
         let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
         return Ok((pc, fit));
@@ -766,14 +766,7 @@ pub fn pcurve_standing(
     // iso line its degree-1 form is, when it lifts onto the line; otherwise as before.
     if let (Curve::Line(_), Surface::Nurbs(s)) = (curve, surface)
         && let Ok(form) = curve.nurbs_over(over)
-        && let Some(pc) = iso_line(
-            &form,
-            s,
-            |a: ParamAxis| s.period(a).is_some(),
-            points[0],
-            over,
-            tol,
-        )
+        && let Some(pc) = iso_line(&form, s, |a: ParamAxis| seamed(s, a), points[0], over, tol)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -1227,6 +1220,14 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
     })
 }
 
+/// Whether the iso lines of the NURBS `surface` at the two ends of its domain across `axis`
+/// are copies of one line on it: it repeats there ([`NurbsSurface::period`]), or it is proved
+/// closed there with no period ([`NurbsSurface::closes`]: a net creased across its cut), where
+/// a face's pcurve writer takes the copy its loop stands at (row PF2718).
+fn seamed(surface: &NurbsSurface<3>, axis: ParamAxis) -> bool {
+    surface.period(axis).is_some() || surface.closes(axis)
+}
+
 /// The iso line of the NURBS `surface` that `curve`, starting
 /// at `start`, is over `over`: `t -> (f, t)` where `curve` is the surface's iso curve at
 /// `u = f` ([`NurbsSurface::iso`] along [`ParamAxis::U`]), `t -> (t, f)` at `v = f`;
@@ -1285,9 +1286,12 @@ fn nurbs_iso(
         let sides = surface.knot_vector(axis).domain();
         match (on(axis, sides.min()), on(axis, sides.max())) {
             // On both sides: the cut of a closed surface. With its period the two are copies of
-            // one line, as a cylinder's, and the loop's writer moves a use by whole periods.
+            // one line, as a cylinder's, and the loop's writer moves a use by whole periods; on
+            // a net proved closed there with no period (one creased across its cut, PF2718) the
+            // writer takes the copy the loop stands at, inside the domain.
             (Some(pc), Some(_)) if periodic(axis) => return Some(pc),
-            // Without one, the face's loop decides the side, not the curve: left to the fit.
+            // Otherwise (the sides within the tolerance, not proved one curve), the face's loop
+            // decides the side, not the curve: left to the fit.
             (Some(_), Some(_)) => return None,
             (Some(pc), None) | (None, Some(pc)) => return Some(pc),
             (None, None) => {}

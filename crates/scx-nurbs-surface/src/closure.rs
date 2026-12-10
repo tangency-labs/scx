@@ -677,6 +677,15 @@ impl NurbsSurface<3> {
         moved.with_period(axis)
     }
 
+    /// Whether the surface closes across its ends along `axis` as [`NurbsSurface::with_period`]
+    /// proves it (clamped knots, the two end iso curves one curve to the rounding scale),
+    /// whatever period it records: a net closed there but creased across its cut, which
+    /// [`NurbsSurface::with_smooth_periods`] leaves without a period, closes too.
+    #[must_use]
+    pub fn closes(&self, axis: ParamAxis) -> bool {
+        self.closed_length(axis).is_some()
+    }
+
     /// The surface with its period in each direction [`NurbsSurface::with_period`] proves
     /// one in, and in no other: a surface closed in neither is returned as it was.
     #[must_use]
