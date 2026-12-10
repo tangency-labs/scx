@@ -281,7 +281,7 @@ pub(crate) fn plan_run(
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
-    let grids = Grids::of_quality(body, quality);
+    let grids = Grids::of_quality(body, spec, quality);
     let mut jobs = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
         let guided = guides
@@ -1768,7 +1768,18 @@ fn grid_face(
     let from = mesh.triangles.len();
     let side = |c: &Corners, i: usize, j: usize| side_folds(surface, c, i, j);
     refine(
-        mesh, face, s, grid.mesh, chord, bound, &side, grid.zone, None, budget, stop,
+        mesh,
+        face,
+        s,
+        grid.mesh,
+        chord,
+        bound,
+        &side,
+        grid.is_sampled(),
+        grid.zone,
+        None,
+        budget,
+        stop,
     )?;
     guides.map_or(Ok(()), |g| g.collect(mesh, from, face.id(), s))
 }
@@ -1932,6 +1943,7 @@ fn shaped_plane_face(
         // gets a point.
         bound,
         &|_, _, _| false,
+        false,
         zone,
         None,
         budget,

@@ -1028,6 +1028,10 @@ pub(crate) struct Corners {
     pub(crate) uv: [Point2; 3],
     pub(crate) at: [Point3; 3],
     pub(crate) pole: [bool; 3],
+    /// Whether the side from corner `i` to corner `i + 1` lies on the face's boundary (an
+    /// edge's segment): read only where [`refine`] is asked to mark them (a sampled grid's
+    /// faces, [`crate::sampled::sag`]), false elsewhere.
+    pub(crate) rim: [bool; 3],
 }
 
 /// A side, its lower mesh index first, of a triangle that [`leans`] at its middle or at a corner,
@@ -1549,7 +1553,7 @@ pub(crate) fn curved_face(
         rules.side_fails(surface, c, i, j) || side_folds(surface, c, i, j)
     };
     refine(
-        mesh, face, s, scale, chord, bound, &side, rules.zone, fallback, budget, stop,
+        mesh, face, s, scale, chord, bound, &side, false, rules.zone, fallback, budget, stop,
     )
 }
 
@@ -1765,7 +1769,8 @@ pub(crate) fn gather(
 type Clean = (Vec<[u32; 3]>, f64, Vec<[u32; 3]>);
 
 /// Triangulates the gathered points `s` in the `uv` scaled by `scale`, adding the centroid
-/// of every triangle `bound` fails until all pass, then, when `s` is shaped, the points of
+/// of every triangle `bound` fails until all pass (each triangle's [`Corners::rim`] marked
+/// where `rims`), then, when `s` is shaped, the points of
 /// [`crate::shape`] until every triangle holds the angle or its rounds end, and writes the
 /// triangles onto `mesh`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1777,6 +1782,7 @@ pub(crate) fn refine(
     chord: Length,
     bound: &dyn Fn(&Corners) -> Option<Held>,
     side: &SideFails<'_>,
+    rims: bool,
     zone: f64,
     fallback: Option<&dyn Fn(&mut Points)>,
     budget: &mut Budget,
@@ -1890,8 +1896,16 @@ pub(crate) fn refine(
                 crate::shape::flip_in_space(s, &mut tris).ok_or_else(lost)?;
             }
             tris.extend_from_slice(&s.fans);
+            // The boundary's sides, where the bound reads them ([`Corners::rim`]).
+            let rim_sides = rims.then(|| boundary_sides(s));
             for t in &tris {
-                let c = corners(s, *t).ok_or_else(lost)?;
+                let mut c = corners(s, *t).ok_or_else(lost)?;
+                if let Some(on) = &rim_sides {
+                    let [t0, t1, t2] = *t;
+                    for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
+                        *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
+                    }
+                }
                 // A triangle whose sides are all within the resolution is a point to the body:
                 // it lies within its longest side of its corners, which are on the surface, and
                 // its normal says nothing (slivers where edges meet closer than the zone).
@@ -3005,6 +3019,7 @@ pub(crate) fn corners(s: &Points, t: [u32; 3]) -> Option<Corners> {
         uv: [*s.uv.get(a)?, *s.uv.get(b)?, *s.uv.get(c)?],
         at: [*s.at.get(a)?, *s.at.get(b)?, *s.at.get(c)?],
         pole: [*s.pole.get(a)?, *s.pole.get(b)?, *s.pole.get(c)?],
+        rim: [false; 3],
     })
 }
 
@@ -3499,6 +3514,7 @@ mod tests {
             uv: [[3.0 * turn, 0.0], [0.0, 4.0], [0.0, 2.0]].map(|[u, v]| Point2::new(u, v)),
             at: [[0.0; 3], [4.0, 0.0, 4.0], [2.0, off, 2.0]].map(|[x, y, z]| Point3::new(x, y, z)),
             pole: [true, false, false],
+            rim: [false; 3],
         };
         (c, surface)
     }
@@ -3517,6 +3533,7 @@ mod tests {
             uv,
             at: uv.map(|q| surface.point(q)),
             pole: [false, false, true],
+            rim: [false; 3],
         };
         (Rules::of(&surface, &spec).unwrap(), c, surface)
     }
