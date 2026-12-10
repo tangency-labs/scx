@@ -94,6 +94,20 @@ impl<const W: usize> BoxJet<W> {
             .unwrap_or_else(zero)
     }
 
+    /// The largest `i` and the largest `j` of a coefficient `(i, j)` that is not an exact
+    /// zero (`(0, 0)` for a jet of zeros): every coefficient past either is zero.
+    fn reach(&self) -> (usize, usize) {
+        let mut out = (0, 0);
+        for (i, row) in self.c.iter().enumerate() {
+            for (j, x) in row.iter().enumerate().take(W - i) {
+                if !is_zero(*x) {
+                    out = (out.0.max(i), out.1.max(j));
+                }
+            }
+        }
+        out
+    }
+
     /// The constant term.
     fn value(&self) -> Ivl {
         self.c[0][0]
@@ -257,13 +271,16 @@ impl<const W: usize> Mul for BoxJet<W> {
     type Output = Self;
     fn mul(self, o: Self) -> Self {
         // Exact zeros (the variables' and constants' terms, `compose`'s constant term) are
-        // skipped: their products are exact zeros, and the sums are the same.
+        // skipped: their products are exact zeros, and the sums are the same. Each factor's
+        // reach bounds the terms visited, in the same order: a jet in `u` alone (a path
+        // motion's frame) or a constant meets the other in a few products, not every pair.
+        let ((su, sv), (ou, ov)) = (self.reach(), o.reach());
         let mut c = [[zero(); W]; W];
         for (i, row) in c.iter_mut().enumerate() {
             for (j, out) in row.iter_mut().enumerate().take(W - i) {
                 let mut s: Option<Ivl> = None;
-                for a in 0..=i {
-                    for b in 0..=j {
+                for a in i.saturating_sub(ou)..=i.min(su) {
+                    for b in j.saturating_sub(ov)..=j.min(sv) {
                         let (x, y) = (self.at(a, b), o.at(i - a, j - b));
                         if is_zero(x) || is_zero(y) {
                             continue;
@@ -373,6 +390,23 @@ impl<const W: usize> Trig for BoxJet<W> {
             *fk = g;
             // binom(1/2, k + 1) / binom(1/2, k) = (1/2 - k) / (k + 1).
             g = g * (Ivl::from(0.5 - k as f64) / Ivl::from((k + 1) as f64)) / a;
+        }
+        let mut out = self.compose(f);
+        out.c[0][0] = r;
+        out
+    }
+
+    /// The binomial series of `x^(-1/2)` about the constant term: one composition, where
+    /// the reciprocal of the root composes twice. Whole past the value where it may be zero.
+    fn recip_sqrt(self) -> Self {
+        let a = self.value();
+        let r = Ivl::from(1.0) / a.sqrt();
+        let mut f = [zero(); W];
+        let mut g = r;
+        for (k, fk) in f.iter_mut().enumerate() {
+            *fk = g;
+            // binom(-1/2, k + 1) / binom(-1/2, k) = (-1/2 - k) / (k + 1).
+            g = g * (Ivl::from(-0.5 - k as f64) / Ivl::from((k + 1) as f64)) / a;
         }
         let mut out = self.compose(f);
         out.c[0][0] = r;
