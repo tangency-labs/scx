@@ -72782,3 +72782,45 @@ sampled: none. retries: none (route chosen up front; where `proved_apart` does n
   adds one pass over pinches x loops to split own pinches from joints (no joints without lobes); not measured.
 - retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
   is two faces sharing it, scx's B-rep form).
+
+## display-mesh slice 1 as built (12-06, area-display-mesh-1-1): PF2598, an opt-in sampled display mesh
+
+- **What.** `scx_tess::display_mesh(body, spec, budget, stop)` returns a `DisplayMesh`, a separate type
+  with read-only accessors (positions, triangles, normals, face_of, edges, sag). It never converts to a
+  `Mesh`, so export, mass and check paths, which take `Mesh`, cannot be handed one. `plan` and export keep
+  the proved mesher. The kind is `Owed::SampledDisplayMesh` (183, pin method
+  `solidcore_tess::mesher::sag::refine`): the chord error is measured, not proved.
+- **Pin -> scx.**
+  - `mesher::size::face_size` -> `scx_tess::sampled::bends` (partial): the pin's 9x9 cell-centre samples
+    of a NURBS or procedural face, read as scaled second partials and normal turns from `jet`; one cell
+    per face, so one lattice side per face as the pin. Left: the pin's extent/5 side cap, ASPECT 2 and
+    MIN_LEN_FRACTION (scx picks the aspect per face, `Grid::aspect_of`).
+  - `mesher::size::planar` -> `scx_tess::sampled::flat` (whole): a flat net has no bend.
+  - `mesher::sag::triangle_sag` -> `scx_tess::sampled::sag` (whole): sag at the centroid and the three
+    side middles along the surface normal (pole-aware middles).
+  - `mesher::sag::refine` -> `Grid::bound_in` sampled branch + `curved::refine` (partial): a failing
+    triangle gets an inside point and the face is re-triangulated (scx's refine), not the pin's side
+    splits. Left: seam-copy splits and the boundary-side skip.
+  - Lenient fill for crossing loops: already in `face::plan_run` (`Lenient::Yes`, `Owed::LenientFill`);
+    the display mesh uses the same run.
+- **What stays proved.** Edges (shared with neighbours, so the mesh stays closed), analytic faces
+  (`curved::Rules`) and planes. Only NURBS/procedural grids switch to sampled bends and sag.
+- **Cost** (scx release, cpu_core instructions per call, N=20 minus 0; pin release, one call per process,
+  run minus load, best of 3; display tolerance `MeshTolerance::display_of`, angle 20 deg):
+
+  | body (tests/data) | pin tris / instr | scx proved tris / instr | scx display tris / instr |
+  | --- | --- | --- | --- |
+  | rounds_close_to_a_corner | 624 / 28-34M | 372 / 56.0M | 412 / 29.2M |
+  | round_closed_at_its_last_row | 308 / 14-15M | 152 / 27.8M | 126 / 11.9M |
+  | round_closed_at_both_ends | refused | 880 / 212.9M | 300 / 15.7M |
+  | lofted_tube_rounded_corners | not built in the probe | 6836 / 1452M | 3620 / 254M |
+  | full_round_rails_share_a_run | not built in the probe | 4690 / 52.2M | 4690 / 52.2M (no NURBS face) |
+
+  The pin's figures are noisy across runs (its load-only run varies); the range is given.
+- **Tests.** `sampled::tests::{a_flat_spline_has_no_bend_and_a_twisted_one_its_own,
+  a_triangles_sag_is_read_at_its_middles}` (closed forms), `nurbs::a_sampled_display_mesh_of_a_nurbs_top_is_closed_and_near_its_surface`
+  (oracle-clean, volume gap, dense barycentric samples within the chord at 3 chords, deterministic),
+  `poles::rounds_closed_to_a_point_have_a_sampled_display_mesh` (3 pole bodies, oracle-clean, volume gap).
+- sampled: `Owed::SampledDisplayMesh` (new). retries: none. slow-downs: none (display is faster than the
+  proved plan on every body; proved plan unchanged). solidcore bugs: none. pin-shape: none (scx's refine
+  and CDT are reused; the pin's side splits and Lawson flips are not ported).

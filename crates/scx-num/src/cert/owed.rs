@@ -108,4 +108,5 @@ owed_kinds! {
     PcurveEdgeGap = 179, "pcurve_edge_gap", "solidcore::topology::edgeuse::p3::sampled_trim_raise_distance";
     SingularPiece = 180, "singular_piece", "none";
     UnreadSpan = 181, "unread_span", "none";
+    SampledDisplayMesh = 183, "sampled_display_mesh", "solidcore_tess::mesher::sag::refine";
 }

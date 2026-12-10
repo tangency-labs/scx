@@ -89,6 +89,7 @@ use crate::curved::{
     CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
 };
 use crate::error::{TessError, TessRefusal};
+use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use scx_nurbs::{Approach, Coarse};
 use scx_tess_model::FaceIndex;
@@ -188,6 +189,10 @@ pub(crate) struct Grid {
     fine: Vec<OnceCell<Bend>>,
     /// The net the quarters are read on where `read` is not set: the face's own.
     own: Option<Box<NurbsSurface<3>>>,
+    /// The bounds are sampled, not proved ([`Grid::sampled`], a display mesh only): one cell
+    /// of the bends read at sample points, and each triangle held by its sag measured at its
+    /// middle and its sides' middles ([`crate::sampled::sag`]).
+    sampled: bool,
 }
 
 /// The NURBS net of `surface` over the box, and its gap from the surface: a NURBS surface is
@@ -1220,18 +1225,38 @@ fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Near> {
 /// The grids of a body's faces under one [`TessSpec`], each built when first asked for: a face
 /// and each of its edges read the same one.
 #[derive(Debug)]
-pub(crate) struct Grids(Vec<OnceCell<Option<Box<Grid>>>>);
+pub(crate) struct Grids {
+    grids: Vec<OnceCell<Option<Box<Grid>>>>,
+    quality: Quality,
+}
 
 impl Grids {
+    /// Proved grids ([`Grid::of`]) for the faces of `body`.
     pub(crate) fn new(body: &Brep) -> Self {
-        Self(vec![OnceCell::new(); body.face_slots()])
+        Self::of_quality(body, Quality::Proved)
     }
 
-    /// [`Grid::of`] `face`, of the body, under the one spec these are asked with.
+    /// Grids for the faces of `body`: proved ([`Grid::of`]) or, for a display mesh only,
+    /// sampled ([`Grid::sampled`]).
+    pub(crate) fn of_quality(body: &Brep, quality: Quality) -> Self {
+        Self {
+            grids: vec![OnceCell::new(); body.face_slots()],
+            quality,
+        }
+    }
+
+    /// [`Grid::of`] `face`, of the body, under the one spec these are asked with ([`Grid::sampled`]
+    /// for sampled grids).
     pub(crate) fn of(&self, face: Face<'_>, spec: &TessSpec) -> Option<&Grid> {
-        self.0
+        self.grids
             .get(face.id().index())?
-            .get_or_init(|| Grid::of(face, spec).map(Box::new))
+            .get_or_init(|| {
+                match self.quality {
+                    Quality::Proved => Grid::of(face, spec),
+                    Quality::Sampled => Grid::sampled(face, spec),
+                }
+                .map(Box::new)
+            })
             .as_deref()
     }
 }
@@ -1251,6 +1276,66 @@ impl Grid {
             return Self::over_box(&Surface::Nurbs(Arc::new(near)), (lo, hi), spec);
         }
         Self::over_box(surface, (lo, hi), spec)
+    }
+
+    /// The sampled rules of the NURBS (or procedural) `face` under `spec`, for a display mesh
+    /// only (row PF2598, [`Owed::SampledDisplayMesh`](scx_num::cert::Owed)): no enclosure is
+    /// read. One cell over the face's box, its bends the largest read at the pin's sample
+    /// points ([`crate::sampled::bends`]), so the lattice is even at one side per face, as the
+    /// pin's (`solidcore-tess` `mesher::size::face_size`); the creases as [`Grid::of`] finds
+    /// them on the net. `None` for a kind with no net or a box of no area.
+    pub(crate) fn sampled(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
+        let surface = face.surface();
+        let net = match surface {
+            Surface::Nurbs(n) => &**n,
+            Surface::Procedural(p) => p.net(),
+            _ => return None,
+        };
+        let (lo, hi) = face_box(face)?;
+        let (lo, hi) = within(net, lo, hi)?;
+        let chord = spec.chord().mm();
+        let us = cuts(net, ParamAxis::U, lo.x, hi.x);
+        let vs = cuts(net, ParamAxis::V, lo.y, hi.y);
+        let scale = scale(surface, lo, hi, (us.len() - 1, vs.len() - 1))?;
+        // A C0 knot line whose hinge is small is no crease, as for a proved grid; its hinge
+        // is in the sag measured.
+        let (creases, _, _) = creases_of(net, lo, hi, Some(MERGE * chord));
+        let b = crate::sampled::bends(surface, lo, hi, scale);
+        let bend = Bend {
+            m: b.m,
+            turn: b.turn,
+            tilt: 0.0,
+            q: b.q,
+            r: b.r,
+            reached: b.m,
+        };
+        let mut grid = Self {
+            chord,
+            zone: spec.resolution().zone().mm(),
+            edge: spec.edge_length().map(scx_num::units::Length::mm),
+            ask: spec.ask(),
+            angle: spec.angle(),
+            poles: Vec::new(),
+            creases,
+            scale,
+            aspect: 1.0,
+            mesh: scale,
+            lo,
+            hi,
+            delta: 0.0,
+            read: None,
+            apart: Apart::ZERO,
+            us: vec![lo.x, hi.x],
+            vs: vec![lo.y, hi.y],
+            m: vec![bend],
+            fine: vec![OnceCell::from(bend)],
+            own: None,
+            sampled: true,
+        };
+        let widths = [((hi.x - lo.x) * scale.0, (hi.y - lo.y) * scale.1)];
+        let aspect = grid.aspect_of(&[bend], &[f64::INFINITY], &widths, 1);
+        grid.set_aspect(aspect);
+        Some(grid)
     }
 
     /// [`Grid::of`] a face on `surface` whose `uv` box is `[lo, hi]`.
@@ -1361,6 +1446,7 @@ impl Grid {
             m: Vec::new(),
             fine: Vec::new(),
             own: None,
+            sampled: false,
         };
         // The spans' own bounds, then each span cut so a cell is about `CELL` lattice sides
         // across at that bound, and each cell bounded on its own.
@@ -1895,6 +1981,13 @@ impl Grid {
             if longest > e * e * (1.0 + SLACK) {
                 return Err("edge");
             }
+        }
+        if self.sampled {
+            // The sag measured, not bounded (a display mesh only, [`Grid::sampled`]).
+            let sag = crate::sampled::sag(surface, t).ok_or("sag")?;
+            return (sag <= self.chord * (1.0 + SLACK))
+                .then(|| held(sag))
+                .ok_or("sag");
         }
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -3096,6 +3189,7 @@ mod tests {
             m: vec![Bend::ZERO; 2],
             fine: vec![OnceCell::new(), OnceCell::new()],
             own: None,
+            sampled: false,
         };
         (surface, grid)
     }
