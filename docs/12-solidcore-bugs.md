@@ -2914,3 +2914,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds the great circle (`surface.normal` takes the pole's normal from the sphere's form). Test: `crates/scx-paths/tests/helix.rs`, `a_face_is_cut_through_a_point_on_its_boundary`.
 - Evidence: a pin probe on the current pin; research 88, "PF2723 slice 1 as built".
 - Seen: current pin.
+
+### `screw-crevice-union-refused-or-invalid`
+
+**The union of a plate and a screw seated a little more than the zone off its hole is refused, or fails solidcore's own check, though solidcore builds it a hair nearer.**
+
+- Input: the plate `[-10, 10] x [-10, 10] x [-3, 0]` less a hole of radius 1.5 about the z axis, and the screw (a head of radius 2.75 from z = 0 to 2 on a shank of radius 1.5 from z = -5 to 1) with its shank moved `d` along -y, `d` from 1.1e-5 to 1.9e-5; their union, either order.
+- Truth: the hole's wall stands up to `d` off the shank's on +y, a crevice the plate deep, closed under the head. At the zone (1e-5) the crevice and the head's lens over it are no faces (their walls lie within their edges' reaches summed of each other), so the union is the plate and the screw less the shank in the plate, with the crevice filled: volume `1200 - 3 pi 1.5^2 + V(screw)`, 1261.65375582670, within `d` times the crevice's wall area of the exact union.
+- solidcore (ba1011fe0d, probe): at 1.1e-5 builds that body (11 faces, level-2 valid, 1261.6537558267); at 1.2e-5 refuses (`make_faceuse`: a face use in no region); at 1.5e-5 and 1.9e-5 builds 12 faces that fail its level-2 check ("Face Near missing Seam", "UVEdge/UVEdge Gap").
+- scx: builds the filled body at every `d` from 1.1e-5 to 1.9e-5, in both orders, 10 faces, 1261.65375582670, clean under the full check and its contract, the hole's bottom rim kept as the shank's edge with its accuracy raised to `d` (PF2672). Test: `crates/scx-boolean/tests/interference.rs`, `a_screw_off_its_hole_within_its_bands_fills_its_crevice`.
+- Evidence: research 88, "lens-screw-1 slice 1 as built".
+- Seen: current pin.
