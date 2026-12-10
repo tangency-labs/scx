@@ -77074,3 +77074,38 @@ was refused with `Defect(Loops)`: the pcurve writer found a loop on the needle's
   branch); no extra solves. The repro op went from refused to built.
 - retries: none. slow-downs: none. sampled: none (the refit's existing `Owed::TracedSpan`). solidcore bugs: none.
   pin-shape: none.
+
+## stealth-census-2 slice 1 as built (12-10, area-stealth-census-2-1): PF2707, PF1838 census classes
+
+Successor to stealth-census-1 (its branch area-stealth-census-1-1, one commit). Only its
+recognition part lands here; its two check widenings were found unsound in review and are
+dropped (slice 2 redoes them).
+
+- **A quadric further off than the gaps reach (step_degenerate_edge, sign_undecided,
+  gap_past_body).** `build::run` recognised B-spline surfaces (SP2b) within the body's whole
+  allowance. A 3 um plate in a file stating 0.01 mm (#26935) had its rational-arc wall read as
+  the plane touching the arc's middle, which stood its 3 um vertical edges 3.5 um off their
+  face; PF2030 then collapsed them and the plate lost its sides. PF2707's regression (#27111,
+  #27114 built at eef7f0719) bisects to PF2065 (d35701677f, a recognised surface takes the
+  given normals' proved side).
+  The accuracy is now the reach the gaps are, `feature_reach(allowance, shortest edge, zone)`
+  (PF2387): a quarter of the body's shortest real edge where that is under twice the stated
+  uncertainty, else the allowance as before. The pin recognises at kernel tolerance only
+  (`recognise_revolved_bspline`), so this is nearer the pin, not further. Moves #26935
+  (6 s to 0.19 s), #27111 and the recognition cause of #26782 and #27114.
+- **Dropped (unsound, found in review).** (a) `one_place` widened the face_wraps zone to the
+  budget of any joint with an end inside the twice-covered stretch; `inside` tests only the
+  along-k coordinate, so a joint in another row of the face supplied the budget (a cylinder
+  r 1.5 with a 5e-3 foot vertex and exact top joints passed a 4.5e-3 mm overlap at the top).
+  (b) `pole_check` tested only the 7 regular samples against the zone, so a pcurve passing the
+  pole between samples passed. Both are back to main's rule; #25691 (face_wraps) and #26852
+  (pole_not_vertex) keep their refusals, and #26782 and #27114 keep their second causes.
+  The reviewer's two counterexamples are now tests that must fail the check:
+  `a_rim_overlapping_past_the_seam_at_the_top_wraps_whatever_the_foot_vertex_allows` and
+  `a_pcurve_arching_through_a_pole_between_its_samples_is_at_the_pole`.
+- Tests: scx-step `a_wall_off_a_plane_by_more_than_its_edges_are_long_is_not_taken_for_one`
+  (fails on the old accuracy: the wall a plane 2.8 um off); the two scx-brep counterexamples
+  above (pass on main's rule, as they must). No tests removed.
+- Ledger: `solidcore_step::kernel::recognise_revolved_bspline` note. sampled: none. retries:
+  none. slow-downs: none (one pass over the body's edges per body; #26935 6 s to 0.19 s).
+  solidcore bugs: none. pin-shape: none.

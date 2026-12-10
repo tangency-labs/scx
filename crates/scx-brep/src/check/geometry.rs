@@ -1235,6 +1235,39 @@ mod tests {
         assert_eq!(oracle(&through), (false, true));
     }
 
+    #[test]
+    fn a_pcurve_arching_through_a_pole_between_its_samples_is_at_the_pole() {
+        // A review's counterexample to taking a pass through a pole only where a regular
+        // sample comes within the zone (PF2707): a uv parabola `1 - v = a (t - 9/16)^2`, `u`
+        // running from 0 to 1/2, truly passes the north pole at t = 9/16, between the regular
+        // samples at 1/2 and 5/8. They stand off the pole by more than the zone (1e-5 here)
+        // and within the pole rules' budget (2e-5 here), so the use is at the pole there.
+        let s = sphere();
+        let pole = s.point(Point2::new(0.0, 1.0));
+        let off = |dv: f64| dist(s.point(Point2::new(0.25, 1.0 - dv)), pole);
+        let per = off(1e-6) / 1e-6;
+        let (c, step) = (0.5625, 0.0625);
+        let a = 1.5e-5 / per / (step * step);
+        // The quadratic's Bezier points: `v` from `1 - a c^2`, its slope `2 a c` at 0.
+        let v0 = 1.0 - a * c * c;
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, v0],
+            [0.25, v0 + a * c],
+            [0.5, 1.0 - a * (1.0 - c) * (1.0 - c)],
+        ];
+        let arch = Curve2::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+        ));
+        assert!((arch.point(c).y - 1.0).abs() < 1e-15);
+        let sample = off(1.0 - arch.point(0.5).y);
+        assert!(sample > 1e-5 && sample < 2e-5, "{sample:e}");
+        assert!(matches!(
+            poles_of(&arch),
+            Err(GeometryCause::PoleNotVertex { at, .. }) if at == 0.5
+        ));
+    }
+
     fn p(u: f64, v: f64) -> Point2 {
         Point2::new(u, v)
     }
