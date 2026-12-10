@@ -75453,3 +75453,39 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
+
+## PF2641 slice 1 as built (12-06): apart turns about one axis
+
+- **Diagnosis** (re-run on the arch past a bend, `a_joined_run_past_a_bend_s_axis_refuses_as_the_unjoined_sweep`).
+  The far side lies inside both stretches; its revolved wall meets the stretch's extruded wall
+  only along the rim (tangent there; a check of the far points turned inward against the arch
+  found no other crossing). Unioned pair by pair: stretch with near side builds; stretch with far
+  side builds joined (the general intersector takes the tangent rim against the one spline wall)
+  but not unjoined (Unresolved at the span joint `(20.44, 8, 20)` on the rim); near side with far
+  side fails both ways, at the apex `(15, 9, 20)`, the pole of both revolutions. That pole pair
+  is what the joined sweep refused first.
+- **Built.** `scx_ssi::analytic::axis_touch::apart`, a closed form for two procedural revolutions
+  on one axis whose faces turn through apart angles. Each generator is proved to lie in one
+  half-plane through the axis (its control points, positive weights), so its distance from the
+  axis is linear and a piece's control points bound it; arcs `g` apart keep points `max(rho)
+  sin(min(g, pi/2))` apart (`overlap::apart_angle`'s bound), so a common point lies within
+  `r0 = (tol + rounding) / sin(min(g, pi/2))` of the axis on both. The generators are halved
+  until each piece is beyond `r0` or narrower than the tolerance; matched near pieces whose
+  heights are within the tolerance make one touch, answered as the shared pole (both poles in
+  the faces, within the tolerance). No match is `Empty`; a cluster with no shared pole, a
+  generator along the axis, overlapping turns or two axes are `None` (the general intersector's,
+  as before). Halving stops at `f64::MANTISSA_DIGITS` levels.
+- **Joined sweep now** gets past the pole pair and refuses at the next union (the stretch after
+  the bend): the section edge at `x = 15`, which lies on both sides' walls through their pole, is
+  Undecided against the near side's wall (`Nurbs { EdgeSurface }`, curve-surface at `t = 1.5`,
+  the pole). Unjoined still refuses at the rim's span joint. Both are PF2641's rest; the test's
+  refusal is unchanged (same name, both ways); its doc now says where.
+- **Pin.** The pin unites the parts with SMLib's Boolean (`swept_run`, `combined`); nothing to
+  port. Not run on this input.
+- Tests: scx-ssi `analytic::axis_touch::tests` (4: the bend's sides touch only at the apex, both
+  orders, the far side about `+y` and about `-y`; a far side off the axis is `Empty`; overlapping
+  turns and two axes are not taken). No tests removed.
+- Ledger: no rows moved (pin side is SMLib). sampled: none. retries: none. slow-downs: not
+  measured; one definition match per procedural pair in `analytic::intersect`, and for two
+  revolutions a pass over both generators' control points before the axis test. solidcore bugs:
+  none. pin-shape: none.
