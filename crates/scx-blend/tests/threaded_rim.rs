@@ -181,12 +181,17 @@ fn chamfer(b: &Brep, edges: Vec<EdgeId>, d: f64) -> Result<scx_blend::Blended, I
     blend(b, &[ask], &mut PlainCx::new().cx(&doc()))
 }
 
-/// The body passes the full check: no finding.
+/// The body passes the full check: no finding and no pair undecided (the thread's flanks
+/// against the chamfer's cone decided in closed form, row `PF2616`).
 fn whole(b: &Brep, what: &str) {
     let doc = doc();
-    let found =
-        scx_check::check(b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Import).unwrap();
-    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    let found = scx_check::check(b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "{what}: {:?} undecided {:?}",
+        found.list,
+        found.undecided
+    );
 }
 
 /// The cone faces of `b`.
@@ -346,5 +351,119 @@ fn any_edge_of_a_threaded_rim_picked_is_the_rims_chamfer() {
     assert!(
         taken > 0.0 && taken <= ring * (1.0 + 1e-9),
         "took {taken} of {ring}"
+    );
+}
+
+/// A deliberately crossing thread is found (row `PF2616`): a countersink (its seat the cone
+/// from radius 5 at its floor to 8 at its top, 3 high) set apart above the threaded rod and
+/// joined to it as a second lump, then moved down onto the rod's top so the seat runs through
+/// the thread's crest, radius 6, for its lowest unit of height. The flanks there cross the seat
+/// (each flank meets the seat's cone along one curve that runs into both faces), and the full
+/// check finds such a crossing, not an undecided pair.
+#[test]
+fn a_thread_through_a_countersinks_seat_is_found_crossing() {
+    let doc = doc();
+    let threaded = cut(&plain_rod(), &rod_groove());
+    let lift = 10.0;
+    let sink = made::countersink(
+        &upright([0.0, 0.0, lift]),
+        [mm(5.0), mm(8.0)],
+        mm(3.0),
+        mm(12.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let joined = boolean(
+        &threaded,
+        &sink,
+        BooleanOp::Union,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    assert_eq!(
+        joined.faces().count(),
+        10,
+        "the rod's six faces and the countersink's four"
+    );
+    // The countersink's lump: every vertex, edge and face above the rod's top.
+    let mut d = joined.edit();
+    let down = Vec3::new(0.0, 0.0, -lift);
+    let above = |p: Point3| p.z > HEIGHT + 1.0;
+    let lifted: Vec<_> = d
+        .vertices()
+        .filter(|v| above(v.point()))
+        .map(scx_brep::Vertex::id)
+        .collect();
+    for v in &lifted {
+        let r = d.vertex_mut(*v).unwrap();
+        r.point += down;
+    }
+    let edges: Vec<EdgeId> = d
+        .edges()
+        .filter(|e| e.ends().iter().all(|v| lifted.contains(v)))
+        .map(scx_brep::Edge::id)
+        .collect();
+    let map = scx_num::math::Affine::translation(down);
+    for e in &edges {
+        let g = d.edge_mut(*e).unwrap();
+        let EdgeShape::Curve { curve, .. } = &mut g.shape else {
+            panic!("a countersink's edge is a curve");
+        };
+        let (moved, shift) = curve.transformed(&map).unwrap();
+        assert_eq!(shift, scx_curve::ParamShift::NONE);
+        *curve = moved;
+    }
+    let faces: Vec<_> = d
+        .faces()
+        .filter(|f| {
+            f.record()
+                .loops
+                .iter()
+                .all(|lp| lp.uses.iter().all(|u| edges.contains(&u.edge)))
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(faces.len(), 4, "the countersink's four faces");
+    for f in &faces {
+        let rec = d.face_mut(*f).unwrap();
+        let (moved, uv) = rec.surface.transformed(&map).unwrap();
+        assert_eq!(uv, scx_surface::UvMap::IDENTITY);
+        rec.surface = moved;
+    }
+    let crossed = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let found = scx_check::check(
+        &crossed,
+        &mut PlainCx::new().cx(&doc),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    let kind = |f: scx_brep::FaceId| crossed.face(f).unwrap().surface().clone();
+    let flank_on_seat = found.list.iter().any(|x| match x {
+        scx_check::Finding::FacesCross { a, b, .. } => {
+            let (ka, kb) = (kind(*a), kind(*b));
+            matches!(
+                (&ka, &kb),
+                (Surface::Procedural(_), Surface::Cone(_))
+                    | (Surface::Cone(_), Surface::Procedural(_))
+            )
+        }
+        _ => false,
+    });
+    assert!(
+        flank_on_seat,
+        "{:?} undecided {:?}",
+        found.list, found.undecided
+    );
+    // Every pair of a flank and the seat is decided.
+    assert!(
+        !found.undecided.iter().any(|u| matches!(
+            u,
+            scx_check::Undecided::SsiRefused { a, b, .. }
+                if [*a, *b].iter().any(|f| matches!(kind(*f), Surface::Cone(_)))
+        )),
+        "{:?}",
+        found.undecided
     );
 }

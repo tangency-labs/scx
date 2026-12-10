@@ -867,8 +867,13 @@ impl Build<'_> {
                 ((ei, pi), (ej, pj))
             };
             let mut bound = f64::from_bits(key);
+            // one curve on both sides (two pieces of one cut curve): the join's gap is the
+            // closed bound of the overhangs' enclosures (`curve_curve_gap`'s same-curve bound,
+            // SD300) wherever that is within the allowance, already about the overhang's own
+            // chord, so it is not searched again; it is only the gap reported
             if bound > GAP_WIDTH
                 && !matches!((ei.curve, ej.curve), (Curve::Line(_), Curve::Line(_)))
+                && ei.curve != ej.curve
             {
                 bound = tightened(bound, (ei, pi), (ej, pj), budget, stop)?;
             }

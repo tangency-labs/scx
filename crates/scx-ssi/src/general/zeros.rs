@@ -31,6 +31,7 @@ use std::convert::Infallible;
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Half, RootLimits, bernstein_roots};
 use scx_algo::box_tree::BoxTree;
+use scx_algo::krawczyk::{Invert, contraction, k_operator};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
@@ -516,8 +517,9 @@ pub(super) trait Rules: Sized {
     /// ([`Screen::Band`]), made again over the square's own net about its middle, whose
     /// rounding is of the square's size rather than the cell's (row `PF2043`); `None` keeps
     /// the square's own. The square's edges and corners are then read on this field too
-    /// ([`Memo::locals`]).
-    fn about(&self, _cell: &Cell<'_, Self>, _q: &Square) -> Option<Remade> {
+    /// ([`Memo::locals`]). Takes the square's extent in the surface's uv, `uv`; a node
+    /// group's box is made again the same way to prove its node ([`Cell::proved_node`]).
+    fn about(&self, _cell: &Cell<'_, Self>, _uv: &Extent2d) -> Option<Remade> {
         None
     }
 
@@ -978,6 +980,34 @@ fn at_second(b: &Bernstein2, t: f64) -> Vec<f64> {
 /// levels: each level is a convex combination with three roundings.
 pub(super) fn casteljau_err(b: &Bounded, levels: usize) -> f64 {
     up(b.err + gamma(3 * levels + 6) * b.f.max_abs_coefficient())
+}
+
+/// An interval holding the value of `b` at `st` in its unit square: de Casteljau, its
+/// rounding counted ([`casteljau_err`]).
+fn point(b: &Bounded, [s, t]: [f64; 2]) -> Ivl {
+    let (du, dv) = b.f.degrees();
+    let v = eval1(&at_first(&b.f, s), t);
+    let e = casteljau_err(b, 2 * (du + dv));
+    Ivl::from(v) + Ivl::new(-e, e)
+}
+
+/// Whether a function on the unit square with Hessian bounds `[f_ss, f_st, f_tt]` over it and
+/// gradient `grad` at its middle has exactly one critical point in the square, a
+/// non-degenerate saddle (row PF2621): the Hessian's determinant proved negative over the
+/// square, and one step of Krawczyk's test on `grad f = 0` with the square itself as the
+/// box, `K(X)` strictly inside `X` (no widening), the preconditioner the inverse of the
+/// Hessian's middle.
+fn saddle_in([a, b, c]: [Ivl; 3], grad: [Ivl; 2]) -> bool {
+    if (a * c - b * b).hi >= 0.0 {
+        return false;
+    }
+    let Some(inv) = [[a.mid(), b.mid()], [b.mid(), c.mid()]].inverse_of_columns() else {
+        return false;
+    };
+    let unit = [Ivl::new(0.0, 1.0); 2];
+    let (cm, _) = contraction(&inv, &[[a, b], [b, c]]);
+    let k = k_operator(&[0.5, 0.5], &inv, &grad, &cm, &unit);
+    k.iter().all(|k| k.lo > 0.0 && k.hi < 1.0)
 }
 
 /// The length of a box's diagonal, an upper bound.
@@ -1600,7 +1630,7 @@ impl<R: Rules> Cell<'_, R> {
         if !(edge_on && diagonal(b) > self.tol) && q.floor_span(b, sides).is_some() {
             return None;
         }
-        let Remade { g, wk, exact } = self.rules.about(self, q)?;
+        let Remade { g, wk, exact } = self.rules.about(self, &self.square_uv(q)?)?;
         // Owed::BandNode (row PF2450, ruled 12-09 (b)): a remade field within its exact band
         // everywhere certifies nothing of the exact surfaces' signs there (ruling PF2444 (c)):
         // its rounding is the square's, but the band is the nets' and the form's, which no
@@ -2452,7 +2482,10 @@ impl<R: Rules> Cell<'_, R> {
     /// within the field's rounding of the node (row PF2516: a knot beside the node leaves
     /// the node inside a square's edge, where `g` is below the cell's rounding and every
     /// edge reads none), and its crossings are read one ring of graph squares out
-    /// ([`Self::ring`]).
+    /// ([`Self::ring`]). So is a group that reads some crossings but leaves an outer edge
+    /// undecided ([`Self::undecided`]) where its node is proved ([`Self::proved_node`], row
+    /// PF2621: a node within rounding of one edge reads no crossing there but two on the
+    /// other, which joined two of its four branches).
     fn node_arcs(
         &self,
         nodes: &[(Square, Extent3d)],
@@ -2539,11 +2572,31 @@ impl<R: Rules> Cell<'_, R> {
             }
             let mut ring_uv = None;
             let mut err = err;
-            if seen.is_empty() {
+            let blind = seen.is_empty();
+            let group: Vec<&Square> = members
+                .iter()
+                .filter_map(|&k| nodes.get(k).map(|n| &n.0))
+                .collect();
+            // A group whose own edges read crossings but leave some undecided takes its ring,
+            // splitting the squares beside it first where they are larger, only where its
+            // field proves one non-degenerate saddle in its box ([`Self::proved_node`]): the
+            // node is then inside, and its branches cross the ring. A tangent band or sliver
+            // proves none, and the group's own read stands, as it is judged by its width (row
+            // PF2621). So does a wide group: its node is the rules' ([`Rules::wide_node`]),
+            // and a ring around it, split to its squares' size, would only join it as more
+            // node squares, the group growing past the tolerance square by square
+            // (`tangent::crossing_nodes_are_traced_through`, a tangent crossing node).
+            let met: Vec<[f64; 2]> = seen.values().map(|v| v.1.st).collect();
+            let undecided = !blind
+                && !wide
+                && self.undecided(&group, memo, cuts, &met)
+                && self.proved_node(&group);
+            if blind || undecided {
                 // Proved clear: nothing to join.
-                if members
-                    .iter()
-                    .all(|&k| nodes.get(k).is_some_and(|(q, _)| self.clear_of_zeros(q)))
+                if blind
+                    && members
+                        .iter()
+                        .all(|&k| nodes.get(k).is_some_and(|(q, _)| self.clear_of_zeros(q)))
                 {
                     continue;
                 }
@@ -2576,7 +2629,7 @@ impl<R: Rules> Cell<'_, R> {
                     }
                 }
                 let rim = |k: usize| self.rim.get(k) == Some(&true);
-                if (0..4).any(|k| sides.get(k) == Some(&true) && !rim(k)) {
+                if blind && (0..4).any(|k| sides.get(k) == Some(&true) && !rim(k)) {
                     let uv = members
                         .iter()
                         .filter_map(|&k| nodes.get(k).and_then(|(q, _)| self.square_uv(q)))
@@ -2593,8 +2646,10 @@ impl<R: Rules> Cell<'_, R> {
                         split.extend(ks);
                         continue;
                     }
-                    Ring::Empty if rimmed => continue,
-                    Ring::Empty | Ring::Refused => return Ok(Err(bbox)),
+                    Ring::Empty if blind && rimmed => continue,
+                    Ring::Empty | Ring::Refused if blind => return Ok(Err(bbox)),
+                    // No ring to read: the proved node's own read stands.
+                    Ring::Empty | Ring::Refused => {}
                     Ring::Read(ring) => {
                         let mut grown = bbox;
                         for &k in &ring {
@@ -2742,7 +2797,174 @@ impl<R: Rules> Cell<'_, R> {
         }
     }
 
-    /// The ring of a node group whose own edges read no crossing (row PF2516): the graph
+    /// Whether the field of a node group has, proved, exactly one critical point in the
+    /// group's box and that point is a non-degenerate saddle, a node of the zero set (row
+    /// PF2621, ruled 12-10): Krawczyk's test on `grad g = 0` over the box ([`saddle_in`]),
+    /// with the Hessian's determinant proved negative over the whole box. A tangent band or
+    /// sliver has `grad g` near zero along a curve and a Hessian not proved non-degenerate
+    /// there, so it fails, as does a node outside the box, or a group too small for the
+    /// rounding of its field: decided from the group as it is, before any square is split.
+    ///
+    /// The box is the members' bounding box in the grid, and `g` the field made again over
+    /// the box's own net about its middle ([`Rules::about`], as a saddle square's is), so its
+    /// rounding is of the box's size: the members' own fields may be the cell's, whose
+    /// gradient's rounding at a node-size square can pass the Newton step many times over,
+    /// or each remade about its own square (two polynomials). Its partials over the box are
+    /// bounded by their Bernstein coefficients, its gradient at the middle by de Casteljau
+    /// ([`point`]). Rules that cannot remake a field (a quotient off a pole or a rim, a
+    /// field settled on a flat edge) prove nothing. One more net, only for an undecided
+    /// group ([`Self::undecided`]).
+    fn proved_node(&self, group: &[&Square]) -> bool {
+        let Some([s0, s1, t0, t1]) =
+            group
+                .iter()
+                .map(|q| q.grid())
+                .reduce(|[a0, a1, b0, b1], [c0, c1, d0, d1]| {
+                    [a0.min(c0), a1.max(c1), b0.min(d0), b1.max(d1)]
+                })
+        else {
+            return false;
+        };
+        let [s0, s1, t0, t1] = [s0, s1, t0, t1].map(|x| x as f64 / SCALE);
+        let Some(Remade { g, .. }) =
+            Extent2d::from_bounds(self.u_at(s0), self.v_at(t0), self.u_at(s1), self.v_at(t1))
+                .and_then(|uv| self.rules.about(self, &uv))
+        else {
+            return false;
+        };
+        let (gs, gt) = (g.deriv_u(), g.deriv_v());
+        let hess = [
+            range(&gs.deriv_u()),
+            range(&gs.deriv_v()),
+            range(&gt.deriv_v()),
+        ];
+        let grad = [point(&gs, [0.5, 0.5]), point(&gt, [0.5, 0.5])];
+        saddle_in(hess, grad)
+    }
+
+    /// Whether the exact field is proved signed on the segment `[a, b]` of the grid line
+    /// `line` (grid units), an edge of square `q`: the square's own field restricted to it,
+    /// against the rules' exact bound ([`Self::clear_of_zeros`] on one edge), its
+    /// restriction's rounding counted.
+    fn segment_clear(&self, q: &Square, horizontal: bool, [line, a, b]: [u64; 3]) -> bool {
+        let [s0, s1, t0, t1] = q.grid();
+        let (hs, ht) = ((s1 - s0) as f64, (t1 - t0) as f64);
+        let (c, x0, x1) = if horizontal {
+            (
+                (line - t0) as f64 / ht,
+                (a - s0) as f64 / hs,
+                (b - s0) as f64 / hs,
+            )
+        } else {
+            (
+                (line - s0) as f64 / hs,
+                (a - t0) as f64 / ht,
+                (b - t0) as f64 / ht,
+            )
+        };
+        // The least and greatest coefficient of `p` on the segment, widened by its
+        // rounding: `[lo, hi]` holds every value of its exact restriction.
+        let range = |p: &Bounded| -> [f64; 2] {
+            let full = if horizontal {
+                at_second(&p.f, c)
+            } else {
+                at_first(&p.f, c)
+            };
+            let e = restrict1(&full, x0, x1);
+            let (du, dv) = p.f.degrees();
+            let err = casteljau_err(p, 2 * (du + dv));
+            let lo = e.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = e.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            [
+                (Ivl::from(lo) - Ivl::from(err)).lo,
+                (Ivl::from(hi) + Ivl::from(err)).hi,
+            ]
+        };
+        // The exact field lies between `g - exact wk` and `g + exact wk` on the segment.
+        if let Some(wk) = &q.wk {
+            let c = self.rules.exact();
+            match (q.g.add_scaled(wk, -c), q.g.add_scaled(wk, c)) {
+                (Ok(below), Ok(above)) => range(&below)[0] > 0.0 || range(&above)[1] < 0.0,
+                _ => false,
+            }
+        } else {
+            let [lo, hi] = range(&q.g);
+            lo > 0.0 || hi < 0.0
+        }
+    }
+
+    /// Whether some outer edge of a node group reads no crossing where the exact field is
+    /// not proved clear of zeros on it (row PF2621): a node within the field's rounding of
+    /// the edge may leave its branches' crossings there unread, so the group's own edges
+    /// need not give its branches. Which squares are cut where must not decide how many
+    /// branches the node has: such a group reads its ring where its node is proved
+    /// ([`Self::proved_node`], [`Self::node_arcs`]). An outer segment is an edge segment only
+    /// one member has, off the rim (the rim rule, [`Self::square_crossings`]). One with an
+    /// end at a crossing the group read (`read`, in the cell's unit square) is accounted
+    /// for there: the zero set meets its line at that grid point (an exact saddle's zeros
+    /// along grid lines, `tangent::an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node`).
+    fn undecided(
+        &self,
+        squares: &[&Square],
+        memo: &mut Memo,
+        cuts: &BTreeMap<(bool, u64), Vec<u64>>,
+        read: &[[f64; 2]],
+    ) -> bool {
+        type Seg = (bool, u64, u64, u64);
+        let mut segs: BTreeMap<Seg, (usize, usize, bool)> = BTreeMap::new();
+        for (k, q) in squares.iter().enumerate() {
+            let [s0, s1, t0, t1] = q.grid();
+            let on = self.on_rim(q.grid());
+            for (side, (horizontal, line, a, b)) in [
+                (false, s0, t0, t1),
+                (false, s1, t0, t1),
+                (true, t0, s0, s1),
+                (true, t1, s0, s1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let rim = on.get(side) == Some(&true);
+                let Some(points) = cuts.get(&(horizontal, line)) else {
+                    continue;
+                };
+                let lo = points.partition_point(|&x| x <= a);
+                let hi = points.partition_point(|&x| x < b).max(lo);
+                let inner = points.get(lo..hi).unwrap_or_default();
+                let stops: Vec<u64> = std::iter::once(a)
+                    .chain(inner.iter().copied())
+                    .chain(std::iter::once(b))
+                    .collect();
+                for w in stops.windows(2) {
+                    if let [x, y] = *w {
+                        segs.entry((horizontal, line, x, y))
+                            .or_insert((0, k, rim))
+                            .0 += 1;
+                    }
+                }
+            }
+        }
+        let at_read = |horizontal: bool, line: u64, x: u64| {
+            let (l, x) = (line as f64 / SCALE, x as f64 / SCALE);
+            read.contains(&if horizontal { [x, l] } else { [l, x] })
+        };
+        segs.into_iter()
+            .any(|((horizontal, line, a, b), (n, k, rim))| {
+                n == 1
+                    && !rim
+                    && !at_read(horizontal, line, a)
+                    && !at_read(horizontal, line, b)
+                    && self
+                        .segment(memo, horizontal, line, a, b)
+                        .is_some_and(|c| c.is_empty())
+                    && squares
+                        .get(k)
+                        .is_some_and(|q| !self.segment_clear(q, horizontal, [line, a, b]))
+            })
+    }
+
+    /// The ring of a node group whose own edges read no crossing (row PF2516), or leave one
+    /// undecided around a proved node (row PF2621, [`Self::node_arcs`]): the graph
     /// squares that touch a member (by an edge or a corner) and hold arcs. Their crossings
     /// with the rest of the grid stand clear of the rounding the group's edges are within,
     /// as the pin's crossing box is sized to (`trace2d::crossing`, the box "wide enough that

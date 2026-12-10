@@ -91,6 +91,7 @@ use crate::curved::{
 use crate::error::{TessError, TessRefusal};
 use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
+use reach::Memo;
 use scx_nurbs::{Approach, Coarse};
 use scx_tess_model::FaceIndex;
 
@@ -197,6 +198,9 @@ pub(crate) struct Grid {
     /// the pin's one size per face); `None` for a proved grid and a flat net. A cap on the
     /// lattice and the edges' steps only: no triangle is held to it.
     cap: Option<f64>,
+    /// While the grid is built ([`Grid::on`]), the reads of a pole's grown boxes, each span
+    /// once a row ([`reach`], PF2626); `None` after.
+    reach: Memo,
 }
 
 /// The NURBS net of `surface` over the box, and its gap from the surface: a NURBS surface is
@@ -560,6 +564,10 @@ fn snap_poles(
 ///
 /// `own` is the box's own third-order partials where the caller has them: a box that already
 /// reaches the pole is its own grown box, and they are read instead of enclosed again.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one box's bound: its net, box, pole, scale, partials, turn and the reach memo"
+)]
 fn pole_turn(
     net: &NurbsSurface<3>,
     lo: Point2,
@@ -569,19 +577,15 @@ fn pole_turn(
     j: &scx_num::jet::SurfaceJet<[Ivl; 3], 2>,
     own: Option<&Jet3>,
     apart: Apart,
+    reach: &Memo,
 ) -> Option<(f64, [f64; 2], f64)> {
     let (glo, ghi) = pole.reach(lo, hi);
     let grown;
     let g = match own {
         Some(g) if (glo, ghi) == (lo, hi) => g,
         _ => {
-            grown = net
-                .partials_over::<3>(
-                    [Ivl::new(glo.x, ghi.x), Ivl::new(glo.y, ghi.y)],
-                    0,
-                    About::Middle,
-                )
-                .ok()?;
+            // While a grid is built its rows' spans are read once each (PF2626, [`reach`]).
+            grown = reach.partials(net, glo, ghi, pole)?;
             &grown
         }
     };
@@ -698,8 +702,16 @@ fn bend_over(
     scale: (f64, f64),
     turn: Option<Apart>,
     poles: &[Pole],
+    reach: &Memo,
 ) -> Option<Bend> {
-    bend_of(net, &seconds_over(net, lo, hi, scale)?, scale, turn, poles)
+    bend_of(
+        net,
+        &seconds_over(net, lo, hi, scale)?,
+        scale,
+        turn,
+        poles,
+        reach,
+    )
 }
 
 /// The part of [`bend_over`] read from the second partials alone: the box clamped to the
@@ -767,6 +779,7 @@ fn bend_of(
     scale: (f64, f64),
     turn: Option<Apart>,
     poles: &[Pole],
+    reach: &Memo,
 ) -> Option<Bend> {
     let Seconds {
         lo,
@@ -879,7 +892,8 @@ fn bend_of(
         0.0
     };
     for &p in poles {
-        if let Some((t, axes, l)) = pole_turn(net, lo, hi, p, scale, &j, own.as_ref(), apart) {
+        if let Some((t, axes, l)) = pole_turn(net, lo, hi, p, scale, &j, own.as_ref(), apart, reach)
+        {
             turn = turn.min(t);
             r = [r[0].min(axes[0]), r[1].min(axes[1])];
             tilt = tilt.min(l);
@@ -1361,6 +1375,7 @@ impl Grid {
             own: None,
             sampled: true,
             cap: (!flat).then(|| crate::sampled::side_cap(&b, spec, most)),
+            reach: Memo::none(),
         };
         let widths = [((hi.x - lo.x) * scale.0, (hi.y - lo.y) * scale.1)];
         let aspect = grid.aspect_of(&[bend], &[f64::INFINITY], &widths, 1);
@@ -1478,6 +1493,7 @@ impl Grid {
             own: None,
             sampled: false,
             cap: None,
+            reach: if own { Memo::of(net) } else { Memo::none() },
         };
         // The spans' own bounds, then each span cut so a cell is about `CELL` lattice sides
         // across at that bound, and each cell bounded on its own.
@@ -1603,6 +1619,8 @@ impl Grid {
                 }
             }
         }
+        // The memo is held only while the grid is built: later reads are enclosed whole.
+        grid.reach = Memo::none();
         if read.is_none() && grid.fine.iter().any(|f| f.get().is_none()) {
             grid.own = Some(Box::new(net.clone()));
         }
@@ -1655,13 +1673,13 @@ impl Grid {
     /// [`bend_over`] the box `[lo, hi]` under these rules.
     fn over(&self, net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<Bend> {
         let turn = self.angle.map(|_| self.apart);
-        bend_over(net, lo, hi, self.scale, turn, &self.poles)
+        bend_over(net, lo, hi, self.scale, turn, &self.poles, &self.reach)
     }
 
     /// [`Grid::over`] from the box's [`Seconds`].
     fn of_seconds(&self, net: &NurbsSurface<3>, s: &Seconds) -> Option<Bend> {
         let turn = self.angle.map(|_| self.apart);
-        bend_of(net, s, self.scale, turn, &self.poles)
+        bend_of(net, s, self.scale, turn, &self.poles, &self.reach)
     }
 
     /// The bounds of `net` over the box `[lo, hi]`, quartered up to `depth` times where they
@@ -2647,6 +2665,8 @@ fn bisect(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
     if fx.abs() <= fy.abs() { x } else { y }
 }
 
+mod reach;
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -3232,6 +3252,7 @@ mod tests {
             own: None,
             sampled: false,
             cap: None,
+            reach: Memo::none(),
         };
         (surface, grid)
     }

@@ -45,7 +45,8 @@
 //! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
 //!   the radius (`screw.rs`, row `PF19-a4`);
 //! - a screw sweep's wall of a line and a plane: the section on the net, rational quartics
-//!   and whole rulings in the plane (`screw_plane.rs`, rows PF1572, PF1577);
+//!   and whole rulings in the plane (`screw_plane.rs`, rows PF1572, PF1577); and a cone on
+//!   the screw's axis, the same way (row PF2616);
 //! - a spindle torus part and a cylinder carrying one of its end meridians straight on (a
 //!   leg on a bend): that meridian, tangent (`spindle.rs`, row PF1551);
 //! - two tubes of one radius whose centre lines touch (a ring torus and a cylinder on a
@@ -518,8 +519,19 @@ pub fn intersect(
             .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
         // A cone and the extrusion of one of its circles (PF2021: a cone's wall slid aslant).
         // perf: a definition match and a few dot products per pair of these kinds.
-        (Surface::Procedural(_), Surface::Cone(_)) | (Surface::Cone(_), Surface::Procedural(_)) => {
-            oblique::own_circle(a, ae, b, be, tol.mm())
+        // A screw sweep's wall of a line and a cone on its axis: the section on the net, as
+        // the plane's (`screw_plane.rs`, row PF2616: a thread's flank against a chamfer).
+        // perf: one definition match and a few dot products more per such pair.
+        (Surface::Procedural(w), Surface::Cone(c)) => {
+            screw_plane::cone_section(w, ae, (b, c), be, tol.mm(), Order::PlaneSecond)
+                .map(Closed::Solved)
+                .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
+                .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol))
+        }
+        (Surface::Cone(c), Surface::Procedural(w)) => {
+            screw_plane::cone_section(w, be, (a, c), ae, tol.mm(), Order::PlaneFirst)
+                .map(Closed::Solved)
+                .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
                 .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol))
         }
         // A sphere and the extrusion of one of its circles (a sphere's face slid aslant).
@@ -553,6 +565,8 @@ pub fn section_by_plane(
     section::section(s, se, plane, pe, tol.zone(), tol, Order::PlaneSecond)
 }
 
+#[cfg(test)]
+mod screw_cone_tests;
 #[cfg(test)]
 mod screw_corner_tests;
 #[cfg(test)]

@@ -1384,6 +1384,41 @@ pub fn sweep_joined(
     joined_region(profile, joins, plane, path, frame, cx)
 }
 
+/// `joins` as given for `profile` ([`sweep_joined`]) in the stored order of each loop
+/// ([`Region::outer`], [`Region::holes`]): the joins of a region built from those loops as
+/// stored, as [`re_origin`] and [`carry_back`] build the moved region.
+#[must_use]
+pub fn stored_joins(profile: &Region, joins: &[Vec<bool>]) -> Vec<Vec<bool>> {
+    walls::Profile::Region(profile).stored_joins(joins)
+}
+
+/// `profile` with each run of lines that `joins` joins and that carry on in one straight
+/// line made the one line it is, and its joins as given to it (PF2632, the pin's
+/// `merged_lines(continues_straight)`, as [`sweep_joined`] sweeps it); `None` where no such
+/// run is asked. `scx_paths`' sweep along a free-form path merges them so (PF2618).
+///
+/// # Errors
+///
+/// The merged region's refusal ([`MakeError::Refused`]).
+pub fn merged_straight(
+    profile: &Region,
+    joins: &[Vec<bool>],
+) -> Result<Option<Straightened>, MakeError> {
+    Ok(merged::merged(profile, joins)?.map(|m| Straightened {
+        region: m.region,
+        joins: m.joins,
+    }))
+}
+
+/// A profile with its asked straight runs merged ([`merged_straight`]).
+#[derive(Clone, Debug)]
+pub struct Straightened {
+    /// The merged profile.
+    pub region: Region,
+    /// Its joins, by loop: each merged line's as its run's first segment's.
+    pub joins: Vec<Vec<bool>>,
+}
+
 /// [`sweep_joined`] of a profile whose straight runs are merged (module `merged`).
 fn joined_region(
     profile: &Region,
