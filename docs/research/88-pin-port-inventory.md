@@ -74791,6 +74791,47 @@ Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger r
 - **Cost.** Writing: one extra empty-vector check per tolerance; reading: one pass over the
   file's relationship entities already in the single `Reader::new` pass, no extra pass.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## cone-wall-chain-2 slice 1 as built (12-06, area-cone-wall-chain-2-1): SD300, one curve's two pieces bounded without a search
+
+SD300, from cone-wall-chain-1 (PF2558). No pin function is ported; no ledger row moves.
+
+**Cause.** The imprinted edges already carry the lamina's own curves: `imprint_curves` writes each kept piece
+with the cut's curve as given (`Piece::curve`), so the stitch joins two pieces of one curve. Their ranges differ
+by a rounding at their ends (4e-16 to 4e-9 in the curve's parameter, from where each imprint met the face's
+boundary), so `curve_curve_gap`'s same-curve shortcut (one range within the other) did not apply, and both the
+join's test and `edges::tightened` searched a gap that is zero over the whole overlap to 1e-9. One such pair on
+the 3-link 1.5 chamfer took 3.7 s.
+
+**Fix.** `curve_curve_gap` (scx-surface `gap.rs`, `same_curve_overhang`): for the same curve over overlapping
+ranges, a point of the overlap is a point of `b`, and a point of an overhang lies in the overhang's
+`Curve::enclose_over` box, which holds `b`'s end point too, so the gap is at most the larger overhang box's
+diagonal, rounded up. Where that bracket meets the aim it is the answer, as the shared-net bounds beside it.
+The stitch (`edges.rs`) no longer tightens a joined pair whose two curves are equal: its join gap is already
+that bound wherever it is within the allowance; it is only the gap reported. Chosen up front from the curves,
+not after a refusal. GAP_WIDTH is unchanged.
+
+**Cost (instructions:u, op alone, release, one pinned core, best of 3; scx: op run less load run; pin: row run
+less SKIP run, one call per process; same host).**
+
+| case | main | branch | pin | branch/pin |
+|---|---|---|---|---|
+| arc_wedge 3-link chamfer 1.45 | 95,028M | 5,550M | 3,450M | 1.61x |
+| arc_wedge 3-link chamfer 1.5 | 101,876M | 5,781M | 3,447M | 1.68x |
+| arc_wedge 3-link chamfer 1.55 | 20,401M | 7,634M | 3,635M | 2.10x |
+| arc_wedge 2-link chamfer 1.45 / 1.5 / 1.55 (refused, Unrolled Leaves) | 7,291M / 7,834M / 9,467M | same | built (pin 4,296M / 4,274M / 4,369M) | - |
+
+The 2-link refusals cost exactly as on main (they refuse before the stitch). Added work elsewhere: one curve
+equality per `curve_curve_gap` call (cheap: the discriminant, then the first differing point), and one per
+joined curved pair in the stitch. The three built cases stay over 1.5x the pin (the rest of the crease sheet
+route: plan past the faces, net certification, split and imprint); SD300 stays open with these figures.
+
+**Tests.** `gap::tests::one_curve_over_two_close_ranges_is_bounded_by_its_overhangs` (new): a cubic NURBS curve
+and a circle, each over two ranges 1e-10 apart at both ends and at one end each way, bounded with no budget,
+holding the true gap within the width; ranges that do not overlap still search. The cone_wall tests (3-link
+volumes at the pin's) pass unchanged. None removed.
+
+sampled: none. retries: none. slow-downs: none added (less work; the equality checks above). solidcore bugs:
+none. pin-shape: none.
 ## step-pmi port slice 11 as built (12-06, area-step-pmi-5-2): datum targets (PF2622)
 
 Research 100, slice 11. No pin function maps; no ledger row moves.
