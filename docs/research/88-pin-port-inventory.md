@@ -81457,3 +81457,11 @@ Still holding PF2628 (found with the fix in, debug-assertions off):
 - Main's interval fits (182 x 8 spans) pass both.
 
 All three sit where offsets are tangent, and the forms fits spend up to half the 5e-6 aim (2.5e-6 to 3.1e-6). Within the aim, but tangency turns that error into topology: a hooked section, a crossing node that does not resolve, a near-touch the survey cannot part. Not yet measured: what the interval fits actually deviate there.
+
+## offset-errorform-4: PF2726 part 2, the residual's fourth-derivative weights (12-10, area-offset-errorform-3-1)
+
+The 6 thick tube-flare shell failed `Uncertified` on edge 16 at (8, -81.259, 94), on the forms-fit net of the flare round's offset (60 x 1 spans, sine 0.018 between its first partials near the touch). The last spans into the crossing node conceded 6.56e-6 against `within` 5e-6 at depths 7 to 16, never lower. Their uv Hermite runs along the net's near-null direction: on the probed span (length 1.22e-4) `p'`'s Bernstein coefficients are 0.27, 47.6 and 1.7, and the order-4 bound `delta^4/384 |(S o p)''''|` grows as `delta^-4` with the hulls of `p'`, `p''` multiplied apart. The span's true deviation `|S(p(t)) - c(t)|` is 1.3e-6 (sampled), `c` lies 6.2e-8 from the net.
+
+As built (`march/certify.rs`, `fourth_weights`): each of the twelve weights that multiply a partial `S^(i,m)` (the products of `p'`, `p''`, `p'''`) is one Bernstein polynomial in the span's parameter with its rounding counted (`scx_algo::bernstein::Bounded`), enclosed by the coefficients of its two halves. Each weight lies inside the old product of hulls, but for rounding. Grouping alone gave 6.558e-6; the halves give 2.87e-6, and 2 to 4 levels of splits move it by under 0.1%. No aim or tolerance changed.
+
+Test: `the_fourth_derivative_s_weights_hold_the_span_and_are_narrower_than_the_hulls` (the probed span: every weight holds 65 samples of its exact polynomial; the `S^(2,0)` weight inside the old enclosure at 0.43 of its size). Cost: SD237 (the PF2628 measure's probe) 281.56G / 281.59G instructions:u before, 281.56G / 281.60G after (noise).
