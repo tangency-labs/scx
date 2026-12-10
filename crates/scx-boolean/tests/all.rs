@@ -81,6 +81,7 @@ mod section_regions;
 mod sheet_operands;
 mod shifted_corner;
 mod sliver;
+mod slot_skew;
 mod small_parts;
 mod sphere_run_on;
 mod split;

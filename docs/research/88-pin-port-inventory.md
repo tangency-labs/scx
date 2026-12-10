@@ -79491,6 +79491,108 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - sampled: none. retries: none. slow-downs: none (+0.001% on the bands suite).
   solidcore bugs: none. pin-shape: none.
 
+## PF2776 as built (12-06, area-plane-cyl-1): a plane a hair off square to a cylinder cuts its circle in the plane
+
+- **Cause (PF2683).** `scx-ssi` `section::cylinder` answers a plane square to a cylinder's
+  axis within the tolerance (`r s <= tol |nz|`) with a circle. It wrote that circle square to
+  the axis: on the cylinder, but `r s / |nz|` off the plane. At SolidCraft's slot lean
+  (`s = 2.24e-6`, `r = 2.5`) that is 5.6e-6, so a face's rim left its own plane by more
+  than half the zone and `scx_bodyq::edge_has_parallel_projection` (and SolidCraft's
+  `planar_edges`) refused to read it as a planar arc.
+- **Rule.** The circle is written in the plane: centre the axis's point in the plane, radius
+  `r`, axes the cylinder's `x` projected into the plane and `y` completing it with the same
+  handedness (`in_plane`). It lies on the plane exactly and within `r (1 - |nz|) =
+  r s^2 / (1 + |nz|)` of the cylinder, a hair over `r s^2 / 2` (6e-12 at the slot lean).
+  `s == 0` keeps the old frame bit for bit. The true section is the ellipse of semi-axes `r`
+  and `r / |nz|`; the circle is within about `r s^2 / 2` of it as well.
+- **Pcurve.** The circle is no longer a parallel of the cylinder. `scx_surface::pcurve`'s
+  closed form tried a circle as a parallel whenever its axis was within `NEAR = 1e-6` of the
+  cylinder's; for a lean under that, the parallel `AngleLine2` missed the edge by `r s` (the
+  writer recorded that gap, up to 2.5e-6; at `r = 8` the lifting check failed and the fit
+  took it, a fitted NURBS pcurve with a 5e-6 bound). Now a circle on a cylinder whose plane
+  leans by more than its points' rounding (`leans`: `|z_c x z_axis| rho > lift_rounding`)
+  is tried as the plane's section (`section`, the `AngleWave2` an ellipse already takes,
+  with both semi-axes `rho`): the true cylinder-plane ellipse, its gap recorded and
+  certified by the existing Near path. (As first built the wave was phased from the azimuth
+  of the circle's `x` and missed by up to 1.207 `r (1 - |nz|)`, not `r s^2 / 2`: fixed in
+  "PF2776 section phase as built" below.) Chosen from the geometry,
+  not after a failure: no retry. A first cut sent these circles through the chart
+  (`OnChart`, exact): about 235 times the op's work on the slot cut (8.1e9 against 3.4e7
+  instructions), almost all in certifying the chart pcurve's gap; dropped.
+- **Pin.** `Cone::intersect_with_plane_owned` (surface/cone/p3.rs): a circle only below
+  `ang_tol = 3.6e-8` rad, written square to the axis with the cylinder's own `x`, `y` (on the
+  cylinder, `r` times the lean off the plane); above, the exact ellipse in the plane (centre
+  the midpoint of the two generator hits, minor `r`). Its cylinder pcurve is
+  `cylinder_section::exact_uv_curve` (WR-680), a rational curve. So the pin also keeps the
+  section in the plane at the slot lean; scx's circle is within `r s^2 / 2` of the pin's
+  ellipse.
+- **Result.** SolidCraft's slot case, rebuilt in scx terms (a 80 x 55 x 1.5 panel, two
+  stadium slots r 2.5 and a bore r 8, cut by tools leaning 0 to 1e-5): every rim stays in its
+  face's plane, `edge_has_parallel_projection` holds, the arcs project as arcs of their
+  radius, the full check is clean (Solid, nothing undecided) and the volume matches the
+  closed form to 1e-9. On main the rims lean off the plane from 1e-6 (the bore's first).
+- **Reach.** Over scx-ssi, -surface, -boolean, -make, -bodyq, -check, -brep (5546 tests)
+  and the blend tests, the near-square branch is taken in 32 + 69 tests; in 27 + 66 of them
+  the lean is rounding (`r s <= 1e-12`), so the circle moves by under 1e-12. A real lean
+  (`r s` 1e-8 to 1e-5) in `interference::a_tilted_screw_s_crevice_past_its_edges_reaches_is_kept`,
+  `nurbs::a_film_as_thick_as_a_net_is_proved_is_no_solid`, `far_cylinders`, the three
+  `near_straight` blend tests and the new tests. The section pcurve (`leans`) is taken in 12
+  tests (interference, pf2716 x2, rail_twice, run_along, sweep_bridges x2, basin_walls,
+  cut_bar_chamfer, full_roll_over x2, slot_skew). None changed outcome.
+- **Costs** (instructions:u, one pinned core, best of 3, op only = cut minus operands, scx
+  release, one host), the slot case: tilt 0 main 15.77M, branch 15.80M (+0.2%, one
+  `lift_rounding` per circle on a cylinder); tilt 1e-6 main 28.18M, branch 20.27M (-28%);
+  tilt 2.24e-6 main 21.50M, branch 19.26M (-10%). Main's leaning parallels paid a gap
+  search for their `r s` gap, and the bore's a fit.
+- Tests: `scx-ssi` `plane_sections::a_plane_a_hair_off_square_cuts_its_circle_in_the_plane`,
+  `scx-boolean` `slot_skew::slots_a_hair_off_square_leave_rims_in_the_faces_planes` (new).
+  No tests removed.
+- sampled: none. retries: none. slow-downs: none (+0.2% at tilt 0). solidcore bugs: the
+  pin's square circle below 3.6e-8 stands `r` times the lean off its plane (under the zone
+  for `r < 278`); recorded, not filed. pin-shape: none.
+
+## PF2776 section phase as built (12-06, area-plane-cyl-2): a leaning circle's wave is phased at its level point
+
+- **Cause (pc-review-1).** A circle of radius `rho` in a plane leaning by `lean` projects
+  across a cylinder's axis to an ellipse of semi-axes `rho` (along its level line, the
+  plane's line square to the axis) and `rho cos lean`. `section` phased the wave from the
+  azimuth of the circle's `x` projected across the axis, which is right only when `x` is on
+  the level line or the steep line; between them the lift missed by up to 1.207
+  `r (1 - cos lean)` (`r` the cylinder's radius). Circles leaning so that `r (1 - cos lean)`
+  is 0.9 to 0.99 of the approximation tolerance then failed the lifting check (`Inexact`):
+  84 of the reviewer's 512 imported/made circles, which main built (through the chart).
+- **Rule.** For a circle (`Oblique::Circle`), the wave's phase is set at the circle's level
+  point: `t_l = atan2(l . b, l . a)` with `l` the unit `z_c x z_axis`, and `alpha =
+  azimuth(l) - s t_l`. The lift and the circle then differ only across the axis, by
+  `(r - rho) cos tau` along `l` and `(r - rho cos lean) sin tau` square to it, within
+  `max(|r - rho|, |r - rho cos lean|)`: `r (1 - cos lean) <= r lean^2 / 2` for a circle of
+  the cylinder's radius. A plane square to the axis (no `l`, never reached under `leans`)
+  and every ellipse keep the azimuth of `A`, which is exact for a true section. Chosen from
+  the geometry, not after a failure.
+- **Comments corrected.** scx-ssi `section::cylinder`: `r (1 - |nz|) = r s^2 / (1 + |nz|)`,
+  a hair over `r s^2 / 2` (it was written `<=`, false by about `r s^4 / 8`). scx-surface
+  `closed_form` and `section` docs: the bound is `rho (1 - cos lean)` plus the radius
+  mismatch, from the level-point phase, not `rho lean^2 / 2` for any phase.
+- **Result.** The reviewer's sweep (cylinder at (1, 2, 3), `r` 0.1 to 100, `r (1 - cos lean)`
+  0.1 to 0.99 of approx, `x` at 0, 45, 57 and 90 degrees from the level line, both senses,
+  a whole turn and an arc across the seam): 512 of 512 build an angle wave whose lift stays
+  within `r (1 - cos lean)` (0 refusals; 84 refused on area-plane-cyl-1). The 45-degree case
+  (`r` 1, lean 3.146e-3) is among them.
+- Tests: `scx-surface` `pcurve::tests::leaning_circles_take_the_section_within_their_lean`
+  (new; the 512-case sweep, asserting the angle wave and the `r (1 - cos lean)` bound; fails
+  on area-plane-cyl-1). No tests removed.
+- **Costs** (instructions:u, one pinned core, best of 3, scx release, one host; a probe
+  running the 512 circles' `pcurve_standing` plus, for each Near pcurve, its certified gap
+  `pcurve_edge_gap`, one pass minus a load-only run): main 95,071.3M (every circle through
+  the chart and its gap search, 185.7M a circle), area-plane-cyl-1 112.3M (428 built, 84
+  refused), this slice 147.7M (512 built, 0.29M a circle): 0.0016x main; +31% on
+  area-plane-cyl-1, all from the 84 circles that now build and certify their gap instead of
+  refusing. The phase adds one cross product, one normalisation and two `atan2` per leaning
+  circle; not measured apart. Pin: not measured (the probe's imported circles have no pin
+  case; the pin's cylinder pcurve here is `cylinder_section::exact_uv_curve`).
+- sampled: none. retries: none. slow-downs: none against main; +31% against
+  area-plane-cyl-1 on the sweep, from refusals that now build. solidcore bugs: none.
+  pin-shape: none.
 ## PF2799 as built (12-06, area-intent-defeature-1): defeature reads later features through earlier heals
 
 - **Row.** docs/07 §12 (selection intent): `scx_local::defeature` took features off one after
