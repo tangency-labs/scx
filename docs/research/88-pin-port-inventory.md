@@ -72399,6 +72399,35 @@ the existing route, not a retry after a failure). slow-downs: equator +0.007% (a
 rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
 the pin signs shells by its own volume).
 
+## split-nurbs-cost-2 slice 2 as built (12-06, SD13, PF1243): a NURBS face read as the torus it is
+
+No pin function ported: a cost slice, the 12-09 ruling "SD13 next" (2). `reading::read` asked the
+recognizer for a plane, sphere or cylinder only (SNC1-1), so the whole NURBS torus cut at its
+equator by the box's top went to the general intersector. It now asks for every kind but the cone
+(new `scx_surface::RecognizeKinds::AllButCone`: a cone is never read, so its certificate is never
+paid), and `placed` reads a torus over all of its uv, one turn each way, never open: a coincident
+piece on it goes to the general intersector as before. The plane x torus closed form
+(scx-ssi section) gives the section circles; stage 5 fits their pcurves on the net as for any
+reading.
+
+Cost (instructions:u, one pinned core, op alone; pin from the SD13 entry):
+
+| case | pin | main 9f04d5bd83 | slice 1 | slice 2 |
+|---|---|---|---|---|
+| whole NURBS torus inside the box | 288.0e6 | 479.5e6 | 5.4e6 | 5.4e6 |
+| box top through its equator | 347.6e6 | 977.5e6 | 977.6e6 | 643.9e6 (1.85x pin) |
+
+Results: inside unchanged (same hash). Equator: back volume 236.87050562 against the truth
+236.87050563 (main 236.87050662): closer to truth; the bodies differ from main's (circles in place
+of marched curves). scx-boolean and scx-surface test programs pass (2197 tests).
+
+Tests: `reading::tests::a_whole_torus_net_is_given_its_whole_uv` (a tilted torus's whole net,
+both senses: the torus read is the net within 1e-12 and its box holds the net's uv; never open).
+`split::a_box_by_a_whole_nurbs_torus` now runs the equator case through the reading. Removed: none.
+
+sampled: none (the recognizer's certificate bounds the gap, as for a cylinder). retries: none.
+slow-downs: none against main; 1.85x the pin remains (pcurve fit and certificate on the net, and
+the torus certificate). solidcore bugs: none. pin-shape: none.
 
 ### step-pmi port slices 1-2 as built (12-10, area-step-pmi-1-1 finished on area-step-pmi-2-1): AP242 semantic PMI in scx-step (PF2596)
 
