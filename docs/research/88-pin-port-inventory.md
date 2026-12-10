@@ -75651,6 +75651,41 @@ assertions off; not committed).
 - Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (both slices
   only remove work). solidcore bugs: none. pin-shape: none.
 
+## join-query port slice 1 as built (12-06)
+
+PF2663, scx-only (no pin op: the pin's smooth flags came from the mesh). SolidCraft's
+`smooth_edges::join` reads three flags per edge from `continuity`: tangent (G1 proved), smooth
+(G2 proved) and crease (G1 refuted, or the measured angle certified above its `CREASE`). On
+the held hell_with_a_chamfer bodies most of that work was the G0 proof on edges whose G1 is
+then refuted (edge-classify-cost finding).
+
+- **`scx_bodyq::join(body, edge, &JoinTolerances { gap, angle, curvature }, budget, stop) ->
+  Result<Join, BodyqError>`** reads the normals' angle at `continuity`'s nine stations first.
+  If one of them is certified above `angle`, the answer is `Join::Crease { at, angle }`, a
+  certified G1 refutation, and nothing else is read: G0 is neither proved nor refuted, so an
+  edge whose faces are also apart reports `Crease` (SolidCraft reads no G0 answer). Otherwise
+  G0, G1 and G2 are proved in turn, exactly as `continuity` proves them (`Join::Read { proved,
+  limit, angle }`, where `angle` is the station whose certified lower bound is largest). The
+  rates past G2 are never read. `Join::{tangent, smooth, crease(least)}` give the flags.
+  `crease` uses the station with the largest lower bound, where SolidCraft reads
+  `measured[1]` (the station with the largest upper bound). Either way the answer is a
+  certified witness, and the two can only differ where a wide bracket at one station hides a
+  certified angle at another: then `join` says crease.
+- One implementation: `continuity`'s proof loop is factored out (`prove`, used by both for their
+  claims), and `stations` reads any number of claims.
+- **Cost**, op only (instructions:u, one pinned core, best of 3, scx-check probe example over
+  every edge, dev profile with debug assertions off; the load-only run subtracted): body8
+  17.18G -> 0.81G, body9 109.80G -> 1.79G, body10 109.92G -> 1.81G. Per edge, `join` costs no
+  more budget units than `continuity` on any of the 321 edges.
+- **Flags** equal the continuity-derived flags on every edge of body8, body9 and body10 (0
+  edges differ, crease included). 44 of body8's edges are refuted at a station.
+- Tests (`scx-bodyq/tests/join.rs`): box edges are creases after nine reads; stadium tangent
+  arcs (analytic and NURBS twin) are tangent and not smooth; a cylinder's seam is smooth and its
+  caps are creases; bad tolerances and a short budget are refused; on every edge of held body8
+  (fixture `tests/data/hell_chamfer_body8.scxr`), the flags equal continuity's, there is no
+  crease difference, and the cost is under a quarter of continuity's.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (removes
+  work). solidcore bugs: none. pin-shape: none.
 ## step-regress-1 slice 1 as built (12-06, area-step-regress-1-1): a STEP edge's gap raised to its pcurve writer's reading (PF2658)
 
 - **Regression.** SolidCraft STEP extracts 25538, 26140 and 26145 built on 12-08 and refused

@@ -165,7 +165,13 @@ pub fn seam_stations(
 ) -> Result<Vec<Station>, BodyqError> {
     let e = Edge::of(body, edge)?;
     let mut out = Vec::with_capacity(count);
-    stations(&e, &drop_claims(), count, budget, stop, |s| out.push(s))?;
+    stations(&e, &drop_claims(), count, budget, stop, |at, drops| {
+        out.push(Station {
+            at,
+            point: e.curve.point(at),
+            drops,
+        });
+    })?;
     Ok(out)
 }
 
@@ -182,15 +188,16 @@ const fn drop_claims() -> [Claim; 5] {
 }
 
 /// Each of `count` stations spread evenly over `e`, ends included (one: its start), with the
-/// drops of `claims` there, in order, to `visit`: whole for a claim not read through a use
-/// ([`Claim::reads_uses`]), zero on a seam. One `budget` unit per drop read.
-fn stations(
+/// drops of `claims` there, in order, to `visit` with the station's parameter: whole for a
+/// claim not read through a use ([`Claim::reads_uses`]), zero on a seam. One `budget` unit per
+/// drop read.
+fn stations<const N: usize>(
     e: &Edge<'_>,
-    claims: &[Claim; 5],
+    claims: &[Claim; N],
     count: usize,
     budget: &mut Budget,
     stop: &Stop,
-    mut visit: impl FnMut(Station),
+    mut visit: impl FnMut(f64, [Ivl; N]),
 ) -> Result<(), BodyqError> {
     for i in 0..count {
         #[allow(clippy::cast_precision_loss)]
@@ -200,7 +207,7 @@ fn stations(
         } else {
             e.lo + (e.hi - e.lo) * w
         };
-        let mut drops = [Ivl::whole(); 5];
+        let mut drops = [Ivl::whole(); N];
         for (slot, claim) in drops.iter_mut().zip(claims.iter().copied()) {
             *slot = match &e.faces {
                 Faces::Same => Ivl::from(0.0),
@@ -217,11 +224,7 @@ fn stations(
                 }
             };
         }
-        visit(Station {
-            at,
-            point: e.curve.point(at),
-            drops,
-        });
+        visit(at, drops);
     }
     Ok(())
 }
@@ -256,54 +259,24 @@ pub(crate) fn along(
             measured: [none; 5],
         });
     }
-    // a claim the faces cannot be judged on is not read: its proof undecided at the edge's
-    // start, its drops whole
+    // a claim the faces cannot be judged on is not read: its drops whole
     let unread = Measured {
         at: e.lo,
         bracket: Ivl::whole(),
     };
-    let mut proved = None;
-    let mut limit = None;
-    for (order, claim) in Order::ALL.into_iter().zip(claims.iter().copied()) {
-        let proof = match &e.faces {
-            Faces::Same => break,
-            Faces::Two(f) => claim.along(e, f, budget, stop)?,
-            Faces::Uses { sides, net } => {
-                if !claim.reads_uses() {
-                    limit = Some(Limit::Undecided {
-                        order,
-                        at: unread.at,
-                        drop: unread.bracket,
-                    });
-                    break;
-                }
-                claim.along_uses(e, sides, *net, budget, stop)?
-            }
-        };
-        match proof {
-            Proof::Holds(_) => proved = Some(order),
-            Proof::Fails(at, drop) => {
-                limit = Some(Limit::Refuted { order, at, drop });
-                break;
-            }
-            Proof::Open(at, drop) => {
-                limit = Some(Limit::Undecided { order, at, drop });
-                break;
-            }
-        }
-    }
+    let (proved, limit) = prove(e, claims, budget, stop)?;
     // the largest drop at each order over the stations, the first where several are as large
     let mut measured = [unread; 5];
     let mut first = true;
-    stations(e, claims, STATIONS, budget, stop, |s| {
-        for ((slot, claim), bracket) in measured.iter_mut().zip(claims).zip(s.drops) {
+    stations(e, claims, STATIONS, budget, stop, |at, drops| {
+        for ((slot, claim), bracket) in measured.iter_mut().zip(claims).zip(drops) {
             if let Faces::Uses { .. } = e.faces
                 && !claim.reads_uses()
             {
                 continue;
             }
             if first || bracket.hi > slot.bracket.hi {
-                *slot = Measured { at: s.at, bracket };
+                *slot = Measured { at, bracket };
             }
         }
         first = false;
@@ -312,5 +285,164 @@ pub(crate) fn along(
         proved,
         limit,
         measured,
+    })
+}
+
+/// The orders of `claims` (G0 first) proved in turn, each all along `e`, and what stopped
+/// the proof at the first that is not: the highest order proved and the limit, `None` when
+/// every claim is proved. A claim the faces cannot be judged on through their uses
+/// ([`Claim::reads_uses`]) is undecided at the edge's start with a whole drop.
+fn prove(
+    e: &Edge<'_>,
+    claims: &[Claim],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Option<Order>, Option<Limit>), BodyqError> {
+    let mut proved = None;
+    for (order, claim) in Order::ALL.into_iter().zip(claims.iter().copied()) {
+        let proof = match &e.faces {
+            Faces::Same => Proof::Holds(Ivl::from(0.0)),
+            Faces::Two(f) => claim.along(e, f, budget, stop)?,
+            Faces::Uses { sides, net } => {
+                if !claim.reads_uses() {
+                    let (at, drop) = (e.lo, Ivl::whole());
+                    return Ok((proved, Some(Limit::Undecided { order, at, drop })));
+                }
+                claim.along_uses(e, sides, *net, budget, stop)?
+            }
+        };
+        match proof {
+            Proof::Holds(_) => proved = Some(order),
+            Proof::Fails(at, drop) => {
+                return Ok((proved, Some(Limit::Refuted { order, at, drop })));
+            }
+            Proof::Open(at, drop) => {
+                return Ok((proved, Some(Limit::Undecided { order, at, drop })));
+            }
+        }
+    }
+    Ok((proved, None))
+}
+
+/// How far apart the faces across an edge may be and still join ([`join`]): G0 to G2 only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JoinTolerances {
+    /// G0: the distance between the faces' feet of a point of the edge.
+    pub gap: Length,
+    /// G1: the angle between the normals, radians, below pi.
+    pub angle: f64,
+    /// G2: the jump in normal-section curvature, per mm.
+    pub curvature: f64,
+}
+
+/// How the faces across an edge join, as [`join`] proves it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Join {
+    /// G1 is refuted at a station: the normals' certified angle there is above the
+    /// tolerance. Nothing else is read: G0 is neither proved nor refuted, so an edge whose
+    /// faces are also apart (a gap) reports `Crease` too.
+    Crease {
+        /// The station's parameter on the edge curve.
+        at: f64,
+        /// The angle's certified bracket there, wholly above the tolerance.
+        angle: Ivl,
+    },
+    /// No station refutes G1: G0, G1 and G2 proved in turn, as [`continuity`] proves them.
+    Read {
+        /// The highest order proved all along the edge, at most G2; `None` when not even G0
+        /// is.
+        proved: Option<Order>,
+        /// What stopped the proof below G2; `None` exactly when G2 is proved.
+        limit: Option<Limit>,
+        /// The station whose certified angle between the normals has the largest lower
+        /// bound: the normals are at least that far apart there.
+        angle: Measured,
+    },
+}
+
+impl Join {
+    /// The faces meet with one tangent plane all along the edge: G1 proved.
+    #[must_use]
+    pub fn tangent(&self) -> bool {
+        matches!(self, Self::Read { proved: Some(o), .. } if *o >= Order::G1)
+    }
+
+    /// The faces meet with one tangent plane and one curvature across: G2 proved.
+    #[must_use]
+    pub fn smooth(&self) -> bool {
+        matches!(self, Self::Read { proved: Some(o), .. } if *o >= Order::G2)
+    }
+
+    /// The faces meet at an angle somewhere, certified: G1 refuted (at a station or by the
+    /// proof), or a station's angle bracket wholly above `least`, however small. Every
+    /// answer `true` has a witness parameter where the normals are certified apart.
+    ///
+    /// The station witness is the station with the largest certified lower bound, not
+    /// [`Continuity::measured`]'s angle, which is the station with the largest upper bound:
+    /// a wide bracket there could hide a certified angle at another station.
+    #[must_use]
+    pub fn crease(&self, least: f64) -> bool {
+        match self {
+            Self::Crease { .. } => true,
+            Self::Read { limit, angle, .. } => {
+                matches!(
+                    limit,
+                    Some(Limit::Refuted {
+                        order: Order::G1,
+                        ..
+                    })
+                ) || angle.bracket.lo > least
+            }
+        }
+    }
+}
+
+/// How the faces across `edge` join, refutation first: the normals' angle is read at the
+/// stations [`continuity`] measures; where one is certified above `tol.angle`, G1 is refuted
+/// and nothing else is read ([`Join::Crease`]). Otherwise G0 to G2 are proved in turn as
+/// [`continuity`] proves them ([`Join::Read`]); the rates past G2 are never read.
+///
+/// One `budget` unit per station read, and the proofs' charges as [`continuity`]'s. Answers
+/// are exact: a refutation has a certified witness, a proof covers the whole edge.
+///
+/// # Errors
+///
+/// As [`continuity`].
+pub fn join(
+    body: &Brep,
+    edge: EdgeId,
+    tol: &JoinTolerances,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Join, BodyqError> {
+    let angle = angle_claim(tol.angle)?;
+    let gap = Ivl::from(tolerance(tol.gap.mm())?);
+    let claims = [
+        Claim::Gap(gap * gap),
+        angle,
+        Claim::Bend(0, tolerance(tol.curvature)?),
+    ];
+    let e = Edge::of(body, edge)?;
+    let mut widest: Option<Measured> = None;
+    stations(&e, &[angle], STATIONS, budget, stop, |at, [bracket]| {
+        if widest.is_none_or(|w| bracket.lo > w.bracket.lo) {
+            widest = Some(Measured { at, bracket });
+        }
+    })?;
+    let widest = widest.unwrap_or(Measured {
+        at: e.lo,
+        bracket: Ivl::whole(),
+    });
+    if widest.bracket.lo > tol.angle {
+        return Ok(Join::Crease {
+            at: widest.at,
+            angle: widest.bracket,
+        });
+    }
+    let (proved, limit) = prove(&e, &claims, budget, stop)?;
+    Ok(Join::Read {
+        proved,
+        limit,
+        angle: widest,
     })
 }
