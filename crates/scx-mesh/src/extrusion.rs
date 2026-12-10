@@ -283,24 +283,28 @@ pub(crate) fn cap_prism(
     };
     let AxisNormal { normal, turn } = normal;
     let tris = mesh.triangles();
-    // a triangle facing each way along the axis
-    // (on a rounded mesh, one whose normal lies along the axis within the turns the rounding
-    // allows: a wall square to the axis reads a little either way)
-    let acc = mesh.accuracy().mm();
-    let facing = |sign: f64| {
+    // The caps are the triangles at the mesh's two extreme heights along the axis, every
+    // corner within the zone the caps are read in (widened by the rounding, as `along` reads
+    // them) of the highest or the lowest vertex, whichever way they face (the pin's `prism`).
+    // PF2695: the first triangle merely facing each way could be a wall's, below the top:
+    // a bore's wall faces up all along its lower half, and the levels read from it were
+    // upside down (`Flat`), so the pin's own bored blocks found too few axes to cross.
+    charge(budget, mesh.positions().len() + tris.len())?;
+    let zone = zone + rounding(mesh, turn);
+    let height = |p: Point3| (p - Point3::ORIGIN).dot(normal);
+    let (lo, hi) = mesh
+        .positions()
+        .iter()
+        .map(|&p| height(p))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| {
+            (lo.min(h), hi.max(h))
+        });
+    let at = |level: f64| {
         tris.iter().position(|t| {
-            corners(mesh, t).is_some_and(|[a, b, c]| {
-                let cross = (b - a).cross(c - a);
-                cross.dot(normal) * sign > 0.0
-                    && (acc == 0.0
-                        || cross.length_and_unit().is_some_and(|(twice, n)| {
-                            n.as_vec().cross(normal).length()
-                                <= spread([a, b, c], twice, acc) + turn
-                        }))
-            })
+            corners(mesh, t).is_some_and(|c| c.iter().all(|&p| (height(p) - level).abs() <= zone))
         })
     };
-    let (Some(up), Some(down)) = (facing(1.0), facing(-1.0)) else {
+    let (Some(up), Some(down)) = (at(hi), at(lo)) else {
         return Ok(Recognised::NotRecognised {
             why: NotExtrusion::NoCaps,
         });

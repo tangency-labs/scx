@@ -615,6 +615,7 @@ mod region;
 mod rim_corner;
 mod rim_curves;
 mod rim_graze;
+mod rim_leave;
 mod rim_point;
 mod rim_saddle;
 mod rim_seed;

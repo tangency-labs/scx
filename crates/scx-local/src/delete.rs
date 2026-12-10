@@ -4739,7 +4739,8 @@ fn collapse(
             [s] => (s, None),
             [a, b] => match ridge(work, r.junction, [r.face, next], [a, b])? {
                 Some((face, rider)) => (if rider == b { a } else { b }, Some((face, rider))),
-                None if k == 3 => {
+                // Of four runs, one kept junction only (`kept_side`).
+                None if k == 3 || (k == 4 && kept == 0) => {
                     kept += 1;
                     kept_at = i;
                     continue;
@@ -4780,13 +4781,15 @@ fn collapse(
     {
         return Err(junction_at(&carried, c.vertex));
     }
-    if kept == k {
+    if kept == k && k == 3 {
         return corner(work, faces, &runs, given.0, plan);
     }
     // One kept junction of three, its two runs' faces already meeting there, and nothing
     // else on the gap but two spokes: the kept corner ([`kept_corner`]).
     let one_kept = k == 3 && kept == 1 && riders.is_empty() && carried.is_empty();
-    if kept > 0 && !one_kept {
+    // One kept junction of four likewise, the kept corner with a side edge (`kept_side`).
+    let one_kept_of_four = k == 4 && kept == 1 && riders.is_empty() && carried.is_empty() && !wraps;
+    if kept > 0 && !one_kept && !one_kept_of_four {
         let j = runs
             .iter()
             .find(|r| off_gap(r.junction).is_ok_and(|o| o.len() == 2))
@@ -4828,6 +4831,21 @@ fn collapse(
         let junctions = (&spokes[..], &spoke_at[..]);
         if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &prior)? {
             found.push(cand);
+        }
+    } else if one_kept_of_four {
+        let junctions = (&spokes[..], &spoke_at[..]);
+        for mirror in [false, true] {
+            let at = (kept_at, mirror);
+            if let Some(cand) = kept_side(work, &runs, at, junctions, &corners, &prior)? {
+                found.push(cand);
+            }
+        }
+        // Where it does not close so, main's refusal stands.
+        if found.is_empty() {
+            return Err(DeleteUnsupported::Junction {
+                vertex: nth(&runs, kept_at)?.junction,
+            }
+            .into());
         }
     } else if k == 3 {
         if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
@@ -4935,8 +4953,8 @@ fn collapse(
         }
         plan.spokes.insert(e, (curve, ivl));
     }
-    collapse_reach(work, faces, &runs, &grown, cand.edge.as_ref(), given.0)?;
-    if one_kept {
+    collapse_reach(work, faces, &runs, &grown, &cand.edges, given.0)?;
+    if one_kept || one_kept_of_four {
         // The faces at the kept junction, met only there.
         let v = nth(&runs, kept_at)?.junction;
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
@@ -4958,7 +4976,7 @@ fn collapse(
             ed.out.insert(b.pos);
         }
     }
-    if let Some(new) = &cand.edge {
+    for new in &cand.edges {
         patch = patch.union(new.write(work.held, &runs, plan)?);
     }
     Ok(patch)
@@ -4975,7 +4993,7 @@ fn collapse_reach(
     faces: &[FaceId],
     runs: &[Run],
     grown: &[(EdgeId, Curve, f64, f64)],
-    edge: Option<&NewEdge>,
+    edges: &[NewEdge],
     reach: &BTreeMap<FaceId, Length>,
 ) -> Result<(), LocalError> {
     if !runs.iter().any(|r| reach.contains_key(&r.face)) {
@@ -4989,9 +5007,7 @@ fn collapse_reach(
                 pieces.push((curve.clone(), *lo, *hi));
             }
         }
-        if let Some(ne) = edge
-            && ne.runs.contains(&i)
-        {
+        for ne in edges.iter().filter(|ne| ne.runs.contains(&i)) {
             for cut in &ne.cuts {
                 pieces.push((ne.curve.clone(), cut.ivl.min(), cut.ivl.max()));
             }
@@ -6551,8 +6567,9 @@ struct Candidate {
     /// Each survivor's point.
     places: BTreeMap<VertexId, Point3>,
     spokes: BTreeMap<EdgeId, (Curve, Extent1d)>,
-    /// The new edge, in pieces where seams were carried onto it.
-    edge: Option<NewEdge>,
+    /// The new edges, each in pieces where seams were carried onto it, in the order each run
+    /// takes them.
+    edges: Vec<NewEdge>,
 }
 
 /// Three runs closing at one point: spoke 0 meets the third face.
@@ -6590,7 +6607,7 @@ fn meet_point(
         survivor: runs.iter().map(|r| (r.junction, keep)).collect(),
         places: BTreeMap::from([(keep, p)]),
         spokes,
-        edge: None,
+        edges: Vec::new(),
     }))
 }
 
@@ -6685,7 +6702,7 @@ fn kept_corner(
         survivor: others.iter().map(|&x| (x, keep)).collect(),
         places: BTreeMap::from([(keep, t)]),
         spokes,
-        edge: Some(NewEdge {
+        edges: vec![NewEdge {
             curve,
             cuts: vec![Cut {
                 ivl,
@@ -6693,7 +6710,178 @@ fn kept_corner(
                 at: [0, last],
             }],
             runs: [(q + 1) % 3, q],
-        }),
+        }],
+    }))
+}
+
+/// Four runs with one junction kept (#26102: the gusset's base root round deleted beside the
+/// wall root round it is mitred with, the round's end at the wall's foot, where the base's top,
+/// the wall and the wall round meet): the kept junction, run `q`'s, has two edges off the gap
+/// onto a face met only there. Two runs opposite each other meet in the side edge: runs `q`
+/// and `q + 2` (`mirror` false) or `q + 1` and `q + 3` (`mirror` true). At its end `T` near
+/// the kept junction the side run's spoke meets the side edge, which the kept junction reaches
+/// by a new edge on the closed-form section of its own two runs' surfaces (the kept corner,
+/// [`kept_corner`]); at its far end `T'` the other two spokes meet, both junctions merged
+/// there, and the run between them closes to `T'` (the four-run collapse, [`meet_edge`]).
+/// `None` where no such `T`, `T'` or arcs are
+/// found. `spokes` are the three spokes with the run of each one's junction.
+fn kept_side(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    (q, mirror): (usize, bool),
+    (spokes, spoke_at): (&[(EdgeId, Curve)], &[usize]),
+    corners: &[Point3; 8],
+    prior: &BTreeMap<VertexId, Point3>,
+) -> Result<Option<Candidate>, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    let at = |i: usize| (q + i) % 4;
+    let spoke = |j: usize| -> Option<&(EdgeId, Curve)> {
+        spoke_at
+            .iter()
+            .position(|&x| x == j)
+            .and_then(|i| spokes.get(i))
+    };
+    // The side edge's runs (`main`), the junction whose spoke ends it at `T`, the two whose
+    // spokes end it at `T'`, and the runs meeting at each.
+    let (main, near_j, far_j) = if mirror {
+        ([at(1), at(3)], at(3), [at(2), at(1)])
+    } else {
+        ([at(0), at(2)], at(1), [at(2), at(3)])
+    };
+    let (Some(sn), Some(sf), Some(sg)) = (spoke(near_j), spoke(far_j[0]), spoke(far_j[1])) else {
+        return Ok(None);
+    };
+    let junction = |j: usize| -> Result<(VertexId, Point3), LocalError> {
+        let v = nth(runs, j)?.junction;
+        Ok((v, body.vertex(v).ok_or_else(|| absent(v.into()))?.point()))
+    };
+    let on_all = |work: &mut Work<'_, '_>, p: Point3, of: &[usize]| -> Result<bool, LocalError> {
+        for &r in of {
+            let s = work.surface_of(nth(runs, r)?.face)?.clone();
+            if work.foot(&s, p)?.1 > tol {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let s_main = work.surface_of(nth(runs, main[0])?.face)?.clone();
+    let (vn, pn) = junction(near_j)?;
+    let Some(t) = work.hit(&sn.1, &s_main, pn, corners)? else {
+        return Ok(None);
+    };
+    let (vf, pf) = junction(far_j[0])?;
+    let Some(t2) = work.hit(&sf.1, &s_main, pf, corners)? else {
+        return Ok(None);
+    };
+    let (vg, _) = junction(far_j[1])?;
+    // `T` is on every run's face but the one across from it, `T'` likewise.
+    let (skip_near, skip_far) = if mirror {
+        (at(2), at(0))
+    } else {
+        (at(3), at(1))
+    };
+    let others = [at(0), at(1), at(2), at(3)];
+    let near_runs: Vec<usize> = others.into_iter().filter(|&r| r != skip_near).collect();
+    let far_runs: Vec<usize> = others.into_iter().filter(|&r| r != skip_far).collect();
+    if work.foot_on(&sg.1, t2)?.foot().distance > tol
+        || !on_all(work, t, &near_runs)?
+        || !on_all(work, t2, &far_runs)?
+    {
+        return Ok(None);
+    }
+    let (v, j) = junction(q)?;
+    if j.distance(t) <= tol || t.distance(t2) <= tol {
+        return Ok(None);
+    }
+    // The side edge: the arc of the main runs' section from `T'` to `T` (`mirror`: `T` to
+    // `T'`) on the deleted strip's side, as the four-run collapse takes it.
+    let (ra, rb) = (nth(runs, main[0])?, nth(runs, main[1])?);
+    let NewCurve::Pieces(pieces, _) =
+        work.section(gap_edge(body, ra)?, ra.face, rb.face, corners)?
+    else {
+        return Ok(None);
+    };
+    let Some(pc) = piece_through(work, &pieces, &[(t, tol), (t2, tol)]) else {
+        return Ok(None);
+    };
+    if pc.contact == Contact::Tangent {
+        return Ok(None);
+    }
+    let near = [
+        edge_middle(body, gap_edge(body, ra)?)?,
+        edge_middle(body, gap_edge(body, rb)?)?,
+    ];
+    let (from, to) = if mirror { (t, t2) } else { (t2, t) };
+    let Some((side_curve, side_ivl)) = arc_near(work, &pc.curve.clone(), from, to, &near)? else {
+        return Ok(None);
+    };
+    // The kept junction's edge: the arc of its own two runs' section from `T` to it.
+    let (rq, rq1) = (nth(runs, at(0))?, nth(runs, at(1))?);
+    let NewCurve::Pieces(pieces, _) =
+        work.section(gap_edge(body, rq)?, rq.face, rq1.face, corners)?
+    else {
+        return Ok(None);
+    };
+    let mid = Point3::new(0.5 * (j.x + t.x), 0.5 * (j.y + t.y), 0.5 * (j.z + t.z));
+    let mut found = None;
+    for pc in pieces {
+        if pc.contact == Contact::Tangent
+            || pc.curve.invert(j, None)?.foot().distance > tol
+            || pc.curve.invert(t, None)?.foot().distance > tol
+        {
+            continue;
+        }
+        if let Some(a) = arc(work, &pc.curve, t, j, mid)? {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(a);
+        }
+    }
+    let Some((kept_curve, kept_ivl)) = found else {
+        return Ok(None);
+    };
+    let keep_far = vf.min(vg);
+    let moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(vn, t), (vf, t2), (vg, t2)]);
+    let all = [sn.clone(), sf.clone(), sg.clone()];
+    let Some(spokes) = extend(work, &all, &moved, prior)? else {
+        return Ok(None);
+    };
+    // Run `q` ends at the kept junction and run `q + 1` starts there; each takes its edges in
+    // its own order (the side edge before the kept one on run `q`, after it on run `q + 1`).
+    let kept_edge = NewEdge {
+        curve: kept_curve,
+        cuts: vec![Cut {
+            ivl: kept_ivl,
+            ends: [vn, v],
+            at: [0, 0],
+        }],
+        runs: [at(0), at(1)],
+    };
+    let side_edge = NewEdge {
+        curve: side_curve,
+        cuts: vec![Cut {
+            ivl: side_ivl,
+            ends: if mirror {
+                [vn, keep_far]
+            } else {
+                [keep_far, vn]
+            },
+            at: [0, 0],
+        }],
+        runs: main,
+    };
+    let edges = if mirror {
+        vec![kept_edge, side_edge]
+    } else {
+        vec![side_edge, kept_edge]
+    };
+    Ok(Some(Candidate {
+        survivor: BTreeMap::from([(vn, vn), (vf, keep_far), (vg, keep_far)]),
+        places: BTreeMap::from([(vn, t), (keep_far, t2)]),
+        spokes,
+        edges,
     }))
 }
 
@@ -7020,11 +7208,11 @@ fn meet_edge(
         survivor,
         places,
         spokes,
-        edge: Some(NewEdge {
+        edges: vec![NewEdge {
             curve,
             cuts,
             runs: [t, at(t + 2)],
-        }),
+        }],
     }))
 }
 

@@ -484,22 +484,26 @@ fn analytic(
             .kinds()
             .iter()
             .all(|k| matches!(k, RoundKind::Cylinder | RoundKind::Torus));
-        let alone = chain.faces() == [f];
+        // Under a turn a round of the chain that is asked is a drafted face, never carried:
+        // the chain that follows is the rest of it (the pin's `collect` reads each blend beside
+        // a moved face alone and skips the moved ones; #26102, the gusset's base root round
+        // beside its drafted wall root round, row `PF2680`).
+        let members: Vec<FaceId> = chain
+            .faces()
+            .iter()
+            .copied()
+            .filter(|g| moves == Moves::Offset || !asked.contains_key(g))
+            .collect();
+        let alone = members == [f];
         // A chain asked whole (a shell's rounds beside the face that stays) is offset round by
         // round, each as itself or dropped, as the pin's extended offset offsets every asked
         // face: its rounds are not carried together.
-        let whole = chain.faces().iter().all(|g| asked.contains_key(g));
-        if !rounds
-            || (!whole
-                && chain
-                    .faces()
-                    .iter()
-                    .any(|g| *g != f && asked.contains_key(g)))
-        {
+        let whole = members.iter().all(|g| asked.contains_key(g));
+        if !rounds || (!whole && members.iter().any(|g| *g != f && asked.contains_key(g))) {
             return Err(unsupported(f, BlendWhy::Chain));
         }
         if !alone && !whole {
-            across.retain(|g| !chain.faces().contains(g));
+            across.retain(|g| !members.contains(g));
             let stays = across.iter().find(|g| !asked.contains_key(g));
             // Each of the chain's rounds lies on an asked face; under a turn also on the one
             // that stays, which the others lean against. The rounds end on two faces, or on none
@@ -509,30 +513,39 @@ fn analytic(
             let mut sides: BTreeSet<FaceId> = BTreeSet::new();
             let mut ends: BTreeSet<FaceId> = BTreeSet::new();
             let mut ring = true;
-            for g in chain.faces().iter().filter_map(|g| body.face(*g)) {
+            for g in members.iter().filter_map(|g| body.face(*g)) {
                 let mut near: BTreeSet<FaceId> = BTreeSet::new();
+                // the faces along its own sides, across its rulings
+                let mut own: BTreeSet<FaceId> = BTreeSet::new();
                 for u in g.uses() {
-                    let on = if rules(g.surface(), u.edge().shape()) {
-                        &mut sides
-                    } else {
-                        &mut ends
-                    };
+                    let ruling = rules(g.surface(), u.edge().shape());
+                    let on = if ruling { &mut sides } else { &mut ends };
                     for n in u.edge().fins().filter(|n| n.face != g.id()) {
                         near.insert(n.face);
                         on.insert(n.face);
+                        if ruling {
+                            own.insert(n.face);
+                        }
                     }
                 }
                 // Under an offset the rounds that follow an asked face take the rest of the
                 // chain off with them, and the chain is made again on the moved body, as the
                 // pin's mitred group comes off whole (row `PF1381`). Under a turn each leans on
-                // the flat that stays, and the whole chain comes off and is made again on the
-                // turned body, as the body turned first and rounded after (row `PF736`).
-                if moves == Moves::Turned && !stays.is_some_and(|s| near.contains(s)) {
+                // the flat that stays, or lies between turned faces only (made again on their
+                // new edge, as the pin's `collect` takes a round beside moved faces; #26102's
+                // wall root round, row `PF2680`), and the whole chain comes off and is made
+                // again on the turned body, as the body turned first and rounded after (row
+                // `PF736`).
+                let between_turned = !own.is_empty() && own.iter().all(|n| asked.contains_key(n));
+                if moves == Moves::Turned
+                    && !stays.is_some_and(|s| near.contains(s))
+                    && !between_turned
+                {
                     return Err(unsupported(f, BlendWhy::Chain));
                 }
-                ring &= near.iter().filter(|n| chain.faces().contains(n)).count() > 1;
+                ring &= near.iter().filter(|n| members.contains(n)).count() > 1;
             }
-            ends.retain(|n| !sides.contains(n) && !chain.faces().contains(n));
+            ends.retain(|n| !sides.contains(n) && !members.contains(n));
             let cut = |n: &FaceId| {
                 body.face(*n).is_some_and(|g| {
                     g.uses().any(|u| {
@@ -546,7 +559,7 @@ fn analytic(
             {
                 return Err(unsupported(f, BlendWhy::Chain));
             }
-            linked.extend(chain.faces());
+            linked.extend(members.iter().copied());
         }
     }
     let mut it = across.iter().copied();
