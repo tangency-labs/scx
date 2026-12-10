@@ -116,6 +116,52 @@ fn piece(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<([usize; 2], [[f64; 2]; 2]
     Some(([su, sv], [cu, cv]))
 }
 
+/// The pieces of `n` whose cells meet the box `uv`, when the box crosses a knot line
+/// strictly inside it across which `n` is not twice differentiable (its multiplicity above
+/// the degree less two: [`March::residual`]'s second-order form needs the second partials
+/// bounded and the first continuous along the span); `None` when it crosses none. Every
+/// piece meeting the box is listed, in `u` then `v` order, so each point of the box lies in
+/// the closed cell of one of them.
+fn rough_pieces(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<Vec<[usize; 2]>> {
+    let mut rough = false;
+    let [us, vs] = [(ParamAxis::U, uv[0]), (ParamAxis::V, uv[1])].map(|(axis, t)| {
+        let kv = n.knot_vector(axis);
+        let d = kv.domain();
+        let (lo, hi) = (t.lo.max(d.min()), t.hi.min(d.max()));
+        let first = kv.span(lo, Approach::Above).ok()?;
+        let knots = kv.knots();
+        let mut spans = vec![first];
+        // The breakpoints strictly inside the range, from the span `lo` lies in: each run of
+        // equal knots is one line, its length the multiplicity.
+        let mut i = first + 1;
+        while let Some(&at) = knots.get(i) {
+            if at >= hi {
+                break;
+            }
+            let run = knots
+                .get(i..)
+                .map_or(0, |r| r.iter().take_while(|&&k| k == at).count());
+            if at > lo {
+                rough |= run + 2 > kv.degree();
+                spans.push(kv.span(at, Approach::Above).ok()?);
+            }
+            i += run.max(1);
+        }
+        Some(spans)
+    });
+    let (Some(us), Some(vs)) = (us, vs) else {
+        return None;
+    };
+    if !rough {
+        return None;
+    }
+    Some(
+        us.iter()
+            .flat_map(|&su| vs.iter().map(move |&sv| [su, sv]))
+            .collect(),
+    )
+}
+
 /// The bound of a branch's proved spans `spans` (between vertices `vs`) away from the nodes it
 /// meets (row PF2451, [`Away`]): the greatest bound of the spans with no node end, plus
 /// `round`, and about each node a span ends at a ball that holds that span (its Hermite's
@@ -1425,9 +1471,10 @@ impl March<'_, '_> {
         n: &NurbsSurface<3>,
         v: &Vert,
         other: &Vert,
+        on: Option<[usize; 2]>,
     ) -> Option<(f64, f64)> {
         let uv = *v.uv.get(k)?;
-        let piece = self.end_piece(k, n, v, other);
+        let piece = on.or_else(|| self.end_piece(k, n, v, other));
         let vel = *v.vel.get(k)?;
         let key = [
             k as u64,
@@ -1505,6 +1552,15 @@ impl March<'_, '_> {
     /// docs): the Hermite interpolant of its ends' values and derivatives plus the
     /// interpolation error, of order four where the surface is three times differentiable
     /// over the span's box, else of order two.
+    ///
+    /// Where the span's box crosses a knot line of the surface that is not twice
+    /// differentiable (row PF2601: a branch running along the line, its pcurve on both sides
+    /// of it within rounding), no enclosure over the box serves the interpolation error.
+    /// The surface there is, at each point, one of the pieces meeting in the box: each
+    /// piece's polynomial, continued over the whole box, is smooth, so the residual of the
+    /// span against each piece is bounded as above, its ends read on that piece, and the
+    /// largest of these bounds holds against the surface. The route is chosen from the knot
+    /// lines the box crosses, before any bound is tried.
     fn residual(
         &mut self,
         k: usize,
@@ -1515,8 +1571,32 @@ impl March<'_, '_> {
         delta: f64,
     ) -> Option<f64> {
         let n = self.side(k).n.clone()?;
-        let (e0, d0) = self.end_terms(k, &n, a, b)?;
-        let (e1, d1) = self.end_terms(k, &n, b, a)?;
+        let bx = box2(pc);
+        match rough_pieces(&n, bx) {
+            None => self.residual_on(k, &n, None, a, b, pc, c, delta),
+            // Never empty: each axis lists the piece its range starts in.
+            Some(pieces) => pieces.into_iter().try_fold(0.0_f64, |m, piece| {
+                Some(m.max(self.residual_on(k, &n, Some(piece), a, b, pc, c, delta)?))
+            }),
+        }
+    }
+
+    /// [`Self::residual`] against the surface `n` (side `k`), or against its piece `piece`
+    /// continued over the span's box.
+    #[expect(clippy::too_many_arguments, reason = "the span's terms, one surface")]
+    fn residual_on(
+        &mut self,
+        k: usize,
+        n: &NurbsSurface<3>,
+        piece: Option<[usize; 2]>,
+        a: &Vert,
+        b: &Vert,
+        pc: &[Point2; 4],
+        c: &Hermite,
+        delta: f64,
+    ) -> Option<f64> {
+        let (e0, d0) = self.end_terms(k, n, a, b, piece)?;
+        let (e1, d1) = self.end_terms(k, n, b, a, piece)?;
         let ends = up(e0.max(e1) + up(4.0 / 27.0 * delta * (d0 + d1)));
         let bx = box2(pc);
         let dl = iv(delta);
@@ -1529,7 +1609,11 @@ impl March<'_, '_> {
         let d3v = three * (iv(6.0) / (dl * dl * dl));
         let (pa, pb) = (d1v.x, d1v.y);
         let (pcx, pcy) = (d2v.x, d2v.y);
-        if let Some(j) = jets::<4>(&n, bx, 3) {
+        let four = match piece {
+            Some(pc) => n.partials_over_piece::<4>(pc, bx, About::Middle).ok(),
+            None => jets::<4>(n, bx, 3),
+        };
+        if let Some(j) = four {
             let s = |i, m| part(&j, i, m);
             let (g, h) = (d3v.x, d3v.y);
             let sq = |x: Ivl| x * x;
@@ -1552,7 +1636,10 @@ impl March<'_, '_> {
             let d2 = delta * delta;
             return Some(up(ends + up(d2 * d2 / 384.0 * m4)));
         }
-        let j = jets::<2>(&n, bx, 2)?;
+        let j = match piece {
+            Some(pc) => n.partials_over_piece::<2>(pc, bx, About::Middle).ok()?,
+            None => jets::<2>(n, bx, 2)?,
+        };
         let s = |i, m| part(&j, i, m);
         let sq = |x: Ivl| x * x;
         let cb = c.b.map(|q| iv3(q - Point3::new(0.0, 0.0, 0.0)));
@@ -1854,6 +1941,32 @@ mod tests {
         }
         let line = [r(0.2, 0.3), Ivl::from(0.15)];
         assert!(Firsts::new(&n, line, false).near.is_none());
+    }
+
+    /// PF2601: a box crossing a knot line the surface is not twice differentiable across
+    /// lists every piece meeting it, each continued over the box for the residual; one
+    /// crossing only smoother lines, or none, is left to the enclosure over the box.
+    #[test]
+    fn rough_pieces_list_every_piece_a_box_across_a_rough_line_meets() {
+        let r = Ivl::new;
+        // The roof's ridge, u = 0.5, a degree-1 line: rough. Its pieces are spans 1 and 2 in
+        // u, span 1 in v.
+        let roof = roof();
+        assert_eq!(
+            rough_pieces(&roof, [r(0.5 - 1e-10, 0.5 + 1e-10), r(0.2, 0.3)]),
+            Some(vec![[1, 1], [2, 1]])
+        );
+        // A box ending on the ridge crosses no line.
+        assert_eq!(rough_pieces(&roof, [r(0.4, 0.5), r(0.2, 0.3)]), None);
+        // The bicubic patch's u = 0.5 is twice differentiable (degree 3, multiplicity 1):
+        // left to the enclosure. Its v = 0.4 (degree 2) is not: a box across both lists
+        // the four pieces.
+        let n = surface();
+        assert_eq!(rough_pieces(&n, [r(0.45, 0.55), r(0.1, 0.2)]), None);
+        assert_eq!(
+            rough_pieces(&n, [r(0.45, 0.55), r(0.35, 0.45)]),
+            Some(vec![[3, 2], [3, 3], [4, 2], [4, 3]])
+        );
     }
 
     /// A roof: two planes meeting in a ridge along y at x = 0, z = 1, as one bilinear NURBS
