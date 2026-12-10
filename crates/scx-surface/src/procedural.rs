@@ -98,6 +98,7 @@ mod draft;
 pub(crate) mod dual;
 mod fold;
 mod in_volume;
+mod meridian;
 mod offset;
 mod path;
 mod revolved;
@@ -109,6 +110,8 @@ use base::{Depth, Top};
 pub use blend::BlendSurface;
 pub use draft::{DraftWall, MAX_DRAFT_PIECES};
 pub use in_volume::InVolume;
+use meridian::Meridian;
+pub use meridian::SectionFault;
 pub use offset::{
     FaceRegion, Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, Offset, OffsetProof, OffsetWritten,
     Place, WholeBox,
@@ -259,6 +262,9 @@ pub enum ProceduralError {
     /// ([`scx_curve::OffsetError::Hermite`]), or the aim is under the rows' rounding. Its
     /// kind. Nothing falls back to another fit.
     DraftRow(scx_curve::CurveError),
+    /// A screw wall's meridian section is refused ([`SectionFault`]): `Exhausted` where its
+    /// fit stopped past its aim, else `Refused`.
+    Section(SectionFault),
 }
 
 impl ProceduralError {
@@ -287,6 +293,7 @@ impl ProceduralError {
             Self::Fit(e) => e.kind(),
             Self::BlendNet(e) => e.kind(),
             Self::DraftRow(e) => e.kind(),
+            Self::Section(f) => f.kind(),
         }
     }
 
@@ -316,6 +323,7 @@ impl ProceduralError {
             Self::EndScale { .. } => "procedural_end_scale",
             Self::BlendNet(_) => "procedural_blend_net",
             Self::DraftRow(_) => "procedural_draft_row",
+            Self::Section(f) => f.name(),
         }
     }
 }
@@ -387,6 +395,7 @@ impl fmt::Display for ProceduralError {
             }
             Self::BlendNet(_) => f.write_str("the blend's net could not be built"),
             Self::DraftRow(_) => f.write_str("a drafted wall's offset row has no proved fit"),
+            Self::Section(cause) => write!(f, "{cause}"),
         }
     }
 }
@@ -472,6 +481,8 @@ impl Closed {
 enum Shape {
     Closed(Closed),
     Nurbs(Arc<NurbsCurve<3>>),
+    /// A screw wall's meridian section: its fit is the net's generator.
+    Meridian(Arc<Meridian>),
 }
 
 /// A generator over its range: for a conic, any part of one turn of the quarter-arc
@@ -651,15 +662,16 @@ impl Profile {
         matches!(self.shape, Shape::Closed(Closed::Conic { .. })).then_some(TURN)
     }
 
-    fn point<T: Ranged>(&self, t: T, near: f64) -> Point3<T> {
+    fn point<T: Trig>(&self, t: T, near: f64) -> Point3<T> {
         self.point_on(t, near, Approach::Above)
     }
 
     /// [`Profile::point`] with a NURBS generator's span at a knot picked by `side`.
-    fn point_on<T: Ranged>(&self, t: T, near: f64, side: Approach) -> Point3<T> {
+    fn point_on<T: Trig>(&self, t: T, near: f64, side: Approach) -> Point3<T> {
         match &self.shape {
             Shape::Closed(c) => c.point(t, near),
             Shape::Nurbs(n) => Point3::from_array(n.point_over(t, side)),
+            Shape::Meridian(m) => m.point(t, side),
         }
     }
 
@@ -676,6 +688,7 @@ impl Profile {
                     d: [Vec3::splat(f64::NAN); D],
                 },
             },
+            Shape::Meridian(m) => m.jet::<D>(t, side),
         }
     }
 
@@ -705,19 +718,8 @@ impl Profile {
                     w: ctrl.iter().map(|&(_, _, w)| w).collect(),
                 }
             }
-            Shape::Nurbs(n) => Controls {
-                degree: n.degree(),
-                knots: n.knots().to_vec(),
-                pts: n
-                    .points()
-                    .iter()
-                    .map(|p| Point3::from_array(*p).map(T::lift))
-                    .collect(),
-                w: n.weights().map_or_else(
-                    || vec![T::lift(1.0); n.points().len()],
-                    |w| w.iter().map(|&w| T::lift(w)).collect(),
-                ),
-            },
+            Shape::Nurbs(n) => nurbs_controls(n),
+            Shape::Meridian(m) => nurbs_controls(m.fit()),
         }
     }
 
@@ -726,12 +728,14 @@ impl Profile {
         let shape = match &self.shape {
             Shape::Closed(c) => Shape::Closed(c.reversed()),
             Shape::Nurbs(n) => Shape::Nurbs(Arc::new(n.reversed())),
+            Shape::Meridian(m) => Shape::Meridian(Arc::new(m.reversed())),
         };
         let range = Extent1d::new(-self.range.max(), -self.range.min()).unwrap_or(self.range);
         Self { shape, range }
     }
 
-    /// The image under `m`: the control data mapped, the parameter kept.
+    /// The image under `m`: the control data mapped, the parameter kept. A meridian section
+    /// is mapped with its screw ([`Profile::screw_transformed`]).
     fn transformed(&self, m: &Affine) -> Result<Self, SurfaceError> {
         let shape = match &self.shape {
             Shape::Closed(c) => Shape::Closed(c.transformed(m)),
@@ -746,11 +750,50 @@ impl Profile {
                     .map_err(|_| SurfaceError::MapNotFinite)?;
                 Shape::Nurbs(Arc::new(c))
             }
+            Shape::Meridian(_) => return Err(SurfaceError::NotSimilar),
         };
         Ok(Self {
             shape,
             range: self.range,
         })
+    }
+
+    /// The image under the similarity `m` of scale `scale` of a screw sweep's generator,
+    /// `screw` the image's screw: a meridian section mapped and certified again, any other
+    /// as [`Profile::transformed`].
+    fn screw_transformed(
+        &self,
+        m: &Affine,
+        scale: f64,
+        screw: &Screw,
+    ) -> Result<Self, SurfaceError> {
+        let Shape::Meridian(s) = &self.shape else {
+            return self.transformed(m);
+        };
+        let moved = s
+            .transformed(|p| m.apply(p), |v| m.apply_vec(v), scale, screw)
+            .map_err(SurfaceError::Procedural)?;
+        Ok(Self {
+            shape: Shape::Meridian(Arc::new(moved)),
+            range: self.range,
+        })
+    }
+}
+
+/// A NURBS curve's control data in `T`.
+fn nurbs_controls<T: Ring>(n: &NurbsCurve<3>) -> Controls<T> {
+    Controls {
+        degree: n.degree(),
+        knots: n.knots().to_vec(),
+        pts: n
+            .points()
+            .iter()
+            .map(|p| Point3::from_array(*p).map(T::lift))
+            .collect(),
+        w: n.weights().map_or_else(
+            || vec![T::lift(1.0); n.points().len()],
+            |w| w.iter().map(|&w| T::lift(w)).collect(),
+        ),
     }
 }
 
@@ -783,6 +826,19 @@ pub enum Generator {
     },
     /// A NURBS curve over its domain.
     Nurbs(Arc<NurbsCurve<3>>),
+    /// A screw wall's meridian section (a sweep's only): the profile `source` carried back by
+    /// the screw into the half-plane along `radial`, with the fitted generator `fit` (the net's)
+    /// and the `aim` it was fitted for, whose distance is certified again when it is read.
+    Meridian {
+        /// The profile curve, over the stretch the sweep's range names.
+        source: Arc<NurbsCurve<3>>,
+        /// The unit radial direction of the section's half-plane, square to the axis.
+        radial: UnitVec3,
+        /// The fitted generator: a polynomial cubic over the stretch.
+        fit: Arc<NurbsCurve<3>>,
+        /// The distance the fit was asked to meet.
+        aim: f64,
+    },
 }
 
 impl Generator {
@@ -879,6 +935,10 @@ impl Profile {
                 }
                 Shape::Nurbs(Arc::clone(n))
             }
+            // A section needs its screw: [`Sweep::from_generator`] builds it.
+            Generator::Meridian { .. } => {
+                return Err(ProceduralError::Generator { kind: "meridian" });
+            }
         };
         Ok(Self { shape, range })
     }
@@ -895,6 +955,12 @@ impl Profile {
                 b: *b,
             },
             Shape::Nurbs(n) => Generator::Nurbs(Arc::clone(n)),
+            Shape::Meridian(m) => Generator::Meridian {
+                source: Arc::clone(m.source()),
+                radial: m.radial(),
+                fit: Arc::clone(m.fit()),
+                aim: m.aim(),
+            },
         }
     }
 }
@@ -1181,7 +1247,7 @@ impl Extrusion {
                 let n = a.cross(b);
                 n.dot(along).abs() <= FLAT * n.length() * len
             }
-            Shape::Nurbs(_) => false,
+            Shape::Nurbs(_) | Shape::Meridian(_) => false,
         };
         if flat {
             return Err(ProceduralError::Flat);
@@ -1308,7 +1374,70 @@ impl Sweep {
         range: Extent1d,
         motion: impl Into<Motion>,
     ) -> Result<Self, ProceduralError> {
-        Self::checked(Profile::of_generator(generator, range)?, motion.into())
+        let motion = motion.into();
+        if let Generator::Meridian {
+            source,
+            radial,
+            fit,
+            aim,
+        } = generator
+        {
+            let Motion::Screw(screw) = &motion else {
+                return Err(ProceduralError::Generator { kind: "meridian" });
+            };
+            let m = Meridian::restored(
+                Arc::clone(source),
+                range,
+                screw,
+                *radial,
+                Arc::clone(fit),
+                *aim,
+            )?;
+            return Self::meridian_of(m, range, motion);
+        }
+        Self::checked(Profile::of_generator(generator, range)?, motion)
+    }
+
+    /// The screw sweep of the meridian section of `source` over `stretch` (its own
+    /// parameter, the sweep's `v`) about the unit `radial` direction, square to the screw's
+    /// axis: the wall the screw makes of the profile, in the chart where the profile is
+    /// carried back into the half-plane along `radial` (a regular chart where the motion runs
+    /// along the profile, which the profile's own chart is not). The section's fit is held
+    /// within `aim` of it; the net's bound adds it to the screw's.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Section`] for a section refused ([`SectionFault`]); those of
+    /// [`Sweep::new`].
+    pub fn meridian(
+        source: Arc<NurbsCurve<3>>,
+        stretch: Extent1d,
+        radial: UnitVec3,
+        aim: f64,
+        screw: Screw,
+    ) -> Result<Self, ProceduralError> {
+        let m = Meridian::new(source, stretch, &screw, radial, aim)?;
+        Self::meridian_of(m, stretch, Motion::Screw(screw))
+    }
+
+    fn meridian_of(m: Meridian, range: Extent1d, motion: Motion) -> Result<Self, ProceduralError> {
+        Self::checked(
+            Profile {
+                shape: Shape::Meridian(Arc::new(m)),
+                range,
+            },
+            motion,
+        )
+    }
+
+    /// The certified distance of a meridian section's fit from the section; `None` for any
+    /// other generator.
+    #[must_use]
+    pub fn section_bound(&self) -> Option<f64> {
+        match &self.profile.shape {
+            Shape::Meridian(m) => Some(m.bound()),
+            _ => None,
+        }
     }
 
     /// The sweep of `profile` by `motion`, its screw checked.
@@ -1591,8 +1720,12 @@ fn build(
     );
     let dm = Ivl::from(spread.hi).sqrt() + delta + delta;
     let e = Ivl::from(eps);
+    // A meridian section's fit adds its distance from the section: the screw moves both
+    // rigidly, so the two gaps add.
     let approx = match def {
-        Definition::Sweep(s) => s.screw().map_or(0.0, Screw::approx),
+        Definition::Sweep(s) => {
+            s.screw().map_or(0.0, Screw::approx) + s.section_bound().unwrap_or(0.0)
+        }
         _ => 0.0,
     };
     let bound = (delta + e / (Ivl::from(1.0) - e) * dm + Ivl::from(approx)).hi;
@@ -1897,11 +2030,46 @@ impl Procedural {
     /// the form exact, so a row's uses must carry this (PF2371, PF2389).
     #[must_use]
     pub fn row_record(&self) -> Option<Recorded> {
-        let (bound, proved, deferred) = match self.proof() {
+        self.use_record(|net| net)
+    }
+
+    /// A meridian screw wall's pcurve of its profile placed at the turn `phase`
+    /// ([`Sweep::meridian`]): `(u, v)` over the profile's parameter (the sweep's `v`), its
+    /// image within `aim` of the placed profile, and the record its use carries: the net's
+    /// bound ([`Self::row_record`]) with that certified distance added.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Generator`] for a surface that is not a meridian screw sweep;
+    /// [`ProceduralError::Section`] and [`ProceduralError::NotFinite`] where the pcurve is
+    /// not certified within `aim`, or the record's bound is not finite.
+    pub fn placed_section(
+        &self,
+        phase: f64,
+        aim: f64,
+    ) -> Result<(NurbsCurve<2>, Recorded), ProceduralError> {
+        let not = ProceduralError::Generator { kind: "meridian" };
+        let Definition::Sweep(sweep) = &self.def else {
+            return Err(not);
+        };
+        let (Shape::Meridian(m), Some(screw)) = (&sweep.profile.shape, sweep.screw()) else {
+            return Err(not);
+        };
+        let (curve, bound) = m.placed(screw, phase, aim)?;
+        let record = self
+            .use_record(|net| (Ivl::from(net) + Ivl::from(bound)).hi)
+            .ok_or(ProceduralError::NotFinite)?;
+        Ok((curve, record))
+    }
+
+    /// [`Self::row_record`] with the bound `of` the net's (mm, certified).
+    fn use_record(&self, of: impl FnOnce(f64) -> f64) -> Option<Recorded> {
+        let (net, proved, deferred) = match self.proof() {
             NetProof::Certified { bound } => (bound, true, None),
             NetProof::Unproven { bound, .. } => (bound, false, None),
             NetProof::Deferred { estimate, basis } => (estimate, false, Some(basis)),
         };
+        let bound = of(net);
         let acc = Accuracy::new(Length::from_mm(bound))?;
         let cert = Cert {
             claim: Claim::PcurveOnSurface,
@@ -2000,12 +2168,21 @@ impl Procedural {
         }
     }
 
+    /// A screw sweep's meridian section and its derivative enclosed over its parameter `t`
+    /// (the sweep's `v`); `None` for any other generator.
+    pub(crate) fn section_over(&self, t: Ivl) -> Option<(Point3<Ivl>, Vec3<Ivl>)> {
+        match &self.profile()?.shape {
+            Shape::Meridian(m) => Some(m.over(t)),
+            _ => None,
+        }
+    }
+
     /// The closed form of a revolution or extrusion of a line or conic; `None` for a NURBS
     /// generator and for a sweep (its angle is not a ring's: [`Procedural::eval`] reads it).
     pub(crate) fn closed_form(&self) -> Option<ClosedForm<'_>> {
         let shape = match &self.profile()?.shape {
             Shape::Closed(c) => *c,
-            Shape::Nurbs(_) => return None,
+            Shape::Nurbs(_) | Shape::Meridian(_) => return None,
         };
         match &self.def {
             Definition::Revolution(r) => Some(ClosedForm::Revolution(r, shape)),
@@ -2833,7 +3010,7 @@ impl Procedural {
                 let screw = s
                     .transformed(a.apply(s.origin()), z, scale, det < 0.0, |d| a.apply_vec(d))
                     .map_err(SurfaceError::Procedural)?;
-                let profile = profile.transformed(a)?;
+                let profile = profile.screw_transformed(a, scale, &screw)?;
                 Definition::Sweep(Sweep {
                     profile,
                     motion: Motion::Screw(screw),
@@ -2918,6 +3095,8 @@ impl Profile {
                     joints.into_iter().flatten().collect(),
                 )))
             }
+            // the section is certified over its stretch only
+            Shape::Meridian(_) => Err(outside),
         }
     }
 }

@@ -64,6 +64,11 @@ pub(crate) fn most_spans(width: f64) -> usize {
     MAX_SPANS_PER_TURN.saturating_mul(turns)
 }
 
+/// The rounding of an angle on the turn `[lo, hi]`: 64 roundings of its largest end.
+fn turn_slack(lo: f64, hi: f64) -> f64 {
+    64.0 * f64::EPSILON * (lo.abs().max(hi.abs()) + 1.0)
+}
+
 /// The most terms of an alternating series.
 const SERIES_TERMS: u32 = 64;
 
@@ -699,18 +704,91 @@ impl Screw {
         law: Option<RadialLaw>,
         res: Resolution,
     ) -> Result<Self, ProceduralError> {
+        Self::within(origin, axis, pitch, turn, law, res.approx().mm(), &[])
+    }
+
+    /// The screw of [`Screw::new`] with no law, its stations holding the net within `goal`
+    /// (mm) and a station at each angle of `at` inside the turn (merged with one within the
+    /// turn's rounding of it): a wall whose edges end at those angles, as a meridian
+    /// section's arcs do, has its rows exact there. [`Screw::nearest_station`] finds them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Screw::new`]; [`ProceduralError::NotFinite`] for a goal not finite and positive.
+    pub fn breaking(
+        origin: Point3,
+        axis: Vec3,
+        pitch: f64,
+        turn: Extent1d,
+        goal: f64,
+        at: &[f64],
+    ) -> Result<Self, ProceduralError> {
+        if !(goal.is_finite() && goal > 0.0) {
+            return Err(ProceduralError::NotFinite);
+        }
+        Self::within(origin, axis, pitch, turn, None, goal, at)
+    }
+
+    /// The station nearest the angle `t`, where one lies within the turn's rounding of it.
+    #[must_use]
+    pub fn nearest_station(&self, t: f64) -> Option<usize> {
+        let slack = self.slack();
+        let i = self.stations.partition_point(|&s| s < t);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter(|&j| {
+                self.stations
+                    .get(j)
+                    .is_some_and(|&s| (s - t).abs() <= slack)
+            })
+            .min_by(|&a, &b| {
+                let d = |j: usize| {
+                    self.stations
+                        .get(j)
+                        .map_or(f64::INFINITY, |&s| (s - t).abs())
+                };
+                d(a).total_cmp(&d(b))
+            })
+    }
+
+    /// The rounding of an angle on this turn: breaks this near are one station.
+    fn slack(&self) -> f64 {
+        turn_slack(self.turn.min(), self.turn.max())
+    }
+
+    fn within(
+        origin: Point3,
+        axis: Vec3,
+        pitch: f64,
+        turn: Extent1d,
+        law: Option<RadialLaw>,
+        goal: f64,
+        at: &[f64],
+    ) -> Result<Self, ProceduralError> {
         let (lo, hi) = (turn.min(), turn.max());
         if !(lo.is_finite() && hi.is_finite()) || lo >= hi {
             return Err(ProceduralError::Range { min: lo, max: hi });
         }
         let s = Unstationed::new(origin, axis, pitch, law)?;
-        let goal = res.approx().mm();
         let most = most_spans(hi - lo);
         let mut breaks = vec![lo];
         if let Some(l) = &s.law {
             breaks.extend(l.angles.iter().copied().filter(|&a| lo < a && a < hi));
         }
         breaks.push(hi);
+        // the asked angles, each kept where no break lies within the turn's rounding of it
+        let slack = turn_slack(lo, hi);
+        let mut asked: Vec<f64> = at.to_vec();
+        asked.sort_by(f64::total_cmp);
+        for a in asked {
+            if a.is_finite() && breaks.iter().all(|&b| (a - b).abs() > slack) {
+                let i = breaks.partition_point(|&b| b < a);
+                if i > 0 && i < breaks.len() {
+                    breaks.insert(i, a);
+                }
+            }
+        }
         let mut stations = vec![lo];
         for w in breaks.windows(2) {
             let &[b0, b1] = w else { continue };

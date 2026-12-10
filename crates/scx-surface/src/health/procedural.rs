@@ -60,6 +60,8 @@ fn revolution(r: &Revolution) -> Option<Flaw> {
         Generator::Conic { a, b, .. } => a.length().max(b.length()) <= 0.5 * XSECT,
         Generator::Nurbs(n) => Extent3d::hull(n.points().iter().copied().map(Point3::from_array))
             .is_none_or(|h| h.max_length() <= XSECT),
+        // a revolution has no meridian section (a screw sweep's only)
+        Generator::Meridian { .. } => false,
     };
     small.then_some(Flaw::DegenerateGenerator)
 }

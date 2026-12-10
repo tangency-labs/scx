@@ -776,6 +776,11 @@ pub(super) fn profile_breaks(profile: &Profile) -> Vec<f64> {
             .copied()
             .filter(|&k| lo < k && k < hi)
             .collect(),
+        Shape::Meridian(m) => m
+            .knots()
+            .into_iter()
+            .filter(|&k| lo < k && k < hi)
+            .collect(),
         Shape::Closed(_) => profile
             .arcs()
             .and_then(|a| a.breaks(lo, hi))

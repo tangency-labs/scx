@@ -221,8 +221,8 @@ pub use procedural::{
     MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, Motion, NetProof,
     NetRevolution, Offset, OffsetProof, OffsetWritten, PathMotion, Place, Procedural,
     ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, RailPiece, Revolution,
-    RevolvedError, RevolvedOffset, Screw, Sweep, WholeBox, collapses_everywhere, net_revolution,
-    offset_revolved, revolution_axis, same_revolution,
+    RevolvedError, RevolvedOffset, Screw, SectionFault, Sweep, WholeBox, collapses_everywhere,
+    net_revolution, offset_revolved, revolution_axis, same_revolution,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};
