@@ -5922,7 +5922,7 @@ impl Ctx<'_> {
     ) -> Result<BlendFace, GeomError> {
         let [o0, _] = overs;
         let n = self.shared_net(wide, along, o0.mid(), budget, stop)?;
-        self.on_shared(&n, wide, along, overs, ends, false, budget)
+        self.on_shared(&n, wide, along, overs, ends, None, budget)
     }
 
     /// The net over `wide` that faces keep over `along` (the run's span, or the hull of a
@@ -5992,7 +5992,9 @@ impl Ctx<'_> {
 
     /// A face on the shared net `n` (built over `wide`), its rails over `overs` and its ends
     /// at `along`'s: [`Ctx::on_net`]'s face, on a net another face may hold too (row
-    /// `PF2489`). `member` where the face is one of a group's faces, the net over the group.
+    /// `PF2489`). `group`, the span of the group's members' own parts where the face is one of
+    /// a group's faces, the net over the group (`wide`, which runs on past the group's own ends
+    /// where a member's run does, row PF1008).
     #[allow(clippy::too_many_arguments)]
     fn on_shared(
         &self,
@@ -6001,7 +6003,7 @@ impl Ctx<'_> {
         along: Extent1d,
         overs: [Extent1d; 2],
         ends: [EndAt; 2],
-        member: bool,
+        group: Option<Extent1d>,
         budget: &mut Budget,
     ) -> Result<BlendFace, GeomError> {
         let e = self.edge();
@@ -6110,22 +6112,24 @@ impl Ctx<'_> {
                 standoff: None,
             })
         };
-        // a group member's (`member`): the shared net's box cut back to this face's own part
+        // a group member's (`group`): the shared net's box cut back to this face's own part
         // on the sides it meets the group's other faces, so an end face cut over the whole net
-        // does not also meet it over another member's part
+        // does not also meet it over another member's part. A side at the group's own end is
+        // left whole: the net runs on there past the members' parts where a run does (row
+        // PF1008), and the end face's cut runs on over it (row PF2544)
         let own_part = |re: Extent2d| -> Extent2d {
-            if !member {
+            let Some(group) = group else {
                 return re;
-            }
+            };
             let x = re.x_interval();
             let (u0, u1) = (leader.u(along.min()), leader.u(along.max()));
             let (lo, hi) = (u0.min(u1), u0.max(u1));
             let up = u1 >= u0;
             // the group's lower and upper spine ends, as `u` runs
             let (low_inner, high_inner) = if up {
-                (along.min() > wide.min(), along.max() < wide.max())
+                (along.min() > group.min(), along.max() < group.max())
             } else {
-                (along.max() < wide.max(), along.min() > wide.min())
+                (along.max() < group.max(), along.min() > group.min())
             };
             let min = if low_inner { lo.max(x.min()) } else { x.min() };
             let max = if high_inner { hi.min(x.max()) } else { x.max() };

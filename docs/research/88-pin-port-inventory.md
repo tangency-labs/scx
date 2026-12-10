@@ -72399,6 +72399,28 @@ the existing route, not a retry after a failure). slow-downs: equator +0.007% (a
 rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
 the pin signs shells by its own volume).
 
+## blend-seams-17 slice 2 as built (12-06, area-blend-seams-17-2): PF2544, rounds in seam groups
+
+- **Cause of the three `touching_pipes` refusals** (`RibNeedsGeneral { edge 18, face 31 }` with rounds admitted). Two
+  pieces, both in `geom::groups`: (1) the joined run's limit past its far end was set to the far end itself
+  (`march_joined`: `lims[end] = limit`), so `past_end` could not run the group on past its last member's end where that
+  member's own run does (row PF1008): the shared net stopped at the end, and the round's cut by the end plane z = -2,
+  which a lone face finds on its net run on to u 0.828, found nothing past 0.6976. (2) `own_part` judged a member's
+  side inner by `wide` (the net's span, run on past the group's ends), so an end member's outer side was cut back to
+  its own part. Fix: the joined run may run on as far as the last member's own run's limit read through its joint's
+  map (`Run::lim`, `to` returns both); `on_shared` takes the group's span (the members' parts) and cuts back only at
+  sides that meet another member. Then circles are admitted in `groups::eligible`.
+- **Results.** `touching_pipes`: cut deep the two links are one face (9/23/16, was 10/24/16), with all three cuts
+  11/29/20 (was 12/30/20). Volumes against the analytic 13442.703130586538 are within 1.4e-14 to 3.8e-14 relative on
+  both base and branch (truth check: the grouped round is as close as the per-link ones). The corpus case
+  `cov-fillet-exact-cylinders-touching-at-a-point-r1` (the pin's own body) goes 13/36/25 -> 12/35/25 faces/edges/vertices
+  (pin raw counts 14/34/22, counted by the record's convention), still built truth. `tangent_chain_wide_faces` passes
+  (blend-seams-16 measured its 26 faces, the pin's, and its removed volume to 1e-10).
+- **Tests.** Changed (counts, on purpose): `the_arc_whole_and_cut_deep`, `pieces_of_the_quartic_on_curves_of_their_own`
+  (cut deep 10/24/16 -> 9/23/16), `cut_near_the_end_builds_a_lens_past_the_end` (all three cuts 12/30/20 -> 11/29/20).
+  None removed.
+- sampled: none. retries: none. slow-downs: one more march past the group's far end where a member's run ran on
+  (as the lone face's run did); op cost not measured.
 ## split-nurbs-cost-2 slice 2 as built (12-06, SD13, PF1243): a NURBS face read as the torus it is
 
 No pin function ported: a cost slice, the 12-09 ruling "SD13 next" (2). `reading::read` asked the
