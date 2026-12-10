@@ -77239,6 +77239,36 @@ was refused with `Defect(Loops)`: the pcurve writer found a loop on the needle's
 - sampled: none. retries: none. slow-downs: none (per chain end, the edges at `v` and at `v'`
   read once; no fit, no march). solidcore bugs: `chamfer-notch-past-narrow-end-face` (new).
   pin-shape: none.
+## fuzz185-1 as built (12-06, PF2716): a pin's top ruling in a boss's top
+No pin function ported. SolidCraft's `fuzz_seed_185_pattern_builds`, step 3: a plate 47.5 x 55 x 5 with a boss
+r 7.5, 17.5 high, at (47.5, 37.5), less a pin r 2.5 along +y from y = 15 to 37.5, its axis at x = 54.9956, z = 15.
+scx refused it `NonManifold{Edge}`.
+- **The geometry, independently.** The pin's top ruling lies in the boss's top (z = 17.5), from the boss's rim
+  (y = 37.2445) to the pin's end (y = 37.5). Exactly, the difference meets itself along that ruling: two wedges touch
+  there, an edge of four fins. Beside it, between the ruling and the rim (4.4e-3 away), the top and the pin's wall
+  bound a flap at most 3.8e-6 thick, under the 1e-5 resolution. The removed volume by Simpson's rule over the pin's
+  section is 35.1555335, so the result is 15678.0632680.
+- **The pin** (ba1011fe0d with SolidCraft's fixes) builds 13 faces, valid, 15678.063267980. It keeps the flap.
+- **scx before.** With the seams on the axes it built 11 faces at the right volume: the flap's two faces are a strip
+  (`classify::strips`), one place, and both go, so the ruling is a tangent edge of two fins. With SolidCraft's turned
+  seams, the strip test read the pin's piece over `Face::uv_box`. That box is the pcurves' enclosures, and the boss's
+  rim, charted on the pin's wall through the turned frames, widened it 16 times (u width 0.0697 against 0.00435). The
+  gap came out 3.09e-4, not 3.8e-6. The flap stayed, its two faces left the pin's end along y with no bend, and
+  `order_fins` tied.
+- **Fix.** `FaceRecord::uv_enclosure` (scx-brep): the face's `uv_extent` grown by the extent search's tolerance,
+  within the uv box. It is an enclosure of the region as tight as the extent. `strips` reads the wall piece over it.
+  The cut now builds 11 faces, no edge of four fins, Full-clean, 15678.063267979 (truth to 1e-13), whichever way the
+  seams face. At a resolution of 1e-7, or with the pin 1e-2 inside the rim (a flap 2e-5 thick), it builds 12 faces
+  with one edge of four fins, as before. Accepted: under the resolution scx drops the flap where the pin keeps it,
+  the strips rule as it stands.
+- Tests: `pf2716::solidcraft_s_fuzz_seed_185_cut_builds_without_its_flap` (SolidCraft's records),
+  `pf2716::the_flap_under_the_resolution_goes_whichever_way_the_seams_face` and
+  `pf2716::a_flap_past_the_resolution_stands_on_an_edge_of_four_fins` (own geometry). All check the closed volume and
+  the full check. scx-brep `tests::fill` holds the enclosure between the extent and the uv box. None removed.
+- retries: none. slow-downs: none. The extent is a cached face cell, read only for a strip candidate's wall piece.
+  instructions:u per op, one pinned core, best of 3: refused before 244.5e6; built 324.2e6 (it goes on to build);
+  the pin 412.0e6 (another host). sampled: none. solidcore bugs: none (the pin's flap is past its own resolution
+  choice, not wrong). pin-shape: none.
 
 ## rail-crossing-4 slice 2 as built (12-06, area-rail-crossing-4-2): PF2639, edge 52 crosses the lens's seam onto the floor
 
@@ -77376,6 +77406,16 @@ dropped (slice 2 redoes them).
   none. slow-downs: none (one pass over the body's edges per body; #26935 6 s to 0.19 s).
   solidcore bugs: none. pin-shape: none.
 
+## PF2728 as built (12-06, sc699-refusals-2): a speck branch goes on unrefit
+
+No pin function ported (a fix row). SolidCraft's 699 extrude cut (`extrude_cut_into_a_face_beside_rounds`, gist `repro-pf2615-extrude-cut`) refused all three ops `SsiPair Cylinder x NURBS Uncertified` at (16.2, 0, 4.685), a vertex both operands share: where a round's tangent line meets the chamfer. Tracing the round's cylinder against the tool's elliptic NURBS wall there gives a Transversal branch 8.4e-8 long whose certificate (6.1e-6) misses the bar (`Resolution::approx`). `Found::traced` sent every loose branch to `refit`, which cannot fit a curve shorter than the bar, so the pair refused.
+- **The change.** In `Found::traced`, a loose branch that is a speck (`is_speck`: every control point within the bar of its first) and whose two pcurves both hold within the bar (only the curve's bound to the intersection loose: here 6.1e-6, the pcurves 1.2e-13) skips the refit and goes on as traced, stating its own certificate (`Stated::of`), so nothing is claimed tighter than the trace proved. A speck met at a node or across a rim is dropped there, as PF2118's are; the sections drop one lying at a merged point. Here it is dropped, and all three ops build Full clean.
+- **The proof (convex hull).** `speck_at(c, at, tol)` requires every weight of `c` positive and every control point within `tol` of `at`. With positive weights a NURBS point is a convex combination of the control points (each basis function times its weight, over their sum, is non-negative and they sum to 1), so the curve lies in the control points' hull, and the hull lies in the ball of radius `tol` about `at` because a ball is convex. So the whole branch is within `tol` of one point: no span of a section at the resolution. A weight of zero or below breaks the hull property, and such a curve is never a speck. `speck_of` (PF2118, the speck at a joint) used the same test inline; both now call `speck_at`, one implementation.
+- **Why the pcurve condition.** Without it, CI's first run (tree c46bd0e40b24) failed `scx-blend` `bands_past_end::a_rim_inside_a_rounds_band_past_its_edges_end_is_refused_with_it`: at radius 1 the crease Boolean met a speck (Cylinder x Torus, at (29, 15.75, 25)) whose pcurve on the cylinder is 3.7 off its curve, so nothing says the speck lies on that surface. Let through, the pair built a body whose Full check is undecided there (`SsiRefused Unresolved`), where main and the pin refuse. With the condition that speck goes to the refit and refuses as on main, and the test passes; it is the regression test for the condition.
+- **Test.** `scx-boolean` `pf2728::a_speck_branch_at_a_shared_vertex_goes_on_unrefit`, on SolidCraft's two operands as `scx_record` text (`tests/data/pf2728/stock.txt`, `tool.txt`, from the gist; the app's public model). Subtract, intersect and union each build Full clean; cut + common = stock and union + common = stock + tool to 1e-8 relative; each volume matches the pin's to 1e-8 relative (pin 929.6575, 288.7054, 1263.3629). With `is_speck` disabled it fails (Subtract refuses). A hand-built stock (bar, rounds, chamfer and the outline prism from scx makers) did not give the speck: its frames differ from the app's, and the branch depends on the exact frames. No tests removed.
+- **The pin.** The same operands written by `scx_step::write`, read by the pin's `read_solids_with` with SolidCraft's folded-pcurve trims (the plain reader has no pcurve of a NURBS edge on the spline wall), built by `solidcore_ops::boolean`: all three ops build, to the volumes above.
+- **Costs** (instructions:u, one pinned core, best of 3, op = op run minus load-only run; scx a release probe on this branch, the pin its release probe through STEP): Subtract scx 1332.2 M vs pin 1691.5 M (0.79x); Intersect 1332.3 M vs 1714.2 M (0.78x); Union 1333.7 M vs 1725.9 M (0.77x). main refused all three. Elsewhere the added work is one control-point scan per loose branch before its refit; a non-speck goes on to the refit as before.
+- retries: none. slow-downs: none measured; added work as above. sampled: none (a speck keeps its certificate's stated bound). solidcore bugs: none. pin-shape: none.
 ## weld-tab-slot-2 as built (12-10, PF2715, area-weld-tab-slot-2): a corner ball at a revolution's apex
 No pin function ported: scx's own corner proof (scx-check `cross::corner`). SolidCraft's weld tab-slot cap round
 (`weld_tab_slot::tests::the_cap_round_a_thin_tab_lies_over_its_clearance`) unioned with the slot's side round was
@@ -77535,3 +77575,14 @@ thickens it in layers. SolidCraft's closed ring of hexagonal section (six cone a
   method as PF80). retries: none. slow-downs: none on cases that built before. Fillet3's new
   time is on newly marching edges, to be looked at with its rib refusal. solidcore bugs: none.
   pin-shape: none.
+## PF2740 as built (12-06, pocket-fin-1-a): an edge a hair under a face, its wall lost, is refused
+
+A pocket whose tool's top is tilted so its near edge lies 0.2 to 3 zones under the plate's top built an edge of four fins (contract `NonManifoldEdge`, 4 fins), pre-existing on main. Stage 4 reads the tool's edge as lying on the plate's top (within the zone), and the build splits the top along it; the tool's top and the plate's are no coincident pair (`plane_plane` finds them parting past the zone at the far side), and the guard's lying-edge ask returned at once because the two planes are not tangent (`may_be_tangent`). The exact body is a manifold with a wall thinner than the resolution between the outside and the cavity, closed by the build into the four-fin edge: the PF506 case at a convex edge instead of a tangent line. A steep ridge (45 degrees) whose apex lies under the top by less than the zone did the same.
+
+- `guard::pinched_corner` (new, scx-boolean): asked for each lying piece inside a face (not along its boundary, two distinct faces beside the edge, neither a coincident partner of the face). The cells first (no geometry): whether the selection makes the cell between the edge and the face solid with the face's far side and the edge's operand past the edge both void, for either way the edge could stand off the face; else nothing more. Then the face's foot of the edge's middle: within rounding (`feet_rounding`, the same bound `lost_sliver` uses, now one function) it is a wall of nothing and builds the touching body (`BO31b`). Else every face beside the edge must turn its outside toward the face or square to it (one past `NORMAL_ROUNDING`), the edge must be proved convex (`scx_bodyq::convex_at_param` at `PARALLEL_ANGLE_RAD`, the pin's parallel angle), and a face turned toward the face that lies within the zone of it over its whole extent (a planar face bounded by lines, every corner within; `within_plane`) is a film, not a wall, and builds as the pocket opened, as main built it. What is left is refused `ThinnerThanResolution`, faces the face and the edge's face turned most toward it.
+- `lost_sliver` changed only by the extraction of `feet_rounding` (same bound); its logic is untouched (kept clear of PF2684's work on it).
+- Not asked (they build as on main): an edge not proved convex (undecided convexity or a bodyq error passes, so a four-fin edge may still come from a case whose convexity reading fails; none known), curved faces turned toward the face (no film proof: they are asked, and refused when the wall is lost), lying pieces along the face's boundary (PF1647's).
+- Results (`crates/scx-boolean/tests/tilted_film.rs`, all against closed forms): blocks `t0, t1` = `5e-6, 1.5e-5`, `2e-6, 3e-5`, `9e-6, 1.1e-5`, `5e-6, 4e-3` and ridges `5e-6`, `1e-7` refused (were four-fin); blocks within the zone everywhere (`5e-6, 5e-6`, `2e-6, 8e-6`, `-5e-6, 5e-6`, `0, 0`) build the opened pocket, `16 (3 + mean t)`, 11 faces, as on main; the ridge on the top builds the touching body under `Contacts::Radial` (24); past the zone (ridge `2e-5`, `1e-3`; blocks `1.5e-5, 1.5e-5` and `1.5e-5, 4e-3`) the closed cavity, 12 faces for the blocks.
+- The pin (`ba1011fe0d`, probe 12-10): builds the exact manifold for `2e-6, 3e-5`, `5e-6, 4e-3` and ridges `1e-7`, `2e-5` (keeping a wall thinner than the resolution); returns a body neither manifold nor touching for `5e-6, 1.5e-5`, drops the pocket for ridge `5e-6`, opens it for `9e-6, 1.1e-5` and `1.5e-5, 1.5e-5`. docs/12 `pocket-under-a-hair-of-top-torn-or-dropped`.
+- Cost (scx-boolean test build, instructions:u, one pinned core, best of 3, op-only: run with the op less run without it, base 2cff4c8203 vs head on the same host): ridge on the top 2,785,106 -> 2,789,188 (+0.15%); flush block (top on the top) 2,842,391 -> 2,845,442 (+0.11%); block `2e-6, 8e-6` (film) 3,074,312 -> 3,095,224 (+0.68%); block `5e-6, 1.5e-5` 3,229,906 (built, four-fin) -> 1,694,258 (refused). `// perf:` at the convexity reading. No pin comparison for the refused cases (the pin's answers there are wrong or keep a sub-resolution wall).
+- retries: none. sampled: none. pin-shape: none.

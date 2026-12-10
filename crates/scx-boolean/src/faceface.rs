@@ -2894,7 +2894,19 @@ impl Found {
                 || c.on_surface
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
-            let sampled = if loose {
+            // A speck (every control point within `tol` of its first, PF2728) whose pcurves
+            // both hold within `tol`, only its curve's bound loose: no span of a section at the
+            // resolution, nothing a refit could carry. It goes on as traced, stating its
+            // certificate: one met at a node or across a rim is dropped there (PF2118), and the
+            // sections drop one lying at a merged point. A speck with a pcurve off its surface
+            // is not known to lie on it, and goes to the refit as before (a blend's crease
+            // past a round's end, `bands_past_end`, has one 3.7 off).
+            let pcurves_hold = c.on_surface.iter().all(|o| match o {
+                OnSurface::Exact => true,
+                OnSurface::Within(w) => *w <= tol,
+            });
+            let speck = loose && pcurves_hold && is_speck(&b.curve, tol.mm());
+            let sampled = if loose && !speck {
                 let Some((curve, pcurves, dev)) = refit(
                     &b.curve,
                     &b.pcurves,
@@ -3199,18 +3211,32 @@ struct Arc3 {
 /// trim's does (`TrimShape:Sharp`). `None` where neither is one, or both are.
 fn speck_of(a: &NurbsCurve<3>, b: &NurbsCurve<3>, tol: f64) -> Option<bool> {
     let joint = a.points().last()?;
-    let is = |x: &NurbsCurve<3>| {
-        x.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
-            && x.points().iter().all(|p| {
-                let d: f64 = p.iter().zip(joint).map(|(u, v)| (u - v) * (u - v)).sum();
-                d.sqrt() <= tol
-            })
-    };
-    match (is(a), is(b)) {
+    match (speck_at(a, joint, tol), speck_at(b, joint, tol)) {
         (true, false) => Some(true),
         (false, true) => Some(false),
         _ => None,
     }
+}
+
+/// Whether every control point of `c` lies within `tol` of its first: a speck (PF2728). As
+/// [`speck_at`] that point.
+fn is_speck(c: &NurbsCurve<3>, tol: f64) -> bool {
+    c.points()
+        .first()
+        .is_some_and(|first| speck_at(c, first, tol))
+}
+
+/// Whether `c` is a speck at `at`: its weights all positive and every control point within
+/// `tol` of `at`. A NURBS curve with positive weights is a convex combination of its control
+/// points at every parameter, so it lies in their hull, and the hull lies in the ball of
+/// radius `tol` about `at` (a ball is convex). A weight of zero or below breaks the hull
+/// property, so such a curve is never a speck.
+fn speck_at(c: &NurbsCurve<3>, at: &[f64; 3], tol: f64) -> bool {
+    c.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
+        && c.points().iter().all(|p| {
+            let d: f64 = p.iter().zip(at).map(|(u, v)| (u - v) * (u - v)).sum();
+            d.sqrt() <= tol
+        })
 }
 
 /// Arcs `i` (ending at the joint) and `j` (starting there) as the one that is not a speck

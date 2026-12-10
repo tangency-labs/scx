@@ -72,6 +72,19 @@ impl FaceRecord {
         UvExtent::of(self).0
     }
 
+    /// [`FaceRecord::uv_extent`] grown by its tolerance on every side, within
+    /// [`Face::uv_box`]: an enclosure of the face's region, as tight as the extent. The uv box
+    /// holds the pcurves' enclosures, which may pass the region far (a circle charted on a
+    /// cylinder through turned frames: 16 times the width of a 4e-3 strip, `PF2716`); this
+    /// holds the region's own points. `None` where the extent is.
+    #[must_use]
+    pub fn uv_enclosure(&self) -> Option<Extent2d> {
+        let loose = Boundary::of(self).uv_box()?;
+        self.uv_extent()?
+            .expanded(extent_tol(loose))?
+            .intersect(loose)
+    }
+
     /// [`FaceRecord::uv_extent`]'s value, found from the record's boundary.
     pub(crate) fn find_uv_extent(&self) -> Option<Extent2d> {
         let b = Boundary::of(self);
@@ -79,10 +92,7 @@ impl FaceRecord {
         if !(b.is_decided() && b.is_bounded_region()) {
             return Some(loose);
         }
-        let scale = [loose.min().x, loose.min().y, loose.max().x, loose.max().y]
-            .iter()
-            .fold(1.0_f64, |m, c| m.max(c.abs()));
-        let tol = 1e-12 * scale;
+        let tol = extent_tol(loose);
         let mut out: Option<Extent2d> = None;
         for u in self.loops.iter().flat_map(|l| &l.uses) {
             let e = match &u.geom {
@@ -95,6 +105,16 @@ impl FaceRecord {
         }
         out.and_then(|o| o.intersect(loose))
     }
+}
+
+/// How far a side of [`FaceRecord::uv_extent`] may fall short of the true extreme: `1e-12`
+/// times the largest coordinate of the uv box `loose` (at least 1), the extent search's
+/// tolerance ([`scx_curve::Curve2::extent_over`]).
+fn extent_tol(loose: Extent2d) -> f64 {
+    let scale = [loose.min().x, loose.min().y, loose.max().x, loose.max().y]
+        .iter()
+        .fold(1.0_f64, |m, c| m.max(c.abs()));
+    1e-12 * scale
 }
 
 impl<S: Stage> Face<'_, S> {
@@ -110,6 +130,12 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_extent(self) -> Option<Extent2d> {
         self.rec.uv_extent()
+    }
+
+    /// An enclosure of the face's region as tight as its extent: [`FaceRecord::uv_enclosure`].
+    #[must_use]
+    pub fn uv_enclosure(self) -> Option<Extent2d> {
+        self.rec.uv_enclosure()
     }
 
     /// Whether the face's region is proved: its loops' signed area (enclosed, refined
