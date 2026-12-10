@@ -13,12 +13,17 @@
 //! (the pin's `patch_proof`). The largest piece's bound is the cell's bound, rank and lead, and
 //! the pieces' bends steer the knots. Which measure a cell takes is decided from its first
 //! boxes before the forms are built, never after one fails. The bound is final (nothing to
-//! tighten); a cell bounded by the forms has their rounding share as its width, so
+//! tighten, but for the cascade below); a cell bounded by the forms has their rounding share as its width, so
 //! [`Ended::Floor`](super::Ended::Floor) reads it. The forms bound from above only: whether a
 //! point is surely past the aim, a proof from below, is the first boxes' (their point
 //! enclosures), so a net read off its definition is refused as by the interval measure. A piece the source cannot bound has an
 //! infinite bound and its spans are halved, as any cell past the aim. There is no branch and
 //! bound inside a piece.
+//!
+//! A cell the forms leave past the aim while their rounding share alone reaches the band the
+//! search reads as the rounding (`FLOOR_UNITS` times it past the aim) is left to the interval
+//! measure's branch and bound: the forms prove it at no size. A cell the forms prove keeps
+//! their bound. This is a proof cascade, per cell (PF2628's dip; [`forms_settle`]).
 //!
 //! The forms cost far more than a box (products of degree up to about 34), so a cell the boxes
 //! already prove within the aim never builds them (PF2628: SD237's face 15 took 15 to 30
@@ -30,7 +35,9 @@ use scx_num::cert::Method;
 use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{ApproximateError, Bound, Cell, Certified, Measure, Measured, SurfaceFn};
+use scx_nurbs::fit::FLOOR_UNITS;
+
+use super::{ApproximateError, Bound, Cell, Certified, Effort, Measure, Measured, SurfaceFn};
 
 /// A source whose distance from a polynomial piece of the fit has a closed bound
 /// ([`ByPieces`]).
@@ -70,6 +77,14 @@ pub(crate) struct PieceProof {
     /// The share of `bound` that is rounding: how much it would be less with every computed
     /// number exact.
     pub(crate) rounding: f64,
+}
+
+/// Whether the forms' proof `p` measures a cell for the search aiming at `within`: it proves
+/// the cell within the aim, or its rounding share is short of the band the search reads as
+/// the rounding (`FLOOR_UNITS` of it past `within`), so halving can still bring it in. Else the
+/// cell is left to the interval measure ([`ByPieces`]'s cascade).
+fn forms_settle(p: &PieceProof, within: f64) -> bool {
+    p.bound <= within || FLOOR_UNITS * p.rounding <= within
 }
 
 /// The measure over a [`PieceBound`] source (module docs).
@@ -186,6 +201,22 @@ impl<S: PieceBound> Measure<3> for ByPieces<'_, S> {
         self.boxes.floor(domain)
     }
 
+    /// A cell left to the interval measure ([`Self::cell`]'s cascade) finishes its branch and
+    /// bound; a cell the forms bounded has nothing open.
+    fn tighten(
+        &mut self,
+        fit: &NurbsSurface<3>,
+        cell: Cell,
+        measured: &mut Measured,
+        within: f64,
+        effort: Effort,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), ApproximateError> {
+        self.boxes
+            .tighten(fit, cell, measured, within, effort, budget, stop)
+    }
+
     /// The first boxes, and the forms where they leave the cell open (module docs).
     fn cell(
         &mut self,
@@ -200,6 +231,19 @@ impl<S: PieceBound> Measure<3> for ByPieces<'_, S> {
             return Ok(m);
         }
         let closed = self.closed(fit, cell, budget, stop)?;
+        // cascade: a cell the forms leave past the aim while their rounding share alone
+        // reaches the band the search reads as the rounding (`FLOOR_UNITS` of it past
+        // `within`) is one the forms prove at no size: halving a piece leaves the share where
+        // it is (PF2628's dip: a steep continued base whose `G - S` is known to about 1e-11 at
+        // coordinates near 1000, which `sqrt(T / x2)` lifts to 2.4e-6 against an aim of
+        // 5e-6). Such a cell keeps the interval measure's branch and bound from its first
+        // boxes ([`Self::tighten`]), main's route. A cell the forms prove within the aim keeps
+        // their bound ([`forms_settle`]). Both routes are complete certified proofs, chosen
+        // per cell, and the forms' bound is never asked again with other settings: a proof
+        // cascade, as the 12-10 PF2643 ruling (pole_read's pass order), not a retry.
+        if !forms_settle(&closed, within) {
+            return Ok(m);
+        }
         Ok(Measured {
             bound: Bound::Certified {
                 bound: closed.bound,
@@ -217,5 +261,37 @@ impl<S: PieceBound> Measure<3> for ByPieces<'_, S> {
             past: m.past,
             open: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proof(bound: f64, rounding: f64) -> PieceProof {
+        PieceProof {
+            bound,
+            bend_u: 0.0,
+            bend_v: 0.0,
+            rounding,
+        }
+    }
+
+    /// The cascade (PF2628's dip): a cell the forms prove within the aim keeps their bound,
+    /// however large their rounding share; one past the aim keeps them while their share is
+    /// short of the rounding band, and goes to the interval measure only past it.
+    #[test]
+    fn the_forms_keep_every_cell_they_prove_and_pass_on_only_their_floor() {
+        let within = 5e-6;
+        // Proved: kept, with any rounding share up to the bound.
+        assert!(forms_settle(&proof(4.9e-6, 0.0), within));
+        assert!(forms_settle(&proof(4.9e-6, 4.9e-6), within));
+        // Past the aim, its share well under the band: halving can bring it in.
+        assert!(forms_settle(&proof(2.8e-3, 1e-12), within));
+        assert!(forms_settle(&proof(6e-6, within / FLOOR_UNITS), within));
+        // Past the aim at the forms' own floor (the dip's corner cell): interval measure.
+        assert!(!forms_settle(&proof(5.3e-6, 2.97e-6), within));
+        // A bound that is no number is never taken as proved.
+        assert!(!forms_settle(&proof(f64::NAN, 2.97e-6), within));
     }
 }
