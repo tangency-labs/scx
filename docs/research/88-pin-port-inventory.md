@@ -72820,3 +72820,45 @@ sampled: none. retries: none (route chosen up front; where `proved_apart` does n
   adds one pass over pinches x loops to split own pinches from joints (no joints without lobes); not measured.
 - retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
   is two faces sharing it, scx's B-rep form).
+
+## split-nurbs-cost-3 slice 1 as built (12-06, SD13, PF1243): the exact pcurve of a circle on a quarter-arc row
+
+No pin function ported: a cost slice. After SNC2-2 the box top meets the whole NURBS torus in the
+closed form's circles, and stage 5 fitted the inner circle's pcurve on the net (`Fitter::fit` and
+`spline_pcurve`, a third of the equator op). The torus's own net (`to_nurbs`, 63 D13) is laid out
+as quarter arcs from 0 both ways, so a section circle on one of its control rows (a knot line
+passed by all its basis functions: the equators and the top and bottom parallels) is an iso line
+in its uv. `scx_surface::pcurve::pcurve_standing` now tries `turn_iso` after `conic_iso`: for a
+circle on a NURBS face whose other knot vector is that quarter-arc turn, it finds the row the
+circle's ends lie on, checks the row's control points and weights against the circle's own
+standard quarter arcs from the row's start (`scx_nurbs::deviation::distance` within the fit
+tolerance), and gives the exact `AngleLine2` on the turn's arcs (`Arcs::try_turn`), the circle's
+start and sense taken into it. The result is certified by `lifted` as every standing form is. A
+seam pair of rows (both ends of a periodic direction) gives the first; on a net its record does
+not mark periodic, a circle on both seam rows (the torus's outer equator) gets no closed form,
+because which copy a use wants is not known there.
+
+Cost (instructions:u, release, one pinned core of the main box, op alone less the load-only run;
+SD13's own cases plus three other NURBS splits by the same probe):
+
+| case | main 3124f1038e | slice 1 |
+|---|---|---|
+| box top through the whole NURBS torus's equator | 646.3e6 | 414.8e6 |
+| torus inside the box | 8.16e6 | 8.15e6 |
+| NURBS tube r 3 through [0, 10]^3 (`nurbs_tube`) | 20.36e6 | 20.36e6 |
+| NURBS sphere r 5 cut at z = 1.5 | 285.7e6 | 285.7e6 |
+| box top at z = 1 through the NURBS torus (rows missed) | 527.6e6 | 527.5e6 |
+
+Results: the four other cases hash the same as main. Equator: the inner circle's pcurve is now
+exact (a fitted spline before), so the body differs; back volume 236.8705056263 against the truth
+pi^2 24 = 236.8705056261 (main 236.8705056261; both within the 1e-6 enclosure's tolerance).
+
+Tests: `scx_surface::pcurve::tests::a_circle_on_a_turn_row_is_an_exact_angle_line` (a torus net,
+upright and tilted and moved: the inner equator and both parallels, each way, over whole and
+partial ranges, are exact angle lines; a ring turned off the rows is not, whole, but its part is;
+the outer equator on both seam rows and a parallel between the rows are not). Removed: none.
+
+sampled: none (exact; certified by `lifted` as before). retries: none. slow-downs: a circle's
+pcurve on a NURBS face whose knots are not a quarter-arc turn pays one knot vector scan per
+direction before the fit (the three other cases above unchanged). solidcore bugs: none.
+pin-shape: none.
