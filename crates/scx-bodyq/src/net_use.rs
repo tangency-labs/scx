@@ -21,6 +21,10 @@
 //! bounded directly: the partials over the box, cut at its knot lines, and their hull, as the
 //! pin bounds a piece over its cells. Halving a crossing's piece shrinks that box.
 //!
+//! **The point alone.** A claim on the gap between the faces reads the net's point only
+//! ([`Ask::Foot`]): its Taylor sum alone, to the order its own terms take (`N`), no partials
+//! and no normal (PF2648).
+//!
 //! **The bend.** For G2 the use also reads the net's second partials, the same way (the
 //! Taylor sum to `N + 2`), and the pcurve's derivative `(u', v')` as a model: the normal
 //! section's curvature across the edge is then the pin's `across` ([`NetUse::bend`]).
@@ -46,7 +50,11 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use crate::along::{N, Num, Span, Tm};
+use crate::along::{Ask, N, Num, Span, Tm};
+
+/// The total order of the partials a piece's model reads for the point alone: its Taylor
+/// polynomial to order `N - 1` at the middle and its order-`N` remainder over the box.
+const ORDER0: usize = N;
 
 /// The total order of the partials a piece's model reads for the point and the normal:
 /// `S_u` and `S_v` to order `N - 1` at the middle, and their order-`N` remainder over the box.
@@ -60,8 +68,10 @@ const NP1: usize = N + 1;
 
 /// What a use reads of its net at a parameter (`Ivl`) or along a piece (`Tm`).
 pub(crate) struct Reading<T> {
-    /// `S`, `S_u`, `S_v` at the pcurve's point.
-    first: [Vec3<T>; 3],
+    /// `S` at the pcurve's point.
+    point: Vec3<T>,
+    /// `S_u`, `S_v` there, where read.
+    first: Option<[Vec3<T>; 2]>,
     /// `S_uu`, `S_uv`, `S_vv`, where read.
     second: Option<[Vec3<T>; 3]>,
     /// The pcurve's derivative `(u', v')`.
@@ -71,8 +81,7 @@ pub(crate) struct Reading<T> {
 impl<T: Copy> Reading<T> {
     /// The net's point at the pcurve's point.
     pub(crate) const fn point(&self) -> Vec3<T> {
-        let [p, _, _] = self.first;
-        p
+        self.point
     }
 }
 
@@ -149,6 +158,72 @@ impl<'a> NetUse<'a> {
         }
     }
 
+    /// The parameters where the pcurve crosses an interior knot line of the net, found on
+    /// each of `pieces` (each within one polynomial piece of the pcurve) whose ends' values
+    /// of the crossing coordinate lie strictly either side of the line: the two adjacent
+    /// floats the side changes between, by bisection. A piece's model whose box meets a
+    /// knot line is read on its middle's cell, widened by how far the net may be off that
+    /// cell's polynomial past the line ([`NetUse::middle_cell`]): the wider the part past
+    /// the line, the wider the model, so halving across a line goes on until the part past it
+    /// is small (PF2648). Cut at the crossing, the parts either side each lie in one cell up
+    /// to their rounding. A crossing the ends do not show (the pcurve turning back within a
+    /// piece) is left to the halving, as is a coordinate the pcurve holds exactly. Bisection
+    /// on the floats decides only where to cut: every part is still enclosed.
+    pub(crate) fn crossings(&self, pieces: &[(f64, f64)]) -> Vec<f64> {
+        let coords = |t: f64| {
+            let p = self.pcurve.jet_over::<f64, 1>(t, Approach::Above).point;
+            [p.x, p.y]
+        };
+        let mut out = Vec::new();
+        for (axis, (k, held)) in [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .zip([0, 1].into_iter().zip(self.iso))
+        {
+            if held.is_some() {
+                continue;
+            }
+            let kv = self.net.knot_vector(axis);
+            let d = kv.domain();
+            let mut lines: Vec<f64> = kv
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&x| x > d.min() && x < d.max())
+                .collect();
+            lines.dedup();
+            let coord = |t: f64| coords(t).get(k).copied().unwrap_or(f64::NAN);
+            for &(lo, hi) in pieces {
+                let (a, b) = (coord(lo), coord(hi));
+                if !(a.is_finite() && b.is_finite()) {
+                    continue;
+                }
+                let (min, max) = if a < b { (a, b) } else { (b, a) };
+                let first = lines.partition_point(|&x| x <= min);
+                for &line in lines.get(first..).unwrap_or(&[]) {
+                    if line >= max {
+                        break;
+                    }
+                    let below = a < line;
+                    let (mut l, mut h) = (lo, hi);
+                    loop {
+                        let m = 0.5 * (l + h);
+                        if !(l < m && m < h) {
+                            break;
+                        }
+                        if (coord(m) < line) == below {
+                            l = m;
+                        } else {
+                            h = m;
+                        }
+                    }
+                    out.push(l);
+                    out.push(h);
+                }
+            }
+        }
+        out
+    }
+
     /// The net's point and partials at the pcurve's point at `t`, and the pcurve's
     /// derivative there, enclosed (second partials too); `None` where they cannot be had.
     pub(crate) fn read_at(&self, t: f64) -> Option<Reading<Ivl>> {
@@ -165,7 +240,8 @@ impl<'a> NetUse<'a> {
         let jet = self.over_box::<2>([u, v])?;
         let at = |a: usize, b: usize| jet.get(a, b).map(v3);
         Some(Reading {
-            first: [at(0, 0)?, at(1, 0)?, at(0, 1)?],
+            point: at(0, 0)?,
+            first: Some([at(1, 0)?, at(0, 1)?]),
             second: Some([at(2, 0)?, at(1, 1)?, at(0, 2)?]),
             d: [du, dv],
         })
@@ -182,9 +258,10 @@ impl<'a> NetUse<'a> {
     }
 
     /// The net's point and partials along the piece `[lo, hi]` and the pcurve's derivative,
-    /// as Taylor models in its variable ([`Span`]); the second partials where `second`.
-    /// `None` where they cannot be had.
-    pub(crate) fn read_over(&self, lo: f64, hi: f64, second: bool) -> Option<Reading<Tm>> {
+    /// as Taylor models in its variable ([`Span`]): the point alone for [`Ask::Foot`], the
+    /// first partials too for [`Ask::Normal`], the second ones too for [`Ask::Bend`]. `None`
+    /// where they cannot be had.
+    pub(crate) fn read_over(&self, lo: f64, hi: f64, ask: Ask) -> Option<Reading<Tm>> {
         let span = Span::of(lo, hi);
         let at = self
             .pcurve
@@ -220,35 +297,51 @@ impl<'a> NetUse<'a> {
             return None;
         }
         let uv = [ur, vr];
-        let (first, second) = match (self.cell(uv), second) {
-            (Some(cell), false) => {
-                let s = self.along_cell::<ORDER>(cell, u, v, uv)?;
-                ([s(0, 0)?, s(1, 0)?, s(0, 1)?], None)
+        // the box's own cell, or the cell of its middle and its parts past that cell's lines
+        let (cell, past) = match self.cell(uv) {
+            Some(cell) => (cell, Vec::new()),
+            None => self.middle_cell(uv)?,
+        };
+        // the net off the cell's polynomial over the parts past it, per partial read
+        let off = if past.is_empty() {
+            None
+        } else {
+            Some(self.off_cell(cell, &past)?)
+        };
+        let widen = |p: Vec3<Tm>, a: usize, b: usize| -> Option<Vec3<Tm>> {
+            let Some(off) = &off else { return Some(p) };
+            let [x, y, z] = off.get(a, b)?;
+            let by = |m: Tm, d: f64| m + Tm::of(Ivl::new(-d, d));
+            Some(Vec3::new(by(p.x, x), by(p.y, y), by(p.z, z)))
+        };
+        let (point, first, second) = match ask {
+            Ask::Foot => {
+                let s = self.along_cell::<ORDER0>(cell, u, v, uv)?;
+                (widen(s(0, 0)?, 0, 0)?, None, None)
             }
-            (Some(cell), true) => {
-                let s = self.along_cell::<ORDER2>(cell, u, v, uv)?;
+            Ask::Normal => {
+                let s = self.along_cell::<ORDER>(cell, u, v, uv)?;
                 (
-                    [s(0, 0)?, s(1, 0)?, s(0, 1)?],
-                    Some([s(2, 0)?, s(1, 1)?, s(0, 2)?]),
+                    widen(s(0, 0)?, 0, 0)?,
+                    Some([widen(s(1, 0)?, 1, 0)?, widen(s(0, 1)?, 0, 1)?]),
+                    None,
                 )
             }
-            (None, _) => {
-                let jet = self.over_box::<2>(uv)?;
-                let at = |a: usize, b: usize| {
-                    let [x, y, z] = jet.get(a, b)?;
-                    Some(Vec3::new(Tm::of(x), Tm::of(y), Tm::of(z)))
-                };
+            Ask::Bend => {
+                let s = self.along_cell::<ORDER2>(cell, u, v, uv)?;
                 (
-                    [at(0, 0)?, at(1, 0)?, at(0, 1)?],
-                    if second {
-                        Some([at(2, 0)?, at(1, 1)?, at(0, 2)?])
-                    } else {
-                        None
-                    },
+                    widen(s(0, 0)?, 0, 0)?,
+                    Some([widen(s(1, 0)?, 1, 0)?, widen(s(0, 1)?, 0, 1)?]),
+                    Some([
+                        widen(s(2, 0)?, 2, 0)?,
+                        widen(s(1, 1)?, 1, 1)?,
+                        widen(s(0, 2)?, 0, 2)?,
+                    ]),
                 )
             }
         };
         Some(Reading {
+            point,
             first,
             second,
             d: [du, dv],
@@ -256,9 +349,9 @@ impl<'a> NetUse<'a> {
     }
 
     /// The oriented unit normal of a reading; `None` where its length is not proved positive
-    /// (a pole).
+    /// (a pole), or without first partials.
     pub(crate) fn normal<T: Num>(&self, r: &Reading<T>) -> Option<Vec3<T>> {
-        let [_, su, sv] = r.first;
+        let [su, sv] = r.first?;
         self.oriented(su.cross(sv))
     }
 
@@ -267,10 +360,10 @@ impl<'a> NetUse<'a> {
     /// G2 `across`. With `N = S_u x S_v`, the use's tangent `T = S_u u' + S_v v'`, and the
     /// first form `E, F, G`, twice the mean curvature is `N . (E S_vv - 2 F S_uv + G S_uu) /
     /// |N|^3` and the curvature along the edge `N . (S_uu u'^2 + 2 S_uv u' v' + S_vv v'^2) /
-    /// (|N| |T|^2)`; the one across is their difference. `None` without second partials, or
+    /// (|N| |T|^2)`; the one across is their difference. `None` without the partials, or
     /// where `|N|` or `|T|` is not proved positive.
     pub(crate) fn bend<T: Num>(&self, r: &Reading<T>) -> Option<T> {
-        let [_, su, sv] = r.first;
+        let [su, sv] = r.first?;
         let [suu, suv, svv] = r.second?;
         let [du, dv] = r.d;
         let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
@@ -313,6 +406,86 @@ impl<'a> NetUse<'a> {
             span(ParamAxis::U, uv[0], su)?,
             span(ParamAxis::V, uv[1], sv)?,
         ])
+    }
+
+    /// For a box that meets an interior knot line of the net: the cell its middle lies in (on
+    /// the face's side of a line through it) and the parts of the box past that cell's lines.
+    /// The cell's polynomial continued over the whole box is the net wherever the pcurve
+    /// stays in the cell; over the parts past it, [`NetUse::off_cell`] bounds how far the net
+    /// is from it. A piece that ends where its pcurve crosses a knot line has a box past the
+    /// line by its rounding only, and halving keeps that end: read on the hull of the
+    /// partials over the box, such a piece was split down to the rounding (PF2648).
+    fn middle_cell(&self, uv: [Ivl; 2]) -> Option<([usize; 2], Vec<[Ivl; 2]>)> {
+        // the span of the range's middle, and its ends where they are interior knot lines
+        let bounds = |axis: ParamAxis, r: Ivl, side: Approach| -> Option<(usize, f64, f64)> {
+            let kv = self.net.knot_vector(axis);
+            let d = kv.domain();
+            let span = kv.span(0.5 * (r.lo + r.hi), side).ok()?;
+            let knots = kv.knots();
+            let lo = knots
+                .get(span)
+                .copied()
+                .filter(|&k| k > d.min())
+                .unwrap_or(f64::NEG_INFINITY);
+            let hi = knots
+                .get(span + 1)
+                .copied()
+                .filter(|&k| k < d.max())
+                .unwrap_or(f64::INFINITY);
+            Some((span, lo, hi))
+        };
+        let [ur, vr] = uv;
+        let [su, sv] = self.side;
+        let (iu, ulo, uhi) = bounds(ParamAxis::U, ur, su)?;
+        let (iv, vlo, vhi) = bounds(ParamAxis::V, vr, sv)?;
+        let mut past = Vec::new();
+        if ur.lo < ulo {
+            past.push([Ivl::new(ur.lo, ulo), vr]);
+        }
+        if ur.hi > uhi {
+            past.push([Ivl::new(uhi, ur.hi), vr]);
+        }
+        let inside = Ivl::new(ur.lo.max(ulo), ur.hi.min(uhi));
+        if vr.lo < vlo {
+            past.push([inside, Ivl::new(vr.lo, vlo)]);
+        }
+        if vr.hi > vhi {
+            past.push([inside, Ivl::new(vhi, vr.hi)]);
+        }
+        Some(([iu, iv], past))
+    }
+
+    /// Per partial to order 2, per coordinate: the farthest the net's partial may be from the
+    /// partial of `cell`'s polynomial at any point of the boxes `past`, from an enclosure of
+    /// each over every box, rounded up. Where the pcurve leaves the cell into one of them, the
+    /// net's partial there is the polynomial's within it.
+    fn off_cell(&self, cell: [usize; 2], past: &[[Ivl; 2]]) -> Option<SurfaceJet<[f64; 3], 2>> {
+        let mut pairs = Vec::with_capacity(past.len());
+        for &part in past {
+            let net = self.over_box::<2>(part)?;
+            let poly = self
+                .net
+                .partials_over_piece::<2>(cell, part, About::Middle)
+                .ok()?;
+            pairs.push((net, poly));
+        }
+        let mut finite = true;
+        let off = SurfaceJet::<[f64; 3], 2>::from_fn(|a, b| {
+            let mut d = [0.0_f64; 3];
+            for (net, poly) in &pairs {
+                let (Some(n), Some(p)) = (net.get(a, b), poly.get(a, b)) else {
+                    finite = false;
+                    continue;
+                };
+                for ((d, x), y) in d.iter_mut().zip(n).zip(p) {
+                    let far = (x - y).mag();
+                    finite &= far.is_finite();
+                    *d = d.max(far);
+                }
+            }
+            d
+        });
+        finite.then_some(off)
     }
 
     /// The net's partials along the piece where its pcurve models `u`, `v` stay in the cell

@@ -675,24 +675,32 @@ impl<'a> Edge<'a> {
     }
 
     /// [`Edge::pieces`] cut at `sides`' pcurve knots as well, so that no piece's model of a
-    /// face read through its use straddles one.
+    /// face read through its use straddles one, and then where each pcurve crosses a knot
+    /// line of its net ([`NetUse::crossings`]), so that a piece's box lies in one cell of it.
     pub(crate) fn pieces_with<'s, 'b: 's>(
         &self,
-        sides: impl IntoIterator<Item = &'s Side<'b>>,
+        sides: impl IntoIterator<Item = &'s Side<'b>> + Clone,
     ) -> Vec<(f64, f64)> {
         let mut cuts: Vec<f64> = self.pieces().iter().map(|&(lo, _)| lo).collect();
-        for s in sides {
+        for s in sides.clone() {
             cuts.extend(s.knots(self.lo, self.hi));
         }
         cuts.push(self.hi);
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
-        cuts.windows(2)
-            .filter_map(|w| match w {
-                [a, b] => Some((*a, *b)),
-                _ => None,
-            })
-            .collect()
+        let spans = windows(&cuts);
+        for s in sides {
+            if let Side::Net(n) = s {
+                cuts.extend(
+                    n.crossings(&spans)
+                        .into_iter()
+                        .filter(|&t| t > self.lo && t < self.hi),
+                );
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        windows(&cuts)
     }
 
     /// The curve's point and derivative over `[lo, hi]` as Taylor models in
@@ -808,6 +816,16 @@ impl<'a> Edge<'a> {
         let [d] = j.d;
         (Vec3::new(j.point.x, j.point.y, j.point.z), d)
     }
+}
+
+/// The pieces between consecutive `cuts`.
+fn windows(cuts: &[f64]) -> Vec<(f64, f64)> {
+    cuts.windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some((*a, *b)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A piece `[lo, hi]` of the edge's parameter as a Taylor model's variable:
@@ -1210,30 +1228,46 @@ fn meet(a: Ivl, b: Ivl) -> Ivl {
     if lo <= hi { Ivl::new(lo, hi) } else { b }
 }
 
+/// What a claim reads of each side, least first: each reads all that the ones before it do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Ask {
+    /// The foot alone (a net's point; a gap).
+    Foot,
+    /// The oriented unit normal too (an angle).
+    Normal,
+    /// The normal section's curvature across too (a bend).
+    Bend,
+}
+
 /// What one side reads at a parameter or over a piece: its foot of the curve's point (a
-/// field's foot, or a net's point at its pcurve's), its oriented unit normal there and, for a
-/// bend claim, its normal section's curvature across the edge.
+/// field's foot, or a net's point at its pcurve's), its oriented unit normal there where
+/// asked (a field's always: its foot is read through it) and, for a bend claim, its normal
+/// section's curvature across the edge.
 struct Read<T> {
     foot: Vec3<T>,
-    n: Vec3<T>,
+    n: Option<Vec3<T>>,
     bend: Option<T>,
 }
 
 impl Field {
     /// What the field reads at the curve's point `p` with derivative `dp`: the bend across
-    /// `w = n x T` where `bend`.
-    fn read<T: Num>(&self, p: Vec3<T>, dp: Vec3<T>, bend: bool) -> Option<Read<T>> {
+    /// `w = n x T` where asked.
+    fn read<T: Num>(&self, p: Vec3<T>, dp: Vec3<T>, ask: Ask) -> Option<Read<T>> {
         let ft = self.foot(p)?;
         let n = ft.n0 * T::num(self.sign);
         let foot = p - ft.n0 * ft.delta;
-        let bend = if bend {
+        let bend = if ask == Ask::Bend {
             let w = unit(n.cross(unit(dp)?))?;
             let [k, ..] = self.bends(foot, n, w)?;
             Some(k)
         } else {
             None
         };
-        Some(Read { foot, n, bend })
+        Some(Read {
+            foot,
+            n: Some(n),
+            bend,
+        })
     }
 }
 
@@ -1285,7 +1319,7 @@ impl Side<'_> {
         lo: f64,
         hi: f64,
     ) -> Option<Vec3<Ivl>> {
-        let n = self.read_over(pd, lo, hi, false)?.n;
+        let n = self.read_over(pd, lo, hi, Ask::Normal)?.n?;
         Some(Vec3::new(n.x.range(), n.y.range(), n.z.range()))
     }
 
@@ -1297,13 +1331,13 @@ impl Side<'_> {
         lo: f64,
         hi: f64,
     ) -> Option<Vec3<Tm>> {
-        Some(self.read_over(pd, lo, hi, false)?.n)
+        self.read_over(pd, lo, hi, Ask::Normal)?.n
     }
 
     /// The side's oriented unit normal at `t`, enclosed (the curve's point `p` and
     /// derivative `dp` there); `None` where it cannot be had.
     pub(crate) fn normal_at(&self, p: Vec3<Ivl>, dp: Vec3<Ivl>, t: f64) -> Option<Vec3<Ivl>> {
-        Some(self.read_at(p, dp, t, false)?.n)
+        self.read_at(p, dp, t, Ask::Normal)?.n
     }
 
     /// The pcurve's interior knots strictly inside `(lo, hi)` for a side read through its
@@ -1315,44 +1349,67 @@ impl Side<'_> {
         }
     }
 
-    /// What the side reads at `t`, the curve's point `p` and derivative `dp` there.
-    fn read_at(&self, p: Vec3<Ivl>, dp: Vec3<Ivl>, t: f64, bend: bool) -> Option<Read<Ivl>> {
+    /// What the side reads at `t`, the curve's point `p` and derivative `dp` there: what
+    /// `ask` asks.
+    fn read_at(&self, p: Vec3<Ivl>, dp: Vec3<Ivl>, t: f64, ask: Ask) -> Option<Read<Ivl>> {
         match self {
-            Self::Field(f) => f.read(p, dp, bend),
+            Self::Field(f) => f.read(p, dp, ask),
             Self::Net(n) => {
                 let r = n.read_at(t)?;
                 Some(Read {
                     foot: r.point(),
-                    n: n.normal(&r)?,
-                    bend: if bend { Some(n.bend(&r)?) } else { None },
+                    n: if ask >= Ask::Normal {
+                        Some(n.normal(&r)?)
+                    } else {
+                        None
+                    },
+                    bend: if ask == Ask::Bend {
+                        Some(n.bend(&r)?)
+                    } else {
+                        None
+                    },
                 })
             }
         }
     }
 
     /// What the side reads over `[lo, hi]`, the curve's point and derivative models `pd`
-    /// there.
+    /// there: what `ask` asks.
     fn read_over(
         &self,
         pd: Option<&(Vec3<Tm>, Vec3<Tm>)>,
         lo: f64,
         hi: f64,
-        bend: bool,
+        ask: Ask,
     ) -> Option<Read<Tm>> {
         match self {
             Self::Field(f) => {
                 let (p, dp) = pd?;
-                f.read(*p, *dp, bend)
+                f.read(*p, *dp, ask)
             }
             Self::Net(n) => {
-                let r = n.read_over(lo, hi, bend)?;
+                let r = n.read_over(lo, hi, ask)?;
                 Some(Read {
                     foot: r.point(),
-                    n: n.normal(&r)?,
-                    bend: if bend { Some(n.bend(&r)?) } else { None },
+                    n: if ask >= Ask::Normal {
+                        Some(n.normal(&r)?)
+                    } else {
+                        None
+                    },
+                    bend: if ask == Ask::Bend {
+                        Some(n.bend(&r)?)
+                    } else {
+                        None
+                    },
                 })
             }
         }
+    }
+
+    /// Whether the side is read from the edge curve's point (a field), so that a piece's
+    /// read needs the curve's models.
+    const fn reads_curve(&self) -> bool {
+        matches!(self, Self::Field(_))
     }
 }
 
@@ -1361,6 +1418,16 @@ impl Claim {
     /// rates (the pin reads a net's curvature across, not its rates).
     pub(crate) const fn reads_uses(self) -> bool {
         !matches!(self, Self::Bend(k, _) if k > 0)
+    }
+
+    /// What the claim reads of each side: a gap the feet alone, an angle the normals, a bend
+    /// the curvatures across.
+    const fn ask(self) -> Ask {
+        match self {
+            Self::Gap(_) => Ask::Foot,
+            Self::Angle(..) => Ask::Normal,
+            Self::Bend(..) => Ask::Bend,
+        }
     }
 
     /// The quantities the claim reads from the two sides' reads.
@@ -1372,7 +1439,7 @@ impl Claim {
                 Some([g.dot(g), zero])
             }
             Self::Angle(..) => {
-                let (d, s) = chord([a.n, b.n]);
+                let (d, s) = chord([a.n?, b.n?]);
                 Some([d, s])
             }
             Self::Bend(0, _) => Some([a.bend? - b.bend?, zero]),
@@ -1382,10 +1449,10 @@ impl Claim {
 
     /// The quantities at `t` for faces read through their uses.
     fn measure_uses_at(self, edge: &Edge<'_>, [a, b]: &[Side<'_>; 2], t: f64) -> Option<[Ivl; 2]> {
-        let bend = matches!(self, Self::Bend(..));
+        let ask = self.ask();
         let (p, dp) = edge.point(t);
-        let ra = a.read_at(p, dp, t, bend)?;
-        let rb = b.read_at(p, dp, t, bend)?;
+        let ra = a.read_at(p, dp, t, ask)?;
+        let rb = b.read_at(p, dp, t, ask)?;
         self.measure_reads([ra, rb])
     }
 
@@ -1411,20 +1478,22 @@ impl Claim {
                 at: Entity::Face(net),
             }));
         }
-        let bend = matches!(self, Self::Bend(..));
+        let ask = self.ask();
         let pieces = edge.pieces_with(sides);
         let [a, b] = sides;
+        // the curve's models only where a side reads the curve's point (PF2648)
+        let curve = a.reads_curve() || b.reads_curve();
         prove(
             &pieces,
             budget,
             stop,
             |lo, hi| {
-                let pd = edge.piece(lo, hi);
-                let reads = a.read_over(pd.as_ref(), lo, hi, bend).zip(b.read_over(
+                let pd = if curve { edge.piece(lo, hi) } else { None };
+                let reads = a.read_over(pd.as_ref(), lo, hi, ask).zip(b.read_over(
                     pd.as_ref(),
                     lo,
                     hi,
-                    bend,
+                    ask,
                 ));
                 let Some([qa, qb]) = reads.and_then(|(ra, rb)| self.measure_reads([ra, rb])) else {
                     return OnPiece::Open;
