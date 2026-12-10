@@ -79425,3 +79425,61 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
   the case rebuilt in scx terms; fails on main with `StepControl`). No tests removed.
 - sampled: none. retries: none. slow-downs: none (+0.001% on the bands suite).
   solidcore bugs: none. pin-shape: none.
+
+## PF2776 as built (12-06, area-plane-cyl-1): a plane a hair off square to a cylinder cuts its circle in the plane
+
+- **Cause (PF2683).** `scx-ssi` `section::cylinder` answers a plane square to a cylinder's
+  axis within the tolerance (`r s <= tol |nz|`) with a circle. It wrote that circle square to
+  the axis: on the cylinder, but `r s / |nz|` off the plane. At SolidCraft's slot lean
+  (`s = 2.24e-6`, `r = 2.5`) that is 5.6e-6, so a face's rim left its own plane by more
+  than half the zone and `scx_bodyq::edge_has_parallel_projection` (and SolidCraft's
+  `planar_edges`) refused to read it as a planar arc.
+- **Rule.** The circle is written in the plane: centre the axis's point in the plane, radius
+  `r`, axes the cylinder's `x` projected into the plane and `y` completing it with the same
+  handedness (`in_plane`). It lies on the plane exactly and within `r (1 - |nz|) <=
+  r s^2 / 2` of the cylinder (6e-12 at the slot lean). `s == 0` keeps the old frame bit for
+  bit. The true section is the ellipse of semi-axes `r` and `r / |nz|`; the circle is within
+  `r s^2 / 2` of it as well.
+- **Pcurve.** The circle is no longer a parallel of the cylinder. `scx_surface::pcurve`'s
+  closed form tried a circle as a parallel whenever its axis was within `NEAR = 1e-6` of the
+  cylinder's; for a lean under that, the parallel `AngleLine2` missed the edge by `r s` (the
+  writer recorded that gap, up to 2.5e-6; at `r = 8` the lifting check failed and the fit
+  took it, a fitted NURBS pcurve with a 5e-6 bound). Now a circle on a cylinder whose plane
+  leans by more than its points' rounding (`leans`: `|z_c x z_axis| rho > lift_rounding`)
+  is tried as the plane's section (`section`, the `AngleWave2` an ellipse already takes,
+  with both semi-axes `rho`): the true cylinder-plane ellipse, within `r s^2 / 2` of the
+  circle, its gap recorded and certified by the existing Near path. Chosen from the geometry,
+  not after a failure: no retry. A first cut sent these circles through the chart
+  (`OnChart`, exact): about 235 times the op's work on the slot cut (8.1e9 against 3.4e7
+  instructions), almost all in certifying the chart pcurve's gap; dropped.
+- **Pin.** `Cone::intersect_with_plane_owned` (surface/cone/p3.rs): a circle only below
+  `ang_tol = 3.6e-8` rad, written square to the axis with the cylinder's own `x`, `y` (on the
+  cylinder, `r` times the lean off the plane); above, the exact ellipse in the plane (centre
+  the midpoint of the two generator hits, minor `r`). Its cylinder pcurve is
+  `cylinder_section::exact_uv_curve` (WR-680), a rational curve. So the pin also keeps the
+  section in the plane at the slot lean; scx's circle is within `r s^2 / 2` of the pin's
+  ellipse.
+- **Result.** SolidCraft's slot case, rebuilt in scx terms (a 80 x 55 x 1.5 panel, two
+  stadium slots r 2.5 and a bore r 8, cut by tools leaning 0 to 1e-5): every rim stays in its
+  face's plane, `edge_has_parallel_projection` holds, the arcs project as arcs of their
+  radius, the full check is clean (Solid, nothing undecided) and the volume matches the
+  closed form to 1e-9. On main the rims lean off the plane from 1e-6 (the bore's first).
+- **Reach.** Over scx-ssi, -surface, -boolean, -make, -bodyq, -check, -brep (5546 tests)
+  and the blend tests, the near-square branch is taken in 32 + 69 tests; in 27 + 66 of them
+  the lean is rounding (`r s <= 1e-12`), so the circle moves by under 1e-12. A real lean
+  (`r s` 1e-8 to 1e-5) in `interference::a_tilted_screw_s_crevice_past_its_edges_reaches_is_kept`,
+  `nurbs::a_film_as_thick_as_a_net_is_proved_is_no_solid`, `far_cylinders`, the three
+  `near_straight` blend tests and the new tests. The section pcurve (`leans`) is taken in 12
+  tests (interference, pf2716 x2, rail_twice, run_along, sweep_bridges x2, basin_walls,
+  cut_bar_chamfer, full_roll_over x2, slot_skew). None changed outcome.
+- **Costs** (instructions:u, one pinned core, best of 3, op only = cut minus operands, scx
+  release, one host), the slot case: tilt 0 main 15.77M, branch 15.80M (+0.2%, one
+  `lift_rounding` per circle on a cylinder); tilt 1e-6 main 28.18M, branch 20.27M (-28%);
+  tilt 2.24e-6 main 21.50M, branch 19.26M (-10%). Main's leaning parallels paid a gap
+  search for their `r s` gap, and the bore's a fit.
+- Tests: `scx-ssi` `plane_sections::a_plane_a_hair_off_square_cuts_its_circle_in_the_plane`,
+  `scx-boolean` `slot_skew::slots_a_hair_off_square_leave_rims_in_the_faces_planes` (new).
+  No tests removed.
+- sampled: none. retries: none. slow-downs: none (+0.2% at tilt 0). solidcore bugs: the
+  pin's square circle below 3.6e-8 stands `r` times the lean off its plane (under the zone
+  for `r < 278`); recorded, not filed. pin-shape: none.

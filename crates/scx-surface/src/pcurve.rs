@@ -29,8 +29,10 @@
 //! | line on a ruling of a screw wall of a line (an end ruling, or the one between the ends it can lie on) | [`Line2`]: `u` fixed at the net's parameter of the ruling's angle, `v` affine in `t` (row PF1684) |
 //!
 //! A circle is tried as a parallel or a meridian when its axis and centre are within
-//! `1e-6` (relative) of that configuration, an ellipse on a cylinder as a section when its
-//! centre is within `1e-6` of the axis; the lifting check then decides, so a curve near
+//! `1e-6` (relative) of that configuration (on a cylinder, a circle whose plane leans off
+//! square by more than its points' rounding is tried as a section instead, PF2776), an
+//! ellipse on a cylinder as a section when its centre is within `1e-6` of the axis; the
+//! lifting check then decides, so a curve near
 //! one but not in it is [`PcurveError::Inexact`] and one far from all is
 //! [`PcurveError::NoClosedForm`].
 //!
@@ -59,7 +61,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, Circle, Circle2, Curve, Curve2,
-    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2,
+    Ellipse2, Hyperbola2, Line2, OnChart, Parabola2,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -67,7 +69,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::{Frame2, Sense};
+use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1844,11 +1846,23 @@ fn closed_form(
             let from_step = |phi: f64| s.from_step(Point2::new(phi, 0.0)).x;
             let u = s.domain().u;
             match curve {
+                // A circle whose plane leans off square to the axis by more than its points'
+                // rounding is no parallel: written in a plane a hair off square (scx-ssi's
+                // plane section, PF2776) it stands within `rho lean^2 / 2` of the cylinder,
+                // but `rho lean` off the parallel. Its pcurve is the plane's section of the
+                // cylinder, within `rho lean^2 / 2` of it as well; the lifting check holds
+                // it to the gap it records.
+                Curve::Circle(c) if leans(c, &axes, lift_rounding(curve, surface, points)) => {
+                    let (rho, f) = (c.radius().mm(), c.frame());
+                    let conic = (f, rho, rho, c.sense());
+                    turn(u).and_then(|a| section(conic, &axes, s.radius().mm(), over, a, u))
+                }
                 Curve::Circle(c) => {
                     turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h, NEAR))
                 }
                 Curve::Ellipse(e) => {
-                    turn(u).and_then(|a| section(e, &axes, s.radius().mm(), over, a, u))
+                    let conic = (e.frame(), e.semi_x().mm(), e.semi_y().mm(), e.sense());
+                    turn(u).and_then(|a| section(conic, &axes, s.radius().mm(), over, a, u))
                 }
                 _ => ruling(curve, &axes, points, from_step, u),
             }
@@ -2150,6 +2164,12 @@ fn in_plane(c: &Circle, e1: Vec3, e2: Vec3) -> (f64, Sense) {
         _ => Sense::Reversed,
     };
     (alpha, s)
+}
+
+/// Whether circle `c`'s plane leans off square to the axis by more than `rounding` over its
+/// radius: its far side then stands more than `rounding` off the parallel through its centre.
+fn leans(c: &Circle, axes: &Axes, rounding: f64) -> bool {
+    c.frame().z().cross(axes.z).length() * c.radius().mm() > rounding
 }
 
 /// `start` moved by whole turns so the coordinate `arcs.parameter(start + s t0)` at the
@@ -2761,22 +2781,23 @@ fn turned_generator(
 /// Then the projection is `r (cos(alpha + s t), sin(alpha + s t))` with `alpha` the azimuth
 /// of `A` and `s` the turn from `A` to `B`, and the height is `(O - o).z + (A_z) cos t +
 /// (B_z) sin t` for the axial parts. Both hold for every `t`, so the pcurve keeps the
-/// ellipse's parameter; the lifting check catches an ellipse near this but not in it.
+/// ellipse's parameter; the lifting check catches an ellipse near this but not in it. A
+/// circle (`a == b`) in a plane a hair off square is near this, within `rho lean^2 / 2`.
 fn section(
-    e: &Ellipse,
+    (frame, semi_x, semi_y, sense): (&Frame, f64, f64, Sense),
     axes: &Axes,
     r: f64,
     over: Extent1d,
     arcs: Arcs,
     window: ParamDomain,
 ) -> Option<Curve2> {
-    let d = e.frame().origin() - axes.o;
+    let d = frame.origin() - axes.o;
     let h = d.dot(axes.z);
     if (d - axes.z * h).length() > NEAR * r {
         return None;
     }
-    let a = *e.frame().x() * e.semi_x().mm();
-    let b = *e.frame().y() * (e.semi_y().mm() * e.sense().sign());
+    let a = *frame.x() * semi_x;
+    let b = *frame.y() * (semi_y * sense.sign());
     let (ax, ay) = (a.dot(axes.x), a.dot(axes.y));
     let (bx, by) = (b.dot(axes.x), b.dot(axes.y));
     let alpha = fmath::atan2(ay, ax);
@@ -2967,7 +2988,7 @@ fn on_plane(curve: &Curve, plane: &Plane) -> Option<Curve2> {
 /// A conic's frame in the plane's uv: its centre and x axis mapped, run the other way when
 /// its z is against the plane's.
 fn conic_frame(
-    frame: &scx_num::frame::Frame,
+    frame: &Frame,
     sense: Sense,
     at: impl Fn(Point3) -> Point2,
     along: impl Fn(Vec3) -> Vec2,
