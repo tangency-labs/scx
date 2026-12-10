@@ -73742,6 +73742,15 @@ SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
   boxes taken beside halving's on pairs halving proves), measured above. sampled: none. solidcore bugs: none.
   pin-shape: none.
 
+## framed-sweep-band-1 slice 1 as built (12-06, area-framed-sweep-band-1-1): PF2580, framed sweep walls banded on their definitions
+
+- Before: an open chain swept round a quarter turn with any frame other than the plain one (twist 0.3, end scale 0.95, Direction (1,1,0) upright) left the crease between its two procedural walls undecided (`SsiRefused { cause: Procedural { operand: 0 } }`). The walls are fitted within about 5e-6 and their edges carry the same bound, so each face's net accuracy (acc + 2 pad, about 1.5e-5) passed the 1e-5 allowance, and the pair was refused before any band. The plain frame and Direction along x become exact revolutions (SD55) and were already clean.
+- Change (scx-check `cross.rs`, `cross/band.rs`): the PF2461 definition band now covers framed sweeps. Where the pads leave no band, a face read on its definition, with its own accuracy under the allowance, is no longer refused for its net's. Its bands are read on the definition, and the pair is refused as before only where a shared edge is left unbanded. On such side bands (`Laid::defined`) the images link (PF1541) is taken whenever its certified gap is under the two accuracies together. Tubes keep the floored-only rule.
+- Proof from the frame law: every wall is one motion of the profile, `S(u, v) = M(u, g(v))`; the frame's turn, the twist and the scale act on `C(v) - P0` alike (`PathMotion`). Both walls' images along the shared edge are therefore `M(u, g)` at the chain's corner, and the link's gap is certified by `images_apart`. Upright needs the link: 3.3e-6 per side leaves a least bound of 9.997e-6 against 1e-5. All three frame kinds are proved; none is left undecided.
+- Mapping: no pin ledger key. The pin has no certified check; this is scx-check only.
+- Cost: Full check, scx main 48651b7efa against the branch, test profile, instructions:u best of 3 on one core: twist 0.72e9 -> 5.81e9, end scale 0.64e9 -> 5.13e9, upright 0.94e9 -> 9.22e9 (proves at 128 pieces). The pairs were refused at once before and are now decided. Declared as SD297 (docs/13, `// perf: SD297` at the site); the lever is a frame-law cancellation of the two images.
+- Tests: added `sweep_open.rs` `a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions` (three frames). Each case checks two procedural walls past the net room, a Full check that is clean with nothing undecided, a Sheet, and area against an independent frame-law oracle (`framed_walls_area`: the motion written out, composite Gauss-Legendre) within 1e-6 relative. `band.rs`'s two `banded` unit calls pass `defined: false` and are unchanged otherwise. None removed.
+- sampled: none. retries: none. slow-downs: SD297 (above). solidcore bugs: none. pin-shape: none.
 ## PF2611 design (12-10, area-sweep-joined-1, for adversarial review): one sweep wall over a joined run
 
 **What the pin does.** SolidCraft's `kernel::sweep_whole_sides` / `sweep_sheet_whole_curves`
