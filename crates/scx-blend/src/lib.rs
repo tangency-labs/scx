@@ -135,6 +135,7 @@ mod query;
 mod region_writer;
 mod retried;
 mod rib_march;
+mod rim_cone;
 mod rolled_end;
 mod rollover;
 mod room;
@@ -202,6 +203,7 @@ pub use plan::{
 pub use planar_fill::PlanarFillRefusal;
 pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use region_writer::RegionError;
+pub use rim_cone::RimConeError;
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
     CurvedFace, HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof,
