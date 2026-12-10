@@ -81253,3 +81253,62 @@ crossings that have no true intersection. It does not, so no code changed.
 - Not checked: turned torus/torus pairs (`Touch::bends`); the same tolerance reading applies.
 - Cost: none (test only). sampled: none. retries: none. slow-downs: none. solidcore bugs:
   none. pin-shape: none. No tests removed.
+
+
+## PF2819 as built (12-06, area-touch-record-1): lenses left out at touches are recorded
+
+- **What.** PF2783's records cover films (coincident pairs, lone and strip pieces) and lens or
+  strip collapses. This slice adds touch points and tangent sections of stage 4 where the exact
+  surfaces cross, leaving a lens thinner than the resolution between them. Where the selection
+  leaves that lens out and the guard (`guard::thin_at_contacts`) passes it, the faces at the
+  contact are named (`WarningKind::FeatureRemoved`). The result records
+  `Removed { how, area, bound = area x zone }`. The kinds are those of films: `Opened` for a solid
+  lens between two voids (an intersection whose solid of the lens's kind is kept elsewhere: the
+  guard's `kept`), `Closed` for a void lens between two solids.
+- **What is not recorded, and why.**
+  - Surfaces that stand apart at the contact leave no lens. The gap or wall between them is
+    thicker away from the contact, so ruling (a)'s "thinner at every point" does not hold.
+    Volume is unchanged; the vertex touch or four-fin edge the build adds is PF2785/PF2786's.
+  - A lens whose neighbouring cells differ in kind is a face moving across it within the
+    resolution, as for films (12-10 SR1-1 ruling): a union's neck, a subtraction's dimple, a
+    box-less-ball mouth.
+  - A tangent section's solid lens is always refused (`PF506`), so only void ones can record
+    there.
+- **Where.** `scx-boolean/src/removed.rs::lenses` reads, before the selection, each touch and
+  tangent section whose cells could leave a lens out either way, with the same `slab` reading as
+  `films`. It takes the feet and offset `s` along `a`'s normal and the relative normal curvature
+  `K` (`b`'s about `a`'s normal, less `a`'s) from three tangent directions. A sphere's curvature
+  is its closed form `1/r`, because its pole has a degenerate jet; a plane's is 0; every other
+  kind's comes from `Surface::normal_curvature`. A lens exists where `K` bends against `s` in
+  every direction across the contact. `build.rs` names the pieces of the two faces whose uv
+  boxes hold the contact, or every piece of the face where none does. It emits the records
+  after `thin_at_contacts` passes.
+- **Area.** At a touch: `2 pi |s| / sqrt(k1 k2)` (the ellipse `x^T K x <= 2|s|`). Along a
+  section: `2 sqrt(2 w / k) x length`, where `w` is the widest offset of the middle and the two
+  ends, and `length` is `Curve::length_bracket`'s upper end. Both are widened by `gamma(16)`.
+  This is the second-order footprint. It is an upper bound for spheres, planes and cylinders,
+  whose sagitta terms past second order all bend the same way. Elsewhere it is a model
+  (test-gaps line).
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-boolean`'s `all` test program
+  filtered by module, test profile, main 3ea71a730d vs branch, cpu_core + cpu_atom summed, so
+  ~0.1% noise): `thin_lens` 7.8488G -> 7.8583G (+0.12%), `tangent_` 96.431G -> 96.432G,
+  `torus_touch` 124.71G -> 124.68G, `dipped_ball` 671.2M -> 671.3M, `crown_touch` 1.3602G ->
+  1.3601G, `removed_features` 136.0M -> 133.7M, `rim_touch_hole` 451.9M -> 452.0M,
+  `touch_at_end` 1.9552G -> 1.9550G, `boxes_a_hair_apart` 473.0M -> 472.7M.
+- **Tests.** `scx-boolean` `touch_lenses` (new):
+  - a plate intersected with a two-lump tool (an inner ball, and a ball r 2 dipping 1e-6 or
+    5e-6 into the top), both orders: `Opened`, area `2 pi r h`, volume = the inner ball, the cap
+    within the bound;
+  - a rod r 3 and a two-lump tool (a ball, and a rod r 2 crossing square above and dipping),
+    both turned 30 degrees about z: area `2 pi h sqrt(ra rb)`;
+  - apart by a hair, dipping 2e-5, and balls a hair apart or overlapping (union, subtract):
+    nothing recorded.
+
+  No tests removed.
+- **Found, not fixed (row asked):** two rods crossing at 30 degrees (not square), overlapping
+  1e-6, intersected, give an empty body with no refusal. Stage 4 finds neither touch nor
+  section, so the guard never asks and the lens is lost silently. At 0 and 90 degrees the
+  intersection is refused `ThinnerThanResolution`. The pin has not been run on it.
+- retries: none. slow-downs: none measured (above); added work is two feet (six at a section)
+  and six normal curvatures per contact whose cells could leave a lens out. sampled: none.
+  solidcore bugs: none. pin-shape: none (scx-only record; the pin drops these lenses silently).
