@@ -61,7 +61,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, Circle, Circle2, Curve, Curve2,
-    Ellipse2, Hyperbola2, Line2, OnChart, Parabola2,
+    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -1847,21 +1847,22 @@ fn closed_form(
             let u = s.domain().u;
             match curve {
                 // A circle whose plane leans off square to the axis by more than its points'
-                // rounding is no parallel: written in a plane a hair off square (scx-ssi's
-                // plane section, PF2776) it stands within `rho lean^2 / 2` of the cylinder,
-                // but `rho lean` off the parallel. Its pcurve is the plane's section of the
-                // cylinder, within `rho lean^2 / 2` of it as well; the lifting check holds
-                // it to the gap it records.
+                // rounding is no parallel: of radius `rho`, written in a plane leaning by the
+                // angle `lean` (scx-ssi's plane section, PF2776), it stands within
+                // `rho (1 - cos lean)` of a cylinder of its radius, but `rho sin lean` off the
+                // parallel. Its pcurve is the plane's section of the cylinder, phased at the
+                // circle's level point, whose lift is within `max(|r - rho|, |r - rho cos
+                // lean|)` of the circle (`r` the cylinder's radius; see `section`); the
+                // lifting check holds it to the gap it records.
                 Curve::Circle(c) if leans(c, &axes, lift_rounding(curve, surface, points)) => {
-                    let (rho, f) = (c.radius().mm(), c.frame());
-                    let conic = (f, rho, rho, c.sense());
+                    let conic = Oblique::Circle(c);
                     turn(u).and_then(|a| section(conic, &axes, s.radius().mm(), over, a, u))
                 }
                 Curve::Circle(c) => {
                     turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h, NEAR))
                 }
                 Curve::Ellipse(e) => {
-                    let conic = (e.frame(), e.semi_x().mm(), e.semi_y().mm(), e.sense());
+                    let conic = Oblique::Ellipse(e);
                     turn(u).and_then(|a| section(conic, &axes, s.radius().mm(), over, a, u))
                 }
                 _ => ruling(curve, &axes, points, from_step, u),
@@ -2781,16 +2782,29 @@ fn turned_generator(
 /// Then the projection is `r (cos(alpha + s t), sin(alpha + s t))` with `alpha` the azimuth
 /// of `A` and `s` the turn from `A` to `B`, and the height is `(O - o).z + (A_z) cos t +
 /// (B_z) sin t` for the axial parts. Both hold for every `t`, so the pcurve keeps the
-/// ellipse's parameter; the lifting check catches an ellipse near this but not in it. A
-/// circle (`a == b`) in a plane a hair off square is near this, within `rho lean^2 / 2`.
+/// ellipse's parameter; the lifting check catches an ellipse near this but not in it.
+///
+/// A circle of radius `rho` in a plane leaning by the angle `lean` (PF2776) is near this,
+/// not in it: across the axis it projects to an ellipse of semi-axes `rho` (along its level
+/// line, the plane's horizontal) and `rho cos lean`, which the azimuth of `A` does not phase
+/// right (`A` off the level line lands up to about `1.2 rho (1 - cos lean)` from the
+/// circle). Its phase is set at its level point instead (the point along the level line
+/// from the centre), so the lift and the circle differ only across the axis, by
+/// `(r - rho) cos tau` along the level line and `(r - rho cos lean) sin tau` across it
+/// (`tau` the turn from the level point): within `max(|r - rho|, |r - rho cos lean|)`, that
+/// is `r (1 - cos lean) <= r lean^2 / 2` for a circle of the cylinder's radius.
 fn section(
-    (frame, semi_x, semi_y, sense): (&Frame, f64, f64, Sense),
+    conic: Oblique<'_>,
     axes: &Axes,
     r: f64,
     over: Extent1d,
     arcs: Arcs,
     window: ParamDomain,
 ) -> Option<Curve2> {
+    let (frame, semi_x, semi_y, sense) = match conic {
+        Oblique::Ellipse(e) => (e.frame(), e.semi_x().mm(), e.semi_y().mm(), e.sense()),
+        Oblique::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm(), c.sense()),
+    };
     let d = frame.origin() - axes.o;
     let h = d.dot(axes.z);
     if (d - axes.z * h).length() > NEAR * r {
@@ -2800,15 +2814,40 @@ fn section(
     let b = *frame.y() * (semi_y * sense.sign());
     let (ax, ay) = (a.dot(axes.x), a.dot(axes.y));
     let (bx, by) = (b.dot(axes.x), b.dot(axes.y));
-    let alpha = fmath::atan2(ay, ax);
     let s = if ax * by - ay * bx >= 0.0 {
         Sense::Forward
     } else {
         Sense::Reversed
     };
+    // A circle's level line: the line of its plane square to the axis, along the plane's
+    // normal crossed with the axis. A plane square to the axis has none, and there `A` is
+    // across the axis, so its azimuth is the phase; an ellipse's `A` is phased right by its
+    // azimuth (its projection is the cylinder's circle).
+    let level = match conic {
+        Oblique::Circle(_) => frame.z().cross(axes.z).normalized().map(|l| *l),
+        Oblique::Ellipse(_) => None,
+    };
+    let alpha = match level {
+        // The circle is at its level point where `(cos t, sin t)` runs along `(l . a, l . b)`
+        // (`a`, `b` perpendicular, both of length `rho`); the pcurve's azimuth there is the
+        // level line's.
+        Some(l) => {
+            let t = fmath::atan2(l.dot(b), l.dot(a));
+            fmath::atan2(l.dot(axes.y), l.dot(axes.x)) - s.sign() * t
+        }
+        None => fmath::atan2(ay, ax),
+    };
     let start = place(alpha, s, over.min(), arcs, window);
     let wave = AngleWave2::new(arcs, start, s, h, a.dot(axes.z), b.dot(axes.z)).ok()?;
     Some(Curve2::AngleWave(wave))
+}
+
+/// A conic a plane's section of a cylinder is tried for: an ellipse (the section itself) or a
+/// circle in a plane a hair off square (near it, PF2776).
+#[derive(Clone, Copy)]
+enum Oblique<'a> {
+    Ellipse(&'a Ellipse),
+    Circle(&'a Circle),
 }
 
 /// `u` of the azimuth of the horizontal unit vector `d`, in the window.
@@ -3533,6 +3572,54 @@ mod tests {
             }
         }
         assert_eq!(n, 3 * 4 * 2 * 4 * 4 * 2 * SPANS.len());
+    }
+
+    /// A circle of the cylinder's radius `r` about a point of the axis, in a plane leaning by
+    /// `lean` with `r (1 - cos lean)` up to 0.99 of the approximation tolerance, its `x` at
+    /// several angles from the plane's level line, each sense, over a whole turn and an arc
+    /// across the seam (PF2776, pc-review-1): the plane's section, an angle wave whose lift
+    /// stays within `r (1 - cos lean)` of the circle. Phased from the azimuth of the circle's
+    /// `x` instead, it missed by up to about `1.2 r (1 - cos lean)` and refused 84 of these as
+    /// `Inexact` (`x` at 45 degrees, `r` 1, `lean` 3.146e-3 among them).
+    #[test]
+    fn leaning_circles_take_the_section_within_their_lean() {
+        let res = Resolution::DEFAULT;
+        let approx = res.approx().mm();
+        let f = Frame::new(Point3::new(1.0, 2.0, 3.0), Vec3::Z, Vec3::X).unwrap();
+        let mut n = 0;
+        for r in [0.1, 1.0, 10.0, 100.0] {
+            let cyl = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+            let a = Axes::new(&f, Sense::Forward);
+            for share in [0.1, 0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.99] {
+                let lean = fmath::acos(1.0 - share * approx / r);
+                let normal = a.z * fmath::cos(lean) + a.x * fmath::sin(lean);
+                let steep = normal.cross(a.y);
+                let bound = r * (1.0 - fmath::cos(lean));
+                for beta in [0.0, FRAC_PI_4, FRAC_PI_2, 1.0] {
+                    let x = a.y * fmath::cos(beta) + steep * fmath::sin(beta);
+                    let fc = Frame::new(a.o, normal, x).unwrap();
+                    for sense in [Sense::Forward, Sense::Reversed] {
+                        let c = Curve::Circle(Circle::new(fc, mm(r), sense).unwrap());
+                        for (lo, hi) in [(0.0, TAU), (-0.6, 0.9)] {
+                            let over = span(lo, hi);
+                            let (pc, _) = pcurve_standing(&c, &cyl, over, res)
+                                .unwrap_or_else(|e| panic!("r {r} share {share} beta {beta}: {e}"));
+                            assert!(matches!(pc, Curve2::AngleWave(_)), "{pc:?}");
+                            for i in 0..=400 {
+                                let t = lo + (hi - lo) * (f64::from(i) / 400.0);
+                                let miss = (cyl.point(pc.point(t)) - c.point(t)).length();
+                                assert!(
+                                    miss <= bound + 1e-14 * (10.0 + r),
+                                    "r {r} share {share} beta {beta} {sense:?} t {t}: {miss} > {bound}"
+                                );
+                            }
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 512);
     }
 
     /// A circle about the axis of each surface of revolution, each sense of circle and

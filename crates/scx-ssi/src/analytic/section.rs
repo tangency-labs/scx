@@ -319,8 +319,9 @@ pub(super) fn cylinder(
         // Square to the axis within the tolerance: a circle about the axis's point in the
         // plane, of the cylinder's radius, written in the plane (PF2776). The true section is
         // the ellipse of semi-axes `r` and `r / |nz|`; the circle lies on the plane exactly and
-        // within `r (1 - |nz|) <= r s^2 / 2` of the cylinder, inside it (a point whose in-plane
-        // direction rises `w . z <= s` stands `r sqrt(1 - (w . z)^2)` from the axis). The
+        // within `r (1 - |nz|) = r s^2 / (1 + |nz|)` of the cylinder (a hair over `r s^2 / 2`,
+        // and under `r s^2`), inside it (a point whose in-plane direction rises `w . z <= s`
+        // stands `r sqrt(1 - (w . z)^2) >= r |nz|` from the axis). The
         // circle square to the axis instead stands `r s / |nz|` off the plane, a first-order
         // error a face in that plane cannot read as its own edge (PF2683).
         let c = axes.point([0.0, 0.0, d / nz]);
