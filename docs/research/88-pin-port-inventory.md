@@ -78994,3 +78994,88 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: the refusal's largest wall is the existing `Owed::FoldWall` (no new tag). retries:
   none; the fold test runs once, only to name a refusal already made. slow-downs: refusal
   paths only, as above. solidcore bugs: none. pin-shape: none.
+## PF2690 as built (12-06)
+
+SolidCraft's `a_hole_open_along_the_thread_is_not_filled_in` (cross-drilled case: a block bored to
+M12's minor radius, a 4 mm cross hole meeting the bore 4 mm up, then 10 mm of modelled thread from
+the top) failed its display plan with `e21: its faces' triangles do not meet along it`. It still did
+on main 287ac4c3. The body is Full-clean; the mesher was wrong.
+
+- Cause: the bore's wall is one cylinder face: the band below the thread, holed by the cross hole, and
+  the crest's helical strip, whose pcurves run on round the cylinder for several turns (its outer
+  loop spans about 5.6 periods of `u`). `Points::holes_beside_outer` (the pin's
+  `mesher::holes_beside_outer`) moved the hole to the copy of the period nearest the outer loop's
+  middle, two periods along, beside the strip and outside the face. The band was then triangulated
+  across the hole, and its triangles ran the hole's edge the same way as the cross hole's.
+- Fix: where the outer loop is wider than one period along a closed direction, each hole goes to the
+  copy (among those meeting the outer loop's span) with the most of its points inside the outer loop
+  (even-odd, `scx_num::polygon::contains`, up to 16 of the hole's points spread round it); a hole
+  with no copy inside keeps the nearest one. Every other face is decided as before. This is the pin's
+  own reason for its rule ("a face that does not wind lies within one period, so that is the copy
+  inside it"), applied where its premise fails. The pin was not run on this body: it is an scx
+  record. The pin's code is the same rule, and the pin skips it only for a loop that winds.
+- Tests: scx-make `thread_cross_hole_mesh` rebuilds the case in scx terms (block, bore, cross hole,
+  the M12 groove screw-swept 6.5 turns from z = 10) and checks that each segment of the cross hole's
+  edge is a side of one triangle of each face, the two the opposite way round (main: `Crack`). scx-tess
+  unit test `a_hole_below_a_strip_wider_than_a_period_stays_inside_it` (uv loops: a band with a
+  strip to four periods, the hole kept in the band, area checked). No pin test covers it. None removed.
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op = run
+  minus load-only run): the SolidCraft body's display plan at chord 1e-3, 5.98e9 (main refuses it
+  with the crack). Of that the hole copy test is about 1.4e7 (2.0% before the 16-point sample).
+  Faces whose outer loop is within a period do no added work.
+- retries: none. slow-downs: the copy test on faces wider than a period only (declared, `// perf:`).
+  sampled: none. solidcore bugs: none (pin not run; its rule has the same premise). pin-shape: none.
+
+## PF2691 as built (12-06, area-thread-lh-1): a seamless merged cylinder group gets its own seam ruling
+
+- **Case.** SolidCraft's `a_left_handed_thread_turns_the_other_way` (hand "both"): an M10
+  shaft (r 5, height 9) cut by the union of a right- and a left-handed modelled groove (the
+  M10 trapezoid, root 4.1881..., out to 5.075, pitch 1.5, 8 turns from z -1.5). On main the
+  union refused "NURBS geometry is not intersected yet (after a foot)". The defect behind it
+  is `Loops` from `PcurveWriteError::Winds` in `build::splice`, on the grooves' crest group
+  (cylinder r 5.075, 47 faces).
+- **Cause.** Each groove's crest is a band that winds round its cylinder eight times without
+  closing, so it has no seam edge. The two crests' pieces merge into one face that winds
+  round the cylinder at its bottom and at its top, so its loops cannot be written without a
+  seam. All four splice steps failed: Joined, Kept, `run_on::plan` (NotShape: there is no
+  seam to run on) and the slits.
+- **Pin route.** `complete_merged_face_seam` (face p1:2862) inserts the surface's natural
+  seam over its intervals inside the merged face (`MergeIntervals`, `split_at_seam`). It
+  splits the boundary edges it crosses, and a hole it crosses joins the seam's loop.
+- **Rule.** `build::run_on::complete`: when `run_on::shape` finds no seam to run on, and the
+  survivor is a cylinder with no face of the group using an edge twice, it takes the
+  survivor's ruling at angle 0. The stops along it are the group's vertices on the ruling and
+  the certified crossings of its edges (`seam::crossings`; near an end on the plane, a
+  stretch proved to cross it at most once). Edges inside the group that lie along the ruling
+  are followed. Between two stops the ruling is inside one face or outside the group. This
+  is read at both stops from the sides of the uses (a forward use has its face on its left)
+  and must agree. Each face is cut once and each edge is crossed once. Everything is decided
+  before the draft is written; then the crossed edges are split and each piece cuts its
+  face's loop in two (`run_on::piece`, now taking the ruling and its half-plane). Anything not
+  proved answers NotShape, so the slits are tried as before.
+- **Result.** The union builds: 66 faces, volume 256.4962357, against the pin's
+  256.4962326. A shaft at z 0.1 to 9.1 cut by it removes 165.38233786, against the closed form
+  165.38233786 (rel 1.4e-11) and the pin's 165.3823356. One hand alone removes the closed
+  form 120.58457188. The closed form: each hand removes `2π·6·∫2h(r) r dr`, and the two
+  hands' overlap is the mean over a half pitch of the two grooves' overlap along the circle,
+  integrated in closed form per radius. The cut's full check finds no defect. It leaves each
+  pair of crossing flanks (one of each hand, meeting at a few degrees) undecided at its
+  allowance, as on the union itself. Each hand's helix at r 4.6 lies in the groove and the
+  other's does not.
+- **Left.**
+  - With the shaft at z 0 (SolidCraft's case), the cut still refuses: `LoopSense` on the
+    shaft's bottom face. A crossing of the two roots' edges lies exactly on z 0. The union's
+    vertex there lies 1.4e-6 below it, so a 2.4e-5-long sliver of the root helix runs on the
+    plane beside the plane's circle (a two-use loop of no area). This is a separate cause,
+    not this route.
+  - Cones, spheres and tori with no seam still take slits.
+- **Costs** (instructions:u, op only, release builds without debug assertions, one pinned
+  core, best of 3, server-side, one host):
+  - union: pin 80818.7M; main refuses at 24062.3M; branch builds at 24216.0M, which is 0.30x
+    the pin and +0.6% over main's refusal;
+  - cut at z 0.1: pin 14485.3M; branch 3409.7M, 0.24x the pin.
+- Tests: `scx-make` `thread_both_hands::both_hands_cut_the_closed_form_volume` (new). No pin
+  tests: the row comes from a SolidCraft test. No tests removed.
+- sampled: none. retries: the route runs inside the existing `Winds` chain of
+  `build::splice` (Owed::ScxRetry PF1251, recorded by `late`); no new retry. slow-downs: none.
+  solidcore bugs: none. pin-shape: none.
