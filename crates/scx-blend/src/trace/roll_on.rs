@@ -409,8 +409,21 @@ fn march_piece(
         [inv.foot().at, kept_uv]
     };
     let kept_s = pick(own.supports(), keep);
+    // row PF2730: the round rolled onto is often an earlier round, whose points are exactly
+    // its net at the same `uv`: the station's proof reads the net, as the trace's own rolled
+    // supports do ([`crate::geom::exact_net`]), and the piece on it is the pin's sampled
+    // trace as theirs is (`Owed::TraceOnRound`, row `PF80`: a rail on the net crosses a knot
+    // line at each of its stations). Read as the procedural face, its enclosures over a box
+    // are the net's pieces evaluated in intervals and joined (`NurbsSurface::point_over`),
+    // past the section's end and across the net's knot lines many times the net's own
+    // variation: SolidCraft's sliver rim's piece on edge 51 rolls onto an r 10 round at its
+    // section's end (v = 0), where the box test found no enclosure and the march stalled
+    // with no step (`TraceError::Stalled`)
+    let net = crate::geom::exact_net(round.surface());
+    let on_round = net.is_some();
+    let round_surface = net.map_or_else(|| round.surface().clone(), |(net, _)| net);
     let round_s = Support::new(
-        Arc::new(round.surface().clone()),
+        Arc::new(round_surface),
         side,
         placeholder(*pick(&seeds, swap))?,
     );
@@ -478,7 +491,9 @@ fn march_piece(
         settles: false,
         unrolled: [None, None],
         swapped: [None, None],
-        sampled: run.sampled(),
+        sampled: run
+            .sampled()
+            .or_else(|| on_round.then_some(Owed::TraceOnRound)),
         entry: None,
         past: [false, false],
     };
