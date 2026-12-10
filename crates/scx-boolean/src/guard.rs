@@ -88,7 +88,7 @@ pub(crate) fn thin_at_contacts(
     strip_edges: &BTreeSet<usize>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), BooleanError> {
+) -> Result<Vec<Film>, BooleanError> {
     let touches = ff.touches.iter().map(|t| (t.faces, t.at, Asked::Point));
     let tangents = ff
         .sections
@@ -195,16 +195,33 @@ pub(crate) fn thin_at_contacts(
     });
     let films: BTreeMap<[FaceId; 2], f64> =
         ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
+    let mut films_dropped: Vec<Film> = Vec::new();
     for (faces, at, asked) in touches.chain(tangents).chain(lying).chain(coincident) {
         stop.check()?;
         let film = films.get(&faces).copied().unwrap_or(0.0);
         let kept = |m| matches!(asked, Asked::Point) && kept(m);
-        if lost_sliver(
-            ops, faces, at, asked, film, rule, labels, &kept, budget, stop,
+        // An edge lying inside the face of the other side it is a coincident pair with
+        // (PF2684): what stands between them is the pair's film.
+        let pair = matches!(asked, Asked::Lying(_, None)) && paired.contains(&faces);
+        match lost_sliver(
+            ops, faces, at, asked, pair, film, rule, labels, &kept, budget, stop,
         )? {
-            return Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { faces },
-            ));
+            Reading::Clear => {}
+            Reading::Lost => {
+                return Err(BooleanError::Refused(
+                    BooleanRefusal::ThinnerThanResolution { faces },
+                ));
+            }
+            Reading::Film { owner, bound } => {
+                match films_dropped.iter_mut().find(|f| f.faces == faces) {
+                    Some(f) => f.bound = f.bound.max(bound),
+                    None => films_dropped.push(Film {
+                        faces,
+                        owner,
+                        bound,
+                    }),
+                }
+            }
         }
     }
     // A lying piece that bounds a strip (`classify::strips`) stands off its face by no wall:
@@ -222,7 +239,7 @@ pub(crate) fn thin_at_contacts(
             ));
         }
     }
-    Ok(())
+    Ok(films_dropped)
 }
 
 /// Whether a convex edge lying inside a face of the other side stands off it by more than
@@ -546,29 +563,31 @@ fn lost_sliver(
     [fa, fb]: [FaceId; 2],
     at: Point3,
     asked: Asked,
+    pair: bool,
     film: f64,
     rule: &Rule<'_>,
     labels: Labels<'_>,
     kept: &dyn Fn(Membership) -> bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<Reading, BooleanError> {
     let [front, back] = labels.face_cells(ops.a, fa)?;
     let b_back = material_back(ops.b, fb)?;
     // With `a`'s surface at 0 and `b`'s at `s` along `a`'s normal, `b`'s normal with
     // (`toward`) or against it: whether the cell between is solid, those either side void,
     // and no kept face bounds a solid cell of the between cell's kind (a wall thinned to the
     // resolution at a contact is one solid with the rest of its cell, and kept).
-    let lost = |s: f64, toward: bool| {
+    let lost_as = |s: f64, toward: bool| {
         let [below, between, above] = slab(labels, [front, back], b_back, s, toward);
         let solid = |m: Membership| (rule.solid)(m);
-        solid(between) && !solid(below) && !solid(above) && !kept(between)
+        (solid(between) && !solid(below) && !solid(above) && !kept(between)).then_some(between)
     };
+    let lost = |s: f64, toward: bool| lost_as(s, toward).is_some();
     if ![(1.0, true), (1.0, false), (-1.0, true), (-1.0, false)]
         .into_iter()
         .any(|(s, toward)| lost(s, toward))
     {
-        return Ok(false);
+        return Ok(Reading::Clear);
     }
     let defect = || BooleanError::Defect(BooleanDefect::Build);
     let (Some(face_a), Some(face_b)) = (ops.a.face(fa), ops.b.face(fb)) else {
@@ -578,7 +597,7 @@ fn lost_sliver(
     if matches!(asked, Asked::Lying(..))
         && !may_be_tangent(face_a.surface(), face_b.surface(), zone)
     {
-        return Ok(false);
+        return Ok(Reading::Clear);
     }
     // Two planes an edge lies on (parallel, as `may_be_tangent` left them): their feet are
     // the point's projections and their normals their frames' axes, read exactly with no
@@ -605,7 +624,7 @@ fn lost_sliver(
         };
         // No normal (a cone's apex): nothing to read, as stage 4 read nothing.
         let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
-            return Ok(false);
+            return Ok(Reading::Clear);
         };
         if let Asked::Lying(tangent, _) = asked {
             // Tangent where the normals at the feet agree within what the feet's distance
@@ -618,10 +637,10 @@ fn lost_sliver(
                     .map(|b| b.largest)
             };
             let (Some(ka), Some(kb)) = (bend(face_a, uv_a), bend(face_b, uv_b)) else {
-                return Ok(false);
+                return Ok(Reading::Clear);
             };
             if na.cross(nb).length() > (ka + kb) * zone + NORMAL_ROUNDING {
-                return Ok(false);
+                return Ok(Reading::Clear);
             }
         }
         (na, nb, at_a, at_b)
@@ -631,16 +650,154 @@ fn lost_sliver(
     if let Asked::Lying(tangent, Some(beside)) = asked
         && abut(ops, beside, tangent, at, [na, nb], budget, stop)?
     {
-        return Ok(false);
+        return Ok(Reading::Clear);
     }
     let s = (at_b - at_a).dot(na);
+    let toward = na.dot(nb) > 0.0;
+    // The film between a coincident pair (PF2684: a counterbore's ring over a pilot hole its
+    // inner wall is a copy of, 4.6e-10 off axis). Here the edge lies inside its partner face
+    // and stands within the zone of it. Where, in either order, the wall between is of one
+    // operand's material alone (one bit of the cell: a film of two operands' material is a
+    // lens, read on as below) and stands between two voids of the result, and the two
+    // surfaces are proved within the zone of each other over the whole of `b`'s face, the
+    // copies are one surface to the resolution: the result is the one built for them exactly
+    // on one another, the film dropped. The build answers for what that drops ([`Film`]).
+    if pair && s.abs() <= zone {
+        let h = if s == 0.0 { 1.0 } else { s };
+        let walls = [lost_as(h, toward), lost_as(-h, toward)];
+        let owner = walls.into_iter().flatten().next();
+        let single = owner
+            .filter(|m| m.bits().is_power_of_two() && walls.into_iter().flatten().all(|w| w == *m));
+        let bound = face_b
+            .bounding_box()
+            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x));
+        // Two copies within their feet's rounding over the whole pair stand apart nowhere: no
+        // film, nothing dropped (as the rounding below passes one at the point asked).
+        if bound.is_some_and(|b| b <= film + feet_rounding([face_a, face_b], at)) {
+            return Ok(Reading::Clear);
+        }
+        if let (Some(m), Some(bound)) = (single, bound)
+            && bound <= zone
+        {
+            let owner = if m == labels.tool { Side::B } else { Side::A };
+            return Ok(Reading::Film { owner, bound });
+        }
+    }
     // Below this `s` is the feet's rounding. What a net was proved within of the surface it
     // was read as says no more than that of a film beside it, so `film` (0 for surfaces
     // compared as they are) passes too.
     if s.abs() <= film + feet_rounding([face_a, face_b], at) {
-        return Ok(false);
+        return Ok(Reading::Clear);
     }
-    Ok(lost(s, na.dot(nb) > 0.0))
+    Ok(if lost(s, toward) {
+        Reading::Lost
+    } else {
+        Reading::Clear
+    })
+}
+
+/// What [`lost_sliver`] read at a contact.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reading {
+    /// No sliver lost.
+    Clear,
+    /// A solid sliver lost, or a wall pinched to an edge.
+    Lost,
+    /// The film between a coincident pair, of one operand's material alone (`owner`'s),
+    /// proved no thicker than `bound` over the whole of the pair: built as the copies on one
+    /// another, the film dropped ([`Film`]).
+    Film { owner: Side, bound: f64 },
+}
+
+/// A film [`thin_at_contacts`] let the build drop (PF2684): between the coincident pair
+/// `faces` (`a`'s, then `b`'s), of `owner`'s material alone, between two voids of the result,
+/// and no thicker than `bound` mm anywhere over the pair. The build answers for it: the
+/// owner's component keeps a face of the result, else it is refused; and the edges of the
+/// pair's faces are recorded as off the exact result by `bound`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Film {
+    pub(crate) faces: [FaceId; 2],
+    pub(crate) owner: Side,
+    pub(crate) bound: f64,
+}
+
+/// Whether a film of `side`'s material beside its face `face` (an operand face; the film
+/// lies between it and a face of the other side) can be dropped from the built `body` without
+/// changing the exact result's connectivity, read on the result: the film is attached to the
+/// rest of its material only through `face`'s own continuation past it, so the result must
+/// keep a piece of `face` (else the film was a body of its own, a tube a through ring leaves
+/// of a hole's wall), and every kept piece in one solid region (else the film was the only
+/// bridge between them, a tube's two ends joined by its bore's skin). `origins` maps each of
+/// `body`'s faces to the operand face it is a piece of. Conservative: pieces of `face` in
+/// separate solids for another reason are read as bridged, and refused.
+pub(crate) fn film_kept_whole(
+    body: &Brep,
+    origins: &BTreeMap<FaceId, (Side, FaceId)>,
+    side: Side,
+    face: FaceId,
+) -> bool {
+    let mut regions = BTreeSet::new();
+    for (&f, _) in origins.iter().filter(|(_, o)| **o == (side, face)) {
+        let Some(piece) = body.face(f) else {
+            return false;
+        };
+        for s in [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back] {
+            let region = piece.shell(s).region();
+            if region.is_solid() {
+                regions.insert(region.id());
+            }
+        }
+    }
+    regions.len() == 1
+}
+
+/// The largest distance from any point of `b`'s surface inside `within` to `a`'s surface,
+/// with rounding, where the two are cylinders or planes; `None` for any other pair, whose
+/// film is not bounded here.
+///
+/// Two cylinders (axes `LA`, `LB`, radii `rA`, `rB`): a point `q` of `b`'s at `rB` from `LB`
+/// is within `rB + |c LA|` of `LA` (`c` its foot on `LB`) and at least `rB - |f LB|` (`f`
+/// its foot on `LA`), so off `a`'s surface by at most `|rA - rB|` plus the larger of the two
+/// lines' distances from each other over the heights `within` spans on each; a point's
+/// distance from a line is convex along another line, so those are read at the heights'
+/// ends. Two planes: `a`'s height of `within`'s corners, an affine function's largest over
+/// the box.
+fn film_bound(a: &Surface, b: &Surface, within: &scx_num::extent3d::Extent3d) -> Option<f64> {
+    let corners = within.corners();
+    let reach = corners
+        .iter()
+        .flat_map(|c| [c.x.abs(), c.y.abs(), c.z.abs()])
+        .fold(0.0_f64, f64::max);
+    let rounding = COORD_ROUNDINGS * f64::EPSILON * reach * 4.0;
+    let height = |o: Point3, z: Vec3| {
+        corners
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+                let h = (*c - o).dot(z);
+                (lo.min(h), hi.max(h))
+            })
+    };
+    match (a, b) {
+        (Surface::Cylinder(ca), Surface::Cylinder(cb)) => {
+            let line = |c: &scx_surface::Cylinder| (c.frame().origin(), c.frame().z().as_vec());
+            let ((oa, za), (ob, zb)) = (line(ca), line(cb));
+            let off = |o: Point3, z: Vec3, (p, d): (Point3, Vec3)| {
+                let (lo, hi) = height(o, z);
+                [lo, hi]
+                    .into_iter()
+                    .map(|t| (o + z * t - p).cross(d).length())
+                    .fold(0.0_f64, f64::max)
+            };
+            let apart = off(ob, zb, (oa, za)).max(off(oa, za, (ob, zb)));
+            Some((ca.radius().mm() - cb.radius().mm()).abs() + apart + rounding)
+        }
+        (Surface::Plane(pa), Surface::Plane(_)) => {
+            let (o, n) = (pa.frame().origin(), pa.frame().z().as_vec());
+            let (lo, hi) = height(o, n);
+            Some(lo.abs().max(hi.abs()) + rounding)
+        }
+        _ => None,
+    }
 }
 
 /// Whether the face beside a lying edge and the face whose boundary edge it runs along

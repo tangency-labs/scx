@@ -157,3 +157,26 @@ fn a_ridge_on_the_top_touches_it_and_past_the_zone_is_closed() {
         assert_eq!(got.faces().count(), 12, "{t:?}");
     }
 }
+
+/// Where the film excuse between a coincident pair (PF2684) and the pinched corner (PF2740)
+/// could both read one lying edge: a top within the zone everywhere still builds as the
+/// pocket opened, and a top whose faces part past the zone is still refused, whichever rule
+/// reads the edge. The excuse reads only an edge beside a face coincident with the one it lies
+/// in, and the pinched corner only one that is not, so neither waives what the other refuses.
+#[test]
+fn the_film_excuse_and_the_pinched_corner_agree_on_a_top_a_hair_under() {
+    for t in [[1e-7, 1e-7], [5e-6, 5e-6], [2e-6, 8e-6]] {
+        let got = pocket(&block(t), Contacts::Refused).unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
+        let want = 16.0 * (3.0 + 0.5 * (t[0] + t[1]));
+        assert!(
+            (lost(&got) - want).abs() < 1e-9 * want,
+            "{t:?}: {}",
+            lost(&got)
+        );
+        assert_eq!(got.faces().count(), 11, "{t:?}");
+    }
+    for t in [[5e-6, 1.5e-5], [1e-7, 2e-5]] {
+        let got = pocket(&block(t), Contacts::Refused);
+        assert!(thinner(&got), "{t:?}: {:?}", got.map(|b| b.faces().count()));
+    }
+}

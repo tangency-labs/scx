@@ -33,7 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{MergeFaces, Removed, Warning, WarningKind};
+use scx_brep::op::{MergeFaces, Raise, Removed, Warning, WarningKind};
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -43,11 +43,12 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
@@ -104,7 +105,7 @@ pub(crate) struct Built {
     /// left out (PF2783).
     pub(crate) warnings: Vec<Warning>,
     /// The edges whose accuracy a collapsed lens raised.
-    pub(crate) raised: Vec<scx_brep::op::Raise>,
+    pub(crate) raised: Vec<Raise>,
     /// Each face of `body` that is a piece of one operand face alone, with that face: every
     /// kept face but a merge's survivor (research 101).
     pub(crate) origins: BTreeMap<FaceId, (Side, FaceId)>,
@@ -547,7 +548,7 @@ fn selected(
                 (front && k.cells[0] == m) || (back && k.cells[1] == m)
             })
     };
-    crate::guard::thin_at_contacts(
+    let films = crate::guard::thin_at_contacts(
         ops,
         ff,
         rule,
@@ -694,7 +695,7 @@ fn selected(
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, budget, stop)?;
     // PF2204: a lens under the coincidence is one edge; a cellular build keeps its walls.
-    let raised = if cellular {
+    let mut raised = if cellular {
         Vec::new()
     } else {
         let (w, r) = lens::lenses(&mut m, doc, budget, stop)?;
@@ -735,6 +736,9 @@ fn selected(
     for f in faces {
         m.draft.end_at_one_uv(f, &doc).map_err(|_| defect())?;
     }
+    for film in &films {
+        record_film(&mut m, &kept, film, &mut warnings, &mut raised)?;
+    }
     m.record_sampled();
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this
@@ -762,6 +766,9 @@ fn selected(
         .filter(|(f, _)| body.face(*f).is_some())
         .map(|(f, k)| (f, (k.side, k.of)))
         .collect();
+    for film in &films {
+        film_held(&body, &origins, film)?;
+    }
     Ok(Built {
         body,
         changes,
@@ -770,6 +777,73 @@ fn selected(
         raised,
         origins,
     })
+}
+
+/// What dropping `film` moved the result by (PF2684): each edge of a kept piece of either
+/// face of the pair stands off the exact result's by up to the film's `bound`, its recorded
+/// accuracy raised to that where it was less ([`scx_brep::op::Report::raised`], with an
+/// [`WarningKind::AccuracyRaised`] warning).
+fn record_film(
+    m: &mut Imprint,
+    kept: &BTreeMap<FaceId, Kept>,
+    film: &crate::guard::Film,
+    warnings: &mut Vec<Warning>,
+    raised: &mut Vec<Raise>,
+) -> Result<(), BooleanError> {
+    let after = Accuracy::new(Length::from_mm(film.bound)).ok_or_else(defect)?;
+    let pieces: Vec<FaceId> = kept
+        .iter()
+        .filter(|(f, k)| {
+            [(Side::A, film.faces[0]), (Side::B, film.faces[1])].contains(&(k.side, k.of))
+                && m.draft.face(**f).is_some()
+        })
+        .map(|(&f, _)| f)
+        .collect();
+    let mut edges = BTreeSet::new();
+    for f in pieces {
+        let face = m.draft.face(f).ok_or_else(defect)?;
+        edges.extend(face.uses().map(|u| u.record().edge));
+    }
+    for e in edges {
+        let g = m.draft.edge_mut(e).ok_or_else(defect)?;
+        let before = g.accuracy.as_ref().map_or(Accuracy::ZERO, |r| r.acc);
+        if after <= before {
+            continue;
+        }
+        g.accuracy = Some(Arc::new(Recorded {
+            acc: after,
+            basis: Basis::Measured,
+        }));
+        raised.push(Raise {
+            entity: Entity::Edge(e),
+            before,
+            after,
+        });
+        warnings.push(Warning {
+            entity: Entity::Edge(e),
+            kind: WarningKind::AccuracyRaised,
+        });
+    }
+    Ok(())
+}
+
+/// Whether dropping `film` leaves the exact result's connectivity as it was, read on the
+/// result ([`crate::guard::film_kept_whole`]); refused as the wall it is where not.
+fn film_held(
+    body: &Brep,
+    origins: &BTreeMap<FaceId, (Side, FaceId)>,
+    film: &crate::guard::Film,
+) -> Result<(), BooleanError> {
+    let at = match film.owner {
+        Side::A => film.faces[0],
+        Side::B => film.faces[1],
+    };
+    if crate::guard::film_kept_whole(body, origins, film.owner, at) {
+        return Ok(());
+    }
+    Err(BooleanError::Refused(
+        BooleanRefusal::ThinnerThanResolution { faces: film.faces },
+    ))
 }
 
 /// The cell of each of `body`'s regions, read from the kept faces bounding it: every face
