@@ -79044,3 +79044,43 @@ No pin function ported: the rework of clip-band-1 (above) that cb-review-1 asked
 - retries: none. slow-downs: one more first-partial enclosure (`reach_past`) per foot box past a side within its
   band (the measurements above: at most +0.44%, `// perf:` at `Search::band`); the far curves that clip-band-1 cut to
   `ALONG_PIECES` now leave early (the probe run 523 s -> 0.45 s). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## clip-band-4 as built (12-06, PF2739 after clip-band-3, area-clip-band-4): a none past a side must be proved far
+No pin function ported: the fix the coordinator ruled on 12-10 ("PF2739 clip-band-3"). clip-band-3 read 6 curves 0.99 tol
+from the face as none (a = b = 0.7: cb-review-1 P1 fast 0.02, P5 fast 0.02 and 2), because the sum `|delta| + reach`
+(1.4 tol) is past `tol`. The sum is an upper bound on the distance, so it proves a hit; it does not prove a none.
+- Proved far: `Search::far_past`. The distance is at least `hypot(least |delta|, least reach)`, with outward-rounded
+  squares. A box wholly past the extent is dropped as far (an exit, as before) only where this is past `tol`.
+- Unsure: a piece that is dropped (as an exit) but not proved far goes in `Search::unsure`. This covers a box that leaves
+  early (sum past `tol`), a box at the floor wholly past the extent that the sum doesn't read as on the side, and a box
+  whose reach isn't had. A monotone piece past a side also records as unsure the part where `|delta|` may be within
+  `Search::far_delta` (`sqrt(tol^2 - least reach^2)`, rounded up). Every unsure piece has to be reached by a run, either
+  directly or through unsure pieces that touch it (`Search::unsure_reached`, in `answer`). Where one is, it is where the
+  run ends: between the sum's end and the proved-far start. Where none is, the answer is `Undecided`. The cases inside
+  `tol` are not decided as hits, because the hypotenuse is not certified as an upper bound: that needs a bound on the
+  angle between the normal and the foot's path to the side (clip-band-3's open item 3, still open).
+- `reach_past`'s least reach is now certified on non-square partials. Past a u side it is the gap times the height of
+  the partials' parallelogram over `S_v`, `|S_u x S_v| / |S_v|`, rounded down. Before, it was the gap times `|S_u|`, which
+  over-reads by `1/sin` of the angle between the partials. Past a corner it is the larger of the two directions' values
+  (before, their sum, which is no lower bound).
+- Probes (cb-review-1's 298 lines, main / clip-band-3 / this tip; each none and Undecided also reads the curve's least
+  distance to the face, at 4001 points): 20 none -> Undecided, every one 0.990 tol from the face (a = b = 0.7). Of these,
+  6 were overlaps on main (P1 fast 0.02 nurbs; P5 fast 0.02 len 0.0005/0.005, fast 2 len 0.0005/0.005/0.02), 3 were
+  Undecided on main (P1 fast 1, 2; P5 fast 2 len 0.1), and 11 were none on main too (P1 fast 10/100/200; P5 fast 10 and
+  100, all lengths). Nothing else moved: every hit is kept, including P6's leaving overlaps (their unsure tails meet the
+  run), and so are the 9 far P3 lines (open item 2 of clip-band-3).
+- Not fixed: 10 nones within `tol` are still there, the same on main, clip-band-3 and this tip. They come from main's
+  drop of a foot box that is past the side's band in the uv (`feet`, before `delta` is read), not from the sum rule.
+  P2 corner a = 0.5, 0.7, b = 0 on all four patches (0.707 and 0.99 tol: a line that passes the corner within `tol`), and
+  P5 fast 0.02 len 0.02 and 0.1 a = b = 0.7 (0.99 tol: a box that runs past the v side's end as well). One try, which cut
+  such boxes and read them unsure at the floor, turned 39 proved-far nones and P6's hits into Undecided, so it was
+  dropped. That drop needs the same far proof, with `delta` read first (row to file). A sheared patch
+  (`x = 2u`, `y = 2u + 0.02 v`, side `x = 1`) shows the same drop at a = 0.99, b = 0 (none, 0.99 tol), and an overlap
+  1.109 tol from the face at a = 0.5, b = 0.99, the same on clip-band-3 (main not run).
+- Open: the hypotenuse lower bound is exact on a flat sheet and first order on a curved one. Its second-order term,
+  about `|delta| reach^2 kappa`, is not bounded (the in-extent decisions read `|delta|` at the foot the same way).
+- Tests: new `nurbs_hits::a_curve_within_tol_past_the_side_but_not_proved_on_it_is_never_none`. It covers a = b = 0.7,
+  long and short curves, fast 0.02/2/100, which must be Undecided or a hit within `tol`, and a = b = 0.9 (1.27 tol),
+  which must be none. No test removed and no expectation changed. `nurbs_hits::`, `line_nurbs_truth::` and
+  `nurbs_curve_hits::` pass (68).
+- retries: none. slow-downs: see the cost lines in the hand-back. sampled: none. solidcore bugs: none. pin-shape: none.

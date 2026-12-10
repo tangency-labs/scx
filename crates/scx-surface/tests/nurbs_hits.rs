@@ -2154,3 +2154,32 @@ fn flat(su: f64, sv: f64, eu: f64, ev: f64) -> (Surface, Extent2d) {
         Extent2d::from_bounds(0.0, 0.0, eu, ev).unwrap(),
     )
 }
+
+/// A curve along a side of a flat patch `0.7 tol` past the side and `0.7 tol` above the sheet
+/// is `0.99 tol` from the face. `|delta|` plus the feet's reach past the side, `1.4 tol`, does
+/// not read it within `tol`, but the distance, at least `hypot(|delta|, reach)`, is not proved
+/// past `tol` either: the answer is undecided, never none (row PF2739; clip-band-3 read none
+/// here, main an overlap). Long (cb-review-1 P1) and short (P5) curves, on even and uneven
+/// patches. At `0.9 tol` both ways (1.27 tol from the face) it is proved far: none.
+#[test]
+fn a_curve_within_tol_past_the_side_but_not_proved_on_it_is_never_none() {
+    for fast in [0.02, 2.0, 100.0] {
+        let (s, se) = flat(2.0, fast, 0.5, 1.0);
+        let to = |p: Point3| to_rect(p, 1.0, fast);
+        for (from, len) in [(0.2, 0.6 * fast), (0.3, 0.0005)] {
+            let along = |a: f64, b: f64| {
+                let (x, y0) = (1.0 + a * TOL, from * fast);
+                straight([x, y0, b * TOL], [x, y0 + len, b * TOL])
+            };
+            let (c, ce) = along(0.7, 0.7);
+            match hits(&c, &ce, &s, &se) {
+                Err(SurfaceError::Undecided { .. }) => {}
+                Ok(got) if !got.is_empty() && farthest(&c, &got, &to) <= 1.0 => {}
+                other => panic!("{fast} {len}: {other:?}"),
+            }
+            let (c, ce) = along(0.9, 0.9);
+            let got = hits(&c, &ce, &s, &se).unwrap_or_else(|e| panic!("{fast} {len}: {e:?}"));
+            assert!(got.is_empty(), "{fast} {len}: {got:?}");
+        }
+    }
+}
