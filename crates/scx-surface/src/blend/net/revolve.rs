@@ -5,7 +5,10 @@
 //! axis ([`super::super::exact::Revolved`]), so its net is that section revolved, exactly:
 //! the rational quadratic arcs of the angle ([`Arcs::bezier`], the pin's NURBS-compatible
 //! quarter arcs) along `u` times the section's exact arcs down `v`. A ring, horn or spindle
-//! torus alike, a few spans for the whole turn where the Hermite net needs thousands.
+//! torus alike, a few spans for the whole turn where the Hermite net needs thousands. A
+//! conic section of constant radius or two constant offsets in the same class (row `SD32`,
+//! the pin's exact conic on a circle spine, `fillet_exact`) is revolved the same way: its
+//! section is the one quadratic from foot to foot with its apex where their tangents meet.
 //!
 //! **The leader map.** The net's `u` is not the spine's angle `t`: it is the arcs parameter of
 //! it, `u = arcs.parameter(t)` and `t = arcs.angle(u)` ([`Leader::Arcs`], the pin's
@@ -34,11 +37,11 @@ use core::f64::consts::TAU;
 use scx_curve::arcs::Arcs;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 
 use super::{Blend, BlendNet, Hom, How, Laid, Layout, NetError, NetFit, SpanProof, WIDE};
-use crate::blend::exact::{Revolved, revolved};
+use crate::blend::exact::{Conic, Revolved, revolved};
 
 /// How a net's `u` runs along its blend's spine (module docs, "The leader map").
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,6 +77,10 @@ impl Leader {
 /// docs, "Its certificate"): the section's apex (6), the arc's control value (4), the turn
 /// (4), the weight's product (1) and the elevation (3).
 const OPS: usize = 18;
+
+/// [`OPS`] for a conic section (row `SD32`): its apex where the tangents meet for unequal
+/// offsets takes 8 in place of 6, and its middle weight `rho / (1 - rho)` 2 more.
+const OPS_CONIC: usize = 22;
 
 impl Blend {
     /// The revolution net of a circular round of constant radius on a circle spine about its
@@ -164,10 +171,13 @@ type Controls = Vec<(Point2, f64)>;
 /// points `(rho, h, w)` (Euclidean, with weights), support 0's foot first; one arc to
 /// [`WIDE`], two past it, as the Hermite net's sections. `None` for a section of half a turn.
 fn section(r: &Revolved) -> Option<(Layout, Controls)> {
+    if let Some(conic) = r.conic {
+        return conic_section(r, conic);
+    }
     let (c, rad) = (r.centre, r.radius);
     let [f0, f1] = r.feet;
     let (a, b) = (f0 - c, f1 - c);
-    let tip = |a: scx_num::vector2d::Vec2, b: scx_num::vector2d::Vec2| {
+    let tip = |a: Vec2, b: Vec2| {
         let m = a + b;
         let mm = m.dot(m);
         (mm > 0.0).then(|| (c + m * (2.0 * rad * rad / mm), mm.sqrt() / (2.0 * rad)))
@@ -189,6 +199,43 @@ fn section(r: &Revolved) -> Option<(Layout, Controls)> {
     ))
 }
 
+/// A conic section in the meridian (row `SD32`): the quadratic from foot 0 to foot 1 with
+/// its apex where the feet's tangents meet and the middle weight `k`, as the section
+/// generator makes it at every station ([`super::super::Blend::section_at`]): for equal
+/// offsets the apex `c + 2 r^2 m / |m|^2` from `m = a + b` (the ball's arc's), for unequal
+/// ones `c + a + t ((b - a) . b) / (t . b)` with `t` square to `a`; one quadratic whatever the
+/// angle. `None` where the generator refuses (no wedge: the radii coincide or are opposite).
+fn conic_section(r: &Revolved, conic: Conic) -> Option<(Layout, Controls)> {
+    let c = r.centre;
+    let [f0, f1] = r.feet;
+    let (a, b) = (f0 - c, f1 - c);
+    let apex = if conic.apart {
+        let cos = a.dot(b) / (a.dot(a) * b.dot(b)).sqrt();
+        let half = (0.5 * (1.0 + cos)).sqrt();
+        if !(half > 1.0e-12 && half < 1.0 - 1.0e-15) {
+            return None;
+        }
+        let t = Vec2::new(-a.y, a.x);
+        let along = (b - a).dot(b) / t.dot(b);
+        c + a + t * along
+    } else {
+        let m = a + b;
+        let mm = m.dot(m);
+        let half = mm.sqrt() / (2.0 * r.radius);
+        if !(half > 1.0e-12 && half < 1.0 - 1.0e-15) {
+            return None;
+        }
+        c + m * (2.0 * r.radius * r.radius / mm)
+    };
+    let layout = Layout::Conic {
+        k: conic.k,
+        apart: conic.apart,
+    };
+    let finite = |q: Point2| q.x.is_finite() && q.y.is_finite();
+    (finite(apex) && conic.k.is_finite() && conic.k > 0.0)
+        .then(|| (layout, vec![(f0, 1.0), (apex, conic.k), (f1, 1.0)]))
+}
+
 /// One span's four rows of homogeneous control points (the quadratic arc `arc` turning the
 /// section, raised to cubic) and its rounding bound (module docs).
 fn span_rows(
@@ -196,7 +243,7 @@ fn span_rows(
     section: &[(Point2, f64)],
     arc: [(f64, f64, f64); 3],
 ) -> (Vec<Vec<Hom<f64>>>, f64) {
-    let g = gamma(OPS);
+    let g = gamma(if r.conic.is_some() { OPS_CONIC } else { OPS });
     let mut d_x = 0.0_f64;
     let mut d_w = 0.0_f64;
     let mut reach = 0.0_f64;

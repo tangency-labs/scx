@@ -61,7 +61,6 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
-use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -507,27 +506,65 @@ fn closes(profile: &Profile, up: UnitVec3) -> bool {
     })
 }
 
-/// `G'` and `G''` at `u` in `T`, the generator read in a dual of a dual.
-fn second<T: Trig>(profile: &Profile, u: T, near: f64) -> (Vec3<T>, Vec3<T>) {
-    let (zero, one) = (D1::lift(0.0), D1::lift(1.0));
-    let x = D1 {
-        v: D1::u(u),
-        du: one,
-        dv: zero,
-    };
+/// The generator's derivatives `G'`, `G''` and `G'''` at `u` in `T` (a point, or a box in
+/// [`Ivl`], where each encloses the derivative over the box), the generator read once in a
+/// series in `u` ([`Ser`]) to order `W - 1` (a derivative past it undefined). A dual of
+/// duals gives the same derivatives, but carries a second partial at every level that is
+/// zero here and multiplies it all the same: for the fold check's third derivatives 27
+/// coefficients a scalar where the series holds 4 (row `SD37`: the check was most of a
+/// drafted spline wall's build).
+fn derivs<T: Trig, const W: usize>(profile: &Profile, u: T, near: f64) -> [Vec3<T>; 3] {
+    let x = Ser::<T, W>::variable(u, T::lift(1.0), 0, W - 1);
     let g = profile.point_on(x, near, Approach::Above);
-    (
-        Vec3::new(g.x.v.du, g.y.v.du, g.z.v.du),
-        Vec3::new(g.x.du.du, g.y.du.du, g.z.du.du),
-    )
+    [1, 2, 3].map(|i| Vec3::new(g.x.partial(i, 0), g.y.partial(i, 0), g.z.partial(i, 0)))
 }
 
-/// The fold check's quantities at `u`: `|c|^2` and `k . (G' x G'')`.
+/// [`derivs`] in [`Ivl`] at the point or over the box `u`: a NURBS generator's from its own
+/// interval jet ([`NurbsCurve::jet_centred_over`](scx_nurbs::NurbsCurve::jet_centred_over),
+/// each derivative below the third centred on the next, as the property search reads a
+/// piece it halves), with no series arithmetic; a conic's or a line's by [`derivs`].
+fn derivs_over(profile: &Profile, u: Ivl, near: f64) -> [Vec3<Ivl>; 3] {
+    match &profile.shape {
+        Shape::Nurbs(n) => n
+            .jet_centred_over::<Ivl, 3>(u, Approach::Above)
+            .1
+            .map(Vec3::from_array),
+        Shape::Closed(_) => derivs::<Ivl, 4>(profile, u, near),
+    }
+}
+
+/// The fold check's quantities at the point `u`: `|c|^2` and `k . (G' x G'')`.
 fn shape<T: Trig>(profile: &Profile, up: UnitVec3, u: T, near: f64) -> (T, T) {
-    let (g1, g2) = second(profile, u, near);
+    let [g1, g2, _] = derivs::<T, 3>(profile, u, near);
     let k = up.as_vec().map(T::lift);
     let c = k.cross(g1);
     (c.dot(c), k.dot(g1.cross(g2)))
+}
+
+/// [`shape`] at the point `u` in [`Ivl`], the generator read by [`derivs_over`].
+fn shape_at(profile: &Profile, up: UnitVec3, u: f64) -> (Ivl, Ivl) {
+    let [g1, g2, _] = derivs_over(profile, Ivl::from(u), u);
+    let k = up.as_vec().map(Ivl::from);
+    let c = k.cross(g1);
+    (c.dot(c), k.dot(g1.cross(g2)))
+}
+
+/// The fold check's quantities over the box `u`, each with its derivative in `u`, all
+/// enclosed over the box: `|c|^2` with `2 c . (k x G'')`, and `k . (G' x G'')` with
+/// `k . (G' x G''')` (the term `G'' x G''` is zero).
+fn shape_over(profile: &Profile, up: UnitVec3, u: Ivl, near: f64) -> (D1<Ivl>, D1<Ivl>) {
+    let [g1, g2, g3] = derivs_over(profile, u, near);
+    let k = up.as_vec().map(Ivl::from);
+    let (c, dc) = (k.cross(g1), k.cross(g2));
+    let along_u = |v: Ivl, du: Ivl| D1 {
+        v,
+        du,
+        dv: Ivl::from(0.0),
+    };
+    (
+        along_u(c.dot(c), Ivl::from(2.0) * c.dot(dc)),
+        along_u(k.dot(g1.cross(g2)), k.dot(g1.cross(g3))),
+    )
 }
 
 /// `Phi` at the height `v` from the quantities (module docs).
@@ -565,8 +602,8 @@ fn fold(
     while let Some([u0, u1]) = queue.pop_front() {
         pieces += 1;
         let um = u0 + (u1 - u0) / 2.0;
-        let at = shape(profile, up, Ivl::from(um), um);
-        let over = shape(profile, up, D1::u(Ivl::new(u0, u1)), um);
+        let at = shape_at(profile, up, um);
+        let over = shape_over(profile, up, Ivl::new(u0, u1), um);
         let h = Ivl::new(u0 - um, u1 - um);
         let clear = above(over.0, at.0, h)
             && ends

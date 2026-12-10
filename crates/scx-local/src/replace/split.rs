@@ -44,6 +44,11 @@
 //! corner's from its foot on the edge's new curve; within the tolerance of that curve it is
 //! not proved, and the pair is not taken. At #21215's split corners only one pair passes,
 //! the pin's topology.
+//!
+//! A given edge whose curve misses its vertex's new place (row `PF2667`, a chord a Boolean's
+//! lens collapse left within its stated accuracy of one face but not on it, moved by the
+//! caller with the other): the vertex splits into that place and the curve's crossing with
+//! the face it is off, joined by the two faces' own section ([`Work::given_split`]).
 
 use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, Origin, UseGeom, VertexId,
@@ -296,6 +301,81 @@ impl Work<'_, '_> {
             };
             split.curve = Some(c);
         }
+        Ok(Some(split))
+    }
+
+    /// The given split of vertex `v` placed at `a` (row `PF2667`): an edge given by the
+    /// caller ([`super::replace_faces_given`]) whose curve misses `a`, the edge a Boolean's
+    /// lens collapse left within its stated accuracy of one of its faces but not on it (a
+    /// chord on a block's side plane, off the cylinder of a boss standing a hair over the
+    /// side). Moved, the faces still meet at `a` (the other edges' new curves place it), but
+    /// the given curve no longer runs through it: the side's and the cylinder's offsets meet
+    /// in lines across the chord, so the chord's moved ends stand off them.
+    ///
+    /// Applies where exactly one edge at `v` is given, its curve misses `a` by more than the
+    /// tolerance, and crosses the
+    /// new surface of one of its two faces at a point `W` (the crossing nearest the old
+    /// vertex) held on the other within the tolerance as well. The vertex becomes two: `a`,
+    /// where the other edges end, and `W`, where the given edge now ends, joined by the piece
+    /// of the given edge's two faces' section between them (replace's own section, held
+    /// through both within the tolerance, [`Work::held_between`]). `W` is on the given curve,
+    /// so the given edge keeps its caller's record: its curve runs within that bound (the
+    /// edge's stated accuracy, its caller's certificate) of the face it is off, between its
+    /// two `W`s as over its whole run. The new edge lies on both faces' sections, exact. The
+    /// pin links the moved vertices to its moved chord by fitted edges.
+    ///
+    /// `None` where none applies, or where the section holds no one piece through both.
+    pub(super) fn given_split(
+        &mut self,
+        v: VertexId,
+        a: Point3,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Split>, LocalError> {
+        let body = self.body;
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let old = vx.point();
+        let mut given = vx.edges().filter_map(|e| match curves.get(&e.id()) {
+            Some(NewCurve::Given(c)) => Some((e, c)),
+            _ => None,
+        });
+        let (Some((e, c)), None) = (given.next(), given.next()) else {
+            return Ok(None);
+        };
+        let inv = self.feet.invert(c, a, None, self.budget, self.stop)?;
+        if c.point(inv.foot().at).distance(a) <= self.tol {
+            return Ok(None);
+        }
+        let [f, g] = self.fins(e.id())?;
+        if f == g {
+            return Ok(None);
+        }
+        // `W`: where the curve crosses the face it is off (the one it is carried on holds it
+        // and gives no crossing that the section through `a` holds), nearest the old vertex.
+        let mut found = None;
+        'cuts: for (cut, other) in [(f, g), (g, f)] {
+            let s = self.surface_of(cut)?.clone();
+            let o = self.surface_of(other)?.clone();
+            for p in self.hits(c, &s, old, corners)? {
+                if a.distance(p) <= self.tol
+                    || !self.height(&o, p)?.is_some_and(|h| h.abs() <= self.tol)
+                {
+                    continue;
+                }
+                if let Held::One(link, run) = self.held_between(e.id(), [f, g], [a, p])? {
+                    found = Some((p, link, run));
+                    break 'cuts;
+                }
+            }
+        }
+        let Some((w, link, run)) = found else {
+            return Ok(None);
+        };
+        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        let Some(mut split) = self.planned_on(v, [a, w], [f, g], vec![e.id()], &edges)? else {
+            return Ok(None);
+        };
+        split.curve = Some((link, run));
         Ok(Some(split))
     }
 
