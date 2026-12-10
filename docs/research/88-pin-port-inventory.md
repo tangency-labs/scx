@@ -78955,3 +78955,42 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: none (one O(vertices + triangles) pass per axis
   replaces one O(triangles) scan; the crossed tests got cheaper, fewer axes read wrongly).
   solidcore bugs: none. pin-shape: none.
+## PF2686 as built (12-06, area-sculpt-thick-1): a sculpted sheet thickened past its bend is refused as a fold
+
+- **Gap.** SolidCraft's `thicken_a_saved_sculpted_refined_form_keeps_source_and_requires_a_valid_solid`
+  thickens a refined sculpted sheet: two faces of one bicubic NURBS, a 5 x 5 net over a 5 mm
+  square. It thickens 0.1 either way, which must build valid, then 20 inward, which must be
+  refused as a fold. On main the two tenths already build Full-clean. The 20 inward was
+  refused as `OffsetUnsupported::TopologyChanges`, because the spline group's sweep
+  (`sweep::one_to_one`) runs before any layer and does not prove the group one to one.
+  The pin refuses it as `WallFolds`: `refuse_singular_or_folding_offset` (WR-718) runs the
+  fold test on each face's offset before anything is built.
+- **Port.**
+  - `scx_surface::Offset::fold_on` is the procedural offset's fold check (`fold`) alone over
+    a box and region, with no fit.
+  - `scx_offset::surface::fold_on` maps its refusal as the layer's offset does
+    (`from_surface`, `Collapses { part: Part::Fold { at } }`).
+  - When `Read::sweep` refuses a spline group, `Read::folds` first runs that check on each
+    NURBS face of the group, at each moved height, over the face's box (`WholeBox`, as the
+    layer's own offset reads it). A fold is the refusal; otherwise it stays `TopologyChanges`.
+  - The order differs from the pin's (fold first), but the outcome does not. A sweep that
+    passes reaches each layer's offset, which runs the same test over the same box. So a
+    fold is refused as a fold either way, and success paths do no added work.
+- **Result.** The sculpted sheet's tenths build Full-clean. Their volumes match the Steiner
+  integral `∫(t − t²H + t³K/3) dA` (Gauss over the faces' uv boxes) within the layer fit's
+  aim times the area. The 20 inward is refused as `Part::Fold`, with a largest wall between
+  0.1 and 20. The trough at `Out(4.1)` (radius 4) is now refused as the fold at about 4.0,
+  where it was `TopologyChanges`; that test's expectation was changed on purpose.
+- **SolidCraft side.** The adapter's `refused` should map `OffsetError::Faces(Face { cause:
+  Collapses { part: Fold { at }, at: largest, .. } })` to `WallFolds` so the message reads
+  "offset would fold" (swap-time note, through the coordinator).
+- **Costs** (instructions:u, one pinned core, best of 3, whole test; test profile; one host):
+  see the hand-back. Success paths are unchanged. A refused group pays one fold check per
+  NURBS face per height.
+- Tests: `scx-offset` `thicken_sculpted::a_sculpted_refined_sheet_thickens_a_tenth_either_way`
+  and `thicken_sculpted::a_sculpted_refined_sheet_thickened_past_its_bend_is_refused_as_a_fold`
+  (new, on the saved sheet). `thicken_spline::a_trough_thickens_up_to_its_radius` now expects the
+  fold. No tests removed.
+- sampled: the refusal's largest wall is the existing `Owed::FoldWall` (no new tag). retries:
+  none; the fold test runs once, only to name a refusal already made. slow-downs: refusal
+  paths only, as above. solidcore bugs: none. pin-shape: none.
