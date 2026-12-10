@@ -415,7 +415,7 @@ use scx_surface::{
 };
 
 use crate::error::CheckError;
-use crate::findings::{Finding, Undecided, Why};
+use crate::findings::{Finding, Undecided, VanishingTouch, Why};
 use crate::gaps::{Found, NEAR};
 use crate::{Fold, fold};
 
@@ -474,10 +474,7 @@ pub(crate) fn run_pairs(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     let n = pairs.len();
     // Each face's speeds over its box, worked out at its first pair and kept for the rest
     // (`band::AxisSpeeds`): a face is asked as the same surface over the same box in every
@@ -1287,7 +1284,26 @@ fn pair(
             match t {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
-                Ok(t) => all.push(widened(t, pad_a + pad_b)),
+                Ok(mut t) => {
+                    // A shared region beside a vertex where one face vanishes, every point of
+                    // it within that run's reach, is the faces' touch there, not one surface
+                    // (module doc, "A face vanishing at the vertex", row PF2606).
+                    if !t.coincident.is_empty()
+                        && let Some(vertex) =
+                            corner::vanishing_touch(body, [a, b], [sa, sb], [&ea, &eb], allowed)
+                    {
+                        t.coincident.clear();
+                        let touch = VanishingTouch {
+                            a: ia,
+                            b: ib,
+                            vertex,
+                        };
+                        if !out.touches.contains(&touch) {
+                            out.touches.push(touch);
+                        }
+                    }
+                    all.push(widened(t, pad_a + pad_b));
+                }
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
                     out.undecided.push(open(Why::Exhausted));
@@ -2032,14 +2048,62 @@ fn inner(
     }
     // The box encloses the loops outward, so a face of a whole turn has one longer than the
     // period by its rounding, past what the surface's NURBS form takes: one period of it has
-    // every point of the surface.
-    for (o, dom) in out.iter_mut().zip([domain.u, domain.v]) {
+    // every point of the surface. Where the face has a seam (a pcurve on one exact line of
+    // that parameter), the period is taken between two copies of it, the window covering
+    // most of the box (row PF2606): a window edge a rounding off the seam (a box rounded
+    // outward past a period) cuts every curve crossing the seam a rounding short of its
+    // vertex there, a piece of no length the intersector cannot certify as closely as the
+    // rest.
+    let seams = seam_lines(face);
+    for ((o, dom), seams) in out.iter_mut().zip([domain.u, domain.v]).zip(&seams) {
         if let Some(p) = dom.period() {
-            o.1 = o.1.min(o.0 + p);
+            let excess = o.1 - o.0 - p;
+            let on_seam = seams
+                .iter()
+                .flat_map(|&a| [(a - p, a), (a, a + p)])
+                .filter(|w| w.0 >= o.0 - excess && w.1 <= o.1 + excess)
+                .max_by(|w, x| overlap(w, o).total_cmp(&overlap(x, o)));
+            *o = match on_seam {
+                Some(w) if excess > 0.0 => w,
+                _ => (o.0, o.1.min(o.0 + p)),
+            };
         }
     }
     let [(u0, u1), (v0, v1)] = out;
     Extent2d::from_bounds(u0, v0, u1, v1).or(Some(uv))
+}
+
+/// How much of `o` the window `w` covers.
+fn overlap(w: &(f64, f64), o: &(f64, f64)) -> f64 {
+    w.1.min(o.1) - w.0.max(o.0)
+}
+
+/// The lines of constant `u` and of constant `v` the face's seams lie on: each pcurve of an
+/// edge only this face uses that is a line along `v` (or `u`), exactly, at its origin's
+/// `u` (or `v`).
+fn seam_lines(face: Face<'_>) -> [Vec<f64>; 2] {
+    let mut out = [Vec::new(), Vec::new()];
+    for l in face.loops() {
+        for u in l.uses() {
+            let UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                ..
+            } = u.geom()
+            else {
+                continue;
+            };
+            if !u.edge().uses().all(|w| w.face().id() == face.id()) {
+                continue;
+            }
+            let (o, d) = (line.origin(), line.direction());
+            for (lines, (at, across)) in out.iter_mut().zip([(o.x, d.x), (o.y, d.y)]) {
+                if across == 0.0 && at.is_finite() {
+                    lines.push(at);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Ends the pair on a halt outside the search: the stop is the check's, anything else

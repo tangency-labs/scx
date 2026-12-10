@@ -68,6 +68,16 @@
 //! `sqrt(2 rho allowed)` of a foot an arc of radius `rho` tangent there stays within the
 //! allowance of the tangent plane, so the band is graded to there and the asks left near `V`
 //! meet faces that part by about the allowance. Sizing only: nothing is proved from it.
+//! One reading is taken from it (row `PF2606`, ruled 12-10): a region the intersector gives
+//! as shared by the vanishing face and a support, for an ask either of whose boxes has its
+//! certified image within that reach of `V` ([`vanishing_touch`]), is the faces' touch at
+//! `V`, not one surface, and is listed ([`crate::VanishingTouch`]). Within the reach the
+//! blend lies within the allowance of its supports by its own radius, so the intersector
+//! finds them one there wherever the asks fall (the elbow's half round against its tube,
+//! where a band falling short of `V` leaves a strip `9.6e-5` long asked); read as one
+//! surface, the tube's edge leaving `V` was scored against the round and held at the
+//! allowance by the vertex's gap. A region any of whose asks reaches past every such run is
+//! one surface, as before.
 //!
 //! **A face collapsed to the vertex** (row `PF2382`, Reader A; its adversarial review of
 //! 12-09). A NURBS patch with a side collapsed to `V` (a
@@ -2733,6 +2743,57 @@ fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
     }
     let r = (2.0 * rho.mm() * allowed).sqrt();
     (r.is_finite() && r > 0.0).then_some(r)
+}
+
+/// The vertex at which a shared region the intersector gave for the asked boxes `boxes` of
+/// `faces` (read as `surfaces`) is the faces' touch, not one surface (module doc, "A face
+/// vanishing at the vertex", row `PF2606`): a vertex both faces use where one of them is
+/// proved to vanish ([`vanishes_at`], a constant-radius blend, [`vanishing_reach`]), and the
+/// certified image of either asked box lies within that run's reach `sqrt(2 rho allowed)` of
+/// it. A region of both faces lies in both boxes, so the whole of it is in that ball, where
+/// the vanishing blend lies within the allowance of its supports by its own radius: the
+/// contact PF2295 sizes, not a region where the faces are one. `None` otherwise: a region
+/// any of whose box reaches past every such run is read as one surface, as before.
+pub(super) fn vanishing_touch(
+    body: &Brep,
+    faces: [Face<'_>; 2],
+    surfaces: [&Surface; 2],
+    boxes: [&Extent2d; 2],
+    allowed: f64,
+) -> Option<VertexId> {
+    let [a, b] = faces;
+    let theirs: Vec<VertexId> = b
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.start().id()).collect::<Vec<_>>())
+        .collect();
+    let mut seen = Vec::new();
+    for l in a.loops() {
+        for u in l.uses() {
+            let v = u.start().id();
+            if seen.contains(&v) || !theirs.contains(&v) {
+                continue;
+            }
+            seen.push(v);
+            let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+                continue;
+            };
+            let Some(r) = faces
+                .iter()
+                .filter_map(|&f| vanishing_reach(f, v, allowed))
+                .reduce(f64::max)
+            else {
+                continue;
+            };
+            if surfaces
+                .iter()
+                .zip(boxes)
+                .any(|(s, bx)| within(s, *bx, at, r))
+            {
+                return Some(v);
+            }
+        }
+    }
+    None
 }
 
 /// The farthest a ball about `vertex` (at `v`) may reach (module doc, "The ball"): a lower
@@ -5434,6 +5495,86 @@ mod tests {
             matches!(ask(1e-15), Local::Tangent { .. }),
             "{:?}",
             ask(1e-15)
+        );
+    }
+
+    /// Row `PF2606` (ruled 12-10): the elbow's inner half round (`scx-blend` `elbow_halves`,
+    /// tubes of radius 10 mitred at a right bend, the round's radius 1, seams together) vanishes
+    /// at the tangent point `V = (0, -10, 0)`, its run graded to `sqrt(2 rho allowed)` there. A
+    /// shared region asked over boxes whose image lies within that reach (the strip `9.6e-5`
+    /// long that the round's band, falling short of `V`, left asked against the tube's cells
+    /// beside the joint) is the faces' touch at `V`, as is one with either box within it (the
+    /// region lies in both). One asked over boxes both reaching past it is still one surface,
+    /// and the pair is read by the coincident rule (its boundaries scored against each other,
+    /// the tube's edge leaving `V` held at the allowance) as before.
+    #[test]
+    fn a_shared_region_within_a_vanishing_run_is_a_touch_and_one_past_it_is_not() {
+        use scx_brep::Document;
+        let doc = Document::default();
+        let Ok(body) = scx_record::decode(
+            include_bytes!("../../tests/data/elbow_inner_round.scxr"),
+            &doc,
+            scx_record::Limits::default(),
+        ) else {
+            panic!("the elbow is read")
+        };
+        let v = Point3::new(0.0, -10.0, 0.0);
+        let Some(vertex) = body
+            .vertices()
+            .find(|x| x.point().distance(v) < 1e-9)
+            .map(scx_brep::Vertex::id)
+        else {
+            panic!("the tangent point")
+        };
+        let (Some(tube), Some(round)) = (
+            body.face(scx_brep::FaceId::from_raw(0)),
+            body.face(scx_brep::FaceId::from_raw(14)),
+        ) else {
+            panic!("the tube and the round")
+        };
+        assert!(vanishes_at(round, vertex));
+        let allowed = 1e-5;
+        let reach = vanishing_reach(round, vertex, allowed);
+        assert!(
+            reach.is_some_and(|r| (r - (2.0e-5_f64).sqrt()).abs() < 1e-12),
+            "{reach:?}"
+        );
+        let faces = [tube, round];
+        let surfaces = [tube.surface(), round.surface()];
+        let quarter = 2.5 * core::f64::consts::PI;
+        let bx = |x0, y0, x1, y1| match Extent2d::from_bounds(x0, y0, x1, y1) {
+            Some(b) => b,
+            None => panic!("a box"),
+        };
+        // the asks that were read as one surface beside V
+        let near = [
+            bx(
+                31.415_819_325,
+                29.997_067_705,
+                31.416_835_345,
+                29.999_912_273,
+            ),
+            bx(quarter, 6.8e-10, 7.854_077_508, 0.083_785_32),
+        ];
+        let got = vanishing_touch(&body, faces, surfaces, [&near[0], &near[1]], allowed);
+        assert_eq!(got, Some(vertex));
+        // the round's box past the run and the tube's within it: still a touch, the region
+        // lying in both boxes
+        let tube_past = bx(31.3, 29.8, 31.5, 30.0);
+        let round_past = bx(quarter, 0.0, quarter + 0.01, 1.0);
+        assert_eq!(
+            vanishing_touch(&body, faces, surfaces, [&near[0], &round_past], allowed),
+            Some(vertex)
+        );
+        // both past it (by a tenth of a millimetre and more), or the allowance so small the
+        // run is shorter than the near boxes: one surface, as before
+        assert_eq!(
+            vanishing_touch(&body, faces, surfaces, [&tube_past, &round_past], allowed),
+            None
+        );
+        assert_eq!(
+            vanishing_touch(&body, faces, surfaces, [&near[0], &near[1]], 1e-9),
+            None
         );
     }
 }

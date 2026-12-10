@@ -337,6 +337,104 @@ pub(crate) fn apart(
     proved().unwrap_or(false)
 }
 
+/// The box `B` of a sliver floor's touch (row PF2606): the floor's `zone` (the part of its
+/// square within its band, which holds every exact zero of the square: [`valley::Floor`]'s
+/// `sliver_at`) a rounding wide in one parameter `t` (a strip between a knot and the net
+/// side's bound, as a torus face's extent 1.6e-14 below its rim circle's knot), its point
+/// `p` in it. `B` spans the zone in `t` and `p.s +- w` in the other parameter `s`, cut to
+/// the net side's extent, with `|S_s| w + |S_t| w_t <= tol` over `B` (`w_t` the zone's
+/// width from `p`): every point of `B` lies within `tol` of `S(p)` in space (the mean value
+/// theorem along the two legs of a uv path from `p`, the partials' certified bounds over
+/// `B`). `B` must hold the zone, so every exact zero of the floor is within `tol` of
+/// `S(p)`. `None` when any of that is not proved (a larger part whose zone reaches past
+/// `w`: the floor stays, and refuses). `shoulders` are the zones of the shoulders the floor
+/// answers that meet its zone ([`valley::Valleys`]): their exact zeros are the floor's too,
+/// so `B` spans them in `t` as well and must hold them.
+///
+/// `w` is `(tol - |S_t| w_t) / |S_s|` with the partials over the zone, then again with
+/// them over the box that gives: a box inside that one, whose bounds are no larger, so the
+/// sum holds; it is checked over the box all the same.
+fn sliver_box(
+    ns: &Surface,
+    ne: &Extent2d,
+    zone: &Extent2d,
+    shoulders: &[Extent2d],
+    p: Point2,
+    tol: f64,
+) -> Option<Extent2d> {
+    // `s_axis` 0: `s` is `u` and the zone is thin in `v` (one grid line, as floors read).
+    let s_axis = if valley::same_line(zone.y_min(), zone.y_max()) {
+        0
+    } else if valley::same_line(zone.x_min(), zone.x_max()) {
+        1
+    } else {
+        return None;
+    };
+    let zone = &shoulders.iter().fold(*zone, |z, x| z.union(*x));
+    let ((t_lo, t_hi), (q_lo, q_hi), (s_lo, s_hi), ps, pt) = if s_axis == 0 {
+        (
+            (zone.y_min(), zone.y_max()),
+            (zone.x_min(), zone.x_max()),
+            (ne.x_min(), ne.x_max()),
+            p.x,
+            p.y,
+        )
+    } else {
+        (
+            (zone.x_min(), zone.x_max()),
+            (zone.y_min(), zone.y_max()),
+            (ne.y_min(), ne.y_max()),
+            p.y,
+            p.x,
+        )
+    };
+    let wt = (Ivl::from(t_hi) - Ivl::from(pt))
+        .mag()
+        .max((Ivl::from(pt) - Ivl::from(t_lo)).mag());
+    let make = |a: f64, b: f64| {
+        if s_axis == 0 {
+            Extent2d::from_bounds(a, t_lo, b, t_hi)
+        } else {
+            Extent2d::from_bounds(t_lo, a, t_hi, b)
+        }
+    };
+    let span = |w: f64| {
+        (
+            (Ivl::from(ps) - Ivl::from(w)).lo.max(s_lo),
+            (Ivl::from(ps) + Ivl::from(w)).hi.min(s_hi),
+        )
+    };
+    // `|S_s|` and `|S_t|` over a box.
+    let partials = |b: Extent2d| -> Option<(Ivl, Ivl)> {
+        let j = ns.jet1_over(b)?;
+        Some(if s_axis == 0 {
+            (j.su.norm(), j.sv.norm())
+        } else {
+            (j.sv.norm(), j.su.norm())
+        })
+    };
+    // Less the rounding of `p.s +- w` (a few ulps of `p.s`), so the box's actual reach from
+    // `p` stays within it.
+    let ulps = 4.0 * f64::EPSILON * ps.abs();
+    let reach = |b: Extent2d| -> Option<f64> {
+        let (js, jt) = partials(b)?;
+        let w = ((Ivl::from(tol) - jt * Ivl::from(wt)) / js - Ivl::from(ulps)).lo;
+        (w > 0.0 && w.is_finite()).then_some(w)
+    };
+    let w1 = reach(*zone)?;
+    let (a, b) = span(w1);
+    let w = reach(make(a, b)?)?.min(w1);
+    let (a, b) = span(w);
+    let bx = make(a, b)?;
+    let (js, jt) = partials(bx)?;
+    // The box's actual reach from `p` in `s`, its bounds rounded outward past `w`.
+    let ws = (Ivl::from(ps) - Ivl::from(a))
+        .mag()
+        .max((Ivl::from(b) - Ivl::from(ps)).mag());
+    let within = (js * Ivl::from(ws) + jt * Ivl::from(wt)).hi <= tol;
+    (within && bx.contains_point(p, 0.0) && a <= q_lo && q_hi <= b).then_some(bx)
+}
+
 /// The strip along a side of [`FieldRules::rim_graph_test`] where the side's restriction `h`
 /// is convex, `h'' >= lambda > 0`, from its least point `x` found (`h` and `h'` there, with
 /// their rounding): `h <= t` only on `|x' - c| <= r`, `c = x - h' / lambda`, as the disc of
@@ -4511,6 +4609,8 @@ pub(super) fn traced(
     let mut near = Vec::new();
     let mut spans = Vec::new();
     let mut floors = Vec::new();
+    // The shoulders the floors answer (row PF2606: a sliver touch holds those meeting it).
+    let mut shoulders: Vec<Extent2d> = Vec::new();
     // The squares the cells' traces proved a saddle about them (row PF2415).
     let mut abouts: Vec<Extent2d> = Vec::new();
     // The node groups on the cells' inner edges left to the floor join (row PF2528).
@@ -4657,6 +4757,7 @@ pub(super) fn traced(
             Ok(PieceOut::Cell(o)) => o,
             Ok(PieceOut::Floors(f)) => {
                 floors.extend(f.floors);
+                shoulders.extend(f.shoulders);
                 crossing_squares
                     .extend(f.crossings.into_iter().map(|r| (r, piece.partners.clone())));
                 continue;
@@ -4726,7 +4827,33 @@ pub(super) fn traced(
         joins.extend(o.joins);
         banded |= o.banded;
     }
-    let mut chains = link(ne, &arcs, &ports).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
+    // Row PF2606: a sliver floor whose zeros are proved within the tolerance of its point is
+    // a touch there ([`sliver_box`]); a chain ends at a port in its box, and is answered by
+    // the touch when it lies whole in the box, else refused (below).
+    let mut slivers = Vec::new();
+    floors.retain(|f| {
+        let Some(b) = f.sliver_at().and_then(|(zone, p)| {
+            // The shoulders meeting the zone, within a few ulps of their common line.
+            let near = 64.0
+                * f64::EPSILON
+                * [zone.x_min(), zone.x_max(), zone.y_min(), zone.y_max()]
+                    .iter()
+                    .fold(1.0_f64, |a, x| a.max(x.abs()));
+            let met: Vec<Extent2d> = shoulders
+                .iter()
+                .filter(|x| !x.are_disjoint(&zone, near))
+                .copied()
+                .collect();
+            Some((p, sliver_box(ns, ne, &zone, &met, p, tol)?))
+        }) else {
+            return true;
+        };
+        slivers.push(b);
+        false
+    });
+    let boxes: Vec<Extent2d> = slivers.iter().map(|s| s.1).collect();
+    let mut chains =
+        link(ne, &arcs, &ports, &boxes).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
     if !spans.is_empty() {
         let runs = rim_runs(ns, ne, &spans, tol, bar);
         join_rim_runs(&mut chains, runs);
@@ -4853,6 +4980,42 @@ pub(super) fn traced(
     let mut hulls: Vec<Option<Extent2d>> = Vec::new();
     // The chains of a seam loop proved a touch are answered by that touch.
     let mut joined = vec![false; chains.len()];
+    // Each sliver touch (row PF2606), at its point solved on both sides; a chain in its box is
+    // that touch's zero set, and one that leaves the box is refused.
+    for (p, bx) in &slivers {
+        let at = out.place(*p, 0.0, budget, stop)?;
+        if !(at.inside && at.residual <= tol) {
+            return Err(unresolved_at(ns.point(*p), tol));
+        }
+        for (k, c) in chains.iter().enumerate() {
+            let inside = c
+                .verts
+                .iter()
+                .filter(|v| bx.contains_point(v.0, 0.0))
+                .count();
+            if inside == c.verts.len() {
+                if let Some(j) = joined.get_mut(k) {
+                    *j = true;
+                }
+            } else if inside > 0 {
+                return Err(unresolved_at(ns.point(*p), tol));
+            }
+        }
+        if !traced
+            .touches
+            .iter()
+            .any(|x| (x.point - at.p).length() <= tol)
+        {
+            traced.touches.push(Touch {
+                point: at.p,
+                uv: if nside == 0 {
+                    [at.uv, at.q]
+                } else {
+                    [at.q, at.uv]
+                },
+            });
+        }
+    }
     for (l, uv) in loops.iter().zip(&lenses.joined) {
         let Some(uv) = *uv else { continue };
         let p = out.place(uv, 0.0, budget, stop)?;
@@ -4946,6 +5109,23 @@ pub(super) fn traced(
                         t
                     };
                 }
+            }
+            // A run that ends on the rim at a vertex its bound misses the bar by (row PF2606:
+            // dprism's cylinder and corner patch, tangent along their shared edge, whose run
+            // leaves the vertex the edge ends at with a bound of 1.7e-4) is bounded there as at a
+            // node: where a common tangency of crossing kind is proved at that vertex, the
+            // spans beside it are held in a ball about it ([`away_from_nodes`]). The proof is
+            // the node's own (`touch_end`), asked only for an end past the bar.
+            for (k, (slot, end)) in nodes.iter_mut().zip(ends).enumerate() {
+                if slot.is_some() || !matches!(end, End::Rim(_)) {
+                    continue;
+                }
+                let v = if k == 0 { vs.first() } else { vs.last() };
+                let Some(v) = v.filter(|v| v.err > out.bar) else {
+                    continue;
+                };
+                *slot = touch_end([sa, sb], [ea, eb], v.p, 0.0, out.floor, budget, stop)?
+                    .and_then(|(t, c)| (c == NodeContact::Crossing).then_some(t));
             }
             if let Some(b) = branch(
                 &out,

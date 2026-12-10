@@ -305,7 +305,7 @@ fn trace_with<const RIM: bool>(
     // A fold along a crease between cells joins the crossings either side of it (PF1935).
     let folds = crease::folds(over, &uvs, &fields, &arcs, &ports, tol);
     arcs.extend(folds);
-    let chains = match link(over, &arcs, &ports) {
+    let chains = match link(over, &arcs, &ports, &[]) {
         Ok(c) => c,
         Err(s) => return Ok(Err(stall(s))),
     };
@@ -3878,11 +3878,14 @@ pub(super) const RIM_ULPS: f64 = 64.0;
 /// on a segment sharing a length of the port's own whose arc is of no length (a piece the
 /// curve only grazes at its corner). No port is taken for being the nearest: where none, or more than one, is across
 /// the edge, or the one that is has been matched already, the crossing is refused.
-/// A refusal of `link` is [`StallWhy::Unresolved`] at a port (in uv) with a size.
+/// A port inside a box of `touched` (sliver floors proved touches) ends its chain there, as
+/// one on the rim does. A refusal of `link` is [`StallWhy::Unresolved`] at a port (in uv)
+/// with a size.
 pub(super) fn link(
     ne: &Extent2d,
     arcs: &[ArcOut],
     ports: &BTreeMap<PortKey, Port>,
+    touched: &[Extent2d],
 ) -> Result<Vec<Chain>, StallAt> {
     let unresolved_at = |uv: Point2, size: f64| StallAt {
         why: StallWhy::Unresolved,
@@ -3906,10 +3909,16 @@ pub(super) fn link(
     let info = |i: usize| entries.get(i).copied();
     // On the rim, or within its rounding: an extent a few ulps past a net knot leaves a
     // sliver piece beyond the knot, and a port on the knot is then where the curve leaves
-    // the extent (BO32b); the sliver's own arc is of no length.
+    // the extent (BO32b); the sliver's own arc is of no length. A port inside the box of a
+    // sliver floor proved a touch (row PF2606: a torus face's extent 1.6e-14 below its rim
+    // circle's knot) ends there too; the caller answers or refuses its chain by that box.
     let at = |x: f64, b: f64| (x - b).abs() <= RIM_ULPS * f64::EPSILON * b.abs().max(1.0);
     let on_rim = |uv: Point2| {
-        at(uv.x, ne.x_min()) || at(uv.x, ne.x_max()) || at(uv.y, ne.y_min()) || at(uv.y, ne.y_max())
+        at(uv.x, ne.x_min())
+            || at(uv.x, ne.x_max())
+            || at(uv.y, ne.y_min())
+            || at(uv.y, ne.y_max())
+            || touched.iter().any(|b| b.contains_point(uv, 0.0))
     };
     let outer = |k: &PortKey| k.line == 0 || k.line == 1_u64 << MAX_LEVEL;
     let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);

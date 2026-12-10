@@ -78062,6 +78062,269 @@ one face around) to the extrusion of its first section. The stitch refused with 
   end of a direction with no period, or where a collapsed use is at a side of a net with no period.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+
+## PF2606 sweep-circle-loop-1 slice 1 as built (12-06, area-sweep-circle-loop-1-1): a chart's turn over a box narrowed to its corners
+
+SolidCraft's handle (88 'PF2592 sweep-corner-arc-1') swept with a circle of radius 2 or 3 refused
+`BooleanUnsupported::LoopSense` in the arc run's cut, not in the union. The mitre plane through the
+joint is turned 1.16e-5 rad (half the input's 2.3e-5 rad corner: the arc's rounded through-point
+puts its centre 6.9e-4 mm off `(30, 30)`, so the line is a secant of the arc's circle) from the
+torus's start meridian. The cutter box therefore takes from the torus's quarter faces beside the
+start a sliver up to 2.3e-5 mm wide, a loop of uv area about 2.3e-8 bounded by the start meridian,
+a short stretch of a parallel and the cut. The cut's pcurve is an `OnChart` NURBS through the torus
+chart. Over a parameter box, `chart::angle` takes each quadrant arc's half-angle quotient about the
+arc's 45-degree middle, and the quotient's interval takes `a` and `b` apart. A box that is long
+radially (the curve runs along the meridian) and thin across, at `u = 0` (the break between two
+arcs), so had a `u` enclosure of about `4e-5` per part where the true range is `1e-7`: some 400
+times too wide. `Boundary::area_sign` never showed the loop's sign (still `[-3e-10, 6e-7]` at 3803
+parts, past `ADAPT_PARTS`).
+
+Fix: in the box branch of `chart::angle`, each quadrant's value is also clipped to the hull of the
+enclosures at the four corners of the box clipped to that quadrant (`corner_hull`). Proof: the
+clipped box lies in one closed quadrant and holds no origin (the box branch has already excluded
+one), so its angles lie between those of two of its corners. The arc's value,
+`mid + tan((phi - phi_mid) / 2) / rate` with `rate > 0`, is monotone in the angle over the
+quadrant. Each corner is evaluated in intervals, so the hull holds every value. The old enclosure
+holds every value too, so their intersection does. Only the value is narrowed; the derivatives
+keep the quotient's enclosure. No tolerance or constant was added.
+
+With it, the handle sweeps for r 2 and r 3. Volume and area match `pi r^2 L` and
+`2 pi r L + 2 pi r^2` to about 5e-12 relative. Two problems are left, both on the near-tangent
+pair of the line run's cylinder and the arc run's torus, whose axis is a secant of the torus's
+centre circle with `R - |c| = 8e-9`: (a) the two unions take 31.7 s and 11.2 s in the general
+intersector; (b) the Full check is undecided (`SsiRefused Unresolved` on cylinder x torus at both
+corners). Neither tube.rs square-axes form (`R - |c| > 2 r`) nor its touching form (`|c| = R`
+exactly) applies. Row PF2620 extends the form to the secant. The handle's circle tests wait for
+that row.
+
+Mapping: none (an scx enclosure defect, not a pin function). Ledger rows moved: none.
+
+Tests:
+- scx-make `sweep_corner_near_tangent::a_mitre_a_hair_off_an_arc_run_s_start_cuts_its_sliver`:
+  the handle's arc run (a circle of radius 2 turned along the arc) less a box on the line's side
+  of the mitre plane. On main it refuses `LoopSense`; on the branch it checks Full-clean, with
+  volume = Pappus `pi r^2 R theta` less the sliver to 1e-9. The sliver's volume is
+  `integral rho u_m(rho) dA` over the half-disc it reaches, `u_m` in closed form
+  (`rho (a cos u + b sin u) = R a`), by 48-point Gauss-Legendre each way (the integrand is
+  analytic there).
+- scx-curve `chart::tests::a_radial_box_has_its_turn_enclosed_to_its_thickness`: a box
+  `[29.99, 30.01] x [1e-6, 1e-6 + 1e-9]` and one straddling the break: the turn's enclosure is
+  under `2e-11` wide and holds the centre's value.
+
+Removed: none.
+
+Cost (instructions:u, best of 3, test profile, one test per process, main 630ae461 -> branch):
+- `sweep_corner_faces::a_square_round_a_corner_into_an_arc_names_its_corner_faces` 50.44M -> 50.43M
+- `sweep_corner_faces::a_circle_round_a_corner_into_an_arc_names_its_corner_faces` 988.7M -> 985.9M
+- `sweep_corner_faces::a_circle_round_a_corner_into_an_arc_checks_clean` 20.76G -> 20.21G (-2.6%)
+- `sweep_corner_faces::a_circle_round_a_corner_in_its_plane_checks_clean` 54.58G -> 55.78G (+2.2%)
+- `sweep_corner_near_tangent::a_rectangle_round_an_arc_met_a_hair_off_tangent_builds_the_swept_volume`
+  120.5M -> 122.8M (+1.9%)
+- the new mitre test: refuses at 0.81G on main; builds and checks at 3.27G.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: four point evaluations per quadrant per box enclosure in
+  `chart::angle` (`// perf:`), up to +2.2% on the measured sweeps; the handle's circle unions
+  (31.7 s + 11.2 s) are PF2620's. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2606 sweep-circle-loop-4 slice 1 as built (12-06, area-sweep-circle-loop-4-1): a sliver piece under a rim knot (amends the 12-10 cause-5 ruling, for review)
+
+Cause 5 of the hull change's fallout (scx-blend `boss_past_rim`, the pin's #28050 boss foot
+round at `r = 2`): the crease asks the block's side `y = 0` against the round's torus face.
+The side is tangent to the face's rim circle at `(36, 0, 20)`. The 12-10 ruling read it as a
+wide rim touch refused by `touches()`. It is not. The face's uv box (the hull of its loops'
+certified pcurve enclosures, rounded outward) starts `1.58e-14` below the knot `v = 0.25`
+that its rim circle lies on. That is about 71 ulps, past `link`'s 64-ulp rim test, so the
+extent leaves sliver pieces under the knot. The box is a certified enclosure, not a rounded
+value that ought to equal the knot, so it stays as it is.
+
+In that strip the plane does cut the extent: a short curve about the touch, `1.27e-6` each
+way at this size (within `tol = 1e-5`). The cells beside the touch trace it with ports on the
+knot line. The strip's corner square is answered by a sliver floor (both ends at one point),
+so `link` finds no partner port and refuses (`Unresolved`, size `3.2e-8`).
+
+The change (scx-ssi), as amended after review (12-10 review of 9c3a33b5e1 found the first
+version unsound: it widened `link`'s rim test for every port on such a line, and its box
+did not hold the floor's band; at ten and a hundred times the size it answered a lone touch
+`1.27e-5` and `1.27e-4` from the strip's curve):
+1. A floor proved by `valley::test` now carries its square and its band: the half-width
+   across it holding every exact zero of the square, from the module docs' bound
+   `sqrt(2 (exact W^k - m) / lambda)` about the exact floor (`exact` the piece's, `W^k` its
+   upper bound, `m` the least chord bound already computed), plus how far the exact floor
+   may lie from the vertices (`|h| / lambda` at a vertex, `|h_u| / lambda` per unit along a
+   chord), times the square's length across. Along the floor it is the whole square.
+   `Floor::sliver_at` gives a sliver's zone (the square within the band of its vertices) and
+   point `p`.
+2. `field::sliver_box`: the zone must be a rounding wide in one parameter `t`. The box `B` is
+   the zone's `t` range times `p.s +- w`, with `w = (tol - |S_t| w_t) / |S_s|` from the
+   partials over the zone, then again over the box that gives (nested, so the bound holds),
+   and checked: `|S_s| w + |S_t| w_t <= tol` over `B` (`jet1_over`), the mean value theorem
+   along a two-leg path from `p`. `B` must hold the zone. Then every exact zero of the floor
+   is within `tol` of `S(p)`.
+3. In `traced`, such floors leave the floor list. `link` takes their boxes: a port inside
+   one ends its chain there (nothing else is widened; the 64-ulp rule is as before). After
+   linking, a chain lying whole in a box is answered by the touch; a chain with some
+   vertices in a box and some outside is refused. The touch is an answered point:
+   `out.place(p)` on both sides, inside the field face and within `tol`, else refused.
+
+Result: the crease's ask answers one touch at `(36, 0, 20)` either way round the seam (zone
+`7.7e-8` in `u`, `w = 3.9e-7`). At radii `45/20` and `450/200` the zone reaches past `w` and
+the floor refuses, as main does: never a lone wrong touch.
+
+Tests:
+- scx-ssi `general::tests::rim_touch::a_plane_tangent_to_a_torus_face_s_rim_circle_touches_it_at_one_point`:
+  the crease's ask, both seams; exactly one touch, within `1e-5` of `(36, 0, 20)`. It refuses
+  on the hull branch without this slice.
+- scx-ssi `general::tests::rim_touch::a_larger_round_s_strip_curve_is_not_taken_for_its_touch`:
+  the review's cases (radii `45/20` and `450/200`, both seams, `v0` `1.58e-14` and `2e-13`
+  below the knot). Each is refused, or both ends of the strip's true curve (bisection on the
+  row) are within `tol` of a touch or a branch.
+- The first version's synthetic `valley` unit tests are gone with `slivers_met` (never on
+  main).
+
+Removed: none from main.
+
+Cost: one `jet1_over` pair per sliver floor proved this way; `test` adds three bounds per
+floor it proves. `link` checks a port against the boxes only when there are any.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2606 sweep-circle-loop-4 slice 2 as built (12-06, area-sweep-circle-loop-4-1): a period window from the face's own seam
+
+Causes 1 and 2 of the hull change's fallout (scx-boolean `cross_bore::bores_off_the_axis_pass_the_full_check`,
+F0xF7 at seam `3.154`, bore radius `0.8`; scx-local `defeature::a_rod_off_under_a_boss_closes_the_boss_s_foot_on_its_own_cylinder`,
+F5xF8). scx-check `cross::inner` cuts a face's box to one period of a periodic direction
+(`o.1 = o.1.min(o.0 + p)`) when the box is wider. With the hull change the bore's box is
+rounded outward past the period: its `u` box starts `9.5e-13` below `-p`, so the cut window
+ends `9.5e-13` short of the seam at `u = 0`. Every curve crossing the seam is then asked up to
+a window edge a rounding off its vertex there, and the intersector certifies that piece of no
+length far worse than the rest (`2.0e-5` on cross_bore against `tol = 1e-5`; `3.2e-3` on the
+rod). The check's held bound takes the worst piece, so the pair reads as crossing.
+
+The change (scx-check `cross::inner`): where the face has a seam in that direction (a pcurve
+of an edge only this face uses that is a `Line2` with no component across the direction, at
+its origin's coordinate exactly), the window is one period between two copies of that seam,
+the candidate covering most of the box among those within the box's excess. Faces with no
+such seam keep the old cut. Any window of one period covers every point of the surface, so
+the asked set is the same surface; only where its edges fall changes. The seam's coordinate
+is taken from the line's origin, not its enclosure (the enclosure is a few ulps wide).
+
+Tests: both named tests fail on the hull branch and pass with this; `cross_bore`'s other three
+still pass. No new test: the two are the cases.
+
+Not fixed here: cause 3 (scx-blend `split_invariance::dprism_none_round`, F14xF16 `5.3e-4`),
+the strip-edge-at-a-vertex form of the same symptom, still fails.
+
+Removed: none.
+
+Cost: one walk over the face's uses per periodic direction cut, only when the box is wider than
+a period.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2606 sweep-circle-loop-5 slice 1 review fixes (12-06, area-sweep-circle-loop-5-1): a sliver touch holds its shoulders
+
+The review of `055c3210eb` (scl-review-2, about 470 probes, no wrong answer) found two gaps in
+the written proof of the sliver touch; both are closed here.
+
+- F1, shoulders. A sliver floor on its square's edge (`fixed`) has a shoulder across that edge
+  whose exact zeros lie outside the floor's zone, and nothing bounded them. On the boss's crease
+  it is real: the floor at `u = 0.75` is answered with the square `[0.75, 0.75 + 1.6e-7]` beside
+  it a shoulder. A shoulder (`Test::Shoulder`) now carries its zone: along each column
+  `sigma g >= g_0 - H d + lambda d^2 / 2` with `g_0` at least its lower edge's least coefficient
+  less the form's rounding and `|h| <= H = 2 err` on that edge, so every exact zero has
+  `d <= (H + sqrt(H^2 + 2 lambda (exact W^k - low + eg))) / lambda`; the zone is the square up
+  to that height (the whole square where it is not below 1, and for the contact and corner
+  shoulders, which have no such bound). `valley::Valleys` returns the zones, and `field::traced`
+  passes every zone meeting a sliver's zone (within 64 ulps) to `sliver_box`, which spans them
+  in `t` and must hold them.
+- F2, columns outside the span. A floor crossing only part of its square's columns (`[ua, ub]`
+  not the whole side) gets no band: a column outside the span has its least value on an edge,
+  which `least` does not bound. `Floor::sliver_at` answers `None` for a floor with no band.
+- The nits: the band counts `|h| / lambda` twice for a floor on an edge, uses the square's
+  height in intervals, and adds four ulps of the square's bound for the vertices' rounded uv;
+  `sliver_box` checks the box's actual reach from `p` in `s` and takes its half-width less four
+  ulps of `p.s`, so the rounded bounds stay within it.
+
+Tests: scx-ssi `rim_touch` (both) pass, with the shoulder now in the box. The reviewer's probe
+(groups A-D, 4.5/2, 45/20, 450/200, 4500/2000, 2/1.9, 40/2, 4500/20) gives the same verdict on
+every row as before: no WRONG, and no answered lone touch lost. No new test: the crease's
+shoulder is the case, and the probe rows are a review tool, not a suite.
+
+Cost: one interval quadratic per shoulder, and a scan of the shoulders per sliver floor.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: none measured (the shoulder zone is a few interval operations per
+  shoulder square). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2606 sweep-circle-loop-5 slices 2-3 as built (12-10, area-sweep-circle-loop-5-1): a rim end held at its tangency, and a shared region at a vanishing blend
+
+Cause 3 (`split_invariance` `dprism_none_round`). dprism's cylinder and its corner patch are
+tangent along their shared edge; the crossing run between them ends on the rim at that edge's
+end vertex, where its bound (1.7e-4) misses the bar, while away from the vertex it is bounded at
+4.9e-7. `field::traced` now treats such a rim end as it treats a crossing node: where
+`touch_end` proves a common tangency of crossing kind at that end, the spans beside it are held
+in a ball about it (`away_from_nodes`, as PF2498 does for node ends). `touch_end` is asked only
+for a rim end past the bar, so a clean run pays nothing.
+
+Cause 4 (`scx-blend` `elbow_halves`, the four rounded variants; coordinator ruling (b), 12-10).
+The corner_hull narrowing (`0afd72af1b`, kept: it is sound) moves which cut the round's band
+proof lands on, so the band falls short of the tangent point `V` and a strip about 9.6e-5 long
+is asked against the tube beside the joint. The intersector gives that strip as shared (the
+blend lies within the allowance of its supports by its own radius there), and read as one
+surface the tube's edge leaving `V` was scored against the round and held at the allowance by
+the vertex's gap: Precision undecided for the tube and the closing face against the round.
+Now a shared region is the faces' touch at `V` when `V` is a vertex both faces use, one of them
+is proved to vanish there (`vanishes_at`, a point edge used by that face, and a constant-radius
+procedural blend for `vanishing_reach`), and the certified image of either asked box lies within
+the run's reach `sqrt(2 rho allowed)` of `V` (the region lies in both boxes, so wholly in the
+ball). Such a pair is listed in the new `Findings::vanishing_touches` (`VanishingTouch { a, b,
+vertex }`), so the excused reading is on record. A region whose boxes both reach past every such
+run is one surface and scored as before.
+
+Tests: `split_invariance` 160/160; scx-ssi and scx-blend whole (the 4 elbow cases now pass, all
+8 `elbow_halves`); scx-check 313/313, with the new unit test
+`a_shared_region_within_a_vanishing_run_is_a_touch_and_one_past_it_is_not` over the encoded
+inner-round elbow (`tests/data/elbow_inner_round.scxr`): within the reach (either box) a touch,
+boxes past it not, and the same boxes with a tiny allowance not.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+- Review: cause 4 excuses a check reading; it needs a fresh reviewer before merge (ruling).
+
+## PF2606 sweep-circle-loop-5 slice 4 as built (12-10, area-sweep-circle-loop-5-1): the finest failing band
+
+Cause 7 (scx-difftest `t_rig::rig_1207_together_corner_rims_are_decided`; difftest is not in
+branch CI, so it is run locally). Bisected to the chart's corner narrowing (`0afd72af1b`, kept).
+F7/F10's smooth joint (edge 21) ends at F10's pole corner V10; its band is proved only by
+dropping failing end pieces (module doc, "Failing ends", PF2503). The narrowing lets 128 pieces
+prove it so where 256 was the first before; the first such band was taken, its pole-end run
+0.136 long (0.084 at 256), and the corner ball sized past it (0.206) read the faces `Tangent`,
+so no hole was cut and F7's strip by edge 16 was asked against F10 up to the pole and refused
+`Unresolved` 5e-4 from V10. `widest` is not read at V10, so the run is not graded.
+
+Now, at a smooth joint ending at a net's collapsed side with no procedural face (`at_pole`
+without `refused_unbanded`), the finest count that proves a band by dropping is taken: where
+none proves one without drops every count to `MAX_PIECES` is tried anyway, and the finer cut's
+runs are the shortest, so the pole's ball that must reach past them is the least. At 512 the
+pole run is 0.050, both balls are proved (0.067 at V10, 0.034 at V12) and the pair is decided.
+A procedural pair keeps the first such count: taking the finest there too cost the elbow
+halves' seams-together round 2.4x (789e9 -> 1919e9 instructions), its runs being graded at the
+vanishing end anyway.
+
+Tests: t_rig 10/10; scx-check and scx-blend whole, 2331/2331 (elbow_halves, touching_flat,
+split_invariance among them).
+
+Cost (instructions, one test each, main `ed0860a089` -> this tip): rig 1207 together
+171.2e9 -> 287.5e9 (+68%: the 512-piece tube's asks); elbow halves' seams-together round
+779.7e9 -> 788.8e9 (+1.2%, slices 3 and 4; slice 3 alone 788.8e9 against 578.1e9 failing
+before it, which stopped undecided); touching_flat small radii 641.6e9 -> 641.2e9.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: rig 1207 together +68% (SD319). sampled: none.
+  solidcore bugs: none. pin-shape: none.
 ## sliver-rim-stall port slice 2 as built (12-06, area-sliver-rim-stall-1-1): a rail crossing a smooth seam just before its join is read
 
 - **Diagnosis** (Fillet3 after slice 1: `Rib { vertex 43 }`, named `TooLarge` fits 0 on face 23

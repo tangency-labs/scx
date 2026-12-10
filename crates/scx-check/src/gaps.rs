@@ -53,7 +53,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Bracket, GapError, Short, Surface};
 
 use crate::error::CheckError;
-use crate::findings::{Finding, Scope, Undecided, Why};
+use crate::findings::{Finding, Scope, Undecided, VanishingTouch, Why};
 
 /// A bracket that straddles its allowance ends as undecided ([`Why::AtAllowance`]) once it
 /// is at most this times the allowance wide: the surface crate's share, one constant.
@@ -66,9 +66,13 @@ const DIAMETER_PIECES: usize = 16;
 const DIAMETER_SAMPLES: usize = 9;
 
 /// The gaps' findings and what they left undecided.
+#[derive(Default)]
 pub(crate) struct Found {
     pub(crate) list: Vec<Finding>,
     pub(crate) undecided: Vec<Undecided>,
+    /// The shared regions read as a touch at a vanishing face's vertex ([`VanishingTouch`]):
+    /// the face pairs' alone.
+    pub(crate) touches: Vec<VanishingTouch>,
 }
 
 /// The reach of a recorded accuracy: finish's rule.
@@ -86,10 +90,7 @@ pub(crate) fn run(
     stop: &Stop,
 ) -> Result<Found, CheckError> {
     let res = body.resolution();
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     if scope.own_result() {
         wide(body, res, &mut out);
     }
@@ -121,10 +122,7 @@ pub(crate) fn run_on(
     stop: &Stop,
 ) -> Result<Found, CheckError> {
     let res = body.resolution();
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     let edges: Vec<Edge<'_>> = only.iter().filter_map(|&e| body.edge(e)).collect();
     let n = edges.len();
     for (i, edge) in edges.into_iter().enumerate() {
@@ -883,10 +881,7 @@ mod tests {
     }
 
     fn degenerate_of(r: f64, re: f64, budget: &mut Budget) -> Found {
-        let mut out = Found {
-            list: Vec::new(),
-            undecided: Vec::new(),
-        };
+        let mut out = Found::default();
         let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
         degenerate(EdgeId::from_raw(0), &circle(r), &turn, re, budget, &mut out);
         out

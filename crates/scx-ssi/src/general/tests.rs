@@ -618,6 +618,7 @@ mod rim_graze;
 mod rim_point;
 mod rim_saddle;
 mod rim_seed;
+mod rim_touch;
 mod rims;
 mod saddles;
 mod seam_cut_span;
