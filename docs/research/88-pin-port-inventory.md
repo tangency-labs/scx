@@ -75454,6 +75454,171 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
 
+## loft-tip-survey-1 slice 1 as built (12-06, area-loft-tip-survey-1-1): PF2624, a loft to a tangent tip read by its walls' pole factors
+
+SolidCraft's `a_loft_to_a_point_takes_a_tangent_tip` lofts a 20 x 20 square to a point with
+a tangent tip. Its full check took 130-165 s (test profile, all in `Survey::edges` ->
+`roots_deciding<Iso, 3>`) and left all six wall pairs undecided (`SsiRefused Unresolved` at
+the tip). The survey was not the cause. The cause was that scx-check asked the intersector
+into the tip:
+- the corner ball at the apex was open, because both faces collapse there ("Both faces
+  collapsed: open");
+- the adjacent walls' crease closes to tangency at the apex, so its band's end pieces fail.
+  PF2503's failing-end drop applied only at a smooth joint, so the crease was not banded,
+  and the whole pair was asked along it into the tip.
+
+There, Survey::edges sweeps a collapsed side whose every point lies on the other face's
+collapsed side: a whole family of roots that no box count separates.
+
+No pin function maps here: the pin has no full check. No ledger row moves.
+
+- **What.**
+  - `NurbsSurface::pole_factors_about(n)` (scx-nurbs-surface) factors a pole in a frame
+    whose normal is given. It is `Fan::About(n)`, the PF2515 leaning factor with `n`
+    imposed rather than chosen.
+  - `corner::at_vertex` takes two collapsed faces when the second, factored about the
+    first's `n`, has the first's frame and apex bit for bit (`second_pole`). Otherwise the
+    corner stays open, as before.
+  - `corner::local` reads both faces by `pole_read` and expands the pair with `pole_pair`.
+  - `band` allows the failing-end drop at any joint whose end vertex both faces collapse to.
+- **Proof, two-pole expansion.**
+  - Pointwise bound. `pole_read` (PF2382) proves, for every point of face X within the
+    reach whose plane part lies in bin b at radius ρ about the apex, that its height over
+    the frame's plane is in `c_X,b ρ² ± lean_X ρ ± gap_X`.
+  - The second face's frame. It is not its own widest-fan frame. Its fan's part off the
+    plane is carried in its residual, and so in `lean_X`, exactly as for a leaning factor
+    (PF2515). The bound therefore holds in the shared frame.
+  - No graph assumption. A point common to both faces has one (x, y, h), so both bounds
+    hold at it at once. Hence `(c_a - c_b) ρ² ∈ ±(lean_a + lean_b) ρ ± (gap_a + gap_b)`,
+    with `q = 2(c_a - c_b)`, `g = lean_a + lean_b` and `D_0 = gap_a + gap_b`. Each is widened
+    by 1024 ε relative, plus 4 ε on `g` and ε·scale on `D_0`, for the rounding of the sums.
+  - Bins. A bin where either face has no points holds no common point (`q` is `None`). A
+    bin whose `q` is kept from zero holds none beyond `need = 2(D_0 + g·inner)/inner²`, the
+    radius `local` already uses for one pole face against a regular one (PF2382).
+  - Offset. `off` covers the corner vertex lying off the apex: `|apex - v|` plus the larger
+    gap.
+  - Pointwise only (review point). `c_f` is enclosed per bin over the band's cells and moves
+    with `λ` as well as `θ`, so it is never differentiated along a ray nor taken as a function
+    of `θ` alone, and `q` is not a second derivative. `local` uses it only as
+    `|D| >= |q| ρ²/2 - g ρ - D_0` at each point, and the right side grows with `ρ` once it
+    is positive at `inner`, so a bin kept from zero at `inner` is kept from zero beyond it.
+  - Normals (review point). Each factor's `n` is put on the side of `S_u x S_v` (the
+    factor's `m~`, `normal_at`) whichever axis is across. The second face must match the
+    first's frame bit for bit, so a face whose `S_u x S_v` is turned against the first's is
+    left open. The tests cover both across axes: wall 1 across `v` and across `u` expands
+    alike, and a turned wall across either axis stays open.
+  - Bins whose `q` holds zero (the crease) are not decided by the ball. They are left to
+    the band and the asks, as in PF2382.
+- **Proof, both-collapse drop.** The drop changes which pieces are proved by the band, never
+  a verdict. Dropped runs go to the asks (`Band::beyond`, tubes as before). The corner ball's
+  hole takes them out only where the ball is proved. With the corner open, they are asked, as
+  at any failing end. So the drop can at worst send a run to an ask that refuses it. It cannot
+  hide an intersection. The argument is PF2503's, with "a face's net side collapses at a
+  smooth joint" widened to "both faces' net sides collapse at the end vertex". In both cases
+  the vertex's ball reads the nets by their factors.
+- **Tests.**
+  - scx-check `tests/loft_tip.rs`, `a_loft_to_a_tangent_tip_is_checked_in_full`: the
+    SolidCraft body as test data (`tests/data/loft_tangent_tip.scx.txt`). It asserts Solid,
+    an empty list, nothing undecided, and volume 8000 in closed form, since the section at
+    height z is the square scaled by sqrt(1 - (z/30)²).
+  - Unit tests in `cross::corner`:
+    - `two_walls_collapsed_to_one_apex_are_expanded_about_it_together`: the seeded sampled
+      oracle. Wall points within the reach lie in their bins' `c ρ² ± lean ρ ± gap`. The
+      adjacent walls' crease (D = 0) lies within the expansion's `q ρ²/2 ± (g ρ + D_0)`.
+      Opposite walls share no bin.
+    - `pole_faces_with_other_apexes_or_turned_frames_are_not_read_together`: the negative
+      test. An apex lifted by 1e-9, or a wall run the other way (its normal turned) across
+      `v` or across `u`, stays open. The positive test also reads wall 1 across `u`.
+  - Removed: none.
+- **Cost.** The test's check went from 130-172 s to 0.28 s. Whole test, instructions:u, one
+  core: 2.683e12 -> 6.50e9 (-99.76%). Both figures are from the test profile (debug
+  assertions on), and the head figure includes the new volume check. Added work only at corners where both faces collapse: one
+  more pole factoring and pole read of the second face. These replace an open corner whose
+  asks cost seconds. The band's at_pole closure tests both faces' pole
+  side at the edge's end vertices, already computed for the smooth case. It is lazy and runs
+  only where a failing band comes up.
+- sampled: none. retries: none. slow-downs: none measured (the added reads run only at
+  both-collapsed corners, which were open before). solidcore bugs: none. pin-shape: none.
+
+## loft-tip-fix-1 slice 1 as built (12-06, area-loft-tip-fix-1-1): PF2624 review fixes
+
+The adversarial review of loft-tip-survey-1 slice 1 found it sound with fixes (ruled 12-10).
+This slice makes them. It corrects the section above where the two disagree.
+
+- **Gaps carried, not refused (fix 1, ruled 12-10 option (a)).** The bounds `pole_read`
+  proves hold for the surface read, `M_f`. The face as evaluated, `X_f`, lies within
+  `γ_f = face_gap` of it. The walls of the loft carry `γ ≈ 9.4e-16` from their stored
+  points' rounding (the middle row's weight is `sqrt(1/2)`), so the earlier "the apex row is
+  exact, gap 0" was wrong, and a strict `γ = 0` rule leaves all six pairs refused at the tip.
+  `pole_pair` now moves the bound to `X_f`'s own radius `ρ'` and direction:
+  - Radial term. `|ρ_M² - ρ'²| <= 2 ρ' γ + γ²`, so the face's height is within
+    `c ρ'² ± ((lean + 2 k γ) ρ' + γ (1 + lean) + k γ²)` (`k = kmax = max |c|`). These terms
+    are summed into `g` and `D_0`. Every term is a sum and product of non-negative upper
+    bounds, rounded up by 1024 ulps.
+  - Bin straddle. `M_f`'s direction is within `asin(γ / (ρ' - γ))` of `X_f`'s, which is less
+    than one bin exactly when `ρ' > γ / sin(bin) + γ` (the bin's sine is rounded down and
+    the bound rounded up). Past that radius, each face's `c` is the hull over the bin and
+    its two neighbours. A bin is `None` only where none of the three has a point. `local`
+    takes the pair only with an inner disc wider than that radius; otherwise the corner
+    stays undecided (`Tangent`). At `γ = 0` everything is as before.
+- **No apart cone at the tip (fix 2).** With both faces read by their factors, `D` is not
+  differentiable at the tip. The apart cone's mean-value argument is not made there; the
+  pair is always expanded.
+- **Pointwise docs (fix 3).** The corner module doc, the `PoleTangent.q` doc and the
+  `pole_tangent` doc no longer say "second derivative along a ray" or "`2 c_b` exactly".
+  They state the pointwise bound. "No graph assumption" (above) is true of `pole_pair`
+  only. `edge_ball`'s graph-ness for pole faces is PF2654 (corner-pole-read-1).
+- **Whole frame (fix 4).** `NurbsSurface::pole_factors_about` takes the first factor's whole
+  frame `[e1, e2, n]`, not just `n`. A first factor that was turned to its surface's normal
+  (`[e1, -e2, -n]`, with `e1` built from the unturned `n`) is now matched. Built from `n`
+  alone, the second's `e1` came out the other way and nothing matched.
+- **Tests.**
+  - `corner::tests::a_pole_pair_s_gap_widens_its_expansion_and_its_least_inner_disc`: a
+    wall nudged 1e-13 at one apex point. It checks the radial terms in `D_0` and `g`, each
+    bin's `q` holding its neighbours' unwidened ones, the least inner disc past
+    `γ / sin(bin)`, and a 0.2 gap whose least disc is past the reach (open).
+  - `corner::tests::a_turned_first_frame_is_matched_whole`: the transposed wall at x = 10
+    has a turned own factor. Walls 0 and 2 now match it; the turned wall does not.
+  - `loft_tip::a_loft_to_a_pyramid_tip_is_never_wrongly_reported`: the loft with straight
+    walls to the apex, built in the test from the tangent-tip record. Volume 4000 in closed
+    form; no findings. The tip stays undecided (six `SsiRefused`), the same with and without
+    fix 2. A pyramid tip that is decided would be a separate row.
+  - Existing tests are kept and adapted: `wall` takes two lifts, and `pole_pair` returns the
+    straddle radius too.
+  - No tests removed.
+- **Cost.** The `loft_tip` tangent-tip test, instructions:u on one pinned core, best of 3,
+  test profile (debug assertions on): 6,498,530,541 before (the survey slice) and
+  6,498,298,184 after (-0.004%, noise). The added work is three hulls per bin, only where a
+  face has a gap.
+- sampled: none. retries: none. slow-downs: none (above). solidcore bugs: none. pin-shape:
+  none.
+
+## loft-tip-fix-1 slice 1, re-check fixes (12-06, area-loft-tip-fix-1-1): PF2624
+
+An adversarial re-check of the review fixes above found them sound with fixes. This part
+makes them and corrects the section above where the two disagree.
+
+- **`face_gap` is a Euclidean distance.** `stored` and `spread` are each the largest single
+  coordinate moved; the numerators are, per coordinate, a convex combination of the net's,
+  so each coordinate moves by at most that, and the vector by `sqrt 3` times it, taken as 2:
+  `numerators = 2 (stored + spread)` (before, `stored` went in unscaled, so `g`, the
+  straddle and `pole_read`'s `past_reach` and `lean_lift` could come up short by up to
+  `sqrt 3`).
+- **Within the straddle the corner is open.** `local` with an inner disc no wider than the
+  straddle radius returns `Open` (nothing proved there), not `Tangent`; with no inner disc
+  at all it stays `Tangent` as before.
+- **The apart cone at a two-pole tip.** It is not tried there as a caution, not a
+  correctness need (the "`D` is not differentiable at the tip" reason above does not hold
+  up: a single pole face is no more differentiable at `A`, and its path keeps the cone,
+  whose mean value argument holds for a height continuous along each segment with its
+  gradient enclosed wherever it exists). At a common tangent tip both gradient enclosures
+  hold zero at `A`, so the cone would not form anyway.
+- **Tests.** `corner::tests::a_pole_pair_s_corner_is_open_within_its_least_inner_disc`:
+  `local` on two opposite walls of the committed tangent-tip loft, with allowances set from
+  the pair's own straddle radius: twice it gives a ball, half of it open, 1e-15 tangent. No
+  tests removed.
+- sampled: none. retries: none. slow-downs: see the slice report. solidcore bugs: none.
+  pin-shape: none.
 ## hell-chamfer slice 1 as built (12-06, area-hell-chamfer-1-1): PF2646, PF2647 (SolidCraft hell_with_a_chamfer)
 
 SolidCraft's `hell_with_a_chamfer` reduced to two scx bodies (`scx-blend/tests/hell_chamfer.rs`),
@@ -75847,7 +76012,118 @@ the grid is fine only near the edge's ends.
   over its own interval and no shorter than `step`, and they ask for under an eighth of the
   segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+## sweep-fit-cost-4 slice 1 as built (12-06): SD25, a path sweep's deep jets taken at once
 
+SD25 (an upright `Direction` law sweep of a square round a quarter bend of radius 30) spends its op in the walls'
+certified fits. A box's cheaper enclosures (the order-3 box jet over it and the order-2 jet at its centre) keep the
+profile's spread across the box in `F_uuu` and `F_uuv`, so on a path sweep the fit's first boxes miss the aim by
+about 300 times and split, where the order-4 Taylor form (research 75 §13.79b) closes them.
+
+- `procedural::path::Source::partials_over_deep`: the definition's box jet to total order 4 for a path's motion
+  (`BoxJet<5>`); a screw's gives none, as before.
+- `SurfaceFn::deep_serves_partials` (default false; true for a path's motion): a box that is a first box (need 0)
+  or a half of a box the deep form helped takes the deep enclosures at once and reads its cheaper ones from them
+  (lowered to order 3 over the box, and the order-3 jet at the centre lowered to order 2), not evaluating
+  `partials_over` and `partials_at` as well. Both enclose the same partials of the same definition, so either
+  certifies the bound; they differ in rounding, so knots may move by rounding.
+- `BoxJet::reach` returns the whole jet after two tests when both top pure terms are non-zero (a jet in both
+  variables: an offset's, an in-volume image's), not after scanning every coefficient.
+
+Halves at once cost no more than first boxes only on every case measured (sweep-fit-cost-3/4's on/off runs), so no
+test to choose between them was added.
+
+**Results.** Measured with a probe: volume `1e-10`, the Full check, the nets' knots, and each procedural face's
+certified bound (its pad), deep jets on vs off (off is main's fit; the reach shortcut changes no value).
+
+| case | knots u (on / off) | volume (on = off) | Full on: list, undecided | Full off | pads on | pads off |
+|---|---|---|---|---|---|---|
+| SD25 | 38, 38, 39, 39 / 39 x4 | 4712.388980384689 (truth `100 * 15 pi`) | 0, 10 | 0, 10 | 4.73-4.98e-6 | 4.94-4.99e-6 |
+| twist quarter bend (`tw`) | 39 x4 / 39 x4 | 4712.388980384690 | 0, **3** | 0, 0 | 2.59-2.99e-6, one 4.65e-6 | 2.86-3.17e-6 |
+| end scale 1.5 bend (`sc`, SD141) | 39 x4 / 39 x4 | 7461.282552275758 | 0, 0 | 0, 9 | 1.57-2.30e-6 | 4.16-4.99e-6 |
+| line + end-scale bend (`sc141`) | 42 x4 / 41, 42 x3 | ...765 / ...763 (2e-16 rel) | 0, 2 | 0, 9 | 1.38-2.18e-6 | 3.95-4.61e-6 |
+| SD29, SD55, SD59, SD93 cases (q, acb, lac) | unchanged | unchanged | clean | clean | unchanged | unchanged |
+
+Every bound stays under the fit's aim `5e-6`. All faces but one get tighter; `tw`'s third wall loosens from
+`3.12e-6` to `4.65e-6` (same knot count, other places). That leaves three of its face pairs undecided by the Full
+check (`SsiRefused { Procedural }`, faces 0-2, 2-4, 2-5), where main decides them: the band on the walls'
+definitions is taken only where the pads alone leave no band (`band::pads_leave_no_band`), and between that and a
+band the pads decide, the pair goes to the intersector, which has no procedural enclosure. A check-side gap, not a
+fit error, filed as PF2671; `sc` and `sc141` go the other way (9 undecided to 0 and 2).
+
+Two scx-make tests' premises moved with the tighter fits (changed on purpose, both still Full clean):
+`sweep_along::a_tilted_square_s_procedural_walls_are_banded_on_their_definitions` (pads `1.53e-6`, `4.95e-6`,
+`1.53e-6`, `4.96e-6` -> `1.37e-6`, `1.22e-6`, `1.37e-6`, `1.08e-6`: the pads now decide the creases, the premise
+"twice the pads reach the allowance" becomes "within the aim") and
+`sweep_open::a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions` (end scale 0.95: pads
+`4.89e-6`, `4.93e-6` -> `4.51e-6`, `2.56e-6`; the twist and upright cases keep the old premise). No accuracy is lost
+in either: the bounds fall.
+
+**Cost.** Op alone (full run minus the load-only run), instructions:u, one pinned core (perf run inside the pinning), best
+of 3, release build of a probe. "main" is the branch with the deep jets and the reach shortcut switched off (the
+same binary).
+
+| case | main | branch | change |
+|---|---|---|---|
+| SD25 | 1095.4M | 756.6M | -30.9% (pin `sweep_controlled` 460.5M: 2.38x -> 1.64x) |
+| twist quarter bend | 1325.8M | 712.6M | -46.3% |
+| end scale bend (SD141) | 520.5M | 263.0M | -49.5% |
+| line + end-scale bend | 512.2M | 277.1M | -45.9% |
+| SD59 | 88.34M | 54.37M | -38.5% |
+| SD29 | 1.708M | 1.707M | 0 |
+| SD55 | 0.3978M | 0.3978M | 0 |
+| SD93 quarter / arc back / line-arc-line | 0.634M / 1.1296M / 1.0344M | 0.634M / 1.1302M / 1.0345M | 0 / +0.05% / 0 |
+| SD131's twisted toothed sweep (sweep only) | 361.91M | 361.91M | 0 |
+| offset fit (reach only) | 18973.5M | 18839.0M | -0.71% |
+| in-volume image fit (reach only) | 66206.1M | 65851.0M | -0.54% |
+
+SD280 (a 191G-instruction fillet op) not measured. Earlier figures for these cases from the predecessor's runs
+summed perf's per-core-type lines with the pinning outside perf; a run sometimes lost one line, which made the
+small cases' figures unreliable (SD55 +1.2% there, level here).
+
+**Tests.** Added `path::tests::the_deep_jet_holds_the_cheaper_ones`: over boxes across joints, on one piece and at
+a profile break, the lowered deep jet overlaps `partials_over`, the order-3 jet at the centre overlaps
+`partials_at`, both hold the definition's points, and both hold the centre's first partials by second-order
+one-sided differences from each side. The last box's centre `v = 2.25` is the circle profile's quarter-arc break
+(`0.25`, range `[0, 1]`): the profile is `C1` there and `F_vv` steps (`z`: `+9.94` above, `-9.94` below), so a
+central difference misses `F_v` by `h` times a quarter of the step (`5e-5` at `h = 1e-5`, which an earlier draft of
+the test hit); the test asserts the step and that the jet at the break is the side above's. Changed: the two
+scx-make tests above. Removed: none.
+
+retries: none. slow-downs: none over 0.5% (table). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## stitch-gap-cost-1 slice 1 as built (12-06, area-stitch-gap-cost-1-1): PF2623, fits of one edge bounded span for span
+
+Performance work (tier S, SolidCraft tests past 300 s); no ledger row moves. SolidCraft's Forms cap tests
+stitch the same sheets again and again, and nearly all of each stitch was `scx_stitch::edges::tightened`
+searching joined pairs' gaps to `GAP_WIDTH` (1e-9) with `curve_curve_gap`. Every such pair in the two
+captures is two fits of one shared edge that `shared_net_bound` and `refined_net_bound` (PF1773, PF2391)
+did not take: (1) a fit run backwards beside its neighbour's whose reflected knots `1 - u` are a rounding
+step off the stored ones (knots 0.145833..., 0.854166...), so the exact reflection test fails; (2) a
+degree-6 one-span trim edge beside the neighbour's cubic half; (3) a refined fit run backwards on such
+knots. The SD300 same-curve bound (cone-wall-chain-2) does not reach them (different curves).
+
+**Fix.** `scx_surface::gap::segment_bound` (new, tried after the two net bounds): both curves polynomial
+(or one weight throughout), clamped, split into Bezier segments by Boehm's insertion carried in intervals,
+the lower degree's segments raised to the higher (`elevated`, intervals), and segment `j` of `a` set
+against segment `j` of `b` (forwards) or its last but `j` reversed (backwards). Mapping each span affinely
+onto its partner, both points at a local parameter are the same Bernstein combination, so the farthest
+corresponding pair bounds the directed gap wherever the knots lie. A certified bound, used only where
+it meets the aim; otherwise the search runs as before. No width, budget or tolerance changed.
+
+**Cost.** The two captures (SolidCraft's slow-test inputs, now `scx-stitch/tests/data/subdivision/forms_*`),
+the stitch's own work count and wall time on a test build (debug assertions on), main then branch:
+24-sheet Forms regions cap (SolidCraft's 43.6 s call) 9,074,601 to 51,529 work; 19-sheet Forms cap
+(its 7.8 s call) 1,063,048 to 3,252. Both stitches together took 36.2 s on main and under 0.1 s on the
+branch. The same faces, joins and no left edges on both sides; each joined pair's reported gap is now the
+segment bound (at most 1e-12) in place of a 1e-9 search bracket. Added work: one Boehm split and
+elevation of both curves per joined NURBS pair that the net bounds did not take; where the bound misses
+the aim the search runs as before (SD60, SD77, SD87: the fitted cut lies about 1e-7 from the exact one, so
+its bound cannot meet the 1e-9 width; not covered by this slice).
+
+Tests: `forms_cap_sheets_close_with_every_gap_read_off_the_points` (scx-stitch, both captures, faces,
+joins, gaps and work bounded), and three `gap` unit tests (a fit at a higher degree, knots off by
+rounding, an edge cut short of its knot). None removed. sampled: none. retries: none. slow-downs: none
+(less work). solidcore bugs: none. pin-shape: none.
 ### law-seam-check-1 slice 1 as built (12-06): PF2670, the law minimum's corner zone re-checked
 
 SolidCraft argued that wrong-answers-1 slice 2 has the wrong sign. Their argument: at a law
@@ -75920,3 +76196,40 @@ law-corner-at-seam-zone-lost (reason added). pin-shape: none.
   sums). No tests removed.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (fewer
   operations, same arithmetic). solidcore bugs: none. pin-shape: none.
+## coil-check-cost-1 slice 1 as built (12-06, PF2661)
+
+SolidCraft's coil (a circle of radius 1.5 at radius 20, 202 turns at pitch 8) took 13.7 s in
+`scx_check::check(Full)`, nearly all of it in `gaps::edge_gaps` -> `pcurve_edge_gap` on the
+seam (a rational quadratic of 16 348 arc spans, read twice against the screw's own formula).
+
+- **Cause.** `PcurveField::piece` bounded the edge by `jet_over::<Ivl, 2>`, the interval basis
+  evaluator. Over a quarter span its quotient rule gave a second derivative of about ±3600 to
+  ±9000 where the true one is about 21.5, so every piece began 0.43 mm wide and the search
+  popped 2 027 152 pieces per seam to reach the 1e-5 allowance.
+- **Fix.** `Curve::enclose_jet2_hull_centred` (scx-curve): the point and first derivative are
+  the control hulls' (`hull`, met with the hodograph box), the second derivative the hodograph
+  box met with `C''(m) + C'''(t)(t - m)` about the middle when no knot lies inside `t`. The
+  gap's field takes it for a rational NURBS edge only; a polynomial edge keeps the evaluator's
+  jets (hulls only where not finite, PF1602), so PF2578's slow-down does not come back.
+- **Same result.** Findings identical (Clean, Solid, the same two `SsiRefused` undecideds);
+  the seam's bracket moves inside the allowance (lower 4.778e-6 -> 4.656e-6, upper 7.408e-6 ->
+  8.51e-6; SD157: decisions and geometry the same). Check work 4 521 277 -> 663 145 units; seam
+  pops 2 027 152 -> 98 086.
+- **Cost** (instructions:u, taskset one core, release with frame pointers, one binary toggled):
+  the coil's check 1450G -> 131.8G (11.0x; load alone 1.96G). The 20-turn test coil 141.3G ->
+  12.9G (test profile, 9.3 s -> 1.1 s). The peg round (`report-peg-step-front-round-r2`, the
+  corpus progress test) 2.3391G -> 2.3399G (+0.03%); hulls for every edge cost +3.0% there.
+- **Pin.** solidcore refuses this coil (202 turns at 1e-5: too many turns for the tolerance).
+  Its own coil of the same profile, release, main box: 202 turns at 1e-4, make 2.5 s and
+  `check(All)` 40.9 s (589G instr:u for the check); 100 turns at 1e-5, check 2.6 s (27.6G);
+  50 turns at 1e-5, 15.5 s; 20 turns, 0.62 s.
+- **What is left** (perf, the coil): the screw's Jet2 evaluation 42-55% (its second derivative
+  varies about 0.42 over a piece, so the remaining pops are the surface's), the hull jet 18%,
+  `at()` 9%, ShapeCheck 7%.
+- Tests: scx-curve `curve::tests::a_many_span_arc_curve_box_jet_is_its_hulls_centred` (a
+  rational quadratic of 40 arcs and a polynomial cubic: every sampled point and derivative held,
+  inside and across spans; the rational's second derivative over 3x narrower summed across x, y and z than `jet_over`'s);
+  scx-make `screw::a_wire_coils_full_check_bounds_its_seam_by_its_hulls` (20 turns checked
+  Full: Solid, clean, under 150 000 units). No tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
+  edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.

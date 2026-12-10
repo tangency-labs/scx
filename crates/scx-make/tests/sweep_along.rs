@@ -602,9 +602,10 @@ fn a_plain_profile_off_an_arc_turns_about_its_axis() {
 /// PF2461 (check-walls-4) on a region's procedural walls: a square (half-width 2) tilted
 /// `0.1` from the quarter bend's tangent at its start is carried from where it lies on the
 /// plain procedural walls (PF1046). Its walls are fitted within a few `1e-6` of their
-/// definitions, so two neighbours' pads alone can leave no band along the crease they share;
+/// definitions; where two neighbours' pads alone leave no band along the crease they share,
 /// the bands there read the walls' definitions, whose points are the faces' (scx-check
-/// `band` module doc, "Procedural definitions"), and the check finds nothing. (The tilted
+/// `band` module doc, "Procedural definitions"). Since SD25 they are certified close enough
+/// that the pads decide every crease, and the check finds nothing. (The tilted
 /// chain's walls round a bend, which drove this before, are now exact revolutions, SD55.)
 #[test]
 fn a_tilted_square_s_procedural_walls_are_banded_on_their_definitions() {
@@ -626,11 +627,14 @@ fn a_tilted_square_s_procedural_walls_are_banded_on_their_definitions() {
             _ => None,
         })
         .collect();
-    // the walls' fits: neighbours `1.5e-6` and `5e-6` from their definitions, twice each pad
-    // and the smaller once more past the allowance `1e-5` (`band::pads_leave_no_band`)
+    // the walls' fits, certified within the aim `5e-6` of their definitions: since the path's
+    // jets run to order 4 (SD25) all four lie within `1.4e-6`, so neighbours' pads now leave a
+    // band along their creases (`band::pads_leave_no_band` false) and the check decides them
+    // on the pads; the bands on the definitions are reached by the framed chains' twist and
+    // upright walls (`sweep_open::a_framed_chain_s_walls_round_the_quarter_turn_...`)
     let [a, b, c, d] = <[f64; 4]>::try_from(pads).unwrap();
-    for (x, y) in [(a, b), (b, c), (c, d), (d, a)] {
-        assert!(2.0 * (x + y + x.min(y)) >= 1e-5, "{x:e} {y:e}");
+    for x in [a, b, c, d] {
+        assert!(x <= 5e-6, "{x:e}");
     }
     let found = scx_check::check(
         &made.body,

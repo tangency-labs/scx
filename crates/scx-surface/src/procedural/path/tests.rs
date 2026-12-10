@@ -685,3 +685,109 @@ fn the_upright_frame_s_identities_hold_the_normalised_frame() {
         }
     }
 }
+
+/// SD25: a box that takes the path's deep jet at once reads its cheaper enclosures from it
+/// (`SurfaceFn::deep_serves_partials`). Lowered, the deep jet over a box and the order-3 jet
+/// at its centre enclose the same partials as `partials_over` and `partials_at`: every pair
+/// overlaps, the deep value over the box meets the definition's points at its centre and
+/// corners, and both hold the centre's first partials by one-sided differences of the
+/// definition's points from each side. (They differ in rounding: the deeper jet carries its
+/// series' remainders one order further.) One-sided, because the last box's centre `v = 2.25`
+/// is the circle profile's quarter-arc break `0.25` (range `[0, 1]`, closed): the profile is
+/// `C1` there and its second derivative steps (`z`: `+9.94` above, `-9.94` below), so a
+/// central difference misses `F_v` by `h` times a quarter of the step (`5e-5` at `h = 1e-5`).
+/// The order-3 jet at a break is the side above's.
+#[test]
+fn the_deep_jet_holds_the_cheaper_ones() {
+    use crate::approximate::SurfaceFn;
+    let overlap =
+        |a: [Ivl; 3], b: [Ivl; 3]| a.iter().zip(&b).all(|(x, y)| x.lo <= y.hi && y.lo <= x.hi);
+    let wired = tube(&wire());
+    let pa = path(&wire());
+    let c = ring(&pa);
+    let twisted = sweep_of(pa, &c, 0.7, 1.3);
+    for s in [&wired, &twisted] {
+        let Definition::Sweep(sw) = s.definition() else {
+            unreachable!()
+        };
+        let src = super::Source::new(&sw.profile, &sw.motion, s.net().domain());
+        assert!(src.deep_serves_partials());
+        // boxes across joints, on one piece, and the point at a box's centre
+        for (u0, u1, v0, v1) in [
+            (0.0, 9.0, 0.2, 1.4),
+            (5.0, 12.0, 0.0, TAU),
+            (60.0, 61.0, 2.0, 2.5),
+        ] {
+            let (u, v) = (Ivl::new(u0, u1), Ivl::new(v0, v1));
+            let deep = src.partials_over_deep(u, v).unwrap();
+            let over = src.partials_over(u, v);
+            let (mu, mv) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+            let at3 = src.partials_over(Ivl::from(mu), Ivl::from(mv));
+            let at2 = src.partials_at(mu, mv);
+            for i in 0..=3 {
+                for j in 0..=3 - i {
+                    let (a, b) = (deep.get(i, j).unwrap(), over.get(i, j).unwrap());
+                    assert!(overlap(a, b), "over ({i}, {j}) on {u0}..{u1}");
+                    if i + j <= 2 {
+                        let (a, b) = (at3.get(i, j).unwrap(), at2.get(i, j).unwrap());
+                        assert!(overlap(a, b), "at ({i}, {j}) on {u0}..{u1}");
+                    }
+                }
+            }
+            // the definition's points at the centre and the corners meet the deep jet's value
+            // over the box, and the centre's the order-3 jet's at it
+            let pt = |a: f64, b: f64| src.eval(Ivl::from(a), Ivl::from(b));
+            let value = deep.get(0, 0).unwrap();
+            for (a, b) in [(mu, mv), (u0, v0), (u0, v1), (u1, v0), (u1, v1)] {
+                assert!(overlap(value, pt(a, b)), "({a}, {b}) on {u0}..{u1}");
+            }
+            assert!(
+                overlap(at3.get(0, 0).unwrap(), pt(mu, mv)),
+                "centre on {u0}..{u1}"
+            );
+            // the centre's first partials by second-order one-sided differences from each
+            // side, which hold across a C1 break as well as on a smooth stretch
+            let x = |a: f64, b: f64| src.eval(Ivl::from(a), Ivl::from(b)).map(Ivl::mid);
+            let h = 1e-4;
+            for (i, j) in [(1, 0), (0, 1)] {
+                let at = |k: f64| {
+                    let (du, dv) = if i == 1 { (k * h, 0.0) } else { (0.0, k * h) };
+                    x(mu + du, mv + dv)
+                };
+                let (p0, p1, p2, m1, m2) = (at(0.0), at(1.0), at(2.0), at(-1.0), at(-2.0));
+                let above: [f64; 3] =
+                    std::array::from_fn(|k| (4.0 * p1[k] - 3.0 * p0[k] - p2[k]) / (2.0 * h));
+                let below: [f64; 3] =
+                    std::array::from_fn(|k| (3.0 * p0[k] - 4.0 * m1[k] + m2[k]) / (2.0 * h));
+                for want in [above, below] {
+                    for got in [deep.get(i, j).unwrap(), at3.get(i, j).unwrap()] {
+                        for (g, w) in got.iter().zip(want) {
+                            let slack = 1e-6 * (1.0 + w.abs());
+                            assert!(
+                                g.lo - slack <= w && w <= g.hi + slack,
+                                "({i}, {j}) on {u0}..{u1}: {w} not in {g:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // the last centre is the profile's break: F_vv steps there, and the order-3 jet at it
+        // takes the side above's
+        let breaks = super::profile_breaks(&sw.profile);
+        assert!(breaks.contains(&2.25_f64.rem_euclid(1.0)), "{breaks:?}");
+        let x = |b: f64| src.eval(Ivl::from(60.5), Ivl::from(b)).map(Ivl::mid);
+        let h = 1e-5;
+        let second = |d: f64| -> [f64; 3] {
+            let (a, b, c) = (x(2.25), x(2.25 + d), x(2.25 + 2.0 * d));
+            std::array::from_fn(|k| (a[k] - 2.0 * b[k] + c[k]) / (h * h))
+        };
+        let (up, down) = (second(h), second(-h));
+        let step = hypot(hypot(up[0] - down[0], up[1] - down[1]), up[2] - down[2]);
+        assert!(step > 1.0, "{up:?} {down:?}");
+        let at = src.partials_over(Ivl::from(60.5), Ivl::from(2.25));
+        for (g, w) in at.get(0, 2).unwrap().iter().zip(up) {
+            assert!((g.mid() - w).abs() < 1e-2, "{g:?} {w}");
+        }
+    }
+}

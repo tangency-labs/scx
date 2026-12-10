@@ -2467,17 +2467,23 @@ impl PcurveField<'_> {
             return if bound.is_nan() { f64::INFINITY } else { bound };
         }
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
-        // The edge's jets, met with its control hulls where the interval evaluator's are not
-        // finite (row PF1602, pt-7985d500): a rational span a few ulps long (a traced row's
-        // last, after a triple knot) has a weight box reaching zero there, so its point is
-        // the whole line and the piece, too short to cut, would never be bounded; the hull
-        // of positive weights is. A finite enclosure is kept as it is: the hulls on every
-        // piece were a quarter of a round's op (row PF2578, `report-peg-step-front-round-r2`).
-        let c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
-        let c = if curve_jet_finite(&c) {
-            c
+        // A rational edge's jets are its control hulls', the second derivative centred on the
+        // third about the piece's middle (row PF2661): the interval evaluator's quotient rule
+        // widens a rational span's second derivative hundreds of times past its variation (a
+        // coil's seam of arcs, its pieces halved five times over), and a span a few ulps long
+        // has a weight box reaching zero (row PF1602, pt-7985d500), which the hull of positive
+        // weights is not. A polynomial edge keeps the evaluator's jets, met with its hulls only
+        // where they are not finite: the hulls on every piece were a quarter of a round's op
+        // (row PF2578, `report-peg-step-front-round-r2`).
+        let c = if matches!(self.curve, Curve::Nurbs(n) if n.weights().is_some()) {
+            self.curve.enclose_jet2_hull_centred(i)
         } else {
-            self.curve.enclose_derivs_over::<2>(i)
+            let c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
+            if curve_jet_finite(&c) {
+                c
+            } else {
+                self.curve.enclose_derivs_over::<2>(i)
+            }
         };
         let natural = || {
             let natural = direct(self.surface, p.point, ivl3(c.point)).mag();
@@ -3345,6 +3351,15 @@ pub fn curve_curve_gap(
             return Ok(bracket);
         }
     }
+    // Two fits of one edge span for span (knots that agree only to rounding, as a fit run
+    // backwards whose reflected knots are not exact, or one span at a higher degree,
+    // PF2623): each span's Bezier points bound the gap.
+    if let Some(upper) = segment_bound(a, (lo, hi), b, b_range) {
+        let bracket = Bracket { lower: 0.0, upper };
+        if aim.met(bracket) {
+            return Ok(bracket);
+        }
+    }
     let scale = [a.point(lo), a.point(hi)]
         .iter()
         .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
@@ -3539,6 +3554,177 @@ fn piece(c: &NurbsCurve<3>, (lo, hi): (f64, f64)) -> Option<(Vec<f64>, Vec<[Ivl;
         .map(|q| q.map(|x| Ivl::from(x) / w))
         .collect();
     (net.len() + p + 1 == knots.len()).then_some((knots, net))
+}
+
+/// A certified upper bound on the one-sided gap of `a` over `[lo, hi]` from `b` over
+/// `b_range`, read off their Bezier segments, where both are polynomial NURBS curves (or
+/// stored rational with one weight throughout). Each curve's net over its range is split into
+/// one Bezier segment per span by Boehm's insertion carried in intervals ([`segments`]), the
+/// lower degree's segments raised to the higher ([`elevated`]), and a run of `a`'s segments is
+/// set against a run of as many of `b`'s, in order (or `b` run backwards: its segments and
+/// their points reversed). Mapping each span of `a` affinely onto the span of `b` it is set
+/// against, both points at a local parameter are the same Bernstein combination of their
+/// segments' points, so the farthest corresponding pair bounds `|a(t) - b(t')|`, wherever the
+/// spans' knots lie: unlike [`shared_net_bound`] the knots need not agree exactly, and unlike
+/// [`refined_net_bound`] a range may end anywhere (a piece cut at a vertex's foot). Where the
+/// counts differ by the spans at one end (a cut a rounding step from a knot leaves a sliver
+/// span): `b`'s extra segments are left out (the gap is one-sided), and each extra segment
+/// of `a` lies in its points' hull, so it is within the farthest of those points from the end
+/// point of `b` beside it, a point of `b`. The least bound over these pairings; `None` where
+/// no pairing is read (other curve kinds, unequal weights, an unclamped curve).
+fn segment_bound(a: &Curve, (lo, hi): (f64, f64), b: &Curve, b_range: (f64, f64)) -> Option<f64> {
+    let (Curve::Nurbs(a), Curve::Nurbs(b)) = (a, b) else {
+        return None;
+    };
+    let q = a.degree().max(b.degree());
+    let sa = segments(a, (lo, hi), q)?;
+    let forwards = segments(b, b_range, q)?;
+    let backwards: Vec<Vec<[Ivl; 3]>> = forwards
+        .iter()
+        .rev()
+        .map(|s| s.iter().rev().copied().collect())
+        .collect();
+    let mut best: Option<f64> = None;
+    for sb in [&forwards, &backwards] {
+        let (na, nb) = (sa.len(), sb.len());
+        let shifts: &[usize] = if na == nb { &[0] } else { &[0, 1] };
+        for &at_end in shifts {
+            let bound = if na <= nb {
+                // `a` against `nb - na` of `b`'s segments left out at the start or the end
+                let skip = if at_end == 1 { 0 } else { nb - na };
+                farthest_pair(
+                    sa.iter()
+                        .zip(sb.get(skip..)?)
+                        .flat_map(|(x, y)| x.iter().copied().zip(y.iter().copied())),
+                )
+            } else {
+                // `a`'s extra segments at the start (beside `b`'s first point) or the end
+                // (beside its last)
+                let extra = na - nb;
+                let (paired, rest, beside) = if at_end == 1 {
+                    (sa.get(..nb)?, sa.get(nb..)?, *sb.last()?.last()?)
+                } else {
+                    (sa.get(extra..)?, sa.get(..extra)?, *sb.first()?.first()?)
+                };
+                let pairs = paired
+                    .iter()
+                    .zip(sb.iter())
+                    .flat_map(|(x, y)| x.iter().copied().zip(y.iter().copied()));
+                let hull = rest
+                    .iter()
+                    .flat_map(|x| x.iter().copied().map(move |p| (p, beside)));
+                farthest_pair(pairs.chain(hull))
+            };
+            if let Some(u) = bound {
+                best = Some(best.map_or(u, |x: f64| x.min(u)));
+            }
+        }
+    }
+    best
+}
+
+/// The farthest of the pairs of enclosed points, rounded up; `None` where a distance is not
+/// finite.
+fn farthest_pair(pairs: impl Iterator<Item = ([Ivl; 3], [Ivl; 3])>) -> Option<f64> {
+    let mut upper = 0.0_f64;
+    for ([qx, qy, qz], [rx, ry, rz]) in pairs {
+        let (x, y, z) = (qx - rx, qy - ry, qz - rz);
+        let len = (x * x + y * y + z * z).sqrt();
+        if !len.is_finite() {
+            return None;
+        }
+        // The square root rounds to nearest: one step up keeps the bound.
+        upper = upper.max(round_up(len.hi));
+    }
+    Some(upper)
+}
+
+/// The Bezier segments of a polynomial NURBS curve (or one stored rational with one weight
+/// throughout) over `(lo, hi)`, in order, each raised to degree `to` ([`segment_bound`]):
+/// every inner knot and each end of the range inside the domain inserted up to the degree by
+/// Boehm's insertion in intervals, then the `p + 1` points of each span of positive length
+/// within the range. `None` where the knots are not clamped, the range runs past the domain,
+/// a weight differs, or `to` is below the degree.
+fn segments(c: &NurbsCurve<3>, (lo, hi): (f64, f64), to: usize) -> Option<Vec<Vec<[Ivl; 3]>>> {
+    let p = c.degree();
+    let (pts, w) = match (c.weighted_points(), c.weights()) {
+        (Some(wp), Some(w)) => {
+            let first = *w.first()?;
+            if !(first > 0.0 && w.iter().all(|&x| x == first)) {
+                return None;
+            }
+            (wp, Ivl::from(first))
+        }
+        _ => (c.points(), Ivl::from(1.0)),
+    };
+    let mut knots = c.knots().to_vec();
+    let mut net: Vec<[Ivl; 3]> = pts.iter().map(|q| q.map(|x| Ivl::from(x) / w)).collect();
+    let n = net.len();
+    let (first, last) = (*knots.get(p)?, *knots.get(n)?);
+    // clamped ends: the first and last spans' nets are then Bezier nets once the inner knots
+    // are full
+    if knots.get(..=p)?.iter().any(|&u| u != first) || knots.get(n..)?.iter().any(|&u| u != last) {
+        return None;
+    }
+    // the inner knots and the range's ends (a piece cut at a vertex's foot, which need not be
+    // a knot), each made a span end
+    let mut inner: Vec<f64> = knots
+        .iter()
+        .copied()
+        .chain([lo, hi])
+        .filter(|&u| first < u && u < last)
+        .collect();
+    inner.sort_by(f64::total_cmp);
+    let mut seen = f64::NAN;
+    for &u in &inner {
+        if u == seen {
+            continue;
+        }
+        seen = u;
+        let copies = knots.iter().filter(|&&x| x == u).count();
+        for _ in copies..p {
+            (knots, net) = boehm(p, &knots, &net, u)?;
+        }
+    }
+    let mut out = Vec::new();
+    let mut covered = (f64::NAN, f64::NAN);
+    for i in p..net.len() {
+        let (k0, k1) = (*knots.get(i)?, *knots.get(i + 1)?);
+        if k0 >= k1 || k0 < lo || k1 > hi {
+            continue;
+        }
+        if out.is_empty() {
+            covered.0 = k0;
+        } else if k0 != covered.1 {
+            return None;
+        }
+        covered.1 = k1;
+        out.push(elevated(p, to, net.get(i - p..=i)?.to_vec())?);
+    }
+    (covered == (lo, hi)).then_some(out)
+}
+
+/// A Bezier net of degree `from` raised to degree `to` (at least `from`), a degree at a
+/// time: `Q_i = i/(n+1) P_(i-1) + (1 - i/(n+1)) P_i` in intervals, so each new point encloses
+/// the exact convex combination and the curve is unchanged.
+fn elevated(from: usize, to: usize, mut net: Vec<[Ivl; 3]>) -> Option<Vec<[Ivl; 3]>> {
+    if from > to || net.len() != from + 1 {
+        return None;
+    }
+    for n in from..to {
+        let m = Ivl::from((n + 1) as f64);
+        let mut up = Vec::with_capacity(n + 2);
+        up.push(*net.first()?);
+        for i in 1..=n {
+            let a = Ivl::from(i as f64) / m;
+            let b = Ivl::from((n + 1 - i) as f64) / m;
+            let ([qx, qy, qz], [rx, ry, rz]) = (*net.get(i - 1)?, *net.get(i)?);
+            up.push([a * qx + b * rx, a * qy + b * ry, a * qz + b * rz]);
+        }
+        up.push(*net.last()?);
+        net = up;
+    }
+    Some(net)
 }
 
 /// `a - b` where floating point gives it exactly (its two-sum error is zero), else `None`.
