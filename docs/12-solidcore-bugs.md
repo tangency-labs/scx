@@ -75,6 +75,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
 - [`sheet-sweep-mitre-past-line-end`](#sheet-sweep-mitre-past-line-end): an open sheet sweep whose corner's mitre plane passes the far end of the next line inside the section gives an unsewn sheet, though its walls turn inside out there.
 - [`pinched-profile-turned-loses-its-holes`](#pinched-profile-turned-loses-its-holes): a revolve of a profile whose loops touch at a point passes its check but leaves the holes out; its translate sweep along an arc fills them.
+- [`lobe-profile-extruded-inside-out`](#lobe-profile-extruded-inside-out): a square drawn as one loop with a disc touching its corner from outside extrudes to a body that passes its check with the disc's volume taken away, negative.
 - [`pin-merges-resolvable-lens`](#pin-merges-resolvable-lens): a round whose rail crosses the edge it runs beside merges the two edges from their shared vertex to the crossing, losing the thin face between them, though it is wider than the coincidence.
 
 **Wrong intersections, projections and sections**
@@ -2787,3 +2788,13 @@ Evidence: scx-mesh extrusion.rs `a_rounded_side_is_one_side_and_a_bow_is_not`; r
 - scx: refused at assembly, `ShellNotConnected`. Where the two pieces touch along a line with a copy of it each (split ends), scx builds the lumps and joins the copies (one edge of four fins, check clean, volume 200), the pin's healed read makes the vertices one; see row PF2514.
 
 Evidence: scx-step tests/analytic.rs `a_shell_in_pieces_not_touching_along_a_line_is_refused_as_not_connected`; research 88, "PF2514 as built". Current pin.
+
+### `lobe-profile-extruded-inside-out`
+
+**The pin's extrusion of a square drawn as one loop with a disc touching its corner from outside builds a body that passes its own check, with the disc's volume subtracted and the sign turned.**
+- Input: the square (0, 0) to (10, 10) counter-clockwise, the loop running up its right side to (10, 10), round the whole circle of radius `sqrt 18` about (13, 13) counter-clockwise from there, and on along the top (an outward lobe, the loop passing the corner twice); `ops::sweep::extrude` 7 along z, cap on, no draft. The circle drawn clockwise gives the same.
+- Truth: the square prism and the disc's cylinder touch along one line, so the volume is `7 (100 + 18 pi)` = 1095.8406743523 mm^3 in closed form.
+- solidcore (ba1011fe0d, probe): 9 faces, 15 edges, 8 vertices, `check(CheckLevel::All)` clean, volume -304.1593256477 (`-7 (100 - 18 pi)`): the disc's cylinder faces into the solid.
+- scx: `Region::drawn` takes the disc as a lobe joined at its seam, and `scx_make::extrude_drawn` builds the square prism and the cylinder as one solid sharing the upright at the corner (9 faces: four caps), full check one solid, volume 1095.8406743523 within 1e-9.
+
+Evidence: scx-make tests/drawn_profiles.rs `an_outward_lobe_extrudes_to_a_cylinder_touching_the_prism_along_one_line`; research 88, "region-loops slice 2 as built". Current pin.

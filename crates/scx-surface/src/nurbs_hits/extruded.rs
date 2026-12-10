@@ -1,12 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! A line parallel to the sweep direction of an extruded NURBS patch, answered in the
-//! patch's cross-section (`PF1282`).
+//! patch's cross-section (`PF1282`); a curve on the patch's profile (`PF1999`), and one
+//! proved clear of it there (SD36).
 
 use scx_curve::proximity::shared_basis_gap;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -356,6 +359,105 @@ pub(super) fn on_profile(
             .map_err(SurfaceError::Exhausted)?;
     }
     Ok((d + stray + past <= tol).then(|| vec![CurveSurfaceHit::Overlap { t: *ce }]))
+}
+
+/// Whether the NURBS curve `c` over `ce` passes the extruded patch `n` over `clip` everywhere
+/// by more than `tol`: then it meets it nowhere, and nothing is searched (SD36: a closed rim
+/// proved clear of a concentric wall beside it, which the search's boxes, each elliptic
+/// quarter's overlapping the other wall's, take thousands of pieces to part).
+///
+/// The certificate. The patch over `clip` lies within its pairs' spread `e` of the cylinder
+/// `C(w) + s D`, `C` its first row over `clip`, any `s` ([`sweep`]). The distance from a point
+/// to that cylinder is at least the distance, in a plane across `D`, from the point's
+/// projection to the projected profile, and projection along `D` is an affine map of control
+/// points, weights kept (exact for a rational net). So where the projected curve and the
+/// projected profile are proved `tol + e + r` apart ([`Curve::proved_apart`], certified
+/// hulls), `r` the rounding of the projections (a few units in the last place of the largest
+/// coordinate and of the patch's reach along the rounded unit axis), every point of `c` is
+/// farther than `tol` from the patch: no hit. `false` decides nothing.
+///
+/// An exact read up front, not a retry: tried only after the readings of a curve lying on
+/// the patch ([`along_extrusion`], [`on_profile`]) have not answered.
+pub(super) fn clear_of(
+    c: &Curve,
+    ce: &Extent1d,
+    n: &NurbsSurface<3>,
+    clip: &Extent2d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let Curve::Nurbs(k) = c else {
+        return Ok(false);
+    };
+    if !(ce.min().is_finite() && ce.max().is_finite()) {
+        return Ok(false);
+    }
+    let Some((axis, stray)) = sweep(n, tol) else {
+        return Ok(false);
+    };
+    let sweep_axis = if n.degree(ParamAxis::U) == 1 && n.points().nrows() == 2 {
+        ParamAxis::U
+    } else {
+        ParamAxis::V
+    };
+    let Ok(patch) = n.restrict(clip) else {
+        return Ok(false);
+    };
+    let ends = patch.domain();
+    let s0 = match sweep_axis {
+        ParamAxis::U => ends.x_min(),
+        ParamAxis::V => ends.y_min(),
+    };
+    let (Ok(base), Ok(piece)) = (patch.iso(sweep_axis, s0), k.trimmed(*ce)) else {
+        return Ok(false);
+    };
+    // the largest coordinate of the curve's and the patch's points: the projections' rounding
+    // is a few units in its last place, and the patch reaches no farther along the axis than
+    // twice it from the base, whose projection a rounded axis tilts by as much again
+    let size = piece
+        .points()
+        .iter()
+        .chain(patch.points().points())
+        .map(|&[x, y, z]| x.abs().max(y.abs()).max(z.abs()))
+        .fold(0.0_f64, f64::max);
+    let flat = |p: &[f64; 3]| {
+        let v = Vec3::new(p[0], p[1], p[2]);
+        let q = v - axis * v.dot(axis);
+        [q.x, q.y, q.z]
+    };
+    let project = |m: &NurbsCurve<3>| {
+        NurbsCurve::new(
+            m.knot_vector().clone(),
+            m.points().iter().map(flat).collect(),
+            m.weights().map(<[f64]>::to_vec),
+        )
+        .ok()
+    };
+    let (Some(curve), Some(profile)) = (project(&piece), project(&base)) else {
+        return Ok(false);
+    };
+    budget
+        .charge((curve.points().len() + profile.points().len()) as u64)
+        .map_err(SurfaceError::Exhausted)?;
+    let rounding = gamma(16) * 4.0 * size;
+    let gap = (tol + stray + rounding) * (1.0 + gamma(4));
+    if !gap.is_finite() {
+        return Ok(false);
+    }
+    let (cd, pd) = (curve.domain(), profile.domain());
+    // perf: where the projections do not part (a curve that crosses or nears the patch) the
+    // proof runs to its depth or pair cap and fails before the search: +6.3M instructions a
+    // call (+3.9%) on a circle crossing an elliptic wall (88 union-edge-cost-3, SD36)
+    Curve::Nurbs(curve.into())
+        .proved_apart(
+            cd,
+            &Curve::Nurbs(profile.into()),
+            pd,
+            Length::from_mm(gap.next_up()),
+            stop,
+        )
+        .map_err(|_| SurfaceError::Stopped)
 }
 
 /// The sweep of `n` and how far its surface may stray from the exact extrusion: the unit

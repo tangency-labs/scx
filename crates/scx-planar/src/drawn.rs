@@ -20,24 +20,58 @@
 //!   proved past that (a cusp, where the tangent vanishes inside) is kept and refused by
 //!   name ([`Degenerate::Turns`](crate::Degenerate::Turns)), as before.
 //!
+//! A whole circle of the outer loop that lies outside it (a disc touching the outline from
+//! outside, an outward lobe) is taken out the same way, and proved by the same checks to
+//! touch the rest only at its seam, wedges clear, outside the outer loop with the outer loop
+//! outside it. It bounds a region of its own ([`Drawn::lobes`]), joined to the first at the
+//! seam ([`Drawn::joints`]): the pin's one face whose loop passes the vertex twice is two
+//! faces sharing that vertex in scx's B-rep (a face's loop never passes a vertex twice).
+//!
 //! What is still refused, each by its typed cause: a loop of whole circles only, a circle
-//! next to another circle, and a circle that does not bound a hole of the region touching its
-//! loop (a lobe outward from the outer loop, an island inside a hole):
-//! [`PlanarError::CircleWithOthers`]. Errors from the region's checks name the segments as
+//! next to another circle, and a circle that bounds neither a hole of the region touching its
+//! loop nor a lobe (an island inside a hole, a circle from a hole's loop outside the outer
+//! loop, a circle round the whole outline): [`PlanarError::CircleWithOthers`]. Errors from the region's checks name the segments as
 //! given.
 
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 
 use crate::error::{LoopId, PlanarError, SegmentRef};
 use crate::region::{Pending, Region, check_numbers, close};
 use crate::segment::Segment;
 
 /// A region built from loops as drawn ([`Region::drawn`]): the region, and for each of its
-/// segments the segment given that it was made from.
+/// segments the segment given that it was made from; and its lobes, whole circles of the
+/// outer loop that lie outside it, each a region of its own joined to the rest at its seam.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drawn {
     region: Region,
     from: Vec<Vec<SegmentRef>>,
+    lobes: Vec<Region>,
+    lobe_from: Vec<SegmentRef>,
+    joints: Vec<LobeJoint>,
+}
+
+/// A point where a lobe of a [`Drawn`] meets another of its loops ([`Drawn::joints`]), with
+/// the segments of every component there counter-clockwise round it, as certified when the
+/// profile was built (as [`Region::pinch_rays`] for one region's own pinches).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LobeJoint {
+    /// The point: exactly where a segment of each loop through it starts.
+    pub at: Point2,
+    /// The segments at it, counter-clockwise round it.
+    pub rays: Vec<LobeRay>,
+}
+
+/// One segment at a [`LobeJoint`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LobeRay {
+    /// Its component: 0 the region ([`Drawn::region`]), `1 + j` lobe `j` ([`Drawn::lobes`]).
+    pub component: usize,
+    /// The segment, in its component's region as oriented there.
+    pub at: SegmentRef,
+    /// Whether it leaves the joint (starts there); else it arrives.
+    pub leaving: bool,
 }
 
 impl Drawn {
@@ -50,10 +84,42 @@ impl Drawn {
         &self.region
     }
 
-    /// The region, taken.
+    /// The region, taken, when the profile is that one region.
+    ///
+    /// # Errors
+    ///
+    /// [`PlanarError::CircleWithOthers`] naming the first lobe's circle as given, when the
+    /// profile has lobes ([`Drawn::lobes`]): the region alone is not all of it.
+    pub fn into_region(self) -> Result<Region, PlanarError> {
+        match self.lobe_from.first() {
+            Some(&at) => Err(PlanarError::CircleWithOthers { at }),
+            None => Ok(self.region),
+        }
+    }
+
+    /// The lobes: the whole circles of the outer loop that lie outside it (a disc touching
+    /// the outline from outside, drawn as one loop through the touch twice, as the pin's
+    /// `prism::profile` builds it), each the region of its one circle, counter-clockwise. A
+    /// lobe meets the rest only at its seam ([`Drawn::joints`]); the profile is the region
+    /// and its lobes together, a shape whose components touch at points. Empty for a profile
+    /// with none.
     #[must_use]
-    pub fn into_region(self) -> Region {
-        self.region
+    pub fn lobes(&self) -> &[Region] {
+        &self.lobes
+    }
+
+    /// The circle given that lobe `j` was taken out of. `None` past the last lobe.
+    #[must_use]
+    pub fn lobe_given(&self, j: usize) -> Option<SegmentRef> {
+        self.lobe_from.get(j).copied()
+    }
+
+    /// The points where a lobe meets another loop, in `(x, y)` order, each with the segments
+    /// of every component through it in radial order. A point where only the region's own
+    /// loops meet is one of [`Region::pinches`], not a joint.
+    #[must_use]
+    pub fn joints(&self) -> &[LobeJoint] {
+        &self.joints
     }
 
     /// The segment given that segment `segment` of loop `in_loop` (numbered as built,
@@ -98,13 +164,16 @@ impl Region {
     /// region, where a whole circle in a loop with other segments is taken out as a loop
     /// touching the rest at its seam ([`Region::pinches`]), and a cubic or Bézier not proved
     /// to turn less than a half turn is halved until each part is. A profile with neither
-    /// is [`Region::new`]'s region, every segment its own.
+    /// is [`Region::new`]'s region, every segment its own. A whole circle of the outer loop
+    /// that lies outside it is a lobe ([`Drawn::lobes`]), a region of its own joined to the
+    /// rest at its seam ([`Drawn::joints`]).
     ///
     /// # Errors
     ///
     /// As [`Region::new`], naming the segments and loops as given;
     /// [`PlanarError::CircleWithOthers`] for a loop of circles only, a circle next to
-    /// another, or a circle taken out that is not a hole of the region touching its loop.
+    /// another, or a circle taken out that is neither a hole of the region touching its loop
+    /// nor a lobe outside the outer loop.
     pub fn drawn(
         outer: Vec<Segment>,
         holes: Vec<Vec<Segment>>,
@@ -203,15 +272,24 @@ impl Region {
             None => (Vec::new(), Vec::new()),
         };
         let seams: Vec<_> = out.iter().map(|(c, _)| c.start()).collect();
+        // a circle taken out of the outer loop may lie outside it: a lobe
+        let may_lobe: Vec<bool> = (0..given_holes)
+            .map(|_| false)
+            .chain(out.iter().map(|(_, at)| at.in_loop == LoopId::Outer))
+            .collect();
         let built = if seams.is_empty() {
-            Region::new(outer, holes, res)
+            Region::new(outer, holes, res).map(|region| (region, Vec::new(), Vec::new()))
         } else {
-            Region::with_pinches(outer, holes, res).and_then(|region| {
+            Region::parts(outer, holes, res, true, &may_lobe).and_then(|parts| {
                 // a pinch away from a circle's seam is a touch the loops as given do not
                 // draw: refused as Region::new refuses it
-                match region.pinches().iter().find(|p| !seams.contains(p)) {
+                let pinches = parts.region.pinches().iter();
+                match pinches
+                    .chain(parts.joints.iter().map(|(p, _)| p))
+                    .find(|p| !seams.contains(p))
+                {
                     Some(&p) => Err(touch_at(&all, p)),
-                    None => Ok(region),
+                    None => Ok((parts.region, parts.lobes, parts.joints)),
                 }
             })
         };
@@ -219,16 +297,66 @@ impl Region {
             from: &from,
             given_holes,
         };
-        match built {
-            Ok(region) => Ok(Drawn { region, from }),
-            Err(e) => Err(map.error(e)),
-        }
+        let (region, lobes, joints) = built.map_err(|e| map.error(e))?;
+        // the region's loops: the outer loop and the holes that are not lobes
+        let is_lobe = |k: usize| lobes.iter().any(|&(i, _, _)| i == k);
+        let main_from: Vec<Vec<SegmentRef>> = from
+            .iter()
+            .enumerate()
+            .filter(|&(l, _)| l == 0 || !is_lobe(l - 1))
+            .map(|(_, f)| f.clone())
+            .collect();
+        let main_loops = main_from.len();
+        let lobe_from: Vec<SegmentRef> = lobes
+            .iter()
+            .filter_map(|&(i, _, _)| from.get(i + 1).and_then(|f| f.first()).copied())
+            .collect();
+        let joints = joints
+            .into_iter()
+            .map(|(at, rays)| LobeJoint {
+                at,
+                rays: rays
+                    .into_iter()
+                    .map(|r| {
+                        let (component, in_loop) = if r.in_loop < main_loops {
+                            let id = if r.in_loop == 0 {
+                                LoopId::Outer
+                            } else {
+                                LoopId::Hole(r.in_loop - 1)
+                            };
+                            (0, id)
+                        } else {
+                            (1 + r.in_loop - main_loops, LoopId::Outer)
+                        };
+                        LobeRay {
+                            component,
+                            at: SegmentRef {
+                                in_loop,
+                                segment: r.segment,
+                            },
+                            leaving: r.leaving,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        let lobes = lobes
+            .into_iter()
+            .map(|(_, l, turned)| Region::lobe(l, turned, res))
+            .collect();
+        Ok(Drawn {
+            region,
+            from: main_from,
+            lobes,
+            lobe_from,
+            joints,
+        })
     }
 }
 
 /// The touch at `p`, a point where segments of two of `loops` (as built) start:
 /// [`PlanarError::Touching`] naming the first two.
-fn touch_at(loops: &[Vec<Segment>], p: scx_num::vector2d::Point2) -> PlanarError {
+fn touch_at(loops: &[Vec<Segment>], p: Point2) -> PlanarError {
     let mut at = loops.iter().enumerate().filter_map(|(l, segs)| {
         let segment = segs.iter().position(|s| s.start() == p)?;
         let in_loop = if l == 0 {
