@@ -224,6 +224,7 @@ mod shoulder_onto_torus;
 mod side_edge_turn;
 mod size;
 mod slant_rim;
+mod sliver_rim_spline_wall;
 mod slot_by_wide_sheet;
 mod slot_in_revolved_body;
 mod slotted_hole;
