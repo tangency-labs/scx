@@ -20,7 +20,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Definition, Motion, Procedural, Screw, Surface, Sweep, phased_row};
+use scx_surface::{Definition, Motion, Procedural, Screw, Surface, Sweep, phased_row, row_path};
 
 /// The sweep of the line `o + t d`, `t` in `[0, 1]`, by the screw about `z` of `pitch` over
 /// one whole turn.
@@ -220,4 +220,37 @@ fn a_row_lying_inside_another_wall_has_its_exact_pcurve() {
     assert!(row_on_wall(&a, &row, &wide, over, 0.0, 1e-5).is_none());
     let tall = wall(Point3::new(2.0, 0.0, -7.0), Vec3::new(0.0, 0.0, 14.0), 6.0);
     assert!(row_on_wall(&a, &row, &tall, over, 0.0, 1e-5).is_none());
+}
+
+/// PF1730: [`row_path`] bounds how far the definition's points of a row stand apart between
+/// two net `u`: the helix's length `sqrt(rho^2 + lambda^2) |theta1 - theta0|`, the closed form
+/// for a flank row at `rho = 1.5` and the pitch 6 (`lambda = 6 / 2 pi`). Every chord between
+/// points of the definition at net `u` on that stretch, the end spans past the turn too,
+/// is within it, and the length matches the closed form to the rounding.
+#[test]
+fn a_rows_path_is_the_helix_length_between_its_angles() {
+    let w = wall(Point3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 6.0);
+    let m = the_screw(&w);
+    let lambda = 6.0 / TAU;
+    let speed = (1.5_f64 * 1.5 + lambda * lambda).sqrt();
+    for (u0, u1) in [
+        (0.0, PI),
+        (0.3, 5.9),
+        (TAU, TAU + 1e-7),
+        (-1e-7, 0.0),
+        (2.0, 2.0),
+    ] {
+        let len = row_path(&w, 0.5, u0, u1).unwrap();
+        let truth = speed * (m.turn_at(u1) - m.turn_at(u0)).abs();
+        assert!(
+            (len - truth).abs() <= 1e-12 * (1.0 + truth),
+            "{u0} {u1}: {len} vs {truth}"
+        );
+        let n = 64;
+        for i in 0..=n {
+            let u = u0 + (u1 - u0) * f64::from(i) / f64::from(n);
+            let (p, q) = (w.point(Point2::new(u0, 0.5)), w.point(Point2::new(u, 0.5)));
+            assert!(p.distance(q) <= len, "{u0} {u}: {} > {len}", p.distance(q));
+        }
+    }
 }

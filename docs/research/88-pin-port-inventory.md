@@ -75266,6 +75266,30 @@ a Defect wrapping a typed refusal; reported to the coordinator, not changed here
 
 sampled: none. retries: none. slow-downs: +0.004% on the C1 draft (above). solidcore bugs: none.
 pin-shape: none.
+## helix-net-cost-1 slice 1 as built (12-06, area-helix-net-cost-1-1): PF1730, rows of one helix proved by the phased map
+
+No pin function maps (the pin's `classify_edge_interval` / `curve_piece_runs_along_edge` are
+already ported as `faceface::runs_along`); no ledger row moves.
+- **What.** Two threads on one helix a phase apart (PF1684): each stage-2 span of one
+  thread's helix edge along the other's helix edge was proved by the paired path on the two
+  nets (`Curve::proved_along`), interval derivative enclosures over two approximations of the
+  one helix half a span apart, about 90% of the op. `runs_along` now takes the span's own
+  edge (`judge`'s new `from`), and `faceface::phased_rows` decides it from the kinds and
+  records up front: both NURBS, neither a copy of the other, each a row of a screw wall
+  (iso-row pcurve, certified use bound) and the walls one helix up to a phase
+  (`scx_surface::phased_row`). The bound is the two use bounds plus the helices' `apart`,
+  plus, where a piece cut at a vertex maps past the edge's end, the helix's length between
+  the two (`scx_surface::row_path`, new), with rounding. Exact from the definitions, no
+  sampling and no inversion. Sections (no edge of their own) still take the paired path.
+- **Tests.** Added: `phased_row::a_rows_path_is_the_helix_length_between_its_angles`
+  (closed form, chords of the definition). Changed: `threads_a_phase_apart_combine` (half
+  and quarter turn) asserts no edge owes `RunAlongSampled` or `PinRetry`. Removed: none.
+- **Cost** (instructions:u, op only, one pinned core, scx with debug-assertions off, pin
+  release, ScrewWalls::Pieces): half turn union 6.97G -> 2.01G (pin 3.46G), common/difference
+  6.71G -> 1.75G (pin 2.25G); quarter turn union 7.79G -> 2.19G (pin 11.28G), common/difference
+  7.56G -> 1.96G (pin 10.86G). SD117 closed.
+- sampled: none. retries: none. slow-downs: none (two new cheap checks per stage-2 run
+  along: a kind test and, for screw rows, one phased map). solidcore bugs: none. pin-shape: none.
 ## tess-slow slice 2 as built (12-06, area-tess-slow-1-2): PF2627, a lattice row reads its band's boundary segments
 
 - Cause: SolidCraft's coil (a screw face, 16,348 lattice cells along four cell rows, 21,830 boundary segments). For each of its 327,000 lattice rows, `Grid::lattice` found the boundary crossings by scanning every segment that reaches the cell row: 1.8 billion segment reads, 10 s of the 19 s display plan. `kink` also found each C0 line's knot by a linear scan of the 32,700 knots.
