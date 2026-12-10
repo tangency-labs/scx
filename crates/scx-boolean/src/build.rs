@@ -33,7 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{MergeFaces, Raise, Removed, Warning, WarningKind};
+use scx_brep::op::{MergeFaces, Raise, Removal, Removed, Warning, WarningKind};
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -444,6 +444,19 @@ fn selected(
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
+    // PF2784: each piece on a face of the other side (a coincident pair's) the selection
+    // drops, read before it goes.
+    let mut dropped: Vec<crate::guard::Dropped> = Vec::new();
+    // Each draft edge's faces, by operand face: a piece on the other side's face shares its
+    // edges with that face's pieces (its partner among the pair it is a copy of).
+    let mut edge_faces: BTreeMap<EdgeId, Vec<(Side, FaceId)>> = BTreeMap::new();
+    for fc in m.draft.faces() {
+        if let Some(&owner) = cls.owner.get(&fc.id()) {
+            for u in fc.uses() {
+                edge_faces.entry(u.record().edge).or_default().push(owner);
+            }
+        }
+    }
     for (&f, &(side, of)) in order.chain(lone_last) {
         let c = cls.class.get(&f).copied().ok_or_else(defect)?;
         // A sheet's piece (PF2252): no material side to add the tool on; kept by the cell
@@ -494,22 +507,38 @@ fn selected(
             _ => labels.sides(ops, side, of, c, back)?,
         };
         let picked = sides.and_then(|sides| Some((sides, pick(rule, sides, back)?)));
-        match picked {
-            Some((sides, p)) => {
-                kept.insert(
-                    f,
-                    Kept {
-                        side,
-                        of,
-                        back: p.back,
-                        both: p.both,
-                        cells: sides,
-                    },
-                );
+        if let Some((sides, p)) = picked {
+            kept.insert(
+                f,
+                Kept {
+                    side,
+                    of,
+                    back: p.back,
+                    both: p.both,
+                    cells: sides,
+                },
+            );
+        } else {
+            if let (Class::On { .. }, Some(sides)) = (c, sides) {
+                let edges: Vec<EdgeId> = m
+                    .draft
+                    .face(f)
+                    .map_or_default(|fc| fc.uses().map(|u| u.record().edge).collect());
+                let across: BTreeSet<FaceId> = edges
+                    .iter()
+                    .flat_map(|e| edge_faces.get(e).into_iter().flatten())
+                    .filter(|&&(s, _)| s != side)
+                    .map(|&(_, g)| g)
+                    .collect();
+                dropped.push(crate::guard::Dropped {
+                    side,
+                    of,
+                    across,
+                    solid: (rule.solid)(sides[0]),
+                    edges,
+                });
             }
-            None => {
-                m.draft.remove_face(f);
-            }
+            m.draft.remove_face(f);
         }
     }
     // PF2783: a coincident pair's film that the selection leaves out (a wall between two
@@ -517,7 +546,8 @@ fn selected(
     // face is kept: each piece left out is named, and the result records the film's area
     // and its bound on the volume.
     let mut warnings: Vec<Warning> = Vec::new();
-    for film in crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)? {
+    let left_out = crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
+    for film in &left_out {
         let on: Vec<FaceId> = [(Side::A, film.faces[0]), (Side::B, film.faces[1])]
             .iter()
             .flat_map(|key| m.pieces.get(key).into_iter().flatten().copied())
@@ -548,7 +578,7 @@ fn selected(
                 (front && k.cells[0] == m) || (back && k.cells[1] == m)
             })
     };
-    let films = crate::guard::thin_at_contacts(
+    let mut thin = crate::guard::thin_at_contacts(
         ops,
         ff,
         rule,
@@ -558,6 +588,26 @@ fn selected(
         budget,
         stop,
     )?;
+    // What the build drops between coincident pairs, with the kept faces along each sheet's
+    // outline, held to the result's connectivity once it is built (PF2784): the films read
+    // above, and the walls opened and gaps closed PF2783 read on coincident pairs (a lone
+    // piece's own reading is `thin_at_contacts`').
+    let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
+    for film in left_out.iter().filter(|f| paired.contains(&f.faces)) {
+        match film.how {
+            Removal::Opened => thin.walls.insert(film.faces),
+            Removal::Closed => thin.gaps.insert(film.faces),
+            _ => false,
+        };
+    }
+    let sheets = crate::guard::sheets(
+        &dropped,
+        &thin,
+        m.draft
+            .faces()
+            .map(|fc| (fc.id(), fc.uses().map(|u| u.record().edge).collect())),
+    );
+    let films = thin.films;
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()
@@ -758,6 +808,11 @@ fn selected(
     let cells = cells
         .then(|| region_cells(&body, &kept, rule))
         .transpose()?;
+    crate::guard::sheets_held(
+        &body,
+        |f| absorbed.get(&f).map_or(f, |&(s, _, _)| s),
+        &sheets,
+    )?;
     for &(survivor, _, _) in absorbed.values() {
         kept.remove(&survivor);
     }
@@ -766,9 +821,6 @@ fn selected(
         .filter(|(f, _)| body.face(*f).is_some())
         .map(|(f, k)| (f, (k.side, k.of)))
         .collect();
-    for film in &films {
-        film_held(&body, &origins, film)?;
-    }
     Ok(Built {
         body,
         changes,
@@ -825,25 +877,6 @@ fn record_film(
         });
     }
     Ok(())
-}
-
-/// Whether dropping `film` leaves the exact result's connectivity as it was, read on the
-/// result ([`crate::guard::film_kept_whole`]); refused as the wall it is where not.
-fn film_held(
-    body: &Brep,
-    origins: &BTreeMap<FaceId, (Side, FaceId)>,
-    film: &crate::guard::Film,
-) -> Result<(), BooleanError> {
-    let at = match film.owner {
-        Side::A => film.faces[0],
-        Side::B => film.faces[1],
-    };
-    if crate::guard::film_kept_whole(body, origins, film.owner, at) {
-        return Ok(());
-    }
-    Err(BooleanError::Refused(
-        BooleanRefusal::ThinnerThanResolution { faces: film.faces },
-    ))
 }
 
 /// The cell of each of `body`'s regions, read from the kept faces bounding it: every face

@@ -80440,3 +80440,42 @@ are unchanged. p5 and p6 are unchanged.
 
 retries: none. slow-downs: none (one pass over the result's face origins per waived film). sampled: none. solidcore
 bugs: none. pin-shape: none.
+
+## PF2784 as built (12-06): a dropped sheet must leave the result's connectivity as it was
+A third review (tr-review-3) found `guard::film_kept_whole` unsound: a film can keep a piece of its face in one solid
+and still be what holds a lump on (a cantilever), be a piece of its own whose face lies elsewhere (a tube of film), or
+be what joins two halves (a split bore). Planar films (F3a, a frame left alone; F3b, a bridge across a pocket) were
+dropped with no check at all. Brett's sub-resolution ruling (clause (c)) asks for the check on the result's regions.
+This replaces `film_kept_whole`.
+
+The walls and gaps are read once, by PF2783's `removed::films` on the coincident pairs (cells either side of one
+kind and the film of the other: `Opened` a wall, `Closed` a gap), with PF2684's films (walls). The selection records
+each piece lying on a face of the other side that it drops (`guard::Dropped`), with the other side's faces whose
+pieces share an edge with it: a piece belongs to a pair only where its partner face is among those (a face of a
+wedge dropped inside a grooved target is not a piece of the wall it shares a face with elsewhere). `guard::sheets`
+groups the dropped pieces of those pairs into sheets joined by shared edges. A sheet's outline is its edges used once. The faces
+beside it are the draft faces kept across that outline. `guard::sheets_held` reads those faces' cells in the built
+body:
+- a wall needs exactly one solid region beside it. None means a lump left with no material (F3a, U2); two or more
+  means one body built as two (F3b, U1, U3, p1, p2).
+- a gap needs at least one void region beside it. None means a void shell closed away (a hollow block whose cavity
+  is a hair under the lid it is joined to).
+Either is refused `ThinnerThanResolution` with the pair's faces.
+
+Not covered: a gap whose closing splits one void into two is built (the ruling names only a void shell removed).
+An empty result is left as built (two blocks overlapping by less than the resolution, intersected: the pin's answer
+and `strip_cubes`'), though ruling (c) read strictly would refuse it as a body removed. Open for review.
+
+Tests (`thin_at_the_zone`): `a_film_that_holds_bridges_or_is_its_own_piece_is_refused_however_its_faces_lie` (U1-U3
+and a notched end, cylinders, both orders, four offsets), `a_planar_film_left_alone_or_bridging_two_halves_is_refused`
+(F3a, F3b refused; the pocket beside them still builds, volume 420), `films_that_change_no_connectivity_are_dropped`
+(two counterbores, a sliced pair, a skirt), `a_gap_closed_is_refused_where_it_was_a_void_shell_of_its_own` (blocks
+joined across a gap build; a hollow joined to its lid at 1e-6 and 5e-6 is refused; at 2e-5 both voids are kept). The
+PF2684 counterbore still builds at all four offsets. The earlier slice 3 tests are unchanged and pass.
+
+Moved: PF2749's counterbore tangent inside its pilot hole at o = 1e-6, 2e-6 and 4e-6 (all 24 seam angles each) was
+refused by `film_kept_whole`. Its crescent, `2 o` at most, is under the resolution everywhere, so it is now opened
+(ruling (a)) with the plate kept whole and the crescent's thickness recorded as a raised accuracy (`2 o`, ruling
+(d)). `counterbore_off_axis` accepts that landing: the ring's whole material lost, with the raise at least `2 o`.
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none.

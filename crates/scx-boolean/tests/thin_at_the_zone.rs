@@ -16,13 +16,17 @@
 //!   no wall. It is built as the walls exactly on one another build, to `2 δ` times the film's
 //!   area. Past the zone the film is a real wall and is built as one. Before this it was
 //!   refused `ThinnerThanResolution` from 4.6e-10 to 5e-6.
+//! - **Connectivity** (PF2784, Brett's sub-resolution ruling (c)): a wall the build drops
+//!   between a coincident pair must have exactly one solid of the result beside it across its
+//!   outline (none: a lump removed; two: a body split), and a gap it closes at least one void
+//!   (none: a void shell removed). Cylinders and planes, both orders, faces split or not.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -31,6 +35,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{block, cylinder};
 
 const ZONE: f64 = 1e-5;
@@ -357,4 +362,228 @@ fn a_film_the_results_connectivity_hangs_on_is_refused() {
             got.map(|b| b.faces().count())
         );
     }
+}
+
+/// The four film offsets the connectivity tests below read: `e` wider, or `δ` off axis.
+const FILMS: [(f64, f64); 4] = [(0.0, 1e-6), (0.0, 5e-6), (5e-6, 0.0), (4.6e-10, 0.0)];
+
+/// The number of solid regions of `body`.
+fn solids(body: &Brep) -> usize {
+    body.regions().filter(|r| r.is_solid()).count()
+}
+
+/// The plate with a radius 1.5 pilot hole through it.
+fn pilot_plate() -> Brep {
+    run(
+        &boxed([-10.0, -10.0, 0.0], [20.0, 20.0, 2.5]),
+        &cyl([0.0, 0.0, -1.0], 1.5, 5.0),
+        BooleanOp::Subtract,
+    )
+    .unwrap()
+}
+
+/// A dropped film's neighbours are the result's solid regions across its outline (PF2784,
+/// Brett's sub-resolution ruling (c)). Each of these has a film whose neighbours are not one
+/// solid, so dropping it would change the exact result's connectivity: refused.
+///
+/// - A plate whose hole steps from radius 1.5 below z 1.5 to radius 1 above, less everything
+///   above z 0.5 outside the lower hole's wall (`e` wider, `δ` off axis): the ring above the
+///   step is held to the slab only by the film (exact 1 solid).
+/// - The pilot plate less a cup (floor z 0.4 to 0.5) whose inner wall is the hole's: the film
+///   above the floor is a tube of its own (exact 2 solids).
+/// - A tube whose bore is split in two faces at z 1.5, less a ring over z 1 to 2 a hair wider
+///   than the bore: the film is all that joins its two ends (exact 1 solid).
+/// - The same tube with a notch cut through its upper end: still one bridge.
+#[test]
+fn a_film_that_holds_bridges_or_is_its_own_piece_is_refused_however_its_faces_lie() {
+    let stepped = run(
+        &boxed([-10.0, -10.0, 0.0], [20.0, 20.0, 2.5]),
+        &cyl([0.0, 0.0, -1.0], 1.5, 2.5),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    let stepped = run(
+        &stepped,
+        &cyl([0.0, 0.0, -1.0], 1.0, 4.5),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    let pilot = pilot_plate();
+    let tube = run(
+        &cyl([0.0, 0.0, 0.0], 3.0, 3.0),
+        &cyl([0.0, 0.0, -1.0], 1.5, 5.0),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let bore: Vec<_> = tube
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 1.5))
+        .map(scx_brep::Face::id)
+        .collect();
+    let cut = Surface::Plane(Plane::new(at([0.0, 0.0, 1.5])));
+    let split = split_faces(&tube, &bore, &[Tool::Surface(&cut)], &mut cx)
+        .unwrap()
+        .body;
+    let notch = boxed([0.0, -0.2, 2.2], [5.0, 0.4, 2.0]);
+    for (delta, e) in FILMS {
+        let above = run(
+            &cyl([0.0, 0.0, 0.5], 20.0, 3.0),
+            &cyl([delta, 0.0, 0.0], 1.5 + e, 4.0),
+            BooleanOp::Subtract,
+        )
+        .unwrap();
+        let cup = run(
+            &cyl([0.0, 0.0, 0.4], 20.0, 3.1),
+            &cyl([delta, 0.0, 0.5], 1.5 + e, 4.0),
+            BooleanOp::Subtract,
+        )
+        .unwrap();
+        let ring = run(
+            &cyl([0.0, 0.0, 1.0], 4.0, 1.0),
+            &cyl([delta, 0.0, 0.5], 1.5 + e, 2.0),
+            BooleanOp::Subtract,
+        )
+        .unwrap();
+        let notched = run(&ring, &notch, BooleanOp::Union).unwrap();
+        for (name, a, b) in [
+            ("cantilever", &stepped, &above),
+            ("tube of film", &pilot, &cup),
+            ("split bore", &split, &ring),
+            ("notched end", &tube, &notched),
+        ] {
+            let got = run(a, b, BooleanOp::Subtract);
+            assert!(
+                thinner(&got),
+                "{name} {delta} {e}: {:?}",
+                got.map(|b| solids(&b))
+            );
+        }
+    }
+}
+
+/// The same between planes, which main built wrong with nothing recorded (PF2748's F3): a
+/// plate with a square through hole less a frame whose inner walls are the hole's `t` out
+/// (the film a square tube of its own, exact 2 solids), and a plate less a block across it
+/// whose top is `t` under the plate's (the film all that joins the two halves, exact 1).
+/// A pocket whose top is `t` under, inside the plate's rim, leaves the film a skin of the
+/// one solid: built.
+#[test]
+fn a_planar_film_left_alone_or_bridging_two_halves_is_refused() {
+    let plate = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 5.0]);
+    let holed = run(
+        &plate,
+        &boxed([3.0, 3.0, -1.0], [4.0, 4.0, 7.0]),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    for t in [1e-6, 5e-6] {
+        let frame = run(
+            &boxed([1.0, 1.0, -1.0], [8.0, 8.0, 7.0]),
+            &boxed(
+                [3.0 - t, 3.0 - t, -2.0],
+                [4.0 + 2.0 * t, 4.0 + 2.0 * t, 9.0],
+            ),
+            BooleanOp::Subtract,
+        )
+        .unwrap();
+        let got = run(&holed, &frame, BooleanOp::Subtract);
+        assert!(thinner(&got), "frame {t}: {:?}", got.map(|b| solids(&b)));
+        let across = boxed([3.0, -1.0, -1.0], [4.0, 12.0, 6.0 - t]);
+        let got = run(&plate, &across, BooleanOp::Subtract);
+        assert!(thinner(&got), "across {t}: {:?}", got.map(|b| solids(&b)));
+        let pocket = boxed([3.0, 3.0, -1.0], [4.0, 4.0, 6.0 - t]);
+        let got = run(&plate, &pocket, BooleanOp::Subtract).unwrap();
+        assert_eq!(solids(&got), 1, "pocket {t}");
+        let want = 500.0 - 16.0 * 5.0;
+        let v = volume(&got);
+        assert!(
+            (v - want).abs() <= 2.0 * t * 16.0 + 1e-9 * want,
+            "pocket {t}: {v} against {want}"
+        );
+    }
+}
+
+/// Films whose dropping changes no connectivity build (PF2784): two counterbores in one cut;
+/// a counterbore whose cut also slices the plate in two through the hole's axis (two films,
+/// each a skin of its own half: 2 solids, as exactly); the ring less the plate, a skirt of
+/// the ring's material held by the ring above.
+#[test]
+fn films_that_change_no_connectivity_are_dropped() {
+    let pilot = pilot_plate();
+    let two = run(
+        &boxed([-10.0, -10.0, 0.0], [20.0, 20.0, 2.5]),
+        &cyl([-4.0, 0.0, -1.0], 1.5, 5.0),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    let two = run(&two, &cyl([4.0, 0.0, -1.0], 1.5, 5.0), BooleanOp::Subtract).unwrap();
+    let ring = run(
+        &cyl([0.0, 0.0, 1.5], 3.0, 2.0),
+        &cyl([0.0, 0.0, 1.0], 1.5, 3.0),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    for (delta, e) in FILMS {
+        let bore = |x: f64, dx: f64| {
+            run(
+                &cyl([x, 0.0, 1.5], 3.0, 2.0),
+                &cyl([x + dx, 0.0, 1.0], 1.5 + e, 3.0),
+                BooleanOp::Subtract,
+            )
+            .unwrap()
+        };
+        let rings = run(&bore(-4.0, delta), &bore(4.0, -delta), BooleanOp::Union).unwrap();
+        let got = run(&two, &rings, BooleanOp::Subtract)
+            .unwrap_or_else(|err| panic!("two {delta} {e}: {err:?}"));
+        assert_eq!(solids(&got), 1, "two {delta} {e}");
+        let sliced = run(
+            &bore(0.0, delta),
+            &boxed([-0.2, -11.0, -1.0], [0.4, 22.0, 5.0]),
+            BooleanOp::Union,
+        )
+        .unwrap();
+        let got = run(&pilot, &sliced, BooleanOp::Subtract)
+            .unwrap_or_else(|err| panic!("sliced {delta} {e}: {err:?}"));
+        assert_eq!(solids(&got), 2, "sliced {delta} {e}");
+        let plate = run(
+            &boxed([-10.0, -10.0, 0.0], [20.0, 20.0, 2.5]),
+            &cyl([delta, 0.0, -1.0], 1.5 + e, 5.0),
+            BooleanOp::Subtract,
+        )
+        .unwrap();
+        let got = run(&ring, &plate, BooleanOp::Subtract)
+            .unwrap_or_else(|err| panic!("skirt {delta} {e}: {err:?}"));
+        assert_eq!(solids(&got), 1, "skirt {delta} {e}");
+    }
+}
+
+/// A gap thinner than the resolution between two solids is closed (Brett's sub-resolution
+/// ruling (a): two blocks a hair apart unite as one), but not where it is a void shell of its
+/// own (ruling (c)): a box with a cubic cavity, united with a block filling the cavity but
+/// for a slab `g` under its top, would lose the cavity. Refused. Past the zone it is kept.
+#[test]
+fn a_gap_closed_is_refused_where_it_was_a_void_shell_of_its_own() {
+    let box_ = boxed([0.0, 0.0, 0.0], [10.0, 5.0, 5.0]);
+    for g in [1e-6, 5e-6] {
+        let next = boxed([0.0, 5.0 + g, 0.0], [10.0, 5.0, 5.0]);
+        let got = run(&box_, &next, BooleanOp::Union).unwrap_or_else(|e| panic!("{g}: {e:?}"));
+        assert_eq!(solids(&got), 1, "blocks {g}");
+    }
+    let hollow = run(
+        &boxed([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+        &boxed([2.0, 2.0, 2.0], [6.0, 6.0, 6.0]),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    for g in [1e-6, 5e-6] {
+        let lid = boxed([2.0, 2.0, 2.0], [6.0, 6.0, 6.0 - g]);
+        let got = run(&hollow, &lid, BooleanOp::Union);
+        assert!(thinner(&got), "{g}: {:?}", got.map(|b| b.regions().count()));
+    }
+    let lid = boxed([2.0, 2.0, 2.0], [6.0, 6.0, 6.0 - 2e-5]);
+    let got = run(&hollow, &lid, BooleanOp::Union).unwrap();
+    assert_eq!(got.regions().filter(|r| !r.is_solid()).count(), 2);
 }
