@@ -690,3 +690,134 @@ fn what_the_lead_leaves_is_rounded_after_it() {
         assert!(got.made.iter().any(|m| m.ask() == ask), "ask {ask}");
     }
 }
+
+/// The plate [0, 10]^2 x [0, 3] with its top front edge (y = 0, z = 3) rounded `big` (over
+/// the plate's 3, so off its front face) and its bottom front edge (y = 0, z = 0) `r`: the
+/// volume of the intersection of the two single rounds, 10 times the section's area. At `y`
+/// the top round leaves `z < zt(y) = 3 - big + sqrt(big^2 - (big - y)^2)` (`y < big`), the
+/// bottom one `z > zb(y) = r - sqrt(r^2 - (r - y)^2)` (`y < r`); the section starts where
+/// they cross, `y*` in `(0, r)` (`zt` rises, `zb` falls), and is smooth between `y*`, `r`
+/// and `big`, each piece by Gauss-Legendre.
+fn plate_front(big: f64, r: f64) -> f64 {
+    assert!(big > 3.0 && r < big && big < 10.0);
+    let zt = |y: f64| 3.0 - big + (big * big - (big - y) * (big - y)).max(0.0).sqrt();
+    let zb = |y: f64| {
+        if y < r {
+            r - (r * r - (r - y) * (r - y)).max(0.0).sqrt()
+        } else {
+            0.0
+        }
+    };
+    let g = |y: f64| zt(y) - zb(y);
+    let (mut lo, mut hi) = (0.0, r);
+    for _ in 0..200 {
+        let m = 0.5 * (lo + hi);
+        if g(m) < 0.0 { lo = m } else { hi = m }
+    }
+    let nodes = crate::knife_tip_loop::gauss_legendre(24);
+    let piece = |a: f64, b: f64| -> f64 {
+        let panels = 64;
+        let step = (b - a) / f64::from(panels);
+        (0..panels)
+            .map(|k| {
+                let mid = a + step * (f64::from(k) + 0.5);
+                nodes
+                    .iter()
+                    .map(|&(t, w)| 0.5 * step * w * g(mid + 0.5 * step * t))
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    10.0 * (piece(hi, r) + piece(r, big) + 3.0 * (10.0 - big))
+}
+
+/// The plate of [`plate_front`] with a boss r1.5, 1 tall, at (5, 7) on its top.
+fn plate_boss() -> Brep {
+    let frame = Frame::new(
+        Point3::new(5.0, 7.0, 3.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let boss = cylinder(
+        &frame,
+        mm(1.5),
+        mm(1.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    combine(
+        &rect(0.0, 0.0, 10.0, 10.0, 0.0, 3.0),
+        &boss,
+        BooleanOp::Union,
+    )
+}
+
+/// Row `PF2798`, a concave round beside the carry (ib-review-1's F1): the plate's top front
+/// R3.5 goes first (it is wider than the plate is thick) and takes the bottom front r1 whole,
+/// which is carried; the boss's root is asked at r0.3, a concave round that adds material far
+/// from what the r1 takes away, so the r1 is carried by taking its region from the passes'
+/// body (an intersection would cut the root's material away). The volume is the two single
+/// front rounds' intersection ([`plate_front`], 272.263590873) plus the boss (`2.25 pi`) plus
+/// the root's section `0.09 (1 - pi/4)` swept about the axis at `1.5 + 0.3 d` (Pappus):
+/// 279.522338073. Main built 281.029729583 here, the r1 dropped; the first PF2798 build
+/// refused it (`Swallowed`, `Adds`) for any concave round in the plan. The boss's rim (a
+/// convex r0.3) in place of the root still builds through the intersection.
+#[test]
+fn a_concave_round_away_from_the_carried_one_keeps_it() {
+    let b = plate_boss();
+    let top = edges_where(&b, |q| q.y.abs() < 1e-9 && (q.z - 3.0).abs() < 1e-9);
+    let bot = edges_where(&b, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    let ring = |z: f64| {
+        edges_where(&b, move |q| {
+            (fmath::hypot(q.x - 5.0, q.y - 7.0) - 1.5).abs() < 1e-9 && (q.z - z).abs() < 1e-9
+        })
+    };
+    let section = 0.09 * (1.0 - 0.25 * PI);
+    let base = plate_front(3.5, 1.0) + 2.25 * PI;
+    for (name, edges, v) in [
+        (
+            "root",
+            ring(3.0),
+            base + 2.0 * PI * (1.5 + 0.3 * d()) * section,
+        ),
+        (
+            "rim",
+            ring(4.0),
+            base - 2.0 * PI * (1.5 - 0.3 * d()) * section,
+        ),
+    ] {
+        let asks = [
+            round(edges, 0.3),
+            round(top.clone(), 3.5),
+            round(bot.clone(), 1.0),
+        ];
+        let got = run(&b, &asks);
+        let out = &got.done.body;
+        sound(out);
+        full(out);
+        close(vol(out), v);
+        for ask in 0..3 {
+            assert!(got.made.iter().any(|m| m.ask() == ask), "{name} ask {ask}");
+        }
+        let again = run(&b, &asks);
+        assert_eq!(
+            scx_record::encode(out).unwrap(),
+            scx_record::encode(&again.done.body).unwrap(),
+            "{name}"
+        );
+    }
+    // the plate alone, both orders: the closed form
+    let plate = rect(0.0, 0.0, 10.0, 10.0, 0.0, 3.0);
+    let top = edges_where(&plate, |q| q.y.abs() < 1e-9 && (q.z - 3.0).abs() < 1e-9);
+    let bot = edges_where(&plate, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    for asks in [
+        [round(top.clone(), 3.5), round(bot.clone(), 1.0)],
+        [round(bot.clone(), 1.0), round(top.clone(), 3.5)],
+    ] {
+        let out = run(&plate, &asks).done.body;
+        full(&out);
+        close(vol(&out), plate_front(3.5, 1.0));
+    }
+}

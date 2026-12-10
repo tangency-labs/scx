@@ -80360,3 +80360,45 @@ sampled: none new (band_cut's existing `BandCutSections` tag covers the sections
   `overflow_first.rs` (two) and `touching_flat.rs` are gone with the field (nothing left to
   assert). The pin's `overflow_goes_first_on_a_cube_corner_matches_the_closed_form` stays
   ported as the consumed.rs test, with the answer the ruling gives.
+
+## PF2798 slice 2 as built (12-10, area-intent-blend-2): the carry keeps a concave round's material
+
+- **Why.** ib-review-1's F1 (coord rulings, 12-10): the plate [0, 10]^2 x [0, 3] with a boss
+  r1.5, 1 tall, at (5, 7) on its top; asked: the boss root (concave) r0.3, the top front R3.5
+  and the bottom front r1. The R3.5 goes first and takes the r1 whole. Main built
+  281.029729583 (the r1 dropped); slice 1 refused `Swallowed { cause: Adds }`, because any
+  concave chain in the plan refused the carry, though the root lies far from the r1.
+- **Built.** `insert::carry_swallowed` takes the region the swallowed edge's round alone takes
+  away, `body − alone`, from the passes' body: `passes − (body − alone)`. Where every chain of
+  the plan is convex the passes lie in the body asked and that equals `passes ∩ alone`, so
+  the one intersection is kept there (the route is chosen up front from the plan's bends,
+  not a retry). With a concave chain the region is built (`Subtract`) and taken away
+  (`Subtract`): the concave round's added material, outside the body asked, is kept.
+- **Refusals.** `SwallowedWhy::Adds` now only where (a) the swallowed edge's own round is
+  concave (it adds; no region taken away carries it), or (b) the region meets material a
+  concave round added: a face of the body asked bounding the region comes out as a face of
+  the cut (the region opened into material outside the body asked), or the cut reaches a
+  face a concave chain made or one of its edges. Truly failing carries still refuse, not
+  drop (Brett 12-10).
+- **F2 ruling kept.** A carried ask whose round leaves no face (the sliver bottom rounds at
+  `r = 3.5 - sqrt(12) ± eps`) is Ok and honoured, as slice 1 built it.
+- **saddle_first.** The plan of a saddle always has a concave chain, so slice 1 refused every
+  saddle carry. With (a)/(b) a saddle carry is taken where it can be, but no case reaches
+  it: a convex odd round takes away only what lies between its two faces within its
+  setback (its pair must outrun the setback and its other end has no other asked edge), so
+  a swallowed asked edge there is a face feature, and the first pass refuses such a face
+  `Consumed` (probe: a kite boss on a plate, 45 degrees, odd upright R3 or R4, floor pair
+  r2, a shallow hole in the kite's side near the nose with its rim asked r0.1: `Consumed`
+  at d = 2, 2.5, 3); a concave odd round buries what it swallows, which (b) refuses.
+- **Results.** F1 279.522338073 against the truth 279.522338073 (the two front rounds'
+  intersection by quadrature, `plate_front`, plus the boss 2.25π plus the root's Pappus
+  volume 2π (1.5 + 0.3 d) 0.09 (1 − π/4)), Full-clean, 10 faces, every ask naming faces.
+  The boss rim (convex r0.3) in its place: 279.158274634, as slice 1. Every other
+  ib-review-1 probe (plate parallel, cube threshold, the sliver cases) prints the same line
+  as on slice 1, the three-round corner gap below R20 included (row PF2839).
+- **Tests.** `consumed.rs`:
+  `a_concave_round_away_from_the_carried_one_keeps_it` (F1 at the truth, the rim control,
+  bit-equal on a repeat; the plate alone in either order at `plate_front`). No test removed.
+- retries: none (the two routes are chosen from the plan's bends before anything is built;
+  a failing Boolean refuses `Swallowed`). slow-downs: COST_LINE. sampled: none. solidcore
+  bugs: none new (docs/12 `overflowed-round-drops-an-asked-edge`). pin-shape: none.

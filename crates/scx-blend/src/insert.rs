@@ -1333,14 +1333,16 @@ impl std::error::Error for InsertError {}
 
 /// Why an asked edge an earlier pass of the blend took away whole is not carried into the
 /// result ([`InsertError::Swallowed`], row `PF2798`). It is carried as its own round on the
-/// body asked, intersected with what the passes built: the joint request where every round
-/// takes material away (the intersection of the single rounds, ruling `PF2689`).
+/// body asked, and the region that round takes away is taken from what the passes built: the
+/// joint request where the rounds take material away (the intersection of the single rounds,
+/// ruling `PF2689`), and where a concave round adds material away from that region.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum SwallowedWhy {
-    /// The edge's round, or a round of the pass that took it, adds material (a concave
-    /// round): the intersection of the single rounds is not the joint request there, and no
-    /// other carry is built.
+    /// The edge's own round adds material (a concave round), which no region taken away
+    /// carries; or the region its round takes away meets a face a concave round of the passes
+    /// made, so the material that round added rests on what the carry takes away and neither
+    /// order is the joint request.
     Adds,
     /// The edge's round alone on the body asked is not built.
     Alone(InsertError),
@@ -1365,7 +1367,7 @@ impl fmt::Display for SwallowedWhy {
         match self {
             Self::Adds => write!(
                 f,
-                "a concave round takes part, so the edge's round alone is not what the blend asks"
+                "its round adds material, or what it takes away meets a concave round's"
             ),
             Self::Alone(cause) => write!(f, "its round alone is not built: {cause}"),
             Self::Boolean(cause) => {
@@ -5051,22 +5053,28 @@ fn overflow_first(
 /// Row `PF2798` (docs/07 §12, the owner's selection-intent ruling, which generalises
 /// `PF2689`): the asked edges `swallowed`, each with its ask's place in `asks`, that an
 /// earlier pass of this blend took away whole, carried into `built`, the passes' blend of
-/// `body`. Each one's round alone on `body` (its ask's size and section, its turn rule) is
-/// intersected with what the passes built. A round takes material away, so where every round
-/// of `plan` is convex the joint request is the intersection of the single rounds: the
-/// `A ∩ B` the one-pass blend builds wherever it builds the joint round
-/// (`tests/short_edge_mitre.rs`, ruling `PF2689`), which a round of the successor edge in
-/// place of the asked one is not (it takes away more). The carried round's faces are named
-/// by its ask and that ask's chain in `plan`; the faces the passes made are carried through
-/// each intersection.
+/// `body`. Each one's round alone on `body` (its ask's size and section, its turn rule),
+/// `alone`, takes away the region `body − alone`; the carry takes that region from what the
+/// passes built: `built − (body − alone)`. Where every round of `plan` is convex the passes
+/// lie in `body`, and that is `built ∩ alone`, the `A ∩ B` the one-pass blend builds wherever
+/// it builds the joint round (`tests/short_edge_mitre.rs`, ruling `PF2689`), which a round of
+/// the successor edge in place of the asked one is not (it takes away more); that one
+/// Boolean is then taken. With a concave round in `plan` the passes add material outside
+/// `body`, which `∩ alone` would cut away and `− (body − alone)` keeps: the region is
+/// first built and then taken away (two Booleans). The carried round's faces are named by
+/// its ask and that ask's chain in `plan`; the faces the passes made are carried through.
 ///
 /// Not a retry: the passes' body is kept, and each carried round is added work decided by
-/// what the passes took away.
+/// what the passes took away. The route (one Boolean or two) is chosen up front from the
+/// plan's bends.
 ///
 /// # Errors
 ///
-/// [`InsertError::Swallowed`] naming the first edge not carried: a concave round in `plan`
-/// ([`SwallowedWhy::Adds`]), the edge's round alone refused, or the intersection not
+/// [`InsertError::Swallowed`] naming the first edge not carried: [`SwallowedWhy::Adds`]
+/// where the edge's own round is concave (it adds material, which no region taken away
+/// carries) or where the region its round takes away meets a face a concave round of the
+/// passes made (the material that round added rests on what the carry takes away; reading
+/// either first is not the joint request); the edge's round alone refused; or a Boolean not
 /// finished. A budget spent or a stop as such.
 fn carry_swallowed(
     body: &Brep,
@@ -5083,6 +5091,11 @@ fn carry_swallowed(
     };
     let convex = plan.chains().iter().all(|c| c.bend() == Bend::Convex);
     let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
+    let concave_chain = |c: usize| {
+        plan.chains()
+            .get(c)
+            .is_some_and(|c| c.bend() == Bend::Concave)
+    };
     let Blended {
         done,
         mut made,
@@ -5092,7 +5105,7 @@ fn carry_swallowed(
     let tool = scx_brep::Operand::from_raw(1);
     for &(i, edge) in swallowed {
         let Some(a) = asks.get(i) else { continue };
-        if !convex {
+        if corner::bend_of(plan, edge) == Some(Bend::Concave) {
             return Err(refuse(edge, SwallowedWhy::Adds));
         }
         let one = [BlendAsk {
@@ -5109,26 +5122,113 @@ fn carry_swallowed(
                 .collect(),
             ..opts.clone()
         };
-        // perf: one more blend and one Boolean per swallowed edge, where main dropped the
-        // edge (PF2798): the 20 mm cube's R21 with two R5 uprights costs 149.2M
-        // instructions:u for the op, main's drop 66.3M (2.25x), the pin's drop 150.1M (0.99x)
+        // perf: one more blend and one Boolean per swallowed edge (two with a concave round
+        // in the plan), where main dropped the edge (PF2798): the 20 mm cube's R21 with two
+        // R5 uprights costs 149.2M instructions:u for the op, main's drop 66.3M (2.25x), the
+        // pin's drop 150.1M (0.99x)
         let alone = match blend_once(body, &one, &rules, cx) {
             Ok(b) => b,
             Err(e @ (InsertError::Stopped | InsertError::Exhausted(_))) => return Err(e),
             Err(e) => return Err(refuse(edge, SwallowedWhy::Alone(e))),
         };
-        let cut = boolean(&at, &alone.done.body, BooleanOp::Intersect, cx)
-            .map_err(|e| refuse(edge, SwallowedWhy::Boolean(e)))?;
+        // the tool of the cut and, for each of its entities, the round alone's entity it came
+        // from (`Operand(tool, e)`) or the body asked's (`Face(f)` and the like)
+        let region = if convex {
+            None
+        } else {
+            let r = boolean(body, &alone.done.body, BooleanOp::Subtract, cx)
+                .map_err(|e| refuse(edge, SwallowedWhy::Boolean(e)))?;
+            work += r.report.work;
+            Some(r)
+        };
+        let cut = match &region {
+            None => boolean(&at, &alone.done.body, BooleanOp::Intersect, cx),
+            Some(r) => boolean(&at, &r.body, BooleanOp::Subtract, cx),
+        }
+        .map_err(|e| refuse(edge, SwallowedWhy::Boolean(e)))?;
         work += alone.done.report.work + cut.report.work;
-        // the pieces of a face of the round alone, in the intersection
+        // what a tool entity stands for, over the round alone's entities and the body asked's
+        let via = |e: scx_brep::Entity| -> Vec<Origin> {
+            let Some(r) = &region else {
+                return vec![Origin::Operand(tool, e)];
+            };
+            let created = match e {
+                scx_brep::Entity::Face(x) => r.changes.faces.origins(x),
+                scx_brep::Entity::Edge(x) => r.changes.edges.origins(x),
+                scx_brep::Entity::Vertex(x) => r.changes.vertices.origins(x),
+                _ => None,
+            };
+            match created {
+                Some(os) => os
+                    .iter()
+                    .map(|o| match *o {
+                        Origin::Operand(op, x) if op.raw() == 1 => Origin::Operand(tool, x),
+                        Origin::Operand(..) => Origin::Free,
+                        o => o,
+                    })
+                    .collect(),
+                None => vec![match e {
+                    scx_brep::Entity::Face(x) => Origin::Face(x),
+                    scx_brep::Entity::Edge(x) => Origin::Edge(x),
+                    scx_brep::Entity::Vertex(x) => Origin::Vertex(x),
+                    _ => Origin::Free,
+                }],
+            }
+        };
+        // the region the carried round takes away meets material a concave round of the
+        // passes added: a face of the body asked that bounds the region comes out as a face
+        // of the cut (the region opened into that material, which lies outside the body
+        // asked), or a face that round made is reached
+        let opened = region.is_some()
+            && cut.changes.faces.created.iter().any(|(p, os)| {
+                cut.body.face(*p).is_some()
+                    && os.iter().any(|o| match *o {
+                        Origin::Operand(op, x) if op.raw() == 1 => {
+                            via(x).iter().any(|v| !matches!(v, Origin::Operand(..)))
+                        }
+                        _ => false,
+                    })
+            });
+        let reached = |f: FaceId| -> bool {
+            let c = &cut.changes;
+            let face_hit = c.faces.removed.contains(&f)
+                || c.faces.touch(f).is_some()
+                || c.faces.split_of(f).is_some()
+                || c.faces
+                    .created
+                    .iter()
+                    .any(|(_, os)| os.contains(Origin::Face(f)));
+            face_hit
+                || at.face(f).is_some_and(|x| {
+                    x.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+                        let g = u.edge().id();
+                        c.edges.removed.contains(&g)
+                            || c.edges.touch(g).is_some()
+                            || c.edges.split_of(g).is_some()
+                    })
+                })
+        };
+        if opened
+            || made
+                .iter()
+                .any(|m| concave_chain(m.chain) && reached(m.face))
+        {
+            return Err(refuse(edge, SwallowedWhy::Adds));
+        }
+        // the pieces of a face of the round alone, in the cut
         let pieces = |f: FaceId| -> Vec<FaceId> {
             cut.changes
                 .faces
                 .created
                 .iter()
                 .filter(|(p, os)| {
-                    os.contains(Origin::Operand(tool, scx_brep::Entity::Face(f)))
-                        && cut.body.face(*p).is_some()
+                    cut.body.face(*p).is_some()
+                        && os.iter().any(|o| match *o {
+                            Origin::Operand(op, x) if op.raw() == 1 => {
+                                via(x).contains(&Origin::Operand(tool, scx_brep::Entity::Face(f)))
+                            }
+                            _ => false,
+                        })
                 })
                 .map(|(p, _)| *p)
                 .collect()
@@ -5149,8 +5249,8 @@ fn carry_swallowed(
         for fill in &mut carried_fills {
             fill.faces = fill.faces.iter().flat_map(|&f| pieces(f)).collect();
         }
-        // the round alone's entities stand for the body's they came from, where the passes
-        // left them
+        // the round alone's and the body asked's entities stand for the body's they came
+        // from, where the passes left them
         let live = |x: &Origin| -> Origin {
             let here = match *x {
                 Origin::Face(f) => at.face(f).is_some(),
@@ -5160,7 +5260,7 @@ fn carry_swallowed(
             };
             if here { *x } else { Origin::Free }
         };
-        let of_tool = |e: scx_brep::Entity| -> Vec<Origin> {
+        let of_alone = |e: scx_brep::Entity| -> Vec<Origin> {
             let created = match e {
                 scx_brep::Entity::Face(x) => alone.done.changes.faces.origins(x),
                 scx_brep::Entity::Edge(x) => alone.done.changes.edges.origins(x),
@@ -5176,6 +5276,15 @@ fn carry_swallowed(
                     _ => Origin::Free,
                 })],
             }
+        };
+        let of_tool = |e: scx_brep::Entity| -> Vec<Origin> {
+            via(e)
+                .iter()
+                .flat_map(|o| match *o {
+                    Origin::Operand(_, x) => of_alone(x),
+                    o => vec![live(&o)],
+                })
+                .collect()
         };
         let mapped = crate::keep_features::operand_origins(cut.changes.clone(), of_tool);
         crate::keep_features::carry_made(&mut made, &mut fills, &mapped, &cut.body);
