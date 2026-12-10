@@ -3941,3 +3941,48 @@ fn the_pins_jumping_trims_are_refused_at_construction() {
         );
     }
 }
+
+/// SD242: a NURBS arc lying on a cylinder (a rational quadratic quarter circle, coaxial, away
+/// from the origin) is decided within a STEP zone, the bracket holding its zero gap, in fewer
+/// points than with the basis form of `C''`: the piece bounds read the curve's `C''` in its
+/// centred form, as the NURBS gap fields do (research 80, EC2d). Radii 40, 400 and 4000 took
+/// 501, 1025 and 2049 points with the basis form, 447, 942 and 1978 with the centred one.
+#[test]
+fn a_nurbs_arc_on_a_cylinder_is_decided_within_a_zone_in_few_points() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let f = tilted();
+    for (r, basis) in [(40.0, 501), (400.0, 1025), (4000.0, 2049)] {
+        let p = |x: f64, y: f64| {
+            let q = at(&f, x, y, 7.0);
+            [q.x, q.y, q.z]
+        };
+        let arc = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![p(r, 0.0), p(r, r), p(0.0, r)],
+            Some(vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0]),
+        )
+        .unwrap();
+        let c = Curve::Nurbs(Arc::new(arc));
+        let mut budget = Budget::new(1_000_000);
+        let aim = Aim::Decide {
+            allowance: 1e-5,
+            width: 5e-6,
+        };
+        let b = curve_surface_gap(
+            &c,
+            &over(0.0, 1.0),
+            &cylinder(f, r),
+            aim,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(b.exceeds(1e-5), Some(false), "{b:?}");
+        assert!(b.lower() <= 1e-12, "{b:?}");
+        assert!(
+            budget.used() < basis,
+            "{} points at radius {r}",
+            budget.used()
+        );
+    }
+}
