@@ -23,8 +23,8 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::boolean::{
-    Bbox, Geo, Kept, Pair, Touches, Vertices, Vtx, cut_pairs, dist, near_pairs, place_along,
-    segment_of, trace, turn,
+    Bbox, Geo, Kept, Pair, Touches, Vertices, Vtx, cut_pairs, dist, lies_on, near_pairs,
+    place_along, segment_of, trace, turn,
 };
 use crate::winding::{signed_area, winding};
 use crate::{Atom, Place, Region, RegionBooleanError, Segment, Which};
@@ -213,6 +213,68 @@ fn meets(
     Ok(out)
 }
 
+/// Carries every cut and end of a segment to each copy's segment it lies on, moved by the
+/// whole steps up to `reach` (those beyond are apart), until no new point is carried.
+///
+/// A strand is asked about the copies within `met` of a copy it lies on ([`Stack::sides`]),
+/// and is cut by those ([`meets`]). A strand on two copies, `0` and `k`, is asked also about
+/// the copies within `met` of `k`, up to `2 met` from `0`: a copy `m` there crosses the
+/// piece of segment `s` at `p` only where it crosses the piece of segment `u` it shares the
+/// stretch with, at `p - k step`, and `|m - k| <= met`, so `u` is cut there already, and the
+/// cut carried along the stretch cuts `s`. The same holds for an end of either segment
+/// inside the other. So the two pieces end alike and group as one strand, which no copy
+/// asked about crosses. A piece on one copy only is asked about the copies it is cut by.
+/// (PF969 cut every segment by every copy up to `2 met`, as the pin's arrangement against
+/// its neighbours does: twice the work on a coil whose turns share no stretch, SD19.)
+///
+/// A point carried that is not on a shared stretch is a meet of the segment with that copy,
+/// which only cuts a piece more.
+fn carried(
+    segments: &[(usize, usize, Segment)],
+    atoms: &[Atom],
+    cuts: &mut [Vec<Point2>],
+    step: f64,
+    reach: i64,
+    zone: f64,
+    budget: &mut Budget,
+) -> Result<(), RegionBooleanError> {
+    let ends = |i: usize| -> Vec<Point2> {
+        match segments.get(i) {
+            Some((_, _, s @ (Segment::Line { .. } | Segment::Arc { .. }))) => {
+                vec![s.start(), s.end()]
+            }
+            _ => Vec::new(),
+        }
+    };
+    let mut work: Vec<Point2> = Vec::new();
+    for (i, list) in cuts.iter().enumerate() {
+        work.extend(ends(i).into_iter().chain(list.iter().copied()));
+    }
+    while let Some(q) = work.pop() {
+        for k in (-reach..=reach).filter(|&k| k != 0) {
+            let p = moved(q, k as f64 * step);
+            for atom in atoms.iter().filter(|a| !a.bbox().misses(p, zone)) {
+                budget.charge(1).map_err(RegionBooleanError::Exhausted)?;
+                let s = atom.index();
+                if !lies_on(atom, p, zone) {
+                    continue;
+                }
+                let mut known = ends(s)
+                    .into_iter()
+                    .chain(cuts.get(s).into_iter().flatten().copied());
+                if known.any(|c| dist(c, p) <= zone) {
+                    continue;
+                }
+                if let Some(list) = cuts.get_mut(s) {
+                    list.push(p);
+                    work.push(p);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Cuts segment `i` at `cuts` into `pieces`. A circle starts at its first cut, or with none
 /// at its own start.
 fn cut_segment(
@@ -331,12 +393,13 @@ impl Stack {
             return Ok(None);
         }
         // A strand on two copies is placed by one of them, so the copies it is asked about
-        // lie up to twice as far from it: each segment is cut by every copy that far, so a
-        // piece moved by any step asked ends where a piece of that copy ends (PF969: three
-        // copies over the profile's height, two turns, left a piece moved by three steps
-        // ending inside another's, its side undecided).
+        // lie up to twice as far from it.
         let span = reach.min(2 * met);
-        let cuts = meets(&segments, &atoms, step, span, res, budget, stop)?;
+        // Each segment is cut by the copies met; where it shares a stretch with another
+        // copy's boundary, also where that copy's segment is cut (`carried`), so the two
+        // pieces there end alike and are one strand (PF969, SD19).
+        let mut cuts = meets(&segments, &atoms, step, met, res, budget, stop)?;
+        carried(&segments, &atoms, &mut cuts, step, reach, zone, budget)?;
         let mut points = Points {
             step,
             folded: Vertices::new(zone),
@@ -807,6 +870,32 @@ mod tests {
             let (pieces, a) = area(&s, 0..=n - 1);
             assert_eq!(pieces, 1);
             assert_near(a.abs(), h + (n - 1) as f64 * p);
+        }
+    }
+
+    /// SD19: discs that share no stretch are cut by the copies met only. A disc of radius 2
+    /// at pitch 1, two turns: copies 1 and 2 away cross it at `y = +-d/2`, two points each
+    /// modulo the step. Those 3 and 4 away, asked about only of a strand on two copies, add
+    /// none, and every stack's area is still the discs' union.
+    #[test]
+    fn discs_sharing_no_stretch_are_cut_by_the_copies_met_only() {
+        let s = arrange(&disc(20.0, 2.0), 1.0, 2).unwrap().unwrap();
+        assert_eq!(s.points().len(), 4);
+        for (d, x) in [(1.0_f64, 15.0_f64.sqrt() / 2.0), (2.0, 3.0_f64.sqrt())] {
+            let y = (0.5 * d).rem_euclid(1.0);
+            for x in [20.0 - x, 20.0 + x] {
+                let near = |p: &&Point2| {
+                    let m = (p.y - y).rem_euclid(1.0);
+                    (p.x - x).abs() < 1e-9 && (m < 1e-9 || m > 1.0 - 1e-9)
+                };
+                assert_eq!(s.points().iter().filter(near).count(), 1, "{d} {x}");
+            }
+        }
+        let lens = 8.0 * fmath::acos(0.25) - 0.5 * 15.0_f64.sqrt();
+        for n in 1..=3_i64 {
+            let (pieces, a) = area(&s, 0..=n - 1);
+            assert_eq!(pieces, 1);
+            assert_near(a, n as f64 * 4.0 * PI - (n - 1) as f64 * lens);
         }
     }
 

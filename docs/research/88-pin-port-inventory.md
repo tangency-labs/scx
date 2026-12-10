@@ -72418,6 +72418,31 @@ the existing route, not a retry after a failure). slow-downs: equator +0.007% (a
 rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
 the pin signs shells by its own volume).
 
+## SD19 as built (12-06, area-planar-stack-cost-1-1): Stack cuts by the copies met, carried along shared stretches
+
+**Cause.** PF969 cut every segment of a `scx_planar::Stack` by every copy up to `span = min(reach, 2 met)`, so that a strand on two copies, asked about the copies near either, ends where the other copy's piece ends. Every coil whose profile spans more pitches than its turns paid for it, though only strands on two copies (stretches one copy's boundary shares with another's) need it. The refused hollow pipe (pitch 1, 1.5 turns) ran at 2.2x, the built round wires at 1.12x.
+
+**Fix.** Each segment is cut by the copies met only (as before PF969, and as the pin's `sweep::screw::overlap::arrange`, which cuts by `jmax = min(by_pitch, turns)` copies). A new pass, `stack::carried`, then carries every cut and every end of a segment, moved by each whole step up to `reach`, to each segment it lies on, until no point is new. Why that is enough: a strand on copies `0` and `k` is asked about the copies within `met` of either. A copy `m` crosses the piece of `s` at `p` only where it crosses the piece of `u` it shares the stretch with, at `p - k step`. For `|m - k| <= met`, `u` is cut there already, and the carried point cuts `s`. So the two pieces end alike and group as one strand, which no copy asked about crosses. A piece on one copy only is asked about the copies within `met` (the meeting route asks `0..=whole`, and its caps at most `whole` apart), and those cut it. A carried point off a shared stretch is a meet with that copy and only cuts a piece more. Counting (`span`) is unchanged. No new constant: points within the zone are one, as everywhere in the arrangement.
+
+**Mapping.** pin `sweep::screw::overlap::arrange` -> `scx_planar::stack::Stack::new` + `stack::carried` (whole; the existing port, its cut range brought back to the pin's). Ledger note updated, state unchanged.
+
+**Results.** e3ff (the PF969 coil) builds as on main (22 faces in the default wall mode, the volume test unchanged). Round wires (disc r 2 at 20, pitch 1, 3 turns) 20 -> 18 faces, as before PF969: the two extra wall cuts came from the copy four steps away, which touches the disc at one point and is never asked about. Thread, square tube: same faces.
+
+**Cost** (instructions:u, release with frame pointers, one pinned core on one host, best of 3, op alone: N reps minus 0 reps of the screw make; main b707959130):
+
+| Case | Main | Branch | Main before PF969 (12-06 figure) | Pin |
+|---|---|---|---|---|
+| pipe, pitch 1, 1.5 turns (refused `Hollow`) | 29.48M | 13.63M (0.46x) | 13.27M | takes no holes |
+| round wires, 3 turns (built) | 169.29M | 150.53M (0.89x) | 151.27M | 1138.8M (PF656 figure) |
+| e3ff, 2 turns (built) | 610.90M | 611.22M (+0.05%) | refused | 3628.3M (PF969 figure) |
+| trapezoid thread, 8 turns (built) | 1015.22M | 1015.35M (+0.01%) | | |
+| square tube, pitch 2.5 (built) | 896.31M | 896.26M | | |
+
+The pin figures are the PF656/PF969 sections', not remeasured. The carry pass is point-on-segment tests (box first), about 0.3M on e3ff.
+
+**Tests.** scx-planar `stack::tests::discs_sharing_no_stretch_are_cut_by_the_copies_met_only` (disc r 2, pitch 1, two turns: four points modulo the step at the closed-form crossings of the copies 1 and 2 away, none from 3 or 4 away; each stack of 1 to 3 copies one piece of the discs' union area). PF969's `copies_asked_beyond_those_met_cut_the_sides_they_cover` and scx-make `screw::three_copies_over_the_height_in_two_turns_build_their_union` now pass through the carried cuts. None removed.
+
+- retries: none. slow-downs: e3ff +0.05% and the thread +0.01% (the carry pass); no corpus case reaches the meeting route (PF969 section), case-cost not run by me (per gate batch). sampled: none. solidcore bugs: none. pin-shape: none.
 ## blend-trace-cost-2 slice 1 (12-06, area-blend-trace-cost-2-1): SD293, the spoke's trace and where the op goes
 
 Row SD293 (the single ruling round on `cone_wall.rs`'s `arc_wedge`, PF2559). Profiled at r 1.0 and r 1.3 with frame pointers; the figures and the split are in docs/13 SD293 (12-10 entries).
