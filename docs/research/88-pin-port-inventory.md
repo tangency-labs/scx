@@ -77375,6 +77375,40 @@ dropped (slice 2 redoes them).
 - Ledger: `solidcore_step::kernel::recognise_revolved_bspline` note. sampled: none. retries:
   none. slow-downs: none (one pass over the body's edges per body; #26935 6 s to 0.19 s).
   solidcore bugs: none. pin-shape: none.
+
+## corner-pole-read-2 slice 1 as built (12-06, area-corner-pole-read-2-1): PF2654 rest, the band route's graph proof
+
+**The gap.** `corner::local` needs a pole face, read by its factor `M = A + λ R`, to be a graph over the pole's plane where the ball reads it: `edge_ball`'s mean-value step `|h(x) - h(x')| <= 2 acc G`, the apart cone and the tangent expansions all compare heights at one plane point. On the chart route (pass 2, PF2643) the radial level-set argument gives it. On the band route (pass 1, PF2382/PF2624) it was open (corner-pole-read-1's option (a)): the face past the run is proved past the reach in space, so an along line may leave the ball before its plane distance reaches a given level, and the level set `{ρ = ρ0}` may be several arcs whose directions overlap.
+
+**Route: option (b).** On the band route, a run `[0, λ1]` is taken for an along cell only where `M` on the run's end line `λ = λ1` lies past `reach + gap` of `A'` in the plane (`run_end_past`). Its plane offset is `λ (P + δP)`, held by `λ` times `PlaneReading::along` (`P` widened by the plane slack `ε0`), so its distance is at least `|λ| min |along|`, rounded down 8 ulps. The line is read over the along cell, halved along up to `NEAR_HALVINGS` times where one enclosure is too loose. A run that fails moves to the next `λ1` of `POLE_RUNS`, as a run whose rest is not past does. This is the existing run search, with one more condition: not a retry. Option (c), the boundary-image and degree argument, was not taken. It needs certified disjointness of three boundary curves' images and a degree argument at the collapsed side, where `F` is not a local homeomorphism. (b) reuses the chart route's proof as written.
+
+**Proof.** Setting: `D` is the union over along cells of `[cell] x [0, λ1(cell)]` in `(t, λ)`, and `F(t, λ)` is `M`'s projection on the plane, about `A'`. The band route now proves, for every cell:
+1. `ρ = λ |R⊥|` grows strictly in `λ` over the run (`radial_over > 0`: `dρ²/dλ = 2 λ (|P|² + (λ / λ_c) P . P_c)`, positive for `λ > 0`);
+2. `m~ . n` is of one sign, the same in every cell (`slope_of`; a sign change returns `None`), so `F`'s Jacobian `(S_t x S_λ) . n = λ m~ . n` is of one sign for `λ > 0`;
+3. (new) `ρ(t, λ1(cell)) > ρ* = reach + gap` for every `t` of the cell.
+
+`local` adds:
+
+4. the directions of `D`'s points miss a bin (`read.dirs` not full).
+
+At a `t` shared by two cells, 1 holds on both runs, so `ρ(t, ·)` is strictly increasing on `[0, λ1(t)]`, with `λ1(t)` the larger.
+- *Level curve.* Fix `0 < ρ0 <= ρ*`. By 1 and 3, `ρ(t, ·)` runs strictly from 0 at `λ = 0` to past `ρ0` within `[0, λ1(t)]`, so it takes `ρ0` at exactly one `λ = φ(t)`. `φ` is continuous: `ρ` is continuous on the band, and every limit point `λ*` of `φ(t_n)` has `ρ(t, λ*) = ρ0` with `λ* <= λ1(t)` (`λ1(t)` is upper semicontinuous, cells being closed), so `λ* = φ(t)`. The level set in `D` is the one curve `γ(t) = (t, φ(t))` over the whole along range.
+- *Direction along it.* `D` minus the side is simply connected, so the direction from `A'` has a continuous lift `Θ` there. By 4 its range is an interval shorter than `2π`, so two points share a direction exactly when they share `Θ`. Where `M` is `C¹`, the implicit function theorem gives `dΘ(γ(t))/dt = -det ∂(ρ, Θ)/∂(t, λ) / ρ_λ = -λ (m~ . n) / (ρ² ρ_λ)`, which by 1 and 2 is of one sign. At a knot along, both one-sided partials give that sign. The run lies in one span across, so no knot across falls inside it. So `Θ ∘ γ` is strictly monotone, and no two points of `γ` share a direction.
+- *So:* two points of `D` with `0 < ρ <= ρ*` and the same projection have the same `ρ` and `Θ`, and so are one point. `ρ = 0` only on the side, which is `A'`. `F` is injective on `D ∩ {ρ <= ρ*}`.
+- *The ball's points.* A point `X(t, λ)` of the face in the ball lies within the reach of `A`. Points past each cell's run are proved past `reach + gap` in space (`past_reach`), so `(t, λ) ∈ D`. `M(t, λ)` lies within `gap` of it, so within `reach + gap` of `A`, and in the plane `ρ <= ρ*`. So every point of `M` that `local` pairs with a face point (`edge_ball`'s gap transfer, the expansions at `ρ ± gap`) lies where `M` is a graph, with `m~`'s gradient enclosure `G` over it.
+
+Without 3 the first step fails: lines whose plane distance at `λ1` is below `ρ0` cut the level set into arcs. Monotone `Θ` on each arc no longer orders the arcs, and two of them may overlap.
+
+**The other open item, `pole_tangent`'s `G gap`.** It was built in corner-pole-read-1 slice 1 (merged): `local` adds the regular face's gradient bound over the ball times the pole face's gap to `D_0` after `pole_tangent` (review fix 3), and `pole_tangent` carries the pole face's own `kmax gap² + lean gap` and `2 kmax gap` (second review). I checked it on main; nothing is left.
+
+**Not covered here** (filed before, unchanged): PF2704, the mean-value segments of `edge_ball` leaving the graph's footprint. Injectivity says `M` is a graph over `F(D ∩ {ρ <= ρ*})`, not that a segment between two of its points stays over it.
+
+**Tests** (scx-check `cross::corner`):
+- `a_band_read_pole_face_s_run_ends_past_its_reach_in_the_plane`: the octant read by the band route alone (no seam), and `run_end_past` on its quarter line past 0.05, not past 1.5.
+- `a_pole_face_folded_over_itself_in_the_plane_is_not_read`: built to be non-injective. A seven-row quadratic fan: its first line winds 120 degrees forward across its last, a straight line at 70 degrees, while the middle lines are short and rise out of the ball. The test finds the two points within the reach with one projection (bisection) and checks that neither route reads the face, so the corner is Open. Main's band route refused it too: with the run read as one box, its enclosure of `m~ . n` over the wound run holds zero. I did not find a fold that main's enclosures accept. Folding needs the run's `R` to turn, which widens the run's one-box enclosure.
+- `a_pole_face_whose_middle_line_stays_within_the_reach_in_the_plane_is_not_read`: a steep bowl with its middle line pinched to a hundredth. Main's band route read it at reach 0.5 (checked with the new condition switched off on a scratch tree). It is now refused, and read at reach 0.3, which the middle line leaves in the plane. This is the face (b) gives up: it is probably a graph (nothing winds), but nothing proves it.
+
+sampled: none. retries: none (the run search gains a condition; no answer is redone). slow-downs: none. The run's end line is read (one `plane_reading_over`, more where it is halved) before `past_reach`, and a run that fails it skips `past_reach`. Measured with `instructions:u`, base vs head, twice each, identical both times: scx-blend `setback3_has_the_pin_s_volume_and_area` 1499.7M -> 1486.1M (-13.7M), `setback3_split_far_round` 3011.6M -> 2983.6M (-28.0M), `every_crease_of_a_square_to_circle_loft_chamfers_alike` 62883.93M -> 62883.95M (+0.02M). Side-channel counts on scx-check `loft_tip`: up to 4608 end-line readings against 1536 run readings and 768 `past_reach` calls per test. solidcore bugs: none. pin-shape: none (no pin function: scx's own corner reader).
 ## thicken-1 as built (12-10, PF2720, area-thicken-1): a closed crease met only by seams ends where a seam crosses it
 No pin function ported: a gap in scx's own `thicken` (`scx_offset::thicken`, research 74 §91). The pin thickens a closed
 sheet through its shell executive (`solidcore_ops::offset::thicken_closed`, `shell_brep_simple` with an offset solid); scx
