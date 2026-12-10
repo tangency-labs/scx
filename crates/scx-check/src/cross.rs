@@ -106,7 +106,10 @@
 //! corners" below), where cutting still decides. A piece of a tight branch is not held at
 //! the width another, looser branch of the pair leaves (row `PF2379`: halfcyl3's torus and
 //! cylinder, whose piece beside a vertex claims 1.9e-6 and was settled at 4.6e-4, twice
-//! another branch's claim and 46 times the allowance).
+//! another branch's claim and 46 times the allowance). A crossing piece whose claim, less
+//! its farthest distance from either face's boundary, is past the allowance is set aside
+//! uncut (row `PF2747`, `Pair::futile`): no cut of it scores at or under the allowance, nor
+//! its lower end past it, so it holds the pair open at the allowance.
 //!
 //! **Depth.** The intersection's points are scored by `f(p) = min(sd_a(p), sd_b(p))`, `sd`
 //! the signed distance in space from `p` to the face's boundary edges (positive inside the
@@ -2846,6 +2849,10 @@ struct Piece {
     item: usize,
     s0: f64,
     s1: f64,
+    /// The farther of the piece's one-sided distances to the boundary edge found nearest on
+    /// each face ([`Pair::beside`]), where both were read: no point of the piece lies further
+    /// than this from either face's boundary ([`Pair::futile`]).
+    edges: Option<f64>,
 }
 
 impl PartialEq for Piece {
@@ -3320,9 +3327,9 @@ impl Pair<'_> {
         claim: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<f64, Halt> {
+    ) -> Result<(f64, Option<f64>), Halt> {
         let Some(over) = Extent1d::new(s0, s1) else {
-            return Ok(f64::INFINITY);
+            return Ok((f64::INFINITY, None));
         };
         // Rounded down, so that the claim added back stays within the allowance. A claim past
         // the allowance settles nothing at any distance.
@@ -3338,11 +3345,18 @@ impl Pair<'_> {
         };
         let mut best = f64::INFINITY;
         let mut asked = None;
+        // Each face's distance read, for [`Self::futile`]: one edge both faces' nearest is
+        // a boundary edge of both, so its distance holds for both.
+        let mut each: [Option<f64>; 2] = [None; 2];
         for (k, n) in near.iter().enumerate() {
             let Some(b) = n.and_then(|i| self.bounds.get(k)?.get(i)) else {
                 continue;
             };
             if asked.replace(b.edge) == Some(b.edge) {
+                let prev = each.first().copied().flatten();
+                if let Some(x) = each.get_mut(k) {
+                    *x = prev;
+                }
                 continue;
             }
             // A circle's piece beside a circular edge: the closed-form bound the boolean
@@ -3356,11 +3370,15 @@ impl Pair<'_> {
                 && circle_on_arc(ca, over, cb, b.over, allowance)
             {
                 let whole = b.over.max() - b.over.min() >= core::f64::consts::TAU;
-                best = best.min(if whole {
+                let d = if whole {
                     arc_gap(ca, over, cb)
                 } else {
                     allowance
-                });
+                };
+                best = best.min(d);
+                if let Some(x) = each.get_mut(k) {
+                    *x = Some(d);
+                }
                 continue;
             }
             match curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop) {
@@ -3368,7 +3386,12 @@ impl Pair<'_> {
                 | Err(GapError::Undecided {
                     reached: r,
                     why: Short::Precision,
-                }) => best = best.min(r.upper()),
+                }) => {
+                    best = best.min(r.upper());
+                    if let Some(x) = each.get_mut(k) {
+                        *x = Some(r.upper());
+                    }
+                }
                 Err(GapError::Undecided {
                     why: Short::Exhausted(_),
                     ..
@@ -3381,7 +3404,11 @@ impl Pair<'_> {
                 Err(_) => return Err(Halt::Enclosure),
             }
         }
-        Ok(best)
+        let edges = match each {
+            [Some(x), Some(y)] => Some(x.max(y)),
+            _ => None,
+        };
+        Ok((best, edges))
     }
 
     /// An upper bound on `sd_k` over the piece `[s0, s1]` of an intersection item, from a
@@ -3559,6 +3586,73 @@ impl Pair<'_> {
             && pc.upper <= NEAR * self.allowed + 2.0 * claim
     }
 
+    /// Whether no cut of piece `pc` can score its upper end at or under the allowance, nor
+    /// its lower end past it (row PF2747), so cutting it can decide nothing: a crossing piece
+    /// whose claim is past the allowance by more than the piece's distance from both faces'
+    /// boundaries, away from every shared corner's reach. The search sets such a piece aside
+    /// uncut ([`Self::search`]); it holds the pair open, as a piece settled at the allowance.
+    ///
+    /// The argument. Let `H` be `pc`'s [`Piece::edges`]: every point of the piece's curve lies
+    /// within `H` of an edge of each face, so its `sd` on either face is at least `-H` (`sd`
+    /// is the distance to the face's boundary edges, signed by the side), and at most `H`.
+    /// A cut's claim is at least `C`, the item's claim, or its claim away from the nodes
+    /// where it has one ([`Item::claim_over`]), whichever is less. Each bound
+    /// [`Self::piece`] takes on a cut is then past the allowance where `C - H` is:
+    /// - the score's `v.hi + far + slack + claim`, `v.hi >= -H`, `far`, `slack >= 0`;
+    /// - [`Self::beside`]'s distance plus the claim;
+    /// - [`Self::outside_plane`]'s `-L + claim`, `L` a lower bound on the cut's distance
+    ///   from the plane face's boundary, at most `H`;
+    /// - a shared corner's `box_far + gap + c` (`c` a third of the claim), at least `pc`'s
+    ///   box's nearest distance from the corner (the cut's points lie in it) plus `gap` plus
+    ///   `C / 3`, checked past the allowance here;
+    /// - a corner's recorded accuracy and a corner's ball (`corner`) apply only to a cut
+    ///   within them, which no cut is where `pc`'s box's nearest distance plus `C / 3` is past
+    ///   them, checked here.
+    ///
+    /// No other bound applies to a crossing item (`Target::Both`) with no hold, no kept
+    /// vertex and no offset (the distance floor is a boundary item's). And a cut's lower end
+    /// `v.lo - claim` is past the allowance only where its score is past `C + allowed`, more
+    /// than `H`, which no point of the piece scores. So the cut's bracket straddles the
+    /// allowance whatever its length: its certificate's width, not the piece's, holds it.
+    fn futile(&self, items: &[Item<'_>], pc: &Piece) -> bool {
+        let (Some(h), Some(it)) = (pc.edges, items.get(pc.item)) else {
+            return false;
+        };
+        if self.offset != 0.0
+            || !self.kept.is_empty()
+            || !matches!(it.target, Target::Both)
+            || it.hold.iter().any(Option::is_some)
+        {
+            return false;
+        }
+        let least = it
+            .away
+            .map_or(it.claim, |a| claim_of(a.within).min(it.claim));
+        let past = |x: f64| x * (1.0 - 4.0 * f64::EPSILON) > self.allowed;
+        if !past(least - h) {
+            return false;
+        }
+        let q = it.curve.enclose_over(pc.s0, pc.s1);
+        let bx = [q.x, q.y, q.z];
+        if !bx.iter().all(|c| c.is_finite()) {
+            return false;
+        }
+        let c = least / 3.0 * (1.0 - 4.0 * f64::EPSILON);
+        let corners = self.corners.iter().all(|k| {
+            let d = box_lower(k.at, &bx);
+            past(d + k.gap + c)
+                && k.recorded
+                    .is_none_or(|r| (d + c) * (1.0 - 4.0 * f64::EPSILON) > r)
+        });
+        corners
+            && self.locals().iter().all(|l| match *l {
+                Local::Ball { at, r, .. } => {
+                    (box_lower(at, &bx) + c) * (1.0 - 4.0 * f64::EPSILON) > r
+                }
+                _ => true,
+            })
+    }
+
     /// The piece `[s0, s1]` of item `i`: its lower bound and witness, and its upper bound.
     fn piece(
         &self,
@@ -3667,9 +3761,11 @@ impl Pair<'_> {
             }
         }
         // Only a piece that would be cut asks the finer bound, and only below a finding.
+        let mut edges = None;
         if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
-            let beside = self.beside(it.curve, (s0, s1), near, claim, budget, stop)?;
+            let (beside, each) = self.beside(it.curve, (s0, s1), near, claim, budget, stop)?;
             upper = upper.min(beside + claim);
+            edges = each;
         }
         // A piece wholly outside a plane face, apart from its boundary (row PF1931).
         if self.offset == 0.0
@@ -3689,6 +3785,7 @@ impl Pair<'_> {
                 item: i,
                 s0,
                 s1,
+                edges,
             },
         ))
     }
@@ -3979,9 +4076,18 @@ impl Pair<'_> {
                 Err(h) => return halted(h, floor(best), f64::INFINITY),
             }
         }
+        // The highest piece set aside as [`Self::futile`]: never cut, it holds the pair open.
+        let mut aside: Option<Piece> = None;
         loop {
             stop.check().map_err(|_| CheckError::Cancelled)?;
-            let top = heap.peek().map_or(f64::NEG_INFINITY, |p| p.upper);
+            // The top of the bracket: the highest piece left to cut, or set aside. Only the
+            // heap's top feeds the width rule and the hold below (gh-review-1): a piece set
+            // aside is never cut, so settling on it while another item's piece above the
+            // allowance is still being cut could hide that item's deep crossing (`Over`).
+            let head = heap.peek();
+            let top = head
+                .map_or(f64::NEG_INFINITY, |p| p.upper)
+                .max(aside.as_ref().map_or(f64::NEG_INFINITY, |a| a.upper));
             if let Some((lo, witness)) = best
                 && lo > allowed
             {
@@ -3994,18 +4100,32 @@ impl Pair<'_> {
             if top <= allowed {
                 return Ok(Outcome::Clean);
             }
+            // Nothing left to cut is past the allowance, so nothing can raise a lower end past
+            // it; a piece set aside holds the pair open ([`Self::futile`]), its upper end in
+            // the bracket's top.
+            if let Some(a) = aside.as_ref()
+                && head.is_none_or(|pc| pc.upper <= allowed)
+            {
+                return Ok(Outcome::Open {
+                    depth: bracket(lo, top),
+                    why: self
+                        .tangent_corner(items, a)
+                        .map_or(Why::AtAllowance, |vertex| Why::TangentCorner { vertex }),
+                });
+            }
             // A piece held at a tangent corner the geometry there does not separate: the
             // corner is the cause (`corner`).
             let at_corner = |why| {
-                heap.peek()
-                    .and_then(|pc| self.tangent_corner(items, pc))
+                head.and_then(|pc| self.tangent_corner(items, pc))
                     .map_or(why, |vertex| Why::TangentCorner { vertex })
             };
             // The width the certificates leave: the claims of the pieces the bracket's two
-            // ends were read on (module doc, "A traced branch is a fitted curve").
-            let near = NEAR * allowed + heap.peek().map_or(0.0, claim) + best_claim;
-            if (top - lo.max(0.0) <= near || heap.peek().is_some_and(|pc| self.held(pc, claim(pc))))
-                && !heap.peek().is_some_and(|pc| self.reaches_ball(items, pc))
+            // ends were read on (module doc, "A traced branch is a fitted curve"). Read on the
+            // heap's top, which is past the allowance here.
+            let head_top = head.map_or(f64::NEG_INFINITY, |p| p.upper);
+            let near = NEAR * allowed + head.map_or(0.0, claim) + best_claim;
+            if (head_top - lo.max(0.0) <= near || head.is_some_and(|pc| self.held(pc, claim(pc))))
+                && !head.is_some_and(|pc| self.reaches_ball(items, pc))
             {
                 return Ok(Outcome::Open {
                     depth: bracket(lo, top),
@@ -4021,6 +4141,16 @@ impl Pair<'_> {
             let Some(pc) = heap.pop() else {
                 return Ok(Outcome::Clean);
             };
+            // perf: a crossing piece whose certificate alone is wider than the allowance
+            // past its edges' distance is not cut (row PF2747): its cuts all straddle the
+            // allowance, and a tangent contact along a boss's top (`pf2747_a`) cut them with
+            // an edge distance each for more than 20 minutes; set aside, the check takes 11 s.
+            if self.futile(items, &pc) {
+                if aside.as_ref().is_none_or(|a| pc.upper > a.upper) {
+                    aside = Some(pc);
+                }
+                continue;
+            }
             let m = 0.5 * (pc.s0 + pc.s1);
             if !(pc.s0 < m && m < pc.s1) {
                 return Ok(Outcome::Open {
@@ -5991,5 +6121,113 @@ mod tests {
             matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > allowed),
             "{got:?}"
         );
+    }
+
+    /// A piece set aside as futile does not settle the pair while another item's piece past
+    /// the allowance is still being cut (row PF2747, review gh-review-1). On a cylinder's side
+    /// face, P is an arc `0.7 a` outside the rim claiming `2.5 a` (futile: its cuts all
+    /// straddle the allowance), and Q is a line across the rim, `3 a` deep at its inner end,
+    /// exact. Q alone is `Over`; with P set aside the search must still cut Q to `Over`, not
+    /// stop `Open` at the allowance because P's upper end tops the bracket.
+    #[test]
+    fn a_piece_set_aside_does_not_hide_a_deep_crossing() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder")
+        };
+        let Some(side) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        else {
+            panic!("its side")
+        };
+        let Some(ba) = bounds(side) else {
+            panic!("the side's edges")
+        };
+        let rims: Vec<(scx_curve::Circle, Extent1d)> = ba
+            .iter()
+            .filter_map(|b| match b.curve {
+                Curve::Circle(c) => Some((*c, b.over)),
+                _ => None,
+            })
+            .collect();
+        let [(rim, over), (other, _)] = rims[..] else {
+            panic!("two rims")
+        };
+        let f = rim.frame();
+        let Some(inward) = (other.frame().origin() - f.origin()).normalized() else {
+            panic!("the axis")
+        };
+        let a = 1e-5;
+        let quarter = 0.25 * (over.max() - over.min());
+        let (tq, tp) = (over.min() + 1.5 * quarter, over.min() + 2.5 * quarter);
+        let tp1 = tp + 3.0 * a / rim.radius().mm();
+        let frame = Frame::new(
+            f.origin() + inward.as_vec() * (-0.7 * a),
+            f.z().as_vec(),
+            f.x().as_vec(),
+        );
+        let Some(arc) =
+            frame.and_then(|g| scx_curve::Circle::new(g, rim.radius(), rim.sense()).ok())
+        else {
+            panic!("the arc outside the rim")
+        };
+        let p_arc = Curve::Circle(arc);
+        let base = Curve::Circle(rim).point(tq);
+        let (from, to) = (
+            base + inward.as_vec() * (-5.1 * a),
+            base + inward.as_vec() * (3.0 * a),
+        );
+        let Ok(k) = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]) else {
+            panic!("knots")
+        };
+        let Ok(line) = NurbsCurve::new(k, vec![[from.x, from.y, from.z], [to.x, to.y, to.z]], None)
+        else {
+            panic!("the line across the rim")
+        };
+        let q = Curve::Nurbs(line.into());
+        let claim = 2.5 * a;
+        let pair = Pair {
+            body: &body,
+            faces: [side, side],
+            bounds: [ba.clone(), ba],
+            caps: [side, side].map(span_of),
+            width: NEAR * a * 0.25,
+            allowed: a,
+            settles: settles(a, claim),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim,
+            locals: OnceCell::new(),
+        };
+        let items = [
+            Item::on(&q, 0.0, 1.0),
+            Item {
+                claim,
+                ..Item::on(&p_arc, tp, tp1)
+            },
+        ];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let Ok((_, _, pp)) = pair.piece(&items, 1, tp, tp1, &mut budget, &stop) else {
+            panic!("P's piece")
+        };
+        assert!(
+            pair.futile(&items, &pp),
+            "P is set aside: upper {}",
+            pp.upper
+        );
+        assert!(pp.upper > a, "P's upper end is past the allowance");
+        for n in [1, 2] {
+            let mut budget = Budget::unlimited();
+            let got = pair.search(&items[..n], a, &mut budget, &stop);
+            assert!(
+                matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > a),
+                "{n} items: {got:?}"
+            );
+        }
     }
 }

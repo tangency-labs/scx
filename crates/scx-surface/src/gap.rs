@@ -3652,10 +3652,14 @@ fn farthest_pair(pairs: impl Iterator<Item = ([Ivl; 3], [Ivl; 3])>) -> Option<f6
 
 /// The Bezier segments of a polynomial NURBS curve (or one stored rational with one weight
 /// throughout) over `(lo, hi)`, in order, each raised to degree `to` ([`segment_bound`]):
-/// every inner knot and each end of the range inside the domain inserted up to the degree by
-/// Boehm's insertion in intervals, then the `p + 1` points of each span of positive length
-/// within the range. `None` where the knots are not clamped, the range runs past the domain,
-/// a weight differs, or `to` is below the degree.
+/// each span of positive length within the range, cut at the range's ends, as its Bezier
+/// net, blossomed from the span's own `p + 1` points in intervals ([`blossom`]). `None`
+/// where the knots are not clamped, the range runs past the domain, a weight differs, or
+/// `to` is below the degree.
+///
+/// Each span costs its own `p + 1` points (row PF2747): Boehm's insertion of every inner
+/// knot copied the whole net and knot vector at each insertion, `O(n^2)` in the spans, and a
+/// traced branch of 28 916 knots took 121 ms a bound.
 fn segments(c: &NurbsCurve<3>, (lo, hi): (f64, f64), to: usize) -> Option<Vec<Vec<[Ivl; 3]>>> {
     let p = c.degree();
     let (pts, w) = match (c.weighted_points(), c.weights()) {
@@ -3668,51 +3672,86 @@ fn segments(c: &NurbsCurve<3>, (lo, hi): (f64, f64), to: usize) -> Option<Vec<Ve
         }
         _ => (c.points(), Ivl::from(1.0)),
     };
-    let mut knots = c.knots().to_vec();
-    let mut net: Vec<[Ivl; 3]> = pts.iter().map(|q| q.map(|x| Ivl::from(x) / w)).collect();
-    let n = net.len();
+    let knots = c.knots();
+    let n = pts.len();
     let (first, last) = (*knots.get(p)?, *knots.get(n)?);
-    // clamped ends: the first and last spans' nets are then Bezier nets once the inner knots
-    // are full
+    // clamped ends: each span's Bezier net then depends on its own `p + 1` points and `2 p`
+    // knots alone
     if knots.get(..=p)?.iter().any(|&u| u != first) || knots.get(n..)?.iter().any(|&u| u != last) {
         return None;
     }
-    // the inner knots and the range's ends (a piece cut at a vertex's foot, which need not be
-    // a knot), each made a span end
-    let mut inner: Vec<f64> = knots
-        .iter()
-        .copied()
-        .chain([lo, hi])
-        .filter(|&u| first < u && u < last)
-        .collect();
-    inner.sort_by(f64::total_cmp);
-    let mut seen = f64::NAN;
-    for &u in &inner {
-        if u == seen {
-            continue;
-        }
-        seen = u;
-        let copies = knots.iter().filter(|&&x| x == u).count();
-        for _ in copies..p {
-            (knots, net) = boehm(p, &knots, &net, u)?;
-        }
+    // the range's spans, the range's ends (a piece cut at a vertex's foot, which need not be a
+    // knot) made span ends: the spans of positive length within it cover it end to end
+    // exactly where both ends lie in the domain and `lo < hi`
+    if !(first <= lo && lo < hi && hi <= last) {
+        return None;
     }
     let mut out = Vec::new();
-    let mut covered = (f64::NAN, f64::NAN);
-    for i in p..net.len() {
-        let (k0, k1) = (*knots.get(i)?, *knots.get(i + 1)?);
-        if k0 >= k1 || k0 < lo || k1 > hi {
-            continue;
+    // the span holding `lo`: knots[i] <= lo < knots[i + 1], p <= i < n
+    let mut i = p + knots
+        .get(p..n)?
+        .partition_point(|&u| u <= lo)
+        .checked_sub(1)?;
+    let mut k0 = lo;
+    while k0 < hi {
+        let k1 = knots.get(i + 1)?.min(hi);
+        if k1 > k0 {
+            let net = pts.get(i - p..=i)?;
+            let bezier: Option<Vec<[Ivl; 3]>> = (0..=p)
+                .map(|j| blossom(p, knots, net, i, k0, k1, j, w))
+                .collect();
+            out.push(elevated(p, to, bezier?)?);
+            k0 = k1;
         }
-        if out.is_empty() {
-            covered.0 = k0;
-        } else if k0 != covered.1 {
-            return None;
-        }
-        covered.1 = k1;
-        out.push(elevated(p, to, net.get(i - p..=i)?.to_vec())?);
+        i += 1;
     }
-    (covered == (lo, hi)).then_some(out)
+    Some(out)
+}
+
+/// The Bezier point `j` of span `i` over `[k0, k1]` (within the span) of a degree-`p` B-spline
+/// with these `knots`, `net` its points `i - p ..= i` (each over the weight `w`): the
+/// blossom at `k0` taken `p - j` times and `k1` taken `j` times, by de Boor's corner cutting
+/// in intervals (Boehm's insertion of `k0` and `k1` up to the degree, done on the span's own
+/// points): each new point a convex combination of enclosed points, so it encloses the exact
+/// one. Against Boehm's insertion over the whole net the enclosures are narrower in total
+/// (about 0.6 times the summed width over random curves, review gh-review-1), not point by
+/// point: about a quarter of the coordinates come out wider, up to 22 times.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the span and its net, as de Boor reads them"
+)]
+fn blossom(
+    p: usize,
+    knots: &[f64],
+    net: &[[f64; 3]],
+    i: usize,
+    k0: f64,
+    k1: f64,
+    j: usize,
+    w: Ivl,
+) -> Option<[Ivl; 3]> {
+    let mut d: Vec<[Ivl; 3]> = net.iter().map(|q| q.map(|x| Ivl::from(x) / w)).collect();
+    for r in 1..=p {
+        let u = Ivl::from(if r <= p - j { k0 } else { k1 });
+        // d[m] stands for the point of index `i - p + m`
+        for m in (r..=p).rev() {
+            let g = i - p + m;
+            let (ug, ugp) = (*knots.get(g)?, *knots.get(g + p + 1 - r)?);
+            if ugp <= ug {
+                return None;
+            }
+            let span = Ivl::from(ugp) - Ivl::from(ug);
+            let alpha = (u - Ivl::from(ug)) / span;
+            let beta = (Ivl::from(ugp) - u) / span;
+            let ([ix, iy, iz], [mx, my, mz]) = (*d.get(m)?, *d.get(m - 1)?);
+            *d.get_mut(m)? = [
+                alpha * ix + beta * mx,
+                alpha * iy + beta * my,
+                alpha * iz + beta * mz,
+            ];
+        }
+    }
+    d.get(p).copied()
 }
 
 /// A Bezier net of degree `from` raised to degree `to` (at least `from`), a degree at a
