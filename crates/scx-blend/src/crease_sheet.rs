@@ -173,17 +173,33 @@ impl CreaseSheet {
             .find_map(|&(by, c)| (by == EndBy::Section(v)).then_some(c))
     }
 
-    /// `body` with the supports at each section end cut by its plane (the faces of the
-    /// sheet's supports at the vertex, [`split_faces`] by the plane): the section of the
+    /// `body` with the supports at each section end cut by its plane: the section of the
     /// material the round takes off there, which the flat face closing the lamina meets
-    /// ([`Inside::section_face`]). `body` as it is where the chain has no section end;
-    /// `None` where the cut is refused.
+    /// ([`Inside::section_face`]). A support that already ends on the plane at the vertex
+    /// (an edge of it there lies on the plane) is not cut. A planar support is cut later,
+    /// only from the vertex to the lamina's rail ([`Sectioned::legs`], imprinted with the
+    /// rail, as the pin's section face meets it only there). Any other is split by the plane
+    /// ([`split_faces`]). `body` as it is where the chain has no section end; `None` where
+    /// the cut is refused.
     ///
     /// # Errors
     ///
     /// A spent budget or a stop.
     fn sectioned(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Sectioned>, InsertError> {
-        let mut faces: Vec<FaceId> = Vec::new();
+        let tol = cx.doc.resolution().approx().mm();
+        let on_plane = |b: &Brep, e: EdgeId, c: &Cut| {
+            b.edge(e).is_some_and(|x| {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    return false;
+                };
+                let at = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+                at.iter()
+                    .all(|&q| (q - c.at).dot(c.normal).abs() <= tol * c.normal.length())
+            })
+        };
+        let mut supports: Vec<FaceId> = Vec::new();
+        let mut split: Vec<FaceId> = Vec::new();
+        let mut legs: Vec<(FaceId, VertexId)> = Vec::new();
         let mut planes: Vec<(Cut, Surface)> = Vec::new();
         for &(by, c) in &self.ends {
             let EndBy::Section(v) = by else {
@@ -192,11 +208,26 @@ impl CreaseSheet {
             let Some(x) = body.vertex(v) else {
                 return Ok(None);
             };
-            faces.extend(
-                x.edges()
-                    .flat_map(|e| e.fins().map(|f| f.face))
-                    .filter(|f| self.faces.iter().any(|s| s.faces.contains(f))),
-            );
+            let mut at_v: Vec<FaceId> = x
+                .edges()
+                .flat_map(|e| e.fins().map(|f| f.face))
+                .filter(|f| self.faces.iter().any(|s| s.faces.contains(f)))
+                .collect();
+            at_v.sort_unstable();
+            at_v.dedup();
+            for f in at_v {
+                supports.push(f);
+                let ends_there = x
+                    .edges()
+                    .any(|e| e.fins().any(|fin| fin.face == f) && on_plane(body, e.id(), &c));
+                if ends_there {
+                    continue;
+                }
+                match body.face(f).map(scx_brep::Face::surface) {
+                    Some(Surface::Plane(_)) => legs.push((f, v)),
+                    _ => split.push(f),
+                }
+            }
             let Some(plane) = section_plane(c) else {
                 return Ok(None);
             };
@@ -207,47 +238,38 @@ impl CreaseSheet {
                 body: body.clone(),
                 changes: Changes::default(),
                 edges: Vec::new(),
+                legs,
             }));
         }
-        faces.sort_unstable();
-        faces.dedup();
-        let tools: Vec<Tool<'_>> = planes.iter().map(|(_, p)| Tool::Surface(p)).collect();
-        let done = match split_faces(body, &faces, &tools, cx) {
-            Ok(d) => d,
-            Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-            Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
+        split.sort_unstable();
+        split.dedup();
+        let (cut, changes) = if split.is_empty() {
+            (body.clone(), Changes::default())
+        } else {
+            let tools: Vec<Tool<'_>> = planes.iter().map(|(_, p)| Tool::Surface(p)).collect();
+            match split_faces(body, &split, &tools, cx) {
+                Ok(d) => (d.body, d.changes),
+                Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+                Err(_) => return Ok(None),
+            }
         };
-        // the section of the supports: their edges on one of the planes (ends and middle),
-        // made by the cut or there before it (a support ending on the plane)
-        let tol = cx.doc.resolution().approx().mm();
-        let on_plane = |e: EdgeId| {
-            done.body.edge(e).is_some_and(|x| {
-                let EdgeShape::Curve { curve, interval } = x.shape() else {
-                    return false;
-                };
-                let at = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-                planes.iter().any(|(c, _)| {
-                    at.iter()
-                        .all(|&q| (q - c.at).dot(c.normal).abs() <= tol * c.normal.length())
-                })
-            })
-        };
+        // the section of the supports: their edges on one of the planes, made by the cut or
+        // there before it (a support ending on the plane)
         let mut edges: Vec<EdgeId> = Vec::new();
-        for f in faces {
-            let pieces = done
-                .changes
+        for f in supports {
+            let pieces = changes
                 .faces
                 .split_of(f)
                 .map_or_else(|| vec![f], |s| s.pieces.clone());
             for g in pieces {
-                let Some(face) = done.body.face(g) else {
+                let Some(face) = cut.face(g) else {
                     continue;
                 };
                 for lp in face.loops() {
                     for u in lp.uses() {
                         let e = u.record().edge;
-                        if !edges.contains(&e) && on_plane(e) {
+                        if !edges.contains(&e) && planes.iter().any(|(c, _)| on_plane(&cut, e, c)) {
                             edges.push(e);
                         }
                     }
@@ -255,9 +277,10 @@ impl CreaseSheet {
             }
         }
         Ok(Some(Sectioned {
-            body: done.body,
-            changes: done.changes,
+            body: cut,
+            changes,
             edges,
+            legs,
         }))
     }
 
@@ -760,6 +783,43 @@ impl Inside {
                 }
             }
         }
+        // a planar support at a section end, cut from the vertex to the end of the lamina's
+        // section on it (where its rail ends), with the rail
+        let tol = cx.doc.resolution().approx().mm();
+        for &(f, v) in &cut.legs {
+            let Some(Surface::Plane(plane)) = body.face(f).map(scx_brep::Face::surface) else {
+                return Ok(None);
+            };
+            let (o, n): (Point3, Vec3) = (plane.frame().origin(), plane.frame().z().into());
+            let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+                return Ok(None);
+            };
+            let mut ends = self.on.iter().filter_map(|(e, lies)| {
+                if *lies != Lies::Section(v) {
+                    return None;
+                }
+                let EdgeShape::Curve { curve, interval } = self.body.edge(*e)?.shape() else {
+                    return None;
+                };
+                [interval.min(), interval.max()]
+                    .map(|t| curve.point(t))
+                    .into_iter()
+                    .find(|&q| (q - o).dot(n).abs() <= tol)
+            });
+            let (Some(to), None) = (ends.next(), ends.next()) else {
+                return Ok(None);
+            };
+            let (Ok(line), Some(over)) =
+                (scx_curve::Line::through(at, to), Extent1d::new(0.0, 1.0))
+            else {
+                return Ok(None);
+            };
+            let leg = BoolCut::over(Curve::Line(line), over);
+            match by_face.iter_mut().find(|(g, _)| *g == f) {
+                Some((_, cuts)) => cuts.push(leg),
+                None => by_face.push((f, vec![leg])),
+            }
+        }
         by_face.sort_by_key(|(f, _)| *f);
         let mut out = body.clone();
         let mut changes: Option<Changes> = Some(cut.changes.clone());
@@ -938,6 +998,9 @@ struct Sectioned {
     /// The edges the cut made: the section of the supports, which bounds what the round
     /// takes off at a section end.
     edges: Vec<EdgeId>,
+    /// Each planar support not cut yet, with its section end's vertex: the imprint cuts it
+    /// from the vertex to the lamina's rail ([`Inside::imprinted`]).
+    legs: Vec<(FaceId, VertexId)>,
 }
 
 /// A body with a lamina's boundary imprinted on it ([`Inside::imprinted`]).
