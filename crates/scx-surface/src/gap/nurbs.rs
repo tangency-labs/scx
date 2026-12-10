@@ -618,6 +618,11 @@ impl PcurveOnNurbs<'_> {
 /// net of degree one and two lines across, `S(x, y) = (1 - β) R_0(x) + β R_1(x)`, so at most
 /// `max_j |P_j1 - P_j0|` times the largest `|Δβ|`, again at an end. A rational net is taken
 /// only on its own parameter, as before (the pin's speed is of weights 1).
+///
+/// A polynomial Bézier curve on knots other than the row's (row SD7: a crease region's rail,
+/// the law's polynomial along the round net's row) is first written on the row's knots,
+/// enclosed ([`bezier_on_knots`]): the same curve, so the bound above holds with those
+/// points. Only on the row's own parameter, run forwards.
 pub(super) fn iso_row_gap(
     n: &NurbsSurface<3>,
     pcurve: &Curve2,
@@ -669,9 +674,15 @@ pub(super) fn iso_row_gap(
     } else {
         row == c.knot_vector()
     };
-    if !same {
+    // A polynomial Bézier edge along a row on other knots (a crease region's rail, the law's
+    // polynomial on the net's row, row SD7): its control points on the row's knots, enclosed.
+    let refined = if same {
+        None
+    } else if back {
         return None;
-    }
+    } else {
+        Some(bezier_on_knots(c, row)?)
+    };
     // `sup |x - τ|` over the pcurve, at its ends: zero on the row's own parameter.
     // (`|s - x|` enclosed, 0 where `s` is `x` exactly)
     let gap_to = |s: Ivl, x: f64| {
@@ -686,7 +697,7 @@ pub(super) fn iso_row_gap(
     let (ra, rb) = row.ends();
     let on_row = |s: Ivl| ra <= s.lo && s.hi <= rb;
     let off_own = shift > 0.0 || drift;
-    if off_own && !(n.weights().is_none() && on_row(s0) && on_row(s1)) {
+    if off_own && (refined.is_some() || !(n.weights().is_none() && on_row(s0) && on_row(s1))) {
         return None;
     }
     // A drift only across a net of degree one and two lines, inside it.
@@ -709,7 +720,7 @@ pub(super) fn iso_row_gap(
     let first = k.checked_sub(q)?;
     let net = n.points();
     let (wnet, weights) = (n.weighted_points(), n.weights());
-    let count = c.points().len();
+    let count = refined.as_ref().map_or_else(|| c.points().len(), Vec::len);
     // The net's homogeneous point `(i, j)` along the curve's index `i` (the row's
     // `count - 1 - i` where the curve runs it backwards).
     let net_at = |i: usize, j: usize| -> Option<([f64; 3], f64)> {
@@ -723,10 +734,13 @@ pub(super) fn iso_row_gap(
             _ => Some((*net.get(r, col)?, 1.0)),
         }
     };
-    let curve_w = |i: usize| -> Option<([f64; 3], f64)> {
+    let curve_w = |i: usize| -> Option<([Ivl; 3], f64)> {
+        if let Some(r) = &refined {
+            return Some((*r.get(i)?, 1.0));
+        }
         match (c.weighted_points(), c.weights()) {
-            (Some(wp), Some(w)) => Some((*wp.get(i)?, *w.get(i)?)),
-            _ => Some((*c.points().get(i)?, 1.0)),
+            (Some(wp), Some(w)) => Some((wp.get(i)?.map(Ivl::from), *w.get(i)?)),
+            _ => Some((c.points().get(i)?.map(Ivl::from), 1.0)),
         }
     };
     let mut gap = Ivl::from(0.0);
@@ -746,7 +760,7 @@ pub(super) fn iso_row_gap(
             wi = wi + *nl * Ivl::from(w);
         }
         let (p, w) = curve_w(i)?;
-        let g = norm(sub3(qi, p.map(Ivl::from)));
+        let g = norm(sub3(qi, p));
         gap = Ivl::from(gap.hi.max(g.hi));
         off = Ivl::from(off.hi.max((wi - Ivl::from(w)).mag()));
         least = least.min(wi.lo);
@@ -757,11 +771,14 @@ pub(super) fn iso_row_gap(
     if !least.is_finite() || least <= 0.0 {
         return None;
     }
-    let size = c
-        .points()
-        .iter()
-        .map(|p| norm(p.map(Ivl::from)).hi)
-        .fold(0.0, f64::max);
+    let size = match &refined {
+        Some(r) => r.iter().map(|p| norm(*p).hi).fold(0.0, f64::max),
+        None => c
+            .points()
+            .iter()
+            .map(|p| norm(p.map(Ivl::from)).hi)
+            .fold(0.0, f64::max),
+    };
     let mut upper = (gap + Ivl::from(size) * off) / Ivl::from(least);
     if shift > 0.0 {
         // The row's speed in the curve's parameter (its knots are the row's, or the row's
@@ -860,6 +877,75 @@ fn row_speed(qs: &[[Ivl; 3]], k: &[f64], p: usize) -> Option<f64> {
         most = most.max(q.hi);
     }
     most.is_finite().then_some(most)
+}
+
+/// The control points of the polynomial Bézier curve `c` written on the clamped knots `row`
+/// of no lower degree over the same domain, enclosed: `c` raised to the row's degree `q`
+/// (`P'_i = sum_j C(p, j) C(q - p, i - j) / C(q, i) P_j`), then each point the blossom of
+/// the raised curve at the row's knots `t_{i+1}, ..., t_{i+q}` (de Casteljau with those
+/// arguments, de Boor's identity for B-spline control points), all in [`Ivl`]. Exact but for
+/// the rounding the intervals hold. `None` for a curve that is not one polynomial Bézier
+/// piece, or knots of lower degree, unclamped, or over another domain.
+fn bezier_on_knots(c: &scx_nurbs::NurbsCurve<3>, row: &KnotVector) -> Option<Vec<[Ivl; 3]>> {
+    let (p, q) = (c.degree(), row.degree());
+    let ck = c.knots();
+    let (a, b) = (*ck.first()?, *ck.last()?);
+    let clamped = |k: &[f64], d: usize| {
+        k.len() >= 2 * (d + 1)
+            && k.get(..=d).is_some_and(|s| s.iter().all(|x| *x == a))
+            && k.get(k.len() - d - 1..)
+                .is_some_and(|s| s.iter().all(|x| *x == b))
+    };
+    let rk = row.knots();
+    if c.weights().is_some()
+        || q < p
+        || a.partial_cmp(&b) != Some(core::cmp::Ordering::Less)
+        || ck.len() != 2 * (p + 1)
+        || !clamped(ck, p)
+        || !clamped(rk, q)
+    {
+        return None;
+    }
+    let of = Ivl::from;
+    // the binomial C(n, k), exact in f64 for the degrees a net has
+    let choose = |n: usize, k: usize| -> f64 {
+        (0..k).fold(1.0, |acc, i| acc * ((n - i) as f64) / ((i + 1) as f64))
+    };
+    let pts = c.points();
+    let mut raised = Vec::with_capacity(q + 1);
+    for i in 0..=q {
+        let mut s = [of(0.0); 3];
+        for j in i.saturating_sub(q - p)..=i.min(p) {
+            let w = of(choose(p, j)) * of(choose(q - p, i - j)) / of(choose(q, i));
+            let pj = pts.get(j)?;
+            s = [
+                s[0] + w * of(pj[0]),
+                s[1] + w * of(pj[1]),
+                s[2] + w * of(pj[2]),
+            ];
+        }
+        raised.push(s);
+    }
+    let span = of(b) - of(a);
+    let count = rk.len().checked_sub(q + 1)?;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut pts = raised.clone();
+        for (level, t) in rk.get(i + 1..=i + q)?.iter().enumerate() {
+            let s = (of(*t) - of(a)) / span;
+            let r = of(1.0) - s;
+            for j in 0..q - level {
+                let (x, y) = (*pts.get(j)?, *pts.get(j + 1)?);
+                *pts.get_mut(j)? = [
+                    r * x[0] + s * y[0],
+                    r * x[1] + s * y[1],
+                    r * x[2] + s * y[2],
+                ];
+            }
+        }
+        out.push(*pts.first()?);
+    }
+    Some(out)
 }
 
 /// The span `k` holding `t` and the nonzero basis values `N_{k-q..=k}(t)` there, enclosed

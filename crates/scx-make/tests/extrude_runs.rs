@@ -243,13 +243,19 @@ fn a_hole_the_region_turns_keeps_its_runs_by_the_given_numbers() {
     rims_hold(&m, m.faces.walls[1][2], &hole[2..4], &plain());
 }
 
+/// The surface of segment `i`'s wall in loop 0.
+fn wall_surface(m: &Made<ExtrudeFaces>, i: usize) -> Surface {
+    m.body.face(m.faces.walls[0][i]).unwrap().surface().clone()
+}
+
 #[test]
-fn an_arc_and_a_cubic_of_one_run_join_at_the_higher_degree() {
+fn an_arc_and_a_cubic_drawn_as_one_curve_keep_their_own_walls() {
     // A quarter arc from (10, 5) to (5, 10) about (5, 5) carried on by a cubic to (0, 5),
-    // leaving with the arc's tangent and curvature 1/5 (G2): next to an arc a drawn curve's
-    // wall goes on only where the curvature does too (`scx_planar::one_wall_across`, the
-    // pin's `joined_free_form`). The cubic's inner point was (0, 7), a curvature jump, before
-    // PF1680 (changed on purpose: that joint now parts the walls).
+    // leaving with the arc's tangent and curvature 1/5 (G2). The pin's extrusion joins only
+    // free-form pieces of one degree (`kernel-solidcore` `whole_side_pieces`,
+    // `free_form_degree`), so the arc keeps its cylinder and the cubic its own wall (PF2619,
+    // changed on purpose: before it, scx joined the two into one NURBS wall at the cubic's
+    // degree, as `one_wall_across` alone allows at G2).
     let segs = vec![
         Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
         Segment::line(p(10.0, 0.0), p(10.0, 5.0)),
@@ -257,11 +263,93 @@ fn an_arc_and_a_cubic_of_one_run_join_at_the_higher_degree() {
         Segment::cubic(p(5.0, 10.0), p(3.0, 10.0), p(0.0, 8.8), p(0.0, 5.0)),
         Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
     ];
-    let r = region(segs.clone(), vec![]);
+    let r = region(segs, vec![]);
     let joins = vec![vec![false, false, false, true, false]];
-    truths(&r, &joins, &tilted(), &[vec![vec![2, 3]]]);
+    truths(&r, &joins, &tilted(), &[vec![]]);
     let m = joined(&r, &joins, &plain(), 4.0);
-    rims_hold(&m, m.faces.walls[0][2], &segs[2..4], &plain());
+    assert_eq!(m.body.faces().len(), 7);
+    assert!(matches!(wall_surface(&m, 2), Surface::Cylinder(_)));
+    assert_ne!(m.faces.walls[0][2], m.faces.walls[0][3]);
+}
+
+#[test]
+fn two_arcs_of_one_circle_drawn_as_one_curve_keep_two_cylinders() {
+    // A slot whose right end is a half circle about (10, 5) drawn as two quarter arcs marked
+    // as one curve (G2 at their joint): the pin joins no arcs in an extrusion
+    // (`free_form_degree` none), so each arc keeps its own cylinder (PF2619).
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::arc(p(10.0, 5.0), p(10.0, 0.0), p(15.0, 5.0), Sense::Forward),
+        Segment::arc(p(10.0, 5.0), p(15.0, 5.0), p(10.0, 10.0), Sense::Forward),
+        Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let r = region(segs, vec![]);
+    let joins = vec![vec![false, false, true, false, false]];
+    truths(&r, &joins, &plain(), &[vec![]]);
+    let m = joined(&r, &joins, &plain(), 4.0);
+    assert_eq!(m.body.faces().len(), 7);
+    for i in [1, 2] {
+        assert!(
+            matches!(wall_surface(&m, i), Surface::Cylinder(_)),
+            "arc {i}"
+        );
+    }
+}
+
+#[test]
+fn collinear_lines_drawn_as_one_curve_are_one_plane() {
+    // A rectangle whose bottom side is drawn in two collinear pieces marked as one: the pin
+    // merges lines that carry on straight into one line (`merged_lines(continues_straight)`,
+    // #1788), so the side is one plane wall with one straight rim at each height, not a
+    // NURBS wall (PF2619).
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+        Segment::line(p(4.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 5.0)),
+        Segment::line(p(10.0, 5.0), p(0.0, 5.0)),
+        Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+    ];
+    let r = region(segs, vec![]);
+    let joins = vec![vec![false, true, false, false, false]];
+    for frame in [plain(), tilted()] {
+        truths(&r, &joins, &frame, &[vec![vec![0, 1]]]);
+    }
+    let m = joined(&r, &joins, &plain(), 4.0);
+    // A box: four walls and two caps, twelve edges, eight vertices.
+    assert_eq!(m.body.faces().len(), 6);
+    assert_eq!(m.body.edges().count(), 12);
+    assert!(matches!(wall_surface(&m, 0), Surface::Plane(_)));
+    for e in m.body.edges() {
+        let EdgeShape::Curve { curve, .. } = e.shape() else {
+            panic!("a collapsed edge")
+        };
+        assert!(matches!(curve, Curve::Line(_)), "{curve:?}");
+    }
+}
+
+#[test]
+fn lines_that_turn_drawn_as_one_curve_keep_their_own_planes() {
+    // Two lines marked as one curve meeting at a turn of 0.2 degrees, within the 0.5 degree
+    // a drawn curve's G1 joint allows but not straight on: the pin merges only lines that
+    // carry on straight (`continues_straight`), so each keeps its plane (PF2619).
+    let t = 0.2_f64.to_radians();
+    let q = p(
+        4.0 + 6.0 * scx_num::fmath::cos(t),
+        6.0 * scx_num::fmath::sin(t),
+    );
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+        Segment::line(p(4.0, 0.0), q),
+        Segment::line(q, p(q.x, 5.0)),
+        Segment::line(p(q.x, 5.0), p(0.0, 5.0)),
+        Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+    ];
+    let r = region(segs, vec![]);
+    let joins = vec![vec![false, true, false, false, false]];
+    truths(&r, &joins, &plain(), &[vec![]]);
+    let m = joined(&r, &joins, &plain(), 4.0);
+    assert_eq!(m.body.faces().len(), 7);
 }
 
 #[test]
