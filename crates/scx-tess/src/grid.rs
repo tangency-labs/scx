@@ -118,6 +118,10 @@ const ASPECTS: i32 = 12;
 /// The most cells one face's grid may hold.
 const MAX_CELLS: usize = 1 << 20;
 
+/// How many rows of spans, spread evenly, a face that could be cut past [`MAX_CELLS`] has
+/// bounded first, to refuse it before the rest ([`Grid::cells_at_least`]).
+const SAMPLED_ROWS: usize = 64;
+
 /// How many times a pcurve's interval is halved while isolating its crossings of a crease:
 /// a piece narrower than a millionth of it that still cannot be proved monotone is refused.
 const ISOLATE_DEPTH: u32 = 20;
@@ -971,6 +975,18 @@ fn largest(parts: &[Part]) -> Bend {
     parts.iter().fold(Bend::ZERO, |m, p| m.max(p.2))
 }
 
+/// How many cells a span `w` wide (in the mesh frame) is cut into at the lattice side
+/// `side`: about [`CELL`] sides a cell, one at least, [`MAX_PARTS`] at most. No fewer at a
+/// smaller side.
+fn parts_of(w: f64, side: f64) -> usize {
+    let n = (w / (CELL * side)).ceil();
+    if n.is_finite() && n >= 1.0 {
+        (n as usize).min(MAX_PARTS)
+    } else {
+        1
+    }
+}
+
 /// A knot line of the net strictly inside the face's box where the surface is only C0 (its
 /// multiplicity at least the degree): the line `axis = at`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1505,19 +1521,59 @@ impl Grid {
         let (nu, nv) = (us.len() - 1, vs.len() - 1);
         let mut parts_u = vec![1usize; nu];
         let mut parts_v = vec![1usize; nv];
+        let mut boxes = Vec::new();
+        // A span's bounds: its boxes', brought near their largest ([`Grid::tight`]).
+        let bound = |grid: &Self, boxes: &mut Vec<Part>, a: Point2, b: Point2| {
+            boxes.clear();
+            grid.boxes(net, a, b, DEPTH, boxes)?;
+            Some(grid.tight(net, a, b, boxes))
+        };
+        let span_box = |i: usize, j: usize| {
+            let (u0, u1, v0, v1) = (us.get(i)?, us.get(i + 1)?, vs.get(j)?, vs.get(j + 1)?);
+            Some((Point2::new(*u0, *v0), Point2::new(*u1, *v1)))
+        };
+        // A face that could be cut past `MAX_CELLS` has some of its rows of spans bounded
+        // first: where the cells those rows alone ask for are past it at every aspect
+        // [`Grid::aspect_of`] tries, the face is refused before the rest are bounded (row
+        // PF2729: a 1500-turn coil bounded 121393 rows, 30 s, to be refused). The same
+        // answer, sooner; the rows' bounds are kept for the pass below, so a face that
+        // is not refused bounds no span twice.
+        let mut known: Vec<Option<Bend>> = vec![None; nu * nv];
+        if nu.saturating_mul(nv).saturating_mul(MAX_PARTS * MAX_PARTS) > MAX_CELLS {
+            let rows = SAMPLED_ROWS.min(nu);
+            for r in 0..rows {
+                let i = if rows < 2 {
+                    0
+                } else {
+                    r * (nu - 1) / (rows - 1)
+                };
+                for j in 0..nv {
+                    let (Some((a, b)), Some(slot)) = (span_box(i, j), known.get_mut(i * nv + j))
+                    else {
+                        continue;
+                    };
+                    if slot.is_none() {
+                        *slot = Some(bound(&grid, &mut boxes, a, b)?);
+                    }
+                }
+            }
+            if grid.cells_at_least(&us, &vs, &known) > MAX_CELLS {
+                return None;
+            }
+        }
         // Each span's bounds, `v` fastest.
         let mut spans = Vec::with_capacity(nu * nv);
         let mut asked = Vec::with_capacity(nu * nv);
-        let mut boxes = Vec::new();
-        for wu in us.windows(2) {
-            for wv in vs.windows(2) {
+        for (i, wu) in us.windows(2).enumerate() {
+            for (j, wv) in vs.windows(2).enumerate() {
                 let ([u0, u1], [v0, v1]) = (wu, wv) else {
                     continue;
                 };
                 let (a, b) = (Point2::new(*u0, *v0), Point2::new(*u1, *v1));
-                boxes.clear();
-                grid.boxes(net, a, b, DEPTH, &mut boxes)?;
-                let m = grid.tight(net, a, b, &mut boxes);
+                let m = match known.get(i * nv + j).copied().flatten() {
+                    Some(m) => m,
+                    None => bound(&grid, &mut boxes, a, b)?,
+                };
                 spans.push(m);
                 // The size field at the cell's middle: a cell it asks less of is cut finer.
                 let mut cap = f64::INFINITY;
@@ -1553,19 +1609,11 @@ impl Grid {
                     continue;
                 };
                 let side = grid.side(m).min(cap);
-                let parts = |w: f64| {
-                    let n = (w / (CELL * side)).ceil();
-                    if n.is_finite() && n >= 1.0 {
-                        (n as usize).min(MAX_PARTS)
-                    } else {
-                        1
-                    }
-                };
                 if let Some(p) = parts_u.get_mut(i) {
-                    *p = (*p).max(parts((u1 - u0) * mesh.0));
+                    *p = (*p).max(parts_of((u1 - u0) * mesh.0, side));
                 }
                 if let Some(p) = parts_v.get_mut(j) {
-                    *p = (*p).max(parts((v1 - v0) * mesh.1));
+                    *p = (*p).max(parts_of((v1 - v0) * mesh.1, side));
                 }
             }
         }
@@ -1631,6 +1679,51 @@ impl Grid {
         }
         grid.read = read;
         Some(grid)
+    }
+
+    /// No more than the cells [`Grid::on`] cuts the spans `us` by `vs` into, at whatever
+    /// aspect it takes, from the bounds `known` of some of the spans (`v` fastest; `None`
+    /// for one not read): a span read is cut as [`Grid::on`] cuts it, less its size field
+    /// (which only cuts finer), and one not read into one cell each way at least; the
+    /// fewest over the aspects [`Grid::aspect_of`] tries. The grid is left at aspect 1, as
+    /// it was given.
+    fn cells_at_least(&mut self, us: &[f64], vs: &[f64], known: &[Option<Bend>]) -> usize {
+        let (nu, nv) = (us.len().saturating_sub(1), vs.len().saturating_sub(1));
+        let mut aspects = vec![1.0];
+        let mut up = 1.0;
+        for _ in 0..ASPECTS {
+            up *= core::f64::consts::SQRT_2;
+            aspects.extend([up, 1.0 / up]);
+        }
+        let mut fewest = usize::MAX;
+        for k in aspects {
+            self.set_aspect(k);
+            let mesh = self.mesh;
+            let mut parts_u = vec![1usize; nu];
+            let mut parts_v = vec![1usize; nv];
+            for (i, wu) in us.windows(2).enumerate() {
+                for (j, wv) in vs.windows(2).enumerate() {
+                    let ([u0, u1], [v0, v1], Some(Some(m))) = (wu, wv, known.get(i * nv + j))
+                    else {
+                        continue;
+                    };
+                    let side = self.side(*m);
+                    if let Some(p) = parts_u.get_mut(i) {
+                        *p = (*p).max(parts_of((u1 - u0) * mesh.0, side));
+                    }
+                    if let Some(p) = parts_v.get_mut(j) {
+                        *p = (*p).max(parts_of((v1 - v0) * mesh.1, side));
+                    }
+                }
+            }
+            let cells = parts_u
+                .iter()
+                .sum::<usize>()
+                .saturating_mul(parts_v.iter().sum());
+            fewest = fewest.min(cells);
+        }
+        self.set_aspect(1.0);
+        fewest
     }
 
     /// `m`, a bound over the box `(u0, u1, v0, v1)`, met with the largest of its quarters'
@@ -3105,6 +3198,56 @@ mod tests {
         )
         .unwrap();
         Surface::Nurbs(Arc::new(net))
+    }
+
+    /// The cells read from some rows of spans before the rest are bounded (row PF2729) are
+    /// no more than the grid's own, from every row or every eighth, on the round of many
+    /// spans and on coils of many turns, at two chords.
+    #[test]
+    fn the_cells_read_from_some_rows_are_no_more_than_the_grids() {
+        let round = Surface::Nurbs(Arc::new(round_band(640)));
+        let one = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let mut faces = vec![(round, one, 58.6)];
+        for turns in [40, 120] {
+            let hi = Point2::new(turns as f64, 1.0);
+            faces.push((coil(turns, 1.5), (Point2::new(0.0, 0.0), hi), 200.0));
+        }
+        let mut n = 0;
+        for (surface, (lo, hi), size) in &faces {
+            for chord in [1e-3, 2e-4] {
+                let spec = crate::MeshTolerance::display(chord * size)
+                    .spec(*size, Resolution::default())
+                    .unwrap();
+                let Some(mut grid) = Grid::over_box(surface, (*lo, *hi), &spec) else {
+                    continue;
+                };
+                let cells = (grid.us.len() - 1) * (grid.vs.len() - 1);
+                let (net, _) = net_of(surface, *lo, *hi).unwrap();
+                let us = cuts(net, ParamAxis::U, lo.x, hi.x);
+                let vs = cuts(net, ParamAxis::V, lo.y, hi.y);
+                // The spans are bounded at aspect 1, as `Grid::on` bounds them.
+                grid.set_aspect(1.0);
+                for every in [1, 8] {
+                    let mut known = Vec::new();
+                    let mut boxes = Vec::new();
+                    for (i, wu) in us.windows(2).enumerate() {
+                        for wv in vs.windows(2) {
+                            let (a, b) = (Point2::new(wu[0], wv[0]), Point2::new(wu[1], wv[1]));
+                            known.push((i % every == 0).then(|| {
+                                boxes.clear();
+                                grid.boxes(net, a, b, DEPTH, &mut boxes).unwrap();
+                                grid.tight(net, a, b, &mut boxes)
+                            }));
+                        }
+                    }
+                    let least = grid.cells_at_least(&us, &vs, &known);
+                    assert!(least <= cells, "{chord} {every}: {least} over {cells}");
+                    assert!(least >= us.len() - 1, "{chord} {every}: {least}");
+                    n += 1;
+                }
+            }
+        }
+        assert!(n >= 8, "{n} grids");
     }
 
     /// A face of many turns is scaled for its length round, not for where eight even steps
