@@ -73084,6 +73084,33 @@ sampled: none. retries: none (route chosen up front; where `proved_apart` does n
   adds one pass over pinches x loops to split own pinches from joints (no joints without lobes); not measured.
 - retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
   is two faces sharing it, scx's B-rep form).
+## blend-overflow-2 port slice 1 as built (12-06)
+
+Row PF2594 case 1 (tier S, SolidCraft `the_default_sweeps_a_turn_the_mitre_cannot_build`): the boss on its plate with a
+5 x 5 x 3 notch cut 1.6 from the boss's corner, the base loop rounded r 2. The plan reads each run past its joins, and
+rail 0 of the `y = 10` round leaves the plate at `x = 13.4` (the notch), past the vertex at `x = 15`. That leave was
+refused as a concave chain under every turn.
+
+- **The leave out of the swept turn's reach is none of its blend.** The swept turn's horn torus (R = r, pole on the
+  side edge) lies within r of the side edge's line. `corner::swept::out_of_reach` proves a point (with its certified
+  bound) farther out than r + bound + the approximation tolerance, in outward-rounded intervals.
+  `insert::swept_short` drops a leave past its vertex's section that is proved out of reach at a corner routed to the
+  swept turn (`Plan::without_leaves`). The pin never reads such a leave: it finds overflows on the rails its corners
+  have trimmed. The mitre keeps the leave and refuses, as the pin does ("Unable to Process Rollover"). Swept, Auto and
+  MitreFirst build SolidCraft's closed form 12450 + 40 A + 2 pi M; the pin's Swept and Auto give 12486.745778299917.
+- **The pocket rim and issue 871 (ruled 12-10 by the coordinator, option 2).** Before this slice, scx's default
+  (Auto) kept the mitre at a pocket's corners only because of a leave read 10 past the vertex, to the plate's side,
+  beyond both turns' reach. That leave is now dropped too, so Auto sweeps there as the pin's `Turn::Auto` does (pin
+  probe: pocket r 4, 20637.361185887861; r 5, 20425.847214063826; issue 871 r 0.5 and 0.62, 3874.379319077074 and
+  3868.200395165884). The tests changed: `overflow::a_pocket_rim_round_runs_on_and_mitres_at_the_corners` and
+  `bands_cross::issue_871_rounds_wider_than_half_the_wall_are_mitred` now ask Mitre for their mitred closed forms,
+  and each gained Auto asserts at the pin's Auto volumes.
+  `every-pocket-rim-edges-r5-as-deep-as-pocket#3` joins t_fillets TRUTHS and DIFFERS with the ball's closed form
+  20425.847214063833, under `bug:mitred-round-turn`, as r 2 already does (unnamed turns stay Auto, PF505).
+- Mapping: `solidcore::blend::blend_corner::swept::classify_swept -> scx_blend::corner::swept::classify` (ported, note
+  only). The pin's order (overflows read on trimmed rails) maps to this up-front filter.
+- retries: none. slow-downs: see the slice report (a cheap test per Leaves overflow; classify only where it passes).
+  sampled: none. solidcore bugs: `mitred-round-turn` extended to r 5. pin-shape: none.
 ## bool-twisted-coinc-4 port slice 1 as built (12-06, area-bool-twisted-coinc-4): PF2242 slice 2 + PF2538, CI fixes
 Finishes bool-twisted-coinc-3 slice 1 (above): the four tests outside scx-boolean its first CI run failed.
 - scx-weld (3 tests, `Nurbs{EdgeSurface}`): stage 2 asked `net_crossing` at a point where the net is singular (a pie

@@ -23,7 +23,10 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, TurnChoice,
+    blend, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -571,7 +574,7 @@ fn pocketed() -> (Brep, Vec<EdgeId>) {
     (body, rims)
 }
 
-fn rims(size: &Size, section: Section) -> (Blended, f64) {
+fn rims(size: &Size, section: Section, turn: TurnChoice) -> (Blended, f64) {
     let (body, edges) = pocketed();
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -581,7 +584,11 @@ fn rims(size: &Size, section: Section) -> (Blended, f64) {
         size: size.clone(),
         section,
     }];
-    let got = blend(&body, &asks, &mut cx).unwrap();
+    let opts = BlendOptions {
+        turn,
+        ..BlendOptions::default()
+    };
+    let got = blend_with(&body, &asks, &opts, &mut cx).unwrap();
     sound(&got.done.body);
     let v = vol(&got.done.body);
     (got, v)
@@ -593,17 +600,28 @@ fn a_pocket_rim_chamfer_runs_on_and_mitres_at_the_corners() {
     // corners the chamfers run on past the edges' ends and meet in a mitre, max(s, t) + u < d
     // in the quadrant beyond both, d^3 / 3 more
     let d = 4.9;
-    let (got, v) = rims(&Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+    let (got, v) = rims(
+        &Size::Chamfer(Chamfer::Equal(mm(d))),
+        Section::Chord,
+        TurnChoice::default(),
+    );
     close(v, 21000.0 - (50.0 * d * d + 4.0 / 3.0 * d * d * d));
     assert!(got.made.len() >= 4);
 }
 
+/// The mitre asked: the rounds run on past the corners and meet on the bisector planes. The
+/// default (`Auto`) sweeps each corner instead (the convex rounds about the concave corner
+/// edge, row `PF505`), as the pin's `Turn::Auto` does: the pin builds 20637.361185887861 there
+/// and 20632.094254428743 mitred (row `PF2594`, measured on the pin; before it, scx's default
+/// kept the mitre only by a leave read 10 past the vertex, beyond both turns' reach).
 #[test]
 fn a_pocket_rim_round_runs_on_and_mitres_at_the_corners() {
     // the same with a round of 4: (1 - pi/4) r^2 across the edges, and at each corner
     // int 2w over the section, r^3 (5/3 - pi/2)
     let r = 4.0;
-    let (got, v) = rims(&Size::Radius(mm(r)), Section::Circle);
+    let (_, auto) = rims(&Size::Radius(mm(r)), Section::Circle, TurnChoice::Auto);
+    close(auto, 20_637.361_185_887_861);
+    let (got, v) = rims(&Size::Radius(mm(r)), Section::Circle, TurnChoice::Mitre);
     close(
         v,
         21000.0 - (100.0 * (1.0 - PI / 4.0) * r * r + 4.0 * r * r * r * (5.0 / 3.0 - PI / 2.0)),

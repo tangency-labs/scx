@@ -15,7 +15,9 @@
 )]
 
 use core::f64::consts::PI;
-use scx_blend::{BlendAsk, Chamfer, EdgeLaw, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, Size, TurnChoice, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -147,6 +149,16 @@ fn asks(b: &Brep, of: &[([f64; 3], Ask)]) -> Vec<BlendAsk> {
 fn run(b: &Brep, of: &[([f64; 3], Ask)]) -> Result<Brep, InsertError> {
     let doc = Document::default();
     blend(b, &asks(b, of), &mut PlainCx::new().cx(&doc)).map(|x| x.done.body)
+}
+
+/// [`run`] with the turn `turn` asked.
+fn run_turned(b: &Brep, of: &[([f64; 3], Ask)], turn: TurnChoice) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let opts = BlendOptions {
+        turn,
+        ..BlendOptions::default()
+    };
+    blend_with(b, &asks(b, of), &opts, &mut PlainCx::new().cx(&doc)).map(|x| x.done.body)
 }
 
 /// `of` builds a solid that removes what each of its asks does alone, to `within`.
@@ -588,7 +600,10 @@ fn chamfers_crossing_at_a_ring_corner_are_mitred_and_apart_build() {
 
 /// The pin's `overlapping_rounds_are_refused_and_rounds_that_fit_close` (#871): both ends of a
 /// stepped block with a window, all round: the wall between them is 1.26 thick. The pin
-/// refuses radius 1; here the crease trim mitres the rounds along the wall, as above.
+/// refuses radius 1; here the crease trim mitres the rounds along the wall, as above. The
+/// closed form is the mitre's, asked as such. The default (`Auto`) sweeps the window's turns
+/// as the pin's `Turn::Auto` does: at 0.5 and 0.62 the pin builds 3874.379319077074 and
+/// 3868.200395165884 (row `PF2594`, measured on the pin; its mitre gives the closed form).
 #[test]
 fn issue_871_rounds_wider_than_half_the_wall_are_mitred() {
     const A: f64 = 12.744_373_655_385_26;
@@ -624,8 +639,14 @@ fn issue_871_rounds_wider_than_half_the_wall_are_mitred() {
     };
     let whole = vol(&b);
     let wall = 14.0 - A;
+    for (r, pin) in [(0.5, 3_874.379_319_077_074), (0.62, 3_868.200_395_165_884)] {
+        let out = run_turned(&b, &of(r), TurnChoice::Auto).unwrap();
+        sound(&format!("auto {r}"), &out);
+        let v = vol(&out);
+        assert!((v - pin).abs() < 1e-8, "auto {r}: {v} vs the pin's {pin}");
+    }
     for r in [0.5, 0.62, 1.0] {
-        let out = run(&b, &of(r)).unwrap();
+        let out = run_turned(&b, &of(r), TurnChoice::Mitre).unwrap();
         sound(&format!("{r}"), &out);
         // a section the rounds are `g` in from: 107.6 of outline and window, their mitred
         // corners cancelling, less the strip of the wall in both
