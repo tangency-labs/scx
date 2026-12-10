@@ -1,0 +1,139 @@
+SCXB 14 1
+live true 2
+live 0 0 0
+live 1 0 0 5
+live nurbs
+1
+4 0 0 1 1
+2
+6 0 0 0 1 1 1
+points
+-10 -10 0 -10 -10 30 0 0 30 10 -10 0 10 -10 30 0 0 30
+1 0.7071067811865476 1 1 0.7071067811865476 1 0 1 1
+4
+0 forward pcurve line 0 0 1 0 0 1 false
+3 forward pcurve line 1 0 0 1 0 1 false
+8 forward pcurve line 1 1 -1 -0 0 1 false
+1 reversed pcurve line 0 0 0 1 0 1 false
+live nurbs
+1
+4 1 1 2 2
+2
+6 0 0 0 1 1 1
+points
+10 -10 0 10 -10 30 0 0 30 10 10 0 10 10 30 0 0 30
+1 0.7071067811865476 1 1 0.7071067811865476 1 0 1 1
+4
+2 forward pcurve line 0 0 1 0 1 2 false
+5 forward pcurve line 2 0 0 1 0 1 false
+9 forward pcurve line 2 1 -1 -0 0 1 false
+3 reversed pcurve line 1 0 0 1 0 1 false
+live nurbs
+1
+4 2 2 3 3
+2
+6 0 0 0 1 1 1
+points
+10 10 0 10 10 30 0 0 30 -10 10 0 -10 10 30 0 0 30
+1 0.7071067811865476 1 1 0.7071067811865476 1 0 1 1
+4
+4 forward pcurve line 0 0 1 0 2 3 false
+7 forward pcurve line 3 0 0 1 0 1 false
+10 forward pcurve line 3 1 -1 -0 0 1 false
+5 reversed pcurve line 2 0 0 1 0 1 false
+live nurbs
+1
+4 3 3 4 4
+2
+6 0 0 0 1 1 1
+points
+-10 10 0 -10 10 30 0 0 30 -10 -10 0 -10 -10 30 0 0 30
+1 0.7071067811865476 1 1 0.7071067811865476 1 0 1 1
+4
+6 forward pcurve line 0 0 1 0 3 4 false
+1 forward pcurve line 4 0 0 1 0 1 false
+11 forward pcurve line 4 1 -1 -0 0 1 false
+7 reversed pcurve line 3 0 0 1 0 1 false
+live plane 0 0 0 1 0 -0 -0 -0 -1 0 1 1
+4
+6 reversed pcurve nurbs
+1
+7 0 0 1 2 3 4 4
+points
+-10 10 10 10 10 -10 -10 -10 -10 10
+1 1 1 1 1 3 4 false
+4 reversed pcurve nurbs
+1
+7 0 0 1 2 3 4 4
+points
+-10 10 10 10 10 -10 -10 -10 -10 10
+1 1 1 1 1 2 3 false
+2 reversed pcurve nurbs
+1
+7 0 0 1 2 3 4 4
+points
+-10 10 10 10 10 -10 -10 -10 -10 10
+1 1 1 1 1 1 2 false
+0 reversed pcurve nurbs
+1
+7 0 0 1 2 3 4 4
+points
+-10 10 10 10 10 -10 -10 -10 -10 10
+1 1 1 1 1 0 1 false 12
+live curve nurbs
+1
+7 0 0 1 2 3 4 4
+points
+-10 -10 0 10 -10 0 10 10 0 -10 10 0 -10 -10 0
+1 1 1 1 1 0 1 1 2 false 2 0 forward 4 reversed
+live curve nurbs
+2
+6 0 0 0 1 1 1
+points
+-10 -10 0 -10 -10 30 0 0 30
+1 0.7071067811865476 1 0 1 1 0 false 2 0 reversed 3 forward
+live curve nurbs
+1
+7 0 0 1 2 3 4 4
+points
+-10 -10 0 10 -10 0 10 10 0 -10 10 0 -10 -10 0
+1 1 1 1 1 1 2 2 3 false 2 1 forward 4 reversed
+live curve nurbs
+2
+6 0 0 0 1 1 1
+points
+10 -10 0 10 -10 30 0 0 30
+1 0.7071067811865476 1 0 1 2 0 false 2 0 forward 1 reversed
+live curve nurbs
+1
+7 0 0 1 2 3 4 4
+points
+-10 -10 0 10 -10 0 10 10 0 -10 10 0 -10 -10 0
+1 1 1 1 1 2 3 3 4 false 2 2 forward 4 reversed
+live curve nurbs
+2
+6 0 0 0 1 1 1
+points
+10 10 0 10 10 30 0 0 30
+1 0.7071067811865476 1 0 1 3 0 false 2 1 forward 2 reversed
+live curve nurbs
+1
+7 0 0 1 2 3 4 4
+points
+-10 -10 0 10 -10 0 10 10 0 -10 10 0 -10 -10 0
+1 1 1 1 1 3 4 4 1 false 2 3 forward 4 reversed
+live curve nurbs
+2
+6 0 0 0 1 1 1
+points
+-10 10 0 -10 10 30 0 0 30
+1 0.7071067811865476 1 0 1 4 0 false 2 2 forward 3 reversed
+live collapsed 0 0 false 1 0 forward
+live collapsed 0 0 false 1 1 forward
+live collapsed 0 0 false 1 2 forward
+live collapsed 0 0 false 1 3 forward 5
+live 0 0 30 false
+live -10 -10 0 false
+live 10 -10 0 false
+live 10 10 0 false
+live -10 10 0 false

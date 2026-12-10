@@ -671,6 +671,211 @@ fn a_refined_fit_of_one_edge_is_bounded_by_its_points() {
     assert!(free(&a, &b, Aim::Width(W)).is_err());
 }
 
+/// One edge fitted at two degrees (PF2623: a Forms cap's degree-6 trim edge beside the
+/// neighbour's cubic, one Bezier span each): the cubic raised to degree 6 bounds the gap from
+/// the Bezier points with no search (no budget), either way round. A cubic of two spans
+/// against the one-span sextic does not pair span for span, so it searches.
+#[test]
+fn a_fit_of_one_edge_at_a_higher_degree_is_bounded_by_its_points() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let f = tilted();
+    let xy = [(0.0, 0.0), (0.4, 1.0), (0.8, -1.0), (1.6, 0.0)];
+    let bezier = |lift: f64| {
+        let pts = xy
+            .iter()
+            .map(|&(x, y)| {
+                let p = at(&f, x, y, lift);
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(k, pts, None).unwrap()
+    };
+    let free = |a: &Curve, b: &Curve| {
+        curve_curve_gap(
+            a,
+            &over(0.0, 1.0),
+            b,
+            &over(0.0, 1.0),
+            Aim::Width(W),
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+    };
+    let lift = 4e-10;
+    let low = Curve::Nurbs(Arc::new(bezier(0.0)));
+    let high = bezier(lift).elevate(3).unwrap();
+    assert_eq!((high.degree(), high.points().len()), (6, 7));
+    let mut pts = high.points().to_vec();
+    pts.reverse();
+    let k = KnotVector::new(6, high.knots().iter().rev().map(|u| 1.0 - u).collect()).unwrap();
+    let back = NurbsCurve::new(k, pts, None).unwrap();
+    for b in [high, back] {
+        let b = Curve::Nurbs(Arc::new(b));
+        holds(free(&low, &b).unwrap(), lift);
+        holds(free(&b, &low).unwrap(), lift);
+    }
+    // two spans against one: no pairing, so a search (no budget here)
+    let split = Curve::Nurbs(Arc::new(bezier(0.0).insert_knot(0.5, 1).unwrap()));
+    let high = Curve::Nurbs(Arc::new(bezier(lift).elevate(3).unwrap()));
+    assert!(free(&split, &high).is_err());
+}
+
+/// Two fits of one edge whose knots agree only to rounding (PF2623: a Forms sheet's edge
+/// run backwards beside its neighbour's, the reflected knots `1 - u` one step off the stored
+/// ones): span for span, the Bezier segments bound the gap with no search (no budget), at
+/// least the true gap (the lift: the copy lies in a parallel plane) and within the width.
+#[test]
+fn fits_of_one_edge_with_knots_off_by_rounding_are_bounded_span_for_span() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let f = tilted();
+    let knots = vec![
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.145_833_333_333_333_34,
+        0.25,
+        0.375,
+        0.5,
+        0.625,
+        0.75,
+        0.854_166_666_666_666_6,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+    ];
+    let xy = [
+        (0.0, 0.0),
+        (0.2, 0.6),
+        (0.5, 1.0),
+        (0.8, 0.4),
+        (1.1, -0.6),
+        (1.4, -1.0),
+        (1.7, 0.2),
+        (2.0, 0.9),
+        (2.3, 0.5),
+        (2.6, 0.1),
+        (2.9, 0.0),
+    ];
+    let a = NurbsCurve::new(
+        KnotVector::new(3, knots.clone()).unwrap(),
+        xy.iter()
+            .map(|&(x, y)| {
+                let p = at(&f, x, y, 0.0);
+                [p.x, p.y, p.z]
+            })
+            .collect(),
+        None,
+    )
+    .unwrap();
+    // the same curve run backwards, lifted: reversed points on the knots reflected in
+    // floating point, which is not exact
+    let lift = 4e-10;
+    let reflected: Vec<f64> = knots.iter().rev().map(|u| 1.0 - u).collect();
+    assert!(
+        reflected
+            .iter()
+            .rev()
+            .zip(&knots)
+            .any(|(r, k)| 1.0 - r != *k)
+    );
+    let mut back: Vec<[f64; 3]> = xy
+        .iter()
+        .map(|&(x, y)| {
+            let p = at(&f, x, y, lift);
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    back.reverse();
+    let b = NurbsCurve::new(KnotVector::new(3, reflected).unwrap(), back, None).unwrap();
+    let (a, b) = (Curve::Nurbs(Arc::new(a)), Curve::Nurbs(Arc::new(b)));
+    let free = |x: &Curve, y: &Curve| {
+        curve_curve_gap(
+            x,
+            &over(0.0, 1.0),
+            y,
+            &over(0.0, 1.0),
+            Aim::Width(W),
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+    };
+    // the reflected knots move each span by an ulp; the curves differ from the lift by
+    // about the points' size times that, far under the width
+    let r = free(&a, &b).unwrap();
+    assert!(
+        r.lower() == 0.0 && r.upper() >= lift && r.upper() <= W,
+        "{r:?}"
+    );
+    let r = free(&b, &a).unwrap();
+    assert!(
+        r.lower() == 0.0 && r.upper() >= lift && r.upper() <= W,
+        "{r:?}"
+    );
+}
+
+/// An edge cut at a vertex's foot a rounding step short of its knot, beside the neighbour's
+/// halves of the same edge (PF2623): each piece's Bezier segments (the cut made a span end)
+/// pair with the half's, and the sliver span the cut leaves beside the knot is bounded by
+/// its points' distance from the half's end, with no search (no budget), either way round.
+#[test]
+fn an_edge_cut_short_of_its_knot_is_bounded_against_its_halves() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let f = tilted();
+    let xy = [(0.0, 0.0), (0.4, 1.0), (0.8, -1.0), (1.2, 1.0), (1.6, 0.0)];
+    let pts = |lift: f64| -> Vec<[f64; 3]> {
+        xy.iter()
+            .map(|&(x, y)| {
+                let p = at(&f, x, y, lift);
+                [p.x, p.y, p.z]
+            })
+            .collect()
+    };
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let whole =
+        NurbsCurve::new(KnotVector::new(3, knots.clone()).unwrap(), pts(0.0), None).unwrap();
+    let lift = 4e-10;
+    let lifted = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts(lift), None).unwrap();
+    let split = lifted.insert_knot(0.5, 2).unwrap();
+    let half = |run: core::ops::Range<usize>, k: [f64; 2]| {
+        let kv = KnotVector::new(3, vec![k[0], k[0], k[0], k[0], k[1], k[1], k[1], k[1]]).unwrap();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(kv, split.points()[run].to_vec(), None).unwrap(),
+        ))
+    };
+    let (first, second) = (half(0..4, [0.0, 0.5]), half(3..7, [0.5, 1.0]));
+    let whole = Curve::Nurbs(Arc::new(whole));
+    let cut = 0.499_999_999_999_999;
+    let one = |a: &Curve, ao: (f64, f64), b: &Curve, bo: (f64, f64)| {
+        curve_curve_gap(
+            a,
+            &over(ao.0, ao.1),
+            b,
+            &over(bo.0, bo.1),
+            Aim::Width(W),
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+    };
+    for (range, piece, other) in [
+        ((0.0, cut), &first, (0.0, 0.5)),
+        ((cut, 1.0), &second, (0.5, 1.0)),
+    ] {
+        let r = one(&whole, range, piece, other).unwrap();
+        assert!(
+            r.lower() == 0.0 && r.upper() >= lift && r.upper() <= W,
+            "{r:?}"
+        );
+        let r = one(piece, other, &whole, range).unwrap();
+        assert!(
+            r.lower() == 0.0 && r.upper() >= lift && r.upper() <= W,
+            "{r:?}"
+        );
+    }
+}
+
 /// The control-point bound against sampled distance (PF1773): a curve and a copy whose
 /// points are moved by different amounts below the width, the same way round and backwards.
 /// The bound, answered with no search, is at least every sampled distance between
@@ -2451,6 +2656,51 @@ mod self_chart {
         assert!(chart::self_gap(&s, &p, &other, (0.0, 2.0), 1e-5).is_none());
         let wider = cylinder(f, 2.0 + 1e-12);
         assert!(chart::self_gap(&wider, &p, &c, (0.0, 2.0), 1e-5).is_none());
+    }
+}
+
+/// SD242: the one-read jet the NURBS gap fields take ([`nurbs::jet2_centred`]) is the
+/// second-order jet with its `C''` centred ([`nurbs::second_about_middle`]), to the bit: on a
+/// polynomial and a rational curve, over pieces inside a span, across a knot and at a point.
+#[test]
+fn the_one_read_centred_jet_is_the_two_read_one_bit_for_bit() {
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.55, 1.0, 1.0, 1.0, 1.0];
+    let pts = vec![
+        [100.0, 0.0, 0.0],
+        [101.0, 2.0, 0.5],
+        [103.0, 2.5, -0.25],
+        [104.0, 1.0, 1.0],
+        [106.0, -1.0, 0.0],
+        [107.0, 0.5, 0.75],
+    ];
+    let weights = vec![1.0, 0.8, 1.3, 0.9, 1.1, 1.0];
+    let poly = NurbsCurve::new(
+        KnotVector::new(3, knots.clone()).unwrap(),
+        pts.clone(),
+        None,
+    );
+    let rat = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, Some(weights));
+    let bits = |v: Vec3<Ivl>| [v.x, v.y, v.z].map(|x| (x.lo.to_bits(), x.hi.to_bits()));
+    for c in [poly, rat] {
+        let c = Curve::Nurbs(Arc::new(c.unwrap()));
+        for (lo, hi) in [
+            (0.01, 0.02),
+            (0.3, 0.3001),
+            (0.41, 0.54),
+            (0.5, 0.6),
+            (0.25, 0.25),
+            (0.9, 1.0),
+        ] {
+            let i = Ivl::new(lo, hi);
+            let mut two = c.jet_over::<Ivl, 2>(i, Approach::Above);
+            two.d[1] = nurbs::second_about_middle(&c, i, two.d[1]);
+            let one = nurbs::jet2_centred(&c, i);
+            let p = |q: scx_num::vector3d::Point3<Ivl>| bits(Vec3::new(q.x, q.y, q.z));
+            assert_eq!(p(one.point), p(two.point), "point over [{lo}, {hi}]");
+            assert_eq!(bits(one.d[0]), bits(two.d[0]), "C' over [{lo}, {hi}]");
+            assert_eq!(bits(one.d[1]), bits(two.d[1]), "C'' over [{lo}, {hi}]");
+        }
     }
 }
 

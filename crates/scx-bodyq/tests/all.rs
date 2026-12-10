@@ -28,6 +28,7 @@ mod face_uv;
 mod flush_contact;
 mod interiors;
 mod iso_line;
+mod join;
 mod joint;
 mod measure;
 mod normal_angle;

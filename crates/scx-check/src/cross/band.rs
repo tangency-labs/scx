@@ -200,7 +200,12 @@
 //! the band a procedural pair is refused before anything is asked, and a pair whole along
 //! such a joint is asked across the joint up to the pole (row `PF2503`: rig 1207's F7 and
 //! F10, whose whole ask the intersector refuses at the joint's pole end; the dropped runs
-//! end at corner balls, which read the net by its factor and decide them). Not at every
+//! end at corner balls, which read the net by its factor and decide them). So too where
+//! both faces collapse to the edge's end vertex, crease or joint (row `PF2624`: two walls of
+//! a loft to a tangent tip, whose crease closes to tangency at the apex, so the pieces there
+//! fail as at a smooth joint's pole, and the pair asked whole ran the intersector into the
+//! tip): the corner ball there reads both faces by their factors (`corner` module doc, "Two
+//! faces collapsed to the vertex"). Not at every
 //! smooth joint: a round's ball against its neighbour (`touching_flat` at radius 11) is
 //! decided whole, and its dropped runs' asks are refused. Elsewhere the
 //! pair is asked whole as before (sphere against torus at the same balls: the whole ask
@@ -1169,17 +1174,19 @@ fn band_of(
         |sides: &[Side<'_>; 2], budget: &mut Budget| -> Option<[Strip; 2]> {
             let mut first = None;
             // A smooth joint ending where a face's net side collapses to the vertex, read there by
-            // its pole factor (row `PF2503`), read only where a failing band comes up.
+            // its pole factor (row `PF2503`), or any joint ending where both faces' do (row
+            // `PF2624`), read only where a failing band comes up.
             let pole_end = OnceCell::new();
             let at_pole = || {
                 *pole_end.get_or_init(|| {
-                    smooth
-                        && [edge.start().id(), edge.end().id()].into_iter().any(|v| {
-                            faces
-                                .iter()
-                                .zip(surfaces)
-                                .any(|(f, s)| super::corner::pole_side_at(*f, s, v))
-                        })
+                    [edge.start().id(), edge.end().id()].into_iter().any(|v| {
+                        let mut at = faces
+                            .iter()
+                            .zip(surfaces)
+                            .map(|(f, s)| super::corner::pole_side_at(*f, s, v));
+                        let (x, y) = (at.next() == Some(true), at.next() == Some(true));
+                        (smooth && (x || y)) || (x && y)
+                    })
                 })
             };
             // The first band proved only by dropping end pieces whose pairs fail (module doc,
@@ -2927,7 +2934,10 @@ mod tests {
     /// Side bands along an arc of a cylinder's rim that stops short of both ends of the faces'
     /// boxes (row PF2420, rig r36 #9's smooth joints): the band is cut to the edge's stretch,
     /// and the stretch ends at the arc's end images, not at the pieces' enclosures, which
-    /// overshoot an end by about a piece's length in the arc parameter's interval rounding.
+    /// overshoot an end. The cylinder's frame is turned off the coordinate axes (PF2606), so
+    /// the circle's box over a piece, its `cos` and `sin` terms taken apart in each
+    /// coordinate, holds points off the arc and its chart image runs past the end by more
+    /// than a piece's length (the chart's own turn over a box is narrowed to its corners).
     /// The end pieces then carry no slack past the end, so the bands are proved with nothing
     /// dropped; cut at the enclosures, the end pieces' slack kept them past the allowance at
     /// every count.
@@ -2941,7 +2951,7 @@ mod tests {
         let frame = Frame::new(
             scx_num::vector3d::Point3::new(0.0, 0.0, 0.0),
             Vec3::Y,
-            Vec3::Z,
+            Vec3::new(1.0, 0.0, 1.0),
         )
         .unwrap_or_else(|| unreachable!());
         let cylinder = scx_surface::Cylinder::new(frame, Length::from_mm(14.0), Sense::Forward)
