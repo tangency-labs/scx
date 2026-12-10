@@ -102,6 +102,11 @@ pub enum TessRefusal {
         /// The id.
         face: FaceIndex,
     },
+    /// An edge id that is not a live edge of the body.
+    NoEdge {
+        /// The id.
+        edge: EdgeIndex,
+    },
     /// Display guides a guided mesh (scx-tess's `mesh_with_guides`) cannot take as asked.
     Guide {
         /// The guide's place in the list given, none for the request as a whole.
@@ -303,6 +308,7 @@ impl TessError {
             Self::Refused(TessRefusal::TooFine { .. }) => "too_fine",
             Self::Refused(TessRefusal::FaceTooFine { .. }) => "face_too_fine",
             Self::Refused(TessRefusal::NoFace { .. }) => "no_face",
+            Self::Refused(TessRefusal::NoEdge { .. }) => "no_edge",
             Self::Refused(TessRefusal::Guide { .. }) => "guide",
             Self::Unsupported(TessUnsupported::EdgeKind { .. }) => "edge_kind",
             Self::Unsupported(TessUnsupported::FaceKind { .. }) => "face_kind",
@@ -389,6 +395,9 @@ impl fmt::Display for TessError {
             }
             Self::Refused(TessRefusal::NoFace { face }) => {
                 write!(f, "f{} is not a live face", face.raw())
+            }
+            Self::Refused(TessRefusal::NoEdge { edge }) => {
+                write!(f, "e{} is not a live edge", edge.raw())
             }
             Self::Refused(TessRefusal::Guide { guide, fault }) => {
                 if let Some(g) = guide {

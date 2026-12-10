@@ -45,7 +45,7 @@
 //! `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
 //! since its enclosure of the turn is too loose to be a free floor (research 72 §14.15).
 
-use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{asin, atan2, cosh, sin, sinh_cosh};
@@ -155,6 +155,52 @@ pub fn sample_edge(
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
     sample_edge_for(edge, spec, |_| true, None, budget, stop)
+}
+
+/// [`sample_edge`] for many edges of one body under one spec: each NURBS face's grid
+/// ([`crate::grid`]) is built when an edge of it first asks and read by its other edges, where
+/// [`sample_edge`] builds it again for every edge. The samples are [`sample_edge`]'s.
+#[derive(Debug)]
+pub struct EdgeSampler<'b> {
+    body: &'b Brep,
+    spec: TessSpec,
+    grids: Grids,
+}
+
+impl<'b> EdgeSampler<'b> {
+    /// A sampler of `body`'s edges under `spec`.
+    ///
+    /// # Errors
+    ///
+    /// [`TessRefusal::Resolution`] for a body of another resolution than the spec's.
+    pub fn new(body: &'b Brep, spec: &TessSpec) -> Result<Self, TessError> {
+        spec.check(body.resolution())?;
+        Ok(Self {
+            body,
+            spec: spec.clone(),
+            grids: Grids::new(body),
+        })
+    }
+
+    /// [`sample_edge`] of the body's edge `edge`, charged as there.
+    ///
+    /// # Errors
+    ///
+    /// [`TessRefusal::NoEdge`] for an id that is not a live edge; otherwise as
+    /// [`sample_edge`].
+    pub fn sample(
+        &self,
+        edge: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<EdgeSamples, TessError> {
+        let e = self.body.edge(edge).ok_or_else(|| {
+            TessError::Refused(TessRefusal::NoEdge {
+                edge: edge_index(edge),
+            })
+        })?;
+        sample_edge_for(e, &self.spec, |_| true, Some(&self.grids), budget, stop)
+    }
 }
 
 /// [`sample_edge`] for the faces `meshed` keeps: a face it leaves out sets no need.
