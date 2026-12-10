@@ -6670,6 +6670,154 @@ fn an_edge_shorter_than_the_stated_tolerance_proves_the_source_to_a_quarter_of_i
     }
 }
 
+/// PF2707: a slab 3 um thick in a file stating 0.01 mm, 20 um wide, its side at `x = 0` an
+/// arc of radius 10 um turning through 100 degrees, written as an exact rational cubic swept up
+/// twice the slab's height (as a SolidCraft census body's wall). The arc stands 3.6 um off its
+/// chord, so a surface within the stated 0.01 mm of the wall can stand its 3 um edges further
+/// off their face than they are long, and they are then taken for no edges (PF2030): such a
+/// body was refused (`sign_undecided`, its sides gone). A recognition is held to the reach the
+/// gaps are, a quarter of the shortest edge where that is under twice the stated (PF2387), so
+/// every surface recognised here is within 0.75 um of the file's, and the slab has its
+/// volume, the rectangle and the arc's segment times 3 um, to that.
+#[test]
+fn a_wall_off_a_plane_by_more_than_its_edges_are_long_is_not_taken_for_one() {
+    use scx_step::ProvedTo;
+    let (h, r, wide): (f64, f64, f64) = (0.003, 0.01, 0.02);
+    let half = 50.0_f64.to_radians();
+    let c = 2.0 * r * fmath::sin(half);
+    let mut w = W::default();
+    let p = [
+        [0.0, 0.0, 0.0],
+        [wide, 0.0, 0.0],
+        [wide, c, 0.0],
+        [0.0, c, 0.0],
+    ];
+    let q = p.map(|c| [c[0], c[1], h]);
+    let v = p.map(|c| (w.vertex(c), c));
+    let t = q.map(|c| (w.vertex(c), c));
+    // The arc at height z, from the y = 0 corner to the y = c one, as a rational cubic (the
+    // census body's degree): the quadratic through its ends and where their tangents meet,
+    // weighted `cos(half)` there, raised a degree.
+    let mid = [-0.5 * c * fmath::tan(half), 0.5 * c];
+    let wm = fmath::cos(half);
+    let wi = (1.0 + 2.0 * wm) / 3.0;
+    let inner = |end: [f64; 2]| [0, 1].map(|k| (end[k] + 2.0 * wm * mid[k]) / (3.0 * wi));
+    let row =
+        |z: f64| [[0.0, 0.0], inner([0.0, 0.0]), inner([0.0, c]), [0.0, c]].map(|[x, y]| [x, y, z]);
+    let cw = real(wi);
+    let arc = |w: &mut W, z: f64, from: u64, to: u64| {
+        let pts = row(z).map(|c| w.pt(c));
+        let k = w.add(format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(3,({}),.UNSPECIFIED.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((4,4),(0.,1.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{cw},{cw},1.))\
+             REPRESENTATION_ITEM(''))",
+            list(&pts)
+        ));
+        w.add(format!("EDGE_CURVE('',#{from},#{to},#{k},.T.)"))
+    };
+    let low = arc(&mut w, 0.0, v[0].0, v[3].0);
+    let high = arc(&mut w, h, t[0].0, t[3].0);
+    let side = |w: &mut W, a: usize, b: usize, top: bool| {
+        let (vs, ps) = if top { (t, q) } else { (v, p) };
+        w.line_edge((vs[a].0, ps[a]), (vs[b].0, ps[b]), true)
+    };
+    let (b01, b12, b23) = (
+        side(&mut w, 0, 1, false),
+        side(&mut w, 1, 2, false),
+        side(&mut w, 2, 3, false),
+    );
+    let (t01, t12, t23) = (
+        side(&mut w, 0, 1, true),
+        side(&mut w, 1, 2, true),
+        side(&mut w, 2, 3, true),
+    );
+    let up: Vec<u64> = (0..4).map(|k| w.line_edge(v[k], t[k], true)).collect();
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64, same: bool| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        w.face(&[bound], surface, same)
+    };
+    let mut faces = Vec::new();
+    let s = w.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    faces.push(face(
+        &mut w,
+        &[(low, true), (b23, false), (b12, false), (b01, false)],
+        s,
+        true,
+    ));
+    let s = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    faces.push(face(
+        &mut w,
+        &[(t01, true), (t12, true), (t23, true), (high, false)],
+        s,
+        true,
+    ));
+    let s = w.plane([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    faces.push(face(
+        &mut w,
+        &[(b01, true), (up[1], true), (t01, false), (up[0], false)],
+        s,
+        true,
+    ));
+    let s = w.plane([wide, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    faces.push(face(
+        &mut w,
+        &[(b12, true), (up[2], true), (t12, false), (up[1], false)],
+        s,
+        true,
+    ));
+    let s = w.plane([0.0, c, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    faces.push(face(
+        &mut w,
+        &[(b23, true), (up[3], true), (t23, false), (up[2], false)],
+        s,
+        true,
+    ));
+    let rows: Vec<String> = row(0.0)
+        .into_iter()
+        .zip(row(2.0 * h))
+        .map(|(lo, hi)| {
+            let (lo, hi) = (w.pt(lo), w.pt(hi));
+            format!("(#{lo},#{hi})")
+        })
+        .collect();
+    let s = w.add(format!(
+        "(BOUNDED_SURFACE()B_SPLINE_SURFACE(3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.)\
+         B_SPLINE_SURFACE_WITH_KNOTS((4,4),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(((1.,1.),({cw},{cw}),({cw},{cw}),(1.,1.)))\
+         REPRESENTATION_ITEM('')SURFACE())",
+        rows.join(",")
+    ));
+    // Its natural normal is +x; the slab lies on that side.
+    faces.push(face(
+        &mut w,
+        &[(up[0], true), (high, true), (up[3], false), (low, false)],
+        s,
+        false,
+    ));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('slab',#{shell})"));
+    let ex = w.file_in(&[solid], 0.01, false);
+    let want = (wide * c + 0.5 * r * r * (2.0 * half - fmath::sin(2.0 * half))) * h;
+    for proved in [ProvedTo::Document, ProvedTo::Source] {
+        let s = try_built_with(&ex, &ReadOptions::default().proving_to(proved))
+            .unwrap_or_else(|e| panic!("{proved:?}: {e} ({})", e.name()));
+        assert_eq!(s.findings.class, scx_check::Class::Solid, "{proved:?}");
+        assert_eq!(counts(&s)[..3], [2, 2, 6], "{proved:?}");
+        for n in &s.notes {
+            if let Note::Recognized { deviation, .. } = *n {
+                assert!(deviation <= 0.25 * h, "{proved:?} {n:?}");
+            }
+        }
+        let v = vol(&s);
+        assert!(
+            (v - want).abs() <= 1e-3 * want,
+            "{proved:?} {v} against {want}"
+        );
+    }
+}
+
 /// The pin's `a_long_wound_rational_edge_with_coarse_accuracy_is_split_for_its_pcurve_fit`: a
 /// strip between two rational helices of 24 turns (pitch 1.25 mm, 96 quarters), 0.5 mm apart,
 /// under a coarse 0.1 mm uncertainty. The pin splits each helix so its Hermite pcurve fit holds

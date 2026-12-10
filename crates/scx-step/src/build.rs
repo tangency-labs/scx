@@ -32,7 +32,7 @@ use scx_surface::Surface;
 
 use crate::assemble::{
     Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, along,
-    reversed, sew_on,
+    feature_reach, reversed, sew_on,
 };
 use crate::geom::{self, NotMade};
 use crate::import::{
@@ -672,12 +672,16 @@ fn run(
         next_side: past_last_entity(ex),
     };
     b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop);
-    // A surface may be stated as a quadric within the body's allowance (SP2b).
-    let accuracy =
-        Accuracy::new(Length::from_mm(b.asm.allowance())).ok_or(BuildError::Pending {
-            entity: body.entity,
-            waits: Waits::OtherSurface,
-        })?;
+    // A surface may be stated as a quadric within the body's allowance (SP2b), lowered as the
+    // gaps' reach is where an edge is shorter than twice it (PF2387's feature reach): a quadric
+    // further off its spline than that would stand an edge off its face by more than the edge
+    // is long, and the edge would be taken for no edge (PF2030).
+    let zone = cx.doc.resolution().zone().mm();
+    let within = feature_reach(b.asm.allowance(), b.shortest_edge(body), zone);
+    let accuracy = Accuracy::new(Length::from_mm(within)).ok_or(BuildError::Pending {
+        entity: body.entity,
+        waits: Waits::OtherSurface,
+    })?;
     for (k, shell) in body.shells.iter().enumerate() {
         let kept: Vec<_> = shell
             .faces
@@ -960,6 +964,18 @@ impl Reading<'_> {
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }
+    }
+
+    /// The shortest distance between the two vertices of an `EDGE_CURVE` of `body` that are
+    /// not made one ([`Self::joins`]), as written: the pin's `shortest_edge`, read before any
+    /// face is made. Infinite with none.
+    fn shortest_edge(&self, body: &ImportedBody) -> f64 {
+        body_edges(self.ex, body)
+            .into_iter()
+            .filter(|(_, [a, z], _)| self.joins.find(*a) != self.joins.find(*z))
+            .filter_map(|(_, [a, z], _)| Some((self.vertex_at(a)? - self.vertex_at(z)?).length()))
+            .filter(|&d| d > 0.0)
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// Where `VERTEX_POINT` `v` is written; `None` where it cannot be read here.
