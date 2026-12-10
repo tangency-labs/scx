@@ -141,3 +141,37 @@ fn copies_of_a_cylinder_a_sphere_and_a_torus_are_one_surface_either_way_round() 
         Kind::Coincident(_)
     ));
 }
+
+/// PF2749: a cylinder snapped onto another's axis is one surface with it only where the
+/// meridians stay one within the tolerance less the snap's move. A bore of radius `1.5 + e`
+/// `d` off the axis of a radius 1.5 hole stands `d + e` from it on the far side: one surface
+/// at `d = e = 4e-6` under a 1e-5 tolerance, but not at `6e-6` (1.2e-5 apart there), where
+/// the two walls touch along one line (internally tangent: `d` is the radii's difference).
+#[test]
+fn a_cylinder_snapped_onto_an_axis_is_one_surface_only_within_the_tolerance_less_the_snap() {
+    let t = Accuracy::new(mm(1e-5)).unwrap();
+    let res = Resolution::new(mm(1e-9)).unwrap();
+    let hole =
+        Surface::Cylinder(Cylinder::new(up([0.0, 0.0, 0.0]), mm(1.5), Sense::Forward).unwrap());
+    let he = ext([0.0, core::f64::consts::TAU * 1.5], [0.0, 1.0]);
+    let bore = |d: f64| {
+        let r = 1.5 + d;
+        let s = Surface::Cylinder(Cylinder::new(up([d, 0.0, 0.0]), mm(r), Sense::Forward).unwrap());
+        (s, ext([0.0, core::f64::consts::TAU * r], [0.0, 1.0]))
+    };
+    let ask = |d: f64| {
+        let (b, be) = bore(d);
+        let ab = kind(&intersect(&hole, &he, &b, &be, [t, t], res));
+        let ba = kind(&intersect(&b, &be, &hole, &he, [t, t], res));
+        assert_eq!(ab, ba, "{d}: the answer depends on the order");
+        ab
+    };
+    assert!(matches!(ask(4e-6), Kind::Coincident(_)));
+    for d in [6e-6, 8e-6] {
+        let got = ask(d);
+        assert!(
+            !matches!(got, Kind::Coincident(_) | Kind::Mixed),
+            "{d}: {got:?}"
+        );
+    }
+}

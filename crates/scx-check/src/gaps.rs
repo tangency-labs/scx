@@ -75,10 +75,120 @@ pub(crate) struct Found {
     pub(crate) touches: Vec<VanishingTouch>,
 }
 
-/// The reach of a recorded accuracy: finish's rule.
+/// What a record states, in mm: its accuracy as given, and the zone where there is none
+/// (row `PF2744`). The one reading of an entity's record in the check: an edge, a vertex or
+/// a use with no record lies within the body's resolution (`scx_brep::Edge::accuracy`), not
+/// on its geometry exactly, so `None` is never read as 0. A proof that bounds a distance by
+/// records reads them so ([`trim_bound`]); an allowance floors them at the zone too
+/// ([`reach`]).
+pub(crate) fn stated(recorded: Option<&Recorded>, zone: f64) -> f64 {
+    recorded.map_or(zone, |r| r.acc.length().mm())
+}
+
+/// The reach of a recorded accuracy: finish's rule, [`stated`] and at least the zone.
 pub(crate) fn reach(recorded: Option<&Recorded>, res: Resolution) -> f64 {
-    let zone = res.zone().mm();
-    recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
+    reach_mm(recorded, res.zone().mm())
+}
+
+/// [`reach`] with the zone in mm, for readers handed the zone alone.
+pub(crate) fn reach_mm(recorded: Option<&Recorded>, zone: f64) -> f64 {
+    stated(recorded, zone).max(zone)
+}
+
+/// The allowance [`run`] proves use `u`'s lift within, in mm (module doc's table): the
+/// pcurve's image against its edge's curve at the same parameter within the use's reach
+/// `rb`; a collapsed edge's use against its point within `rb + re + rv`. The certified
+/// bound on a trim's distance from its edge wherever the body passes its gaps (a cross
+/// proof reads the gaps as holding, as it reads every record), whatever the records say:
+/// a record under it (one smaller than the zone, or an edge's where the use's bound is
+/// larger) is not proved (row `PF2744`).
+pub(crate) fn allowance(u: Use<'_>, zone: f64) -> f64 {
+    let rb = reach_mm(u.bound(), zone);
+    let e = u.edge();
+    match e.shape() {
+        EdgeShape::Curve { .. } => rb,
+        EdgeShape::Collapsed => {
+            rb + reach_mm(e.accuracy(), zone) + reach_mm(e.start().accuracy(), zone)
+        }
+    }
+}
+
+/// A certified bound, in mm, on how far use `u`'s trim (its pcurve's image) lies from its
+/// edge's curve at the same parameter (a collapsed edge's: from its point), raised to the
+/// largest of the `records` a reader takes the distance at (row `PF2744`). The certified
+/// part is the gaps' [`allowance`], or the lift measured ([`lift`]) where smaller: no
+/// record caps it, since none is proved under the allowance. The records only raise it:
+/// any value past a bound is one too, and a band laid at the records' width keeps the reach
+/// it had (rig 1207's corner rims, 26766's shell corner). The lift is measured only where
+/// the records' largest is under the allowance, decided up front by the records alone, not
+/// after a failure. `None` where the bound is not finite.
+// perf: one lift search per use whose records are under its allowance (any term missing,
+// a record under the zone, or an edge record under a larger use bound), at every banded
+// edge, edge ball and half-space rim (most made bodies). Figures in docs/research/88
+// "edge-acc-1 slice 1" and "edge-acc-2 slice 1".
+pub(crate) fn trim_bound<'r>(
+    u: Use<'_>,
+    records: impl IntoIterator<Item = Option<&'r Recorded>>,
+    zone: f64,
+) -> Option<f64> {
+    let given = records
+        .into_iter()
+        .fold(0.0f64, |g, r| g.max(r.map_or(0.0, |r| r.acc.length().mm())));
+    let allowed = allowance(u, zone);
+    let b = if given >= allowed {
+        given
+    } else {
+        given.max(lift(u, zone).map_or(allowed, |g| g.min(allowed)))
+    };
+    Some(b).filter(|b| b.is_finite())
+}
+
+/// How much work [`lift`] may spend on one use: a bound on the work, not a tolerance.
+const LIFT_WORK: u64 = 100_000;
+
+/// The share of the zone [`lift`] narrows its bracket to: a choice of method (the bound
+/// holds at any width), not a tolerance. A lift within a quarter of the zone leaves a band's
+/// least bound, `2 acc + acc'` (`band::least_of`), at three quarters of it, under the
+/// allowance. A thousandth of the zone cost up to four times the check of a NURBS pair for no
+/// verdict gained (docs/research/88 "edge-acc-1 slice 1").
+const LIFT_WIDTH: f64 = 0.25;
+
+/// A certified bound, in mm, on how far use `u`'s pcurve image lies from its edge's curve at
+/// the same parameter (the lift [`run`] proves within the use's reach), searched until its
+/// bracket is [`LIFT_WIDTH`] of the zone wide: where a proof needs the distance and the body
+/// states only that it is within the zone ([`trim_bound`]). A collapsed edge's use is
+/// measured against its point. `None` for a curve edge's use with no pcurve, or a search
+/// that does not end in its work.
+pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
+    let mut budget = Budget::new(LIFT_WORK);
+    let stop = Stop::new();
+    let surface = u.face().surface();
+    let r = match u.edge().shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                return None;
+            };
+            scx_surface::pcurve_edge_gap(
+                surface,
+                pc,
+                curve,
+                interval,
+                Aim::Width(LIFT_WIDTH * zone),
+                &mut budget,
+                &stop,
+            )
+        }
+        // A collapsed edge's use against its point, decided at the same width.
+        EdgeShape::Collapsed => lift_gap(
+            surface,
+            lift_of(u),
+            Target::Point(u.edge().start().point()),
+            LIFT_WIDTH * zone,
+            &mut budget,
+            &stop,
+        ),
+    };
+    Some(r.ok()?.upper()).filter(|b| b.is_finite())
 }
 
 /// Every gap of `body`, the edges sharing what is left of `budget`.
@@ -1007,5 +1117,235 @@ mod tests {
             assert_eq!(b.exceeds(1e-5), Some(false), "{b:?}");
             assert!(budget.used() < 100, "{}", budget.used());
         }
+    }
+}
+
+/// Row `PF2744` (ea-review-1's F1-F3): [`trim_bound`] as its callers read it is a bound on
+/// the trim's true distance from its edge wherever the body passes its gaps, whatever the
+/// records say. Each body passes [`run`] at [`Scope::Full`]; the true lift is read from
+/// below by points of the use's image (each a lower bound on its largest distance).
+#[cfg(test)]
+mod trim_tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+    use std::sync::Arc;
+
+    use scx_brep::{Document, Draft};
+    use scx_curve::Line2;
+    use scx_num::units::Accuracy;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_testkit::bodies::{Kind, generate};
+
+    use super::*;
+
+    fn rec(mm: f64) -> Arc<Recorded> {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        })
+    }
+
+    fn fin(d: Draft) -> Brep {
+        d.finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    fn zone() -> f64 {
+        Document::default().resolution().zone().mm()
+    }
+
+    /// The gaps pass, at every scope's strictest.
+    fn passes(body: &Brep) {
+        let g = run(
+            body,
+            Scope::Full,
+            &[],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            g.list.is_empty() && g.undecided.is_empty(),
+            "{:?} {:?}",
+            g.list,
+            g.undecided
+        );
+    }
+
+    /// The largest distance, at 65 parameters, of `u`'s image from its edge (a curve edge's
+    /// point at the same parameter, a collapsed edge's point): a lower bound on the lift.
+    fn sampled(u: Use<'_>) -> f64 {
+        let s = u.face().surface();
+        let UseGeom::Pcurve {
+            curve: pc,
+            interval,
+        } = u.geom()
+        else {
+            panic!("a pcurve use")
+        };
+        (0..=64)
+            .map(|i| {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 64.0;
+                let x = s.point(pc.point(t));
+                let on = match u.edge().shape() {
+                    EdgeShape::Curve { curve, .. } => curve.point(t),
+                    EdgeShape::Collapsed => u.edge().start().point(),
+                };
+                (x - on).length()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// A block's first face's first use bumped `off` across its line in uv at one knot, its
+    /// bound recorded `bound`; the use's edge and its ends recorded `edge` where given.
+    fn bumped_block(off: f64, bound: f64, edge: Option<f64>) -> (Brep, FaceId, EdgeId) {
+        let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+        let f = d.faces().next().unwrap().id();
+        let u = &mut d.face_mut(f).unwrap().loops[0].uses[0];
+        let UseGeom::Pcurve {
+            curve: Curve2::Line(l),
+            interval,
+        } = &u.geom
+        else {
+            panic!("a block's use is a line")
+        };
+        let (a, b) = (interval.min(), interval.max());
+        let h = (b - a) / 8.0;
+        let dir = l.direction();
+        let side = Vec2::new(-dir.y, dir.x) * (off / scx_num::fmath::hypot(dir.x, dir.y));
+        let at = [a, a + h, a + 2.0 * h, a + 3.0 * h, b];
+        let pts = at
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| l.point(t) + if i == 2 { side } else { Vec2::new(0.0, 0.0) })
+            .map(|p| [p.x, p.y])
+            .collect();
+        let mut knots = vec![a];
+        knots.extend(at);
+        knots.push(b);
+        let knots = KnotVector::new(1, knots).unwrap();
+        let bumped = NurbsCurve::<2>::new(knots, pts, None).unwrap();
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(bumped)),
+            interval: *interval,
+        };
+        u.bound = Some(rec(bound));
+        let id = u.edge;
+        if let Some(acc) = edge {
+            let g = d.edge_mut(id).unwrap();
+            g.accuracy = Some(rec(acc));
+            for v in g.ends {
+                d.vertex_mut(v).unwrap().accuracy = Some(rec(acc));
+            }
+        }
+        (fin(d), f, id)
+    }
+
+    /// F1: the use's bound recorded at 100 zones and its lift 50, the edge unrecorded. The
+    /// half-space rim and the edge ball pass the edge's record alone: that read the zone.
+    #[test]
+    fn a_use_bound_past_an_unrecorded_edge_bounds_its_trim() {
+        let z = zone();
+        let (body, f, id) = bumped_block(50.0 * z, 100.0 * z, None);
+        passes(&body);
+        let e = body.edge(id).unwrap();
+        assert!(e.accuracy().is_none());
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        let truth = sampled(u);
+        assert!(truth > 40.0 * z, "{truth:e}");
+        let b = trim_bound(u, [e.accuracy()], z).unwrap();
+        assert!(b >= truth && b <= allowance(u, z), "{b:e} vs {truth:e}");
+    }
+
+    /// F3: every record (the use's, the edge's, its ends') at 1e-9 mm, far under the zone,
+    /// and the lift half a zone: the gaps prove only the zone, so no record caps the bound.
+    #[test]
+    fn records_under_the_zone_do_not_cap_a_trim() {
+        let z = zone();
+        let (body, f, id) = bumped_block(0.5 * z, 1e-9, Some(1e-9));
+        passes(&body);
+        let e = body.edge(id).unwrap();
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        let truth = sampled(u);
+        assert!(truth > 0.4 * z, "{truth:e}");
+        for b in [
+            trim_bound(u, [e.accuracy()], z),
+            trim_bound(
+                u,
+                [
+                    e.accuracy(),
+                    e.start().accuracy(),
+                    e.end().accuracy(),
+                    u.bound(),
+                ],
+                z,
+            ),
+        ] {
+            let b = b.unwrap();
+            assert!(b >= truth && b <= z, "{b:e} vs {truth:e}");
+        }
+    }
+
+    /// F2: a cone's apex use (a collapsed edge, nothing recorded) moved two zones off the
+    /// apex: the gaps allow `rb + re + rv`, three zones, and the half-space rim reads the
+    /// use's distance from the apex.
+    #[test]
+    fn a_collapsed_use_off_its_point_within_its_allowance_bounds_its_trim() {
+        let z = zone();
+        let mut d = generate(Kind::Cone, 0, 1).unwrap().draft;
+        let b0 = fin(d.clone());
+        let (fid, eid) = b0
+            .faces()
+            .find_map(|f| {
+                f.uses()
+                    .find(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+                    .map(|u| (f.id(), u.edge().id()))
+            })
+            .unwrap();
+        let surf = b0.face(fid).unwrap().surface().clone();
+        let apex = b0.edge(eid).unwrap().start().point();
+        let u = d
+            .face_mut(fid)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| l.uses.iter_mut())
+            .find(|u| u.edge == eid)
+            .unwrap();
+        let UseGeom::Pcurve {
+            curve: Curve2::Line(l),
+            interval,
+        } = &u.geom
+        else {
+            panic!("the apex use is a line")
+        };
+        let (l, interval) = (*l, *interval);
+        let p0 = l.point(0.5 * (interval.min() + interval.max()));
+        // The step along -v that takes the image two zones from the apex.
+        let off = |s: f64| (surf.point(p0 + Vec2::new(0.0, -s)) - apex).length();
+        let mut hi = 1e-9;
+        while off(hi) <= 2.0 * z {
+            hi *= 1.5;
+        }
+        let mut lo = 0.0;
+        for _ in 0..60 {
+            let m = 0.5 * (lo + hi);
+            if off(m) > 2.0 * z { hi = m } else { lo = m }
+        }
+        let moved = Line2::new(l.origin() + Vec2::new(0.0, -lo), l.direction()).unwrap();
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Line(moved),
+            interval,
+        };
+        let body = fin(d);
+        passes(&body);
+        let e = body.edge(eid).unwrap();
+        let u = e.uses().find(|x| x.face().id() == fid).unwrap();
+        let truth = sampled(u);
+        assert!(truth > 1.5 * z, "{truth:e}");
+        let b = trim_bound(u, [e.accuracy()], z).unwrap();
+        assert!(b >= truth && b <= 3.0 * z, "{b:e} vs {truth:e}");
     }
 }

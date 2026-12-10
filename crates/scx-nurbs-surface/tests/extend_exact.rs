@@ -366,6 +366,7 @@ fn a_period_along_the_side_goes_on_past_it() {
     assert_eq!(s.period(ParamAxis::U), Some(1.0));
     for side in [Boundary::VMin, Boundary::VMax] {
         for how in [
+            ExactContinuity::Natural,
             ExactContinuity::Tangent,
             ExactContinuity::Curvature,
             ExactContinuity::Ruled,

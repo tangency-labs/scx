@@ -331,6 +331,25 @@ fn a_nurbs_face_meets_its_plane_at_its_slope() {
     parts_by(&body, e, 0.25 * PI, 1e-9);
 }
 
+/// A net whose partial along the edge jumps at a knot line (a knot of full multiplicity:
+/// the parametrisation C0 there, the face one flat sheet) lies tangent to the floor all
+/// along their edge, proved: a piece cut where the pcurve crosses the line is read on the
+/// cell past it as well as on its own, not on its own cell's polynomial widened by the jump,
+/// which no halving shrinks (26766's R5 round beside its flat, row PF2409). Truth: the two
+/// faces lie in one plane, so the angle is 0.
+#[test]
+fn a_net_whose_partial_jumps_at_a_knot_line_is_tangent_to_its_floor() {
+    let (body, e, _) = along_common::kinked_net_beside_plane();
+    let mut budget = Budget::unlimited();
+    let got = tangent_all_along(&body, e, 2.0_f64.to_radians(), &mut budget, &Stop::new()).unwrap();
+    let Tangency::Tangent { bound } = got else {
+        panic!("{got:?}");
+    };
+    assert!(bound < 1e-9, "{bound}");
+    // a few pieces, not a split to the rounding
+    assert!(budget.used() < 200, "{}", budget.used());
+}
+
 #[test]
 fn a_nurbs_twin_box_is_square() {
     let m = block(

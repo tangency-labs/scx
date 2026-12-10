@@ -78475,6 +78475,108 @@ loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided 
   face for a non-line given curve at a given split; lines pay one `as_line` check (figures in
   the slice report). solidcore bugs: none. pin-shape: none.
 
+## offset-stack-land-13 slice 1 as built (12-06, area-offset-stack-land-13-1): two PF2409 fixes that stand alone
+
+Two commits of the PF2409 offset stack that do not need the rest of it, landed on their own. The
+stack itself (every offset NURBS face continued Ruled, with the per-side Natural gate ruled 12-10) is
+not landed: see the PF2409 handoff note for its two open blockers.
+
+- **scx-bodyq: a piece across a net's knot line is read on each cell's polynomial.** PF2648 read a
+  piece cut at a knot line on the middle cell's polynomial, widened by how far the net's partials may
+  be from it past the line. Where a partial jumps at the line (a knot of full multiplicity: the
+  parametrisation only C0 there, however smooth the face) that widening is the jump, which no halving
+  shrinks, so a G1 edge's tangency stayed `Undecided` along the line (26766's R5 round beside its
+  flats). `along_uses` still reads the one widened reading first; where it leaves the claim open, it
+  reads the piece on the middle cell's polynomial and on each part's own cell's polynomial, each
+  continued along the piece as Taylor models, and holds the claim where every pair of reads holds
+  (each parameter's pcurve point lies in one of those cells). A part meeting a second line has no
+  split. Other callers of `read_over` are unchanged.
+- **scx-nurbs-surface: a Natural growth past a side keeps the period along it.** `SideRows::grown`
+  kept the source's period along the side for its mirror, tangent, curvature and ruled routes
+  (`finish`), but the Natural route returned `extended_bounded`'s net with none, so a revolved net
+  continued Natural past a meridian end no longer closed round its axis (the face replacement then
+  has no seam rule: on the stack, 4567's spline vase went to `ReplaceUnsupported::Seam`). Natural
+  continues each row on its own points alone, so closed rows stay closed; it now keeps the period
+  like the others (`along_periods`).
+- tests: scx-bodyq `a_net_whose_partial_jumps_at_a_knot_line_is_tangent_to_its_floor` (new fixture
+  `kinked_net_beside_plane`: Undecided before, Tangent with bound < 1e-9 after); scx-nurbs-surface
+  `a_period_along_the_side_goes_on_past_it` now asks Natural too (fails before). No tests removed.
+- sampled: none (proofs). retries: none. slow-downs: none where the widened read holds (the same work
+  as before); where it leaves the claim open, one more cell read per part of the piece. scx-blend
+  mixed_end_overflow's instructions:u unchanged to 1e-7 (measured on the stack). solidcore bugs:
+  none. pin-shape: none.
+## edge-acc-1 slice 1 as built (12-06, PF2744, area-edge-acc-1): an unrecorded edge is within the zone
+No pin function ported: a soundness fix in scx's own check (scx-check). No ledger keys.
+- Cause (wts-review-1): an edge, vertex or use with no record lies within the body's resolution, not on its
+  geometry (`scx_brep::Edge::accuracy`: "`None` within the body's resolution"; `gaps` proves the lift only to
+  `max(bound, zone)`). `corner::half_space` (the rim), `corner::edge_ball` (the band, and its `t.min(recorded)` cap,
+  which made a measured trim 0) and `band::laid_along` (each side's accuracy) read a missing record as 0, so their
+  proofs assumed exact trims. `fan`, `tube`, `radial`, `radial::sections`, `lib::leavings_where` and `cross::corners`
+  floored it at the zone, each with its own copy of the rule.
+- One reading, in `gaps`: `stated` (the record as given, the zone where none) for proof bounds; `reach` (also at
+  least the zone, finish's rule) for allowances. The inline copies call `reach`/`reach_mm`.
+- A plain zone floor at the proof sites was tried first: it left the shared-edge ball and most bands with no room
+  (the allowance is about the zone), failing seven scx-check tests and running the PF2436 fits on every band (one
+  test past 900 s). So where a proof's bound has a term with no record, `gaps::trim_bound` measures the use's lift
+  against its edge (`pcurve_edge_gap`), or a collapsed edge's use against its point (`lift_gap`): the smaller of
+  that and the stated bound is certified. Where the records as given (missing terms adding nothing) are already
+  at least that, they are kept: any value past a bound is one too, and taking the measure there narrowed the bands
+  of rig 1207's corner rims and 26766's shell corner (their `t_rig` tests went undecided, F7/F10 and F8/F10). So
+  the bound is raised to the measure only where the records alone fell under it. The measure is chosen by the
+  records up front, not after a failure. The search ends at a bracket a quarter of the zone wide (`LIFT_WIDTH`, a choice of
+  method: a band's least bound `2 acc + acc'` then stays at three quarters of it).
+- `cross::outside_plane` read the face's accuracy, which leaves out uses an edge's record holds and reads none as 0;
+  it now reads each use's `reach`, the bound `gaps` proves.
+- `cross::corners` took a vertex's gap from seam ends too, while scores read only `bounds`, which leaves seams out;
+  a seam's end is no boundary point, so it gives no gap now.
+- Not changed: allowance readers that already floor (they now share `reach`); `cross::records_near` and
+  `cross::pair`'s accuracies (they only grow an allowance by recorded terms on top of the zone); `knee` (needs a
+  certified record).
+- Moved: nothing. scx-check's tests, `weld_tab_slot` (scx-boolean), `weld_cap_round` (scx-make), every `t_rig`
+  test and the rig corpus (blessed, `rig_count.txt` unchanged) all as on main.
+- Tests: `cross::tests::an_unrecorded_trim_is_measured_and_a_seam_end_gives_no_corner_gap` (a made cylinder: the
+  stated and reach readings of no record are the zone, each trim's measured bound is under it, and the side/cap
+  corner's gap comes from boundary edge ends only). None removed.
+- Cost (instructions:u, one pinned core, scx-check `all` test program, test profile, base 6898bd6d2a vs head, same
+  host): whole program 447.17e9 -> 458.27e9 (+2.5%; head rebased on a later main, whose scx-check is unchanged).
+  Per test, before keeping the records' width (the band's lifts are the same calls): Up: `valid_twins_are_clean` 8.36e9 -> 10.03e9 (+20%),
+  `the_tilted_cylinders_caps_are_resolved_clean` 0.45e9 -> 0.73e9 (+61%), `a_shared_edge_tangent_to_a_boxs_side`
+  +16%, `a_thickened_loft_sheet` +1.7%. Down: r36 shell -5.0%, three twin tests -26% to -36%. At a thousandth of the
+  zone the lift cost the tilted caps +285% and the twins +95%; a quarter was taken. Declared with `// perf:` at
+  `gaps::trim_bound`.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## edge-acc-2 slice 1 as built (12-06, PF2744 rework, area-edge-acc-2): a trim's bound is what the gaps prove, raised by records
+No pin function ported: a soundness rework of edge-acc-1 slice 1 (scx-check) after its review (ea-review-1). No ledger keys.
+- Cause. Slice 1's `gaps::trim_bound` took `min(lift, largest stated record)`. That is no certified bound where a
+  caller passes a record that does not bound the trim: `half_space` and `edge_ball`'s unmeasured branch pass only
+  the edge's record. F1: a block use whose bound is recorded at 100 zones, lifted 50 zones off its unrecorded edge,
+  passes the gaps; the bound read the zone. F2: a cone's apex use (collapsed edge, nothing recorded) moved 2 zones
+  off the apex passes the gaps (`rb + re + rv`, 3 zones); the bound read the zone. F3: records under the zone
+  (1e-9 on use, edge and ends) with a lift of half a zone: the gaps prove only `max(record, zone)`, so a sub-zone
+  record is never verified, and the bound read 1e-9.
+- Fix. New `gaps::allowance(u)`: the allowance the gaps prove a use's lift within, `rb` for a curve edge's use,
+  `rb + re + rv` for a collapsed edge's use (against its point). `trim_bound` is now that allowance, or the lift
+  measured where smaller (`min(allowance, lift)`, both certified), raised to the largest record the caller passes;
+  records never cap it. The lift is measured only where the records' largest is under the allowance (decided up
+  front, not after a failure). F3 is covered by the same rule: a sub-zone record no longer caps the bound, which is
+  at least the measured lift or the zone floor. `edge_ball` caps the band's measured trims (PF2541) at each face's
+  use allowance instead of the edge's stated record.
+- `cross::outside_plane`: reads each use's `allowance` (not only `reach(u.bound())`), and a plane face with a
+  collapsed edge's use or a point use gives no bound there (`pcurves_on_curves`): such a use's image lies near a
+  vertex, not near a curve `bounds` holds, so the "no foot meets the boundary" argument does not cover it.
+- The cross proofs read the gaps as holding (they read every record so); a body that fails its gaps is listed by
+  them. `faces_cross` alone is called only where the gaps are the caller's own closed forms.
+- Tests: `gaps::trim_tests::a_use_bound_past_an_unrecorded_edge_bounds_its_trim` (F1),
+  `records_under_the_zone_do_not_cap_a_trim` (F3), `a_collapsed_use_off_its_point_within_its_allowance_bounds_its_trim`
+  (F2): each body passes the gaps at `Scope::Full`, and `trim_bound` with the callers' records is at least the lift
+  sampled from below at 65 parameters (slice 1's code fails all three: 1e-5 vs 5e-4, 1e-5 vs 2e-5, 1e-9 vs 5e-6).
+  `cross::tests::a_face_with_a_collapsed_use_has_no_boundary_of_curves_alone` (cone: side no, cap yes). None removed.
+- Cost (instructions:u, one pinned core, test profile (debug assertions on), same host, main 393d51e186 vs head):
+  scx-check `all` 447.51e9 -> 458.22e9 (+2.4%, as slice 1's +2.5%); scx-check lib tests 347.82e9 -> 348.03e9
+  (+0.06%, five tests added). Declared with `// perf:` at `gaps::trim_bound`.
+- retries: none. slow-downs: as above (+2.4% scx-check integration tests). sampled: none. solidcore bugs: none.
+  pin-shape: none.
 ## PF2687 as built (12-06)
 
 - Case: SolidCraft's `a_revolved_arc_split_by_a_handle_path_keeps_one_face_and_takes_its_round`. A pot (the R100 ball
@@ -78586,4 +78688,83 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
   - None removed.
 - Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions on, op = run minus load-only run): call 12 6.67e7 on main (built, with the finding) -> 2.69e4 (refused after the read); call 11 9.958e8 -> 9.958e8 (+0.0004%); call 13 3.5e3 -> 3.2e3 (both refused at the thickness test). The pin's op is not measured: these sheets exist only as scx records (as PF2760). retries: none. slow-downs:
   none. sampled: none new (the refusal follows the Sampled health rule, `Owed::SurfaceHealth`, already tagged).
+## PF2749 as built (12-06, cbore-1): a counterbore tangent inside its pilot hole is never a defect
+
+- Case: a plate with a radius 1.5 hole, less a ring whose bore is `1.5 + o` wide and `o` off the hole's axis.
+  The bore is internally tangent to the hole along one line. On main, `o = 6e-6` gave `Defect(Build)` at seam
+  angles 0 and 45, and `Defect(Loops)` at 60, 75, 285 and 300.
+- Cause 1 (scx-ssi `analytic::coaxial`): a pair whose axes are within `tol` is snapped onto one axis, moving `b`
+  by up to `delta`. The meridians were then judged one surface within `tol` alone, so walls up to `2 o` apart
+  (past `tol`) were read as one surface all round, and the build was left with an edge of one face.
+- Fix 1: a snapped pair is one surface only where the meridians are one within `tol - delta`. Otherwise the pair
+  goes to `quadric::pair`, the route for a pair the snap does not take (for two cylinders, `Parallel::circles`,
+  which reads the internal tangency as a touch). This is a route decided from the meridians before anything is
+  built, not a retry.
+- Cause 2 (scx-boolean `faceface::crossing_runs`, PF1074): the window from the bore rim's tangent point round to
+  its seam vertex was proved within the coincidence plus the larger of its ends' gaps. The seam vertex is the
+  operand's own, and its merged point's gap (about 1.2e-5) is not what the vertex records: `Imprint` keeps the
+  operand vertex's record. So the window round the far side, 1.2e-5 off the hole, was read as lying on it, and
+  the loop writer refused the piece (`OffSurface`).
+- Fix 2: `held_gap` gives each end the gap its vertex will record: the operand vertex's own accuracy where the
+  point is an operand vertex, otherwise the point's gap. The window is no longer proved, and the case is refused
+  `ThinnerThanResolution` (PF506), as are its neighbours.
+- Sweep (`o` = 1e-6, 2e-6, 4e-6, 5e-6, 6e-6, 8e-6, 1e-5, 1.5e-5, 2e-5; seams every 15 degrees; 216 cases): every
+  case builds clean under the full check or is refused, `ThinnerThanResolution` or `NonManifold` (the tangent line
+  not kept as a slit). There are no defects. At 1e-4 and 1e-3 (16 cases) every case builds: the contract holds under radial contacts (the tangent
+  line is an edge of four fins, BO31b), and the volume is the plate's less the ring's plus the crescent's.
+- Not settled: the full check on the built 1e-4 bodies is undecided (`FacesCross` between the hole's wall and the
+  counterbore's floor, the search exhausted, about 30 s a case). This is a checker gap, so the wide test asks for
+  the contract and the volume only.
+- Tests: new scx-ssi `coaxial::tests::a_cylinder_snapped_onto_an_axis_is_one_surface_only_within_the_tolerance_less_the_snap`,
+  and new scx-boolean `counterbore_off_axis` (the sweep with the full check, and the wide cases). None removed.
+- Cost (instructions:u, one core): the sweep test 590.0e9 before (it built and fully checked the defective bodies)
+  and 38.9e9 after; the wide test 989.8M both ways. slow-downs: none. A pair the coaxial route now passes
+  on pays one more meridian `meet` before it does.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2678 as built (12-06, area-twist-pcurve-1): pieces of one periodic procedural face join across its seam
+
+- **Case.** SolidCraft's `moving_component_with_planar_sweep_path_recomputes_twisted_cut_pattern`
+  (after the path sketch moves): a hub cylinder r 15, height 40, cut by a circle r 3 centred 2
+  off a straight path up `z`, twisted a half turn, then by its circular pattern of four. The
+  circle reaches across the twist axis, so `scx_make::sweep` builds the procedural twisted
+  wall (`along`), not the screw. The wall is one face round the tube; its surface records the
+  closed conic profile's whole turn as a period in `v`. On main the cut refused: "operand 1:
+  f8: a new loop needs a fitted pcurve".
+- **Cause.** The hub's wall cuts the tube wall into pieces on both sides of its seam. The merge
+  joins pieces of one operand face across the seam, and `spliced` writes the joined loops.
+  The section edges have no exact pcurve on a procedural surface. For one operand face,
+  `spliced` reuses the pcurves imprint wrote and certified, moved by whole periods, only on
+  analytic surfaces and on NURBS surfaces that record a period (PF46, PF717). Procedural
+  surfaces were always refused there (`NeedsFit`).
+- **Rule.** A procedural surface that records a period is treated the same as such a NURBS
+  surface. By definition it takes a place a period away to itself, so the pieces' given
+  pcurves are moved by whole periods. Each one's gap is certified on the joined face as
+  before (`fitted_loops`, `certified`). A procedural face with no period (the screw coil's
+  common part in `screw_boolean`) is still refused. This follows the pin: its twisted sweep
+  (`sweep_controlled`) is a closed skin, and SMLib's Boolean gives the cut as one face.
+- **Result.** It builds. The volume of the single cut is 27740.6835282 (stated error 3.6e-5
+  at 1e-6). The closed form is 27740.6835314 (the lens of the turned disc with the hub,
+  integrated slice by slice). The pin gives 27740.683531487, valid, 5 faces; scx gives 4
+  faces. The pattern's four cuts match the closed form to within the stated error. The full
+  check of the first cut finds nothing. It is class Solid, and its undecided pairs are only
+  `SsiRefused { Procedural }` on the twisted wall, which the tool alone has on main too
+  (PF2671).
+- **Costs** (instructions:u, one pinned core, best of 3, op only; scx built in release, pin
+  probe built in release, one host):
+  - pin: 1643.4M;
+  - main: refuses at 2425.8M;
+  - branch: builds at 2978.3M. That is 1.81x the pin and +22.8% over main's refusal.
+  The added work is the joined face's loop write (about 7% of the op by samples). The rest is
+  the existing imprint route: march certification, and pcurve gap searches on the procedural
+  face. That route already put main's refusal at 1.48x the pin.
+- **Open.**
+  - `scx-mass` gives `Defect(StepControl)` on the joined twisted face at a relative accuracy
+    of 1e-8 or tighter. It integrates at 1e-6 and 1e-7. Row requested.
+  - The full check of the patterned bodies takes 10 to 40 s each on the test profile, all
+    in the checker's procedural pairs. Row requested.
+  - The op is over 1.5x the pin. SD row requested.
+- Tests: `scx-make` `twisted_cut::a_hub_cut_by_a_twisted_circle_off_its_path_and_its_pattern_is_the_closed_form`
+  (new; the full check on the first cut only, for time). No pin tests: the row comes from a
+  SolidCraft test. No tests removed.
+- sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.

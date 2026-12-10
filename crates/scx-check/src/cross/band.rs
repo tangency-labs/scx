@@ -69,7 +69,11 @@
 //! edge), and then neither the bands nor the far end of a short edge have any margin. Where
 //! a face's accuracy on the edge is recorded past the zone, the pcurve's image is measured
 //! against the edge instead ([`image_gap`]: a certified bound by the mean value theorem over
-//! halved pieces of the edge), and the smaller of the two is the side's accuracy. Both bound
+//! halved pieces of the edge), and the smaller of the two is the side's accuracy. A term with
+//! no record (the edge's, an end vertex's or the use's) is the zone, never 0: such an entity
+//! lies within the body's resolution, not exactly. There the use's lift is measured
+//! (`gaps::trim_bound`, row `PF2744`), and the records' own width is kept only where it is at
+//! least the certified bound. Both bound
 //! the distance the proof reads, `|S_a(p_a(t)) - C(t)|`, so the proof is unchanged. A smooth
 //! joint's band is cut to [`WIDEST`] of the box (G-25 P2); a band still not proved is not
 //! taken, and the pair is asked whole as before. Where the two sides' accuracies, recorded or
@@ -283,6 +287,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
 use super::Bound;
+use crate::gaps::trim_bound;
 
 mod tube;
 
@@ -845,16 +850,6 @@ fn laid_along<'a>(
     let mut sides = Vec::with_capacity(2);
     // Each side band's tube, kept where its side is floored (`floored` below).
     let mut floored: Vec<Option<tube::Tube<'a>>> = Vec::with_capacity(2);
-    // The edge's own and its end vertices' recorded accuracies, the terms of a face's
-    // accuracy that do not depend on the use.
-    let own = [
-        edge.accuracy(),
-        edge.start().accuracy(),
-        edge.end().accuracy(),
-    ]
-    .into_iter()
-    .flatten()
-    .fold(0.0f64, |a, r| a.max(r.acc.length().mm()));
     // Whether either face has a narrow end: only then is a slanted side tubed (below).
     let narrowed = ends.iter().any(|e| !e.is_empty());
     // Whether either face is procedural, so that the pair without a band along a slow
@@ -876,8 +871,20 @@ fn laid_along<'a>(
         }
         let found = found?;
         // The edge lies within the pcurve's recorded bound of its image: the face's accuracy
-        // on this edge (module doc), not over the whole face.
-        let acc = found.bound().map_or(own, |r| own.max(r.acc.length().mm()));
+        // on this edge (module doc), not over the whole face, with the edge's own and its end
+        // vertices' records, the terms that do not depend on the use. A term not recorded is
+        // the zone, not 0, and then the image's lift is measured (`gaps::trim_bound`, row
+        // `PF2744`).
+        let acc = trim_bound(
+            found,
+            [
+                edge.accuracy(),
+                edge.start().accuracy(),
+                edge.end().accuracy(),
+                found.bound(),
+            ],
+            zone,
+        )?;
         let UseGeom::Pcurve {
             curve: pcurve,
             interval: on,
