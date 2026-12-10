@@ -77239,6 +77239,36 @@ was refused with `Defect(Loops)`: the pcurve writer found a loop on the needle's
 - sampled: none. retries: none. slow-downs: none (per chain end, the edges at `v` and at `v'`
   read once; no fit, no march). solidcore bugs: `chamfer-notch-past-narrow-end-face` (new).
   pin-shape: none.
+## fuzz185-1 as built (12-06, PF2716): a pin's top ruling in a boss's top
+No pin function ported. SolidCraft's `fuzz_seed_185_pattern_builds`, step 3: a plate 47.5 x 55 x 5 with a boss
+r 7.5, 17.5 high, at (47.5, 37.5), less a pin r 2.5 along +y from y = 15 to 37.5, its axis at x = 54.9956, z = 15.
+scx refused it `NonManifold{Edge}`.
+- **The geometry, independently.** The pin's top ruling lies in the boss's top (z = 17.5), from the boss's rim
+  (y = 37.2445) to the pin's end (y = 37.5). Exactly, the difference meets itself along that ruling: two wedges touch
+  there, an edge of four fins. Beside it, between the ruling and the rim (4.4e-3 away), the top and the pin's wall
+  bound a flap at most 3.8e-6 thick, under the 1e-5 resolution. The removed volume by Simpson's rule over the pin's
+  section is 35.1555335, so the result is 15678.0632680.
+- **The pin** (ba1011fe0d with SolidCraft's fixes) builds 13 faces, valid, 15678.063267980. It keeps the flap.
+- **scx before.** With the seams on the axes it built 11 faces at the right volume: the flap's two faces are a strip
+  (`classify::strips`), one place, and both go, so the ruling is a tangent edge of two fins. With SolidCraft's turned
+  seams, the strip test read the pin's piece over `Face::uv_box`. That box is the pcurves' enclosures, and the boss's
+  rim, charted on the pin's wall through the turned frames, widened it 16 times (u width 0.0697 against 0.00435). The
+  gap came out 3.09e-4, not 3.8e-6. The flap stayed, its two faces left the pin's end along y with no bend, and
+  `order_fins` tied.
+- **Fix.** `FaceRecord::uv_enclosure` (scx-brep): the face's `uv_extent` grown by the extent search's tolerance,
+  within the uv box. It is an enclosure of the region as tight as the extent. `strips` reads the wall piece over it.
+  The cut now builds 11 faces, no edge of four fins, Full-clean, 15678.063267979 (truth to 1e-13), whichever way the
+  seams face. At a resolution of 1e-7, or with the pin 1e-2 inside the rim (a flap 2e-5 thick), it builds 12 faces
+  with one edge of four fins, as before. Accepted: under the resolution scx drops the flap where the pin keeps it,
+  the strips rule as it stands.
+- Tests: `pf2716::solidcraft_s_fuzz_seed_185_cut_builds_without_its_flap` (SolidCraft's records),
+  `pf2716::the_flap_under_the_resolution_goes_whichever_way_the_seams_face` and
+  `pf2716::a_flap_past_the_resolution_stands_on_an_edge_of_four_fins` (own geometry). All check the closed volume and
+  the full check. scx-brep `tests::fill` holds the enclosure between the extent and the uv box. None removed.
+- retries: none. slow-downs: none. The extent is a cached face cell, read only for a strip candidate's wall piece.
+  instructions:u per op, one pinned core, best of 3: refused before 244.5e6; built 324.2e6 (it goes on to build);
+  the pin 412.0e6 (another host). sampled: none. solidcore bugs: none (the pin's flap is past its own resolution
+  choice, not wrong). pin-shape: none.
 
 ## rail-crossing-4 slice 2 as built (12-06, area-rail-crossing-4-2): PF2639, edge 52 crosses the lens's seam onto the floor
 

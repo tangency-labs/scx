@@ -161,6 +161,13 @@ fn fill(body: &Brep, s: &Ids) {
     // finds, every read.
     let found = f.record().find_uv_extent();
     assert_eq!((f.uv_extent(), f.uv_extent()), (found, found));
+    // The enclosure holds the extent and lies within the uv box, where there is one.
+    if let (Some(e), Some(loose)) = (found, f.uv_box()) {
+        let held = f.uv_enclosure().unwrap();
+        assert!(e.is_contained_by(&held, 0.0) && held.is_contained_by(&loose, 0.0));
+    } else {
+        assert_eq!(f.uv_enclosure(), None);
+    }
     let _ = cells::curve_box(body.tables().edges.get(s.edge).unwrap());
     assert_eq!(body.vertex(s.vertex).unwrap().edges().count(), 1);
     assert_eq!(body.bounding_box(), None);
