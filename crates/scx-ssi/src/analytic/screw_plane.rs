@@ -32,10 +32,34 @@
 //! `None` (the general way) for a law, another generator or motion, a near ruling (both rows
 //! within the tolerance but not the rounding of the plane), a weight that does not keep one
 //! sign, or a net bound over the tolerance.
+//!
+//! **A cone on the screw's axis** (row PF2616: a thread's flank against the chamfer cut
+//! across its rim). The net turns each row about the screw's axis on exact arcs, so its point
+//! at `(t, v)` stands as far from the axis as the profile's point `P(v)` does; for a profile
+//! line in a half plane through the axis that distance is affine in `v`,
+//! `rho(v) = rho_o + v (rho_d - rho_o)`. A cone on the same axis, radius `r + k h` at the
+//! height `h` along its axis, is the line `rho = r + k h` in that half plane, and
+//! `f = (rho - r - k h) / sqrt(1 + k^2)` is the signed distance from it there. The height is
+//! `w h = z . X_h - w (z . o)` on the net, so `w f` is affine in `v` with quadratic
+//! coefficients, as the plane's: `g = n . X_h + c_row w` with `n = -k z / sqrt(1 + k^2)` and
+//! a constant `c_row` per row (the plane's `n` and `-c`). Every step above is the same with
+//! these scalars. Projecting onto the half plane `(rho, h)` moves no two points apart, and the
+//! cone face (one nappe, its radius above nought over its heights) projects onto the line, so
+//! `|f|` is no more than a wall point's distance from the face: the `Empty` test holds as the
+//! plane's. Taken where the cone's axis is the screw's within a thousandth of the tolerance
+//! over the reach, the face holds a whole turn or a wedge (its heights clip, sides square
+//! to the axis, and a wedge's two half planes through the axis, each linear in the point as
+//! the plane's sides are: both for a wedge of less than half a turn, either for a wider one), and the profile's distance from the
+//! axis stays above nought; a profile line off the half plane adds its bound on the bend of
+//! `rho` (`v^2 |b_perp|^2 / 2 rho`) to each curve's deviation, and the axes' miss twice. A
+//! whole ruling on the cone (a flank of the cone's own slope) goes the general way. The cone's
+//! pcurve is not given (its `u` is no rational function of the point): the curve only, as the
+//! cylinder's helices (`screw.rs`).
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
@@ -47,8 +71,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::{elevate, product_matrix, split};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::{Definition, Generator, Motion, Plane, Procedural};
+use scx_surface::{Cone, Definition, Generator, Motion, Plane, Procedural, Surface};
 
+use super::coaxial::{Form, Revolution};
 use super::section::Order;
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve, IntersectionPoint};
 
@@ -184,6 +209,266 @@ pub(super) fn section(
     tol: f64,
     order: Order,
 ) -> Option<Intersection> {
+    cut(wall, we, Cutter::Plane { plane, pe }, tol, order)
+}
+
+/// The wall `wall` over `we` cut by the cone `cone` (the surface `c`) over `ce` on the
+/// screw's axis, within `tol` mm (module docs, "A cone on the screw's axis"; row PF2616).
+/// The curves run along `n_wall x n_cone` for [`Order::PlaneSecond`] (the cone second), the
+/// other way for [`Order::PlaneFirst`]. `None` outside the cases taken: the general way.
+pub(super) fn cone_section(
+    wall: &Procedural,
+    we: &Extent2d,
+    (c, cone): (&Surface, &Cone),
+    ce: &Extent2d,
+    tol: f64,
+    order: Order,
+) -> Option<Intersection> {
+    let rev = Revolution::of(c, ce)?;
+    let Form::Cone { r, k } = rev.form else {
+        return None;
+    };
+    cut(wall, we, Cutter::Cone { cone, rev, r, k }, tol, order)
+}
+
+/// What cuts the wall: a plane over its extent, or a cone on the screw's axis (module docs).
+#[derive(Clone, Copy)]
+enum Cutter<'a> {
+    Plane {
+        plane: &'a Plane,
+        pe: &'a Extent2d,
+    },
+    /// The cone over its extent ([`Revolution`]), its radius `r + k h` at the height `h`.
+    Cone {
+        cone: &'a Cone,
+        rev: Revolution,
+        r: f64,
+        k: f64,
+    },
+}
+
+/// The cutter's level function on the wall's rows (module docs): `g = n . X_h + c_row w` on a
+/// row's homogeneous point, its signed distance times `w`; with the farthest the cutter's
+/// data reaches from the origin, and the deviation the function carries past the rounding (a
+/// cone's: the profile's bend off the half plane and the axes' miss).
+struct Level {
+    n: Vec3,
+    c: [f64; 2],
+    reach: f64,
+    deviation: f64,
+}
+
+impl Cutter<'_> {
+    /// The level function for the screw `m` of the line `origin + v direction` over `v`
+    /// (module docs); `None` for a cone outside the cases taken.
+    fn level(
+        &self,
+        m: &scx_surface::Screw,
+        (origin, direction): (Point3, Vec3),
+        v: [f64; 2],
+        tol: f64,
+    ) -> Option<Level> {
+        match *self {
+            Self::Plane { plane, .. } => {
+                let (n, p0) = (plane.frame().z().as_vec(), plane.frame().origin());
+                let c = n.dot(p0.to_vec());
+                Some(Level {
+                    n,
+                    c: [-c, -c],
+                    reach: p0.to_vec().length(),
+                    deviation: 0.0,
+                })
+            }
+            Self::Cone { rev, r, k, .. } => {
+                let [h0, h1] = rev.heights;
+                // One nappe over the face: its radius above nought at both heights; its
+                // angles a whole turn or a wedge (`Cutter::sides`).
+                if !(across(&rev).is_some() && r + k * h0 > 0.0 && r + k * h1 > 0.0) {
+                    return None;
+                }
+                // The cone's axis against the screw's: a thousandth of the tolerance over the
+                // reach (as the cylinder's, `screw.rs`).
+                let (o, z) = (m.origin(), m.axis().as_vec());
+                let w = o - rev.axes.o;
+                let reach = rev.reach + w.length();
+                let off = (w - rev.axes.z * w.dot(rev.axes.z)).length();
+                let tilt = rev.axes.z.cross(z).length();
+                if !(off <= 1e-3 * tol && tilt * reach <= 1e-3 * tol) {
+                    return None;
+                }
+                let misaligned = off + tilt * reach;
+                // The profile's distance from the screw's axis, affine in `v` where the line
+                // lies in a half plane through the axis: `|a + v b|` against `|a| + v beta`.
+                let radial = |x: Vec3| x - z * x.dot(z);
+                let (a, b) = (radial(origin - o), radial(direction));
+                let rho_o = a.length();
+                if !(rho_o > 0.0) {
+                    return None;
+                }
+                let beta = b.dot(a) / rho_o;
+                let across = (b - a * (beta / rho_o)).length();
+                let least = v
+                    .iter()
+                    .map(|&x| rho_o + x * beta)
+                    .fold(f64::INFINITY, f64::min);
+                if !(least > 0.0) {
+                    return None;
+                }
+                let most_v = v[0].abs().max(v[1].abs());
+                let bend = (most_v * across) * (most_v * across) / (2.0 * least);
+                // `f = (rho - r - k h) / sqrt(1 + k^2)`, `h = z_c . (X - o_c)`.
+                let s = 1.0 / (1.0 + k * k).sqrt();
+                let zc = rev.axes.z;
+                let base = k * zc.dot(rev.axes.o.to_vec()) - r;
+                Some(Level {
+                    n: zc * (-k * s),
+                    c: [s * (rho_o + base), s * (rho_o + beta + base)],
+                    reach,
+                    deviation: bend + 2.0 * misaligned,
+                })
+            }
+        }
+    }
+
+    /// The cutter's unit normal at its point nearest `p`.
+    fn normal(&self, p: Point3, n: Vec3) -> Option<Vec3> {
+        match *self {
+            Self::Plane { .. } => Some(n),
+            Self::Cone { cone, .. } => match cone.closest(p) {
+                scx_surface::Closest::One(foot) => Some(cone.normal(foot.at)?.as_vec()),
+                _ => None,
+            },
+        }
+    }
+
+    /// The sides the curves are clipped by, widened by `slack`: a plane extent's four; a
+    /// cone's two heights and, on a wedge, the two half planes through the axis at its ends,
+    /// each linear in the point as a plane's side is. A wedge of less than half a turn is
+    /// both half planes, a wider one either (`sin(phi - a0) >= 0` or `sin(a1 - phi) >= 0` at
+    /// the angle `phi`: their union is the angles from `a0` to `a1` when `a1 - a0` is half a
+    /// turn or more).
+    fn sides(&self, slack: f64) -> Sides {
+        match *self {
+            Self::Plane { plane, pe } => {
+                let f = plane.frame();
+                let (x, y) = (f.x().as_vec(), f.y().as_vec());
+                Sides {
+                    o: f.origin(),
+                    all: vec![
+                        (x, pe.min().x - slack, 1.0),
+                        (x, pe.max().x + slack, -1.0),
+                        (y, pe.min().y - slack, 1.0),
+                        (y, pe.max().y + slack, -1.0),
+                    ],
+                    any: Vec::new(),
+                }
+            }
+            Self::Cone { rev, .. } => {
+                let [h0, h1] = rev.heights;
+                let z = rev.axes.z;
+                let mut all = vec![(z, h0.min(h1) - slack, 1.0), (z, h0.max(h1) + slack, -1.0)];
+                let mut any = Vec::new();
+                let wedge = |[p0, p1]: [f64; 2]| {
+                    let (x, y) = (rev.axes.x, rev.axes.y);
+                    let (s0, c0) = scx_num::fmath::sin_cos(p0);
+                    let (s1, c1) = scx_num::fmath::sin_cos(p1);
+                    [
+                        (y * c0 - x * s0, -slack, 1.0),
+                        (x * s1 - y * c1, -slack, 1.0),
+                    ]
+                };
+                match across(&rev) {
+                    Some(Across::Narrow(ends)) => all.extend(wedge(ends)),
+                    Some(Across::Wide(ends)) => any.extend(wedge(ends)),
+                    Some(Across::Whole) | None => {}
+                }
+                Sides {
+                    o: rev.axes.o,
+                    all,
+                    any,
+                }
+            }
+        }
+    }
+}
+
+/// One side `(e, at, sg)`: inside where `sg ((p - o) . e - at) >= 0` about [`Sides::o`].
+type Side = (Vec3, f64, f64);
+
+/// The region the curves are clipped to: inside every side of `all` and, if `any` holds
+/// sides, inside at least one of them.
+struct Sides {
+    o: Point3,
+    all: Vec<Side>,
+    any: Vec<Side>,
+}
+
+impl Sides {
+    fn inside(&self, p: Point3, &(e, at, sg): &Side) -> bool {
+        sg * ((p - self.o).dot(e) - at) >= 0.0
+    }
+
+    fn holds(&self, p: Point3) -> bool {
+        self.all.iter().all(|s| self.inside(p, s))
+            && (self.any.is_empty() || self.any.iter().any(|s| self.inside(p, s)))
+    }
+
+    /// Every side, for their roots along a curve.
+    fn every(&self) -> impl Iterator<Item = &Side> {
+        self.all.iter().chain(&self.any)
+    }
+
+    /// The sides `p` is past: those of `all` it is outside, and all of `any` when it is
+    /// outside each.
+    fn past(&self, p: Point3) -> Vec<Side> {
+        let mut out: Vec<Side> = self
+            .all
+            .iter()
+            .filter(|s| !self.inside(p, s))
+            .copied()
+            .collect();
+        if !self.any.is_empty() && !self.any.iter().any(|s| self.inside(p, s)) {
+            out.extend(&self.any);
+        }
+        out
+    }
+}
+
+/// A cone face's angles about its axis.
+#[derive(Clone, Copy)]
+enum Across {
+    /// A whole turn: no side across.
+    Whole,
+    /// A wedge of less than half a turn, from `a0` to `a1`.
+    Narrow([f64; 2]),
+    /// A wedge of half a turn or more, short of a whole one.
+    Wide([f64; 2]),
+}
+
+/// A cone face's angles about its axis as the curves are clipped across them; `None` for
+/// angles running backwards (the general way).
+fn across(rev: &Revolution) -> Option<Across> {
+    let [a0, a1] = rev.around;
+    let scale = 1.0 + a0.abs().max(a1.abs());
+    if a1 - a0 >= TAU - 1e-12 * scale {
+        Some(Across::Whole)
+    } else if a1 > a0 && a1 - a0 < 0.5 * TAU {
+        Some(Across::Narrow([a0, a1]))
+    } else if a1 > a0 {
+        Some(Across::Wide([a0, a1]))
+    } else {
+        None
+    }
+}
+
+/// The wall `wall` over `we` cut by `cutter` within `tol` mm (module docs).
+fn cut(
+    wall: &Procedural,
+    we: &Extent2d,
+    cutter: Cutter<'_>,
+    tol: f64,
+    order: Order,
+) -> Option<Intersection> {
     let Definition::Sweep(sweep) = wall.definition() else {
         return None;
     };
@@ -203,19 +488,19 @@ pub(super) fn section(
     if !(v1 > v0 && u1 > u0) {
         return None;
     }
-    let (n, p0) = (plane.frame().z().as_vec(), plane.frame().origin());
-    let c = n.dot(p0.to_vec());
+    let level = cutter.level(m, (origin, direction), [v0, v1], tol)?;
+    let n = level.n;
     let rows = [m.path(origin).ok()?, m.path(origin + direction).ok()?];
-    let spans = spans_of(&rows, n, c)?;
-    // The rounding of the rows' points and of the plane's offset: what a value tested
+    let spans = spans_of(&rows, n, level.c)?;
+    // The rounding of the rows' points and of the cutter's offset: what a value tested
     // against zero carries.
-    let reach = [origin, origin + direction, p0]
+    let reach = [origin, origin + direction]
         .iter()
         .map(|p| p.to_vec().length())
-        .fold(0.0_f64, f64::max)
+        .fold(level.reach, f64::max)
         + (v0.abs().max(v1.abs()) * direction.length());
     let rounding = 64.0 * f64::EPSILON * reach;
-    if !(wall.bound() + rounding <= tol) {
+    if !(wall.bound() + rounding + level.deviation <= tol) {
         return None;
     }
     let ctx = Ctx {
@@ -224,14 +509,14 @@ pub(super) fn section(
         v: [v0, v1],
         wall,
         n,
-        plane,
-        pe,
+        cutter,
         tol,
         rounding,
         order,
     };
-    // Apart: every patch point farther than the tolerance (and the net's bound) on one side.
-    let far = tol + wall.bound();
+    // Apart: every patch point farther than the tolerance (and the net's bound, and the
+    // level's deviation) on one side.
+    let far = tol + wall.bound() + level.deviation;
     if [v0, v1].iter().all(|&v| ctx.clear(v, far, 1.0))
         || [v0, v1].iter().all(|&v| ctx.clear(v, far, -1.0))
     {
@@ -261,8 +546,9 @@ pub(super) fn section(
     Some(Intersection::Pieces { curves, points })
 }
 
-/// The rows' spans with the plane's scalars; `None` where the rows do not split alike.
-fn spans_of(rows: &[NurbsCurve<3>; 2], n: Vec3, c: f64) -> Option<Vec<Span>> {
+/// The rows' spans with the cutter's scalars `g = n . X_h + c_row w` (`c` per row); `None`
+/// where the rows do not split alike.
+fn spans_of(rows: &[NurbsCurve<3>; 2], n: Vec3, c: [f64; 2]) -> Option<Vec<Span>> {
     let [so, sd] = rows.each_ref().map(scx_nurbs::bezier::bezier_spans);
     let (so, sd) = (so?, sd?);
     let knots: Vec<f64> = rows[0]
@@ -277,11 +563,11 @@ fn spans_of(rows: &[NurbsCurve<3>; 2], n: Vec3, c: f64) -> Option<Vec<Span>> {
     for (i, (a, b)) in so.iter().zip(&sd).enumerate() {
         let a: [([f64; 3], f64); 3] = a.as_slice().try_into().ok()?;
         let b: [([f64; 3], f64); 3] = b.as_slice().try_into().ok()?;
-        let g = |(p, w): ([f64; 3], f64)| n.dot(Vec3::from_array(p)) - c * w;
+        let g = |c: f64| move |(p, w): ([f64; 3], f64)| n.dot(Vec3::from_array(p)) + c * w;
         out.push(Span {
             t: [*knots.get(i)?, *knots.get(i + 1)?],
-            go: a.map(g),
-            gd: b.map(g),
+            go: a.map(g(c[0])),
+            gd: b.map(g(c[1])),
             oh: a.map(|x| x.0),
             dh: b.map(|x| x.0),
             w: a.map(|x| x.1),
@@ -299,9 +585,9 @@ struct Ctx<'a> {
     rows: &'a [NurbsCurve<3>; 2],
     v: [f64; 2],
     wall: &'a Procedural,
+    /// The level function's normal part: the plane's normal.
     n: Vec3,
-    plane: &'a Plane,
-    pe: &'a Extent2d,
+    cutter: Cutter<'a>,
     tol: f64,
     rounding: f64,
     order: Order,
@@ -458,16 +744,25 @@ impl Ctx<'_> {
     }
 
     /// The direction the curves run along at `p` on the wall at `(t, v)`: `n_first x
-    /// n_second`, its normal read from the side `side` of `t`.
-    fn along(&self, t: f64, v: f64, side: Approach) -> Option<Vec3> {
+    /// n_second`, the wall's normal read from the side `side` of `t`.
+    fn along(&self, t: f64, v: f64, p: Point3, side: Approach) -> Option<Vec3> {
         let nw = self
             .wall
             .normal(Point2::new(t, v), [side, Approach::Above])?
             .as_vec();
+        let nc = self.cutter.normal(p, self.n)?;
         Some(match self.order {
-            Order::PlaneSecond => nw.cross(self.n),
-            Order::PlaneFirst => self.n.cross(nw),
+            Order::PlaneSecond => nw.cross(nc),
+            Order::PlaneFirst => nc.cross(nw),
         })
+    }
+
+    /// The plane and its extent, where the cutter is a plane.
+    const fn plane(&self) -> Option<(&Plane, &Extent2d)> {
+        match self.cutter {
+            Cutter::Plane { plane, pe } => Some((plane, pe)),
+            Cutter::Cone { .. } => None,
+        }
     }
 
     /// The row points at `t` from the side `side`.
@@ -487,6 +782,8 @@ impl Ctx<'_> {
         out: &mut Vec<IntersectionCurve>,
         points: &mut Vec<IntersectionPoint>,
     ) -> Option<()> {
+        // A whole ruling on a cone (a flank of the cone's own slope): the general way.
+        self.plane()?;
         let side = if above {
             Approach::Above
         } else {
@@ -558,19 +855,13 @@ impl Ctx<'_> {
         Some(())
     }
 
-    /// The plane extent's local `(x, y)` of `p`.
-    fn local(&self, p: Point3) -> [f64; 2] {
-        let f = self.plane.frame();
-        let w = p - f.origin();
-        [w.dot(f.x().as_vec()), w.dot(f.y().as_vec())]
-    }
-
     /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent widened by
     /// `slack` on every side; `None` for none of length.
     fn clip_line_by(&self, pa: Point3, pb: Point3, slack: f64) -> Option<[f64; 2]> {
-        let (a, b) = (self.local(pa), self.local(pb));
-        let lo = [self.pe.min().x, self.pe.min().y];
-        let hi = [self.pe.max().x, self.pe.max().y];
+        let (plane, pe) = self.plane()?;
+        let (a, b) = (local(plane, pa), local(plane, pb));
+        let lo = [pe.min().x, pe.min().y];
+        let hi = [pe.max().x, pe.max().y];
         let (mut s0, mut s1) = (0.0_f64, 1.0_f64);
         for (((&ak, &bk), &lk), &hk) in a.iter().zip(&b).zip(&lo).zip(&hi) {
             let d = bk - ak;
@@ -704,7 +995,10 @@ impl Ctx<'_> {
         let wall_knots: Vec<f64> = wall_knots.iter().map(|&k| (k - a) * scale).collect();
         let weights: Vec<f64> = pts.iter().map(|p| p[3]).collect();
         let weighted: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2]]).collect();
-        let on_plane = self.on_plane(&pts, knots.clone())?;
+        let on_plane = match self.plane() {
+            Some((plane, _)) => Some(on_plane(plane, &pts, knots.clone())?),
+            None => None,
+        };
         let curve =
             NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights)
                 .ok()?;
@@ -722,31 +1016,35 @@ impl Ctx<'_> {
         let [o, d] = self.rows_at(mid, Approach::Above)?;
         let r = d - o;
         let v = (p - o).dot(r) / r.dot(r);
-        let forward = self.along(mid, v, Approach::Above)?.dot(dp);
+        let forward = self.along(mid, v, p, Approach::Above)?.dot(dp);
         if !(forward.abs() > 0.0) {
             return None;
         }
         let spans = self.clip_curve(&curve, [0.0, (b - a) * scale])?;
-        let (curve, pcurves) = if forward > 0.0 {
-            (curve, [on_wall, on_plane])
+        let (curve, on_wall, on_plane) = if forward > 0.0 {
+            (curve, on_wall, on_plane)
         } else {
-            (curve.reversed(), [on_wall.reversed(), on_plane.reversed()])
+            (
+                curve.reversed(),
+                on_wall.reversed(),
+                on_plane.map(|c| c.reversed()),
+            )
         };
         let curve = Arc::new(curve);
-        let [on_wall, on_plane] = pcurves;
         // The wall's pcurve lands on the net at the curve's point to rounding, the net within
-        // its bound of the definition; the plane's is the plane's own chart of the curve.
-        let on_wall = GivenPcurve {
+        // its bound of the definition; the plane's is the plane's own chart of the curve (a
+        // cone's is not given: module docs).
+        let on_wall = Some(GivenPcurve {
             curve: on_wall,
             gap: Length::from_mm(self.wall.bound() + self.rounding),
-        };
-        let on_plane = GivenPcurve {
-            curve: on_plane,
+        });
+        let on_plane = on_plane.map(|curve| GivenPcurve {
+            curve,
             gap: Length::from_mm(self.rounding),
-        };
+        });
         let pcurves = match self.order {
-            Order::PlaneSecond => [Some(on_wall), Some(on_plane)],
-            Order::PlaneFirst => [Some(on_plane), Some(on_wall)],
+            Order::PlaneSecond => [on_wall, on_plane],
+            Order::PlaneFirst => [on_plane, on_wall],
         };
         for [s0, s1] in spans {
             let span = if forward > 0.0 {
@@ -762,24 +1060,6 @@ impl Ctx<'_> {
         Some(())
     }
 
-    /// The plane's pcurve of the section with homogeneous points `pts` on the curve's
-    /// `knots`: the plane's uv of a point is affine in it, so
-    /// the image of each homogeneous point `(P w, w)` is `((P w - o w) . x, (P w - o w) . y,
-    /// w)`, exact to rounding.
-    fn on_plane(&self, pts: &[[f64; 4]], knots: Vec<f64>) -> Option<NurbsCurve<2>> {
-        let f = self.plane.frame();
-        let (o, x, y) = (f.origin().to_vec(), f.x().as_vec(), f.y().as_vec());
-        let weighted = pts
-            .iter()
-            .map(|p| {
-                let r = Vec3::new(p[0], p[1], p[2]) - o * p[3];
-                [r.dot(x), r.dot(y)]
-            })
-            .collect();
-        let weights = pts.iter().map(|p| p[3]).collect();
-        NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights).ok()
-    }
-
     /// The spans of `[a, b]` where `curve` lies inside the plane's extent (within the
     /// tolerance): cut at the roots of each side's homogeneous function along it, the
     /// extent's own sides and the sides the tolerance out. A run is kept from where it first
@@ -787,23 +1067,15 @@ impl Ctx<'_> {
     /// a run lying inside only by the tolerance is dropped or sent the general way
     /// ([`Ctx::margin`]); `None` for the general way.
     fn clip_curve(&self, curve: &NurbsCurve<3>, [a, b]: [f64; 2]) -> Option<Vec<[f64; 2]>> {
-        let f = self.plane.frame();
-        let (o, x, y) = (f.origin(), f.x().as_vec(), f.y().as_vec());
-        let sides = |slack: f64| {
-            [
-                (x, self.pe.min().x - slack, 1.0),
-                (x, self.pe.max().x + slack, -1.0),
-                (y, self.pe.min().y - slack, 1.0),
-                (y, self.pe.max().y + slack, -1.0),
-            ]
-        };
+        let sides = |slack: f64| self.cutter.sides(slack);
         let (wide, core) = (sides(self.tol), sides(0.0));
+        let o = core.o;
         let spans = scx_nurbs::bezier::bezier_spans(curve)?;
         let knots: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
         let mut cuts = vec![a, b];
         for (i, s) in spans.iter().enumerate() {
             let (ta, tb) = (*knots.get(i)?, *knots.get(i + 1)?);
-            for &(e, at, _) in wide.iter().chain(&core) {
+            for &(e, at, _) in wide.every().chain(core.every()) {
                 let c: Vec<f64> = s
                     .iter()
                     .map(|(p, w)| (Vec3::from_array(*p) - o.to_vec() * *w).dot(e) - at * w)
@@ -818,11 +1090,6 @@ impl Ctx<'_> {
             }
         }
         cuts.sort_by(f64::total_cmp);
-        let within = |p: Point3, sides: &[(Vec3, f64, f64); 4]| {
-            sides
-                .iter()
-                .all(|&(e, at, sg)| sg * ((p - o).dot(e) - at) >= 0.0)
-        };
         let point = |t: f64| curve.point(t, Approach::Above).ok().map(Point3::from_array);
         // Runs of spans inside the widened extent, each with the span of it from its first
         // to its last piece inside the extent itself, if any.
@@ -836,11 +1103,11 @@ impl Ctx<'_> {
                 continue;
             }
             let p = point(0.5 * (s0 + s1))?;
-            if !within(p, &wide) {
+            if !wide.holds(p) {
                 open = false;
                 continue;
             }
-            let inner = within(p, &core).then_some([s0, s1]);
+            let inner = core.holds(p).then_some([s0, s1]);
             match runs.last_mut() {
                 Some((last, core)) if open && last[1] == s0 => {
                     last[1] = s1;
@@ -861,16 +1128,14 @@ impl Ctx<'_> {
             if self.margin(pc, ps).is_some() {
                 return Some(());
             }
-            let past: Vec<_> = core
-                .iter()
-                .filter(|&&(e, at, sg)| sg * ((ps - o).dot(e) - at) < 0.0)
-                .collect();
+            // Past a wide wedge's angles means past both its half planes, and leaving both.
+            let past = core.past(ps);
             (s != a
                 && s != b
                 && !past.is_empty()
                 && past
                     .iter()
-                    .all(|&&side| leaves(&spans, &knots, (o, side), [c, s]) == Some(true)))
+                    .all(|&side| leaves(&spans, &knots, (o, side), [c, s]) == Some(true)))
             .then_some(())
         };
         let on_extent = sides(self.rounding);
@@ -882,11 +1147,11 @@ impl Ctx<'_> {
                 cut_off(c0, s0)?;
                 cut_off(c1, s1)?;
                 out.push([c0, c1]);
-            } else if s0 == a && within(point(a)?, &on_extent) {
+            } else if s0 == a && on_extent.holds(point(a)?) {
                 // The curve's end on a side (to rounding), leaving the extent from it: it
                 // meets the face at that end alone.
                 cut_off(a, s1)?;
-            } else if s1 == b && within(point(b)?, &on_extent) {
+            } else if s1 == b && on_extent.holds(point(b)?) {
                 cut_off(b, s0)?;
             } else {
                 self.margin(point(s0)?, point(s1)?)?;
@@ -894,6 +1159,30 @@ impl Ctx<'_> {
         }
         Some(out)
     }
+}
+
+/// The plane extent's local `(x, y)` of `p`.
+fn local(plane: &Plane, p: Point3) -> [f64; 2] {
+    let f = plane.frame();
+    let w = p - f.origin();
+    [w.dot(f.x().as_vec()), w.dot(f.y().as_vec())]
+}
+
+/// The plane's pcurve of the section with homogeneous points `pts` on the curve's `knots`:
+/// the plane's uv of a point is affine in it, so the image of each homogeneous point
+/// `(P w, w)` is `((P w - o w) . x, (P w - o w) . y, w)`, exact to rounding.
+fn on_plane(plane: &Plane, pts: &[[f64; 4]], knots: Vec<f64>) -> Option<NurbsCurve<2>> {
+    let f = plane.frame();
+    let (o, x, y) = (f.origin().to_vec(), f.x().as_vec(), f.y().as_vec());
+    let weighted = pts
+        .iter()
+        .map(|p| {
+            let r = Vec3::new(p[0], p[1], p[2]) - o * p[3];
+            [r.dot(x), r.dot(y)]
+        })
+        .collect();
+    let weights = pts.iter().map(|p| p[3]).collect();
+    NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights).ok()
 }
 
 /// Whether the curve with Bezier `spans` over the breakpoints `knots` moves strictly away
