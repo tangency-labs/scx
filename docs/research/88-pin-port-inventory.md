@@ -74791,6 +74791,32 @@ Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger r
 - **Cost.** Writing: one extra empty-vector check per tolerance; reading: one pass over the
   file's relationship entities already in the single `Reader::new` pass, no extra pass.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## node-group-2 slice 1 as built (12-06, area-node-group-2-1): PF2621, a node group reads its ring only around a proved node
+
+**Gap.** PF2516 reads a node group's ring only when no group edge reads a crossing. A node within rounding of one group edge reads no crossing there but two on the other edge, so the ring is skipped and two of its four branches are joined. Splitting the squares differently (the PF2608 anisotropic harness) exposes this on `march::the_field_path_reads_a_gap_as_the_exact_hyperbola`. Ruled 12-10 (coordinator): such a group takes its ring, neighbour splits included, only where Krawczyk on `grad g = 0` proves one critical point and the Hessian determinant is proved negative (a non-degenerate saddle). Otherwise main's read stands.
+
+**Fix (scx-ssi zeros.rs).**
+- `Cell::undecided`: some outer segment of the group (held by one member, off the rim) reads no crossing, the exact field is not proved signed on it (`segment_clear`: `g -/+ exact wk` restricted, rounding counted), and neither end is a crossing the group read at that exact grid point. The end rule covers an exact saddle's zeros along grid lines (`tangent::an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node`).
+- `Cell::proved_node`: the field is made again over the members' bounding box (`Rules::about` now takes a uv extent). `saddle_in` then needs the Hessian determinant proved < 0 over the box from Bernstein coefficient ranges, and one Krawczyk step (`scx_algo::krawczyk::{contraction, k_operator}`) with X = the box, `K(X)` strictly inside, with no widening. The members' own fields cannot serve: the cell field's gradient rounding at a node-size square is several Newton steps wide (node_join tangent node: 6e-9 against a curvature of 5.6e-10), or the members were remade one by one (the hyperbola: two polynomials).
+- `node_arcs`: a non-wide group that is undecided and has a proved node goes the ring way (split, read, grown-box check as PF2516). A wide group keeps main's read: its node is `wide_node`'s, and ring splits only add node squares until refused (`tangent::crossing_nodes_are_traced_through`).
+
+**Ring-extent box tried and dropped (12-10 (b)).** Proving over the box grown by the members' least side (the ring's extent) fails plain `wedge::w1_is_one_certified_curve` (2 branches). w1's node is on the edge between cells 0 and 1, where the grown box is clipped to the cell. Cell 0 then proves the node at 0.9995 of its box and reads its ring, but the split grows the group to 39 squares, err 4.8e-5 against tol 4e-5. Per the ruling the proof box stays the group's own box.
+
+**Harness (SCX_NG_HARNESS, PF2608 trigger 1, WIP only): 572 of 579 pass, hyperbola fixed.** The 7 that still fail:
+- other placement paths, which reach no undecided node group: `knot_fork::..._two_thick` and `node_join::{a_tangent_floor_ending_on_a_crossing_meets_it_at_a_node, field_path_crossings_are_bounded_away_from_their_proved_node}` (Unresolved stalls in the split), and `tube_top::a_crossing_touching_a_knot_line_at_its_extreme_has_a_vertex_there` (vertex placement);
+- `node_join::crossings_at_a_tangent_node_are_bounded_tightly_away_from_it`: its group is wide, so main's read applies; it fails on the march's dense-fallback ScxRetry (PF1216);
+- `wedge::{w1_is_one_certified_curve, w3_traces_in_either_order}`: the node lies within 3e-5 to 5e-4 of the group's width of the group's edge (on the cell edge), so Krawczyk over the group box overshoots and proves nothing. Main's read applies, as ruled.
+
+**Tests.** Added `general::zeros::tests::a_node_group_proves_only_a_non_degenerate_saddle_inside_its_box`. It checks that `saddle_in` proves a saddle inside the box (also at scale 1e-15). It also checks that it proves nothing for a saddle outside the box, a minimum, a tangent band (det = 0), or a saddle within its own rounding. No test changed or removed. On main the change shows only under the WIP harness; no knot placement that fails on main was found (a knot sweep probe was started and stopped unfinished).
+
+**Cost (instructions:u, main -> branch).** `march::the_field_path_reads_a_gap_as_the_exact_hyperbola` +0.006%, `tangent::an_exact_saddle..` +0.024%, `tangent::the_march_ends..` +0.007%, `crossing_nodes_are_traced_through` -0.011%, `wedge w1` +0.19%, `w3` +0.16%, `node_join` +0.01..0.05%. The added work per non-blind group is one segment_clear per unread outer segment. An undecided group adds one net and one field_about.
+
+- sampled: none (Hessian and Krawczyk are proved over the box from Bernstein coefficient ranges and rounding bounds).
+- retries: none (the ring read is decided up front by the proof, not tried after a failure).
+- slow-downs: none (cost above).
+- solidcore bugs: none.
+- pin-shape: none.
 ## cone-wall-chain-2 slice 1 as built (12-06, area-cone-wall-chain-2-1): SD300, one curve's two pieces bounded without a search
 
 SD300, from cone-wall-chain-1 (PF2558). No pin function is ported; no ledger row moves.
