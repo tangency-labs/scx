@@ -333,8 +333,42 @@ All 34 now read: datums 102 of 102, dimensions 262 of 267 (the 4 directed locati
 tolerances 348 of 362; in all 712 of 731 records read (from 678). What is skipped is a centre
 of two half-cylinder faces (stc_07, 10), no value (5) and no items (4).
 
+## Slice 10: locations, composite tolerances, per-part counts (12-10, area-step-pmi-5-1)
+
+- **Locations (RP 4.1 §5.1.1, Tables 1 and 2).** `Measured::Distance` gains `location:
+  Location`, one of the 13 names of `dimensional_location.name`: `linear distance` (the
+  default), `curved distance`, the eight `linear distance <end> <end>` of features with a
+  circular cross section (centre, inner, outer) and the three single-end ones for a circular
+  feature against a non-circular one. The writer writes the name given; the reader takes all
+  13, and a name outside the tables still skips as `LocationName`. All 48 NIST locations are
+  `linear distance`, so no census figure moves. API: the variant gains a field (a
+  struct-literal change at the swap).
+- **Composite tolerances (RP 4.1 §6.9.9).** `Tolerance::lower: Vec<Tolerance<I>>` holds the
+  frames related below a frame by `GEOMETRIC_TOLERANCE_RELATIONSHIP('composite', '', upper,
+  lower)`; each frame is a geometric tolerance of its own (value, zone, datums, items), a chain
+  of three nests. The writer writes every frame, each with its own validation property, then
+  the relationships; `Pmi::counts` counts a frame as a geometric tolerance and a link as a
+  composite one (`number of composite tolerances`, no longer 0), and the datum references and
+  elements follow per frame. The reader chains the file's relationships: a frame below another
+  is read with it, not as a tolerance of its own. What cannot be chained is listed, never lost,
+  as `Skip::ToleranceRelationship` on the relationship or frame: a relationship that is not
+  `composite` (`precedence`, `simultaneity`: not recommended), a cycle, a frame below two
+  frames (read below the first in file order), a chain deeper than 16, and the frames and links
+  below a frame that is itself skipped (its cause). Counts: the 22 composite tolerances of
+  NIST stated by ctc_04, ftc_06, ftc_07, stc_06, stc_08 now equal the relationships read;
+  stc_07 states 6 and reads 4, the two others being links of frames it skips (a centre of two
+  faces, ruling Q-b), accounted by the skips.
+- **Centre of several faces.** Unchanged by ruling Q-b: it stays the typed skip
+  `CentreNotOfOneFace` (stc_07, 10 records); a record has no way to hold one centre of
+  several faces, and one centre per face would be a different meaning.
+- **Per-part counts and element figures, tested.** Two coverage gaps of slices 7-8 are now
+  tests: a two-part assembly stating its counts per part (a wrong figure is found on its part
+  only; the older `number of datum features` is the datums' figure), and `Omitted::Affected`
+  at an accuracy no estimate can meet (each record listed once per element, the other figures
+  and the counts written). A refusal of the integrator on a face (the `error: Some` path) is
+  not exercised: no face of the test bodies makes it refuse.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
-- Locations other than `linear distance`.
 - Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
   union.
