@@ -79083,4 +79083,7 @@ from the face as none (a = b = 0.7: cb-review-1 P1 fast 0.02, P5 fast 0.02 and 2
   long and short curves, fast 0.02/2/100, which must be Undecided or a hit within `tol`, and a = b = 0.9 (1.27 tol),
   which must be none. No test removed and no expectation changed. `nurbs_hits::`, `line_nurbs_truth::` and
   `nurbs_curve_hits::` pass (68).
-- retries: none. slow-downs: see the cost lines in the hand-back. sampled: none. solidcore bugs: none. pin-shape: none.
+- retries: none. slow-downs: instructions:u, best of 3, one pinned core, test build. This change over clip-band-3:
+  +0.02% (nurbs_hits::), +0.02% (nurbs_curve_hits::), +0.01% (line_nurbs_truth::), +0.03% and +0.02% (scx-boolean
+  nurbs faces / rim). The whole branch over main 9c178e1252: +0.31%, +0.47%, +0.18%, +0.10%, +0.02%. The test that
+  decides each unsure piece costs one sort per call that has any. sampled: none. solidcore bugs: none. pin-shape: none.
