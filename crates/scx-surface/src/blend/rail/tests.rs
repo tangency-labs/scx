@@ -312,3 +312,69 @@ fn a_crossing_secant_that_does_not_reach_the_line_gives_nothing() {
     let refused = RailError::KnotLine { t: [0.0, 1.0] };
     assert_eq!(refused.kind(), scx_num::error::ErrorKind::Unsupported);
 }
+
+/// Row SD3: [`Blend::station_knot_from`] gives the station and the knot that
+/// [`Blend::station_from`] then [`Blend::rail_knot`] give, bit for bit and refusal for
+/// refusal, from either side: at a spine's knot of each multiplicity and where its tangent
+/// turns (the two sides read the spine differently there), across a cylinder's quarter-turn
+/// line, and on a B-spline wall whose interior knot line the feet sit on (a box the proof
+/// reads there meets the line).
+#[test]
+fn a_knot_read_from_its_stations_proof_is_the_knot_proved_again() {
+    let turned = || {
+        let points = vec![[-2.0, 1.1, 1.0], [0.0, 1.1, 1.0], [2.0, 1.5, 1.0]];
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        corner(Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, points, None).unwrap(),
+        )))
+    };
+    let points = [(-2.0, 0.04), (-1.0, 0.0), (1.0, 0.0), (2.0, -0.04)]
+        .into_iter()
+        .flat_map(|(x, z)| [-1.0, 4.0].map(|y| [x, y, z]))
+        .collect();
+    let ku = KnotVector::new(2, vec![-2.0, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let wall = NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap();
+    let on_wall = blend(
+        [
+            Surface::Nurbs(Arc::new(wall)),
+            plane(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+        ],
+        Curve::Line(
+            scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        ),
+        1.0,
+    );
+    let cases: [(Blend, &[f64]); 5] = [
+        (corner(knotted(1, 1.0)), &[0.5, 1.0, 1.0 + 1e-9, 1.7]),
+        (corner(knotted(2, 1.0)), &[0.25, 1.0, 1.3]),
+        (turned(), &[0.5, 1.0, 1.5]),
+        (boss(), &[0.0, 0.7, 2.3, 5.0]),
+        (on_wall, &[-0.3, -1e-6, 0.0, 1e-6, 0.4]),
+    ];
+    let (mut knots, mut refused) = (0, 0);
+    for (b, ts) in &cases {
+        for &t in *ts {
+            let seed = station::solve(b, t)
+                .map_or_else(|_| [Point2::new(t, 0.4), Point2::new(t, -1.0)], |s| s.uv());
+            for side in [Approach::Below, Approach::Above] {
+                let alone = b
+                    .station_from(t, seed)
+                    .map(|st| (st, b.rail_knot(&st, side)));
+                let both = b.station_knot_from(t, seed, side);
+                assert_eq!(both, alone, "at {t} from {side:?}");
+                match alone {
+                    Ok((_, Ok(_))) => knots += 1,
+                    Ok((_, Err(_))) => refused += 1,
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    assert!(knots >= 30, "{knots}");
+    assert!(refused >= 1, "{refused}");
+}
