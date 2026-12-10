@@ -114,7 +114,14 @@ fn rounds_closed_to_a_point_are_meshed_whole_at_the_display_angle() {
         let size = extent(&body);
         let tol = MeshTolerance::display_of(size);
         let spec = tol.spec(size, body.resolution()).unwrap();
-        let (p, _) = display_plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let (p, _) = display_plan(
+            &body,
+            &spec,
+            scx_num::cert::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         assert!(p.is_whole(), "{name}: {:?}", p.unmeshed);
         let (m, stats) = plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert!(stats.unmeshed.is_empty(), "{name}: {:?}", stats.unmeshed);
@@ -530,7 +537,14 @@ fn plan_poles(n: usize) -> Vec<scx_tess::PoleRule> {
     let (body, _) = patch_solid(n);
     let chord = 0.002 * L * 3f64.sqrt();
     let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
-    let (p, _) = display_plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let (p, _) = display_plan(
+        &body,
+        &spec,
+        scx_num::cert::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let face = p.faces.iter().find(|f| f.face.index() == 0).unwrap();
     // Every pole node is fixed, at the pole's point.
     for q in &face.poles {

@@ -666,8 +666,14 @@ fn check_front_after_arc_top(case: &str, arc: &Brep) {
     // the result meshes whole at SolidCraft's coarse and display chords
     for chord in [0.585, 0.1] {
         let spec = scx_tess::TessSpec::new(mm(chord), scx_num::units::Resolution::DEFAULT).unwrap();
-        let (plan, _) =
-            scx_tess::display_plan(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let (plan, _) = scx_tess::display_plan(
+            &b,
+            &spec,
+            scx_num::cert::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         assert!(plan.is_whole(), "{case} chord {chord}: {:?}", plan.unmeshed);
     }
 }

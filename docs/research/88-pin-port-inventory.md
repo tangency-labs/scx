@@ -79945,3 +79945,42 @@ PF2694's fold strips).
   pairs found). slow-downs: none measured over +0.5%; the class join compares every piece
   pair of each overlapping pair of cuts, as the old join did, without skipping dropped ones.
   solidcore bugs: none. pin-shape: none.
+## proofs-outside-1 slice 1 as built (12-10, pf2835-1): PF2835, the calls outside Cx and Proofs
+
+SolidCraft's peer noted that four calls never see `Proofs`: `scx_tess::display_plan`, `scx_bodyq::join`,
+`scx_bodyq::tight_body_boxes` and `scx_check::check`. (`tight_body_boxes` and `check` take `&mut Cx`, so they
+see `Settings::proofs`; neither reads it.) Each proof they make, by the 12-09 rule (only a refinement-only proof
+may be deferred):
+
+| call | proof | kind | op-only share (release, instructions:u) |
+|---|---|---|---|
+| `display_plan` | NURBS/procedural face chord bound (`grid`, enclosures of the net's second partials per cell and per failing triangle) | refinement-only: it sets only how far a display mesh is refined | 84.0% lofted tube, 32.8% round folds, 46.5% rounds close to a corner |
+| `display_plan` | edge sample counts (`edge`, enclosures of `C''` per knot span) | refinement-only | about 2-4% (self-time profile); not deferred |
+| `display_plan` | boundary mend (`Curve::proved_apart`), crossings, pole turns | decision (a cut, a refusal) | stays proved |
+| `bodyq::join` | G1 refuted at a station, G0-G2 proved | decision (the join's order is the answer) | 797M for 24 edges of the lofted tube; SD, not Defer |
+| `tight_body_boxes` | the per-side search to a thousandth of the zone | the answer itself (a box value), not a bound recorded on a result | 94M lofted tube, 5M round folds; small |
+| `check` | every finding (gaps against allowances, crossing, clearance) | decision (verdicts), as the brief says | `Feature` 265M / 679M; `Full` 108.5G lofted tube (face pairs) |
+
+- **What changed.** `display_plan(body, spec, proofs, budget, stop)` takes `Proofs`. Under `Proofs::Prove` it is
+  unchanged (`plan`'s mesh bit for bit; cost equal within 0.002%). Under `Proofs::Defer` it runs the sampled
+  display mesh's run (PF2598, `Quality::Sampled`): NURBS and procedural faces are held to the chord by the sag
+  measured at sample points, analytic faces keep their proved bounds at the pin's display lattice size, edges
+  and planes are as before. The faces held by measured sag are named in the new `PlanStats::deferred_sag`
+  (`Owed::SampledDisplayMesh`, the same proof owed as the display mesh); their `chord_bound` entries are the sag
+  measured. Decisions (mend, crossing, refusals) are proved under both.
+- **Costs** (op-only, release, one call minus load, best of 3, one pinned core; tests/data bodies, chord
+  extent x 1e-3, display angle):
+
+  | body | main | branch Prove | branch Defer |
+  |---|---|---|---|
+  | lofted_tube_rounded_corners | 1396.49M | 1396.52M | 223.83M |
+  | round_folds_across_its_edge | 473.73M | 473.73M | 318.26M |
+  | rounds_close_to_a_corner | 54.67M | 54.67M | 29.25M |
+
+- **Tests.** `display_plan::a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces`: under
+  Defer the plan's mesh equals `display_mesh`'s field by field, `deferred_sag` names exactly the meshed NURBS
+  faces, every node is on its form with the mesh's normal, deterministic; under Prove nothing is named and the
+  proved mesh is finer. Existing callers pass `Proofs::Prove`.
+- Not changed: `bodyq::join`, `tight_body_boxes`, `check` (no refinement-only proof to defer; their cost is SD
+  work). retries: none. slow-downs: none. sampled: none new (Defer reuses Owed::SampledDisplayMesh). solidcore
+  bugs: none. pin-shape: none.
