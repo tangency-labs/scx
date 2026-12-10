@@ -546,6 +546,7 @@ fn the_fits_enclosures_hold_the_partials() {
             wall: draft(s),
             over: e,
             breaks: [Vec::new(), Vec::new()],
+            seams: [false; 2],
         };
         let (u0, u1, v0, v1) = (e.min().x, e.max().x, e.min().y, e.max().y);
         let (du, dv) = ((u1 - u0) / 7.0, (v1 - v0) / 3.0);
@@ -683,4 +684,75 @@ fn a_ruled_walls_row_with_no_proved_fit_is_refused_by_name() {
         ) => assert_eq!(e.name(), "procedural_draft_row"),
         other => panic!("{other:?}"),
     }
+}
+
+/// The uniform periodic cubic B-spline on (30, 0), (20, 15), (0, 20), (-20, 15), (-30, 0),
+/// (-20, -15), (0, -20), (20, -15), as one clamped cubic of its eight Bezier pieces (rig
+/// booleans/22809), its first leg turned to `first` to crease it at its seam.
+fn outline_22809(first: [f64; 3]) -> Curve {
+    let t = 1.0 / 3.0;
+    let mut pts: Vec<[f64; 3]> = [
+        [80.0, 0.0],
+        [80.0, 15.0],
+        [70.0, 30.0],
+        [55.0, 40.0],
+        [40.0, 50.0],
+        [20.0, 55.0],
+        [0.0, 55.0],
+        [-20.0, 55.0],
+        [-40.0, 50.0],
+        [-55.0, 40.0],
+        [-70.0, 30.0],
+        [-80.0, 15.0],
+        [-80.0, 0.0],
+        [-80.0, -15.0],
+        [-70.0, -30.0],
+        [-55.0, -40.0],
+        [-40.0, -50.0],
+        [-20.0, -55.0],
+        [0.0, -55.0],
+        [20.0, -55.0],
+        [40.0, -50.0],
+        [55.0, -40.0],
+        [70.0, -30.0],
+        [80.0, -15.0],
+        [80.0, 0.0],
+    ]
+    .iter()
+    .map(|p| [p[0] * t, p[1] * t, 0.0])
+    .collect();
+    pts[1] = first;
+    let mut knots = vec![0.0; 4];
+    for i in 1..8 {
+        knots.extend([f64::from(i); 3]);
+    }
+    knots.extend([8.0; 4]);
+    let k = KnotVector::new(3, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+}
+
+/// A closed smooth outline's wall closes: periodic in `u`, its net's two end rows one curve
+/// (a period proved on the net) and the net within its bound of the wall. The same outline
+/// creased at its seam, and an open cubic, do not close.
+#[test]
+fn a_smoothly_closed_generators_wall_closes_across_its_seam() {
+    let smooth = outline_22809([80.0 / 3.0, 5.0, 0.0]);
+    let s = wall(&smooth, ext(0.0, 8.0), -fmath::tan(3f64.to_radians()), 20.0).unwrap();
+    assert!(draft(&s).closes());
+    assert_eq!(s.domain().u.period(), Some(8.0));
+    assert_eq!(s.net().period(ParamAxis::U), Some(8.0));
+    net_within(&s);
+    let creased = outline_22809([80.0 / 3.0 - 0.5, 5.0, 0.0]);
+    let c = wall(
+        &creased,
+        ext(0.0, 8.0),
+        -fmath::tan(3f64.to_radians()),
+        20.0,
+    )
+    .unwrap();
+    assert!(!draft(&c).closes());
+    assert_eq!(c.net().period(ParamAxis::U), None);
+    let open = wall(&two_span_cubic(), ext(0.0, 1.0), 0.05, 5.0).unwrap();
+    assert!(!draft(&open).closes());
+    assert_eq!(open.net().period(ParamAxis::U), None);
 }

@@ -941,6 +941,70 @@ fn a_spline_extrusions_side_drafts() {
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
+/// solidcraft#22809 (rig booleans/22809): the outline above as one clamped cubic, so the prism
+/// has one side face with a seam, drafted 3 degrees leaning in: the closed form above, and 3
+/// faces, 3 edges (the seam and two rims), 2 vertices.
+#[test]
+fn a_closed_spline_sides_one_face_drafts_across_its_seam() {
+    use scx_make::Span;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::UnitVec3;
+    use scx_planar::{Region, Segment};
+    use scx_surface::Plane;
+    let spans = spline_spans();
+    let l: f64 = spans
+        .iter()
+        .map(|s| {
+            gauss(0.0, 1.0, |t| {
+                cubic_at(s, t).1.iter().map(|x| x * x).sum::<f64>().sqrt()
+            })
+        })
+        .sum();
+    // Green's theorem on the eight Bezier pieces, in rational arithmetic (the case's method).
+    let a0 = 1535.0;
+    let pt = |p: [f64; 2]| Point2::new(p[0], p[1]);
+    let outline: Vec<Segment> = spans
+        .iter()
+        .map(|s| Segment::cubic(pt(s[0]), pt(s[1]), pt(s[2]), pt(s[3])))
+        .collect();
+    let joins = vec![vec![true; outline.len()]];
+    let region = Region::new(outline, vec![], Document::default().resolution()).unwrap();
+    let h = 20.0;
+    let prism = scx_make::extrude_joined(
+        &region,
+        &joins,
+        &up([0.0; 3]),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    near("prism", vol(&prism), a0 * h, 1e-9).unwrap();
+    let sides: Vec<FaceId> = prism
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(sides.len(), 1);
+    let three = 3f64.to_radians();
+    let d = with_cx(|cx| {
+        scx_offset::draft_faces(
+            &prism,
+            &sides,
+            &Plane::new(Frame::WORLD),
+            UnitVec3::Z,
+            three,
+            cx,
+        )
+    })
+    .unwrap();
+    let t = tan(three);
+    let want = a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+    assert_eq!(class(&d.body), Class::Solid);
+    near("22809", vol(&d.body), want, 1e-7).unwrap();
+    assert_eq!((d.body.faces().len(), d.body.edges().len()), (3, 3));
+}
+
 // ------------------------------------------------------------------- #26774
 
 /// #26774 (pin ba1011fe0d, `complete_uv_trims`): a closed spline plate extruded 1, with two

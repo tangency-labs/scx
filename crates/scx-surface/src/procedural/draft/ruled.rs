@@ -53,7 +53,7 @@ use super::super::base::mapped_net;
 use super::super::{ProceduralError, Shape};
 use super::DraftWall;
 use crate::SurfaceError;
-use crate::approximate::Ended;
+use crate::approximate::{Ended, seam_ends};
 
 /// The roundings of the reach in one reference point and the lift back (module docs): the
 /// generator's Bezier pieces (knot insertion, about `3 p` for degree `p` up to 5, so 15), a
@@ -161,15 +161,21 @@ pub(super) fn fit(
         rows.push((fit.curve, fit.bound));
     }
     let knots = union(rows.iter().map(|(r, _)| r)).map_err(|e| row_err(e.into()))?;
+    // A wall that closes over its whole range has each row closed across its ends
+    // ([`closed_row`]), proved again as built.
+    let closing = wall.closes && u == wall.profile.range;
     let mut bound = 0.0_f64;
     let mut laid = Vec::with_capacity(2);
     for ((row, b), &d) in rows.into_iter().zip(&distances) {
-        if *row.knot_vector() == knots {
+        if *row.knot_vector() == knots && !closing {
             bound = bound.max(b);
             laid.push(row);
             continue;
         }
-        let on = row.embed(&knots).map_err(|e| row_err(e.into()))?;
+        let mut on = row.embed(&knots).map_err(|e| row_err(e.into()))?;
+        if closing {
+            on = closed_row(&on).ok_or_else(|| refused(offset_hermite::Refusal::Profile))?;
+        }
         let b = if d == 0.0 {
             generator_gap(&pieces, &on)
         } else {
@@ -208,6 +214,28 @@ pub(super) fn fit(
         _ => ProceduralError::NotFinite,
     })?;
     Ok((placed, grown, Ended::Within))
+}
+
+/// `row` closed across its two ends ([`seam_ends`]): one end point and one end derivative, so
+/// the net's two end rows are one curve. `None` for a row of fewer than four points.
+fn closed_row(row: &NurbsCurve<2>) -> Option<NurbsCurve<2>> {
+    let mut points = row.points().to_vec();
+    let n = points.len();
+    if n < 4 {
+        return None;
+    }
+    let kv = row.knot_vector();
+    let ends = [
+        *points.first()?,
+        *points.get(1)?,
+        *points.get(n - 2)?,
+        *points.last()?,
+    ];
+    let ends = seam_ends(kv.knots(), kv.degree(), ends)?;
+    for (i, e) in [0, 1, n - 2, n - 1].into_iter().zip(ends) {
+        *points.get_mut(i)? = e;
+    }
+    NurbsCurve::new(kv.clone(), points, None).ok()
 }
 
 /// The knot vector holding each row's (all clamped, on one domain): the highest degree, each

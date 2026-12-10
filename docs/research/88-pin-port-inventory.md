@@ -72429,3 +72429,31 @@ ends need a twist to meet" (naming corpus; the pin's regression `examples/regres
   newly built shifted cases: op cost vs the pin not measured.
 - retries: none. slow-downs: none known (newly built cases not measured vs the pin). sampled: the skin is the existing
   `Owed::PathSkin`. solidcore bugs: none. pin-shape: none.
+
+## draft-spline-side slice 1 as built (12-09): a drafted wall closes across a smooth seam (PF866)
+
+The rig's booleans/22809 drafts the one side face of a prism on a closed cubic outline (one clamped cubic of eight
+Bezier pieces, a seam at (80/3, 0)). PF866 drafts each face of an outline split into pieces; on one closed face
+the replacement refused, `ReplaceUnsupported::Seam`: the drafted wall's net had no period, so the old seam had no
+image (`replace.rs` `net_seam`).
+
+- `DraftWall::closes` (`scx-surface` `procedural/draft.rs`): a NURBS generator over its whole domain whose
+  extrusion along the pull closes smoothly, proved by `NurbsSurface::with_smooth_periods` (ends one point to the
+  rounding scale, end tangents one direction). The wall reads only `G` and the direction of `G'`, so it closes
+  too. Its `u` is then periodic (`Procedural::domain`), and `with_net_periods` proves the net's period.
+- The net is closed by construction. A ruled wall (`draft/ruled.rs`) closes each row across its ends
+  (`closed_row`: one end point and one end derivative, the mean of the two) and proves the row again against its
+  exact section (`offset_hermite::proved`, `generator_gap`), so the bound is the closed net's. A wall fitted in
+  two directions gives `SurfaceFn::seams` and `close_seams` closes it, as an offset's net. The per-line closing is
+  one function, `approximate::seam_ends`, used by both.
+- The pin (`drafted_extrusion`) closes its two offsets' end points to their middle and certifies the net as built;
+  scx does the same, with the end derivatives matched too.
+- Moved results: rig booleans/22809 `unsupported #1 draft offset_local` -> `built truth` (29229.560066 mm^3, rel
+  1e-6). Every other difftest gate unchanged (746 pass). booleans/3437 landed `refused` in the bless run where
+  `unsupported` is blessed; it has no draft and is not blessed here (board note t5121/3437-move.md).
+- Cost: not measured in instructions (the build server's `perf_event_paranoid` is 4); the scx-offset test drafts
+  the side in 0.59 s wall, the eight-face #23104 draft 0.94 s.
+- Tests: `scx-offset` `pin_move_pm1_4c::a_closed_spline_sides_one_face_drafts_across_its_seam` (new: solid, volume
+  to 1e-7 of `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3`, 3 faces and 3 edges; refused `Seam` on the base);
+  `scx-surface` `procedural::draft::tests::a_smoothly_closed_generators_wall_closes_across_its_seam` (new). Removed:
+  none. retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
