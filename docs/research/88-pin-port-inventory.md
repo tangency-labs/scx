@@ -77376,6 +77376,27 @@ dropped (slice 2 redoes them).
   none. slow-downs: none (one pass over the body's edges per body; #26935 6 s to 0.19 s).
   solidcore bugs: none. pin-shape: none.
 
+## PF2721 as built (12-06, offset-face-1): a cylinder face whose seam steps round a parallel offsets
+No pin function ported: a fix in scx's own replace (`scx-local` `replace.rs`). SolidCraft's `solid.offset_face`
+of a bore by -1 (`remove_history_again_and_again_reopens_the_same_body_every_time`) refused
+`Local(Unsupported(Replace(Seam { face })))` in 0 ms.
+- Cause: the bore runs through a block and a plate united on it, the two bores coaxial but with their seams at
+  different angles. The union keeps one cylinder face whose seam runs up one ruling, round part of the parallel
+  where the two bores met (an edge with the face on both sides), and up the other ruling. `Work::seam` gave every
+  cylinder seam a ruling, and `Work::lone_point` had no rule for a cylinder, so the two vertices where a ruling
+  turns onto the parallel (each with only the bore round it) refused `Seam`.
+- Fix: a cylinder seam that runs along `v` (`runs_along_v`) is a ruling as before; one whose ends and middle
+  stand at one height along an axis the new cylinder keeps (`cylinder_parallel`, within the resolution) is the
+  new cylinder's parallel at that height; any other refuses `Seam`, as before. A lone vertex whose edges are
+  rulings and parallels of its cylinder, at least one of each (`lone_turns`), goes on its new ruling (the `u`
+  `seam_start` gives it) at its old height. Decided from the geometry up front: no retry.
+- Truth: the offset bore is the coaxial cylinder of radius `5 - d`; the volume changes by
+  `pi ((5 - d)^2 - 25) h`. The SolidCraft repro body now builds (15 faces).
+- Tests: scx-offset `offset_bore_seam_step::bore_with_a_stepped_seam_offsets` (own geometry: block 60 x 40 x 20
+  and plate 40 x 40 x 3 each bored r 5, seams at 0.6131 and 0 rad, united; checks the face's seam is three edges,
+  then offsets the bore by -1 and +1: Full-clean solid, volume to the closed form within 1e-9). It fails on main
+  with the SolidCraft refusal. No pin tests (a fix row). None removed.
+- Ledger: no rows moved. sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
 ## corner-pole-read-2 slice 1 as built (12-06, area-corner-pole-read-2-1): PF2654 rest, the band route's graph proof
 
 **The gap.** `corner::local` needs a pole face, read by its factor `M = A + λ R`, to be a graph over the pole's plane where the ball reads it: `edge_ball`'s mean-value step `|h(x) - h(x')| <= 2 acc G`, the apart cone and the tangent expansions all compare heights at one plane point. On the chart route (pass 2, PF2643) the radial level-set argument gives it. On the band route (pass 1, PF2382/PF2624) it was open (corner-pole-read-1's option (a)): the face past the run is proved past the reach in space, so an along line may leave the ball before its plane distance reaches a given level, and the level set `{ρ = ρ0}` may be several arcs whose directions overlap.
