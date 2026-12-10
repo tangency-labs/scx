@@ -77494,3 +77494,44 @@ thickens it in layers. SolidCraft's closed ring of hexagonal section (six cone a
 - Left: SolidCraft's three weld tests that thicken curved open sheets (`OffsetUnsupported::Sheet`, variant not captured)
   have no operands; not reproduced here.
 - retries: none. slow-downs: none (refused before). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## sliver-rim-stall port slice 1 as built (12-06, area-sliver-rim-stall-1-1): a roll-on piece onto a round reads its net (PF2730)
+
+- **Diagnosis** (SolidCraft's T-4812 sliver rim, Fillet3: 8 edges, r 2, refused
+  `RollOn { Stalled { edge 51, t 24.6556, step 0 } }`). The rim's piece past the rollover onto
+  the earlier r 10 round (trace/roll_on.rs `march_piece`) put the round's procedural face in as
+  its support. That face's enclosure over a box is the round's net's pieces evaluated in
+  intervals and joined (`NurbsSurface::point_over`), past the section's ends and across the
+  net's knot lines. On edge 51 the piece starts at the section's end (`v = 0`): the box test
+  found no enclosure, so no step (rate infinite). On edge 44 (`v = 1`) the rate was about
+  18700 per unit `t` (steps of 8e-6). Read through the net, the same stations give 0.52 per
+  unit `t` (a first step of 0.29). This is not PF2713's loose span bound: the span bounds were
+  tiny, and the step was held by the contraction test.
+- **Built.** The roll-on piece reads the round's net (`geom::exact_net`), whose points are the
+  round's exactly at the same `uv`, as the main trace's rolled supports do. It is the pin's
+  sampled trace, as theirs is (`Owed::TraceOnRound`, row PF80: a rail on the net crosses a knot
+  line at each station). A run already sampled keeps its own Owed. Certified on the net instead,
+  the series proofs (de Boor in `Ser`) took about 65% of the time: the small case took 18 s and
+  Fillet3 about 540 s.
+- **Effect.** Fillet3 (the capture) now marches edges 44, 51, 50 and 43 onto the round. It
+  then refuses at a rib (`Rib { vertex 43 }`), which `faces_fit` names as `TooLarge` fits 0 on
+  face 23. The same `Rib` refusal is on main for a small variant (the hole below at
+  `y = 10.5`, wave 3), so it is the next row, not this change's. Fillet4 (capture) now passes
+  its e46 roll-on (PF2639 cause 1) and then refuses `Loop { face 24 }`.
+- **Cost** (instructions:u, release, atom + core):
+  - the test's case went from 1.21e12 (refused, stalled) to 7.44e10 (built, 2.4 s);
+  - Fillet3 went from 1.22e12 (refused at 63 s) to 8.05e12 (refused at the rib after
+    408 s). That time is spent on the four newly marching pieces and after them.
+  - Already-built cases: none of scx-blend's 2014 tests reaches this route (side-channel count
+    0), so their cost does not change.
+- **Pin.** The main trace's rolled sides already take this route as the pin's sampled trace
+  (PF80); the roll-on piece now matches them. Not run on this input.
+- Tests: scx-blend `rim_onto_spline_round::a_hole_rim_rolls_onto_an_earlier_spline_round`
+  (3.3 s in a dev build). A block whose front is a cubic is rounded 10, a hole of radius 2
+  cuts the top and the round, and its rim of three edges is rounded 2. On main that refuses
+  `RollOn { Stalled }`; now it builds one Full-clean solid with 3 more faces, taking off a
+  positive volume under twice the section along the circumference.
+- Ledger: no rows moved. sampled: Owed::TraceOnRound (roll-on piece onto a round, the pin's
+  method as PF80). retries: none. slow-downs: none on cases that built before. Fillet3's new
+  time is on newly marching edges, to be looked at with its rib refusal. solidcore bugs: none.
+  pin-shape: none.
