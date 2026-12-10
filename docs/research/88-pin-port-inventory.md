@@ -79821,6 +79821,67 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
   be left out). sampled: none. solidcore bugs: none. pin-shape: none (the pin drops the films
   silently; scx-only record).
 
+## PF2815 as built (lens-seam-3, 12-06): main's seam-up-the-crevice cut screws were wrong
+
+- **Row.** After LS2-1 (PF2762/2763), 21 unions that main built Full-clean are refused: the
+  seated screw with its shank's seam at pi/2 (up the crevice) and a drill or slot cut into
+  the shank (drill3, drill5, drill6, slot0, slot1, slot5 of ls-review-3's `lsr3_cuts`, d
+  1.2e-5 and 1.5e-5, both orders; slot0 at 1.2e-5 is a trace defect on main and here), plus
+  `tilt d 1.5e-5 s -1e-6 sx pi/2` p+s.
+- **Answer: main's bodies kept a lens no wider than the reaches summed, the same refusal
+  holds on every seam, and nothing is built.** With the stages traced on fb0c10955, in every
+  one of the 20 cut cases at pi/2 `seam_split` finds the head's lens split by the shank's
+  seam end and `lens_along_chain` proves it a lens (certified, within the edges' reaches
+  summed, 2e-5): main's body kept it as a face of three uses. On main 3cdf2cabec (before
+  LS2-1), the plain seam-up screw at d 1.5e-5 keeps face F22, edge E34 (V13-V22) against the
+  chain E23 (V18-V13) + E32 (V22-V18) split at the seam vertex V18, at most 1.500e-5 apart
+  (sampled, 2e5 points a side); drill5 at d 1.5e-5 keeps the same F22 and a second one, F14,
+  E7 (V2-V13) against E20 (V18-V2) + E39 (V13-V18). Full read them clean only because
+  `EdgesWithinCoincidence` pairs single edges, not an edge against a chain (PF2767,
+  coinc-check-1). On the made seam (sx 0), main and this tip collapse that lens and then
+  refuse the cut crevice below it (no strip, `ThinnerThanResolution`). LS2-1 turns the seam
+  off the lens first, so pi/2 now goes the same way: the refusal does not depend on the
+  seam. Volumes cannot tell the two bodies apart: the crevice's volume is within the truth's
+  crevice bound.
+- **Clause (e) and PF2788.** Under Brett's 12-10 sub-resolution ruling, clause (e), a lens
+  1.2e-5 to 1.5e-5 wide at a resolution of 1e-5 is at or above the resolution and should be
+  kept, so main's kept lens would be right and the summed-reach collapse is the defect
+  (PF2788). Tried on this branch and not landed (coordinator 12-10: PF2816, after PF2767).
+  The lens, chain and crevice bars were moved from the sum to the max, strict at the bar.
+  Over ls-review-3's sweep, 393 unions that were Full-clean go BAD, 23 refused go BAD, and
+  1 refused builds clean. Four interference tests fail. The kept bodies fail the full check
+  in two ways:
+  - `EdgesWithinCoincidence` on the kept lens's two edges (e.g. E24/E36 at d 1.5e-5, gap
+    [1.4998e-5, 1.84e-5]). scx-check's `edges` allows the sum of the reaches, 2e-5
+    (PF1801).
+  - `FacesCross` undecided (Exhausted) where the crevice's walls meet, exactly 1e-5 apart,
+    against an allowance of about 1.0e-5.
+
+  The boolean and the check must move to max(res, acc1, acc2) together.
+- **Tilt (PF2778).** The seam-up tilted case refuses because `seam_target` finds no
+  arc-only vertex. The shank face's free vertices are V8 (a line along the crevice, E15,
+  and a circle) and V12 (a circle and E30, a NURBS intersection curve with the hole's
+  wall). Allowing ellipses changes nothing: the rims are not ellipses. Allowing non-straight
+  curves picks V12, and `turn_seam_through_fitting` refuses it (`Crossing` on E30): that
+  curve runs nearly along the rulings. A target there needs a new rim vertex, not a wider
+  pick. Not changed; PF2778 stays.
+- **SD321.** Measured on fb0c10955 (test profile, op-only instructions:u, one core). The
+  seated union at 1.5e-5 costs 807M on its made seam and 1051M with the seam up the crevice
+  (+30%). Main's 535M on the latter kept the lens, so it skipped both the collapses and the
+  check work they need. Inside `lenses()` (timed): 8.6 ms on the made seam against 21 ms.
+  The difference is `lens_along_chain` (6.9 ms: two alongside proofs over the split rim,
+  against 3.7 ms for `lens()`'s one) and `unseam` (5.1 ms: the turn 2.5 ms, the join
+  2.5 ms); the collapses cost the same. So SD321 is the seam route's proof and rewrite. The
+  "2x main" is mostly main's missing collapse, not extra work on a body main built right.
+  One cut was considered: reuse the chain proof so `lens()` need not prove the joined edge
+  again (about 3.7 ms of the 12.5). It was not made, because the join may write the edge
+  anew and the proof would have to carry over a rewrite. Left with SD321 (P late).
+- Tests (interference.rs): `a_screw_cut_across_its_crevice_is_refused_whatever_its_seam`
+  (new). It covers the row's five cuts plus the slot beside the end at 1.5e-5, seams 0 and
+  pi/2, d 1.2e-5 and 1.5e-5, both orders, each `ThinnerThanResolution`; 1.95 s. No tests
+  removed.
+- sampled: none. retries: none. slow-downs: none added (test only). solidcore bugs: none
+  (the pin was not run on these cuts). pin-shape: none.
 ## PF2809 as built (12-06)
 
 Row PF2809 (tier S), from the PF2694 review: `scx_boolean::split_faces` failed

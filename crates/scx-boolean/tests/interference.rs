@@ -887,3 +887,76 @@ fn a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution() 
         }
     }
 }
+
+/// A screw off its hole by 1.2 and 1.5 zones cut across its crevice (PF2815): radial drills
+/// into the shank at 0.2 rad past the crevice's end and at +y (through the plate's bottom
+/// and halfway up), and tangential slots at the crevice's end, with the shank's seam at its
+/// made place (+x) and turned up the crevice (+y). The lens under the head runs alongside
+/// the shank's rim within the edges' reaches summed (`lens_along_chain` proves it across the
+/// seam's split): it is collapsed on either seam, and the crevice below it, its far side
+/// cut, is no strip, so the union is refused as thinner than the resolution, in both
+/// orders, whatever the seam. Before PF2763 the seam's split hid the lens at +y and the
+/// union kept it (a face of no width at the resolution that the full check missed, PF2767)
+/// while the same union on the made seam was refused.
+#[test]
+fn a_screw_cut_across_its_crevice_is_refused_whatever_its_seam() {
+    use core::f64::consts::FRAC_PI_2;
+    let doc = Document::default();
+    for d in [1.2e-5, 1.5e-5] {
+        let (plate, _) = seated(d);
+        // The angle from +x at which the shank's wall leaves the hole's by one zone.
+        let end = fmath::asin(1e-5 / d);
+        let drill = |phi: f64, z: f64, r: f64| {
+            let f = Frame::new(
+                Point3::new(0.0, -d, z),
+                Vec3::new(fmath::cos(phi), fmath::sin(phi), 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap();
+            cylinder(&f, mm(r), mm(3.0), &doc).unwrap().body
+        };
+        let slot = |off: f64, w: f64| {
+            let a = end + off / SHANK;
+            let n = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+            let o = Point3::new(0.0, -d, -3.5) + n * (SHANK - 0.1);
+            let f = Frame::new(o, Vec3::new(0.0, 0.0, 1.0), n).unwrap();
+            block(&f, [mm(0.2), mm(w), mm(1.5)], &doc).unwrap().body
+        };
+        let mut tools = vec![
+            ("drill past the end", drill(end + 0.2, -3.0, 0.05)),
+            ("drill at +y", drill(FRAC_PI_2, -3.0, 0.1)),
+            ("drill at +y, halfway up", drill(FRAC_PI_2, -1.5, 0.1)),
+            ("slot over the end", slot(-5e-6, 2e-5)),
+            ("wide slot past the end", slot(1e-3, 1e-3)),
+        ];
+        // At 1.2 zones this slot's union is a trace defect on either seam (before PF2763
+        // too): not this test's.
+        if d > 1.3e-5 {
+            tools.push(("slot beside the end", slot(5e-6, 1.5e-5)));
+        }
+        for seam in [0.0, FRAC_PI_2] {
+            let screw = seated_screw(d, seam);
+            for (cut, tool) in &tools {
+                let cut_screw = built(&screw, tool, BooleanOp::Subtract);
+                for (k, (a, b)) in [(&plate, &cut_screw), (&cut_screw, &plate)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (settings, mut scratch, stop) =
+                        (Settings::new(), Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let got = boolean(a, b, BooleanOp::Union, &mut cx).map(|_| ());
+                    assert!(
+                        matches!(
+                            got,
+                            Err(BooleanError::Refused(
+                                BooleanRefusal::ThinnerThanResolution { .. }
+                            ))
+                        ),
+                        "{d} seam {seam} {cut} order {k}: {got:?}"
+                    );
+                }
+            }
+        }
+    }
+}
