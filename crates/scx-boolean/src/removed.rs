@@ -327,3 +327,236 @@ fn shoelace(poly: &[Point2]) -> f64 {
     }
     0.5 * (twice.abs() + gamma(n + 4) * size)
 }
+
+/// A lens at a touch point or along a tangent line of stage 4 whose cells the selection
+/// leaves out (PF2819; the 12-10 sub-resolution ruling (a), (d)).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Lens {
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// The contact's feet in each face's uv, `a`'s then `b`'s: where the result's pieces
+    /// that bounded the lens are found.
+    pub(crate) uv: [Point2; 2],
+    /// How the result leaves it out.
+    pub(crate) how: Removal,
+    /// An upper bound on its area, in mm², on `a`'s surface (infinite where no bound is
+    /// claimed).
+    pub(crate) area: f64,
+}
+
+/// Every touch point and tangent section of `ff` where the exact surfaces cross, leaving a
+/// lens between them thinner than the resolution, and the selection under `rule` leaves
+/// the lens out: a solid between two voids ([`Removal::Opened`]), or a void between two
+/// solids ([`Removal::Closed`]). Stage 4 reads each contact as the surfaces touching and
+/// keeps each face on its own surface, so the lens is not in the result. A lens whose
+/// cells beside it differ in kind is not left out: a face moves across it, within the
+/// resolution, as a film's does ([`films`]). Surfaces that stand apart at the contact leave
+/// no lens: the gap or wall between them is thicker away from it, and stays.
+///
+/// Along `a`'s normal at the contact `b`'s surface stands at `s` (the feet's offset, as
+/// [`crate::guard`] reads it) and, to second order, at `s + x^T K x / 2` a tangent step
+/// `x` away, `K` the relative normal curvature (`b`'s, about `a`'s normal, less `a`'s). The
+/// surfaces cross around the contact where `K` bends against `s` in every direction across
+/// it: at a touch both of `K`'s principal values, at a tangent section the value square to
+/// the line. The lens's footprint then is the ellipse `x^T K x <= 2 |s|`, area
+/// `2 pi |s| / sqrt(k1 k2)`, or along a section the band `2 sqrt(2 |s| / k)` wide over the
+/// section's length (its offset read at its middle and ends, the widest taken). The
+/// footprint is the second-order one: exact for the analytic pairs (each surface's sagitta
+/// past second order adds to the bend it starts with, so the lens is no wider), a model
+/// elsewhere (`coord/test-gaps.md`, PF2819).
+///
+/// Its work is nothing for a contact whose lens would not be left out either way; else
+/// two feet (six at a section), and three normal curvatures per surface where the offset
+/// passes the feet's rounding and gives a kind.
+///
+/// # Errors
+///
+/// The feet's errors.
+pub(crate) fn lenses(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Lens>, BooleanError> {
+    let touches = ff.touches.iter().map(|t| (t.faces, t.at, None));
+    let tangents = ff
+        .sections
+        .iter()
+        .filter(|s| s.contact == scx_ssi::analytic::Contact::Tangent)
+        .map(|s| (s.faces, s.curve.point(s.t.mid()), Some(s)));
+    let mut out = Vec::new();
+    for (faces, at, section) in touches.chain(tangents) {
+        stop.check()?;
+        let [fa, fb] = faces;
+        let defect = || BooleanError::Defect(BooleanDefect::Build);
+        let (face_a, face_b) = (
+            ops.a.face(fa).ok_or_else(defect)?,
+            ops.b.face(fb).ok_or_else(defect)?,
+        );
+        if face_a.surface() == face_b.surface() {
+            continue;
+        }
+        let cells = labels.face_cells(ops.a, fa)?;
+        let b_back = material_back(ops.b, fb)?;
+        let how = |s: f64, toward: bool| {
+            let [below, between, above] = slab(labels, cells, b_back, s, toward);
+            let solid = |m| (rule.solid)(m);
+            match (solid(below), solid(between), solid(above)) {
+                (false, true, false) => Some(Removal::Opened),
+                (true, false, true) => Some(Removal::Closed),
+                _ => None,
+            }
+        };
+        if [(1.0, true), (1.0, false), (-1.0, true), (-1.0, false)]
+            .into_iter()
+            .all(|(s, t)| how(s, t).is_none())
+        {
+            continue;
+        }
+        // perf: two feet per contact (six at a tangent section) and six normal curvatures,
+        // only where the selection would leave a lens out one way or the other (PF2819).
+        let Some(read) = read_at(face_a, face_b, at, budget, stop)? else {
+            continue;
+        };
+        let s = read.s;
+        if s.abs() <= feet_rounding([face_a, face_b], at) {
+            continue;
+        }
+        let Some(how) = how(s, read.na.dot(read.nb) > 0.0) else {
+            continue;
+        };
+        // `b`'s normal curvature about `a`'s normal, less `a`'s, along the tangent `d`.
+        let sigma = if read.na.dot(read.nb) > 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let bend = |face: Face<'_>, uv: Point2, d: scx_num::vector3d::Vec3| match face.surface() {
+            Surface::Plane(_) => Some(0.0),
+            // A sphere bends by `1 / r` in every direction, its poles included (where the
+            // jet's partials are degenerate): against a normal pointing away from the
+            // centre.
+            Surface::Sphere(k) => {
+                let r = k.radius().mm();
+                let n = k.normal(uv).as_vec();
+                Some(-n.dot(k.point(uv) - k.frame().origin()) / (r * r))
+            }
+            surface => surface
+                .normal_curvature(uv, [Approach::Above; 2], d)
+                .map(|b| b.along),
+        };
+        let rel = |d: scx_num::vector3d::Vec3| -> Option<f64> {
+            Some(sigma * bend(face_b, read.uv[1], d)? - bend(face_a, read.uv[0], d)?)
+        };
+        let area = match section {
+            None => {
+                let Some(t1) = square_to(read.na) else {
+                    continue;
+                };
+                let t2 = read.na.cross(t1);
+                let (Some(k11), Some(k22), Some(k33)) = (
+                    rel(t1),
+                    rel(t2),
+                    rel((t1 + t2) * core::f64::consts::FRAC_1_SQRT_2),
+                ) else {
+                    continue;
+                };
+                let k12 = k33 - 0.5 * (k11 + k22);
+                let mean = 0.5 * (k11 + k22);
+                let gap = (0.25 * (k11 - k22) * (k11 - k22) + k12 * k12).sqrt();
+                let (k1, k2) = (mean + gap, mean - gap);
+                // Both principal values bend against `s`: the surfaces cross all round.
+                if !(s * k1 < 0.0 && s * k2 < 0.0) {
+                    continue;
+                }
+                2.0 * core::f64::consts::PI * s.abs() / (k1 * k2).sqrt() * (1.0 + gamma(16))
+            }
+            Some(sec) => {
+                let Some(tangent) = sec.curve.tangent_dir(sec.t.mid(), Approach::Above) else {
+                    continue;
+                };
+                let across = read.na.cross(tangent.as_vec());
+                let Some(k) = rel(across) else {
+                    continue;
+                };
+                if s * k >= 0.0 {
+                    continue;
+                }
+                // The widest the lens stands along the line: its offset at the ends too,
+                // where they bend the same way.
+                let mut widest = s.abs();
+                for t in [sec.t.min(), sec.t.max()] {
+                    let p = sec.curve.point(t);
+                    if let Some(r) = read_at(face_a, face_b, p, budget, stop)?
+                        && r.s * s > 0.0
+                    {
+                        widest = widest.max(r.s.abs());
+                    }
+                }
+                let length = sec
+                    .curve
+                    .length_bracket(sec.t, ops.a.resolution().zone().mm())
+                    .map_or(f64::INFINITY, |b| b.upper);
+                2.0 * (2.0 * widest / k.abs()).sqrt() * length * (1.0 + gamma(16))
+            }
+        };
+        out.push(Lens {
+            faces,
+            uv: read.uv,
+            how,
+            area,
+        });
+    }
+    Ok(out)
+}
+
+/// The two faces' surfaces near a point: each foot's uv, the natural unit normals there,
+/// and `b`'s offset from `a` along `a`'s normal.
+struct Read {
+    uv: [Point2; 2],
+    na: scx_num::vector3d::Vec3,
+    nb: scx_num::vector3d::Vec3,
+    s: f64,
+}
+
+/// [`Read`] at `p`; `None` where a normal is not defined (a cone's apex).
+fn read_at(
+    face_a: Face<'_>,
+    face_b: Face<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Read>, BooleanError> {
+    let (uv_a, at_a, _) = surface_foot(face_a, Side::A, p, budget, stop)?;
+    let (uv_b, at_b, _) = surface_foot(face_b, Side::B, p, budget, stop)?;
+    let normal = |face: Face<'_>, uv| {
+        face.surface()
+            .normal(uv, [Approach::Above; 2])
+            .map(scx_num::math::UnitVec3::as_vec)
+    };
+    let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
+        return Ok(None);
+    };
+    Ok(Some(Read {
+        uv: [uv_a, uv_b],
+        na,
+        nb,
+        s: (at_b - at_a).dot(na),
+    }))
+}
+
+/// A unit vector square to the unit `n`.
+fn square_to(n: scx_num::vector3d::Vec3) -> Option<scx_num::vector3d::Vec3> {
+    let pick = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
+        scx_num::vector3d::Vec3::X
+    } else if n.y.abs() <= n.z.abs() {
+        scx_num::vector3d::Vec3::Y
+    } else {
+        scx_num::vector3d::Vec3::Z
+    };
+    let t = n.cross(pick);
+    let l = t.length();
+    (l > 0.0).then(|| t * (1.0 / l))
+}

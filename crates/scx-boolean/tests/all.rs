@@ -104,6 +104,7 @@ mod torus_run_on;
 mod torus_slab;
 mod torus_touch;
 mod touch_at_end;
+mod touch_lenses;
 mod tp_kernel_contact;
 mod tp_kernel_d;
 mod tp_kernel_lump;
