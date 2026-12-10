@@ -72529,6 +72529,46 @@ ends need a twist to meet" (naming corpus; the pin's regression `examples/regres
   newly built shifted cases: op cost vs the pin not measured.
 - retries: none. slow-downs: none known (newly built cases not measured vs the pin). sampled: the skin is the existing
   `Owed::PathSkin`. solidcore bugs: none. pin-shape: none.
+
+## upright-cost-3 slice 1 as built (12-06, PF2578, SD1)
+
+The rounds' op cost, split from the check (instructions:u on one pinned core, the op's share
+read from a frame-pointer call graph under `blend_with`; the totals include the Full check the
+difftest harness runs since CR2-3). Op cost of `report-peg-step-front-round-r2` (fillets) and
+the upright round r0.42 (blend replay), G instructions:
+
+| commit | peg op | r0.42 op |
+|---|---|---|
+| 1561f7849 (12-05) | 0.775 | 0.605 |
+| 57c1df97f (OG11-B, the proved-crossing march; SD1's first cause) | 1.146 | 1.416 |
+| 26fca9dfd0 (12-08 07:19) | 1.766 | 1.562 |
+| c0714e4bfb^ / c0714e4bfb (PF700: halving before the critical trial) | 1.719 / 1.951 | 1.532 / 2.034 |
+| main 3fa16237f9 | 1.938 | 2.039 |
+
+The 26fca9dfd0..main rise is all c0714e4bfb: a crossing pair now pays up to 64 halvings before
+its solve (its own commit says so). Between 1561f7849 and 26fca9dfd0 the peg also gained the
+edge-jet control hulls of cdb77fec64 (PF1602), met on every `PcurveField::piece`: `Curve::derivs_over`
+was 24% of the peg's total on main.
+
+This slice: `PcurveField::piece` meets the edge's interval jets with its control hulls only where
+they are not finite (the one-ulp rational span PF1602 was made for; its test still passes), and
+keeps a finite enclosure as it is, as before PF1602. Measured (another host, same binaries'
+code): peg op 1.975 -> 1.771 (-10.3%), total 2.682 -> 2.504; r0.42 op 2.074 -> 1.932 (-6.8%),
+total 3.265 -> 2.999 (-8.1%, the check's pcurve gaps too). The pcurve-gap search inside the op
+is back at its 12-05 cost (about 0.68G on the peg).
+
+Tests: `gap_truth::a_traced_edge_over_its_pcurve_is_its_lift` (new: a 300-span cubic over its
+own pcurve on a tilted plane, lifted 0, 1e-3 and 0.25 off it, holds the lift to 1e-9);
+`a_rational_edge_s_one_ulp_last_span_is_bounded_by_its_hull` kept. Removed: none.
+
+sampled: none. retries: none (the hull is chosen from the first enclosure's finiteness, a route,
+not a retry after a refusal; declared here so it can be judged). slow-downs: none added; the
+bounds on finite pieces are those of before PF1602, so some pieces may cut finer than on main.
+solidcore bugs: none. pin-shape: none.
+
+upright-cost-4 (12-06): rebased onto main with SSC3-0. The first CI run of this change failed
+only on two scx-ssi `slot_corner` tests, which its base predated the fix for; on the rebased
+tree all eight `slot_corner` tests pass with the change on.
 ## region-loops slice 1 as built (12-06, area-region-loops-1-1): PF2595, profiles drawn as the pin takes them
 
 - What: `scx_planar::Region::new` refused two profile shapes the pin's `prism::profile::check_regions` takes, both
