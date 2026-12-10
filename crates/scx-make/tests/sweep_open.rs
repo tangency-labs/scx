@@ -1754,7 +1754,9 @@ type Law = dyn Fn(f64, [f64; 3]) -> [f64; 3];
 /// PF2580 (framed-sweep-band-1): the bent chain round the quarter turn by a twist, an end
 /// scale or an upright direction off the arc's axis is swept on procedural path-sweep walls
 /// fitted within about `5e-6` of their definitions, the walls' recorded accuracies the same.
-/// Each face's accuracy on its net then reaches the allowance, which refused the pair at
+/// For the twist and the upright direction each face's accuracy on its net then reaches the
+/// allowance (the end scale's walls are now certified within about `2.6e-6` and `4.5e-6`, SD25,
+/// so their pads decide the crease), which refused the pair at
 /// once (`SsiRefused`, `Procedural`). The bands along their crease read the definitions
 /// (scx-check `band` module doc, "Procedural definitions"), where the two walls' images are
 /// both the motion of the chain's corner and so are linked directly, and the Full check
@@ -1832,7 +1834,9 @@ fn a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions
         )
         .unwrap();
         // two procedural walls whose accuracy on their nets, their own and twice the pad,
-        // reaches the allowance `1e-5`
+        // reaches the allowance `1e-5` for the twist and the upright direction; the end
+        // scale's walls are certified closer since their path jets run to order 4 (SD25),
+        // within the fit's aim `5e-6`, and their pads alone decide the crease
         let pads: Vec<f64> = made
             .body
             .faces()
@@ -1842,7 +1846,11 @@ fn a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions
             })
             .collect();
         assert_eq!(pads.len(), 2, "{name}");
-        assert!(pads.iter().all(|&p| 3.0 * p >= 1e-5), "{name}: {pads:?}");
+        if name == "end scale" {
+            assert!(pads.iter().all(|&p| p <= 5e-6), "{name}: {pads:?}");
+        } else {
+            assert!(pads.iter().all(|&p| 3.0 * p >= 1e-5), "{name}: {pads:?}");
+        }
         let found =
             scx_check::check(&made.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
         assert!(found.list.is_empty(), "{name}: {found:?}");
