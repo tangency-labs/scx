@@ -84,6 +84,7 @@ use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{Aim, PcurveError, Plane, Sphere, Surface, curve_surface_gap, pcurve_of};
 
 pub use swept::SweptRefusal;
+pub(crate) use swept::out_of_reach;
 pub(crate) use swept::swept_turn;
 
 use crate::mixed::MixedError;

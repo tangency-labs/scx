@@ -1790,6 +1790,27 @@ impl Plan {
         &self.overflows
     }
 
+    /// The plan without the leaves `drop` (chain, run, leave): each one's
+    /// [`Overflow::Leaves`] and its entry in its chain's [`Planned::leaves`] (row `PF2594`, a
+    /// leave read past a join whose turn ends the rails short of it).
+    #[must_use]
+    pub(crate) fn without_leaves(mut self, drop: &[(usize, usize, Leave)]) -> Self {
+        self.overflows.retain(|o| match *o {
+            Overflow::Leaves { chain, run, leave } => !drop.contains(&(chain, run, leave)),
+            _ => true,
+        });
+        for &(chain, run, leave) in drop {
+            if let Some(read) = self
+                .chains
+                .get_mut(chain)
+                .and_then(|c| c.leaves.get_mut(run))
+            {
+                read.retain(|l| *l != leave);
+            }
+        }
+        self
+    }
+
     /// Row `BL23`: whether `leave` of run `run` of chain `chain` is past its planar end face,
     /// so [`plan_run_out`] runs it out there.
     pub(crate) fn beyond(&self, chain: usize, run: usize, leave: &Leave) -> bool {

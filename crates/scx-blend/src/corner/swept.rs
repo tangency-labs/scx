@@ -347,6 +347,52 @@ pub(crate) fn classify(
     Ok(())
 }
 
+/// Whether `point`, known to within `bound`, is proved out of the reach of the swept turn at
+/// `corner` whose rounds have radius `radius` (row `PF2594`): farther than the radius from
+/// its side edge's line, plus `bound` and the body's approximation tolerance.
+///
+/// **Proof.** The swept face is a horn torus about the side edge with `R = r`, its patch
+/// running from the pole (on the side edge, distance 0) to its contact with the shared face
+/// (the ball's centre's foot, distance `R = r`), so every point of it, its rails among them,
+/// lies within `r` of that line: `r (1 + cos v)` over the patch's `v`, a quarter turn from
+/// the pole. A net round's ball at its section is the same horn ball ([`net_section`]), its
+/// end section fitted to within the approximation tolerance. So no crossing of the swept
+/// turn's rails or face lies farther out; the squared distances are compared in outward
+/// rounded intervals. `false` where the side edge is not a line (no swept turn there) or the
+/// comparison does not decide.
+pub(crate) fn out_of_reach(
+    body: &Brep,
+    corner: &Corner,
+    radius: Length,
+    point: Point3,
+    bound: f64,
+) -> bool {
+    use scx_num::interval::Ivl;
+    let &[side] = corner.others() else {
+        return false;
+    };
+    let Some(line) = body.edge(side).and_then(|x| match x.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } => Some(*l),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let (o, d) = (line.origin(), line.direction());
+    let at = |p: f64, q: f64| Ivl::from(p) - Ivl::from(q);
+    let [wx, wy, wz] = [at(point.x, o.x), at(point.y, o.y), at(point.z, o.z)];
+    let d = [d.x, d.y, d.z].map(Ivl::from);
+    let [dx, dy, dz] = d;
+    let cross = [wy * dz - wz * dy, wz * dx - wx * dz, wx * dy - wy * dx];
+    let sq = |v: [Ivl; 3]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    let reach =
+        Ivl::from(radius.mm()) + Ivl::from(bound) + Ivl::from(body.resolution().approx().mm());
+    // |w x d|^2 > reach^2 |d|^2: the point's distance from the line is past the reach
+    (sq(cross) - reach * reach * sq(d)).is_positive()
+}
+
 /// The distance between the ends of round edge `e` from `v`, where it is under `least`
 /// (the radius plus the tolerance: a round exactly its radius long is short, row `PF2130`)
 /// and the far end is a corner of the blend (another asked edge meets it there): that
