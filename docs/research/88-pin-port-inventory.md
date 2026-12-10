@@ -76264,3 +76264,27 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
   Full: Solid, clean, under 150 000 units). No tests removed.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
+
+## sc-regress-699-2 slice 2 as built (12-10, area-sc-regress-699-2-2): PF2665, a half circle meets the plane through its ends at both ends
+
+SolidCraft's `intersecting_a_semicircle` (listed with PF2665, failing before gate 699 too)
+sections a half circle by the plane through its ends and got one point. `Curve::property_zeros`
+missed the far end. The float nearest pi or 2 pi is 1.2e-16 or 2.4e-16 times the radius off
+that plane, with the same sign as the rest of the half, so no crossing shows there, and the
+end's enclosure (taken at the float) does not hold zero. Which end was lost depended on the
+rounding of the end's sine.
+
+- `Search::end_zeros` (scx-curve `property.rs`): after a break piece's search, each end of
+  the piece that no found zero reaches counts as a zero when `F` enclosed over the float's
+  rounding (`e.f` widened by the slope enclosed there over the end's relative epsilon either
+  side) holds zero and lies within the tolerance, and any touch value is within it. A break
+  shared by two pieces is kept once (`joined`). A range that closes on itself (a whole
+  circle or ellipse) asks its last end not at all, since it is its first. The coordinator
+  approved this rule (rulings 12-10).
+- Tests (scx-curve tests/property_truth.rs): `a_half_circle_meets_the_plane_through_its_ends_at_both_ends`
+  (radius 10, both halves, both normals: exactly the two ends; a half cut 1e-9 short meets
+  the plane only at its start). `an_ellipses_feet_from_its_centre_are_its_vertices` keeps its
+  four answers over the whole turn. No tests changed or removed.
+- Ledger: `CurvePropertyGs::may_contain_answers` note. sampled: none. retries: none.
+  slow-downs: two point enclosures per break piece (each about one piece unit, not charged to
+  the budget; the search charges a unit per piece it looks at). solidcore bugs: none. pin-shape: none.
