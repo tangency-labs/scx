@@ -81375,3 +81375,14 @@ caller (fast-meridian-1 slice 1, "Gap found"). The join now records it.
   ball (r 5, d 2) under Prove and Defer gives `Meet::Revolved`, `deferred` only under Defer,
   `Meet::fit` equal to the bound, bound in (0, aim]; on a 33 x 33 grid over the face's box the
   net's radial gap from the ball of r + d is within the bound.
+- Costs: instructions:u, release (debug-assertions off), one pinned core, the whole rig
+  progress run of the case (op + check + harness); base main 52cc3d7088. The rig passes on
+  both sides in both modes.
+
+  | case | Prove base | Prove head | Defer base | Defer head |
+  |---|---:|---:|---:|---:|
+  | 4567-shell-spline-revolved-vase | 76.8385G | 76.8390G (+0.001%) | 57.4073G | 57.4070G (-0.001%) |
+  | 1525-shell-box-with-rounds | 39.9405G | 39.9414G (+0.002%) | 33.5569G | 33.5566G (-0.001%) |
+
+- retries: none. slow-downs: none (within 0.002%). sampled: none (the deferred site is
+  PF2826's, unchanged). solidcore bugs: none. pin-shape: none.
