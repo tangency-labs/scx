@@ -75675,3 +75675,76 @@ slice 2, that rebuilding was most of what was left.
   `sample_edge`; a dead id is `NoEdge`; another resolution is refused).
 - Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none. solidcore
   bugs: none. pin-shape: none.
+
+## edge-classify-cost port slice 4 as built (12-06)
+
+PF2649, continued. A NURBS or procedural face asks its edges for parameter steps short
+enough that a triangle on them passes its grid (`grid::step`). The step was the least over
+sixteen pieces of the pcurve and held over the whole edge. On the hell_with_a_chamfer bodies,
+a procedural face's grid is fine (side 4e-3) only in the first and last sixteenth of two
+30-43 mm edges, against 1 to 4.5 elsewhere, so each edge got about 46k samples and every
+face mesh beside it got them too.
+
+- **`grid::steps`** gives each piece's own step (`Step { lo, hi, step }`); `grid::step` is
+  their least, for `guided`. `Need::param_steps` keeps every face's pieces. **`stepped`** keeps
+  a plan piece uniform at the least step over the pieces it overlaps, unless cutting it where
+  those pieces end, with each part given its share of the count or more as its own step asks,
+  needs fewer segments.
+- **Why every segment holds.** Over piece `[a, b]`, `steps` encloses the pcurve's point in a
+  box `B` and its scaled derivative under `q`, and `side` is the grid's side over `B`. A
+  segment with both ends in `[a, b]` and a step `h <= side / q` lies in `B`, since the box is
+  convex, and its scaled `uv` chord is at most `h q <= side`. A cut part's segments all lie in
+  one piece. A uniform piece's segments use the least step over the pieces they meet, which is
+  the old rule restricted to the pieces that bound them. Cutting or adding segments only
+  shortens steps, so the curve's chord bound (`sag`, which holds for any step inside one it
+  holds for) still holds. `tessellate` proves each face mesh as before.
+- **Counts.** No edge gets more samples. Changed edges:
+  - body8: 9 of 100 changed, 92,687 samples in all -> 12,102. e91 45,955 -> 5,744 and e92
+    45,954 -> 5,746; e88 to e96 (the procedural faces' other edges) 42-82 -> 20-42.
+  - body9: 10 of 103 changed, 93,310 -> 12,450. e86 45,955 -> 5,744; e87 45,954 -> 5,746;
+    e102 540 -> 200; e100 105 -> 94; e99 94 -> 81; e98 28 -> 26; e88 to e91 48-49 -> 29-31.
+  - body10: 10 of 118 changed, 93,337 -> 12,477, the same edges as body9.
+- **Cost** (instructions:u, one core, edge_probe, dev profile with debug assertions off;
+  base is slice 3):
+
+  | body | `display_plan` | `tessellate` | triangles |
+  |---|---|---|---|
+  | body8 | 46.5G -> 8.3G | 46.3G -> 8.3G | 213,876 -> 52,706 |
+  | body9 | 57.6G -> 19.5G | 57.4G -> 19.4G | 269,356 -> 107,638 |
+  | body10 | 39.2G -> 19.1G | 39.0G -> 19.0G | 269,280 -> 107,582 |
+
+  Sampling all edges with one sampler is unchanged (2.9G, 13.0G, 13.0G), with 5-6x fewer
+  segments charged.
+- Tests: `edge::tests::a_step_fine_only_near_the_ends_cuts_the_piece_there_and_holds_every_step`
+  (every part's step is within its own pieces' least step and the piece's own; 2,028 segments
+  where the least step all along gives 16,000; even steps keep one piece). Every scx-tess test
+  is unchanged.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none. solidcore
+  bugs: none. pin-shape: none.
+
+## edge-classify-cost port slice 5 as built (12-06)
+
+PF2649, continued. After slice 4, each of the two long edges still had 5,744 samples. All of
+them were in the first and last sixteenth, because a sixteenth's step is its least, and
+the grid is fine only near the edge's ends.
+
+- **`grid::steps`** cuts a piece that asks for more than sixteen segments into sixteen again,
+  and keeps the parts when their own steps ask for fewer segments in all. It repeats while
+  that holds. A part's step is the larger of its own and its piece's: both hold over it,
+  since a part's box lies in its piece's box. Each round lowers the piece's count, so it
+  ends. `cut` now ends exactly at `hi`, so the steps cover the edge to its end. `grid::step`
+  is unchanged.
+- **Why it holds.** This is slice 4's argument on each part: a segment inside a part with a
+  step at most `side / q` over that part lies in the part's `uv` box, within its side.
+- **Counts** (against slice 3; no edge gets more samples): body8 92,687 -> 878 (e91 45,955
+  -> 137, e92 45,954 -> 129); body9 93,310 -> 1,195 (e86 -> 137, e87 -> 129, e102 540 -> 169);
+  body10 93,337 -> 1,222. The other changed edges are as in slice 4.
+- **Cost** (instructions:u, display_plan; slice 3 -> 4 -> 5): body8 46.5G -> 8.3G -> 5.2G,
+  body9 57.6G -> 19.5G -> 16.7G, body10 39.2G -> 19.1G -> 16.7G. Wall time on one core:
+  3.7 s -> 0.9 s -> 0.3 s, 4.6 s -> 1.8 s -> 0.7 s, 3.3 s -> 1.7 s -> 0.7 s. Triangles:
+  213,876 -> 30,256, 269,356 -> 85,126, 269,280 -> 85,070.
+- Tests: `grid::tests::a_pcurve_is_asked_for_short_steps_only_where_its_grid_is_fine`. The
+  grid is fine in its first cell of 64. The steps run end to end, each is within the side
+  over its own interval and no shorter than `step`, and they ask for under an eighth of the
+  segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
+  pin-shape: none.
