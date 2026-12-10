@@ -1436,16 +1436,39 @@ pub(super) struct Revolved {
     pub(super) feet: [Point2; 2],
     /// The rounding at the problem's scale ([`analyse`]).
     pub(super) tol: f64,
+    /// A conic section's middle weight and whether its offsets differ; `None` for the
+    /// ball's arc.
+    pub(super) conic: Option<Conic>,
+}
+
+/// A conic section of a [`Revolved`] blend: its middle weight `k = rho / (1 - rho)`, the
+/// section generator's, and whether its apex is where the feet's tangents meet for two
+/// unequal offsets (`apart`, the net's `Layout::Conic`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Conic {
+    pub(super) k: f64,
+    pub(super) apart: bool,
 }
 
 /// The blend as a revolved section ([`Revolved`]), decided from its definition: a circular
-/// section of constant radius, a [`Curve::Circle`] spine whose plane is square to the
-/// circle class's axis and whose centre is on it (to rounding), and the class's centre off
-/// the axis. `None` for every other blend, whose net is the Hermite net.
+/// section of constant radius, or a conic section (row `SD32`, the pin's exact conic class
+/// on a circle spine) of constant radius or two constant offsets, a [`Curve::Circle`] spine
+/// whose plane is square to the circle class's axis and whose centre is on it (to
+/// rounding), and the class's centre off the axis. `None` for every other blend, whose net
+/// is the Hermite net.
 pub(super) fn revolved(blend: &Blend) -> Option<Revolved> {
-    if blend.section != Section::Circle || !matches!(blend.size, Size::Constant(_)) {
-        return None;
-    }
+    let conic = match (blend.section, blend.size) {
+        (Section::Circle, Size::Constant(_)) => None,
+        (Section::Conic(rho), Size::Constant(_)) => Some(Conic {
+            k: rho.get() / (1.0 - rho.get()),
+            apart: false,
+        }),
+        (Section::Conic(rho), Size::Offsets([a, b])) => Some(Conic {
+            k: rho.get() / (1.0 - rho.get()),
+            apart: a != b,
+        }),
+        _ => return None,
+    };
     let Some(Curve::Circle(spine)) = blend.spine.single() else {
         return None;
     };
@@ -1466,6 +1489,7 @@ pub(super) fn revolved(blend: &Blend) -> Option<Revolved> {
         radius: a.radius,
         feet: a.feet()?,
         tol: a.tol,
+        conic,
     })
 }
 

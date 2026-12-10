@@ -766,3 +766,52 @@ fn a_smoothly_closed_generators_wall_closes_across_its_seam() {
     assert!(!draft(&open).closes());
     assert_eq!(open.net().period(ParamAxis::U), None);
 }
+
+/// Row SD37: the fold check reads the generator once (a NURBS generator by its own interval
+/// jet). On the parabola `G(u) = (2u - 1, (2u - 1)^2)` (`G' = (2, 4 (2u - 1))`,
+/// `G'' = (0, 8)`, `G''' = 0`), the quantities are `|c|^2 = 4 + 16 (2u - 1)^2` with
+/// derivative `64 (2u - 1)`, and `k . (G' x G'') = 16` with derivative 0: at a point they are
+/// those values (in `f64`, and enclosed tightly in intervals), and over a box each encloses
+/// its value at every sample of the box (within the closed forms' rounding).
+#[test]
+fn the_fold_checks_quantities_are_the_closed_forms() {
+    use scx_num::interval::Ivl;
+    let w = DraftWall::new(
+        &parabola(),
+        ext(0.0, 1.0),
+        UP,
+        0.1,
+        ext(0.0, 1.0),
+        res().approx(),
+    )
+    .unwrap();
+    let up = w.up();
+    let c2 = |u: f64| 4.0 + 16.0 * (2.0 * u - 1.0) * (2.0 * u - 1.0);
+    for u in [0.0, 0.25, 0.5, 0.8, 1.0] {
+        let (a, b) = super::shape(&w.profile, up, u, u);
+        assert!(
+            (a - c2(u)).abs() <= 1e-13 && (b - 16.0).abs() <= 1e-13,
+            "{u}: {a} {b}"
+        );
+        let (a, b) = super::shape_at(&w.profile, up, u);
+        assert!(a.lo - 1e-12 <= c2(u) && c2(u) <= a.hi + 1e-12, "{u}: {a:?}");
+        assert!(b.lo - 1e-12 <= 16.0 && 16.0 <= b.hi + 1e-12, "{u}: {b:?}");
+        assert!(
+            a.hi - a.lo <= 1e-12 && b.hi - b.lo <= 1e-12,
+            "{u}: {a:?} {b:?}"
+        );
+    }
+    for (u0, u1) in [(0.0, 1.0), (0.2, 0.3), (0.45, 0.55), (0.9, 1.0)] {
+        let (a, b) = super::shape_over(&w.profile, up, Ivl::new(u0, u1), (u0 + u1) / 2.0);
+        for i in 0..=8 {
+            let u = u0 + (u1 - u0) * f64::from(i) / 8.0;
+            // the closed forms' own rounding in `f64` is far below 1e-12
+            let has = |x: Ivl, v: f64| x.lo - 1e-12 <= v && v <= x.hi + 1e-12;
+            assert!(
+                has(a.v, c2(u)) && has(a.du, 64.0 * (2.0 * u - 1.0)),
+                "{u}: {a:?}"
+            );
+            assert!(has(b.v, 16.0) && has(b.du, 0.0), "{u}: {b:?}");
+        }
+    }
+}
