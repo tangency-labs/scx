@@ -164,10 +164,22 @@ fn gap(r1: f64, r2: f64, c: Point2, x: f64) -> f64 {
 /// angle of `c` and its opposite, so within each piece of `over` it is widest at a piece end
 /// or at one of those two; each crescent holds one of the two, so every crescent `over` meets
 /// has a candidate in it.
-fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]]) -> f64 {
+///
+/// A candidate whose gap is within `rounding` (the closed forms' own, [`rounding_of`]) of
+/// zero lies on a crossing as far as the closed forms tell, and joins neither crescent: a
+/// face trimmed at the crossing has its box end there, and the gap's sign at that end is the
+/// rounding's (row PF2755: the hole wall of a screw 2.2e-5 off its hole, cut at the crossing,
+/// met the shank's other crescent by 2e-16 and read unresolved, so the check read the exact
+/// crossings as a band and listed the body's own walls as crossing). Since the gap is
+/// monotone between candidates, the part of a crescent a piece holds past such an end parts
+/// by no more than that end's gap. Where no candidate is off the crossing the widest is that
+/// within-rounding gap, never resolved.
+fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]], rounding: f64) -> f64 {
     let xc = fmath::atan2(c.y, c.x);
     // The widest |gap| met on each sign: `(outside, inside)`, `None` where unmet.
     let (mut out, mut inn): (Option<f64>, Option<f64>) = (None, None);
+    // The widest gap read on a crossing (within the rounding).
+    let mut on: f64 = 0.0;
     for &[x0, x1] in over {
         let extremes = [xc, xc + PI]
             .into_iter()
@@ -175,9 +187,16 @@ fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]]) -> f64 {
             .filter(|&x| x <= x1);
         for x in [x0, x1].into_iter().chain(extremes) {
             let g = gap(r1, r2, c, x);
+            if g.abs() <= rounding {
+                on = on.max(g.abs());
+                continue;
+            }
             let w = if g < 0.0 { &mut inn } else { &mut out };
             *w = Some(w.map_or(g.abs(), |m| m.max(g.abs())));
         }
+    }
+    if out.is_none() && inn.is_none() {
+        return on;
     }
     [out, inn]
         .into_iter()
@@ -215,7 +234,7 @@ fn resolved(
     let rounding = rounding_of(r1, r2, c);
     let parting = c.to_vec().length() - (r1 - r2).abs() - delta - rounding;
     let over = shared.map_or(f64::INFINITY, |over| {
-        parting_over(r1, r2, c, over) - delta - rounding
+        parting_over(r1, r2, c, over, rounding) - delta - rounding
     });
     parting.min(over) > 2.0 * tol
 }
@@ -484,14 +503,46 @@ mod tests {
         let x = fmath::asin(5e-4);
         let whole = c.to_vec().length();
         // Over the whole turn each crescent parts by |c|.
-        let all = parting_over(1.0, 1.0, c, &[[-PI, PI]]);
+        let all = parting_over(1.0, 1.0, c, &[[-PI, PI]], rounding_of(1.0, 1.0, c));
         assert!((all - whole).abs() < 1e-12, "{all}");
         // A stretch of 1e-6 about the crossing near 0: the walls part by about 5e-10 there.
-        let sliver = parting_over(1.0, 1.0, c, &[[x - 5e-7, x + 5e-7]]);
+        let sliver = parting_over(
+            1.0,
+            1.0,
+            c,
+            &[[x - 5e-7, x + 5e-7]],
+            rounding_of(1.0, 1.0, c),
+        );
         assert!(sliver < 1e-9, "{sliver}");
         // A stretch in one crescent only, far from the crossings: its own widest.
-        let one = parting_over(1.0, 1.0, c, &[[1.0, 2.0]]);
+        let one = parting_over(1.0, 1.0, c, &[[1.0, 2.0]], rounding_of(1.0, 1.0, c));
         assert!((one - whole).abs() < 1e-9, "{one}");
+    }
+
+    #[test]
+    fn a_stretch_ending_on_a_crossing_meets_only_its_own_crescent() {
+        // A hole wall cut at its crossings with a shank 2.2 zones off (PF2755): the stretch
+        // runs from crossing to crossing over the crescent that parts by 2.2 zones, its ends a
+        // rounding past each crossing as a face's box may be.
+        let (r, d, tol) = (1.5, 2.2e-5, 1e-5);
+        let c = Point2::new(0.0, -d);
+        let q = fmath::asin(-0.5 * d / r);
+        let rounding = rounding_of(r, r, c);
+        for slack in [0.0, 1e-15, 4e-15, -4e-15] {
+            let over = [[q - slack, PI - q + slack]];
+            let parting = parting_over(r, r, c, &over, rounding);
+            assert!((parting - d).abs() < 1e-12, "{slack}: {parting}");
+            assert!(resolved(r, r, c, tol, 0.0, Some(&over)), "{slack}");
+        }
+        // Reaching a thousandth of a radian into the other crescent meets it: the walls
+        // part by about 2e-8 there, inside the band, so the pair is not resolved.
+        let over = [[q - 1e-3, PI - q]];
+        assert!(parting_over(r, r, c, &over, rounding) < 3e-8);
+        assert!(!resolved(r, r, c, tol, 0.0, Some(&over)));
+        // A stretch wholly on a crossing within the rounding parts by no more than it.
+        let at = parting_over(r, r, c, &[[q, q]], rounding);
+        assert!(at <= rounding, "{at}");
+        assert!(!resolved(r, r, c, tol, 0.0, Some(&[[q, q]])));
     }
 
     #[test]
