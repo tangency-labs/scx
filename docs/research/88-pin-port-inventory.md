@@ -77238,6 +77238,47 @@ was refused with `Defect(Loops)`: the pcurve writer found a loop on the needle's
   (`256 / 3` per end), on purpose: its answer is the one this row replaces.
 - sampled: none. retries: none. slow-downs: none (per chain end, the edges at `v` and at `v'`
   read once; no fit, no march). solidcore bugs: `chamfer-notch-past-narrow-end-face` (new).
+## gear-union-1 slice 1 as built (12-06, area-gear-union-1): a curve leaving a surface from its end past the extent (PF2712)
+No pin function ported: a fix in scx-surface's NURBS curve-surface search (`nurbs_hits`, `Search::answer`). The
+SolidCraft report was a double helical gear, a twisted sweep of an involute outline unioned with its mirror across
+the shared end cap `z = 5`. Rebuilt with scx_make (no STEP in scx): on main 65fd793e5f every gear tried fails,
+6/8/12/20 teeth at helix 20 with `LooseSpan` (`e369: a lying piece ends at no merged point` for 20 teeth), and
+8/20 teeth at helix -15 with `LooseSpan` or `UndecidedSpan` (`f3: no sample decides a span near the boundary`).
+The SolidCraft STEP itself (B-spline walls) mirrored and unioned succeeds on main (722 faces); the report was
+against 7786e62f4d. One cause:
+- The profile's segments join G1. A cap edge of one half leaves its vertex, on the other half's wall at the
+  wall's corner, along the tangent of the wall's neighbour, so it stays within the coincidence of that wall's
+  surface continued past its side for about 2.5e-5. The search read the run as an Overlap `[0, 2^-14]` (its end
+  stretch at the floor, feet past the extent), and stage 3 got a lying piece from the vertex to an open end:
+  `judge` kept it with no edge to run along (`LooseSpan`), or for the other hand read it Near (`UndecidedSpan`).
+- Fix: `Search::leaves_from_end`. A run reaching the curve's end at one side only is read as the end's own point
+  hit when every piece of it is proved either within `tol` of the end's point (the curve's enclosure) or to have
+  its one foot wholly past a side of the extent with its coincidence (`Search::past_wholly`, the box
+  `foot_tight` proves inside the stretch's own foot box, now kept on each stretch whose feet are not inside). Pieces
+  neither proves are halved, to `LEAVE_HALVINGS` (8); a stretch with feet proved inside, or a piece still open,
+  leaves the run an Overlap as before. Certified throughout, no sample. The hit's uv is the middle of the end
+  stretch's proved foot box, moved onto the extent within a side's coincidence (none where that box is wholly
+  past: the end is off the extent). Only a run that would be an Overlap and is not one crossing
+  (`only_a_crossing`) is tried.
+- Not taken: (1) reading the end vertex's ball in stage 3's `place`, as `on_rim` does: moved the helix 20 refusal
+  to `UndecidedSpan`. (2) Dropping a one-open-end lying piece whose samples' surface feet were all within the
+  reach of its merged point: cleared every gear, but sampled (a piece could leave the ball between samples);
+  ruled out for review by the coordinator.
+- The bore variant (SolidCraft's -15 degree gear with an off-centre bore, `e373`): the same kind of cap-edge
+  contact at a tooth corner; the bore lies away from those corners. scx's -15 degree gear with an off-centre 5 mm
+  bore unions after the fix.
+- Tests: scx-make `gear_union::a_double_helical_gear_unions_its_mirrored_halves` (6 teeth, helix 20),
+  `gear_union::a_double_helical_gear_of_the_other_hand_unions_its_mirrored_halves` (8 teeth, helix -15),
+  `gear_union::a_double_helical_gear_with_an_off_centre_bore_unions_its_mirrored_halves`: one solid, no findings
+  from the full check, twice one half's volume (the check leaves twisted-wall pairs undecided at its precision on
+  a half alone too; allowed, as `blended_revolve` allows them). scx-surface
+  `nurbs_hits::a_curve_leaving_a_flat_patch_from_its_side_close_to_its_plane_touches_it_at_its_end` (a parabola
+  leaving the annulus patch from its outer arc within `tol` of its plane for 1e-3: one point at its end; from
+  3 `tol` inside the arc, its feet on the patch over part of the run: stays an Overlap). None removed.
+- Cost (side-channel count over scx-surface's and scx-boolean's tests): the proof was tried for 89 runs and
+  closed for 83 (each now one point where it was an Overlap; every test unchanged), 107 pieces in all.
+- retries: none. slow-downs: one curve enclosure and at most one foot proof per piece, for runs from the curve's
+  end with feet past the extent only (`// perf:` at `leaves_from_end`). sampled: none. solidcore bugs: none.
   pin-shape: none.
 
 ## rail-crossing-4 slice 2 as built (12-06, area-rail-crossing-4-2): PF2639, edge 52 crosses the lens's seam onto the floor
