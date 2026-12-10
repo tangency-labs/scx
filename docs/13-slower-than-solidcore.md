@@ -1351,6 +1351,22 @@ The elbows' pairs are apart, so the descent finds no point and costs its few ste
 
 **Ideas left:** the 729 pairs neither met nor halved apart take more than half the halving tries left; halving them is wasted whenever their trial answers them, but which pairs those are is not known before the trial.
 
+### Survey: halving and the trial solve raced (survey-halving-cost-3 slice 1, 2026-12-06, SD288)
+
+scx `area-survey-halving-cost-3-1` against main fccbb2f7e, user-mode instructions on one pinned core, the whole difftest case, built with debug assertions off. Where `Survey::meet`'s descent stops short of a meeting point, the pair no longer pays halving's 64 tries before the trial solve: `Survey::race` runs rounds of halving and of the trial solve, each on a budget doubling from 1 and each going on from where its last round stopped, and keeps whichever answers first (ruled 12-10, option (d)). The descent's stop reason could not choose the order: elbow and crease pairs stop alike (blend-series-cost-3, survey-halving-cost-2). "Trial first" is the order before SSI27-1 (PF700), measured on the same code with halving only after a trial that does not finish.
+
+| Case | main | branch | Change | trial first |
+|---|---|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1` (fillets) | 202.85G | 177.89G | -12.3% | 177.50G |
+| `report-peg-step-front-round-r2` (fillets) | 2.2992G | 2.3013G | +0.09% | 2.2436G |
+| `round_runs_out_past_its_side_edge...#r0.42` (blend replay) | 2.5995G | 2.6101G | +0.41% | 2.5033G |
+| `968-loft-hollow-elbow-60deg` (booleans) | 6.149G | 6.244G | +1.5% | 10.877G |
+| `968-loft-hollow-elbow-90deg` (booleans) | 7.094G | 7.233G | +2.0% | 12.948G |
+
+The crease block comes within 0.2% of the trial-first order, so the halving SSI27-1 added is gone from it; what stands between it and its 155.0G before SSI27-1 (test profile, an older main) is not this survey's order. The elbows keep PF700's gain (trial first is 1.74x and 1.79x the race); the bent tube's walls take 7,032 units (6,785 on main, 20,236 before PF700). What the others pay is the rounds that do not answer: a pair halving proves after a few parts first takes as many of the trial's boxes. Restarting each round instead (the ruling's first form) cost more: crease 178.73G, peg +3.5%, upright +6.8%, elbows +2.5% and +4.8%; with halving going on but the trial restarted, crease 178.25G, peg +1.4%, upright +3.0%, elbows +2.0% and +2.7%.
+
+**Ideas left:** none in the order: the race is within 2% of main on the elbows and at the trial-first floor on the crease.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

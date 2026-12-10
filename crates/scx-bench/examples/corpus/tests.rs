@@ -11,6 +11,7 @@ use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_step::pmi::Pmi;
 use scx_step::write::{Body, Child, Part as WritePart, WriteOptions, write, write_bodies};
 
 use super::*;
@@ -330,7 +331,7 @@ fn a_part_placed_twice_holds_its_volume_twice() {
             name: "leaf",
             bodies: vec![Body::new("box", &b.body)],
             children: Vec::new(),
-            pmi: Default::default(),
+            pmi: Pmi::default(),
         },
         WritePart {
             name: "assembly",
@@ -347,7 +348,7 @@ fn a_part_placed_twice_holds_its_volume_twice() {
                     name: "b",
                 },
             ],
-            pmi: Default::default(),
+            pmi: Pmi::default(),
         },
     ];
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());

@@ -646,6 +646,8 @@ pub fn write(
                 .collect();
             let anchors = pmi::Anchors {
                 part: pi,
+                pd: d,
+                pctx,
                 pds,
                 mm: unit_ids[0],
                 rad: unit_ids[1],
@@ -654,7 +656,7 @@ pub fn write(
                 sheet_rep: reps[1],
                 bodies: &bodies,
             };
-            pmi::write(&mut w, &anchors, part_pmi)?;
+            pmi::write(&mut w, &anchors, part_pmi, opts.validation.is_some())?;
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();

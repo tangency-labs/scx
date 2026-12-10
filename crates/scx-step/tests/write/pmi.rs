@@ -9,8 +9,9 @@
 use super::*;
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_step::pmi::{
-    Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi, Qualifier,
-    Read, Record, Size, Skip, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
+    Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi,
+    Qualifier, Read, Record, Size, Skip, Standard, Tolerance, ToleranceKind, Zone, on_bodies,
+    read as read_pmi,
 };
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
@@ -84,7 +85,7 @@ fn tol(
     value_mm: f64,
     zone: Zone,
     material: Option<Material>,
-    datums: Vec<DatumRef>,
+    datums: Vec<Compartment>,
     items: Vec<On>,
 ) -> Tolerance<On> {
     Tolerance {
@@ -98,7 +99,12 @@ fn tol(
     }
 }
 
-fn to(letters: &str, material: Option<Material>) -> DatumRef {
+/// A compartment of the one datum `letters`.
+fn to(letters: &str, material: Option<Material>) -> Compartment {
+    one(letters, material).into()
+}
+
+fn one(letters: &str, material: Option<Material>) -> DatumRef {
     DatumRef {
         letters: letters.into(),
         material,
@@ -135,6 +141,7 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let top = edge(&b, |p| (p[2] - 10.0).abs() < 1e-9 && p[1].abs() < 1e-9);
     let corner = vertex(&b, [0.0; 3]);
     let pmi = Pmi {
+        standard: Some(Standard::Asme2009),
         datums: vec![
             Datum {
                 letters: "A".into(),
@@ -1265,6 +1272,18 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
             Record::Dimension(4),
             "step_pmi_centre_not_alone",
         ),
+        (
+            Box::new(|p| p.tolerances[1].datums = vec![Compartment(vec![])]),
+            Record::Tolerance(1),
+            "step_pmi_compartment",
+        ),
+        (
+            Box::new(|p| {
+                p.tolerances[1].datums = vec![Compartment(vec![one("A", None), one("A", None)])];
+            }),
+            Record::Tolerance(1),
+            "step_pmi_compartment",
+        ),
     ];
     for (edit, record, name) in cases {
         let mut pmi = good.clone();
@@ -1372,25 +1391,25 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
     };
     // What is read of each file (datums, dimensions, tolerances), so a reading lost shows.
     // The rest is skipped for a cause the record cannot hold: supplemental geometry
-    // (`NotAnItem`), a common datum (`DatumReference`), a centre derived from several faces, no
-    // value or no items in the file (research 100, slice 3).
+    // (`NotAnItem`), a centre derived from several faces, no value or no items in the file
+    // (research 100, slices 3-4).
     const READ: [(&str, [usize; 3]); 16] = [
         ("ctc_01", [3, 8, 6]),
         ("ctc_02", [6, 7, 22]),
         ("ctc_03", [6, 9, 13]),
         ("ctc_04", [8, 7, 6]),
-        ("ctc_05", [2, 2, 6]),
+        ("ctc_05", [2, 2, 9]),
         ("ftc_06", [6, 20, 27]),
         ("ftc_07", [5, 17, 26]),
-        ("ftc_08", [11, 10, 31]),
+        ("ftc_08", [11, 10, 33]),
         ("ftc_09", [8, 21, 31]),
-        ("ftc_10", [11, 23, 35]),
+        ("ftc_10", [11, 23, 36]),
         ("ftc_11", [2, 6, 4]),
         ("stc_06", [6, 17, 25]),
         ("stc_07", [3, 41, 12]),
-        ("stc_08", [8, 7, 28]),
+        ("stc_08", [8, 7, 29]),
         ("stc_09", [8, 20, 25]),
-        ("stc_10", [9, 21, 31]),
+        ("stc_10", [9, 21, 32]),
     ];
     for (file, (short, want)) in files.into_iter().zip(READ) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
@@ -1555,4 +1574,307 @@ fn every_size_name_of_the_table_writes_and_reads_back() {
     let got = read_pmi(&parse(&text).unwrap().exchange);
     assert_eq!(got.skipped.len(), 1);
     assert_eq!(got.skipped[0].why, Skip::SizeName("arc length".into()));
+}
+
+/// A common datum (`A(M)-B`, RP 4.1 §6.9.8) is one compartment whose base is a
+/// `COMMON_DATUM_LIST` of one datum reference element per datum, each with its own modifier;
+/// it reads back as the same compartment.
+#[test]
+fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
+    let datum = |letters: &str, item| Datum {
+        letters: letters.into(),
+        items: vec![item],
+    };
+    let common = Compartment(vec![one("A", Some(Material::Maximum)), one("B", None)]);
+    let pmi = Pmi {
+        datums: vec![
+            datum("A", face(0, 0.0)),
+            datum("B", face(0, 40.0)),
+            datum("C", face(2, 0.0)),
+        ],
+        tolerances: vec![tol(
+            ToleranceKind::Perpendicularity,
+            "F1",
+            0.1,
+            Zone::Width,
+            None,
+            vec![common.clone(), to("C", None)],
+            vec![face(1, 0.0)],
+        )],
+        ..Pmi::default()
+    };
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+    let ex = &w.exchange;
+    let [(_, system)] = named(ex, "DATUM_SYSTEM")[..] else {
+        panic!()
+    };
+    assert_eq!(system.params()[0].as_str(), Some("A(M)-B|C"));
+    let compartments: Vec<u64> = system.params()[4]
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(rid)
+        .collect();
+    let base = &get(ex, compartments[0]).params()[4];
+    let Param::Typed { name, value } = base else {
+        panic!("{base:?}");
+    };
+    assert_eq!(name, "COMMON_DATUM_LIST");
+    let elements: Vec<&Instance> = value
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(|e| get(ex, rid(e)))
+        .collect();
+    assert_eq!(elements.len(), 2);
+    let letters = |e: &Instance| {
+        get(ex, rid(&e.params()[4])).params()[4]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        elements
+            .iter()
+            .all(|e| e.name() == "DATUM_REFERENCE_ELEMENT")
+    );
+    assert_eq!(letters(elements[0]), "A");
+    assert_eq!(letters(elements[1]), "B");
+    assert!(elements[0].params()[5].as_list().is_some());
+    assert_eq!(elements[1].params()[5], Param::Unset);
+    assert_eq!(get(ex, compartments[0]).params()[5], Param::Unset);
+    assert!(matches!(
+        get(ex, compartments[1]).params()[4],
+        Param::Ref(_)
+    ));
+    let got = read_pmi(ex);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(
+        got.parts[0].pmi.tolerances[0].datums,
+        vec![common, to("C", None)]
+    );
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+}
+
+/// Each part's dimensioning standard is a document applied to the part's own geometrical
+/// dimensioning and tolerancing context, equivalent to an ASME edition (a formation, the document
+/// type a version) or to ISO 1101's product (the document type unversioned), RP 4.1 §4; each
+/// part of an assembly reads back its own, and a part with none has the context and no document.
+#[test]
+fn each_part_reads_back_its_own_dimensioning_standard() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let standards = [
+        Some(Standard::Asme2009),
+        Some(Standard::Asme1994),
+        Some(Standard::Iso1101),
+        None,
+    ];
+    let pmi = |standard| Pmi {
+        standard,
+        tolerances: vec![tol(
+            ToleranceKind::Flatness,
+            "F1",
+            0.05,
+            Zone::Width,
+            None,
+            vec![],
+            vec![on(0, Item::Face(plane(&b, 2, 0.0)))],
+        )],
+        ..Pmi::default()
+    };
+    let mut parts = vec![Part {
+        name: "Root",
+        bodies: vec![],
+        children: (1..=standards.len())
+            .map(|part| Child {
+                part,
+                placement: at([50.0 * part as f64, 0.0, 0.0]),
+                name: "",
+            })
+            .collect(),
+        pmi: Pmi::default(),
+    }];
+    for (k, &standard) in standards.iter().enumerate() {
+        parts.push(Part {
+            name: ["A", "B", "C", "D"][k],
+            bodies: vec![Body::new("Block", &b)],
+            children: vec![],
+            pmi: pmi(standard),
+        });
+    }
+    let opts = WriteOptions::default().without_validation();
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let ex = &w.exchange;
+    // One context per part with PMI, each an additional context of its product definition.
+    let gdt: Vec<u64> = named(ex, "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION")
+        .iter()
+        .map(|(_, a)| rid(&a.params()[1]))
+        .collect();
+    assert_eq!(gdt.len(), 4);
+    for &c in &gdt {
+        let app = get(ex, rid(&get(ex, c).params()[1]));
+        assert_eq!(
+            app.params()[0].as_str(),
+            Some("geometrical dimensioning and tolerancing representation")
+        );
+    }
+    // The documents: one per standard, each applied to one context, with the type its
+    // equivalence asks for.
+    let applied = named(ex, "APPLIED_DOCUMENT_REFERENCE");
+    assert_eq!(applied.len(), 3);
+    for (_, a) in &applied {
+        let items = a.params()[2].as_list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(gdt.contains(&rid(&items[0])));
+    }
+    assert_eq!(named(ex, "ROLE_ASSOCIATION").len(), 3);
+    let equivalences = named(ex, "DOCUMENT_PRODUCT_EQUIVALENCE");
+    assert_eq!(equivalences.len(), 3);
+    for (_, e) in &equivalences {
+        let document = get(ex, rid(&e.params()[2]));
+        let kind = get(ex, rid(&document.params()[3])).params()[0]
+            .as_str()
+            .unwrap();
+        let related = get(ex, rid(&e.params()[3]));
+        let (product, edition) = match related.name() {
+            "PRODUCT_DEFINITION_FORMATION" => (
+                get(ex, rid(&related.params()[2])),
+                related.params()[0].as_str(),
+            ),
+            _ => (related, None),
+        };
+        let standard = Standard::ALL
+            .into_iter()
+            .find(|s| Some(s.product()) == product.params()[0].as_str() && s.edition() == edition)
+            .unwrap();
+        let versioned = standard.edition().is_some();
+        assert_eq!(
+            kind,
+            if versioned {
+                "configuration controlled document version"
+            } else {
+                "configuration controlled document"
+            }
+        );
+    }
+    let got = read_pmi(ex);
+    assert_eq!(got.skipped, vec![]);
+    let read: Vec<Option<Standard>> = got.parts.iter().map(|p| p.pmi.standard).collect();
+    assert_eq!(read, standards);
+}
+
+/// NIST's stc_07 names ASME Y14.5-2009 with a colon (`ASME Y14.5:2009`) and reads as it; the
+/// other files apply no dimensioning standard RP 4.1 §4 names (ASME Y14.41 is a presentation
+/// standard), so they read none.
+#[test]
+fn nist_files_read_the_standard_they_apply() {
+    let Some(dir) = nist_dir() else {
+        return;
+    };
+    for (file, want) in [
+        ("nist_stc_07_asme1_ap242-e3.stp", Some(Standard::Asme2009)),
+        ("nist_ftc_10_asme1_ap242-e2.stp", None),
+    ] {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
+        let got = read_pmi(&ex);
+        assert!(!got.parts.is_empty());
+        assert!(got.parts.iter().all(|p| p.pmi.standard == want), "{file}");
+    }
+}
+
+/// The NIST PMI files' folder under `SCX_CORPUS_CACHE`, if it is there.
+fn nist_dir() -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(std::env::var_os("SCX_CORPUS_CACHE")?)
+        .join("nist-pmi/NIST-PMI-STEP-Files");
+    if dir.is_dir() {
+        Some(dir)
+    } else {
+        eprintln!("no NIST PMI files under SCX_CORPUS_CACHE: not read");
+        None
+    }
+}
+
+/// With validation properties asked for, a part's PMI carries the semantic PMI counts of RP 4.1
+/// §10.1.1 in one combined property (§10.3), each count the file's own number of that entity
+/// type (Table 22), written as a real; without, none.
+#[test]
+fn the_pmi_validation_counts_are_the_files_own() {
+    let (bodies, pmi) = every_kind();
+    let part = Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        children: Vec::new(),
+        pmi: pmi.clone(),
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    let ex = &w.exchange;
+    let count = |f: &dyn Fn(&Instance) -> bool| ex.instances().filter(|(_, e)| f(e)).count();
+    let tolerances = count(&|e| {
+        e.records()
+            .iter()
+            .any(|x| x.name.ends_with("_TOLERANCE") && x.name != "PLUS_MINUS_TOLERANCE")
+    });
+    let sizes = count(&|e| e.name().starts_with("DIMENSIONAL_SIZE"));
+    let locations = count(&|e| matches!(e.name(), "DIMENSIONAL_LOCATION" | "ANGULAR_LOCATION"));
+    let datums = count(&|e| e.name() == "DATUM");
+    assert!(tolerances > 0 && sizes > 0 && locations > 0 && datums > 0);
+    let records = pmi.datums.len() + pmi.dimensions.len() + pmi.tolerances.len();
+    let want = [
+        ("number of semantic pmi elements", records),
+        ("number of dimensional locations", locations),
+        ("number of dimensional sizes", sizes),
+        ("number of geometric tolerances", tolerances),
+        ("number of composite tolerances", 0),
+        ("number of datums", datums),
+        ("number of datum targets", 0),
+    ];
+    let [(id, _)] = ex
+        .instances()
+        .filter(|(_, e)| {
+            e.name() == "PROPERTY_DEFINITION"
+                && e.params()[0].as_str() == Some("pmi validation property")
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one pmi validation property");
+    };
+    let [(_, link)] = ex
+        .instances()
+        .filter(|(_, e)| {
+            e.name() == "PROPERTY_DEFINITION_REPRESENTATION" && rid(&e.params()[0]) == id
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one representation");
+    };
+    let rep = get(ex, rid(&link.params()[1]));
+    assert_eq!(rep.params()[0].as_str(), Some(""));
+    let got: Vec<(String, f64)> = rep.params()[1]
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let i = get(ex, rid(i));
+            assert_eq!(i.name(), "INTEGER_REPRESENTATION_ITEM");
+            let Param::Real(v) = i.params()[1] else {
+                panic!("{:?}", i.params()[1]);
+            };
+            (i.params()[0].as_str().unwrap().to_owned(), v)
+        })
+        .collect();
+    let want: Vec<(String, f64)> = want
+        .iter()
+        .map(|&(n, v)| (n.to_owned(), f64::from(u32::try_from(v).unwrap())))
+        .collect();
+    assert_eq!(got, want);
+    assert!(
+        w.text
+            .contains("INTEGER_REPRESENTATION_ITEM('number of datum targets',0.)")
+    );
+    // Without validation properties, none.
+    let plain = export(&bodies, pmi).unwrap();
+    assert!(!plain.text.contains("pmi validation property"));
 }

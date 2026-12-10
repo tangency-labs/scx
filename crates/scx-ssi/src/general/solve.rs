@@ -119,15 +119,73 @@ pub(crate) fn roots_deciding<S: System<N>, const N: usize>(
     floor: f64,
     budget: &mut Budget,
     stop: &Stop,
+    floor_box: impl FnMut(&[Ivl; N], &mut Budget) -> Result<Option<ProvedRoot<N>>, SsiError>,
+) -> Result<Vec<ProvedRoot<N>>, SsiError>
+where
+    [[f64; N]; N]: Invert,
+{
+    roots_going_on(
+        &mut Solving::new(start),
+        sys,
+        floor,
+        budget,
+        stop,
+        floor_box,
+    )
+}
+
+/// A solve of [`roots_deciding`] in progress: the boxes left, the next on top, and the roots
+/// found so far.
+pub(crate) struct Solving<const N: usize> {
+    /// The box the solve started from.
+    start: [Ivl; N],
+    /// The boxes not yet taken.
+    stack: Vec<[Ivl; N]>,
+    /// The roots found so far.
+    found: Vec<ProvedRoot<N>>,
+}
+
+impl<const N: usize> Solving<N> {
+    /// The solve over `start`, no box taken.
+    pub(crate) fn new(start: [Ivl; N]) -> Self {
+        Self {
+            start,
+            stack: vec![start],
+            found: Vec::new(),
+        }
+    }
+}
+
+/// [`roots_deciding`] carried on from where `solving` stopped. When `budget` runs out, the box
+/// whose unit it refused is put back, so a later call goes on exactly as one call with the
+/// budgets' sum would: the boxes are taken in one fixed order the budget only cuts short.
+///
+/// # Errors
+///
+/// As [`roots_deciding`]. After [`SsiError::Budget`], `solving` may be carried on; after any
+/// other error it is spent.
+pub(crate) fn roots_going_on<S: System<N>, const N: usize>(
+    solving: &mut Solving<N>,
+    sys: &S,
+    floor: f64,
+    budget: &mut Budget,
+    stop: &Stop,
     mut floor_box: impl FnMut(&[Ivl; N], &mut Budget) -> Result<Option<ProvedRoot<N>>, SsiError>,
 ) -> Result<Vec<ProvedRoot<N>>, SsiError>
 where
     [[f64; N]; N]: Invert,
 {
-    let mut found: Vec<ProvedRoot<N>> = Vec::new();
-    let mut stack = vec![start];
+    let Solving {
+        start,
+        stack,
+        found,
+    } = solving;
+    let start = *start;
     while let Some(x) = stack.pop() {
-        budget.charge(1)?;
+        if let Err(e) = budget.charge(1) {
+            stack.push(x);
+            return Err(e.into());
+        }
         stop.check()?;
         if found.iter().any(|r| within(&x, &r.region)) {
             continue;
@@ -175,7 +233,7 @@ where
         stack.push(lo);
     }
     found.sort_by(|a, b| a.root[0].lo.total_cmp(&b.root[0].lo));
-    Ok(found)
+    Ok(core::mem::take(found))
 }
 
 /// What Krawczyk's operator says of a box.
