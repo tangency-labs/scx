@@ -73421,3 +73421,201 @@ nothing reaches a result from the far side, and stage 2 needs no new test: the i
 - Tests: scx-surface `blend::net::tests::a_sampled_net_shares_the_midpoint_row_at_a_joint`,
   `a_sampled_net_drops_a_spines_knot_that_leaves_a_pole_beside_a_joint`; the difftest check of pt-641ebe9 (now
   unlisted and not slow-listed) is the truth test. No test removed.
+## step-pmi port slice 3 as built (12-06, area-step-pmi-3-1): reading what NIST writes (PF2596)
+
+`scx_step::pmi::read` now reads the AP242 structures the NIST census skipped (research 100,
+slice 3): composite aspects (a feature of several faces, multiple features, groups, all around,
+between, a datum on a group in both RP forms) take their components' items; a complex aspect's
+shape and description come from its `SHAPE_ASPECT` record; a typed `SET_REPRESENTATION_ITEM` is
+read; `Size` has all 14 names of RP 4.1 Table 4; a datum feature with no items of its own takes
+those its `DATUM` names. One write is schema-wrong and fixed: the IIRU set is written typed
+(ISO 10303-21 §12.1.8). Read share of the 16 NIST AP242 files: 280 -> 666 of 727 records
+(datum features 102/102, dimensions 236/263, tolerances 328/362); the rest skip typed (34
+supplemental geometry, 10 centre of two faces, 8 common datum, 5 no value, 4 no items). No
+ledger row moves (solidcore has no PMI). Tests: 2 added
+(`composite_aspects_read_the_items_of_their_components`,
+`every_size_name_of_the_table_writes_and_reads_back`), the census asserts each file's read
+counts; none removed. Cost: census test (parse + read of 16 files) 6.30825G -> 6.31275G
+instructions:u (+4.49M, +0.07%, one pinned core, test profile); writing and importing without
+PMI unchanged. sampled: none. retries: none (the datum-usage reading is an order fixed before
+reading). slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 4 as built (12-06, area-step-pmi-3-2): common datums (PF2596)
+
+Ruling Q-a (12-10): `Tolerance::datums` is `Vec<Compartment>`, `Compartment(pub Vec<DatumRef>)`
+(a public type change). A common datum `A-B` writes as a compartment whose base is a typed
+`COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s (RP 4.1 §6.9.8) and reads back; an empty
+compartment or a repeated datum refuses (`step_pmi_compartment`). NIST read share 666 -> 674 of
+727 (tolerances 328 -> 336 of 362; the 8 `DatumReference` skips read). No ledger row moves
+(solidcore has no PMI). Tests: 1 added (`a_common_datum_is_one_compartment_of_a_common_datum_list`)
+and 2 refusal cases; none removed. sampled: none. retries: none. slow-downs: none (one match on a
+compartment's base per compartment). solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 5 as built (12-06, area-step-pmi-3-3): the dimensioning standard (PF2596)
+
+Ruling Q4's extras (research 100, slice 5). `Pmi::standard: Option<Standard>` (RP 4.1 §4
+Figure 1: ASME Y14.5-2009, ASME Y14.5M-1994, ISO 1101) writes as a document applied to the
+part's own GD&T context (an additional context of its product definition, written for every part
+with records) and reads back per part. ID_ATTRIBUTE is not written: the ed4 rule
+`unique_gdt_element_id_constraint` (all shape aspects of a shape with ids, or none) and
+`general_datum_reference` WR3 (no id on a compartment) cannot both hold on a part with a datum
+system. No ledger row moves (solidcore has no PMI). Tests: 2 added
+(`each_part_reads_back_its_own_dimensioning_standard`, `nist_files_read_the_standard_they_apply`);
+none removed. sampled: none. retries: none. slow-downs: a part with PMI writes 4 more entities
+(13 with a standard, the document chain shared between parts); the reader makes one more pass
+over the file's instances when it has PMI.
+solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 6 as built (12-06, area-step-pmi-3-4): PMI validation counts (PF2596)
+
+With validation properties on (the default), a part with PMI writes RP 4.1 §10.1.1's part-level
+counts (all Table 22 types, 0 included) in one combined property (§10.3); research 100, slice 6.
+No ledger row moves (solidcore has no PMI). Tests: 1 added
+(`the_pmi_validation_counts_are_the_files_own`); none removed. sampled: none. retries: none.
+slow-downs: 10 entities per part with PMI when validation properties are on, no measurement or
+geometry work. solidcore bugs: none. pin-shape: none.
+## stepped-chamfer-cost-1 slice 1 as built (12-06, area-stepped-chamfer-cost-1-1): SD24 remeasured; its fix is PF929 (design note)
+
+No code change. This section remeasures SD24, says where the cost goes, and gives the design and slice plan for PF929 as SD24's fix (ruled 12-10 by the coordinator: PF929 to tier P late, built by a successor from this note).
+
+**Remeasure** (main cbb6037830 against the pin ba1011fe0d, same host). instructions:u, one pinned core, best of 3. Release on both sides, so debug assertions are off. The pin is measured one call per process: a run of setup plus one `blend` minus a setup-only run (part, copy, edge picks). Its second and later calls in one process are cached, so N-reps differencing understates it. scx is measured as (2 ops - 0 ops) / 2 on the `stepped_chamfers` part, four edges `DOWN, COVE, SLOPE, UP`, chamfer 1.
+
+| case | pin op | scx op | scx / pin | earlier figure |
+|---|---|---|---|---|
+| tilted front `k 0.1` (two chamfer nets on the cove) | 292.2M | 1515.1M | 5.19x | 4.9x (12-06), 5.8x (12-09, pin by repetition) |
+| `k 0` (analytic cove chamfer + slope net) | 285.0M | 857.5M | 3.01x | 2.4x (12-06), 4.0x (12-09) |
+
+Volumes agree with the pin's to the printed digits: `k 0.1` 32702.745388031 on both sides; `k 0` 33218.773339597 on the pin against 33218.77333960206 in scx.
+
+**Profile** (`k 0.1`, perf with LBR call stacks, release). Shares are of the blend op:
+- `geom::closing_net` takes about 50%: the certified Hermite net (`Blend::to_nurbs_across`, `net::decide`). Inside it, `system_series` and `feet_series` (interval `Ser` arithmetic, `Patch::jet`) take about 45%, and `certify` about 30%.
+- `Tracer::march` takes about 45%: rail stations (`knot_at_once`, `station::solve_from`, `over_box_met`).
+- `turn::stepped_mitre` takes about 17%: the kept net's cut, marched on its widened net, plus `first_meeting`'s NURBS hits.
+These shares overlap, because the march also runs inside `plan::plan_body` and `stepped_mitre`. The flat leaders are `Ser::mul` (13% of samples), `Jet2::mul` (7%), `Ser::add` and interval products.
+
+**Counts** (side-channel prints, not committed). Every edge spine is exact: `DOWN` and `UP` are `Curve::Line`. `COVE` is `Curve::Circle` at `k 0` and `Curve::Ellipse` at `k 0.1`. `SLOPE` is `Curve::Ellipse`.
+- `k 0`: one Hermite net (the slope's, angles 1.392 to 1.699) keeps 46 spans after 61 certificates, 15 of which were over and split. The op runs 10 marches.
+- `k 0.1`: two nets (1.603 to 1.967 and 1.285 to 1.699) keep 128 spans after 170 certificates (42 over). The op runs 12 marches.
+The pin's rational form covers each of these sub-quarter arcs with one quadratic segment.
+
+**Cause.** Both nets are chords between a plane and a cylinder whose edge is an ellipse (the slope's 45 degree plane, and at `k > 0` the tilted front too). The pin classes these `BlendSpine::Conic`. In `class.rs::classify_blend_spine`, that class is a plane with a cylinder not parallel to it, or with a cone whose apex is off the plane. The pin then writes the round as the exact rational surface of the ball's sections, chamfer lines included (`fillet_exact/rational.rs`: `plane_section`, `conic_segment`, `contact_of`, `round_rows`, `rational_spine_parts`; `spine_geom::calc_rational_spine_fillet_geom`). scx's exact rounds stop at the line and circle classes (`scx_surface::blend::exact`). Every conic-class round therefore gets the certified Hermite net, and its rails are marched. The ledger marks the pin's rows `replaced` by that net. PF929 files the port with corpus figures: chamfer slot 0-4 #25 21.05G against 1.126G, round slot r0-9 #25 7.31G against 1.835G. The 12-06 EXACT RATIONAL ROUNDS ruling kept "the conic-spine rational.rs port ... as filed".
+
+### PF929 design (for the successor)
+
+**1. The class, decided up front.** Add `exact::conic_class` (scx-surface `blend/exact.rs` or a sibling `blend/conic.rs`). It applies to a constant `Size` (`Constant`, `Chamfer::Equal`, `Size::Offsets`) with a `Chord` or `Circle` section, where one support is a `Plane` and the other a `Cylinder` with `|n . a| > 0` to rounding (parallel is the line class), or a `Cone` with its apex off the plane. It is decided from the definition alone, as `Blend::exact` is: no try-then-check and no fallback. The ball's centre runs on the conic `O_p ∩ O_q`, where `O_p` is the plane offset by `s_p r_p` and `O_q` is the quadric offset by `s_q r_q`. That conic is the pin's `plane_section` (the quadric restricted in the cutting plane's principal frame, `L N - B^2 = R H`, `plane_section_near` for near-parabolic sections, #25714). An ellipse is `C + cos θ A1 + sin θ A2`. For a cylinder, `θ` is the angle round the axis, which the edge shares (`ellipse_param_about_axis`, #18824). Hyperbola and parabola are the cone's cases. Port the plane-cylinder ellipse first; it is SD24's and PF929's case.
+
+**2. The exact rows.**
+- The spine (the centre conic) is cut into rational quadratic arcs: `Arcs::bezier`, as the revolve net uses. That is the pin's `conic_segment`; the pin halves while weights are not positive, at most 6 levels.
+- Each contact is affine in the arc's homogeneous point (`contact_of`):
+  - plane: `X - r_p s_p n`, with weight `w`;
+  - cylinder: `X - (r_q s_q / R')` times the radial part of `X - w P`, where `R'` is the offset radius, since the centre lies on the offset cylinder;
+  - cone: the pin's `n = ((V - H d) cos^2 a - H d sin^2 a) / (H sin a)`, which raises the degree by its `d` row.
+- A chamfer's two rows are the two contacts, each over its own denominator (`round_rows` `!arc`), with the two offsets (#2950).
+- A circular round's three rows carry the weights `2 G L`, `G L`, `Da Db L`, with `G = Da Db (1 + cos)` (`round_rows` `arc`). That raises `u` to degree 4 for a plane and a cylinder.
+- Store it as every net is stored: Bezier form along `u`, raised to the net's degree, interior knots `degree` times (ruled 12-08, degree-generic readers). Do not port `balance_segment_weights`; its ledger row stays `replaced`.
+
+**3. The certificate.** The surface is the ball's sections in the reals, so a span's bound is its control data's rounding alone. Each stored homogeneous coordinate is within `gamma(n)` of the sum of its terms' magnitudes, with `n` the operations that made it (the conic's frame, the arc's control value, the contact's affine map, the weight's product, the elevation). With `dX`, `dw` those bounds, `R` the reach and `w~` the least weight, the bound is `(max dX + R max dw) / w~`. This is `revolve.rs`'s certificate with a different operation count. It must be checked at build and on reading back (`BlendNet::from_parts`). Like the revolve net, it is recorded exact (`Basis` none), and `Proofs::Defer` changes nothing for it. The pin's after-check "rails on their faces, every point at the radius from the spine" (`RationalRoundOutOfTolerance`) is not ported: the certificate replaces it. Name that in the mapping line.
+
+**4. The leader map (the design point).** scx's station at spine `t` puts the centre in the plane square to the edge at `C(t)`, `(c - C(t)) . C'(t) = 0`. For an oblique ellipse, that is not the ball at cylinder angle `t`. The section plane at angle `θ` is square to the edge's tangent at angle `θ`, but it misses `C(θ)` by `d (1 - n_p . n_q) / n_pz` along the axis. So the net's `u` (the arcs parameter of the conic's `θ`) and the spine's `t` need a leader map, as `Leader::Arcs` is for the revolve net. Add `Leader::Conic { arcs, edge, conic }`:
+- **`u(t)`, closed form.** The centre is `c(θ) = C + cos θ A1 + sin θ A2`, so `(c(θ) - C(t)) . C'(t) = a(t) cos θ + b(t) sin θ + e(t) = 0`. Then `θ = atan2(b, a) ± acos(-e / hypot(a, b))`, taking the root nearest the edge's own angle (the one in the run's angle bracket). That gives `u = arcs.parameter(θ)`.
+- **`t(u)`, a certified 1-D solve.** `θ = arcs.angle(u)`. The edge is an ellipse affine in `(cos t, sin t)`, so `g(t) = (c(θ) - C(t)) . C'(t)` is a trigonometric quadratic in `t`, a quartic in `tan(t/2)`. Solve it by 1-D interval Newton (Krawczyk) on a bracket about `t ≈ θ`. The bracket comes from the same relation's bound: `|t - θ|` is at most the axial miss over the edge's speed. Prove a unique root, and refuse typed (`NetError::Refused`) where it is not proved, decided per read; never fall back.
+- Every reader that asks the net at a spine parameter goes through `Leader::u`. That covers rails, trims, `stations_on`, the turn and corner readers, and `BlendNet::from_parts`. `Leader` is already threaded for the revolve net, so this adds a variant, not new plumbing. Grep `Leader::Arcs` for each reader.
+
+**5. Routing.**
+- **closing_net.** In `Blend::nurbs`, the conic net comes before the Hermite net, next to `to_nurbs_revolved` and `to_nurbs_walled`, under `how != How::Sampled && fit == NetFit::Exact`. `nurbs_across` gets the same check before its joints. A plane and a cylinder have no rail joints, so a run with joints keeps the Hermite route.
+- **trace.** Add the closed-form chord run for a conic spine in `scx_blend::closed`, a sibling of `closed::chord`'s line and circle cases (CC1-1, `SD20`). The rails are the contacts' conics: `Curve::Ellipse` for a plane and a cylinder, each an affine image of `(cos θ, sin θ)`. Their ends are found by the closed-form crossings already used for line and circle runs. Then no stations are marched. The bound is the rows' rounding plus the leader solve's width at the reach's ends and middle. Keep the open-limit rule ("a crossing within its parameter bracket of a limit no link joins is left to the general trace"). The trace is about 45% of the op, so this is the second large share.
+- **stepped_mitre.** With an exact net, the kept net's cut by the other's surface (`march_on` over the widened net, about 17%) can take the net's exact surface. The cut of a rational bi-quadratic by a plane or quadric is still marched or SSI'd, but on 1 to 3 spans instead of the Hermite net's many. Measure it before adding any closed form there.
+
+**Expected.** If both shares go, about 95% of the op (closing_net plus trace, less their overlap), the tilted case should fall from 5.2x towards the pin. Not measured; the successor measures each slice.
+
+### Slice plan
+
+1. **Class and rows** (scx-surface). Add `conic_class` for a plane and an oblique cylinder, with a constant chord and with a circle. Add the centre conic (`plane_section` port), the contact maps, chamfer and round rows over arcs segments, the certificate and `Leader::Conic` with `u(t)` and `t(u)`. Unit tests: rows against the closed-form surface point; `u(t(u)) = u` and `t(u(t)) = t` to rounding; certified bounds of the order of rounding; `t(u)` refuses typed on an unproved bracket. Ledger: `rational::plane_section`, `conic_segment`, `contact_of`, `round_rows`, `conic_point` and `conic_param` go from replaced to ported. About 400 loc.
+2. **Net routing** (scx-surface net, scx-blend geom). Add `to_nurbs_conic` in `Blend::nurbs` and `nurbs_across`, read back in `BlendNet::from_parts`, and check every `Leader` reader. Tests: the `stepped_chamfers` nets (all `two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings` volumes at 1e-9 of the pin's), PF929's slot cases, and a plane-cylinder round's area against an independent integral. Measure SD24 and PF929 op against the pin.
+3. **Trace closed form** (scx-blend closed.rs). Add the conic chord and round run with ellipse rails. Tests: CC1-1's `line_chamfer` pattern for an oblique plane and cylinder (no spans, bound under 1e-9, volume against the prism-minus-wedge closed form where one exists, else the pin). Run t_rig and t_fillets locally first, then CI.
+4. **Cone and hyperbola/parabola** (pin `ConicKind::Hyperbola`/`Parabola`, `ConicPair`), then `stepped_mitre`'s cut on the exact net if it is still a large share. The nodal quartic stays as filed.
+
+Mapping: none moved (design only). Tests added/removed: none. sampled: none. retries: none. slow-downs: none added; SD24 stands at 5.19x and 3.01x (above). solidcore bugs: none. pin-shape: none.
+
+## ssi-fold-tube port slice 1 as built (PF2601)
+
+- Case: SolidCraft's holed block (40 x 30 x 10, a 12 x 5 elliptic hole), a circle of radius 2.5 swept round the top
+  rim under `SweepFold::Allow` and cut by `combine_folded`. Both refusals had one cause. The tube's skin is
+  rational circle sections in u (double knots at 0.25, 0.5, 0.75: only continuous across them), and its lowest
+  line u = 0.5 lies on the hole's wall, so the cut's intersection with the wall runs along that knot line.
+- Survey: the certified survey's edge seeds cannot isolate roots along an edge lying in the other surface (the
+  PF1535 behaviour), so it refuses at every radius. It falls to the pin's own route, `rim_curves` (boundary start
+  points, `Owed::BoundaryCurve`), as r = 2.0 to 2.4 already did. That route's march then failed at r = 2.45 and 2.5:
+  a span whose pcurve straddles u = 0.5 within rounding could not be enclosed. `March::residual`'s second-order
+  Hermite bound needs the second partials bounded over the span's box, and across a C0 line the box's enclosure
+  over both pieces blows up. A split cannot move off a line the pcurve follows. The pin's intersector is a
+  sampled marcher and certifies nothing, so it takes the same span unproved.
+- Fix (scx-ssi `march/certify.rs`): when the span's box crosses a knot line strictly inside it across which the
+  surface is not twice differentiable (multiplicity above degree - 2), `rough_pieces` lists every piece whose cell
+  meets the box. The residual is the greatest of the per-piece bounds, each over the piece's polynomial continued
+  across the box (`partials_over_piece`) and its end terms on that piece. Proof: every point of the span lies in
+  the closed cell of some listed piece. There the surface equals that piece's polynomial, which is smooth over
+  the whole box, so the Hermite error bound holds for it. Boxes crossing no rough line take the old route
+  unchanged. The cut is exact: no tolerance changed.
+- Result: r = 2.5 builds on the closed rim and on each half of a rim split at the minor axis, both passing the
+  Full check. The removed volume matches the closed form within the skin's fit (truth: the swept circle is the
+  r-neighbourhood of the rim, so `P pi r^2 / 4 + 2 pi r^3 / 3` with P the ellipse's perimeter; half of that per
+  half rim). The closed rim is 3.9e-9 relative.
+- Blend replay: `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48` and
+  `#bulge48.05` rose from built sampled (`Owed::RibTrace`) to built truth, re-blessed in `blend_replay_count.txt`.
+- Left: the survey's refusal along a coincident edge stretch still sends these cuts to the sampled pin route (as
+  before for smaller radii). A certified survey treatment of an edge lying in the other surface would remove it.
+- Mapping: no pin function moved (the pin's sampled marcher has no residual; `rim_curves` was already ported).
+  Ledger: no rows moved.
+- Tests: `scx-ssi certify::tests::rough_pieces_list_every_piece_a_box_across_a_rough_line_meets`; `scx-paths
+  tests/fold_cut.rs` `solidcrafts_radius_cuts_round_the_closed_rim_to_the_band` and
+  `solidcrafts_radius_cuts_along_each_half_rim_to_half_the_band`. None removed.
+- Cost: `fold_cut::a_circle_wider_than_a_rims_tightest_bend_cuts_round_it` (r = 2 and 2.2, one core), 260.6e9 ->
+  213.8e9 instructions:u (-18%: spans along the line now certify without the splits that came before). Elsewhere
+  each span residual adds one scan of the box's knots, and takes the old route when it crosses no rough line. That
+  scan is not measured on smooth suites.
+- retries: none. sampled: no new site (the route is `rim_curves`'s existing `Owed::BoundaryCurve`). solidcore bugs:
+  none. pin-shape: none.
+## thread-end-chamfer-1 slice 1 as built (12-06, area-thread-end-chamfer-1-1): PF2604, a thread's chamfered end is the cut by its cone
+
+SolidCraft's solidcore after the pin (tangency-labs/solidcraft#12993) builds a Thread's chamfered
+start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) through
+`solidcore_ops::blend::chamfer_end_by_cone`, which its `smlib_chamfer_end` (kernel-api
+`Modelling::chamfer_end`, `EndChamfer`) calls: the same cone cut as the threaded rim's chamfer
+(`thread-rim-chamfer-1`), laid out from the thread's numbers rather than read from the rim's edges.
+
+- Pin -> scx: `solidcore-blend rim_cone::RimCone::at_end -> scx_blend::rim_cone::RimCone::at_end
+  (whole)`; `rim_cone::section_with -> rim_cone::section_with (whole; section_of now calls it)`;
+  `solidcore-ops blend::rim_cone::chamfer_end_by_cone -> scx_blend::chamfer_end_by_cone (whole)`;
+  `blend::rim_cone::Within -> rim_cone::Within (whole)`; `cut_by_cone -> rim_cone::cut_by_cone
+  (whole: now shared by both entries, the rim's made-face naming stays in chamfer_by_cone)`.
+- Entry: `scx_blend::chamfer_end_by_cone(&Brep, &ThreadEnd, &mut Cx) -> Result<EndChamfered,
+  RimConeError>`. `ThreadEnd` is SolidCraft's `EndChamfer` field for field (`wall: Option<Length>`,
+  `None` for its `f64::INFINITY`). `EndChamfered` holds the `Done` and the faces on the cone
+  (empty where the part's own end already clears the cone: not refused, as the pin). Its cone
+  faces are made from nothing (`Origin::Free`): no edge was picked.
+- `Within::TheThreadsOwn`: no intersection and no volume of the material within the section (the
+  thread's end is whatever surfaces it has); the rim's route keeps `OnlyTheRing`.
+- `at_end`: the centre is moved onto the nearest plane square to the axis within half the
+  chamfer; the margin is the pin's `MARGIN`, or half the wall left past the chamfer's foot where
+  that is less (a shallow tapped hole). Zone: the body's recorded zone, as `plan` takes it; the
+  pin's `max(brep zone, 1e-9 size)` floor and its bounding box are not repeated (scx's zone is the
+  body's own accuracy).
+- `RimCone.crest` moved out of the struct (`plan` returns `(RimCone, EdgeId)`): an end has no
+  picked crest.
+- Refusals: `RimConeError::NoSection` (Refused) where the numbers make no section (the pin's
+  `Error::Argument`); `LeavesNone`; the revolve's and Booleans' causes.
+- Ledger: no rows moved (post-pin code, no ledger rows).
+- Tests (tests/thread_end.rs, truth = the plain end chamfered by the blend, its ring in closed form
+  `pi d h (r -+ d/3)`, then threaded): the M10 bolt's 1 x 45 end, both ends (axis up and down);
+  a 30-degree end (0.5 along, 0.5 sqrt 3 down; truth by `Chamfer::Distances`); a tapped M10 bore's
+  entry chamfer (bore); each volume to 1e-9, `scx_check` Import clean, the truth's cone-face count,
+  removed volume some and at most the ring. A plain end (and a centre 1e-4 off the face) takes
+  exactly the ring; an end already chamfered past the cone takes nothing; numbers with no section
+  are refused typed. Unit tests: the pin's `an_unequal_section_runs_on_the_cone_through_both_feet`
+  and `a_threads_end_needs_a_finite_centre_and_axis` (ported), plus the centre's move onto the end
+  face and the shallow wall's margin. The pin's only test of the ops entry
+  (`a_threaded_rims_edge_picked_twice_is_refused`) is the rim's, already ported in TRC1-1.
+- sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
+  now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
+  none.

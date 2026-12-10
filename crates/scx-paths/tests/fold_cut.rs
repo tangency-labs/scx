@@ -4,8 +4,9 @@
 //! semi-axes 12 and 5 cut through it, the rim's least radius of curvature 5^2 / 12), cut from
 //! the block: the pin's curve sweep builds the folded walls and its boolean shrinks the
 //! result's folding faces (`shrink_folded_faces`), here `SweepFold::Allow` and
-//! `combine_folded`. SolidCraft's own radius, 2.5, fails in the boolean's surface intersection
-//! (PF2601); 2.2 is past the bend as well.
+//! `combine_folded`. SolidCraft's own radius, 2.5, and 2.2 are past the bend; at 2.5 the cut's
+//! intersection runs along a knot line of the tube (PF2601), on the closed rim and on a half
+//! rim from the minor axis.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -22,6 +23,7 @@ use scx_make::{MakeError, Refusal};
 use scx_make::{PathFrame, Shape, Span, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -50,6 +52,11 @@ fn volume(b: &Brep) -> f64 {
 }
 
 fn block() -> Brep {
+    block_split([Point2::new(A, 0.0), Point2::new(-A, 0.0)])
+}
+
+/// The holed block, its hole's ellipse in two halves meeting at `ends`.
+fn block_split(ends: [Point2; 2]) -> Brep {
     let doc = Document::default();
     let corners = [[-20.0, -15.0], [20.0, -15.0], [20.0, 15.0], [-20.0, 15.0]];
     let outer: Vec<Segment> = (0..4)
@@ -59,7 +66,6 @@ fn block() -> Brep {
         })
         .collect();
     let c = Point2::new(0.0, 0.0);
-    let ends = [Point2::new(A, 0.0), Point2::new(-A, 0.0)];
     let hole: Vec<Segment> = (0..2)
         .map(|i| {
             Segment::ellipse(
@@ -84,6 +90,11 @@ fn block() -> Brep {
 
 /// The hole's top rim, the two half ellipses at z = H, as one closed path starting at (A, 0, H).
 fn rim(body: &Brep) -> Vec<PathSeg> {
+    rim_halves(body).concat()
+}
+
+/// The hole's top rim's two half ellipses, the first starting at (A, 0, H).
+fn rim_halves(body: &Brep) -> Vec<Vec<PathSeg>> {
     let mut halves: Vec<Vec<PathSeg>> = body
         .edges()
         .filter(|e| {
@@ -105,16 +116,29 @@ fn rim(body: &Brep) -> Vec<PathSeg> {
         (end(&halves[0]) - start(&halves[1])).length() < 1e-9,
         "the halves do not meet"
     );
-    halves.concat()
+    halves
 }
 
 /// The circle of radius `r` swept round the rim by `fold`, combined with the block by `op`:
 /// the volume removed, or why not.
 fn rim_sweep(r: f64, fold: SweepFold, op: BooleanOp) -> Result<f64, PathSweepCause> {
-    let doc = Document::default();
     let body = block();
-    let whole = volume(&body);
     let segs = rim(&body);
+    path_sweep(&body, segs, r, fold, op, scx_check::Scope::Import)
+}
+
+/// The circle of radius `r` swept along `segs` from their start by `fold`, combined with
+/// `body` by `op`, the result passing the check at `scope`: the volume removed, or why not.
+fn path_sweep(
+    body: &Brep,
+    segs: Vec<PathSeg>,
+    r: f64,
+    fold: SweepFold,
+    op: BooleanOp,
+    scope: scx_check::Scope,
+) -> Result<f64, PathSweepCause> {
+    let doc = Document::default();
+    let whole = volume(body);
     let (at, t) = segs[0].along(0.0).unwrap();
     let plane = Frame::new(at, t, Vec3::Z).unwrap();
     let region = Region::new(
@@ -138,8 +162,8 @@ fn rim_sweep(r: f64, fold: SweepFold, op: BooleanOp) -> Result<f64, PathSweepCau
         cx,
         &mut Budget::unlimited(),
     )?;
-    let out = combine_folded(&body, &made, op, cx)?;
-    let report = scx_check::check(&out.body, cx, scx_check::Scope::Import).unwrap();
+    let out = combine_folded(body, &made, op, cx)?;
+    let report = scx_check::check(&out.body, cx, scope).unwrap();
     assert!(report.list.is_empty(), "r {r}: {:?}", report.list);
     Ok(whole - volume(&out.body))
 }
@@ -196,4 +220,92 @@ fn a_kept_fold_is_refused_naming_it() {
         (toward - Vec3::new(-1.0, 0.0, 0.0)).length() < 1e-9,
         "{fold:?}"
     );
+}
+
+/// The ellipse's perimeter, `integral of sqrt(a^2 sin^2 t + b^2 cos^2 t)` over a turn, by the
+/// midpoint rule, which for a smooth periodic integrand converges geometrically: 4096
+/// points leave it at rounding.
+fn perimeter() -> f64 {
+    let n = 4096_u32;
+    let h = 2.0 * PI / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) * h;
+            {
+                let (s, c) = (fmath::sin(t), fmath::cos(t));
+                (A * A * s * s + B * B * c * c).sqrt()
+            }
+        })
+        .sum::<f64>()
+        * h
+}
+
+/// The material a circle of radius `r` swept round the whole rim removes (the circle's
+/// sweep is the set of points within `r` of the rim, as each point's nearest rim point
+/// sees it square to the rim): at depth `h` below the top, the band within
+/// `rho = sqrt(r^2 - h^2)` outside the convex ellipse, of area `P rho + pi rho^2`
+/// (Steiner), so `P pi r^2 / 4 + 2 pi r^3 / 3` in all. The fold lies inside the hole, in
+/// no material.
+fn band(r: f64) -> f64 {
+    perimeter() * PI * r * r / 4.0 + 2.0 * PI * r * r * r / 3.0
+}
+
+/// How far a cut's removed volume may stand from [`band`]: the tube's skin is fitted within
+/// the resolution's approximation tolerance of the swept circle, over at most its area
+/// `2 pi r P` (`part` of it for part of the rim), and each of the two masses is stated to
+/// a relative 1e-9 of the block's volume.
+fn allowance(r: f64, part: f64) -> f64 {
+    let approx = Document::default().resolution().approx().mm();
+    approx * 2.0 * PI * r * perimeter() * part + 2.0 * 1e-9 * volume(&block())
+}
+
+/// SolidCraft's radius, 2.5, round the closed rim (PF2601): the cut's intersection with the
+/// hole's wall is the tube's lowest line, a knot line of its rational circle sections, which
+/// the fitted skin follows within rounding of the wall. It cuts, the result passes the full
+/// check, and the volume removed is the closed form's.
+#[test]
+fn solidcrafts_radius_cuts_round_the_closed_rim_to_the_band() {
+    let r = 2.5;
+    let body = block();
+    let segs = rim(&body);
+    let removed = path_sweep(
+        &body,
+        segs,
+        r,
+        SweepFold::Allow,
+        BooleanOp::Subtract,
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    let truth = band(r);
+    assert!(
+        (removed - truth).abs() <= allowance(r, 1.0),
+        "removed {removed}, the band {truth}"
+    );
+}
+
+/// The same radius along each half of a rim cut at the minor axis, (0, +-5): an open sweep
+/// whose end cap sits beside the knot line (PF2601's second refusal, at (0.15, 5, 7.5)).
+/// Each half removes half the band: a material point's nearest rim point lies on its own
+/// side of the minor axis (the ellipse is convex), and the caps lie in the plane x = 0.
+#[test]
+fn solidcrafts_radius_cuts_along_each_half_rim_to_half_the_band() {
+    let r = 2.5;
+    let body = block_split([Point2::new(0.0, B), Point2::new(0.0, -B)]);
+    let truth = band(r) / 2.0;
+    for half in rim_halves(&body) {
+        let removed = path_sweep(
+            &body,
+            half,
+            r,
+            SweepFold::Allow,
+            BooleanOp::Subtract,
+            scx_check::Scope::Full,
+        )
+        .unwrap();
+        assert!(
+            (removed - truth).abs() <= allowance(r, 0.5),
+            "removed {removed}, half the band {truth}"
+        );
+    }
 }
