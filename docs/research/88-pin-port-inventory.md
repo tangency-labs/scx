@@ -78293,3 +78293,35 @@ boxes past it not, and the same boxes with a tiny allowance not.
 - Ledger: no pin function maps; no rows moved.
 - retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
 - Review: cause 4 excuses a check reading; it needs a fresh reviewer before merge (ruling).
+
+## PF2606 sweep-circle-loop-5 slice 4 as built (12-10, area-sweep-circle-loop-5-1): the finest failing band
+
+Cause 7 (scx-difftest `t_rig::rig_1207_together_corner_rims_are_decided`; difftest is not in
+branch CI, so it is run locally). Bisected to the chart's corner narrowing (`0afd72af1b`, kept).
+F7/F10's smooth joint (edge 21) ends at F10's pole corner V10; its band is proved only by
+dropping failing end pieces (module doc, "Failing ends", PF2503). The narrowing lets 128 pieces
+prove it so where 256 was the first before; the first such band was taken, its pole-end run
+0.136 long (0.084 at 256), and the corner ball sized past it (0.206) read the faces `Tangent`,
+so no hole was cut and F7's strip by edge 16 was asked against F10 up to the pole and refused
+`Unresolved` 5e-4 from V10. `widest` is not read at V10, so the run is not graded.
+
+Now, at a smooth joint ending at a net's collapsed side with no procedural face (`at_pole`
+without `refused_unbanded`), the finest count that proves a band by dropping is taken: where
+none proves one without drops every count to `MAX_PIECES` is tried anyway, and the finer cut's
+runs are the shortest, so the pole's ball that must reach past them is the least. At 512 the
+pole run is 0.050, both balls are proved (0.067 at V10, 0.034 at V12) and the pair is decided.
+A procedural pair keeps the first such count: taking the finest there too cost the elbow
+halves' seams-together round 2.4x (789e9 -> 1919e9 instructions), its runs being graded at the
+vanishing end anyway.
+
+Tests: t_rig 10/10; scx-check and scx-blend whole, 2331/2331 (elbow_halves, touching_flat,
+split_invariance among them).
+
+Cost (instructions, one test each, main `ed0860a089` -> this tip): rig 1207 together
+171.2e9 -> 287.5e9 (+68%: the 512-piece tube's asks); elbow halves' seams-together round
+779.7e9 -> 788.8e9 (+1.2%, slices 3 and 4; slice 3 alone 788.8e9 against 578.1e9 failing
+before it, which stopped undecided); touching_flat small radii 641.6e9 -> 641.2e9.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: rig 1207 together +68% (SD319). sampled: none.
+  solidcore bugs: none. pin-shape: none.
