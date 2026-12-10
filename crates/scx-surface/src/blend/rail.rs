@@ -548,7 +548,7 @@ impl Blend {
     /// This blend with `line`'s support cut to one piece of it, `below` the line or above
     /// it ([`scx_nurbs_surface::NurbsSurface::split`]); `None` for a support that is not a
     /// NURBS surface or a knot the split refuses. The piece keeps the supports before the
-    /// first cut ([`Blend::uncut`]).
+    /// first cut and the lines cut ([`Blend::turned_back`]).
     pub(super) fn piece(&self, line: KnotLine, below: bool) -> Option<Self> {
         let mut supports = self.supports().clone();
         let s = supports.get_mut(line.support)?;
@@ -562,13 +562,23 @@ impl Blend {
             s.side(),
             s.rail().clone(),
         );
-        let uncut = self
-            .uncut
-            .clone()
-            .unwrap_or_else(|| Arc::new(self.supports().clone()));
+        let uncut = match self.uncut.as_deref() {
+            Some(u) => {
+                let mut cuts = u.cuts.clone();
+                cuts.push((line, below));
+                super::Uncut {
+                    supports: u.supports.clone(),
+                    cuts,
+                }
+            }
+            None => super::Uncut {
+                supports: self.supports().clone(),
+                cuts: vec![(line, below)],
+            },
+        };
         let piece = Self::new(supports, self.spine().clone(), self.size(), self.section()).ok()?;
         Some(Self {
-            uncut: Some(uncut),
+            uncut: Some(Arc::new(uncut)),
             ..piece
         })
     }

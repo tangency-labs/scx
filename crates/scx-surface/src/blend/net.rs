@@ -360,7 +360,8 @@ pub enum NetError {
         order: super::SmoothOrder,
     },
     /// A net across a rail joint ([`Blend::to_nurbs_across`]) not proved: a support not
-    /// split at the joint's line, or the sections of the stations across it not enclosed.
+    /// split at the joint's line, the sections of the stations across it not enclosed, or a
+    /// knot of the spine beside it leaving a sliver span (row PF2746).
     Joint {
         /// The joint's spine parameter.
         t: f64,
@@ -1907,6 +1908,73 @@ fn drop_pole_cuts(spine: &Spine, knots: &mut Vec<Knot>, joint: [bool; 2]) {
     }
 }
 
+/// The joint ending a region of a certified net whose span ends `knots` leave a sliver
+/// beside it (row PF2746); `joint` says which of the region's two ends is a joint.
+///
+/// A knot of the spine ends every span of a certified net (the series of its two sides are
+/// of two polynomials), and a rail joint ends one too. On a support fitted to the spine's
+/// own parametrisation (a drafted wall's B-spline fit, its knot lines at the rim's knots)
+/// each foot crosses its line a few `1e-10` from the spine's knot, outside the joint's proved
+/// `P.t`, and the span between the two is a sliver: every control point of a rail's span
+/// lies within the curve check's inner pole zone ([`INNER_POLE_ZONE`]) of its first, and the
+/// trims of such a span read as sharp (the check's `TrimShape`). Neither end can go: the
+/// knot ends two polynomials, and past the joint the stations are on another piece. The
+/// sampled fit drops the knot ([`drop_pole_cuts`]); a certified net is refused there.
+fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    let pole = |a: &Knot, b: &Knot| {
+        [rail_point(a.q.first()), rail_point(a.q.last())]
+            .into_iter()
+            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+    };
+    let n = knots.len();
+    let sliver = |at: usize, end: usize| {
+        let (c, e) = (knots.get(at)?, knots.get(end)?);
+        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
+    };
+    joint[1]
+        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
+        .flatten()
+        .or_else(|| joint[0].then(|| sliver(1, 0)).flatten())
+}
+
+/// The spine's own domain ends next to the run's ends that would leave a span an inner pole
+/// of the rails, dropped from the span ends `knots`. `outer` says which of the region's two
+/// ends is the run's own end (not a rail joint).
+///
+/// [`cuts`] ends a span where the run goes on past the spine's domain, where the round leaves
+/// its own edge; no proof needs it, since past the domain the end piece's polynomial is the
+/// spine. Where the run stops a hair past that end (a leg's last step lands a few `1e-9`
+/// beyond it), the span between is a sliver: every control point of a rail's span lies
+/// within the curve check's inner pole zone ([`INNER_POLE_ZONE`], the pin's
+/// `HasInternalPole`) of its first, and the check fails it. Such an end is no span end: the
+/// span runs from the cut before it to the run's end, and is held to the allowance as any
+/// other. An interior knot of the spine is kept (the series of its two sides are of two
+/// polynomials), as is the run's end.
+fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2]) {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    let pole = |a: &Knot, b: &Knot| {
+        [rail_point(a.q.first()), rail_point(a.q.last())]
+            .into_iter()
+            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+    };
+    let sliver = |knots: &[Knot], at: usize, end: usize| {
+        knots.len() > 2
+            && knots.get(at).is_some_and(|c| {
+                !breaks::at_spine_knot(spine, c.t) && knots.get(end).is_some_and(|e| pole(c, e))
+            })
+    };
+    let n = knots.len();
+    if outer[1] && n >= 2 && sliver(knots, n - 2, n - 1) {
+        knots.remove(n - 2);
+    }
+    if outer[0] && sliver(knots, 1, 0) {
+        knots.remove(1);
+    }
+}
+
 /// Feet nearer than this already make one point, as the check reads a nearly singular side
 /// (its effective zero, `1e-12`, the pin's): left as solved ([`meet_at_ends`]).
 const MEET_ZERO: f64 = 1e-12;
@@ -2675,6 +2743,7 @@ impl Blend {
             .iter()
             .map(|&t| knot(self, layout, t, &mut memo, how))
             .collect::<Result<Vec<_>, _>>()?;
+        drop_end_slivers(self.spine(), &mut knots, [true, true]);
         meet_at_ends(&mut knots, tolerance, [true, true]);
         let pieces = Open::between(&knots).collect();
         finish(
@@ -2716,8 +2785,8 @@ impl Blend {
     /// # Errors
     ///
     /// Those of [`Blend::to_nurbs`], and [`NetError::Joint`] where a joint's `P.t` meets
-    /// the run's end, a support is not cut at a joint's line, or the sections across a
-    /// joint are not enclosed.
+    /// the run's end, a support is not cut at a joint's line, the sections across a joint
+    /// are not enclosed, or a knot of the spine beside a joint leaves a sliver span.
     pub fn to_nurbs_across(
         &self,
         along: Extent1d,
@@ -2788,6 +2857,18 @@ impl Blend {
             for (k, knots) in laid.iter_mut().enumerate() {
                 drop_pole_cuts(self.spine(), knots, [k > 0, k + 1 < n]);
             }
+        }
+        if how == How::Certified {
+            let n = laid.len();
+            for (k, knots) in laid.iter().enumerate() {
+                if let Some(t) = joint_sliver(self.spine(), knots, [k > 0, k + 1 < n]) {
+                    return Err(NetError::Joint { t });
+                }
+            }
+        }
+        let n = laid.len();
+        for (k, knots) in laid.iter_mut().enumerate() {
+            drop_end_slivers(self.spine(), knots, [k == 0, k + 1 == n]);
         }
         let mut done: Vec<Laid> = Vec::new();
         for (k, ((b, run), mut knots)) in regions.iter().zip(laid).enumerate() {
