@@ -941,18 +941,18 @@ fn a_spline_extrusions_side_drafts() {
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
-/// solidcraft#22809 (rig booleans/22809): the outline above as one clamped cubic, so the prism
-/// has one side face with a seam, drafted 3 degrees leaning in: the closed form above, and 3
-/// faces, 3 edges (the seam and two rims), 2 vertices.
-#[test]
-fn a_closed_spline_sides_one_face_drafts_across_its_seam() {
-    use scx_make::Span;
-    use scx_num::vector2d::Point2;
-    use scx_num::vector3d::UnitVec3;
-    use scx_planar::{Region, Segment};
-    use scx_surface::Plane;
-    let spans = spline_spans();
-    let l: f64 = spans
+/// The area and length of the closed outline of Bezier `spans`, by quadrature.
+fn outline_area_and_length(spans: &[[[f64; 2]; 4]]) -> (f64, f64) {
+    let a0 = spans
+        .iter()
+        .map(|s| {
+            gauss(0.0, 1.0, |t| {
+                let (p, dp) = cubic_at(s, t);
+                0.5 * (p[0] * dp[1] - p[1] * dp[0])
+            })
+        })
+        .sum();
+    let l = spans
         .iter()
         .map(|s| {
             gauss(0.0, 1.0, |t| {
@@ -960,17 +960,27 @@ fn a_closed_spline_sides_one_face_drafts_across_its_seam() {
             })
         })
         .sum();
-    // Green's theorem on the eight Bezier pieces, in rational arithmetic (the case's method).
-    let a0 = 1535.0;
+    (a0, l)
+}
+
+/// The outline of Bezier `spans` extruded `h` up from the origin, its side one face (the
+/// spans joined) or one face per span.
+fn spline_prism(spans: &[[[f64; 2]; 4]], h: f64, joined: bool) -> Brep {
+    use scx_make::Span;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
     let pt = |p: [f64; 2]| Point2::new(p[0], p[1]);
     let outline: Vec<Segment> = spans
         .iter()
         .map(|s| Segment::cubic(pt(s[0]), pt(s[1]), pt(s[2]), pt(s[3])))
         .collect();
-    let joins = vec![vec![true; outline.len()]];
+    let joins = if joined {
+        vec![vec![true; outline.len()]]
+    } else {
+        Vec::new()
+    };
     let region = Region::new(outline, vec![], Document::default().resolution()).unwrap();
-    let h = 20.0;
-    let prism = scx_make::extrude_joined(
+    scx_make::extrude_joined(
         &region,
         &joins,
         &up([0.0; 3]),
@@ -978,52 +988,73 @@ fn a_closed_spline_sides_one_face_drafts_across_its_seam() {
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
-    .body;
-    near("prism", vol(&prism), a0 * h, 1e-9).unwrap();
-    let sides: Vec<FaceId> = prism
+    .body
+}
+
+/// The faces of `b` on neither a plane nor a cylinder (the spline side) drafted `angle`
+/// about the plane z = 0, leaning in.
+fn draft_spline_sides(b: &Brep, angle: f64) -> Brep {
+    use scx_num::vector3d::UnitVec3;
+    let sides: Vec<FaceId> = b
         .faces()
-        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
         .map(scx_brep::Face::id)
         .collect();
-    assert_eq!(sides.len(), 1);
-    let three = 3f64.to_radians();
-    let d = with_cx(|cx| {
+    assert!(!sides.is_empty());
+    with_cx(|cx| {
         scx_offset::draft_faces(
-            &prism,
+            b,
             &sides,
-            &Plane::new(Frame::WORLD),
+            &scx_surface::Plane::new(Frame::WORLD),
             UnitVec3::Z,
-            three,
+            angle,
             cx,
         )
     })
-    .unwrap();
-    let t = tan(three);
-    let want = a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
-    assert_eq!(class(&d.body), Class::Solid);
-    near("22809", vol(&d.body), want, 1e-7).unwrap();
-    assert_eq!((d.body.faces().len(), d.body.edges().len()), (3, 3));
+    .unwrap_or_else(|e| panic!("the side drafts: {e:?}"))
+    .body
 }
 
-// ------------------------------------------------------------------- #26774
+/// A Full check of `b` finds nothing and calls it a solid.
+fn full_clean(b: &Brep) {
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+}
 
-/// #26774 (pin ba1011fe0d, `complete_uv_trims`): a closed spline plate extruded 1, with two
-/// R0.24 x 0.48 bosses joined on its top whose sides come within 1e-5 of each other, so the
-/// top's inner loop runs round both and passes twice by the point between them; the plate's
-/// side drafted 3 degrees about its bottom, leaning in. The section of the plate at height z is
-/// the outline moved in by `d = z tan 3`, so the plate is `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3`
-/// (as #23104 above), and the bosses stand as they were (`2 pi r^2 hb`). The pin refused it
-/// (its loop's trim curves, dropped one use at a time, ended apart at the double point); every
-/// scx use carries its exact pcurve, so no completing step is needed. The outline is the
-/// periodic B-spline on the issue's eight points (the app fits through them; A0 and L are
-/// this outline's own, by quadrature).
+/// solidcraft#22809 (rig booleans/22809): the outline above as one clamped cubic, so the prism
+/// has one side face with a seam, drafted 3 degrees leaning in: the closed form above, and 3
+/// faces, 3 edges (the seam and two rims), 2 vertices.
 #[test]
-fn a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch() {
-    use scx_make::Span;
-    use scx_num::vector2d::Point2;
-    use scx_num::vector3d::UnitVec3;
-    use scx_planar::{Region, Segment};
-    use scx_surface::Plane;
+fn a_closed_spline_sides_one_face_drafts_across_its_seam() {
+    let spans = spline_spans();
+    let (_, l) = outline_area_and_length(&spans);
+    // Green's theorem on the eight Bezier pieces, in rational arithmetic (the case's method).
+    let a0 = 1535.0;
+    let h = 20.0;
+    let prism = spline_prism(&spans, h, true);
+    near("prism", vol(&prism), a0 * h, 1e-9).unwrap();
+    assert_eq!(
+        prism
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .count(),
+        1
+    );
+    let three = 3f64.to_radians();
+    let d = draft_spline_sides(&prism, three);
+    let t = tan(three);
+    let want = a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+    assert_eq!(class(&d), Class::Solid);
+    near("22809", vol(&d), want, 1e-7).unwrap();
+    assert_eq!((d.faces().len(), d.edges().len()), (3, 3));
+}
+
+/// #26774's plate (below) with two R0.24 x 0.48 bosses joined on its top 1e-5 apart, its side
+/// one face (SPANS joined, `joined`) or one face per span, drafted 3 degrees about its bottom
+/// leaning in: the drafted body and its closed-form volume, `A0 h - L t h^2 / 2 + pi t^2 h^3 /
+/// 3` for the plate and `2 pi r^2 hb` for the bosses.
+fn plate_under_two_bosses_drafted(joined: bool) -> (Brep, f64) {
     let spans = periodic_spans(&[
         [500.0, 0.0],
         [379.0, 75.7],
@@ -1034,38 +1065,9 @@ fn a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch() {
         [0.0, -110.0],
         [329.0, -65.7],
     ]);
-    let a0: f64 = spans
-        .iter()
-        .map(|s| {
-            gauss(0.0, 1.0, |t| {
-                let (p, dp) = cubic_at(s, t);
-                0.5 * (p[0] * dp[1] - p[1] * dp[0])
-            })
-        })
-        .sum();
-    let l: f64 = spans
-        .iter()
-        .map(|s| {
-            gauss(0.0, 1.0, |t| {
-                cubic_at(s, t).1.iter().map(|x| x * x).sum::<f64>().sqrt()
-            })
-        })
-        .sum();
-    let pt = |p: [f64; 2]| Point2::new(p[0], p[1]);
-    let outline: Vec<Segment> = spans
-        .iter()
-        .map(|s| Segment::cubic(pt(s[0]), pt(s[1]), pt(s[2]), pt(s[3])))
-        .collect();
-    let region = Region::new(outline, vec![], Document::default().resolution()).unwrap();
+    let (a0, l) = outline_area_and_length(&spans);
     let h = 1.0;
-    let mut b = scx_make::extrude(
-        &region,
-        &up([0.0; 3]),
-        Span::new(mm(0.0), mm(h)),
-        &mut PlainCx::new().cx(&Document::default()),
-    )
-    .unwrap()
-    .body;
+    let mut b = spline_prism(&spans, h, joined);
     near("plate", vol(&b), a0 * h, 1e-9).unwrap();
     let (r, hb) = (0.24, 0.48);
     for y in [-0.240_005, 0.240_005] {
@@ -1081,28 +1083,40 @@ fn a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch() {
     }
     let bosses = 2.0 * PI * r * r * hb;
     near("plate and bosses", vol(&b), a0 * h + bosses, 1e-9).unwrap();
-    let sides: Vec<FaceId> = b
-        .faces()
-        .filter(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
-        .map(scx_brep::Face::id)
-        .collect();
-    assert!(!sides.is_empty());
     let three = 3f64.to_radians();
-    let d = with_cx(|cx| {
-        scx_offset::draft_faces(
-            &b,
-            &sides,
-            &Plane::new(Frame::WORLD),
-            UnitVec3::Z,
-            three,
-            cx,
-        )
-    })
-    .unwrap_or_else(|e| panic!("the side drafts: {e:?}"));
-    assert_eq!(class(&d.body), Class::Solid);
+    let d = draft_spline_sides(&b, three);
     let t = tan(three);
-    let want = a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0 + bosses;
-    near("drafted", vol(&d.body), want, 1e-9).unwrap();
+    (
+        d,
+        a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0 + bosses,
+    )
+}
+
+/// #26774 (pin ba1011fe0d, `complete_uv_trims`): a closed spline plate extruded 1, with two
+/// R0.24 x 0.48 bosses joined on its top whose sides come within 1e-5 of each other, so the
+/// top's inner loop runs round both and passes twice by the point between them; the plate's
+/// side drafted 3 degrees about its bottom, leaning in. The section of the plate at height z is
+/// the outline moved in by `d = z tan 3`, so the plate is `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3`
+/// (as #23104 above), and the bosses stand as they were (`2 pi r^2 hb`). The pin refused it
+/// (its loop's trim curves, dropped one use at a time, ended apart at the double point); every
+/// scx use carries its exact pcurve, so no completing step is needed. The outline is the
+/// periodic B-spline on the issue's eight points (the app fits through them; A0 and L are
+/// this outline's own, by quadrature).
+#[test]
+fn a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch() {
+    let (d, want) = plate_under_two_bosses_drafted(false);
+    assert_eq!(class(&d), Class::Solid);
+    near("drafted", vol(&d), want, 1e-9).unwrap();
+}
+
+/// SolidCraft 699's case of #26774 (row PF2613): the plate's side one face across a seam, as
+/// the app makes it, which replace refused (`Seam`, no iso-line rule for the old seam) until
+/// the drafted wall closed there. The same closed form, and a Full check clean.
+#[test]
+fn a_spline_plates_one_side_face_drafts_under_two_bosses_that_nearly_touch() {
+    let (d, want) = plate_under_two_bosses_drafted(true);
+    full_clean(&d);
+    near("drafted", vol(&d), want, 1e-9).unwrap();
 }
 
 /// #17650's first step: the rounds taken off the posts. Each turns three quarters of the way

@@ -732,8 +732,9 @@ fn outline_22809(first: [f64; 3]) -> Curve {
 }
 
 /// A closed smooth outline's wall closes: periodic in `u`, its net's two end rows one curve
-/// (a period proved on the net) and the net within its bound of the wall. The same outline
-/// creased at its seam, and an open cubic, do not close.
+/// (a period proved on the net) and the net within its bound of the wall, also where the seam
+/// is only tangent-continuous. The same outline creased at its seam, and an open cubic, do not
+/// close.
 #[test]
 fn a_smoothly_closed_generators_wall_closes_across_its_seam() {
     let smooth = outline_22809([80.0 / 3.0, 5.0, 0.0]);
@@ -742,6 +743,15 @@ fn a_smoothly_closed_generators_wall_closes_across_its_seam() {
     assert_eq!(s.domain().u.period(), Some(8.0));
     assert_eq!(s.net().period(ParamAxis::U), Some(8.0));
     net_within(&s);
+    // Tangent-continuous at the seam but not of one speed (the first leg 0.98 and 1.02 times
+    // the last): it closes too, its rows' end points closed to their mean.
+    for k in [0.98, 1.02] {
+        let g1 = outline_22809([80.0 / 3.0, 5.0 * k, 0.0]);
+        let s = wall(&g1, ext(0.0, 8.0), -fmath::tan(3f64.to_radians()), 20.0).unwrap();
+        assert!(draft(&s).closes());
+        assert_eq!(s.net().period(ParamAxis::U), Some(8.0));
+        net_within(&s);
+    }
     let creased = outline_22809([80.0 / 3.0 - 0.5, 5.0, 0.0]);
     let c = wall(
         &creased,
