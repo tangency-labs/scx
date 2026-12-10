@@ -371,6 +371,7 @@ pub(crate) fn imprint_kept(
         feet: std::collections::BTreeSet::new(),
         ranged: std::collections::BTreeSet::new(),
         readings: crate::reading::Readings::default(),
+        tangent: Vec::new(),
     };
     let ff = FaceFace {
         sections: kept

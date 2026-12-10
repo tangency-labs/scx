@@ -20,6 +20,16 @@
 //!   edge of either face lies on the other's surface, so each such edge-face test is tried
 //!   by the bound first. Those edge facts are implied, not stated: one the bound does not
 //!   prove is answered by the roots as without any fact, and its answer is never a refusal.
+//! - [`Fact::TangentAlong`] (row AR-24): the edge lies on the face's surface, as
+//!   `EdgeOnFace` (stage 2 checks it so), and `own`, a face of its own operand that it bounds,
+//!   is tangent to that surface along it. Stage 4 proves, for that face pair, that the
+//!   two surfaces meet only along the net's rim (`tangent_along`: a plane and a NURBS net
+//!   one span across, the net's rim row and the next on the plane, every other control point
+//!   strictly on one side), and skips the pair: what its trace would find lies along the
+//!   rim's edges, which stage 2 answers. A pair the proof shows otherwise is
+//!   [`BooleanRefusal::FalseFact`]; surfaces it has no proof for are
+//!   [`BooleanUnsupported::TangentFact`](crate::BooleanUnsupported::TangentFact). Neither
+//!   is traced in its place.
 //!
 //! **The same result.** A fact only ever replaces [`scx_surface::intersect_curve`] by
 //! [`scx_surface::curve_on_surface`] for one edge and face. That gives the same answer to
@@ -77,6 +87,21 @@ pub enum Fact {
         /// The other operand's face.
         face: FaceId,
     },
+    /// The edge of `operand` lies on the surface of `face`, a face of the other operand, and
+    /// `own`, a face of `operand` the edge bounds, is tangent to that surface along it: the
+    /// two meet nowhere else (row AR-24; a blend's rail on its support). Stage 2 checks the
+    /// edge on the face as [`Fact::EdgeOnFace`]; stage 4 proves that the pair (`own`,
+    /// `face`) has no branch but the edge, and does not trace it.
+    TangentAlong {
+        /// The edge's operand: 0 or 1.
+        operand: Operand,
+        /// The edge.
+        edge: EdgeId,
+        /// The face of `operand` the edge bounds that is tangent to `face` along it.
+        own: FaceId,
+        /// The other operand's face.
+        face: FaceId,
+    },
 }
 
 impl fmt::Display for Fact {
@@ -90,6 +115,15 @@ impl fmt::Display for Fact {
                 edge,
                 face,
             } => write!(f, "{operand}'s {edge} on the other operand's {face}"),
+            Self::TangentAlong {
+                operand,
+                edge,
+                own,
+                face,
+            } => write!(
+                f,
+                "{operand}'s {edge} on the other operand's {face}, its {own} tangent to it there"
+            ),
         }
     }
 }
@@ -157,13 +191,21 @@ pub(crate) struct Given {
     edges: BTreeMap<(Side, EdgeId, FaceId), Lies>,
     /// The stated face pairs, `a`'s face then `b`'s, with their facts.
     faces: Vec<(FaceId, FaceId, Fact)>,
+    /// The face pairs a stated tangent contact covers, `a`'s face then `b`'s, the side of the
+    /// edge, with their facts.
+    tangent: Vec<TangentPair>,
 }
+
+/// A face pair a stated [`Fact::TangentAlong`] covers: `a`'s face, `b`'s face, the side whose
+/// face bounds the edge (the net's), and the fact.
+pub(crate) type TangentPair = (FaceId, FaceId, Side, Fact);
 
 impl Given {
     /// No facts.
     pub(crate) const NONE: Self = Self {
         edges: BTreeMap::new(),
         faces: Vec::new(),
+        tangent: Vec::new(),
     };
 
     /// `facts` read against `ops`.
@@ -194,6 +236,12 @@ impl Given {
                 operand,
                 edge,
                 face,
+            }
+            | Fact::TangentAlong {
+                operand,
+                edge,
+                face,
+                ..
             } = fact
             {
                 let side = Side::BOTH
@@ -204,9 +252,28 @@ impl Given {
                     return Err(false_fact(fact));
                 }
                 given.edges.insert((side, edge, face), Lies::Stated(fact));
+                if let Fact::TangentAlong { own, .. } = fact {
+                    // `own` must be a face of the edge's operand that the edge bounds.
+                    let bounds = ops
+                        .of(side)
+                        .face(own)
+                        .is_some_and(|f| f.uses().any(|u| u.edge().id() == edge));
+                    if !bounds {
+                        return Err(false_fact(fact));
+                    }
+                    given.tangent.push(match side {
+                        Side::A => (own, face, side, fact),
+                        Side::B => (face, own, side, fact),
+                    });
+                }
             }
         }
         Ok(given)
+    }
+
+    /// The face pairs the stated tangent contacts cover, for stage 4.
+    pub(crate) fn tangent_pairs(&self) -> Vec<TangentPair> {
+        self.tangent.clone()
     }
 
     /// How the test of `edge` of `side` against `face` is to be read, if a fact covers it.

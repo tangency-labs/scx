@@ -240,6 +240,13 @@ impl NurbsSite {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum BooleanUnsupported {
+    /// A stated [`Fact::TangentAlong`] of a kind stage 4 has no proof for (row AR-24): a
+    /// support that is not a plane, or a face that is not a NURBS net of degree 2 or more
+    /// across whose end span at the rim is a Bézier piece.
+    TangentFact {
+        /// The fact.
+        fact: Fact,
+    },
     /// A NURBS or procedural face or edge where the operands meet that a stage cannot read
     /// yet: a procedural face in stage 4, a NURBS face or edge in the stages after it (BO23
     /// sends NURBS faces to the general intersector).
@@ -616,6 +623,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::PlanarEdge { .. }) => "planar_edge",
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => "planar_undecided",
             Self::Unsupported(BooleanUnsupported::Unbounded) => "unbounded",
+            Self::Unsupported(BooleanUnsupported::TangentFact { .. }) => "tangent_fact",
             Self::Refused(BooleanRefusal::FalseFact { .. }) => "false_fact",
             Self::Refused(BooleanRefusal::ThinnerThanResolution { .. }) => {
                 "thinner_than_resolution"
@@ -790,6 +798,9 @@ impl fmt::Display for BooleanError {
             }
             Self::Refused(BooleanRefusal::FalseFact { fact }) => {
                 write!(f, "the stated {fact} is not so")
+            }
+            Self::Unsupported(BooleanUnsupported::TangentFact { fact }) => {
+                write!(f, "the stated {fact} has no proof for its surfaces")
             }
             Self::Refused(BooleanRefusal::Cut(c)) => match c {
                 CutRefusal::NoCurves => f.write_str("no curve to imprint"),
