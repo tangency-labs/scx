@@ -78061,3 +78061,68 @@ one face around) to the extrusion of its first section. The stitch refused with 
 - retries: none. slow-downs: none. The only new work is a `closes` check, run where an iso use stands on an
   end of a direction with no period, or where a collapsed use is at a side of a net with no period.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+
+## PF2606 sweep-circle-loop-1 slice 1 as built (12-06, area-sweep-circle-loop-1-1): a chart's turn over a box narrowed to its corners
+
+SolidCraft's handle (88 'PF2592 sweep-corner-arc-1') swept with a circle of radius 2 or 3 refused
+`BooleanUnsupported::LoopSense` in the arc run's cut, not in the union. The mitre plane through the
+joint is turned 1.16e-5 rad (half the input's 2.3e-5 rad corner: the arc's rounded through-point
+puts its centre 6.9e-4 mm off `(30, 30)`, so the line is a secant of the arc's circle) from the
+torus's start meridian. The cutter box therefore takes from the torus's quarter faces beside the
+start a sliver up to 2.3e-5 mm wide, a loop of uv area about 2.3e-8 bounded by the start meridian,
+a short stretch of a parallel and the cut. The cut's pcurve is an `OnChart` NURBS through the torus
+chart. Over a parameter box, `chart::angle` takes each quadrant arc's half-angle quotient about the
+arc's 45-degree middle, and the quotient's interval takes `a` and `b` apart. A box that is long
+radially (the curve runs along the meridian) and thin across, at `u = 0` (the break between two
+arcs), so had a `u` enclosure of about `4e-5` per part where the true range is `1e-7`: some 400
+times too wide. `Boundary::area_sign` never showed the loop's sign (still `[-3e-10, 6e-7]` at 3803
+parts, past `ADAPT_PARTS`).
+
+Fix: in the box branch of `chart::angle`, each quadrant's value is also clipped to the hull of the
+enclosures at the four corners of the box clipped to that quadrant (`corner_hull`). Proof: the
+clipped box lies in one closed quadrant and holds no origin (the box branch has already excluded
+one), so its angles lie between those of two of its corners. The arc's value,
+`mid + tan((phi - phi_mid) / 2) / rate` with `rate > 0`, is monotone in the angle over the
+quadrant. Each corner is evaluated in intervals, so the hull holds every value. The old enclosure
+holds every value too, so their intersection does. Only the value is narrowed; the derivatives
+keep the quotient's enclosure. No tolerance or constant was added.
+
+With it, the handle sweeps for r 2 and r 3. Volume and area match `pi r^2 L` and
+`2 pi r L + 2 pi r^2` to about 5e-12 relative. Two problems are left, both on the near-tangent
+pair of the line run's cylinder and the arc run's torus, whose axis is a secant of the torus's
+centre circle with `R - |c| = 8e-9`: (a) the two unions take 31.7 s and 11.2 s in the general
+intersector; (b) the Full check is undecided (`SsiRefused Unresolved` on cylinder x torus at both
+corners). Neither tube.rs square-axes form (`R - |c| > 2 r`) nor its touching form (`|c| = R`
+exactly) applies. Row PF2620 extends the form to the secant. The handle's circle tests wait for
+that row.
+
+Mapping: none (an scx enclosure defect, not a pin function). Ledger rows moved: none.
+
+Tests:
+- scx-make `sweep_corner_near_tangent::a_mitre_a_hair_off_an_arc_run_s_start_cuts_its_sliver`:
+  the handle's arc run (a circle of radius 2 turned along the arc) less a box on the line's side
+  of the mitre plane. On main it refuses `LoopSense`; on the branch it checks Full-clean, with
+  volume = Pappus `pi r^2 R theta` less the sliver to 1e-9. The sliver's volume is
+  `integral rho u_m(rho) dA` over the half-disc it reaches, `u_m` in closed form
+  (`rho (a cos u + b sin u) = R a`), by 48-point Gauss-Legendre each way (the integrand is
+  analytic there).
+- scx-curve `chart::tests::a_radial_box_has_its_turn_enclosed_to_its_thickness`: a box
+  `[29.99, 30.01] x [1e-6, 1e-6 + 1e-9]` and one straddling the break: the turn's enclosure is
+  under `2e-11` wide and holds the centre's value.
+
+Removed: none.
+
+Cost (instructions:u, best of 3, test profile, one test per process, main 630ae461 -> branch):
+- `sweep_corner_faces::a_square_round_a_corner_into_an_arc_names_its_corner_faces` 50.44M -> 50.43M
+- `sweep_corner_faces::a_circle_round_a_corner_into_an_arc_names_its_corner_faces` 988.7M -> 985.9M
+- `sweep_corner_faces::a_circle_round_a_corner_into_an_arc_checks_clean` 20.76G -> 20.21G (-2.6%)
+- `sweep_corner_faces::a_circle_round_a_corner_in_its_plane_checks_clean` 54.58G -> 55.78G (+2.2%)
+- `sweep_corner_near_tangent::a_rectangle_round_an_arc_met_a_hair_off_tangent_builds_the_swept_volume`
+  120.5M -> 122.8M (+1.9%)
+- the new mitre test: refuses at 0.81G on main; builds and checks at 3.27G.
+
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: four point evaluations per quadrant per box enclosure in
+  `chart::angle` (`// perf:`), up to +2.2% on the measured sweeps; the handle's circle unions
+  (31.7 s + 11.2 s) are PF2620's. sampled: none. solidcore bugs: none. pin-shape: none.

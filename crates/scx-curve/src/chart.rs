@@ -886,6 +886,16 @@ fn angle<T: Trig>(
         // enclosure over a box that reaches near the axis is many spans wide (its terms
         // are taken apart), which no lift can place.
         let (lo, hi) = (q as f64 * span, (q + 1) as f64 * span);
+        // The value is narrowed to its corners' (PF2606): the quotient over the box takes
+        // `a` and `b` apart, so a box long across the direction's middle ray but thin along
+        // its own (a curve running radially near a break) has a value enclosure as wide as
+        // the box is long over `|(a, b)|`, where the angles it holds span only its
+        // thickness. The arc's value is monotone in the angle over the clipped box (one
+        // quadrant, not holding the origin), whose extreme angles are at its corners.
+        // perf: four point evaluations per quadrant per box (PF2606); up to 2.2% more
+        // instructions on the circle-round-a-corner sweeps, 2.6% fewer on another.
+        let (lo, hi) = corner_hull(arcs, q, (alo, ahi), (blo, bhi), (amin, amax), (bmin, bmax))
+            .map_or((lo, hi), |(c_lo, c_hi)| (lo.max(c_lo), hi.min(c_hi)));
         if let Some(o) = here.first_mut() {
             *o = lift(o.clip(lo.next_down(), hi.next_up()));
         }
@@ -903,6 +913,36 @@ fn angle<T: Trig>(
     if !met {
         out.fill(T::undefined());
     }
+}
+
+/// The values of arc formula `q` over the box `a x b` clipped to the arc's quadrant
+/// (`a_q x b_q`), as the hull of its four corners' enclosures: the box holds no origin, so
+/// its angles lie between two of its corners', and the formula, `tau = tan((phi - mid) / 2)`
+/// over the quadrant, is monotone in the angle. `None` where a corner is not finite.
+fn corner_hull(
+    arcs: Arcs,
+    q: usize,
+    (alo, ahi): (f64, f64),
+    (blo, bhi): (f64, f64),
+    (amin, amax): (f64, f64),
+    (bmin, bmax): (f64, f64),
+) -> Option<(f64, f64)> {
+    let (a0, a1) = (alo.max(amin), ahi.min(amax));
+    let (b0, b1) = (blo.max(bmin), bhi.min(bmax));
+    let mut out: Option<(f64, f64)> = None;
+    for (a, b) in [(a0, b0), (a0, b1), (a1, b0), (a1, b1)] {
+        if !(a.is_finite() && b.is_finite()) {
+            return None;
+        }
+        let mut v = [Ivl::from(0.0)];
+        on_arc(arcs, q, &[Ivl::from(a)], &[Ivl::from(b)], None, &mut v);
+        let [v] = v;
+        if !v.is_finite() {
+            return None;
+        }
+        out = Some(out.map_or((v.lo, v.hi), |(lo, hi)| (lo.min(v.lo), hi.max(v.hi))));
+    }
+    out
 }
 
 /// The arc formula `q` on the direction series `(a, b)`, the value replaced by `exact`
@@ -1611,6 +1651,39 @@ pub(crate) mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A box long along the radius and thin across it (PF2606: a curve on a torus running
+    /// along its start meridian, `1e-7` of a turn from the break at `u = 0`): the turn's
+    /// value is enclosed to the angles the box holds, not to its length over the radius,
+    /// on one arc and across the break between two.
+    #[test]
+    fn a_radial_box_has_its_turn_enclosed_to_its_thickness() {
+        let lift = |w: Ivl| if w.lo > 0.5 { w - Ivl::from(1.0) } else { w };
+        let a = Ivl::new(29.99, 30.01);
+        for b in [Ivl::new(1e-6, 1e-6 + 1e-9), Ivl::new(-1e-9, 1e-9)] {
+            let mut out = [Ivl::from(0.0)];
+            angle(TURN, &[a], &[b], Approach::Above, &lift, &mut out);
+            let [u] = out;
+            // the value at the box's centre, in floats
+            let mut at = [0.0];
+            angle(
+                TURN,
+                &[30.0],
+                &[0.5 * (b.lo + b.hi)],
+                Approach::Above,
+                &|w| w,
+                &mut at,
+            );
+            let [want] = at;
+            // the box's angles span under `2e-9 / 29.99` rad, and the turn moves less
+            // than a fifth as fast
+            assert!(u.hi - u.lo <= 2e-11, "{b:?}: {u:?}");
+            assert!(
+                u.lo - 1e-15 <= want && want <= u.hi + 1e-15,
+                "{b:?}: {u:?} vs {want:e}"
+            );
         }
     }
 }
