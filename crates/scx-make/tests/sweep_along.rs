@@ -746,7 +746,6 @@ fn an_oblique_profile_round_a_near_ring_or_a_u_turn_is_built() {
     )
     .unwrap();
     assert_closed(&made.body);
-    let th = 70.0_f64.to_radians();
     let u_turn = path(&[
         Piece::Line {
             from: p(0.0, 0.0, 0.0),
@@ -763,19 +762,23 @@ fn an_oblique_profile_round_a_near_ring_or_a_u_turn_is_built() {
             to: p(0.0, 8.0, 0.0),
         },
     ]);
-    let plane = Frame::new(
-        p(0.0, 0.0, 0.0),
-        Vec3::new(fmath::cos(th), fmath::sin(th), 0.0),
-        Vec3::Z,
-    )
-    .unwrap();
-    let made = sweep(
-        &disc(1.0),
-        &plane,
-        &u_turn,
-        &PathFrame::Shaped(Shape::PLAIN),
-        &mut PlainCx::new().cx(&doc()),
-    )
-    .unwrap();
-    assert_closed(&made.body);
+    // 80 degrees r 0.6 lies at `kappa R / a` 0.86, past the local window's reach (PF2825)
+    for (theta, r) in [(70.0_f64, 1.0), (80.0, 0.6)] {
+        let th = theta.to_radians();
+        let plane = Frame::new(
+            p(0.0, 0.0, 0.0),
+            Vec3::new(fmath::cos(th), fmath::sin(th), 0.0),
+            Vec3::Z,
+        )
+        .unwrap();
+        let made = sweep(
+            &disc(r),
+            &plane,
+            &u_turn,
+            &PathFrame::Shaped(Shape::PLAIN),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_closed(&made.body);
+    }
 }

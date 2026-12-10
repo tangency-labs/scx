@@ -2101,3 +2101,106 @@ fn an_oblique_profile_round_a_near_ring_or_an_s_curve_is_built() {
             .0,
     );
 }
+
+/// PF2825: near the fold limit (`kappa R / a` from 0.81 to 0.98) the sections of a planar path
+/// stack only just clear of each other, past the reach of PF2805's local window. The bent
+/// window and the pieces' closed-form normals prove them apart, so a disc leaning round a
+/// quarter ring (one cubic span, radius 10: 60 degrees r 4.9, 80 degrees r 1.7) and round a
+/// U-turn hairpin (70 degrees r 1, 80 degrees r 0.6) is built, Full-clean, with the carried
+/// volume `pi r^2 L a`. The back-loop that runs into itself is still refused (the test
+/// above).
+#[test]
+fn an_oblique_profile_near_the_fold_limit_on_a_planar_path_is_built() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let quarter = 0.5 * PI;
+    let h = 4.0 / 3.0 * fmath::tan(quarter / 4.0) * 10.0;
+    let ring = segs(vec![cubic([
+        p3(10.0, 0.0, 0.0),
+        p3(10.0, h, 0.0),
+        p3(h, 10.0, 0.0),
+        p3(0.0, 10.0, 0.0),
+    ])]);
+    let hairpin = segs(vec![
+        cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(10.0, 0.0, 0.0),
+            p3(10.0, 0.0, 0.0),
+            p3(20.0, 0.0, 0.0),
+        ]),
+        cubic([
+            p3(20.0, 0.0, 0.0),
+            p3(25.4, 0.0, 0.0),
+            p3(25.4, 8.0, 0.0),
+            p3(20.0, 8.0, 0.0),
+        ]),
+        cubic([
+            p3(20.0, 8.0, 0.0),
+            p3(10.0, 8.0, 0.0),
+            p3(10.0, 8.0, 0.0),
+            p3(0.0, 8.0, 0.0),
+        ]),
+    ]);
+    // the path's length, by a fine chord sum (within 1e-9 of it)
+    let length = |path: &PointPath| -> f64 {
+        path.segs()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let PathSeg::Bezier(b) = s else {
+                    unreachable!()
+                };
+                let n = 20_000_u32;
+                (0..n)
+                    .map(|i| {
+                        let x = |k: u32| f64::from(k) / f64::from(n);
+                        b.point(x(i)).unwrap().distance(b.point(x(i + 1)).unwrap())
+                    })
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    let cases = [
+        ("quarter 60 r 4.9", &ring, 60.0_f64, 4.9, true),
+        ("quarter 80 r 1.7", &ring, 80.0, 1.7, true),
+        ("hairpin 70 r 1", &hairpin, 70.0, 1.0, false),
+        ("hairpin 80 r 0.6", &hairpin, 80.0, 0.6, false),
+    ];
+    for (what, path, theta, r, on_ring) in cases {
+        let th = theta.to_radians();
+        // the ring's plane leans from square to the start tangent Y about Z, at the start;
+        // the hairpin's from square to X, at the origin
+        let (origin, n) = if on_ring {
+            (
+                p3(10.0, 0.0, 0.0),
+                Vec3::new(fmath::sin(th), fmath::cos(th), 0.0),
+            )
+        } else {
+            (
+                Point3::ORIGIN,
+                Vec3::new(fmath::cos(th), fmath::sin(th), 0.0),
+            )
+        };
+        let plane = Frame::new(origin, n, Vec3::Z).unwrap();
+        let body = match sweep(&circle(r), &plane, path, Shape::PLAIN) {
+            Ok((body, ..)) => body,
+            Err(e) => panic!("{what}: {e:?}"),
+        };
+        let d = doc();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let report = scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+        assert!(
+            report.list.is_empty() && report.undecided.is_empty(),
+            "{what}: {:?} {:?}",
+            report.list,
+            report.undecided
+        );
+        assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+        let a = fmath::cos(th);
+        let want = PI * r * r * length(path) * a;
+        let got = volume(&body);
+        assert!(
+            ((got - want) / want).abs() < 1e-5,
+            "{what}: {got} against {want}"
+        );
+    }
+}

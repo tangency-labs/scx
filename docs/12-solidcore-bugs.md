@@ -81,6 +81,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-merges-resolvable-lens`](#pin-merges-resolvable-lens): a round whose rail crosses the edge it runs beside merges the two edges from their shared vertex to the crossing, losing the thin face between them, though it is wider than the coincidence.
 - [`chamfer-notch-past-narrow-end-face`](#chamfer-notch-past-narrow-end-face): a chamfer wider than the small corner cut it ends on is capped on that cut's plane carried on, which notches the boss beyond the cut.
 - [`pocket-under-a-hair-of-top-torn-or-dropped`](#pocket-under-a-hair-of-top-torn-or-dropped): a pocket whose tool's top edge lies a hair under the plate's top is returned as a body that is neither a manifold nor touching solids, or the pocket is dropped whole.
+- [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 
 **Wrong intersections, projections and sections**
 
@@ -951,6 +952,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - scx: refuses both `ThinnerThanResolution`, under the PF506 ruling (docs/04, 12-03; `sub-resolution-wall-pinched-to-four-fins`): before PF2740 it closed the wall into an edge of four fins along the near edge (a body touching itself where the exact one is a manifold wall). A top within the resolution of the plate's top everywhere is a film, not a wall, and builds as the pocket opened (as solidcore does for `t0 = 2e-6, t1 = 8e-6`); an edge on the top builds the touching body (`BO31b`); past the resolution, the closed cavity. Test: `crates/scx-boolean/tests/tilted_film.rs`.
 
 Evidence: a probe of the current pin on the inputs above (12-10); research 88, "PF2740 as built". Seen at pin `ba1011fe0d`.
+
+### `oblique-sweep-runs-into-its-return`
+
+**A disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.**
+
+- Input: cs-review-1's back-loop: up the y axis 10, a half turn of radius 5 about (5, 10, 0), down x = 10 to y = 5 - d, a quarter turn of radius 5 back to y = -d, and along y = -d to x = -10 (lines and arcs, or as four cubic spans); a disc of radius r on the plane through the origin of normal (sin 60, cos 60, 0) (60 degrees off square to the start tangent, turned about the path's binormal); r 0.5 d 0.55 and r 1 d 1.1; swept rigidly from where it lies (the rotation-minimising frame), capped.
+- Truth: the start disc's point r (cos 60, -sin 60, 0) lies at y = -r sin 60 (-0.433, -0.866), within r of the returning run's axis y = -d (0.117 and 0.234 off), so the start cap lies inside the returning tube and the walls cross (scx's Full check finds `FacesCross` near (0.17, -0.30, 0) for r 0.5). Square to the path (theta 0) the start disc stays at y = 0, d - r clear of the tube, and both build clean. The carried volume pi r^2 L cos 60 counts the overlap twice.
+- solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::curve_sweep`, `SweepFrame::Follow`, `profile_at_path_start`): builds all four (r 0.5: 21.2497 exact path, 20.8846 spans; r 1: 85.8628, 84.2424, each pi r^2 L cos 60 within the path's length), and `CheckLevel::All` passes on each.
+- scx: refuses `Refusal::MeetsItself` between the start and the return, on both routes (`scx_make::sweep::clear`, PF2805). Tests: `crates/scx-make/tests/sweep_along.rs` and `crates/scx-paths/tests/path_sweep.rs`, `an_oblique_profile_that_would_meet_itself_where_the_path_comes_back_is_refused`.
+- Evidence: research 88, "PF2805 as built" and "PF2825 as built".
+- Seen: current pin.
 
 ## Wrong intersections, projections and sections
 

@@ -79945,3 +79945,77 @@ PF2694's fold strips).
   pairs found). slow-downs: none measured over +0.5%; the class join compares every piece
   pair of each overlapping pair of cuts, as the old join did, without skipping dropped ones.
   solidcore bugs: none. pin-shape: none.
+
+## PF2825 as built (12-06, area-coil-sweep-3): oblique sweeps near the fold limit build again
+
+- **Case.** PF2805's guard (`scx_make::sweep::clear`) refused four Full-clean oblique sweeps that
+  main built, all within about 20% of the fold limit (`kappa R / a` 0.81 to 0.98): the U-turn
+  hairpin skin at theta 70 r 1 and theta 80 r 0.6, and the quarter ring (one cubic span, radius
+  10) at theta 60 r 4.9 and theta 80 r 1.7. Near the limit the local window (`kappa (R + D) <
+  a`) holds only `D < a / kappa - R`, a sliver, and the planes rule could not close the gap
+  because a span's cut pieces kept the whole span's normal and turn.
+- **Decision.** Two certified rules, both only where the whole path lies in one plane (every
+  hull point within `gamma(64)` of the path's size of one plane, arcs' axes along its normal).
+  No sampling, no tolerance raised, `LEAST` and `MOST_PAIRS` unchanged.
+  - **Bent window.** In a plane the rotation-minimising frame turns about the plane's normal
+    `B` with the tangent, so `f(s) = (B x n) . (X - p(s))` is linear in `s` up to `e Phi`
+    (`e = (B . n) z - o`, `Phi` the tangent's turn) and the integral of `kappa h`. A point
+    on two sections `s1 < s2` has `h = 0` at both, `|f| <= R` at both, and `h' = kappa f -
+    n . t` must vanish between them; so no two sections of a stretch of length at most `L`
+    meet while `kappa (R + |e| kappa L / 2 + kappa (kappa (R + L) + a) L^2 / 4) < a`. The
+    window grows as the square root of the margin `1 - kappa R / a`, not as the margin
+    (quarter ring theta 80: about 1.6 against 0.035). The proof is in the module docs.
+    Lengths are upper bounds: a line's and an arc's own, a span's control polygon (de
+    Casteljau cuts corners), prefix sums with their rounding.
+  - **Closed-form piece normals.** A span's piece reads its normal as its start station's
+    turned about `B` as far as the tangent turns (signed angle of the start tangents, from
+    the split control points), and turns over the piece at most `kappa` times its control
+    polygon, plus the span's `slack`: how far the next station's frame lies from the start's
+    turned with the tangent (the skin's own frames, within `Owed::PathSkin` as before), plus
+    the tangents' rounding. Used where tighter than the span's whole turn; a span whose
+    tangent could turn a quarter turn or more keeps the old bound.
+  - The planes rule also reads `n . (q - p)` over the two stretches' hull points (tighter than
+    their boxes), keeping the box bound where that is tighter.
+  - Non-planar paths are unchanged (no closed form for the frame; the coil and space S-curves
+    take the old rules).
+- **Results.** The four cases build, Full-clean (no findings, nothing undecided), with the
+  carried volume `pi r^2 L a` to 1e-5 (`L` by a fine chord sum). The back-loops (theta 60, r
+  0.5 d 0.55 and r 1 d 1.1, skin and exact) still refuse `MeetsItself` at the same fractions.
+  The exact U-turn at theta 80 r 0.6 (`kappa R / a` 0.86) builds. `t_rig` `SCX_RIG_ONLY=sweep`:
+  passes.
+- **Costs** (instructions:u, op only = run minus inputs-only run, best of 3, release on both
+  sides, one host, one pinned core; main 218599837a vs branch; the pin `curve_sweep`,
+  `SweepFrame::Follow`, through a pin probe):
+
+  | case | pin | main | branch |
+  |---|---|---|---|
+  | quarter ring theta 60 r 4.9 | 2.616G | refused at 1.263G | 1.352G (0.52x pin) |
+  | quarter ring theta 80 r 1.7 | 2.598G | refused at 1.263G | 1.292G (0.50x pin) |
+  | hairpin theta 70 r 1 | 2.994G | refused at 1.953G | 1.982G (0.66x pin) |
+  | hairpin theta 80 r 0.6 | 2.923G | refused at 1.959G | 1.997G (0.68x pin) |
+  | back-loop skin r 1 (refused) | n/a | 2.8436G | 2.8407G (-0.10%) |
+  | back-loop exact r 1 (refused) | n/a | 1.422M | 1.359M (-4.4%) |
+  | back-loop skin r 0.5 (refused) | n/a | 2.83708G | 2.83751G (+0.015%) |
+  | back-loop exact r 0.5 (refused) | n/a | 1.2404M | 1.2519M (+11.4K, +0.9%) |
+  | coil seam leaning (built) | n/a | 35.4049G | 35.4052G (+0.001%) |
+  | ring 350 theta 60 skin (built) | n/a | 5.61406G | 5.61409G |
+  | ring 350 theta 60 exact arc (built) | n/a | 104.0239G | 104.0241G |
+  | S-curve theta 75 r 0.3 (built) | n/a | 2.95096G | 2.95116G (+0.007%) |
+
+  The one refused case over main by more than 0.5% is the exact back-loop at r 0.5:
+  11.4K instructions on a 1.24M refusal (the plane test and the bent window read on the pairs before
+  the refusal). Declared, not worked on (SD row asked).
+- **Tests.** New: `scx-paths` `path_sweep`
+  `an_oblique_profile_near_the_fold_limit_on_a_planar_path_is_built` (the four cases, Full and
+  volume); `scx-make` `sweep_along` `an_oblique_profile_round_a_near_ring_or_a_u_turn_is_built`
+  now also builds the exact U-turn at theta 80 r 0.6. No tests removed. No pin tests (the pin
+  has no guard).
+- **solidcore bugs.** docs/12 `oblique-sweep-runs-into-its-return` (pin probe on the current
+  pin: all four back-loops built, `CheckLevel::All` passes, volume `pi r^2 L cos 60` counting
+  the overlap twice).
+- sampled: none new (the skin's frames stay `Owed::PathSkin`; the planar closed form adds the
+  skin-frame slack to each piece). retries: none. slow-downs: +11.4K (0.9%) on one refused case
+  (above). pin-shape: none (scx-only guard).
+- **Open.** Non-planar paths near the fold limit (a helix, a space S-curve) keep the old
+  rules: their frame has no closed form, and a torsion-aware window needs bounds on torsion and
+  curvature's rate.
