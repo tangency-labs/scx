@@ -75527,3 +75527,30 @@ This slice makes them. It corrects the section above where the two disagree.
   face has a gap.
 - sampled: none. retries: none. slow-downs: none (above). solidcore bugs: none. pin-shape:
   none.
+
+## loft-tip-fix-1 slice 1, re-check fixes (12-06, area-loft-tip-fix-1-1): PF2624
+
+An adversarial re-check of the review fixes above found them sound with fixes. This part
+makes them and corrects the section above where the two disagree.
+
+- **`face_gap` is a Euclidean distance.** `stored` and `spread` are each the largest single
+  coordinate moved; the numerators are, per coordinate, a convex combination of the net's,
+  so each coordinate moves by at most that, and the vector by `sqrt 3` times it, taken as 2:
+  `numerators = 2 (stored + spread)` (before, `stored` went in unscaled, so `g`, the
+  straddle and `pole_read`'s `past_reach` and `lean_lift` could come up short by up to
+  `sqrt 3`).
+- **Within the straddle the corner is open.** `local` with an inner disc no wider than the
+  straddle radius returns `Open` (nothing proved there), not `Tangent`; with no inner disc
+  at all it stays `Tangent` as before.
+- **The apart cone at a two-pole tip.** It is not tried there as a caution, not a
+  correctness need (the "`D` is not differentiable at the tip" reason above does not hold
+  up: a single pole face is no more differentiable at `A`, and its path keeps the cone,
+  whose mean value argument holds for a height continuous along each segment with its
+  gradient enclosed wherever it exists). At a common tangent tip both gradient enclosures
+  hold zero at `A`, so the cone would not form anyway.
+- **Tests.** `corner::tests::a_pole_pair_s_corner_is_open_within_its_least_inner_disc`:
+  `local` on two opposite walls of the committed tangent-tip loft, with allowances set from
+  the pair's own straddle radius: twice it gives a ball, half of it open, 1e-15 tangent. No
+  tests removed.
+- sampled: none. retries: none. slow-downs: see the slice report. solidcore bugs: none.
+  pin-shape: none.

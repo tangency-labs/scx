@@ -114,9 +114,13 @@
 //! moves by at most `γ_f`, adding `|c_f| (2 ρ γ_f + γ_f²)` and `lean_f γ_f + γ_f`, and the
 //! direction by at most `asin(γ_f / (ρ - γ_f))`, which past the inner disc is less than a
 //! bin, so `c_f` is taken over the bin and its two neighbours ([`pole_pair`]; review of
-//! 12-10, the gap's radial term and bin straddle). `D` is not differentiable at the tip, so the apart cone's argument (the
-//! mean value theorem along a gradient) is not made there: with both faces read by their
-//! factors, the expansion is always used. Opposite walls lie in sectors that share no bin, and adjacent walls
+//! 12-10, the gap's radial term and bin straddle). With both faces read by their factors the
+//! apart cone is not tried and the expansion is always used. This is a caution, not a
+//! correctness need: a single pole face is no more differentiable at `A`, and its path
+//! keeps the cone, whose mean value argument holds for a height continuous along each
+//! segment with its gradient enclosed wherever it exists. At a common tangent tip both
+//! faces' gradient enclosures hold zero at `A`, so the cone would not form there anyway;
+//! skipping it keeps the two-pole route on the pair's own pointwise bound alone. Opposite walls lie in sectors that share no bin, and adjacent walls
 //! along a shared edge are decided by that edge's band ("A shared edge decides its own
 //! band", below), so the asks no longer reach the tip, where the intersector's edge solves
 //! found the faces' common point along a whole collapsed side and swept it box by box.
@@ -1247,9 +1251,8 @@ pub(super) fn local(
     let mut cone_dirs = Dirs::none();
     // The height difference's gradient over the disc.
     let (dx, dy) = (grads[0].0 - grads[1].0, grads[0].1 - grads[1].1);
-    // With both faces read by their factors `D` is not differentiable at the tip, so the
-    // apart argument is not made: the pair is always expanded (module doc, "Two faces
-    // collapsed to the vertex").
+    // With both faces read by their factors the apart cone is not tried, a caution only
+    // (module doc, "Two faces collapsed to the vertex"): the pair is always expanded.
     let both_poles = matches!(pole_reads, [Some(_), Some(_)]);
     let apart = if both_poles { None } else { cone(dx, dy) };
     let tangent = if let Some((g0, gl)) = apart {
@@ -1278,9 +1281,14 @@ pub(super) fn local(
                 return Local::Tangent { vertex, at: v, r };
             };
             e = e.max(t.off);
-            let Some(inner) = inner_for(e).filter(|&x| x > straddle) else {
+            let Some(inner) = inner_for(e) else {
                 return Local::Tangent { vertex, at: v, r };
             };
+            // The neighbouring bins hold a face's direction only past `straddle`: nothing is
+            // proved within it, so the corner is open (review re-check of 12-10).
+            if inner <= straddle {
+                return Local::Open;
+            }
             let need = 2.0 * (t.d0 + t.g * inner) / (inner * inner);
             for (x, q) in cone_dirs.0.iter_mut().zip(&t.q) {
                 *x = q.is_some_and(|q| !(q.lo > need || q.hi < -need));
@@ -4560,5 +4568,89 @@ mod tests {
         // the turned wall against the first stays open
         let turned = wall([10.0, 10.0], [10.0, -10.0], [0.0; 2]);
         assert!(second_pole(&turned, foot, &pu).is_none());
+    }
+
+    /// Row `PF2624`, review re-check: [`local`] on two opposite walls of the tangent-tip loft
+    /// (the committed SolidCraft body) goes through the straddle filter. The walls' gaps
+    /// (their stored points' rounding) set the least inner disc the neighbouring bins hold
+    /// past; with an allowance twice that the corner is a ball, with half of it the corner is
+    /// open (nothing proved within it), and with one under the apexes' offset it is tangent
+    /// as before.
+    #[test]
+    fn a_pole_pair_s_corner_is_open_within_its_least_inner_disc() {
+        use scx_brep::Document;
+        let doc = Document::default();
+        let Ok(body) = scx_record::read_text(
+            include_str!("../../tests/data/loft_tangent_tip.scx.txt"),
+            &doc,
+            scx_record::Limits::default(),
+        ) else {
+            panic!("the loft is read")
+        };
+        let Some(apex) = body
+            .vertices()
+            .find(|v| v.point().z > 29.0)
+            .map(scx_brep::Vertex::id)
+        else {
+            panic!("the apex")
+        };
+        let walls: Vec<Face<'_>> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .collect();
+        let (Some(&a), Some(&b)) = (walls.first(), walls.get(2)) else {
+            panic!("four walls")
+        };
+        // the straddle radius from the walls' own reads
+        let foot = Point2::new(0.5, 1.0);
+        let Some(pa) = pole_at_foot(a.surface(), foot) else {
+            panic!("the first wall's pole")
+        };
+        let Some(pb) = second_pole(b.surface(), foot, &pa) else {
+            panic!("the opposite wall's pole in the first's frame")
+        };
+        let (Some(ra), Some(rb)) = (
+            pole_read(a.surface(), &pa, None, 0.5),
+            pole_read(b.surface(), &pb, None, 0.5),
+        ) else {
+            panic!("both walls are read")
+        };
+        let at = Point3::new(0.0, 0.0, 30.0);
+        let Some((_, straddle)) = pole_pair([&ra, &rb], Some(&pa), at) else {
+            panic!("the pair is expanded")
+        };
+        assert!(straddle > 1e-14 && straddle < 1e-11, "{straddle:e}");
+        let (Some(ba), Some(bb)) = (crate::cross::bounds(a), crate::cross::bounds(b)) else {
+            panic!("both walls have edges")
+        };
+        let ask = |allowed: f64| {
+            local(
+                &body,
+                [a, b],
+                [a.surface(), b.surface()],
+                [&ba, &bb],
+                apex,
+                0.0,
+                allowed,
+                1e-4,
+                0.0,
+                &[],
+            )
+        };
+        assert!(
+            matches!(ask(2.0 * straddle), Local::Ball { .. }),
+            "{:?}",
+            ask(2.0 * straddle)
+        );
+        assert!(
+            matches!(ask(0.5 * straddle), Local::Open),
+            "{:?}",
+            ask(0.5 * straddle)
+        );
+        assert!(
+            matches!(ask(1e-15), Local::Tangent { .. }),
+            "{:?}",
+            ask(1e-15)
+        );
     }
 }

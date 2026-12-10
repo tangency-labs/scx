@@ -700,14 +700,18 @@ impl PoleFactor {
     /// How far, at most, the face (the surface evaluated from the net's stored homogeneous
     /// points) lies from the surface `M = A + λ R` the readings over boxes read, at any point of
     /// the band (module docs, row `PF2515`): the stored points' rounding where the side is one
-    /// point in the Cartesian net (row `PF2382`; a numerator moved by at most
-    /// `max |P w - fl(P w)|` moves the point by that over the least weight), the side's
-    /// spread `|C| / W` (`|C| <= sqrt 3` times the largest coefficient zeroed, taken as 2),
-    /// and with more than one span across the insertion bound. 0 for a side one point exactly
-    /// and one span across. `None` where a weight is not positive.
+    /// point in the Cartesian net (row `PF2382`), the side's spread `|C| / W`, and with more
+    /// than one span across the insertion bound. 0 for a side one point exactly and one span
+    /// across. `None` where a weight is not positive.
+    ///
+    /// A Euclidean distance: `stored` and `spread` are each the largest single coordinate
+    /// moved (per coordinate, the numerators are a convex combination of the net's, so each
+    /// moves by at most that), and a vector whose three coordinates are each within `m` is
+    /// within `sqrt 3 m`, taken as `2 m`, so the numerators move by at most
+    /// `2 (stored + spread)`, and the point by that over the least weight.
     #[must_use]
     pub fn face_gap(&self) -> Option<f64> {
-        let numerators = self.stored + 2.0 * self.spread;
+        let numerators = 2.0 * (self.stored + self.spread);
         if numerators == 0.0 && self.inserted == 0.0 {
             return Some(0.0);
         }
