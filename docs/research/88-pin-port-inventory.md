@@ -73460,3 +73460,27 @@ start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) t
 - sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
   now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
   none.
+
+## cross-proof-1 slice 2 as built (12-06, area-cross-proof-1-2): PF2597, the Boolean proves its pairs
+
+Beyond-pin work (research 101); no ledger row moves. `scx_boolean::boolean_proved` and
+`boolean_all_proved` return the result with its `CrossProof`, named by origin
+(`CrossProof::by_origin`): each result face the build kept whole from one operand face, on
+that face's surface; `Met` for pieces of two operands' faces whose pair stage 4 answered with
+no sampled, coincident or owed part (research 101 lists exactly which outcomes count);
+`Inherited` for two pieces of one operand's faces where that operand is one the caller passed
+(`boolean_all_proved`: `first`, and the tools when all are apart; nothing on the balanced fold
+route). `Built` keeps its `kept` map as `origins`, `Meet` keeps stage 3's pairs. `boolean`,
+`boolean_all` and every other caller are unchanged.
+
+Cost on the three Boolean cases of PF2575's 13 (research 101 has the table): check, with the
+proof over Feature, 1107 43.57x -> 1.00x, 3455 1.57x -> 1.02x, 114 1.03x (its coincident pair
+is asked); op +0.001%, +0.07%, +0.06%. Over the 13, median 2.14x, worst 29.13x (a fillet case).
+
+Tests (scx-boolean `cross_proof`): `a_join_s_answered_pairs_are_taken_from_its_proof` (a hub
+and blade, two blocks: Met taken, the census adds up, Feature with and without the proof
+agree, Full finds nothing), `a_proof_kept_past_an_edit_is_not_taken_for_the_faces_it_touched`,
+`a_join_of_blades_apart_is_proved_in_its_one_step` (`boolean_all_proved`). Removed: none.
+
+sampled: none (sampled answers are left out of the proof). retries: none. slow-downs: none.
+solidcore bugs: none. pin-shape: none.

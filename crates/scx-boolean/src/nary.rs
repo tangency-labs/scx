@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, Draft, EdgeId, Fin, Operand, RegionId, ShellId, VertexId};
+use scx_brep::{
+    Brep, Changes, CrossProof, Draft, EdgeId, Fin, Operand, RegionId, ShellId, VertexId,
+};
 use scx_num::extent3d::Extent3d;
 
 use crate::boolean::{BooleanOp, NoItems, boolean};
@@ -71,6 +73,39 @@ pub fn boolean_all(
     op: BooleanOp,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    all(first, rest, op, false, cx).map(|(done, _)| done)
+}
+
+/// [`boolean_all`] with the result's crossing proof (research 101,
+/// [`boolean_proved`](crate::boolean_proved)): where the tools split into groups by their
+/// boxes and are taken from or added to `first` in one step, that step's proof, `first`'s
+/// own pairs held and the tools' held where every tool is apart from the others (each an
+/// operand the caller passed, their boxes apart). Otherwise (a balanced fold, no tools) an
+/// empty proof: the steps' bodies are built on the way, so no pair of them is held.
+///
+/// # Errors
+///
+/// As [`boolean_all`].
+pub fn boolean_all_proved(
+    first: &Brep,
+    rest: &[&Brep],
+    op: BooleanOp,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<NoItems>, CrossProof), BooleanError> {
+    let (done, proof) = all(first, rest, op, true, cx)?;
+    let proof = proof.unwrap_or_else(|| CrossProof::new(&done.body, []));
+    Ok((done, proof))
+}
+
+/// [`boolean_all`], with the crossing proof of [`boolean_all_proved`] where `prove` and the
+/// one-step route is taken.
+fn all(
+    first: &Brep,
+    rest: &[&Brep],
+    op: BooleanOp,
+    prove: bool,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<NoItems>, Option<CrossProof>), BooleanError> {
     let res = cx.doc.resolution();
     for (i, body) in core::iter::once(first)
         .chain(rest.iter().copied())
@@ -91,9 +126,9 @@ pub fn boolean_all(
         && rest.len() >= 2
         && let Some(split) = Split::of(rest)
     {
-        return composed(first, &split, op, limit, cx);
+        return composed(first, &split, op, limit, prove, cx);
     }
-    folded(first, rest, op, limit, cx)
+    folded(first, rest, op, limit, cx).map(|done| (done, None))
 }
 
 /// The balanced fold of `first` and `rest` (BO11): `rest` unioned then subtracted for a
@@ -247,8 +282,9 @@ pub(crate) fn composed(
     split: &Split<'_>,
     op: BooleanOp,
     limit: u64,
+    prove: bool,
     cx: &mut Cx<'_>,
-) -> Result<Done<NoItems>, BooleanError> {
+) -> Result<(Done<NoItems>, Option<CrossProof>), BooleanError> {
     let mut work = 0_u64;
     let mut unions = Vec::with_capacity(split.groups.len());
     for group in &split.groups {
@@ -274,11 +310,20 @@ pub(crate) fn composed(
     let settings = cx.settings.with_budget(limit.saturating_sub(work));
     let done = {
         let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-        boolean(first, tools, op, &mut step)
+        if prove {
+            let inherit = [true, split.groups.is_empty()];
+            crate::boolean::proved_with(first, tools, op, inherit, &mut step)
+                .map(|(done, proof)| (done, Some(proof)))
+        } else {
+            boolean(first, tools, op, &mut step).map(|done| (done, None))
+        }
     };
-    let done = done.map_err(|e| relimit(e, limit))?;
+    let (done, proof) = done.map_err(|e| relimit(e, limit))?;
     let work = work.saturating_add(done.report.work);
-    Ok(Done::new(done.body, done.changes, Report::empty(work)))
+    Ok((
+        Done::new(done.body, done.changes, Report::empty(work)),
+        proof,
+    ))
 }
 
 /// An exhausted step's error carrying the whole fold's `limit`.
