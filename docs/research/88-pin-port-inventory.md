@@ -80314,3 +80314,44 @@ may be deferred):
 **Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
+
+## PF2817 as built (12-06, area-tube-exact-1): the touching tube pair is proved, not read
+
+A second review of the tube rework (wt-review-2) found that `tube::Pair::of` chose the exact
+touching pair from rounded floats: `small == rk && h == 0.0 && zt.dot(zk) == 0.0` and
+`cu.abs() == big`. A torus (`R = 10`, `r = 2`) and a cylinder of radius 2 turned together
+about the cylinder's axis read all of these as exact at 12 of 24 small turns and at 0.7 rad,
+while the frames' true height is up to `1.4e-16` off the plane, so the crossing loop's four
+branches were certified `ToIntersection` with 50 points that have no true intersection within
+their bound.
+
+- **Rule.** `tube::Proved::of` reads the frames' numbers exactly (`scx_num::expansion`): the
+  tilt `z_t . z_k`, the height `(o_k - o_t) . z_t` and the tangency `T^2 - R^2 N^2`
+  (`T = o . (z_t x z_k)`, `N^2 = |z_t x z_k|^2`, so `c = T / N`), each axis a direction of
+  any length. The exact touching arm needs equal radii, tilt and height exactly zero and the
+  tangency exactly zero (and `cu` reading `R`, as before); the secant arm needs the first
+  three. A pair not proved exact goes to the within-the-gap arm with `ideal` built from the
+  same exact values, each read once and rounded up (`|h|`, the axes' sine off square over
+  the reach, `| |c| - R | <= |T^2 - R^2 N^2| / (R N^2)`), so it is never zero there and every
+  branch is a contact (`ToSurfaces`, ruling 12-10 PF2676); a pair past the gap is the
+  general method's, as before. `Proved::of` runs only where the radii alone are within the
+  gap. `touching_loop` (the checker's fan holds) reads the exact arm only, so it answers
+  `None` for a turned pair that only reads exact.
+- **Test.** `scx-ssi` `cyl_torus::a_turned_touching_pair_certifies_no_crossing_its_roundings_do_not_have`:
+  the review's 24 turns (`0.001 + k 0.000731`) and 0.123456, 0.3, 0.7, 1.1 rad; every knot
+  and span middle of a `ToIntersection` branch must have a true intersection within its
+  bound (the exact exclusion of the near-pair test, in the torus's axes with the frames'
+  true `c` and `h`, widened by the reading's rounding); the unturned pair keeps 3 contacts
+  and 4 crossings. It fails on main (turn 0.013427: `(0, 9.97, 2.13)` with nothing within
+  5e-6); on the branch no turned pair certifies a crossing and none refuses. The earlier
+  near-pair test (`rk = 2 +- 1e-15 .. 3e-13`, `h = 1.5e-14`) still passes with the exact
+  departures (an a-priori rounding bound of `2 cu_err + 4 eps reach` pushed `rk = 2 - 3e-13`
+  past its gap; the exact reading does not). No tests removed.
+- **Cost** (instructions:u, one pinned core, one host, test profile with debug assertions,
+  best of 3, one `intersect` minus none): unturned exact pair 174,872,489 -> 174,969,473
+  (+0.055%, the exact reading); turned 0.7 rad 175,365,357 -> 176,313,814 (+0.54%: the
+  contact certificates instead of crossings). Pin: not measured (an scx-only closed form;
+  the change is under 0.6% of main's op).
+- sampled: none. retries: none. slow-downs: +0.055% / +0.54% on the op as above (the exact
+  reading of the frames, three expansions of degree up to 6). solidcore bugs: none.
+  pin-shape: none.
