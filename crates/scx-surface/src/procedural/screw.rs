@@ -882,6 +882,13 @@ impl Screw {
         m + 2.0 * fmath::atan(a * (t - m))
     }
 
+    /// [`Self::turn_at`] enclosed in rounded intervals: the definition's angle at `t`.
+    #[must_use]
+    pub fn turn_over(&self, t: f64) -> Ivl {
+        self.span(self.span_of(t, Approach::Above))
+            .theta(Ivl::from(t))
+    }
+
     /// The net's parameter at the definition's angle `theta`, the inverse of
     /// [`Self::turn_at`]: on the span holding `theta` (`theta(t_i) = t_i`, so the angle's span
     /// is the parameter's), `t = m + tan((theta - m) / 2) / a`. Exact to the rounding; a
@@ -1113,12 +1120,7 @@ impl Screw {
                 let b = if i >= last { f64::INFINITY } else { sp.t1 };
                 u.clip(a, b)
             };
-            let (t0, t1) = (T::lift(sp.t0), T::lift(sp.t1));
-            let half = T::lift(0.5);
-            let m = (t0 + t1) * half;
-            let (s, c) = ((t1 - t0) * T::lift(0.25)).sin_cos();
-            let scale = s / c * T::lift(2.0) / (t1 - t0);
-            let theta = m + T::lift(2.0) * (scale * (uc - m)).atan();
+            let theta = sp.theta(uc);
             let q = self.place(
                 p,
                 theta,
@@ -1392,6 +1394,16 @@ impl Screw {
 }
 
 impl Span {
+    /// The definition's angle at the net's parameter `u` on this span, in any [`Trig`]
+    /// scalar: `m + 2 atan(a (u - m))`, `a = 2 tan(w / 4) / w`.
+    fn theta<T: Trig>(&self, u: T) -> T {
+        let (t0, t1) = (T::lift(self.t0), T::lift(self.t1));
+        let m = (t0 + t1) * T::lift(0.5);
+        let (s, c) = ((t1 - t0) * T::lift(0.25)).sin_cos();
+        let scale = s / c * T::lift(2.0) / (t1 - t0);
+        m + T::lift(2.0) * (scale * (u - m)).atan()
+    }
+
     /// The middle and the `x` scale `2 tan(w / 4) / w`, in `f64`.
     pub(crate) fn middle_scale(&self) -> (f64, f64) {
         let w = self.t1 - self.t0;

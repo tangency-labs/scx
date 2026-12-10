@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A plane cutting a screw-swept wall of a line, in closed form on the wall's net (row
-//! PF1572, the plane part; PF1577: the bar end plane of a screwed polygon body). Beyond the
-//! pin, whose SMLib general intersector reads the pair on the net.
+//! PF1572, the plane part; PF1577: the bar end plane of a screwed polygon body), and a plane
+//! through the axis cutting a meridian wall along its section. Beyond the pin, whose SMLib
+//! general intersector reads the pair on the net.
 //!
 //! The wall's net turns every profile point on an exact rational quadratic arc about the axis
 //! and lifts it by a rational quadratic, the same map for every point at one net parameter
@@ -32,23 +33,39 @@
 //! `None` (the general way) for a law, another generator or motion, a near ruling (both rows
 //! within the tolerance but not the rounding of the plane), a weight that does not keep one
 //! sign, or a net bound over the tolerance.
+//!
+//! **Meridian walls.** A wall whose generator is a meridian section `M` (the screw of `M` over
+//! the turn `theta`, `M` in the half-plane along its radial `e`) lies at the turn `theta` in
+//! the half-plane at `e` turned by `theta`. A plane through the axis is two such half-planes,
+//! so it meets the wall exactly along `M` placed at each turn taking `e` onto one of them: the
+//! net's isoline at `u = param_at(theta)`, a straight line in the wall's uv, on the definition
+//! itself. The curve is `M`'s fit placed (turned and lifted, its control points enclosed over
+//! the turn's interval), within the fit's certified bound and the placement's width of the
+//! true section, plus how far the plane may stand from one through the axis over the angle
+//! it makes with the wall (`|n . N| <= |lambda| / r`: `N` is square to `S_theta = r t +
+//! lambda k`). Along it `(N x n) . C' = |C'|^2 (S_theta . n) = +-r |C'|^2`: one sense.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::ring::Ring;
+use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::bezier::{elevate, product_matrix, split};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::{Definition, Generator, Motion, Plane, Procedural};
+use scx_surface::{Definition, Generator, Motion, Plane, Procedural, Screw};
 
+use super::screw::MAX_TURNS;
 use super::section::Order;
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve, IntersectionPoint};
 
@@ -190,7 +207,17 @@ pub(super) fn section(
     let Motion::Screw(m) = sweep.motion() else {
         return None;
     };
-    let Generator::Line { origin, direction } = sweep.generator() else {
+    let generator = sweep.generator();
+    if let Generator::Meridian { radial, fit, .. } = &generator {
+        let bound = sweep.section_bound()?;
+        let site = Site {
+            wall,
+            we,
+            range: sweep.range(),
+        };
+        return meridian(site, (m, *radial, fit, bound), plane, pe, tol, order);
+    }
+    let Generator::Line { origin, direction } = generator else {
         return None;
     };
     if m.law().is_some() || !(tol > 0.0) {
@@ -214,7 +241,7 @@ pub(super) fn section(
         .map(|p| p.to_vec().length())
         .fold(0.0_f64, f64::max)
         + (v0.abs().max(v1.abs()) * direction.length());
-    let rounding = 64.0 * f64::EPSILON * reach;
+    let rounding = rounding_at(reach);
     if !(wall.bound() + rounding <= tol) {
         return None;
     }
@@ -224,10 +251,12 @@ pub(super) fn section(
         v: [v0, v1],
         wall,
         n,
-        plane,
-        pe,
-        tol,
-        rounding,
+        ext: Extent {
+            plane,
+            pe,
+            tol,
+            rounding,
+        },
         order,
     };
     // Apart: every patch point farther than the tolerance (and the net's bound) on one side.
@@ -259,6 +288,257 @@ pub(super) fn section(
         return None;
     }
     Some(Intersection::Pieces { curves, points })
+}
+
+/// The rounding a value tested against zero carries, for points within `reach` of the
+/// origin: a few dozen operations on them, each rounding once.
+fn rounding_at(reach: f64) -> f64 {
+    64.0 * f64::EPSILON * reach
+}
+
+/// `2 pi` enclosed.
+fn tau() -> Ivl {
+    Ivl::from(TAU).join_padded(Ivl::from(TAU), TAU * f64::EPSILON)
+}
+
+/// A meridian wall over its window: the surface, its uv extent and its generator's range.
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    wall: &'a Procedural,
+    we: &'a Extent2d,
+    range: Extent1d,
+}
+
+/// A plane through the screw's axis against a wall whose generator is a meridian section
+/// `(screw, radial, fit, bound)` (module docs, "Meridian walls"): the fit placed at each turn
+/// in the wall's window where the section's half-plane is one of the plane's. `None` (the
+/// general way) for a law, a plane not through the axis to the rounding, a section reaching
+/// the axis, a placement within the slack of the window's ends, or no curve inside both
+/// extents.
+fn meridian(
+    site: Site<'_>,
+    (m, radial, fit, bound): (&Screw, UnitVec3, &NurbsCurve<3>, f64),
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: f64,
+    order: Order,
+) -> Option<Intersection> {
+    let Site { wall, we, range } = site;
+    if m.law().is_some() || !(tol > 0.0) {
+        return None;
+    }
+    let (o, k, e) = (m.origin(), m.axis().as_vec(), radial.as_vec());
+    let (n, p0) = (plane.frame().z().as_vec(), plane.frame().origin());
+    let pts: Vec<Point3> = fit
+        .points()
+        .iter()
+        .map(|&p| Point3::from_array(p))
+        .collect();
+    // The section lies in the half-plane along `e`, its radius at least its distance along
+    // `e`: at least the control points' least, less the fit's bound (a B-spline lies in
+    // their hull).
+    let least = pts
+        .iter()
+        .map(|&p| (p - o).dot(e))
+        .fold(f64::INFINITY, f64::min)
+        - bound;
+    let far = pts
+        .iter()
+        .map(|&p| (p - o).length())
+        .fold(0.0_f64, f64::max)
+        + bound;
+    let lambda = m.pitch() / TAU;
+    if !(least > lambda.abs() && far.is_finite()) {
+        return None;
+    }
+    // The plane stands at most `dev` from the plane through the axis with its normal's part
+    // square to the axis, over the section's reach.
+    let dev = n.dot(k).abs() * far + n.dot(o - p0).abs();
+    let rounding = rounding_at(o.to_vec().length().max(p0.to_vec().length()) + far);
+    if !(dev <= rounding) {
+        return None;
+    }
+    // Moving the plane by `dev` moves its crossing with the wall by at most `dev / sin`, the
+    // angle between them: the wall's normal is square to `S_theta = r t + lambda k` (`t` the
+    // plane's normal there), so its part along `t` is at most `|lambda| / r`.
+    let tilt = dev / (1.0 - (lambda / least) * (lambda / least)).sqrt();
+    let turn = m.turn();
+    let (ua, ub) = (we.min().x.max(turn.min()), we.max().x.min(turn.max()));
+    let (w0, w1) = (we.min().y.max(range.min()), we.max().y.min(range.max()));
+    if !(ub > ua && w1 > w0) {
+        return None;
+    }
+    let (ta, tb) = (m.turn_over(ua).lo, m.turn_over(ub).hi);
+    // A turn this far from a window's end moves every point of the section by the tolerance.
+    let slack = tol / least;
+    let lift = |x: Vec3| x.map(Ivl::from);
+    let (ki, ei) = (lift(k), lift(e));
+    let across = lift(n).cross(ki);
+    let ext = Extent {
+        plane,
+        pe,
+        tol,
+        rounding,
+    };
+    let mut curves = Vec::new();
+    for half in [across, across * Ivl::from(-1.0)] {
+        // The turn taking `e` onto this half-plane.
+        let theta = <Ivl as Trig>::atan2(half.dot(ki.cross(ei)), half.dot(ei));
+        if !(theta.hi - theta.lo < PI) {
+            return None;
+        }
+        let first = ((ta - slack - theta.hi) / TAU).ceil();
+        let last = ((tb + slack - theta.lo) / TAU).floor();
+        if !(last - first <= MAX_TURNS) {
+            return None;
+        }
+        let mut j = first;
+        while j <= last {
+            let at = theta + tau() * Ivl::from(j);
+            j += 1.0;
+            if at.hi < ta - slack || at.lo > tb + slack {
+                continue;
+            }
+            if !(at.lo >= ta + slack && at.hi <= tb - slack) {
+                return None;
+            }
+            let placed = Placed::new(m, (o, ki), fit, &pts, at)?;
+            let near = bound + placed.width + tilt;
+            placed.pieces(&ext, wall, (w0, w1), (n, near), order, &mut curves)?;
+        }
+    }
+    if curves.is_empty() {
+        return None;
+    }
+    Some(Intersection::Pieces {
+        curves,
+        points: Vec::new(),
+    })
+}
+
+/// The fit placed at a turn: turned about the axis and lifted, its control points enclosed
+/// over the turn's interval and taken at their middles.
+struct Placed {
+    curve: NurbsCurve<3>,
+    /// The net's parameter at the turn.
+    u: f64,
+    /// How far the placed fit may stand from the fit placed at any turn in the interval.
+    width: f64,
+}
+
+impl Placed {
+    /// The fit `fit` (control points `pts`) of the screw `m` (origin and axis `(o, k)`)
+    /// placed at the turn `at`, widened to hold the definition's turn at the net's parameter
+    /// there; `None` where a value is not finite.
+    fn new(
+        m: &Screw,
+        (o, k): (Point3, Vec3<Ivl>),
+        fit: &NurbsCurve<3>,
+        pts: &[Point3],
+        at: Ivl,
+    ) -> Option<Self> {
+        let u = m.param_at(at.mid());
+        let theta = at.hull(m.turn_over(u));
+        let lambda = Ivl::from(m.pitch()) / tau();
+        let (s, c) = <Ivl as Trig>::sin_cos(theta);
+        let oi = o.map(Ivl::from);
+        let mut width = 0.0_f64;
+        let mut placed = Vec::with_capacity(pts.len());
+        for &p in pts {
+            let d = p.map(Ivl::from) - oi;
+            let z = d.dot(k);
+            let r = d - k * z;
+            let q = oi + k * (z + lambda * theta) + r * c + k.cross(r) * s;
+            let [x, y, w] = [q.x, q.y, q.z];
+            let span = Ivl::from(x.hi - x.lo) * Ivl::from(x.hi - x.lo)
+                + Ivl::from(y.hi - y.lo) * Ivl::from(y.hi - y.lo)
+                + Ivl::from(w.hi - w.lo) * Ivl::from(w.hi - w.lo);
+            width = width.max(span.sqrt().hi);
+            placed.push([x.mid(), y.mid(), w.mid()]);
+        }
+        if !(width.is_finite() && u.is_finite()) {
+            return None;
+        }
+        let curve = NurbsCurve::new(fit.knot_vector().clone(), placed, None).ok()?;
+        Some(Self { curve, u, width })
+    }
+
+    /// The pieces of the placed section over `w` inside the plane's extent, run along the
+    /// pair's sense, with their pcurves: on the wall the line `(u, v)`, on the plane its own
+    /// chart of the curve; each standing within `near` of the true section (the plane's
+    /// normal `n`).
+    fn pieces(
+        &self,
+        ext: &Extent<'_>,
+        wall: &Procedural,
+        (w0, w1): (f64, f64),
+        (n, near): (Vec3, f64),
+        order: Order,
+        out: &mut Vec<IntersectionCurve>,
+    ) -> Option<()> {
+        let curve = &self.curve;
+        let d = curve.domain();
+        let homogeneous: Vec<[f64; 4]> = curve
+            .points()
+            .iter()
+            .map(|p| [p[0], p[1], p[2], 1.0])
+            .collect();
+        let on_plane = ext.on_plane(&homogeneous, curve.knot_vector().clone())?;
+        let on_wall = NurbsCurve::new(
+            KnotVector::new(1, vec![d.min(), d.min(), d.max(), d.max()]).ok()?,
+            vec![[self.u, d.min()], [self.u, d.max()]],
+            None,
+        )
+        .ok()?;
+        // One sense over the whole section: with the wall's normal `S_theta x S_w` and
+        // `S_w = C'` in the plane, `(N x n) . C' = |C'|^2 (S_theta . n)`, and `S_theta . n` is
+        // `+-r`, never nought.
+        let mid = 0.5 * (w0 + w1);
+        let nw = wall
+            .normal(Point2::new(self.u, mid), [Approach::Above; 2])?
+            .as_vec();
+        let along = match order {
+            Order::PlaneSecond => nw.cross(n),
+            Order::PlaneFirst => n.cross(nw),
+        };
+        let [_, dc] = curve.derivs::<2>(mid, Approach::Above).ok()?;
+        let forward = along.dot(Vec3::from_array(dc));
+        if !(forward.abs() > 0.0) {
+            return None;
+        }
+        let spans = ext.clip_curve(curve, [w0, w1])?;
+        let (curve, [on_wall, on_plane]) = if forward > 0.0 {
+            (curve.clone(), [on_wall, on_plane])
+        } else {
+            (curve.reversed(), [on_wall.reversed(), on_plane.reversed()])
+        };
+        let curve = Arc::new(curve);
+        let on_wall = GivenPcurve {
+            curve: on_wall,
+            gap: Length::from_mm(wall.bound() + near),
+        };
+        let on_plane = GivenPcurve {
+            curve: on_plane,
+            gap: Length::from_mm(near + ext.rounding),
+        };
+        let pcurves = match order {
+            Order::PlaneSecond => [Some(on_wall), Some(on_plane)],
+            Order::PlaneFirst => [Some(on_plane), Some(on_wall)],
+        };
+        for [s0, s1] in spans {
+            let span = if forward > 0.0 {
+                Extent1d::new(s0, s1)?
+            } else {
+                Extent1d::new(-s1, -s0)?
+            };
+            out.push(IntersectionCurve {
+                near: Length::from_mm(near),
+                pcurves: pcurves.clone(),
+                ..IntersectionCurve::new(Curve::Nurbs(curve.clone()), span, Contact::Transversal)
+            });
+        }
+        Some(())
+    }
 }
 
 /// The rows' spans with the plane's scalars; `None` where the rows do not split alike.
@@ -300,11 +580,16 @@ struct Ctx<'a> {
     v: [f64; 2],
     wall: &'a Procedural,
     n: Vec3,
+    ext: Extent<'a>,
+    order: Order,
+}
+
+/// The plane's extent a section is clipped to, the tolerance and the rounding its tests carry.
+struct Extent<'a> {
     plane: &'a Plane,
     pe: &'a Extent2d,
     tol: f64,
     rounding: f64,
-    order: Order,
 }
 
 impl Ctx<'_> {
@@ -376,7 +661,7 @@ impl Ctx<'_> {
                             .zip(e.last())
                             .map_or(f64::NAN, |(a, b)| 0.5 * (a + b));
                         let (qx, wx) = (at2(q, x), at2(s.w, x));
-                        if qx.abs() <= self.rounding * wx {
+                        if qx.abs() <= self.ext.rounding * wx {
                             0.0
                         } else {
                             qx.signum()
@@ -426,19 +711,21 @@ impl Ctx<'_> {
         let mut rulings = Vec::new();
         for &t in &cuts {
             let [d0, d1] = on(t)?;
-            let ruled = d0 <= self.rounding && d1 <= self.rounding;
+            let ruled = d0 <= self.ext.rounding && d1 <= self.ext.rounding;
             if ruled {
                 if let (Some(&prev), Some(&last)) = (rulings.last(), kept.last())
                     && prev == last
-                    && on(0.5 * (prev + t))?.iter().all(|&d| d <= self.rounding)
+                    && on(0.5 * (prev + t))?
+                        .iter()
+                        .all(|&d| d <= self.ext.rounding)
                 {
                     continue;
                 }
                 rulings.push(t);
-            } else if d0 <= self.tol && d1 <= self.tol {
+            } else if d0 <= self.ext.tol && d1 <= self.ext.tol {
                 // A ruling within the tolerance of the plane, not on it: the general way.
                 return None;
-            } else if knots.contains(&t) && d0 > self.rounding && d1 > self.rounding {
+            } else if knots.contains(&t) && d0 > self.ext.rounding && d1 > self.ext.rounding {
                 // Only a span's end: the piece runs on across it.
                 continue;
             }
@@ -520,7 +807,7 @@ impl Ctx<'_> {
         let vb = (a0.signum() != a1.signum()).then(|| v0 + (v1 - v0) * (a0 / (a0 - a1)));
         if let Some(vb) = vb {
             let p = at(vb);
-            if self.inside(p) {
+            if self.ext.inside(p) {
                 points.push(IntersectionPoint {
                     point: p,
                     contact: Contact::Tangent,
@@ -529,8 +816,8 @@ impl Ctx<'_> {
         }
         match vb {
             Some(vb)
-                if (vb - v0) / (v1 - v0) * len > self.tol
-                    && (v1 - vb) / (v1 - v0) * len > self.tol =>
+                if (vb - v0) / (v1 - v0) * len > self.ext.tol
+                    && (v1 - vb) / (v1 - v0) * len > self.ext.tol =>
             {
                 pieces.push(if a0 > 0.0 { [v0, vb] } else { [vb, v0] });
                 pieces.push(if a1 > 0.0 { [vb, v1] } else { [v1, vb] });
@@ -547,7 +834,7 @@ impl Ctx<'_> {
         }
         for [va, vb] in pieces {
             let (pa, pb) = (at(va), at(vb));
-            for [s0, s1] in self.clip_line(pa, pb)? {
+            for [s0, s1] in self.ext.clip_line(pa, pb)? {
                 out.push(IntersectionCurve::new(
                     Curve::Line(Line::through(pa, pb).ok()?),
                     Extent1d::new(s0, s1)?,
@@ -556,76 +843,6 @@ impl Ctx<'_> {
             }
         }
         Some(())
-    }
-
-    /// The plane extent's local `(x, y)` of `p`.
-    fn local(&self, p: Point3) -> [f64; 2] {
-        let f = self.plane.frame();
-        let w = p - f.origin();
-        [w.dot(f.x().as_vec()), w.dot(f.y().as_vec())]
-    }
-
-    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent widened by
-    /// `slack` on every side; `None` for none of length.
-    fn clip_line_by(&self, pa: Point3, pb: Point3, slack: f64) -> Option<[f64; 2]> {
-        let (a, b) = (self.local(pa), self.local(pb));
-        let lo = [self.pe.min().x, self.pe.min().y];
-        let hi = [self.pe.max().x, self.pe.max().y];
-        let (mut s0, mut s1) = (0.0_f64, 1.0_f64);
-        for (((&ak, &bk), &lk), &hk) in a.iter().zip(&b).zip(&lo).zip(&hi) {
-            let d = bk - ak;
-            let (l, h) = (lk - slack, hk + slack);
-            if d == 0.0 {
-                if !(ak >= l && ak <= h) {
-                    return None;
-                }
-                continue;
-            }
-            let (x, y) = ((l - ak) / d, (h - ak) / d);
-            s0 = s0.max(x.min(y));
-            s1 = s1.min(x.max(y));
-        }
-        (s1 > s0).then_some([s0, s1])
-    }
-
-    /// Whether `p` lies inside the plane's extent, within the tolerance.
-    fn inside(&self, p: Point3) -> bool {
-        self.clip_line_by(p, p, self.tol).is_some()
-    }
-
-    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent itself, where
-    /// the bits past its sides within the tolerance are margins ([`Ctx::margin`]): one span or
-    /// none, `None` for the general way.
-    fn clip_line(&self, pa: Point3, pb: Point3) -> Option<Vec<[f64; 2]>> {
-        let Some(wide) = self.clip_line_by(pa, pb, self.tol) else {
-            return Some(Vec::new());
-        };
-        if let Some(core) = self.clip_line_by(pa, pb, 0.0) {
-            // Ends past the extent's own sides are no section of the faces: cut back to them.
-            self.trimmed(pa, pb, wide, core)?;
-            return Some(vec![core]);
-        }
-        let [s0, s1] = wide;
-        self.margin(pa + (pb - pa) * s0, pa + (pb - pa) * s1)?;
-        Some(Vec::new())
-    }
-
-    /// The bits of the segment `pa -> pb` over `wide` outside `core` (the parts the
-    /// tolerance alone holds inside the extent, past its sides): each dropped where it is no
-    /// longer than twice the tolerance ([`Ctx::margin`]), else the general way (`None`).
-    fn trimmed(&self, pa: Point3, pb: Point3, wide: [f64; 2], core: [f64; 2]) -> Option<()> {
-        let at = |s: f64| pa + (pb - pa) * s;
-        self.margin(at(wide[0]), at(core[0]))?;
-        self.margin(at(core[1]), at(wide[1]))
-    }
-
-    /// A piece lying inside the plane's extent only by the tolerance (none of it inside the
-    /// extent itself), from `p0` to `p1`: no section of the faces, dropped (`Some`) where it
-    /// is no longer than twice the tolerance, so all of it lies within the tolerance of the
-    /// side point it runs past, which the faces' own boundary points answer. A longer one
-    /// runs along a side within the tolerance: the general way (`None`).
-    fn margin(&self, p0: Point3, p1: Point3) -> Option<()> {
-        (p0.distance(p1) <= 2.0 * self.tol).then_some(())
     }
 
     /// The section over `[a, b]`, where it lies inside the rows, as one rational quartic
@@ -704,7 +921,9 @@ impl Ctx<'_> {
         let wall_knots: Vec<f64> = wall_knots.iter().map(|&k| (k - a) * scale).collect();
         let weights: Vec<f64> = pts.iter().map(|p| p[3]).collect();
         let weighted: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2]]).collect();
-        let on_plane = self.on_plane(&pts, knots.clone())?;
+        let on_plane = self
+            .ext
+            .on_plane(&pts, KnotVector::new(4, knots.clone()).ok()?)?;
         let curve =
             NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights)
                 .ok()?;
@@ -726,7 +945,7 @@ impl Ctx<'_> {
         if !(forward.abs() > 0.0) {
             return None;
         }
-        let spans = self.clip_curve(&curve, [0.0, (b - a) * scale])?;
+        let spans = self.ext.clip_curve(&curve, [0.0, (b - a) * scale])?;
         let (curve, pcurves) = if forward > 0.0 {
             (curve, [on_wall, on_plane])
         } else {
@@ -738,11 +957,11 @@ impl Ctx<'_> {
         // its bound of the definition; the plane's is the plane's own chart of the curve.
         let on_wall = GivenPcurve {
             curve: on_wall,
-            gap: Length::from_mm(self.wall.bound() + self.rounding),
+            gap: Length::from_mm(self.wall.bound() + self.ext.rounding),
         };
         let on_plane = GivenPcurve {
             curve: on_plane,
-            gap: Length::from_mm(self.rounding),
+            gap: Length::from_mm(self.ext.rounding),
         };
         let pcurves = match self.order {
             Order::PlaneSecond => [Some(on_wall), Some(on_plane)],
@@ -761,12 +980,84 @@ impl Ctx<'_> {
         }
         Some(())
     }
+}
+
+impl Extent<'_> {
+    /// The plane extent's local `(x, y)` of `p`.
+    fn local(&self, p: Point3) -> [f64; 2] {
+        let f = self.plane.frame();
+        let w = p - f.origin();
+        [w.dot(f.x().as_vec()), w.dot(f.y().as_vec())]
+    }
+
+    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent widened by
+    /// `slack` on every side; `None` for none of length.
+    fn clip_line_by(&self, pa: Point3, pb: Point3, slack: f64) -> Option<[f64; 2]> {
+        let (a, b) = (self.local(pa), self.local(pb));
+        let lo = [self.pe.min().x, self.pe.min().y];
+        let hi = [self.pe.max().x, self.pe.max().y];
+        let (mut s0, mut s1) = (0.0_f64, 1.0_f64);
+        for (((&ak, &bk), &lk), &hk) in a.iter().zip(&b).zip(&lo).zip(&hi) {
+            let d = bk - ak;
+            let (l, h) = (lk - slack, hk + slack);
+            if d == 0.0 {
+                if !(ak >= l && ak <= h) {
+                    return None;
+                }
+                continue;
+            }
+            let (x, y) = ((l - ak) / d, (h - ak) / d);
+            s0 = s0.max(x.min(y));
+            s1 = s1.min(x.max(y));
+        }
+        (s1 > s0).then_some([s0, s1])
+    }
+
+    /// Whether `p` lies inside the plane's extent, within the tolerance.
+    fn inside(&self, p: Point3) -> bool {
+        self.clip_line_by(p, p, self.tol).is_some()
+    }
+
+    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent itself, where
+    /// the bits past its sides within the tolerance are margins ([`Extent::margin`]): one span or
+    /// none, `None` for the general way.
+    fn clip_line(&self, pa: Point3, pb: Point3) -> Option<Vec<[f64; 2]>> {
+        let Some(wide) = self.clip_line_by(pa, pb, self.tol) else {
+            return Some(Vec::new());
+        };
+        if let Some(core) = self.clip_line_by(pa, pb, 0.0) {
+            // Ends past the extent's own sides are no section of the faces: cut back to them.
+            self.trimmed(pa, pb, wide, core)?;
+            return Some(vec![core]);
+        }
+        let [s0, s1] = wide;
+        self.margin(pa + (pb - pa) * s0, pa + (pb - pa) * s1)?;
+        Some(Vec::new())
+    }
+
+    /// The bits of the segment `pa -> pb` over `wide` outside `core` (the parts the
+    /// tolerance alone holds inside the extent, past its sides): each dropped where it is no
+    /// longer than twice the tolerance ([`Extent::margin`]), else the general way (`None`).
+    fn trimmed(&self, pa: Point3, pb: Point3, wide: [f64; 2], core: [f64; 2]) -> Option<()> {
+        let at = |s: f64| pa + (pb - pa) * s;
+        self.margin(at(wide[0]), at(core[0]))?;
+        self.margin(at(core[1]), at(wide[1]))
+    }
+
+    /// A piece lying inside the plane's extent only by the tolerance (none of it inside the
+    /// extent itself), from `p0` to `p1`: no section of the faces, dropped (`Some`) where it
+    /// is no longer than twice the tolerance, so all of it lies within the tolerance of the
+    /// side point it runs past, which the faces' own boundary points answer. A longer one
+    /// runs along a side within the tolerance: the general way (`None`).
+    fn margin(&self, p0: Point3, p1: Point3) -> Option<()> {
+        (p0.distance(p1) <= 2.0 * self.tol).then_some(())
+    }
 
     /// The plane's pcurve of the section with homogeneous points `pts` on the curve's
     /// `knots`: the plane's uv of a point is affine in it, so
     /// the image of each homogeneous point `(P w, w)` is `((P w - o w) . x, (P w - o w) . y,
     /// w)`, exact to rounding.
-    fn on_plane(&self, pts: &[[f64; 4]], knots: Vec<f64>) -> Option<NurbsCurve<2>> {
+    fn on_plane(&self, pts: &[[f64; 4]], knots: KnotVector) -> Option<NurbsCurve<2>> {
         let f = self.plane.frame();
         let (o, x, y) = (f.origin().to_vec(), f.x().as_vec(), f.y().as_vec());
         let weighted = pts
@@ -777,7 +1068,7 @@ impl Ctx<'_> {
             })
             .collect();
         let weights = pts.iter().map(|p| p[3]).collect();
-        NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights).ok()
+        NurbsCurve::from_homogeneous(knots, weighted, weights).ok()
     }
 
     /// The spans of `[a, b]` where `curve` lies inside the plane's extent (within the
@@ -785,7 +1076,7 @@ impl Ctx<'_> {
     /// extent's own sides and the sides the tolerance out. A run is kept from where it first
     /// enters the extent itself to where it last leaves it, its bits past the sides margins;
     /// a run lying inside only by the tolerance is dropped or sent the general way
-    /// ([`Ctx::margin`]); `None` for the general way.
+    /// ([`Extent::margin`]); `None` for the general way.
     fn clip_curve(&self, curve: &NurbsCurve<3>, [a, b]: [f64; 2]) -> Option<Vec<[f64; 2]>> {
         let f = self.plane.frame();
         let (o, x, y) = (f.origin(), f.x().as_vec(), f.y().as_vec());
@@ -878,7 +1169,7 @@ impl Ctx<'_> {
         for ([s0, s1], inner) in runs {
             if let Some([c0, c1]) = inner {
                 // Ends past the extent's own sides are no section of the faces: cut back to
-                // them ([`Ctx::margin`], or a crossing).
+                // them ([`Extent::margin`], or a crossing).
                 cut_off(c0, s0)?;
                 cut_off(c1, s1)?;
                 out.push([c0, c1]);

@@ -259,11 +259,11 @@ booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets unsuppor
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#0 revolve built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#1 screw_sweep built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#3 screw_sweep built pin=built
-booleans/23570-sector-groove-cut-by-screwed-disc-top-wall check-fails #4 boolean CurveShape:Radius,TrimShape:Sharp rig=none
+booleans/23570-sector-groove-cut-by-screwed-disc-top-wall built truth rig=none
 booleans/23570-sector-groove-cut-by-screwed-disc-top-wall#0 revolve built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-top-wall#1 screw_sweep built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-top-wall#3 screw_sweep built pin=built
-booleans/23570-sector-groove-cut-by-screwed-disc-top-wall-tight-nets check-fails #4 boolean CurveShape:Radius,TrimShape:Sharp rig=none
+booleans/23570-sector-groove-cut-by-screwed-disc-top-wall-tight-nets built truth rig=none
 booleans/23570-sector-groove-cut-by-screwed-disc-top-wall-tight-nets#0 revolve built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-top-wall-tight-nets#1 screw_sweep built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-top-wall-tight-nets#3 screw_sweep built pin=built
