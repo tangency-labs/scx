@@ -1261,6 +1261,12 @@ impl Grids {
         }
     }
 
+    /// The body's longest lattice side for a display mesh ([`crate::sampled::longest`]),
+    /// infinite for the proved mesh.
+    pub(crate) const fn most(&self) -> f64 {
+        self.most
+    }
+
     /// [`Grid::of`] `face`, of the body, under the one spec these are asked with ([`Grid::sampled`]
     /// for sampled grids).
     pub(crate) fn of(&self, face: Face<'_>, spec: &TessSpec) -> Option<&Grid> {

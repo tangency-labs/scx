@@ -8,10 +8,12 @@
 
 use super::*;
 use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_step::pmi::counts::{self, Count};
+use scx_step::pmi::elements;
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi,
-    Qualifier, Read, Record, Size, Skip, Standard, Tolerance, ToleranceKind, Zone, on_bodies,
-    read as read_pmi,
+    Qualifier, Read, Record, Size, Skip, Skipped, Standard, Tolerance, ToleranceKind, Zone,
+    on_bodies, read as read_pmi,
 };
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
@@ -1345,6 +1347,7 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "stp"))
         .filter(|p| p.to_string_lossy().contains("ap242"))
+        .filter(|p| !p.to_string_lossy().contains("-tg"))
         .collect();
     files.sort();
     assert_eq!(files.len(), 16, "{files:?}");
@@ -1366,10 +1369,11 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         "CIRCULAR_RUNOUT_TOLERANCE",
         "TOTAL_RUNOUT_TOLERANCE",
     ];
-    const DIMENSIONS: [&str; 4] = [
+    const DIMENSIONS: [&str; 5] = [
         "DIMENSIONAL_SIZE",
         "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
         "DIMENSIONAL_LOCATION",
+        "DIRECTED_DIMENSIONAL_LOCATION",
         "ANGULAR_LOCATION",
     ];
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1406,7 +1410,7 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         ("ftc_10", [11, 23, 36]),
         ("ftc_11", [2, 6, 4]),
         ("stc_06", [6, 17, 25]),
-        ("stc_07", [3, 41, 12]),
+        ("stc_07", [3, 45, 12]),
         ("stc_08", [8, 7, 29]),
         ("stc_09", [8, 20, 25]),
         ("stc_10", [9, 21, 32]),
@@ -1836,6 +1840,7 @@ fn the_pmi_validation_counts_are_the_files_own() {
         .filter(|(_, e)| {
             e.name() == "PROPERTY_DEFINITION"
                 && e.params()[0].as_str() == Some("pmi validation property")
+                && get(ex, rid(&e.params()[2])).name() == "PRODUCT_DEFINITION_SHAPE"
         })
         .collect::<Vec<_>>()[..]
     else {
@@ -1877,4 +1882,250 @@ fn the_pmi_validation_counts_are_the_files_own() {
     // Without validation properties, none.
     let plain = export(&bodies, pmi).unwrap();
     assert!(!plain.text.contains("pmi validation property"));
+}
+
+/// What a part with PMI states in its validation properties is what it has: the figures are
+/// `Pmi::counts`, `stated` reads them back from the file by name, and `check` finds nothing to
+/// report against what `read` found. A figure changed in the file, or a record the reader skips
+/// for a cause, is the mismatch the check reports, and says whether the file's own skipped
+/// entities account for it.
+#[test]
+fn a_written_files_counts_check_against_what_the_reader_found() {
+    let (bodies, pmi) = every_kind();
+    let part = |pmi: Pmi<On>| Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        children: Vec::new(),
+        pmi,
+    };
+    let w = run(|cx| write(&[part(pmi.clone())], 0, &WriteOptions::default(), cx)).unwrap();
+    let ex = &w.exchange;
+    let got = read_pmi(ex);
+    let stated = counts::stated(ex);
+    assert_eq!(stated.len(), Count::WRITTEN.len());
+    let shape = got.parts[0].shape;
+    for (s, (count, n)) in stated.iter().zip(pmi.counts()) {
+        assert_eq!((s.shape, s.count, s.value), (shape, count, n));
+    }
+    assert!(
+        stated
+            .iter()
+            .any(|s| s.count == Count::Datums && s.value > 0)
+    );
+    assert_eq!(counts::check(ex, &got), []);
+
+    // A file that states one more size than the reader found.
+    let sizes = stated
+        .iter()
+        .find(|s| s.count == Count::Sizes)
+        .unwrap()
+        .value;
+    let text = w.text.replace(
+        &format!("'number of dimensional sizes',{sizes}.)"),
+        &format!("'number of dimensional sizes',{}.)", sizes + 1),
+    );
+    assert_ne!(text, w.text);
+    let ex = parse(&text).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert_eq!(
+        counts::check(&ex, &got),
+        [counts::Mismatch {
+            shape,
+            count: Count::Sizes,
+            stated: sizes + 1,
+            read: sizes,
+            skipped: 0,
+        }]
+    );
+    assert!(!counts::check(&ex, &got)[0].accounted());
+
+    // A size the reader skips (a name outside RP 4.1 Table 4) is one the file states: the
+    // counts are the file's, so the check lists them and the skip accounts for each.
+    let text = w.text.replacen("'diameter')", "'bogus size')", 1);
+    assert_ne!(text, w.text);
+    let ex = parse(&text).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert!(matches!(
+        got.skipped[..],
+        [Skipped {
+            why: Skip::SizeName(_),
+            ..
+        }]
+    ));
+    let found = counts::check(&ex, &got);
+    let counts_hit: Vec<Count> = found.iter().map(|m| m.count).collect();
+    assert_eq!(counts_hit, [Count::Elements, Count::Sizes, Count::Datums]);
+    assert!(
+        found
+            .iter()
+            .all(|m| m.skipped == 1 && m.read + 1 == m.stated && m.accounted())
+    );
+
+    // No part states nothing, and a part without PMI that states counts has none read.
+    let w = export(&bodies, Pmi::default()).unwrap();
+    assert_eq!(counts::stated(&w.exchange), []);
+}
+
+/// Each of the 16 NIST AP242 files states its counts its own way: the check says per file which
+/// figures the reader's records do not equal (research 100, slice 7). Not every NIST figure
+/// follows Table 22 (`semantic pmi elements` of `ctc_02` includes its 9 datum targets, `stc_08`'s
+/// leaves the datums out), so a mismatch is a finding, not a fault; this keeps the findings.
+#[test]
+fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
+    let Some(dir) = nist_dir() else { return };
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.to_string_lossy().contains("ap242"))
+        .filter(|p| !p.to_string_lossy().contains("-tg"))
+        .collect();
+    files.sort();
+    let mut report = Vec::new();
+    for file in files {
+        let bytes = std::fs::read(&file).unwrap();
+        let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
+        let got = read_pmi(&ex);
+        let stated = counts::stated(&ex);
+        let found = counts::check(&ex, &got);
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let line: Vec<String> = found
+            .iter()
+            .map(|m| format!("{:?} {}/{}+{}", m.count, m.stated, m.read, m.skipped))
+            .collect();
+        eprintln!(
+            "{name}: stated {} figures; differ: {}",
+            stated.len(),
+            line.join(", ")
+        );
+        report.push((name, stated.len(), found));
+    }
+    assert_eq!(report.len(), 16);
+    // stc_06 states nothing the reader's records are not but its 4 composite tolerances,
+    // which are not read as such; ctc_03's every figure is read or skipped with a cause.
+    let of = |short: &str| report.iter().find(|r| r.0.contains(short)).unwrap();
+    let only = |m: &[counts::Mismatch]| {
+        m.iter()
+            .map(|m| (m.count, m.stated, m.read))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(only(&of("stc_06").2), [(Count::CompositeTolerances, 4, 0)]);
+    assert!(of("ctc_03").2.iter().all(counts::Mismatch::accounted));
+    // Six of the 16 files state no PMI count at all.
+    assert_eq!(report.iter().filter(|r| r.1 == 0).count(), 6);
+}
+
+/// With validation properties on, each element of the PMI also states what it affects (RP 4.1
+/// §10.1.2): the area of its faces, the length of its edges (each counted once) and, for a
+/// tolerance, its datum references. The truths are the block's and the pins' closed forms; a
+/// vertex adds nothing, a centre is its cylinder face, and without validation properties there
+/// is none.
+#[test]
+fn each_element_states_the_area_and_length_it_affects_and_its_datum_references() {
+    let (bodies, pmi) = every_kind();
+    let part = |pmi: Pmi<On>| Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        children: Vec::new(),
+        pmi,
+    };
+    let w = run(|cx| write(&[part(pmi.clone())], 0, &WriteOptions::default(), cx)).unwrap();
+    assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+    let ex = &w.exchange;
+    let figures = elements::stated(ex);
+    let of = |entity: u64| {
+        figures
+            .iter()
+            .find(|f| f.entity == entity)
+            .unwrap_or_else(|| panic!("no figures on #{entity}: {figures:?}"))
+    };
+    let side = 2.0 * PI * 5.0 * 10.0;
+    let near = |got: Option<f64>, want: f64| {
+        let got = got.unwrap();
+        assert!((got - want).abs() <= 1e-6 * want, "{got} {want}");
+    };
+    // The tolerances, by their names.
+    let tolerance = |name: &str| {
+        ex.instances()
+            .find(|(_, e)| {
+                e.records().iter().any(|r| {
+                    r.name == "GEOMETRIC_TOLERANCE"
+                        && r.params.first().and_then(Param::as_str) == Some(name)
+                }) || (e.name().ends_with("_TOLERANCE")
+                    && e.params().first().and_then(Param::as_str) == Some(name))
+            })
+            .unwrap()
+            .0
+    };
+    let f1 = of(tolerance("F1"));
+    near(f1.area, 40.0 * 30.0);
+    assert_eq!(
+        (f1.length, f1.datum_references.as_deref()),
+        (None, Some("none"))
+    );
+    let f2 = of(tolerance("F2"));
+    near(f2.area, 30.0 * 10.0);
+    assert_eq!(f2.datum_references.as_deref(), Some("A"));
+    let f3 = of(tolerance("F3"));
+    near(f3.area, side);
+    assert_eq!(f3.datum_references.as_deref(), Some("A,B,C"));
+    let f5 = of(tolerance("F5"));
+    near(f5.length, 40.0);
+    assert_eq!(
+        (f5.area, f5.datum_references.as_deref()),
+        (None, Some("none"))
+    );
+    // The datums: A is the bottom face, B its edge, C the pin the size establishes it on.
+    let datum = |letters: &str| {
+        ex.instances()
+            .find(|(_, e)| {
+                e.name() == "DATUM" && e.params().last().and_then(Param::as_str) == Some(letters)
+            })
+            .unwrap()
+            .0
+    };
+    near(of(datum("A")).area, 40.0 * 30.0);
+    near(of(datum("B")).length, 40.0);
+    near(of(datum("C")).area, side);
+    // The dimensions: two faces once each; a pattern's two sides; an edge and a face; a vertex
+    // and a centre (the centre's face alone); the size that is also a datum feature.
+    let dims: Vec<(u64, &Instance)> = ex
+        .instances()
+        .filter(|(_, e)| {
+            matches!(
+                e.name(),
+                "DIMENSIONAL_SIZE"
+                    | "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE"
+                    | "DIMENSIONAL_LOCATION"
+                    | "ANGULAR_LOCATION"
+            )
+        })
+        .collect();
+    let areas: Vec<Option<f64>> = dims.iter().map(|d| of(d.0).area).collect();
+    let has = |want: f64| {
+        areas
+            .iter()
+            .any(|a| a.is_some_and(|a| (a - want).abs() <= 1e-6 * want))
+    };
+    assert!(has(2.0 * 40.0 * 10.0), "{areas:?}");
+    assert!(has(2.0 * side), "{areas:?}");
+    assert!(has(40.0 * 30.0 + 300.0), "{areas:?}");
+    let edge_to_face = dims
+        .iter()
+        .map(|d| of(d.0))
+        .find(|f| f.length.is_some())
+        .unwrap();
+    near(edge_to_face.length, 40.0);
+    near(edge_to_face.area, 40.0 * 30.0);
+    assert!(has(side), "{areas:?}");
+    let sized = dims
+        .iter()
+        .find(|d| d.1.name() == "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
+        .unwrap();
+    near(of(sized.0).area, side);
+    // Three datums, six dimensions and six tolerances state something, each on its own entity.
+    assert_eq!(figures.len(), 3 + 6 + 6);
+
+    // Without validation properties, none.
+    let plain = export(&bodies, pmi).unwrap();
+    assert!(elements::stated(&plain.exchange).is_empty());
 }
