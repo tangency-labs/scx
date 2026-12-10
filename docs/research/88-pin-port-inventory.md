@@ -76708,6 +76708,65 @@ generator and the shared normal. The corner's radial plane is the neighbour's ra
 - solidcore bugs: none.
 - pin-shape: none. The pin's edge-plane-then-plane-adjust retry is not ported (it builds nothing here, 12-09).
 
+## blend-track-gap-2 slice 3 as built (12-06): touch meetings between unlike samples, loop order past a crossing (PF2742, part)
+
+- **Asked.** Row PF2742 (tier S): on 20176 r1.9#8, link 14's rail on face 3 (the stem foot, a revolved NURBS that
+  closes exactly along v, with no period on its domain) stops at the face's own meridian y = 0, at
+  (-21.4515, 0, 22.978). That meridian is the face's cut: edges 15 and 20, each held twice by its loop. The rail
+  must run on across it, as research 80 SE1h's unrolled supports do.
+- **What triggers unrolling.** `trace::seam_crossed`: a closed edge lapping the cut (BL45f), or a net with its
+  period (PF1602). Link 14's edge is open. Its joined end (vertex 14) lies on the cut, so neither fires.
+- **Landed (12-10, ruling (A) after btg-review-3).**
+  1. `touch::refine`: a short rail crossing a long one between the long one's samples is found. Where the two
+     nearest samples' neighbours hold no meeting, each rail's samples within half the other's sample step (plus
+     the reach) of the other's nearest sample are read once more. Rails sampled alike widen nothing and are read
+     once, as before. A meeting the first read finds is kept unchanged.
+  2. `insert::loop_order` (pulled out of `Insert::connect`, a function of the uses' ends only, its proof in its
+     doc): a rail's piece past its crossing with another (a tail, trimmed later) runs out at a vertex no other use
+     starts at, or in from one no other use ends at. Such pieces are left out of the walk from seam block to seam
+     block and put back after the use before them in the loop. Without the tails the order is the closed walk, so
+     a tail trimmed later leaves no gap; a tail left in place dangles, which the draft's finish refuses
+     (`LoopNotConnected`). A loop with no such piece orders as before. (Before this row any such piece failed the
+     walk, so no case that passed is changed.)
+- **Not landed: the seam part waits on PF2838.** `trace::seam_at_joint` unrolled a closed NURBS support for an
+  edge whose joined vertex lies on the support's cut. Its first form fired on any such cut (btg-review-2: 5 drum
+  chamfers clean on main refused `SplitBack`, 2 roof rounds refused on main built with Full undecided). Its second
+  form fired only where the cut leaves the joint leaning back along the edge by more than the zone over the size;
+  on 20176 that is links 14 (cosine 0.356) and 22 (0.286), and r1.9#8 then reached `blend_rib`. btg-review-3 (500
+  probes: a ridge-roofed R5 cylinder with a NURBS side, the seam swept round the rim) found 33 cases main refuses
+  turned Ok with Full undecided: `SsiRefused` `Unresolved` between the round and the unrolled side, at the cut
+  (e.g. sym r1 seam 90.1). No margin separates them: on the sym roof the lean cosine is
+  `3 cos th / sqrt(25 + 9 cos^2 th)`, 0.46 at seam 30 and 0.29 at 60, both undecided at r0.5, and 20176's leans
+  lie between. The undecided pair is the unrolled route's own gap, PF2838 (main gives the same undecided body on
+  a slanted-top cylinder through its other unroll route), and deciding the pair inside the op would be a
+  self-check (12-08). Ruling (A): land 1 and 2 only; the seam part comes back once PF2838 makes unrolled bodies
+  decide.
+- **Results.**
+  - 20176 r1.9#8: unchanged, `failed blend_trim`.
+  - pt-6eb3790b567a81c0, pt-8f33d61fc1440651, pt-c279d2446506f02f: `built sampled owed=RailMeetings` ->
+    `built sampled owed=RailBand`. The second read finds a long rail's end lying on a finely sampled rail
+    (distance 9e-15), which the neighbours missed. The meeting no longer rests on samples, so the least proof owed
+    is now the band's. The bodies are judged against the pin's mass as before.
+  - btg-review-2's 113 probes and btg-review-3's 500 (plus its periodic-chamfer set): no case refused on main
+    builds, and every body main builds has the same volume and Full result. Three roof rounds main already builds
+    with Full undecided differ only in where the undecided pair is reported, or in the truth gap's last digits.
+- **Tests.** `touch::tests::a_short_rail_crossing_between_the_samples_of_a_long_one_is_found`: a 0.02 rail crossing
+  a 10 mm one between its samples, near its own far end, judged in both orders. It fails without the second read.
+  `insert::tests::a_rail_tail_past_its_crossing_is_put_back_beside_its_loop_predecessor`: `loop_order` on a loop
+  with a tail (put back after its predecessor; the rest closes; left in place, the loop is open only beside it),
+  on one with none (one closed walk) and on one that cannot close (refused). No tests removed.
+- **Found, not this row.** A slanted-top cylinder (top z = 8 + 0.3 y, NURBS side, seam at (5, 0, 8), top split on
+  y = 0), rim round 1 or 0.5: Ok with Full undecided (`SsiRefused` `Unresolved` between the side and the round, at
+  the cut), on main. Row PF2838.
+- sampled: none new. No new Owed kind.
+- retries: none. The second read in `refine` is a wider search, not a fallback route: it runs only where the
+  first finds no meeting, and either finds one within the reach or none.
+- slow-downs: not measured (no changed case builds differently except the three pin_tests bodies, left to the
+  gate batch's case-cost). Work added: `touch::refine`'s second read scans each rail's samples within half the
+  other's step, only where the first read finds no meeting and the rails are sampled unlike.
+- solidcore bugs: none.
+- pin-shape: none.
+
 ## bool-pin-tests-8-r slice 1 as built (12-06, area-bool-pin-tests-8-1): PF2240 rest, a heal restates a kept edge from its curve's gap
 
 **Case.** `a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool` (pt-2eec13b2,
