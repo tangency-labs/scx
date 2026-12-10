@@ -726,6 +726,7 @@ fn point_image(made: &FaceOffset, uv: Point2) -> Point3 {
 /// | revolution | circle in a plane through the axis (a meridian) | scaled about its own centre |
 /// | plane | any other curve | translated ([`similar_image`]) |
 /// | sphere | any other curve | scaled about the centre ([`similar_image`]) |
+/// | cylinder | any other curve | scaled square to the axis, about it ([`similar_image`]) |
 ///
 /// Every other pair is [`EdgeImage::Off`] (a torus's Villarceau circle, a circle on a
 /// cylinder or cone that is not about the axis, a line on a sphere or torus): its image is
@@ -772,14 +773,17 @@ pub(crate) fn certified_image(
     Ok((image, interval))
 }
 
-/// The image of a curve that is not a line or circle on a plane or sphere, whose offset is a
-/// similarity of space: a plane's moves every point by `start' - start`, a sphere's scales
-/// every point about the centre by `|start' - c| / |start - c|` (the normal at `x` is
-/// `(x - c) / R`, so `x + d n(x) = c + (x - c)(R + d) / R`). The curve mapped by it is the
-/// exact image at the same parameter (row `PF1466`): a NURBS curve's control points are
-/// mapped, its knots and weights kept ([`Curve::transformed`]). Every other surface is
-/// [`EdgeImage::Kind`]: its offset bends the curve, so the image is fitted elsewhere or
-/// refused.
+/// The image of a curve that is not a line or circle on a plane, sphere or cylinder, whose
+/// offset is an affine map of space on the surface: a plane's moves every point by
+/// `start' - start`, a sphere's scales every point about the centre by
+/// `|start' - c| / |start - c|` (the normal at `x` is `(x - c) / R`, so
+/// `x + d n(x) = c + (x - c)(R + d) / R`), and a cylinder's scales every point's part square
+/// to the axis by `|start' - a| / |start - a|`, `a` its foot on the axis (the normal at `x` is
+/// `(x - a) / R`, so `x + d n(x) = a + (x - a)(R + d) / R`, the axial part kept; row
+/// `PF2760`, the weld sheets on a tube). The curve mapped by it is the exact image at the same
+/// parameter (row `PF1466`): a NURBS curve's control points are mapped, its knots and weights
+/// kept ([`Curve::transformed`]). Every other surface is [`EdgeImage::Kind`]: its offset bends
+/// the curve, so the image is fitted elsewhere or refused.
 fn similar_image(
     surface: &Surface,
     curve: &Curve,
@@ -808,6 +812,28 @@ fn similar_image(
                 });
             }
             Affine::uniform_scaling(c, factor).map_err(|_| refuse())?
+        }
+        Surface::Cylinder(k) => {
+            let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
+            let square = |p: Point3| {
+                let v = p - o;
+                v - z * v.dot(z)
+            };
+            let (a, b) = (square(start), square(moved));
+            let factor = b.length() / a.length();
+            let same_way = a.dot(b) > 0.0 && a.cross(b).length() <= IMAGE * a.length() * b.length();
+            let level = (moved - start).dot(z).abs() <= IMAGE * (moved - start).length();
+            if !(same_way && level && factor.is_finite() && factor > 0.0) {
+                return Err(EdgeImage::Off {
+                    surface: "cylinder",
+                    curve: kind,
+                });
+            }
+            // `A = factor I + (1 - factor) z zT` about the axis's point `o`.
+            let col = |e: Vec3| e * factor + z * ((1.0 - factor) * z.dot(e));
+            let (x, y, w) = (col(Vec3::X), col(Vec3::Y), col(Vec3::Z));
+            let shift = o.to_vec() - (x * o.x + y * o.y + w * o.z);
+            Affine::from_axes(x, y, w, shift.to_point())
         }
         _ => return Err(refuse()),
     };
@@ -1016,10 +1042,11 @@ mod tests {
     }
 
     /// Row PF1466: a spline rim on a sphere goes to its scaling about the centre and on a
-    /// plane to its translation, each point to its own image at the same parameter; on a
-    /// cylinder (whose offset bends it) it stays refused by kind.
+    /// plane to its translation, each point to its own image at the same parameter; row
+    /// PF2760: on a cylinder to its scaling square to the axis. On a torus (whose offset bends
+    /// it) it stays refused by kind.
     #[test]
-    fn a_spline_on_a_sphere_or_plane_moves_by_the_similarity() {
+    fn a_spline_on_a_sphere_plane_or_cylinder_moves_by_the_affine_map() {
         use scx_nurbs::{KnotVector, NurbsCurve};
         use scx_surface::{Cylinder, Plane};
         use std::sync::Arc;
@@ -1054,9 +1081,31 @@ mod tests {
             assert!((img.point(t) - (spline.point(t) + shift)).length() < 1e-12);
         }
 
+        // Row PF2760: on a cylinder about Z, every point's part square to the axis scaled by
+        // the start's; a start moved along the axis is no offset of it.
         let cyl = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(rad), Sense::Forward).unwrap());
+        let square = |p: Point3| Vec3::new(p.x, p.y, 0.0);
+        let k = (square(start).length() + d) / square(start).length();
+        let moved = start + square(start) * (k - 1.0);
+        let (img, iv) = certified_image(&cyl, &spline, span, moved).unwrap();
+        assert_eq!(iv, span);
+        for i in 0..=8 {
+            let t = f64::from(i) * 0.25;
+            let p = spline.point(t);
+            let want = Point3::new(p.x * k, p.y * k, p.z);
+            assert!((img.point(t) - want).length() < 1e-12);
+        }
         assert_eq!(
             certified_image(&cyl, &spline, span, start + shift).unwrap_err(),
+            EdgeImage::Off {
+                surface: "cylinder",
+                curve: "nurbs curve"
+            }
+        );
+        let torus =
+            Surface::Torus(Torus::new(Frame::WORLD, mm(rad), mm(5.0), Sense::Forward).unwrap());
+        assert_eq!(
+            certified_image(&torus, &spline, span, start + shift).unwrap_err(),
             EdgeImage::Kind {
                 kind: "nurbs curve"
             }
