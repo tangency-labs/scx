@@ -76012,6 +76012,37 @@ the grid is fine only near the edge's ends.
   over its own interval and no shorter than `step`, and they ask for under an eighth of the
   segments. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+
+
+## cone-wall-chain-2 slice 4 as built (12-06, area-cone-wall-chain-2-4): PF2662, faces held at a section end are proved past it
+
+**Before** (slices 2 and 3). At a section end, every face at the vertex was held out of the walls, because the sheet
+only touches those faces at the section (the pin's dropped Touching section). A sheet that really crossed such a
+face away from the vertex would not have been cut by it, so a crossing could be missed: a wrong answer, not a
+refusal.
+
+**Now.** A face at the vertex that already holds a rail stays held for that reason. Any other face is held only
+when `past_section` proves up front that it lies past the section. The face's box, shrunk by what
+`Face::bounding_box` grew it by (`room::shrunk_span`, now shared with room's `apart`), must reach no further onto
+the kept side of the plane than the face's coincidence (`coincident` of the body's resolution and the face's
+accuracy). The kept pieces lie on that side, so the face meets them only on the plane, at the sheet's section
+there, which bounds the sheet. Otherwise the sheet is refused (`None`, as the module's other refusals; the
+caller's typed refusal stands). No constant, no fallback. On `arc_wedge` the one such face is the upright's
+cylinder, whose box starts on the section plane (y = the torus top), so it is proved, and the 2-link results are
+unchanged.
+
+**Tests.** `crease_sheet::tests::a_face_at_a_section_end_is_held_only_where_its_box_lies_past_the_section`
+uses a cube's corner. Every face is past a plane facing away from the cube. Against a kept side along -x, the face
+in the plane is proved past it, and the two faces reaching back over it are not. The PF2558 cone_wall test still
+builds the 2-link sizes at the pin's volumes. None removed. room's `apart` is the same arithmetic, moved into
+`shrunk_span`.
+
+**Cost (instructions:u, op alone, release, best of 3, one host and core).** One box per face at a section-end
+vertex that holds no rail (one on arc_wedge 2-link). 2-link 1.45 / 1.5 / 1.55, main then branch: 9,062.47M /
+9,630.65M / 12,122.12M, then 9,062.54M / 9,630.10M / 12,121.47M. The differences (+0.07M, -0.55M, -0.65M) are
+noise, under 0.01%.
+
+sampled: none. retries: none. slow-downs: none (within 0.01%). solidcore bugs: none. pin-shape: none.
 ## sweep-fit-cost-4 slice 1 as built (12-06): SD25, a path sweep's deep jets taken at once
 
 SD25 (an upright `Direction` law sweep of a square round a quarter bend of radius 30) spends its op in the walls'
@@ -76266,3 +76297,25 @@ scx-only cost work. No pin function is ported, and no ledger rows move.
   The scx-surface `procedural::` tests and the scx-taper tests pass.
 - sampled: none. retries: none. slow-downs: none (work removed). solidcore bugs: none.
   pin-shape: none.
+## offset-fit-cert-6 slice 1 as built (12-06, area-offset-fit-cert-6-1): the deep enclosures take one reciprocal root (PF2467)
+No pin function ported: a cost slice in scx's own certificate (the pin's offset fit is sampled). Profiled first
+(g1414, the random 14/14 loft shell, which now builds, 31 faces): `approximate` over offset sources is 73% of the
+op, its boxes' source enclosures most of it (`partials_over` 28%, `partials_over_deep` 26%, `partials_at` 6%), and
+inside each the products of `BoxJet` jets, the cross product `B_u x B_v` first, then `|m~|`'s root and reciprocal.
+- `Def::jet` at the deep order (`V = 5`) reads `1 / |m~|` by `BoxJet::recip_sqrt` (SFC2-1's series), one
+  composition where the root and then its reciprocal took two, and no wider than their quotient.
+- The cheaper enclosures (`V = 3, 4`) keep the quotient. Their bits give the first boxes' bounds, so the ranks and
+  the knots. Tried there too: g1414 -7.9%, notch -4.8%, but r16806 +1.8%, and the biquadratic of
+  `halving_follows_the_error_where_the_enclosures_are_loose` took 22 by 22 spans against 18 by 18 (test bar 400):
+  tighter first bounds moved the knots both ways. Not taken.
+- Cost (op alone, `cpu_core/instructions/u`, one pinned P-core, dev profile, main 7786e62f4d -> branch; g1414 and
+  r16806 best of 3, notch one run): g1414 99.23G -> 96.98G (-2.3%); r16806 96.54G -> 95.55G (-1.0%); notch
+  462.98G -> 458.02G (-1.1%). Faces, volumes (bit for bit on g1414 and r16806) and check verdicts unchanged: the
+  knots do not move.
+- Tests: `procedural::offset::tests::a_nets_offset_normal_takes_one_reciprocal_root` (a net's offset over a box
+  the fit reads: every deep partial no wider than the quotient's, and holding the closed form's at points). None
+  removed.
+- retries: none. slow-downs: none (every measured case cheaper). sampled: none. solidcore bugs: none.
+  pin-shape: none.
+- Left of PF2467: the cross product `B_u x B_v` is now the largest single part of every offset enclosure; the
+  cheaper enclosures are computed for every box, also for the boxes that then take the deep ones.
