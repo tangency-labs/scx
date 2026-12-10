@@ -75434,3 +75434,33 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
+
+## hell-chamfer slice 1 as built (12-06, area-hell-chamfer-1-1): PF2646, PF2647 (SolidCraft hell_with_a_chamfer)
+
+SolidCraft's `hell_with_a_chamfer` reduced to two scx bodies (`scx-blend/tests/hell_chamfer.rs`),
+each checked against the pin running the same features (SolidCraft's design with the other
+features suppressed). No pin function maps; no ledger row moves.
+- **PF2646 (one chamfer face across the wall's seam).** Pin parity, no code change. The pin
+  splits its fillet geometry where a rail crosses an edge of its support (`split_fillet_geom` by
+  the classification intervals), a seam edge too, so it also builds three faces on the hole's
+  `-y` rim, two of them meeting at the wall's seam (its edge names `#[F2:side:c1]#1` and `#2`).
+  scx keeps the pin's split (`geom/groups.rs` `on_a_seam`, row PF2489). One face across the seam
+  would go beyond the pin: a post-parity choice, not built.
+- **PF2647 (the chain's end against a narrower corner chamfer).** The pin's end rule there is
+  SMLib's Nx1 end on the extended end face: the chamfer is cut by its end face carried on
+  (the corner chamfer's plane), and where the chamfer is wider than that face the cap on its
+  plane runs on into the boss (to `x = -67.83` on the bottom in the design). The pin builds the
+  same notch, its cap an exact plane. scx builds it by the crease trim (`B \ W`), same geometry
+  and volume (closed form in the test). SolidCraft's `exact: false` is its naming, not the
+  geometry: the cap came out of `crease::own` with no origin (`Free`), so SolidCraft named it by
+  geometry. `crease::own` now gives every face of region `i` that the result keeps the origin
+  `Edge(e_i)` (the pin's face log names the cap a face of the edge's fillet), and returns the
+  round's pieces apart, which the crease trim, `crease_trim`, `rollover`, `cone_wall` and
+  `on_edge` read their made faces from (a cap is no `MadeFace`).
+- **Tests.** Added: `a_chamfer_round_a_rim_split_at_the_walls_seam_makes_a_face_per_edge_as_the_pin`
+  (pin volumes), `a_chamfer_wider_than_its_end_face_is_cut_by_it_carried_on_into_the_boss`
+  (closed-form volume, the cap's vertex at `x = -68`, every made face's origin an asked edge).
+  Removed: none.
+- **Cost.** One more pass over the created faces in `crease::own` (a set of the round's pieces);
+  no geometry added.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
