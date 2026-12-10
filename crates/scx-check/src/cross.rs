@@ -282,7 +282,9 @@
 //! the allowance, whose pairs asked so were left at the allowance, `Why::AtAllowance`, for
 //! more work than the refusal). Where the two nets' pads alone leave a shared edge no band,
 //! the bands read each face's definition instead, whose points are the face's (`band`
-//! module doc, "Procedural definitions", row `PF2461`).
+//! module doc, "Procedural definitions", row `PF2461`); a face so read whose own accuracy is
+//! under the allowance is not refused for its net's (`band` module doc, "Framed sweeps", row
+//! `PF2580`), and its pair is refused as before only where a shared edge is left unbanded.
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -918,13 +920,46 @@ fn pair(
         let narrow = pads.map(|pad| net_room(allowed * RIM, pad) / 3.0);
         let on_net = [(accs[0], pad_a), (accs[1], pad_b)]
             .map(|(acc, pad)| net_accuracy(acc.length().mm(), pad));
+        // Where the nets' pads alone leave a shared edge no band (`band` module doc,
+        // "Procedural definitions"), the bands read each fitted procedural face's definition
+        // that encloses its partials over the face's box: its points are the face's, so its
+        // bands carry no pad. Elsewhere they read the nets, a pad off (a drafted wall fitted
+        // within 1e-6, whose definition's enclosures are wider than its net's). Decided from
+        // the pads and the surfaces before anything is asked.
+        // perf: one definition `axis_speeds` per such face (kept for its other pairs), and
+        // the band proof's enclosures on the definition's formula in place of the net's, only
+        // on pairs whose bands the nets could not prove (row PF2461).
+        let by_definition = !shared.is_empty() && band::pads_leave_no_band(pads, allowed);
+        let own_speeds = [(a, ea, pad_a), (b, eb, pad_b)].map(|(f, bx, pad)| {
+            if by_definition && pad > 0.0 {
+                *speeds
+                    .entry((f.id(), true))
+                    .or_insert_with(|| band::axis_speeds(f.surface(), bx))
+            } else {
+                None
+            }
+        });
         // A face whose accuracy on its net reaches the allowance leaves no room under it:
         // no strip, band or claim read on the net can settle anything, so the pair is refused
         // as its surface would be, decided from the bounds before anything is asked (a draft
         // wall's fit at half the allowance: module doc, "Procedural faces as their nets").
-        if let Some(operand) = [(pad_a, on_net[0]), (pad_b, on_net[1])]
+        // Not where the face is read by its definition at the pair's shared edges and its own
+        // accuracy is under the allowance (row PF2580, `band` module doc, "Procedural
+        // definitions"): there the bands are proved on the definition, the strips read on
+        // the net have no width, and the pair is refused as before unless every shared edge
+        // is banded (below).
+        let [(held_a, lifted_a), (held_b, lifted_b)] = [
+            (pads[0], on_net[0], own_speeds[0], accs[0]),
+            (pads[1], on_net[1], own_speeds[1], accs[1]),
+        ]
+        .map(|(pad, on_net, own, acc)| {
+            let held = pad > 0.0 && on_net >= allowed;
+            (held, held && own.is_some() && acc.length().mm() < allowed)
+        });
+        let lifted = [lifted_a, lifted_b];
+        if let Some(operand) = [held_a && !lifted_a, held_b && !lifted_b]
             .iter()
-            .position(|&(pad, acc)| pad > 0.0 && acc >= allowed)
+            .position(|&r| r)
         {
             out.undecided.push(Undecided::SsiRefused {
                 a: ia,
@@ -1006,32 +1041,15 @@ fn pair(
         } = if general::in_closed_form(a.surface(), b.surface(), res, within) {
             band::Banded::default()
         } else {
-            // Where the nets' pads alone leave no band (`band` module doc, "Procedural
-            // definitions"), the bands read each fitted procedural face's definition that
-            // encloses its partials over the face's box: its points are the face's, so its
-            // bands carry no pad. Elsewhere they read the nets, a pad off (a drafted wall
-            // fitted within 1e-6, whose definition's enclosures are wider than its net's).
-            // Decided from the pads and the surfaces before anything is asked.
-            // perf: one definition `axis_speeds` per such face (kept for its other pairs),
-            // and the band proof's enclosures on the definition's formula in place of the
-            // net's, only on pairs whose bands the nets could not prove (row PF2461).
-            let by_definition = band::pads_leave_no_band(pads, allowed);
+            // Each face as its bands read it (`by_definition` above): its definition, no
+            // pad, or its net.
             let read = [
-                (a, &nets[0], ea, pad_a, face_speeds[0]),
-                (b, &nets[1], eb, pad_b, face_speeds[1]),
+                (a, &nets[0], pad_a, face_speeds[0], own_speeds[0]),
+                (b, &nets[1], pad_b, face_speeds[1], own_speeds[1]),
             ]
-            .map(|(f, net, bx, pad, net_speeds)| {
-                let own = if by_definition && pad > 0.0 {
-                    *speeds
-                        .entry((f.id(), true))
-                        .or_insert_with(|| band::axis_speeds(f.surface(), bx))
-                } else {
-                    None
-                };
-                match own {
-                    Some(sp) => (f.surface(), 0.0, Some(sp)),
-                    None => (&**net, pad, net_speeds),
-                }
+            .map(|(f, net, pad, net_speeds, own)| match own {
+                Some(sp) => (f.surface(), 0.0, Some(sp)),
+                None => (&**net, pad, net_speeds),
             });
             band::banded(
                 body,
@@ -1043,11 +1061,30 @@ fn pair(
                 &shared,
                 read.map(|r| r.2),
                 read.map(|r| r.1),
+                own_speeds.iter().any(Option::is_some),
                 allowed,
                 refused.then_some(ia_box),
                 budget,
             )
         };
+        // A face read on its definition past its net's room (`lifted`, above) leaves the pair
+        // to its bands: where a shared edge is not banded the pair is refused as before,
+        // decided from the bands before anything is asked (row PF2580).
+        // perf: SD297 (row PF2580): such a pair's bands are proved where it was refused at
+        // once: the framed quarter-turn sheets' whole Full check goes 0.72e9 -> 5.81e9
+        // instructions (twist), 0.64e9 -> 5.13e9 (end scale) and 0.94e9 -> 9.22e9 (upright,
+        // proved at 128 pieces; test profile), the images enclosed apart on the definitions
+        // (`band::images_apart`); a cancellation through the frame law is the lever.
+        if let Some(operand) = lifted.iter().position(|&l| l)
+            && shared.iter().any(|e| !bands.iter().any(|(b, _)| b == e))
+        {
+            out.undecided.push(Undecided::SsiRefused {
+                a: ia,
+                b: ib,
+                cause: SsiError::Procedural { operand },
+            });
+            return Ok(());
+        }
         let rest = bands.iter().fold(vec![ia_box], |boxes, (_, [band_a, _])| {
             boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
         });

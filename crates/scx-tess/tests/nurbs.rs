@@ -575,3 +575,56 @@ fn a_sampled_display_mesh_of_a_nurbs_top_is_closed_and_near_its_surface() {
     }
     assert_eq!(make(0.005), make(0.005));
 }
+
+/// The seed-0 `kind` body of one wall face (a cylinder's or a sphere's, which crosses its
+/// seam: its loop runs along the seam twice) with every curved face its exact NURBS form in
+/// the same `uv`.
+fn nurbs_one_wall(kind: Kind) -> Brep {
+    let doc = Document::default();
+    let found = generate(kind, 0, 1).unwrap().draft;
+    let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let mut d = generate(kind, 0, 1).unwrap().draft;
+    for f in found.faces() {
+        let uv = f.uv_box().unwrap();
+        let rec = d.face_mut(f.id()).unwrap();
+        if matches!(rec.surface, Surface::Plane(_)) {
+            continue;
+        }
+        rec.surface = Surface::Nurbs(Arc::new(rec.surface.to_nurbs(&uv).unwrap()));
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The pin's sampled refinement splits the chart sides that would weld onto an inner side
+/// across the seam (`mesher::sag::overlapping_seam_edges`), which its seam copies otherwise
+/// make an edge of three triangles. The scx mesher keeps a seam's two copies one point each
+/// ([`scx_tess`]'s loop weld), so no side is laid twice: a sampled display mesh of a NURBS
+/// face that crosses its seam, a cylinder's and a sphere's with its poles, is closed and
+/// manifold as the oracle checks, at chords from coarse to fine, its stated sags within each.
+#[test]
+fn a_sampled_display_mesh_across_a_nurbs_seam_is_closed() {
+    use scx_tess::display_mesh;
+    for kind in [Kind::Cylinder, Kind::Sphere] {
+        let body = nurbs_one_wall(kind);
+        let size = scx_tess::extent(&body);
+        for share in [1e-2, 1e-3] {
+            let chord = share * size;
+            let (mesh, stats) =
+                display_mesh(&body, &spec(chord), &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert!(stats.unmeshed.is_empty(), "{kind:?} {share}: {stats:?}");
+            assert!(stats.lenient.is_empty(), "{kind:?} {share}: {stats:?}");
+            let m = oracle::Mesh {
+                vertices: mesh.positions().iter().map(|q| [q.x, q.y, q.z]).collect(),
+                triangles: mesh.triangles().to_vec(),
+            };
+            let v = oracle::violations(&m, oracle::Limits::default());
+            assert!(v.is_empty(), "{kind:?} {share}: {v:?}");
+            for (f, s) in mesh.sag() {
+                assert!(
+                    s.mm() <= chord * (1.0 + 1e-9),
+                    "{kind:?} {share}: {f:?} {s:?}"
+                );
+            }
+        }
+    }
+}

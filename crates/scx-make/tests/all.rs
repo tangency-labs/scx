@@ -129,6 +129,7 @@ mod sweep_corner_near_tangent;
 mod sweep_envelope;
 mod sweep_general;
 mod sweep_horn;
+mod sweep_joined;
 mod sweep_laws;
 mod sweep_meeting;
 mod sweep_on_its_edge;

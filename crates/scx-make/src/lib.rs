@@ -84,7 +84,7 @@ pub use cavity::{CavityFaces, CavityFault, block_with_cavity};
 pub use cone::{ConeFaces, cone};
 pub use cylinder::{CylinderFaces, cylinder};
 pub use editable::{Editable, EditableError, EditableUnsupported, editable_sheet};
-pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
+pub use error::{Defect, Dimension, JoinedRoute, MakeError, Refusal, Unsupported};
 pub use extrude::{
     DrawnFaces, ExtrudeFaces, SheetWalls, Span, extrude, extrude_drawn, extrude_joined,
     extrude_sheet, extrude_sheet_joined, ruled_net,
@@ -142,8 +142,8 @@ pub use sweep::{
     CornerFaces, LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame,
     Placement, Rail, RailFault, RailFit, RailGuide, Rails, RailsAt, Shape, SweepFaces, carry_back,
     chain_reach, fractions, has_region_walls, has_walls, placement_at, placement_at_corner,
-    placements, profile_reach, re_origin, re_origin_chain, sweep, sweep_open, sweep_path,
-    sweep_path_reaching,
+    placements, profile_reach, re_origin, re_origin_chain, sweep, sweep_joined, sweep_open,
+    sweep_open_joined, sweep_path, sweep_path_reaching,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};

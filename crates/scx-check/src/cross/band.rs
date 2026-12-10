@@ -235,6 +235,25 @@
 //! enclosures prove more (a drafted wall's net within 1e-6 proves its smooth joints' bands,
 //! its definition's wider partials none, which left the pairs refused). Decided from the
 //! pads and the surfaces before anything is asked (`cross`, `pair`).
+//!
+//! **Framed sweeps** (row `PF2580`). A chain swept by a twist, an end scale or an upright
+//! direction (`scx-make` `sweep_open`, the bent chain round the quarter turn) has walls
+//! fitted within about 5e-6 of their definitions and edges recorded at the same bound: each
+//! face's accuracy on its net, its own and twice the pad, is past the allowance, and the
+//! pair was refused before anything was asked (`cross` module doc, "Procedural faces as
+//! their nets"). Read on the definitions, each side's accuracy is its own, under the
+//! allowance, so the pair is kept for its bands, the strips on the nets having no width; a
+//! pair any of whose shared edges is not banded is refused as before. The walls are the one
+//! motion of the profile, `S(u, v) = M(u, g(v))` for every frame law (`PathMotion`: the
+//! frame's turn, the twist and the scale act on the profile point alike), so the images of
+//! the two walls' pcurves along the edge they share are both `M(u, g)` at the chain's corner
+//! `g`, within rounding of each other, while each lies its own fit from the edge. The link
+//! through the images ("Images measured against each other") is then taken wherever its
+//! certified gap is under the two accuracies together, as at floored tubes: an upright
+//! sweep's walls, each image 3.3e-6 off the edge, leave the least bound through the edge at
+//! 9.997e-6 against an allowance of 1e-5, which no count proves; through the images they
+//! prove. Only for side bands: tubes are linked so only where floored, as before. Decided
+//! from the reading before any piece is cut.
 
 use core::cell::OnceCell;
 
@@ -706,6 +725,7 @@ pub(super) fn banded(
     shared: &[EdgeId],
     speeds: [Option<AxisSpeeds>; 2],
     pads: [f64; 2],
+    defined: bool,
     allowed: f64,
     refused: Option<Extent2d>,
     budget: &mut Budget,
@@ -716,7 +736,7 @@ pub(super) fn banded(
             laid_along(
                 body, faces, surfaces, boxes, ends, e, speeds, pads, allowed, budget,
             )
-            .map(|l| (e, l))
+            .map(|l| (e, Laid { defined, ..l }))
         })
         .collect();
     if let Some(asked) = refused {
@@ -772,6 +792,10 @@ struct Laid<'a> {
     /// Both sides were floored side bands, tubed instead (row `PF1541`, module doc,
     /// "Floored sides").
     floored: bool,
+    /// A side is read on its procedural face's definition (module doc, "Procedural
+    /// definitions"): its image is linked to the other's directly where that is closer
+    /// (row `PF2580`, `band_of`).
+    defined: bool,
     sides: [Side<'a>; 2],
 }
 
@@ -1057,6 +1081,7 @@ fn laid_along<'a>(
         theta,
         refused_unbanded,
         floored,
+        defined: false,
         sides: [a, b],
     })
 }
@@ -1079,6 +1104,7 @@ fn band_of(
         theta,
         refused_unbanded,
         floored,
+        defined,
         sides: [a, b],
     } = laid;
     let closed = edge.ends()[0] == edge.ends()[1];
@@ -1095,12 +1121,17 @@ fn band_of(
             return None;
         }
         Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
-    } else if floored {
+    } else if floored || (defined && !tubed) {
         // Floored tubes are linked through the images wherever that is the closer link, also
         // where the refit accuracies ("Measured edges") leave the least bound just under the
         // allowance: a tube's bound holds the link and its own accuracy, which the refit
         // alone can leave past the allowance (15513's middle crease: 3.3e-6 and 3.4e-6
-        // against images 3.3e-6 apart).
+        // against images 3.3e-6 apart). So too side bands read on a definition (module doc,
+        // "Procedural definitions"; row PF2580): two walls of one sweep are the one motion of
+        // the profile, so their images along the edge they share are both the motion of the
+        // profile's vertex there and lie within rounding of each other, while each lies its
+        // net's fit from the edge (an upright sweep's walls: 3.3e-6 each, the least bound
+        // 9.997e-6 at an allowance of 1e-5).
         Images::of(&a, &b, (t0, t1), closed, allowed, budget)
             .filter(|v| v.gap < (Ivl::from(a.acc) + Ivl::from(b.acc)).lo)
     } else {
@@ -2680,6 +2711,7 @@ mod tests {
             &[e],
             [0, 1].map(|k| axis_speeds(surfaces[k], boxes[k])),
             [0.0, 0.0],
+            false,
             1e-5,
             None,
             &mut budget,
@@ -2741,6 +2773,7 @@ mod tests {
                 &shared,
                 [0, 1].map(|k| axis_speeds(surfaces[k], boxes[k])),
                 [0.0, 0.0],
+                false,
                 1e-5,
                 refused,
                 &mut budget,
