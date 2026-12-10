@@ -407,9 +407,13 @@ impl<const D: usize> NurbsSurface<D> {
         let period = self
             .period(axis)
             .filter(|p| *p > 0.0 && lo.is_finite() && hi.is_finite());
-        let (first, last) = period.map_or((0.0, 0.0), |p| {
-            (((lo - a) / p).floor(), ((hi - a) / p).floor())
-        });
+        // Each end's copy as `ParamDomain::turns` finds it: the quotient's own floor is a copy
+        // off where it rounds across a whole number, and the cut just above `lo` was missed.
+        let domain = self.param_domain(axis);
+        let (first, last) = match (period, domain.turns(lo), domain.turns(hi)) {
+            (Some(_), Some(first), Some(last)) => (first, last),
+            _ => (0.0, 0.0),
+        };
         let copies = core::iter::successors(Some(first), move |&m| (m < last).then_some(m + 1.0));
         copies.flat_map(move |m| {
             kv.breakpoints().filter_map(move |(own, times)| {

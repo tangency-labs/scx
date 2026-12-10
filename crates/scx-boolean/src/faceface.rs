@@ -3680,7 +3680,7 @@ fn pairs(
                 crate::tangent_along::Tangent::Not => {
                     return Err(crate::given::false_fact(fact));
                 }
-                crate::tangent_along::Tangent::NoProof => {
+                crate::tangent_along::Tangent::NoProof | crate::tangent_along::Tangent::Unread => {
                     return Err(BooleanError::Unsupported(BooleanUnsupported::TangentFact {
                         fact,
                     }));

@@ -77707,6 +77707,74 @@ every triangle corner's jet).
 - sampled: none. retries: none. slow-downs: none (memo 40 bytes a point per face run).
   solidcore bugs: none. pin-shape: none.
 
+## own-copy-1 slice 1 as built (12-06, PF2736): a face box across a periodic net's cut, or a period wide, is read copy for copy
+
+- Found by sa-review-2 on the PF2714/PF2733 fix. `tangent_along::side` encloses `max|S_across|` over the strip by
+  the face's box along the rim, and since PF2733 a periodic direction passes that box unclamped. `partials_over`'s
+  `on_own_copy` moved a box on one other copy onto the domain, but kept a box across the cut, or a period or more wide,
+  as it was, which `cuts` then refused (`BoxOutside`). `side` read that as no proof; but `meets_along` let any other
+  rim's refutation outrank it, so on main the stated fact (AR-24 `TangentAlong`, SD7 `CrossesAlong`) came back
+  `Tangent::Not` and was reported as `false_fact` where it was only unread.
+- Fix 1 (the label): `side` returns the new `Tangent::Unread` where the rim stands as the contact but its partial
+  across is not enclosed over the strip (the enclosure refused, or not finite); `meets_along` reports any unread rim as
+  `NoProof` (`Unsupported(TangentFact)`), never `Not`. A strip past the bar stays `Not`, as before: the plane is then
+  off the rim rows by more than the reach allows.
+- Fix 2 (the reading): `NurbsSurface::partials_over_copies` (scx-nurbs-surface enclose.rs) reads a box along a
+  periodic direction copy for copy through `ParamDomain::wrapped`: across the cut as the hull of its two parts (the
+  domain's end and its start), a period or more wide as the whole domain, each part cut at its knot lines as
+  `partials_over` cuts it. It holds values only: a periodic net closes across its cut to its closure scale, not
+  exactly, so a mean-value form over a box crossing the cut must not use it. That is why `partials_over` itself (about
+  40 callers with continuity 0, some of them mean-value forms) is unchanged and still refuses such a box. `side` reads
+  `S_across` at points only (its mean-value step is across, inside the domain), so it uses the new form. `partials_over` and its
+  `on_own_copy` are byte for byte as on main.
+- Tests: `scx-nurbs-surface enclose::tests::a_box_across_the_cut_is_read_copy_for_copy` (across the cut on three
+  copies equals the hull of the two parts; a period or more wide equals the whole domain; on the domain and on the next
+  copy equal `partials_over`; no period still refuses `BoxOutside`). `scx-boolean tangent_along::tests::
+  a_face_box_across_a_periodic_nets_cut_or_a_period_wide_is_decided` (sa-review-1's ring: a straddling box, a box 1.1
+  periods wide and one 3 periods wide are proved without a lean, through `meets_along` and `stands_clear`; a lean in
+  the wrapped part, and every lean in the wide boxes, is `Not`; sa-review-1's box past the cut is now `Not`, not
+  unread). `...::a_rim_whose_partial_is_not_enclosed_is_no_proof_not_a_false_fact` (a degree-9 rational net whose
+  weights the form cannot prove positive over the whole face: `NoProof`, where main said `Not`; a point-wide box
+  along proves). None removed. No pin test: the pin has no `tangent_along` (AR-24 is scx's).
+- Reach: a side-channel count over scx-boolean's tests and scx-make `loft_on_rim` found `side` reading a periodic
+  net only in the unit tests and in `loft_on_rim` (a box on the domain, unchanged); no corpus or integration case
+  reads a box across the cut today, so no result moves.
+- retries: none. slow-downs: see the cost lines in the slice report. sampled: none. solidcore bugs: none.
+  pin-shape: none.
+
+## own-copy-2 slice 1 as built (12-06, PF2736 review fix): a range's copy is found where its floor misrounds
+
+- Found by oc-review-1 on own-copy-1 slice 1 (design sound, one defect). `ParamDomain::wrapped` (scx-num domain.rs)
+  took the copy of `lo` as `floor((lo - base) / P)`. The quotient rounds, so the floor is one copy too high when `lo`
+  lies just below a copy's cut: period 0.7, `lo` = 3.4999999999999996 is 1.8e-16 below 5 * 0.7, yet `lo / 0.7`
+  rounds to 5. `lo - 5P` is then negative, was clamped to `base`, and the end side was dropped:
+  `wrapped(lo, 3.6)` gave `[(0, 0.1000000000000001)]`, while `lo` is read at 0.6999999999999997. Through
+  `partials_over_copies`, over a ring closed only to its stated scale (end column moved 1e-7), 40 sampled order-1
+  partials fell outside the enclosure, and `tangent_along` proved a crossing with a bar the face's own common point
+  at `u = lo` passed by 4.8e-8 of it.
+- Fix: new `ParamDomain::turns(t)`, the copy `t` lies in: the floor, stepped back one where `t` moved by it (rounded
+  down) falls below `base`, on one where it reaches the end (the floor can round low when `t - base` rounds).
+  `wrapped` takes its first part's copy from it. `shift` now adds back the product's error (`k * P = kp + e1`): it
+  only stepped one rounding past it, and `e1` is many roundings of the result when `t` lies copies away (the sweep
+  test found `lo` = -28.00000000000001 shifted 41 periods of 0.7 put 1e-15 above its exact place); the result is
+  stepped out twice. The same floor sat in two more places, both moved to `turns`: `NurbsSurface::parts`
+  (eval_over.rs, which moves the range by its own copy count and zips it with `wrapped`'s parts, so a copy off would
+  have met no part) and `NurbsSurface::knot_lines` (surface.rs, which walked copies from the floor's and missed the
+  cut just above such an `lo`). Only what is accepted narrows: a box now holds the side its start is read on.
+- Tests: scx-num `domain::tests::wrapped_keeps_a_range_start_just_below_a_copys_cut` (the reviewer's case: two
+  parts, the end part holding `lo`), `...::wrapped_holds_both_ends_of_ranges_about_every_cut` (periods 0.7, 0.3 from
+  0.3 and from -0.2, 2 pi; ranges starting or ending within a few roundings of each of 240 cuts, three widths: both
+  ends held to two roundings; fails with either the old floor or the old `shift`). scx-nurbs-surface
+  `enclose::tests::copies_hold_the_partials_of_a_ring_closed_to_its_scale` (the reviewer's enclosure probe: exact,
+  gap 1e-7 and two rational rings, eight boxes; every sampled partial on both sides inside, where the misrounded box
+  missed 40), `...::a_range_just_below_a_copys_cut_lists_the_cut` (`knot_lines`). scx-boolean
+  `tangent_along::tests::a_box_just_below_a_copys_cut_proves_no_strip_its_face_passes` (the reviewer's
+  Proved-past-bar probe: no proof with a bar the face passes at `u = lo`). None removed. The reviewer's false-fact
+  probe (a true tangency read `Not`) is PF2753, a separate row, not taken here.
+- retries: none (the copy is chosen up front from the shifted end, not after a failure). slow-downs: `turns` adds
+  one `shift` (two_prod + two_sum) and two compares per call of `wrapped`, `parts` (periodic range off the domain
+  only) and `knot_lines` (two calls); not measured (a few flops each). sampled: none. solidcore bugs: none (the pin
+  has no `wrapped`). pin-shape: none.
 ## PF2751 as built (12-06, area-pfn-flap-1): a flap the strip test drops is no pinched wall
 
 FZ1-1 (`PF2716`) made `classify::strips` read SolidCraft's fuzz-seed-185 flap (the boss's top and the pin's wall, at most 3.8e-6 apart, under the 1e-5 resolution) as one strip, both pieces `On`, so it goes. PFN1-1 (`PF2740`, `guard::pinched_corner`) then asked the boss's rim, the lying piece bounding that strip inside the pin's wall, as a convex edge standing off a face with a wall between, and refused the cut `ThinnerThanResolution`. Main failed two of the three `pf2716` tests.
