@@ -171,7 +171,7 @@
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#6 built - pin=built -
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#9 setback - pin=refused NotPlanar
 24512-fillet-ear-nose-chain-runs-into-a-ring-rim-past-a-sloped-cone-r2#7 setback - pin=refused NotPlanar
-24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built - pin=built -
+24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built sampled pin=built owed=FoldUnproved
 24642-shell-of-a-stadium-base-with-only-the-rim-round-r2#9 built - pin=built -
 3245-fillet-box-edge-at-eight-body-tolerances-r0-00007999992#3 built truth pin=built -
 3245-fillet-box-edge-at-the-apps-smallest-round-r0-000056569#3 built truth pin=built -
