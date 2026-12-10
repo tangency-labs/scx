@@ -1027,6 +1027,47 @@ fn a_closed_path_closing_on_a_corner_mitres_there() {
     near(volume(&body), 40.0, 1e-6, "square loop");
 }
 
+/// The pin's regression `closed_sweep_torus_cut` (#2005, its `closing_offset`): an 8 mm square
+/// centred on a circle of radius 30, twisted round it by a quarter turn and by a half turn,
+/// lands each side on another and closes. The sections are square to the path with their
+/// centroid on it, so the volume is the area times the path's length, 64 x 60 pi, whatever
+/// the twist (Pappus). A twist that leaves the square on no side of itself (0.3) and a
+/// circle twisted by a quarter turn (its seam off itself) stay refused, as the pin's
+/// `closing_offset` refuses them.
+#[test]
+fn a_twist_that_lands_the_profile_on_itself_shifted_closes() {
+    let round = PointPath {
+        pieces: vec![PathPiece::Segs(vec![PathSeg::Arc {
+            a: p3(30.0, 0.0, 0.0),
+            centre: Point3::ORIGIN,
+            axis: Vec3::Z,
+            angle: 2.0 * PI,
+        }])],
+    };
+    let start = plane(p3(30.0, 0.0, 0.0), Vec3::Y);
+    let sq = Region::new(square(4.0), Vec::new(), doc().resolution()).unwrap();
+    let want = 64.0 * 60.0 * PI;
+    for twist in [PI / 2.0, PI, -PI / 2.0] {
+        let shape = Shape {
+            twist,
+            ..Shape::PLAIN
+        };
+        let (body, basis, _) =
+            sweep(&sq, &start, &round, shape).unwrap_or_else(|e| panic!("twist {twist}: {e:?}"));
+        assert_eq!(basis, SAMPLED);
+        solid(&body);
+        near(volume(&body), want, 1e-6, &format!("twist {twist}"));
+    }
+    for (region, twist) in [(&sq, 0.3), (&circle(4.0), PI / 2.0)] {
+        let shape = Shape {
+            twist,
+            ..Shape::PLAIN
+        };
+        let e = sweep(region, &start, &round, shape).unwrap_err();
+        assert_eq!(e.name(), "closed_turned", "twist {twist}: {e:?}");
+    }
+}
+
 /// The issue's path (#1450): 10 along x, then a quarter circle of radius 10 about
 /// (10, 10, 0) turning to +y, ending at (20, 10, 0); its length is 10 + 5 pi.
 fn line_then_quarter() -> PointPath {

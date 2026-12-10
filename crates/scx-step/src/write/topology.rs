@@ -86,6 +86,9 @@ pub(crate) struct Out {
     pub solids: Vec<u64>,
     /// The `SHELL_BASED_SURFACE_MODEL` of the sheets, if there are any.
     pub sheets: Option<u64>,
+    /// The first id the sheets' entities have, if there are sheets: what is at or past it is
+    /// the surface model's.
+    pub sheets_from: Option<u64>,
     /// Each face written and its `ADVANCED_FACE`, in the order written.
     pub faces: Vec<(FaceId, u64)>,
     /// Each `EDGE_CURVE` written and its recorded accuracy in mm, where it has one.
@@ -197,6 +200,7 @@ pub(crate) fn body(
     }
     let sheet_shells = items.sheets;
     if !sheet_shells.is_empty() {
+        out.sheets_from = Some(w.len() as u64 + 1);
         let mut item = Item::new(w, b, face_name, &mut out);
         let mut ids = Vec::with_capacity(sheet_shells.len());
         for shell in sheet_shells {
