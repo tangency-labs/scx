@@ -15,10 +15,17 @@
 //! A proof handed to another body, or kept past a later edit, costs work and never changes
 //! a verdict.
 //!
+//! **By origin.** An op whose result faces are each a piece of one face it was given (a
+//! Boolean) names its pairs by those faces ([`CrossProof::by_origin`]): two pieces of one
+//! operand's faces, and the pieces of the operand face pairs it met, without listing every
+//! pair of the result.
+//!
 //! **No sampled answers.** An op names a pair only where its answer for that pair is
 //! proved; a pair whose answer rests on a sampled method is left out, to be asked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::changes::Operand;
 
 use crate::brep::Brep;
 use crate::id::FaceId;
@@ -40,7 +47,16 @@ pub enum CrossWhy {
 pub struct CrossProof {
     of: Brep,
     pairs: BTreeMap<(FaceId, FaceId), CrossWhy>,
+    /// The face of an operand each named face is a piece of, on its surface.
+    origins: BTreeMap<FaceId, OperandFace>,
+    /// The pairs of operand faces of different operands met, the lower first.
+    met: BTreeSet<(OperandFace, OperandFace)>,
+    /// The operands whose own pairs hold: bodies the caller's check passed.
+    inherited: BTreeSet<Operand>,
 }
+
+/// An operand's face, as the origin of a result face ([`CrossProof::by_origin`]).
+pub type OperandFace = (Operand, FaceId);
 
 impl CrossProof {
     /// The pairs `pairs` (either order) of `of`, the body as the op returns it. For an op
@@ -53,6 +69,33 @@ impl CrossProof {
                 .into_iter()
                 .filter(|&((a, b), _)| a != b)
                 .map(|((a, b), why)| ((a.min(b), a.max(b)), why))
+                .collect(),
+            origins: BTreeMap::new(),
+            met: BTreeSet::new(),
+            inherited: BTreeSet::new(),
+        }
+    }
+
+    /// The pairs of `of` its faces' origins prove: each face in `origins` is a piece, on the
+    /// same surface, of that operand face. Two pieces of faces of one operand in `inherited`
+    /// are [`CrossWhy::Inherited`]; pieces of faces of two operands are [`CrossWhy::Met`]
+    /// where `met` names the operand faces' pair (either order).
+    #[must_use]
+    pub fn by_origin(
+        of: &Brep,
+        origins: BTreeMap<FaceId, OperandFace>,
+        met: impl IntoIterator<Item = (OperandFace, OperandFace)>,
+        inherited: impl IntoIterator<Item = Operand>,
+    ) -> Self {
+        Self {
+            of: of.clone(),
+            pairs: BTreeMap::new(),
+            inherited: inherited.into_iter().collect(),
+            origins,
+            met: met
+                .into_iter()
+                .filter(|&(p, q)| p.0 != q.0)
+                .map(|(p, q)| (p.min(q), p.max(q)))
                 .collect(),
         }
     }
@@ -67,17 +110,31 @@ impl CrossProof {
     /// for a pair the proof does not name.
     #[must_use]
     pub fn why(&self, a: FaceId, b: FaceId) -> Option<CrossWhy> {
-        self.pairs.get(&(a.min(b), a.max(b))).copied()
+        if a == b {
+            return None;
+        }
+        if let Some(&why) = self.pairs.get(&(a.min(b), a.max(b))) {
+            return Some(why);
+        }
+        let (&p, &q) = (self.origins.get(&a)?, self.origins.get(&b)?);
+        if p.0 == q.0 {
+            self.inherited.contains(&p.0).then_some(CrossWhy::Inherited)
+        } else {
+            self.met
+                .contains(&(p.min(q), p.max(q)))
+                .then_some(CrossWhy::Met)
+        }
     }
 
-    /// The pairs named, the lower id first, in order.
-    pub fn pairs(&self) -> impl ExactSizeIterator<Item = ((FaceId, FaceId), CrossWhy)> + '_ {
-        self.pairs.iter().map(|(&k, &w)| (k, w))
+    /// The operand face `face` is a piece of, where the proof names one.
+    #[must_use]
+    pub fn origin(&self, face: FaceId) -> Option<OperandFace> {
+        self.origins.get(&face).copied()
     }
 
     /// Whether no pair is named.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.pairs.is_empty()
+        self.pairs.is_empty() && self.origins.len() < 2
     }
 }

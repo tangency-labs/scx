@@ -73620,6 +73620,29 @@ start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) t
   now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
   none.
 
+## cross-proof-1 slice 2 as built (12-06, area-cross-proof-1-2): PF2597, the Boolean proves its pairs
+
+Beyond-pin work (research 101); no ledger row moves. `scx_boolean::boolean_proved` and
+`boolean_all_proved` return the result with its `CrossProof`, named by origin
+(`CrossProof::by_origin`): each result face the build kept whole from one operand face, on
+that face's surface; `Met` for pieces of two operands' faces whose pair stage 4 answered with
+no sampled, coincident or owed part (research 101 lists exactly which outcomes count);
+`Inherited` for two pieces of one operand's faces where that operand is one the caller passed
+(`boolean_all_proved`: `first`, and the tools when all are apart; nothing on the balanced fold
+route). `Built` keeps its `kept` map as `origins`, `Meet` keeps stage 3's pairs. `boolean`,
+`boolean_all` and every other caller are unchanged.
+
+Cost on the three Boolean cases of PF2575's 13 (research 101 has the table): check, with the
+proof over Feature, 1107 43.57x -> 1.00x, 3455 1.57x -> 1.02x, 114 1.03x (its coincident pair
+is asked); op +0.001%, +0.07%, +0.06%. Over the 13, median 2.14x, worst 29.13x (a fillet case).
+
+Tests (scx-boolean `cross_proof`): `a_join_s_answered_pairs_are_taken_from_its_proof` (a hub
+and blade, two blocks: Met taken, the census adds up, Feature with and without the proof
+agree, Full finds nothing), `a_proof_kept_past_an_edit_is_not_taken_for_the_faces_it_touched`,
+`a_join_of_blades_apart_is_proved_in_its_one_step` (`boolean_all_proved`). Removed: none.
+
+sampled: none (sampled answers are left out of the proof). retries: none. slow-downs: none.
+solidcore bugs: none. pin-shape: none.
 ## bl16-overflow-1 port slice 1 as built (12-10, PF2602)
 
 The #851 knife-edge plate (the pin's `issue_2403_chain_over_end_curve` part) with its top front edge, the arc's top edge and the upright at the arc rounded together at r. Past r = 21 (sqrt 2 - 1), about 8.70, the arc round's ball at the arc's middle has its top foot past the back edge (y = 0). scx traced each lone edge from its middle only, so it read the round as off the top face all across (`Overflow::Off`), and the crease trim refused the roll at the three-edge ball corner (`RollWhy::Corner`, BL16). The pin traces every edge from its end sections (`c3_trace_start`) and builds every r below the plate's height (r 9, 9.5, 9.9 and 9.999 built, check clean; r 10 code 4; r 12 and up code 3, Fill Corner).

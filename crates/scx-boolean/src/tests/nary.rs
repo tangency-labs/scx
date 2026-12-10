@@ -512,7 +512,9 @@ fn one_group(first: &Brep, rest: &[&Brep], which: BooleanOp, doc: Document) -> D
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    composed(first, &merged, which, settings.budget, &mut cx).unwrap()
+    composed(first, &merged, which, settings.budget, false, &mut cx)
+        .unwrap()
+        .0
 }
 
 #[test]

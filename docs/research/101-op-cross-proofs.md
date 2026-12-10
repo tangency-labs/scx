@@ -1,6 +1,6 @@
 # 101. Ops carry their own crossing proofs (PF2597)
 
-Status: 12-10, design ruled OK (coordinator, conditions below); slice 1 built (area-cross-proof-1-1). Row PF2597 (tier P), option (c) of PF2575, in the shape
+Status: 12-10, design ruled OK (coordinator, conditions below); slice 1 built (area-cross-proof-1-1), slice 2 built (area-cross-proof-1-2). Row PF2597 (tier P), option (c) of PF2575, in the shape
 PF2574 names for the offset gate. Measured need: a check-side `cross_new` (every pair with a new
 or moved face) costs a median 3.2x the Feature check and up to 49x (PF2575's figures), and on
 these bodies the cost sits in a new face against the faces it shares an edge with. Until this
@@ -35,11 +35,38 @@ lineage: `Origin::Operand(op, Face(g))`).
   result: the same induction PF2575 took for untouched pairs). So the pieces meet only where
   `g` and `h` met, on what they shared. Proved: `Inherited`.
 
+**Exactly which stage 4 outcomes count (condition 2), as built in slice 2
+(`scx_boolean::proof`).** A result face is named by its operand face only if the build kept
+it whole from that one face (in the build's `kept` map and not a merge's survivor) and its
+surface equals that face's surface exactly. A named pair of pieces of A's face `fa` and B's
+face `fb` is `Met` only if all of these hold:
+- stage 3 paired `fa` and `fb` (`Interference::pairs`), so stage 4 answered them;
+- the pair is not in `FaceFace::sampled` (no sampled answer, whatever it owes);
+- no `Section` of the pair has `sampled` set (the pin's sampled span test, BO40);
+- the pair is not in `FaceFace::coincident` (any coincident answer, of either sense);
+- neither face is bounded by an operand edge in `FaceFace::feet` (`Owed::NurbsEdgeFoot`),
+  `ranged` (`Owed::CoincidentRange`), `runs` (`Owed::RunAlongSampled`), `retried`
+  (`Owed::PinRetry`) or `undecided` (`Owed::ScxRetry`). Interference's own `feet` and
+  `ranged` are folded into these by stage 4;
+- neither face was read as another surface: a coincident pair whose `film` is above zero
+  bans both its faces (a refit at a looser reach).
+
+What does count: sections of closed-form pairs (exact or `near`, the edge then records the
+gap), sections the general intersector traced and certified (`stated`), lying edges and touch
+points. Each of these becomes an edge or a vertex of both pieces.
+
+`Inherited`: two named pieces of one operand's faces, where that operand is one the caller
+passed (`boolean_proved`: both; `boolean_all_proved`: `first`, and the tools only when every
+tool is apart from the others, so the tools' body is the caller's operands side by side).
+A union of a group of tools built on the way holds nothing. The balanced fold route proves
+nothing. Pairs of different parts of a composed tools body have boxes apart, so they cannot
+meet.
+
 Unproved, asked by the check:
-- a pair stage 4 answered by the sampled method (`FaceFace::sampled`, `general::intersect_sampled`);
-- a face with more than one origin (kept faces of two operands on one surface, merged), or one
-  whose surface differs from its origin's;
-- a pair stage 4 never asked because the operand boxes did not meet, but the result faces'
+- every pair the list above leaves out;
+- a face with more than one origin (a merge's survivor), or one whose surface differs from
+  its origin's;
+- a pair stage 3 never paired because the operand boxes did not meet, but the result faces'
   boxes, grown as the check grows them, do. This should be empty. It is kept as a guard, not
   assumed.
 
@@ -112,9 +139,11 @@ pub enum CrossWhy { Met, Inherited }   // Tube is the check's own (Taken::Tube)
   wrong verdict.
 - **Sampled.** A pair whose answer rests on a sampled method carries no proof. No new Owed kind
   is needed.
-- Ops return it in a new field of each op's output, next to `Done` (for the Boolean, a
-  `boolean_proved` variant that returns `(Done, CrossProof)`), so the 198 `Done::new` callers do
-  not change. Moving it into `Done` itself is PF2574's call, and the shape is the same either way.
+- Ops return it next to `Done` (for the Boolean, `boolean_proved` and `boolean_all_proved`
+  return `(Done, CrossProof)`), so the 198 `Done::new` callers do not change. The Boolean names
+  its pairs by origin (`CrossProof::by_origin`: each face's operand face, the operand face
+  pairs met, the operands whose own pairs hold), so the proof is linear in the faces, not in
+  the pairs. Moving it into `Done` itself is PF2574's call, and the shape is the same either way.
 
 ## How the check takes it
 
@@ -135,7 +164,7 @@ pub enum CrossWhy { Met, Inherited }   // Tube is the check's own (Taken::Tube)
    tube lemma (`rolled`) for a line spine against a plane, cylinder or sphere, a circle spine
    against a plane, sphere or cylinder, and a point spine against any surface. Measured on the
    13 PF2575 cases: Feature, Feature + cross_new, and Feature + cross_new less what is taken.
-2. The Boolean's `Met` and `Inherited` proofs (stage 4's answered pairs, carried out of `staged`).
+2. The Boolean's `Met` and `Inherited` proofs (built: `boolean_proved`, `boolean_all_proved`).
 3. The blend's corner pairs (a round against a round or a fill it meets at a corner): the
    slice 1 figures put the fillet cases' cost there. Later: net rounds (a certified fit to the
    canal surface is owed first), and the trimmed-support subset per route.
@@ -186,3 +215,22 @@ surfaces truly cross along the edge they share, so no distance bound can settle 
 So slice 2 (the Boolean) should take the worst case. The fillet cases need the blend to
 carry what it already knows of the round-round and round-fill pairs at a corner. That is
 slice 3, no longer "only if the figures call for it".
+
+## Slice 2 figures (12-06, G instructions:u, best of 3, release)
+
+The three Boolean cases, with the proof from `boolean_proved` (rig `boolean`, after its
+narrow and squeeze) or `boolean_all_proved` (rig `union_all`). Check-only counts; op counts
+are the op call alone.
+
+| case | Feature G | less taken / Feature, slice 1 | with the proof / Feature | taken | op G without -> with the proof |
+|---|---|---|---|---|---|
+| booleans 1107 hub with nine blades #30 | 0.634 | 43.57 | 1.00 | Met 18, Inherited 12, asked 0 | 1.367410 -> 1.367427 |
+| booleans 114 coincident wall #6 | 0.005 | 1.03 | 1.03 | asked 2 (the coincident pair) | 0.004561 -> 0.004564 |
+| booleans 3455 64 pegs #192 | 2.181 | 1.57 | 1.02 | Inherited 9072, asked 0 | 1.177944 -> 1.178763 |
+
+Op cost rises by at most 0.07%: the proof reads what stage 4 and the build hold, plus one
+surface comparison per result face. On the 13 cases, Feature + the new-face pairs less what
+is taken, over Feature: median 2.14x (slice 1 2.27x, PF2575 3.17x), worst 29.13x (fillets
+23831 #8; slice 1 43.57x, the 1107 Boolean). Summed, 49.0 G against 8.9 G of Feature (slice 1
+77.1 G). Feature with the proof finds what Full finds on all three (nothing). Taken in all, by
+why: Tube 95, Met 18, Inherited 9084. What is left is the blend's corner pairs (slice 3).
