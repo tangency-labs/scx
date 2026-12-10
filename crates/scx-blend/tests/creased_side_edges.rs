@@ -15,6 +15,11 @@
 //!   NURBS images of their planes: the mitred round and chamfer of the two top edges build
 //!   Full-clean with the exact mitre's volume (closed form), as with plane walls (a test of
 //!   the surface's kind read them as curved walls, smooth, and refused `Rib`).
+//! - A plate whose line wall runs on into a cylinder wall of radius 1e6, kinked at their
+//!   vertical side edge by 0.5 and 0.99 of the unseen bound of a round 0.3: the round and
+//!   chamfer of the two top edges build Full-clean, as before PF2725 (the leave fence read the
+//!   side edge as a seam where the rail crosses it at the joint itself, and the roll-on piece
+//!   past the joint was empty: refused `RollOn`).
 
 #![allow(
     clippy::unwrap_used,
@@ -33,8 +38,8 @@ use scx_make::Span;
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{cos, sin, tan};
-use scx_num::frame::Frame;
+use scx_num::fmath::{atan, atan2, cos, hypot, sin, tan};
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -150,6 +155,85 @@ fn a_side_edge_folded_at_its_foot_is_read_there() {
         let removed = vol(&part).0 - vol(&out).0;
         let want = 0.5 * 0.09 * 20.0;
         assert!((removed - want).abs() < f0, "fold {f0}: removed {removed}");
+    }
+}
+
+/// The profile with a kink `f` at (0, -5), its edges moved in by `d` (a wall leaning in by
+/// `d` over the loft's height).
+fn inset(f: f64, d: f64) -> Vec<Segment> {
+    let q = (10.0, -5.0 + 10.0 * tan(f));
+    let v = [(-10.0, -5.0), (0.0, -5.0), q, (10.0, 5.0), (-10.0, 5.0)];
+    let n = v.len();
+    let unit = |a: (f64, f64), b: (f64, f64)| {
+        let (x, y) = (b.0 - a.0, b.1 - a.1);
+        let l = hypot(x, y);
+        (x / l, y / l)
+    };
+    let left = |e: (f64, f64)| (-e.1, e.0);
+    let w: Vec<Point2> = (0..n)
+        .map(|i| {
+            let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+            let (ni, no) = (left(unit(a, b)), left(unit(b, c)));
+            let s = d / (1.0 + ni.0 * no.0 + ni.1 * no.1);
+            Point2::new(b.0 + s * (ni.0 + no.0), b.1 + s * (ni.1 + no.1))
+        })
+        .collect();
+    (0..n)
+        .map(|i| Segment::line(w[i], w[(i + 1) % n]))
+        .collect()
+}
+
+/// A side edge whose fold changes sign along it (review gc-review-2): the prism of [`inset`]
+/// lofted 2 high, its walls leaning in by `lean` (the base's wedges at its bottom edges
+/// `90 - lean` degrees), wall B twisted so the side edge's fold runs from `f` at its foot to
+/// `-f` at its top, `f` just under the acute wedge's bound. Its faces cross each other on the
+/// edge, a crease no round's sections continue over: it is not read smooth, and the round and
+/// chamfer of the two bottom edges are refused, in either order, as before PF2725 (read
+/// smooth, they built with a Full fault between the two walls above the blend).
+#[test]
+fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
+    let r = 0.3;
+    for lean in [50.0_f64, 60.0] {
+        let lean = lean.to_radians();
+        let wedge = core::f64::consts::FRAC_PI_2 - lean;
+        let reach = (hypot(1.0 / tan(wedge / 2.0), 1.0) + 1.0) * r;
+        let f = 0.99 * 2.0 * atan(1e-5 / (2.0 * reach));
+        let sec = |z: f64, f: f64, d: f64| {
+            let at = Frame::new(
+                Point3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            Section::new(at, inset(f, d))
+        };
+        let m = with_cx(|cx| {
+            loft(
+                &[sec(0.0, f, 0.0), sec(2.0, -f, 2.0 * tan(lean))],
+                &Loft::new(),
+                cx,
+            )
+        })
+        .unwrap();
+        let base = m.faces.start.unwrap();
+        let (ea, eb) = (
+            common(&m.body, base, m.faces.walls[0]),
+            common(&m.body, base, m.faces.walls[1]),
+        );
+        for size in [
+            Size::Radius(Length::from_mm(r)),
+            Size::Chamfer(Chamfer::Equal(Length::from_mm(r))),
+        ] {
+            for edges in [vec![ea, eb], vec![eb, ea]] {
+                let asks = [BlendAsk {
+                    edges,
+                    size: size.clone(),
+                    section: BlendSection::Chord,
+                }];
+                let got = with_cx(|cx| blend(&m.body, &asks, cx));
+                assert!(got.is_err(), "lean {lean}: {size:?} built");
+            }
+        }
     }
 }
 
@@ -274,6 +358,122 @@ fn flat_walls_stored_as_nets_keep_the_exact_mitre() {
                 ((off - want) / want).abs() < 1e-11,
                 "{what}: off {off} want {want}"
             );
+        }
+    }
+}
+
+/// A plate 2 high: a line wall from (0, 0) to P = (50, 0), then a wall of radius 1e6 leaving P
+/// at `t` radians from +x, 40 long, convex (centre inside) when `convex`, ended by a radial
+/// wall and closed back to (0, 0). Returns the body and its two top edges, the line's first.
+fn kinked_into_cylinder(t: f64, convex: bool) -> (Brep, [EdgeId; 2]) {
+    let big = 1e6;
+    let p = Point2::new;
+    let pp = p(50.0, 0.0);
+    let right = (sin(t), -cos(t));
+    let phi = 40.0 / big;
+    let (c, sense, a1) = if convex {
+        let c = p(pp.x + big * right.0, pp.y + big * right.1);
+        (c, Sense::Reversed, atan2(pp.y - c.y, pp.x - c.x) - phi)
+    } else {
+        let c = p(pp.x - big * right.0, pp.y - big * right.1);
+        (c, Sense::Forward, atan2(pp.y - c.y, pp.x - c.x) + phi)
+    };
+    let e = p(c.x + big * cos(a1), c.y + big * sin(a1));
+    let inward = if convex {
+        ((c.x - e.x) / big, (c.y - e.y) / big)
+    } else {
+        ((e.x - c.x) / big, (e.y - c.y) / big)
+    };
+    let f = p(e.x + 30.0 * inward.0, e.y + 30.0 * inward.1);
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), pp),
+        Segment::arc(c, pp, e, sense),
+        Segment::line(e, f),
+        Segment::line(f, p(0.0, -30.0)),
+        Segment::line(p(0.0, -30.0), p(0.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let part = scx_make::extrude(
+        &region,
+        &frame,
+        Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let top = |a: Point2, b: Point2| {
+        let (a, b) = (Point3::new(a.x, a.y, 2.0), Point3::new(b.x, b.y, 2.0));
+        part.edges()
+            .find(|x| {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    return false;
+                };
+                let (p0, p1) = (curve.point(interval.min()), curve.point(interval.max()));
+                ((p0 - a).length() < 1e-6 && (p1 - b).length() < 1e-6)
+                    || ((p0 - b).length() < 1e-6 && (p1 - a).length() < 1e-6)
+            })
+            .unwrap()
+            .id()
+    };
+    let edges = [top(p(0.0, 0.0), pp), top(pp, e)];
+    (part, edges)
+}
+
+#[test]
+fn a_wall_kinked_into_a_cylinder_is_crossed_at_its_joint() {
+    let r = 0.3;
+    // the unseen bound of #16627 at a right wedge: reach (sqrt 2 + 1) r, zone 1e-5
+    let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));
+    for k in [0.5, 0.99] {
+        for convex in [true, false] {
+            let (part, edges) = kinked_into_cylinder(k * bound, convex);
+            for round in [true, false] {
+                let what = format!("kink {k} of the bound, convex wall {convex}, round {round}");
+                let (size, section) = if round {
+                    (Size::Radius(Length::from_mm(r)), BlendSection::Circle)
+                } else {
+                    (
+                        Size::Chamfer(Chamfer::Equal(Length::from_mm(r))),
+                        BlendSection::Chord,
+                    )
+                };
+                let asks = [BlendAsk {
+                    edges: edges.to_vec(),
+                    size,
+                    section,
+                }];
+                let out = with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .done
+                    .body;
+                assert_clean(&out, &what);
+                // the section's area along the line and the arc's centroid path; the mitre's
+                // wedge at a kink this slight is under 1e-8
+                let quarter = core::f64::consts::PI / 4.0;
+                let (a, m) = if round {
+                    (1.0 - quarter, 5.0 / 6.0 - quarter)
+                } else {
+                    (0.5, 1.0 / 6.0)
+                };
+                let phi = 40.0 / 1e6;
+                let c = m / a * r;
+                let along = if convex {
+                    phi * (1e6 - c)
+                } else {
+                    phi * (1e6 + c)
+                };
+                let want = a * r * r * (50.0 + along);
+                let off = vol(&part).0 - vol(&out).0;
+                // within the zone over a unit of the blend's area (measured within 1.3e-6)
+                assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+            }
         }
     }
 }

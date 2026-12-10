@@ -758,7 +758,8 @@ pub(crate) fn curvature_vector(s: &Surface, uv: Point2, b: Vec3) -> Option<Vec3>
 /// distance from the crease of every ball centre and section point it places there, plus the
 /// largest offset (the contact moves with the turned normal too), from the real offsets and
 /// setbacks ([`crate::join_gap::reach_at`]), never the size's scale alone. A crease the bound
-/// leaves undecided is not unseen. Read only of side edges, the edges a round's rails cross or
+/// leaves undecided is not unseen, nor one whose fold changes sign between the parameters
+/// read (its faces cross each other on the edge). Read only of side edges, the edges a round's rails cross or
 /// run beside; a blended edge is read to [`ROUNDING`] ([`decide_sides`]), so no round that
 /// builds refuses as smooth (12-10 ruling). Row `PF2725`: a groove's wall profile whose line
 /// and arc meet within `4e-8` rad, read sharp past [`ROUNDING`], put a side edge's Join where
@@ -785,6 +786,9 @@ pub(crate) fn unseen_at(
     if !(reach > 0.0 && most > rounding) || at.is_empty() {
         return Ok(false);
     }
+    // the fold's sign where it shows past the rounding: faces whose fold changes sign along
+    // the edge cross each other there, a crease the rounds' sections do not continue over
+    let mut sign = 0.0;
     for &t in at {
         // an edge that does not read there is not read unseen: it is read as before
         let r = match read(body, edge, t, budget, stop) {
@@ -797,6 +801,14 @@ pub(crate) fn unseen_at(
         let first = [b1.dot(n0), b0.dot(n1)];
         if !(b0.dot(b1) <= 0.0 && first.iter().all(|x| x.abs() + rounding < most)) {
             return Ok(false);
+        }
+        if let Some(&f) = first.first()
+            && f.abs() > rounding
+        {
+            if sign * f < 0.0 {
+                return Ok(false);
+            }
+            sign = f.signum();
         }
     }
     // the faces' surfaces last: a NURBS face's plane is proved only for a crease that reads
