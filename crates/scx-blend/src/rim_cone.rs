@@ -37,12 +37,21 @@
 //! the bore as it was before it was threaded, [`RimCone::ring_volume`] at most. Whether the
 //! section holds nothing else is [`RimCone::holds_only_the_ring`]'s to say, on the part's
 //! material within it: its faces are the cone's and the rim's, and no other.
+//!
+//! A thread's own chamfered end ([`chamfer_end_by_cone`], row `PF2604`) is the same cut, laid
+//! out from the thread rather than read from the rim's edges ([`RimCone::at_end`]): the
+//! application knows the crest, the chamfer and the wall from the thread it made. What lies
+//! within that section is the thread's own end, whatever surfaces it has, so it is not read for
+//! material the chamfer would run into ([`Within::TheThreadsOwn`]); a chamfer of the rim after
+//! the thread and the thread's chamfered end are one construction.
 
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, Report, settle};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
+use std::borrow::Cow;
+
+use scx_brep::op::{Cx, Done, Outcome, Report, settle};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::{Circle, Curve};
 use scx_make::{MakeError, Turn, revolve};
 use scx_mass::{MassError, RelAccuracy, volume};
@@ -57,7 +66,7 @@ use scx_surface::blend::{Blend, Section, Side, Support};
 use scx_surface::{Definition, Motion, Surface, pcurve_of};
 
 use crate::carry_on::{own, stopped, stops};
-use crate::insert::{Blended, InsertError, MadeFace};
+use crate::insert::{Blended, InsertError, MadeFace, NoItems};
 use crate::{BlendAsk, BlendOptions, Chamfer, Size};
 
 /// The most two unit directions (the circles' axes, the flat face's normal, the cylinders'
@@ -105,6 +114,11 @@ pub enum RimConeError {
     /// The cone face's definition, as the chamfer of the crest's edge on the bore before it
     /// was threaded, was not made.
     Definition,
+    /// A thread's end whose numbers make no section ([`chamfer_end_by_cone`]): a centre or
+    /// axis not finite, an axis of no length, a radius, distance or depth not positive and
+    /// finite, a wall not a number, or a boss's section that reaches its axis (the pin's
+    /// `Error::Argument`).
+    NoSection,
 }
 
 impl RimConeError {
@@ -112,7 +126,7 @@ impl RimConeError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::RunsIntoMaterial { .. } => ErrorKind::Refused,
+            Self::RunsIntoMaterial { .. } | Self::NoSection => ErrorKind::Refused,
             Self::HoldsNone | Self::LeavesNone | Self::NoConeFace => ErrorKind::Unsupported,
             Self::Tool(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -156,6 +170,11 @@ impl core::fmt::Display for RimConeError {
                 f,
                 "the threaded rim's cone face is not defined as a chamfer"
             ),
+            Self::NoSection => write!(
+                f,
+                "the thread end's chamfer makes no section: its centre, axis, radius, \
+                 distances or wall are not a chamfer's"
+            ),
         }
     }
 }
@@ -180,19 +199,146 @@ pub(crate) struct RimCone {
     pub(crate) depth: f64,
     /// Whether the cylinder is a bore (the material outside it), not a boss.
     pub(crate) bore: bool,
-    /// The section `(rho, h)`: [`section_of`] of the radius, the distances and the side.
+    /// The section `(rho, h)`: [`section_of`] of the radius, the distances and the side (its
+    /// margins short of a shallow wall's far end for a thread's end, [`RimCone::at_end`]).
     pub(crate) section: [[f64; 2]; 3],
     /// The body's zone: how far apart two places, axes' points or radii may be for the plan to
     /// take them as one.
     pub(crate) zone: f64,
-    /// The crest's arc picked the plan was found on: the edge the cone's faces are named by.
-    pub(crate) crest: EdgeId,
+}
+
+/// A thread's end to chamfer by its cone ([`chamfer_end_by_cone`]), as the application lays it
+/// out from the thread it made (SolidCraft's `smlib_chamfer_end`; the pin's
+/// `RimCone::at_end` arguments).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThreadEnd {
+    /// The centre of the crest's circle, on (or within half the chamfer of) the end's flat
+    /// face.
+    pub centre: Point3,
+    /// The end's flat face's outward normal: the thread's axis, pointing out of the part.
+    pub axis: Vec3,
+    /// The crest's radius at the end: the circle the chamfer's distance runs from (a bolt's
+    /// major radius, a tapped hole's minor radius).
+    pub radius: Length,
+    /// The chamfer's foot along the end face from the crest: in from it on a boss, out from it
+    /// in a bore.
+    pub distance: Length,
+    /// The chamfer's foot down the crest's wall from the end face: `distance` for 45 degrees to
+    /// the axis, `distance / tan(angle)` at `angle` to it.
+    pub depth: Length,
+    /// Whether the material is outside the crest (a tapped hole), not inside it (a bolt).
+    pub bore: bool,
+    /// How far the crest's wall runs on from the end face (a shallow tapped hole's depth), so
+    /// the section's margin stays short of half the wall left past the chamfer's foot; `None`
+    /// where nothing is there (the pin's `f64::INFINITY`).
+    pub wall: Option<Length>,
+}
+
+/// A thread's end chamfered by its cone ([`chamfer_end_by_cone`]): the body and the faces the cut
+/// made on the cone (none where the part's own end already clears the cone).
+#[derive(Debug, Clone)]
+pub struct EndChamfered {
+    /// The body, what changed and the work done. The cone's faces are made from nothing
+    /// ([`scx_brep::Origin::Free`]): no edge was picked.
+    pub done: Done<NoItems>,
+    /// The faces of the result on the chamfer's cone.
+    pub cone_faces: Vec<FaceId>,
+}
+
+impl Outcome for EndChamfered {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 impl RimCone {
     /// The point `(rho, h)` of the section's half plane.
     pub(crate) fn at(&self, [rho, h]: [f64; 2]) -> Point3 {
         self.centre + self.radial * rho + self.axis * h
+    }
+
+    /// The cone of the chamfer of a thread's end on `body`, laid out from `end` rather than
+    /// from the rim's edges (the pin's `RimCone::at_end`). The crest's centre is moved onto the
+    /// end's flat face where one lies within half the chamfer: the nearest plane of `body`
+    /// square to the axis (the application's thread end may stand off the face by its own
+    /// rounding). The section's margin is [`MARGIN`], or less where the wall runs on past the
+    /// chamfer's foot by less than that margin twice over: no more than half the wall left, so
+    /// the cut stays clear of a shallow hole's bottom. Any direction square to the axis is the
+    /// section's radial one (it is turned a whole turn). The zone is the body's, as [`plan`]
+    /// takes it (the pin's `max(brep_zone_tol_3d, 1e-9 size)`; scx's zone is the body's
+    /// recorded accuracy, so the pin's floor of a billionth of the size is not repeated).
+    ///
+    /// `None` where the numbers make no section: a centre or axis not finite, an axis of no
+    /// length, a radius, distance or depth not positive and finite, or a boss's section that
+    /// reaches its axis.
+    pub(crate) fn at_end(body: &Brep, end: &ThreadEnd) -> Option<Self> {
+        let positive = |x: f64| x > 0.0 && x.is_finite();
+        let (radius, distance, depth) = (end.radius.mm(), end.distance.mm(), end.depth.mm());
+        if !(positive(radius) && positive(distance) && positive(depth)) {
+            return None;
+        }
+        let wall = end.wall.map_or(f64::INFINITY, Length::mm);
+        if wall.is_nan() {
+            return None;
+        }
+        let (c, a) = (end.centre, end.axis);
+        if ![c.x, c.y, c.z, a.x, a.y, a.z].iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        let axis = a.normalized()?.as_vec();
+        // any direction square to the axis: the section is turned a whole turn
+        let across = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+        let radial = (across - axis * across.dot(axis)).normalized()?.as_vec();
+        let zone = body.resolution().zone().mm();
+        // the end's flat face: the plane square to the axis nearest the centre, within half
+        // the chamfer, on which the crest's circle lies
+        let mut centre = c;
+        let mut nearest = 0.5 * distance.min(depth);
+        let mut offset = None;
+        for f in body.faces() {
+            let Surface::Plane(p) = f.surface() else {
+                continue;
+            };
+            let (o, n) = (p.frame().origin(), Vec3::from(p.frame().z()));
+            let along = (o - c).dot(axis);
+            if n.cross(axis).length() <= SAME_AXIS && along.abs() <= nearest {
+                nearest = along.abs();
+                offset = Some(along);
+            }
+        }
+        if let Some(along) = offset {
+            centre += axis * along;
+        }
+        // the margin, short of half the wall left past the chamfer's foot on it
+        let left = 0.5 * (wall - depth);
+        let margin = if left > zone {
+            MARGIN.min(left / depth)
+        } else {
+            MARGIN
+        };
+        let section = section_with(radius, distance, depth, end.bore, margin);
+        if section.iter().any(|&[rho, _]| rho <= zone) {
+            return None;
+        }
+        Some(Self {
+            centre,
+            axis,
+            radial,
+            radius,
+            distance,
+            depth,
+            bore: end.bore,
+            section,
+            zone,
+        })
     }
 
     /// The volume of the ring the chamfer takes off the bore (or boss) as it was before it was
@@ -304,7 +450,13 @@ impl RimCone {
 /// corner above the face past the foot on it, and the corner above the face past the
 /// cylinder; the first two lie on the cone through both feet (the pin's `section_of`).
 pub(crate) fn section_of(r: f64, d: f64, depth: f64, bore: bool) -> [[f64; 2]; 3] {
-    let (m, up) = (MARGIN * d, MARGIN * depth);
+    section_with(r, d, depth, bore, MARGIN)
+}
+
+/// [`section_of`] carried on by `margin` (a share of `d` and `depth`) in place of [`MARGIN`]
+/// (the pin's `section_with`).
+fn section_with(r: f64, d: f64, depth: f64, bore: bool, margin: f64) -> [[f64; 2]; 3] {
+    let (m, up) = (margin * d, margin * depth);
     let s = if bore { 1.0 } else { -1.0 };
     [
         [r - s * m, -(depth + up)],
@@ -567,6 +719,8 @@ fn wall_of(body: &Brep, f: FaceId, cone: &RimCone) -> Wall {
 /// than a thread's or with none to a screw-swept wall, or a distance not positive and finite
 /// or that leaves a boss no axis inside the section (the pin's `plan`).
 ///
+/// With the cone, the crest's arc it was found on: the edge the cone's faces are named by.
+///
 /// # Errors
 ///
 /// The convexity reads' causes ([`InsertError::Plan`]), a stop or a spent budget.
@@ -575,7 +729,7 @@ pub(crate) fn plan(
     edges: &[EdgeId],
     d: f64,
     cx: &mut Cx<'_>,
-) -> Result<Option<RimCone>, InsertError> {
+) -> Result<Option<(RimCone, EdgeId)>, InsertError> {
     if !(d > 0.0 && d.is_finite()) {
         return Ok(None);
     }
@@ -602,7 +756,7 @@ fn plan_on(
     d: f64,
     zone: f64,
     cx: &mut Cx<'_>,
-) -> Result<Option<RimCone>, InsertError> {
+) -> Result<Option<(RimCone, EdgeId)>, InsertError> {
     let Some(rim) = rim_loop(body, plane, picked) else {
         return Ok(None);
     };
@@ -651,7 +805,6 @@ fn plan_on(
         bore,
         section,
         zone,
-        crest: crest.edge,
     };
     // every other edge of the rim between the face and a thread's flank or root, and some
     // between the face and a screw-swept wall: a groove a thread cut
@@ -668,7 +821,7 @@ fn plan_on(
             }
         }
     }
-    Ok(screw.then_some(cone))
+    Ok(screw.then_some((cone, crest.edge)))
 }
 
 /// The one distance of `asks` where every ask is an equal chamfer of it on a chord section
@@ -733,16 +886,93 @@ pub(crate) fn chamfer_by_cone(
     let Some(on_rim) = threaded_rim(body, &edges) else {
         return Ok(None);
     };
-    let Some(cone) = plan(body, &on_rim, d, cx)? else {
+    let Some((cone, crest)) = plan(body, &on_rim, d, cx)? else {
         return Ok(None);
     };
     let ask = asks
         .iter()
-        .position(|a| a.edges.contains(&cone.crest))
+        .position(|a| a.edges.contains(&crest))
         .unwrap_or(0);
     // from here the plan applies: this is the rim's one construction, and where it does not
     // build that is the answer, refused with its own reason
-    cut_by_cone(body, &cone, ask, cx).map(Some)
+    let mark = cx.scratch.owed_mark();
+    let (done, faces) =
+        cut_by_cone(body, &cone, Within::OnlyTheRing, cx).map_err(|e| refused(e, crest, cx))?;
+    let blend = definition(body, &cone, crest, cx).ok_or(InsertError::RimCone {
+        edge: crest,
+        cause: RimConeError::Definition,
+    })?;
+    let made: Vec<MadeFace> = faces
+        .into_iter()
+        .map(|face| MadeFace {
+            face,
+            edge: crest,
+            chain: 0,
+            ask,
+            blend: crate::MadeBlend::Rolled(blend.clone()),
+        })
+        .collect();
+    let changes = own(done.changes, &made);
+    let mut out = done.body;
+    let warnings = settle(&mut out, cx.scratch, mark);
+    let report = Report::new(warnings, Vec::new(), Vec::new(), done.report.work);
+    Ok(Some(Blended::new(
+        Done::new(out, changes, report),
+        made,
+        Vec::new(),
+    )))
+}
+
+/// The chamfer of a thread's end on `body` as the cut by its cone ([`RimCone::at_end`]): the
+/// crest's circle about `end.axis` through `end.centre` of `end.radius`, the chamfer's feet
+/// `end.distance` along the end face and `end.depth` down the crest's wall (row `PF2604`;
+/// SolidCraft's solidcore after the pin, tangency-labs/solidcraft#12993, `solidcore-ops`
+/// `blend::chamfer_end_by_cone`, which SolidCraft's `smlib_chamfer_end` calls for a Thread's
+/// chamfered start). The same cut as a chamfer of a threaded rim picked by its edges
+/// ([`crate::blend`] routes those to it), so a thread's own chamfered end and a chamfer of its
+/// rim after it are one construction; it builds on a threaded end and on a plain one alike.
+/// What lies within the section is the thread's own end, laid out from the thread, so it is
+/// not read for material the chamfer would run into ([`Within::TheThreadsOwn`]): no
+/// intersection, no volume. Where the part's own end already clears the cone, the cut takes
+/// nothing and no cone face is made; that is not refused.
+///
+/// # Errors
+///
+/// [`RimConeError::NoSection`] where the numbers make no section ([`RimCone::at_end`]);
+/// [`RimConeError::LeavesNone`] where the cut leaves none of the part; the revolve's and the
+/// Boolean's causes ([`RimConeError::Tool`], [`RimConeError::Boolean`]), a stop or a spent
+/// budget among them (their [`RimConeError::kind`] says which).
+pub fn chamfer_end_by_cone(
+    body: &Brep,
+    end: &ThreadEnd,
+    cx: &mut Cx<'_>,
+) -> Result<EndChamfered, RimConeError> {
+    let cone = RimCone::at_end(body, end).ok_or(RimConeError::NoSection)?;
+    let mark = cx.scratch.owed_mark();
+    let (done, cone_faces) = cut_by_cone(body, &cone, Within::TheThreadsOwn, cx)?;
+    let changes = own(done.changes, &[]);
+    let mut out = done.body;
+    let warnings = settle(&mut out, cx.scratch, mark);
+    let report = Report::new(warnings, Vec::new(), Vec::new(), done.report.work);
+    Ok(EndChamfered {
+        done: Done::new(out, changes, report),
+        cone_faces,
+    })
+}
+
+/// What the part's material within a cone's section must be for its cut to be taken (the
+/// pin's `Within`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Within {
+    /// The ring the chamfer takes off, by its volume, and bounded by the rim's own faces alone
+    /// ([`RimCone::holds_only_the_ring`]): a rim found by its edges, where nothing but those
+    /// faces says the material is the thread's.
+    OnlyTheRing,
+    /// Whatever the thread left there: a thread's end laid out from the thread itself (its
+    /// crest, its free end, the wall's length), where what lies within the section is the
+    /// thread's and its end's, whatever surfaces they are (a taper's flanks, a runout's, a
+    /// boss's extruded side, the end a part was made with).
+    TheThreadsOwn,
 }
 
 /// A step's cause as the route's: a stop or a spent budget is the blend's, any other the
@@ -755,73 +985,48 @@ fn refused(cause: RimConeError, edge: EdgeId, cx: &Cx<'_>) -> InsertError {
 }
 
 /// The cut of `body` by `cone`'s section turned about its axis, its checks of the material
-/// within it, and the blended body with the faces the cut made.
+/// within it (`held` to the ring for a rim found by its edges), and the faces of the result on
+/// the cone: the construction a threaded rim's chamfer and a thread's chamfered end share (the
+/// pin's `cut_by_cone`). A rim's cut that makes no cone face is [`RimConeError::NoConeFace`];
+/// a thread's end whose cone the part's own end already clears takes nothing more.
 ///
 /// # Errors
 ///
-/// As [`chamfer_by_cone`] once its plan applies.
+/// The cut's causes ([`RimConeError`]).
 fn cut_by_cone(
     body: &Brep,
     cone: &RimCone,
-    ask: usize,
+    held: Within,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
-    let mark = cx.scratch.owed_mark();
-    let edge = cone.crest;
-    let cutter = tool(cone, cx).map_err(|e| refused(RimConeError::Tool(e), edge, cx))?;
-    let within = boolean(body, &cutter, BooleanOp::Intersect, cx)
-        .map_err(|e| refused(RimConeError::Boolean(e), edge, cx))?
-        .body;
-    if within.faces().len() == 0 {
-        return Err(refused(RimConeError::HoldsNone, edge, cx));
-    }
-    let accuracy = RelAccuracy::new(WITHIN_ACCURACY)
-        .map_err(|e| refused(RimConeError::Volume(e), edge, cx))?;
-    let mut budget = cx.budget();
-    let taken = volume(&within, accuracy, cx.scratch, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let taken = taken.map_err(|e| refused(RimConeError::Volume(e), edge, cx))?;
-    if !(cone.takes_only_the_ring(taken.value) && cone.holds_only_the_ring(&within)) {
-        return Err(refused(
-            RimConeError::RunsIntoMaterial {
+) -> Result<(Done<scx_boolean::NoItems>, Vec<FaceId>), RimConeError> {
+    let cutter = tool(cone, cx).map_err(RimConeError::Tool)?;
+    if held == Within::OnlyTheRing {
+        let within = boolean(body, &cutter, BooleanOp::Intersect, cx)
+            .map_err(RimConeError::Boolean)?
+            .body;
+        if within.faces().len() == 0 {
+            return Err(RimConeError::HoldsNone);
+        }
+        let accuracy = RelAccuracy::new(WITHIN_ACCURACY).map_err(RimConeError::Volume)?;
+        let mut budget = cx.budget();
+        let taken = volume(&within, accuracy, cx.scratch, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        let taken = taken.map_err(RimConeError::Volume)?;
+        if !(cone.takes_only_the_ring(taken.value) && cone.holds_only_the_ring(&within)) {
+            return Err(RimConeError::RunsIntoMaterial {
                 at: cone.at([cone.radius, 0.0]),
-            },
-            edge,
-            cx,
-        ));
+            });
+        }
     }
-    let done = boolean(body, &cutter, BooleanOp::Subtract, cx)
-        .map_err(|e| refused(RimConeError::Boolean(e), edge, cx))?;
-    let mut out = done.body;
-    if out.faces().len() == 0 {
-        return Err(refused(RimConeError::LeavesNone, edge, cx));
+    let done = boolean(body, &cutter, BooleanOp::Subtract, cx).map_err(RimConeError::Boolean)?;
+    if done.body.faces().len() == 0 {
+        return Err(RimConeError::LeavesNone);
     }
-    let faces = cone.cone_faces(&out);
-    if faces.is_empty() {
-        return Err(refused(RimConeError::NoConeFace, edge, cx));
+    let faces = cone.cone_faces(&done.body);
+    if faces.is_empty() && held == Within::OnlyTheRing {
+        return Err(RimConeError::NoConeFace);
     }
-    let blend = definition(body, cone, cx).ok_or(InsertError::RimCone {
-        edge,
-        cause: RimConeError::Definition,
-    })?;
-    let made: Vec<MadeFace> = faces
-        .into_iter()
-        .map(|face| MadeFace {
-            face,
-            edge,
-            chain: 0,
-            ask,
-            blend: crate::MadeBlend::Rolled(blend.clone()),
-        })
-        .collect();
-    let changes = own(done.changes, &made);
-    let warnings = settle(&mut out, cx.scratch, mark);
-    let report = Report::new(warnings, Vec::new(), Vec::new(), done.report.work);
-    Ok(Blended::new(
-        Done::new(out, changes, report),
-        made,
-        Vec::new(),
-    ))
+    Ok((done, faces))
 }
 
 /// The cone's section turned a whole turn about its axis: the ring the cut takes off, with its
@@ -850,7 +1055,7 @@ fn tool(cone: &RimCone, cx: &mut Cx<'_>) -> Result<Brep, MakeError> {
 /// chamfer's feet, the circle `r +- d` on the face and the crest's circle `depth` down the
 /// wall, along the crest's circle. The point whose feet those are stands `depth` off the face
 /// and `d` off the cylinder. `None` where a support's rail or the definition is not made.
-fn definition(body: &Brep, cone: &RimCone, cx: &Cx<'_>) -> Option<Blend> {
+fn definition(body: &Brep, cone: &RimCone, crest: EdgeId, cx: &Cx<'_>) -> Option<Blend> {
     let res = cx.doc.resolution();
     let circle = |centre: Point3, radius: f64| -> Option<Curve> {
         let frame = Frame::new(centre, cone.axis, cone.radial)?;
@@ -859,13 +1064,13 @@ fn definition(body: &Brep, cone: &RimCone, cx: &Cx<'_>) -> Option<Blend> {
         ))
     };
     let s = if cone.bore { 1.0 } else { -1.0 };
-    let wall_face = faces_of(body, cone.crest).into_iter().find(|&f| {
+    let wall_face = faces_of(body, crest).into_iter().find(|&f| {
         matches!(
             body.face(f).map(scx_brep::Face::surface),
             Some(Surface::Cylinder(_))
         )
     })?;
-    let plane_face = faces_of(body, cone.crest)
+    let plane_face = faces_of(body, crest)
         .into_iter()
         .find(|&f| is_planar(body, f))?;
     let over = Extent1d::new(0.0, core::f64::consts::TAU)?;
@@ -943,7 +1148,6 @@ mod tests {
             bore,
             section: section_of(5.0, d, d, bore),
             zone: 1e-9,
-            crest: EdgeId::from_raw(0),
         }
     }
 
@@ -964,5 +1168,142 @@ mod tests {
         assert!(!c.takes_only_the_ring(-1.0));
         assert!(!c.takes_only_the_ring(ring * (1.0 + 2.0 * RING_SLACK)));
         assert!(!c.takes_only_the_ring(f64::NAN));
+    }
+
+    /// A chamfer 2 along the face and 4 down the wall (a thread's end at 26.57 degrees to the
+    /// axis): the margins are an eighth of each, 0.25 out and 0.5 up, and the first two corners
+    /// lie on the cone through the feet (7, 0) and (5, -4) of a bore, (3, 0) and (5, -4) of a
+    /// boss: h = 2 (rho - 7) and h = 2 (3 - rho). Its ring is pi 2 4 (5 +- 2/3): the pin's
+    /// `an_unequal_section_runs_on_the_cone_through_both_feet`.
+    #[test]
+    fn an_unequal_section_runs_on_the_cone_through_both_feet() {
+        assert_eq!(
+            section_of(5.0, 2.0, 4.0, true),
+            [[4.75, -4.5], [7.25, 0.5], [4.75, 0.5]]
+        );
+        assert_eq!(
+            section_of(5.0, 2.0, 4.0, false),
+            [[5.25, -4.5], [2.75, 0.5], [5.25, 0.5]]
+        );
+        for [rho, h] in &section_of(5.0, 2.0, 4.0, true)[..2] {
+            assert_eq!(*h, 2.0 * (rho - 7.0));
+        }
+        for [rho, h] in &section_of(5.0, 2.0, 4.0, false)[..2] {
+            assert_eq!(*h, 2.0 * (3.0 - rho));
+        }
+        let mut c = cone(2.0, true);
+        c.depth = 4.0;
+        let pi = core::f64::consts::PI;
+        assert!((c.ring_volume() - pi * 8.0 * (5.0 + 2.0 / 3.0)).abs() < 1e-12);
+    }
+
+    fn shaft() -> Brep {
+        let doc = scx_brep::Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        scx_testkit::bodies::made::cylinder(
+            &frame,
+            Length::from_mm(5.0),
+            Length::from_mm(20.0),
+            &doc,
+        )
+        .unwrap()
+        .body
+    }
+
+    fn end_of(centre: Point3, axis: Vec3, wall: Option<f64>) -> ThreadEnd {
+        ThreadEnd {
+            centre,
+            axis,
+            radius: Length::from_mm(5.0),
+            distance: Length::from_mm(1.0),
+            depth: Length::from_mm(1.0),
+            bore: false,
+            wall: wall.map(Length::from_mm),
+        }
+    }
+
+    /// A thread's end on a d10 shaft 20 long: the end's cone where the numbers make a section,
+    /// none where the centre or the axis is not finite or the axis has no length (the pin's
+    /// `a_threads_end_needs_a_finite_centre_and_axis`); a radius, distance or depth not
+    /// positive, a wall not a number, or a boss's section reaching its axis make none either.
+    #[test]
+    fn a_threads_end_needs_a_finite_centre_and_axis() {
+        let b = shaft();
+        let (top, up) = (Point3::new(0.0, 0.0, 20.0), Vec3::Z);
+        let cone = RimCone::at_end(&b, &end_of(top, up, None)).expect("the end's cone");
+        assert_eq!(cone.section, section_of(5.0, 1.0, 1.0, false));
+        assert_eq!(cone.axis, Vec3::Z);
+        assert!(cone.radial.dot(Vec3::Z).abs() < 1e-15);
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                RimCone::at_end(&b, &end_of(Point3::new(x, 0.0, 20.0), up, None)),
+                None
+            );
+            assert_eq!(
+                RimCone::at_end(&b, &end_of(top, Vec3::new(0.0, x, 1.0), None)),
+                None
+            );
+        }
+        assert_eq!(RimCone::at_end(&b, &end_of(top, Vec3::ZERO, None)), None);
+        assert_eq!(RimCone::at_end(&b, &end_of(top, up, Some(f64::NAN))), None);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut e = end_of(top, up, None);
+            e.radius = Length::from_mm(bad);
+            assert_eq!(RimCone::at_end(&b, &e), None, "radius {bad}");
+            let mut e = end_of(top, up, None);
+            e.distance = Length::from_mm(bad);
+            assert_eq!(RimCone::at_end(&b, &e), None, "distance {bad}");
+            let mut e = end_of(top, up, None);
+            e.depth = Length::from_mm(bad);
+            assert_eq!(RimCone::at_end(&b, &e), None, "depth {bad}");
+        }
+        // a boss of radius 1 chamfered 1: the section past the foot (an eighth on) crosses the
+        // axis
+        let mut e = end_of(top, up, None);
+        e.radius = Length::from_mm(1.0);
+        assert_eq!(RimCone::at_end(&b, &e), None);
+    }
+
+    /// The crest's centre given off the end face by less than half the chamfer is moved onto
+    /// it, along the axis; given farther off, it is kept (no face near enough).
+    #[test]
+    fn a_threads_end_centre_is_moved_onto_the_nearest_end_face() {
+        let b = shaft();
+        for off in [0.3, -0.3, 1e-7] {
+            let at = Point3::new(0.0, 0.0, 20.0 + off);
+            let cone = RimCone::at_end(&b, &end_of(at, Vec3::Z, None)).unwrap();
+            assert!(
+                (cone.centre.z - 20.0).abs() < 1e-12,
+                "off {off}: {:?}",
+                cone.centre
+            );
+        }
+        let at = Point3::new(0.0, 0.0, 20.6);
+        let cone = RimCone::at_end(&b, &end_of(at, Vec3::Z, None)).unwrap();
+        assert_eq!(cone.centre, at);
+        // the bottom end, its outward normal down
+        let at = Point3::new(0.0, 0.0, 0.2);
+        let cone = RimCone::at_end(&b, &end_of(at, -Vec3::Z, None)).unwrap();
+        assert!(cone.centre.z.abs() < 1e-12);
+    }
+
+    /// A shallow wall: 1.1 past the end face for a chamfer 1 down it leaves 0.1, so the margin
+    /// is half of that, 0.05 of the depth, not an eighth; a wall at or short of the chamfer's
+    /// foot, or none, keeps the eighth (the pin's `left > zone` rule).
+    #[test]
+    fn a_shallow_walls_section_stops_half_way_to_its_far_end() {
+        let b = shaft();
+        let top = Point3::new(0.0, 0.0, 20.0);
+        let margin = |wall| {
+            RimCone::at_end(&b, &end_of(top, Vec3::Z, wall))
+                .unwrap()
+                .section
+        };
+        let short = margin(Some(1.1));
+        assert!((short[0][1] - -1.05).abs() < 1e-12, "{short:?}");
+        assert!((short[1][0] - (4.0 - 0.05)).abs() < 1e-12, "{short:?}");
+        assert_eq!(margin(None), section_of(5.0, 1.0, 1.0, false));
+        assert_eq!(margin(Some(10.0)), section_of(5.0, 1.0, 1.0, false));
+        assert_eq!(margin(Some(0.5)), section_of(5.0, 1.0, 1.0, false));
     }
 }
