@@ -1576,17 +1576,17 @@ fn spliced(
     // cut the other solid only touches) keep the pcurves imprint wrote and certified for them,
     // as given, moved by whole periods (PF46: two cylinders overlapping by the tolerance), on
     // an analytic surface, whose seam and periods are exact, and on a spline surface that
-    // records a period, which takes a place a period away to itself by definition (PF717).
-    // Pieces of one spline face without one, or of one procedural face, stay refused (the
-    // coil's common part, `scx-make`'s `screw_boolean`). What the fit does not prove is
-    // refused as before.
+    // records a period, which takes a place a period away to itself by definition (PF717),
+    // or a procedural surface that records one (a closed conic profile swept, its whole turn
+    // the period: PF2678, a twisted sweep's tube cut across its seam by a hub). Pieces of one
+    // spline or procedural face with no period stay refused (the coil's common part,
+    // `scx-make`'s `screw_boolean`). What the fit does not prove is refused as before.
     let fits = !one_face
         || match surface {
-            Surface::Nurbs(_) => {
+            Surface::Nurbs(_) | Surface::Procedural(_) => {
                 let d = surface.domain();
                 d.u.period().is_some() || d.v.period().is_some()
             }
-            Surface::Procedural(_) => false,
             _ => true,
         };
     let mut recorded: Vec<EdgeId> = Vec::new();
