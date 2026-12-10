@@ -20,7 +20,9 @@
 //!   a cube in common with the half-space above a plane a millionth steep through its top's
 //!   middle the wedge between them (research 88 `BB1`). Where one of them is a net read as the
 //!   plane or cylinder it is ([`crate::reading`]), a film no thicker than the net is proved
-//!   within of that is the net's own error, not a solid, and passes (`PF907b`).
+//!   within of that is the net's own error, not a solid, and passes (`PF907b`). A convex
+//!   edge stage 4 reads as lying on a face it stands off by less than the resolution, with
+//!   such a wall between, is refused the same way (`PF2740`, [`pinched_corner`]).
 //! - **A body enclosing no volume** ([`encloses_volume`]). Every solid region of a built
 //!   result must enclose a certified volume above the resolution's cube; a region whose
 //!   enclosure cannot leave zero, or stays below it, is
@@ -32,7 +34,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::CurveError;
 use scx_mass::{MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
-use scx_num::consts::EPS_REL;
+use scx_num::consts::{EPS_REL, PARALLEL_ANGLE_RAD};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -43,7 +45,7 @@ use scx_surface::Surface;
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
-use crate::faceface::FaceFace;
+use crate::faceface::{FaceFace, Lying};
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
 
@@ -204,7 +206,223 @@ pub(crate) fn thin_at_contacts(
             ));
         }
     }
+    for l in &ff.lying {
+        stop.check()?;
+        if let Some(faces) = pinched_corner(ops, ff, l, rule, labels, budget, stop)? {
+            return Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { faces },
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Whether a convex edge lying inside a face of the other side stands off it by more than
+/// rounding with a wall between them that the selection makes solid between two voids
+/// (`PF2740`): the edge's operand void past the edge, the face's far side void. Stage 4 reads
+/// the edge as lying on the face, so the build closes the wall into an edge of four fins, a
+/// body touching itself where the exact one is a manifold wall: refused as a wall thinner
+/// than the resolution pinched to an edge (`PF506`), as at a tangent section. A pocket's tool
+/// whose top is tilted a hair below the plate's top is one: its top and the plate's are no
+/// coincident pair (they part by more than the zone at its far side), and the edge at its
+/// near side lies within the zone under the plate's top.
+///
+/// The edge is the closest approach of its operand to the face there where every face beside
+/// it turns its outside toward the face or square to it (`u . out >= 0`, `u` from the edge
+/// toward the face) and one does past rounding: the cell between holds none of the edge's
+/// operand, the cell past the edge all of it (the edge is convex), the face's far side none.
+/// An edge on the face within rounding (a wall of nothing, the four-fin edge `BO31b` builds),
+/// running along the face's boundary (`PF1647`), beside a face that is the face's coincident
+/// partner (that pair is asked as one above), or not proved convex is not asked here.
+///
+/// Its work is nothing where the selection loses no wall either way the edge could stand off
+/// the face; else a foot on the face and on each face beside the edge, and a convexity
+/// reading where the edge stands off past rounding.
+///
+/// # Errors
+///
+/// The feet's errors.
+fn pinched_corner(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    l: &Lying,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[FaceId; 2]>, BooleanError> {
+    if l.along.is_some() {
+        return Ok(None);
+    }
+    let defect = || BooleanError::Defect(BooleanDefect::Build);
+    let (own, other) = (ops.of(l.side), ops.of(l.side.other()));
+    let edge = own.edge(l.edge).ok_or_else(defect)?;
+    let beside: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let [f0, f1] = beside[..] else {
+        return Ok(None);
+    };
+    if f0 == f1 {
+        return Ok(None);
+    }
+    let pair = |f: FaceId| match l.side {
+        Side::A => [f, l.face],
+        Side::B => [l.face, f],
+    };
+    if ff
+        .coincident
+        .iter()
+        .any(|c| c.faces == pair(f0) || c.faces == pair(f1))
+    {
+        return Ok(None);
+    }
+    // The cells either side of the face (`edge_side` the one the edge stands in, `far` the
+    // other) and either side of the edge's operand near it (`out`, `inn`), each as the
+    // membership it adds; then whether the wall between is lost: solid, with both cells
+    // beside it void.
+    let face_back = material_back(other, l.face)?;
+    let own_back = material_back(own, f0)?;
+    let lost = |in_front: bool| -> Result<bool, BooleanError> {
+        let (edge_side, far, out, inn) = match l.side {
+            Side::B => {
+                let [front, back] = labels.face_cells(other, l.face)?;
+                let (near, far) = if in_front {
+                    (front, back)
+                } else {
+                    (back, front)
+                };
+                (near, far, Membership::NONE, labels.tool)
+            }
+            Side::A => {
+                let [front, back] = labels.face_cells(own, f0)?;
+                let (out, inn) = if own_back {
+                    (front, back)
+                } else {
+                    (back, front)
+                };
+                let tool = |m: bool| {
+                    if m { labels.tool } else { Membership::NONE }
+                };
+                (
+                    tool(in_front != face_back),
+                    tool(in_front == face_back),
+                    out,
+                    inn,
+                )
+            }
+        };
+        let solid = |m: Membership| (rule.solid)(m);
+        Ok(solid(edge_side.union(out)) && !solid(far.union(out)) && !solid(edge_side.union(inn)))
+    };
+    if !(lost(true)? || lost(false)?) {
+        return Ok(None);
+    }
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return Ok(None);
+    };
+    let t = l.t.mid();
+    let at = curve.point(t);
+    let face = other.face(l.face).ok_or_else(defect)?;
+    // perf: one foot on the face per lying piece inside it where the selection could lose the
+    // wall (most subtractions with an edge on a face; PF2740).
+    let (uv, foot, _) = surface_foot(face, l.side.other(), at, budget, stop)?;
+    let Some(n) = face
+        .surface()
+        .normal(uv, [Approach::Above; 2])
+        .map(scx_num::math::UnitVec3::as_vec)
+    else {
+        return Ok(None);
+    };
+    let s = (at - foot).dot(n);
+    if s.abs() <= feet_rounding([face, own.face(f0).ok_or_else(defect)?], at) {
+        return Ok(None);
+    }
+    // From the edge toward the face.
+    let u = if s > 0.0 { -n } else { n };
+    let mut toward = Vec::with_capacity(2);
+    for f in [f0, f1] {
+        let beside = own.face(f).ok_or_else(defect)?;
+        let (uv, _, _) = surface_foot(beside, l.side, at, budget, stop)?;
+        let Some(nf) = beside
+            .surface()
+            .normal(uv, [Approach::Above; 2])
+            .map(scx_num::math::UnitVec3::as_vec)
+        else {
+            return Ok(None);
+        };
+        let out = if material_back(own, f)? { nf } else { -nf };
+        toward.push((u.dot(out), f));
+    }
+    if toward.iter().any(|&(d, _)| d < -NORMAL_ROUNDING)
+        || !toward.iter().any(|&(d, _)| d > NORMAL_ROUNDING)
+    {
+        return Ok(None);
+    }
+    if !lost(s > 0.0)? {
+        return Ok(None);
+    }
+    // A face turned toward the face that lies within the zone of it over its whole extent
+    // is a film between them no thicker than the resolution, not a wall pinched at the
+    // edge: built as the faces on one another build (as a coincident pair is, `PF2684`).
+    let zone = own.resolution().zone().mm();
+    for &(d, f) in &toward {
+        if d > NORMAL_ROUNDING
+            && within_plane(face.surface(), own.face(f).ok_or_else(defect)?, zone)
+        {
+            return Ok(None);
+        }
+    }
+    // perf: one convexity reading per lying edge that stands off its face past rounding with
+    // a wall the selection would lose (PF2740).
+    let convex = scx_bodyq::convex_at_param(own, l.edge, t, PARALLEL_ANGLE_RAD)
+        .is_ok_and(|c| c == scx_bodyq::Convexity::Convex);
+    if !convex {
+        return Ok(None);
+    }
+    let nearest = toward
+        .iter()
+        .max_by(|p, q| p.0.total_cmp(&q.0))
+        .map_or(f0, |&(_, f)| f);
+    Ok(Some(pair(nearest)))
+}
+
+/// Whether the planar face `f` lies within `zone` of the plane `of` everywhere: a planar
+/// face's distance from a plane is affine on it, so it is largest at a corner of its boundary;
+/// every boundary edge a line, each end within. `false` for any other surface or edge.
+fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> bool {
+    let (Surface::Plane(p), Surface::Plane(_)) = (of, f.surface()) else {
+        return false;
+    };
+    let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
+    f.loops().all(|l| {
+        l.uses().all(|u| match u.edge().shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(line),
+                interval,
+            } => [interval.min(), interval.max()]
+                .into_iter()
+                .all(|t| (line.point(t) - o).dot(n).abs() <= zone),
+            _ => false,
+        })
+    })
+}
+
+/// Below this offset of two feet along a normal is their rounding: relative to the faces' own
+/// size, plus a few units in the last place of the coordinates of `at`, where the feet are
+/// taken. Not relative to the distance from the origin, which read a lens 1e-6 thick a
+/// million out as rounding and lost it (`MR1q`, 74 §106).
+fn feet_rounding(faces: [scx_brep::Face<'_>; 2], at: Point3) -> f64 {
+    let size = faces
+        .into_iter()
+        .filter_map(scx_brep::Face::bounding_box)
+        .map(|b| {
+            let d = b.size();
+            d.x.max(d.y).max(d.z)
+        })
+        .fold(1.0_f64, f64::max);
+    let coords = [at.x, at.y, at.z]
+        .into_iter()
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    EPS_REL * size + COORD_ROUNDINGS * f64::EPSILON * coords
 }
 
 /// Where in the convex polygon `poly` a coincident pair is asked: its centroid, and unless the
@@ -395,24 +613,10 @@ fn lost_sliver(
         return Ok(false);
     }
     let s = (at_b - at_a).dot(na);
-    // Below this `s` is the feet's rounding: relative to the faces' own size, plus a few
-    // units in the last place of the coordinates the feet are written in. Not relative to
-    // the distance from the origin, which read a lens 1e-6 thick a million out as rounding
-    // and lost it (`MR1q`, 74 §106).
-    let size = [face_a.bounding_box(), face_b.bounding_box()]
-        .into_iter()
-        .flatten()
-        .map(|b| {
-            let d = b.size();
-            d.x.max(d.y).max(d.z)
-        })
-        .fold(1.0_f64, f64::max);
-    let coords = [at.x, at.y, at.z]
-        .into_iter()
-        .fold(0.0_f64, |m, c| m.max(c.abs()));
-    // What a net was proved within of the surface it was read as says no more than that of
-    // a film beside it, so `film` (0 for surfaces compared as they are) passes too.
-    if s.abs() <= film + EPS_REL * size + COORD_ROUNDINGS * f64::EPSILON * coords {
+    // Below this `s` is the feet's rounding. What a net was proved within of the surface it
+    // was read as says no more than that of a film beside it, so `film` (0 for surfaces
+    // compared as they are) passes too.
+    if s.abs() <= film + feet_rounding([face_a, face_b], at) {
         return Ok(false);
     }
     Ok(lost(s, na.dot(nb) > 0.0))
