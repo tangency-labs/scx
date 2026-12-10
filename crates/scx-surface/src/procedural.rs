@@ -2508,7 +2508,8 @@ impl Procedural {
     }
 
     /// The domain: a revolution's `u` periodic over `[0, 1]`; a generator's direction
-    /// periodic for a conic's whole turn, else its range; an extrusion's `v` its range.
+    /// periodic for a conic's whole turn, else its range; an extrusion's `v` its range; a
+    /// drafted wall's `u` periodic where it closes smoothly ([`DraftWall::closes`]).
     #[must_use]
     pub fn domain(&self) -> UvDomain {
         match &self.def {
@@ -2530,7 +2531,14 @@ impl Procedural {
             Definition::Blend(b) => b.domain(),
             Definition::Offset(o) => o.domain(),
             Definition::DraftWall(w) => {
-                UvDomain::new(w.profile.domain(), ParamDomain::Bounded(w.heights()))
+                let r = w.profile.range;
+                let u = if w.closes() {
+                    ParamDomain::periodic(r.max() - r.min(), r.min())
+                        .unwrap_or(ParamDomain::Bounded(r))
+                } else {
+                    w.profile.domain()
+                };
+                UvDomain::new(u, ParamDomain::Bounded(w.heights()))
             }
         }
     }

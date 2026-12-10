@@ -54,6 +54,7 @@
 //! bound reached ([`NetProof::Unproven`](super::NetProof::Unproven)). `to_nurbs` refuses it.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -65,14 +66,14 @@ use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::base::placed;
 use super::dual::D1;
 use super::path::profile_breaks;
 use super::series::Ser;
-use super::{Fold, Generator, ProceduralError, Profile};
+use super::{Fold, Generator, ProceduralError, Profile, Shape};
 use crate::approximate::BoxJet;
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use scx_curve::Curve;
@@ -94,6 +95,8 @@ pub struct DraftWall {
     aim: f64,
     fold: Fold,
     place: Affine,
+    /// Whether the wall closes smoothly across its generator's ends ([`closes`]).
+    closes: bool,
 }
 
 impl DraftWall {
@@ -189,6 +192,7 @@ impl DraftWall {
         place: Affine,
     ) -> Result<Self, ProceduralError> {
         let fold = fold(&profile, up, slope, heights, MAX_DRAFT_PIECES)?;
+        let closes = closes(&profile, up);
         Ok(Self {
             profile,
             up,
@@ -197,7 +201,15 @@ impl DraftWall {
             aim,
             fold,
             place,
+            closes,
         })
+    }
+
+    /// Whether the wall closes on itself smoothly across its generator's two ends
+    /// ([`closes`]): its `u` is then periodic, one range long, and its net is closed there.
+    #[must_use]
+    pub const fn closes(&self) -> bool {
+        self.closes
     }
 
     /// Whether a wall of `generator` in a plane square to its direction has its net ruled
@@ -460,6 +472,41 @@ impl DraftWall {
     }
 }
 
+/// Whether the wall of `profile` along `up` closes on itself smoothly across the profile's
+/// two ends: a NURBS generator over its whole domain whose extrusion along `up` (degree 1,
+/// its rows `G` and `G + up`) closes smoothly there
+/// ([`NurbsSurface::with_smooth_periods`]: the ends one point to rounding, their first
+/// derivatives one direction). `S` reads only `G` and the direction of `G'`, so the wall's
+/// two ends are one smooth surface too. A conic's whole turn is periodic by its own domain.
+fn closes(profile: &Profile, up: UnitVec3) -> bool {
+    let Shape::Nurbs(g) = &profile.shape else {
+        return false;
+    };
+    let k = up.as_vec();
+    let mut points = Vec::with_capacity(2 * g.points().len());
+    for &[x, y, z] in g.points() {
+        points.extend([[x, y, z], [x + k.x, y + k.y, z + k.z]]);
+    }
+    let weights = g
+        .weights()
+        .map(|w| Net::new(w.len(), 2, w.iter().flat_map(|&x| [x, x]).collect()));
+    let (Ok(v), Ok(net)) = (
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]),
+        Net::new(g.points().len(), 2, points),
+    ) else {
+        return false;
+    };
+    let Ok(weights) = weights.transpose() else {
+        return false;
+    };
+    NurbsSurface::new(g.knot_vector().clone(), v, net, weights).is_ok_and(|s| {
+        Arc::new(s)
+            .with_smooth_periods()
+            .period(ParamAxis::U)
+            .is_some()
+    })
+}
+
 /// `G'` and `G''` at `u` in `T`, the generator read in a dual of a dual.
 fn second<T: Trig>(profile: &Profile, u: T, near: f64) -> (Vec3<T>, Vec3<T>) {
     let (zero, one) = (D1::lift(0.0), D1::lift(1.0));
@@ -558,6 +605,8 @@ struct Source<'a> {
     wall: &'a DraftWall,
     over: Extent2d,
     breaks: [Vec<f64>; 2],
+    /// Closed across `u` where the wall closes and the box is its whole range.
+    seams: [bool; 2],
 }
 
 impl SurfaceFn<3> for Source<'_> {
@@ -571,6 +620,10 @@ impl SurfaceFn<3> for Source<'_> {
             ParamAxis::U => u,
             ParamAxis::V => v,
         }
+    }
+
+    fn seams(&self) -> [bool; 2] {
+        self.seams
     }
 
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
@@ -651,6 +704,10 @@ pub(super) fn fit_over(
         wall,
         over,
         breaks: [breaks, Vec::new()],
+        seams: [
+            wall.closes && over.x_interval() == wall.profile.range,
+            false,
+        ],
     };
     // The cap bounds the work; nothing else stops the fit.
     let fit = approximate(
