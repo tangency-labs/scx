@@ -1088,9 +1088,10 @@ struct Search<'a> {
     signs: Vec<(Ivl, bool)>,
     /// The pieces kept so far whose feet left their patch ([`ALONG_PIECES`]).
     along: u32,
-    /// The coincidence in the uv over each job's clip ([`no_width::slack`]): a foot within it
-    /// of a side of the extent is on that side ([`Search::on_clip`]). Taken when first asked.
-    slack: Vec<OnceLock<f64>>,
+    /// The coincidence in the uv over each job's clip, `[u, v]` ([`Search::band`]): a foot
+    /// within it of a side of the extent is on that side ([`Search::on_clip`]). Taken when
+    /// first asked.
+    slack: Vec<OnceLock<[f64; 2]>>,
 }
 
 impl<'a> Search<'a> {
@@ -1614,16 +1615,22 @@ impl<'a> Search<'a> {
     }
 
     /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are:
-    /// proved in a box ([`Self::foot_tight`]), or none in `y` where Krawczyk's image of `y`
-    /// misses it (the image holds every foot in `y`) and `y` holds `uv`'s coincidence past
-    /// the extent's sides ([`Self::on_clip`]): no foot of `ts` lies in the box, nor on a side
-    /// there. `None` where neither is proved.
+    /// proved in a box ([`Self::foot_tight`]), or none where Krawczyk's image of `y` hulled
+    /// with `uv`'s coincidence past the extent's sides ([`Self::on_clip`]) misses that box
+    /// (the image holds every foot in it): no foot of `ts` lies in the box, nor on a side
+    /// there. The hull is the box the proof needs, stated up front, not a second try: `y`
+    /// alone, grown from a search box at the floor, can be narrower than the band past a side
+    /// across a slow direction (`tol / |S_v|`, row PF2739), and could then prove nothing.
+    /// `None` where neither is proved.
     fn feet_in(&self, job: &Job, y: [Ivl; 2], ts: Ivl, uv: [Ivl; 2]) -> Option<Found> {
         if let Some(k) = self.foot_tight(job, y, ts) {
             return Some(Found::Feet(y, k));
         }
+        let [yu, yv] = y;
+        let [bu, bv] = self.on_clip(job, uv);
+        let y = [yu.hull(bu), yv.hull(bv)];
         let k = self.foot_image(job, y, ts)?;
-        (finite(&k) && !meets(&k, &y) && within(&self.on_clip(job, uv), &y)).then_some(Found::Empty)
+        (finite(&k) && !meets(&k, &y)).then_some(Found::Empty)
     }
 
     /// [`Search::foot_over`], then tightened: the one foot in `y` lies in `k`, so a proof
@@ -2437,31 +2444,64 @@ impl<'a> Search<'a> {
     }
 
     /// `c` with each side that lies on a side of the clip moved out by the coincidence in the
-    /// uv there (a part of no width, [`no_width::slack`], as `scx-ssi` takes a piece's
-    /// extent): a foot box wholly that far past the extent's side is on the side, not past it.
-    /// So a curve that touches the surface along the extent's edge line is not lost where its
-    /// feet round past the side (row PF2008: an arc at order 2 to a wall along its bottom edge,
-    /// its feet at `v = -1e-17`). The sides inside the clip, between patches, stay as they are.
+    /// uv there (a part of no width, [`Self::band`], as `scx-ssi` takes a piece's extent): a
+    /// foot box wholly that far past the extent's side is on the side, not past it. So a curve
+    /// that touches the surface along the extent's edge line is not lost where its feet round
+    /// past the side (row PF2008: an arc at order 2 to a wall along its bottom edge, its feet
+    /// at `v = -1e-17`). The sides inside the clip, between patches, stay as they are.
     fn on_clip(&self, job: &Job, c: [Ivl; 2]) -> [Ivl; 2] {
-        // perf: one enclosure of the patch's partials over a job's clip per search, taken only
-        // where a foot's box passes a side of its job's clip.
-        let slack = || {
-            let [ju, jv] = job.clip;
-            Extent2d::from_bounds(ju.lo, jv.lo, ju.hi, jv.hi)
-                .map_or(0.0, |e| no_width::slack(self.n, &e, self.tol))
-        };
-        let r = self
+        let band = || self.band(job);
+        let [ru, rv] = self
             .slack
             .get(job.index)
-            .map_or_else(slack, |cell| *cell.get_or_init(slack));
-        let grow = |x: Ivl, side: Ivl| {
+            .map_or_else(band, |cell| *cell.get_or_init(band));
+        let grow = |x: Ivl, side: Ivl, r: f64| {
             let lo = if x.lo <= side.lo { x.lo - r } else { x.lo };
             let hi = if x.hi >= side.hi { x.hi + r } else { x.hi };
             Ivl::new(lo, hi)
         };
         let [cu, cv] = c;
         let [su, sv] = self.clip;
-        [grow(cu, su), grow(cv, sv)]
+        [grow(cu, su, ru), grow(cv, sv, rv)]
+    }
+
+    /// The coincidence `tol` read in the uv past the sides of `job`'s clip, per direction:
+    /// `tol / |S_u|` past a u side and `tol / |S_v|` past a v side, so a foot that far past a
+    /// side, the other parameter fixed, is within `tol` of the side's point in space. Each
+    /// speed is bounded over the band itself, not only the clip: first over the clip
+    /// ([`no_width::slack_uv`]), then over the clip grown by that slack on every side, on the
+    /// surface's pieces there as the search reads a foot past its clip ([`Self::surface`]),
+    /// and each direction keeps the smaller slack, which lies in the grown box where its
+    /// speed bound holds. One slack for both directions, the larger speed's, held a slow
+    /// direction to a fraction of `tol`, so a curve hugging the side of a patch whose speeds
+    /// differ a lot, within `tol` in space, had its feet dropped as past it (row PF2739).
+    /// `[0, 0]` where a bound is not had.
+    ///
+    /// perf: two enclosures of the patch's first partials per job, taken only where a foot's
+    /// box passes a side of its job's clip (one before PF2739).
+    fn band(&self, job: &Job) -> [f64; 2] {
+        let [ju, jv] = job.clip;
+        let Some(e) = Extent2d::from_bounds(ju.lo, jv.lo, ju.hi, jv.hi) else {
+            return [0.0; 2];
+        };
+        let [r0u, r0v] = no_width::slack_uv(self.n, &e, self.tol);
+        let wide = |x: Ivl, r: f64| Ivl::new(x.lo - r, x.hi + r);
+        let grown = [wide(ju, r0u), wide(jv, r0v)];
+        let Some(j) = self.surface::<1>(job, grown, [0.0; 3]) else {
+            return [0.0; 2];
+        };
+        let norm = |d: Option<V3>| d.map(|[x, y, z]| Vec3::new(x, y, z).norm().hi);
+        let (Some(su), Some(sv)) = (norm(j.get(1, 0)), norm(j.get(0, 1))) else {
+            return [0.0; 2];
+        };
+        let r = |r0: f64, s: f64| {
+            if s.is_finite() {
+                r0.min(no_width::slack_of(s, self.tol))
+            } else {
+                0.0
+            }
+        };
+        [r(r0u, su), r(r0v, sv)]
     }
 
     /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within

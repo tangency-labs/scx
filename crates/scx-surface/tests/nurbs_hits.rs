@@ -1914,3 +1914,71 @@ fn a_rail_level_with_a_walls_top_edge_is_decided() {
         assert!(lo <= a && b <= hi, "{h:?} not in [{lo}, {hi}]: {got:?}");
     }
 }
+
+/// A flat bilinear patch, `x = 2u` and `y = fast * v` (or `x = fast * u` and `y = 2v` where
+/// `swap`), over the extent `x <= 1` (`y <= 1`): speed 2 across that side and `fast` along it.
+fn uneven(fast: f64, swap: bool) -> (Surface, Extent2d) {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let (su, sv) = if swap { (fast, 2.0) } else { (2.0, fast) };
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, sv, 0.0],
+        [su, 0.0, 0.0],
+        [su, sv, 0.0],
+    ];
+    let n = NurbsSurface::new(k(), k(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+    let se = if swap {
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 0.5)
+    } else {
+        Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0)
+    };
+    (Surface::from(n), se.unwrap())
+}
+
+/// A quadratic B-spline curve through `pts` on uniform knots, `t` in `[0, pts.len() - 2]`.
+fn quadratic(pts: Vec<[f64; 3]>) -> (Curve, Extent1d) {
+    let n = pts.len();
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..n - 2).map(|i| i as f64));
+    knots.extend([(n - 2) as f64; 3]);
+    let c = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), pts, None).unwrap();
+    (c.into(), Extent1d::new(0.0, (n - 2) as f64).unwrap())
+}
+
+/// A curve that starts 0.2 tol inside the side `x = 1` of a flat patch, steps out to `x = 1 +
+/// off` at once, runs along the side in the patch's plane for `t` in `[1, 2]`, then rises as
+/// `z = (t - 2)^2` (gu-review-1's probe B, row PF2739). Where `off` is half a tolerance its
+/// feet lie a quarter tolerance past the side in `u`, within `tol` in space: the curve is on
+/// the patch to `z = tol`, `t = 2.001`, however fast the patch runs along the side. With one
+/// band for both directions, `tol / 10` in `u` on the patch whose `|S_v|` is 10, the run past
+/// `t = 1` was dropped as past the side. Three tolerances out, it meets the patch only about its
+/// start.
+#[test]
+fn a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises() {
+    for (fast, swap) in [(10.0, false), (10.0, true), (2.0, false)] {
+        let (s, se) = uneven(fast, swap);
+        let p = |x: f64, y: f64, z: f64| if swap { [y, x, z] } else { [x, y, z] };
+        let along = |off: f64| {
+            let (x, y) = (1.0 + off, fast / 10.0);
+            quadratic(vec![
+                p(1.0 - 0.2 * TOL, y, 0.0),
+                p(x, y + 1e-7, 0.0),
+                p(x, y + 2e-7, 0.0),
+                p(x, fast / 2.0, 0.0),
+                p(x, fast / 2.0 + 1.0, 1.0),
+            ])
+        };
+        let (c, ce) = along(0.5 * TOL);
+        let got = hits(&c, &ce, &s, &se);
+        let got = got.unwrap_or_else(|e| panic!("{fast} {swap}: {e:?}"));
+        same(&stretches(&got), &[[0.0, 2.001]]);
+        let (c, ce) = along(3.0 * TOL);
+        // only about its start, as a point or a short overlap
+        let got = hits(&c, &ce, &s, &se).unwrap();
+        let end = |h: &CurveSurfaceHit| match h {
+            CurveSurfaceHit::Overlap { t } => t.max(),
+            CurveSurfaceHit::Point { t, .. } => *t,
+        };
+        assert!(got.iter().all(|h| end(h) < 1.0), "{fast} {swap}: {got:?}");
+    }
+}

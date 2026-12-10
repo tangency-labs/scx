@@ -78955,3 +78955,41 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: none (one O(vertices + triangles) pass per axis
   replaces one O(triangles) scan; the crossed tests got cheaper, fewer axes read wrongly).
   solidcore bugs: none. pin-shape: none.
+## clip-band-1 as built (12-06, PF2739, area-clip-band-1): the side band of `nurbs_hits` per direction
+No pin function ported: a soundness gap in scx's own curve-surface search (`scx_surface::nurbs_hits`, PF2008's band).
+- Cause: a foot past a side of the extent was kept as on the side within one uv band, `tol / max(|S_u|, |S_v|)`. On a
+  patch whose speeds differ a lot, the faster direction's speed held the slower one to a fraction of `tol`, so a foot
+  within `tol` of the side in space was dropped as past it. gu-review-1's probe B (a flat patch, `|S_u| = 2`,
+  `|S_v| = 10`; a curve 0.5 tol outside the side `x = 1` in the patch's plane for `t` in `[1, 2]`, then rising as
+  `z = (t - 2)^2`) gave Overlap `[0, 1]` (a Tangent point at `t = 0` since PF2712), missing the run to `t = 2.001`.
+- Fix: `no_width::slack_uv` gives the band per direction, `tol / |S_u|` past a u side and `tol / |S_v|` past a v side
+  (`no_width::slack`, which scx-ssi reads, is its smaller and unchanged). `Search::band` bounds each speed over the band
+  itself, not only the clip: first over the job's clip, then over the clip grown by that slack on the surface's pieces
+  there (`Search::surface`, as a foot past the clip is read), each direction keeping the smaller slack. Before, the
+  speeds were bounded over the clip only, while the band lies outside it. `Search::feet_in` proves "no foot" over its
+  foot box hulled with the search box's band, the box the proof needs, stated up front: before, it proved nothing
+  where the box did not already hold the band, and with the wider band across a slow direction the four 23570
+  screwed-disc cases (the groove's line at r 11 ending tangent on the ramp's ridge, scx-rig
+  `a_sector_groove_less_its_screwed_disc_*`) stopped `Undecided` at the floor there, refused `Unsupported(nurbs)`.
+- Truth: probe B and its transpose now give Overlap `[0, 2.001]`, as the isotropic patch (`|S_v| = 2`) already did;
+  three tolerances out, it still meets the patch only at its start (a Tangent point at `t = 0`, as on main).
+- Tests: new `nurbs_hits::a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises` (u side, v side,
+  isotropic; 0.5 tol and 3 tol out). Changed expectation (none removed):
+  `line_nurbs_truth::a_line_past_the_rim_is_no_hit_and_one_below_it_crosses_twice` expected no hit for a line 0.5 and
+  0.9 tol above a cylinder's rim. Its pass came from the narrow band (the rational arcs' `|S_u|` bound over 2). By
+  PF2008, a line within tol of the rim crosses the face on it: h = 0.5 now gives two Crossings with uv on `v = 1`,
+  each within tol of the line; h = 1 + 1e-9, 1.5 and 3 give no hit (coordinator ruling 12-10).
+- Open: (1) the band is the certified one. On the cylinder the enclosure bounds the rational arcs' `|S_v|` (exactly 1) by
+  about sqrt 2, so lines from 0.725 tol to tol above the rim are no hit (scan in steps of 0.025). This is sound, and
+  accepted as within resolution. (2) At a corner, a foot past both sides by their full slacks may lie up to 2 tol
+  from the corner, as with the single band before. (3) `near_inside` scales the overshoot by the largest
+  component of the partial, not its length (pre-existing; not changed here).
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions, base 91754bb201 vs branch,
+  the new and changed tests skipped on both): `nurbs_hits::` 47,178,549,413 -> 47,219,232,044 (+0.09%);
+  `nurbs_curve_hits::` 9,138,611,886 -> 9,159,858,813 (+0.23%); `line_nurbs_truth::` 5,175,745,403 -> 5,183,663,521
+  (+0.15%); scx-boolean `nurbs::nurbs_faces_reach_their_stage` 21,063,544,556 -> 21,080,414,968 (+0.08%);
+  `nurbs::a_rim_lying_on_part_of_a_nurbs_wall` 435,049,511 -> 435,014,679 (-0.01%). The 23570 cases build again
+  (t_rig: 4 x built truth).
+- retries: none (`feet_in`'s hull is the one box its Empty proof needs, not a second try). slow-downs: one more
+  first-partial enclosure per job whose feet pass a side, and Krawczyk images over foot boxes hulled with the band
+  (the measurements above: at most +0.23%). sampled: none. solidcore bugs: none. pin-shape: none.
