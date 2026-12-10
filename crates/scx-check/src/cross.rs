@@ -184,7 +184,9 @@
 //! ball (`corner::hole`, from certified bounds on the surface's speeds and on the image of
 //! its box) is then taken out of every ask: a common point with either face's parameters in
 //! its hole lies in the ball, so the points left to find have both outside, and the asks
-//! are the boxes less the holes (`corner::less`, at most four boxes a face). A hole's sides
+//! are the boxes less the holes (`corner::less`, at most four boxes a face). Each face's hole
+//! stands on its own, so where one face's is not found (row `PF2715`: an edge of it at the
+//! vertex lies in the ball whole) the other's is still taken out. A hole's sides
 //! stop where its image's box first leaves the ball, and a uv box cannot cover the ball's
 //! disc on a face, so a point of the ball beside it may still be asked and not resolved
 //! (row `PF2331`: pt-11f84741's strip against its round, touching across at `0.76 r` from
@@ -1207,24 +1209,34 @@ fn pair(
                 continue;
             };
             balls.push((at, r));
-            let (Some(ha), Some(hb)) = (
+            // Each face's hole on its own: a common point with either face's parameters in
+            // its hole lies in the ball, so one face's hole is taken out where the other's is
+            // not found (row `PF2715`: a short edge of the other face's at the vertex lies in
+            // the ball whole, and its passage is not read).
+            let found = [
                 corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0]),
                 corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1]),
-            ) else {
+            ];
+            if found.iter().all(Option::is_none) {
                 continue;
-            };
+            }
+            // perf: where one hole is found and the other not, the found one is grown and cut
+            // out where before the asks were left whole: `corner::spent`'s cells for that face,
+            // and its asks cut in up to four.
             // Each hole grown, as one box, over the cells beside it whose image lies in the
-            // ball (row `PF2331`, `corner::spent`, `corner::grown`).
-            let [ha, hb] = [(a, 0, ea, ha), (b, 1, eb, hb)].map(|(f, j, uv, h)| {
-                charted.get(j).map_or(h, |s| {
-                    corner::grown(h, &corner::spent(f, s, uv, k.vertex, at, r, h), uv)
-                })
-            });
-            // Each face's hole and, where a tube dropped a run at the vertex, the run's own
-            // hull beside it (`corner::run_hole`, row PF2458): the square about the foot stops
-            // where its far corner across the run leaves the ball, short of the kept tube.
-            // A face with the square alone is cut by it as before ([`corner::less`]).
+            // ball (row `PF2331`, `corner::spent`, `corner::grown`), and, where a tube dropped
+            // a run at the vertex, the run's own hull beside it (`corner::run_hole`, row
+            // PF2458): the square about the foot stops where its far corner across the run
+            // leaves the ball, short of the kept tube. A face with the square alone is cut by
+            // it as before ([`corner::less`]); a face with none is not cut.
+            let [ha, hb] = found;
             let holes = [(a, 0, ea, ha), (b, 1, eb, hb)].map(|(f, j, uv, h)| {
+                let Some(h) = h else {
+                    return Vec::new();
+                };
+                let h = charted.get(j).map_or(h, |s| {
+                    corner::grown(h, &corner::spent(f, s, uv, k.vertex, at, r, h), uv)
+                });
                 let run = towards
                     .get(j)
                     .and_then(|t| corner::run_hole(f, charted.get(j)?, uv, k.vertex, at, r, t));
@@ -1233,6 +1245,7 @@ fn pair(
                 hs
             });
             let less = |bx: Extent2d, hs: &[Extent2d]| match hs {
+                [] => vec![bx],
                 [h] => corner::less(bx, *h),
                 _ => corner::less_all(bx, hs),
             };

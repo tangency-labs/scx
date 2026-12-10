@@ -77386,3 +77386,133 @@ No pin function ported (a fix row). SolidCraft's 699 extrude cut (`extrude_cut_i
 - **The pin.** The same operands written by `scx_step::write`, read by the pin's `read_solids_with` with SolidCraft's folded-pcurve trims (the plain reader has no pcurve of a NURBS edge on the spline wall), built by `solidcore_ops::boolean`: all three ops build, to the volumes above.
 - **Costs** (instructions:u, one pinned core, best of 3, op = op run minus load-only run; scx a release probe on this branch, the pin its release probe through STEP): Subtract scx 1332.2 M vs pin 1691.5 M (0.79x); Intersect 1332.3 M vs 1714.2 M (0.78x); Union 1333.7 M vs 1725.9 M (0.77x). main refused all three. Elsewhere the added work is one control-point scan per loose branch before its refit; a non-speck goes on to the refit as before.
 - retries: none. slow-downs: none measured; added work as above. sampled: none (a speck keeps its certificate's stated bound). solidcore bugs: none. pin-shape: none.
+## weld-tab-slot-2 as built (12-10, PF2715, area-weld-tab-slot-2): a corner ball at a revolution's apex
+No pin function ported: scx's own corner proof (scx-check `cross::corner`). SolidCraft's weld tab-slot cap round
+(`weld_tab_slot::tests::the_cap_round_a_thin_tab_lies_over_its_clearance`) unioned with the slot's side round was
+refused (`SsiPair`, `Unresolved` beside the cap's apex), and its twin's Full check left the pair undecided.
+- Cause: the cap's corner face is a procedural revolution whose generator meets its axis at a vertex `V` on the
+  side's plane. Its chart is singular there (`S_u = 0`, no normal) and it has no net side collapsed to `V`, so no
+  pole factor: `at_vertex` read no plane and the ball at `V` stayed open. The tube's end run there is dropped
+  (PF2297), so the tangent contact beside `V` was left to the intersector, which refused it.
+- Fix, three parts:
+  - `corner::half_space` (new): where either face is procedural with no normal at its foot, the ball is proved by
+    opposite half-spaces about the plane of an edge both faces share at `V` (`plane_of`, within the allowance).
+    The other face is proved on one side (cells past the ball or `d <= eps`). The singular face is proved on the
+    other side (`d > eps`) or within a certified run of its own boundary in uv, read as an exit along a
+    parameter to the uv box's side: the region is bounded, there is no seam, and only `V` is collapsed. The bound
+    is that run plus the boundary edges' accuracies. Every enclosure reads the face as the intersector asks it
+    (the net, widened by its bound). `eps` is a quarter of the room and the exit at most half, so the bound stays
+    at half the room inside the allowance.
+  - `corner::hole` sizes its square from the face's speeds read as asked (the net for a procedural face). The
+    definition's partials had no enclosure, so a revolution's hole was never found. This is sizing only: every
+    box is still proved in the ball by its own image.
+  - `cross::pair` takes each face's hole out on its own. The recorded side's short arc edge at `V` lies wholly in
+    the ball, so its passage, and with it its hole, is not read. Before, a missing hole on one face dropped both.
+- Not taken: weld-tab-slot-1's "asks cut to their reach" (WIP ca147a5aff). Both cases decide without it, so it
+  does not pay on its own for this row.
+- Tests: `scx-make` `weld_cap_round` (the twin, un-ignored) and `scx-boolean` `weld_tab_slot` (the recorded
+  operands, `data/weld_tab_slot/`): the union builds and its Full check is Solid with nothing undecided. Both fail
+  without the fix. `half_space` unit tests cover the exit, the height and the cell cap. None removed.
+- Cost (instructions:u, one core, test profile, whole test): the twin went from 1.93G (refused) to 2.62G (decided).
+  The recorded case went from 3.07G (refused in the boolean, before any check) to 4.52G (built and checked). The
+  half-space cells are 1 for the plane and about 350 for the cap, per ball; this runs only at a vertex where a
+  face is singular, which was left open before. Declared with `// perf:` in `corner::local` and `cross::pair`.
+- retries: none. slow-downs: the cells above, and `corner::spent` for one face where only its hole is found
+  (declared). sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2721 as built (12-06, offset-face-1): a cylinder face whose seam steps round a parallel offsets
+No pin function ported: a fix in scx's own replace (`scx-local` `replace.rs`). SolidCraft's `solid.offset_face`
+of a bore by -1 (`remove_history_again_and_again_reopens_the_same_body_every_time`) refused
+`Local(Unsupported(Replace(Seam { face })))` in 0 ms.
+- Cause: the bore runs through a block and a plate united on it, the two bores coaxial but with their seams at
+  different angles. The union keeps one cylinder face whose seam runs up one ruling, round part of the parallel
+  where the two bores met (an edge with the face on both sides), and up the other ruling. `Work::seam` gave every
+  cylinder seam a ruling, and `Work::lone_point` had no rule for a cylinder, so the two vertices where a ruling
+  turns onto the parallel (each with only the bore round it) refused `Seam`.
+- Fix: a cylinder seam that runs along `v` (`runs_along_v`) is a ruling as before; one whose ends and middle
+  stand at one height along an axis the new cylinder keeps (`cylinder_parallel`, within the resolution) is the
+  new cylinder's parallel at that height; any other refuses `Seam`, as before. A lone vertex whose edges are
+  rulings and parallels of its cylinder, at least one of each (`lone_turns`), goes on its new ruling (the `u`
+  `seam_start` gives it) at its old height. Decided from the geometry up front: no retry.
+- Truth: the offset bore is the coaxial cylinder of radius `5 - d`; the volume changes by
+  `pi ((5 - d)^2 - 25) h`. The SolidCraft repro body now builds (15 faces).
+- Tests: scx-offset `offset_bore_seam_step::bore_with_a_stepped_seam_offsets` (own geometry: block 60 x 40 x 20
+  and plate 40 x 40 x 3 each bored r 5, seams at 0.6131 and 0 rad, united; checks the face's seam is three edges,
+  then offsets the bore by -1 and +1: Full-clean solid, volume to the closed form within 1e-9). It fails on main
+  with the SolidCraft refusal. No pin tests (a fix row). None removed.
+- Ledger: no rows moved. sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+## corner-pole-read-2 slice 1 as built (12-06, area-corner-pole-read-2-1): PF2654 rest, the band route's graph proof
+
+**The gap.** `corner::local` needs a pole face, read by its factor `M = A + λ R`, to be a graph over the pole's plane where the ball reads it: `edge_ball`'s mean-value step `|h(x) - h(x')| <= 2 acc G`, the apart cone and the tangent expansions all compare heights at one plane point. On the chart route (pass 2, PF2643) the radial level-set argument gives it. On the band route (pass 1, PF2382/PF2624) it was open (corner-pole-read-1's option (a)): the face past the run is proved past the reach in space, so an along line may leave the ball before its plane distance reaches a given level, and the level set `{ρ = ρ0}` may be several arcs whose directions overlap.
+
+**Route: option (b).** On the band route, a run `[0, λ1]` is taken for an along cell only where `M` on the run's end line `λ = λ1` lies past `reach + gap` of `A'` in the plane (`run_end_past`). Its plane offset is `λ (P + δP)`, held by `λ` times `PlaneReading::along` (`P` widened by the plane slack `ε0`), so its distance is at least `|λ| min |along|`, rounded down 8 ulps. The line is read over the along cell, halved along up to `NEAR_HALVINGS` times where one enclosure is too loose. A run that fails moves to the next `λ1` of `POLE_RUNS`, as a run whose rest is not past does. This is the existing run search, with one more condition: not a retry. Option (c), the boundary-image and degree argument, was not taken. It needs certified disjointness of three boundary curves' images and a degree argument at the collapsed side, where `F` is not a local homeomorphism. (b) reuses the chart route's proof as written.
+
+**Proof.** Setting: `D` is the union over along cells of `[cell] x [0, λ1(cell)]` in `(t, λ)`, and `F(t, λ)` is `M`'s projection on the plane, about `A'`. The band route now proves, for every cell:
+1. `ρ = λ |R⊥|` grows strictly in `λ` over the run (`radial_over > 0`: `dρ²/dλ = 2 λ (|P|² + (λ / λ_c) P . P_c)`, positive for `λ > 0`);
+2. `m~ . n` is of one sign, the same in every cell (`slope_of`; a sign change returns `None`), so `F`'s Jacobian `(S_t x S_λ) . n = λ m~ . n` is of one sign for `λ > 0`;
+3. (new) `ρ(t, λ1(cell)) > ρ* = reach + gap` for every `t` of the cell.
+
+`local` adds:
+
+4. the directions of `D`'s points miss a bin (`read.dirs` not full).
+
+At a `t` shared by two cells, 1 holds on both runs, so `ρ(t, ·)` is strictly increasing on `[0, λ1(t)]`, with `λ1(t)` the larger.
+- *Level curve.* Fix `0 < ρ0 <= ρ*`. By 1 and 3, `ρ(t, ·)` runs strictly from 0 at `λ = 0` to past `ρ0` within `[0, λ1(t)]`, so it takes `ρ0` at exactly one `λ = φ(t)`. `φ` is continuous: `ρ` is continuous on the band, and every limit point `λ*` of `φ(t_n)` has `ρ(t, λ*) = ρ0` with `λ* <= λ1(t)` (`λ1(t)` is upper semicontinuous, cells being closed), so `λ* = φ(t)`. The level set in `D` is the one curve `γ(t) = (t, φ(t))` over the whole along range.
+- *Direction along it.* `D` minus the side is simply connected, so the direction from `A'` has a continuous lift `Θ` there. By 4 its range is an interval shorter than `2π`, so two points share a direction exactly when they share `Θ`. Where `M` is `C¹`, the implicit function theorem gives `dΘ(γ(t))/dt = -det ∂(ρ, Θ)/∂(t, λ) / ρ_λ = -λ (m~ . n) / (ρ² ρ_λ)`, which by 1 and 2 is of one sign. At a knot along, both one-sided partials give that sign. The run lies in one span across, so no knot across falls inside it. So `Θ ∘ γ` is strictly monotone, and no two points of `γ` share a direction.
+- *So:* two points of `D` with `0 < ρ <= ρ*` and the same projection have the same `ρ` and `Θ`, and so are one point. `ρ = 0` only on the side, which is `A'`. `F` is injective on `D ∩ {ρ <= ρ*}`.
+- *The ball's points.* A point `X(t, λ)` of the face in the ball lies within the reach of `A`. Points past each cell's run are proved past `reach + gap` in space (`past_reach`), so `(t, λ) ∈ D`. `M(t, λ)` lies within `gap` of it, so within `reach + gap` of `A`, and in the plane `ρ <= ρ*`. So every point of `M` that `local` pairs with a face point (`edge_ball`'s gap transfer, the expansions at `ρ ± gap`) lies where `M` is a graph, with `m~`'s gradient enclosure `G` over it.
+
+Without 3 the first step fails: lines whose plane distance at `λ1` is below `ρ0` cut the level set into arcs. Monotone `Θ` on each arc no longer orders the arcs, and two of them may overlap.
+
+**The other open item, `pole_tangent`'s `G gap`.** It was built in corner-pole-read-1 slice 1 (merged): `local` adds the regular face's gradient bound over the ball times the pole face's gap to `D_0` after `pole_tangent` (review fix 3), and `pole_tangent` carries the pole face's own `kmax gap² + lean gap` and `2 kmax gap` (second review). I checked it on main; nothing is left.
+
+**Not covered here** (filed before, unchanged): PF2704, the mean-value segments of `edge_ball` leaving the graph's footprint. Injectivity says `M` is a graph over `F(D ∩ {ρ <= ρ*})`, not that a segment between two of its points stays over it.
+
+**Tests** (scx-check `cross::corner`):
+- `a_band_read_pole_face_s_run_ends_past_its_reach_in_the_plane`: the octant read by the band route alone (no seam), and `run_end_past` on its quarter line past 0.05, not past 1.5.
+- `a_pole_face_folded_over_itself_in_the_plane_is_not_read`: built to be non-injective. A seven-row quadratic fan: its first line winds 120 degrees forward across its last, a straight line at 70 degrees, while the middle lines are short and rise out of the ball. The test finds the two points within the reach with one projection (bisection) and checks that neither route reads the face, so the corner is Open. Main's band route refused it too: with the run read as one box, its enclosure of `m~ . n` over the wound run holds zero. I did not find a fold that main's enclosures accept. Folding needs the run's `R` to turn, which widens the run's one-box enclosure.
+- `a_pole_face_whose_middle_line_stays_within_the_reach_in_the_plane_is_not_read`: a steep bowl with its middle line pinched to a hundredth. Main's band route read it at reach 0.5 (checked with the new condition switched off on a scratch tree). It is now refused, and read at reach 0.3, which the middle line leaves in the plane. This is the face (b) gives up: it is probably a graph (nothing winds), but nothing proves it.
+
+sampled: none. retries: none (the run search gains a condition; no answer is redone). slow-downs: none. The run's end line is read (one `plane_reading_over`, more where it is halved) before `past_reach`, and a run that fails it skips `past_reach`. Measured with `instructions:u`, base vs head, twice each, identical both times: scx-blend `setback3_has_the_pin_s_volume_and_area` 1499.7M -> 1486.1M (-13.7M), `setback3_split_far_round` 3011.6M -> 2983.6M (-28.0M), `every_crease_of_a_square_to_circle_loft_chamfers_alike` 62883.93M -> 62883.95M (+0.02M). Side-channel counts on scx-check `loft_tip`: up to 4608 end-line readings against 1536 run readings and 768 `past_reach` calls per test. solidcore bugs: none. pin-shape: none (no pin function: scx's own corner reader).
+## thicken-1 as built (12-10, PF2720, area-thicken-1): a closed crease met only by seams ends where a seam crosses it
+No pin function ported: a gap in scx's own `thicken` (`scx_offset::thicken`, research 74 §91). The pin thickens a closed
+sheet through its shell executive (`solidcore_ops::offset::thicken_closed`, `shell_brep_simple` with an offset solid); scx
+thickens it in layers. SolidCraft's closed ring of hexagonal section (six cone and plane faces, a regular hexagon of side
+10 about radius 40 turned a whole turn) thickened `Out(2)` was refused `Unsupported(Sheet(Corner{vertex 0}))`.
+- Cause: every crease of such a sheet is a closed circle (a corner of the section turned) whose one vertex is met only by
+  the seams of the two faces beside it. `Read::corner` placed a vertex where creases end only on a wall plane or a third
+  face's offset plane, and found neither. The refit of the crease's image then had no rule for a closed edge (its two
+  ends one point, read as a collapse).
+- Fix: where no wall or third face ends the crease, and the crease is a closed circle or ellipse, the vertex's offset is
+  where a seam's image (a line on its face's offset) crosses the crease's image: the conic's point on the plane through
+  the line and the conic's centre, the one of the two opposite points on the line (`Read::seam_on_crease`, closed form).
+  It must lie on every face's offset round the vertex, as any corner. A closed conic image is refitted to one whole turn
+  from that point. Nothing else changes: the new branch runs only where `corner` refused before.
+- Truth: Pappus over the section's two offset hexagons (creases met by `Join::Extend`) about its centroid. Inward (the
+  sheet's `Out`) 26676.79469513232, outward 33641.78425379171; scx builds both to 1e-12, and the pin's `thicken_closed`
+  builds the same ring to the same volumes (26676.794695132317, 33641.7842537917). SolidCraft's body builds 12 faces at
+  26676.79469513231.
+- Tests: `thicken_closed_crease::a_hexagonal_ring_sheet_thickens_both_ways_to_a_hollow_solid` (toward the centre, away,
+  and both ways 1 + 1) and `...::a_rectangular_ring_sheet_thickens_both_ways_to_a_hollow_solid` (cylinders and plane
+  annuli), each held to its Pappus volume, one solid region, class Solid and equal bytes on a second run. Changed:
+  `ec3_matrix::thicken_of_a_closed_turned_sheet` expected both cells `REFUSED Sheet`; they now build to TRUTH, and the
+  "normals in" cell now runs `Thicken::In` (it compared the `Out` result with the inward volume, a cell that could
+  never hold once the thicken built). None removed. No pin test: the pin's thicken_closed tests are ported in
+  `thicken_closed` (sphere, cube, torus; no creases).
+- Cost (instructions:u, one pinned core, best of 3, op alone = run minus load-only run): scx 706M inward, 663M outward
+  (test profile, debug assertions on, an upper bound); the pin's `thicken_closed` 14.57G inward, 13.39G outward
+  (release): about 0.05x. Main refused it in 6 ms (SolidCraft's figure).
+- Left: SolidCraft's three weld tests that thicken curved open sheets (`OffsetUnsupported::Sheet`, variant not captured)
+  have no operands; not reproduced here.
+- retries: none. slow-downs: none (refused before). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2740 as built (12-06, pocket-fin-1-a): an edge a hair under a face, its wall lost, is refused
+
+A pocket whose tool's top is tilted so its near edge lies 0.2 to 3 zones under the plate's top built an edge of four fins (contract `NonManifoldEdge`, 4 fins), pre-existing on main. Stage 4 reads the tool's edge as lying on the plate's top (within the zone), and the build splits the top along it; the tool's top and the plate's are no coincident pair (`plane_plane` finds them parting past the zone at the far side), and the guard's lying-edge ask returned at once because the two planes are not tangent (`may_be_tangent`). The exact body is a manifold with a wall thinner than the resolution between the outside and the cavity, closed by the build into the four-fin edge: the PF506 case at a convex edge instead of a tangent line. A steep ridge (45 degrees) whose apex lies under the top by less than the zone did the same.
+
+- `guard::pinched_corner` (new, scx-boolean): asked for each lying piece inside a face (not along its boundary, two distinct faces beside the edge, neither a coincident partner of the face). The cells first (no geometry): whether the selection makes the cell between the edge and the face solid with the face's far side and the edge's operand past the edge both void, for either way the edge could stand off the face; else nothing more. Then the face's foot of the edge's middle: within rounding (`feet_rounding`, the same bound `lost_sliver` uses, now one function) it is a wall of nothing and builds the touching body (`BO31b`). Else every face beside the edge must turn its outside toward the face or square to it (one past `NORMAL_ROUNDING`), the edge must be proved convex (`scx_bodyq::convex_at_param` at `PARALLEL_ANGLE_RAD`, the pin's parallel angle), and a face turned toward the face that lies within the zone of it over its whole extent (a planar face bounded by lines, every corner within; `within_plane`) is a film, not a wall, and builds as the pocket opened, as main built it. What is left is refused `ThinnerThanResolution`, faces the face and the edge's face turned most toward it.
+- `lost_sliver` changed only by the extraction of `feet_rounding` (same bound); its logic is untouched (kept clear of PF2684's work on it).
+- Not asked (they build as on main): an edge not proved convex (undecided convexity or a bodyq error passes, so a four-fin edge may still come from a case whose convexity reading fails; none known), curved faces turned toward the face (no film proof: they are asked, and refused when the wall is lost), lying pieces along the face's boundary (PF1647's).
+- Results (`crates/scx-boolean/tests/tilted_film.rs`, all against closed forms): blocks `t0, t1` = `5e-6, 1.5e-5`, `2e-6, 3e-5`, `9e-6, 1.1e-5`, `5e-6, 4e-3` and ridges `5e-6`, `1e-7` refused (were four-fin); blocks within the zone everywhere (`5e-6, 5e-6`, `2e-6, 8e-6`, `-5e-6, 5e-6`, `0, 0`) build the opened pocket, `16 (3 + mean t)`, 11 faces, as on main; the ridge on the top builds the touching body under `Contacts::Radial` (24); past the zone (ridge `2e-5`, `1e-3`; blocks `1.5e-5, 1.5e-5` and `1.5e-5, 4e-3`) the closed cavity, 12 faces for the blocks.
+- The pin (`ba1011fe0d`, probe 12-10): builds the exact manifold for `2e-6, 3e-5`, `5e-6, 4e-3` and ridges `1e-7`, `2e-5` (keeping a wall thinner than the resolution); returns a body neither manifold nor touching for `5e-6, 1.5e-5`, drops the pocket for ridge `5e-6`, opens it for `9e-6, 1.1e-5` and `1.5e-5, 1.5e-5`. docs/12 `pocket-under-a-hair-of-top-torn-or-dropped`.
+- Cost (scx-boolean test build, instructions:u, one pinned core, best of 3, op-only: run with the op less run without it, base 2cff4c8203 vs head on the same host): ridge on the top 2,785,106 -> 2,789,188 (+0.15%); flush block (top on the top) 2,842,391 -> 2,845,442 (+0.11%); block `2e-6, 8e-6` (film) 3,074,312 -> 3,095,224 (+0.68%); block `5e-6, 1.5e-5` 3,229,906 (built, four-fin) -> 1,694,258 (refused). `// perf:` at the convexity reading. No pin comparison for the refused cases (the pin's answers there are wrong or keep a sub-resolution wall).
+- retries: none. sampled: none. pin-shape: none.

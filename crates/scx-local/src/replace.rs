@@ -2535,6 +2535,14 @@ impl Work<'_, '_> {
             (Surface::Torus(_), Surface::Torus(t)) if t.pole().is_none() => {
                 new.point(self.seam_start(g, old_p)?)
             }
+            // Where a seam's ruling turns onto a parallel (row `PF2721`, [`Self::seam`]): on
+            // the new ruling, at the old point's height along the axis, which the new
+            // parallel keeps. A vertex of another seam has no rule.
+            (Surface::Cylinder(_), Surface::Cylinder(c)) if self.lone_turns(v, g)? => {
+                let z = c.frame().z().as_vec();
+                let on = new.point(Point2::new(self.seam_start(g, old_p)?.x, 0.0));
+                on + z * (old_p - on).dot(z)
+            }
             _ => return Err(ReplaceUnsupported::Seam { face: g }.into()),
         };
         let (_, d) = self.foot(&new, p)?;
@@ -2972,11 +2980,23 @@ impl Work<'_, '_> {
             Ok(Circle::new(frame, Length::from_mm(r), Sense::Forward)?.into())
         };
         match &s {
-            Surface::Cylinder(_) => Ok(Line::through(
+            Surface::Cylinder(_) if self.runs_along_v(e, f)? => Ok(Line::through(
                 s.point(Point2::new(u0, 0.0)),
                 s.point(Point2::new(u0, 1.0)),
             )?
             .into()),
+            Surface::Cylinder(cy) => {
+                // An old seam along `u`: a parallel, where a face merged from two coaxial
+                // bores carries its seam up one ruling, round part of a parallel and up
+                // another (row `PF2721`). The new parallel is the new cylinder's section by
+                // the old one's plane, defined only where the axis keeps its direction.
+                if !self.cylinder_parallel(f, e)? {
+                    return Err(ReplaceUnsupported::Seam { face: f }.into());
+                }
+                let (o, z) = (cy.frame().origin(), cy.frame().z().as_vec());
+                let h = (mid - o).dot(z);
+                circle(o + z * h, z, cy.frame().x().as_vec(), cy.radius().mm())
+            }
             Surface::Cone(c) => {
                 let apex = c.pole();
                 let along = match d.v {
@@ -3108,8 +3128,60 @@ impl Work<'_, '_> {
         Ok(None)
     }
 
+    /// Whether seam `e` of cylinder face `f` is a parallel the new cylinder has one for: the
+    /// old surface is a cylinder whose axis has the new one's direction, and the edge's ends
+    /// and middle stand at one height along it (within the resolution).
+    fn cylinder_parallel(&mut self, f: FaceId, e: EdgeId) -> Result<bool, LocalError> {
+        let (Surface::Cylinder(old), Surface::Cylinder(new)) = (
+            self.body
+                .face(f)
+                .ok_or_else(|| absent(f.into()))?
+                .surface()
+                .clone(),
+            self.surface_of(f)?.clone(),
+        ) else {
+            return Ok(false);
+        };
+        let z = old.frame().z();
+        if z != new.frame().z() {
+            return Ok(false);
+        }
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return Ok(false);
+        };
+        let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+        let z = z.as_vec();
+        Ok([a, b].iter().all(|&p| (p - m).dot(z).abs() <= self.tol))
+    }
+
+    /// Whether lone vertex `v` of cylinder face `g` is where a seam's ruling turns onto a
+    /// parallel: its edges are rulings ([`Self::runs_along_v`]) and parallels
+    /// ([`Self::cylinder_parallel`]) of `g`, at least one of each.
+    fn lone_turns(&mut self, v: VertexId, g: FaceId) -> Result<bool, LocalError> {
+        let edges: Vec<EdgeId> = self
+            .body
+            .vertex(v)
+            .ok_or_else(|| absent(v.into()))?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .collect();
+        let (mut rulings, mut parallels) = (0_usize, 0_usize);
+        for e in edges {
+            if self.runs_along_v(e, g)? {
+                rulings += 1;
+            } else if self.cylinder_parallel(g, e)? {
+                parallels += 1;
+            } else {
+                return Ok(false);
+            }
+        }
+        Ok(rulings > 0 && parallels > 0)
+    }
+
     /// Whether old edge `e` runs along `v` on face `f`'s old surface (its `u` the same at its
-    /// start and middle, within a millionth of the period): a meridian of a torus.
+    /// start and middle, within a millionth of the period): a meridian of a torus, a
+    /// ruling of a cylinder.
     fn runs_along_v(&mut self, e: EdgeId, f: FaceId) -> Result<bool, LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
