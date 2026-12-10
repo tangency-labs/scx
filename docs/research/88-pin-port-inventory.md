@@ -78130,53 +78130,62 @@ Cost (instructions:u, best of 3, test profile, one test per process, main 630ae4
 ## PF2606 sweep-circle-loop-4 slice 1 as built (12-06, area-sweep-circle-loop-4-1): a sliver piece under a rim knot (amends the 12-10 cause-5 ruling, for review)
 
 Cause 5 of the hull change's fallout (scx-blend `boss_past_rim`, the pin's #28050 boss foot
-round at `r = 2`): the crease asks the block's side `y = 0` against the round's torus face,
-which the side touches at one rim point, `(36, 0, 20)`. The 12-10 ruling read it as a wide rim
-touch refused by `touches()`. It is not. The face's uv box (the hull of its loops' certified
-pcurve enclosures, rounded outward) starts `1.58e-14` below the knot `v = 0.25` that its rim
-circle lies on. That is about 71 ulps, past `link`'s 64-ulp rim test, so the extent leaves
-sliver pieces under the knot. The two cells beside the touch trace an arc of no length there,
-with ports on the knot line. The slivers are answered by floors, so `link` finds no partner
-port and refuses (`Unresolved`, size `3.2e-8`). The box is a certified enclosure, not a
-rounded value that ought to equal the knot, so it stays as it is.
+round at `r = 2`): the crease asks the block's side `y = 0` against the round's torus face.
+The side is tangent to the face's rim circle at `(36, 0, 20)`. The 12-10 ruling read it as a
+wide rim touch refused by `touches()`. It is not. The face's uv box (the hull of its loops'
+certified pcurve enclosures, rounded outward) starts `1.58e-14` below the knot `v = 0.25`
+that its rim circle lies on. That is about 71 ulps, past `link`'s 64-ulp rim test, so the
+extent leaves sliver pieces under the knot. The box is a certified enclosure, not a rounded
+value that ought to equal the knot, so it stays as it is.
 
-Two changes, both in scx-ssi:
-1. `link`'s on-rim test also takes `valley::same_line`: the floors' rule for "this grid line
-   is the rim's" (23492 #6). It is one rule for the field path's two joins. It does widen
-   `link`'s rim test past 64 ulps, to the floors' `1e-12` relative.
-2. `valley::slivers_met`: when every floor is a sliver ([`Floor::sliver`]) and each is
-   proved to lie within `tol` in space of a traced chain's vertex that its end meets, the
-   floors add nothing and are not refused (`valley::chains` refuses floors that are all
-   slivers). The proof takes a uv box `B` made of:
-   - the ends' certified enclosures along their line (a finite reach is required);
-   - the whole proved piece across that line (floors now carry their piece);
-   - the floor's vertices;
-   - the chain vertex's slack box.
+In that strip the plane does cut the extent: a short curve about the touch, `1.27e-6` each
+way at this size (within `tol = 1e-5`). The cells beside the touch trace it with ports on the
+knot line. The strip's corner square is answered by a sliver floor (both ends at one point),
+so `link` finds no partner port and refuses (`Unresolved`, size `3.2e-8`).
 
-   It then requires `|S_u| w_u + |S_v| w_v <= tol` from `jet1_over(B)` (the mean value
-   theorem along a two-leg uv path). Crossings inside a floor's band count as the floor's
-   contact, as the valley module's own proof has it. Open for the reviewer: that band can
-   be wider than `tol`.
+The change (scx-ssi), as amended after review (12-10 review of 9c3a33b5e1 found the first
+version unsound: it widened `link`'s rim test for every port on such a line, and its box
+did not hold the floor's band; at ten and a hundred times the size it answered a lone touch
+`1.27e-5` and `1.27e-4` from the strip's curve):
+1. A floor proved by `valley::test` now carries its square and its band: the half-width
+   across it holding every exact zero of the square, from the module docs' bound
+   `sqrt(2 (exact W^k - m) / lambda)` about the exact floor (`exact` the piece's, `W^k` its
+   upper bound, `m` the least chord bound already computed), plus how far the exact floor
+   may lie from the vertices (`|h| / lambda` at a vertex, `|h_u| / lambda` per unit along a
+   chord), times the square's length across. Along the floor it is the whole square.
+   `Floor::sliver_at` gives a sliver's zone (the square within the band of its vertices) and
+   point `p`.
+2. `field::sliver_box`: the zone must be a rounding wide in one parameter `t`. The box `B` is
+   the zone's `t` range times `p.s +- w`, with `w = (tol - |S_t| w_t) / |S_s|` from the
+   partials over the zone, then again over the box that gives (nested, so the bound holds),
+   and checked: `|S_s| w + |S_t| w_t <= tol` over `B` (`jet1_over`), the mean value theorem
+   along a two-leg path from `p`. `B` must hold the zone. Then every exact zero of the floor
+   is within `tol` of `S(p)`.
+3. In `traced`, such floors leave the floor list. `link` takes their boxes: a port inside
+   one ends its chain there (nothing else is widened; the 64-ulp rule is as before). After
+   linking, a chain lying whole in a box is answered by the touch; a chain with some
+   vertices in a box and some outside is refused. The touch is an answered point:
+   `out.place(p)` on both sides, inside the field face and within `tol`, else refused.
 
-Result: the ask answers one touch at `(36, 0, 20)` either way round the torus's seam. Truth:
-the side meets the face only there. The cut through the tube lies at radius at least `4.5`
-from the axis, outside the face's inner quarter.
+Result: the crease's ask answers one touch at `(36, 0, 20)` either way round the seam (zone
+`7.7e-8` in `u`, `w = 3.9e-7`). At radii `45/20` and `450/200` the zone reaches past `w` and
+the floor refuses, as main does: never a lone wrong touch.
 
 Tests:
 - scx-ssi `general::tests::rim_touch::a_plane_tangent_to_a_torus_face_s_rim_circle_touches_it_at_one_point`:
   the crease's ask, both seams; exactly one touch, within `1e-5` of `(36, 0, 20)`. It refuses
   on the hull branch without this slice.
-- scx-ssi `valley::tests::a_sliver_floor_at_a_traced_chain_s_point_adds_nothing`: the same
-  sliver (`1.58e-14` across), met.
-- scx-ssi `valley::tests::a_sliver_floor_whose_band_reaches_past_the_tolerance_is_kept`: the
-  floor's end known only to `1e-3`, a piece `1e-3` across, a chain elsewhere, and no floors
-  are each not met, so the floors refuse. The floors are synthetic. No real surface pair
-  making a sliver floor with a crossing more than tol off the chain was built.
+- scx-ssi `general::tests::rim_touch::a_larger_round_s_strip_curve_is_not_taken_for_its_touch`:
+  the review's cases (radii `45/20` and `450/200`, both seams, `v0` `1.58e-14` and `2e-13`
+  below the knot). Each is refused, or both ends of the strip's true curve (bisection on the
+  row) are within `tol` of a touch or a branch.
+- The first version's synthetic `valley` unit tests are gone with `slivers_met` (never on
+  main).
 
-Removed: none.
+Removed: none from main.
 
-Cost: `link` adds one `same_line` per unmatched outer port end. `slivers_met` runs only where
-the floors would otherwise refuse the pair, so no answer that was given before pays for it.
+Cost: one `jet1_over` pair per sliver floor proved this way; `test` adds three bounds per
+floor it proves. `link` checks a port against the boxes only when there are any.
 
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.

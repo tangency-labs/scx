@@ -184,7 +184,7 @@ fn a_curve_links_through_a_piece_narrower_than_its_slack() {
         let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
             panic!("no unit square");
         };
-        let chains = link(&ne, &arcs, &ports);
+        let chains = link(&ne, &arcs, &ports, &[]);
         assert!(chains.is_ok(), "refused, horizontal {horizontal}");
         for c in chains.iter().flatten() {
             assert_eq!(c.ends, Some([Open::Rim, Open::Rim]));
@@ -250,7 +250,7 @@ fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
     let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
         panic!("no unit square");
     };
-    let chains = link(&ne, &arcs, &ports);
+    let chains = link(&ne, &arcs, &ports, &[]);
     let Ok([c]) = chains.as_deref() else {
         panic!("not one chain: {:?}", chains.map(|c| c.len()));
     };
