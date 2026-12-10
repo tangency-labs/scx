@@ -1856,8 +1856,8 @@ fn ef(
     // unless the intersector reads it by its own closed form (a turned line's hyperboloid,
     // BB2): the exact quadric decides an edge lying on it, where the net leaves it undecided;
     // and for a circle on a revolution's axis in a plane through it (a ball's seam), the
-    // generator against the circle's sphere (PF1551). A NURBS face proved a plane or a
-    // cylinder (PF907) is read as that, the reach widened by the proved bound, as stage 4
+    // generator against the circle's sphere (PF1551). A NURBS face proved a plane, a
+    // cylinder (PF907) or a torus is read as that, the reach widened by the proved bound, as stage 4
     // reads it (PF2242: a twisted skin within 4e-8 of a cylinder, where the general
     // curve-net intersector refuses); its hits' uv are then the net's feet.
     // perf: the face is read once per operation, shared with stage 4; stage 2 reads every

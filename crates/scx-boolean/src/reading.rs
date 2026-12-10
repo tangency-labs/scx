@@ -92,7 +92,7 @@ impl Answer {
 }
 
 impl Reading {
-    /// The plane or cylinder read.
+    /// The plane, cylinder or torus read.
     pub(crate) const fn surface(&self) -> &Surface {
         &self.surface
     }
