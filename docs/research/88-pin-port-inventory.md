@@ -79821,6 +79821,67 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
   be left out). sampled: none. solidcore bugs: none. pin-shape: none (the pin drops the films
   silently; scx-only record).
 
+## PF2815 as built (lens-seam-3, 12-06): main's seam-up-the-crevice cut screws were wrong
+
+- **Row.** After LS2-1 (PF2762/2763), 21 unions that main built Full-clean are refused: the
+  seated screw with its shank's seam at pi/2 (up the crevice) and a drill or slot cut into
+  the shank (drill3, drill5, drill6, slot0, slot1, slot5 of ls-review-3's `lsr3_cuts`, d
+  1.2e-5 and 1.5e-5, both orders; slot0 at 1.2e-5 is a trace defect on main and here), plus
+  `tilt d 1.5e-5 s -1e-6 sx pi/2` p+s.
+- **Answer: main's bodies kept a lens no wider than the reaches summed, the same refusal
+  holds on every seam, and nothing is built.** With the stages traced on fb0c10955, in every
+  one of the 20 cut cases at pi/2 `seam_split` finds the head's lens split by the shank's
+  seam end and `lens_along_chain` proves it a lens (certified, within the edges' reaches
+  summed, 2e-5): main's body kept it as a face of three uses. On main 3cdf2cabec (before
+  LS2-1), the plain seam-up screw at d 1.5e-5 keeps face F22, edge E34 (V13-V22) against the
+  chain E23 (V18-V13) + E32 (V22-V18) split at the seam vertex V18, at most 1.500e-5 apart
+  (sampled, 2e5 points a side); drill5 at d 1.5e-5 keeps the same F22 and a second one, F14,
+  E7 (V2-V13) against E20 (V18-V2) + E39 (V13-V18). Full read them clean only because
+  `EdgesWithinCoincidence` pairs single edges, not an edge against a chain (PF2767,
+  coinc-check-1). On the made seam (sx 0), main and this tip collapse that lens and then
+  refuse the cut crevice below it (no strip, `ThinnerThanResolution`). LS2-1 turns the seam
+  off the lens first, so pi/2 now goes the same way: the refusal does not depend on the
+  seam. Volumes cannot tell the two bodies apart: the crevice's volume is within the truth's
+  crevice bound.
+- **Clause (e) and PF2788.** Under Brett's 12-10 sub-resolution ruling, clause (e), a lens
+  1.2e-5 to 1.5e-5 wide at a resolution of 1e-5 is at or above the resolution and should be
+  kept, so main's kept lens would be right and the summed-reach collapse is the defect
+  (PF2788). Tried on this branch and not landed (coordinator 12-10: PF2816, after PF2767).
+  The lens, chain and crevice bars were moved from the sum to the max, strict at the bar.
+  Over ls-review-3's sweep, 393 unions that were Full-clean go BAD, 23 refused go BAD, and
+  1 refused builds clean. Four interference tests fail. The kept bodies fail the full check
+  in two ways:
+  - `EdgesWithinCoincidence` on the kept lens's two edges (e.g. E24/E36 at d 1.5e-5, gap
+    [1.4998e-5, 1.84e-5]). scx-check's `edges` allows the sum of the reaches, 2e-5
+    (PF1801).
+  - `FacesCross` undecided (Exhausted) where the crevice's walls meet, exactly 1e-5 apart,
+    against an allowance of about 1.0e-5.
+
+  The boolean and the check must move to max(res, acc1, acc2) together.
+- **Tilt (PF2778).** The seam-up tilted case refuses because `seam_target` finds no
+  arc-only vertex. The shank face's free vertices are V8 (a line along the crevice, E15,
+  and a circle) and V12 (a circle and E30, a NURBS intersection curve with the hole's
+  wall). Allowing ellipses changes nothing: the rims are not ellipses. Allowing non-straight
+  curves picks V12, and `turn_seam_through_fitting` refuses it (`Crossing` on E30): that
+  curve runs nearly along the rulings. A target there needs a new rim vertex, not a wider
+  pick. Not changed; PF2778 stays.
+- **SD321.** Measured on fb0c10955 (test profile, op-only instructions:u, one core). The
+  seated union at 1.5e-5 costs 807M on its made seam and 1051M with the seam up the crevice
+  (+30%). Main's 535M on the latter kept the lens, so it skipped both the collapses and the
+  check work they need. Inside `lenses()` (timed): 8.6 ms on the made seam against 21 ms.
+  The difference is `lens_along_chain` (6.9 ms: two alongside proofs over the split rim,
+  against 3.7 ms for `lens()`'s one) and `unseam` (5.1 ms: the turn 2.5 ms, the join
+  2.5 ms); the collapses cost the same. So SD321 is the seam route's proof and rewrite. The
+  "2x main" is mostly main's missing collapse, not extra work on a body main built right.
+  One cut was considered: reuse the chain proof so `lens()` need not prove the joined edge
+  again (about 3.7 ms of the 12.5). It was not made, because the join may write the edge
+  anew and the proof would have to carry over a rewrite. Left with SD321 (P late).
+- Tests (interference.rs): `a_screw_cut_across_its_crevice_is_refused_whatever_its_seam`
+  (new). It covers the row's five cuts plus the slot beside the end at 1.5e-5, seams 0 and
+  pi/2, d 1.2e-5 and 1.5e-5, both orders, each `ThinnerThanResolution`; 1.95 s. No tests
+  removed.
+- sampled: none. retries: none. slow-downs: none added (test only). solidcore bugs: none
+  (the pin was not run on these cuts). pin-shape: none.
 ## PF2809 as built (12-06)
 
 Row PF2809 (tier S), from the PF2694 review: `scx_boolean::split_faces` failed
@@ -79945,3 +80006,21 @@ PF2694's fold strips).
   body record grows by one count (4 bytes, or the word `0`), and each fresh-draft op
   extends a list that is empty in every existing case. sampled: none. solidcore bugs: none.
   pin-shape: none.
+## seam-contact-1 slice 1 as built (12-10): PF2688 / PF2644, the knife-tip loop with the sphere's seam at -X
+
+**Case.** SolidCraft's `a_round_whose_contact_line_misses_the_seam_it_joins_across_names_the_radius_that_fits`: the #17224 body (a sphere of radius 25 less a cylinder of radius 15 along y, its axis 10.1 above the centre), built by a revolve, which puts the sphere's seam at -X. The loop's three edges then are the two long sides (edges 9 and 10, from the cylinder's seam vertices at (15, +-17.26, 10.1) round the bottom to the -X knife tip, where the sphere's seam ends) and the top edge 11 across the +X knife tip. scx's `knife_tip_loop.rs` already rounded the loop with the seam at +X at r 1 to 6 (blend-pf slice 1, PF1138), and with the seam at -X at r 2 and 3.7; at -X r 6 it refused. On SolidCraft's triage scx it was `RailError::Order` after 43 s; on main (after trace-refusals-3) it was `Stalled` on edge 9 at t 53.06 after 291G instructions (10.8 s).
+
+**Cause 1: edge 9's stations end as a branch at t 53.06.** There the edge's normal plane turns tangent to the centres' path (the loop of centres `|c| = 19`, 21 from the cylinder's axis), so the station's system turns singular and the branch of stations from the middle ends; `κ (x - c) · N` stays under 0.3 on it, so this is no fold of the planes in `φ`. The piecewise proof of PF2590 (c) (`pieces_hold`) fails there at the least piece because no station box is proved, and the decision went to PF1724's probes, which kept the edge's march (owing `FoldUnproved`); the march then stepped an ulp at a time and stalled. Now `pieces_hold` says which way it failed (`Pieces::{Hold, Straddles, Unsolved}`). Where no station is proved on a least piece next to a proved one (`Unsolved`), and that piece lies wholly within the link (where the round is asked), the edge's own planes hold no section of the round past it on that branch, so the run is the centre curve's (the pin's route for a constant round), decided before any march. A piece not wholly within the link is left to PF1724's probes, as on main: past an open end the run-on's branch may end as its rails leave their faces, where its march stops (PF1087). This is what separates the two cases (seam-contact-2, measured): the knife-tip loop's least unsolved pieces start at t 53.0195 (link [0, 77.30]) and 101.5794 (link [77.30, 154.60]), inside; `open_shaft_flat.rs`'s four fits stop at t 5.3468, on the run-on past the flat's bottom end (link [5.3559, 6.2832], run from 5.1508), outside. Taking the centre route there sent the fits past `FIT_BUDGET` (Plan(Exhausted 54500)); with the link test they take main's route and build as on main. Whether the last proved station's feet are still on their faces was not needed to separate them. Still a proxy: the derived branch-end test is PF2781. `Straddles` (a proved station whose `φ` straddles 1) keeps the probes and `FoldUnproved` as before. A route choice: either run is certified by its own march, and nothing is owed for it. Edges 9 and 10 (the mirror) take it here.
+
+**Cause 2: the band-cut check judged balls past the sphere's domain a cut.** With edges 9 and 10 on the centre curve the plan builds, and `band_cut::cuts_the_part` (PF1258, the pin's 32 sampled sections) refused `TooLarge` on edge 11, fits 5.48. Its sections at t 24.83 and 29.96 (either side of the +X tip) were solved with the sphere foot at v = -2.53, where the sphere's surface has the domain v in [0, 1]: a point of the surface's continuation past its pole, where the normal is reversed, so the centre stands 31 from the sphere's centre (25 + 6, outside the body) instead of 19. Their reach (33.5) is under twice the neighbours' (38.6, themselves on the far side of the loop of centres), so T-4812's reach test (`leave_foreign_unjudged`) kept them, and their sections, outside the part, read as a cut. Now a section whose foot lies past a pole of its surface (`foot_past_a_pole`: past an end of the `v` domain whose iso line collapses to a point, [`Surface::pole_lines`]: a sphere's poles, a cone's apex, a revolution's generator ends on its axis) is not judged: past a pole the parameters run back over the surface from the far side of its axis, so the foot is another root of the ball's equations, not a ball of this band. A first version (`feet_on_domains`, any end of either direction) also left basin rims on NURBS walls unjudged and changed `basin_walls.rs` (8 tests), the fillets progress rows and the rig's 4143 notch rim (CI on 54ef53dbf); ends that do not collapse are not read now, since past them the surface's continuation is a fair extension of the face, as T-4812's reach test reads it. As every other section the method cannot read, it is kept (the doubt never refuses a blend) and the judgement owes `BandCutSections`, as it already does.
+
+**Result.** r 6 with the seam at -X builds Full-clean to the opening's Steiner volume 29812.24781 within the round's stated accuracy, as at +X. The pin refuses it (docs/12 `round-refused-on-a-seam`); SolidCraft's test that expects the refusal naming about 3.724 changes at the swap (r 6 builds, no radius named).
+
+**Costs** (instructions:u, one pinned core, test profile; whole tests, base = main 413ac2482, head = this branch, same host):
+- the -X r 6 test: refused at 291.09G (10.8 s) -> builds at 22.87G (0.9 s), body, check and volume included. The pin refuses this case, so there is no pin op to compare.
+- unchanged: `rounds_past_the_cylinder_seam` (+X r 6) 86.684G -> 86.695G (+0.01%), `the_round_does_not_depend_on_the_sphere_s_seam` 407.549G -> 407.512G, `rounds_as_the_pin_does` 111.385G -> 111.378G.
+- no work is added: the band-cut test reads the two feet's parameters against the domain per section; the route choice reads the proof already made.
+
+**Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
+
+sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
