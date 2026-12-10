@@ -21,7 +21,7 @@ use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
 
-use crate::{Brep, Changes, Document, EdgeId, Entity};
+use crate::{Brep, Changes, Document, EdgeId, Entity, FaceId};
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
 /// had (row `PF1686`). Faces the operation itself brought onto one surface merge either way;
@@ -730,6 +730,16 @@ pub enum WarningKind {
         kept: EdgeId,
         /// The edge made one with it.
         gone: EdgeId,
+    },
+    /// The face was a strip: bounded by one edge, `kept`, and a run of edges between its two
+    /// vertices that `onto` alone bounds besides, every point of it within their reaches of
+    /// the surface of `onto`, so no face at the resolution. It is left out and the run's
+    /// edges with it, `onto` running along `kept` in their place (the Boolean's PF2672).
+    StripDropped {
+        /// The edge `onto` now runs along.
+        kept: EdgeId,
+        /// The face that takes `kept` in the run's place.
+        onto: FaceId,
     },
 }
 

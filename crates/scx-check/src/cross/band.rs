@@ -194,7 +194,16 @@
 //! puts the strip past it in the rest). Their reach from the vertex sizes the corner ball
 //! there, whose hole takes them out of the asks where the ball is proved (`corner` module
 //! doc, "Spheres": the ball at a pole is read on the sphere turned so the vertex is on its
-//! equator). A band proved so is taken only where no count proves one without such drops,
+//! equator). The first count that proves a band so is taken, except at a smooth joint ending
+//! at a net's collapsed side with no procedural face, where the finest is (row `PF2606`): its
+//! dropped runs are the shortest, so the pole's ball that must reach past them is the least,
+//! where grading may not shorten them. Rig 1207's F7/F10 at 128 pieces dropped 0.136 at the
+//! pole end, not graded (`corner::widest` is not read at that corner), and the ball sized past
+//! it read the faces tangent; at 512 it drops 0.050 and the ball is proved. Every count is tried
+//! anyway where none proves a band without drops. A procedural pair keeps the first: its
+//! runs are graded where a round vanishes, and the finest cut's asks cost the elbow halves'
+//! rounds 2.4x. A band proved so is taken only where no
+//! count proves one without such drops,
 //! and only where a face is a blend's procedural surface or the edge is a smooth joint ending
 //! where a face's net side collapses to the vertex, read there by its pole factor: without
 //! the band a procedural pair is refused before anything is asked, and a pair whole along
@@ -1190,7 +1199,8 @@ fn band_of(
                 })
             };
             // The first band proved only by dropping end pieces whose pairs fail (module doc,
-            // "Failing ends"): taken where no count proves one without, and only where a face is
+            // "Failing ends"), the finest at a net's collapsed side alone (row `PF2606`): taken
+            // where no count proves one without, and only where a face is
             // procedural (`refused_unbanded`, above) or the edge is a smooth joint ending at a net's
             // collapsed side (`at_pole`, row `PF2503`);
             // elsewhere the pair is asked whole as before, which its dropped runs' asks may not
@@ -1218,8 +1228,13 @@ fn band_of(
                 // failing band too, and its dropped runs' asks decide what was refused whole: rig
                 // 1207's `together` case costs 2.26x main.
                 if let Verdict::Failing(tubes, stretches) = v {
-                    if refused_unbanded || at_pole() {
+                    if refused_unbanded {
                         failing.get_or_insert((n, tubes, stretches));
+                    } else if at_pole() {
+                        // perf: SD319, the finest failing count's tube is asked piece by piece:
+                        // rig 1207's `together` case 171.2e9 -> 287.5e9 instructions (+68%),
+                        // decided where the first count's pole ball was not (row PF2606).
+                        failing = Some((n, tubes, stretches));
                     }
                 } else if let Verdict::Proved(tubes, stretches) = v {
                     let short = tubes.iter().zip(ends_reach.iter().rev()).any(

@@ -107,10 +107,7 @@ pub(crate) fn balls(
 ) -> Result<Found, CheckError> {
     let res = body.resolution();
     let limit = limit(res);
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     for v in body.vertices() {
         let rv = reach(v.accuracy(), res);
         let past = scope.own_result() && rv > PAST_RATIO * limit;
@@ -131,10 +128,7 @@ pub(crate) fn one(
     stop: &Stop,
 ) -> Result<Found, CheckError> {
     let res = body.resolution();
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     match entity {
         Entity::Vertex(v) => {
             if let Some(vx) = body.vertex(v) {

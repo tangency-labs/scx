@@ -118,10 +118,7 @@ const FRAME: f64 = 1e-12;
 
 /// Every crossing and overlap of a face's own edges (see the module doc).
 pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     let n = body.faces().len();
     let mut read = Read::new();
     for (i, f) in body.faces().enumerate() {

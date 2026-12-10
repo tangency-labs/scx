@@ -777,6 +777,22 @@ pub struct Spent {
     pub work: u64,
 }
 
+/// A shared region two faces' intersector gave beside a vertex where one of them vanishes,
+/// read as the faces' touch there and not as one surface (`cross` module doc, "A face
+/// vanishing at the vertex", row `PF2606`): every point of it lies within the vanishing
+/// blend's run `sqrt(2 rho allowed)` of the vertex, where that blend lies within the
+/// allowance of its supports by its own radius. Listed so a reader sees the reading was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VanishingTouch {
+    /// The lower face of the pair.
+    pub a: FaceId,
+    /// The higher face of the pair.
+    pub b: FaceId,
+    /// The vertex the face vanishes at.
+    pub vertex: VertexId,
+}
+
 /// What [`check`] found.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -794,6 +810,9 @@ pub struct Findings {
     /// two faces cross nearly tangent ([`Knee`], PF2147): proved by the edge's certificate and
     /// the faces' closed forms, not defects. Empty outside [`Scope::Full`] and [`shapes`].
     pub knees: Vec<Knee>,
+    /// The shared regions read as a touch at a vanishing face's vertex ([`VanishingTouch`]),
+    /// by pair. Empty outside the face pairs.
+    pub vanishing_touches: Vec<VanishingTouch>,
 }
 
 impl Findings {
@@ -833,6 +852,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: crossed.touches,
     })
 }
 
@@ -872,6 +892,7 @@ pub fn faces_cross_new(
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: crossed.touches,
     })
 }
 
@@ -926,6 +947,7 @@ pub fn faces_cross_since(
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: crossed.touches,
     })
 }
 
@@ -964,6 +986,7 @@ pub fn faces_cross_except(
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: crossed.touches,
     })
 }
 
@@ -982,6 +1005,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
     let Found {
         mut list,
         mut undecided,
+        ..
     } = loops::run(body, &mut budget, cx.stop)?;
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
@@ -993,6 +1017,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: Vec::new(),
     })
 }
 
@@ -1070,6 +1095,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: Vec::new(),
     })
 }
 
@@ -1096,6 +1122,7 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: Vec::new(),
     })
 }
 
@@ -1133,6 +1160,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
             work: budget.used(),
         },
         knees,
+        vanishing_touches: Vec::new(),
     })
 }
 
@@ -1185,6 +1213,7 @@ pub fn tube_clearance(
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: Vec::new(),
     })
 }
 
@@ -1217,6 +1246,7 @@ pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckE
             work: budget.used(),
         },
         knees: Vec::new(),
+        vanishing_touches: Vec::new(),
     })
 }
 
@@ -1367,6 +1397,7 @@ fn checked(
     undecided.extend(tubes.undecided);
     undecided.extend(order.undecided);
     let mut knees = Vec::new();
+    let mut vanishing_touches = Vec::new();
     if scope.own_result() {
         let pairs = match base {
             _ if scope.face_pairs() => Some(cross::pairs(body)),
@@ -1377,6 +1408,7 @@ fn checked(
             let crossed = cross::run_pairs(body, &pairs, true, &mut budget, cx.stop)?;
             list.extend(crossed.list);
             undecided.extend(crossed.undecided);
+            vanishing_touches = crossed.touches;
         }
         let looped = loops::run(body, &mut budget, cx.stop)?;
         list.extend(looped.list);
@@ -1396,5 +1428,6 @@ fn checked(
             work: budget.used(),
         },
         knees,
+        vanishing_touches,
     })
 }

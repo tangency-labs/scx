@@ -976,10 +976,7 @@ impl Leaves {
 pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
     let zone = body.resolution().zone().mm();
     let contact = body.resolution().contact();
-    let mut out = Found {
-        list: Vec::new(),
-        undecided: Vec::new(),
-    };
+    let mut out = Found::default();
     let edges: Vec<Edge<'_>> = body
         .edges()
         .filter(|e| e.fins().len() >= 2 && matches!(e.shape(), EdgeShape::Curve { .. }))
