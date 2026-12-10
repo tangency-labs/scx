@@ -675,7 +675,8 @@ fn a_lone_sheet_face_given_a_plane_parallel_within_rounding_moves_onto_it() {
 
 /// The square pyramid over `[-5, 5]^2` with its apex at `(0, 0, 10)`, its faces planes, or
 /// with `nets` each side a bilinear net with its far side collapsed onto the apex (a pole),
-/// as the pin's `bicubic_pyramid` makes its sides.
+/// as the pin's `bicubic_pyramid` makes its sides; each pole a collapsed edge used along that
+/// side, where the pin's loop jumps (PF2813).
 fn pyramid(nets: bool) -> Brep {
     use scx_make::loft::{Section, loft_hull_to_point};
     use scx_num::vector2d::Point2;
@@ -716,8 +717,25 @@ fn pyramid(nets: bool) -> Brep {
         let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let pts = [a, apex, b, apex].map(|q| [q.x, q.y, q.z]).to_vec();
         let net = Net::new(2, 2, pts).unwrap();
-        d.face_mut(w).unwrap().surface =
-            Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
+        // the pole: a collapsed edge used along the net's collapsed side, after the use
+        // that arrives at the apex (the pin's loop jumps there; scx's is closed in uv, PF2813)
+        let at = face.uses().position(|u| u.end().point() == apex).unwrap();
+        let top = face.uses().nth(at).unwrap().end().id();
+        let pole = d
+            .add_edge(scx_brep::EdgeGeom::new(EdgeShape::Collapsed, [top, top]))
+            .unwrap();
+        d.edit_face(w, |rec| {
+            rec.surface = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
+            rec.loops.first_mut().unwrap().uses.insert(
+                at + 1,
+                scx_brep::EdgeUse::new(
+                    pole,
+                    Sense::Forward,
+                    scx_brep::UseGeom::Point(Point2::new(0.0, 1.0)),
+                ),
+            );
+        })
+        .unwrap();
         d.write_pcurves_fitting(w, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
             .unwrap();
     }

@@ -1,4 +1,4 @@
-SCXB 12 0 5
+SCXB 14 0 5
 live 0 0 0
 gap 4 5
 live nurbs
@@ -43,7 +43,7 @@ points
 polynomial
 1 1 0.9999999999999992 0.6666666666666673 0.9999999999999998 0.33333333333333265 1 0 0 1 true 0.000002691555424840622 certified pcurve_on_surface 0.000002691555424840622 interval 0
 10 reversed pcurve line 0 1 1 0 0 1 false
-11 forward point 0 1 false
+11 forward pcurve line 0 1 0 -1 0 1 false
 live nurbs
 6
 14 0 0 0 0 0 0 0 1 1 1 1 1 1 1
@@ -64,7 +64,7 @@ polynomial
 8 0.5 0.5 0.5 0.5 1 1 1 1
 polynomial
 0 1 0.33333333333333365 0.9999999999999993 0.6666666666666662 1.0000000000000002 1 1 0.5 1 true 0.000000000002327537444232982 certified pcurve_on_surface 0.000000000002327537444232982 interval 0
-15 forward point 0 1 false
+15 forward pcurve line 0 1 0 -0.9999999999985659 0 1 false
 live nurbs
 3
 8 0.5 0.5 0.5 0.5 1 1 1 1

@@ -38,7 +38,7 @@ use core::fmt;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Outcome, Raise, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Outcome, Proofs, Raise, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeId, Entity, FaceId, FinishCause, GeometryCause, OrientationCause,
     ShellId, Unfinished, VertexId,
@@ -250,6 +250,14 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
     let doc = *cx.doc;
     let mut budget = cx.budget();
     let heal = trust == Trust::Heal;
+    // The writer's proofs (PF2828): `cx`'s under Exact, where a kept trim's gap is a bound
+    // only and a `PastReach` refusal is proved either way ([`build_as`]); Prove under a heal,
+    // which repairs where a gap is found past its tube, a decision on the gap itself.
+    let proofs = if heal {
+        Proofs::Prove
+    } else {
+        cx.settings.proofs
+    };
     let mut raised = Vec::new();
     let mut reversed = Vec::new();
     let refuse = |index: &Index, cause: FinishCause| OpenError {
@@ -258,7 +266,15 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
     };
     // As written; `None` sends a heal to the sheets build: a shell its regions misplace, or a
     // structure the checks refuse.
-    let exact = match build_as(record, Layout::Record, trust, &doc, &mut budget, cx.stop) {
+    let exact = match build_as(
+        record,
+        Layout::Record,
+        trust,
+        proofs,
+        &doc,
+        &mut budget,
+        cx.stop,
+    ) {
         Ok(built) => {
             let Built {
                 draft,
@@ -318,7 +334,15 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 fitted,
                 raised: built_raised,
                 turned: _,
-            } = build_as(record, Layout::Sheets, trust, &doc, &mut budget, cx.stop)?;
+            } = build_as(
+                record,
+                Layout::Sheets,
+                trust,
+                proofs,
+                &doc,
+                &mut budget,
+                cx.stop,
+            )?;
             raised.extend(built_raised);
             let body = settle(draft, trust, doc, &mut raised, &mut reversed)
                 .map_err(|c| refuse(&index, c))?;

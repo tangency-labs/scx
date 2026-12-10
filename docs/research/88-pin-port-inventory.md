@@ -80355,3 +80355,246 @@ their bound.
 - sampled: none. retries: none. slow-downs: +0.055% / +0.54% on the op as above (the exact
   reading of the frames, three expansions of degree up to 6). solidcore bugs: none.
   pin-shape: none.
+## PF2767 as built (coinc-check-1, 12-06)
+
+`scx-check` finds an edge lying within coincidence of a chain of two edges joined at a vertex: a copy of an edge split at a seam's end. `EdgesWithinCoincidence` pairs only edges with the same two vertices, so it could not see that case.
+
+- **The miss.** PF2763's screw has its shank's seam turned up the crevice. On main, the union leaves the lens under the head open. The head's rim edge there runs along the shank's rim, and the seam's end splits that rim into two arcs. The full check read this body as clean. The same body on its made seam has its lens collapsed.
+- **The check.** `clearance::chains` adds a new `Finding::EdgeAlongChain { edge, chain: [EdgeId; 2], gap, allowed }` and a matching `Undecided::EdgeAlongChain`, with sort key 25. The method:
+  - Open edges with a curve are grouped by their sorted vertex pair and listed at each of their two vertices.
+  - For each vertex, every two of its edges whose far ends are the two ends of another edge give one candidate.
+  - Cheap clears come first. The joint and each chain edge's middle are tested against the edge (`point_curve_gap`). Each is a point of the chain, so one past the allowance proves the two apart.
+  - The candidates left get four certified one-sided Hausdorff distances (`curve_curve_gap`). Each chain edge is measured against the whole edge. The edge is cut at the joint's foot, and each part is measured against the chain edge from its end.
+  - The cut only chooses the pairing. Every point of the edge lies within the larger bound of the chain whatever the cut, so the proof does not rest on the foot.
+  - The allowance is the edge's reach plus the narrower of the chain's two reaches. This is the summed-reach rule of `EdgesWithinCoincidence` (PF1801), made conservative over the chain.
+  - A straddled or exhausted search is undecided. So is a joint whose foot falls outside the edge.
+  - A chain is asked only when its joint is proved farther than the allowance from both of the edge's vertices, past the `AtAllowance` width (`NEAR`), so only a copy split away from its ends counts.
+    - Without that test, the first CI run found thin triangles and wedges in 8 tests: scx-make screw meeting_turns x3, scx-repair heal and truths, scx-taper drafted_walls, and pin test pt-5ac8e23.
+    - In each one, one chain edge is that face's short end. The face narrows to a vertex there, and the vertex and degenerate edge findings read that.
+- `read_gap` is now shared by `twins` and the new `along`, with no change to `twins`. `scx-step` build.rs treats `EdgeAlongChain` like the other coincidence findings when refusing a body whose extent was kept past (PF2063).
+- **PF2763's body.** Main's union records are now test data for d 1.5e-5 and 1.9e-5, plate first: 12 faces, 27 edges, 19 vertices.
+  - Each is found, certified: gaps [1.4998e-5, 1.8404e-5] and [1.8997e-5, 1.9759e-5] against 2e-5.
+  - The 1.5e-5 body has nothing undecided. The 1.9e-5 body keeps main's exhausted `FacesCross` undecided.
+  - The same unions on the made seam check clean, both orders.
+- **Re-expected test (coordinator ruling 12-10).** `rim_overhang::a_boss_overhanging_a_half_torus_flat_face_by_a_tolerance_joins` at d 1.5e-5 now finds `EdgeAlongChain`.
+  - In that body the torus's rim seam (+X) lies inside the overhang. The boolean keeps the 5-face sliver, and its boss arc runs along the rim arc that the seam vertex splits: gap [1.4996e-5, 1.5235e-5] against 2e-5.
+  - Probe: with the torus seam turned to pi or 0.5 rad, the boolean builds 4 faces at d 1.2e-5 to 1.8e-5 (no sliver), so the check was seam-dependent before this change. With the seam at 0, the sliver is found at d 1.2e-5, 1.5e-5 and 1.8e-5. At 2e-5 it is undecided (AtAllowance) at every seam.
+  - Under the 12-10 sub-resolution ruling, the sliver (above the resolution) is the right body. The summed allowance is what PF2788 replaces.
+  - PF2816 moves the check to max(res, acc1, acc2) and makes the boolean keep above-res slivers at every seam. The test comment names both rows. The boolean is unchanged.
+- **lens-seam-3's witnesses (12-10).** The bodies were built with main-era `lens.rs`; current main refuses the drilled one (LS2-1).
+  - The plain seam-up screw at d 1.5e-5, p+s, gives face F22: E23 (V18 to V13, crevice end to crevice end) along [E32, E34], split at the seam vertex V22.
+  - The radial drill of r 0.1 at pi/2, 3 deep (drill5), d 1.5e-5: p+s keeps F22 again (E23 along [E32, E34]); s+p keeps F14 (E39 along [E7, E20]).
+  - All are certified with nothing undecided, and recorded as test data.
+- **Re-expected, seam_strip_19680 w 2e-5** (`a_hole_run_on_above_the_top_a_hair_inside_an_extruded_splines_seam_is_cut`): the wall left inside the seam is 2e-5 wide. Its edge along the rim, split at the seam, reads `AtAllowance`: undecided, [1.99972e-5, 2.00015e-5] against 2e-5. The wall is above the resolution and stays; PF2816 clears it.
+- The difftest pin case `pt-5ac8e23fc6a594b6` (the pin's own rim-overhang-at-its-seam test, same body as the rim_overhang case) is listed in `checks::KNOWN` as `EdgeAlongChain` under PF2816.
+- Tests (edge_twins.rs):
+  - `a_copy_of_a_touching_edge_cut_in_two_is_found_as_a_chain`: the touching blocks' split copy, cut at its middle, is found as a chain, and the uncut copy is never a chain.
+  - `primitives_have_even_euler_counts_and_no_twin_edges` now also asserts no chains.
+  - `pf2763_s_open_lens_on_a_seam_s_end_is_found_as_an_edge_along_a_chain`: the recorded bodies above.
+  - `pf2763_s_drilled_screw_keeps_its_lens_along_a_chain_in_both_orders`: drill5, both orders.
+  - No pin tests: the pin has no such check. No tests removed.
+- scx-check suite 329/329. scx-boolean suite 948/949 before the re-expect; the one failure was the rim_overhang case above, and no other test gained a finding.
+- Cost: Full `check` instructions:u, one pinned core, best of 3, check run minus load-only run, test profile, main 3cdf2cabec vs head. Measured before the joint-apart test, which only skips candidates (one distance each):
+  - PF2763 seam body: 127.48G / 127.60G, +0.09%
+  - pf1770 union: 12.02M / 12.09M, +0.57%
+  - elbow_inner_round: -0.09%
+  - r36_shell_1mm: +0.00%
+  - thicken_15513_out: -0.01%
+  - pf2747_b: +0.01%
+  - generated triangle sheet of 10920 edges: 23.95G / 24.03G, +0.34%
+
+  Every triangle there is three candidates, and the search alone cost +15.4%. A closed-form lower bound for a straight edge against the joint (`line_below`, `// perf:` at the site) clears them first.
+- slow-downs: the above. Under 1% except pf1770's +0.57% (a small body: 66k instructions in all), so no SD row.
+- sampled: none. retries: none. pin-shape: none. solidcore bugs: none.
+
+## PF2813 as built (12-06, pole-check-1): a loop's jump along a net's collapsed side is open in uv
+
+- **Gap.** PF2699 fixed the stitch writing an open Duffy triangle's pole use as a point, but
+  `finish` called that body clean. The loop jumps along the net's collapsed side from where it
+  meets the pole to where it leaves; both ends lift to one point and the net has no speed along
+  the side, so `joint_off_pole`'s per-direction rule passed it. `poles()` lists no NURBS pole,
+  so the larger-speed rule kept at analytic poles never applied.
+- **Rule.** `check::geometry::along_collapsed`: a joint that moves along an iso line of a NURBS
+  net which is one point within the joint's budget over the net's whole range
+  (`NurbsSurface::collapsed`, certified on the control points, no sampling; a rounding not
+  bounded counts as collapsed, as `near_domain` reads it) is at a pole, so `joint_off_pole` is
+  false there and `closure` holds the joint to the larger speed: a jump is `LoopOpenInUv`. The
+  whole line is read, not the part crossed: any short enough part of a line is within the
+  budget, and a short joint along a slow direction holds by its own speed (QK3c, PF2070
+  tests unchanged). The pcurve writer's `joint` names such a joint `PoleNeedsEdge`, as at an
+  analytic pole, so the importers (scx-import-sc, scx-step) insert the pole edge.
+- **Fixtures.** Eight scx-stitch subdivision sheets held such point uses (sculpted_00-03,
+  forms_cap_02/10/13/14: 12 uses). The stitch of a lone sheet does not rewrite its loops, so
+  each use was rewritten as the fixed writer writes it (`pole_segment`: a line along the
+  collapsed side from the previous use's end to the next use's start, interval [0, 1]), the
+  sheet finished with every check on main and recorded again. Only those use lines and the
+  record header's version change. Every stitch test reads the same counts.
+- **Replace (scx-local).** The pin's net pyramid (LO15 gen0091, gen0044) jumps along each
+  side's pole; in scx each net side carries its pole edge. `replace` drops a pole edge whose
+  faces all take planes (`pole_flattens`: a kept net continued as its plane, or a replaced face
+  given one; a plane has no pole), and `continue_planes` no longer reads a pole's collapsed edge
+  (the face's alone) as a seam. Both pyramid tests build at their truth, as before.
+- **Imports.** A pin-shaped body (pole jump, no pole edge) read by scx-import-sc or scx-step gets
+  its pole edge before `finish`: the writer names the joint `PoleNeedsEdge` and both readers
+  insert a collapsed edge there whatever the surface (scx-step test
+  `nurbs::an_open_nets_pole_read_without_its_edge_gets_one`). scx-repair takes built bodies.
+  The scx-repair cusps fixture `pole_sheet` was built in the pin's shape and now has its pole edge.
+- Tests: scx-brep `check::geometry::a_jump_along_a_nets_collapsed_side_is_open`,
+  `finish::a_pole_used_as_a_point_on_a_nets_collapsed_side_is_open` (the pre-PF2699 sheet by
+  hand: iso_sheet's Duffy sheet with its pole use set to a point; refused LoopOpenInUv; the
+  sheet as written finishes). scx-brep, scx-stitch and scx-make: 1767 tests pass. No pin tests
+  (the row comes from a SolidCraft triage). No tests removed.
+- **Costs** (instructions:u per `finish_checking_all` of the stitched body, test profile, one
+  pinned core, best of 3, (200 checks minus 0) / 200, same host, same fixtures both sides;
+  main 3cdf2cabec): sculpted sheets (20 faces) 4.145M -> 4.153M (+0.2%); thickened solid
+  17.145M -> 17.121M (-0.1%); forms_cap solid 6.194M -> 6.194M (0.0%). A first cut that
+  also asked the line in `near_domain`'s own-speed reading cost +6.5% / +0.4% / +3.1%;
+  `near_domain` makes its own collapse test, so it keeps main's reading.
+- sampled: none (the collapse test is certified on the control points). retries: none.
+  slow-downs: none measured; added work is one control-row reduction per moving axis, only
+  for a net joint past the larger speed's reach that holds by its own speeds (`// perf:` at
+  `along_collapsed`). solidcore bugs: none. pin-shape: none.
+## PF2822 as built (12-06): check_since scopes the gaps
+
+- **What.** `scx_check::check_since` under `Scope::Feature` now asks an edge's gaps (its
+  ends against its vertices, each use against the edge, the edge against each face) only
+  for the edges `Brep::edges_since(base, since)` lists (new, `scx-brep` `since.rs`); every
+  other edge is taken as `base` passed it, as the face pairs already were (`pairs_since`).
+  The ratio limit (`WideEdge`, `WideVertex`) is still read of every edge and vertex (free).
+  A `base` of another resolution scopes nothing. scx-only: the pin's `check(All)` has no
+  scoped form, so there is no pin route to follow.
+- **Soundness: what a gap reads.** `gaps::edge_gaps` reads, for edge `e`: `e`'s shape (curve
+  and interval) and recorded accuracy; its end vertices' points and accuracies; through
+  each fin (face id, sense) the face's surface and that use's geometry (pcurve and
+  interval, or point) and recorded bound; the resolution; the scope (`Feature`, like
+  `Full`, takes no recorded certificate or builder proof). `edges_since` lists `e` when any
+  of these differs, bit for bit: `Since::edges` (shape, accuracy, ends, fins); the edges of
+  `Since::vertices` (point, accuracy); for each face in `Since::faces`, every edge of the
+  face when its surface differs from the base face of the same id (or there is none), else
+  each edge whose uses in it (sense, geometry, bound, in loop order) differ. Resolution:
+  `changed_since` is `None`, nothing is scoped. Procedural surfaces compare by address, so
+  a rebuilt one re-asks its edges (never a missed change). So a face that gained a hole
+  re-asks the hole's edges, not the whole face's (the SolidCraft fuselage case).
+- **What is taken on trust.** A gap `base` already had on an edge the edit left alone is
+  not reported (test `a_gap_the_base_had_is_taken_as_the_base_passed_it`). The caller
+  checked `base` at its own feature; SolidCraft's `inherited` rule takes such a finding off
+  anyway (same kind, same entities, entities untouched). The per-edge budget share is
+  larger when fewer edges are asked, so an edge that ran out of budget in the whole check
+  may be decided here (never the other way).
+- **No state carried.** Reuse is by comparing `body` with `base` record by record; nothing
+  is stored on the Brep and the caller passes only `base` (the body the feature started
+  from), as `check_since` already asked. No proofs are read for the gaps.
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-make` `all` test program,
+  test profile (debug assertions on), main e04a3ef21e vs branch, one host; op = build+check
+  run minus build-only run). A 24-wall loft through 40 stations with 7 block cuts, then an
+  8th cut (66 faces, 192 edges; 16 edges asked):
+  `check_since` op 21.709G -> 21.637G (-0.33%); plain `check(Feature)` op 825.4M -> 825.5M
+  (unchanged, not scoped). 10 stations, one cut (31 faces, 87 edges, 16 asked): 2.399G ->
+  2.386G (-0.5%). The gaps of these synthetic walls are cheap (about 10% of a plain
+  `Feature` check); the face pairs `check_since` asks dominate it (about 20.9G of 21.6G,
+  hot in `scx_nurbs_surface::enclose::piece_in`), which plain `check(Feature)` does not ask.
+- Tests: `scx-check` `gaps_since` (new): a bumped use asks its edge alone; a vertex record
+  asks its three edges; a changed surface asks its face's four edges; a bump inside the
+  edited region and one away from it are both found as plain `Feature` finds them; a base's
+  own gap on an untouched edge is taken on trust; the base's own edit asks nothing. Each
+  compares findings with plain `Feature` and work with `check_since` against the empty
+  body (every edge asked). `scx-make` `loft_check_since` (new): a block cut in a 24-wall
+  loft lists the cut's edges, under a third of the body's, the same findings as plain
+  `Feature` (none), and less work. No tests removed.
+- retries: none. slow-downs: none measured (see costs); `edges_since` adds one word compare
+  per changed face's surface and per use of a changed face, under the noise above.
+  sampled: none. solidcore bugs: none. pin-shape: none (scx-only).
+
+## PF2822 slice 2 as built (12-06): check_edit, the gaps scoped with no face pair
+
+- **What.** `scx_check::check_edit(body, base, cx, scope)` (new, exported): `check`'s
+  questions under `scope` and no more, with the gaps scoped as `check_since` scopes them
+  (slice 1 above): under `Scope::Feature` an edge's gaps are asked only where
+  `Brep::edges_since(base, ..)` lists it. No face pair is asked, as plain `check(Feature)`
+  asks none (PF2570 ruling); `check_since` keeps its meaning (the same gaps plus the pairs
+  the edit could have changed, PF2575), so no caller or test of it changed. Under every
+  other scope `check_edit` is `check`, findings and work. Internally `checked` takes an
+  `Edit { base, pairs: Option<&[CrossProof]> }`; `check_since` passes `pairs: Some(cross)`.
+- **Why a new entry, not a changed `check_since`.** `check_since` under `Feature` asking
+  pairs is what PF2575 built and what `scx-boolean` `cross_proof` and `scx-check`
+  `faces_cross` test; dropping its pairs would change a documented meaning under callers
+  that want it. A separate name keeps both routes honest about what they ask.
+- **SolidCraft's call.** After each feature, with the body the feature started from:
+  `scx_check::check_edit(&after, &before, cx, Scope::Feature)`. Findings: plain
+  `check(&after, cx, Scope::Feature)`'s, less a gap `before` already had on an edge the
+  feature left as it was (SolidCraft's `inherited` rule drops those anyway). A `before`
+  of another resolution scopes nothing (plain `Feature`).
+- **PF2831.** No state is carried: reuse is by comparing `after` with `before` record by
+  record (`Brep::changed_since`, `edges_since`); the caller holds only `before`, which it
+  already has. No proof records are kept on edges.
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-make` `all` test program,
+  test profile (debug assertions on; scx against scx, no pin side), one host; op = run
+  minus the run that builds the bodies and checks nothing). A 40-station loft with 7 block
+  cuts, then an 8th (temporary probe, not committed):
+  - 24-gon sections (61 faces, 177 edges, 10 asked): plain `check(Feature)` 874.4M,
+    `check_edit` 776.2M (-11.2%), `check_since` 7401M; the gaps alone (`gaps(Feature)`)
+    109.2M, 12.5% of plain. Saved 98.2M of the 103.0M the 167 unasked edges' share
+    would be.
+  - Smooth sections (8 cubics each: curved NURBS walls, the cut's edges intersection
+    curves on them; 43 faces, 111 edges, 10 asked): plain 727.7M, `check_edit` 501.9M
+    (-31.0%), `check_since` 26934M (37x plain); gaps alone 277.1M, 38% of plain. Saved
+    225.8M; the 10 asked edges are the cut's, dearer than the average edge.
+  - So the gap share drops with the edges skipped; on SolidCraft's fuselage (gaps 77% of
+    the check, ~21 s per feature) the check should drop to about the non-gap rest plus
+    the changed edges' gaps. The non-gap tests (clearance, radial, trims, curve shape,
+    loops) are still whole-body.
+- Tests: `scx-check` `gaps_since`: every edit case also checks `check_edit` gives plain
+  `Feature`'s findings and undecided for less work than plain and no more than
+  `check_since`, and against the empty body exactly plain `Feature` (work too); the
+  base's own gap is taken on trust as in `check_since`;
+  `check_edit_is_check_under_every_other_scope` (Import, Stitched, Full equal `check`,
+  work too). `scx-make` `loft_check_since`:
+  `a_cut_in_a_lofted_body_checked_as_an_edit_is_plain_feature_for_less`. No tests removed.
+- retries: none. slow-downs: none (`check_edit` is cheaper than plain `Feature` on every
+  case measured; the record compare is in the figures). sampled: none. solidcore bugs:
+  none. pin-shape: none (scx-only).
+## PF2828 as built (12-06, area-fast-trim-1): a record opened under Defer states its kept trims' gaps
+
+**Why the given trims stayed proved on 3604 and 002 (sampled-vs-deferred §5.1 #3).** Not the tube
+rule. Logged at `scx_brep::pcurve::given_bound` under `SCX_DIFFTEST_PROOFS=defer` (side-channel,
+not committed): every call the Boolean makes passes `Proofs::Defer` and defers (seen `1e-14` to
+`3e-7` against tubes of `2e-5` and `5e-5`, `2 s` within the tube every time: 3604 6 of 6, 002 484 of
+484). The calls still proved were all `Proofs::Prove` from `scx_import_sc::build::build_as` <-
+`open` <- `scx_rig::record::open`: the drivers open the case's operand records with a `PlainCx`
+(default settings), and `build_as` hard-wired `Proofs::Prove` into its fitting writer (3604: 48
+calls; 002: 512). The profile's classifier puts that open under "op" (its entry frame is not the
+harness's), so the 14.5% and 17% were the operands' open, not the Boolean.
+
+**Change.** `scx_import_sc::build_as` takes `proofs: Proofs` and hands it to
+`Draft::fitted_loops` / `fitted_loops_in_face` (the writer's kept trims, `given_bound`, and its fits,
+PF2481's rule unchanged: `2 s` within the tube states `2 s` `Deferred { PcurveEdgeGap }`, else
+searched as under Prove, so `PastReach` is proved either way). `open` passes `cx.settings.proofs`
+under `Trust::Exact`, and `Proofs::Prove` under `Trust::Heal` (a heal repairs on the gap it finds,
+a decision). `build` (no `Cx`) passes Prove. The `collapses` test at a patch's collapsed side calls
+`pcurve_edge_gap` directly and stays proved. The difftest drivers open corpus operands through
+`proofs::open_record` (the drivers' proofs), in t_booleans, t_fillets and t_rig, so the dual-mode
+gate opens them under Defer too; the heal path keeps its `PlainCx`. Under Prove every path is
+main's (the proofs passed are Prove).
+
+**Tests.** scx-import-sc `open::an_exact_open_under_defer_states_a_kept_trims_gap_and_a_heal_proves_it`
+(the PF2240 bowed trim, 5e-5 off, tube 1.6e-4: Prove certifies `[by, by(1+1/64)]`; Defer states one
+`Deferred { PcurveEdgeGap }` in `[by, 2 by]`, same area; a heal under Defer certifies as Prove; 1e-4
+off, `2 s` past the tube, searched and certified; 2e-4 off refused `PastReach` under both). Pin
+tests: none (the pin's #27716 sampled raise is already PF2481's; no new pin site). Removed: none.
+
+**Cost** (instructions:u, release with frame pointers, one pinned core, perf record split as
+sampled-sites-1's classifier; op = everything under the driver but the check and harness, which
+includes opening the operands):
+
+| case | main Prove | main Defer | branch Prove | branch Defer | Defer vs main Defer |
+|---|---:|---:|---:|---:|---:|
+| booleans 3604 G2 swept tool | 38.87G | 37.08G | 38.88G | 31.84G | -14.1% |
+| booleans 002 M10x1 thread | 20.08G | 20.03G | 20.09G | 16.78G | -16.2% |
+
+pcurve gaps under Defer: 3604 5.37G -> 0.12G, 002 3.42G -> 0.16G. The Full check of the result is
+unchanged (3604 0.09G, 002 1.57G both ways). Branch Prove equals main Prove (noise). The pin's fast
+mode saved 22% on 3604 (certify-profile-1208, op = run minus recorder baseline, so it excludes the
+load); scx's remaining 3604 op is `intersect_curve_ranged` (62%) and faceface SSI (36%), decisions.
+
+sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (the
+same path); under Defer the open falls (above). solidcore bugs: none. pin-shape: none.
