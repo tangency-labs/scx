@@ -43,13 +43,14 @@ use core::f64::consts::TAU;
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Definition, Generator, Motion, Procedural, Surface};
 
 use super::coaxial::{Form, Revolution};
-use super::{Contact, Intersection, IntersectionCurve};
+use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
 
 /// Bisection steps per crossing of a height: enough to reach the last bit of a parameter.
 const BISECTIONS: usize = 128;
@@ -192,18 +193,42 @@ pub(super) fn screw_cylinder(
         if !(forward.abs() > 0.0) {
             return None;
         }
-        let curve = Curve::Nurbs(if forward > 0.0 { path } else { path.reversed() }.into());
+        let path = if forward > 0.0 { path } else { path.reversed() };
+        // The curve is the net's row through the crossing at `v0`, on the net's `u` (run back
+        // where reversed), so its pcurve on the wall is that row, `u = +-t` at `v0`, and its
+        // image is the definition's point there, within the net's bound of the curve and the
+        // crossing's rounding (PF1730: the Boolean then proves a run of it along a row of a
+        // wall of the same helix from the definitions).
+        let on_wall = {
+            let d = path.domain();
+            let (d0, d1) = (d.min(), d.max());
+            let su = forward.signum();
+            GivenPcurve {
+                curve: NurbsCurve::new(
+                    KnotVector::new(1, vec![d0, d0, d1, d1]).ok()?,
+                    vec![[su * d0, v0], [su * d1, v0]],
+                    None,
+                )
+                .ok()?,
+                gap: Length::from_mm(wall.bound() + rounding),
+            }
+        };
+        let curve = Curve::Nurbs(path.into());
+        let pcurves = if wall_first {
+            [Some(on_wall), None]
+        } else {
+            [None, Some(on_wall)]
+        };
         for [s0, s1] in pieces {
             let span = if forward > 0.0 {
                 Extent1d::new(s0, s1)?
             } else {
                 Extent1d::new(-s1, -s0)?
             };
-            curves.push(IntersectionCurve::new(
-                curve.clone(),
-                span,
-                Contact::Transversal,
-            ));
+            curves.push(IntersectionCurve {
+                pcurves: pcurves.clone(),
+                ..IntersectionCurve::new(curve.clone(), span, Contact::Transversal)
+            });
         }
     }
     // Nothing inside the extents: the general intersector decides, as the pin's.
