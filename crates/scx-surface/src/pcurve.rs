@@ -54,7 +54,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
@@ -772,6 +772,16 @@ pub fn pcurve_standing(
     {
         return Ok((pc, fit));
     }
+    // A circle that is a control row of a NURBS face laid out as quarter arcs from parameter
+    // 0 (a quadric's own net in its uv, 63 D13: a whole torus's parallel or equator, SD13):
+    // the exact angle line on those arcs. The layouts are told apart by their knots, so at
+    // most one of the two forms is made for a face.
+    if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
+        && let Some(pc) = turn_iso(c, s, over, tol)
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
     // A NURBS curve on a procedural surface's net iso curve (a screw wall's row, which the
     // closed form of a wall and a coaxial cylinder gives; a revolution's generator, the row at
     // `u = 0` and `u = 1` of its turn): that line, when it lifts onto the curve through the
@@ -1435,6 +1445,173 @@ fn conic_iso(
     // need the inversion of a point, which every circle on every other quadratic net would
     // pay to be refused; [`pcurve_through`] takes one from a caller who has it.
     None
+}
+
+/// A circle on a control row of a NURBS surface laid out as standard quarter arcs from
+/// parameter 0 ([`Arcs::turn`]'s layout, up to a whole turn: the net a quadric's
+/// `to_nurbs` writes in the same uv, 63 D13): the exact pcurve in the circle's own angle `t`,
+/// an [`AngleLine2`] on those arcs, the other coordinate the row's parameter; else `None`.
+///
+/// A row is one the surface passes through: a side of a clamped direction, or a knot of
+/// multiplicity at least the degree inside it (a whole torus's inner equator, `v = 1/2`), so
+/// no point is inverted. The arcs run along the other direction, whose knots must be
+/// `0, 0, 0, L, L, 2L, 2L, .., nL, nL, nL` exactly (`n` at most 4), so the map is the turn's
+/// own, absolute from 0.
+///
+/// The certificate is [`conic_iso`]'s: the form is the circle's own standard-form quarter arcs
+/// from the angle of the row's first point, the way the row runs, on the row's knots, so its
+/// map is exact; and the row stands within `tol` of it at every common parameter, certified
+/// by [`scx_nurbs::deviation::distance`]. The interval has to lie on the row's arcs, to
+/// [`ON_ROW`] radians. A circle on two rows is a seam's (both sides of a periodic direction,
+/// the first taken); on any other two, none.
+fn turn_iso(
+    circle: &Circle,
+    surface: &NurbsSurface<3>,
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    let mut found: Vec<(ParamAxis, usize, Curve2)> = Vec::new();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let along = surface.knot_vector(other(axis));
+        let Some((arcs, n)) = turn_layout(along) else {
+            continue;
+        };
+        let (net, w) = (surface.points(), surface.weights()?);
+        let kv = surface.knot_vector(axis);
+        for (i, f) in passed_rows(kv) {
+            let at = |k: usize| match axis {
+                ParamAxis::U => net.get(i, k).copied().zip(w.get(i, k).copied()),
+                ParamAxis::V => net.get(k, i).copied().zip(w.get(k, i).copied()),
+            };
+            let Some(row) = (0..=2 * n).map(at).collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            if let Some(pc) = turn_pcurve(circle, &row, along, (arcs, n), (axis, f), over, tol) {
+                found.push((axis, i, pc));
+            }
+        }
+    }
+    match found.as_slice() {
+        [(_, _, pc)] => Some(pc.clone()),
+        [(a, 0, pc), (b, j, _)]
+            if a == b
+                && surface.period(*a).is_some()
+                && *j + 1 == surface.knot_vector(*a).point_count() =>
+        {
+            Some(pc.clone())
+        }
+        _ => None,
+    }
+}
+
+/// How far, in radians, a circle's interval may run past the ends of the row's arcs in
+/// [`turn_iso`]: [`conic_iso`]'s slack, the rounding of the `atan2` of the row's first point.
+const ON_ROW: f64 = 1e-9;
+
+/// The quarter arcs of [`turn_iso`] and their count, where `kv` is that layout to the bit.
+fn turn_layout(kv: &KnotVector) -> Option<(Arcs, usize)> {
+    let k = kv.knots();
+    if kv.degree() != 2 || k.len() < 6 || !k.len().is_multiple_of(2) {
+        return None;
+    }
+    let n = (k.len() - 4) / 2;
+    let span = *k.get(3)?;
+    let at = |j: usize| span * j as f64;
+    let laid = n <= 4
+        && span > 0.0
+        && k.get(..3)? == [0.0; 3]
+        && (1..n).all(|j| k.get(2 * j + 1) == Some(&at(j)) && k.get(2 * j + 2) == Some(&at(j)))
+        && k.get(2 * n + 1..)? == [at(n); 3];
+    if !laid {
+        return None;
+    }
+    Some((Arcs::try_turn(4.0 * span).ok()?, n))
+}
+
+/// The control rows a B-spline surface passes through along a direction with knots `kv`:
+/// row `i` where knots `i + 1 ..= i + p` are one value `f` (`p` the degree), with `f`.
+fn passed_rows(kv: &KnotVector) -> impl Iterator<Item = (usize, f64)> + '_ {
+    let (k, p) = (kv.knots(), kv.degree());
+    (0..kv.point_count()).filter_map(move |i| {
+        let run = k.get(i + 1..=i + p)?;
+        let f = *run.first()?;
+        run.iter().all(|&x| x == f).then_some((i, f))
+    })
+}
+
+/// [`turn_iso`] for one control row `row` (points and weights) on the knots `kv`, laid out as
+/// the `n` quarter arcs `arcs`, at `f` along `axis`.
+fn turn_pcurve(
+    circle: &Circle,
+    row: &[([f64; 3], f64)],
+    kv: &KnotVector,
+    (arcs, n): (Arcs, usize),
+    (axis, f): (ParamAxis, f64),
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    let (o, fx, sy) = (
+        circle.frame().origin(),
+        *circle.frame().x(),
+        *circle.frame().y() * circle.sense().sign(),
+    );
+    let r = circle.radius().mm();
+    let off = |p: [f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - o;
+        ((d.length() - r).abs()).max(d.dot(*circle.frame().z()).abs())
+    };
+    let (&(p0, w0), &(p2, _)) = (row.first()?, row.get(2)?);
+    // The row's first arc's ends stand on the circle: the cheap refusal for the rest.
+    if !(off(p0) <= tol && off(p2) <= tol && w0 > 0.0) {
+        return None;
+    }
+    let at = |p: [f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - o;
+        fmath::atan2(d.dot(sy), d.dot(fx))
+    };
+    let t0 = at(p0);
+    let first = fmath::atan2(fmath::sin(at(p2) - t0), fmath::cos(at(p2) - t0));
+    let s = if first > 0.0 { 1.0 } else { -1.0 };
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let (pts, ws): (Vec<[f64; 3]>, Vec<f64>) = (0..=2 * n)
+        .map(|k| {
+            let odd = k % 2 == 1;
+            let t = t0 + s * FRAC_PI_4 * k as f64;
+            let m = if odd { r / c } else { r };
+            let p = o + (fx * fmath::cos(t) + sy * fmath::sin(t)) * m;
+            ([p.x, p.y, p.z], if odd { w0 * c } else { w0 })
+        })
+        .unzip();
+    let reference = NurbsCurve::new(kv.clone(), pts, Some(ws)).ok()?;
+    let (rp, rw): (Vec<[f64; 3]>, Vec<f64>) = row.iter().copied().unzip();
+    let iso = NurbsCurve::new(kv.clone(), rp, Some(rw)).ok()?;
+    if scx_nurbs::deviation::distance(&iso, &reference).ok()? > tol {
+        return None;
+    }
+    // The angle along the row, `s (t - t0)`, from 0 to `n pi/2`: `t0` moved by whole turns so
+    // that the interval's middle reads in the first turn, and both ends on the row.
+    let phi = |t: f64, t0: f64| s * (t - t0);
+    let mid = 0.5 * (over.min() + over.max());
+    let t0 = t0 + s * TAU * (phi(mid, t0) / TAU).floor();
+    let reach = FRAC_PI_2 * n as f64 + ON_ROW;
+    if ![over.min(), over.max()]
+        .iter()
+        .all(|&t| (-ON_ROW..=reach).contains(&phi(t, t0)))
+    {
+        return None;
+    }
+    let (start, sense) = if s > 0.0 {
+        (-t0, Sense::Forward)
+    } else {
+        (t0, Sense::Reversed)
+    };
+    let along = match axis {
+        ParamAxis::U => AngleAxis::V,
+        ParamAxis::V => AngleAxis::U,
+    };
+    AngleLine2::new(arcs, along, start, sense, f, 0.0)
+        .ok()
+        .map(Curve2::AngleLine)
 }
 
 /// Whether the iso curves at a fixed parameter along `axis` are one rational quadratic span
@@ -2940,6 +3117,75 @@ mod tests {
         }
     }
 
+    /// A circle on a control row of a whole torus's net (the torus's own `to_nurbs`, quarter
+    /// arcs in both directions, SD13) gets the exact angle line on the turn's arcs: the inner
+    /// equator and the top and bottom parallels, run either way, whole or in part, the torus tilted and moved; it lifts onto
+    /// the circle to rounding at the circle's own parameter. A whole circle starting off the
+    /// row's start crosses the net's seam and gets none here, nor does a parallel between
+    /// the rows (no inversion is made).
+    #[test]
+    fn a_circle_on_a_turn_row_is_an_exact_angle_line() {
+        let (big, small) = (6.0, 2.0);
+        for f in [
+            Frame::WORLD,
+            Frame::new(
+                Point3::new(3.0, -1.0, 2.0),
+                Vec3::new(0.3, -0.4, 1.0),
+                Vec3::new(1.0, 0.0, -0.3),
+            )
+            .unwrap(),
+        ] {
+            let torus = Torus::new(f, mm(big), mm(small), Sense::Forward).unwrap();
+            let whole = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let net = Surface::Nurbs(Arc::new(torus.to_nurbs(&whole).unwrap()));
+            let (z, x) = (*f.z(), *f.x());
+            let ring = |h: f64, r: f64, turn: f64| {
+                let x = x * fmath::cos(turn) + z.cross(x) * fmath::sin(turn);
+                Circle::new(
+                    Frame::new(f.origin() + z * h, z, x).unwrap(),
+                    mm(r),
+                    Sense::Forward,
+                )
+                .unwrap()
+            };
+            let size = big + small + 4.0;
+            for c in [
+                ring(0.0, big - small, 0.0),
+                ring(small, big, 0.0),
+                ring(-small, big, 0.0),
+            ] {
+                for circle in [c, c.reversed()] {
+                    let curve = Curve::Circle(circle);
+                    for over in [span(0.0, TAU), span(0.4, 2.9), span(-1.0, -0.2)] {
+                        let at = |t: f64| t.rem_euclid(TAU);
+                        // A part across the start of the row crosses the seam.
+                        if at(over.min()) > at(over.max()) {
+                            continue;
+                        }
+                        let pc = exact(&curve, &net, over, size);
+                        assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+                    }
+                }
+            }
+            // Off the row's start: whole, across the seam; in part, on the row.
+            let turned = Curve::Circle(ring(0.0, big - small, 0.3));
+            let e = pcurve_of(&turned, &net, span(0.0, TAU), res(TOL * size));
+            assert!(!matches!(e, Ok(Curve2::AngleLine(_))), "{e:?}");
+            let pc = exact(&turned, &net, span(0.1, 5.5), size);
+            assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+            // The outer equator lies on both seam rows, `v = 0` and `v = 1`, of a net its
+            // record does not mark periodic: which copy a use wants is not known here.
+            let outer = Curve::Circle(ring(0.0, big + small, 0.0));
+            let e = pcurve_of(&outer, &net, span(0.0, TAU), res(TOL * size));
+            assert!(!matches!(e, Ok(Curve2::AngleLine(_))), "{e:?}");
+            // A parallel between the rows.
+            let h = 1.0;
+            let between = Curve::Circle(ring(h, big + (small * small - h * h).sqrt(), 0.0));
+            let e = pcurve_of(&between, &net, span(0.0, TAU), res(TOL * size));
+            assert!(!matches!(e, Ok(Curve2::AngleLine(_))), "{e:?}");
+        }
+    }
+
     /// A curve off the surface is reported at its farthest sample, not its first one past
     /// the tolerance (FU1): a line leaving a plane at its end, a tilted circle at its middle.
     #[test]
@@ -3768,15 +4014,8 @@ mod tests {
         let e = pcurve_of_projection(&far, &plane, span(0.0, 1.0), r, within).unwrap_err();
         assert_eq!(e.name(), "pcurve_not_on_surface");
         // A half-angle of 45 degrees, so a ruling 9e-6 off misses by 9e-6.
-        let cone = Surface::Cone(
-            Cone::new(
-                Frame::WORLD,
-                mm(1.0),
-                core::f64::consts::FRAC_PI_4,
-                Sense::Forward,
-            )
-            .unwrap(),
-        );
+        let cone =
+            Surface::Cone(Cone::new(Frame::WORLD, mm(1.0), FRAC_PI_4, Sense::Forward).unwrap());
         let n = Vec3::new(1.0, 0.0, -1.0) * (1.0 / 2.0_f64.sqrt());
         let ruling = Curve::Line(
             Line::new(
