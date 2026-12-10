@@ -74214,3 +74214,69 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
 - sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
+
+
+## PF2605 cone-order-1 slice 1 as built (12-06, area-cone-order-1-1): one cone either way round, and coincide asks every kind both ways
+
+Two copies of the cone `rho = 14 - z / 5`, one written from a frame at z -2 (radii 14.4 to 14)
+and one from z 0 (radii 14 to 13.8), have half angles 9e-16 apart. The coaxial closed form
+(`scx_ssi::analytic::coaxial::lines`) tested the two meridian lines for one line only over the
+heights both extents share. Where the extents only meet at a height, that is one point, and the
+form then asked where the two lines cross: for lines this close the crossing is rounding, and in
+one order it fell at the shared height (a transversal circle of radius 14, `Pieces`) and in the
+other it did not (`Coincident`). Fix: the lines are first tested for one line over both extents'
+heights end to end (the gap is linear in the height, so its two ends bound it): one cylinder or
+one cone, the same apex and half angle within the tolerance over each extent. That answer is
+`Coincident` either way round and is decided before any crossing is looked for. Two cones that
+really cross at the shared height part by more than the tolerance across the extents and still
+take the crossing route, which is unchanged.
+
+With that, `scx_boolean::build::coincide` asks the closed form both ways for every kind, not only
+two planes (PF2592): a merge needs each face's box on the other surface, and the answer no longer
+hangs on which face is met first. The closed form's own one-way reading for two planes
+(`section::plane_plane`, first box only) is unchanged, for the thin-lens guard.
+
+Order check of the other closed-form pair kinds (read and tested, `coaxial/tests.rs`):
+- cylinder pair: meridians parallel, no crossing is computed; symmetric.
+- sphere pair: decided by `d + |r1 - r2|` (symmetric); `spheres` reads the snap with the first
+  radius, which differs from the second's by at most the tolerance.
+- torus pair: circle meridians, decided by `d + |r1 - r2|`; symmetric.
+- cone and cylinder, two different cones: one line over both extents fails, so the crossing
+  route runs as before; tested both ways (a crease circle).
+- any coaxial pair with tilted axes: `shared` bounds the snap with the second surface's reach, so
+  near the tolerance one order may answer `General` where the other solves. Not a wrong answer
+  (General hands it to the general intersector), and coincide now needs both orders anyway.
+- two planes: `section::plane_plane` reads the first box only (by design, PF2592); coincide asks
+  both ways.
+
+Mapping: none (an scx closed-form defect, not a pin function). Ledger rows moved: none.
+
+Tests:
+- scx-ssi `analytic::coaxial::tests` (new): `two_copies_of_one_cone_met_at_a_height_are_one_cone_either_way_round`
+  (fails on main: `Coincident(1)` one way, `Pieces(1, 0)` the other),
+  `two_cones_crossing_where_their_extents_meet_cross_either_way_round`,
+  `a_cone_on_a_cylinder_s_rim_creases_either_way_round`,
+  `copies_of_a_cylinder_a_sphere_and_a_torus_are_one_surface_either_way_round`.
+- scx-boolean `cone_copies` (new): `two_stacked_frusta_of_one_cone_unite_into_one_cone_face_either_way_round`:
+  the union is one cone face, three faces, Full-clean Solid and the frustum's closed-form volume to
+  1e-9 rel, both orders (main gives two cone faces with the short frustum first).
+- scx-blend `a_round_past_a_drafted_ring_tab_ends_on_the_ring_s_cones` (the PF2592 CI failure of
+  every-kind both-ways) passes unchanged.
+
+Removed: none.
+
+Cost (instructions:u, one pinned P-core, best of 3, whole test as written, test profile, main vs
+branch built in one tree):
+
+| test | main | branch |
+|---|---|---|
+| scx-boolean cone_copies (new) | 32.48e6 (fails at the short-first order) | 40.80e6 (both orders built) |
+| scx-boolean cone_run_on a_merged_cones_seam_runs_on_down_the_whole_cone | 80.77e6 | 80.52e6 |
+| scx-blend a_round_past_a_drafted_ring_tab_ends_on_the_ring_s_cones | 2472.30e6 | 2472.61e6 (+0.01%) |
+| scx-blend a_round_past_a_ring_tab_rolls_on_its_edge_and_ends_on_the_ring_s_cylinders | 842.97e6 | 843.34e6 (+0.04%) |
+| scx-blend a_round_past_an_off_axis_ring_tab_ends_on_the_ring_s_cylinders | 4448.81e6 | 4449.55e6 (+0.02%) |
+
+sampled: none. retries: none. slow-downs: one more closed form per pair of non-plane faces met
+across an edge, asked only when the first finds them coincident (cached per pair; `// perf:` at
+the site), measured above at +0.01-0.04%; two gap evaluations per coaxial line pair. solidcore
+bugs: none. pin-shape: none.
