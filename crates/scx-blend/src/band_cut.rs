@@ -247,9 +247,11 @@ fn foot_past_a_pole(body: &Brep, c: &Contact) -> bool {
                 ParamDomain::AtMost { to, .. } => (None, Some(to)),
                 _ => (None, None),
             };
-            surface.pole_lines().into_iter().flatten().any(|p| {
-                (lo == Some(p.v) && uv.y < p.v) || (hi == Some(p.v) && uv.y > p.v)
-            })
+            surface
+                .pole_lines()
+                .into_iter()
+                .flatten()
+                .any(|p| (lo == Some(p.v) && uv.y < p.v) || (hi == Some(p.v) && uv.y > p.v))
         })
     })
 }
