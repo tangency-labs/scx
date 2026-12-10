@@ -2609,7 +2609,7 @@ fn rim_params(r: &Revolution, h: f64, rho: f64) -> Vec<f64> {
             out.extend(span_heights(&n, h + o.to_vec().dot(z), z));
             return out;
         }
-        Generator::Conic { .. } => return out,
+        Generator::Conic { .. } | Generator::Meridian { .. } => return out,
     };
     let w0 = g - o;
     let (dz, dr) = (d.dot(z), d - z * d.dot(z));

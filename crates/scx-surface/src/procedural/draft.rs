@@ -522,14 +522,15 @@ fn derivs<T: Trig, const W: usize>(profile: &Profile, u: T, near: f64) -> [Vec3<
 /// [`derivs`] in [`Ivl`] at the point or over the box `u`: a NURBS generator's from its own
 /// interval jet ([`NurbsCurve::jet_centred_over`](scx_nurbs::NurbsCurve::jet_centred_over),
 /// each derivative below the third centred on the next, as the property search reads a
-/// piece it halves), with no series arithmetic; a conic's or a line's by [`derivs`].
+/// piece it halves), with no series arithmetic; a conic's, a line's or a meridian
+/// section's by [`derivs`].
 fn derivs_over(profile: &Profile, u: Ivl, near: f64) -> [Vec3<Ivl>; 3] {
     match &profile.shape {
         Shape::Nurbs(n) => n
             .jet_centred_over::<Ivl, 3>(u, Approach::Above)
             .1
             .map(Vec3::from_array),
-        Shape::Closed(_) => derivs::<Ivl, 4>(profile, u, near),
+        Shape::Closed(_) | Shape::Meridian(_) => derivs::<Ivl, 4>(profile, u, near),
     }
 }
 

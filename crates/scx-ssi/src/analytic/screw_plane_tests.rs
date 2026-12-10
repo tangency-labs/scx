@@ -405,3 +405,112 @@ fn a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it() {
         }
     }
 }
+
+/// The half disc of radius 1 about r 10 square to `z` (the 23570 ramp's upper wall: pitch
+/// 0.5, the disc's centre at azimuth 220 degrees and height `5 / 18`, 0.78 turns), as a
+/// meridian wall.
+fn meridian_wall() -> (Surface, Extent2d) {
+    let e = Vec3::new(-0.766_044_443_118_977_9, -0.642_787_609_686_539_5, 0.0);
+    let f = Vec3::Z.cross(e);
+    let centre = (e * 10.0).to_point() + Vec3::new(0.0, 0.0, DISC_HEIGHT);
+    let angles = Extent1d::new(0.0, core::f64::consts::PI).unwrap();
+    let (_, _, source) = scx_surface::Generator::conic_arc(centre, e, f, angles).unwrap();
+    let turn = Extent1d::new(0.0, TAU * 0.777_777_777_777_777_8).unwrap();
+    let m = Screw::new(Point3::ORIGIN, Vec3::Z, DISC_PITCH, turn, None, res()).unwrap();
+    let sweep = Sweep::meridian(
+        &source,
+        source.domain(),
+        e.normalized().unwrap(),
+        2.5e-6,
+        0.0,
+        m,
+    )
+    .unwrap();
+    let p = Procedural::new(sweep).unwrap();
+    let we = p.net().domain();
+    (Surface::Procedural(Arc::new(p)), we)
+}
+
+const DISC_PITCH: f64 = 0.5;
+const DISC_HEIGHT: f64 = 0.305_555_555_555_555_6;
+
+/// How far `q`, in the half-plane at its azimuth, is from the screwed disc's rim there: the
+/// rim point at the angle `phi` on the disc (from its centre direction) stands at the radius
+/// `|(10 + cos phi, sin phi)|`, turned `a = atan2(sin phi, 10 + cos phi)` about the axis,
+/// so in the half-plane at the turn `theta` (`q`'s azimuth from the centre direction) at the
+/// height `DISC_HEIGHT + lambda (theta - a)`; least over `phi` (samples, then golden section).
+fn off_rim(q: Point3) -> f64 {
+    let centre_azimuth = fmath::atan2(-0.642_787_609_686_539_5, -0.766_044_443_118_977_9);
+    let r = fmath::hypot(q.x, q.y);
+    let theta = (fmath::atan2(q.y, q.x) - centre_azimuth).rem_euclid(TAU);
+    let lambda = DISC_PITCH / TAU;
+    let gap = |phi: f64| {
+        let (s, c) = fmath::sin_cos(phi);
+        let (x, y) = (10.0 + c, s);
+        let z = DISC_HEIGHT + lambda * (theta - fmath::atan2(y, x));
+        fmath::hypot(r - fmath::hypot(x, y), q.z - z)
+    };
+    let n = 20_000;
+    let step = TAU / f64::from(n);
+    let best = (0..n)
+        .map(|i| f64::from(i) * step)
+        .min_by(|&a, &b| gap(a).total_cmp(&gap(b)))
+        .unwrap();
+    let (mut a, mut b) = (best - step, best + step);
+    let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+    for _ in 0..200 {
+        let (c, d) = (b - g * (b - a), a + g * (b - a));
+        if gap(c) < gap(d) {
+            b = d;
+        } else {
+            a = c;
+        }
+    }
+    gap(0.5 * (a + b))
+}
+
+/// A plane through the axis cuts a meridian wall along its section placed at the plane's
+/// turns, on the definition: at azimuth -60 degrees the section runs from the r 11 tip at
+/// height `5 / 12` (the disc's centre height lifted by 80 degrees of turn); every point is on
+/// the plane to rounding and on the screwed rim within its stated distance, and the wall's
+/// pcurve lands on the definition within its gap.
+#[test]
+fn a_plane_through_the_axis_cuts_a_meridian_wall_along_its_placed_section() {
+    let (w, we) = meridian_wall();
+    let d = Vec3::new(0.5, -0.866_025_403_784_438_6, 0.0);
+    let (p, pe) = plane([0.0, 0.0, 0.0], Vec3::Z.cross(d), d, 15.0);
+    let r = intersect(&w, &we, &p, &pe, acc(), res());
+    let x = curves(&r);
+    let n = Vec3::Z.cross(d).normalized().unwrap().as_vec();
+    let Surface::Procedural(wall) = &w else {
+        unreachable!()
+    };
+    let mut tip = false;
+    for c in &x {
+        assert!(c.near.mm() > 0.0 && c.near.mm() < 1e-5, "{:?}", c.near);
+        let on_wall = c.pcurves[0].as_ref().unwrap();
+        for i in 0..=64 {
+            let t = c.span.min() + c.span.length() * f64::from(i) / 64.0;
+            let q = c.curve.point(t);
+            assert!(q.to_vec().dot(n).abs() < 1e-12, "off the plane: {q:?}");
+            assert!(
+                off_rim(q) <= c.near.mm(),
+                "off the rim by {}: {q:?}",
+                off_rim(q)
+            );
+            let uv = on_wall.curve.point(t, scx_nurbs::Approach::Above).unwrap();
+            let s = wall.point(scx_num::vector2d::Point2::new(uv[0], uv[1]));
+            assert!(
+                s.distance(q) <= on_wall.gap.mm(),
+                "{} past {:?}",
+                s.distance(q),
+                on_wall.gap
+            );
+        }
+        for end in [c.span.min(), c.span.max()] {
+            let q = c.curve.point(end);
+            tip |= (fmath::hypot(q.x, q.y) - 11.0).abs() < 1e-9 && (q.z - 5.0 / 12.0).abs() < 1e-9;
+        }
+    }
+    assert!(tip, "{x:?}");
+}

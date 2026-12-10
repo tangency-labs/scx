@@ -554,6 +554,12 @@ fn generator_jet(g: &Generator, t: Ivl) -> (Point3<Ivl>, Vec3<Ivl>) {
             let ([px, py, pz], [[dx, dy, dz]]) = n.jet_over::<Ivl, 1>(t, Approach::Above);
             (Point3::new(px, py, pz), Vec3::new(dx, dy, dz))
         }
+        // a section is read with its screw ([`Procedural::section_over`]); alone it holds
+        // anywhere
+        Generator::Meridian { .. } => {
+            let w = Ivl::whole();
+            (Point3::new(w, w, w), Vec3::new(w, w, w))
+        }
     }
 }
 
@@ -1284,7 +1290,7 @@ fn definition_slopes(
                     Vec3::from_array(g2),
                 )
             }
-            Generator::Conic { .. } => return None,
+            Generator::Conic { .. } | Generator::Meridian { .. } => return None,
         };
         let (g, w_line) = w.column_over(g, g1, g2);
         let s = w.at(g, w_line, D1::v(vi));
@@ -1292,7 +1298,8 @@ fn definition_slopes(
     }
     let (g, axis) = p.generator_along()?;
     let on_u = axis == ParamAxis::U;
-    let (pt, dp) = generator_jet(&g, if on_u { ui } else { vi });
+    let t = if on_u { ui } else { vi };
+    let (pt, dp) = p.section_over(t).unwrap_or_else(|| generator_jet(&g, t));
     if let Definition::Sweep(s) = p.definition()
         && let Motion::Screw(m) = s.motion()
     {
