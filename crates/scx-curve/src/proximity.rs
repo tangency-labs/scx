@@ -471,29 +471,36 @@ impl Reparam {
     /// reversed and the map takes `from` and `to`'s first parameters to their second;
     /// `None` otherwise.
     fn between(a: &NurbsCurve<3>, b: &NurbsCurve<3>, from: [f64; 2], to: [f64; 2]) -> Option<Self> {
+        Self::maps(a, b).find(|map| {
+            [from, to]
+                .iter()
+                .all(|&[t, u]| map.at(t).is_some_and(|m| m == u))
+        })
+    }
+
+    /// The maps, the shift then the reversal, under which `b`'s basis is `a`'s exactly.
+    fn maps<'c>(a: &'c NurbsCurve<3>, b: &'c NurbsCurve<3>) -> impl Iterator<Item = Self> + 'c {
         let (ka, kb) = (a.knots(), b.knots());
-        if a.degree() != b.degree() || a.points().len() != b.points().len() {
-            return None;
-        }
+        let alike = a.degree() == b.degree() && a.points().len() == b.points().len();
         let bits = |x: &f64, y: &f64| x.to_bits() == y.to_bits();
-        let weights = |reversed: bool| match (a.weights(), b.weights()) {
+        let weights = move |reversed: bool| match (a.weights(), b.weights()) {
             (None, None) => true,
             (Some(x), Some(y)) => paired(x, y, reversed, bits),
             _ => false,
         };
-        [false, true].into_iter().find_map(|reversed| {
-            let beta = if reversed {
-                exact_sum(*kb.first()?, *ka.last()?)?
-            } else {
-                exact_sum(*kb.first()?, -*ka.first()?)?
-            };
-            let map = Self { beta, reversed };
-            let knot = |k: &f64, m: &f64| map.at(*k).is_some_and(|t| bits(&t, m));
-            let ends = [from, to]
-                .iter()
-                .all(|&[t, u]| map.at(t).is_some_and(|m| m == u));
-            (ends && paired(ka, kb, reversed, knot) && weights(reversed)).then_some(map)
-        })
+        [false, true]
+            .into_iter()
+            .filter(move |_| alike)
+            .filter_map(move |reversed| {
+                let beta = if reversed {
+                    exact_sum(*kb.first()?, *ka.last()?)?
+                } else {
+                    exact_sum(*kb.first()?, -*ka.first()?)?
+                };
+                let map = Self { beta, reversed };
+                let knot = |k: &f64, m: &f64| map.at(*k).is_some_and(|t| bits(&t, m));
+                (paired(ka, kb, reversed, knot) && weights(reversed)).then_some(map)
+            })
     }
 
     /// An upper bound on the largest distance between `a`'s control points and `b`'s paired
@@ -530,6 +537,23 @@ impl Reparam {
     fn at(self, t: f64) -> Option<f64> {
         exact_sum(self.beta, if self.reversed { -t } else { t })
     }
+}
+
+/// An upper bound on how far the NURBS curve `b` strays from `a` over all of their ranges,
+/// where `b`'s basis is `a`'s exactly, shifted or reversed: `b`'s knots `beta + t` (or
+/// `beta - t`, read backwards) for `a`'s knots `t`, with the same degree and the same weights
+/// to the bit (in reverse order for a reversal). The rational basis functions of `b` at the
+/// mapped parameter are then `a`'s at `t`, so `a(t) - b(beta ± t)` is the NURBS of the paired
+/// control points' differences and lies in their convex hull: every point of each curve is
+/// within the largest of them (bounded above in interval arithmetic) of the other's point at
+/// the mapped parameter. The lesser of the two maps' bounds where both hold; `None` where
+/// neither does. One curve written twice, or once more backwards, or with its points rounded
+/// apart (a wall's rim and its copy on the next face), is read with no search.
+#[must_use]
+pub fn shared_basis_gap(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<f64> {
+    Reparam::maps(a, b)
+        .map(|map| map.control_gap(a, b))
+        .reduce(f64::min)
 }
 
 /// Whether `x` and `y` have one length and `eq` holds of each pair, `y` read backwards where

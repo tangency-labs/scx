@@ -37,8 +37,11 @@
 //!   before the laws place the profile
 //!   (`scx_surface::frames::spread_closing`, the pin's `create_b_vectors_closing`, #18117).
 //!   A twist or end scale law that leaves the profile off itself by more than the zone is
-//!   `Refusal::ClosedTurned` (the pin has no such law here; its stitch would leave those ends
-//!   free). The last section is then the first one, each loop's tube the
+//!   `Refusal::ClosedTurned`, unless (round one smooth run, a region) each loop lands on itself
+//!   with its segments shifted (the pin's `closing_offset`, PF2591: a square twisted a quarter
+//!   turn): each loop is then skinned through the stations with joined ends
+//!   (`scx_make::loft::sweep_stations`, the pin's `sweep_stations` with `Ends::Joined`), the
+//!   holes' tubes taken from the outer one's. Otherwise the last section is then the first one, each loop's tube the
 //!   sheet lofted round through them (`scx_make::loft::loft_sheet`, which closes a sheet whose
 //!   last section is its first) and stitched into a solid as below, with no caps.
 //! - **A corner** is a joint the exact sweep's rule reads as one
@@ -114,11 +117,12 @@
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
+use crate::fold::{Fold, SweepFold};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_brep::{Brep, FaceId};
 use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
-use scx_make::loft::{Leave, Loft, Section, loft, loft_sheet};
+use scx_make::loft::{Leave, Loft, Section, StationEnds, loft, loft_sheet, sweep_stations};
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
     PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop,
@@ -183,14 +187,22 @@ pub enum PathSweepCause {
     /// The search for a free-form span's greatest curvature, which decides whether the
     /// profile reaches its centre of curvature (PF1091), gave no answer.
     Bend(PropertyError),
+    /// The swept walls fold through themselves round this bend, and the operation keeps the
+    /// fold: a plain sweep of it, a marked sweep ([`crate::SweepFold::Allow`]) combined other
+    /// than by a subtract, or a subtract whose result keeps folding faces
+    /// ([`crate::combine_folded`]).
+    Folds(Fold),
+    /// A folding face of a marked sweep's cut could not be shrunk to its trim curves: its uv
+    /// extent is not found, or its surface does not restrict to it.
+    Shrink(FaceId),
 }
 
 impl Caused for PathSweepCause {
     fn kind(&self) -> ErrorKind {
         match self {
             Self::Path(c) => c.kind(),
-            Self::Segments(_) => ErrorKind::Refused,
-            Self::Segment => ErrorKind::Unsupported,
+            Self::Segments(_) | Self::Folds(_) => ErrorKind::Refused,
+            Self::Segment | Self::Shrink(_) => ErrorKind::Unsupported,
             Self::Station => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -211,6 +223,8 @@ impl Caused for PathSweepCause {
             Self::Stitch(e) => e.name(),
             Self::Cap(e) => e.name(),
             Self::Bend(e) => e.name(),
+            Self::Folds(_) => "folds",
+            Self::Shrink(_) => "shrink",
         }
     }
 }
@@ -244,6 +258,10 @@ pub struct PathSwept {
     /// The fraction of the path's arc length of the middle placement: one half along lines
     /// and arcs, the station nearest it along a free-form path.
     pub middle: f64,
+    /// The pieces of path the walls fold round, each a [`Fold`]: empty but under
+    /// [`crate::SweepFold::Allow`], which builds them, marking the body for
+    /// [`crate::combine_folded`].
+    pub folds: Vec<Fold>,
 }
 
 /// The planar `region` of `plane` swept along `path` by `frame` (module docs). `plane`'s
@@ -270,7 +288,44 @@ pub fn sweep_point_path(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
-    swept(Carried::Region(region), plane, path, frame, cx, budget)
+    swept(
+        Carried::Region(region),
+        plane,
+        path,
+        frame,
+        SweepFold::Refuse,
+        cx,
+        budget,
+    )
+}
+
+/// [`sweep_point_path`] with a choice of what a bend tighter than the profile does: under
+/// [`SweepFold::Allow`] the walls are skinned through it, folding through themselves on its
+/// side, each such piece listed on [`PathSwept::folds`] (the pin's curve sweep, which skins
+/// the stations whatever the bend; module [`crate::combine_folded`] for the one use of the
+/// result). [`SweepFold::Refuse`] is [`sweep_point_path`].
+///
+/// # Errors
+///
+/// As [`sweep_point_path`]; under [`SweepFold::Allow`], no `Refusal::TightArc` from a bend.
+pub fn sweep_point_path_with(
+    region: &Region,
+    plane: &Frame,
+    path: &PointPath,
+    frame: &PathFrame,
+    fold: SweepFold,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<PathSwept>, PathSweepCause> {
+    swept(
+        Carried::Region(region),
+        plane,
+        path,
+        frame,
+        fold,
+        cx,
+        budget,
+    )
 }
 
 /// The chain `chain` of `plane` swept along `path` by `frame`: its walls alone, as one sheet
@@ -295,7 +350,15 @@ pub fn sweep_point_path_open(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
-    swept(Carried::Chain(chain), plane, path, frame, cx, budget)
+    swept(
+        Carried::Chain(chain),
+        plane,
+        path,
+        frame,
+        SweepFold::Refuse,
+        cx,
+        budget,
+    )
 }
 
 /// What a path sweep carries: a region, swept to a solid, or a chain, swept to its walls
@@ -332,6 +395,7 @@ fn swept(
     plane: &Frame,
     path: &PointPath,
     frame: &PathFrame,
+    fold: SweepFold,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
@@ -422,6 +486,7 @@ fn swept(
                 stations: 0,
                 placed: [a, b, c],
                 middle: 0.5,
+                folds: Vec::new(),
             },
         });
     }
@@ -436,11 +501,14 @@ fn swept(
     };
     // a profile square to the path must not reach a bend's centre of curvature (PF1091),
     // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`)
-    if let PathFrame::Shaped(shape) = frame
-        && !matches!(shape.orientation, scx_make::Orientation::Parallel { .. })
-    {
-        crate::bend::clear_of_bends(&segs, reach * most, zone, budget, cx.stop)?;
-    }
+    let folds = match frame {
+        PathFrame::Shaped(shape)
+            if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
+        {
+            crate::bend::clear_of_bends(&segs, reach * most, zone, fold, budget, cx.stop)?
+        }
+        _ => Vec::new(),
+    };
     let walk = Walk::new(&segs, res, reach * most)?;
     // a chain by a controlled frame runs along one smooth run only, as SolidCraft's
     // `sweep_sheet_with` refuses it (KC-18 item 4); a region's skins through corners (PF1275)
@@ -493,13 +561,18 @@ fn swept(
     };
     let loops = profile.loops();
     let (mut runs, placed, middle) = walk.stations(plane, &laws, zone, reach, &loops)?;
-    if walk.closed && !walk.closes_on_corner() {
-        close(&mut runs, &loops, zone)?;
-    }
+    let shifted = if walk.closed && !walk.closes_on_corner() {
+        let shift = runs.len() == 1 && matches!(profile, Carried::Region(_));
+        close(&mut runs, &loops, zone, shift)?
+    } else {
+        false
+    };
     let stations = runs.iter().map(Vec::len).sum::<usize>() - (runs.len() - 1);
     let body = match profile {
         Carried::Region(region) => {
-            if let ([run], false) = (runs.as_slice(), walk.closed) {
+            if let ([run], true) = (runs.as_slice(), shifted) {
+                joined(region, run, cx, budget)?
+            } else if let ([run], false) = (runs.as_slice(), walk.closed) {
                 lofted(region, run, cx, budget)?
             } else {
                 stitched(region, &runs, &loops, walk.closed, cx, budget)?
@@ -516,6 +589,7 @@ fn swept(
             stations,
             placed,
             middle,
+            folds,
         },
     })
 }
@@ -538,6 +612,43 @@ fn lofted(
             .collect::<Result<Vec<_>, PathSweepCause>>()?;
         Ok(cx
             .metered(budget, |cx| loft(&sections, &Loft::new(), cx))?
+            .body)
+    };
+    let mut body = tube(region.outer().segments(), cx)?;
+    for hole in region.holes() {
+        let tool = tube(hole.segments(), cx)?;
+        body = boolean(&body, &tool, BooleanOp::Subtract, cx)
+            .map_err(PathSweepCause::Boolean)?
+            .body;
+    }
+    Ok(body)
+}
+
+/// A closed smooth path whose last section lands on the first shifted round its loops
+/// ([`close`]): each loop skinned through the stations with joined ends
+/// (`scx_make::loft::sweep_stations`, the pin's `sweep_stations` with `Ends::Joined`), the
+/// holes' tubes taken from the outer one's.
+fn joined(
+    region: &Region,
+    run: &[Placed],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Brep, PathSweepCause> {
+    let maps = run.iter().map(Placed::map).collect::<Result<Vec<_>, _>>()?;
+    // the profile in its own plane: the world's x, y plane, which each station's map places
+    let flat = Placed {
+        origin: Point3::ORIGIN,
+        x: Vec3::X,
+        y: Vec3::Y,
+        u: 0.0,
+        along: Vec3::Z,
+    };
+    let mut tube = |segments: &[Segment], cx: &mut Cx<'_>| -> Result<Brep, PathSweepCause> {
+        let profile = sides(&flat, segments)?;
+        Ok(cx
+            .metered(budget, |cx| {
+                sweep_stations(&profile, &maps, StationEnds::Joined, cx)
+            })?
             .body)
     };
     let mut body = tube(region.outer().segments(), cx)?;
@@ -1332,8 +1443,23 @@ impl Placed {
 
 /// Brings a closed path's last section onto its first (module docs): the profile, placed on
 /// the closed frame by the laws, must come back within `zone` of itself, or it is
-/// `Refusal::ClosedTurned`. The last station is then the first.
-fn close(runs: &mut [Vec<Placed>], loops: &[&[Segment]], zone: f64) -> Result<(), PathSweepCause> {
+/// `Refusal::ClosedTurned`. The last station is then the first, and `false` is returned.
+///
+/// The pin's `closing_offset` (`sweep_path.rs`) takes the last section onto the first up to a
+/// cyclic shift of each loop's segments: a square twisted a quarter turn round a closed path
+/// lands each side on the next (the pin's regression `closed_sweep_torus_cut`, #2005). Where
+/// `shift` allows it (one smooth run, a region) and a loop lands only so, the last station is
+/// kept and `true` returned: each loop is then skinned through the stations by
+/// `scx_make::loft::sweep_stations` with joined ends, which takes the last section as the
+/// first started at the joint it lands on, exactly (the pin's `sweep_stations` with
+/// `Ends::Joined`). A loop that lands on itself under no shift is refused, `off` the
+/// unshifted gap.
+fn close(
+    runs: &mut [Vec<Placed>],
+    loops: &[&[Segment]],
+    zone: f64,
+    shift: bool,
+) -> Result<bool, PathSweepCause> {
     let (Some(&first), Some(&last)) = (
         runs.first().and_then(|r| r.first()),
         runs.last().and_then(|r| r.last()),
@@ -1341,13 +1467,36 @@ fn close(runs: &mut [Vec<Placed>], loops: &[&[Segment]], zone: f64) -> Result<()
         return Err(PathSweepCause::Station);
     };
     let off = gap(&first, &last, loops)?;
-    if off > zone {
-        return Err(MakeError::Refused(Refusal::ClosedTurned { off }).into());
+    if off <= zone {
+        if let Some(end) = runs.last_mut().and_then(|r| r.last_mut()) {
+            *end = first;
+        }
+        return Ok(false);
     }
-    if let Some(end) = runs.last_mut().and_then(|r| r.last_mut()) {
-        *end = first;
+    let lands = |segments: &[Segment]| {
+        (1..segments.len())
+            .any(|k| shifted_gap(&first, &last, segments, k).is_some_and(|g| g <= zone))
+    };
+    if shift && loops.iter().all(|l| lands(l)) {
+        Ok(true)
+    } else {
+        Err(MakeError::Refused(Refusal::ClosedTurned { off }).into())
     }
-    Ok(())
+}
+
+/// The points that fix a loop segment: its ends, an arc's centre, a circle's centre and seam;
+/// `None` for a kind [`close`] does not read.
+fn fixing(s: &Segment) -> Option<Vec<Point2>> {
+    match *s {
+        Segment::Line { start, end } => Some(vec![start, end]),
+        Segment::Arc {
+            centre, start, end, ..
+        } => Some(vec![centre, start, end]),
+        Segment::Circle { centre, radius, .. } => {
+            Some(vec![centre, Point2::new(centre.x + radius, centre.y)])
+        }
+        _ => None,
+    }
 }
 
 /// The farthest a point that fixes a loop segment (its ends, its centre, a circle's start) lies
@@ -1356,22 +1505,35 @@ fn gap(a: &Placed, b: &Placed, loops: &[&[Segment]]) -> Result<f64, PathSweepCau
     let mut off: f64 = 0.0;
     for segments in loops {
         for s in *segments {
-            let points = match *s {
-                Segment::Line { start, end } => vec![start, end],
-                Segment::Arc {
-                    centre, start, end, ..
-                } => vec![centre, start, end],
-                Segment::Circle { centre, radius, .. } => {
-                    vec![centre, Point2::new(centre.x + radius, centre.y)]
-                }
-                _ => return Err(PathSweepCause::Segment),
-            };
-            for q in points {
+            for q in fixing(s).ok_or(PathSweepCause::Segment)? {
                 off = off.max(a.at(q).distance(b.at(q)));
             }
         }
     }
     Ok(off)
+}
+
+/// The farthest a point fixing segment `j` of `segments` lies at section `last` from the same
+/// point of segment `j + k` (cyclically) at section `first`; `None` where a segment and the
+/// one it would land on differ in kind or sense.
+fn shifted_gap(first: &Placed, last: &Placed, segments: &[Segment], k: usize) -> Option<f64> {
+    let n = segments.len();
+    let mut off: f64 = 0.0;
+    for (j, s) in segments.iter().enumerate() {
+        let onto = segments.get((j + k) % n)?;
+        let alike = match (*s, *onto) {
+            (Segment::Line { .. }, Segment::Line { .. }) => true,
+            (Segment::Arc { sense: a, .. }, Segment::Arc { sense: b, .. }) => a == b,
+            _ => false,
+        };
+        if !alike {
+            return None;
+        }
+        for (q, r) in fixing(s)?.into_iter().zip(fixing(onto)?) {
+            off = off.max(last.at(q).distance(first.at(r)));
+        }
+    }
+    Some(off)
 }
 
 /// A loop placed at a section in space, as the curves of a lofted sheet's section, each

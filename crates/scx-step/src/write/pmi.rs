@@ -1,0 +1,553 @@
+// Written for solidcorex (docs/research/100-step-pmi.md). Ported from SolidCraft's
+// `kernel-solidcore` `step_out/pmi.rs` (`write_pmi`), written into the export's own section
+// in place of a re-parse of its text. Apache-2.0.
+//! One part's semantic PMI ([`crate::pmi`]), written after its representations: every record
+//! as given, or the whole write refused.
+
+use std::collections::BTreeMap;
+
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_p21::Writer;
+use scx_p21::exchange::{Instance, Param, Record as P21Record};
+use scx_surface::Surface;
+
+use super::error::PmiCause;
+use super::{WriteError, r, refs, s};
+use crate::pmi::{
+    Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier, Record,
+    Tolerance, Zone,
+};
+
+/// What one body of the part wrote.
+pub(crate) struct BodyOut<'a> {
+    pub brep: &'a Brep,
+    pub faces: &'a [(FaceId, u64)],
+    pub edges: &'a [(EdgeId, u64)],
+    pub vertices: &'a [(VertexId, u64)],
+    /// The first id of the body's surface model: what is at or past it is in the part's
+    /// `MANIFOLD_SURFACE_SHAPE_REPRESENTATION`, the rest in its `ADVANCED_BREP_...`.
+    pub sheets_from: Option<u64>,
+}
+
+/// What the part's PMI points at.
+pub(crate) struct Anchors<'a> {
+    pub part: usize,
+    pub pds: u64,
+    pub mm: u64,
+    pub rad: u64,
+    pub ctx: u64,
+    pub solid_rep: Option<u64>,
+    pub sheet_rep: Option<u64>,
+    pub bodies: &'a [BodyOut<'a>],
+}
+
+type Fail = (Record, PmiCause);
+
+struct Out<'w, 'a> {
+    w: &'w mut Writer,
+    at: &'a Anchors<'a>,
+    datums: BTreeMap<String, u64>,
+    systems: BTreeMap<String, u64>,
+}
+
+fn add(w: &mut Writer, name: &str, params: Vec<Param>) -> Result<u64, WriteError> {
+    Ok(w.add_distinct(Instance::simple(name, params))?)
+}
+
+fn real(v: f64) -> Param {
+    Param::Real(v)
+}
+
+fn logical(b: bool) -> Param {
+    Param::Enum(if b { "T" } else { "F" }.to_owned())
+}
+
+/// Writes `pmi` for the part `at` names. Refused with the first record that does not write.
+pub(crate) fn write(w: &mut Writer, at: &Anchors<'_>, pmi: &Pmi<On>) -> Result<(), WriteError> {
+    let mut out = Out {
+        w,
+        at,
+        datums: BTreeMap::new(),
+        systems: BTreeMap::new(),
+    };
+    let fail = |(record, cause): Fail| WriteError::Pmi {
+        part: at.part,
+        record,
+        cause,
+    };
+    for (k, d) in pmi.datums.iter().enumerate() {
+        out.datum(k, d).map_err(|e| e.into_write(fail))?;
+    }
+    // Dimensions before tolerances: a sized feature may establish a datum a frame names.
+    for (k, d) in pmi.dimensions.iter().enumerate() {
+        out.dimension(k, d).map_err(|e| e.into_write(fail))?;
+    }
+    for (k, t) in pmi.tolerances.iter().enumerate() {
+        out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
+    }
+    Ok(())
+}
+
+/// A record's refusal, or the exchange's.
+enum E {
+    Pmi(Fail),
+    Write(WriteError),
+}
+
+impl E {
+    fn into_write(self, fail: impl Fn(Fail) -> WriteError) -> WriteError {
+        match self {
+            Self::Pmi(f) => fail(f),
+            Self::Write(e) => e,
+        }
+    }
+}
+
+impl From<WriteError> for E {
+    fn from(e: WriteError) -> Self {
+        Self::Write(e)
+    }
+}
+
+impl From<scx_p21::P21Error> for E {
+    fn from(e: scx_p21::P21Error) -> Self {
+        Self::Write(e.into())
+    }
+}
+
+type R<T> = Result<T, E>;
+
+impl Out<'_, '_> {
+    fn add(&mut self, name: &str, params: Vec<Param>) -> R<u64> {
+        Ok(add(self.w, name, params)?)
+    }
+
+    /// A shape aspect's four: name, description, the part's shape, `product_definitional`.
+    fn four(&self, name: &str, definitional: bool) -> Vec<Param> {
+        vec![s(name), Param::Unset, r(self.at.pds), logical(definitional)]
+    }
+
+    /// The written entities of `on` with their representations.
+    fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
+        let not = || PmiCause::NotWritten { item: on };
+        let b = self.at.bodies.get(on.body).ok_or_else(not)?;
+        let ids: Vec<u64> = match on.item {
+            Item::Face(f) => b.faces.iter().filter(|x| x.0 == f).map(|x| x.1).collect(),
+            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == e).map(|x| x.1).collect(),
+            Item::Vertex(v) => b
+                .vertices
+                .iter()
+                .filter(|x| x.0 == v)
+                .map(|x| x.1)
+                .collect(),
+            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let sheet = b.sheets_from.is_some_and(|f| id >= f);
+            let rep = if sheet {
+                self.at.sheet_rep
+            } else {
+                self.at.solid_rep
+            };
+            out.push((rep.ok_or_else(not)?, id));
+        }
+        if out.is_empty() {
+            return Err(not());
+        }
+        Ok(out)
+    }
+
+    /// The usages naming `items` as the aspect's: per representation, one
+    /// `GEOMETRIC_ITEM_SPECIFIC_USAGE` of one item or an `ITEM_IDENTIFIED_REPRESENTATION_USAGE`
+    /// of the set.
+    fn usages(&mut self, rec: Record, aspect: u64, items: &[On]) -> R<()> {
+        if items.is_empty() {
+            return Err(E::Pmi((rec, PmiCause::NoItems)));
+        }
+        let mut by_rep: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for on in items {
+            for (rep, id) in self.entities(*on).map_err(|c| E::Pmi((rec, c)))? {
+                let v = by_rep.entry(rep).or_default();
+                if !v.contains(&id) {
+                    v.push(id);
+                }
+            }
+        }
+        for (rep, ids) in by_rep {
+            match ids.as_slice() {
+                [one] => self.add(
+                    "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+                    vec![s(""), Param::Unset, r(aspect), r(rep), r(*one)],
+                )?,
+                _ => self.add(
+                    "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+                    vec![s(""), Param::Unset, r(aspect), r(rep), refs(&ids)],
+                )?,
+            };
+        }
+        Ok(())
+    }
+
+    fn relate(&mut self, relating: u64, related: u64) -> R<u64> {
+        self.add(
+            "SHAPE_ASPECT_RELATIONSHIP",
+            vec![s(""), Param::Unset, r(relating), r(related)],
+        )
+    }
+
+    /// The `DATUM` of `letters` established by `feature`.
+    fn datum_of(&mut self, rec: Record, letters: &str, feature: u64) -> R<()> {
+        if letters.is_empty() || self.datums.contains_key(letters) {
+            return Err(E::Pmi((
+                rec,
+                PmiCause::Letters {
+                    letters: letters.to_owned(),
+                },
+            )));
+        }
+        let mut p = self.four("", false);
+        p.push(s(letters));
+        let datum = self.add("DATUM", p)?;
+        self.relate(feature, datum)?;
+        self.datums.insert(letters.to_owned(), datum);
+        Ok(())
+    }
+
+    fn datum(&mut self, k: usize, d: &Datum<On>) -> R<()> {
+        let rec = Record::Datum(k);
+        if d.letters.is_empty() || self.datums.contains_key(&d.letters) {
+            return Err(E::Pmi((
+                rec,
+                PmiCause::Letters {
+                    letters: d.letters.clone(),
+                },
+            )));
+        }
+        let p = self.four("", true);
+        let feature = self.add("DATUM_FEATURE", p)?;
+        self.usages(rec, feature, &d.items)?;
+        self.datum_of(rec, &d.letters, feature)
+    }
+
+    /// A shape aspect of `items`, or the centre of symmetry of a lone centre.
+    fn aspect(&mut self, rec: Record, items: &[On]) -> R<u64> {
+        if let [
+            On {
+                body,
+                item: Item::Centre(f),
+            },
+        ] = items
+        {
+            return self.centre(rec, *body, *f);
+        }
+        let p = self.four("", true);
+        let aspect = self.add("SHAPE_ASPECT", p)?;
+        self.usages(rec, aspect, items)?;
+        Ok(aspect)
+    }
+
+    /// A cylinder face's centre of symmetry: derived from a shape aspect of the face, with no
+    /// geometry of its own (ruling Q3: the relationship alone says what it is).
+    fn centre(&mut self, rec: Record, body: usize, face: FaceId) -> R<u64> {
+        let on = On {
+            body,
+            item: Item::Face(face),
+        };
+        let b = self
+            .at
+            .bodies
+            .get(body)
+            .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
+        let Some(Surface::Cylinder(_)) = b.brep.face(face).map(scx_brep::Face::surface) else {
+            return Err(E::Pmi((rec, PmiCause::NotACylinder { item: on })));
+        };
+        let source = self.aspect(rec, &[on])?;
+        let p = self.four("", false);
+        let centre = self.add("CENTRE_OF_SYMMETRY", p)?;
+        self.add(
+            "SHAPE_ASPECT_DERIVING_RELATIONSHIP",
+            vec![s(""), Param::Unset, r(centre), r(source)],
+        )?;
+        Ok(centre)
+    }
+
+    /// A length, or with `angle` a plane angle, as a representation item named `name`.
+    fn measure_item(&mut self, v: f64, angle: bool, name: &str) -> R<u64> {
+        let (kind, unit, with) = if angle {
+            (
+                "PLANE_ANGLE_MEASURE",
+                self.at.rad,
+                "PLANE_ANGLE_MEASURE_WITH_UNIT",
+            )
+        } else {
+            ("LENGTH_MEASURE", self.at.mm, "LENGTH_MEASURE_WITH_UNIT")
+        };
+        Ok(self.w.add_distinct(Instance::complex(vec![
+            P21Record::new(with, vec![]),
+            P21Record::new("MEASURE_REPRESENTATION_ITEM", vec![]),
+            P21Record::new(
+                "MEASURE_WITH_UNIT",
+                vec![Param::typed(kind, real(v)), r(unit)],
+            ),
+            P21Record::new("REPRESENTATION_ITEM", vec![s(name)]),
+        ]))?)
+    }
+
+    fn dimension(&mut self, k: usize, d: &Dimension<On>) -> R<()> {
+        let rec = Record::Dimension(k);
+        let no = |c: PmiCause| E::Pmi((rec, c));
+        let angle = matches!(d.measured, Measured::Angle { .. });
+        if angle {
+            if !(d.value.is_finite() && d.value > 0.0 && d.value < core::f64::consts::TAU) {
+                return Err(no(PmiCause::NotAnAngle { value: d.value }));
+            }
+        } else if !(d.value.is_finite() && d.value > 0.0) {
+            return Err(no(PmiCause::NotALength { value: d.value }));
+        }
+        match (&d.limits, d.qualifier) {
+            (Some(_), Some(Qualifier::Theoretical)) => {
+                return Err(no(PmiCause::TheoreticalToleranced));
+            }
+            (Some(Limits::Deviations { upper, lower }), _)
+                if !(upper.is_finite() && lower.is_finite() && upper > lower) =>
+            {
+                return Err(no(PmiCause::Deviations {
+                    upper: *upper,
+                    lower: *lower,
+                }));
+            }
+            (Some(Limits::Fit { .. }), _) if angle => return Err(no(PmiCause::FitOnAngle)),
+            (Some(Limits::Fit { deviation, grade }), _) if !fit_class(deviation, grade) => {
+                return Err(no(PmiCause::NotAFit {
+                    class: format!("{deviation}{grade}"),
+                }));
+            }
+            _ => {}
+        }
+        if d.datum.is_some() && !matches!(d.measured, Measured::Size { .. }) {
+            return Err(no(PmiCause::DatumNotOnASize));
+        }
+        let dimension = match &d.measured {
+            Measured::Size { size, items } => match &d.datum {
+                None => {
+                    let aspect = self.aspect(rec, items)?;
+                    self.add("DIMENSIONAL_SIZE", vec![r(aspect), s(size.name())])?
+                }
+                // One entity is both the datum feature and the size; its `applies_to` is
+                // itself (WR1), so its id is the next one.
+                Some(letters) => {
+                    let me = self.w.len() as u64 + 1;
+                    let mut p = self.four("", true);
+                    p.extend([r(me), s(size.name())]);
+                    let feature = self.add("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE", p)?;
+                    debug_assert_eq!(feature, me);
+                    self.usages(rec, feature, items)?;
+                    self.datum_of(rec, letters, feature)?;
+                    feature
+                }
+            },
+            Measured::Pattern { size, features } => {
+                if features.len() < 2 {
+                    return Err(no(PmiCause::PatternTooSmall));
+                }
+                let p = vec![
+                    s(""),
+                    s("pattern of features"),
+                    r(self.at.pds),
+                    logical(true),
+                ];
+                let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
+                for items in features {
+                    let member = self.aspect(rec, items)?;
+                    self.relate(group, member)?;
+                }
+                self.add("DIMENSIONAL_SIZE", vec![r(group), s(size.name())])?
+            }
+            Measured::Distance { from, to } => {
+                let (from, to) = (self.aspect(rec, from)?, self.aspect(rec, to)?);
+                self.add(
+                    "DIMENSIONAL_LOCATION",
+                    vec![s("linear distance"), s(""), r(from), r(to)],
+                )?
+            }
+            Measured::Angle { from, to } => {
+                let pick = match d.value.total_cmp(&core::f64::consts::PI) {
+                    core::cmp::Ordering::Less => "SMALL",
+                    core::cmp::Ordering::Equal => "EQUAL",
+                    core::cmp::Ordering::Greater => "LARGE",
+                };
+                let (from, to) = (self.aspect(rec, from)?, self.aspect(rec, to)?);
+                self.add(
+                    "ANGULAR_LOCATION",
+                    vec![
+                        s("angular location"),
+                        s(""),
+                        r(from),
+                        r(to),
+                        Param::Enum(pick.to_owned()),
+                    ],
+                )?
+            }
+        };
+        let mut items = vec![self.measure_item(d.value, angle, "nominal value")?];
+        if let Some(q) = d.qualifier {
+            items.push(self.add(
+                "DESCRIPTIVE_REPRESENTATION_ITEM",
+                vec![s("dimensional note"), s(q.word())],
+            )?);
+        }
+        let ctx = self.at.ctx;
+        let shape = self.add(
+            "SHAPE_DIMENSION_REPRESENTATION",
+            vec![s(""), refs(&items), r(ctx)],
+        )?;
+        self.add(
+            "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION",
+            vec![r(dimension), r(shape)],
+        )?;
+        match &d.limits {
+            None => {}
+            Some(Limits::Deviations { upper, lower }) => {
+                let lower = self.measure_item(*lower, angle, "lower limit")?;
+                let upper = self.measure_item(*upper, angle, "upper limit")?;
+                let range = self.add("TOLERANCE_VALUE", vec![r(lower), r(upper)])?;
+                self.add("PLUS_MINUS_TOLERANCE", vec![r(range), r(dimension)])?;
+            }
+            Some(Limits::Fit { deviation, grade }) => {
+                let zone = if deviation.chars().all(|c| c.is_ascii_uppercase()) {
+                    "hole"
+                } else {
+                    "shaft"
+                };
+                let class = self.add(
+                    "LIMITS_AND_FITS",
+                    vec![s(deviation), s(zone), s(grade), s("")],
+                )?;
+                self.add("PLUS_MINUS_TOLERANCE", vec![r(class), r(dimension)])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The datum system of `refs`, shared with an equal one written before: named by its
+    /// references, as a system's name and shape are unique (UR1).
+    fn system(&mut self, rec: Record, refs_: &[DatumRef]) -> R<u64> {
+        let name = refs_
+            .iter()
+            .map(|d| match d.material {
+                None => d.letters.clone(),
+                Some(Material::Maximum) => format!("{}(M)", d.letters),
+                Some(Material::Least) => format!("{}(L)", d.letters),
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        if let Some(&id) = self.systems.get(&name) {
+            return Ok(id);
+        }
+        let mut compartments = Vec::with_capacity(refs_.len());
+        for d in refs_ {
+            let datum = *self.datums.get(&d.letters).ok_or_else(|| {
+                E::Pmi((
+                    rec,
+                    PmiCause::UnknownDatum {
+                        letters: d.letters.clone(),
+                    },
+                ))
+            })?;
+            let modifiers = d.material.map_or(Param::Unset, |m| {
+                Param::List(vec![Param::typed(
+                    "SIMPLE_DATUM_REFERENCE_MODIFIER",
+                    Param::Enum(m.word().to_owned()),
+                )])
+            });
+            let mut p = self.four("", false);
+            p.extend([r(datum), modifiers]);
+            compartments.push(self.add("DATUM_REFERENCE_COMPARTMENT", p)?);
+        }
+        let mut p = self.four(&name, false);
+        p.push(refs(&compartments));
+        let id = self.add("DATUM_SYSTEM", p)?;
+        self.systems.insert(name, id);
+        Ok(id)
+    }
+
+    fn tolerance(&mut self, k: usize, t: &Tolerance<On>) -> R<()> {
+        let rec = Record::Tolerance(k);
+        let no = |c: PmiCause| E::Pmi((rec, c));
+        if t.datums.len() > 3 {
+            return Err(no(PmiCause::TooManyDatums));
+        }
+        if t.kind.needs_datums() && t.datums.is_empty() {
+            return Err(no(PmiCause::NeedsDatum));
+        }
+        if t.kind.takes_no_datums() && !t.datums.is_empty() {
+            return Err(no(PmiCause::TakesNoDatum));
+        }
+        if !(t.value_mm.is_finite() && t.value_mm >= 0.0) {
+            return Err(no(PmiCause::NotALength { value: t.value_mm }));
+        }
+        let aspect = self.aspect(rec, &t.items)?;
+        let mm = self.at.mm;
+        let magnitude = self.add(
+            "LENGTH_MEASURE_WITH_UNIT",
+            vec![Param::typed("LENGTH_MEASURE", real(t.value_mm)), r(mm)],
+        )?;
+        let system = if t.datums.is_empty() {
+            None
+        } else {
+            Some(self.system(rec, &t.datums)?)
+        };
+        let base = vec![s(&t.name), s(""), r(magnitude), r(aspect)];
+        // A simple instance when its records are one supertype chain; otherwise complex.
+        let tolerance = if t.material.is_none() && (system.is_none() || t.kind.needs_datums()) {
+            let mut p = base;
+            p.extend(system.map(|sys| refs(&[sys])));
+            self.add(t.kind.entity(), p)?
+        } else {
+            let mut records = vec![
+                P21Record::new("GEOMETRIC_TOLERANCE", base),
+                P21Record::new(t.kind.entity(), Vec::new()),
+            ];
+            if let Some(sys) = system {
+                records.push(P21Record::new(
+                    "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE",
+                    vec![refs(&[sys])],
+                ));
+            }
+            if let Some(m) = t.material {
+                records.push(P21Record::new(
+                    "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
+                    vec![Param::List(vec![Param::Enum(m.word().to_owned())])],
+                ));
+            }
+            self.w.add_distinct(Instance::complex(records))?
+        };
+        let form = match t.zone {
+            Zone::Width => None,
+            Zone::Diameter => Some("cylindrical or circular"),
+            Zone::SphericalDiameter => Some("spherical"),
+        };
+        if let Some(form) = form {
+            let form = self.add("TOLERANCE_ZONE_FORM", vec![s(form)])?;
+            let mut p = self.four("", false);
+            p.extend([refs(&[tolerance]), r(form)]);
+            self.add("TOLERANCE_ZONE", p)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case,
+/// grade `01`, `0` or `1` to `18`.
+fn fit_class(deviation: &str, grade: &str) -> bool {
+    let letters = (1..=2).contains(&deviation.len())
+        && deviation.chars().all(|c| c.is_ascii_alphabetic())
+        && (deviation.chars().all(|c| c.is_ascii_uppercase())
+            || deviation.chars().all(|c| c.is_ascii_lowercase()));
+    let grade_ok = grade == "01"
+        || grade
+            .parse::<u8>()
+            .is_ok_and(|g| g <= 18 && grade == g.to_string());
+    letters && grade_ok
+}

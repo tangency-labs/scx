@@ -70,12 +70,14 @@
 
 use core::cell::OnceCell;
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
+use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::math::HALF_PI;
 use scx_num::vector2d::Point2;
@@ -546,6 +548,9 @@ fn snap_poles(
 /// from below by `H × s_v`'s enclosure. The crude bound's `det` vanishes at the pole like
 /// `(v - v0)²`; this one's divisor does not. The other net's normal is `n'` of its own `h`,
 /// a mean of its `s_uv`, so within `apart.twist` of this one's, and its `s_v` ([`lean`]).
+///
+/// `own` is the box's own third-order partials where the caller has them: a box that already
+/// reaches the pole is its own grown box, and they are read instead of enclosed again.
 fn pole_turn(
     net: &NurbsSurface<3>,
     lo: Point2,
@@ -553,16 +558,24 @@ fn pole_turn(
     pole: Pole,
     scale: (f64, f64),
     j: &scx_num::jet::SurfaceJet<[Ivl; 3], 2>,
+    own: Option<&Jet3>,
     apart: Apart,
 ) -> Option<(f64, [f64; 2], f64)> {
     let (glo, ghi) = pole.reach(lo, hi);
-    let g = net
-        .partials_over::<3>(
-            [Ivl::new(glo.x, ghi.x), Ivl::new(glo.y, ghi.y)],
-            0,
-            About::Middle,
-        )
-        .ok()?;
+    let grown;
+    let g = match own {
+        Some(g) if (glo, ghi) == (lo, hi) => g,
+        _ => {
+            grown = net
+                .partials_over::<3>(
+                    [Ivl::new(glo.x, ghi.x), Ivl::new(glo.y, ghi.y)],
+                    0,
+                    About::Middle,
+                )
+                .ok()?;
+            &grown
+        }
+    };
     let (a, b) = scale;
     let times = |v: [Ivl; 3], k: f64| v.map(|c| c.times_point(k));
     let h = times(g.get(1, 1)?, 1.0 / (a * b));
@@ -613,6 +626,14 @@ fn lean([a, b]: [f64; 2], by: [f64; 2], det: f64) -> f64 {
     let [ea, eb] = by;
     let c = ea * b + eb * a + ea * eb;
     HALF_PI * c / sqrt(det) * (1.0 + 16.0 * f64::EPSILON)
+}
+
+/// Interval third-order partials of a net over a box.
+type Jet3 = scx_num::jet::SurfaceJet<[Ivl; 3], 3>;
+
+/// The partials of `g` to the second order.
+fn second_of(g: &Jet3) -> scx_num::jet::SurfaceJet<[Ivl; 3], 2> {
+    scx_num::jet::SurfaceJet::from_fn(|i, j| g.get(i, j).unwrap_or_else(|| [Ivl::whole(); 3]))
 }
 
 /// The interval cross product.
@@ -759,7 +780,22 @@ fn bend_of(
             r: [f64::INFINITY; 2],
         });
     };
-    let j = net.partials_over::<2>(uv, 0, About::Middle).ok()?;
+    // A box on a pole's line is its own grown box ([`pole_turn`]): its third-order partials
+    // are enclosed once and its second-order ones read off them. They are the same bits as
+    // its own second-order enclosure: an enclosure's partials of an order never read a higher
+    // order's (`NurbsSurface::partials_over`, whose sums are chosen by the box, not the order).
+    // Where the third order has no enclosure the pole's bound is left out, as it was, and the
+    // second order is enclosed on its own (the same choice as before, not a retry).
+    // perf: one enclosure a box on a pole's line, not two (SD146).
+    let own = poles
+        .iter()
+        .any(|p| p.reach(lo, hi) == (lo, hi))
+        .then(|| net.partials_over::<3>(uv, 0, About::Middle).ok())
+        .flatten();
+    let j = match &own {
+        Some(g) => second_of(g),
+        None => net.partials_over::<2>(uv, 0, About::Middle).ok()?,
+    };
     let su = j.get(1, 0)?.map(|c| c.times_point(1.0 / a));
     let sv = j.get(0, 1)?.map(|c| c.times_point(1.0 / b));
     let n = cross(su, sv);
@@ -834,7 +870,7 @@ fn bend_of(
         0.0
     };
     for &p in poles {
-        if let Some((t, axes, l)) = pole_turn(net, lo, hi, p, scale, &j, apart) {
+        if let Some((t, axes, l)) = pole_turn(net, lo, hi, p, scale, &j, own.as_ref(), apart) {
             turn = turn.min(t);
             r = [r[0].min(axes[0]), r[1].min(axes[1])];
             tilt = tilt.min(l);
@@ -867,6 +903,30 @@ fn quarters(u0: f64, u1: f64, v0: f64, v1: f64) -> impl Iterator<Item = (Point2,
             .into_iter()
             .map(move |(c, d)| (Point2::new(a, c), Point2::new(b, d)))
     })
+}
+
+/// A grid's triangle bounds on its face's surface ([`Grid::on_face`]), with the bounds of the
+/// triangles' own boxes read so far.
+///
+/// The refinement asks a box's bound again and again (a cell's two triangles share one, and a
+/// triangle is asked again after its neighbour is split): 163 asks of 69 boxes on a round
+/// closed at both ends (PF2587). On one face the bound is a function of the box alone: its
+/// net is the grid's `read` or the surface's own over the box ([`net_of`]), and the scale,
+/// angle bound and poles are the grid's. So it is kept by the box's bits. The surface and
+/// grid are borrowed for the memo's whole life, so it never outlives them or sees another
+/// face's; it is never keyed by a net's address (a net read anew can reuse a freed one's).
+pub(crate) struct OnFace<'g> {
+    grid: &'g Grid,
+    surface: &'g Surface,
+    boxes: Mutex<HashMap<[u64; 4], Option<Bend>, FixedState>>,
+}
+
+impl OnFace<'_> {
+    /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a test
+    /// and needs a point inside.
+    pub(crate) fn bound(&self, t: &Corners) -> Option<Held> {
+        self.grid.bound_in(self.surface, t, &self.boxes).ok()
+    }
 }
 
 /// A box `[lo, hi]` and its bounds.
@@ -1246,9 +1306,10 @@ impl Grid {
         // Under an angle bound, a side of a net that is the face's own points (a NURBS face's,
         // a blend's placed net) that is a pole to within the zone is made one.
         // perf: a blend face closed to a point is meshed under the angle where it was left out
-        // (PF1806): 34M to 289M instructions and 152 to 880 triangles a body at the display
-        // angle with the lattice spaced per direction (PF1805) and rational spans bounded by
-        // their hulls (PF1809), against the pin's 0.7M to 1.4M and 308 to 624 (SD146).
+        // (PF1806): 29M to 250M instructions and 152 to 880 triangles a body at the display
+        // angle with the lattice spaced per direction (PF1805), rational spans bounded by
+        // their hulls (PF1809) and one enclosure a box on the pole's line, against the pin's
+        // 0.7M to 1.4M and 308 to 624 (SD146): about 40x, the enclosures' own cost per box.
         let own = spec.angle().is_some() && is_own_net(surface);
         let snapped = if own {
             snap_poles(net, lo, hi, zone)
@@ -1795,13 +1856,22 @@ impl Grid {
         &self.ask
     }
 
-    /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a test
-    /// and needs a point inside.
-    pub(crate) fn bound(&self, surface: &Surface, t: &Corners) -> Option<Held> {
-        self.bound_in(surface, t).ok()
+    /// The bounds of triangles on `surface`, the surface of the face this grid is for
+    /// ([`OnFace::bound`]).
+    pub(crate) fn on_face<'g>(&'g self, surface: &'g Surface) -> OnFace<'g> {
+        OnFace {
+            grid: self,
+            surface,
+            boxes: Mutex::new(HashMap::with_hasher(FixedState)),
+        }
     }
 
-    fn bound_in(&self, surface: &Surface, t: &Corners) -> Result<Held, &'static str> {
+    fn bound_in(
+        &self,
+        surface: &Surface,
+        t: &Corners,
+        boxes: &Mutex<HashMap<[u64; 4], Option<Bend>, FixedState>>,
+    ) -> Result<Held, &'static str> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
@@ -1847,7 +1917,9 @@ impl Grid {
             Some(n) => (n, self.delta),
             None => net_of(surface, lo, hi).ok_or("net")?,
         };
-        let bend = self.over(net, lo, hi).ok_or("bend")?;
+        let key = [lo.x, lo.y, hi.x, hi.y].map(f64::to_bits);
+        let mut boxes = boxes.lock().unwrap_or_else(PoisonError::into_inner);
+        let bend = (*boxes.entry(key).or_insert_with(|| self.over(net, lo, hi))).ok_or("bend")?;
         let sag = self.sag(bend, delta, &shape).ok_or("sag")?;
         if self.turns(bend, &shape) {
             return Ok(held(sag));
@@ -1994,7 +2066,7 @@ impl Grid {
         }
         let boundary = s.segments.len();
         // Points already on a crease (lattice points, edge samples) are reused, never doubled.
-        let mut placed: std::collections::BTreeMap<(u64, u64), u32> = (0..)
+        let mut placed: BTreeMap<(u64, u64), u32> = (0..)
             .zip(&s.uv)
             .filter(|&(_, p)| self.creases.iter().any(|c| c.across(*p) == c.at))
             .map(|(i, p)| (key_of(*p), i))
@@ -2736,6 +2808,65 @@ mod tests {
         }
     }
 
+    /// SD146: a box on a pole's line reads its second-order partials off its third-order
+    /// enclosure ([`bend_over`]), which holds only if they are the bits of its own
+    /// second-order enclosure. Checked on a round's net closed to a point at `u = 0` (the
+    /// `rounds_close_to_a_corner` blend), and on one cut by a knot at `u = 0.5`, over boxes
+    /// on and off the pole's line, across the knot, a point and a line wide.
+    #[test]
+    fn second_partials_read_off_the_third_are_their_own_enclosures() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let row = |x: f64, y: f64, z: f64| [[x, y, 10.0], [x, 0.0, 10.0], [x, 0.0, z]];
+        let rows = [
+            [[0.0, 0.0, 10.0]; 3],
+            row(10.0 / 3.0, 2.0 / 3.0, 28.0 / 3.0),
+            row(20.0 / 3.0, 4.0 / 3.0, 26.0 / 3.0),
+            row(10.0, 2.0, 8.0),
+        ];
+        let one = NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 3, rows.concat()).unwrap(),
+            Some(Net::new(4, 3, [1.0, w, 1.0].repeat(4)).unwrap()),
+        )
+        .unwrap();
+        let mut cut = rows.to_vec();
+        cut.insert(2, row(5.0, 1.0, 9.0));
+        let two = NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 3, cut.concat()).unwrap(),
+            Some(Net::new(5, 3, [1.0, w, 1.0].repeat(5)).unwrap()),
+        )
+        .unwrap();
+        let boxes = [
+            ((0.0, 1.0), (0.0, 1.0)),
+            ((0.0, 0.25), (0.0, 0.2)),
+            ((0.0, 0.5), (0.4, 0.6)),
+            ((0.0, 0.7), (0.8, 1.0)),
+            ((0.25, 0.75), (0.1, 0.3)),
+            ((0.3, 0.3), (0.5, 0.5)),
+            ((0.0, 0.0), (0.2, 0.6)),
+            ((0.5, 1.0), (0.6, 0.6)),
+        ];
+        for net in [&one, &two] {
+            for ((u0, u1), (v0, v1)) in boxes {
+                let uv = [Ivl::new(u0, u1), Ivl::new(v0, v1)];
+                let third = net.partials_over::<3>(uv, 0, About::Middle).unwrap();
+                let own = net.partials_over::<2>(uv, 0, About::Middle).unwrap();
+                let read = second_of(&third);
+                for (i, j) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)] {
+                    let bits = |v: [Ivl; 3]| v.map(|x| (x.lo.to_bits(), x.hi.to_bits()));
+                    assert_eq!(
+                        bits(read.get(i, j).unwrap()),
+                        bits(own.get(i, j).unwrap()),
+                        "{uv:?} ({i}, {j})"
+                    );
+                }
+            }
+        }
+    }
+
     /// A quarter cylinder of radius 10 about `z`, `u` round it and `v` along it, one Bezier
     /// span each way: its control heights `zs` (the degree in `v` one less).
     fn quarter_cylinder(zs: &[f64]) -> Surface {
@@ -2807,6 +2938,47 @@ mod tests {
             assert_eq!(format!("{read:?}"), format!("{before:?}"), "cell {i}, {j}");
             assert!(read.m <= own.m && read.turn <= own.turn, "cell {i}, {j}");
         }
+    }
+
+    /// PF2587: on one face a triangle's own box is bounded once ([`OnFace`]). Asked again, by
+    /// the same triangle or by the other triangle of its box, the bound is the one a fresh
+    /// read gives, to the bit, on a round's band at the display angle; boxes small and large,
+    /// so some hold on the cells' bounds, some on their own box's and some on neither.
+    #[test]
+    fn a_boxs_bound_asked_again_is_the_bound_read_anew() {
+        let surface = Surface::Nurbs(Arc::new(round_band(64)));
+        let spec = crate::MeshTolerance::display(0.0586)
+            .spec(58.6, Resolution::default())
+            .unwrap();
+        let whole = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let grid = Grid::over_box(&surface, whole, &spec).expect("a bound");
+        let on = grid.on_face(&surface);
+        let tri = |uv: [Point2; 3]| Corners {
+            uv,
+            at: uv.map(|q| surface.point(q)),
+            pole: [false; 3],
+        };
+        let (mut asks, mut held) = (0, 0);
+        for (k, w) in [1e-4, 1e-3, 4e-3, 2e-2, 0.1, 0.4].into_iter().enumerate() {
+            for (u, v) in [(0.013, 0.2), (0.5, 0.41), (0.9 - w, 1.0 - w)] {
+                let (u, v) = (u + 0.001 * k as f64, v);
+                let p = |du: f64, dv: f64| Point2::new(u + du * w, v + dv * w);
+                let quad = [
+                    tri([p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)]),
+                    tri([p(0.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)]),
+                ];
+                for t in quad.iter().chain(&quad) {
+                    let fresh = grid.on_face(&surface).bound(t);
+                    let kept = on.bound(t);
+                    assert_eq!(format!("{kept:?}"), format!("{fresh:?}"), "{:?}", t.uv);
+                    asks += 1;
+                    held += usize::from(kept.is_some());
+                }
+            }
+        }
+        let boxes = on.boxes.lock().map_or(0, |b| b.len());
+        assert!(boxes > 0 && boxes < asks, "{boxes} boxes of {asks} asks");
+        assert!(held > 0 && held < asks, "{held} held of {asks}");
     }
 
     /// PF1805: a quarter cylinder of radius 10 and length 100 bends round `u` only. Its

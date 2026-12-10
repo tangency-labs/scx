@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from SolidCraft's kernel crate `fill.rs` (`rechart_tensor`, `rechart_tensor_at_depth`,
-// `partition_tensor`) and `fill/rechart.rs` (`pole_atlas`, `pole_triangle`, `restricted`, `fit`),
-// at pin ba1011fe0d, which have no upstream (row PF2543, survey row KS-49).
+// `partition_tensor`), `fill/rechart.rs` (`pole_atlas`, `pole_triangle`, `restricted`, `fit`) and
+// `tspline.rs` (`fitted_nurbs_sheet`, `fitted_nurbs_region_sheet`, `recharted`), at pin
+// ba1011fe0d, which have no upstream (row PF2543, survey row KS-49).
 // Changes: the pin checks each exact cell's sheet with SMLib (`checked_rechart`) and recharts a
 // cell that fails; here the route is decided from the net before building: a cell whose corner
 // is singular ([`singular_corner`]) takes the pole charts, every other cell its exact sheet (ops
@@ -34,6 +35,7 @@
 //! | `fill/rechart::pole_triangle` | [`nurbs_sheet`] on [`triangle`] (its pole side collapsed) |
 //! | `fill/rechart::restricted` | `NurbsSurface::restrict_direct` |
 //! | `fill/rechart::fit`, `fill::quilt_body`, `loop_pieces`, `iso_edge` | private `fitted` ([`Source::fit`], [`iso_fill`] on the trim's sides) |
+//! | `tspline::fitted_nurbs_sheet`, `fitted_nurbs_region_sheet`, `recharted` | [`nurbs_sheet_recharted`] |
 
 use core::fmt;
 use std::sync::Arc;
@@ -42,6 +44,7 @@ use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_curve::Curve;
 use scx_forms::FormsError;
+use scx_forms::curves::transverse_sine;
 use scx_forms::fill::rechart::chart::{
     FitError, Source, atlas_domains, quarters, singular_corner, trim,
 };
@@ -50,17 +53,20 @@ use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, parameter_line};
+use scx_planar::Segment;
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::Surface;
 
 use crate::error::MakeError;
+use crate::face::Bound;
+use crate::face_nurbs::planar_sheet;
 use crate::patch::{
     IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, PatchError, PatchSide, iso_fill,
 };
-use crate::{Made, nurbs_sheet};
+use crate::{Made, nurbs_sheet, nurbs_sheet_on_plane};
 
 /// How far (degrees) the fitted chart's normal may turn from the source's along the trim (the
 /// pin's `fill::PATCH_ANGLE_TOL_DEG`).
@@ -220,6 +226,118 @@ pub fn rechart(
         faces: Chart::Exact,
     })
 }
+
+/// The sheet of one face on `surface` over its whole domain or inside `trim`, on regular charts
+/// where a corner of its domain is singular (SolidCraft's `fitted_nurbs_sheet`,
+/// `fitted_nurbs_region_sheet`, `recharted`): the sheet on the net's plane where the net is
+/// proved planar ([`nurbs_sheet_on_plane`]); else, where a corner of the net's domain has a
+/// partial with no direction or its two partials within half a degree of parallel, the
+/// [`rechart`] of the trim; else the net's own sheet. Decided from the net before building:
+/// the pin builds the net's sheet first and hands it to the rechart; here a recharted trim
+/// builds only its charts (the plane test, `planar_sheet`, builds nothing unless planar).
+///
+/// # Errors
+///
+/// [`RechartError::Tolerance`] for a tolerance not finite and in `[0, 1]` mm;
+/// [`RechartError::Forms`] for a recharted trim with holes or an arc; as
+/// [`nurbs_sheet_on_plane`] and [`rechart`].
+pub fn nurbs_sheet_recharted(
+    surface: NurbsSurface<3>,
+    trim: Option<&Bound>,
+    tolerance: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Made<Chart>, RechartError> {
+    if !(tolerance.is_finite() && (0.0..=1.0).contains(&tolerance)) {
+        return Err(RechartError::Tolerance);
+    }
+    if regular_corners(&surface) {
+        let sheet = nurbs_sheet_on_plane(surface, trim, cx)?;
+        return Ok(Made {
+            body: sheet.body,
+            faces: Chart::Exact,
+        });
+    }
+    if let Some(sheet) = planar_sheet(&surface, trim, cx)? {
+        return Ok(Made {
+            body: sheet.body,
+            faces: Chart::Exact,
+        });
+    }
+    let wire = match trim {
+        None => {
+            let [[u0, u1], [v0, v1]] = corners_of(&surface.domain());
+            vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
+        }
+        Some(bound) => one_wire(bound)?,
+    };
+    rechart(&surface, &wire, tolerance, cx)
+}
+
+/// Whether every corner of the net's domain is regular for the rechart (SolidCraft's test in
+/// `recharted`): both first partials have a direction and are more than half a degree from
+/// parallel (`scx_forms::curves::transverse_sine`). A pole's corner, whose partial along the
+/// collapsed side vanishes, is not regular.
+fn regular_corners(surface: &NurbsSurface<3>) -> bool {
+    let [[u0, u1], [v0, v1]] = corners_of(&surface.domain());
+    let limit = scx_num::fmath::sin(SINGULAR_DEGREES.to_radians());
+    [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+        .into_iter()
+        .all(|(u, v)| {
+            let side = |t: f64, lo: f64| {
+                if t == lo {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                }
+            };
+            surface
+                .jet::<1>([u, v], [side(u, u0), side(v, v0)])
+                .ok()
+                .and_then(|jet| {
+                    Some((
+                        Vec3::from_array(jet.get(1, 0)?),
+                        Vec3::from_array(jet.get(0, 1)?),
+                    ))
+                })
+                .and_then(|(du, dv)| transverse_sine(du, dv))
+                .is_some_and(|sine| sine >= limit)
+        })
+}
+
+/// The one wire of `bound`: a box's corners, or a region with no holes whose segments are all
+/// lines, its segments' starts in turn.
+fn one_wire(bound: &Bound) -> Result<Vec<[f64; 2]>, RechartError> {
+    let refuse = |why| RechartError::Forms(FormsError::Invalid { op: OP, why });
+    match bound {
+        Bound::Box(b) => {
+            let [[u0, u1], [v0, v1]] = corners_of(b);
+            Ok(vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]])
+        }
+        Bound::Region(r) => {
+            if !r.holes().is_empty() {
+                return Err(refuse("a recharted trim with holes"));
+            }
+            r.outer()
+                .segments()
+                .iter()
+                .map(|s| match *s {
+                    Segment::Line { start, .. } => Ok([start.x, start.y]),
+                    _ => Err(refuse("a recharted trim with an arc")),
+                })
+                .collect()
+        }
+    }
+}
+
+/// `[[u0, u1], [v0, v1]]` of `e`.
+fn corners_of(e: &Extent2d) -> [[f64; 2]; 2] {
+    let (lo, hi) = (e.min(), e.max());
+    [[lo.x, hi.x], [lo.y, hi.y]]
+}
+
+/// How far (degrees) a domain corner's two partials may be from parallel before the fitted
+/// makers recharted it (the pin's `recharted`; [`singular_corner`]'s own bound).
+const SINGULAR_DEGREES: f64 = 0.5;
 
 /// The pin's `partition_tensor`: `domain` in quarters, each the exact restriction, or its pole
 /// atlas where its corner is singular.
