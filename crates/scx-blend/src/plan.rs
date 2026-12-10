@@ -2385,6 +2385,8 @@ fn plan_body(
         // any other leave stays off its face, for the roll, the crease
         // trim and the traces past the face, as before
         // perf: the quarter's run is traced, then dropped, on a lone edge that stays off
+        // (SD row asked: cone_wall r 2.5 refused 0.228G -> 2.910G), and a kept one that the
+        // corner then refuses goes further (open_round_seam r 12: 0.529G -> 4.162G)
         let traced = match traced {
             Ok(t)
                 if let Some((edge, face)) = t.lone_off()

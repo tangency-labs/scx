@@ -73473,3 +73473,28 @@ The #851 knife-edge plate (the pin's `issue_2403_chain_over_end_curve` part) wit
 - Mapping: pin `fillet_solver::p4::c3_trace_start` -> `scx_blend::trace::started` + `lone_starts` (partial: the pin starts at the end sections themselves; scx starts at quarters, as PT15e does for joined links).
 - sampled: none. retries: none (the quarter stations are first-station choices made before any march, like PT15e's; no refusal is redone). pin-shape: none.
 
+## bl16-overflow-2 port slice 1 as built (12-10, PF2602)
+
+Finishes bl16-overflow-1's WIP (its section above): the r 10 Defect is now a typed refusal, and the costs are measured.
+
+- r 10 (the plate's height): the corner's ball takes the whole upright. The upright is the straight edge between the front plane and the arc's cylinder, and the top plane is square to it, so the ball's centre lies `r` below the top. `taken_whole::corners_take` (the pin's `corner_takes_per_radius`) read only corners of three planes. It now also reads a corner beside a curved face where the face across the edge is a plane square to it (`square_across`, one radius per radius). The blend is refused before the build as `TooLarge`, naming 9.99 (the height less 1000 accuracies of 1e-5). r 10, 10.001 and 12 refuse that way, both edge orders. The pin refuses r 10 inside its build ("Unable to map new Fillet Edge back to Edge in Target Brep", code 4) and r 12 with code 3. Any other corner beside a curved face gives no limit, never a guess.
+- Pin probes (same pin) on a 30 x 20 x 10 box: one top edge, and two top edges meeting at a corner, both build at r 10 and past it. A top edge with its upright refuses at r 10. So a rail lying on the face's far edge is not refused by itself; only a corner that takes the edge is.
+- Full scx-blend run (1972 tests): the four cases bl16-overflow-1 saw move without the plane-end-face guard all pass. One refusal changed: `open_round_seam::a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not`, r 12, all four seams. It was `Unrolled` (Off at the boss) and is now `Corner { End(RunsOut) }`. The round, off the boss at the root's middle, is now traced from a quarter in, leaves onto the cap's plane, and is refused at the corner. The pin names a fit there (8.367), so neither answer is the pin's. The test now asserts the new refusal.
+- Costs: instructions:u on one pinned core, best of 3. The op is the full run minus a skip run. scx is built with debug assertions off. The pin runs one call per process, minus a load-only run.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| knife r 9 (built) | 1.864G (BandsCross) | 0.608G | 1.713G |
+| knife r 9.999 (built) | 3.563G (BandsCross) | 1.964G | 1.823G |
+| knife r 10 (refused) | 2.389G (Unrolled) | 0.0006G (TooLarge) | code 4 |
+| knife r 12 (refused) | 0.077G | 0.0006G (TooLarge) | code 3 |
+| open_round_seam seam 125 r 12 (refused) | 0.529G | 4.162G | TooLarge 8.367 |
+| cone_wall r 2.5 (refused) | 0.228G | 2.910G | |
+| cone_wall r 3 (refused) | 0.229G | 0.652G | |
+| cone_wall r 4 (refused) | 0.208G | 0.402G | |
+
+  The built knife cases are 0.35x and 1.08x the pin. The refused cone wall pays for the quarter's trace that is then dropped. The boss pays for the kept trace that the corner then refuses. Both are slow-downs, declared at the site (`// perf:` in `plan_body`), and SD rows are asked for.
+- Tests: `quadric_ball::the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge` now asserts `TooLarge` naming 9.99 at r 10, 10.001 and 12, both orders. `open_round_seam` r 12 asserts `End(RunsOut)`. Removed: none.
+- Mapping: pin `fit_size::corner_takes_per_radius` -> `scx_blend::taken_whole::corners_take` + `square_across` (whole, plus the curved-face corner the pin does not read).
+- sampled: none. retries: none. solidcore bugs: the pin's r 10 failure is internal (code 4) where a typed fit refusal is due; the coordinator decides whether to catalogue it. pin-shape: none.
+

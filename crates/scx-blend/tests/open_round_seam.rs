@@ -213,8 +213,10 @@ fn fits_of(refusal: &str) -> Option<f64> {
 /// 6.507705955322056 at r 8, 8.367404633726965 at r 12 and 19.63589651123333 at r 30. scx
 /// refuses all three, typed, with the same part's seam put anywhere (turned at 125 and -125
 /// degrees, left where it is at 180, in the gap's middle), and at r 8 names the pin's fit to
-/// 1e-9; at r 12 it refuses `Unrolled` where the pin names a fit; at r 30 it names a fit
-/// 0.01 above the pin's.
+/// 1e-9; at r 12 it refuses at the corner where the round's End runs out where the pin names
+/// a fit (row `PF2602`: the round, off the boss at the edge's middle, is traced from a quarter
+/// in and leaves onto the cap's plane; before it refused `Unrolled`, off its face all across);
+/// at r 30 it names a fit 0.01 above the pin's.
 #[test]
 fn a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not() {
     let pin = [(8.0, 6.507_705_955_322_056), (30.0, 19.635_896_511_233_33)];
@@ -231,7 +233,7 @@ fn a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not() {
             unreachable!()
         };
         assert!(r8.contains("OverflowsSideEdge"), "{seam}: {r8}");
-        assert!(r12.contains("Unrolled"), "{seam}: {r12}");
+        assert!(r12.contains("End(RunsOut)"), "{seam}: {r12}");
         assert!(r30.contains("BallFolds"), "{seam}: {r30}");
         let fit8 = fits_of(r8).unwrap();
         assert!(

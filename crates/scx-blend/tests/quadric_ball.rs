@@ -665,8 +665,10 @@ fn the_knife_edge_plate_s_corner_is_a_ball() {
 /// sections and builds every `r` below the plate's height; so does the trace from a quarter
 /// of the edge in (`lone_starts`): the rail leaves the top onto the back, the end face that
 /// cuts the round. The closed form agrees with the pin's volumes (9: 8399.578387139165, 9.999:
-/// 8141.966455196316) to 3e-15. At 10 the round takes the whole front and the corner is
-/// refused by name, as by the pin.
+/// 8141.966455196316) to 3e-15. From 10, the plate's height, the corner's ball takes the
+/// whole upright (its centre is `r` below the top, square to the upright), so the blend is
+/// refused as too large, naming the height less the fit margin; the pin refuses there too
+/// (10: its code 4, failing inside its build; 12: its code 3).
 #[test]
 fn the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge() {
     for r in [9.0, 9.5, 9.9, 9.999] {
@@ -674,13 +676,17 @@ fn the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge() {
         case.judge(None, false);
         case.judge(None, true);
     }
-    for r in [10.0, 12.0] {
+    for r in [10.0, 10.001, 12.0] {
         let case = knife_at(r);
-        let e = case.blended(None, false).expect_err("r 10 and up refuse");
-        assert!(
-            !matches!(e.kind(), scx_num::error::ErrorKind::Defect),
-            "r {r}: {e:?}"
-        );
+        for backwards in [false, true] {
+            match case.blended(None, backwards) {
+                // the upright's length, 10, less the fit margin (1000 of its accuracy, 1e-5)
+                Err(InsertError::TooLarge { fits, .. }) => {
+                    assert!((fits - 9.99).abs() < 1e-9, "r {r}: fits {fits}");
+                }
+                other => panic!("r {r}: {other:?}"),
+            }
+        }
     }
 }
 
