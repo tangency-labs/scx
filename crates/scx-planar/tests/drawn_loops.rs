@@ -15,7 +15,7 @@ use core::f64::consts::PI;
 use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_planar::{Degenerate, LoopId, PlanarError, Region, Segment, SegmentRef, Sense};
+use scx_planar::{Degenerate, LobeJoint, LoopId, PlanarError, Region, Segment, SegmentRef, Sense};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -118,19 +118,149 @@ fn circles_that_bound_no_hole_touching_their_loop_are_refused_by_name() {
         Region::drawn(two, Vec::new(), res),
         Err(PlanarError::CircleWithOthers { at: a }) if a == at(LoopId::Outer, 0)
     ));
-    // a disc touching a square's corner from outside: a lobe, not a hole
+    // a circle round the whole outline, touching it at one vertex: neither a hole of the
+    // region nor a lobe outside it
+    let tip = p(10.0, 0.0);
+    let round = vec![
+        Segment::line(p(0.0, -1.0), tip),
+        Segment::circle_seamed_at(p(0.0, 0.0), 10.0, tip, Sense::Forward).unwrap(),
+        Segment::line(tip, p(0.0, 1.0)),
+        Segment::line(p(0.0, 1.0), p(0.0, -1.0)),
+    ];
+    assert!(matches!(
+        Region::drawn(round, Vec::new(), res),
+        Err(PlanarError::CircleWithOthers { at: a }) if a == at(LoopId::Outer, 1)
+    ));
+    // a circle of a hole's loop outside the outer loop: not a lobe
+    let square = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 10.0)),
+        Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let hole = vec![
+        Segment::line(p(4.0, 4.0), p(6.0, 4.0)),
+        Segment::circle_seamed_at(p(6.0, 20.0), 16.0, p(6.0, 4.0), Sense::Reversed).unwrap(),
+        Segment::line(p(6.0, 4.0), p(5.0, 6.0)),
+        Segment::line(p(5.0, 6.0), p(4.0, 4.0)),
+    ];
+    assert!(Region::drawn(square, vec![hole], res).is_err());
+}
+
+/// A square (0, 0) to (10, 10) drawn counter-clockwise as one loop with a disc of radius
+/// `sqrt 18` about (13, 13) touching its corner (10, 10) from outside: the loop runs up the
+/// right side to the corner, round the disc, and on along the top.
+fn square_with_lobe() -> Vec<Segment> {
     let corner = p(10.0, 10.0);
-    let lobe = vec![
+    vec![
         Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
         Segment::line(p(10.0, 0.0), corner),
         Segment::circle_seamed_at(p(13.0, 13.0), 18f64.sqrt(), corner, Sense::Forward).unwrap(),
         Segment::line(corner, p(0.0, 10.0)),
         Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
-    ];
+    ]
+}
+
+/// The rays at `j`: (component, segment, leaving), counter-clockwise.
+fn rays(j: &LobeJoint) -> Vec<(usize, usize, bool)> {
+    j.rays
+        .iter()
+        .map(|r| (r.component, r.at.segment, r.leaving))
+        .collect()
+}
+
+#[test]
+fn a_disc_touching_the_outline_from_outside_is_a_lobe_joined_at_its_seam() {
+    let res = Resolution::default();
+    let drawn = Region::drawn(square_with_lobe(), Vec::new(), res).unwrap();
+    let region = drawn.region();
+    assert!(region.pinches().is_empty());
+    assert!(region.holes().is_empty());
+    assert!(rel(region.area(), 100.0) < 1e-14, "{}", region.area());
+    assert_eq!(drawn.lobes().len(), 1);
+    let lobe = &drawn.lobes()[0];
+    assert!(rel(lobe.area(), 18.0 * PI) < 1e-12, "{}", lobe.area());
+    assert!(!lobe.outer_reversed());
+    assert_eq!(drawn.lobe_given(0), Some(at(LoopId::Outer, 2)));
+    assert_eq!(
+        drawn.given(at(LoopId::Outer, 2)),
+        Some(at(LoopId::Outer, 3))
+    );
+    // the corner, the square's two sides and the disc's circle both ways round it,
+    // counter-clockwise: the square's wedge (west to south) clear of the disc's (north-east)
+    let joints = drawn.joints();
+    assert_eq!(joints.len(), 1);
+    assert_eq!(joints[0].at, p(10.0, 10.0));
+    let mut got = rays(&joints[0]);
+    let first = got.iter().position(|&r| r == (0, 2, true)).unwrap();
+    got.rotate_left(first);
+    assert_eq!(
+        got,
+        vec![(0, 2, true), (0, 1, false), (1, 0, true), (1, 0, false)]
+    );
     assert!(matches!(
-        Region::drawn(lobe, Vec::new(), res),
+        drawn.clone().into_region(),
         Err(PlanarError::CircleWithOthers { at: a }) if a == at(LoopId::Outer, 2)
     ));
+    // drawn clockwise: the same region and lobe, each turned counter-clockwise
+    let turned: Vec<Segment> = square_with_lobe()
+        .iter()
+        .rev()
+        .map(Segment::reversed)
+        .collect();
+    let back = Region::drawn(turned, Vec::new(), res).unwrap();
+    assert!(back.region().outer_reversed());
+    assert!(back.lobes()[0].outer_reversed());
+    assert!(rel(back.lobes()[0].area(), 18.0 * PI) < 1e-12);
+    assert_eq!(back.lobe_given(0), Some(at(LoopId::Outer, 2)));
+}
+
+/// The square with the lobe at (10, 10), its bottom side split at (5, 0) where a circle of
+/// radius 2 about (5, 2) runs round inside it (a hole pinched at its seam), and a disc of
+/// radius 1 about (2, 7) given as a hole.
+fn square_with_lobe_and_holes() -> (Vec<Segment>, Vec<Vec<Segment>>) {
+    let mut outer = square_with_lobe();
+    let mid = p(5.0, 0.0);
+    outer.splice(
+        0..1,
+        [
+            Segment::line(p(0.0, 0.0), mid),
+            Segment::circle_seamed_at(p(5.0, 2.0), 2.0, mid, Sense::Reversed).unwrap(),
+            Segment::line(mid, p(10.0, 0.0)),
+        ],
+    );
+    let hole = vec![Segment::circle(p(2.0, 7.0), 1.0, Sense::Reversed)];
+    (outer, vec![hole])
+}
+
+#[test]
+fn a_lobe_beside_holes_keeps_them_in_the_region() {
+    let res = Resolution::default();
+    let (outer, holes) = square_with_lobe_and_holes();
+    let drawn = Region::drawn(outer, holes, res).unwrap();
+    let region = drawn.region();
+    assert_eq!(region.pinches(), &[p(5.0, 0.0)]);
+    assert_eq!(region.holes().len(), 2);
+    assert!(
+        rel(region.area(), 100.0 - 5.0 * PI) < 1e-13,
+        "{}",
+        region.area()
+    );
+    assert_eq!(drawn.lobes().len(), 1);
+    assert_eq!(drawn.lobe_given(0), Some(at(LoopId::Outer, 4)));
+    // the given hole, then the pinched circle taken out of the outer loop
+    assert_eq!(
+        drawn.given(at(LoopId::Hole(0), 0)),
+        Some(at(LoopId::Hole(0), 0))
+    );
+    assert_eq!(
+        drawn.given(at(LoopId::Hole(1), 0)),
+        Some(at(LoopId::Outer, 1))
+    );
+    assert_eq!(drawn.given(at(LoopId::Hole(2), 0)), None);
+    assert_eq!(drawn.joins().len(), 3);
+    assert_eq!(drawn.joints().len(), 1);
+    assert_eq!(drawn.joints()[0].at, p(10.0, 10.0));
 }
 
 /// The SVG outline `M0 0 C0 5 12 4 11 -1 C10 -6 -1 -5 0 0 Z`, its y down as drawn.
