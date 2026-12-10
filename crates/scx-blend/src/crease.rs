@@ -609,6 +609,16 @@ pub(crate) fn crease(
                 } => Some((*t, *centre)),
                 _ => None,
             };
+            // over a chain of more than one link, with no fold (row PF2558, ruled 12-09): the
+            // pin's own route, its sheet traced past the faces, trimmed at the creases and
+            // sewn in ([`crate::crease_sheet::sheet_trim`]); one-link walls keep their closed
+            // form. Chosen from the plan's chain, not a second try
+            if fold.is_none()
+                && let [planned] = plan.chains()
+                && planned.chain().links().len() > 1
+            {
+                return crate::crease_sheet::sheet_trim(body, asks, budget, cx)?.ok_or(e);
+            }
             return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
         }
         // a wall no closed form takes (PF1302): the same region from the traced sheet, with no

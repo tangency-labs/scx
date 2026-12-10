@@ -16,6 +16,7 @@
 //! | plane | circle in the plane | the cylinder through the circle, about the plane's normal |
 //! | torus | circle about its axis | the cylinder through the circle about the axis, or the plane square to the axis through it: whichever the torus's normal there is nearer square to |
 //! | NURBS extrusion | a ruling (line along the sweep, or a straight spline: row PF2410) | the plane through the line holding the support's normal along it ([`ruling_normal`]) |
+//! | plane | spline in the plane | the spline swept along the plane's normal, a NURBS surface ([`swept`], row PF2631) |
 //!
 //! The fence meets the support exactly in the edge's line or circle, so a certified
 //! crossing of the fence by the rail (which lies on the support) is a crossing of that line
@@ -43,12 +44,26 @@
 //! ruling onto the side wall). The caller reads that normal ([`ruling_normal`]) and passes it
 //! in. Any other support or edge (another curved support, a NURBS or conic edge) has no fence
 //! here and the crossing stays undecided.
+//!
+//! A plane support's spline edge has no implicit fence, but the spline swept along the
+//! plane's normal is a NURBS surface exactly ([`swept`]), square to the plane all along the
+//! edge, so the rail (lying in the plane) crosses it transversally wherever it crosses the
+//! edge at an angle in the plane. The caller crosses it by the NURBS faces' own system
+//! ([`super::patch`]) in place of the face across, which a wall meeting the plane in a G1
+//! seam along the spline makes a double root (row `PF2631`: an extended spline wall's
+//! sliver rim, the wall's tangent plane within 3e-8 of the plane's at the crossing). A
+//! crossing of the swept fence is a point of the plane within the edge's accuracy of the
+//! spline; the caller then holds it to the edge's span ([`super::Leaver::offer`]).
+
+use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
+use scx_num::vector3d::Point3;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::NurbsSurface;
 use scx_ssi::general::Implicit;
 use scx_surface::{Cone, Cylinder, Plane, Surface, Torus};
 
@@ -91,7 +106,7 @@ pub(super) fn fence(
     let frame = p.frame();
     let n = frame.z().as_vec();
     let o = frame.origin();
-    let off = |q: scx_num::vector3d::Point3| (q - o).dot(n).abs() <= c.accuracy;
+    let off = |q: Point3| (q - o).dot(n).abs() <= c.accuracy;
     let surface = match c.curve {
         // a straight spline, as an import writes a line, is one (row PF898); so is a spline
         // of higher degree whose control points lie on its chord to the edge's accuracy and
@@ -121,6 +136,38 @@ pub(super) fn fence(
         _ => return None,
     };
     Implicit::of(&surface)
+}
+
+/// The swept fence of candidate `c`'s spline edge on a plane `support` (module docs): the
+/// edge swept along the plane's normal, `S(s, w) = C(s) + (2w - 1) n` for `w` in `[0, 1]`, a
+/// NURBS surface exactly (the translational sweep of the edge by a segment, its control
+/// points `C_i -/+ n` with the edge's weights). It meets the plane in the edge itself, to the
+/// edge's accuracy, where every control point lies in the plane to that accuracy (the curve
+/// lies in their convex hull, its weights positive); `None` for any other support or edge,
+/// or a spline that leaves the plane. The segment's length is the parameterisation only: a
+/// crossing's point and the root's `t` do not depend on it.
+pub(super) fn swept(support: &Surface, c: &Candidate<'_>) -> Option<Surface> {
+    let (Surface::Plane(p), Curve::Nurbs(edge)) = (support, c.curve) else {
+        return None;
+    };
+    let frame = p.frame();
+    let (o, n) = (frame.origin(), frame.z().as_vec());
+    let positive = edge.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0));
+    let flat = edge
+        .points()
+        .iter()
+        .all(|&[x, y, z]| (Point3::new(x, y, z) - o).dot(n).abs() <= c.accuracy);
+    if !(positive && flat) {
+        return None;
+    }
+    let along = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?,
+        vec![[-n.x, -n.y, -n.z], [n.x, n.y, n.z]],
+        None,
+    )
+    .ok()?;
+    let s = NurbsSurface::translational(edge, &along).ok()?;
+    Some(Surface::Nurbs(Arc::new(s)))
 }
 
 /// The fence of a torus support's circle about the torus's own axis (a parallel): the
@@ -295,7 +342,7 @@ pub(super) fn ruling_normal(
 /// Candidate `c`'s edge as a line, a point on it and its unit direction: a line, or a spline
 /// whose control points lie on its chord to the edge's accuracy and run one way, as a
 /// blend's rail or seam is (row PF2410; the plane support's reading, rows PF898 and PF2002).
-fn straight(c: &Candidate<'_>) -> Option<(scx_num::vector3d::Point3, Vec3)> {
+fn straight(c: &Candidate<'_>) -> Option<(Point3, Vec3)> {
     if let Some(l) = c.curve.as_line() {
         return Some((l.origin(), l.direction().normalized()?.as_vec()));
     }
@@ -304,4 +351,95 @@ fn straight(c: &Candidate<'_>) -> Option<(scx_num::vector3d::Point3, Vec3)> {
     };
     let over = scx_num::extent1d::Extent1d::new(c.interval[0], c.interval[1])?;
     c.curve.line_within(over, c.accuracy)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use scx_brep::{EdgeId, FaceId, VertexId};
+    use scx_num::vector2d::Point2;
+
+    use crate::leave::Across;
+
+    /// A cubic spline in the plane `z = 2` (rational where `weights` are given), each control
+    /// point lifted off it by `lift[i]`.
+    fn spline(weights: Option<Vec<f64>>, lift: [f64; 4]) -> Curve {
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let xy = [[0.0, 0.0], [1.0, 2.0], [3.0, -1.0], [4.0, 1.0]];
+        let points = (0..4)
+            .map(|i| [xy[i][0], xy[i][1], 2.0 + lift[i]])
+            .collect();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, weights).unwrap()))
+    }
+
+    fn swept_of(support: &Surface, curve: &Curve) -> Option<Surface> {
+        let c = Candidate {
+            edge: EdgeId::from_raw(0),
+            onto: FaceId::from_raw(1),
+            across: Across::Seam,
+            curve,
+            interval: [0.0, 1.0],
+            accuracy: 1e-5,
+            ends: [
+                (VertexId::from_raw(0), curve.point(0.0)),
+                (VertexId::from_raw(1), curve.point(1.0)),
+            ],
+        };
+        swept(support, &c)
+    }
+
+    fn plane() -> Surface {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 2.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        Surface::Plane(Plane::new(f))
+    }
+
+    /// Row PF2631's fence: `S(s, w) = C(s) + (2w - 1) n` exactly, for a polynomial and a
+    /// rational spline, so it meets the plane in the spline itself and stands square to it.
+    #[test]
+    fn a_spline_in_a_plane_is_fenced_by_its_sweep_along_the_normal() {
+        for weights in [None, Some(vec![1.0, 0.5, 2.0, 1.0])] {
+            let curve = spline(weights, [0.0; 4]);
+            let s = swept_of(&plane(), &curve).unwrap();
+            for i in 0..=8 {
+                let t = f64::from(i) / 8.0;
+                let on = curve.point(t);
+                for (w, h) in [(0.0, -1.0), (0.5, 0.0), (1.0, 1.0), (0.25, -0.5)] {
+                    let truth = on + Vec3::new(0.0, 0.0, h);
+                    let got = s.point(Point2::new(t, w));
+                    assert!(
+                        (got - truth).length() <= 1e-14,
+                        "{t} {w}: {got:?} {truth:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// No fence for a spline off the plane past the edge's accuracy, or on a support that is
+    /// not a plane; one for a spline off it within the accuracy.
+    #[test]
+    fn a_spline_off_the_plane_or_a_curved_support_has_no_swept_fence() {
+        assert!(swept_of(&plane(), &spline(None, [0.0, 2e-5, 0.0, 0.0])).is_none());
+        assert!(swept_of(&plane(), &spline(None, [0.0, 0.5e-5, -0.5e-5, 0.0])).is_some());
+        let cylinder = Surface::Cylinder(
+            Cylinder::new(
+                Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                scx_num::units::Length::from_mm(3.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        assert!(swept_of(&cylinder, &spline(None, [0.0; 4])).is_none());
+    }
 }

@@ -11,6 +11,7 @@ mod bore_wall;
 mod boss_over_edge;
 mod boxes_a_hair_apart;
 mod cavity_pieces;
+mod cone_copies;
 mod cone_line_contact;
 mod cone_run_on;
 mod corner_ball;

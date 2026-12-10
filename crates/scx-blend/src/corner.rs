@@ -3008,10 +3008,53 @@ fn proved_in_plane(curve: &Curve, over: Extent1d, point: Point3, m: Vec3, tol: f
 /// refinement does not come within `tol`.
 pub(crate) fn crossing_in_spans(
     rail: impl Fn(f64) -> Point3,
-    (at, m): (Point3, Vec3),
+    plane: (Point3, Vec3),
     t0: f64,
     spans: &[scx_surface::blend::RailSpan],
     tol: f64,
+) -> Option<f64> {
+    crossing_refined(
+        rail,
+        plane,
+        t0,
+        spans.iter().map(scx_surface::blend::RailSpan::t),
+        tol,
+        false,
+    )
+}
+
+/// [`crossing_in_spans`] refined until the bracket stops shrinking, not only until the rail
+/// comes within `tol` of the plane: the crossing to rounding, where the rail's end at it must
+/// lie on the plane as a face's vertex does (row SD8: the cone wall's caps on the end faces'
+/// planes, whose sections run to the rails' ends). `None` where no span brackets one or the
+/// settled end is not within `tol`.
+pub(crate) fn crossing_settled(
+    rail: impl Fn(f64) -> Point3,
+    plane: (Point3, Vec3),
+    t0: f64,
+    spans: &[scx_surface::blend::RailSpan],
+    tol: f64,
+) -> Option<f64> {
+    crossing_refined(
+        rail,
+        plane,
+        t0,
+        spans.iter().map(scx_surface::blend::RailSpan::t),
+        tol,
+        true,
+    )
+}
+
+/// [`crossing_in_spans`] and [`crossing_settled`] over the spans' spine parameters `spans`:
+/// the first end within `tol`, or (`settle`) the end nearer the plane once the bracket no
+/// longer shrinks.
+fn crossing_refined(
+    rail: impl Fn(f64) -> Point3,
+    (at, m): (Point3, Vec3),
+    t0: f64,
+    spans: impl IntoIterator<Item = [f64; 2]>,
+    tol: f64,
+    settle: bool,
 ) -> Option<f64> {
     let off = |t: f64| (rail(t) - at).dot(m);
     let gap = |[a, b]: [f64; 2]| {
@@ -3024,17 +3067,16 @@ pub(crate) fn crossing_in_spans(
         }
     };
     let [mut a, mut b] = spans
-        .iter()
-        .map(scx_surface::blend::RailSpan::t)
+        .into_iter()
         .filter(|&[a, b]| off(a) * off(b) <= 0.0)
         .min_by(|x, y| gap(*x).total_cmp(&gap(*y)))?;
     let (mut fa, mut fb) = (off(a), off(b));
     // a bisection halves the bracket each move: a double's 52 bits and more settle it
     for _ in 0..2 * STATION_STEPS {
-        if fa.abs() <= tol {
+        if !settle && fa.abs() <= tol {
             return Some(a);
         }
-        if fb.abs() <= tol {
+        if fb.abs() <= tol && (!settle || fb == 0.0) {
             return Some(b);
         }
         let c = if fb == fa {
@@ -3047,6 +3089,10 @@ pub(crate) fn crossing_in_spans(
         } else {
             0.5 * (a + b)
         };
+        // the bracket is two neighbouring doubles: settled
+        if settle && (c == a || c == b) {
+            break;
+        }
         let fc = off(c);
         if fc * fb < 0.0 {
             (a, fa) = (b, fb);
@@ -3055,7 +3101,13 @@ pub(crate) fn crossing_in_spans(
         }
         (b, fb) = (c, fc);
     }
-    None
+    if !settle {
+        return None;
+    }
+    // the Illinois step halves `fa`: the ends' own distances decide
+    let (da, db) = (off(a).abs(), off(b).abs());
+    let near = if da < db { (a, da) } else { (b, db) };
+    (near.1 <= tol).then_some(near.0)
 }
 
 /// How an open end whose free edges leave the vertex's section is ended ([`open_end`]).
@@ -7763,5 +7815,33 @@ mod tangency {
             let got = tangent_at(&b, e, v, &mut budget, &stop).unwrap();
             assert_eq!(got, Retried::clean(want), "({x}, {y})");
         }
+    }
+}
+
+#[cfg(test)]
+mod crossing {
+    use super::*;
+
+    /// A rail bent along x (`t^3 + t`), crossing the plane `x = 0.3` once in `[0, 1]`.
+    fn rail(t: f64) -> Point3 {
+        Point3::new(t * t * t + t, t * t, 0.0)
+    }
+
+    /// Row SD8: the settled crossing lies on the plane to rounding, where the first end within
+    /// `tol` may stand anywhere within it; neither is found where no span brackets the plane.
+    #[test]
+    fn a_settled_crossing_lies_on_the_plane_to_rounding() {
+        let plane = (Point3::new(0.3, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let off = |t: f64| rail(t).x - 0.3;
+        let tol = 1e-3;
+        let within = crossing_refined(rail, plane, 0.0, [[0.0, 1.0]], tol, false).unwrap();
+        assert!(off(within).abs() <= tol, "{}", off(within));
+        let settled = crossing_refined(rail, plane, 0.0, [[0.0, 1.0]], tol, true).unwrap();
+        assert!(off(settled).abs() <= 4.0 * f64::EPSILON, "{}", off(settled));
+        assert!(off(settled).abs() <= off(within).abs());
+        assert_eq!(
+            crossing_refined(rail, plane, 0.0, [[0.5, 1.0]], tol, true),
+            None
+        );
     }
 }
