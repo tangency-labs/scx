@@ -78554,3 +78554,36 @@ by those two surfaces' similarities.
   where the pin fits `curve_on_surfaces`.
 - retries: none. slow-downs: the gate's cost above, on cases that refused before (declared). sampled: none.
   solidcore bugs: none. pin-shape: none.
+
+## PF2769 as built (12-06, area-weld-thick-2): the weld test's halved thicknesses; ruled walls refuse at the section tolerance
+SolidCraft's edge-zone weld test makes 13 thicken calls, one sheet each (a zone of a tube, r 50, trimmed by a radial
+tube; calls 2-13 are the whole inside of the radial tube, its rim one closed spline), at thicknesses halved from
+0.024 to 5.86e-6. On the 727 capture, calls 2-12 refused `Sheet(Edge)`. On main after PF2760 they all build, with
+volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5). Two answers were not right:
+- Call 12 (t = 1.17e-5, above the 1e-5 zone) was returned with a Full finding: `SurfaceFlaw SidesOverlap { V }` on
+  the ruled wall. The wall's two sides are the rim and its image, t apart all along. Under the health check's section
+  tolerance (2 zones, the pin's `RangeOfValues` test 6, `Owed::SurfaceHealth`) they run together. Every NURBS wall
+  between the rim and its image has those sides, so no Full-clean body exists at that thickness. `thicken` now answers
+  `Thickness { value }` up front where any rim wall is `Wall::Ruled` and the span is at or under
+  `scx_surface::SECTION_TOL`. That constant is now public, and `sides_overlap` and base test 1 read it: one bar.
+  Planar and analytic walls are unchanged (a box-rimmed strip still builds at 1.5e-5). Ruled by the coordinator
+  12-10, option (a). Option (b), not counting distinct boundary edges more than a zone apart as overlapping sides,
+  would loosen the pin's health rule and is left open.
+- Call 13 (t = 5.86e-6) answers `Thickness`, as on 727. That is right: the total is under the zone.
+- Call 2 (t = 0.012) builds with the right volume, but has one Full undecided: `SsiRefused { Unresolved, size 0 }`
+  between the sheet face and the ruled wall, at the last rim knot before the closed rim's vertex. This is PF2765's
+  kind, and PF2765 owns it. Its capture was sent on. Here the rim's tangent there is not axial (axial part 0.84).
+- Tests (scx-offset `thicken_cylinder_rim`, in scx terms, no SolidCraft files):
+  - `a_tube_zone_whole_inside_a_radial_tube_thickens`: the round, Out 0.03 and In 0.5, 3 faces, volume twice the
+    half round.
+  - `a_round_thickened_by_halves_builds_until_its_wall_sides_run_together`: the 13 halved thicknesses, 11 built with
+    the closed-form volume and 2 refused `Thickness`.
+  - `a_strip_with_no_spline_rim_builds_under_the_section_tolerance`.
+  - The round's own builds keep the PF2765 undecided (at most one, `Unresolved`). The test helper `full_but_pf2765`
+    says to tighten to `is_clean` when PF2765 lands.
+  - The round is built on a forward tube only: trimming an interior closed loop out of a reversed tube's face
+    refuses `Trim(DoesNotCut)` today, a boolean gap of its own.
+  - None removed.
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions on, op = run minus load-only run): call 12 6.67e7 on main (built, with the finding) -> 2.69e4 (refused after the read); call 11 9.958e8 -> 9.958e8 (+0.0004%); call 13 3.5e3 -> 3.2e3 (both refused at the thickness test). The pin's op is not measured: these sheets exist only as scx records (as PF2760). retries: none. slow-downs:
+  none. sampled: none new (the refusal follows the Sampled health rule, `Owed::SurfaceHealth`, already tagged).
+  solidcore bugs: none. pin-shape: none.
