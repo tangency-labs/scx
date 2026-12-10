@@ -79491,6 +79491,53 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - sampled: none. retries: none. slow-downs: none (+0.001% on the bands suite).
   solidcore bugs: none. pin-shape: none.
 
+## PF2799 as built (12-06, area-intent-defeature-1): defeature reads later features through earlier heals
+
+- **Row.** docs/07 §12 (selection intent): `scx_local::defeature` took features off one after
+  another, and a feature named by a face an earlier feature's heal took away was kept as a
+  `Skipped` item (`NoFace`), a pick silently dropped because another pick of the same call
+  consumed it.
+- **Repro.** A 20 x 10 x 5 base with a 10 x 6 x 3 pad and a 2-wide, 2-deep slot across the pad.
+  Features `[slot, pad]`, both run on. The slot's heal fuses the pad's two top pieces (face 16
+  absorbed into face 11). On main the pad is then skipped, `NoFace(16)`, and the result keeps
+  the pad (volume 1180).
+- **Built.** Each feature after the first is read in the body that the earlier features left.
+  Its faces and loop edges become the entities that descend from them over the composed
+  changes, via `scx_bodyq::descendants` (made public, and it now takes a set: the one lineage
+  rule `still_names` uses, built on `scx_brep::carry`). A face joined to another face of the
+  same feature becomes the joined face. A face already taken off counts as honoured and is
+  left out. A feature with no face left has come off. A pick joined to a face its feature is
+  not named by, or a loop edge with no descendant, has nothing that takes its place alone. It
+  refuses the call with the new `LocalRefusal::PickTaken { feature, pick }`, never a skip,
+  and never takes off more than was asked. A face or loop edge that is not in the body given
+  still fails on its own and is kept (`NoFace`, `NotALoopEdge`). A feature refused for its
+  own reasons is still `Skipped`.
+- **Result.** `[slot, pad]` now gives the plain base: volume 1000 (truth: the base box),
+  6 faces, Full-clean.
+- **Left.** `[pad, slot]` still ends the call `Unsupported(MixedLoops)`, as the pad alone does:
+  with the slot still in it, the pad has two gap cycles (its foot and the slot's rim). That is
+  the deletion's own limit, not a dropped pick. A feature refused only because a later
+  feature's faces are still there is kept, as in the pin. Both orders reaching the same body
+  would need a joint plan, filed for the coordinator, not built.
+- **Pin.** The pin's `take_off` edits its base in place, one feature after another, and has
+  no reading of picks through earlier patches. Not probed on this body; docs/07 §12 rule 6:
+  the pin is not the target here.
+- **Costs** (instructions:u, whole test, test profile with debug assertions, one pinned core,
+  best of 3, one host):
+  - `two_holes_capped_by_their_planes_both_come_off`: main 47,615,603, branch 47,638,211
+    (+22,608, +0.05%; reading the second feature).
+  - New slot and pad test: branch 15,619,942. On main the pad is skipped, so there is no
+    like-for-like figure.
+- Tests (scx-local `defeature`):
+  - `a_feature_named_by_a_face_an_earlier_heal_joined_still_comes_off` (new; failed on main
+    with `Skipped NoFace(16)`);
+  - `a_pick_an_earlier_feature_took_is_honoured_or_named` (new): the same feature twice is
+    one pick; a top piece without its twin gives `PickTaken` on the face; a pad loop edge on
+    the slot rim gives `PickTaken` on the edge.
+  - No pin tests: the pin has none for picks across features. No tests removed.
+- sampled: none. retries: none (diff checked for retry shapes). slow-downs: +0.05% on a
+  two-feature call (lineage read per later feature, linear in the body's faces). solidcore
+  bugs: none recorded (pin not probed). pin-shape: none.
 ## PF2693 as built (12-06, area-coil-sweep-1): an oblique plain profile is carried along a free-form path
 
 - **Case.** SolidCraft sweeps a circle (r 0.5) along the seam of a coil (a circle of radius 2
