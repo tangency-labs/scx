@@ -987,11 +987,14 @@ fn strips(
                 if edges(pa) != edges(pb) {
                     continue;
                 }
+                // Over the piece's own uv enclosure, not its pcurves' box: a rim charted on
+                // the cylinder through turned frames boxes 16 times wider than the 4e-3 strip
+                // it bounds, a gap of 3e-4 for 3.8e-6 (`PF2716`, SolidCraft's fuzz seed 185).
                 let gap = match read {
                     Read::Wall(walk, piece, to) => m
                         .draft
                         .face(piece)
-                        .and_then(|f| strip_gap(walk, &f.uv_box()?, to)),
+                        .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
                     Read::Flat(piece, own, to) => flat_gap(&m.draft, piece, own, to),
                 };
                 let Some((gap, with)) = gap else {
