@@ -57,6 +57,16 @@ fn twins(f: &Findings) -> Vec<(EdgeId, EdgeId)> {
         .collect()
 }
 
+fn chains(f: &Findings) -> Vec<(EdgeId, [EdgeId; 2])> {
+    f.list
+        .iter()
+        .filter_map(|x| match x {
+            Finding::EdgeAlongChain { edge, chain, .. } => Some((*edge, *chain)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn odd(f: &Findings) -> usize {
     f.list
         .iter()
@@ -114,8 +124,37 @@ fn two_copies_of_a_touching_edge_are_found() {
     }
 }
 
+/// Row `PF2767`: [`two_copies_of_a_touching_edge_are_found`]'s split body with its copy cut
+/// in two at its middle (as a seam's end splits a rim, PF2763's open lens). The copies no
+/// longer share both vertices, so no pair is found; the edge along the copy's two pieces,
+/// from its start, is.
+#[test]
+fn a_copy_of_a_touching_edge_cut_in_two_is_found_as_a_chain() {
+    for seed in 0..4 {
+        let (split, e, copy) = split_touch(&kind(Kind::Touching, seed, 1));
+        let mut d = split.edit();
+        let mid = match &d.edge_mut(copy).unwrap().shape {
+            scx_brep::EdgeShape::Curve { interval, .. } => interval.mid(),
+            scx_brep::EdgeShape::Collapsed => unreachable!(),
+        };
+        let (_, rest) = d.split_edge(copy, mid).unwrap();
+        let (cut, _) = d.finish(&Document::default()).unwrap();
+        let f = check(&cut);
+        assert!(twins(&f).is_empty(), "seed {seed}: {:?}", f.list);
+        assert_eq!(
+            chains(&f),
+            vec![(e, [copy, rest])],
+            "seed {seed}: {:?}",
+            f.list
+        );
+        assert!(f.undecided.is_empty(), "seed {seed}: {:?}", f.undecided);
+        // And the uncut copy stays a pair, never a chain too.
+        assert!(chains(&check(&split)).is_empty(), "seed {seed}");
+    }
+}
+
 /// Every generated primitive and solid, with seams, poles, apexes, holes and cavities, has
-/// even Euler counts and no two edges within coincidence.
+/// even Euler counts, no two edges within coincidence and no edge along a chain.
 #[test]
 fn primitives_have_even_euler_counts_and_no_twin_edges() {
     for k in [
@@ -136,6 +175,7 @@ fn primitives_have_even_euler_counts_and_no_twin_edges() {
                 let b = kind(k, seed, size);
                 let f = check(&b);
                 assert!(twins(&f).is_empty(), "{k:?} {seed} {size}: {:?}", f.list);
+                assert!(chains(&f).is_empty(), "{k:?} {seed} {size}: {:?}", f.list);
                 assert_eq!(odd(&f), 0, "{k:?} {seed} {size}: {:?}", f.list);
             }
         }
@@ -191,4 +231,47 @@ fn the_pf1770_union_s_two_copies_of_an_edge_are_found() {
             ..
         }))
     ));
+}
+
+/// Row `PF2767`: PF2763's union as main built it before that fix (the plate first, a screw
+/// seated 1.5e-5 and 1.9e-5 off its hole, its shank's seam turned up the crevice, 12 faces,
+/// 27 edges and 19 vertices), as its record. The seam's end splits the shank's rim under the
+/// head in two, and the head's rim edge left along it (the lens main kept open) lies within
+/// coincidence of the two pieces: found as an edge along that chain, certified (the gap's
+/// upper bound within the allowance, nothing undecided at 1.5e-5), where the full check
+/// read the body clean before. At 1.9e-5 the gap is 0.99 of the allowance and still proved.
+#[test]
+fn pf2763_s_open_lens_on_a_seam_s_end_is_found_as_an_edge_along_a_chain() {
+    let doc = Document::default();
+    for (bytes, settled) in [
+        (
+            &include_bytes!("data/pf2763_seam_up_crevice_1_5e-5.scxr")[..],
+            true,
+        ),
+        (
+            &include_bytes!("data/pf2763_seam_up_crevice_1_9e-5.scxr")[..],
+            false,
+        ),
+    ] {
+        let b = scx_record::decode(bytes, &doc, scx_record::Limits::default()).unwrap();
+        assert_eq!(
+            [b.faces().len(), b.edges().len(), b.vertices().len()],
+            [12, 27, 19]
+        );
+        let f = check(&b);
+        assert!(twins(&f).is_empty(), "{:?}", f.list);
+        let found = chains(&f);
+        assert_eq!(found.len(), 1, "{:?}", f.list);
+        let (e, [x, y]) = found[0];
+        let ends = |id: EdgeId| b.edge(id).unwrap().ends();
+        let ([p, q], [x0, x1], [y0, y1]) = (ends(e), ends(x), ends(y));
+        // The chain runs from the edge's start to its end through one joint.
+        assert!(x0 == p || x1 == p);
+        let joint = if x0 == p { x1 } else { x0 };
+        assert!([y0, y1].contains(&joint) && [y0, y1].contains(&q));
+        assert!(![p, q].contains(&joint));
+        if settled {
+            assert!(f.undecided.is_empty(), "{:?}", f.undecided);
+        }
+    }
 }
