@@ -79945,3 +79945,47 @@ PF2694's fold strips).
   pairs found). slow-downs: none measured over +0.5%; the class join compares every piece
   pair of each overlapping pair of cuts, as the old join did, without skipping dropped ones.
   solidcore bugs: none. pin-shape: none.
+
+## fast-meridian-1 port slice 1 as built (PF2826, 12-10)
+
+Fast mode defers the revolved offset's meridian fit (`procedural::revolved::Meridian::fitted`)
+under `Proofs::Defer`, as PF2482 did for pcurves. It is refinement only: the fit is
+`fit_within_under` (fast-mode-3's), so each span's certificate is replaced by a sampled
+estimate (twice the largest distance seen). The search, its `NotWithin` refusal and every
+regularity check (`OffPlane`, `Apex`, `Fold`, `Collapses`) are the same in both modes, so no
+decision moves. The pin's counterpart (`SurfOfRevolution::create_offset_surface` ->
+`offset_curve_approximation`) samples in both modes.
+
+- Record home: none of the surface's records. The surface is `Procedural::new(Revolution of
+  the fitted meridian)`, and its net is certified against that revolution in both modes, so
+  a Deferred state on `Procedural::ended` would be untrue (coordinator ruling 12-10).
+  Research 99 §9.2's sentence that the surface carries this proof holds for
+  `Definition::Offset`, not for revolutions. Instead `scx_offset::join` notes the deferral
+  on the face it builds (`Cx::defer_at(Owed::FitWithin, Some(face))`, new). The settle path
+  writes it on the face's first edge without an owed proof as `Basis::Deferred`, where
+  `op::deferred` lists it. An edgeless body warns `WarningKind::Deferred` (new). `Owing`
+  now carries its basis: Sampled for a retry, Deferred for a deferral.
+- Callers outside a `Cx` (`Surface::offset`, `scx_offset::surface::defined`,
+  `scx_offset::revolved::offset_group`) pass `Proofs::Prove`.
+- Gap found, not widened here: `RevolvedOffset.bound` (the fit's distance from the exact
+  offset) is dropped by all 3 callers. A `Meet::Net` stand-in records its fit in join's
+  `fits` map, but a revolved `Meet::Exact`/`Meet::Deferred` face records nothing, under
+  Prove too. This was filed with the coordinator in the hand-back.
+- Costs: instructions:u, release (`-C debug-assertions=off`), one pinned core, the whole
+  rig progress run of the case (op + check + harness). Base is main 218599837a.
+
+  | case | Prove base | Prove head | Defer base | Defer head |
+  |---|---:|---:|---:|---:|
+  | 4567-shell-spline-revolved-vase | 76.365G | 76.385G (+0.03%) | 76.253G | 56.835G (-25.5%) |
+  | 1525-shell-box-with-rounds | 39.944G | 39.947G (+0.01%) | 39.758G | 33.563G (-15.6%) |
+
+  Sampled profile (perf record, same build): `fit_within` under `Meridian::fitted` drops
+  from 6.70G to 0.15G on 4567 and from 2.00G to 0.05G on 1525. Under Defer, op is now 99%
+  (4567) and 89% (1525) `join::pairs_asked`, which is PF2832's.
+- Tests: `a_deferred_meridian_fit_is_marked_and_stays_on_the_exact_offset` checks the
+  result within the aim of the closed form. The knot count may differ from Prove's (49 vs
+  46 at one distance), because twice the largest seen distance can stand above a tight
+  certificate. Also `deferring_the_meridian_fit_moves_no_refusal` and
+  `a_deferral_noted_on_a_face_is_settled_on_its_edge_as_deferred`.
+- retries: none. slow-downs: none (Prove +0.03% / +0.01%, within noise). sampled: none (one
+  deferred site: `scx-offset/src/join.rs`, FitWithin). solidcore bugs: none. pin-shape: none.

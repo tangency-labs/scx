@@ -112,5 +112,5 @@ owed_kinds! {
     FoldUnproved = 185, "fold_unproved", "none";
     KnotRayStrand = 184, "knot_ray_strand", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve";
     NetGap = 186, "net_gap", "none";
-    FitWithin = 178, "fit_within", "solidcore::topology::edgeuse::p3::sampled_trim_gap";
+    FitWithin = 178, "fit_within", "solidcore::nurbs::b_spline_curve::p2::offset_curve_approximation";
 }

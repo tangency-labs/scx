@@ -30,6 +30,7 @@ use std::sync::Arc;
 use scx_brep::op::Owing;
 use scx_brep::{EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
+use scx_num::cert::Basis;
 use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::{ContinueAs, Surface, SurfaceError};
 
@@ -116,6 +117,7 @@ impl Grow<'_, '_> {
             self.owed.push(Owing {
                 owed,
                 at: Some(Entity::Face(face)),
+                basis: Basis::Sampled { owed },
             });
         }
         // A procedural result's isos are its net's: a blend's exactly, an offset's within its

@@ -9,6 +9,7 @@ use core::f64::consts::FRAC_1_SQRT_2 as H;
 use std::sync::Arc;
 
 use scx_curve::Curve;
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -56,7 +57,7 @@ fn revolution(g: &NurbsCurve<3>) -> Surface {
 
 fn offset(s: &Surface, d: f64) -> Result<Option<RevolvedOffset>, RevolvedError> {
     let mut budget = Budget::new(50_000_000);
-    offset_revolved(s, d, AIM, &mut budget, &Stop::new())
+    offset_revolved(s, d, AIM, Proofs::Prove, &mut budget, &Stop::new())
 }
 
 fn samples() -> impl Iterator<Item = f64> {
@@ -585,4 +586,68 @@ fn a_ball_net_is_read_as_a_revolution_either_way_round() {
         }
     }
     assert!(net_revolution(&nurbs_ball(5.0, 0.01)).is_none());
+}
+
+fn offset_under(
+    s: &Surface,
+    d: f64,
+    proofs: Proofs,
+) -> Result<Option<RevolvedOffset>, RevolvedError> {
+    let mut budget = Budget::new(50_000_000);
+    offset_revolved(s, d, AIM, proofs, &mut budget, &Stop::new())
+}
+
+/// Row PF2826 (fast mode): under `Proofs::Defer` the oblate spheroid's offset meridian is
+/// fitted by the sampled estimate, marked `Deferred` owing `FitWithin` (its knots may differ
+/// from the certified fit's: twice what is seen can stand above a tight certificate); it
+/// still stands within the asked bound of the exact offset (the estimate is not a bound, so
+/// the check is against the closed form). Under Prove nothing is
+/// deferred and the offset is the one `offset` makes.
+#[test]
+fn a_deferred_meridian_fit_is_marked_and_stays_on_the_exact_offset() {
+    let (a, c) = (6.0, 3.0);
+    let g = half_ellipse(a, c);
+    let s = revolution(&g);
+    for d in [1.0, -1.0] {
+        let proved = offset_under(&s, d, Proofs::Prove).unwrap().unwrap();
+        assert_eq!(proved.deferred, None);
+        assert_eq!(Some(&proved), offset(&s, d).unwrap().as_ref());
+        let fast = offset_under(&s, d, Proofs::Defer).unwrap().unwrap();
+        assert_eq!(
+            fast.deferred,
+            Some(Basis::Deferred {
+                owed: scx_num::cert::Owed::FitWithin
+            })
+        );
+        assert!(fast.bound <= AIM / 10.0, "d {d}: estimate {}", fast.bound);
+        for v in samples() {
+            let want = ellipse_offset(&g, a, c, v, d);
+            let got = Point3::from_array(fast.meridian.point_over(v, Approach::Above));
+            assert!(
+                (got - want).length() <= AIM,
+                "d {d} at {v}: {got:?} vs {want:?}"
+            );
+        }
+        // The poles stay on the axis, square to it: the ends are held as under Prove.
+        for v in [0.0, 1.0] {
+            let p = fast.meridian.point_over(v, Approach::Above);
+            assert_eq!((p[0], p[1]), (0.0, 0.0), "pole at {v}");
+        }
+    }
+}
+
+/// Row PF2826: the regularity checks before the fit are decisions, proved in both modes, so a
+/// fold and a collapse refuse alike under `Proofs::Defer`.
+#[test]
+fn deferring_the_meridian_fit_moves_no_refusal() {
+    let s = revolution(&half_ellipse(6.0, 3.0));
+    for proofs in [Proofs::Prove, Proofs::Defer] {
+        let e = offset_under(&s, -2.0, proofs).unwrap_err();
+        assert!(matches!(e, RevolvedError::Fold { .. }), "{proofs:?}: {e:?}");
+        let e = offset_under(&revolution(&half_ellipse(2.0, 2.0)), -3.0, proofs).unwrap_err();
+        assert!(
+            matches!(e, RevolvedError::Collapses { .. }),
+            "{proofs:?}: {e:?}"
+        );
+    }
 }
