@@ -17,6 +17,7 @@
 //! | torus | circle about its axis | the cylinder through the circle about the axis, or the plane square to the axis through it: whichever the torus's normal there is nearer square to |
 //! | NURBS extrusion | a ruling (line along the sweep, or a straight spline: row PF2410) | the plane through the line holding the support's normal along it ([`ruling_normal`]) |
 //! | plane | spline in the plane | the spline swept along the plane's normal, a NURBS surface ([`swept`], row PF2631) |
+//! | any, across a smooth seam onto a plane | spline in the plane across | the same swept spline (row PF2639) |
 //!
 //! The fence meets the support exactly in the edge's line or circle, so a certified
 //! crossing of the fence by the rail (which lies on the support) is a crossing of that line
@@ -138,16 +139,17 @@ pub(super) fn fence(
     Implicit::of(&surface)
 }
 
-/// The swept fence of candidate `c`'s spline edge on a plane `support` (module docs): the
+/// The swept fence of candidate `c`'s spline edge in `plane` (module docs), the support's
+/// plane or the plane across the edge (row `PF2639`): the
 /// edge swept along the plane's normal, `S(s, w) = C(s) + (2w - 1) n` for `w` in `[0, 1]`, a
 /// NURBS surface exactly (the translational sweep of the edge by a segment, its control
 /// points `C_i -/+ n` with the edge's weights). It meets the plane in the edge itself, to the
 /// edge's accuracy, where every control point lies in the plane to that accuracy (the curve
-/// lies in their convex hull, its weights positive); `None` for any other support or edge,
+/// lies in their convex hull, its weights positive); `None` for any other surface or edge,
 /// or a spline that leaves the plane. The segment's length is the parameterisation only: a
 /// crossing's point and the root's `t` do not depend on it.
-pub(super) fn swept(support: &Surface, c: &Candidate<'_>) -> Option<Surface> {
-    let (Surface::Plane(p), Curve::Nurbs(edge)) = (support, c.curve) else {
+pub(super) fn swept(plane: &Surface, c: &Candidate<'_>) -> Option<Surface> {
+    let (Surface::Plane(p), Curve::Nurbs(edge)) = (plane, c.curve) else {
         return None;
     };
     let frame = p.frame();
