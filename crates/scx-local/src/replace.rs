@@ -3722,7 +3722,33 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Vec<Crossing>>, LocalError> {
         let se = self.extent(s, corners)?;
-        let ce = match c.domain() {
+        let Some(ce) = self.run_about(c, old, corners)? else {
+            return Ok(None);
+        };
+        self.calls += 1;
+        let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
+        Ok(Some(
+            hits.iter()
+                .filter_map(|h| match h {
+                    CurveSurfaceHit::Point {
+                        t, point, contact, ..
+                    } => Some((*t, *point, *contact)),
+                    CurveSurfaceHit::Overlap { .. } => None,
+                })
+                .collect(),
+        ))
+    }
+
+    /// The run of `c` that [`Work::crossings`] asks about: a periodic curve's one turn, a
+    /// bounded curve's run about `old` as far as the work box's diagonal (`corners`), clipped
+    /// to its domain; `None` when the curve has no run there.
+    pub(crate) fn run_about(
+        &mut self,
+        c: &Curve,
+        old: Point3,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Extent1d>, LocalError> {
+        Ok(match c.domain() {
             ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
             d => {
                 let t = self
@@ -3740,22 +3766,7 @@ impl Work<'_, '_> {
                     _ => Extent1d::new(t - m, t + m),
                 }
             }
-        };
-        let Some(ce) = ce else {
-            return Ok(None);
-        };
-        self.calls += 1;
-        let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
-        Ok(Some(
-            hits.iter()
-                .filter_map(|h| match h {
-                    CurveSurfaceHit::Point {
-                        t, point, contact, ..
-                    } => Some((*t, *point, *contact)),
-                    CurveSurfaceHit::Overlap { .. } => None,
-                })
-                .collect(),
-        ))
+        })
     }
 
     /// Whether `c`'s parameter `t` lies on `run` (a periodic curve's taken round its period),

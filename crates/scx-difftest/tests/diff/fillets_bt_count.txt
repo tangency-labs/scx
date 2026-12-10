@@ -74,9 +74,9 @@
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8#5 built - pin=built -
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8#8 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 8 off it at the edge: an offset below 2.000000000001385 fits)
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#5 built - pin=built -
-20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.5290789106806911))
+20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 failed - pin=built blend_trim
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#5 built - pin=built -
-20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.4511931345641519))
+20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.0052369099507352255))
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#5 refused - pin=refused blend_breaks_through
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#8 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#11 built - pin=built -
