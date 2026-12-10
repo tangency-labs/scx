@@ -75489,3 +75489,28 @@ assertions off; not committed).
   Test: `edge::tests::a_merged_curve_whose_tilt_bars_every_piece_is_refused_after_one_enclosure`.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (both slices
   only remove work). solidcore bugs: none. pin-shape: none.
+
+## edge-classify-cost port slice 3 as built (12-06)
+
+PF2649, continued. SolidCraft samples a body's edges one at a time with `sample_edge` (for its
+edge lines, for example). Each call builds the proved grid (`Grid::of`) of every NURBS face
+the edge bounds, so a face with n edges has its grid built n times. On the held bodies, after
+slice 2, that rebuilding was most of what was left.
+
+- **`scx_tess::EdgeSampler`** (`new(body, spec)`, `sample(edge_id, budget, stop)`) holds one
+  `Grids` for the body (the same per-face `OnceCell` store `wireframe` and `tessellate` use):
+  each face's grid is built when one of its edges first asks, and its other edges read it.
+  `Grids::new` is the proved store (`most` infinite), so the face need is `sample_edge`'s and
+  so are the samples. The spec is checked against the body's resolution once. An id that is
+  not a live edge is refused with the new `TessRefusal::NoEdge` ("no_edge").
+- **Cost**, sample only (instructions:u, one core, edge_probe, dev profile with debug
+  assertions off), `sample_edge` per edge vs the sampler: body8 6.90G -> 2.95G, body9 58.07G ->
+  13.10G, body10 58.09G -> 13.11G. Against main before slice 2: body9 110.7G -> 13.1G. The
+  samples are the same to the bit on every edge (hash of every point).
+- SolidCraft gains this only once its edge lines (`Body::edge_points` over a body's edges) use
+  one sampler per body and chord; the sampler is additive and `sample_edge` is unchanged.
+- Test: `nurbs::a_sampler_shares_a_nurbs_face_grid_and_gives_each_edge_its_own_samples` (the
+  bumped block under an angle: same params, points, chord and budget for every edge as
+  `sample_edge`; a dead id is `NoEdge`; another resolution is refused).
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none. solidcore
+  bugs: none. pin-shape: none.
