@@ -1896,12 +1896,9 @@ fn a_ruled_loft_from_a_comb_to_a_circle_crosses_itself() {
     assert!(w[0] > x_max(0.6) + 0.05, "{} against {}", w[0], x_max(0.6));
 }
 
-/// The sector with its screwed groove less the screw sweep of a disc square to the axis at the
-/// groove's top wall: the groove's lines at r 11 end on the ramp's ridge, tangent to its wall
-/// there, and their search against the wall is decided past the ridge on the wall's surface;
-/// the cut is `479 pi / 24` (the case's closed form).
-#[test]
-fn a_sector_groove_less_its_screwed_disc_is_decided_at_the_ridge() {
+/// The sector with its screwed groove less the screw sweep of a disc square to the axis whose
+/// centre stands at `height` on the groove's wall at its start (the 23570 cases).
+fn sector_groove_less_its_screwed_disc(height: f64) -> Brep {
     let sector = go(
         "revolve",
         r#"{"angle": 1.0471975511965976, "cap": true, "direction": [-0.0, -0.0, -1.0], "origin": [0.0, 0.0, 0.0], "profile": [{"line": {"end": [12.0, 0.0, -1.0], "start": [8.0, 0.0, -1.0]}}, {"line": {"end": [12.0, 0.0, 1.0], "start": [12.0, 0.0, -1.0]}}, {"line": {"end": [8.0, 0.0, 1.0], "start": [12.0, 0.0, 1.0]}}, {"line": {"end": [8.0, 0.0, -1.0], "start": [8.0, 0.0, 1.0]}}]}"#,
@@ -1917,11 +1914,30 @@ fn a_sector_groove_less_its_screwed_disc_is_decided_at_the_ridge() {
     let cut = go("boolean", r#"{"op": "subtract"}"#, &[&sector, &groove]).unwrap();
     let ramp = go(
         "screw_sweep",
-        r#"{"direction": [0.0, 0.0, 1.0], "origin": [0.0, 0.0, 0.0], "pitch": 0.5, "profile": [{"arc": {"axis": [0.0, 0.0, 1.0], "center": [-7.660444431189779, -6.427876096865395, 0.3055555555555556], "end": 6.283185307179586, "radius": 1.0, "reference": [-0.7660444431189779, -0.6427876096865395, 0.0], "start": 0.0}}], "tolerance": 5e-05, "turns": 0.7777777777777778}"#,
+        &format!(
+            r#"{{"direction": [0.0, 0.0, 1.0], "origin": [0.0, 0.0, 0.0], "pitch": 0.5, "profile": [{{"arc": {{"axis": [0.0, 0.0, 1.0], "center": [-7.660444431189779, -6.427876096865395, {height:?}], "end": 6.283185307179586, "radius": 1.0, "reference": [-0.7660444431189779, -0.6427876096865395, 0.0], "start": 0.0}}}}], "tolerance": 5e-05, "turns": 0.7777777777777778}}"#
+        ),
         &[],
     )
     .unwrap();
     let got = go("boolean", r#"{"op": "subtract"}"#, &[&cut, &ramp]);
-    let body = got.unwrap_or_else(|e| panic!("{e:?}"));
+    got.unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// The disc at the groove's top wall: the groove's lines at r 11 end on the ramp's ridge,
+/// tangent to its wall there, and their search against the wall is decided past the ridge on
+/// the wall's surface; the cut is `479 pi / 24` (the case's closed form).
+#[test]
+fn a_sector_groove_less_its_screwed_disc_is_decided_at_the_ridge() {
+    let body = sector_groove_less_its_screwed_disc(0.305_555_555_555_555_6);
+    close(volume(&body), 479.0 * PI / 24.0);
+}
+
+/// The disc at the groove's bottom wall: the groove's line at r 11 leaves the ramp's ridge
+/// along the wall's tangent there, within the tolerance of the wall's surface past the ridge
+/// over a floor-size stretch, and is read by its feet; the cut is `479 pi / 24`.
+#[test]
+fn a_sector_groove_less_its_screwed_disc_at_its_bottom_wall_is_decided_at_the_ridge() {
+    let body = sector_groove_less_its_screwed_disc(-0.694_444_444_444_444_4);
     close(volume(&body), 479.0 * PI / 24.0);
 }

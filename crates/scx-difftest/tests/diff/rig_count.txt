@@ -251,11 +251,11 @@ booleans/23492-revolved-segment-joined-to-a-cylinder-on-its-end-disc built truth
 booleans/23492-revolved-segment-joined-to-a-cylinder-on-its-end-disc#0 revolve built pin=built
 booleans/23492-revolved-segment-joined-to-a-cylinder-on-its-end-disc#1 extrude built pin=built
 booleans/23492-revolved-segment-joined-to-a-cylinder-on-its-end-disc#2 boolean_tagged built pin=built
-booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall unsupported #4 boolean nurbs rig=none
+booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall built truth rig=none
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall#0 revolve built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall#1 screw_sweep built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall#3 screw_sweep built pin=built
-booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets unsupported #4 boolean nurbs rig=none
+booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets built truth rig=none
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#0 revolve built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#1 screw_sweep built pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#3 screw_sweep built pin=built

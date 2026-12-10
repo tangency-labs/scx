@@ -33,7 +33,10 @@
 //!   farther than `tol` from 0. Where `g = (S_u x S_v) . C'` excludes 0 over it the curve
 //!   meets the surface transversally there, and Krawczyk's test on `F` over the box grown by
 //!   an eighth (as `scx-ssi`'s general solve) drops it, proves one crossing in it (refined by
-//!   Newton and a tight Krawczyk box), or leaves it open.
+//!   Newton and a tight Krawczyk box), or leaves it open. One left open down to the floor
+//!   holds the curve within `tol` of the patch over all of it, a contact at the tolerance (a
+//!   line leaving a sharply turning wall's ridge along its tangent, where `g` vanishes only
+//!   at the ridge): it is read by its feet as a grazing box is.
 //! - **Grazing.** Where `g` holds 0 the box is dropped when `F` along the patch's normal at its
 //!   middle is farther than `tol` from 0 ([`Search::clear_of`]: a curve beside a bent patch).
 //!   Any other is tested for the foot of the curve point on the patch, before the box's size is
@@ -1827,7 +1830,11 @@ impl<'a> Search<'a> {
             if e.f.iter().any(|f| f.lo > self.tol || f.hi < -self.tol) {
                 continue;
             }
-            if excludes_zero(e.g) {
+            // Down to the floor the curve lies within the tolerance of the patch over the
+            // whole box: a contact at the tolerance, read by its feet whatever `g` reads.
+            let at_floor = e.reach.iter().fold(0.0_f64, |m, &r| m.max(r)) <= floor;
+            let crossing = excludes_zero(e.g);
+            if crossing {
                 let grown = grow(&x);
                 match self.test_f(job, &grown) {
                     Test::None => continue,
@@ -1840,9 +1847,11 @@ impl<'a> Search<'a> {
                     }
                     Test::Open => {}
                 }
-            } else if self.clear_of(job, &x, &e) || self.at_pole(job, &x) {
-                continue;
-            } else {
+            }
+            if !crossing || at_floor {
+                if self.clear_of(job, &x, &e) || self.at_pole(job, &x) {
+                    continue;
+                }
                 // The feet of `T` proved over up to three boxes, in a fixed order: the two of
                 // `foot_boxes`, then on small boxes the one about the feet's path. Refinement,
                 // not a retry (rf2 ruling, 12-05): 1. each box gets the same certified
@@ -1890,7 +1899,7 @@ impl<'a> Search<'a> {
                     continue;
                 }
             }
-            if e.reach.iter().fold(0.0_f64, |m, &r| m.max(r)) <= floor {
+            if at_floor {
                 return Err(Halt::Undecided(t.mid()));
             }
             let [lo, hi] = halve(&x, &e.reach).ok_or_else(|| Halt::Undecided(t.mid()))?;
