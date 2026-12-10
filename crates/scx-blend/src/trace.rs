@@ -1369,6 +1369,13 @@ fn trace_links(
     // section both reach (the pin's Join). The next link moves where its spine has that
     // section, else the one before
     let pairs = n - usize::from(!chain.is_closed());
+    // row PF2362: whether link `k`'s end `end` takes a radial section
+    let on_radial = |k: usize, end: usize| {
+        sections
+            .get(k)
+            .and_then(|s| s.get(end))
+            .is_some_and(Option::is_some)
+    };
     // the joints joined across a sharp side edge: the first link, its end there, the second,
     // its end there, and the vertex
     let mut cuts: Vec<(usize, usize, usize, usize, VertexId)> = Vec::new();
@@ -1392,6 +1399,10 @@ fn trace_links(
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
+        // row PF2362: a joint on a radial section pair is decided already
+        if on_radial(k, ea) || on_radial(next, eb) {
+            continue;
+        }
         // across a sharp side edge (row `PF1613`) the two links' sections square to their own
         // edges differ by the side faces' angle on their other faces: the Join is the first
         // link's section, and the second's rails end where they cross its plane
@@ -1448,6 +1459,10 @@ fn trace_links(
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
+        // row PF2362: a joint on a radial section pair is decided already
+        if on_radial(k, ea) || on_radial(next, eb) {
+            continue;
+        }
         let mut moved = Vec::new();
         for (from, fe, jf, to, te, jt) in [(a, ea, k, b, eb, next), (b, eb, next, a, ea, k)] {
             let Some((t, c)) = centre::crossing_ball(body, from, fe, to, te, budget, stop)? else {
@@ -3839,7 +3854,26 @@ fn run<R: Reach>(
         }
     });
     let asked_lims = lims;
+    // row PF2362: a link with a radial end runs on the centre curve, and its other end, where
+    // joined and not rolled onto, keeps the plane square to the edge there (the one the link
+    // across ends on): given to the centre spine as that end's plane, which it then reaches
+    // along that plane's normal ([`open_centre_spine`])
     let radial_end = sections.iter().any(Option::is_some);
+    let planes = if radial_end {
+        let own = |t: f64, side: Approach| {
+            let jet = curve.jet::<1>(t, side);
+            (jet.point, jet.d[0])
+        };
+        [
+            (sections[0], start_join, rolls[0], ta, Approach::Above),
+            (sections[1], end_join, rolls[1], tb, Approach::Below),
+        ]
+        .map(|(plane, j, rolls, t, side)| {
+            plane.or_else(|| (j.is_some() && !rolls).then(|| own(t, side)))
+        })
+    } else {
+        sections
+    };
     let on_centre = |lims: Option<[f64; 2]>,
                      from: Option<(f64, [Point2; 2])>,
                      budget: &mut Budget|
@@ -3852,7 +3886,7 @@ fn run<R: Reach>(
             reading.uv,
             at.offsets,
             lims.is_none().then_some(past),
-            sections,
+            planes,
             e,
             tol,
             budget,
@@ -3864,6 +3898,13 @@ fn run<R: Reach>(
         for (((l, asked), j), rolls) in lims.iter_mut().zip(asked_lims).zip(joins).zip(rolls) {
             if j.is_some() && rolls {
                 *l = asked;
+            }
+        }
+        // row PF2362: an end of a radial run moved to hold the ball of the link across
+        // (`trace_links`) ends there
+        for (l, o) in lims.iter_mut().zip(on) {
+            if let Some(o) = o.filter(|_| radial_end) {
+                *l = o;
             }
         }
         let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
@@ -5395,6 +5436,14 @@ fn open_centre_spine(
     let mut lims = [ta, tb];
     // the indices of the link's end centres in `path` (they move once the run past is added)
     let mut ends = [0, path.len() - 1];
+    // an end given its plane is not run on past, and is reached along the plane's normal
+    // (row PF2362: a radial run's ends, [`run`])
+    let past = past.map(|[back, on]| {
+        [
+            if planes[0].is_some() { 0.0 } else { back },
+            if planes[1].is_some() { 0.0 } else { on },
+        ]
+    });
     if let Some([back, on]) = past {
         // on past `tb` and back past `ta` a step at a time each, by turns, each to its own
         // length, both stopping where they come within a step and a half of each other (a
@@ -5448,8 +5497,12 @@ fn open_centre_spine(
         path = behind;
         let (first, last) = (path.first()?, path.last()?);
         lims = [ta + first.0 / rate, ta + last.0 / rate];
-        d_lo = first.2 * rate;
-        d_hi = last.2 * rate;
+        if planes[0].is_none() {
+            d_lo = first.2 * rate;
+        }
+        if planes[1].is_none() {
+            d_hi = last.2 * rate;
+        }
     }
     let mut ts: Vec<f64> = path.iter().map(|(si, _, _)| ta + si / rate).collect();
     // the end centres' parameters are the link's ends exactly (row `PF1138`): `ta + s / rate`

@@ -76555,6 +76555,136 @@ Moved cases (CI on e425284b3d): two difftests found pairs decided that they reco
 sampled: none. retries: none. slow-downs: one knot insertion and two control-point moves per fitted joint joined
 (not measured; no case's op count taken). solidcore bugs: none. pin-shape: none.
 
+## blend-track-gap-2 slice 2 as built (12-06): radial end sections for a corner link and its neighbour (PF2362 (1), (a), (b))
+
+- **Asked.** Rulings 12-10 PF2362 (1), (a) and (b), with (b) as amended. 20176 r1.9#8 refuses `trace_station` at
+  t 0.085 (residual 0.529) on corner link 13. The same shape is at links 23 and 25: a short link on an R2 concave
+  round (ball inside, rho = 2 - 1.9 = 0.1) against the revolved stem-foot NURBS, between two links on convex wall
+  cylinders (13: 12 on R 7.46, 14 on R 62.96). The pin builds it (V 380364.048). Its end-section choice is the
+  edge's plane, then the plane-adjust retry (`FilletSolver::point_on_plane_solve` with `set_plane_adjusts(true)`).
+  That retry builds nothing in scx (12-09).
+- **Built** (scx-blend `trace/radial.rs`, wired through `trace_links` -> `LinkAsk::sections` -> `run` ->
+  `centre_spine` -> `open_centre_spine`'s end planes). Each joint's pair of sections is decided once, before any
+  link of the chain is traced (`joint_sections`). A link with a radial end runs on the centre curve, decided up
+  front. Where that spine is not built, the link refuses `folds`, with no edge-plane march after it.
+
+### The proof, for review
+
+**Setting.** A constant-radius round (`Section::Circle`, no law, no cusp, no rolled side, no chamfer measured on
+curves). One support is a cylinder (axis point `O`, unit `z`, radius `R`), with the ball inside it at offset
+`o < R`. The other support `S(u, v)` has its ball at offset `o'` along its unit normal `m` toward the ball. The
+corner link ends at point `p` with unit edge tangent `t`; its edge's plane there is `{X : (X - p) . t = 0}`.
+
+1. *Every centre lies on the tube.* A centre is `X = F + o n` for a cylinder foot `F`, with `n` the unit normal
+   toward the ball. Inside the cylinder `n` points at the axis, so `dist(X, axis) = R - o = rho`. Tube::of reads
+   "inside" from the cylinder's normal times the side at the middle reading's foot (`m . radial < 0`) and requires
+   `rho > 0`.
+2. *The radial plane.* At `p`, `n_r = z x (p - O)_perp`, normalised, faced along the edge. The plane through `p`
+   normal to `n_r` holds the axis. Solve the ball in that plane (`centre_on`, the same solve the trace's end uses),
+   giving centre `c` and its foot `f` on `S`. This solve only places the proof's box; the claims below do not
+   depend on `c` being exact. The one guard is that `dist(c, axis)`, enclosed, is within aim of `rho`.
+3. *The box.* Linearise the offset map at `f`: `X(f + d) ~ c + A d`, with columns `X_i = S_i + o' m_i`,
+   `m_i = (N_i - (N_i . m) m) / |N|`, `N = S_u x S_v`, `N_u = S_uu x S_v + S_u x S_uv` (and likewise for `v`), all
+   from the surface's second-order jet at `f`. Project out the axis: `A = P X`, `q = P (c - O)`,
+   `P = I - z z^T`. The tangent plane's loop `|q + A d| = rho` is an ellipse in `d` about
+   `d0 = -M^-1 A^T q` (`M = A^T A`), with half-widths `r sqrt((M^-1)_ii)` and
+   `r^2 = rho^2 - |q|^2 + (A^T q)^T M^-1 (A^T q)`. `B` is that ellipse's box widened 1.5 times. It must hold `f`,
+   and it must lie in `S`'s domain in every non-periodic direction (a bounded end, `AtLeast`, `AtMost`), so a loop
+   cannot leave through a domain edge. This is a choice of method only: a poor box can make the proof fail to
+   close, but never makes a claim false. (A first sizing, 3 rho along each partial, closed for 13 and 23 but not
+   for 25: there the offset's `v` runs nearly along the axis, so the loop is long in `v`.)
+4. *No centre's foot on `B`'s boundary.* Each side of `B` is cut into 8 pieces. Each piece's offset is enclosed as
+   `box_over(piece) + o' * face * unit(normal_over(piece))`, where `face` is the proved sign of
+   `unit(normal_over(f)) . (normal(f) * side)` (it must exclude 0). The piece's distance from the axis is enclosed
+   as `|r - z (r . z)|`, with `r` the enclosure minus `O`, in interval arithmetic rounded outward. That distance must
+   lie wholly above `rho` or wholly below it. So no point of the offset over `B`'s boundary is a centre.
+5. *The loop stays in `B`.* The feet of the loop's centres, `{(u, v) : dist(S + o' m, axis) = rho}`, are a level
+   set. The connected piece of it through `f` (inside `B`) cannot reach outside `B` without crossing `B`'s
+   boundary, and step 4 shows no boundary point is on it. So every centre whose foot lies in that piece has its foot
+   in `B`.
+6. *The edge's plane misses every such centre.* `B` is cut into 8 x 8 cells. Each cell whose enclosed axis
+   distance may equal `rho` gives `(X - p) . t`, enclosed over its offset box. The proof closes when the hull of
+   those intervals lies wholly above `aim` or wholly below `-aim`. No cell at all is "not proved". So the edge's
+   plane holds no centre of the loop within the trace's aim, and the end's solve there could only fail. The end's
+   section is the radial plane.
+7. *The neighbour (amended (b)).* The link across the joint shares one face with the corner link. Its other face
+   must be a cylinder `(O', z', R')` with the ball at offset `o''` off it. Its axis is required in the radial plane
+   `(p, n_r)`. The signed distance `(O' - p) . n_r + h (z' . n_r)` is enclosed over every height
+   `h in (p - O') . z' ± o''` (the heights at which a ball touching it near the joint can have its foot). It must be
+   within `aim * R' / max(R', o'')`. This bounds both the axis's offset and its direction. With the axis in the
+   plane, the neighbour's cylinder meets the plane in generators and its normal there lies in the plane, so a ball
+   solved in the plane touches it at a foot in the plane. This is the same kind of section the corner has. The axis
+   point nearest a foot is off the plane by at most the enclosed `|d|`, and the centre is `o''/R'` of that farther
+   out along the radial line, which the factor `R' / max(R', o'')` keeps within aim. The proof does not claim the two
+   links' joint balls are one ball. That holds where the round is tangent to the wall along the generator through
+   the joint (below), and the build checks it anyway: the joint's rib must meet both rails' ends, or insert's
+   single-rib arm refuses (`blend_rib`). Where this step fails, or the face is not a cylinder, neither link takes a
+   radial section.
+7b. *A plane neighbour (amended (b), amend 2).* The link across the joint may instead have a plane wall `(m)`, the
+   cylinder's limit as `R' -> inf`. It takes the radial plane where `m . n_r`, enclosed outward, lies within
+   `aim / max(1, o'')`. A ball centred at `c` in the plane touches the wall at `c - o'' m`, which stands
+   `o'' |m . n_r|` off the plane, within aim. Any other surface (cone, sphere, torus, NURBS, procedural) refuses.
+8. *One decision per pair.* `joint_sections` sets both ends, the corner's and its neighbour's (the plane faced along
+   each link's edge), before tracing. If an end is claimed by two different planes (two corners across one joint),
+   neither takes one. A run never switches sections after a failure.
+
+9. *The radial run's other end (joint piece (1)).* A link with a radial end runs on the centre curve. Its other end
+   is often joined to a link with no radial section. The centre spine's section there would be square to the fitted
+   centre curve, not to the edge. On 20176 that is 3.4e-5 off the plane the link across ends on, more than the
+   insert's reach of 2.5e-5, so the shared rib at vertex 14 (link 14 / link 17) refused `blend_rib`. Such an end,
+   where it is joined and not rolled onto, is given the edge's own normal plane there: the default the spine would
+   use without a run-on. `open_centre_spine` now follows one rule for an end given a plane: it is not run on past,
+   and the spine reaches it along the plane's normal, so the run's section there is exactly that plane. The radial
+   ends follow the same rule, so the corner's and the neighbour's sections are exactly the shared radial plane, not
+   planes square to their centre curves. The only caller that passes both planes and a run-on is the radial run, so
+   no other run changes (roll_on passes planes with no run-on, as before).
+10. *Moves at a radial run's joints (joint piece (2)).* A joint where either end takes a radial section is decided
+   by step 8 and skips both move loops in `trace_links`: the turned-joint section move (`PF979`) and the crossing
+   move (`PF1006`, `PF1017`). At a radial run's plain end, a move those loops make (the run's own crossing ball,
+   held by the link across) is honoured: the run is re-traced to the moved parameter (`on`) on the same centre
+   spine. The spine is built from the edge, the supports and the fixed planes only, so the ball at that parameter
+   is the one the move was read from. Nothing is retried.
+
+Why 20176 meets step 7 exactly: each R2 round is tangent to its wall cylinder along the generator through the
+joint. The axes are 9.457 = 7.457 + 2.0 apart for link 13 / link 12, so both axes lie in the plane through that
+generator and the shared normal. The corner's radial plane is the neighbour's radial plane.
+
+### Results
+
+- **20176 r1.9#8** (the pin builds it): links 12, 13, 14, 22, 23, 24, 25 and 26 now trace. Their radial pairs are
+  13 with 12 and 14, 23 with 22 and 24, and 25 with 24 and 26 (26 is a plane wall). The case then refuses
+  `blend_rib`, at link 14's end at vertex 14. Link 14's rail on face 3 (the stem foot, revolved about x) stops at
+  y = 0, at (-21.4515, 0, 22.978). That is the face's own periodic seam (its meridian), with no boundary edge, so
+  the leave reads `NoCrossing`. No roll-on is planned, and the face's rail end is not the rib's. This is row PF2742
+  (slice 3), independent of this slice: a link 14 run on its edge's spine would need its rail past y = 0 too.
+  Blessed `unsupported plan_trace trace_station` -> `failed blend_trim`. The refusal moved to a later stage (ruled
+  12-10: progress, not a regression). On the slice's first base (09eca52c04) it was `blend_rib`, the rib check
+  above. After rebasing onto main with PF2639 (a rail end's vertex reach from its run's bound), the same case gets
+  past the rib and refuses at the trim. Most likely the same seam stop; slice 3 checks this.
+- **20176 r1.998#8** (the pin refuses it): same refusal and t, message only. The residual is 0.0052 (was 0.451).
+  Blessed.
+- No other bt case changes (the full bt table was run).
+- Cost (instructions:u, release, one pinned core, 3 runs each, base main at 09eca52c04):
+  - 20176 r1-9 (#5 and #8, the r1-998 cases included by the prefix): 72.73-72.77 G -> 213.39-213.46 G (x2.93). The
+    added work is the build the case now reaches: the faces and the fits after the rib refusal. The top leaves are
+    the blend net's series arithmetic (`Ser` mul/sub, 28%), not the proof. The proof is 8 side pieces x 4 sides plus
+    8 x 8 cells of enclosures per corner end.
+  - 23831 (no radial pair; the proof runs and refuses): 6.518-6.521 G -> 6.523-6.524 G (+0.06%).
+- Tests added (scx-blend `trace::radial::tests`):
+  - `the_tube_proof_misses_a_plane_only_where_every_centre_of_the_loop_lies_to_one_side`: a plane partner against a
+    densely sampled loop; the proof closes only where the samples all lie to one side.
+  - `a_ball_outside_its_cylinder_has_no_tube`
+  - `a_cylinder_neighbour_takes_the_radial_plane_only_with_its_axis_proved_in_it`: axis in the plane is taken;
+    off by 1.01 aim, tilted, a cone and a bilinear NURBS patch refuse.
+  - `a_plane_neighbour_takes_the_radial_plane_only_with_its_normal_proved_in_it`: in plane is taken; tilted just
+    over the bound refuses.
+  No tests removed.
+- sampled: none (every claim is an outward enclosure; the radial centre's solve only places the box).
+- retries: none (one decision per pair, before tracing; no fallback).
+- slow-downs: 20176 r1-9 x2.93, from reaching the build (above); no SD row, as the case refuses either way.
+- solidcore bugs: none.
+- pin-shape: none. The pin's edge-plane-then-plane-adjust retry is not ported (it builds nothing here, 12-09).
+
 ## bool-pin-tests-8-r slice 1 as built (12-06, area-bool-pin-tests-8-1): PF2240 rest, a heal restates a kept edge from its curve's gap
 
 **Case.** `a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool` (pt-2eec13b2,
