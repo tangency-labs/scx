@@ -9,6 +9,7 @@
 use super::*;
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_step::pmi::counts::{self, Count};
+use scx_step::pmi::elements;
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Material, Measured, On, Pmi,
     Qualifier, Read, Record, Size, Skip, Skipped, Standard, Tolerance, ToleranceKind, Zone,
@@ -1839,6 +1840,7 @@ fn the_pmi_validation_counts_are_the_files_own() {
         .filter(|(_, e)| {
             e.name() == "PROPERTY_DEFINITION"
                 && e.params()[0].as_str() == Some("pmi validation property")
+                && get(ex, rid(&e.params()[2])).name() == "PRODUCT_DEFINITION_SHAPE"
         })
         .collect::<Vec<_>>()[..]
     else {
@@ -2010,4 +2012,120 @@ fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
     assert!(of("ctc_03").2.iter().all(counts::Mismatch::accounted));
     // Six of the 16 files state no PMI count at all.
     assert_eq!(report.iter().filter(|r| r.1 == 0).count(), 6);
+}
+
+/// With validation properties on, each element of the PMI also states what it affects (RP 4.1
+/// §10.1.2): the area of its faces, the length of its edges (each counted once) and, for a
+/// tolerance, its datum references. The truths are the block's and the pins' closed forms; a
+/// vertex adds nothing, a centre is its cylinder face, and without validation properties there
+/// is none.
+#[test]
+fn each_element_states_the_area_and_length_it_affects_and_its_datum_references() {
+    let (bodies, pmi) = every_kind();
+    let part = |pmi: Pmi<On>| Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        children: Vec::new(),
+        pmi,
+    };
+    let w = run(|cx| write(&[part(pmi.clone())], 0, &WriteOptions::default(), cx)).unwrap();
+    assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+    let ex = &w.exchange;
+    let figures = elements::stated(ex);
+    let of = |entity: u64| {
+        figures
+            .iter()
+            .find(|f| f.entity == entity)
+            .unwrap_or_else(|| panic!("no figures on #{entity}: {figures:?}"))
+    };
+    let side = 2.0 * PI * 5.0 * 10.0;
+    let near = |got: Option<f64>, want: f64| {
+        let got = got.unwrap();
+        assert!((got - want).abs() <= 1e-6 * want, "{got} {want}");
+    };
+    // The tolerances, by their names.
+    let tolerance = |name: &str| {
+        ex.instances()
+            .find(|(_, e)| {
+                e.records().iter().any(|r| {
+                    r.name == "GEOMETRIC_TOLERANCE"
+                        && r.params.first().and_then(Param::as_str) == Some(name)
+                }) || (e.name().ends_with("_TOLERANCE")
+                    && e.params().first().and_then(Param::as_str) == Some(name))
+            })
+            .unwrap()
+            .0
+    };
+    let f1 = of(tolerance("F1"));
+    near(f1.area, 40.0 * 30.0);
+    assert_eq!(
+        (f1.length, f1.datum_references.as_deref()),
+        (None, Some("none"))
+    );
+    let f2 = of(tolerance("F2"));
+    near(f2.area, 30.0 * 10.0);
+    assert_eq!(f2.datum_references.as_deref(), Some("A"));
+    let f3 = of(tolerance("F3"));
+    near(f3.area, side);
+    assert_eq!(f3.datum_references.as_deref(), Some("A,B,C"));
+    let f5 = of(tolerance("F5"));
+    near(f5.length, 40.0);
+    assert_eq!(
+        (f5.area, f5.datum_references.as_deref()),
+        (None, Some("none"))
+    );
+    // The datums: A is the bottom face, B its edge, C the pin the size establishes it on.
+    let datum = |letters: &str| {
+        ex.instances()
+            .find(|(_, e)| {
+                e.name() == "DATUM" && e.params().last().and_then(Param::as_str) == Some(letters)
+            })
+            .unwrap()
+            .0
+    };
+    near(of(datum("A")).area, 40.0 * 30.0);
+    near(of(datum("B")).length, 40.0);
+    near(of(datum("C")).area, side);
+    // The dimensions: two faces once each; a pattern's two sides; an edge and a face; a vertex
+    // and a centre (the centre's face alone); the size that is also a datum feature.
+    let dims: Vec<(u64, &Instance)> = ex
+        .instances()
+        .filter(|(_, e)| {
+            matches!(
+                e.name(),
+                "DIMENSIONAL_SIZE"
+                    | "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE"
+                    | "DIMENSIONAL_LOCATION"
+                    | "ANGULAR_LOCATION"
+            )
+        })
+        .collect();
+    let areas: Vec<Option<f64>> = dims.iter().map(|d| of(d.0).area).collect();
+    let has = |want: f64| {
+        areas
+            .iter()
+            .any(|a| a.is_some_and(|a| (a - want).abs() <= 1e-6 * want))
+    };
+    assert!(has(2.0 * 40.0 * 10.0), "{areas:?}");
+    assert!(has(2.0 * side), "{areas:?}");
+    assert!(has(40.0 * 30.0 + 300.0), "{areas:?}");
+    let edge_to_face = dims
+        .iter()
+        .map(|d| of(d.0))
+        .find(|f| f.length.is_some())
+        .unwrap();
+    near(edge_to_face.length, 40.0);
+    near(edge_to_face.area, 40.0 * 30.0);
+    assert!(has(side), "{areas:?}");
+    let sized = dims
+        .iter()
+        .find(|d| d.1.name() == "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
+        .unwrap();
+    near(of(sized.0).area, side);
+    // Three datums, six dimensions and six tolerances state something, each on its own entity.
+    assert_eq!(figures.len(), 3 + 6 + 6);
+
+    // Without validation properties, none.
+    let plain = export(&bodies, pmi).unwrap();
+    assert!(elements::stated(&plain.exchange).is_empty());
 }
