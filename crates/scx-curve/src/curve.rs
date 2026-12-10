@@ -377,6 +377,55 @@ impl Curve {
         self.derivs_over::<K>(t, true, false)
     }
 
+    /// The point and first two derivatives over `t`, wider than a point, from a NURBS
+    /// curve's control hulls alone (crate `hull`), with the second derivative also centred
+    /// on the third about `t`'s middle `m`: `C''(m) + C'''(t) (t - m)`, where no knot lies
+    /// inside `t` (the mean value theorem on one polynomial piece). The interval evaluator
+    /// is not run: its enclosure of the second derivative over a piece of a span grows with
+    /// the control points' size over the knot spacing cubed times the piece's width (on a
+    /// screw's seam of 16,348 rational spans, `|C''|` about 21.5, a quarter span gave
+    /// `[-3593, 3599]`), the hulls' only with the curve's own variation: the point and the
+    /// first derivative by the blossoms over `t` itself, the second and third by the
+    /// hodographs' control points over the spans met, the second then narrowed to `C'''`'s
+    /// size times `t`'s width (row PF2661). Every enclosure holds its value at each
+    /// parameter of `t`. A curve that is not NURBS, a range with no hull (a weight not
+    /// positive, a range past the domain) or an empty range takes [`Curve::jet_over`]'s from
+    /// above.
+    #[must_use]
+    pub fn enclose_jet2_hull_centred(&self, t: Ivl) -> CurveJet<2, Ivl> {
+        let basis = || self.jet_over::<Ivl, 2>(t, Approach::Above);
+        let Self::Nurbs(n) = self else {
+            return basis();
+        };
+        if t.lo.partial_cmp(&t.hi) != Some(core::cmp::Ordering::Less) {
+            return basis();
+        }
+        let Some(h) = hull(n, t.lo, t.hi) else {
+            return basis();
+        };
+        let Some([d1, d2, d3]) = derivatives::<3, 3>(n, t.lo, t.hi, (h.point, h.d)) else {
+            return basis();
+        };
+        let knots = n.knots();
+        let inside = knots.partition_point(|&k| k <= t.lo) < knots.partition_point(|&k| k < t.hi);
+        let d2 = if inside {
+            d2
+        } else {
+            let m = 0.5 * t.lo + 0.5 * t.hi;
+            let (_, [_, at]) = n.jet_over::<Ivl, 2>(Ivl::from(m), Approach::Above);
+            let dt = t - Ivl::from(m);
+            [0, 1, 2].map(|i| match (d2.get(i), at.get(i), d3.get(i)) {
+                (Some(&x), Some(&c), Some(&dx)) => meet(x, c + dx * dt),
+                _ => Ivl::whole(),
+            })
+        };
+        let d1 = [0, 1, 2].map(|i| match (h.d.get(i), d1.get(i)) {
+            (Some(&x), Some(&y)) => meet(x, y),
+            _ => Ivl::whole(),
+        });
+        jet3((h.point, [d1, d2]))
+    }
+
     /// [`Curve::enclose_derivs_over`], with `past` [`Curve::enclose_derivs_continued`] and
     /// with `centre` [`Curve::enclose_derivs_centred`].
     fn derivs_over<const K: usize>(&self, t: Ivl, past: bool, centre: bool) -> CurveJet<K, Ivl> {
@@ -1215,6 +1264,81 @@ pub(crate) mod tests {
             }
             if b - a > 0.1 {
                 assert!(width(met.d[0].x) * 2.0 < width(plain.d[0].x), "{a} {b}");
+            }
+        }
+    }
+
+    /// Row PF2661: a rational quadratic of many quarter-circle spans (a coil's seam, made of
+    /// arcs): over a box inside one span [`Curve::enclose_jet2_hull_centred`] holds every
+    /// sampled point and first and second derivative and its second derivative is several times
+    /// narrower than `jet_over`'s (the hodograph box about the middle's value, not the
+    /// interval quotient rule); over a box across knots it still holds every sample. A
+    /// polynomial cubic's holds its samples too.
+    #[test]
+    fn a_many_span_arc_curve_box_jet_is_its_hulls_centred() {
+        let spans = 40;
+        let h = core::f64::consts::FRAC_PI_4;
+        let at = |a: f64, r: f64| {
+            [
+                r * scx_num::fmath::cos(a),
+                r * scx_num::fmath::sin(a),
+                0.1 * a,
+            ]
+        };
+        let mut pts = vec![at(0.0, 2.0)];
+        let mut w = vec![1.0];
+        let mut knots = vec![0.0; 3];
+        for k in 0..spans {
+            let a = 2.0 * h * f64::from(k);
+            let mid = at(a + h, 2.0 * core::f64::consts::SQRT_2);
+            pts.push([mid[0], mid[1], 0.1 * (a + h)]);
+            pts.push(at(a + 2.0 * h, 2.0));
+            w.extend([core::f64::consts::FRAC_1_SQRT_2, 1.0]);
+            knots.extend([f64::from(k + 1); 2]);
+        }
+        knots.push(f64::from(spans));
+        let kv = KnotVector::new(2, knots).unwrap();
+        let rational = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts, Some(w)).unwrap()));
+        let mut cubic_knots = vec![0.0; 4];
+        cubic_knots.extend((1..spans).map(f64::from));
+        cubic_knots.extend([f64::from(spans); 4]);
+        let cubic_pts: Vec<[f64; 3]> = (0..spans + 3)
+            .map(|i| at(0.7 * f64::from(i), 3.0 + 0.01 * f64::from(i * i)))
+            .collect();
+        let cubic = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(3, cubic_knots).unwrap(), cubic_pts, None).unwrap(),
+        ));
+        let width = |v: Ivl| v.hi - v.lo;
+        let holds = |v: Ivl, x: f64| v.lo <= x && x <= v.hi;
+        for (c, is_rational) in [(&rational, true), (&cubic, false)] {
+            for (a, b) in [
+                (7.0, 7.25),
+                (7.25, 7.5),
+                (12.6, 12.7),
+                (0.0, 0.25),
+                (39.75, 40.0),
+                (6.8, 7.3),
+            ] {
+                let t = Ivl::new(a, b);
+                let got = c.enclose_jet2_hull_centred(t);
+                for i in 0..=64 {
+                    let s = a + (b - a) * f64::from(i) / 64.0;
+                    let j = c.jet_over::<f64, 2>(s, Approach::Above);
+                    let ok = |v: [Ivl; 3], x: [f64; 3]| (0..3).all(|k| holds(v[k], x[k]));
+                    let p = |q: Point3<Ivl>| [q.x, q.y, q.z];
+                    let f = |q: Point3<f64>| [q.x, q.y, q.z];
+                    let v = |q: Vec3<Ivl>| [q.x, q.y, q.z];
+                    let g = |q: Vec3<f64>| [q.x, q.y, q.z];
+                    assert!(ok(p(got.point), f(j.point)), "point {a} {b} at {s}");
+                    assert!(ok(v(got.d[0]), g(j.d[0])), "d1 {a} {b} at {s}");
+                    assert!(ok(v(got.d[1]), g(j.d[1])), "d2 {a} {b} at {s}");
+                }
+                if is_rational && b - a <= 0.25 {
+                    let plain = c.jet_over::<Ivl, 2>(t, Approach::Above);
+                    let across = |q: Vec3<Ivl>| width(q.x) + width(q.y) + width(q.z);
+                    let (m, q) = (across(got.d[1]), across(plain.d[1]));
+                    assert!(m * 3.0 < q, "{a} {b}: {m} against {q}");
+                }
             }
         }
     }
