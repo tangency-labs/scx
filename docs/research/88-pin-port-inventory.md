@@ -78567,6 +78567,8 @@ by those two surfaces' similarities.
   28 916-knot traced branch.
 - Fix 1: each span's Bezier net is blossomed from the span's own `p + 1` points (`blossom`, de Boor's corner
   cutting in intervals, so each point encloses the exact one). That is `O(p^2)` a span, 1-24 ms a bound here.
+  Against Boehm's insertion the enclosures are tighter in total, not point by point (gh-review-1, 400 random
+  curves: summed width 1.48e-6 against 2.54e-6, but 10 050 of 41 865 coordinates wider, up to 22 times).
 - Cause 2: scx-check's crossing search (`Pair::search`) cut the boss/pin branch's pieces. The branch's claim
   (2.1e-5) is past the allowance (1e-5), so every cut's upper end stays past it and no lower end reaches it. The
   search ran toward `PIECES`, with an edge distance on each piece.
@@ -78579,11 +78581,21 @@ by those two surfaces' similarities.
   
   The argument, bound by bound, is in the doc comment. When only pieces set aside stay past the allowance, the
   verdict is `Open` `AtAllowance`, or `TangentCorner` at a corner.
+- Rework (gh-review-1 found the search unsound): the piece set aside fed the width rule (`top - lo <= near`),
+  the hold and the ball test as the bracket's top, so a futile arc settled the pair `Open` `AtAllowance` while
+  another item's exact line, 3 allowances deep, was still being cut toward `Over`. Those rules read the heap's
+  top again, as on main. A piece set aside settles the pair only when the heap is empty or its top is within the
+  allowance, and its upper end stays in the bracket's top. The review's probe is the regression test
+  `cross::tests::a_piece_set_aside_does_not_hide_a_deep_crossing` (`Over`, with and without the arc).
+- After the rework, on main 287ac4c3fa (one host, instructions:u, PF2747 records skipped): scx-check unit
+  351.58G (main) / 351.58G (first cut) / 351.47G (rework); scx-check all 449.18G / 449.15G / 449.14G. Case A
+  takes 14 s with either search. Case B takes 12 s on this main even with the first cut (its 368 s was on the
+  older base), so its test is no longer ignored (bound 240 s).
 - Tests: new scx-check `boss_pin_tangent`. It reads both records (`data/pf2747_a.scxr`, 1.6 MB;
   `pf2747_b.scxr`, 97 kB) and checks each under a stop-flag time bound. It asserts nothing found, and faces
   10/19 `FacesCross` `AtAllowance`.
   - Case A takes 11 s; its bound is 240 s.
-  - Case B takes 368 s, so its test is `#[ignore]`d. Its pieces are set aside only once they are cut to within
+  - Case B took 368 s on the base, so its test was `#[ignore]`d (no longer: see the rework below). Its pieces are set aside only once they are cut to within
     `claim - allowed` (2.6e-6) of both boundaries. Each long piece's edge distance reads every span of a
     27 953-knot edge, about 1 s a piece at first, and 20 164 pieces are set aside.
   - None removed.
@@ -78593,5 +78605,5 @@ by those two surfaces' similarities.
   - scx-surface unit: 2357G → 2232G (-5%)
   - scx-surface all: 1366G → 1193G (-13%)
 - retries: none. slow-downs: none beyond `futile`'s box and corner reads on each popped piece that read edge
-  distances (scx-check all +0.7%). Case B's 368 s is a perf follow-up (row asked).
+  distances (scx-check all +0.7% on the base; neutral after the rework). Case B's 368 s is gone on current main.
 - sampled: none. solidcore bugs: none. pin-shape: none.

@@ -3713,7 +3713,9 @@ fn segments(c: &NurbsCurve<3>, (lo, hi): (f64, f64), to: usize) -> Option<Vec<Ve
 /// blossom at `k0` taken `p - j` times and `k1` taken `j` times, by de Boor's corner cutting
 /// in intervals (Boehm's insertion of `k0` and `k1` up to the degree, done on the span's own
 /// points): each new point a convex combination of enclosed points, so it encloses the exact
-/// one.
+/// one. Against Boehm's insertion over the whole net the enclosures are narrower in total
+/// (about 0.6 times the summed width over random curves, review gh-review-1), not point by
+/// point: about a quarter of the coordinates come out wider, up to 22 times.
 #[expect(
     clippy::too_many_arguments,
     reason = "the span and its net, as de Boor reads them"

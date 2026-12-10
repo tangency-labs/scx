@@ -71,21 +71,20 @@ fn bounded(b: &Brep, bound: Duration) -> Result<Findings, CheckError> {
 #[test]
 fn a_pin_tangent_to_a_turned_boss_finishes_open_at_the_allowance() {
     let b = read(include_bytes!("data/pf2747_a.scxr"));
-    // 11 s on the build machine.
+    // 11-17 s on the build machines.
     let found = bounded(&b, Duration::from_secs(240));
     let f = found.unwrap();
     held_open(&f);
 }
 
 /// Case B: the boss's seam along `+x`, the pin 5e-5 mm into the flap, its seam 1e-4 rad past
-/// the top ruling. It finishes, but in 6 minutes: its branch's pieces are set aside only
-/// once cut fine enough to lie within `claim - allowed` of both faces' boundaries, and each
-/// long piece's edge distance reads every span of a 27 953-knot edge.
+/// the top ruling. It took 6 minutes on the base the row was built on; on a later main it
+/// finishes in 12-15 s, with or without review gh-review-1's change to the search.
 #[test]
-#[ignore = "6 minutes: the edge distances of a 27 953-knot branch's long pieces (PF2747)"]
 fn a_pin_tangent_to_a_boss_past_its_seam_finishes_open_at_the_allowance() {
     let b = read(include_bytes!("data/pf2747_b.scxr"));
-    let found = bounded(&b, Duration::from_secs(900));
+    // 12-15 s on the build machine.
+    let found = bounded(&b, Duration::from_secs(240));
     let f = found.unwrap();
     held_open(&f);
 }
