@@ -1030,7 +1030,10 @@ pub(crate) fn march(
     m.clear = m
         .corners
         .iter()
-        .map(|k| k.as_ref().map_or_else(Vec::new, |(k, cap)| k.clear(*cap, m.res)))
+        .map(|k| {
+            k.as_ref()
+                .map_or_else(Vec::new, |(k, cap)| k.clear(*cap, m.res))
+        })
         .collect();
     for s in seeds {
         // A seed within a touch end's reach is the end itself: the curve has no tangent
@@ -2249,9 +2252,7 @@ impl March<'_, '_> {
             .and_then(|i| self.clear.get(i))
             .and_then(|w| {
                 w.iter()
-                    .find(|c| {
-                        c.hairpin != Hairpin::Open && dist > c.within && c.holds(p - t.point)
-                    })
+                    .find(|c| c.hairpin != Hairpin::Open && dist > c.within && c.holds(p - t.point))
                     .map(|c| c.hairpin)
             });
         // Owed::KnotRayStrand (ruled 12-10, fallback (c)): the walk goes on as the pin's

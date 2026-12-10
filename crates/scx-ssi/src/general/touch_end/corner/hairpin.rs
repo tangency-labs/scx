@@ -11,11 +11,16 @@
 //!   nets. On a knot ray the one-sided jets differ, so a zero there cannot be shown to
 //!   belong to one strand.
 //!
-//! Where a place a zero may lie comes within the resolution of a knot ray but the strands
-//! are still proved apart on an arc beyond it, the hairpin is taken as the pin's march takes
-//! it, sampled ([`Hairpin::Sampled`], ruled 12-10 fallback (c)): the pin walks on along the
-//! strand without telling which strand a zero by the ray belongs to, and the answer owes
-//! [`scx_num::cert::Owed::KnotRayStrand`].
+//! Where a run of pieces whose sign is not proved comes within the resolution of a knot ray,
+//! the hairpin is read by the run's sides (ruled 12-10, fallback (c)), sampled
+//! ([`Hairpin::Sampled`]), and the answer owes [`scx_num::cert::Owed::KnotRayStrand`]:
+//! - opposite proved signs on its two sides (at a lobe's end, the arm beyond, across which
+//!   `f` changes sign): an odd number of crossings, taken as one strand, as the pin's march
+//!   takes it; the test goes on;
+//! - the same sign on both sides: a tip by the ray, [`Hairpin::Open`].
+//!
+//! A lobe whose proved signs stay one sign out to the reach, apart from runs that each hold
+//! a strand by that test, forces no hairpin there, and is walked across sampled too.
 //!
 //! Where no arc shows the strands apart, the walls stay within the resolution of each other
 //! past the corner, and the branch ends at the corner (a touch at resolution). This is
@@ -128,7 +133,13 @@ impl Corner<'_> {
     /// The hairpin the clear wedge of the lobe from angle `from` through `span` forces
     /// past radius `far`, read within `reach` at the resolution `res` (module docs).
     pub(super) fn hairpin(&self, from: f64, span: f64, far: f64, reach: f64, res: f64) -> Hairpin {
-        let cuts = self.pieces(from, span);
+        // A piece of no width (two rays at one angle) holds one direction its neighbours'
+        // boxes already hold, and its sign would split a run that lies across it.
+        let cuts: Vec<(f64, f64)> = self
+            .pieces(from, span)
+            .into_iter()
+            .filter(|&(t0, t1)| t1 > t0)
+            .collect();
         let rays: Vec<f64> = self
             .nets
             .iter()
@@ -143,23 +154,50 @@ impl Corner<'_> {
         // enclosure per held quadrant per piece), until the arc is found.
         let mut inner = far;
         let mut near_ray = false;
+        // No proved sign change inside the lobe so far: no hairpin within the reach yet. A run
+        // off every ray may hold zeros as (a) allows; one by a ray is read by its sides.
+        let mut one_signed = true;
         loop {
             let r = inner * ARC_STEP;
             if !(r < reach) {
-                return Hairpin::Open;
+                // Owed::KnotRayStrand: a lobe of one sign out to the reach, but for runs that
+                // each hold a strand by the lobe's own sign test, forces no hairpin there; the
+                // pin's march walks on across it (ruled 12-10).
+                return if one_signed {
+                    Hairpin::Sampled
+                } else {
+                    Hairpin::Open
+                };
             }
             let Some(pieces): Option<Vec<Piece>> =
                 cuts.iter().map(|&(t0, t1)| self.forms(t0, t1, r)).collect()
             else {
                 return Hairpin::Open;
             };
-            // Owed::KnotRayStrand (ruled 12-10, fallback (c)): a piece where a zero may lie
-            // within `res` of a knot ray is not told apart from the ray; the pin's march walks
-            // on there without asking, and the answer then owes that strand's proof.
-            near_ray = near_ray
-                || pieces.iter().filter(|p| p.sign(inner, r).is_none()).any(|p| {
-                    !self.zero_free_near_rays(p.t0, p.t1, inner, r, &rays, res, SPLITS)
+            let signs: Vec<Option<f64>> = pieces.iter().map(|p| p.sign(inner, r)).collect();
+            let shell = runs(&signs);
+            if shell.lobe_changes {
+                one_signed = false;
+            }
+            for run in &shell.unproved {
+                let near = pieces.get(run.from..run.to).is_some_and(|ps| {
+                    ps.iter().any(|p| {
+                        !self.zero_free_near_rays(p.t0, p.t1, inner, r, &rays, res, SPLITS)
+                    })
                 });
+                if near {
+                    // Owed::KnotRayStrand (ruled 12-10, fallback (c)): a run where a zero may
+                    // lie within `res` of a knot ray is not told apart from the ray. With
+                    // opposite proved signs on its two sides it holds an odd number of
+                    // crossings, taken as one strand as the pin's march takes it; the same
+                    // sign on both sides is a tip by the ray, and the branch ends at the
+                    // corner.
+                    if !run.one_strand {
+                        return Hairpin::Open;
+                    }
+                    near_ray = true;
+                }
+            }
             if apart(&pieces, r, res) {
                 return if near_ray {
                     Hairpin::Sampled
@@ -169,6 +207,63 @@ impl Corner<'_> {
             }
             inner = r;
         }
+    }
+}
+
+/// The pieces of one shell whose sign is not proved, in runs ([`runs`]).
+struct Shell {
+    unproved: Vec<Run>,
+    /// Two proved pieces of the lobe have opposite signs.
+    lobe_changes: bool,
+}
+
+/// A run of neighbouring pieces `from..to` of a shell whose sign is not proved.
+struct Run {
+    from: usize,
+    to: usize,
+    /// The proved signs on its two sides are opposite: it holds an odd number of crossings,
+    /// taken as one strand. At an end of the lobe the side beyond is the arm's, where `f`
+    /// changes sign ([`Corner::arms`]): such a run is taken as the arm's strand, and a run
+    /// over the whole lobe as its two arms' strands (an even count, as with no hairpin).
+    one_strand: bool,
+}
+
+/// The runs of `signs` (each piece's proved sign over a shell, `None` where not proved).
+fn runs(signs: &[Option<f64>]) -> Shell {
+    let proved: Vec<f64> = signs.iter().flatten().copied().collect();
+    let lobe_changes = proved.windows(2).any(|w| matches!(w, [a, b] if a != b));
+    let mut unproved = Vec::new();
+    let mut i = 0;
+    while i < signs.len() {
+        if signs.get(i).is_some_and(Option::is_some) {
+            i += 1;
+            continue;
+        }
+        let from = i;
+        while signs.get(i).is_some_and(Option::is_none) {
+            i += 1;
+        }
+        let before = from
+            .checked_sub(1)
+            .and_then(|k| signs.get(k).copied().flatten());
+        let after = signs.get(i).copied().flatten();
+        let one_strand = match (before, after) {
+            (Some(a), Some(b)) => a != b,
+            // At the lobe's end: the arm beyond.
+            (None, Some(_)) => from == 0,
+            (Some(_), None) => i == signs.len(),
+            // The whole lobe: its two arms' strands, as a lobe forcing no hairpin has them.
+            (None, None) => from == 0 && i == signs.len(),
+        };
+        unproved.push(Run {
+            from,
+            to: i,
+            one_strand,
+        });
+    }
+    Shell {
+        unproved,
+        lobe_changes,
     }
 }
 
@@ -242,5 +337,49 @@ fn apart(pieces: &[Piece], r: f64, res: f64) -> bool {
         // The chord between the run's ends: the zeros lie outside it.
         [_, (_, a, b), _] => 2.0 * r * sin(0.5 * (b - a)) * (1.0 - gamma(16)) > res,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runs;
+
+    /// The sign test on a synthetic lobe (ruled 12-10): an interior run between opposite proved
+    /// signs holds one strand; between the same sign it is a tip and is not; a run at a lobe's
+    /// end is the arm's strand; a run over the whole lobe is its two arms' strands.
+    #[test]
+    fn a_run_s_sides_tell_a_strand_from_a_tip() {
+        let (p, m) = (Some(1.0), Some(-1.0));
+        // + + ? ? - -: one strand.
+        let s = runs(&[p, p, None, None, m, m]);
+        assert_eq!(s.unproved.len(), 1);
+        assert!(
+            s.unproved
+                .iter()
+                .all(|r| r.one_strand && (r.from, r.to) == (2, 4))
+        );
+        // - - ? ? ? - -: the same sign both sides, a tip by the ray: not one strand.
+        let s = runs(&[m, m, None, None, None, m, m]);
+        assert!(!s.lobe_changes);
+        assert!(
+            s.unproved
+                .iter()
+                .all(|r| !r.one_strand && (r.from, r.to) == (2, 5))
+        );
+        // ? - - - ?: each end run is its arm's strand.
+        let s = runs(&[None, m, m, m, None]);
+        assert_eq!(s.unproved.len(), 2);
+        assert!(s.unproved.iter().all(|r| r.one_strand));
+        // ? ? ? ?: the whole lobe, its two arms' strands.
+        let s = runs(&[None; 4]);
+        assert!(!s.lobe_changes);
+        assert!(
+            s.unproved
+                .iter()
+                .all(|r| r.one_strand && (r.from, r.to) == (0, 4))
+        );
+        assert_eq!(s.unproved.len(), 1);
+        // + ? + ? -: the proved signs change inside the lobe.
+        assert!(runs(&[p, None, p, None, m]).lobe_changes);
     }
 }

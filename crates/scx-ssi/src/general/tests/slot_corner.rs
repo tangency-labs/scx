@@ -14,7 +14,7 @@ use scx_surface::Surface;
 
 use scx_num::vector3d::Point3;
 
-use super::super::touch_end::{Contact, TouchEnd, arms, clear, covered, touch_end};
+use super::super::touch_end::{Contact, Hairpin, TouchEnd, arms, clear, covered, touch_end};
 use super::super::{Traced, intersect};
 use super::node_join::wall;
 use crate::SsiError;
@@ -279,6 +279,8 @@ fn the_offset_walls_meet_through_their_touch_below_the_bottom() {
     assert_eq!(ends_at(u, point(TOP), 1e-5), 1);
     let nearest = distance(u, node);
     assert!(nearest > 0.02, "{nearest:e}");
+    // The branch ends at the top corner, not walked on past it: nothing sampled (row PF2533).
+    assert_eq!(t.owed, None);
 }
 
 /// The same slot's other corner, at `x = +20` (`pf2567_slot_mirror.txt`: the line wall and
@@ -586,7 +588,8 @@ const T2_BOTTOM: [f64; 3] = [-20.0, -8.095_768_754_985_35, -0.611_476_381_808_77
 /// Row PF2533: at `t = 2` the walk goes on past both corners across their clear wedges, and
 /// the spans beside the bottom corner (a hyperbola's tip about `8e-5` across, `2.5e-3` from
 /// the corner, where the Krawczyk test fails) are proved by their brackets. Two arcs end at
-/// each corner.
+/// each corner. The bottom corner's narrow lobe is walked across sampled (its strands lie
+/// along a knot ray of the arc wall's net), so the answer owes `KnotRayStrand`.
 #[test]
 fn the_t2_walls_meet_through_both_corners() {
     let t = pair_of(walls_of(include_str!("pf2533_slot_t2.txt")))
@@ -595,4 +598,58 @@ fn the_t2_walls_meet_through_both_corners() {
         let ends: usize = t.branches.iter().map(|b| ends_at(b, point(at), 1e-5)).sum();
         assert_eq!(ends, 2, "{at:?}: {} branches", t.branches.len());
     }
+    assert_eq!(t.owed, Some(scx_num::cert::Owed::KnotRayStrand));
+}
+
+/// The hairpins the corners' clear wedges force (row PF2533, ruled 12-10), at the reach the
+/// march reads them: at `t = 1`'s top corner the wedge nearest the corner (far about
+/// `1.1e-4`) has the hairpin's tip within the resolution of net A's crease rays, with the
+/// same proved sign on both sides of it (a tip by a ray), so it is open and the branch ends
+/// there. At `t = 2`'s top corner the wedge at far `4.6e-4` is proved: the strands proved
+/// apart on the arc at `1.8e-3`, no possible zero by a ray. At `t = 2`'s bottom corner the
+/// narrow lobe between the arms at `55` and `60` degrees is one unproved run from about
+/// `1e-3` out, beside net B's ray: its two arms' strands, sampled.
+#[test]
+fn each_corner_s_wedges_read_their_hairpins() {
+    let res = Resolution::DEFAULT.zone().mm();
+    let verdicts = |[(a, ae), (b, be)]: [(Surface, Extent2d); 2], at: [f64; 3]| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (end, _) = touch_end(
+            [&a, &b],
+            [&ae, &be],
+            point(at),
+            1e-5,
+            res,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|| panic!("no touch at {at:?}"));
+        let cap = super::super::march::node_reach(res, end.point.max_dimension()).1;
+        clear([&a, &b], &end, cap, res)
+            .iter()
+            .map(|w| (w.far, w.hairpin))
+            .collect::<Vec<_>>()
+    };
+    let t1 = verdicts(walls(), TOP);
+    assert!(t1.iter().any(|&(far, _)| far < 2e-4), "{t1:?}");
+    for &(far, h) in &t1 {
+        if far < 2e-4 {
+            assert_eq!(h, Hairpin::Open, "{t1:?}");
+        }
+    }
+    let t2 = || walls_of(include_str!("pf2533_slot_t2.txt"));
+    let top = verdicts(t2(), T2);
+    assert!(
+        top.iter()
+            .any(|&(far, h)| h == Hairpin::Proved && (far - 4.6e-4).abs() < 2e-5),
+        "{top:?}"
+    );
+    let bottom = verdicts(t2(), T2_BOTTOM);
+    assert!(
+        bottom
+            .iter()
+            .any(|&(far, h)| h == Hairpin::Sampled && (far - 6.1e-5).abs() < 2e-6),
+        "{bottom:?}"
+    );
 }
