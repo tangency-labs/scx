@@ -2798,3 +2798,13 @@ Evidence: scx-step tests/analytic.rs `a_shell_in_pieces_not_touching_along_a_lin
 - scx: `Region::drawn` takes the disc as a lobe joined at its seam, and `scx_make::extrude_drawn` builds the square prism and the cylinder as one solid sharing the upright at the corner (9 faces: four caps), full check one solid, volume 1095.8406743523 within 1e-9.
 
 Evidence: scx-make tests/drawn_profiles.rs `an_outward_lobe_extrudes_to_a_cylinder_touching_the_prism_along_one_line`; research 88, "region-loops slice 2 as built". Current pin.
+
+### `seam-placed-run-out-refused`
+
+**The pin refuses a round that runs out past both ends of an arc most of the way round its circle when the arc is one edge, and builds it when a seam splits the arc.**
+- Input: SolidCraft's oracle 63 hinge, a leaf 40 x 30 x 3 joined with a knuckle (cylinder r 4 along x about (y, z) = (33, 4), x 0 to 40), drilled through r 2 and cut away for x 12 to 28. A round (or chamfer) of 0.728 is put on the knuckle's cap circle at x = 40, which is open 26.9° where the leaf joins it.
+- Truth: the round's geometry does not depend on where the knuckle's seam lies. The pin itself takes 2.5641312239 (round) and 5.8836770624 (chamfer) where the seam splits the circle at its top or its bottom, measured at 1e-10. The runs past the two ends (17.9° and 3.3°) fit inside the open turn together.
+- solidcore (ba1011fe0d, probe): with the seam inside the leaf, so that the circle is one edge and the cylinder one face, it refuses "SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face". That fits its closing extension (`trace_reach.rs`), which ends the one cylinder face's continuation where its tangent lines meet, 13.4° past each end. This is read from the code, not traced.
+- scx: builds both on the one-edge body (scx's own), with the pin's split-seam volumes to 1e-12. The two ends share the open turn (`runout::share_turn`).
+
+Evidence: scx-blend tests/knuckle_cap.rs `a_round_or_chamfer_on_a_knuckle_cap_circle_runs_out_on_the_leaf`; research 88, "PF2593 as built". Current pin.
