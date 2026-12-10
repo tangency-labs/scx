@@ -191,11 +191,14 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
     Some(r.ok()?.upper()).filter(|b| b.is_finite())
 }
 
-/// Every gap of `body`, the edges sharing what is left of `budget`.
+/// Every gap of `body`, the edges sharing what is left of `budget`: of every edge, or under
+/// [`Scope::Feature`] with `only` of the edges `only` names alone (an edit's, `check_since`),
+/// with the ratio limit of every edge and vertex either way.
 pub(crate) fn run(
     body: &Brep,
     scope: Scope,
     proved: &[UseProof],
+    only: Option<&[EdgeId]>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -210,16 +213,11 @@ pub(crate) fn run(
             by_edge.entry(p.edge()).or_default().push(p);
         }
     }
-    let n = body.edges().len();
-    for (i, edge) in body.edges().enumerate() {
-        stop.check().map_err(|_| CheckError::Cancelled)?;
-        let share = budget.remaining() / (n - i) as u64;
-        let mut sub = Budget::new(share);
-        let proofs = by_edge.get(&edge.id()).map_or(&[][..], Vec::as_slice);
-        edge_gaps(edge, res, scope, proofs, &mut sub, stop, &mut out)?;
-        // A share is at most what is left, so this charge fits.
-        let _ = budget.charge(sub.used().min(share));
-    }
+    let edges: Vec<Edge<'_>> = match only {
+        Some(ids) => ids.iter().filter_map(|&e| body.edge(e)).collect(),
+        None => body.edges().collect(),
+    };
+    each_edge(edges, res, scope, &by_edge, budget, stop, &mut out)?;
     Ok(out)
 }
 
@@ -231,18 +229,42 @@ pub(crate) fn run_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    let res = body.resolution();
     let mut out = Found::default();
     let edges: Vec<Edge<'_>> = only.iter().filter_map(|&e| body.edge(e)).collect();
+    let none = BTreeMap::new();
+    each_edge(
+        edges,
+        body.resolution(),
+        Scope::Full,
+        &none,
+        budget,
+        stop,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+/// `edges`' questions in order, each getting an equal share of what is left of `budget`.
+fn each_edge(
+    edges: Vec<Edge<'_>>,
+    res: Resolution,
+    scope: Scope,
+    by_edge: &BTreeMap<EdgeId, Vec<&UseProof>>,
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<(), CheckError> {
     let n = edges.len();
     for (i, edge) in edges.into_iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        edge_gaps(edge, res, Scope::Full, &[], &mut sub, stop, &mut out)?;
+        let proofs = by_edge.get(&edge.id()).map_or(&[][..], Vec::as_slice);
+        edge_gaps(edge, res, scope, proofs, &mut sub, stop, out)?;
+        // A share is at most what is left, so this charge fits.
         let _ = budget.charge(sub.used().min(share));
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The ratio limit (09 §6), free: an edge's recorded accuracy at or past 1000 zones, a
@@ -1162,6 +1184,7 @@ mod trim_tests {
             body,
             Scope::Full,
             &[],
+            None,
             &mut Budget::unlimited(),
             &Stop::new(),
         )

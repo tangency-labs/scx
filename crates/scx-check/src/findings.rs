@@ -1083,7 +1083,7 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
 pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     let mut budget = cx.budget();
-    let found = gaps::run(body, scope, &[], &mut budget, cx.stop)?;
+    let found = gaps::run(body, scope, &[], None, &mut budget, cx.stop)?;
     let (mut list, mut undecided) = (found.list, found.undecided);
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
@@ -1277,6 +1277,14 @@ pub fn check_proved(
 /// surfaces, are taken as decided without being asked ([`pairs_taken`], research 101). Under
 /// every other scope it is [`check`]. Reads only.
 ///
+/// The gaps (an edge against its ends, its uses and its faces) are scoped the same way under
+/// [`Scope::Feature`] (row `PF2822`): asked of the edges [`Brep::edges_since`] lists, those
+/// whose curve, accuracy, ends, fins, end points or accuracies, or faces' surfaces or own
+/// uses differ from `base`'s. Those are everything an edge's gaps read, so every other edge
+/// would get `base`'s answer, and is taken as `base` passed it. The ratio limit
+/// ([`Finding::WideEdge`], [`Finding::WideVertex`]) is still read of every edge and vertex.
+/// A `base` of another resolution scopes nothing.
+///
 /// For a caller that holds the body each feature started from: the operation does not check
 /// its own result, the caller asks, with the proofs the operation returned.
 ///
@@ -1377,7 +1385,15 @@ fn checked(
         face: s.face,
         counts: [s.vertices, s.edges, s.faces, s.loops],
     }));
-    let found = gaps::run(body, scope, proved, &mut budget, cx.stop)?;
+    // Under `Scope::Feature` with a base, the gaps of the edges whose own records read
+    // otherwise than in `base` (`Brep::edges_since`); every other edge's are `base`'s.
+    let since = base
+        .filter(|_| scope == Scope::Feature)
+        .and_then(|(base, _)| Some((base, body.changed_since(base)?)));
+    let only = since
+        .as_ref()
+        .map(|(base, since)| body.edges_since(base, since));
+    let found = gaps::run(body, scope, proved, only.as_deref(), &mut budget, cx.stop)?;
     let clear = clearance::run(body, &mut budget, cx.stop)?;
     let twins = clearance::edges(body, &mut budget, cx.stop)?;
     let tubes = tube::run(body, scope, &mut budget, cx.stop)?;
