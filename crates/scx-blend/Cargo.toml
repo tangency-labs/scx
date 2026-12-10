@@ -19,6 +19,8 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-curve = { path = "../scx-curve" }
 # The Setback's fill: the n-sided patch made tangent to its neighbours (BL14b).
 scx-make = { path = "../scx-make" }
+# The threaded rim's chamfer: the material within its cone, measured (row PF2588).
+scx-mass = { path = "../scx-mass" }
 scx-num = { path = "../scx-num" }
 # The one-sided evaluation approach the support jets take.
 scx-nurbs = { path = "../scx-nurbs" }
@@ -39,8 +41,6 @@ scx-planar = { path = "../scx-planar" }
 
 # The bodies the truth tests trace (layers.txt [testkit]).
 [dev-dependencies]
-# The blended bodies' volume (BL8c's truth).
-scx-mass = { path = "../scx-mass" }
 # Determinism: a repeat run gives the same record bytes (BL10's truth).
 scx-record = { path = "../scx-record" }
 # Open sheets for the lamina tests: walls with their caps taken off, gathered (#24959).
