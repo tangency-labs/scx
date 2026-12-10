@@ -187,7 +187,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{
     Blend, ExactRound, Law, LawRound, Measure, NetError, Section, Support, linear,
 };
-use scx_surface::{ProceduralError, Surface, pcurve_of};
+use scx_surface::{Definition, ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::EndWall;
@@ -1227,17 +1227,28 @@ fn prepare(
     })
 }
 
-/// The Booleans of [`crease`]: each region of `ready` taken away from `body`, and the checks
-/// of what they changed.
 /// The tangent contacts of region `w` (its round face `round`, a blend net) with `at`, the
 /// body the region is taken from: each edge of the round that lies on one of `r`'s planar
 /// supports, on each face of `at` on that plane. The supports are planes the round was
 /// built tangent to, its rails on them (`crease_net::law_rail`); the Boolean proves each.
+///
+/// Only a circle section is stated: the ball's arc is tangent to its supports to the first
+/// order, the contact the Boolean proves (the net's rows past the rim's two off the plane).
+/// A Gⁿ section meets them to a higher order (row PF1753), which that proof does not take
+/// (its third row lies on the plane too, read as no tangent contact), and a chord crosses
+/// them; a conic's net is not known to keep its third row off. None of those is stated, and
+/// their pairs are traced as before.
 fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> Incidences {
     let Some(face) = w.face(round) else {
         return Incidences::NONE;
     };
-    if !matches!(face.surface(), Surface::Procedural(_)) {
+    let Surface::Procedural(p) = face.surface() else {
+        return Incidences::NONE;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return Incidences::NONE;
+    };
+    if b.base().blend().section() != Section::Circle {
         return Incidences::NONE;
     }
     let zone = at.resolution().zone().mm();
@@ -1282,6 +1293,8 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
     facts.into_iter().collect()
 }
 
+/// The Booleans of [`crease`]: each region of `ready` taken away from `body`, and the checks
+/// of what they changed.
 fn take(
     body: &Brep,
     plan: &Plan,

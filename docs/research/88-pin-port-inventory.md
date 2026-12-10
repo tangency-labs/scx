@@ -74630,3 +74630,18 @@ along its rim by construction.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (one pass over
   a net's control points per stated pair, in place of its trace). solidcore bugs: none.
   pin-shape: none.
+
+### cliff-law-cost-1 slice 2 fix (12-06, area-cliff-law-cost-1-2): the fact only for a circle section
+
+CI on slice 2 failed `end_section::a_law_or_curvature_round_under_the_lip`: its "curvature r4"
+round (a G2 section, row PF1753) was refused `FalseFact` for the `TangentAlong` stated on its
+rail. A Gⁿ section meets its supports to a higher order, so the net's third row across lies on
+the plane too, and `tangent_along` (rows past the rim's two strictly off the plane) reads that
+as no tangent contact. `crease::tangent_facts` now states the fact only for a `Section::Circle`
+round, the first-order contact the check proves; a smooth, chord or conic section states none
+and its pairs are traced as on main. A stated fact no longer turns a built case into a refusal
+on any section scx's crease builds today. Cost unchanged on the cliff law cases (circle
+sections). The curvature case's check still reads a higher-order contact as `Not`, not
+`NoProof`; unreachable now that no such fact is stated. Tests: the failing test passes; none
+added or removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
+pin-shape: none.
