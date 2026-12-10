@@ -885,6 +885,21 @@ fn pair(
     if side::meets_near_sides_only(a.surface(), b.surface(), allowed, fits) {
         return Ok(());
     }
+    // A plane and a NURBS face meeting along shared edges, decided whole from the net's
+    // height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
+    // strips and bands where a shared edge's pcurve runs across the net's box (no side band
+    // is proved there), else at the first ask they leave. Where a cell is left undecided the
+    // pair is asked as before, with its whole share.
+    // perf: SD250 (PF2576): the cells' proof once on each plane x NURBS pair sharing an edge
+    // that runs across the box or reaches an ask, in place of the crease's trace where it
+    // decides.
+    let mut creased = false;
+    if band::crease::across_the_box([a, b], &shared, allowed) {
+        creased = true;
+        if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, budget) {
+            return Ok(());
+        }
+    }
     // The closed-form intersection: one unit (already charged and asked for a tied fold).
     if proved_one.is_none() && budget.charge(1).is_err() {
         out.undecided.push(open(Why::Exhausted));
@@ -1293,6 +1308,13 @@ fn pair(
                 });
             if !refused_at_once && spent {
                 continue;
+            }
+            // The crease proof where it was not tried before the strips (above).
+            if !creased {
+                creased = true;
+                if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, budget) {
+                    return Ok(());
+                }
             }
             let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
             match t {

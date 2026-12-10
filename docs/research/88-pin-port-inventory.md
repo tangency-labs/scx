@@ -79863,6 +79863,98 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
   be left out). sampled: none. solidcore bugs: none. pin-shape: none (the pin drops the films
   silently; scx-only record).
 
+## PF2576 as built (12-06, area-offset-gate-crease-1-1): creases on a plane are decided from heights (SD250)
+
+scx-check's own proof (no pin route: the pin's offset checks have no certified face-pair test
+of this shape). `scx-check/src/cross/band/crease.rs`, called from `cross::pair` (so both
+`faces_cross_except` and the offset gates read it) once a pair: before the closed forms, rim
+strips and bands where a shared edge's pcurve on the net lies too far off its box's sides for a
+side band (`crease::across_the_box`, `band`'s `slanted` read at the pcurve's middle: sizing
+only), else at the first ask the strips, bands and balls leave. Tried first everywhere, it cost
+r3669 +19% on pairs the bands decide in a millisecond; tried only at the first ask, it came after
+the tube work it was meant to replace (notch unchanged).
+
+**The proof.** A plane face and a NURBS face share edges; `n` is the plane frame's normal,
+`h(x) = n . S(x)` the NURBS face's height, `R` an enclosure of the plane's heights over its box
+and its shared pcurves. Every common point has `h(x)` in `R`. On the shared edge `h(p(t))` lies
+within `|n| (acc + acc')` of `R` (`acc` the NURBS side's accuracy on the use, `acc'` the plane
+side's, both as the bands read them). The NURBS face's uv box is cut into cells; a cell is decided
+when (1) *Apart*: `h`'s enclosure over it misses `R`; (2) *Outside*: `Face::side_of_cell` proves
+it holds no point of the face; (3) *At an end*: its image's box lies within the allowance of an
+end of a shared edge (a boundary point of both faces); (4) *Beside the edge*: for a uv direction
+`d`, a parameter range `[ta, tb]` brackets the cell along `l(x) = x × d` (`l(p(ta))` and
+`l(p(tb))` strictly either side of `l` over the cell, outward enclosures), so every `x` of the cell
+is `p(t) + s d` for some `t` in range (intermediate value theorem); over the hull `H` of the cell
+and the pcurve's enclosure `|n . J d| >= g > 0`, so for a common point the mean value theorem
+gives `|s| g <= e = width(R) + |n| (acc + acc')`, and `S(x)` lies within `e |J d| / g + acc` of
+`C(t)`, a boundary point of both faces. Where that is within the allowance, no common point of
+the cell scores past it (`sd <= distance to any boundary point`). All cells decided: the pair holds
+no crossing. A cell nothing decides is halved across its longer side in space (the other side
+where that cannot be halved); past 4096 cells or the budget the pair is not decided here.
+
+**Adversarial pass** (ways it could accept a pair that does cross, and why it cannot):
+- *A crossing away from the edge, where the wall dips through the plane.* There `h` meets `R`, so
+  Apart fails; the point is no `p(t) + s d` with `|s| <= e / g` near the edge unless it is within
+  the bound of the edge, so Beside fails; it is no end and inside the face. The cell is never
+  decided and the pair falls through to the search (test
+  `a_wall_run_on_down_through_the_sheet_is_not_decided_and_crosses`).
+- *A crossing on the plane but outside the plane face's box.* Not a common point of the faces:
+  the plane's height range `R` covers only its box, and a point outside it is no point of the
+  plane face.
+- *The plane face's pcurve wandering past its box.* `R` is taken over the box joined with the
+  shared pcurves' enclosures, so the plane side's edge heights are inside `R` either way.
+- *The edge not on the plane / pcurve off its surface.* Covered by `acc'` and `acc`: the uses'
+  recorded bounds, the edge's and its ends', or the image measured against the edge
+  (`band::image_gap`, certified) where that is smaller; `e` grows with both, and a pair whose
+  least possible bound `e / |n| + acc` reaches the allowance is not tried.
+- *The cell not wholly beside the bracketing range* (the IVT needs `l` over the cell strictly
+  between the ends' values). Checked with outward enclosures of the pcurve at `ta`, `tb` and of `l`
+  over the cell; a cell partly past the edge's end has no bracket and goes to At an end or halving.
+- *`d` badly chosen or `n . J d` changing sign over `H`.* `g` is the mignitude of the enclosure:
+  zero (not decided) wherever the climb may vanish; the steepest-climb choice of `d` is a choice
+  of method, the bound holds for any `d`.
+- *The segment from `p(t)` to `x` leaving `H`.* `H` is the box hull of the cell and the pcurve's
+  enclosure over `[ta, tb]`; both ends of the segment lie in it and a box is convex.
+- *A seam or a closed net.* An edge used twice by one face is refused (`None`); on a periodic net
+  the uv box and pcurves are in one chart, and every enclosure is over that chart's parameters.
+- *Rounding.* Heights, `e`, the bound and the end distances are interval enclosures rounded
+  outward (`add_ulp`, `div_ulp`, `.hi` for upper bounds, `.lo` only for the skip test, which can
+  only refuse).
+- *Budget leaking into the verdict.* The proof runs on a budget of its own, charged to the pair
+  only when it decides; an undecided pair is searched with the share it had before, so the only
+  verdict change possible is undecided to decided.
+
+**Measured** (instructions:u of the offset op, one pinned core, base 4bd4eb9bcd; gate wall time
+is the summed pair times of the op's gates, a loaded machine, so indicative only). Verdicts, face
+counts, volumes and sampled warnings identical on all eight (no pair moved undecided to decided:
+the cases' undecided pairs are other classes).
+
+| case | op before | op after | gates before | gates after |
+|---|---|---|---|---|
+| notch | 973.4e9 | 327.4e9 (-66%) | 39.6 s | 3.1 s |
+| rail | 381.5e9 | 283.0e9 (-26%) | 14.3 s | 3.4 s |
+| l3495 | 121.6e9 | 60.5e9 (-50%) | 7.6 s | 1.0 s |
+| star14 | 49.9e9 | 27.6e9 (-45%) | 4.0 s | 1.1 s |
+| p1212 | 31.4e9 | 22.2e9 (-29%) | 3.4 s | 0.7 s |
+| p1224 | 23.7e9 | 14.5e9 (-39%) | 1.1 s | 0.3 s |
+| r16806 | 102.5e9 | 97.0e9 (-5%) | 2.6 s | 2.3 s |
+| r3669 | 5.79e9 | 6.89e9 (+19%) | 0.19 s | 0.56 s |
+
+r3669's 32 plane x net pairs take about 195 cells each (e about 3e-11, so Beside is not what
+limits them); the likely cause is the cells at each end of the shared pcurve, which no bracket
+reaches past and which are decided only At an end, halved down to the allowance. The bands had
+decided those pairs in about 1 ms each. SD250
+carries it (`// perf:` in `cross::pair`).
+
+Tests: `cross::band::crease::tests::a_wall_leaning_off_a_sheet_along_a_slanted_pcurve_is_decided_from_its_heights`
+(a flat sheet and a NURBS wall leaning off it along a pcurve that crosses the wall's box: decided,
+and `faces_cross` clean) and `a_wall_run_on_down_through_the_sheet_is_not_decided_and_crosses`
+(the wall continued down through the sheet past the edge: the proof does not decide, the search
+finds `FacesCross`). Whole scx-check test program passes. Removed: none.
+
+sampled: none (a certified proof; undecided falls through). retries: none. slow-downs: r3669
++19% (above), SD250. solidcore bugs: none. pin-shape: none (scx's own proof; the pin has no
+certified face-pair test of this shape).
 ## PF2815 as built (lens-seam-3, 12-06): main's seam-up-the-crevice cut screws were wrong
 
 - **Row.** After LS2-1 (PF2762/2763), 21 unions that main built Full-clean are refused: the
