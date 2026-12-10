@@ -53,6 +53,7 @@ mod pf1542_lshape;
 mod pf1793;
 mod pf48_49;
 mod pf983;
+mod pin_in_hole;
 mod pm14_boolean;
 mod pocket_corner_hole;
 mod pocket_on_cutter;
