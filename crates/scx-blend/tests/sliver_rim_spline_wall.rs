@@ -5,7 +5,8 @@
 //! floor plane crossing edge 31, a cubic spline in the plane, where the extended wall meets
 //! the floor in a G1 seam: the leave's square system has a near-double root there, and the
 //! crossing is proved across the spline's swept fence (PF2631). The roll-on piece past the
-//! crossing (PF2639) is still refused.
+//! crossing is traced (PF2639, its first knot routed as `BB1b`); the insert then refuses the
+//! piece's kept rail on face 24, whose two ends land on one vertex (WIP).
 
 #![allow(
     clippy::unwrap_used,
@@ -65,10 +66,10 @@ fn the_rails_crossing_of_the_spline_seam_is_proved() {
     assert!(!undecided, "{r:?}");
 }
 
-/// PF2639: the round builds, as the pin's does (its roll-on piece past the smooth crossing
-/// is refused today, an empty rail window at the crossing).
+/// PF2639: the round builds, as the pin's does (refused today in the insert: the roll-on
+/// piece's kept rail on face 24 has both ends on one vertex, `InsertError::Loop`).
 #[test]
-#[ignore = "PF2639: the roll-on piece past the crossing is refused"]
+#[ignore = "PF2639: the insert refuses the roll-on piece's kept rail (Loop, face 24)"]
 fn the_sliver_rim_round_builds() {
     round().unwrap();
 }
