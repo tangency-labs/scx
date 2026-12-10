@@ -78820,3 +78820,44 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
   SolidCraft test. No tests removed.
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
+
+## PF2676 and PF2677 as built (12-06)
+
+Two SolidCraft weld unions that scx refused and the pin built: a fusion seam's cap
+(`weld_motion_tests::a_fusion_seam_follows_its_sheets`, turned and moved) and a stake's cap
+(`weld_stake::tests::an_arc_over_a_ring_web_is_snapped_to_the_web_s_radius`).
+
+- **PF2676, cause.** The cap's cylinder (along a line) and torus (three quarters round an arc)
+  touch along the meridian at the joint: the tube closed form's "Touching" pair
+  (`scx-ssi` `general::tube`, PF1723). That form was taken only where the equalities held exactly
+  in the frames' numbers. Turned 37 degrees and moved, the radii stand `1.4e-14` apart and the
+  axis a rounding off the torus's plane. So no closed form took the pair, and the general method
+  refused the whole region (`Unresolved`, size 8.27) after about 100 s.
+- **PF2676, rule.** `Pair::of` takes a gap. Where the sum of the departures from the exact
+  equalities (radii, the axis's height off the plane, its tilt over the reach, `R - |c|`) is
+  within the gap `closed` already takes a node within of its level (`min(tol, bar^2 / 32 r)`),
+  the pair is read as touching. Each point's error is grown by `sqrt((2 r + g) g)`, the reach a
+  touch within `g` can stand from the touching curve: the same bound `closed` adds to a node
+  near a touch (`touch_reach`, shared now). `touching_loop` (scx-check's fan) keeps the exact
+  form alone (gap 0). There is no new constant.
+- **PF2677, cause.** On the coplanar bases, the first dome's base circle meets the torus base's
+  end at a merged point an ulp past `pi` on the circle. Stage 2 read the circle's span on the
+  base a period on, `[2 pi, 3 pi]`, and the point's copy, `3 pi + ulp`, fell outside the range
+  `lying` shifted cuts into. The half circle was then kept with one open end, never imprinted on
+  the torus's base, and the draft did not close (`BooleanDefect::Build`).
+- **PF2677, rule.** `lying` (`scx-boolean` `faceface`) shifts each cut one more period either
+  side. The existing `at_end` test, which proves the curve stays within reach of the span's
+  end, decides whether a copy past an end is that end, as it already did for unshifted cuts.
+- **Truth.** The seam cap's volume is `15.89382179282`, from an independent height-field
+  quadrature (adaptive Simpson; refinements agree to `3e-12`). scx gives this both here and
+  turned, and the pin gives `15.893821792820` / `...817`. The stake's is `10.13820616766035` by
+  Pappus (the section's area swept half round at radius 10, plus one whole dome). scx gives this
+  for SolidCraft's operands and for a rebuilt cap, here and turned; the pin gives
+  `10.138206167660`.
+- Tests (scx-weld `fusion_cap`): `a_fusion_cap_along_a_line_and_three_quarters_round_unites`,
+  `a_stake_cap_over_a_half_circle_unites` and `a_stake_cap_as_solidcraft_made_it_unites` (the
+  captured operands as records). Each is Full-clean at the volume to `1e-12`. No tests removed.
+- sampled: none. retries: none. slow-downs: one departure sum in `Pair::of`, and up to two more
+  shifted candidates per cut on a closed edge's span (figures in the slice report). The turned
+  seam union goes from a refusal after about 100 s to about 90 ms. solidcore bugs: none.
+  pin-shape: none.

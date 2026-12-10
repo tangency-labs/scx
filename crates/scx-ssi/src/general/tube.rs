@@ -35,11 +35,17 @@
 //! `|p''| dphi^2 / 8`, `|p''| <= 2 sqrt(R r) + 6 r` (`Pair::touching_curvature`); the
 //! circle's is `r dt^2 / 8`. The circle is a contact (`CurveBound::ToSurfaces`), the loop
 //! a crossing, and the nodes `Crossing` nodes (two circle arcs and two loop arcs leave
-//! each). The form is taken only where the equalities hold exactly in the frames' numbers
-//! (the sweeps that make this pair build it so): a gap would part the circle, which the
-//! general method answers. `analytic::bend` answers the pair first where the extents keep
-//! the loop out exactly; a face's uv box that reaches past the meridian (a pcurve's hull)
-//! lets short stretches of the loop in beside the nodes, and this form answers that.
+//! each). The form is taken where the equalities hold exactly in the frames' numbers (the
+//! sweeps that make this pair build it so), or where the numbers stand within the gap
+//! `closed` takes a node within of its level (`min(tol, bar^2 / 32 r)`): the radii's
+//! difference, the axis's height off the torus's plane and its tilt over the reach, and
+//! `| R - |c| |` together (PF2676: a weld's cap turned and moved, each a rounding off). A gap
+//! `g` parts the circle into curves within `sqrt((2 r + g) g)` of it, under a quarter of the
+//! bar, which each point's error then carries, as a node within the gap of its level does. A
+//! wider gap is the general method's (or "Secant" below). `analytic::bend` answers the pair
+//! first where the extents keep the loop out exactly; a face's uv box that reaches past the
+//! meridian (a pcurve's hull) lets short stretches of the loop in beside the nodes, and this
+//! form answers that.
 //!
 //! # Secant
 //!
@@ -219,13 +225,16 @@ enum Form {
     /// (`R - 2 r < |c| < R`, `delta = (R - |c|) / 2 r` above zero: "Secant"): the meridian
     /// circle where the tubes touch, or the two near loops it parts into, and the crossing
     /// loop through the nodes. `u`, `cu`, `g0`, `ku` as in [`Form::Square`]; `cu_err` bounds
-    /// `cu`'s rounding (zero where `delta` is).
+    /// `cu`'s rounding (zero where `delta` is). `ideal` is how far the pair's numbers stand
+    /// from the exact equalities of a touching pair (module docs, "Touching"): zero where they
+    /// hold exactly, else within the gap [`closed`] takes as a touch.
     Touching {
         cu: f64,
         g0: f64,
         ku: [f64; 2],
         delta: f64,
         cu_err: f64,
+        ideal: f64,
     },
 }
 
@@ -239,7 +248,10 @@ struct Beside {
 }
 
 impl<'s> Pair<'s> {
-    fn of(a: &'s Surface, b: &'s Surface) -> Option<Self> {
+    /// The pair as one of this module's forms; `gap` is how far from the exact equalities of
+    /// a touching pair its numbers may stand and still be read as one (module docs,
+    /// "Touching"): zero for the exact form alone.
+    fn of(a: &'s Surface, b: &'s Surface, gap: f64) -> Option<Self> {
         let (torus, cyl, ti) = match (a, b) {
             (Surface::Torus(t), Surface::Cylinder(k)) => (t, k, 0),
             (Surface::Cylinder(k), Surface::Torus(t)) => (t, k, 1),
@@ -286,6 +298,10 @@ impl<'s> Pair<'s> {
             let dd = big - cu.abs();
             let secant =
                 dd > cu_err && dd < 2.0 * rk - cu_err && big + cu.abs() > 2.0 * rk + cu_err;
+            // How far the numbers stand from those equalities: the radii's difference, the
+            // axis's height off the torus's plane, its tilt out of it over the reach, and
+            // `R - |c|` (PF2676: a pair made turned, each a rounding off).
+            let ideal = up((small - rk).abs() + h.abs() + zt.dot(zk).abs() * reach + dd.abs());
             if exact && cu.abs() == big {
                 Form::Touching {
                     cu,
@@ -293,6 +309,7 @@ impl<'s> Pair<'s> {
                     ku: [xk.dot(u), yk.dot(u)],
                     delta: 0.0,
                     cu_err: 0.0,
+                    ideal: 0.0,
                 }
             } else if exact && secant {
                 Form::Touching {
@@ -301,6 +318,19 @@ impl<'s> Pair<'s> {
                     ku: [xk.dot(u), yk.dot(u)],
                     delta: dd / (2.0 * rk),
                     cu_err,
+                    ideal: 0.0,
+                }
+            } else if ideal <= gap {
+                // Within the gap of a touch: the touching pair's curves, each point's error
+                // grown by how far the true curves may stand from them (module docs,
+                // "Touching"), as a node within the gap of its level is taken (`closed`).
+                Form::Touching {
+                    cu,
+                    g0: -o.dot(zk),
+                    ku: [xk.dot(u), yk.dot(u)],
+                    delta: 0.0,
+                    cu_err: 0.0,
+                    ideal,
                 }
             } else if cu.is_nan() || big - cu.abs() <= 2.0 * rk.max(small) + cu_err {
                 // `X` keeps its sign along each piece, and the nodes are real (module docs).
@@ -408,6 +438,15 @@ impl<'s> Pair<'s> {
         })
     }
 
+    /// [`Pair::of`] with the gap `gap` gives for the torus's tube radius.
+    fn of_within(a: &'s Surface, b: &'s Surface, gap: impl Fn(f64) -> f64) -> Option<Self> {
+        let small = match (a, b) {
+            (Surface::Torus(t), _) | (_, Surface::Torus(t)) => t.minor().mm(),
+            _ => return None,
+        };
+        Self::of(a, b, gap(small))
+    }
+
     fn d(&self) -> f64 {
         fmath::hypot(self.c[0], self.c[1])
     }
@@ -425,10 +464,15 @@ impl<'s> Pair<'s> {
             g0,
             delta,
             cu_err,
+            ideal,
             ..
         } = self.form
         {
-            return self.at_touching(t, way, cu, g0, [delta, cu_err]);
+            let mut q = self.at_touching(t, way, cu, g0, [delta, cu_err]);
+            if ideal > 0.0 {
+                q.fe = up(q.fe + touch_reach(self.small, ideal));
+            }
+            return q;
         }
         let sigma = way.sigma;
         let (st, ct) = fmath::sin_cos(t);
@@ -1177,16 +1221,17 @@ pub(super) fn closed(
     tol: f64,
     bar: f64,
 ) -> Result<Option<Traced>, SsiError> {
-    let Some(mut p) = Pair::of(a, b) else {
+    // A touch within this gap of its level puts the curve within a quarter of the bar of the
+    // node (`sqrt((2 r + gap) gap)`); a wider one is two curves the steps resolve.
+    let gap = |small: f64| tol.min(bar * bar / (32.0 * small));
+    let Some(mut p) = Pair::of_within(a, b, gap) else {
         return Ok(None);
     };
     if p.form == Form::Parallel && p.d() <= tol {
         return Ok(None);
     }
     let ext = if p.ti == 0 { [ae, be] } else { [be, ae] };
-    // A touch within this gap of its level puts the curve within a quarter of the bar of the
-    // node (`sqrt((2 r + gap) gap)`); a wider one is two curves the steps resolve.
-    let gap = tol.min(bar * bar / (32.0 * p.small));
+    let gap = gap(p.small);
     let (cuts, node_specs, touch_gaps) = match p.form {
         Form::Parallel => {
             let Ok((loops, node_gaps, touch_gaps)) = walks(&p, gap) else {
@@ -1221,7 +1266,7 @@ pub(super) fn closed(
         .iter()
         .map(|&(t, way, g)| {
             let mut q = p.at(t, way);
-            q.fe = up(q.fe + ((2.0 * p.small + g) * g).sqrt() * (1.0 + 4.0 * f64::EPSILON));
+            q.fe = up(q.fe + touch_reach(p.small, g));
             q
         })
         .collect();
@@ -1251,6 +1296,13 @@ pub(super) fn closed(
         .map(|&(dl, _)| p.at(p.beta + dl, Way::side(0.0)))
         .collect();
     traced(&cx, cuts, &node_pts, &touches, ext, [a, b])
+}
+
+/// How far a curve within `g` of a touch of tubes of radius `r` stands from the node or the
+/// touching curve (`sqrt((2 r + g) g)`, rounded up): the reach [`closed`] grows a node's error
+/// by, and a touching pair read within its gap each point's.
+fn touch_reach(r: f64, g: f64) -> f64 {
+    ((2.0 * r + g) * g).sqrt() * (1.0 + 4.0 * f64::EPSILON)
 }
 
 /// A bound on `|p''(t)|` along every curve of a square pair with equal radii `r_k` (module
@@ -1383,7 +1435,7 @@ pub struct TouchingLoop {
 /// "Touching": the equalities exact); `None` for any other pair.
 #[must_use]
 pub fn touching_loop(a: &Surface, b: &Surface) -> Option<TouchingLoop> {
-    let p = Pair::of(a, b)?;
+    let p = Pair::of(a, b, 0.0)?;
     let Form::Touching { cu, delta, .. } = p.form else {
         return None;
     };
@@ -1405,7 +1457,7 @@ pub fn touching_loop(a: &Surface, b: &Surface) -> Option<TouchingLoop> {
 /// transversal everywhere, which the general method traces with far fewer vertices, so it
 /// answers first there and the closed form only where it refuses (80 BL15s-perf as built).
 pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bool> {
-    let p = Pair::of(a, b)?;
+    let p = Pair::of_within(a, b, |small| tol.min(bar * bar / (32.0 * small)))?;
     let gap = tol.min(bar * bar / (32.0 * p.small));
     match p.form {
         // square axes: the closed form only where the radii meet in nodes
