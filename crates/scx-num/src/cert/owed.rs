@@ -111,4 +111,5 @@ owed_kinds! {
     SampledDisplayMesh = 183, "sampled_display_mesh", "solidcore_tess::mesher::sag::refine";
     FoldUnproved = 185, "fold_unproved", "none";
     KnotRayStrand = 184, "knot_ray_strand", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve";
+    NetGap = 186, "net_gap", "none";
 }

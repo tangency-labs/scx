@@ -855,6 +855,65 @@ fn a_box_by_a_procedural_wall() {
     close(side_volume(&s.done.body, &s.back), 600.0);
 }
 
+/// The edges of `b` whose record owes `owed`.
+fn owing(b: &Brep, owed: scx_num::cert::Owed) -> usize {
+    b.edges()
+        .filter(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(owed))
+        .count()
+}
+
+/// The one-face sheet of `on` over its domain's box, written on `net` (its exact NURBS image
+/// in the same uv), in `doc`.
+fn wall_sheet(
+    on: &Surface,
+    net: &scx_nurbs_surface::NurbsSurface<3>,
+    doc: Document,
+) -> (Brep, FaceId) {
+    let loops = scx_brep::iso_face::box_loops(&net.domain()).unwrap();
+    scx_brep::iso_face::iso_sheet(on, net, loops, true, &mut Budget::unlimited(), doc).unwrap()
+}
+
+#[test]
+fn a_procedural_walls_sections_owe_the_net_gap_and_a_planes_do_not() {
+    // PF2656: a sheet on the procedural wall y = 4 is traced through its net, and the sections'
+    // records state their bounds against the net only, so each of the four (on the bottom, the
+    // top and the ends x = 0 and x = 10) owes NetGap, its accuracy kept. The same wall as a
+    // NURBS sheet, and the plane y = 4 in closed form, cut the box along the same four lines,
+    // and nothing owes it.
+    use scx_num::cert::Owed;
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let wall = extruded_wall();
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 20.0, 40.0).unwrap();
+    let net = wall.to_nurbs(&over).unwrap();
+    let mut cuts = Vec::new();
+    for on in [wall, Surface::Nurbs(std::sync::Arc::new(net.clone()))] {
+        let (sheet, facing) = wall_sheet(&on, &net, doc);
+        let s = cut(
+            &body,
+            &Tool::Sheet {
+                sheet: &sheet,
+                facing,
+            },
+        )
+        .unwrap();
+        sound(&body, &s);
+        cuts.push((
+            owing(&s.done.body, Owed::NetGap),
+            side_volume(&s.done.body, &s.front),
+        ));
+    }
+    let p = by_plane(&body, [0.0, 4.0, 0.0], [0.0, -1.0, 0.0]);
+    cuts.push((
+        owing(&p.done.body, Owed::NetGap),
+        side_volume(&p.done.body, &p.front),
+    ));
+    assert_eq!(cuts.iter().map(|c| c.0).collect::<Vec<_>>(), [4, 0, 0]);
+    for (_, front) in cuts {
+        close(front, 400.0);
+    }
+}
+
 #[test]
 fn a_box_by_half_a_nurbs_cylinder_is_split_as_by_the_cylinder() {
     // The cylinder of radius 8 about the vertical through (5, -5): its NURBS image over half a

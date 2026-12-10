@@ -76897,6 +76897,24 @@ and three were Off, and the corner was refused.
   generator's NURBS, its reach, the plane test); `meridian_apart` entered 54, past the pole
   test 10; `AcrossAxis::of` past the definition and pole tests 28. Each past-the-gate call
   is a pass over a few control points. solidcore bugs: none. pin-shape: none.
+## netgap-tag-1 slice 1 as built (12-06, area-netgap-tag-1): sections traced on a procedural net owe NetGap (PF2656, tag only)
+No pin function ported: the pin's SMLib Boolean intersects procedural walls as their nets and states no bound
+against a definition (Brett, 12-10: tag sampled now, the fix stays in P).
+- Stage 4 (`faceface::pairs`, general intersector branch) keeps `FaceFace::nets`: the face pairs traced with a
+  side `read_as` read through its net (an owned read). Stage 5 (`imprint`'s section record) joins
+  `Basis::Sampled { owed: Owed::NetGap }` (new kind, code 186, pin method none) into each such section's edge
+  record by `owing`: the stated accuracy is kept, and the pcurve bounds (`Given`) are unchanged, so no geometry
+  moves. A section already sampled (the span test's `TracedSpan`/`TangentContact`) keeps its lower code.
+  Analytic pairs (closed forms), readings, and NURBS-only pairs are not tagged.
+- Owed: the procedural side's certified net bound (`NetProof`) in the edge record and that side's pcurve gap, and
+  a certified lower bound of sin theta over the section at its ends (a net gap eps moves a crossing by up to
+  eps / sin theta), per `cert/owed/NetGap.md`.
+- Tests: `split::a_procedural_walls_sections_owe_the_net_gap_and_a_planes_do_not` (a box split by a sheet on the
+  procedural wall y = 4: its four sections owe NetGap; the same wall as a NURBS sheet and the plane y = 4: none;
+  all three fronts 400). None removed.
+- sampled: `imprint.rs` section record, Owed::NetGap (186); proof not tried (P row PF2656).
+- retries: none. slow-downs: one set insert per net-traced pair and one lookup per section, not measured (no
+  march or pass added). solidcore bugs: none. pin-shape: none.
 
 ## rail-crossing-4 slice 1 as built (12-06, area-rail-crossing-4-1): PF2639, the roll-on piece's first knot and a rail end's own vertex reach
 

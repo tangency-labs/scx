@@ -753,6 +753,14 @@ impl Build<'_> {
                     .map(stated_record)
                     .transpose()?,
             };
+            // A section traced on a procedural face's net states its bounds against the net,
+            // not the face's definition, and an end at a small angle is not held by them
+            // either: its record owes both proofs (PF2656), its accuracy kept. An edge keeps
+            // one owed proof, so one the sampled span test took keeps the lower code's.
+            if ff.nets.contains(&s.faces) {
+                let net = Basis::Sampled { owed: Owed::NetGap };
+                geom.accuracy = Some(owing(net, geom.accuracy.as_deref()));
+            }
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
                 .derive(e, Origin::Face(fa))

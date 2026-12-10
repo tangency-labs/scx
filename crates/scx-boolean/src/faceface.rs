@@ -313,6 +313,12 @@ pub(crate) struct FaceFace {
     /// which may be that the faces do not cross, so each pair is recorded even where no section
     /// of it is left (PF693).
     pub(crate) sampled: Vec<([FaceId; 2], Owed)>,
+    /// The face pairs the general intersector traced with a procedural side read through its
+    /// net ([`read_as`](scx_surface::read_as)): their sections' records state their bounds
+    /// against the net, not the face's definition, so stage 5 records each section's edge
+    /// [`Basis::Sampled`](scx_num::cert::Basis::Sampled) owing
+    /// [`Owed::NetGap`](scx_num::cert::Owed::NetGap) (row PF2656).
+    pub(crate) nets: BTreeSet<[FaceId; 2]>,
 }
 
 impl FaceFace {
@@ -3746,6 +3752,11 @@ fn pairs(
                 // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
                 // built from the answer as a sampled answer's proof is.
                 out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
+                // A side read through its net (an owned read; PF2656): the curves stand off the
+                // net by what the tracing states, not off the face's definition.
+                if matches!(ta.0, Cow::Owned(_)) || matches!(tb.0, Cow::Owned(_)) {
+                    out.nets.insert([fa, fb]);
+                }
                 Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
             }
