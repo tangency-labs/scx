@@ -76264,6 +76264,34 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
   Full: Solid, clean, under 150 000 units). No tests removed.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
+
+## sc-regress-699-2 slice 1 as built (12-10, area-sc-regress-699-2-1): PF2665, PF2666, a spline's straight span keeps its wall
+
+Two SolidCraft regressions after PF2619 had one cause. `scx_planar::Region::new` reads a cubic
+span that lies along its chord as its line (`Segment::exact_form`, PF1126). PF2619's rule
+(`extrude::one_curve_kinds`: free-form pieces of one degree only) then cut the joint between
+that line and the spline's next cubic, so a spline with straight spans became several walls.
+SolidCraft's extruded bump spline (PF2665, `intersecting_an_edge_partly_in_the_plane`) gave its
+first straight span as the picked edge. The curling sheet (PF2666, `a_face_curling_over`) gave 7
+faces instead of 6, and its single-valued check then read `PastFaceEdge`. The pin keeps a drawn
+spline's spans as its cubics, both through SolidCraft's pin-era `extrude_curves` (one wall per
+input curve) and through `kernel-solidcore`'s `whole_side_pieces`, so the spline is one wall.
+
+- `extrude::cut_where_pin_parts` (extrude and revolve) also keeps a joint the caller asked
+  between a line and a free-form piece (`straight_span`) where `scx_planar::one_wall_across`
+  holds. Next to a line that means G2: the cubic's curvature is zero at the joint, as at a
+  straight span's end. A drawn line meeting a spline at a tangent where the spline still turns
+  keeps its own plane, as before. `one_curve_kinds` is unchanged, so sweep's joined runs
+  (`mark_joins`, `has_run`) still part a line from its cubic (`sweep_joined::a_line_keeps_its_own_wall`).
+  The line keeps its exact form; every other kind change still cuts. The coordinator approved
+  this narrowing of PF2619's rule (rulings 12-10).
+- Tests (scx-make tests/extrude_runs.rs): `a_spline_with_straight_end_spans_is_one_wall`
+  (PF2665's profile: six spans, both end spans read as lines, one wall, flat and tilted,
+  truths), `a_curling_spline_with_a_straight_span_is_one_wall` (PF2666's profile: one wall,
+  6 faces), `a_line_into_a_turning_spline_keeps_its_plane` (the arch's side line asked into its
+  first cubic stays apart). No PF2619 tests changed. No tests removed.
+- Ledger: `p3::sweeps::joined_free_form` note. sampled: none. retries: none. slow-downs: none
+  (one kind match per asked joint). solidcore bugs: none. pin-shape: none.
 ## conic-rim-cost-1 slice 1 as built (12-06, area-conic-rim-cost-1-1): SD32, the conic on a circle spine
 
 Builders conic-rim-cost-1 and conic-rim-cost-1-r. The pin builds a conic section on a circle spine
