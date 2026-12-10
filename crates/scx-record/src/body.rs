@@ -7,7 +7,10 @@
 //!   deleted slots as runs ([`Sink::slots`]). A shell is its region, wires and lone
 //!   vertices; a face its surface, its two sides and its loops of uses; an edge its shape,
 //!   ends, accuracy and fins in radial order; a vertex its point and accuracy. Each pcurve
-//!   is stored exactly as written (63 D10), so a decoded body never refits.
+//!   is stored exactly as written (63 D10), so a decoded body never refits. After the
+//!   tables, the features the body's operations left out as thinner than the resolution
+//!   ([`Brep::removed`], from version 15): each one's way out, area and volume bound, in
+//!   order.
 //! - **What is not.** Cells, which are rebuilt on demand; the face list of a shell and the
 //!   edges of a vertex, which views find; the resolution, which is the reader's
 //!   [`Document`]'s, as at every `finish`.
@@ -15,7 +18,8 @@
 //!   and then the draft is finished. A body `finish` refuses is
 //!   [`ReadCause::Invalid`] with its cause, so every decoded body is a valid one, and a
 //!   dangling id or a loop off its edges keeps its typed cause. No record can name a
-//!   pending curve, so bytes never reach the `MissingCurve` defect (63 D8).
+//!   pending curve, so bytes never reach the `MissingCurve` defect (63 D8). A removed
+//!   feature's area or bound below 0 is [`ReadCause::BadRemoved`].
 //!
 //! The fins are stored, not left to [`Draft::add_face`]: their order is the radial order, a
 //! constructor input the faces do not fix (BR10 accepts any cyclic shift, and the sides
@@ -29,6 +33,7 @@
 
 use std::sync::Arc;
 
+use scx_brep::op::{Removal, Removed};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, EntityKind, FaceId, FaceRecord,
     Fin, LoopRecord, RegionId, ShellId, ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
@@ -42,7 +47,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use crate::binary::{Reader, Writer};
-use crate::error::{ReadCause, ReadError, WriteError};
+use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::geom::{Record, put_all, put_sense, take_sense};
 use crate::tag::Tag;
 use crate::tags;
@@ -147,6 +152,15 @@ tags! {
 }
 
 tags! {
+    /// [`Removal`] on the wire.
+    enum RemovalKind: "removal" {
+        Opened = 0, "opened";
+        Closed = 1, "closed";
+        Collapsed = 2, "collapsed";
+    }
+}
+
+tags! {
     /// [`Basis`] on the wire.
     enum BasisKind: "basis" {
         Measured = 0, "measured";
@@ -243,7 +257,28 @@ fn put_body<S: Sink>(b: &Brep, w: &mut S) -> Result<(), WriteError> {
     w.slots(vertices, |w, v| {
         put_point3(w, v.point)?;
         put_recorded(w, v.accuracy.as_deref())
+    })?;
+    w.line();
+    w.list(b.removed(), |w, r| {
+        w.line();
+        put_removed(w, r)
     })
+}
+
+fn put_removed<S: Sink>(w: &mut S, r: &Removed) -> Result<(), WriteError> {
+    w.tag(match r.how {
+        Removal::Opened => RemovalKind::Opened,
+        Removal::Closed => RemovalKind::Closed,
+        Removal::Collapsed => RemovalKind::Collapsed,
+        // A way out added to `scx-brep` after this format.
+        _ => {
+            return Err(WriteError::new(
+                w.at(),
+                WriteCause::NoRecord { record: "removal" },
+            ));
+        }
+    });
+    put_all(w, &[r.area, r.bound])
 }
 
 fn put_ids<S: Sink>(w: &mut S, ids: impl ExactSizeIterator<Item = u32>) -> Result<(), WriteError> {
@@ -384,10 +419,12 @@ fn take_body<R: Source>(
     doc: Document,
     limits: Limits,
 ) -> Result<Brep, ReadError> {
-    // Every version `header` accepts (1 to FORMAT_VERSION = 6) is this layout: versions 2,
-    // 3, 5 and 6 each only add a surface kind's tag, version 4 a tag inside a net. A version whose
-    // layout differs gets its own arm here, at the record boundary (63 §7.2).
-    let _version = r.header(BODY)?;
+    // Versions 1 to 14 are this layout without the removed list: versions 2 to 14 each only
+    // add a kind's tag (version 4 a tag inside a net). Version 15 adds the list after the
+    // vertices; a body of an earlier version left nothing out that it knew of, so it reads
+    // with none. A version whose layout differs gets its own arm here, at the record
+    // boundary (63 §7.2).
+    let version = r.header(BODY)?;
     let regions = r.slots(limits.slots.saturating_sub(1), |r, _| r.bool())?;
     let shells = r.slots(limits.slots, |r, _| take_shell(r))?;
     let faces = r.slots(limits.slots, |r, id| {
@@ -395,6 +432,15 @@ fn take_body<R: Source>(
     })?;
     let edges = r.slots(limits.slots, |r, _| take_edge(r))?;
     let vertices = r.slots(limits.slots, |r, _| take_vertex(r))?;
+    let removed = if version >= REMOVED_SINCE {
+        r.line();
+        r.list(|r| {
+            r.line();
+            take_removed(r)
+        })?
+    } else {
+        Vec::new()
+    };
     r.finish()?;
 
     let full = |_: TableFull| {
@@ -432,6 +478,9 @@ fn take_body<R: Source>(
         d.add_vertex(v).map(drop)
     })
     .map_err(full)?;
+    for x in removed {
+        d.note_removed(x);
+    }
     match d.finish(&doc) {
         Ok((body, _)) => Ok(body),
         Err(unfinished) => Err(ReadError::new(
@@ -530,6 +579,24 @@ fn take_vertex<R: Source>(r: &mut R) -> Result<VertexRecord, ReadError> {
     let mut v = VertexRecord::new(Point3::new(r.f64()?, r.f64()?, r.f64()?));
     v.accuracy = take_recorded(r)?;
     Ok(v)
+}
+
+/// The first format version that stores [`Brep::removed`].
+const REMOVED_SINCE: u16 = 15;
+
+fn take_removed<R: Source>(r: &mut R) -> Result<Removed, ReadError> {
+    let how = match r.tag()? {
+        RemovalKind::Opened => Removal::Opened,
+        RemovalKind::Closed => Removal::Closed,
+        RemovalKind::Collapsed => Removal::Collapsed,
+    };
+    let at = r.at();
+    let (area, bound) = (r.f64()?, r.f64()?);
+    // `f64` reads refuse a NaN or an infinity; a negative area or bound bounds nothing.
+    if area < 0.0 || bound < 0.0 {
+        return Err(ReadError::new(at, ReadCause::BadRemoved));
+    }
+    Ok(Removed { how, area, bound })
 }
 
 fn take_interval<R: Source>(r: &mut R) -> Result<Extent1d, ReadError> {

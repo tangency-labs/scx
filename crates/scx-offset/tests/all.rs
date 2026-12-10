@@ -74,6 +74,7 @@ mod pin_move_pm1_8c;
 mod pin_move_pm1_8c_d;
 mod reblend_beside_boss;
 mod relations;
+mod removed_carried;
 mod repin_shells;
 mod shell_corner_lobes;
 mod shell_cut_ball;

@@ -79946,6 +79946,66 @@ PF2694's fold strips).
   pair of each overlapping pair of cuts, as the old join did, without skipping dropped ones.
   solidcore bugs: none. pin-shape: none.
 
+## PF2820, PF2821 as built (12-06, area-subres-store-1): removal records saved and carried
+
+- **What.** The removal records PF2783 added (`Brep::removed`, Brett's sub-resolution
+  ruling, clause (d)) now survive a save and reload, and every operation's result answers
+  for the records of the bodies it is built from. scx-only; the pin records nothing.
+- **PF2820, the record.** `scx-record` format 15: after the vertex table, the body record
+  holds a list of `Removed`, each its way out (`removal`: `opened`, `closed`, `collapsed`),
+  area and volume bound, in order. Read back through `Draft::note_removed` before the
+  finish. The first version whose body layout differs: a record of version 14 or older has
+  no list and reads with none (each such body was saved before any record existed). A
+  negative area or bound is `ReadCause::BadRemoved` (Refused); a `Removal` added after the
+  format is `WriteCause::NoRecord { record: "removal" }`. The history record (`scx-fates`)
+  is unchanged. docs/01 C8 notes the field.
+- **PF2821, the carry.** `Draft::carry_removed(&Brep)` (one implementation) appends a body's
+  list. The rule (`Brep::removed`'s doc): a result carries the list of each body it is built
+  from, in operand order; a body read only as a reference is not carried (its features are
+  not in the result). Audit of every `Draft::new()` in the kernel crates and every public op
+  taking two or more bodies:
+  - fixed: the intersection's wire (`intersect::wire`, a fresh draft; also the sheet
+    section's wire), the planar Boolean's sheet (`planar::sheet`), the section of nothing
+    (`section::nothing`), the stitch's and gather's copied sheets (`Build::copy`: sheet 0
+    comes with its draft), the sew's pieces (`single::piece`, the first piece carries the
+    body's list once), the offset's copied sheets (`sheets::sheet_of`, the first sheet).
+  - already carried (draft of an operand, the other appended): the Boolean and its folds
+    (`boolean_all`, `merge`), the solid's section, and in the target's draft split,
+    split_faces, trim, split_sheet, imprint; offset_faces, shell, thicken (through `offset_sheets`/the Boolean); the blend
+    (`body.edit()`, or the Boolean with the body as `a`); the local ops (`body.edit()`);
+    deform and morph (`body.edit()`); repair `sew` (through the stitch's sew);
+    `boundary_join` and `stitch_blend` (through the stitch).
+  - not carried, on purpose (reference only): the tool of split, split_faces, trim,
+    split_sheet and imprint (it only cuts; none of its faces is in the result),
+    `squeezed_into`'s and `narrowed`'s other
+    operand (the caller's Boolean appends it later), `law_up_to_body`'s target.
+  - no input body (nothing to carry): the makers (`scx-make` assembly, `scx-taper` writer,
+    `iso_face`), the blend's, quadric split's and `sweep_selected`'s own tool bodies (each
+    reaches the result through a Boolean with the body), the stitch's nesting trials
+    (`unit_alone`), `faceted` (a mesh), the empty operands of
+    `imprint_curves`, `split_faces` and `merge`. `separate`'s `filled`/`stood` are Booleans
+    of base and body, so they carry both lists; its empty ones carry none.
+- **Tests.** `scx-record` body: `removed_features_round_trip_in_order` (every way out,
+  `-0`, binary and text to the bit, the text spelling), `a_record_before_the_removed_list_reads_with_none`
+  (versions 1 and 14 read with none and write back with the empty list; v15 without the
+  list Truncated, v14 with it Trailing), `a_removed_feature_that_bounds_nothing_is_refused`
+  (negative area and bound `bad_removed`, an unknown word, an unknown tag byte, a NaN, every
+  truncation of the list); the common `slots` now compares the list, so every round trip
+  checks it. `scx-boolean` `removed_features::the_records_survive_a_save_and_reload` (a real
+  `Closed` gap, binary and text); `removed_carried` (Boolean x3 ops, `boolean_all`, `merge`,
+  intersect, section through/missing/of a sheet, planar x3 ops, split, split_faces,
+  split_sheet, trim, imprint). `scx-stitch` `removed_carried` (stitch solid and sheets,
+  gather, sew). `scx-offset` `removed_carried` (offset_faces, shell, offset_sheets,
+  thicken). `scx-blend` `removed_carried` (round all edges, chamfer one). `scx-local`
+  `removed_carried` (move_faces). Changed: `a_version_1_record_still_loads` (the old record
+  now drops the list), `deleted_slots_and_recorded_accuracy_round_trip` (the text ends with
+  the empty list), `a_body_finish_refuses_keeps_its_cause` (the last vertex is the line before
+  the list), `records_deleted_and_doubled` (the doubled vertex goes after the last vertex, not
+  at the end). No tests removed.
+- retries: none. slow-downs: none measured above noise (see the costs in the hand-back): a
+  body record grows by one count (4 bytes, or the word `0`), and each fresh-draft op
+  extends a list that is empty in every existing case. sampled: none. solidcore bugs: none.
+  pin-shape: none.
 ## seam-contact-1 slice 1 as built (12-10): PF2688 / PF2644, the knife-tip loop with the sphere's seam at -X
 
 **Case.** SolidCraft's `a_round_whose_contact_line_misses_the_seam_it_joins_across_names_the_radius_that_fits`: the #17224 body (a sphere of radius 25 less a cylinder of radius 15 along y, its axis 10.1 above the centre), built by a revolve, which puts the sphere's seam at -X. The loop's three edges then are the two long sides (edges 9 and 10, from the cylinder's seam vertices at (15, +-17.26, 10.1) round the bottom to the -X knife tip, where the sphere's seam ends) and the top edge 11 across the +X knife tip. scx's `knife_tip_loop.rs` already rounded the loop with the seam at +X at r 1 to 6 (blend-pf slice 1, PF1138), and with the seam at -X at r 2 and 3.7; at -X r 6 it refused. On SolidCraft's triage scx it was `RailError::Order` after 43 s; on main (after trace-refusals-3) it was `Stalled` on edge 9 at t 53.06 after 291G instructions (10.8 s).

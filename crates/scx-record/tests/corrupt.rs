@@ -992,7 +992,7 @@ fn records_deleted_and_doubled() {
     ));
     // A vertex doubled: a 9th vertex nothing meets.
     let mut more = d.clone();
-    more.0.push(d.0[vtx].clone());
+    more.0.insert(vtx + 1, d.0[vtx].clone());
     more.0[edge_line][last] = "9".into();
     match dec_text(&more.text()) {
         Ok(b) => assert_eq!(write_text(&b).unwrap(), more.text()),
