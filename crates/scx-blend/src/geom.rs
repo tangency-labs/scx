@@ -3549,6 +3549,114 @@ impl Ctx<'_> {
         }
     }
 
+    /// `ends` with each [`EndAt::Cut`] whose cut crosses a seam of its end face made the
+    /// cuts either side of that seam ([`EndAt::Cuts`] of the face twice, the seam between;
+    /// row `PF2610`, the pin's `on_across_closed_seam`): the end face's seam ends at a seam's
+    /// vertex on a side edge's walk ([`crate::chain::side_chain`]) from the vertex, and that
+    /// side edge's rail ends past the seam's vertex, on a piece of the walk beyond it, not on
+    /// the side edge (a torus groove whose seam is a parallel ending on the wall beside a rim's
+    /// end). The round's cut then runs from that rail's end across the seam to the other's;
+    /// the side edge goes, as an end faces' shared edge's piece inside the round does (row
+    /// `PF1003`), and the seam re-ends where the cut crosses it. Decided before any cut is
+    /// traced: a seam's vertex the rail end does not lie past leaves the end a plain cut.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::Exhausted`] and [`GeomError::Stopped`] from the feet.
+    fn across_end_seams(
+        &self,
+        ends: [EndAt; 2],
+        rails: &[FaceRail; 2],
+        budget: &mut Budget,
+    ) -> Result<[EndAt; 2], GeomError> {
+        let [a, b] = ends;
+        Ok([
+            self.across_end_seam(a, rails, 0, budget)?,
+            self.across_end_seam(b, rails, 1, budget)?,
+        ])
+    }
+
+    /// [`Ctx::across_end_seams`] of one end.
+    fn across_end_seam(
+        &self,
+        at: EndAt,
+        rails: &[FaceRail; 2],
+        end: usize,
+        budget: &mut Budget,
+    ) -> Result<EndAt, GeomError> {
+        let EndAt::Cut(v, f) = at else {
+            return Ok(at);
+        };
+        let Some(vx) = self.body.vertex(v) else {
+            return Ok(at);
+        };
+        let reach = 4.0 * self.tol + self.run.bound();
+        let seam_of_f = |x: EdgeId| {
+            self.body
+                .edge(x)
+                .is_some_and(|e| e.fins().len() == 2 && e.fins().all(|fin| fin.face == f))
+        };
+        for x in vx.edges() {
+            if x.id() == self.edge() || !x.fins().any(|fin| fin.face == f) {
+                continue;
+            }
+            // the rail on the side edge's other face
+            let Some(rail) = rails
+                .iter()
+                .find(|r| r.face() != f && x.fins().any(|fin| fin.face == r.face()))
+            else {
+                continue;
+            };
+            let steps = match crate::chain::side_chain(self.body, x.id(), v) {
+                Ok(steps) => steps,
+                Err(crate::TraceError::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
+                Err(crate::TraceError::Stopped) => return Err(GeomError::Stopped),
+                // a walk that does not read: the end stays a plain cut, as before the walk
+                Err(_) => continue,
+            };
+            let Some(k) = steps.iter().position(|s| s.seam.is_some_and(seam_of_f)) else {
+                continue;
+            };
+            let q = rail.end_point(end);
+            if self.foot_within(x.id(), q, reach, budget)? {
+                continue;
+            }
+            let mut past = false;
+            for s in steps.iter().skip(k) {
+                if self.foot_within(s.next, q, reach, budget)? {
+                    past = true;
+                    break;
+                }
+            }
+            if let (true, Some(seam)) = (past, steps.get(k).and_then(|s| s.seam)) {
+                return Ok(EndAt::Cuts(v, Chain::two([f, f], seam)));
+            }
+        }
+        Ok(at)
+    }
+
+    /// Whether `q`'s foot on edge `x` lies on it within `reach`.
+    fn foot_within(
+        &self,
+        x: EdgeId,
+        q: Point3,
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+            self.body.edge(x).map(scx_brep::Edge::shape)
+        else {
+            return Ok(false);
+        };
+        match curve.invert_within(q, Some(interval), budget, self.stop) {
+            Ok(scx_curve::Inversion::Inside(i)) => Ok(i.distance <= reach),
+            Err(CurveError::Exhausted(e)) => Err(GeomError::Exhausted(e)),
+            Err(CurveError::Stopped) => Err(GeomError::Stopped),
+            // a foot outside the edge, or none read: not on it
+            Ok(_) | Err(_) => Ok(false),
+        }
+    }
+
     fn on_round(
         &self,
         round: ExactRound,
@@ -3560,6 +3668,7 @@ impl Ctx<'_> {
     ) -> Result<BlendFace, GeomError> {
         let surface = round.surface();
         let mut rails = self.round_rails(&surface, curves, overs, budget)?;
+        let ends = self.across_end_seams(ends, &rails, budget)?;
         // an end whose one face's surface cuts a rail before the other face is reached (row
         // PF820): the rail ends there
         let mut shorts = [None, None];
