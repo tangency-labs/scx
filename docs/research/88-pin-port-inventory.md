@@ -75030,6 +75030,39 @@ a_growing_family_touches_behind_the_centre}`. Removed: none.
 
 sampled: none. retries: none. slow-downs: none (test only). solidcore bugs:
 law-corner-at-seam-zone-lost. pin-shape: none.
+
+### wrong-answers-1 slice 3 as built (12-06): a thread's crest edges over a hole wall (PF2614 case 3)
+
+SolidCraft's thread in a hole that runs into a bore subtracted the thread and gave a body with
+`VertexNotManifold`. Past the bore, the hole's wall is coincident with the thread's crest
+cylinder. The Boolean cuts the wall into pieces along the crest's edges and merges them back
+as one face. Each piece's helix is charted in its own period, so two pieces meet along a crest
+edge a period apart in uv. The merge's walk with the seams kept (`spliced`, `Seams::Kept`) kept
+every such edge as a seam, although the crest edges are not on the wall's seam. An edge kept
+that way was used twice by the one face. Now the edge is kept only where it lies on the
+surface's periodic seam (`at_period_seam`), and is otherwise an edge inside like any other.
+
+No pin function maps here; scx's own merge walk changed, and no ledger rows moved.
+
+Truth: `scx-make` `thread_in_bore::a_thread_touching_a_bore_only_at_its_crest_leaves_the_bore_whole`.
+A tube (bore r 4, outside r 6, cross-bored r 5) less PF970's M8 thread, whose crest sits on the
+bore, is the tube itself: check Full finds nothing, and the volume equals the tube's to 1e-9.
+On main it had `VertexNotManifold` at two vertices. On the capture, the `VertexNotManifold` is
+gone. What remains are scx_check's undecided findings, filed as PF2651 (3x `SsiRefused`
+`Procedural`, the thread's faces against the bore) and PF2652 (a size-0 `Unresolved` between
+the bore and the wall near the seam vertex).
+
+Cost: SD306. Such a group's walk now winds and goes on to the existing slit search
+(Owed::ScxRetry, PF1251), about 117 single-slit walks on the capture. The op on the capture went
+from 59,575M to 61,454M instructions:u (+3.2%). Test-profile build, one pinned core, best of 3,
+op minus load-only. Pin not measured.
+
+Tests added: `thread_in_bore::a_thread_touching_a_bore_only_at_its_crest_leaves_the_bore_whole`.
+Removed: none.
+
+sampled: none. retries: no new retry; the case now reaches the existing Owed::ScxRetry
+(PF1251) slit search, recorded on the result as before. slow-downs: SD306 (+3.2%). solidcore
+bugs: none. pin-shape: none.
 ## node-group-2 slice 1 as built (12-06, area-node-group-2-1): PF2621, a node group reads its ring only around a proved node
 
 **Gap.** PF2516 reads a node group's ring only when no group edge reads a crossing. A node within rounding of one group edge reads no crossing there but two on the other edge, so the ring is skipped and two of its four branches are joined. Splitting the squares differently (the PF2608 anisotropic harness) exposes this on `march::the_field_path_reads_a_gap_as_the_exact_hyperbola`. Ruled 12-10 (coordinator): such a group takes its ring, neighbour splits included, only where Krawczyk on `grad g = 0` proves one critical point and the Hessian determinant is proved negative (a non-degenerate saddle). Otherwise main's read stands.
