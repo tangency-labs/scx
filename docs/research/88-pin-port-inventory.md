@@ -74874,3 +74874,56 @@ Research 100, slice 11. No pin function maps; no ledger row moves.
 - **Cost.** One extra branch per entity in the single read pass (`PLACED_DATUM_TARGET_FEATURE` /
   `DATUM_TARGET` name tests); the writer adds nothing for a part without targets.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## draft-g1-hermite-1 slice 1 as built (12-06, area-draft-g1-hermite-1-1): PF2635, a drafted wall's rows across a jump in curvature
+
+Built on PR #4 by @jyviko (PF866, a drafted wall closing across a smooth seam).
+
+**Cause.** #22809's outline with its first leg 0.98 or 1.02 times the last refused at
+`draft_faces`' aim (1e-6) in the ruled route's Hermite offset (`offset_hermite::fit_dense`,
+`NotProved`), base included. It is not the seam: every Hermite span was proved within the aim,
+but the joined B-spline was 7.6e-4 off. The changed leg leaves the outline C1 at its first knot
+but breaks C2 there, so the curvature jumps; the offset's speed `|O'| = |B'| (1 + d kappa)` jumps
+with it, and the offset is only tangent-continuous at that knot. `hermite_offset` joins every two
+pieces with one derivative (the knot four times, the joint point dropped), which assumes `O'` is
+the same on both sides. The exactly C1 (uniform, so C2) outline never meets it.
+
+**What the pin does.** Its `nurbs::planar_offset::hermite_offset` has the same join, so it has no
+fit of such a profile (`None`); its blend (`wall_plane`) then takes the traced build, and its taper
+offsets the profile by its general curve offset, not this fit. So this is a fit the pin lacks, not
+a pin answer that differs; `docs/12` gets nothing.
+
+**Fix** (`scx_curve::offset::hermite`). A joint is dropped only where the move it makes and the
+two pieces' proved bounds stay within the tolerance: dropping the joint `P` puts the B-spline's
+point there at `J = (h_r L4 + h_l R1) / (h_l + h_r)`, and the curve becomes the one with `P` kept
+(the knot five times) plus `(J - P) N(t)` for a basis function `0 <= N <= 1`, so it moves by at
+most `|J - P|` (`joint_move`). Elsewhere `P` is kept and the knot is `FIT_DEGREE` times. Where
+`O` is C1, `J - P` is rounding and the joint drops as before, so walls that built before keep
+their nets to the bit (22809's C1 wall: the same bound, 8.632874429622422e-7). The refit
+(`coarsened`) holds a profile knot as often as the dense fit has it. Decided up front from
+quantities the fit already has; no constant, no retry; `proved` still proves the stored curve.
+
+**Mapping.** `nurbs::planar_offset::hermite_offset -> scx_curve::offset::hermite::hermite_offset`
+(whole; differs on purpose at a joint where `O'` jumps, as above);
+`nurbs::planar_offset::coarsened_at -> scx_curve::offset::hermite::coarsened` (whole; held
+multiplicity from the dense fit). Ledger notes updated; states stay `ported`.
+
+**Tests.** `scx-curve` `a_profile_whose_curvature_jumps_at_a_knot_is_fitted_tangent_there`
+(two cubic pieces, C1 at the knot, flat on one side: `fit_dense` and `fit_offset` within their
+bound of the exact offset sampled on each side, knot five times; the profile made C2 keeps
+four). `scx-offset` `a_spline_side_tangent_but_not_of_one_speed_at_its_seam_drafts` (22809's
+outline at k 0.98 and 1.02, one side face, `draft_faces` at its own aim: Full clean, 3 faces and
+3 edges, closed form `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3`, measured 1.0e-9 rel; refused
+`DraftRow` on base). Removed: none. The pin's planar_offset tests have no such profile (gap noted
+in coord/test-gaps.md).
+
+**Cost** (instructions:u, one core, test profile, the whole test each, best of 3): 22809's C1
+draft (`a_closed_spline_sides_one_face_drafts_across_its_seam`) 7.904245e9 -> 7.904550e9
+(+0.004%, the joint checks; same net to the bit). The k 0.98/1.02 test: base refused the first
+outline at 2.198e9; it now builds both, Full checks included, at 21.741e9. The pin's op on this
+outline is not measured (no pin case holds it; the pin's taper takes its general offset there).
+On base the refusal surfaced from `draft_faces` as `Local(Defect(Surface(Procedural(DraftRow(..)))))`,
+a Defect wrapping a typed refusal; reported to the coordinator, not changed here.
+
+sampled: none. retries: none. slow-downs: +0.004% on the C1 draft (above). solidcore bugs: none.
+pin-shape: none.
