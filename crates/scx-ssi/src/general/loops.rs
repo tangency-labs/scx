@@ -133,8 +133,8 @@
 //! first, while on a pair of faces either side of a crease (row SD288) the descent below stops
 //! at a real minimum of the gap, which halving cannot prove apart in its tries, and the solve
 //! answers it in a few boxes. So the two are raced ([`Survey::race`]): rounds of halving and
-//! of the solve, each on a budget that doubles from 1, until one answers; once halving has
-//! failed, the solve has its whole trial. A pair the solve answers first gets the solve's plan
+//! of the solve, each on a budget that doubles from 1 and going on from where it stopped,
+//! until one answers; once halving has failed, the solve has the rest of its trial. A pair the solve answers first gets the solve's plan
 //! (no critical point, or the critical points found) where halving might later have proved
 //! it apart; both are true of it. A pair where a descent finds a point of each piece within
 //! the coincidence of the other's ([`Survey::meet`], row SD288) is not halved: no part holding
@@ -242,7 +242,7 @@ use scx_surface::Surface;
 
 use super::patch::{Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, OFF_MIDDLE, PiecePair};
-use super::solve::{self, Enclosed, System, meets};
+use super::solve::{self, Enclosed, Solving, System, meets};
 use crate::error::{SingularKind, SsiError};
 
 /// The pairs of two surfaces' pieces with what is needed to prove them loop-free and seed
@@ -1185,14 +1185,14 @@ impl<'s> Survey<'s> {
 
     /// Halving and the trial solve of `pair` raced (module docs, "Apart before the solve", row
     /// SD288): in rounds `k = 1, 2, 4, ...`, [`Survey::apart_by_halving`] up to `k` tries in
-    /// all, going on from the last round's parts, then the critical solve on
-    /// a budget of `k` boxes, run afresh; once halving has failed at its [`APART_NODES`] tries,
-    /// the solve runs on its whole [`TRIAL`]. [`Raced::Apart`] when a halving proves the pair
-    /// apart; else the solve's outcome, as the trial's, once it has one:
-    /// its roots, which answer the pair, or a refusal or [`TRIAL`] boxes spent, after which
-    /// halving is tried to its last try before the outcome is kept. Both methods search in a
-    /// fixed order the budget only cuts short, so a run that answers answers as it would on the
-    /// whole budget: what the race keeps is what either method alone gives.
+    /// all, then the critical solve up to `k` boxes in all ([`solve::roots_going_on`]), each
+    /// going on from where its last round stopped; once halving has failed at its
+    /// [`APART_NODES`] tries, the solve has the rest of its whole [`TRIAL`]. [`Raced::Apart`]
+    /// when halving proves the pair apart; else the solve's outcome, as the trial's, once it
+    /// has one: its roots, which answer the pair, or a refusal or [`TRIAL`] boxes spent, after
+    /// which halving is tried to its last try before the outcome is kept. Both methods search
+    /// in a fixed order the budget only cuts short, so a run that answers answers as one run
+    /// on the whole budget would: what the race keeps is what either method alone gives.
     ///
     /// # Errors
     ///
@@ -1208,10 +1208,13 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Raced, SsiError> {
-        // perf: the solve's rounds that do not answer are spent again in the next; halving
-        // goes on from its last round's parts. The race costs at most about twice the
-        // cheaper method's own cost, against the sum of both when one runs first (row SD288).
+        // perf: each method goes on from where its last round stopped, so the race costs at
+        // most about twice the cheaper method's own cost (plus the part a halving round puts
+        // back), against the sum of both when one runs first (row SD288).
         let mut halving = Some(Halving::new(pair, bisector));
+        let mut solving = Solving::new(start);
+        // The boxes the solve has taken in earlier rounds.
+        let mut spent = 0;
         let mut k: u64 = 1;
         loop {
             if let Some(h) = &mut halving {
@@ -1230,15 +1233,16 @@ impl<'s> Survey<'s> {
             };
             // A caller's budget below the round's is the round's limit, so running out there
             // is the caller's.
-            let mut trial = Budget::new(n.min(budget.remaining()));
-            let tried = self.critical_roots(sys, start, stalled, &mut trial, stop);
-            let out = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == n;
+            let mut trial = Budget::new((n - spent).min(budget.remaining()));
+            let tried = self.critical_roots_going_on(&mut solving, sys, stalled, &mut trial, stop);
+            let out = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == n - spent;
             if out && n < TRIAL {
-                budget.charge(n)?;
+                budget.charge(n - spent)?;
+                spent = n;
                 k *= 2;
                 continue;
             }
-            budget.charge(if out { TRIAL } else { trial.used() })?;
+            budget.charge(if out { TRIAL - spent } else { trial.used() })?;
             if let Some(h) = &mut halving
                 && tried.is_err()
                 && self.apart_by_halving(h, APART_NODES, budget, stop)? == Some(true)
@@ -1262,9 +1266,22 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<ProvedRoot<4>>, SsiError> {
+        self.critical_roots_going_on(&mut Solving::new(start), sys, stalled, budget, stop)
+    }
+
+    /// [`Survey::critical_roots`] carried on from where `solving` stopped
+    /// ([`solve::roots_going_on`]).
+    fn critical_roots_going_on(
+        &self,
+        solving: &mut Solving<4>,
+        sys: &Crit<'_>,
+        stalled: &mut Option<f64>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<ProvedRoot<4>>, SsiError> {
         let tol = self.found.tolerance();
         *stalled = None;
-        solve::roots_deciding(sys, start, self.found.floor(), budget, stop, |x, _| {
+        solve::roots_going_on(solving, sys, self.found.floor(), budget, stop, |x, _| {
             *stalled = sys.jets(x).and_then(|(a, b)| {
                 let gap = (a.p - b.p).norm().lo;
                 (gap.is_finite() && gap > tol).then_some(gap)
@@ -3127,8 +3144,12 @@ mod tests {
             match raced {
                 Raced::Apart => assert!(halved, "{p:?}"),
                 Raced::Trial(r, past) => {
-                    assert_eq!(format!("{r:?}"), format!("{tried:?}"), "{p:?}");
+                    // Past the trial, the error's limit is the last round's; the outcome is
+                    // the same.
                     assert_eq!(past, matches!(tried, Err(SsiError::Budget(_))));
+                    if !past {
+                        assert_eq!(format!("{r:?}"), format!("{tried:?}"), "{p:?}");
+                    }
                     if r.is_err() {
                         assert!(!halved, "{p:?}");
                     }
