@@ -77715,3 +77715,39 @@ FZ1-1 (`PF2716`) made `classify::strips` read SolidCraft's fuzz-seed-185 flap (t
 - Tests: the three `pf2716` tests pass (two were failing on main); the three `tilted_film` tests (PFN1-1's) pass unchanged; scx-boolean's whole test program passes. No tests added or removed (the failing pair is the regression test).
 - Cost: one set insert per strip found and one set lookup per lying piece, on a path that already ran; not measured (no added geometry). The two fuzz-seed-185 cuts now build instead of refusing.
 - retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2718 as built (12-06, area-stitch-loft-1): a seam on a closed net with no period is placed as a period's
+No pin function ported. It fixes how scx writes the pcurves of a seam on a NURBS net that closes across its ends
+but records no period. SolidCraft stitched a surface loft (circle r 10 at z 10, square end, to circle r 5 at z 30,
+one face around) to the extrusion of its first section. The stitch refused with `Defect(Pcurve { face 1, LoopOpen
+{ lp 0, at 1, gap 1.0 } })`.
+- Cause: the loft's net closes in `u` (`with_period` proves it), but `with_smooth_periods` gives it no period
+  because the rows beside the cut are not shown smooth. Its seam edge has two uses, at `u = 1` and at `u = 0`.
+  When the stitch rerouted the circle onto the kept edge, it wrote the whole face again. `nurbs_iso` gave no closed
+  form for a row on both sides of a net with no period (ST1: "left to the fit"). The fitter then put one fitted
+  pcurve, on one copy, under both uses, so the loop opened by the whole domain.
+- The pin treats a closed surface as periodic (PR #19561 `is_closed`), so its seam uses move by whole periods.
+- Fix:
+  - `NurbsSurface::closes(axis)`: the closure `with_period` proves, whatever period is recorded.
+  - `nurbs_iso`: on a net that `closes` across the row with no period, it gives the row's line at the start,
+    as it already did for a periodic net. Rows within the tolerance but not proved one curve are still left to the
+    fit.
+  - `place_items` (scx-brep): it places a loop on such a seam as on a periodic surface, using the domain's
+    length across the seam as the period. A use moves by whole lengths to meet the use before it, a pole turns
+    by one length (`net_pole` reads a pole of a closed net too), and the loop moves back onto the domain. A
+    loop that already stands on the domain stays where it is, so a piece at the seam's far end keeps `u = 1`.
+    The
+    loop starts on a use off the seam where it has one. A loop that still stands off the domain goes to the fit,
+    as before.
+- Tests:
+  - New: scx-make `loft_sheet::a_loft_sheet_round_its_seam_stitches_to_the_extrusion_of_its_section`. It builds
+    the loft's four walls, joins them into one net, makes that net a sheet and stitches it to the circle's
+    extrusion. It fails on main with the repro's exact `LoopOpen`.
+  - Changed: scx-surface `pcurve_nurbs_iso::a_seam_row_on_both_sides_is_left_to_the_fit` is renamed
+    `..._is_the_line_at_the_start_of_a_closed_net`. Its seam row is now the exact line at `u = 0`. A row off by
+    1e-7 (not proved closed) is still `NoClosedForm`.
+  - Changed: scx-brep `pcurve::a_turned_nets_poles_are_whole_turns_on_either_axis`. The turned net with no
+    period now writes its seam exactly, its two uses a whole turn apart, where it was `NeedsFit`.
+  - None removed.
+- retries: none. slow-downs: none. The only new work is a `closes` check, run where an iso use stands on an
+  end of a direction with no period, or where a collapsed use is at a side of a net with no period.
+- sampled: none. solidcore bugs: none. pin-shape: none.

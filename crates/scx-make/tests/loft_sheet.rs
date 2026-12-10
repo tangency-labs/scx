@@ -24,7 +24,7 @@ use scx_make::loft::{
     DraftMiss, End, Loft, LoftEnd, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section,
     SectionCurve, loft, loft_open, loft_sheet, loft_sheet_with_ends,
 };
-use scx_make::{Made, MakeError, PatchSide};
+use scx_make::{Made, MakeError, PatchSide, Span};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -34,7 +34,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_planar::Segment;
+use scx_planar::{Polycurve, Segment};
 use scx_surface::Surface;
 
 type P = [f64; 3];
@@ -1308,4 +1308,73 @@ fn a_drafted_sheet_end_is_refused_where_it_is_not_exact() {
     );
     // square to its plane (draft 0) the same sheet is built
     with_ends(&[bowed(0.0), bowed(5.0)], [LoftEnd::Free, drafted(0.0, 1)]);
+}
+
+/// PF2718 (SolidCraft's surface loft meeting the extrusion of its section): a sheet from a
+/// circle of radius 10 at height 10, leaving it square, to a circle of radius 5 at 30, as one
+/// face around (the loft's four walls joined into one net, as the app's sheet came), stitches to
+/// the circle's extrusion from 0 to 10 along their common circle. The net closes across its seam
+/// but records no period (the rows beside the cut are not shown smooth there), so its seam edge
+/// has a use at either end of the domain in `u`. The stitch writes the face's pcurves again for
+/// the kept circle, and each seam use takes the copy where the loop stands, as it would by a
+/// whole period. It was refused, `Defect(Pcurve { face 1, LoopOpen { lp 0, at 1, gap 1.0 } })`:
+/// the seam was left to the fit, which put both of its uses on one copy.
+#[test]
+fn a_loft_sheet_round_its_seam_stitches_to_the_extrusion_of_its_section() {
+    let doc = Document::default();
+    let sections = [
+        vec![arc(10.0, 10.0, 0.0, TAU)],
+        vec![arc(5.0, 30.0, 0.0, TAU)],
+    ];
+    let square = LoftEnd::Square {
+        weight: 1.0,
+        order: 1,
+    };
+    let walls = with_ends(&sections, [square, LoftEnd::Free]);
+    let nets: Vec<_> = walls
+        .faces
+        .faces
+        .iter()
+        .map(|f| match walls.body.face(f.face).unwrap().surface() {
+            Surface::Nurbs(n) => (**n).clone(),
+            s => panic!("not a NURBS wall: {s:?}"),
+        })
+        .collect();
+    let u = scx_nurbs_surface::ParamAxis::U;
+    let mut net = nets[0].clone();
+    for next in &nets[1..] {
+        net = net.joined(next, u, 0.0).unwrap().surface;
+    }
+    assert!(net.closes(u), "{net:?}");
+    let loft = scx_make::nurbs_sheet(net, None, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    clean(&loft, Scope::Full);
+    let Some(Surface::Nurbs(net)) = loft.faces().next().map(|f| f.surface().clone()) else {
+        panic!("the sheet is not one NURBS face");
+    };
+    assert!(net.period(u).is_none(), "{net:?}");
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = vec![Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward)];
+    let wall = scx_make::extrude_sheet(
+        &Polycurve::new(circle, doc.resolution()).unwrap(),
+        &frame,
+        Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let out = scx_stitch::stitch(
+        &[&wall, &loft],
+        scx_stitch::Want::Closed,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    assert_eq!(out.report.joined.len(), 1, "{:?}", out.report);
+    assert!(out.report.left.is_empty(), "{:?}", out.report);
+    let body = &out.done.body;
+    clean(body, Scope::Full);
+    // two faces, each with its seam; the joined circle and the two open ends
+    assert_eq!(counts(body), ([2, 5, 3], 2));
+    near(area_of(body), area_of(&wall) + area_of(&loft), 1e-10);
 }
