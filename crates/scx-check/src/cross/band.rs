@@ -200,7 +200,12 @@
 //! the band a procedural pair is refused before anything is asked, and a pair whole along
 //! such a joint is asked across the joint up to the pole (row `PF2503`: rig 1207's F7 and
 //! F10, whose whole ask the intersector refuses at the joint's pole end; the dropped runs
-//! end at corner balls, which read the net by its factor and decide them). Not at every
+//! end at corner balls, which read the net by its factor and decide them). So too where
+//! both faces collapse to the edge's end vertex, crease or joint (row `PF2624`: two walls of
+//! a loft to a tangent tip, whose crease closes to tangency at the apex, so the pieces there
+//! fail as at a smooth joint's pole, and the pair asked whole ran the intersector into the
+//! tip): the corner ball there reads both faces by their factors (`corner` module doc, "Two
+//! faces collapsed to the vertex"). Not at every
 //! smooth joint: a round's ball against its neighbour (`touching_flat` at radius 11) is
 //! decided whole, and its dropped runs' asks are refused. Elsewhere the
 //! pair is asked whole as before (sphere against torus at the same balls: the whole ask
@@ -1169,17 +1174,19 @@ fn band_of(
         |sides: &[Side<'_>; 2], budget: &mut Budget| -> Option<[Strip; 2]> {
             let mut first = None;
             // A smooth joint ending where a face's net side collapses to the vertex, read there by
-            // its pole factor (row `PF2503`), read only where a failing band comes up.
+            // its pole factor (row `PF2503`), or any joint ending where both faces' do (row
+            // `PF2624`), read only where a failing band comes up.
             let pole_end = OnceCell::new();
             let at_pole = || {
                 *pole_end.get_or_init(|| {
-                    smooth
-                        && [edge.start().id(), edge.end().id()].into_iter().any(|v| {
-                            faces
-                                .iter()
-                                .zip(surfaces)
-                                .any(|(f, s)| super::corner::pole_side_at(*f, s, v))
-                        })
+                    [edge.start().id(), edge.end().id()].into_iter().any(|v| {
+                        let mut at = faces
+                            .iter()
+                            .zip(surfaces)
+                            .map(|(f, s)| super::corner::pole_side_at(*f, s, v));
+                        let (x, y) = (at.next() == Some(true), at.next() == Some(true));
+                        (smooth && (x || y)) || (x && y)
+                    })
                 })
             };
             // The first band proved only by dropping end pieces whose pairs fail (module doc,

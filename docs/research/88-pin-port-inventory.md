@@ -75388,3 +75388,89 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
+
+## loft-tip-survey-1 slice 1 as built (12-06, area-loft-tip-survey-1-1): PF2624, a loft to a tangent tip read by its walls' pole factors
+
+SolidCraft's `a_loft_to_a_point_takes_a_tangent_tip` lofts a 20 x 20 square to a point with
+a tangent tip. Its full check took 130-165 s (test profile, all in `Survey::edges` ->
+`roots_deciding<Iso, 3>`) and left all six wall pairs undecided (`SsiRefused Unresolved` at
+the tip). The survey was not the cause. The cause was that scx-check asked the intersector
+into the tip:
+- the corner ball at the apex was open, because both faces collapse there ("Both faces
+  collapsed: open");
+- the adjacent walls' crease closes to tangency at the apex, so its band's end pieces fail.
+  PF2503's failing-end drop applied only at a smooth joint, so the crease was not banded,
+  and the whole pair was asked along it into the tip.
+
+There, Survey::edges sweeps a collapsed side whose every point lies on the other face's
+collapsed side: a whole family of roots that no box count separates.
+
+No pin function maps here: the pin has no full check. No ledger row moves.
+
+- **What.**
+  - `NurbsSurface::pole_factors_about(n)` (scx-nurbs-surface) factors a pole in a frame
+    whose normal is given. It is `Fan::About(n)`, the PF2515 leaning factor with `n`
+    imposed rather than chosen.
+  - `corner::at_vertex` takes two collapsed faces when the second, factored about the
+    first's `n`, has the first's frame and apex bit for bit (`second_pole`). Otherwise the
+    corner stays open, as before.
+  - `corner::local` reads both faces by `pole_read` and expands the pair with `pole_pair`.
+  - `band` allows the failing-end drop at any joint whose end vertex both faces collapse to.
+- **Proof, two-pole expansion.**
+  - Pointwise bound. `pole_read` (PF2382) proves, for every point of face X within the
+    reach whose plane part lies in bin b at radius ρ about the apex, that its height over
+    the frame's plane is in `c_X,b ρ² ± lean_X ρ ± gap_X`.
+  - The second face's frame. It is not its own widest-fan frame. Its fan's part off the
+    plane is carried in its residual, and so in `lean_X`, exactly as for a leaning factor
+    (PF2515). The bound therefore holds in the shared frame.
+  - No graph assumption. A point common to both faces has one (x, y, h), so both bounds
+    hold at it at once. Hence `(c_a - c_b) ρ² ∈ ±(lean_a + lean_b) ρ ± (gap_a + gap_b)`,
+    with `q = 2(c_a - c_b)`, `g = lean_a + lean_b` and `D_0 = gap_a + gap_b`. Each is widened
+    by 1024 ε relative, plus 4 ε on `g` and ε·scale on `D_0`, for the rounding of the sums.
+  - Bins. A bin where either face has no points holds no common point (`q` is `None`). A
+    bin whose `q` is kept from zero holds none beyond `need = 2(D_0 + g·inner)/inner²`, the
+    radius `local` already uses for one pole face against a regular one (PF2382).
+  - Offset. `off` covers the corner vertex lying off the apex: `|apex - v|` plus the larger
+    gap.
+  - Pointwise only (review point). `c_f` is enclosed per bin over the band's cells and moves
+    with `λ` as well as `θ`, so it is never differentiated along a ray nor taken as a function
+    of `θ` alone, and `q` is not a second derivative. `local` uses it only as
+    `|D| >= |q| ρ²/2 - g ρ - D_0` at each point, and the right side grows with `ρ` once it
+    is positive at `inner`, so a bin kept from zero at `inner` is kept from zero beyond it.
+  - Normals (review point). Each factor's `n` is put on the side of `S_u x S_v` (the
+    factor's `m~`, `normal_at`) whichever axis is across. The second face must match the
+    first's frame bit for bit, so a face whose `S_u x S_v` is turned against the first's is
+    left open. The tests cover both across axes: wall 1 across `v` and across `u` expands
+    alike, and a turned wall across either axis stays open.
+  - Bins whose `q` holds zero (the crease) are not decided by the ball. They are left to
+    the band and the asks, as in PF2382.
+- **Proof, both-collapse drop.** The drop changes which pieces are proved by the band, never
+  a verdict. Dropped runs go to the asks (`Band::beyond`, tubes as before). The corner ball's
+  hole takes them out only where the ball is proved. With the corner open, they are asked, as
+  at any failing end. So the drop can at worst send a run to an ask that refuses it. It cannot
+  hide an intersection. The argument is PF2503's, with "a face's net side collapses at a
+  smooth joint" widened to "both faces' net sides collapse at the end vertex". In both cases
+  the vertex's ball reads the nets by their factors.
+- **Tests.**
+  - scx-check `tests/loft_tip.rs`, `a_loft_to_a_tangent_tip_is_checked_in_full`: the
+    SolidCraft body as test data (`tests/data/loft_tangent_tip.scx.txt`). It asserts Solid,
+    an empty list, nothing undecided, and volume 8000 in closed form, since the section at
+    height z is the square scaled by sqrt(1 - (z/30)²).
+  - Unit tests in `cross::corner`:
+    - `two_walls_collapsed_to_one_apex_are_expanded_about_it_together`: the seeded sampled
+      oracle. Wall points within the reach lie in their bins' `c ρ² ± lean ρ ± gap`. The
+      adjacent walls' crease (D = 0) lies within the expansion's `q ρ²/2 ± (g ρ + D_0)`.
+      Opposite walls share no bin.
+    - `pole_faces_with_other_apexes_or_turned_frames_are_not_read_together`: the negative
+      test. An apex lifted by 1e-9, or a wall run the other way (its normal turned) across
+      `v` or across `u`, stays open. The positive test also reads wall 1 across `u`.
+  - Removed: none.
+- **Cost.** The test's check went from 130-172 s to 0.28 s. Whole test, instructions:u, one
+  core: 2.683e12 -> 6.50e9 (-99.76%). Both figures are from the test profile (debug
+  assertions on), and the head figure includes the new volume check. Added work only at corners where both faces collapse: one
+  more pole factoring and pole read of the second face. These replace an open corner whose
+  asks cost seconds. The band's at_pole closure tests both faces' pole
+  side at the edge's end vertices, already computed for the smooth case. It is lazy and runs
+  only where a failing band comes up.
+- sampled: none. retries: none. slow-downs: none measured (the added reads run only at
+  both-collapsed corners, which were open before). solidcore bugs: none. pin-shape: none.

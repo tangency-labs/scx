@@ -258,6 +258,17 @@ impl NurbsSurface<3> {
         self.poles_by(Fan::Leaning)
     }
 
+    /// Every collapsed side's factor in the frame of the axis `n` (unit): as
+    /// [`NurbsSurface::leaning_pole_factors`], with `n` given rather than the widest pair's
+    /// normal, the leaving directions' part along it carried in the residual alike (row
+    /// `PF2624`: two faces collapsed to one point, read over one plane). A side whose surface's
+    /// normal there points against `n` is factored about `-n`, as any factor is turned to its
+    /// surface's normal's side.
+    #[must_use]
+    pub fn pole_factors_about(&self, n: [f64; 3]) -> Vec<PoleFactor> {
+        self.poles_by(Fan::About(n))
+    }
+
     fn poles_by(&self, fan: Fan) -> Vec<PoleFactor> {
         let mut out = Vec::new();
         for across in [ParamAxis::U, ParamAxis::V] {
@@ -272,12 +283,15 @@ impl NurbsSurface<3> {
 }
 
 /// Which collapsed sides [`PoleFactor::at`] factors.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Fan {
     /// The pin's `smooth_pole_boundary`: the leaving directions in one plane to `gamma(64)`.
     Plane,
     /// Any fan, its part off the plane carried in the residual (row `PF2515`).
     Leaning,
+    /// Any fan, about the given unit axis, its part along that axis carried in the residual
+    /// as [`Fan::Leaning`]'s (row `PF2624`).
+    About([f64; 3]),
 }
 
 impl PoleFactor {
@@ -443,7 +457,10 @@ impl PoleFactor {
         if !(widest.1 > 0.0 && widest.1.is_finite()) {
             return None;
         }
-        let n = widest.0.map(|x| x / widest.1);
+        let n = match fan {
+            Fan::About(n) => n,
+            Fan::Plane | Fan::Leaning => widest.0.map(|x| x / widest.1),
+        };
         let largest = leaving.iter().map(|&v| length(v)).fold(0.0_f64, f64::max);
         let off = leaving
             .iter()
