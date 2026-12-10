@@ -119,11 +119,11 @@ use super::{
 use crate::Surface;
 
 mod coarse;
-mod deboor;
 mod revolve;
 mod ser;
 mod smooth;
 mod square;
+mod taylor;
 mod walled;
 pub use revolve::Leader;
 pub use square::ExtrusionRound;
@@ -1287,7 +1287,7 @@ fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
-        Surface::Nurbs(n) => deboor::point(n, near, du, dv)?,
+        Surface::Nurbs(n) => taylor::point(n, near, u, v)?,
         Surface::Procedural(p) => return Some(procedural_series(p, near, u, v)),
     };
     let [x, y, z] = p;
@@ -2888,19 +2888,15 @@ impl JointsAt {
         below.into_iter().chain(above)
     }
 
-    /// The run `along` cut at the joints inside it, each region with `blend` cut below each
-    /// later joint and above each earlier one, so none of its spans meets a joint's line.
+    /// The run `along` cut at the joints inside it, each region with `blend` cut to the side
+    /// of each line its stations lie on, so none of its spans meets a joint's line.
+    ///
+    /// A region's side of a line is read from the nearest joint on that line: the last one
+    /// before it (the side the march crossed onto) or, with none before, the first one after
+    /// it (the side it crossed from). A rail may cross one line twice, down and back up (a
+    /// foot that dips into a cluster of knots and out again, row PF2589): a farther joint on
+    /// the same line names the side beyond the nearer one, not the region's.
     fn regions(&self, blend: &Blend, along: Extent1d) -> Result<Vec<(Blend, Extent1d)>, NetError> {
-        let cut = |b: Blend, j: &NetJoint, above: bool| {
-            let low = if above { !j.low_below } else { j.low_below };
-            side(&b, j, low).ok_or(NetError::Joint { t: j.t })
-        };
-        let base = self
-            .start
-            .iter()
-            .map(|j| (j, true))
-            .chain(self.end.iter().map(|j| (j, false)))
-            .try_fold(blend.clone(), |b, (j, above)| cut(b, j, above))?;
         let ends: Vec<f64> = core::iter::once(along.min())
             .chain(self.inside.iter().map(|j| j.t))
             .chain(core::iter::once(along.max()))
@@ -2908,11 +2904,32 @@ impl JointsAt {
         ends.windows(2)
             .enumerate()
             .map(|(k, w)| {
-                let b = self
-                    .inside
+                // the joints in the order they are cut (the run's ends first, then the
+                // inside ones as they lie), each with whether the region lies above it
+                let order = self
+                    .start
                     .iter()
-                    .enumerate()
-                    .try_fold(base.clone(), |b, (i, j)| cut(b, j, i < k))?;
+                    .map(|j| (j, true))
+                    .chain(self.end.iter().map(|j| (j, false)))
+                    .chain(self.inside.iter().enumerate().map(|(i, j)| (j, i < k)));
+                // the nearest joint on a line: past it toward the region, none on that line
+                let between = |j: &NetJoint, above: bool| {
+                    self.inside.iter().enumerate().any(|(i, o)| {
+                        o.line == j.line
+                            && if above {
+                                i < k && o.t > j.t
+                            } else {
+                                i >= k && o.t < j.t
+                            }
+                    })
+                };
+                let b = order.filter(|&(j, above)| !between(j, above)).try_fold(
+                    blend.clone(),
+                    |b, (j, above)| {
+                        let low = if above { !j.low_below } else { j.low_below };
+                        side(&b, j, low).ok_or(NetError::Joint { t: j.t })
+                    },
+                )?;
                 match w {
                     [lo, hi] => Ok((b, Extent1d::new(*lo, *hi).ok_or(NetError::Refused)?)),
                     _ => Err(NetError::Refused),

@@ -125,6 +125,7 @@ mod ledge;
 mod line_chamfer;
 mod lobe_edge_roll;
 mod loft_cut_rim;
+mod loft_foot_round;
 mod loft_square_rim;
 mod made_merge;
 mod mitre_at_scale;

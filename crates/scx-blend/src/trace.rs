@@ -7322,6 +7322,16 @@ impl<'a> Tracer<'a> {
                 cur = knot;
             }
             leg.reached = cur.t();
+            // past a knot line's joint the far piece's first span has left the line: the
+            // march goes on on the whole supports, where a rail that turns back across the
+            // line meets it as a knot line again ([`Blend::uncut`], row PF2589)
+            if let Some(whole) = here.blend.uncut() {
+                here = Tracer {
+                    blend: whole,
+                    entry: None,
+                    ..here
+                };
+            }
         }
         Ok(leg)
     }

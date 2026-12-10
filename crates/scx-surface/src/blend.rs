@@ -352,6 +352,10 @@ pub struct Blend {
     leads: [Option<Lead>; 2],
     size: Size,
     section: Section,
+    /// Where a support was cut to one piece at a knot line ([`Blend::piece`]), the supports
+    /// before the first cut: the cut end is no end of the surface, so a march that leaves the
+    /// line goes on on these ([`Blend::uncut`], row PF2589).
+    uncut: Option<Arc<[Support; 2]>>,
 }
 
 impl Blend {
@@ -417,6 +421,26 @@ impl Blend {
             spine,
             size,
             section,
+            uncut: None,
+        })
+    }
+
+    /// This blend on its whole supports where a march cut one to a piece at a knot line
+    /// ([`Blend::piece`]); `None` where no support was cut.
+    ///
+    /// The cut piece ends at the line, and past a domain's end a support is its end piece's
+    /// polynomial continued (research 80 `BL8n` decision 1), so a rail that turns back across
+    /// the line on the cut piece runs on that polynomial, not the surface: no knot line is
+    /// met there to stop it. On a six-section loft's wall whose sections' knots were unified,
+    /// a foot round's rail dipped into a cluster of knots 1e-5 apart and back out, and ran on
+    /// to the closing vertex up to 0.17 mm off its support (row PF2589).
+    #[must_use]
+    pub fn uncut(&self) -> Option<Self> {
+        let supports = self.uncut.as_deref()?.clone();
+        Some(Self {
+            supports,
+            uncut: None,
+            ..self.clone()
         })
     }
 

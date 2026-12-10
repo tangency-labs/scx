@@ -547,7 +547,8 @@ pub struct RailJoint {
 impl Blend {
     /// This blend with `line`'s support cut to one piece of it, `below` the line or above
     /// it ([`scx_nurbs_surface::NurbsSurface::split`]); `None` for a support that is not a
-    /// NURBS surface or a knot the split refuses.
+    /// NURBS surface or a knot the split refuses. The piece keeps the supports before the
+    /// first cut ([`Blend::uncut`]).
     pub(super) fn piece(&self, line: KnotLine, below: bool) -> Option<Self> {
         let mut supports = self.supports().clone();
         let s = supports.get_mut(line.support)?;
@@ -561,7 +562,15 @@ impl Blend {
             s.side(),
             s.rail().clone(),
         );
-        Self::new(supports, self.spine().clone(), self.size(), self.section()).ok()
+        let uncut = self
+            .uncut
+            .clone()
+            .unwrap_or_else(|| Arc::new(self.supports().clone()));
+        let piece = Self::new(supports, self.spine().clone(), self.size(), self.section()).ok()?;
+        Some(Self {
+            uncut: Some(uncut),
+            ..piece
+        })
     }
 
     /// The rails' crossing of `line` met by a march along `dir` (`1` or `-1` in `t`) as a
