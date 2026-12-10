@@ -1047,12 +1047,23 @@ fn place_items(
     res: Resolution,
 ) -> Result<ExactLoop, PcurveWriteError> {
     let zone = res.zone().mm();
-    let domain = surface.domain();
-    let periods = [domain.u.period(), domain.v.period()];
+    let own = surface.domain();
     let n = items.len();
+    let seams = Seams::of(surface, items, [own.u.period(), own.v.period()]);
+    // A seam with no period ([`Seams`]) is placed as a period's: its uses and the turns at its
+    // poles move by the domain's length across it, and the loop is put back on the domain.
+    let domain = seams.periodic(own);
+    let periods = [domain.u.period(), domain.v.period()];
+    // The loop starts on a use off any such seam where it has one, so that each seam use
+    // takes the copy where the use before it ends.
     let first = items
         .iter()
-        .position(|i| matches!(i.kind, Kind::Curve { .. }))
+        .position(|i| matches!(i.kind, Kind::Curve { .. }) && !seams.holds(i))
+        .or_else(|| {
+            items
+                .iter()
+                .position(|i| matches!(i.kind, Kind::Curve { .. }))
+        })
         .ok_or(PcurveWriteError::NoCurveUse { lp })?;
     let mut placed: Vec<Option<(UseGeom, [Point2; 2])>> = vec![None; n];
     // Where the loop stands, the budget of the end that stands there, and the last
@@ -1185,7 +1196,7 @@ fn place_items(
     }
     if matches!(surface, Surface::Nurbs(_)) && periods != [None, None] {
         let ends: Vec<Point2> = placed.iter().flatten().flat_map(|(_, e)| *e).collect();
-        let m = onto_own_copy(&domain, &ends);
+        let m = seams.kept(onto_own_copy(&domain, &ends), &ends);
         if m != [0.0, 0.0] {
             for (item, (geom, ends)) in items.iter().zip(placed.iter_mut().flatten()) {
                 *geom = moved(geom, m, periods)
@@ -1197,6 +1208,10 @@ fn place_items(
                 *ends = ends.map(|e| e + d);
             }
         }
+    }
+    // A loop placed across a seam with no period stands on the domain, or it is left to the fit.
+    if let Some(item) = seams.off(&placed).and_then(|k| items.get(k)) {
+        return Err(PcurveWriteError::NeedsFit { edge: item.edge });
     }
     let mut sum = Vec2::ZERO;
     let mut out = Vec::with_capacity(n);
@@ -1229,6 +1244,106 @@ fn place_items(
         projected,
         proofs,
     })
+}
+
+/// The seams of a NURBS net that closes across its ends in a direction with no period: one
+/// [`NurbsSurface::with_period`] proves closed but that records none, as a loft's skin creased
+/// across its cut ([`NurbsSurface::with_smooth_periods`] gives that one no period, PF2718). Its
+/// uv meets itself there: the iso line at either end of the domain is the one curve on the
+/// surface, to the rounding the proof allows, and `pcurve_of` gives a seam edge's two uses the
+/// one line at the start. The loop is placed as on a periodic surface, the domain's length
+/// across the seam taken for the period: a use moves by whole lengths to meet the use before,
+/// a pole turns by one, and the loop is moved back onto the domain. The pin's closed surfaces
+/// are periodic (PR #19561's `is_closed`), so this is the placement it makes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seams {
+    /// Per direction, `u` first, the domain's ends where the net closes with no period there
+    /// and some use stands on an end.
+    ends: [Option<(f64, f64)>; 2],
+}
+
+impl Seams {
+    /// The seams of `surface` the uses `items` stand on. The closure is proved only for a
+    /// direction with no period where some use is an iso line on an end of the domain.
+    fn of(surface: &Surface, items: &[Item], periods: [Option<f64>; 2]) -> Self {
+        let none = Self { ends: [None, None] };
+        let Surface::Nurbs(net) = surface else {
+            return none;
+        };
+        let box_ = net.domain();
+        let sides = [
+            (ParamAxis::U, box_.x_min(), box_.x_max()),
+            (ParamAxis::V, box_.y_min(), box_.y_max()),
+        ];
+        let mut ends = [None, None];
+        for (d, ((slot, (axis, a, b)), period)) in
+            ends.iter_mut().zip(sides).zip(periods).enumerate()
+        {
+            let on = |i: &Item| matches!(&i.kind, Kind::Curve { pc, .. } if iso_at(pc, d).is_some_and(|x| x == a || x == b));
+            if period.is_none() && items.iter().any(on) && net.closes(axis) {
+                *slot = Some((a, b));
+            }
+        }
+        Self { ends }
+    }
+
+    /// Whether `item` stands on a seam.
+    fn holds(&self, item: &Item) -> bool {
+        let Kind::Curve { pc, .. } = &item.kind else {
+            return false;
+        };
+        self.ends
+            .iter()
+            .enumerate()
+            .any(|(d, e)| e.is_some_and(|(a, b)| iso_at(pc, d).is_some_and(|x| x == a || x == b)))
+    }
+
+    /// `domain` with each seam's direction periodic, its length the period.
+    fn periodic(&self, domain: UvDomain) -> UvDomain {
+        let take = |d: ParamDomain, e: Option<(f64, f64)>| {
+            e.and_then(|(a, b)| ParamDomain::periodic(b - a, a))
+                .unwrap_or(d)
+        };
+        UvDomain {
+            u: take(domain.u, self.ends[0]),
+            v: take(domain.v, self.ends[1]),
+        }
+    }
+
+    /// The whole lengths `m` that put a loop with `ends` onto the domain, none across a seam
+    /// where its ends already stand on the domain: a loop on the seam at the domain's end
+    /// stays there, where a period's window would take it to the start.
+    fn kept(&self, mut m: [f64; 2], ends: &[Point2]) -> [f64; 2] {
+        for (d, (m, s)) in m.iter_mut().zip(self.ends).enumerate() {
+            let Some((a, b)) = s else { continue };
+            let slack = 1e-12 * (b - a);
+            let on = |e: &Point2| {
+                let x = if d == 0 { e.x } else { e.y };
+                a - slack <= x && x <= b + slack
+            };
+            if ends.iter().all(on) {
+                *m = 0.0;
+            }
+        }
+        m
+    }
+
+    /// The first placed use with an end off the domain across a seam, past the roundings of the
+    /// moves.
+    fn off(&self, placed: &[Option<(UseGeom, [Point2; 2])>]) -> Option<usize> {
+        placed.iter().position(|p| {
+            p.as_ref().is_some_and(|(_, ends)| {
+                ends.iter().any(|e| {
+                    [e.x, e.y].into_iter().zip(self.ends).any(|(x, s)| {
+                        s.is_some_and(|(a, b)| {
+                            let slack = 1e-12 * (b - a);
+                            x < a - slack || b + slack < x
+                        })
+                    })
+                })
+            })
+        })
+    }
 }
 
 /// PF801 (Option B): where two uses of a loop meet at a vertex that records an accuracy and
@@ -2117,7 +2232,8 @@ fn net_pole(n: &NurbsSurface<3>, p: Point3, reach: f64) -> Option<ParamAxis> {
             ParamAxis::U => ParamAxis::V,
             ParamAxis::V => ParamAxis::U,
         };
-        n.period(along).is_some()
+        // A net closed round its pole with no period recorded ([`Seams`]) turns there too.
+        (n.period(along).is_some() || n.closes(along))
             && n.knot_vector(across).is_clamped()
             && match along {
                 ParamAxis::U => [0, cols - 1].iter().any(|&j| (0..rows).all(|i| at(i, j))),
