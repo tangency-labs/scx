@@ -74044,6 +74044,35 @@ Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2
 one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
 twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
 procedural pairs undecided as for `sweep`).
+
+### fillet-curv-cost port slice 2 as built (12-06, area-fillet-curv-cost-2-1): SD3, a knot's box test read from its station's proof
+
+- The march's knot (`scx_blend::trace::Tracer::knot_at_once`, certified path) proved its station
+  (`station::solve_from`: Newton, then Krawczyk over a box of the feet) and then ran the same Krawczyk test again, on
+  the same boxes in the same order, as the knot's box test at the point (`station::over_met` inside
+  `Blend::rail_knot`). The proof now keeps what that test reads (`station::solve_over`: the root, the region, the
+  columns at the root, and whether every box stayed in its support's piece) and `Blend::station_knot_from` builds the
+  knot from it (`Blend::knot_over`, `rail_knot`'s body after the test). Where the spine reads differently from the
+  two sides at `t` (`station::reads_alike`: a spine's knot), the side below runs its own test as before. The sampled
+  path is unchanged.
+- Pin -> scx: no pin function moves (scx's certified rail has no pin counterpart; the pin traces each chain once by
+  its own march). No ledger rows moved.
+- Bits: the station and the knot are the pair's bit for bit, refusals included (new test below). Every probe count
+  of the s1p75 call is unchanged (27 faces, same dump hash on both cases); `t_rig` passes its gate.
+- Cost (instructions:u, one pinned core, best of 3, op alone: blend_with of call 3 repeated 5 times minus 0 times;
+  test profile with debug assertions off, same host; this build reads about 5% above the release figures of slice 1):
+
+  | Case (call 3) | pin (slice 1) | scx main | branch | change |
+  |---|---|---|---|---|
+  | `18823-...-s1p75-top5p15-d0p376-bands-apart` | 0.746G | 2.381G | 2.293G | -3.7% |
+  | `18823-...-s1p75-top5p2-d0p3557-bands-apart` | 0.763G | 2.410G | 2.326G | -3.5% |
+
+  Where the trace's work goes next: on these calls about 43% of the knots are traced twice, by the plan of every
+  chain and again by the plan of the other chains in the BL63d pass (`insert::others_then_trimmed`), on the same
+  body (314 knots, 178 distinct). Reusing those traces is the next slice (ruled 12-10: reuse only where every input
+  and every recorded read of the rims is equal, the same budget work charged).
+- Tests: `blend::rail::tests::a_knot_read_from_its_stations_proof_is_the_knot_proved_again` (new). None removed.
+- retries: none. slow-downs: none (removes work). sampled: none. solidcore bugs: none. pin-shape: none.
 ## curve-sheet-tools-1 slice 1 as built (12-06, area-curve-sheet-tools-1-1): PF2612, a face on a procedural surface's exact image
 
 - **Gap.** SolidCraft's Split Face by sketch curves sweeps the curve with `scx_boolean::curve_sweep::sweep` and
