@@ -72698,6 +72698,8 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
 
 **Fix (`scx_blend::closed::chord`).** A chord along a line spine whose `Blend::exact` is a plane holding the spine's direction (the line class's chord) is closed form: one certified station at the middle gives the swept point and the feet, the swept point runs on the line through it along the spine (`Centre::Axis`), each rail is the spine's parallel copy through its foot (`rigid`), and the residual bound is read at the reach's ends and middle as for the round along a line (both affine in `t`). The ends are the closed form's existing crossings. One rule added for all closed-form runs: a crossing within its parameter bracket of a limit no link joins is left to the general trace, as one at a join already was. The march stops at such a limit with the rail's foot on the boundary edge, held on its face (the grazing rule, PF2434), and runs out there, where the closed form would leave (found by `crossing_passes::top_chamfers_after_an_upright_chamfer_of_an_l_prism_do_not_follow_the_pick_order`: the reach of a top edge's rail past a concave corner ends exactly on an earlier pass's chamfer rim).
 
+A turn's routing reads a straight edge stored as a degree-1 NURBS curve as the line it is (`corner::plane_round` by `Curve::as_line`, as the run's spine already did): with both runs closed-form lines, the turn of two chamfers on such an edge and a line edge takes the planes' mitre, not the curved-support turn, which refused it (found by CI: the pin test case `pt-61af3868f5ca19b3`, `chamfers_join_at_a_near_straight_corner_within_their_offsets`, whose second edge is a two-point NURBS).
+
 Mapping: none (scx-only route; the pin marches every chamfer). Ledger unchanged.
 
 **Cost (op alone, as above).**
@@ -72711,7 +72713,7 @@ Mapping: none (scx-only route; the pin marches every chamfer). Ledger unchanged.
 
 (main's block figure is the branch with the line route switched off, the same binary.) Other cases not measured (case-cost is the coordinator's batch); the change removes the march wherever it applies and adds one station plus closed-form cuts.
 
-**Checks.** scx-blend's whole test program (1618 passed), t_rig `rig_corpus_progress` (no line worse), clippy.
+**Checks.** scx-blend's whole test program (1617 passed), t_rig `rig_corpus_progress` (no line worse), difftest t_fillets, t_blend and t_chamfer (90 passed, the fillets pin tests and corpus no case worse), clippy.
 
 **Tests.** Added `line_chamfer::a_chamfer_along_a_straight_edge_between_planes_is_closed_form`: a block's z edge chamfered equal 2 and 2/3 by distances traces closed form (no spans, bound under 1e-9, round a plane) and builds to the prism truth `6000 - 30 d1 d2 / 2` at 1e-9, Full-check clean. The arc-top tube's pin areas (1e-9) and the L prism's pass test hold unchanged. Removed: none.
 
