@@ -79487,3 +79487,73 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
   none. pin-shape: none.
 - **Open.** The coil seam's spans start 2.89e-5 rad off the helix tangent, while their points
   lie within the resolution. The screw's path rows carry no tangent bound. Not filed.
+
+## PF2805 as built (12-06, area-coil-sweep-2): an oblique profile keeps clear where the path comes back
+
+- **Case.** cs-review-1 (re-review of PF2693) found that the fold proof holds locally but says
+  nothing of a path that leaves and comes back. An oblique profile sticks out along the path
+  past its section by up to `r sin(theta)`, so its start cap can run into the tube coming
+  back. The back-loop (up 10, a half turn of radius 5, down past the start, back across `d`
+  behind it; disc r 0.5 d 0.55 and r 1 d 1.1, turned 60 degrees) came out Ok on both routes,
+  the skin (PF2693) and the exact lines-and-arcs sweep (PF1046), and Full found `FacesCross`.
+  The pin skins it unchecked.
+- **Decision.** A certified guard, `scx_make::sweep::clear` (`Stretches`, `Sections`), run on
+  both routes for an oblique plain profile only (`along`'s `oblique`; the skin where the lean
+  is past 1). Two parts of the path are proved apart by the first rule that holds, else the
+  larger is cut and the pair tried again:
+  - one exact piece (a line, or an arc of under a whole turn: the fold rule's one-way crossing
+    makes every circle meet each section's plane once);
+  - local: with `h(s) = n(s) . (X - c(s))`, `|h'| >= a - kappa |X - p(s)|`, so sections over a
+    stretch of path inside a box of diameter `D` cannot meet while `kappa (R + D) < a`;
+  - the balls: boxes more than `2R` plus the zone apart;
+  - planes apart: every section of one part lies on one side of every carried plane of the
+    other, past `R sin(psi) + |o| (1 - cos psi)` with `psi` bounded by the normals' angle and
+    each part's turn.
+
+  Boxes are pruned first, over a tree of stretches with range tables for the local rule. A
+  pair still open when both parts are under `R / 1024`, or after `2^15` pairs, is refused
+  `Refusal::MeetsItself { first, second }` (fractions of the path). On lines and arcs every
+  bound is exact up to rounding. On the skin the normals are the stations' own frames, and
+  between stations the turn bound is `max(kappa len, angle to the next frame)`, `kappa` being
+  the segment's proved curvature (`bend::clear_of_bends` now returns it). That is within the
+  skin's existing `Owed::PathSkin`.
+- **Results** (cs-review-1's probes, rerun):
+  - back-loop, both routes, both sizes, theta 60: refused `MeetsItself` between the start and
+    the return (main: Ok, Full `FacesCross`);
+  - theta 0: built, Full-clean;
+  - the near rings (350 deg theta 0/45/60 r 1.5, 340 deg theta 60 r 2, skin and exact arc),
+    the S-curves that built before, and the coil: built, unchanged.
+  - Refused now and Full-clean on main: the U-turn hairpin skin at theta 70 r 1 (`kappa R / a`
+    0.81) and theta 80 r 0.6 (0.96), and the quarter-ring fold-limit probes theta 60 r 4.9 and
+    theta 80 r 1.7 (0.98).
+
+  These lie near the fold limit, where neither the local window (`a / kappa - R`) nor the
+  planes rule (whose span pieces keep the whole stretch's turn) reaches far enough. The exact
+  U-turn at theta 70 builds, and the skin one at theta 60 builds.
+- **Costs** (instructions:u, best of 3, release, one pinned core, op only; guard on vs off in
+  one build, off being main's op):
+
+  | case | main | branch |
+  |---|---|---|
+  | coil seam leaning (skin) | 36.353G | +0.5M (0.001%) |
+  | ring 350 theta 60 (skin) | 6.833G | +1.5M (0.02%) |
+  | ring 350 theta 60 (exact arc) | 102.459G | +0.1M |
+  | S-curve theta 75 r 0.3 (skin) | 3.941G | +3.4M (0.09%) |
+  | back-loop r 1 (skin) | 3.843G built (bad) | refused at 3.805G |
+  | back-loop r 1 (exact) | 53.160G built (bad) | refused at 0.0014G |
+
+  The skin's refusal comes after the stations, at 99% of main's build.
+- **Tests.** New, none removed:
+  - `scx-make` `sweep_along`: `an_oblique_profile_that_would_meet_itself_where_the_path_comes_back_is_refused`
+    and `an_oblique_profile_round_a_near_ring_or_a_u_turn_is_built`;
+  - `scx-paths` `path_sweep`: the same pair for the skin (back-loop and U-turn;
+    `..._round_a_near_ring_or_an_s_curve_is_built`).
+
+  The coil's `5e-8` tolerance is unchanged: it still passes. No pin tests, since the pin does
+  not guard this.
+- sampled: none new (the skin's frames stay `Owed::PathSkin`). retries: none. slow-downs: none
+  (at most 0.09% on built cases). solidcore bugs: the pin skins a self-crossing oblique sweep
+  (not catalogued yet; for the coordinator). pin-shape: none.
+- **Open.** Near-fold-limit oblique sweeps on free-form paths are refused. Normals bounded per
+  cut piece (the RMF turned in closed form on planar spans) would let them through. Square
+  profiles and framed chains coming back near themselves stay unchecked, as in the pin.

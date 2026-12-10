@@ -310,6 +310,8 @@ pub(super) fn build(
         without_tips(&mut hull, &tips);
         let chain = profile.open().then(|| profile.outer());
         crosses_one_way(path, plane, (&hull, &tips), (at, placed), (chain, res))?;
+        // and where the path comes back near itself, the sections keep clear (PF2805)
+        clear_of_itself(path, plane, &first, (farthest(outer), &hull, &tips), zone)?;
     }
     // perf: round an arc the walls' certified net fit (interval box jets) dominates: an
     // oblique square round a quarter bend costs 941.6M instructions against the pin's 145.8M
@@ -1679,6 +1681,61 @@ fn crosses_one_way(
         };
     }
     Ok(())
+}
+
+/// An oblique profile carried along `path` (its first station `first`) keeps clear of itself
+/// where the path comes back near itself (PF2805, module `clear`): its reach from the path's
+/// start the lesser of the farthest of its `hull` and `tips` points (drawn at the start) and
+/// its reach from its plane's origin (`drawn`, [`farthest`]) plus the origin's distance from
+/// the start, each piece's
+/// carried normal its station's, an arc's turned with it in closed form. Read once the
+/// walls are proved to cross the carried plane one way ([`crosses_one_way`]), which the guard
+/// takes as given.
+///
+/// # Errors
+///
+/// [`Refusal::MeetsItself`] for two parts of the path not proved apart; a [`Defect`] when a
+/// piece's station does not place or a helix piece.
+fn clear_of_itself(
+    path: &Path,
+    plane: &Frame,
+    first: &Station,
+    (drawn, hull, tips): (f64, &[Point3], &[Point3]),
+    zone: f64,
+) -> Result<(), MakeError> {
+    let n0 = plane.z().as_vec();
+    let reach = hull
+        .iter()
+        .chain(tips)
+        .map(|q| q.distance(first.at))
+        .fold(0.0_f64, f64::max)
+        .min((drawn + plane.origin().distance(first.at)) * (1.0 + gamma(8)));
+    let sections = super::Sections {
+        reach,
+        off: n0.dot(first.at - plane.origin()).abs(),
+        lean: n0.dot(first.tangent.as_vec()).abs(),
+    };
+    let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
+    let stops: Vec<Stop> = joints.iter().map(|&(_, f)| Stop::At(f)).collect();
+    let stations = frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let mut stretches = super::Stretches::new();
+    for (i, ((piece, f), station)) in joints.iter().zip(&stations).enumerate() {
+        let next = joints.get(i + 1).map_or(1.0, |&(_, g)| g);
+        let normal = station.turn.apply(n0);
+        match *piece {
+            Piece::Line { from, to } => stretches.line((from, to), normal, 0.0, [*f, next], i),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => stretches.arc((centre, axis, start, angle), normal, 0.0, [*f, next], i),
+            Piece::Helix { .. } => return Err(MakeError::Defect(Defect::Interval)),
+        }
+    }
+    stretches
+        .clear_of_itself(&sections, zone)
+        .map_err(MakeError::Refused)
 }
 
 /// The sign (`1` or `-1`) of the rate at which `piece` carries each of the `points` (the

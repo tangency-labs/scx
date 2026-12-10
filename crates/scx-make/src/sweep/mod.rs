@@ -59,6 +59,7 @@
 mod along;
 mod bent;
 mod bridges;
+mod clear;
 mod cornered;
 mod merged;
 pub(crate) use cornered::stitched_face;
@@ -71,6 +72,7 @@ pub mod skin;
 mod walls;
 
 pub use bridges::{sweep_path, sweep_path_reaching};
+pub use clear::{Sections, Stretches};
 pub use rail::{Rail, RailFault};
 pub use walls::{CornerFaces, SweepFaces};
 

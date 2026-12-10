@@ -30,6 +30,7 @@
 use scx_curve::{Curve, Measure};
 use scx_make::{MakeError, Refusal};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -40,9 +41,20 @@ use crate::path_sweep::PathSweepCause;
 use crate::point_path::PathCause;
 use crate::space_path::{PathSeg, SpaceBezier};
 
+/// What [`clear_of_bends`] found: the folds let through, and each piece's curvature bound.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Bends {
+    /// The pieces that bend too tightly, under [`SweepFold::Allow`], in path order.
+    pub(crate) folds: Vec<Fold>,
+    /// Each piece's greatest curvature, proved (1/mm): a line's 0, an arc's its radius's
+    /// inverse, a free-form span's the search's value plus its gap.
+    pub(crate) most: Vec<f64>,
+}
+
 /// Every piece of `segs` bends about a radius more than `zone` beyond `reach` (module docs);
 /// under [`SweepFold::Allow`] each piece that does not is returned as a [`Fold`] instead of
-/// refused, in path order (empty when the path is clear).
+/// refused, in path order (empty when the path is clear), with each piece's proved greatest
+/// curvature ([`Bends`]).
 ///
 /// # Errors
 ///
@@ -56,10 +68,11 @@ pub(crate) fn clear_of_bends(
     fold: SweepFold,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Fold>, PathSweepCause> {
+) -> Result<Bends, PathSweepCause> {
     // a curvature at or above this reaches within the zone of the centre of curvature
     let limit = 1.0 / (reach + zone);
     let mut folds = Vec::new();
+    let mut most = Vec::with_capacity(segs.len());
     let mut tight = |f: Fold| match fold {
         SweepFold::Refuse => Err(PathSweepCause::Make(MakeError::Refused(
             Refusal::TightArc {
@@ -75,7 +88,7 @@ pub(crate) fn clear_of_bends(
     };
     for (i, seg) in segs.iter().enumerate() {
         match *seg {
-            PathSeg::Line { .. } => {}
+            PathSeg::Line { .. } => most.push(0.0),
             PathSeg::Arc {
                 a, centre, axis, ..
             } => {
@@ -84,6 +97,7 @@ pub(crate) fn clear_of_bends(
                     .normalized()
                     .map(|k| d - k.as_vec() * k.as_vec().dot(d));
                 let radius = off.map_or(f64::NAN, Vec3::length);
+                most.push(1.0 / radius * (1.0 + gamma(8)));
                 if radius.is_nan() || radius - reach <= zone {
                     tight(Fold {
                         piece: i,
@@ -99,11 +113,12 @@ pub(crate) fn clear_of_bends(
                 // a quarter of the zone, as a radius at the limit
                 let gap = 0.25 * zone * limit * limit;
                 let over = Extent1d::new(0.0, 1.0).ok_or(PathSweepCause::Station)?;
-                let most = curve
+                let found = curve
                     .greatest(over, Measure::Curvature, gap, budget, stop)
                     .map_err(PathSweepCause::Bend)?;
-                if most.value.is_nan() || most.value + gap >= limit {
-                    let jet = curve.jet::<2>(most.at, Approach::Above);
+                most.push(found.value + gap);
+                if found.value.is_nan() || found.value + gap >= limit {
+                    let jet = curve.jet::<2>(found.at, Approach::Above);
                     let [d1, d2] = jet.d;
                     let along = d1.length_squared();
                     let toward = (along > 0.0)
@@ -112,7 +127,7 @@ pub(crate) fn clear_of_bends(
                         .map(UnitVec3::as_vec);
                     tight(Fold {
                         piece: i,
-                        radius: 1.0 / most.value,
+                        radius: 1.0 / found.value,
                         reach,
                         at: jet.point,
                         toward,
@@ -121,7 +136,7 @@ pub(crate) fn clear_of_bends(
             }
         }
     }
-    Ok(folds)
+    Ok(Bends { folds, most })
 }
 
 /// The first piece of `segs` whose curvature met at its start is already at or past the limit

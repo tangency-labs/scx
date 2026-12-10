@@ -640,7 +640,7 @@ fn swept(
     // through its lean ([`Walk::lean`]), refused as the exact sweep refuses an oblique
     // profile that folds (`LawFault::Crossing`, at the piece's start), under
     // `SweepFold::Allow` too (the fold route cuts square sections)
-    let folds = match frame {
+    let (folds, curvature) = match frame {
         PathFrame::Shaped(_) if lean > 1.0 => {
             let crossing = |piece: usize| -> PathSweepCause {
                 let before = walk.lengths.iter().take(piece).fold(0.0, |a, l| a + l);
@@ -650,7 +650,7 @@ fn swept(
             if let Some(piece) = crate::bend::tight_at_a_start(&segs, reach * lean, zone) {
                 return Err(crossing(piece));
             }
-            crate::bend::clear_of_bends(
+            let bends = crate::bend::clear_of_bends(
                 &segs,
                 reach * lean,
                 zone,
@@ -663,14 +663,17 @@ fn swept(
                     crossing(piece)
                 }
                 e => e,
-            })?
+            })?;
+            (bends.folds, bends.most)
         }
         PathFrame::Shaped(shape)
             if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
         {
-            crate::bend::clear_of_bends(&segs, reach * most, zone, fold, budget, cx.stop)?
+            let bends =
+                crate::bend::clear_of_bends(&segs, reach * most, zone, fold, budget, cx.stop)?;
+            (bends.folds, Vec::new())
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     };
     // a chain by a controlled frame runs along one smooth run only, as SolidCraft's
     // `sweep_sheet_with` refuses it (KC-18 item 4); a region's skins through corners (PF1275)
@@ -723,6 +726,11 @@ fn swept(
     };
     let loops = profile.loops();
     let (mut runs, placed, middle) = walk.stations(plane, &laws, zone, reach, &loops)?;
+    // an oblique profile keeps clear of itself where the path comes back near itself
+    // (PF2805, `scx_make::Stretches`), read through the stations' own frames
+    if lean > 1.0 {
+        walk.clear_of_itself(&runs, plane, start, (reach, &curvature), zone)?;
+    }
     let shifted = if walk.closed && !walk.closes_on_corner() {
         let shift = runs.len() == 1 && matches!(profile, Carried::Region(_));
         close(&mut runs, &loops, zone, shift)?
@@ -1091,6 +1099,113 @@ impl<'a> Walk<'a> {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());
         }
         Ok(1.0 / across)
+    }
+
+    /// An oblique plain profile's sections, placed at the stations `runs` (one run: a smooth
+    /// open path), keep clear of each other where the path comes back near itself (PF2805,
+    /// `scx_make::Stretches`): the path cut at the stations, each stretch the segment's own
+    /// piece between them (a span's by [`SpaceBezier::between`] at its arc-length parameters,
+    /// the stations' own), its normal its start station's frame, turning over it at most its
+    /// segment's proved curvature (`curvature`, module `bend`) times its length, or as far as
+    /// the next station's frame where that is farther (the skin's own frames, Sampled with it,
+    /// [`Owed::PathSkin`]). The reach is the profile's from its plane's origin (`reach`) and
+    /// the origin's offset from the path's start, which the stations keep within the zone.
+    ///
+    /// # Errors
+    ///
+    /// `Refusal::MeetsItself` for two parts of the path not proved apart;
+    /// [`PathSweepCause::Station`] where a station does not lie on the path.
+    fn clear_of_itself(
+        &self,
+        runs: &[Vec<Placed>],
+        plane: &Frame,
+        (p0, t0): (Point3, UnitVec3),
+        (reach, curvature): (f64, &[f64]),
+        zone: f64,
+    ) -> Result<(), PathSweepCause> {
+        let n0 = plane.z().as_vec();
+        let offset = plane.origin().distance(p0);
+        let sections = scx_make::Sections {
+            reach: reach + offset,
+            off: n0.dot(p0 - plane.origin()).abs(),
+            lean: n0.dot(t0.as_vec()).abs(),
+        };
+        let normal = |p: &Placed| {
+            p.x.cross(p.y)
+                .normalized()
+                .map(UnitVec3::as_vec)
+                .ok_or(PathSweepCause::Station)
+        };
+        let angle = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).length(), a.dot(b));
+        let mut stretches = scx_make::Stretches::new();
+        for run in runs {
+            for pair in run.windows(2) {
+                let [from, to] = pair else { continue };
+                if to.u <= from.u {
+                    continue;
+                }
+                let (n_from, n_to) = (normal(from)?, normal(to)?);
+                let (i, x0, x1) = self.span_of(from.u, to.u)?;
+                let seg = self.segs.get(i).ok_or(PathSweepCause::Station)?;
+                let kappa = curvature.get(i).copied().ok_or(PathSweepCause::Station)?;
+                let at = [from.u, to.u];
+                match *seg {
+                    PathSeg::Line { a, b } => {
+                        let slack = angle(n_from, n_to);
+                        stretches.line((a.lerp(b, x0), a.lerp(b, x1)), n_from, slack, at, i);
+                    }
+                    PathSeg::Arc {
+                        centre,
+                        axis,
+                        angle: whole,
+                        ..
+                    } => {
+                        let k = axis.normalized().ok_or(PathCause::Interval)?;
+                        let (start, _) = seg.along(x0).ok_or(PathCause::Interval)?;
+                        let part = whole * (x1 - x0);
+                        let turned = scx_make::Rotation::about(k, part).apply(n_from);
+                        let slack = angle(turned, n_to);
+                        stretches.arc((centre, k, start, part), n_from, slack, at, i);
+                    }
+                    PathSeg::Bezier(b) => {
+                        let t0 = b.param_along(x0).ok_or(PathCause::Interval)?;
+                        let t1 = b.param_along(x1).ok_or(PathCause::Interval)?;
+                        let piece = b.between(t0, t1).ok_or(PathCause::Interval)?;
+                        // the quadrature's length, kept a hair long
+                        let length = (to.u - from.u) * self.total * (1.0 + 1e-9);
+                        let turn = (kappa * length).max(angle(n_from, n_to));
+                        stretches
+                            .span(piece.ctrl(), n_from, turn, kappa, at)
+                            .ok_or(PathCause::Interval)?;
+                    }
+                }
+            }
+        }
+        stretches
+            .clear_of_itself(&sections, zone)
+            .map_err(|r| MakeError::Refused(r).into())
+    }
+
+    /// The segment holding the path between the fractions `a < b`, and their fractions of
+    /// its own length (as [`Walk::at`] reads them).
+    fn span_of(&self, a: f64, b: f64) -> Result<(usize, f64, f64), PathSweepCause> {
+        let mid = 0.5 * (a + b) * self.total;
+        let mut before = 0.0;
+        let last = self.segs.len().saturating_sub(1);
+        for (i, &l) in self.lengths.iter().enumerate() {
+            if mid <= before + l || i == last {
+                let x = |f: f64| {
+                    if l > 0.0 {
+                        ((f * self.total - before) / l).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                };
+                return Ok((i, x(a), x(b)));
+            }
+            before += l;
+        }
+        Err(PathSweepCause::Station)
     }
 
     /// The corner at join `join` (segment `join` to `join + 1`; a closed path's closing join
