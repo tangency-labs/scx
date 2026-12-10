@@ -44,6 +44,17 @@ impl Curve {
     /// within `tol` of.
     #[must_use]
     pub fn as_arc(&self, over: Extent1d, tol: f64) -> Option<(Circle, Extent1d)> {
+        self.as_arc_within(over, tol)
+            .map(|(c, range, _)| (c, range))
+    }
+
+    /// [`Curve::as_arc`] with the distance proved: the largest of the pieces' bounds, each
+    /// piece and the circle's arc between the piece's ends within it of each other both ways,
+    /// at most `tol`. The pieces follow one another round the circle, so the curve runs along
+    /// the arc within it in order (row SD13: a section circle proved along a NURBS edge that
+    /// is a circle).
+    #[must_use]
+    pub fn as_arc_within(&self, over: Extent1d, tol: f64) -> Option<(Circle, Extent1d, f64)> {
         let Self::Nurbs(n) = self else { return None };
         let domain = n.domain();
         if n.degree() != 2
@@ -65,15 +76,17 @@ impl Curve {
             y_axis: frame.y().as_vec(),
             radius,
         };
-        let mut turned = 0.0;
+        let (mut turned, mut within) = (0.0, 0.0_f64);
         for piece in pieces(n, over) {
-            turned += proved_piece(self, n, piece, &reference, tol)?;
+            let (turn, h) = proved_piece(self, n, piece, &reference, tol)?;
+            turned += turn;
+            within = within.max(h);
         }
         // the pin's `turns_more_than_once` bound
         if turned > TAU + TURN_SLACK {
             return None;
         }
-        Some((circle, Extent1d::new(0.0, turned)?))
+        Some((circle, Extent1d::new(0.0, turned)?, within))
     }
 }
 
@@ -109,15 +122,16 @@ fn pieces(n: &NurbsCurve<3>, over: Extent1d) -> Vec<Extent1d> {
 }
 
 /// The turn of the piece `over` of `n` (`curve`'s form), when it runs along `reference`
-/// within `tol` both ways and turns forward; it is halved while its ends' turn is not under
-/// a quarter, which ends: a piece too short to halve turns back or is refused.
+/// within `tol` both ways and turns forward, and the largest bound proved of its parts; it is
+/// halved while its ends' turn is not under a quarter, which ends: a piece too short to halve
+/// turns back or is refused.
 fn proved_piece(
     curve: &Curve,
     n: &NurbsCurve<3>,
     over: Extent1d,
     reference: &RefCircle,
     tol: f64,
-) -> Option<f64> {
+) -> Option<(f64, f64)> {
     let turn_of = |piece: Extent1d| {
         turn(
             reference,
@@ -126,7 +140,7 @@ fn proved_piece(
         )
     };
     let mut stack = vec![over];
-    let mut total = 0.0;
+    let (mut total, mut within) = (0.0, 0.0_f64);
     while let Some(piece) = stack.pop() {
         let turn = turn_of(piece);
         if turn >= PI {
@@ -148,8 +162,9 @@ fn proved_piece(
             return None;
         }
         total += turn;
+        within = within.max(h);
     }
-    Some(total)
+    Some((total, within))
 }
 
 /// The turn about `reference`'s axis from `p` to `q`, in `[0, 2π)`.

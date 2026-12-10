@@ -73171,6 +73171,45 @@ sampled: none (exact; certified by `lifted` as before). retries: none. slow-down
 pcurve on a NURBS face whose knots are not a quarter-arc turn pays one knot vector scan per
 direction before the fit (the three other cases above unchanged). solidcore bugs: none.
 pin-shape: none.
+
+## split-nurbs-cost-3 slice 2 as built (12-06, SD13, PF1243): a circle run along a NURBS edge proved a circle
+
+No pin function ported: a cost slice. `scx_boolean::faceface::runs_along` proved the box top's
+section circle R 8 along the whole NURBS torus's seam edge (its outer equator, a whole rational
+quadratic circle) on the paired path (`Curve::proved_along`), a third of the equator op after
+slice 1. A circle against a circle already had the closed form `circles_run_along` (the pin's
+`CoplanarCircles::arcs_within`). A circle against a NURBS edge now first asks
+`Curve::as_arc_within` (new: `as_arc` with the largest proved piece distance `h` returned; the
+pin's `create_analytic_curve`) for the edge's circle within the reach; where the edge is one and
+the two circles are within half the reach, `circles_run_along` runs through that circle with `h`
+added to its bound `D` (rounded up): a whole circle within `D + h` of a closed edge, an open arc
+within `2D + 2g + 2h`. Otherwise the paired path as before.
+
+Cost (instructions:u, release, one pinned core of the main box, op alone less the load-only run):
+
+| case | main 3124f1038e | slice 1 | slice 2 |
+|---|---|---|---|
+| box top through the whole NURBS torus's equator | 646.3e6 | 414.8e6 | 210.9e6 (0.61x the pin's 347.6e6) |
+| torus inside the box | 8.16e6 | 8.15e6 | 8.16e6 |
+| NURBS tube r 3 through [0, 10]^3 (`nurbs_tube`) | 20.36e6 | 20.36e6 | 20.36e6 |
+| NURBS sphere r 5 cut at z = 1.5 | 285.7e6 | 285.7e6 | 285.7e6 |
+| box top at z = 1 through the NURBS torus | 527.6e6 | 527.5e6 | 527.5e6 |
+
+Results: every case hashes the same as slice 1 (the run-along verdicts are the same; only the
+proof's route differs).
+
+Tests: `scx-curve/tests/as_arc_truth.rs::the_proved_distance_holds_the_curve` (an exact circle's
+bound is within the tolerance; a circle with its middle weights 1e-7 off is read within 1e-3 and
+its sampled distance from the circle read, past 1e-8, is within the bound; asked within half
+that distance there is no arc). `split::a_box_by_a_whole_nurbs_torus` runs the equator case
+through the new arm. Removed: none.
+
+sampled: none (`as_arc`'s Bernstein bounds and the closed form are certified). retries: none (the
+route is chosen from the edge's geometry: proved a circle and near, the closed form; else the
+paired path, the shape of the existing circle-circle arm). slow-downs: a circle against a degree
+2 rational edge that is no circle, or not near, now pays `as_arc_within` before the paired path
+(`// perf: SD13` at the arm); the three other cases above unchanged. solidcore bugs: none.
+pin-shape: none.
 ## PF2593 as built (12-06)
 
 SolidCraft's `a_round_on_a_knuckle_cap_circle` (oracle 63's hinge): a round or chamfer of 0.728 on
