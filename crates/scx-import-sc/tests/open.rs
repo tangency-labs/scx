@@ -450,6 +450,54 @@ fn a_trim_within_its_edges_reach_plus_the_faces_tolerance_opens_as_written() {
     );
 }
 
+/// PF2240 (the #17595 cube's edge e1, 3.3e-3 off its spline face, past its tolerance plus the
+/// face's): [`bowed_trim_within`] with a straight trim and the first edge's curve lifted `lift`
+/// off the arch at its middle, the trim's image on the arch. The record breaks its own
+/// tolerance, so it is refused as written. A heal restates the edge's accuracy from the
+/// curve's certified distance from the surface (the pin healer's `1.1 g - tau_0`), the one
+/// bound the full check reads: the trim is then within its edge's reach plus the face's, kept
+/// with its certified gap, and the opened sheet passes the full check. The heal used to raise
+/// the use's bound only, so the check found the edge off its face against its old reach.
+#[test]
+fn a_heal_restates_a_kept_edges_accuracy_from_its_curves_gap_and_the_check_reads_it() {
+    let (lift, t) = (2e-4, 1.6e-4);
+    let mut r = bowed_trim_within(0.0, t);
+    r.edges[0].curve = record::Curve::Spline {
+        knots: vec![0., 0., 0., 1., 1., 1.],
+        points: vec![[0., 0., 0.], [0.5, 0., 0.5 + 2. * lift], [1., 0., 0.]],
+    };
+    let e = opened(&r, Trust::Exact).unwrap_err();
+    assert!(
+        matches!(
+            e.cause,
+            OpenCause::Build(BuildCause::Pcurve(PcurveWriteError::PastReach { .. }))
+        ),
+        "{e:?}"
+    );
+
+    let o = opened(&r, Trust::Heal).unwrap();
+    let edge = o.index.edges[0];
+    let raises: Vec<_> = o.report.raised.iter().map(|r| r.entity).collect();
+    assert_eq!(raises, vec![Entity::Edge(edge)], "{:?}", o.report.raised);
+    let acc = o.body.edge(edge).unwrap().accuracy().unwrap();
+    assert_eq!(acc.basis, Basis::Measured);
+    // The lift is the curve's distance at its middle; the pin's gain on the bracket's upper
+    // end, less the zone.
+    let after = acc.acc.length().mm();
+    assert!(
+        after >= lift && after <= 1.1 * lift * (1.0 + 1.0 / 64.0),
+        "{after}"
+    );
+    let measured: Vec<_> = o
+        .body
+        .faces()
+        .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
+        .filter_map(|u| u.bound.as_ref().filter(|b| b.basis == Basis::Measured))
+        .collect();
+    assert!(measured.is_empty(), "no use bound of its own: {measured:?}");
+    assert_eq!(findings(&o.body), Vec::<String>::new());
+}
+
 /// [`hollow`] with its void's tetrahedron turned inside out: the inner cycles as the outer
 /// ones run, so the void's faces point into the material (the Platte record's four voids).
 fn hollow_inside_out() -> record::Brep {

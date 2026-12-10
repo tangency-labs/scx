@@ -2987,6 +2987,12 @@ pub(crate) fn join_link(
     if !(turn < most) {
         return Ok(None);
     }
+    // row PF2362 (ruling 12-10 (2)): a fitted edge's piece is made tangent to the spine at the
+    // joint, moved by no more than the edges' accuracy ([`Spine::tangent_at_last_joint`]); a
+    // turn inside the accuracy otherwise leaves a jump in each rail there of about the turn
+    // times the ball's reach, over the trace's tolerance at a large ball (20176 r 1.9's edge 5
+    // into edge 17: 3.0e-6 rad, rails 6.2e-6 apart against 5e-6)
+    let (joined, _) = joined.tangent_at_last_joint(after);
     let piece = if after {
         joined.after().last()
     } else {

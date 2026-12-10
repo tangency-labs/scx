@@ -18,6 +18,7 @@
 //! derivatives times the powers of the scale, and the point widened by the joint's gap.
 
 use core::cmp::Ordering;
+use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::domain::ParamDomain;
@@ -504,6 +505,61 @@ impl Spine {
         Ok(self)
     }
 
+    /// The spine with the last piece joined past its top (`after`, else past its bottom) made
+    /// tangent-continuous at its joint, where that piece is a NURBS curve (a fitted edge's):
+    /// its control point at the joint moved onto the spine's point before the joint, and its
+    /// neighbour moved so its derivative there, times the piece's scale, is the spine's
+    /// before the joint (ruling 12-10, PF2362 (2)). With the move, a bound of how far any
+    /// point of the piece moved: the larger of the two control points' moves, since the
+    /// piece's rational basis functions are non-negative and sum to one with its weights
+    /// unchanged (Piegl and Tiller, *The NURBS Book*, 2nd ed., §4.2). Zero, and the spine as
+    /// it was, where the piece is not a NURBS curve of degree two or more, its joint is not
+    /// a knot it can be cut at, it already meets the spine so, or the move would pass the
+    /// joint's gap (the edges' accuracy).
+    ///
+    /// The spine is a guide: each station is still the exact ball in its plane, and the rails
+    /// are certified on the faces; a joint the two fitted edges meet at with a turn inside
+    /// their accuracy otherwise leaves the stations either side of it apart by the turn
+    /// times the ball's reach, a jump in each rail there.
+    #[must_use]
+    pub fn tangent_at_last_joint(mut self, after: bool) -> (Self, f64) {
+        let (side, beyond) = if after {
+            (Approach::Below, Approach::Above)
+        } else {
+            (Approach::Above, Approach::Below)
+        };
+        let Some(p) = (if after {
+            self.after.last()
+        } else {
+            self.before.last()
+        }) else {
+            return (self, 0.0);
+        };
+        let Curve::Nurbs(n) = &p.curve else {
+            return (self, 0.0);
+        };
+        let here = self.jet::<1>(p.joint, side);
+        let Some((curve, moved)) = tangent_end(
+            n,
+            p.at,
+            flip(beyond, p.scale),
+            here.point,
+            here.d[0] * (1.0 / p.scale),
+            p.gap,
+        ) else {
+            return (self, 0.0);
+        };
+        let last = if after {
+            self.after.last_mut()
+        } else {
+            self.before.last_mut()
+        };
+        if let Some(p) = last {
+            p.curve = Curve::Nurbs(Arc::new(curve));
+        }
+        (self, moved)
+    }
+
     /// The curve and its parameter at spine parameter `t`, read from `side` at a joint.
     #[must_use]
     pub fn piece_at(&self, t: f64, side: Approach) -> (&Curve, f64, f64) {
@@ -568,6 +624,77 @@ impl Spine {
         }
         j
     }
+}
+
+/// `n` with its control points at `at`, read from `side`, moved so the curve passes through
+/// `point` there with derivative `d` from that side: the knot `at` raised to multiplicity
+/// `p` (the degree) first, so one control point is the curve's point there and the next
+/// one along `side` sets its derivative, `c (P_nb - P_k)` from above, `c (P_k - P_nb)` from
+/// below, `c = p / du * w_nb / w_k` with `du` the span's length on that side (the end
+/// derivative of a rational B-spline, Piegl and Tiller §§3.3, 4.3). With the larger of the
+/// two points' moves, which bounds the curve's ([`Spine::tangent_at_last_joint`]). `None`
+/// where the degree is under two, `at` is not inside or at an end of the domain, the knot
+/// is a break already (multiplicity over `p` inside the domain), the span on `side` is
+/// empty, the move is zero or passes `most`.
+fn tangent_end(
+    n: &scx_nurbs::NurbsCurve<3>,
+    at: f64,
+    side: Approach,
+    point: Point3,
+    d: Vec3,
+    most: f64,
+) -> Option<(scx_nurbs::NurbsCurve<3>, f64)> {
+    let p = n.degree();
+    let dom = n.domain();
+    if p < 2 || !(dom.min() <= at && at <= dom.max()) {
+        return None;
+    }
+    let m = n.knot_vector().multiplicity(at);
+    let end = at == dom.min() || at == dom.max();
+    if m > p && !end {
+        return None;
+    }
+    let raised = if m < p {
+        n.insert_knot(at, p - m).ok()?
+    } else {
+        n.clone()
+    };
+    let knots = raised.knots();
+    let first = knots.partition_point(|&k| k < at);
+    let last = knots.partition_point(|&k| k <= at).checked_sub(1)?;
+    let (k, nb, du) = match side {
+        Approach::Above => {
+            let k = last.checked_sub(p)?;
+            (k, k + 1, knots.get(last + 1)? - at)
+        }
+        Approach::Below => {
+            let k = first.checked_sub(1)?;
+            (k, k.checked_sub(1)?, at - knots.get(first.checked_sub(1)?)?)
+        }
+    };
+    if du.partial_cmp(&0.0) != Some(Ordering::Greater) {
+        return None;
+    }
+    let mut points = raised.points().to_vec();
+    let weights = raised.weights().map(<[f64]>::to_vec);
+    let w = |i: usize| weights.as_ref().map_or(Some(1.0), |w| w.get(i).copied());
+    #[expect(clippy::cast_precision_loss, reason = "a degree is small")]
+    let c = p as f64 / du * w(nb)? / w(k)?;
+    let pk = Point3::from_array(*points.get(k)?);
+    let pn = Point3::from_array(*points.get(nb)?);
+    let leg = d * (1.0 / c);
+    let new_n = match side {
+        Approach::Above => point + leg,
+        Approach::Below => point - leg,
+    };
+    let moved = (point - pk).length().max((new_n - pn).length());
+    if !(moved > 0.0 && moved <= most) {
+        return None;
+    }
+    *points.get_mut(k)? = point.to_array();
+    *points.get_mut(nb)? = new_n.to_array();
+    let out = scx_nurbs::NurbsCurve::new(raised.knot_vector().clone(), points, weights).ok()?;
+    Some((out, moved))
 }
 
 #[cfg(test)]
@@ -711,5 +838,97 @@ mod tests {
         assert_eq!(s.ends(), [None, None]);
         let d = s.tangent_dir(joint + 0.1, Approach::Above).unwrap();
         assert!((Vec3::from(d) - Vec3::new(-1.0, 0.0, 0.0)).length() <= 1e-15);
+    }
+
+    // a cubic B-spline from `a` along `d0` at its start bending gently, on [0, 2]: the
+    // piece of a fitted edge, rational where `weights` are given
+    fn cubic(a: Point3, d0: Vec3, weights: Option<Vec<f64>>) -> Curve {
+        let pts = [
+            a,
+            a + d0 * 0.4,
+            a + Vec3::new(0.8, 0.05, 0.0),
+            a + Vec3::new(1.4, 0.2, 0.01),
+            a + Vec3::new(2.0, 0.3, 0.0),
+        ]
+        .map(Point3::to_array)
+        .to_vec();
+        let kv = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0])
+            .unwrap();
+        Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(kv, pts, weights).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn a_fitted_piece_turned_inside_its_gap_is_made_tangent_and_moves_no_more_than_its_bound() {
+        let line = Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        for weights in [None, Some(vec![1.0, 0.9, 1.2, 1.0, 1.1])] {
+            // the piece starts 2e-6 off the line's end and turned 3e-6 rad off its direction
+            let a = Point3::new(1.0, 2e-6, 0.0);
+            let piece = cubic(a, Vec3::new(1.0, 3e-6, 0.0), weights.clone());
+            let joined = Spine::from(Curve::Line(line))
+                .joined(true, 1.0, piece.clone(), 0.0, true, 1e-4)
+                .unwrap();
+            let below = joined.jet::<1>(1.0, Approach::Below);
+            let before = joined.jet::<1>(1.0, Approach::Above);
+            assert!(
+                (below.d[0].normalized().unwrap().as_vec()
+                    - before.d[0].normalized().unwrap().as_vec())
+                .length()
+                    > 1e-6
+            );
+            let (s, moved) = joined.tangent_at_last_joint(true);
+            assert!(moved > 2e-6 && moved < 1e-4, "{moved}");
+            let above = s.jet::<1>(1.0, Approach::Above);
+            assert!((above.point - below.point).length() <= 1e-15, "{above:?}");
+            assert!(
+                (above.d[0] - below.d[0]).length() <= 1e-14,
+                "{above:?} {below:?}"
+            );
+            // every point of the piece moved within the bound; its far end not at all
+            let Curve::Nurbs(n) = &s.after()[0].curve else {
+                unreachable!()
+            };
+            for k in 0..=200 {
+                let u = 2.0 * f64::from(k) / 200.0;
+                let was = piece.point(u);
+                let now = Point3::from_array(n.point(u, Approach::Below).unwrap());
+                assert!((now - was).length() <= moved * (1.0 + 1e-9), "{u}");
+            }
+            assert_eq!(
+                n.point(2.0, Approach::Below).unwrap(),
+                piece.point(2.0).to_array()
+            );
+            // the same piece reached backwards past the bottom of a spine running -x
+            let back = Line::new(Point3::new(2.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)).unwrap();
+            let joined = Spine::from(Curve::Line(back))
+                .joined(false, 1.0, piece.clone(), 0.0, true, 1e-4)
+                .unwrap();
+            let above = joined.jet::<1>(1.0, Approach::Above);
+            let (s, moved) = joined.tangent_at_last_joint(false);
+            assert!(moved > 2e-6 && moved < 1e-4, "{moved}");
+            let below = s.jet::<1>(1.0, Approach::Below);
+            assert!((above.point - below.point).length() <= 1e-15);
+            assert!(
+                (above.d[0] - below.d[0]).length() <= 1e-14,
+                "{above:?} {below:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_joint_past_its_gap_or_on_an_analytic_piece_is_left_as_it_is() {
+        let line = Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let a = Point3::new(1.0, 0.0, 0.0);
+        // turned 1e-3 rad: the leg's move (about 0.13 times that) passes a gap of 1e-5
+        let piece = cubic(a, Vec3::new(1.0, 1e-3, 0.0), None);
+        let joined = Spine::from(Curve::Line(line))
+            .joined(true, 1.0, piece, 0.0, true, 1e-5)
+            .unwrap();
+        let (s, moved) = joined.clone().tangent_at_last_joint(true);
+        assert_eq!((s, moved), (joined, 0.0));
+        let (s, _) = ellipse_then_line();
+        assert_eq!(s.clone().tangent_at_last_joint(true), (s.clone(), 0.0));
+        assert_eq!(s.clone().tangent_at_last_joint(false), (s, 0.0));
     }
 }

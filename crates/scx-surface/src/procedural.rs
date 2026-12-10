@@ -1055,6 +1055,81 @@ impl Revolution {
         self.profile.nurbs()
     }
 
+    /// The unit radial direction `g` of the half-plane of the axis that holds the NURBS
+    /// curve `c` (the generator, or a piece of it): every control point within `slack` of
+    /// that half-plane (off it across, or behind the axis) and every weight positive, so the
+    /// curve lies in it (in its points' hull), its distance from the axis `g . (C - origin)`
+    /// to `slack`. `g` is the farthest control point's radial direction. `None` otherwise,
+    /// or where every control point is on the axis.
+    #[must_use]
+    pub fn half_plane(&self, c: &NurbsCurve<3>, slack: f64) -> Option<Vec3> {
+        if c.weights()
+            .is_some_and(|w| w.iter().any(|&x| x.is_nan() || x <= 0.0))
+        {
+            return None;
+        }
+        let radial: Vec<Vec3> = c
+            .points()
+            .iter()
+            .map(|&p| self.radial(Point3::from_array(p) - self.origin))
+            .collect();
+        let far = radial
+            .iter()
+            .copied()
+            .max_by(|p, q| p.length().total_cmp(&q.length()))?;
+        let g = far.normalized()?.as_vec();
+        let across = self.axis.as_vec().cross(g);
+        radial
+            .iter()
+            .all(|r| r.dot(across).abs() <= slack && r.dot(g) >= -slack)
+            .then_some(g)
+    }
+
+    /// The turn `u` in `[0, period)` that carries the radial unit `g` to the radial unit `e`
+    /// (both square to the axis): the turn's parameter of `e`'s direction seen from `g`, with
+    /// no transcendental function (an axis direction exactly).
+    #[must_use]
+    pub fn turn_to(&self, g: Vec3, e: Vec3) -> f64 {
+        let across = self.axis.as_vec().cross(g);
+        TURN.of_direction(e.dot(g), e.dot(across))
+    }
+
+    /// The turn `u` moved by whole periods into `ue`, to the rounding of its ends (then
+    /// clamped into it); `None` where no such copy lies in `ue`.
+    #[must_use]
+    pub fn turn_within(u: f64, ue: Extent1d) -> Option<f64> {
+        let period = TURN.length();
+        let slack = 8.0 * f64::EPSILON * (1.0 + ue.min().abs().max(ue.max().abs()));
+        let u = u + period * ((ue.min() - slack - u) / period).ceil();
+        (u <= ue.max() + slack).then(|| u.clamp(ue.min(), ue.max()))
+    }
+
+    /// The point `p` turned to the surface's `u`, as [`Procedural::point`] turns the
+    /// generator's.
+    #[must_use]
+    pub fn turned_point(&self, p: Point3, u: f64) -> Point3 {
+        self.turned(u, u, p)
+    }
+
+    /// The NURBS curve `c` turned to the surface's `u` (each control point turned as
+    /// [`Procedural::point`] turns the generator's: a rigid map commutes with the rational
+    /// basis), so the generator turned is the surface's line of `u`. `None` where the turned
+    /// points make no curve (a value that is not finite).
+    #[must_use]
+    pub fn turned_curve(&self, c: &NurbsCurve<3>, u: f64) -> Option<NurbsCurve<3>> {
+        let points = c
+            .points()
+            .iter()
+            .map(|&p| self.turned_point(Point3::from_array(p), u).to_array())
+            .collect();
+        NurbsCurve::new(
+            c.knot_vector().clone(),
+            points,
+            c.weights().map(<[f64]>::to_vec),
+        )
+        .ok()
+    }
+
     /// The poles: each end of the generator's range whose point lies on the axis, within
     /// `1e-9 (1 + |d|)` of it for its distance `|d|` from the axis's origin (solidcore's
     /// `axis` of a placed revolution); the pole is that point's foot on the axis, where the

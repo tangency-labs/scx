@@ -549,17 +549,21 @@ fn an_ellipse_in_halves_sweeps_one_wall() {
 
 /// Past a bend's axis (PF2617, the pin's `swept_run` with `halves_across`): up 20, a quarter
 /// turn of radius 15 about `+y` and on 20 along `+x`, the arch's middle span cut by the axis
-/// at `x = 15`. The bend's sides now take the spans (their rigid images, no longer refused
-/// as a tight arc) and revolve each side's part of the run as one wall (`bent::side_joins`,
-/// unit-tested there). The two sides' walls touch only at the apex, the pole of both
-/// (`scx_ssi`'s apart turns about one axis, PF2641). Unjoined, the stretch's middle span wall
-/// and the far side's revolution, which share the section's rim, are not yet intersected (an
-/// unresolved NURBS-procedural pair at the span joint on the rim); joined, the next stretch's
-/// start edge, the whole section lying on both sides' walls through their pole, is not yet
-/// decided on the near side's wall (PF2641's rest): joined or not, the sweep refuses the
-/// union by the same typed cause, never a body with a wall per span where the pin joins.
+/// at `x = 15`. The bend's sides take the spans (their rigid images) and revolve each side's
+/// part of the run as one wall (`bent::side_joins`, unit-tested there); the far side lies
+/// inside both stretches. Joined, the next stretch's start edge (the whole section, lying on
+/// both sides' walls through their pole) is decided on the near side's wall
+/// (`scx_surface`'s across-axis curve, PF2641), the stretch's start cap against that wall by
+/// the plane through the axis (`scx_ssi`'s meridian plane), and each stretch's wall against
+/// it across the plane of its end meridian (`scx_ssi`'s meridian apart): one wall per run, and
+/// a Full-clean body of the exact volume. The arch `y(x)` has area `A = 936/5`, and its half
+/// past the axis the moment `M = 17307/32` about it; the stretches overlap by `2 M` (the arch
+/// decreasing there, `min(y(x), y(z)) = y(max(x, z))`) and the near side adds `M pi/2`
+/// (Pappus). Unjoined, the stretch's middle span wall and the far side's revolution, tangent
+/// along the section's rim, are not yet intersected at the span joint on the rim (an
+/// unresolved NURBS-procedural pair, PF2641's rest): a typed refusal, never a wrong body.
 #[test]
-fn a_joined_run_past_a_bend_s_axis_refuses_as_the_unjoined_sweep() {
+fn a_joined_run_past_a_bend_s_axis_builds_exact() {
     let (r, _) = arch();
     let (l, rho) = (20.0, 15.0);
     let route = path(&[
@@ -587,14 +591,18 @@ fn a_joined_run_past_a_bend_s_axis_refuses_as_the_unjoined_sweep() {
             &plain(),
             &mut PlainCx::new().cx(&doc()),
         )
-        .unwrap_err()
     };
-    let (a, w) = (run(&[]), run(&arch_joins()));
+    let s = run(&arch_joins()).unwrap();
+    assert_eq!(s.body.faces().len(), 7);
+    clean(&s.body, Class::Solid);
+    let (area, moment) = (936.0 / 5.0, 17307.0 / 32.0);
+    let want = 2.0 * l * area - 2.0 * moment + moment * FRAC_PI_2;
+    close(volume(&s.body), want, 1e-9);
+    let w = run(&[]).unwrap_err();
     assert!(
         matches!(w, MakeError::Unsupported(Unsupported::CornerJoin(_))),
         "{w:?}"
     );
-    assert_eq!(a.name(), w.name());
 }
 
 /// A 10 by 6 rectangle whose bottom is drawn as two lines meeting at `x = 4`, counter-clockwise

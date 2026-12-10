@@ -88,6 +88,7 @@ use crate::error::SurfaceError;
 use crate::surface::Surface;
 use scx_curve::arcs::Arcs;
 
+mod across_axis;
 mod cylinder_wall;
 mod generator;
 pub use generator::screw_outruns_lean;
@@ -185,6 +186,13 @@ pub fn intersect_curve(
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
     if let Surface::Nurbs(n) = s {
         return crate::nurbs_hits::intersect(c, ce, s, n, se, res, budget, stop);
+    }
+    if let Surface::Procedural(q) = s
+        && let Some(x) = across_axis::AcrossAxis::of(c, q)
+    {
+        // A NURBS curve across a revolution's axis in a plane through it: its meetings with
+        // the generator turned into the plane's two halves (PF2641).
+        return x.hits(ce, se, res, budget, stop);
     }
     if let Surface::Procedural(q) = s
         && let Some(m) = meridian::Meridian::of(c, ce, q)
@@ -294,12 +302,15 @@ pub fn reads_exactly(s: &Surface) -> bool {
 /// screw's axis or a circle in a plane square to it against the screw's sweep of a circle
 /// square to the axis, or a circle not about the axis against a screw's sweep of a line along
 /// it (PF1917), or a NURBS curve or conic that is a screw sweep's generator at an end of its
-/// turn, or a line along a screw's axis against its sweep of a circle or ellipse (PF2053). A caller that would read a procedural
+/// turn, or a line along a screw's axis against its sweep of a circle or ellipse (PF2053), or a
+/// NURBS curve in a plane through a revolution's axis running across it, the revolution
+/// reaching the axis at a pole (`across_axis`, PF2641). A caller that would read a procedural
 /// face through its net reads such a face as itself for that curve.
 #[must_use]
 pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
     reads_exactly(s)
         || matches!(s, Surface::Procedural(q) if meridian::Meridian::of(c, ce, q).is_some()
+            || across_axis::AcrossAxis::of(c, q).is_some()
             || ruling::Ruling::of(c, ce, q).is_some()
             || screw_wall::ScrewWall::of(c, ce, q).is_some()
             || helix_wall::HelixWall::of(c, q).is_some()
@@ -419,6 +430,22 @@ pub fn curve_on_surface(
             .collect();
         return Ok(match overlaps {
             Some(t) if !t.is_empty() => OnSurface::Isolated(t),
+            _ => OnSurface::Leaves(hits),
+        });
+    }
+    if let Surface::Procedural(q) = s
+        && let Some(x) = across_axis::AcrossAxis::of(c, q)
+    {
+        let hits = x.hits(ce, se, res, budget, stop)?;
+        let overlaps: Option<Vec<Extent1d>> = hits
+            .iter()
+            .map(|h| match h {
+                CurveSurfaceHit::Overlap { t } => Some(*t),
+                CurveSurfaceHit::Point { .. } => None,
+            })
+            .collect();
+        return Ok(match overlaps {
+            Some(t) if !t.is_empty() => OnSurface::Proved(t),
             _ => OnSurface::Leaves(hits),
         });
     }

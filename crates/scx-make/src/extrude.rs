@@ -357,13 +357,28 @@ pub(crate) enum Lines {
     Part,
 }
 
+/// Whether one of `before` and `here` is a line and the other free-form ([`free_form_degree`]):
+/// with the joint asked (one drawn curve) and the curvature going on across it
+/// ([`scx_planar::one_wall_across`]: zero on the free-form side), the line is a straight span
+/// of that spline. A region reads a cubic span that lies along its chord as its line
+/// ([`Segment::exact_form`], row `PF1126`), where the pin's pieces of a drawn spline stay its
+/// cubics, so the spline is still one wall (rows `PF2665`, `PF2666`: SolidCraft's extruded
+/// spline edge and curling sheet, cut at their straight spans by `PF2619`). A line meeting a
+/// cubic at a tangent with the cubic still turning keeps its own plane.
+fn straight_span(before: &Segment, here: &Segment) -> bool {
+    let line = |s: &Segment| matches!(s, Segment::Line { .. });
+    (line(before) && free_form_degree(here).is_some())
+        || (free_form_degree(before).is_some() && line(here))
+}
+
 /// `joins` (in loop order) kept only where the pin's extrusion keeps one wall across the
 /// joint (`kernel-solidcore`'s `whole_side_pieces`, then `p3::sweeps::joined_free_form`): two
 /// lines that carry on straight ([`continues_straight`]), which the run's wall sweeps as the
 /// one line they are, into one plane (only for [`Lines::Merge`]); two free-form pieces of one degree
-/// ([`one_curve_kinds`]) where one wall goes on across the joint
-/// ([`scx_planar::one_wall_across`]). Every other joint is cut, so a line keeps its plane and
-/// an arc its cylinder, also between arcs of one circle or at a G2 joint with a cubic.
+/// ([`one_curve_kinds`]), or a spline's straight span and its neighbour ([`straight_span`]),
+/// where one wall goes on across the joint ([`scx_planar::one_wall_across`]). Every other
+/// joint is cut, so a line keeps its plane and an arc its cylinder, also between arcs of one
+/// circle or at an arc's G2 joint with a cubic.
 pub(crate) fn cut_where_pin_parts(
     joins: &mut [bool],
     segments: &[Segment],
@@ -379,7 +394,8 @@ pub(crate) fn cut_where_pin_parts(
             continue;
         };
         *joined = (lines == Lines::Merge && continues_straight(before, here))
-            || (one_curve_kinds(before, here) && scx_planar::one_wall_across(before, here, zone));
+            || ((one_curve_kinds(before, here) || straight_span(before, here))
+                && scx_planar::one_wall_across(before, here, zone));
     }
 }
 
