@@ -1,7 +1,7 @@
 # 07. Conventions
 
 The rules every solidcorex crate follows for units, angles, parameters, orientation, frames, numbers,
-determinism, identity and naming.
+determinism, identity, naming and selection intent.
 
 Brought in line 11-26 with `01-architecture.md` v2 and `04-decisions.md`. Where v2 overrides a rule
 below, the rule is edited to v2's position and marked "(changed 11-26, see 01 §N)". The old steps A to K
@@ -618,6 +618,40 @@ types are a shared vocabulary as well as kernel inputs.
 4. **No `Display` on value types.** Points, vectors, frames and profile data implement `Debug`
    only. How a value is shown (precision, `-0`) is the app's choice. Errors keep `Display` (§10
    rule 4).
+
+## 12. Selection intent
+
+Added 12-10 (owner; row `PF2797`). In the owner's words: "When a user selects multiple edges and the
+feature will destroy one of the edges, we should hold to the user intent and produce the geometry
+that aligns most closely with their intent." It generalises the `PF2689` ruling, where a round that
+overflows and takes a whole face keeps the upright asked in the same ask as a mitre instead of
+dropping it (docs/12 `overflowed-round-drops-an-asked-edge`;
+`crates/scx-blend/tests/short_edge_mitre.rs`).
+
+1. **One ask is one request.** An operation that takes several picked edges, faces or vertices
+   (round, chamfer, draft, offset faces, delete or replace faces, shell, split and the like) reads
+   its picks together. It never reads them as a sequence in which an earlier pick's effect removes
+   a later pick before it is built.
+2. **A pick the operation itself removes or replaces is not dropped.** Its intent carries to the
+   geometry that takes its place: the edge, face or vertex the same operation leaves where the pick
+   was. An upright inside an overflowing round is rounded as the wedge between the floor and the
+   mitre; it is not left sharp.
+3. **Closest to the intent.** Where more than one result honours the picks, take the one closest
+   to what was asked. Prefer the result that is continuous in the operation's parameters (no jump
+   in volume where one pick first swallows another) and that agrees with an independent truth of
+   the joint request, such as the intersection of the single-pick results where the picks remove
+   material independently (`PF2689`: the joint round equals A∩B of the two single rounds).
+4. **Refuse only where nothing honours it.** If no geometry honours a pick, the operation refuses
+   with a typed cause naming that pick. Dropping it, skipping it, or warning and building without it
+   is never a success outcome, whatever the pin does.
+5. **What is not a drop.** The same entity picked twice is one pick. Entities the operation adds to
+   an ask by its own rule (a tangent chain, a vertex's edges) are not the user's picks; neither is an
+   entity nobody picked that vanishes as a consequence. A mode the caller chooses to skip items that
+   fail is the caller's choice, but an item it reports as skipped must have failed on its own, not
+   because another pick of the same ask consumed it.
+6. **Where the pin drops.** A pin result that drops a pick the same operation consumes is recorded
+   in `docs/12-solidcore-bugs.md` (as `overflowed-round-drops-an-asked-edge` is) and is not a parity
+   target. scx's result is checked against truth, per 04 §1 (11-27).
 
 ---
 
