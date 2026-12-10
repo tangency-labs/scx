@@ -315,6 +315,24 @@ element's presentation entities). scx-step writes no presentation, so there is n
 state, and the RP's glyph and separator forms are not in the sources at hand (no
 invented format). It lands with presentation PMI.
 
+## Slice 9: supplemental geometry as an item (12-10, area-step-pmi-4-3)
+
+A usage may name something that is none of a face, an edge or a vertex: supplemental geometry
+(RP 4.1 §6.8: a trimmed curve, a composite curve, a curve set, a point, a plane) or, for a feature
+of a whole body, its solid (NIST ctc_02 8 points, ctc_04, ctc_05, ftc_06 20 trimmed curves,
+ftc_10, stc_09 111, stc_10 and four `MANIFOLD_SOLID_BREP`s: 34 records skipped as `NotAnItem`).
+`FileItem::Geometry(entity)` is such an item: the record reads with it, by the file's entity id
+(a new variant of a public enum). No imported body has it, so `on_bodies` leaves a record with
+one out and lists it with that item, as with any item that came in as nothing. The kinds taken
+are those of `SUPPLEMENTAL` (points, lines and conics, B-spline curves and surfaces, trimmed and
+composite curves, polylines, geometric sets and curve sets, planes and cylindrical surfaces,
+axis placements, solids); any other entity still skips as `NotAnItem`. Writing supplemental
+geometry is not ported: the ruling (Q3) keeps a centre's axis out of the file.
+
+All 34 now read: datums 102 of 102, dimensions 262 of 267 (the 4 directed locations included),
+tolerances 348 of 362; in all 712 of 731 records read (from 678). What is skipped is a centre
+of two half-cylinder faces (stc_07, 10), no value (5) and no items (4).
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - Locations other than `linear distance`.
