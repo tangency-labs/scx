@@ -74272,6 +74272,60 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
 - sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
+
+### display-mesh-3 port slice 1 as built (12-06, area-display-mesh-3-1): PF2633, the display mesh's edge cap
+
+- **What it does.** The pin caps each edge at the smaller size of its two faces (`mesher/mod.rs` `edge_h` in
+  `prepare`, each face's `mesher::size::face_size`, a plane's none), so a curved face's lattice meets its edges at
+  about its own spacing. `edge::sample_edge_for` now takes, for a display mesh (`Grids::most` finite), each analytic
+  curved face's size (`curved::Rules::display_cap`, the slice-3 `spacing` cap split out, read over the face's
+  pcurve `v` range, `curved::v_range`) into the edge's `face_len`; it is a pure function of the edge, the minimum over
+  its faces, so both faces see the same samples. Edges beside a NURBS face already followed its grid (`grid::step`).
+  Two more pieces were needed for the cap to hold without cracks or a triangle explosion:
+  - **Mend.** The cracks display-mesh-2 met (full round's edge 24, notched block's edge 15) were a straight edge
+    running back along another, the spike mend putting the shorter's end vertex into the longer but not the longer's
+    new samples into the shorter, so the two runs had different nodes. `boundary::faults` now puts in every node of
+    either run inside the other (samples as well as vertices), with the same zone proof and chord accounting.
+  - **Rows on the edges' nodes.** With the rails cut at about 3.4 mm, each rail node between two lattice rows was
+    joined to the farther row's points by triangles over two steps in `u`, past the chord the edges reached (0.0062 mm
+    on the full round's quarter cylinders), and the rounds added centroids by the thousand (3077 and 2756 triangles on
+    the two quarter cylinders). The pin lays its grid on the boundary's own lines where opposite sides agree
+    (`mesher::grid::aligned_lines`). A display mesh's ruled lattice (`curved::lattice`) now lays a row through each
+    boundary node on the rulings at its box's sides (`ruling_nodes`), more rows between only where the face's size
+    asks, and each row's `u` step from the wider of its two gaps. Where the two sides' nodes differ (a run mended onto
+    one rail), the rows are both sides' nodes; the pin there takes its division and zips each side to it.
+- **Pin -> scx.**
+  - `mesher::prepare`'s `edge_h` -> `edge::sample_edge_for` + `curved::Rules::display_cap` (whole for the display mesh).
+  - `mesher::size::face_size` partial -> ported (the edge half was the part left).
+  - `mesher::grid::aligned_lines` stays replaced (lattice plus CDT); its idea now places the display mesh's ruled rows
+    (note starts `pin-shape:`).
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, (20 calls - 0) / 20, best of 3, one core,
+  same host; base the slice-3 tip 3cedd0e4d3; pin as slice 3, and for the notched block its corpus 1080
+  `blend_ordered` replayed in the pin, then `solidcore_tess::plan` at `MeshTolerance::display_of(61.75)`, one call per
+  process, plan run minus blend-only run):
+
+  | body (tests/data) | pin tris / instr | base tris / instr | branch tris / instr |
+  | --- | --- | --- | --- |
+  | full_round_rails_share_a_run | 572 / about 18M | 572 / 16.12M | 684 / 10.44M |
+  | rails_run_along_each_other (corpus 1080) | 774 / 28.4M | 774 / 34.04M | 938 / 58.02M |
+  | strips_rounds_leave_between | not measured | 782 / 9.15M | 782 / 9.20M |
+  | rounds_close_to_a_corner | 624 / 28-34M | 612 / 33.57M | 612 / 33.57M |
+  | round_closed_at_its_last_row | 308 / 14-15M | 226 / 14.61M | 226 / 14.61M |
+  | round_closed_at_both_ends | refused | 300 / 14.99M | 300 / 14.99M |
+  | lofted_tube_rounded_corners | not built | 3620 / 254.49M | 3620 / 254.50M |
+
+  Largest deviation on the notched block's four cylinders (every triangle on a cylinder sampled at 91 barycentric
+  points, distance to the cylinder): pin 0.0372 mm, scx 0.0614 before, 0.0617 after, all within the chord 0.0618.
+  Longest triangle side on those cylinders: pin 4.42 mm, scx 40.0 before (a rail's whole length), 3.94 after.
+- **Tests.** Added `poles::a_sampled_display_mesh_caps_an_edge_at_its_faces_size` (the notched block and the full
+  round mesh with no crack and no oracle violation; no triangle on the notched block's cylinders longer than the
+  pin's 4.421; fails with the cap off at 40 mm, and with the cap on but the mend unchanged on Crack). The pin-count
+  test `poles::a_sampled_display_mesh_lays_about_the_pins_triangles` gains the notched block, held to the pin's 774
+  within 30%. Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh +70% instructions (34.0M to 58.0M,
+  the pin 28.4M; `// perf:` in `curved::lattice`), the full round's -35%, the rest within 0.5%. solidcore bugs: none.
+  pin-shape: rows through both sides' nodes in the CDT lattice where the pin zips a structured grid; the zip would
+  match the pin's counts (scx is +20% on the full round and notched block) at the cost of a second triangulation path.
 ## ssi-slot-certify-6/7 as built (12-06, area-ssi-slot-certify-6-1): a crossing corner's clear wedges and their hairpins (PF2533)
 
 PF2533 (beyond the pin, tier P). Mapping: none. This is scx's own march past a crossing corner of two nets (`scx_ssi` `general::touch_end::corner`, `march`), so no ledger row moves. The pin's `p4::SurfaceIntersector::trace_curve` walks on along a strand by sampled points without asking; it is named as the pin method of the new Owed tag.
