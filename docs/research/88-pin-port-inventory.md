@@ -76233,3 +76233,31 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
   Full: Solid, clean, under 150 000 units). No tests removed.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
+## blend-track-gap-2 slice 1 as built (12-06): a joined spine made tangent at a fitted joint (PF2362 (2))
+
+- **Asked** (ruling 12-10 PF2362 (2)). On 20176 r1.9#8 edge 5's spine is joined past its vertex onto edge 17
+  (PF2333's `join_link`). The joint turns 3.0e-6 rad, inside the two fitted edges' accuracy (gap 8e-5), but each
+  rail jumps 6.17e-6 there, over the trace tolerance 5e-6, so the run refused `rail_spine_kink`.
+- **Built.** `Spine::tangent_at_last_joint` (scx-surface `blend/spine.rs`): where the piece joined last is a NURBS
+  curve of degree two or more, the joint knot is raised to the degree, and the piece's two control points there move
+  so it meets the spine before the joint with the same point and the same derivative (times the piece's scale). The
+  end derivative of a rational B-spline is `p / du * w1 / w0 * (P1 - P0)` (Piegl and Tiller §§3.3, 4.3). The move is
+  bounded in closed form by the larger of the two control-point moves: the rational basis functions are non-negative
+  and sum to one with the weights unchanged. The move is made only within the joint's gap (the two edges'
+  accuracy). Past it, on an analytic piece, or where the joint is a break already, the spine is left as it was.
+  `join_link` applies it at every joint it joins. The spine is a guide: stations stay exact balls in their planes,
+  and rails stay certified on their faces.
+- **Measured moves** (20176 r1.9, test-profile probe): edge 5 -> 17 2.55e-6, 1 -> 19 2.93e-6, 18 -> 5 1.07e-6,
+  9 -> 26 1.4e-7, 18 -> 1 1.8e-9, all against a gap of 8e-5.
+- **Not yet built:** 20176 r1.9#8 still refuses `trace_station` at t 0.085 on main's route (blocker 1, the corner
+  link's end sections; see the handoff `area-blend-track-gap-2`). This slice removes the second, independent blocker.
+- Tests added (scx-surface `blend::spine` unit tests):
+  `a_fitted_piece_turned_inside_its_gap_is_made_tangent_and_moves_no_more_than_its_bound` (polynomial and rational
+  cubics, joined after and before; the piece's point and derivative match the spine's at the joint, every point of
+  the piece moves within the stated bound over 201 samples, and the far end does not move);
+  `a_joint_past_its_gap_or_on_an_analytic_piece_is_left_as_it_is`. Removed: none.
+- Mapping: no pin function (an scx spine design under ruling 12-10; the pin's one spine of a smooth edge sequence,
+  `FilletExecutive::create_smooth_edge_sequence`, joins the curves as they are).
+
+sampled: none. retries: none. slow-downs: one knot insertion and two control-point moves per fitted joint joined
+(not measured; no case's op count taken). solidcore bugs: none. pin-shape: none.

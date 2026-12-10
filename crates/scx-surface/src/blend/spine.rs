@@ -672,7 +672,7 @@ fn tangent_end(
             (k, k.checked_sub(1)?, at - knots.get(first.checked_sub(1)?)?)
         }
     };
-    if !(du > 0.0) {
+    if du.partial_cmp(&0.0) != Some(Ordering::Greater) {
         return None;
     }
     let mut points = raised.points().to_vec();
