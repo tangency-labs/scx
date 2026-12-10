@@ -2276,7 +2276,10 @@ fn a_conic_rims_revolution_net_is_the_quarter_ellipse() {
             assert!(gap <= 1e-9, "t {t} tau {tau}: {gap}");
             let rho = p.x * c + p.y * s;
             let off = (p.y * c - p.x * s).abs();
-            let e = ((rho - 6.0) / 4.0).powi(2) + ((p.z - 8.0) / 2.0).powi(2) - 1.0;
+            let e = {
+                let (x, y) = ((rho - 6.0) / 4.0, (p.z - 8.0) / 2.0);
+                x * x + y * y
+            } - 1.0;
             assert!(off <= 1e-12 && e.abs() <= 1e-12, "{off} {e} at {p:?}");
         }
     }
