@@ -1626,6 +1626,26 @@ fn a_lead_screw_coil_of_281_turns_builds() {
     assert!(found.list.is_empty(), "{:?}", found.list);
 }
 
+/// Row PF2661 (SolidCraft's coil dialog, a wire coil of 202 turns whose Full check took
+/// 13.7 s): a circle of radius 1.5 at radius 20 screwed at pitch 8, here 20 turns, checked
+/// Full. Its seam is a rational quadratic of many short spans read against the screw's own
+/// formula; each piece of the gap search bounds the edge by its control hulls, the second
+/// derivative centred on the third (`Curve::enclose_jet2_hull_centred`), so the seam decides
+/// in a few pieces a span. The interval evaluator's enclosure of the second derivative over
+/// a quarter span was hundreds of times its variation, and the search halved every piece
+/// about five times.
+#[test]
+fn a_wire_coils_full_check_bounds_its_seam_by_its_hulls() {
+    let wire = [vec![Seg::Circle([20.0, 0.0], 1.5, true)]];
+    let b = make(&wire, &plain(), &motion(8.0, 20.0, &[]));
+    let doc = Document::default();
+    let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    // The check's units: 450 711 with the interval evaluator's jets, 68 623 with the hulls.
+    assert!(found.spent.work < 150_000, "{}", found.spent.work);
+}
+
 /// TG48 (solidcore #24205, `Meeting::decide_caps`): a coil of one turn whose end cap meets its
 /// start cap at one point only. A profile with a vertex up and one down at the pitch's
 /// distance (a diamond or a triangle of height 2 at pitch 2, a wire of diameter 2) has its end

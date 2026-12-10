@@ -76088,3 +76088,41 @@ form is `|p - c(t)| = sqrt(t^2 + (r0 + sqrt2 a |t|)^2)`. Removed: none.
 
 sampled: none. retries: none. slow-downs: none (test and docs only). solidcore bugs:
 law-corner-at-seam-zone-lost (reason added). pin-shape: none.
+
+## coil-check-cost-1 slice 1 as built (12-06, PF2661)
+
+SolidCraft's coil (a circle of radius 1.5 at radius 20, 202 turns at pitch 8) took 13.7 s in
+`scx_check::check(Full)`, nearly all of it in `gaps::edge_gaps` -> `pcurve_edge_gap` on the
+seam (a rational quadratic of 16 348 arc spans, read twice against the screw's own formula).
+
+- **Cause.** `PcurveField::piece` bounded the edge by `jet_over::<Ivl, 2>`, the interval basis
+  evaluator. Over a quarter span its quotient rule gave a second derivative of about ±3600 to
+  ±9000 where the true one is about 21.5, so every piece began 0.43 mm wide and the search
+  popped 2 027 152 pieces per seam to reach the 1e-5 allowance.
+- **Fix.** `Curve::enclose_jet2_hull_centred` (scx-curve): the point and first derivative are
+  the control hulls' (`hull`, met with the hodograph box), the second derivative the hodograph
+  box met with `C''(m) + C'''(t)(t - m)` about the middle when no knot lies inside `t`. The
+  gap's field takes it for a rational NURBS edge only; a polynomial edge keeps the evaluator's
+  jets (hulls only where not finite, PF1602), so PF2578's slow-down does not come back.
+- **Same result.** Findings identical (Clean, Solid, the same two `SsiRefused` undecideds);
+  the seam's bracket moves inside the allowance (lower 4.778e-6 -> 4.656e-6, upper 7.408e-6 ->
+  8.51e-6; SD157: decisions and geometry the same). Check work 4 521 277 -> 663 145 units; seam
+  pops 2 027 152 -> 98 086.
+- **Cost** (instructions:u, taskset one core, release with frame pointers, one binary toggled):
+  the coil's check 1450G -> 131.8G (11.0x; load alone 1.96G). The 20-turn test coil 141.3G ->
+  12.9G (test profile, 9.3 s -> 1.1 s). The peg round (`report-peg-step-front-round-r2`, the
+  corpus progress test) 2.3391G -> 2.3399G (+0.03%); hulls for every edge cost +3.0% there.
+- **Pin.** solidcore refuses this coil (202 turns at 1e-5: too many turns for the tolerance).
+  Its own coil of the same profile, release, main box: 202 turns at 1e-4, make 2.5 s and
+  `check(All)` 40.9 s (589G instr:u for the check); 100 turns at 1e-5, check 2.6 s (27.6G);
+  50 turns at 1e-5, 15.5 s; 20 turns, 0.62 s.
+- **What is left** (perf, the coil): the screw's Jet2 evaluation 42-55% (its second derivative
+  varies about 0.42 over a piece, so the remaining pops are the surface's), the hull jet 18%,
+  `at()` 9%, ShapeCheck 7%.
+- Tests: scx-curve `curve::tests::a_many_span_arc_curve_box_jet_is_its_hulls_centred` (a
+  rational quadratic of 40 arcs and a polynomial cubic: every sampled point and derivative held,
+  inside and across spans; the rational's second derivative over 3x narrower summed across x, y and z than `jet_over`'s);
+  scx-make `screw::a_wire_coils_full_check_bounds_its_seam_by_its_hulls` (20 turns checked
+  Full: Solid, clean, under 150 000 units). No tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
+  edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.

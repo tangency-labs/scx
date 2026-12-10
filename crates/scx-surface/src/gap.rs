@@ -2467,17 +2467,23 @@ impl PcurveField<'_> {
             return if bound.is_nan() { f64::INFINITY } else { bound };
         }
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
-        // The edge's jets, met with its control hulls where the interval evaluator's are not
-        // finite (row PF1602, pt-7985d500): a rational span a few ulps long (a traced row's
-        // last, after a triple knot) has a weight box reaching zero there, so its point is
-        // the whole line and the piece, too short to cut, would never be bounded; the hull
-        // of positive weights is. A finite enclosure is kept as it is: the hulls on every
-        // piece were a quarter of a round's op (row PF2578, `report-peg-step-front-round-r2`).
-        let c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
-        let c = if curve_jet_finite(&c) {
-            c
+        // A rational edge's jets are its control hulls', the second derivative centred on the
+        // third about the piece's middle (row PF2661): the interval evaluator's quotient rule
+        // widens a rational span's second derivative hundreds of times past its variation (a
+        // coil's seam of arcs, its pieces halved five times over), and a span a few ulps long
+        // has a weight box reaching zero (row PF1602, pt-7985d500), which the hull of positive
+        // weights is not. A polynomial edge keeps the evaluator's jets, met with its hulls only
+        // where they are not finite: the hulls on every piece were a quarter of a round's op
+        // (row PF2578, `report-peg-step-front-round-r2`).
+        let c = if matches!(self.curve, Curve::Nurbs(n) if n.weights().is_some()) {
+            self.curve.enclose_jet2_hull_centred(i)
         } else {
-            self.curve.enclose_derivs_over::<2>(i)
+            let c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
+            if curve_jet_finite(&c) {
+                c
+            } else {
+                self.curve.enclose_derivs_over::<2>(i)
+            }
         };
         let natural = || {
             let natural = direct(self.surface, p.point, ivl3(c.point)).mag();
