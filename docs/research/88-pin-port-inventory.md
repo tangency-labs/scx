@@ -78955,3 +78955,34 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: none (one O(vertices + triangles) pass per axis
   replaces one O(triangles) scan; the crossed tests got cheaper, fewer axes read wrongly).
   solidcore bugs: none. pin-shape: none.
+## PF2690 as built (12-06)
+
+SolidCraft's `a_hole_open_along_the_thread_is_not_filled_in` (cross-drilled case: a block bored to
+M12's minor radius, a 4 mm cross hole meeting the bore 4 mm up, then 10 mm of modelled thread from
+the top) failed its display plan with `e21: its faces' triangles do not meet along it`. It still did
+on main 287ac4c3. The body is Full-clean; the mesher was wrong.
+
+- Cause: the bore's wall is one cylinder face: the band below the thread, holed by the cross hole, and
+  the crest's helical strip, whose pcurves run on round the cylinder for several turns (its outer
+  loop spans about 5.6 periods of `u`). `Points::holes_beside_outer` (the pin's
+  `mesher::holes_beside_outer`) moved the hole to the copy of the period nearest the outer loop's
+  middle, two periods along, beside the strip and outside the face. The band was then triangulated
+  across the hole, and its triangles ran the hole's edge the same way as the cross hole's.
+- Fix: where the outer loop is wider than one period along a closed direction, each hole goes to the
+  copy (among those meeting the outer loop's span) with the most of its points inside the outer loop
+  (even-odd, `scx_num::polygon::contains`, up to 16 of the hole's points spread round it); a hole
+  with no copy inside keeps the nearest one. Every other face is decided as before. This is the pin's
+  own reason for its rule ("a face that does not wind lies within one period, so that is the copy
+  inside it"), applied where its premise fails. The pin was not run on this body: it is an scx
+  record. The pin's code is the same rule, and the pin skips it only for a loop that winds.
+- Tests: scx-make `thread_cross_hole_mesh` rebuilds the case in scx terms (block, bore, cross hole,
+  the M12 groove screw-swept 6.5 turns from z = 10) and checks that each segment of the cross hole's
+  edge is a side of one triangle of each face, the two the opposite way round (main: `Crack`). scx-tess
+  unit test `a_hole_below_a_strip_wider_than_a_period_stays_inside_it` (uv loops: a band with a
+  strip to four periods, the hole kept in the band, area checked). No pin test covers it. None removed.
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op = run
+  minus load-only run): the SolidCraft body's display plan at chord 1e-3, 5.98e9 (main refuses it
+  with the crack). Of that the hole copy test is about 1.4e7 (2.0% before the 16-point sample).
+  Faces whose outer loop is within a period do no added work.
+- retries: none. slow-downs: the copy test on faces wider than a period only (declared, `// perf:`).
+  sampled: none. solidcore bugs: none (pin not run; its rule has the same premise). pin-shape: none.
