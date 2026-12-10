@@ -76982,3 +76982,36 @@ none. pin-shape: none.
 **Tests.** `loft::rails::tests::section_normals_face_along_the_loft_and_turn_the_short_way` (the pin's SolidCraft #12032 unit test, three of its four cases; its "no direction at the first section" case is not portable, see Fix); `loft::rails::tests::square_sections_face_along_the_loft_not_by_a_residue` (both residue signs and the flipped plane face along the loft; a plane along the loft square to its neighbour refuses `Turning`); `loft_rails::a_quarter_bend_on_rails_builds_whichever_way_its_far_section_faces` (the bend on rational quarter-arc rails at 1e-3 and on 75/31-span polylines at 1.5e-2, the far plane at -residue, +residue, exact and flipped: built, checked, certified, rails on the skin, one volume per rail form to 1e-9, the two forms within 1e-3). The pin's engine test `a_sections_sketch_facing_does_not_change_a_railed_loft` (#12032) is covered by the flipped facing in the bend test (the hull's sketches are SolidCraft's). scx-make's loft and rail tests (361), scx-offset and scx-paths rail/helix/loft tests (34) pass. Removed: none.
 
 retries: none (one up-front facing per section from the geometry). slow-downs: the loft's direction at the first section (and at any section 60 degrees or more from the one before): two rows and two centroids each. instructions:u, one pinned core, best of 3, test profile (debug assertions on), main c6300bcfcd vs this tip: `loft_rails::one_straight_rail_tapering_similar_squares_gives_the_frustum` 32.814e6 -> 32.906e6 (+0.28%), `loft_rails::a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam` 1078.83e6 -> 1081.88e6 (+0.28%), `loft_rails::six_rails_round_a_circle_to_circle_frustum_stay_on_the_skin` 26.221e6 -> 26.444e6 (+0.85%). Whole test runs, so the op share is at least this. Case-cost not run (coordinator's, per gate batch). sampled: none. solidcore bugs: `railed-loft-station-faced-by-residue` (new). pin-shape: none.
+## thin-res-1 slice 1 as built (12-06, PF2681): a pin a hair off its hole
+No pin function ported. SolidCraft's `interference_of_a_pin_a_hair_off_its_hole`: a 20 x 20 x 5 plate with a
+radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two share a crescent at most `e` wide,
+`5 (pi r^2 - lens(r, e))`, about `30 e`.
+- **Truth, pin, scx** (pin ba1011fe0d with SolidCraft's fixes; scx before this slice):
+
+  | e | crescent mm^3 | pin common | scx common | scx rest, union |
+  |---|---|---|---|---|
+  | 1e-7, 1e-6, 5e-6 | 3e-6, 3e-5, 1.5e-4 (under the zone) | empty | ThinnerThanResolution | built, in the band |
+  | 1e-5 | 3e-4 (one zone wide) | empty | Pcurve (all three ops) | Pcurve |
+  | 2e-5 | 6.0e-4 | 6 faces, 6.0e-4 | 4 faces, 5.196e-4 | built |
+  | 5.9e-4, 1e-2 | 0.0177, 0.2999999 | the closed form | the closed form to 2e-9 | built |
+
+- **Whether they interfere** is `scx_boolean::interference`'s question, not the common part's. It answers Touch below
+  the zone (1.2 ms) and Overlap from one zone on, which is what SolidCraft's test asks. The common part thinner than
+  the resolution stays refused (docs/12 `thin-lens-intersection-empty`, the standing rule: an empty answer must be a
+  proved one).
+- **At one zone**: the hole's rim circle lies on the pin's wall exactly one zone off, to the float. The loop writer's
+  certified gap bracket stopped at its width aim, `[9.99999997e-6, 1.00000000378e-5]`, still straddling the reach,
+  `1.00000000355e-5` (the zone plus the rounding of copies), so the face was refused `Pcurve`. `write_loops` now
+  carries a straddling bracket on in the same search (`curve_surface_gap_then`, `Aim::Against(reach)`) until it
+  decides. The rest and the union then build in the band, and the common part is refused ThinnerThanResolution.
+  Accepted boundary case: at exactly one zone, interference says Overlap while the common part is refused.
+- **At twice the zone** the common part keeps the crescent only where it is wider than the zone, past +-60 degrees
+  from its middle, so its volume is `3 sqrt 3 e r` against `6 e r`: 8e-5 less, inside the band (wall area times
+  the zone, 9.4e-4). The pin keeps the tips (6 faces against scx's 4).
+- Tests: `pin_in_hole::a_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it` and
+  `pin_in_hole::a_pin_a_hair_off_its_hole_meets_it_in_the_crescent_or_is_refused`. Both check against the closed form,
+  with the contract on every built body. None removed.
+- retries: none. The carried search is one search, not a second one. slow-downs: SD311. At one zone all three ops
+  went from a 1.1 ms refusal to 27 ms, as the op now goes on into the near-coincident walls (5e-6 already takes
+  36 to 47 ms on main). sampled: none. solidcore bugs: the pin's empty common part, `thin-lens-intersection-empty`
+  (same class). pin-shape: none.
