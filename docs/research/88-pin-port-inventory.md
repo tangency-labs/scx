@@ -72689,3 +72689,41 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
   (`Owed::SurfaceHealth`), the skin `Owed::PathSkin`; no new kind (the restrict is exact). solidcore bugs: none
   (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
   pin-shape: none.
+
+## sweep-fit-cost-2 slice 1 as built (12-06): SD25, the upright frame's identities and the box jet product by reach
+
+SD25 (an upright `Direction` law sweep of a square round a quarter bend of radius 30) spends its op in the walls'
+certified fits (`scx_surface::approximate` over `procedural::path::Source`). Counted on this branch: each wall takes
+11 rounds to 31 cells, and the last round, whose cells close within 0.5% of the aim, takes about 420 of its 530
+boxes (13 per cell); every box evaluates the definition over a box jet of order 3 and at its centre to order 2. The
+profile put 47% of the op in `path::upright` over those jets: the frame's dot product, cross product and three
+quotients of jets in the tangent.
+
+- `path::upright` now reads the frame by its identities: with `s = t . d`, the part of `d` square to `t` is
+  `d - t s`, of length `sqrt(1 - s^2)` (unit `t`, `d`), and `t x r = (t x d) / sqrt(1 - s^2)`; the offset's
+  components meet the reciprocal before `t` (`t (a0 - s q1) + d q1 + (t x d) q2`, `qk = ak / sqrt(1 - s^2)`).
+  The same definition to rounding (the frame was normalised in `f64` and in intervals before; the start frame
+  `upright_frame` is unchanged), so every enclosure still holds it; the net's knots move by rounding only (the
+  counted wall: 11 rounds and 31 cells, against 10 and 31 before).
+- `Trig::recip_sqrt` (scx-num): `1 / sqrt(x)`, by default the quotient bit for bit (`f64`, `Ivl`, every other
+  ring); `BoxJet` runs the binomial series of `x^(-1/2)`, one composition where the quotient of the root took two.
+- `BoxJet`'s product visits only the terms inside each factor's reach (the largest `i` and `j` of a coefficient
+  that is not an exact zero), in the same order: bit for bit the product over every pair, fewer pairs for a jet in
+  `u` alone (a path's frame) or a constant.
+
+Not taken: the order-4 Taylor form and separable jets (sweep-fit-cost-1, measured worse); placing fewer knots (the
+pin skins one station per degree of turn, 90 stations round the bend, against the fit's 31 cells: the pin places
+more, unbounded).
+
+**Cost.** Op alone, instructions:u, one pinned core, best of 3, release: SD25 1664.6M (main) -> 1628.7M (product
+by reach) -> 1313.1M (frame identities) -> 1250.9M (`recip_sqrt`) -> 1126.8M (offset met before `t`), against the
+pin's 813.6M: 2.05x -> 1.38x.
+
+- Tests: `box_jet::tests::the_product_by_reach_is_every_pair_s` (bits against the all-pairs product over `u`-only,
+  `v`-only, constant, zero, full and whole jets); `products_quotients_and_functions_hold_the_closed_forms` gains
+  `recip_sqrt` against differences and no wider than the quotient; `path::tests::
+  the_upright_frame_s_identities_hold_the_normalised_frame` (the identities against the normalised frame round a
+  quarter of tangents, and the box jet's value holding every point's). None removed.
+- retries: none. slow-downs: none on SD25; the product's reach costs 20 zero tests per product, unmeasured on
+  full-jet sources (offsets, drafts), whose products visit the same terms as before. sampled: none. solidcore
+  bugs: none. pin-shape: none.

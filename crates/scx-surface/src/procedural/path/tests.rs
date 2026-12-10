@@ -642,3 +642,46 @@ fn a_rigid_carry_moves_a_point_on_lines_and_circles() {
     let leaning = PathMotion::carried(bent, Carry::Upright { along }, 0.0, 1.0, res()).unwrap();
     assert!(leaning.rail(g).is_none());
 }
+
+/// The upright carry's identities (`super::upright`): round a circle of tangents, kept off a
+/// direction leaning out of the circle's plane, the carried offset is the frame `[t, r, t x r]`
+/// built by normalising `d - t (t . d)` times the start frame's transpose, to rounding, and
+/// over box jets the enclosure holds every point's value.
+#[test]
+fn the_upright_frame_s_identities_hold_the_normalised_frame() {
+    use crate::approximate::BoxJet;
+    use scx_num::ring::Ring;
+    use scx_num::trig::Trig;
+    let d = Vec3::new(0.0, 1.0, 1.0).normalized().unwrap();
+    let w = Vec3::new(0.3, -1.7, 2.2);
+    let tangent = |phi: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(phi);
+        Vec3::new(-s, c, 0.0)
+    };
+    let f0 = super::upright_frame(tangent(0.0), d.as_vec());
+    for k in 0..=16 {
+        let phi = FRAC_PI_2 * f64::from(k) / 16.0;
+        let t = tangent(phi);
+        let across = d.as_vec() - t * t.dot(d.as_vec());
+        let r = across / across.length();
+        let want = t * f0[0].dot(w) + r * f0[1].dot(w) + t.cross(r) * f0[2].dot(w);
+        let got = super::upright(&f0, t, d, w);
+        assert!((got - want).length() <= 1e-13, "{phi}: {got:?} vs {want:?}");
+    }
+    // over a box of angles, as the certified fit reads it
+    let (lo, hi) = (0.4, 0.5);
+    let phi = BoxJet::<4>::variable(Ivl::new(lo, hi), 0);
+    let (s, c) = phi.sin_cos();
+    let t = Vec3::new(-s, c, BoxJet::lift(0.0));
+    let wj = w.map(BoxJet::lift);
+    let over = super::upright(&f0, t, d, wj);
+    let parts = BoxJet::<4>::partials::<3, 0>(&[over.x, over.y, over.z]);
+    let value = parts.get(0, 0).unwrap();
+    for k in 0..=8 {
+        let p = lo + (hi - lo) * f64::from(k) / 8.0;
+        let at = super::upright(&f0, tangent(p), d, w);
+        for (e, x) in value.iter().zip([at.x, at.y, at.z]) {
+            assert!(e.lo <= x && x <= e.hi, "{p}: {x} not in {e:?}");
+        }
+    }
+}
