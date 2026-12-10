@@ -73740,4 +73740,31 @@ SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
   budget until one answers; neither is called again after a refusal (each goes on from where it stopped), and what
   is answered is what either gives alone. slow-downs: peg +0.09%, upright +0.41%, elbows +1.5% and +2.0% (the trial's
   boxes taken beside halving's on pairs halving proves), measured above. sampled: none. solidcore bugs: none.
+## cliff-law-cost-1 slice 1 as built (12-06, area-cliff-law-cost-1-1): SD7, a Bézier rail along a net row on other knots
+
+- Profile (cubic law 2, 4, 9, 11 on the 10 x 20 x 30 block, release, one core): 47% of the two
+  crease Booleans' time was `pcurve_edge_gap` of the rail (the law's cubic, `crease_net::law_rail`)
+  against its pcurve along the round net's v rim: four rail pieces at about 150 ms each, the
+  branch-and-bound search, because `nurbs::iso_row_gap` takes only a curve on the row's own knots.
+- Change: `scx_surface::gap::nurbs::iso_row_gap` takes a polynomial Bézier curve on other knots
+  of the row (no higher degree, same domain, clamped, run forwards on the row's own parameter):
+  `bezier_on_knots` writes the curve on the row's knots, raised to its degree then each point the
+  blossom at the row's knots (de Boor's identity), all in `Ivl`, and the existing control-point
+  bound holds with those points. Exact up to the intervals' rounding; no new constant, no sampled
+  step. Everything else (the curve's own knots, reversed rows, shifted or drifting trims) as
+  before; a curve it does not take goes on to the search as before.
+- Results: geometry identical (no edge or surface changes). The four rail uses' recorded gaps
+  fall from 2.1e-8..3.9e-8 (the search's bracket) to 4.5e-13..6.9e-13 (the closed form), both
+  certified.
+- Cost, op only (instructions:u, one pinned core, best of 3, N reps minus 0 reps, release with
+  frame pointers; the pin's figures from sd-remeasure-3 are plain release, about 2% fewer):
+  cubic 8.548G -> 5.408G (pin 1.500G: 5.70x -> 3.61x); quadratic 3.128G -> 3.036G (pin 1.518G:
+  2.06x -> 2.00x).
+- Tests: scx-surface `gap::tests::a_bezier_along_a_row_on_other_knots_is_bounded_by_its_points_on_the_rows_knots`
+  (a cubic on a quintic row with two inserted knots: bounded to rounding with no search, moved by
+  h bounded by h, a rational curve and a lower-degree row not taken). Law tests unchanged and
+  passing (`law::a_curved_law_past_a_cliff_*`). No tests removed.
+- Ledger: no rows moved (a speed change to scx-only code; no pin function).
+- sampled: none. retries: none. slow-downs: none (one closed-form check before the search on a
+  Bézier edge along a row; returns at once on the knots' ends otherwise). solidcore bugs: none.
   pin-shape: none.
