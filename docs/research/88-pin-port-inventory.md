@@ -83148,3 +83148,59 @@ retries: none. slow-downs: none on these cases (5.6x and 3.1x faster). Added wor
 link measured on every side band whose least bound takes half the allowance or more (`//
 perf:` at the site); a larger pole ball where both faces are collapsed at a vertex and a side
 band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2794 as built (12-06, area-thread-lh-2): a section doubled by a lying piece is folded into it
+
+- **Case.** SolidCraft's M10 thread with both hands: the two grooves are united and cut from a
+  shaft whose end is at z 0. A crossing of the two roots' edges lies on that plane. The
+  union's vertex there lies 1.37e-6 below it, so a 2.4e-5 stretch of the root helix lies on
+  the end plane (a lying piece). Beside it lies the end's section of the root cylinder, a
+  circle arc. The two join the same two vertices 1.37e-6 apart, which is well inside the
+  resolution. Together they bounded a loop of no area, and the cut refused (`LoopSense`).
+- **Pin.** The pin builds it. Its cut at z 0 removes 165.3823356 at tolerance 1e-6 (the
+  closed form is 165.38233786), the same as at z 0.1 and 0.3.
+- **Route** (imprint stage, `imprint/doubled.rs`, after the lying pieces). This follows Brett's
+  sub-resolution ruling (12-10, clauses a, b, d, e). A crossing section is folded into a
+  lying operand piece when all of these hold:
+  - the section cuts the face the piece lies on;
+  - the section also cuts a face of the piece's own edge;
+  - the section joins the same two draft vertices;
+  - every point of it is proved within the two edges' coincidence (`ops.coincidence`, max of
+    res and both accuracies) of the piece.
+
+  The bound is measured in the piece's chord frame. It is closed form on a line, circle or
+  ellipse, and the certified control hull otherwise, grown by its rounding. It counts the
+  distance across and how far the section runs past the piece's ends. Tangent sections are
+  not folded: they are contacts along their line, which the build slits (BO31b).
+
+  What happens on a fold:
+  - The piece's edge is kept, and the section's edge is merged into it.
+  - The piece records the measured bound as its accuracy (Measured, at least its old value).
+  - The section is removed from the cut lists, and its slot in `Imprint::sections` names the
+    piece (the list stays parallel to stage 4's sections).
+  - From then on the edge stands for a crossing (`Imprint::folded`). Classify seeds nothing
+    from it, and the build's lying-slit loop skips it.
+
+  The face's own trace drops it as a dangling cut, so the end face passes beside it and no
+  edge gets four fins. Nothing at or above the resolution is removed. The route makes no
+  retry and raises no tolerance.
+- **Result.** The cut removes the closed form at z 0 (165.38233786, rel 1.4e-11), at z 0.75
+  (where the hands' flanks cross in the end plane, which also refused on main) and at
+  z 0.3. Both grooves run along the cut. At z 0 the full check finds no defect. This closes
+  PF2691's "Left" note on z 0.
+- **Costs** (instructions:u, op only, release builds without debug assertions, one pinned
+  core, best of 3, one host):
+
+  | Cut | Pin | Main | Branch |
+  |---|---|---|---|
+  | z 0 | 27211.9M (tol 1e-6); 26736.8M (tol 1.5e-4) | refuses at 4871.2M | 6354.3M, 0.23x the pin |
+  | z 0.3 | 27788.8M | 3431.7M | 3438.9M, +0.2% (the pass over the lying pieces) |
+  | z 0.75 | — | refuses at 5223.4M | 7389.4M |
+- Tests:
+  - `scx-make` `thread_both_hands::both_hands_cut_where_their_edges_cross_the_ends` (new).
+  - `scx-boolean` `imprint::doubled::tests::{two_lines_apart_by_their_ends,
+    a_closed_chord_has_no_bound}` (new).
+  - No pin tests: the row comes from a SolidCraft test. No tests removed.
+  - scx-boolean suite (951) and t_rig unchanged.
+- sampled: none. retries: none. slow-downs: none (a `// perf:` note on the pass). solidcore
+  bugs: none. pin-shape: none.
