@@ -76607,26 +76607,34 @@ corner link ends at point `p` with unit edge tangent `t`; its edge's plane there
    those intervals lies wholly above `aim` or wholly below `-aim`. No cell at all is "not proved". So the edge's
    plane holds no centre of the loop within the trace's aim, and the end's solve there could only fail. The end's
    section is the radial plane.
-7. *The neighbour (amended (b)).* The link across the joint shares one face with the corner link. Its other face
-   must be a cylinder `(O', z', R')` with the ball at offset `o''` off it. Its axis is required in the radial plane
-   `(p, n_r)`. The signed distance `(O' - p) . n_r + h (z' . n_r)` is enclosed over every height
-   `h in (p - O') . z' ± o''` (the heights at which a ball touching it near the joint can have its foot). It must be
-   within `aim * R' / max(R', o'')`. This bounds both the axis's offset and its direction. With the axis in the
-   plane, the neighbour's cylinder meets the plane in generators and its normal there lies in the plane, so a ball
-   solved in the plane touches it at a foot in the plane. This is the same kind of section the corner has. The axis
-   point nearest a foot is off the plane by at most the enclosed `|d|`, and the centre is `o''/R'` of that farther
-   out along the radial line, which the factor `R' / max(R', o'')` keeps within aim. The proof does not claim the two
-   links' joint balls are one ball. That holds where the round is tangent to the wall along the generator through
-   the joint (below), and the build checks it anyway: the joint's rib must meet both rails' ends, or insert's
-   single-rib arm refuses (`blend_rib`). Where this step fails, or the face is not a cylinder, neither link takes a
-   radial section.
+7. *The neighbour (amended (b), as reviewed).* The link across the joint shares one face with the corner link. Its
+   other face must be a cylinder `(O', z', R')` with the ball at offset `o''` off it, and neither of its ends at the
+   joint may roll onto a face beyond (`rolls_onto` at the joint, and its side not rolled over in the rims): then its
+   wall foot at the joint lies on that face, inside the face's box `F`. A centre `c` solved in the radial plane
+   `(p, n_r)` stands at `rho' = R' - o''` from the axis with the ball inside the wall, or `R' + o''` outside it (read
+   at the middle foot, as the corner's tube is), and its foot lies radially from the axis point `a` at `c`'s height,
+   at `a + (c - a) R' / rho'`. With `a` at signed distance `d` from the plane, the foot stands `d o'' / rho'` off it.
+   So `d = (O' - p) . n_r + h (z' . n_r)` is enclosed over every height `h = (F - O') . z'` the feet can have, and
+   both `|d| o'' / rho'` (the foot) and `|d| max(R', o'') / R'` (the axis itself) must be within aim, all outward.
+   Inside the wall `rho'` shrinks to 0 as `o''` nears `R'`, and the foot's bound grows without limit, so a wall nearly
+   as tight as the ball refuses unless its axis lies in the plane far within aim. The heights are the face's, not
+   `p`'s `± o''`: in an acute wedge of angle `theta` the joint's foot sits `o'' cot(theta / 2)` from the edge. Both
+   were found by review (btg-review-1) and are tests that refuse. With the axis in the plane, the neighbour's
+   cylinder meets the plane in generators and its normal there lies in the plane, so a ball solved in the plane
+   touches it at a foot in the plane: the same kind of section the corner has. The proof does not claim the two
+   links' joint balls are one ball, nor that the joint closes: that rests on insert's check. The joint's rib must
+   meet both rails' ends within the vertex reach, or insert's single-rib arm refuses (`blend_rib`). Where this step
+   fails, or the face is not a cylinder or a plane, neither link takes a radial section.
 7b. *A plane neighbour (amended (b), amend 2).* The link across the joint may instead have a plane wall `(m)`, the
    cylinder's limit as `R' -> inf`. It takes the radial plane where `m . n_r`, enclosed outward, lies within
    `aim / max(1, o'')`. A ball centred at `c` in the plane touches the wall at `c - o'' m`, which stands
    `o'' |m . n_r|` off the plane, within aim. Any other surface (cone, sphere, torus, NURBS, procedural) refuses.
+   In the tube proof (steps 4 and 6), `rho = R - o` is compared as its outward enclosure (`rho`'s own rounding
+   widens each strict comparison), and each cut of the box ends exactly at its sides.
 8. *One decision per pair.* `joint_sections` sets both ends, the corner's and its neighbour's (the plane faced along
    each link's edge), before tracing. If an end is claimed by two different planes (two corners across one joint),
-   neither takes one. A run never switches sections after a failure.
+   neither takes one. An end the link across may roll onto (`rolls_onto`) takes no radial section, nor does its
+   neighbour's. A run never switches sections after a failure.
 
 9. *The radial run's other end (joint piece (1)).* A link with a radial end runs on the centre curve. Its other end
    is often joined to a link with no radial section. The centre spine's section there would be square to the fitted
@@ -76670,7 +76678,7 @@ generator and the shared normal. The corner's radial plane is the neighbour's ra
     the blend net's series arithmetic (`Ser` mul/sub, 28%), not the proof. The proof is 8 side pieces x 4 sides plus
     8 x 8 cells of enclosures per corner end.
   - 23831 (no radial pair; the proof runs and refuses): 6.518-6.521 G -> 6.523-6.524 G (+0.06%).
-- Tests added (scx-blend `trace::radial::tests`):
+- Tests added (scx-blend `trace::radial::tests`, 6 with the two review tests below):
   - `the_tube_proof_misses_a_plane_only_where_every_centre_of_the_loop_lies_to_one_side`: a plane partner against a
     densely sampled loop; the proof closes only where the samples all lie to one side.
   - `a_ball_outside_its_cylinder_has_no_tube`
@@ -76679,6 +76687,21 @@ generator and the shared normal. The corner's radial plane is the neighbour's ra
   - `a_plane_neighbour_takes_the_radial_plane_only_with_its_normal_proved_in_it`: in plane is taken; tilted just
     over the bound refuses.
   No tests removed.
+- Review (btg-review-1) found the corner's tube proof sound and two neighbour claims unsound. Fixed by narrowing:
+  - inside walls are bounded by `d o / (R - o)`, and the feet heights are the face's box (step 7);
+  - rolled ends and rolled neighbour sides are excluded;
+  - `rho`'s rounding widens the strict comparisons, and the box cuts end exactly at its sides;
+  - the neighbour's cheap checks (its face a cylinder or plane, not rolled, not the link itself on a closed rim)
+    run before the corner's centre solve.
+  Its two counterexamples are tests that refuse:
+  - `an_inside_wall_near_its_offset_refuses_an_axis_the_aim_off`
+  - `a_tilted_axis_is_read_at_every_foot_height_not_only_within_the_offset`
+
+  The first CI run (before these fixes) caught two cases where the unsound neighbour proof let a radial section in
+  and the trace folded: `still_ball::a_second_radius_off_the_first_is_no_still_ball` (Hollow, second radius
+  2 - 1e-10: an inside wall nearly as tight as the ball) and `pt-b66d1ca16293d90b`. It also caught a work rise on
+  t_slice7's closed rim (35 -> 44, the corner solve run on a rim joined to itself). All three are back to their
+  blessed results.
 - sampled: none (every claim is an outward enclosure; the radial centre's solve only places the box).
 - retries: none (one decision per pair, before tracing; no fallback).
 - slow-downs: 20176 r1-9 x2.93, from reaching the build (above); no SD row, as the case refuses either way.

@@ -36,14 +36,21 @@
 //! **The neighbour** ([`axis_in_plane`]). Both links at a joint end on one section. The link
 //! across the joint takes the corner's radial plane only where its own support at the joint
 //! (its face the corner link does not share) is a cylinder whose axis provably lies in that
-//! plane. The axis segment the joint's balls can reach, every height within the neighbour's
-//! offset of the joint's height, is enclosed outward from the plane's point and normal, which
-//! covers both the axis's direction and its offset, and must lie within `aim · R / max(R, o)`
-//! of it. Then every ball in the plane touches the cylinder at a foot in the plane (radially
-//! from the axis) and the neighbour's centre is in the plane to within the aim. Rounds tangent
-//! to a wall cylinder along a generator meet this exactly: the two axes and the generator
-//! through the joint lie in one plane, the radial plane of both. Where the proof does not
-//! close, neither link takes a radial section.
+//! plane, and neither link's end there rolls onto a face beyond. Its wall foot at the joint
+//! then lies on that face, so in the face's box. A centre in the plane at `rho' = R -+ o` from
+//! the axis (inside or outside the wall) has its foot radially from the axis point at its own
+//! height, which, standing `d` off the plane, puts the foot `d o / rho'` off it. So the axis's
+//! signed distance `d` from the plane is enclosed outward over every height of the face's box,
+//! which covers both the axis's direction and its offset, and `|d| o / rho'` and
+//! `|d| max(R, o) / R` must both be within the aim. Inside the wall `rho'` shrinks as `o` nears
+//! `R`, so the foot's bound grows without limit there.
+//!
+//! Rounds tangent to a wall cylinder along a generator meet this exactly: the two axes and the
+//! generator through the joint lie in one plane, the radial plane of both. Where the proof
+//! does not close, neither link takes a radial section. The proof does not show the joint
+//! closes (the two links' joint balls one ball): that rests on insert's check, where the
+//! joint's rib must meet both rails' ends within the vertex reach or the build refuses
+//! (`blend_rib`).
 //!
 //! A plane wall (amend 2) is the cylinder's limit as its radius grows: it takes the radial
 //! plane where its unit normal `m` provably lies in it, `|m . n|` enclosed within
@@ -120,11 +127,33 @@ pub(super) fn joint_sections(
             continue;
         };
         let (joins, beside) = super::link_context(body, chain, k, *link)?;
+        // an end the link across may roll onto keeps its edge's plane
+        let rolled = super::rolls_onto(body, chain, e, joins, beside, size_of(e).scale().mm());
         for end in 0..2 {
+            if rolled.get(end).copied().unwrap_or(true) {
+                continue;
+            }
             let (Some(Some(v)), Some(Some(x))) = (joins.get(end), beside.get(end)) else {
                 continue;
             };
+            // a link joined to itself (a closed rim) has no neighbour
+            if *x == e {
+                continue;
+            }
             let Some((kx, xlink)) = links.iter().enumerate().find(|(_, l)| l.edge() == *x) else {
+                continue;
+            };
+            // the neighbour's end at the same vertex, read first: cheap, and the corner's
+            // proof (a centre solve and its enclosures) runs only where a neighbour may take it
+            let (jx, bx) = super::link_context(body, chain, kx, *xlink)?;
+            let Some(xend) = (0..2).find(|&i| jx.get(i).copied().flatten() == Some(*v)) else {
+                continue;
+            };
+            let xrolled = super::rolls_onto(body, chain, *x, jx, bx, size_of(*x).scale().mm());
+            if xrolled.get(xend).copied().unwrap_or(true) || !wall_kind(body, *x, e) {
+                continue;
+            }
+            let Some(mx) = measured.get(kx) else {
                 continue;
             };
             let Some(plane) = corner_section(
@@ -142,17 +171,18 @@ pub(super) fn joint_sections(
             else {
                 continue;
             };
-            // the neighbour's end at the same vertex
-            let (jx, _) = super::link_context(body, chain, kx, *xlink)?;
-            let Some(xend) = (0..2).find(|&i| jx.get(i).copied().flatten() == Some(*v)) else {
-                continue;
-            };
-            let Some(mx) = measured.get(kx) else {
-                continue;
-            };
-            if let Some(xplane) =
-                neighbour_section(body, *x, e, mx, &size_of(*x), section, xend, plane, aim)?
-            {
+            if let Some(xplane) = neighbour_section(
+                body,
+                *x,
+                e,
+                mx,
+                &size_of(*x),
+                section,
+                rims,
+                xend,
+                plane,
+                aim,
+            )? {
                 pairs.push([(k, end, plane), (kx, xend, xplane)]);
             }
         }
@@ -176,6 +206,17 @@ pub(super) fn joint_sections(
         }
     }
     Ok(out)
+}
+
+/// Whether the neighbour `x` of corner link `e` has one face of its own (not `e`'s) and
+/// that face is a cylinder or a plane, the walls [`axis_in_plane`] reads.
+fn wall_kind(body: &Brep, x: EdgeId, e: EdgeId) -> bool {
+    let corner = faces_of(body, e);
+    let own: Vec<FaceId> = faces_of(body, x)
+        .into_iter()
+        .filter(|f| !corner.contains(f))
+        .collect();
+    matches!(own.as_slice(), [f] if body.face(*f).is_some_and(|x| matches!(x.surface(), Surface::Cylinder(_) | Surface::Plane(_))))
 }
 
 /// The same plane, as two ends' sections read it: one point and the normal up to its sense.
@@ -293,6 +334,7 @@ fn neighbour_section(
     m: &Measured,
     size: &Size,
     section: Section,
+    rims: &closed::Rims<'_>,
     xend: usize,
     (p, n): EndPlane,
     aim: f64,
@@ -305,16 +347,37 @@ fn neighbour_section(
     let [f] = own.as_slice() else {
         return Ok(None);
     };
-    let Some((reading, _, offsets)) = supports_of(body, x, m, size, section, None) else {
+    // a side rolled onto a face beyond the joint has its foot off the wall: excluded
+    let Some((reading, supports, offsets)) = supports_of(body, x, m, size, section, Some(rims))
+    else {
         return Ok(None);
     };
     let Some(k) = reading.faces.iter().position(|g| g == f) else {
         return Ok(None);
     };
-    let (Some(face), Some(o)) = (body.face(*f), offsets.get(k)) else {
+    let (Some(face), Some(s), Some(o), Some(uv)) = (
+        body.face(*f),
+        supports.get(k),
+        offsets.get(k),
+        reading.uv.get(k),
+    ) else {
         return Ok(None);
     };
-    if !axis_in_plane(face.surface(), (p, n), *o, aim) {
+    let inside = match face.surface() {
+        Surface::Cylinder(c) => ball_inside(s, c, *uv),
+        _ => Some(false),
+    };
+    // the wall's feet lie on the face (its side is not rolled over), so in the face's box
+    let (Some(inside), Some(feet)) = (inside, face.bounding_box()) else {
+        return Ok(None);
+    };
+    let (lo, hi) = (feet.min(), feet.max());
+    let feet = Vec3::new(
+        Ivl::new(lo.x, hi.x),
+        Ivl::new(lo.y, hi.y),
+        Ivl::new(lo.z, hi.z),
+    );
+    if !axis_in_plane(face.surface(), (p, n), *o, Wall { inside, feet }, aim) {
         return Ok(None);
     }
     let (curve, [ta, tb]) = curve_of(body, x)?;
@@ -326,15 +389,40 @@ fn neighbour_section(
     Ok(Some((p, if n.dot(d) < 0.0 { -n } else { n })))
 }
 
-/// Whether `surface` is a cylinder whose axis lies in the plane `(p, n)` (unit `n`) to
-/// within `aim · R / max(R, o)` over every height within `o` of `p`'s, or a plane whose unit
-/// normal lies in it to within `aim / max(1, o)`, enclosed outward; `false` for any other
-/// surface (module docs).
-pub(super) fn axis_in_plane(surface: &Surface, (p, n): EndPlane, o: f64, aim: f64) -> bool {
+/// Where a neighbour's ball meets its wall at the joint: whether the ball lies inside the
+/// wall (a cylinder's, toward its axis), and a box holding every foot it may have there.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Wall {
+    pub(super) inside: bool,
+    pub(super) feet: Vec3<Ivl>,
+}
+
+/// Whether `surface` is a cylinder whose axis lies in the plane `(p, n)` (unit `n`) at every
+/// height of `wall`'s feet, so that a ball centred in the plane at offset `o` has its foot
+/// within `aim` of it, or a plane whose unit normal lies in it to within `aim / max(1, o)`,
+/// enclosed outward; `false` for any other surface (module docs).
+pub(super) fn axis_in_plane(
+    surface: &Surface,
+    (p, n): EndPlane,
+    o: f64,
+    wall: Wall,
+    aim: f64,
+) -> bool {
     match surface {
-        Surface::Cylinder(c) => axis_distance(c, p, n, o).is_some_and(|d| {
-            let r = c.radius().mm();
-            d.lo.abs().max(d.hi.abs()) * r.max(o) <= aim * r
+        Surface::Cylinder(c) => axis_distance(c, p, n, wall.feet).is_some_and(|d| {
+            // the axis `d` off the plane at a centre's height: the ball's foot, radially from
+            // the axis at `rho' = R -+ o`, stands `d o / rho'` off it (inside, `rho' = R - o`,
+            // which grows without bound as `o` nears `R`); the axis itself is held to the
+            // aim as well, times `max(R, o) / R`
+            let (r, o) = (Ivl::from(c.radius().mm()), Ivl::from(o.abs()));
+            let rho = if wall.inside { r - o } else { r + o };
+            if !(rho.lo > 0.0) {
+                return false;
+            }
+            let d = Ivl::from(d.lo.abs().max(d.hi.abs()));
+            let foot = d * o / rho;
+            let axis = d * Ivl::from(r.hi.max(o.hi)) / r;
+            foot.is_finite() && axis.is_finite() && foot.hi <= aim && axis.hi <= aim
         }),
         // ruling 12-10 (b) amend 2: a plane wall's unit normal in the plane, so a ball's foot
         // `c - o m` off a centre `c` in it stands off it by `o |m . n|`
@@ -348,8 +436,10 @@ pub(super) fn axis_in_plane(surface: &Surface, (p, n): EndPlane, o: f64, aim: f6
 }
 
 /// The signed distance from the plane `(p, n)` of the cylinder's axis points at every height
-/// within `o` of `p`'s, enclosed: `(origin - p) . n + h (z . n)` over those heights `h`.
-fn axis_distance(c: &Cylinder, p: Point3, n: Vec3, o: f64) -> Option<Ivl> {
+/// of `feet` (a box, as vectors from the origin), enclosed: `(origin - p) . n + h (z . n)` over
+/// those heights `h = (feet - origin) . z`. A foot lies radially from the axis point at its
+/// own height, as does its ball's centre.
+fn axis_distance(c: &Cylinder, p: Point3, n: Vec3, feet: Vec3<Ivl>) -> Option<Ivl> {
     let frame = c.frame();
     let (origin, z) = (
         ivl3(frame.origin() - Point3::ORIGIN),
@@ -357,7 +447,7 @@ fn axis_distance(c: &Cylinder, p: Point3, n: Vec3, o: f64) -> Option<Ivl> {
     );
     let (p, n) = (ivl3(p - Point3::ORIGIN), ivl3(n));
     let r = origin - p;
-    let h = (p - origin).dot(z) + Ivl::new(-o.abs(), o.abs());
+    let h = (feet - origin).dot(z);
     let d = r.dot(n) + h * z.dot(n);
     d.is_finite().then_some(d)
 }
@@ -369,6 +459,8 @@ pub(super) struct Tube {
     z: Vec3,
     /// The cylinder's radius less the ball's offset off it.
     rho: f64,
+    /// `rho` enclosed, for the proof's strict comparisons.
+    rho_ivl: Ivl,
     /// Which support is the other one, the loop's.
     other: usize,
 }
@@ -385,17 +477,15 @@ impl Tube {
             };
             let frame = c.frame();
             let (origin, z) = (frame.origin(), frame.z().as_vec());
-            let foot = *uv.get(k)?;
-            let f = s.surface().point(foot);
-            let m = s.surface().normal(foot, ABOVE)?.as_vec() * s.side().sign();
-            let radial = (f - origin) - z * (f - origin).dot(z);
             let rho = c.radius().mm() - o;
+            let rho_ivl = Ivl::from(c.radius().mm()) - Ivl::from(o);
             // the ball inside the cylinder: its offset toward the axis, and short of it
-            if m.dot(radial) < 0.0 && rho > 0.0 {
+            if ball_inside(s, c, *uv.get(k)?)? && rho > 0.0 && rho_ivl.lo > 0.0 {
                 return Some(Self {
                     origin,
                     z,
                     rho,
+                    rho_ivl,
                     other: 1 - k,
                 });
             }
@@ -512,12 +602,23 @@ impl Tube {
             return None;
         }
         // no foot of a centre on the box's sides
-        let k = f64::from(SIDE_PIECES);
-        let at_f = |l: f64, h: f64, f: f64| l + (h - l) * f;
+        // the `i`th of `n` cuts of `[l, h]`, exactly `l` and `h` at the ends
+        let at_f = |l: f64, h: f64, i: u32, n: u32| {
+            if i == n {
+                h
+            } else {
+                l + (h - l) * (f64::from(i) / f64::from(n))
+            }
+        };
         for i in 0..SIDE_PIECES {
-            let (a0, a1) = (f64::from(i) / k, f64::from(i + 1) / k);
-            let (u0, u1) = (at_f(lo.x, hi.x, a0), at_f(lo.x, hi.x, a1));
-            let (v0, v1) = (at_f(lo.y, hi.y, a0), at_f(lo.y, hi.y, a1));
+            let (u0, u1) = (
+                at_f(lo.x, hi.x, i, SIDE_PIECES),
+                at_f(lo.x, hi.x, i + 1, SIDE_PIECES),
+            );
+            let (v0, v1) = (
+                at_f(lo.y, hi.y, i, SIDE_PIECES),
+                at_f(lo.y, hi.y, i + 1, SIDE_PIECES),
+            );
             for piece in [
                 Extent2d::from_bounds(u0, lo.y, u1, lo.y)?,
                 Extent2d::from_bounds(u0, hi.y, u1, hi.y)?,
@@ -525,25 +626,24 @@ impl Tube {
                 Extent2d::from_bounds(hi.x, v0, hi.x, v1)?,
             ] {
                 let gap = self.gap(offset_over(surface, face, o, piece)?);
-                if !(gap.lo > self.rho || gap.hi < self.rho) {
+                if !(gap.lo > self.rho_ivl.hi || gap.hi < self.rho_ivl.lo) {
                     return Some(false);
                 }
             }
         }
         // the plane's signed distance over the cells that may hold a centre
-        let cells = f64::from(CELLS);
         let mut d: Option<Ivl> = None;
         for i in 0..CELLS {
             for j in 0..CELLS {
                 let cell = Extent2d::from_bounds(
-                    at_f(lo.x, hi.x, f64::from(i) / cells),
-                    at_f(lo.y, hi.y, f64::from(j) / cells),
-                    at_f(lo.x, hi.x, f64::from(i + 1) / cells),
-                    at_f(lo.y, hi.y, f64::from(j + 1) / cells),
+                    at_f(lo.x, hi.x, i, CELLS),
+                    at_f(lo.y, hi.y, j, CELLS),
+                    at_f(lo.x, hi.x, i + 1, CELLS),
+                    at_f(lo.y, hi.y, j + 1, CELLS),
                 )?;
                 let x = offset_over(surface, face, o, cell)?;
                 let gap = self.gap(x);
-                if gap.lo > self.rho || gap.hi < self.rho {
+                if gap.lo > self.rho_ivl.hi || gap.hi < self.rho_ivl.lo {
                     continue;
                 }
                 let here = (x - ivl3(p - Point3::ORIGIN)).dot(ivl3(t));
@@ -563,6 +663,17 @@ impl Tube {
         let across = r - z * r.dot(z);
         across.norm()
     }
+}
+
+/// Whether the ball off cylinder support `s` (on `c`), its foot at `foot`, lies inside it:
+/// its offset toward the axis. `None` where the normal is not had.
+fn ball_inside(s: &Support, c: &Cylinder, foot: Point2) -> Option<bool> {
+    let frame = c.frame();
+    let (origin, z) = (frame.origin(), frame.z().as_vec());
+    let f = s.surface().point(foot);
+    let m = s.surface().normal(foot, ABOVE)?.as_vec() * s.side().sign();
+    let radial = (f - origin) - z * (f - origin).dot(z);
+    Some(m.dot(radial) < 0.0)
 }
 
 /// Whether `[lo, hi]` lies in `d`, or `d` runs on (periodic).
@@ -698,12 +809,14 @@ mod tests {
             &wall(Vec3::new(1.0, 0.0, 0.0)),
             (p, n),
             o,
+            outside(p, o),
             aim
         ));
         assert!(axis_in_plane(
             &wall(Vec3::new(-1.0, 0.0, 0.0)),
             (p, n),
             o,
+            outside(p, o),
             aim
         ));
         let tilt = 1.01 * aim / o;
@@ -711,6 +824,7 @@ mod tests {
             &wall(Vec3::new(1.0, tilt, 0.0)),
             (p, n),
             o,
+            outside(p, o),
             aim
         ));
         let within = 0.99 * aim / o;
@@ -718,6 +832,7 @@ mod tests {
             &wall(Vec3::new(1.0, within, 0.0)),
             (p, n),
             o,
+            outside(p, o),
             aim
         ));
     }
@@ -740,11 +855,12 @@ mod tests {
             &wall(Point3::new(5.5, 0.0, 0.0), z),
             (p, n),
             o,
+            outside(p, o),
             aim
         ));
         // off the plane by just over the aim
         let off = Point3::new(5.5, 1.01 * aim, 0.0);
-        assert!(!axis_in_plane(&wall(off, z), (p, n), o, aim));
+        assert!(!axis_in_plane(&wall(off, z), (p, n), o, outside(p, o), aim));
         // within it at the joint's height, tilted so the heights within the offset stray
         // over the aim: (o + 3) along the axis from its origin to the top of the range
         let tilt = 1.01 * aim / (3.0 + o);
@@ -753,11 +869,18 @@ mod tests {
             &wall(Point3::ORIGIN + Vec3::new(5.5, 0.0, 0.0), tilted),
             (p, n),
             o,
+            outside(p, o),
             aim
         ));
         // a cone and a NURBS wall, whatever their pose
         let cone = Cone::new(Frame::WORLD, Length::from_mm(radius), 0.4, Sense::Forward).unwrap();
-        assert!(!axis_in_plane(&Surface::from(cone), (p, n), o, aim));
+        assert!(!axis_in_plane(
+            &Surface::from(cone),
+            (p, n),
+            o,
+            outside(p, o),
+            aim
+        ));
         let knots = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         // the plane x = 3 as a bilinear patch, its normal in the radial plane
         let net = scx_nurbs_surface::Net::new(
@@ -776,7 +899,72 @@ mod tests {
             &Surface::Nurbs(Arc::new(patch)),
             (p, n),
             o,
+            outside(p, o),
             aim
         ));
+    }
+
+    /// A ball outside its wall whose feet lie within `o` of `p`'s height (along z).
+    fn outside(p: Point3, o: f64) -> Wall {
+        Wall {
+            inside: false,
+            feet: Vec3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::new(p.z - o, p.z + o)),
+        }
+    }
+
+    /// Review counterexample (1): a ball inside its wall cylinder at an offset near the
+    /// radius. With the axis 0.99 aim off the plane, a ball centred in it has its foot
+    /// `d o / (R - o)` off it, 18.8 aim here: refused. Outside the same wall it stands
+    /// `d o / (R + o)` off, under the aim: taken.
+    #[test]
+    fn an_inside_wall_near_its_offset_refuses_an_axis_the_aim_off() {
+        let aim = 1e-6;
+        let (radius, o) = (2.0, 1.9);
+        let (p, n) = (Point3::new(0.5, 0.0, 3.0), Vec3::new(0.0, 1.0, 0.0));
+        let d = 0.99 * aim;
+        let frame = Frame::new(
+            Point3::new(0.0, d, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let wall =
+            Surface::from(Cylinder::new(frame, Length::from_mm(radius), Sense::Forward).unwrap());
+        // the foot of the ball centred in the plane at `R - o` from the axis
+        let rho = radius - o;
+        let c = Point3::new((rho * rho - d * d).sqrt(), 0.0, 3.0);
+        let a = Point3::new(0.0, d, 3.0);
+        let foot = a + (c - a) * (radius / rho);
+        assert!(foot.y.abs() > 10.0 * aim);
+        let inside = Wall {
+            inside: true,
+            ..outside(p, o)
+        };
+        assert!(!axis_in_plane(&wall, (p, n), o, inside, aim));
+        assert!(axis_in_plane(&wall, (p, n), o, outside(p, o), aim));
+    }
+
+    /// Review counterexample (2): in an acute wedge (30 degrees) the joint ball's foot sits
+    /// `o cot(15 deg)` along the axis from the joint, past `o`. An axis tilted to stay within
+    /// the aim over `p`'s height +- `o` strays past it there: with the feet over that reach,
+    /// refused.
+    #[test]
+    fn a_tilted_axis_is_read_at_every_foot_height_not_only_within_the_offset() {
+        let aim = 1e-6;
+        let (radius, o) = (7.5, 1.9);
+        let (p, n) = (Point3::new(-2.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let tilt = 0.99 * aim / o;
+        let frame = Frame::new(
+            Point3::new(5.5, 0.0, 0.0),
+            Vec3::new(0.0, tilt, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let wall =
+            Surface::from(Cylinder::new(frame, Length::from_mm(radius), Sense::Forward).unwrap());
+        assert!(axis_in_plane(&wall, (p, n), o, outside(p, o), aim));
+        let h = o / fmath::tan(15f64.to_radians());
+        assert!(h * tilt > aim);
+        assert!(!axis_in_plane(&wall, (p, n), o, outside(p, h), aim));
     }
 }
