@@ -75163,3 +75163,22 @@ slow-downs of built cases, so they do not block the merge. They are recorded on 
 
 sampled: none. retries: none. slow-downs: the 2-link cases above (new builds, 2.1-2.8x the pin; on SD300).
 solidcore bugs: none. pin-shape: none (scx's lamina route; the pin's region Boolean is not ported here).
+
+## cone-wall-chain-2 slice 3 as built (12-06, area-cone-wall-chain-2-3): PF2659, a section end cuts its planar support only to the rail
+
+**Before** (slice 2). `CreaseSheet::sectioned` split every support at a section end along the plane's whole line
+through the face. Past the rail, the 2-link result kept an edge between two coplanar pieces of the planar
+support. The pin's section face meets the supports only from the vertex to the rails, so the pin leaves one face
+there.
+
+**Now.** A support that already ends on the plane at the vertex (here the torus, whose seam with the cylinder is
+the section) is not cut. A planar support is cut only from the vertex to the end of the lamina's section on it:
+a line imprinted with the rail in the same `imprint_curves` call (`Sectioned::legs`), so it ends where the rail
+ends. Any other support is still split by the plane, which no current case reaches. Volumes are unchanged (2-link
+within 3e-8 of the pin, 3-link as before), Solid under the full check. The cost differs from slice 2 only by the
+missing split.
+
+**Tests.** The PF2558 cone_wall test also checks every case's result for an edge between two faces on one plane.
+None removed.
+
+sampled: none. retries: none. slow-downs: none (one split fewer). solidcore bugs: none. pin-shape: none.
