@@ -46,7 +46,9 @@
 //! an edge not asked ([`EndKind::AtSmooth`](crate::EndKind::AtSmooth)) is the pin's section
 //! end (WR-674, `fillet_cliff_overflow::section_end`): the sheet is cut there by the chain's
 //! section through the vertex, square to its edge, the faces at the vertex (which the sheet
-//! only touches there) cut nothing, and the lamina is closed by the flat face from that
+//! only touches there) cut nothing, each proved first to lie past the section within its
+//! coincidence (row PF2662: by its box, so it meets the kept sheet only at its section), and
+//! the lamina is closed by the flat face from that
 //! section to the vertex (`section_end_face`; [`Inside::sewn_into`]). Any other end with no
 //! one end face, or a curved one, refuses the sheet, as the crease trim refuses it.
 //!
@@ -59,7 +61,8 @@
 //!
 //! **Refused** (`None`): more than one chain, no trace, a link with no run, a swap whose seam
 //! section does not solve, a net not certified within the tolerance, a shared section not
-//! proved within the tolerance of the later piece, and a sheet the draft does not finish.
+//! proved within the tolerance of the later piece, a face at a section end's vertex not
+//! proved past the section, and a sheet the draft does not finish.
 
 use std::sync::Arc;
 
@@ -73,7 +76,7 @@ use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -316,16 +319,29 @@ impl CreaseSheet {
         // at a section end the faces at its vertex cut nothing either: the edge runs on
         // into theirs tangentially, so the sheet only touches them at the section, which
         // bounds it there (the pin's cut at an open end drops a touching section)
-        for &(by, _) in &self.ends {
+        held.sort_unstable();
+        held.dedup();
+        let mut at_sections = Vec::new();
+        for &(by, cut) in &self.ends {
             if let EndBy::Section(v) = by {
-                held.extend(
-                    body.vertex(v)
-                        .into_iter()
-                        .flat_map(scx_brep::Vertex::edges)
-                        .flat_map(|e| e.fins().map(|f| f.face)),
-                );
+                for g in body
+                    .vertex(v)
+                    .into_iter()
+                    .flat_map(scx_brep::Vertex::edges)
+                    .flat_map(|e| e.fins().map(|f| f.face))
+                {
+                    // a face that holds a rail is held for that; any other must be proved
+                    // to lie past the section (row PF2662)
+                    if held.binary_search(&g).is_err() {
+                        if !past_section(body, g, cut) {
+                            return Ok(None);
+                        }
+                        at_sections.push(g);
+                    }
+                }
             }
         }
+        held.extend(at_sections);
         held.sort_unstable();
         held.dedup();
         let Ok(walls) = body.without_faces(&held, cx.doc) else {
@@ -1283,6 +1299,35 @@ fn section_at(body: &Brep, e: EdgeId, v: VertexId, keep: Point3) -> Option<Cut> 
     Some(Cut { at, normal })
 }
 
+/// Whether the face `g` of `body`, at a section end's vertex, is proved to lie past the
+/// section `cut` (row PF2662): its box, shrunk by what it was grown by
+/// ([`crate::room::shrunk_span`]), reaches no further onto the kept side of the plane than
+/// the face's coincidence with it ([`coincident`] of the body's resolution and the face's
+/// accuracy). The sheet's kept pieces lie on that side (the pieces past the plane are
+/// dropped), so the face meets them only on the plane: at the sheet's section there, which
+/// bounds the sheet. Holding the face out of the walls then misses no crossing. `false` where
+/// that is not proved (a face that reaches back over the section, or one with no box), and
+/// the sheet is refused.
+fn past_section(body: &Brep, g: FaceId, cut: Cut) -> bool {
+    let Some(face) = body.face(g) else {
+        return false;
+    };
+    let allowed = coincident(
+        body.resolution(),
+        face.accuracy().unwrap_or(Accuracy::ZERO),
+        Accuracy::ZERO,
+    )
+    .mm();
+    let Some(normal) = cut
+        .normal
+        .normalized()
+        .map(scx_num::vector3d::UnitVec3::as_vec)
+    else {
+        return false;
+    };
+    crate::room::shrunk_span(body, face, cut.at, normal).is_some_and(|[_, hi]| hi <= allowed)
+}
+
 /// The plane of a section end's cut.
 fn section_plane(c: Cut) -> Option<Surface> {
     let hints = [
@@ -1587,6 +1632,55 @@ fn loop_order(uses: &[RegionUse], edges: &[RegionEdge]) -> Option<Vec<RegionUse>
 mod tests {
     use super::*;
     use scx_num::vector3d::Vec3;
+
+    /// Row PF2662: a face at a section end's vertex is held out of the walls only where its
+    /// box proves it lies past the section (on the side whose pieces are dropped), within its
+    /// coincidence. At a cube's corner: every face lies past a plane through the corner whose
+    /// kept side faces away from the cube; against a kept side along -x, the face in the
+    /// plane x = corner lies on it (proved), and the two faces reaching back over it along x
+    /// are not proved past, which refuses the sheet.
+    #[test]
+    fn a_face_at_a_section_end_is_held_only_where_its_box_lies_past_the_section() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        let doc = scx_brep::Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = scx_make::block(&Frame::WORLD, [Length::from_mm(1.0); 3], &mut cx)
+            .unwrap()
+            .body;
+        let sum = |p: Point3| p.x + p.y + p.z;
+        let corner = body
+            .vertices()
+            .max_by(|a, b| sum(a.point()).total_cmp(&sum(b.point())))
+            .unwrap();
+        let at = corner.point();
+        let mut faces: Vec<FaceId> = corner
+            .edges()
+            .flat_map(|e| e.fins().map(|f| f.face))
+            .collect();
+        faces.sort_unstable();
+        faces.dedup();
+        assert_eq!(faces.len(), 3);
+        let away = Cut {
+            at,
+            normal: Vec3::new(1.0, 1.0, 1.0),
+        };
+        assert!(faces.iter().all(|&g| past_section(&body, g, away)));
+        let along_x = Cut {
+            at,
+            normal: Vec3::new(-1.0, 0.0, 0.0),
+        };
+        let in_plane = |g: FaceId| {
+            body.face(g)
+                .and_then(scx_brep::Face::inner_point)
+                .is_some_and(|p| (p.x - at.x).abs() < 1e-9)
+        };
+        for &g in &faces {
+            assert_eq!(past_section(&body, g, along_x), in_plane(g), "{g:?}");
+        }
+        assert_eq!(faces.iter().filter(|&&g| in_plane(g)).count(), 1);
+    }
 
     /// Step 3 (the pin's "a blended edge whose blend keeps no face in the body"): a link
     /// whose sheet faces keep no piece is named, the first in chain order; one piece of
