@@ -73460,3 +73460,33 @@ start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) t
 - sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
   now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
   none.
+## survey-halving-cost-3 slice 1 as built (12-06, area-survey-halving-cost-3-1): SD288, halving raced against the trial
+
+SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
+
+- **What.** scx-ssi `Survey::plan`: where `Survey::meet`'s descent stops short of a meeting point, `Survey::race`
+  replaces "halving to `APART_NODES` tries, then the trial solve": rounds `k = 1, 2, 4, ...` of halving up to `k`
+  tries in all, then the trial solve up to `k` boxes in all, each going on from where its last round stopped
+  (`Halving` keeps the parts left; `solve::Solving` / `solve::roots_going_on` keep the boxes left and the roots,
+  and put back the box whose unit ran out), until one answers. Once halving fails at its 64 tries the solve has the
+  rest of its 256. A solve that ends without answering (a refusal, or past its trial) is followed by halving to its
+  last try before the outcome is kept, so a pair halving proves alone is still proved. The valley search runs after
+  the race (before, it ran between halving and the trial); its answer still comes first. Ruled 12-10, option (d);
+  (b), the descent's stop reason, failed on the data (survey-halving-cost-2). No new constant.
+- **Answers.** Each method searches in a fixed order its budget only cuts short, so halving's proof and the trial's
+  outcome are each what that method gives alone. A pair the trial answers before halving would have proved it apart
+  gets the trial's plan where it had none: in the side channel (old order and race on each pair, unlimited budgets)
+  every such pair over difftest went from "apart" to a NoCritical plan with no seeds, which traces nothing.
+- **Costs** (docs/13, "Survey: halving and the trial solve raced"; debug assertions off, whole case): crease block
+  202.85G -> 177.89G (-12.3%; trial first 177.50G), peg +0.09%, upright r0.42 +0.41%, elbows 968 60deg +1.5%,
+  90deg +2.0% (PF700's gain kept: trial first is 1.74x and 1.79x).
+- Tests: `loops::tests::the_race_keeps_what_one_method_alone_gives` (new: over the crossing sheets' pieces and two
+  parallel sheets, a race's Apart is halving's own proof and a kept solve is the whole trial's; the parallel pair is
+  proved in the first round's one try, one unit). `apart::a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial`
+  unit bound 6,800 -> 7,200 (6,785 -> 7,032 measured). `a_crossing_pair_meets_and_a_parallel_pair_does_not` calls
+  the resumable halving. None removed.
+- retries: none in the honesty note's sense. Declared anyway: the race's rounds re-enter both methods with a doubled
+  budget until one answers; neither is called again after a refusal (each goes on from where it stopped), and what
+  is answered is what either gives alone. slow-downs: peg +0.09%, upright +0.41%, elbows +1.5% and +2.0% (the trial's
+  boxes taken beside halving's on pairs halving proves), measured above. sampled: none. solidcore bugs: none.
+  pin-shape: none.
