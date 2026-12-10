@@ -77586,3 +77586,46 @@ A pocket whose tool's top is tilted so its near edge lies 0.2 to 3 zones under t
 - The pin (`ba1011fe0d`, probe 12-10): builds the exact manifold for `2e-6, 3e-5`, `5e-6, 4e-3` and ridges `1e-7`, `2e-5` (keeping a wall thinner than the resolution); returns a body neither manifold nor touching for `5e-6, 1.5e-5`, drops the pocket for ridge `5e-6`, opens it for `9e-6, 1.1e-5` and `1.5e-5, 1.5e-5`. docs/12 `pocket-under-a-hair-of-top-torn-or-dropped`.
 - Cost (scx-boolean test build, instructions:u, one pinned core, best of 3, op-only: run with the op less run without it, base 2cff4c8203 vs head on the same host): ridge on the top 2,785,106 -> 2,789,188 (+0.15%); flush block (top on the top) 2,842,391 -> 2,845,442 (+0.11%); block `2e-6, 8e-6` (film) 3,074,312 -> 3,095,224 (+0.68%); block `5e-6, 1.5e-5` 3,229,906 (built, four-fin) -> 1,694,258 (refused). `// perf:` at the convexity reading. No pin comparison for the refused cases (the pin's answers there are wrong or keep a sub-resolution wall).
 - retries: none. sampled: none. pin-shape: none.
+
+## PF2722 as built (12-06, shell-slot-1): a tangent crease's image runs on past an end its vertex does not follow
+
+- **Row.** PF2722 (tier S): the slot-to-circle loft as SolidCraft's engine lofts it (each sketch
+  segment its own curve, so the four walls are tangent along the whole corner rulings; volume
+  11808.963), shelled 2 thick (also 1 and 0.5) with both caps open, refused
+  `Pcurves(LoopOpen)` with a gap of 0.029 t (0.0578 at 2).
+- **Cause.** `stations::creases` carries an edge whose faces' moves agree at both ends as the
+  edge moved (`smooth_image`), over the source edge's interval only. The walls lean in under
+  the open top, so their inward offsets reach the top's plane beyond the moved ruling's top
+  end. The corner edge the replacement made from the given curve stopped short of the vertex
+  where the two walls' offsets meet the top's plane (0.36 t along the ruling).
+- **Rule** (`crates/scx-offset/src/stations.rs`, `creases` and `smooth_image`). At an end
+  whose vertex has no image (`smooth::vertex_images`), and where the source edge's end tangent
+  runs on along both faces' continued surfaces (the exact offset's base, grown by its
+  extension margin; checked at half and the whole run, the moves agreeing to the tangent
+  sector), the stations start or finish that far past the end along the tangent. The run is
+  the shorter of the two faces' extension margins, as a one-ended crease's `Far::Past`. The
+  moves on the run-on are read on the bases. A crease whose run-on fails the check keeps the
+  old span.
+- **Results** (the joined loft, both caps open): t 2 3941.2836, t 1 2068.4260, t 0.5
+  1058.7507, each Full-clean. The pin builds the same loft to 3941.283559 and 2068.426038 at
+  2 and 1 (the pin engine's `loft_regions_joined`, `shell`), equal to all printed digits.
+- **Truth.** An independent integral (`cavity` in the test: the inward offset of each wall's
+  rulings found at each height by Newton's method, shoelace areas, Simpson over 64 levels)
+  gives the pin engine's open-bottom cup volumes for all three thicknesses, and the duct
+  volumes within 1e-5.
+- **Tests** (`crates/scx-offset/tests/shell_slot_loft.rs`):
+  `the_joined_loft_cavity_integrates_to_the_pin_engine_volumes`,
+  `the_joined_slot_to_circle_loft_shells_open_at_both_ends` (t 2 and 1). The loft is built
+  in the test (`Section::with_joins`).
+- **Also found** (not changed here, see the hand-back): on main (after PF2667) the same body
+  refuses earlier, `Surface(Undecided)`, from `split::given_split` asking `intersect_curve`
+  about a given curve that lies on the face (the coincidence is not ranged). The run-on
+  image is met there without that question, so the build goes through.
+- sampled: the run-on stations are the image's own stations, recorded as before
+  (`Owed::CreaseStations`); no new site. retries: none. slow-downs: against the pin, 4.3x at 2 and
+  3.4x at 1. Op only, instructions:u, one pinned core, debug assertions off: scx builds at
+  368.30G and 181.46G; main refused after 314.07G and 110.37G; the pin builds at 85.68G and
+  53.56G. The run-on adds two point checks per end (the stations' count is unchanged); most of the cost is the offset walls'
+  certified jets (`Certified::over_box`, `BoxJet` products, `NurbsSurface::homogeneous`), the
+  same as on the other rational loft shells. solidcore bugs:
+  none. pin-shape: none.
