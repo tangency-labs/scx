@@ -61,6 +61,7 @@ mod geom;
 mod geom_truth;
 mod heal;
 mod import;
+pub mod pmi;
 pub mod presentation;
 mod products;
 mod read;

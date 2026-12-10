@@ -72399,6 +72399,55 @@ the existing route, not a retry after a failure). slow-downs: equator +0.007% (a
 rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
 the pin signs shells by its own volume).
 
+## split-nurbs-cost-2 slice 2 as built (12-06, SD13, PF1243): a NURBS face read as the torus it is
+
+No pin function ported: a cost slice, the 12-09 ruling "SD13 next" (2). `reading::read` asked the
+recognizer for a plane, sphere or cylinder only (SNC1-1), so the whole NURBS torus cut at its
+equator by the box's top went to the general intersector. It now asks for every kind but the cone
+(new `scx_surface::RecognizeKinds::AllButCone`: a cone is never read, so its certificate is never
+paid), and `placed` reads a torus over all of its uv, one turn each way, never open: a coincident
+piece on it goes to the general intersector as before. The plane x torus closed form
+(scx-ssi section) gives the section circles; stage 5 fits their pcurves on the net as for any
+reading.
+
+Cost (instructions:u, one pinned core, op alone; pin from the SD13 entry):
+
+| case | pin | main 9f04d5bd83 | slice 1 | slice 2 |
+|---|---|---|---|---|
+| whole NURBS torus inside the box | 288.0e6 | 479.5e6 | 5.4e6 | 5.4e6 |
+| box top through its equator | 347.6e6 | 977.5e6 | 977.6e6 | 643.9e6 (1.85x pin) |
+
+Results: inside unchanged (same hash). Equator: back volume 236.87050562 against the truth
+236.87050563 (main 236.87050662): closer to truth; the bodies differ from main's (circles in place
+of marched curves). scx-boolean and scx-surface test programs pass (2197 tests).
+
+Tests: `reading::tests::a_whole_torus_net_is_given_its_whole_uv` (a tilted torus's whole net,
+both senses: the torus read is the net within 1e-12 and its box holds the net's uv; never open).
+`split::a_box_by_a_whole_nurbs_torus` now runs the equator case through the reading. Removed: none.
+
+sampled: none (the recognizer's certificate bounds the gap, as for a cylinder). retries: none.
+slow-downs: none against main; 1.85x the pin remains (pcurve fit and certificate on the net, and
+the torus certificate). solidcore bugs: none. pin-shape: none.
+
+### step-pmi port slices 1-2 as built (12-10, area-step-pmi-1-1 finished on area-step-pmi-2-1): AP242 semantic PMI in scx-step (PF2596)
+
+This slice ports SolidCraft's STEP PMI adapter (`kernel-solidcore` `step_out/pmi.rs` and
+`step_in/pmi.rs` at SolidCraft main a3eca1c3c1; Brett's 12-09 ruling) into `scx_step::pmi`. The
+pieces are:
+
+- the writer, `Part::pmi`, refusing the whole file with `WriteError::Pmi`;
+- `read` for each part's records on the file's entity ids;
+- `on_bodies` to carry them onto the imported bodies.
+
+It is a whole port of the entity writing and reading. Two pieces stay in SolidCraft by design:
+mapping annotations to records, and measuring and finding like holes. solidcore has no PMI, so no
+ledger row moves. Ten schema fixes over the source are listed in research 100 (slice 2 added the
+centre without axis geometry, ruling Q3, the circular runout's attributes, strict tolerance
+limits and a zero magnitude). There are 13 tests; the 9 SolidCraft gdt tests map onto 7 of
+them, 1 is not portable, and 1 adapter test is replaced on purpose (research 100 lists each);
+the NIST census reads or skips with a cause every PMI entity of the 16 AP242 files. retries:
+none. slow-downs: none (write without PMI: see the slice report). solidcore bugs: none (solidcore
+has no PMI). pin-shape: none.
 ## sweep-path-gaps port slice 1 as built (12-06)
 
 PF2591 (b), a SolidCraft swap blocker: `scx_paths::sweep_point_path` refused a twisted sweep round a closed path whose
@@ -72453,3 +72502,43 @@ Row PF2594 (tier S, SolidCraft's gap list): three overflows scx refused where So
   kernel's plan (`fill_past_rim`, row PF2081). scx's `fill_past_rim` plans it on the scx-built body (rod r 20, depth
   0.25: floor, ten walls, the rod's two faces as outside, direction +x), and the deep variant (rod r 21) chamfers
   plainly. What is left is SolidCraft's adapter calling `fill_past_rim` on scx's refusal, as it does on the pin's.
+
+## sweep-path-gaps port slice 2 as built (12-06)
+
+PF2591 (a), a SolidCraft swap blocker: a circle swept round a hole's rim, wider than the rim's tightest bend, cuts
+round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_rims_tightest_bend_cuts_round_it`,
+`a_join_that_keeps_a_swept_fold_is_refused_naming_the_fold`); scx refused it up front (`Refusal::TightArc`, PF1091).
+
+- Pin: the curve sweep skins the stations whatever the bend; `solidcore_ops::boolean::after_boolean` runs
+  `shrink_folded_faces` (#26959) on every result: each B-spline face failing net test 5 is shrunk to its trim
+  curves (`face::p1::shrink_geometry`). A cut whose fold lies in the hole keeps only the unfolded side; a join keeps
+  the fold and the check refuses it.
+- Ruled 12-09 coordinator, for review: option (1), gated, in the pin's order (the boolean sees the folded tool, its
+  result is shrunk; the first ruling's "trim before classifying" replaced). A plain `sweep_point_path` keeps
+  refusing (`TightArc`). `sweep_point_path_with(.., SweepFold::Allow, ..)` builds the folded skin and lists each
+  tight piece on `PathSwept::folds` (`Fold { piece, radius, reach, at, toward }`, `toward` the side the walls fold
+  on). `combine_folded(body, &made, op, cx)` is the one way to use it: no folds, the plain boolean (unmarked
+  operands: same route, no added work); folds and not a subtract, `PathSweepCause::Folds`; a subtract, the boolean
+  and then the result's folding faces restricted to their uv extent (`NurbsSurface::restrict`, parameters kept, so
+  pcurves and edges do not move); a face still folding, `PathSweepCause::Folds`. Lives in scx-paths, not
+  scx-boolean: only a marked sweep can carry a fold, so the plain boolean needs no shrink step.
+- One step past the pin's default: a uv extent ending within rounding (`EFF_ZERO_PARAM (1 + |t|)`) of a knot is
+  snapped onto it, the pin's own `TrimOptions::snap_roundoff_to_knots` (#472); the default shrink moves the end away
+  from the knot, which leaves a sliver span. Without the snap, the closed rim's r = 2.2 cut ended 3e-16 past knot
+  0.75 and the check read the sliver as `Crease { axis: U, knot: 0.75 }`; with it the check is clean.
+- Left: SolidCraft's own radius, 2.5, fails in the boolean's surface intersection, `SsiPair` Unresolved, on the
+  closed rim next to the fold (11.49, -1.44, 7.5) and on an open half rim at its end cap (0.15, 5, 7.5): PF2601,
+  not fixed here (r = 2.1 to 2.6 otherwise cut). A path of lines and arcs takes the exact route, which still refuses
+  a tight arc under `Allow` (scx-make's own `TightArc`).
+- Mapping: `p4::shrink_folded_faces -> scx_paths::fold::combine_folded (whole for marked sweeps)`;
+  `assert_valid::fails_net_fold_test -> duplicate of scx_surface::nurbs_health (Flaw::Folds)`; `face::p1::
+  shrink_geometry`'s domain snap -> `fold::snapped`.
+- Tests (`scx-paths/tests/fold_cut.rs`): the holed block closed rim, r = 2 plain and r = 2.2 allowed: both check
+  clean, SolidCraft's bounds (removed > 0, wider > inside, wider <= the Steiner band); a plain r = 2.2 sweep is
+  `TightArc` (radius 25/12, reach 2.2), the allowed join is `Folds` at (12, 0, 10) towards -x. None removed.
+- retries: none. slow-downs: none for unmarked operands (combine_folded with no folds is the plain boolean; the
+  sweep's fold choice is read only on the refusal branch); a marked cut adds a health test per NURBS face of the
+  result and a restrict per folding face, not measured vs the pin. sampled: the fold verdict is nurbs_health's
+  (`Owed::SurfaceHealth`), the skin `Owed::PathSkin`; no new kind (the restrict is exact). solidcore bugs: none
+  (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
+  pin-shape: none.
