@@ -78768,3 +78768,41 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
   SolidCraft test. No tests removed.
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
+
+## PF2695 as built (12-10)
+
+- **Cause.** `scx_mesh::reconstruct` gave `Form::Faceted { crossed: TooFewAxes, .. }` for
+  the pin's bored blocks (tangency-labs/solidcore#3405; SolidCraft's
+  `a_block_bored_along_x_and_z_...` and `a_block_bored_on_two_axes_...`, PF2695 and
+  PF2696). `extrusion::cap_prism`, the crossed form's prism reader, took the first triangle
+  facing each way along an axis as its caps. On an exact mesh any positive component counted,
+  so on the pin's explicit-triangle mesh the first such triangles were the X bore's wall
+  facets: `along` read the levels upside down and declined every axis but X as `Flat`. The
+  tessellated meshes of `tests/crossed.rs` passed by order: a cap triangle came first.
+- **Fix.** The caps are the triangles at the mesh's two extreme heights along the axis, every
+  corner within the zone `along` reads caps in (the resolution, widened by the rounding),
+  whichever way they face: the pin's `prism`, which reads its caps at the extreme vertex
+  heights. Nothing else in the crossed route changes.
+- **Result.** Both pin tests build the crossed form with the pin's counts: X and Y apart 8
+  faces, 18 edges, 12 vertices; crossing 9, 21, 14 (also through `f32`); X and Z 9, 23, 15
+  (also through `f32`); six planes, the bores' cylinders on their axes, one boundary (two
+  regions, two shells), the volume the closed form's within 1e-6 (the `f32` bound when
+  rounded). Every other `scx-mesh` test is unchanged.
+- **Costs** (instructions:u, one pinned core, best of 3, whole test programs filtered to one
+  test, scx in the test profile with debug assertions on, the pin's SolidCraft crate in
+  release; one host):
+  - pin's own tests: two axes 15.21G, X and Z 13.05G; scx branch: 7.73G and 5.62G (0.51x and
+    0.43x; whole tests, not op only, both sides build the mesh and measure volumes).
+  - main vs branch, the crossed tests: two axes 16.13G -> 15.80G; plain f32 9.47G -> 8.42G;
+    tilted f32 18.67G -> 17.59G; tilted exact 7.72G -> 6.77G; one axis, blind bore, apart:
+    equal within 0.01%. Main on the pin's meshes declined to Faceted (two axes stops at its
+    first case, 5.51G; X and Z 6.25G -> 5.62G).
+- Tests: `scx-mesh` `bored_blocks::a_block_bored_on_two_axes_is_crossed` and
+  `a_block_bored_along_x_and_z_is_crossed` (new: the pin's two tests on its own mesh,
+  `bored_block` ported with `scx_algo::cdt::triangulate` for its spade fill; triangles turned
+  outward as the pin's weld orients them; welded within the resolution, as the pin's 6e-6 is
+  below it). No tests removed.
+- Adapter: SolidCraft's `mesh_fit` drops the decline reasons; entry in the swap-time notes.
+- sampled: none. retries: none. slow-downs: none (one O(vertices + triangles) pass per axis
+  replaces one O(triangles) scan; the crossed tests got cheaper, fewer axes read wrongly).
+  solidcore bugs: none. pin-shape: none.
