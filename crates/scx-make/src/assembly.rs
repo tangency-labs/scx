@@ -7,10 +7,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{
-    Absent, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Fin,
+    Absent, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Fin, Given,
     LoopRecord, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -238,6 +240,27 @@ impl<'d> Assembly<'d> {
         Ok(self
             .draft
             .add_face(FaceRecord::new(surface, sides, loops))?)
+    }
+
+    /// Adds the face on `surface` whose front is the outside and whose back is the solid, with
+    /// `loops` written as [`Draft::fitted_loops`] writes them: each use `given` names takes its
+    /// pcurve, any other its exact one, or a fitted one where it has none.
+    pub(crate) fn face_fitted(
+        &mut self,
+        surface: Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        given: &[Given],
+        proofs: Proofs,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<FaceId, MakeError> {
+        let sides = self.sides()?;
+        let (records, _) = self
+            .draft
+            .fitted_loops(&surface, loops, given, self.doc, proofs, budget, stop)?;
+        Ok(self
+            .draft
+            .add_face(FaceRecord::new(surface, sides, records))?)
     }
 
     /// [`Self::face_records`] between the shells `sides` (front, back).
