@@ -65,6 +65,12 @@ pub enum CdtError {
     },
     /// Two segments cross. (A segment through a point that is not its end is split there.)
     Crossing,
+    /// A point given to [`Triangulation::insert`] outside the triangle enclosing the points
+    /// the triangulation started with (more than three times their box's span past it).
+    Outside {
+        /// The point's index.
+        point: u32,
+    },
     /// The structure lost a triangle it should hold: a bug.
     Lost,
     /// A triangle is on both sides of the constraints: a bug, or segments that bound no
@@ -83,7 +89,8 @@ impl CdtError {
             | Self::TooLarge { .. }
             | Self::NoSuchPoint { .. }
             | Self::Duplicate { .. }
-            | Self::Crossing => ErrorKind::Refused,
+            | Self::Crossing
+            | Self::Outside { .. } => ErrorKind::Refused,
             Self::Lost | Self::Parity => ErrorKind::Defect,
             Self::Exhausted(e) => e.kind(),
         }
@@ -104,6 +111,12 @@ impl fmt::Display for CdtError {
                 write!(f, "points {first} and {second}: at the same coordinates")
             }
             Self::Crossing => write!(f, "two segments cross"),
+            Self::Outside { point } => {
+                write!(
+                    f,
+                    "point {point}: outside the triangulation's enclosing triangle"
+                )
+            }
             Self::Lost => write!(f, "the triangulation lost a triangle"),
             Self::Parity => write!(f, "a triangle lies on both sides of the segments"),
             Self::Exhausted(e) => e.fmt(f),
@@ -213,30 +226,194 @@ pub fn triangulate_as(
     lenient: Lenient,
     budget: &mut Budget,
 ) -> Result<Vec<[u32; 3]>, CdtError> {
-    if points.len() >= (NONE - 3) as usize {
-        return Err(CdtError::TooLarge {
-            points: points.len(),
-        });
+    Triangulation::new(points, segments, lenient, budget)?.triangles()
+}
+
+/// A constrained Delaunay triangulation kept to take more points ([`Triangulation::insert`]),
+/// for a mesher that refines by adding points: each point added costs its own insertion and
+/// flips, not a triangulation of every point again (row PF2823).
+///
+/// Its triangles are those of [`triangulate_as`] on the points and segments it started with
+/// and, after an insert, a constrained Delaunay triangulation of all its points with the same
+/// segments kept as edges, the region's the same: the same triangles as a fresh run but where
+/// four or more points are cocircular, where each run keeps the edge it met first. Its
+/// triangles are a function of the points given to `new` and of each insert's, in turn.
+#[derive(Clone)]
+pub struct Triangulation {
+    t: Cdt,
+    lenient: Lenient,
+}
+
+impl fmt::Debug for Triangulation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Triangulation")
+            .field("points", &self.t.n)
+            .field("triangles", &self.t.tris.len())
+            .field("lenient", &self.lenient)
+            .finish()
     }
-    if let Some(point) = (0..)
-        .zip(points)
-        .find_map(|(i, q): (u32, &Point2)| (!(q.x.is_finite() && q.y.is_finite())).then_some(i))
-    {
-        return Err(CdtError::NotFinite { point });
+}
+
+impl Triangulation {
+    /// The triangulation of `points` with `segments` kept as edges, as [`triangulate_as`]
+    /// makes it.
+    ///
+    /// One unit of `budget` per point and per flip.
+    ///
+    /// # Errors
+    ///
+    /// As [`triangulate`]'s, but [`CdtError::Parity`], which [`Triangulation::triangles`]
+    /// finds.
+    pub fn new(
+        points: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<Self, CdtError> {
+        if points.len() >= (NONE - 3) as usize {
+            return Err(CdtError::TooLarge {
+                points: points.len(),
+            });
+        }
+        if let Some(point) = (0..)
+            .zip(points)
+            .find_map(|(i, q): (u32, &Point2)| (!(q.x.is_finite() && q.y.is_finite())).then_some(i))
+        {
+            return Err(CdtError::NotFinite { point });
+        }
+        if let Some(segment) = segments
+            .iter()
+            .position(|s| s.iter().any(|&v| v as usize >= points.len()))
+        {
+            return Err(CdtError::NoSuchPoint { segment });
+        }
+        let mut t = Cdt::new(points)?;
+        // Insertion along a Hilbert curve over the points' box, so each walk is short; ties
+        // on the curve in `(x, y)` order, which puts equal points side by side.
+        let pts = t.p.get(..t.n as usize).ok_or(CdtError::Lost)?;
+        let order = hilbert_order(pts);
+        for w in order.windows(2) {
+            if let [i, j] = *w
+                && pts.get(i as usize) == pts.get(j as usize)
+            {
+                return Err(CdtError::Duplicate {
+                    first: i.min(j),
+                    second: i.max(j),
+                });
+            }
+        }
+        for &i in &order {
+            budget.charge(1)?;
+            t.insert(i, budget)?;
+        }
+        // Segments by their ends' places in the point order, so the order they come in, and
+        // the indices the points have, change nothing.
+        let mut rank = vec![0_u32; order.len()];
+        for (r, &i) in (0..).zip(&order) {
+            if let Some(slot) = rank.get_mut(i as usize) {
+                *slot = r;
+            }
+        }
+        let mut segs = Vec::with_capacity(segments.len());
+        for &[a, b] in segments {
+            let (Some(&ra), Some(&rb)) = (rank.get(a as usize), rank.get(b as usize)) else {
+                return Err(CdtError::Lost);
+            };
+            if a != b {
+                segs.push([ra.min(rb), ra.max(rb)]);
+            }
+        }
+        segs.sort_unstable();
+        for [ra, rb] in segs {
+            let (Some(&a), Some(&b)) = (order.get(ra as usize), order.get(rb as usize)) else {
+                return Err(CdtError::Lost);
+            };
+            t.constrain(a, b, lenient, budget)?;
+        }
+        Ok(Self { t, lenient })
     }
-    if let Some(segment) = segments
-        .iter()
-        .position(|s| s.iter().any(|&v| v as usize >= points.len()))
-    {
-        return Err(CdtError::NoSuchPoint { segment });
+
+    /// The number of points held: those given to `new`, then each insert's.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.t.n as usize
     }
-    let mut t = Cdt::new(points)?;
-    // Insertion along a Hilbert curve over the points' box, so each walk is short; ties
-    // on the curve in `(x, y)` order, which puts equal points side by side.
-    let pts = t.p.get(..t.n as usize).ok_or(CdtError::Lost)?;
-    let mut keyed: Vec<(u32, Point2, u32)> = hilbert_keys(pts)
+
+    /// Whether it holds no point.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.t.n == 0
+    }
+
+    /// The triangles of the region the segments bound, each counter-clockwise by index into
+    /// the points held, as [`triangulate_as`] gives them.
+    ///
+    /// # Errors
+    ///
+    /// [`CdtError::Parity`] for segments that do not bound a region, [`CdtError::Lost`] for
+    /// a bug.
+    pub fn triangles(&self) -> Result<Vec<[u32; 3]>, CdtError> {
+        self.t.inside(self.lenient)
+    }
+
+    /// Adds `points` after those held, indexed on from [`Triangulation::len`], each inserted
+    /// into the constrained triangulation and made Delaunay again by flips that keep every
+    /// segment (a point on a segment splits it, as in a fresh run). The points go in along a
+    /// Hilbert curve over their own box, so each walk is short. On an error the triangulation
+    /// is not to be used again.
+    ///
+    /// One unit of `budget` per point and per flip.
+    ///
+    /// # Errors
+    ///
+    /// - [`CdtError::NotFinite`] and [`CdtError::TooLarge`] as [`triangulate`];
+    ///   [`CdtError::Duplicate`] for a point at a point held or given before it;
+    ///   [`CdtError::Outside`] for a point not strictly inside the triangle enclosing the
+    ///   points `new` was given (the points' box, three times its span on each side, holds).
+    /// - [`CdtError::Exhausted`] when the budget runs out; [`CdtError::Lost`] for a bug.
+    pub fn insert(&mut self, points: &[Point2], budget: &mut Budget) -> Result<(), CdtError> {
+        let n = self.t.n;
+        let total = n as usize + points.len();
+        if total >= (NONE - 3) as usize {
+            return Err(CdtError::TooLarge { points: total });
+        }
+        let k = u32::try_from(points.len()).map_err(|_| CdtError::TooLarge { points: total })?;
+        let [s0, s1, s2] = [n, n + 1, n + 2].map(|v| self.t.pt(v));
+        let (s0, s1, s2) = (s0?, s1?, s2?);
+        for (i, q) in (n..).zip(points) {
+            if !(q.x.is_finite() && q.y.is_finite()) {
+                return Err(CdtError::NotFinite { point: i });
+            }
+            let q = Point2::new(q.x + 0.0, q.y + 0.0);
+            if [(s0, s1), (s1, s2), (s2, s0)]
+                .iter()
+                .any(|&(a, b)| orient2d(a, b, q) != Ordering::Greater)
+            {
+                return Err(CdtError::Outside { point: i });
+            }
+        }
+        self.t.grow(points)?;
+        let order = hilbert_order(
+            self.t
+                .p
+                .get(n as usize..(n + k) as usize)
+                .ok_or(CdtError::Lost)?,
+        );
+        for i in order {
+            budget.charge(1)?;
+            self.t.insert(n + i, budget)?;
+        }
+        debug_assert_eq!(self.t.n, n + k);
+        Ok(())
+    }
+}
+
+/// The indices of `p` along a Hilbert curve over their box, ties in `(x, y)` order (equal
+/// points side by side).
+fn hilbert_order(p: &[Point2]) -> Vec<u32> {
+    let mut keyed: Vec<(u32, Point2, u32)> = hilbert_keys(p)
         .into_iter()
-        .zip(pts.iter().copied())
+        .zip(p.iter().copied())
         .zip(0..)
         .map(|((k, p), i)| (k, p, i))
         .collect();
@@ -245,46 +422,7 @@ pub fn triangulate_as(
             .then(a.x.total_cmp(&b.x))
             .then(a.y.total_cmp(&b.y))
     });
-    for w in keyed.windows(2) {
-        if let [(_, a, i), (_, b, j)] = w
-            && a == b
-        {
-            return Err(CdtError::Duplicate {
-                first: (*i).min(*j),
-                second: (*i).max(*j),
-            });
-        }
-    }
-    let order: Vec<u32> = keyed.into_iter().map(|(_, _, i)| i).collect();
-    for &i in &order {
-        budget.charge(1)?;
-        t.insert(i, budget)?;
-    }
-    // Segments by their ends' places in the point order, so the order they come in, and
-    // the indices the points have, change nothing.
-    let mut rank = vec![0_u32; order.len()];
-    for (r, &i) in (0..).zip(&order) {
-        if let Some(slot) = rank.get_mut(i as usize) {
-            *slot = r;
-        }
-    }
-    let mut segs = Vec::with_capacity(segments.len());
-    for &[a, b] in segments {
-        let (Some(&ra), Some(&rb)) = (rank.get(a as usize), rank.get(b as usize)) else {
-            return Err(CdtError::Lost);
-        };
-        if a != b {
-            segs.push([ra.min(rb), ra.max(rb)]);
-        }
-    }
-    segs.sort_unstable();
-    for [ra, rb] in segs {
-        let (Some(&a), Some(&b)) = (order.get(ra as usize), order.get(rb as usize)) else {
-            return Err(CdtError::Lost);
-        };
-        t.constrain(a, b, lenient, budget)?;
-    }
-    t.inside(lenient)
+    keyed.into_iter().map(|(_, _, i)| i).collect()
 }
 
 /// Each point's place on a Hilbert curve of order 16 over the points' bounding box.
@@ -329,6 +467,7 @@ fn hilbert_keys(p: &[Point2]) -> Vec<u32> {
         .collect()
 }
 
+#[derive(Clone)]
 struct Cdt {
     p: Vec<Point2>,
     /// The number of input points; the enclosing triangle's corners follow them.
@@ -397,6 +536,33 @@ impl Cdt {
             at,
             last: 0,
         })
+    }
+
+    /// Takes `points` in after the input points, before the enclosing triangle's corners,
+    /// which move up by as many: the new points are input points not yet inserted.
+    fn grow(&mut self, points: &[Point2]) -> Result<(), CdtError> {
+        let k = u32::try_from(points.len()).map_err(|_| CdtError::Lost)?;
+        let n = self.n;
+        if k == 0 {
+            return Ok(());
+        }
+        for tri in &mut self.tris {
+            for v in &mut tri.v {
+                if *v >= n {
+                    *v += k;
+                }
+            }
+        }
+        let at = n as usize;
+        // `-0.0` as `0.0`, as in `new`.
+        self.p.splice(
+            at..at,
+            points.iter().map(|q| Point2::new(q.x + 0.0, q.y + 0.0)),
+        );
+        self.at
+            .splice(at..at, core::iter::repeat_n(NONE, points.len()));
+        self.n = n + k;
+        Ok(())
     }
 
     fn pt(&self, v: u32) -> Result<Point2, CdtError> {
@@ -523,6 +689,18 @@ impl Cdt {
                 todo.extend([(t, 0), (t1, 0), (t2, 0)]);
             }
             Found::OnSide(t, k) => {
+                // A point at a corner is on two of its sides: met only by a point added to
+                // a triangulation made ([`Triangulation::insert`]); a fresh run refuses
+                // equal points before inserting any.
+                let at = self.pt(q)?;
+                for v in self.tri(t)?.v {
+                    if self.pt(v)? == at {
+                        return Err(CdtError::Duplicate {
+                            first: v.min(q),
+                            second: v.max(q),
+                        });
+                    }
+                }
                 let Tri {
                     v: [a, b, c],
                     n: [u, nb, nc],
@@ -1333,5 +1511,115 @@ mod tests {
             Err(CdtError::Exhausted(_))
         ));
         triangulate(&pts, &segs, &mut Budget::new(used)).unwrap();
+    }
+
+    /// Random points strictly inside a star with a hole, in rounds.
+    fn inner_rounds(rng: &mut Rng, rounds: usize, each: usize) -> Vec<Vec<Point2>> {
+        (0..rounds)
+            .map(|_| {
+                (0..each)
+                    .map(|_| {
+                        let a = core::f64::consts::TAU * rng.next_f64();
+                        let r = 0.8 + 0.9 * rng.next_f64();
+                        p(3.0 + r * fmath::cos(a), -2.0 + r * fmath::sin(a))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// PF2823: points inserted in rounds into a triangulation made give a fresh run's
+    /// triangles of all of them (points in general position, so no cocircular tie), the
+    /// segments kept, the hole left out, every rule held after each round.
+    #[test]
+    fn points_inserted_into_a_triangulation_give_a_fresh_runs_triangles() {
+        let mut rng = Rng::new(0x2823);
+        let outer = star(&mut rng, 40, p(3.0, -2.0), 6.0);
+        // Clockwise, inside the inner points' least radius (0.8); they lie inside the star's (1.8).
+        let hole = vec![p(2.5, -2.5), p(2.5, -1.5), p(3.5, -1.5), p(3.5, -2.5)];
+        let (mut pts, segs) = rings(&[outer, hole]);
+        let rim = pts.len();
+        let mut live =
+            Triangulation::new(&pts, &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+        assert_eq!(live.len(), pts.len());
+        for round in inner_rounds(&mut rng, 6, 25) {
+            live.insert(&round, &mut Budget::unlimited()).unwrap();
+            pts.extend_from_slice(&round);
+            assert_eq!(live.len(), pts.len());
+            let tris = live.triangles().unwrap();
+            // Euler: two triangles an inner point, one a rim point, less two, two a hole.
+            check(&pts, &segs, &tris, 2 * (pts.len() - rim) + rim - 2 + 2);
+            assert_eq!(shape(&pts, &tris), shape(&pts, &run(&pts, &segs).unwrap()));
+        }
+    }
+
+    /// PF2823: a point inserted on a segment splits it, both halves kept, as in a fresh run.
+    #[test]
+    fn a_point_inserted_on_a_segment_splits_it() {
+        let (pts, segs) = rings(&[vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, 1.0), p(0.0, 1.0)]]);
+        let mut live =
+            Triangulation::new(&pts, &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+        live.insert(&[p(2.0, 0.0), p(1.0, 0.5)], &mut Budget::unlimited())
+            .unwrap();
+        let tris = live.triangles().unwrap();
+        let all = [pts.clone(), vec![p(2.0, 0.0), p(1.0, 0.5)]].concat();
+        let halves = [[0, 4], [4, 1], [1, 2], [2, 3], [3, 0]];
+        check(&all, &halves, &tris, 5);
+        assert_eq!(area(&all, &tris), 4.0);
+        // No side runs along the whole bottom: it is split at its middle.
+        assert!(tris.iter().all(|t| !(t.contains(&0) && t.contains(&1))));
+    }
+
+    /// PF2823: an inserted point at a point held, or at one inserted before it, and a point
+    /// outside the enclosing triangle are refused by name.
+    #[test]
+    fn an_inserted_duplicate_or_far_point_is_refused() {
+        let (pts, segs) = rings(&[vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)]]);
+        let fresh = || Triangulation::new(&pts, &segs, Lenient::No, &mut Budget::unlimited());
+        let mut b = Budget::unlimited();
+        assert_eq!(
+            fresh().unwrap().insert(&[p(1.0, 1.0)], &mut b),
+            Err(CdtError::Duplicate {
+                first: 2,
+                second: 4
+            })
+        );
+        assert_eq!(
+            fresh()
+                .unwrap()
+                .insert(&[p(0.5, 0.25), p(0.25, 0.5), p(0.5, 0.25)], &mut b),
+            Err(CdtError::Duplicate {
+                first: 4,
+                second: 6
+            })
+        );
+        // `-0.0` is `0.0`, as in a fresh run.
+        assert!(matches!(
+            fresh().unwrap().insert(&[p(-0.0, 0.0)], &mut b),
+            Err(CdtError::Duplicate { first: 0, .. })
+        ));
+        assert_eq!(
+            fresh()
+                .unwrap()
+                .insert(&[p(0.5, 0.5), p(100.0, 0.5)], &mut b),
+            Err(CdtError::Outside { point: 5 })
+        );
+        assert_eq!(
+            fresh().unwrap().insert(&[p(f64::NAN, 0.5)], &mut b),
+            Err(CdtError::NotFinite { point: 4 })
+        );
+        assert_eq!(CdtError::Outside { point: 5 }.kind(), ErrorKind::Refused);
+    }
+
+    /// PF2823: an insert costs one unit a point and one a flip, not the points held.
+    #[test]
+    fn an_insert_costs_its_own_points_and_flips() {
+        let mut rng = Rng::new(0x28);
+        let (pts, segs) = rings(&[star(&mut rng, 400, p(0.0, 0.0), 10.0)]);
+        let mut live =
+            Triangulation::new(&pts, &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+        let mut b = Budget::unlimited();
+        live.insert(&[p(0.1, 0.2), p(-0.3, 0.1)], &mut b).unwrap();
+        assert!(b.used() >= 2 && b.used() < 60, "{}", b.used());
     }
 }

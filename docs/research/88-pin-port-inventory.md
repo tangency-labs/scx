@@ -80918,6 +80918,67 @@ load); scx's remaining 3604 op is `intersect_curve_ranged` (62%) and faceface SS
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (the
 same path); under Defer the open falls (above). solidcore bugs: none. pin-shape: none.
 
+## PF2823 as built (12-11, area-tess-refine-1): curved::refine keeps the face's triangulation between rounds
+
+A large NURBS face (a lofted drone fuselage, 2 m long) at chord 0.1 mm took 30-95 s: `refine`
+triangulated all of the face's points again every round and read every triangle again
+(`triangulate_as` 55%, the bound's `OnFace::bound` 32%). Rounds that only add centroids now insert
+them into the triangulation kept and read only the triangles not read before.
+
+**What moved.**
+- scx-algo `cdt::Triangulation` (`new`, `insert`, `triangles`, `len`): a constrained Delaunay
+  triangulation that takes more points. `triangulate_as` is `new` plus `triangles`, so the first
+  triangulation of a face is main's. An insert locates the point by a walk, splits a segment a
+  point lies on as a fresh run does, and restores the Delaunay property by flips that keep every
+  segment. The inserted points go in along a Hilbert curve over their own box. Its triangles are a
+  fresh run's of all the points, except where four or more points are cocircular (each run keeps
+  the edge it met first); `CdtError::Outside` refuses a point past the enclosing triangle (three
+  times the first points' box).
+- scx-tess `curved::refine`: a `Live` state (the triangulation, the triangles read that passed with
+  their reading, the boundary's sides, the placed points) held while a round adds only centroids.
+  A lattice laid, a crease split, a shaping round or a mended fold drops it and the next round
+  starts a fresh triangulation, as before. The memo and the placed points are made only the first
+  round that adds points, so a face done in one round pays for neither. A triangle's reading is a
+  function of its corners and the boundary's sides (which a round does not change), so a triangle
+  that passed is not read again.
+
+**Counts and bounds.** Triangle counts and every face's stated bound are identical to main on each
+body measured (the fuselage, the plane and the wavy surface of the cost table), and the same body
+twice is the same mesh.
+
+**Cost** (instructions:u, one pinned core, best of 3, the test profile's optimised build with the
+probe binary of each side; main f407a0552c's refine vs the branch; load rows are the body's
+read, the same both ways):
+
+| case | main | branch | branch / main |
+|---|---:|---:|---:|
+| load lofted fuselage | 9.18G | 9.18G | 1.000 |
+| load plane | 288.4M | 288.4M | 1.000 |
+| tess fuselage chord 0.1 | 1.689G | 1.164G | 0.689 |
+| tess fuselage chord 0.01 | 14.64G | 9.67G | 0.660 |
+| tess plane chord 0.1 | 2.721G | 2.710G | 0.996 |
+| tess plane chord 0.01 | 26.87G | 18.07G | 0.672 |
+| plan Prove plane chord 0.1 (angle) | 16.83G | 15.12G | 0.899 |
+| plan Prove plane chord 0.01 (angle) | 52.31G | 41.80G | 0.799 |
+| plan Defer plane chord 0.1 (angle) | 4.532G | 4.247G | 0.937 |
+| plan Defer plane chord 0.01 (angle) | 70.28G | 36.92G | 0.525 |
+| plan Defer plane chord 0.001 (angle) | 801.5G | 372.2G | 0.464 |
+| plan Defer wavy chord 0.001 (angle) | 640.4G | 356.7G | 0.557 |
+
+(The load row is part of every other row.) A first version of the memo cost the plane at chord
+0.1 +1.25%: the memo and placed points were built every round; making them only once a round adds
+points brought it to 0.4% under main. No case is above main.
+
+**Tests.** scx-algo `cdt` `points_inserted_into_a_triangulation_give_a_fresh_runs_triangles` (points
+in rounds into a star with a hole give a fresh run's triangles, segments kept, hole left out,
+Euler and every rule held after each round) and `an_inserted_duplicate_or_far_point_is_refused`; scx-tess
+`a_lofted_fuselage_meshes_closed_within_the_chord` (scx-make's loft through fourteen circles, in
+`tests/data/lofted_fuselage.txt`: closed, manifold, outward, no fold, bounds within the chord,
+volume within chord times area, corner normals under the display angle, deterministic). Pin
+tests: none (a cost row of scx's own refine). Removed: none.
+
+sampled: none. retries: none. slow-downs: none (every case at or under main). solidcore bugs: none.
+pin-shape: none.
 ## PF2843 as built (12-06, area-nxn-cap-1): the PF2738 turn is capped by the net's certified angle
 
 - Review (nx-review-1 on PF2738): `end_along` turned a net round's field end at its mate onto the side on `T`'s
