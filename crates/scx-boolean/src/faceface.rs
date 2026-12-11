@@ -5862,6 +5862,13 @@ fn is_ruling(c: &IntersectionCurve) -> bool {
 /// more than coincidence, was then no point of [`edge_end`]: `Defect(LooseSection)`. What is cut
 /// off lies outside the face, no section of the pair; the end brought back is the curve's
 /// crossing of the face's boundary, which [`edge_end`] then reads as any open end on a rim.
+///
+/// An end on the other face's boundary stays (PF2920): there the other face's rim ends the
+/// piece, and [`edge_end`] reads it there, as before PF2858. lsr3: a shank drilled across
+/// the end of its sub-resolution crevice with the plate's hole wall has the crevice's end
+/// ruling end on the plate's floor or top rim inside the drill's hole; brought back onto the
+/// drill's rim, the union went on to the drill mouth's imprint (PF2894) and built bodies whose
+/// faces cross by 1.2-2.3 mm, where it was refused before.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn back_on(
     ops: Operands<'_>,
@@ -5882,14 +5889,31 @@ fn back_on(
         end + step
     };
     let mut at = end;
-    for o in of {
+    let [a, b] = *of;
+    for (o, other) in [(a, b), (b, a)] {
         let outside = |x: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
             Ok(matches!(
-                place(ops, ix, *o, curve.point(x), acc, Want::First, budget, stop)?,
+                place(ops, ix, o, curve.point(x), acc, Want::First, budget, stop)?,
                 Place::Outside
             ))
         };
         if !outside(at, budget)? || outside(from, budget)? {
+            continue;
+        }
+        // An end on the other face's rim stays (PF2920).
+        if matches!(
+            place(
+                ops,
+                ix,
+                other,
+                curve.point(end),
+                acc,
+                Want::First,
+                budget,
+                stop
+            )?,
+            Place::Boundary(_)
+        ) {
             continue;
         }
         at = last(from, at, |x| Ok::<_, BooleanError>(!outside(x, budget)?))?;
