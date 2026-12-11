@@ -88367,3 +88367,52 @@ Full-clean, no assumption).
 - Test: holed_block_reblend now asserts the edge-67 NotTangent answer (in (1e-8, 3e-8)), so PF3022 moves it on purpose;
   its comment no longer says the proof does not decide.
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3013 as built (12-06, area-thicken-rim-1): a plane sheet's ellipse rim thickens
+
+SolidCraft's gate-748 weld tests (a spot, a ring and an oval, a seam arc, each on a sheet tilted
+off the axes) thicken a plane sheet an upright tube cut: its rim is an `Ellipse`. `thicken`
+refused it (`Unsupported(Sheet(Wall))`): a rim on a plane, sphere or cylinder that is not a line
+or circle got a plane wall where the rim and its normals lie in one, else a ruled wall, which
+`spline_rim::rules` takes only on a line or a NURBS curve.
+
+**Built.** On a plane every up is the plane's one normal, so an ellipse rim's wall is the ellipse
+slid along it: `Wall::Extruded`, the procedural `Extrusion` of the rim's own curve (as
+`scx_make::sweep_selected` walls a slid conic), along the up direction or against it (whichever
+turns its front away from the material, read from the rim's tangent at its middle), over the
+two layers' heights. The layer images were already exact (`certified_image`: the ellipse moved by
+the plane's one vector, at its own parameter); the wall's loops get their pcurves from
+`exact_loops` (the conic's rims are `AngleLine2`s, a ruling a `Line2`). Every wall is exact; no
+fit, no sample. NURBS rims (an ellipse or a cubic drawn on the plane) keep their ruled walls,
+which on a plane are the exact extrusion too (the image is the rim translated, same knots and
+weights).
+
+**Not built** (still `Wall`): a parabola or hyperbola rim on a plane (`Extrusion` refuses those
+generators; a plane cut by a cone parallel to a ruling or the axis), and a rational NURBS rim
+whose end weights differ (`rules`); neither is in SolidCraft's cases.
+
+**Tests** (`scx-offset` `thicken_plane_rim`): an upright tube's disc, the square it notches and
+the half ellipse it leaves, an oval of two ellipse arcs (NURBS rims) and a rim of a line, a cubic
+and an ellipse arc, each on a plane tilted 5 and 35 degrees, each side up, thickened out 0.03
+and 1.5, in 0.03 and 0.7, and both ways 0.4 + 0.25: Solid, Full-clean, the face count, and the
+volume `A t` to 1e-8 with `A` in closed form (Green's theorem with three Gauss points for the
+cubic). No pin test (the pin's thicken is SMLib's `shell_brep_full`; it has no case of a plane
+sheet with an ellipse rim).
+
+**Pin's answer** on the same inputs (a 40 x 40 square on the plane tilted 5 degrees, trimmed by
+the corpus's radius-10 tube, thickened 0.03 out; a pin probe built the square's record by hand
+and trimmed it with `trim_sheet`): the disc builds 9.460778879886606 (truth `pi 100 / cos 5deg x
+0.03` = 9.46078); the notched square builds (9 faces, 43.26727); 35 degrees, the half ellipse and
+the thickness in all build. scx builds the same volumes (to 1e-8 in the tests).
+
+**Measured** (instructions:u, one pinned core, best of 3; scx in the dev profile with debug
+assertions off on one host, the pin's release probe on another; the op is the run minus the run
+that stops after the trim):
+
+| case | main (refuses `Sheet(Wall)`) | branch (builds) | pin (builds) |
+|---|---|---|---|
+| disc, 5 deg, out 0.03 | 0.017e6 | 1.004e6 | 7.18e9 |
+| notched square, 5 deg, out 0.03 | 0.036e6 | 1.145e6 | 1.39e9 |
+
+- retries: none. slow-downs: none (the cases built were refused; no other case reaches the arm).
+- sampled: none. solidcore bugs: none. pin-shape: none.

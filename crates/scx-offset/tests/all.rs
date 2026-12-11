@@ -109,6 +109,7 @@ mod thicken_hood;
 mod thicken_mixed;
 mod thicken_off_iso;
 mod thicken_past_bend;
+mod thicken_plane_rim;
 mod thicken_sculpted;
 mod thicken_sphere_rim;
 mod thicken_spline;

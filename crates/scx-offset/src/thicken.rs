@@ -312,7 +312,7 @@ pub fn thicken(
         sheet_body,
         &read,
         [&kept_layer, &new_layer],
-        kept < new,
+        [kept, new],
         cx,
         &mut budget,
     )?;
@@ -403,6 +403,16 @@ enum Wall {
     On(Surface),
     /// Ruled between its one rim edge's images on the two layers.
     Ruled,
+    /// The procedural extrusion of its one rim edge's curve along `along`, a unit vector (the
+    /// plane face's up direction or its opposite, whichever puts the front away from the
+    /// material), over the layers' heights: an ellipse rim on a plane (row `PF3013`).
+    Extruded {
+        /// The direction the curve is slid along.
+        along: Vec3,
+        /// The extrusion's `v` at the layer at height `h` is `rate h`: `1` along up, `-1`
+        /// against it.
+        rate: f64,
+    },
 }
 
 /// One wall face: a run of rim edges whose walls are one surface.
@@ -1117,6 +1127,29 @@ impl Read {
                     }
                 }
                 Err(fail())
+            }
+            // An ellipse rim on a plane (row `PF3013`, a plane sheet cut by a cylinder off its
+            // axis): every up is the plane's one normal, so the wall is the rim slid along it,
+            // the procedural extrusion of the ellipse itself, exact at any length of arc (the
+            // circle's cylinder above, an elliptic one here). Its `v` runs along the up
+            // direction or against it, whichever turns its front away from the material.
+            Curve::Ellipse(_) if matches!(surface, Surface::Plane(_)) => {
+                let up = ups[0];
+                let mid_t = interval.min() + interval.length() / 2.0;
+                let tangent = *curve
+                    .jet::<1>(mid_t, Approach::Above)
+                    .d
+                    .first()
+                    .ok_or_else(fail)?;
+                let outward = (tangent * sign).cross(up);
+                // `S = G(u) + v d`: its natural normal is `G' x d`.
+                let rate = if tangent.cross(up).dot(outward) > 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let along = (up * rate).normalized().ok_or_else(fail)?.as_vec();
+                Ok(Wall::Extruded { along, rate })
             }
             // Any other rim on a plane, sphere or cylinder: its image is the rim moved by the
             // offset's affine map (`certified_image`), at the rim's own parameter, so the
@@ -2411,10 +2444,11 @@ fn build(
     body: &Brep,
     read: &Read,
     layers: [&Layer; 2],
-    kept_low: bool,
+    [kept_h, new_h]: [f64; 2],
     cx: &Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Built, OffsetError> {
+    let kept_low = kept_h < new_h;
     let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let pcurve = |e| OffsetError::Defect(OffsetDefect::Pcurve(e));
@@ -2591,8 +2625,27 @@ fn build(
     }
     // The walls, each with its front away from the solid.
     for chain in &read.chains {
+        let extruded;
         let wall = match &chain.wall {
             Wall::On(s) => s,
+            Wall::Extruded { along, rate } => {
+                // The rim's own curve slid along `along` over the layers' heights read on it.
+                let r = chain.first()?;
+                let Some(EdgeShape::Curve { curve, interval }) =
+                    body.edge(r.edge).map(scx_brep::Edge::shape)
+                else {
+                    return Err(defect());
+                };
+                let (a, b) = (kept_h * rate, new_h * rate);
+                let heights = Extent1d::new(a.min(b), a.max(b)).ok_or_else(defect)?;
+                let e = scx_surface::Extrusion::new(curve, *interval, *along, heights)
+                    .map_err(|_| sheet(SheetWhy::Wall { edge: r.edge }))?;
+                extruded = Surface::Procedural(Arc::new(
+                    scx_surface::Procedural::new(e)
+                        .map_err(|_| sheet(SheetWhy::Wall { edge: r.edge }))?,
+                ));
+                &extruded
+            }
             Wall::Ruled => {
                 let r = chain.first()?;
                 let (Some(low_id), Some(high_id), Some(&start), Some(&end)) = (
