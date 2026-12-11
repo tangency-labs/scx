@@ -101,7 +101,11 @@
 //! pieces' ends plus a third of what the samples leave of the allowance. The band then reads
 //! the two bounds, and the corner balls at the edge's ends read their larger in place of the
 //! edge's recorded accuracy where smaller (`corner` module doc, "A shared edge decides its
-//! own band").
+//! own band"). So too where the least bound is a hair under the allowance
+//! ([`hair_under`], row `PF2931`), leaving the band too little room for any count to prove
+//! (a `seam_at_joint` side face's rail, its mitre net recorded at 8.6e-6 of the 1e-5
+//! allowance and its round's image on the edge: certified at 3.3e-6, the band proves at 16
+//! pieces). A side already within its cap keeps its record unmeasured.
 //!
 //! **Short edges** (row `PF1503`). A face's box side can run past the shared edge (a wall
 //! whose top side is the round's edge and, beyond its end, another edge on the same line).
@@ -210,6 +214,12 @@
 //! a round's whole check; cutting the run's pieces evenly finer tripled a notched rim
 //! round's; halving them toward the end (pieces as long as their distance from it) left runs
 //! of three and four pieces, as long again as the ball.
+//! Where the ball is cut short by another edge passing near the vertex
+//! (`corner::Widest::capped`, row `PF2931`: a rail ending at a blend's cut 7e-4 mm or less
+//! from the seam vertex of the face it runs on), the run is brought within half the ball,
+//! so the one hole about the foot holds every run leaving the vertex, up to
+//! [`CAPPED_LEVELS`] finer; `corner::widest` reads the near edges' distance as finely as
+//! the run's reach needs.
 //! The graded band is taken where it brings every such run within its ball; otherwise the
 //! band first proved is, as where the ball cannot be read at all. Sizing chosen from the
 //! geometry before anything is asked, not after a refusal.
@@ -364,6 +374,15 @@ const MAX_FINER: usize = 4 * MAX_PIECES;
 /// cut adds about two pieces a level, so these add about a dozen pieces at such an end. A
 /// choice of method like [`MAX_FINER`].
 const VANISH_LEVELS: u32 = 6;
+
+/// The levels a graded cut may go past [`MAX_FINER`] at an end whose ball is cut short by
+/// another edge passing near the vertex (row `PF2931`, [`super::corner::Widest::capped`]): a rail
+/// ending at a blend's cut a few hundredths of a micron to a micron from the seam vertex of
+/// the face it runs on, whose balls are cut to that distance, so the run must come within
+/// it from about half a millimetre. A graded cut adds about two pieces a level, so these add
+/// at most about thirty pieces at such an end, and only where a run reaches past its ball.
+/// A choice of method like [`MAX_FINER`].
+const CAPPED_LEVELS: u32 = 16;
 
 /// A cut of the edge's parameter into pieces: `n` equal ones, except that at each end the
 /// first `k` of them may be graded (`graded`, `(k, m)` per end; `(0, 0)` keeps the end's
@@ -997,7 +1016,10 @@ fn laid_along<'a>(
     // whole before: each image halved until its bound is under its cap. shell_smooth_vertex's
     // Full test 457e9 -> 706e9 instructions (+54%): 48 fits, 778k pieces, most on the corner
     // patches' NURBS enclosures (docs/research/88 "check-undecided-12 slice 2").
-    if least_of(ua.2, ub.2) >= allowed
+    // perf: PF2931, also where the least bound is a hair under the allowance: scx-check's
+    // own tests 1237.7e9 -> 1271.1e9 instructions (+2.7%), scx-offset's 14561e9 -> 14606e9
+    // (+0.3%), no verdict moved (docs/research/88 "PF2931 as built").
+    if hair_under(least_of(ua.2, ub.2), allowed)
         && let Some([ga, gb]) = fitted(
             surfaces,
             [ua.1, ub.1],
@@ -1385,8 +1407,16 @@ fn band_of(
                 if !smooth || d <= 0.0 || k == 0 {
                     return None;
                 }
-                let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed)?;
-                let w = widest.r;
+                let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed, d)?;
+                // Where the ball is cut short by a near edge (row `PF2931`), its hole, one box
+                // about the foot, must hold every run leaving the vertex, two of them apart in uv
+                // at a seam vertex: the runs are brought within half the ball, where any box
+                // holding them lies in it.
+                let w = if widest.capped {
+                    0.5 * widest.r
+                } else {
+                    widest.r
+                };
                 if d <= w {
                     return None;
                 }
@@ -1394,7 +1424,13 @@ fn band_of(
                 // [`VANISH_LEVELS`] finer, and the asks left there are tried on: the elbow halves'
                 // round tests take about twice as long (299 -> 583 s over four, up to 3.8x for the
                 // seams together, 62 -> 236 s).
-                let more = if widest.vanishing { VANISH_LEVELS } else { 0 };
+                let more = if widest.capped {
+                    CAPPED_LEVELS
+                } else if widest.vanishing {
+                    VANISH_LEVELS
+                } else {
+                    0
+                };
                 Some((k, levels(d, w, n, k, more)?, w))
             };
             let graded = [
@@ -1614,6 +1650,10 @@ fn fitted(
     // measured under its cap less the pad, and its bound is the pad more.
     let mut under = |surface, pcurve, g: f64, acc: f64, pad: f64| {
         let cap = (Ivl::from(g) + room).lo.min(acc);
+        // A side already within its cap keeps its bound: nothing to measure.
+        if acc <= cap {
+            return Some(acc);
+        }
         let cap = if pad == 0.0 {
             cap
         } else {
@@ -2823,6 +2863,21 @@ mod tests {
         assert!(pa >= off + pad && pb >= pad, "{pa:e} {pb:e}");
         assert!(least_of(pa, pb) < allowed);
         assert_eq!(fit_padded(&edge, [room, room], &mut budget), None);
+        // PF2931: a side already within its cap keeps its record, unmeasured; the other is
+        // measured as before.
+        let [ka, kb] = fitted(
+            [&lower, &upper],
+            [&pcurve, &pcurve],
+            &edge,
+            span,
+            [allowed, 1e-12],
+            [0.0, 0.0],
+            allowed,
+            &mut budget,
+        )
+        .unwrap_or_else(|| unreachable!());
+        assert!((off..off + room).contains(&ka), "{ka:e}");
+        assert_eq!(kb.to_bits(), 1e-12_f64.to_bits());
     }
 
     /// Faces each recorded 4.13e-6 off their edge at an allowance of 1e-5 (rig 4567's shelled
@@ -3055,6 +3110,13 @@ mod tests {
         let w = (2.0e-5_f64).sqrt();
         assert_eq!(levels(1.044, w, 128, 3, 0), None);
         assert_eq!(levels(1.044, w, 128, 3, VANISH_LEVELS), Some(9));
+        // A rail ending 7.4e-5 from the seam vertex of the face it runs on (row PF2931): its
+        // ball cut to that, the run brought within half of it, 3.7e-5, from 0.49 mm at one of
+        // 16 pieces: 0.49 / 2^15 = 1.5e-5 is within half of that, past the seven levels one
+        // of 16 may take and the vanishing end's six more, within the capped end's sixteen.
+        let w = 0.5 * 7.41e-5;
+        assert_eq!(levels(0.4918, w, 16, 1, VANISH_LEVELS), None);
+        assert_eq!(levels(0.4918, w, 16, 1, CAPPED_LEVELS), Some(15));
     }
 
     /// A ball cut by a plane (testkit `cut_sphere`): the crease along the cut runs through the
