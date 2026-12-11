@@ -901,6 +901,11 @@ pub(crate) fn sheets(
 /// as well (`PF2748`, coordinator 12-10; docs/12
 /// `sub-resolution-lump-refused-where-the-pin-empties`).
 ///
+/// A face beside a sheet that a later stage collapsed as a lens or a strip is read as the
+/// face across that took its place (`live`), one of its own shell, so with the same regions
+/// either side (PF2857: the screw's crevice beside its hole's film). One that `live` does not
+/// lead to a face of the body is refused the same way, never read as fewer neighbours.
+///
 /// # Errors
 ///
 /// [`BooleanRefusal::ThinnerThanResolution`] as above.
@@ -919,8 +924,11 @@ pub(crate) fn sheets_held(
             }
             continue;
         }
+        let refused =
+            || BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces: sheet.faces });
         let mut regions = BTreeSet::new();
-        for face in sheet.beside.iter().filter_map(|&f| body.face(live(f))) {
+        for &f in &sheet.beside {
+            let face = body.face(live(f)).ok_or_else(refused)?;
             for s in [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back] {
                 let region = face.shell(s).region();
                 if region.is_solid() == sheet.wall {
@@ -934,9 +942,7 @@ pub(crate) fn sheets_held(
             !regions.is_empty()
         };
         if !held {
-            return Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { faces: sheet.faces },
-            ));
+            return Err(refused());
         }
     }
     Ok(())

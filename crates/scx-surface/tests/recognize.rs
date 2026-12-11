@@ -399,6 +399,47 @@ fn up_to_a_cylinder_is_recognize_without_the_cone_and_torus() {
     assert_eq!(up, None);
 }
 
+/// Asked only for a plane ([`RecognizeKinds::Plane`], the crossing check's flat faces, row
+/// `PF2832`), each exact form and the generic patch get [`recognize`]'s answer to the bit
+/// where that is a plane, with its certified deviation, and `None` for every other kind; a
+/// plane charges the same budget, the first kind tried.
+#[test]
+fn a_plane_alone_is_recognize_kept_to_planes() {
+    let mut cases: Vec<(&'static str, Surface, Extent2d)> = exact_cases()
+        .into_iter()
+        .map(|(name, s, over)| {
+            let (n, over_n) = nurbs(s.to_nurbs(&over).unwrap());
+            (name, n, over_n)
+        })
+        .collect();
+    let (g, over_g) = generic();
+    cases.push(("generic", g, over_g));
+    for (name, n, over) in cases {
+        for a in [1e-6, 1e-3] {
+            let (mut all_b, mut flat_b) = (Budget::unlimited(), Budget::unlimited());
+            let all = recognize(&n, &over, acc(a), &mut all_b, &Stop::new()).unwrap();
+            let flat = recognize_kinds(
+                &n,
+                &over,
+                acc(a),
+                RecognizeKinds::Plane,
+                &mut flat_b,
+                &Stop::new(),
+            )
+            .unwrap();
+            let kept = all
+                .clone()
+                .filter(|r| matches!(r.surface, Surface::Plane(_)));
+            assert_eq!(flat, kept, "{name} at {a}");
+            if let (Some(f), Some(k)) = (&flat, &kept) {
+                assert_eq!(f.deviation.mm().to_bits(), k.deviation.mm().to_bits());
+                assert_eq!(flat_b.used(), all_b.used(), "{name} at {a}");
+            }
+            assert_eq!(name == "plane", flat.is_some(), "{name} at {a}");
+        }
+    }
+}
+
 /// `n` (one span of degree 1 along v) with the weights of its first line along v scaled by
 /// `sqrt(r)` and of its last by `1 / sqrt(r)`: the same surface, its pace along v crushed
 /// toward the start.

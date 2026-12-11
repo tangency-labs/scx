@@ -9,8 +9,10 @@
 use std::sync::Arc;
 
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
 pub use scx_tess_model::form::*;
@@ -65,10 +67,35 @@ pub fn form_of(surface: &Surface, over: &Extent2d, chord: f64) -> Result<Form, N
                 Err(_) => Err(NoForm::NoNet),
             }
         }
-        other => other
-            .to_nurbs(over)
-            .map_err(|_| NoForm::NoNet)
-            .and_then(exact),
+        other => {
+            // A face whose nodes run more than a period round a closed direction (a cylinder
+            // face whose `u` goes on past a turn, as a record may give it) is drawn on the net
+            // of one whole period, closed there, which the shader reads its nodes on after
+            // wrapping them in (PF2881); its surface has no net over more than a turn.
+            let d = other.domain();
+            let mut window = *over;
+            let mut wraps = Vec::new();
+            for (axis, dom, e) in [
+                (ParamAxis::U, d.u, over.x_interval()),
+                (ParamAxis::V, d.v, over.y_interval()),
+            ] {
+                if let ParamDomain::Periodic { period, base, .. } = dom
+                    && e.length() > period
+                    && let Some(turn) = Extent1d::new(base, base + period)
+                {
+                    window = match axis {
+                        ParamAxis::U => window.with_x_interval(turn),
+                        ParamAxis::V => window.with_y_interval(turn),
+                    };
+                    wraps.push(axis);
+                }
+            }
+            let mut net = other.to_nurbs(&window).map_err(|_| NoForm::NoNet)?;
+            for axis in wraps {
+                net = net.with_period(axis).map_err(|_| NoForm::NoNet)?;
+            }
+            exact(net)
+        }
     }
 }
 
@@ -163,6 +190,54 @@ mod tests {
         agrees(&sphere, &uv_box(0.2, 0.0, 0.9, 1.0), 1e-12);
         let torus = Surface::Torus(Torus::new(f, mm(6.0), mm(1.5), Sense::Forward).unwrap());
         agrees(&torus, &uv_box(0.0, 0.1, 1.0, 0.6), 1e-12);
+    }
+
+    /// PF2881: a face whose nodes run past a whole turn of a closed direction (a record's
+    /// cylinder face from `-0.3` to `1.6` turns, a torus face past a turn both ways) is drawn
+    /// on the net of one period, closed there, and every node is the surface's point.
+    #[test]
+    fn a_face_past_a_turn_draws_on_a_closed_period() {
+        let f = Frame::from_axes(
+            Point3::new(0.5, -1.0, 2.0),
+            Vec3::new(0.0, 0.6, 0.8),
+            Vec3::X,
+        )
+        .unwrap();
+        let cyl = Surface::Cylinder(Cylinder::new(f, mm(3.0), Sense::Forward).unwrap());
+        let turn = 2.0 * core::f64::consts::PI * 3.0;
+        let over = uv_box(-0.3 * turn, -2.0, 1.6 * turn, 4.0);
+        agrees(&cyl, &over, 1e-11);
+        let form = form_of(&cyl, &over, 0.01).unwrap();
+        assert!(
+            matches!(
+                form.surface,
+                PlanSurface::Nurbs {
+                    closed: [true, false],
+                    ..
+                }
+            ),
+            "{:?}",
+            form.surface
+        );
+        // A turn and a rounding: the nodes of a face that closes on itself.
+        agrees(&cyl, &uv_box(-1e-13, 0.0, turn, 1.0), 1e-12);
+        let torus = Surface::Torus(Torus::new(f, mm(6.0), mm(1.5), Sense::Forward).unwrap());
+        let d = torus.domain();
+        let period = |p| match p {
+            ParamDomain::Periodic { period, .. } => period,
+            _ => panic!("{p:?}"),
+        };
+        let (pu, pv) = (period(d.u), period(d.v));
+        let over = uv_box(-0.25 * pu, -0.5 * pv, 1.25 * pu, 0.75 * pv);
+        agrees(&torus, &over, 1e-11);
+        let form = form_of(&torus, &over, 0.01).unwrap();
+        assert!(matches!(
+            form.surface,
+            PlanSurface::Nurbs {
+                closed: [true, true],
+                ..
+            }
+        ));
     }
 
     /// The pin's `bilinear_nurbs_patch_and_derivatives`: a degree-1 patch is drawn on its own
