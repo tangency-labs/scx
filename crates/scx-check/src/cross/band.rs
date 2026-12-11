@@ -149,6 +149,8 @@
 //! each side recorded at a third of the allowance less its rounding), the room it leaves is
 //! about the rounding, which the slacks overrun at every count; so wherever that bound takes
 //! half the allowance or more, the images are measured too, and the closer link taken.
+//! Tubes are linked so at a crease too (row `PF2742`, `band_of`'s `tube_link`): two rounds'
+//! mitre nets meeting at a ridge, each 3.3e-6 to 4e-6 off the mitre edge.
 //!
 //! **Slanted sides and narrow ends** (row `PF1811`). A side band's every bound holds its
 //! slack, the pcurve's distance `off` from the side times the speed across. Where that plus
@@ -194,7 +196,8 @@
 //! measured again where they leave no band ("Measured edges", row `PF2436`): where that
 //! refit leaves room, `slanted` reads the refit accuracies, and floored tubes are still
 //! linked through their images where those lie closer than the two accuracies together;
-//! where it leaves none, floored tubes are linked so and other tubes are asked whole.
+//! where it leaves none, floored tubes and a crease's tubes are linked so (below) and other
+//! tubes are asked whole.
 //!
 //! **Runs within the ball** (row `PF1983`). A dropped run is left to the asks, and the corner
 //! ball's hole takes it out only where the ball reaches past it; beyond it the asks meet the
@@ -308,8 +311,9 @@
 //! certified gap is under the two accuracies together, as at floored tubes: an upright
 //! sweep's walls, each image 3.3e-6 off the edge, leave the least bound through the edge at
 //! 9.997e-6 against an allowance of 1e-5, which no count proves; through the images they
-//! prove. Only for side bands: tubes are linked so only where floored, as before. Decided
-//! from the reading before any piece is cut.
+//! prove. Tubes are linked so where floored, and at a crease where the least bound leaves
+//! under [`ROOM_SHARE`] of the allowance (row `PF2742`, "Images measured against each other").
+//! Decided from the reading before any piece is cut.
 //!
 //! **Creases on a plane** (row `PF2576`, SD250; [`crease`]). A plane and a NURBS face that
 //! share an edge whose pcurve on the net runs across its box (an offset shell's cap plane
@@ -1234,16 +1238,29 @@ fn band_of(
     // against each other"): where that reaches the allowance the images are linked instead,
     // and where they cannot be, no count of pieces proves the bands.
     let least = least_of(a.acc, b.acc);
-    // Tubes are linked so only where both sides were floored (module doc, "Floored sides"):
-    // elsewhere a tube's pair is asked whole as before (`split_invariance` `dprism_none_round`:
-    // a round's tubes linked there leave a dropped run the asks do not decide).
+    // Tubes are linked so where both sides were floored (module doc, "Floored sides") and at
+    // a crease (`tube_link`, below): at a smooth joint a tube's pair is asked whole as before
+    // (`split_invariance` `dprism_none_round`: a round's tubes linked there leave a dropped run
+    // the asks do not decide).
     let tubed = [&a, &b].iter().any(|s| matches!(s.kind, Kind::Tube(_)));
+    // A crease's tubes are linked so too where the least bound through the edge leaves under
+    // [`ROOM_SHARE`] of the allowance ([`hair_under`]; row PF2742): two rounds' mitre nets meet
+    // at a ridge, each fitted 3.3e-6 to 4e-6 from the mitre edge at an allowance of 1e-5, and
+    // the crease closes to a tangent joint where the mitre reaches the support both rounds
+    // touch. Asked whole, the intersector stalled there; their images lie far closer to each
+    // other than to the edge, and through them the tubes prove. Not at a smooth joint, whose
+    // linked tubes leave dropped runs the asks do not decide (above).
+    // perf: the pair is decided past the proved band where it stalled before: a ridge's radius
+    // 0.5 rounds check in 14.3G instructions where main stalled undecided in 7.8G (radius 1:
+    // 24.3G from 27.1G); the pin validates them in 2.6G and 2.3G.
+    let tube_link =
+        tubed && theta.abs() < core::f64::consts::PI - crate::SMOOTH && hair_under(least, allowed);
     let via = if least >= allowed {
-        if tubed && !floored {
+        if tubed && !floored && !tube_link {
             return None;
         }
         Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
-    } else if floored || (!tubed && (defined || hair_under(least, allowed))) {
+    } else if floored || (!tubed && (defined || hair_under(least, allowed))) || tube_link {
         // Floored tubes are linked through the images wherever that is the closer link, also
         // where the refit accuracies ("Measured edges") leave the least bound just under the
         // allowance: a tube's bound holds the link and its own accuracy, which the refit
@@ -1836,7 +1853,8 @@ struct Images<'a> {
 impl<'a> Images<'a> {
     /// The link for sides `a` and `b`, side bands or tubes (row `PF1541`: a tube's pieces are
     /// its pcurve's images moved across, as a side band's are, so the link through the
-    /// images holds for either; taken for tubes only at floored sides, `band_of`); `None` where the images are not proved closer than the
+    /// images holds for either; taken for tubes at floored sides and at a crease, `band_of`);
+    /// `None` where the images are not proved closer than the
     /// allowance less the smaller accuracy (no side's bound can be within the allowance then).
     fn of(
         a: &Side<'a>,
