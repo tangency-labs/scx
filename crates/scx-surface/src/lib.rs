@@ -188,8 +188,8 @@ pub use fit_pcurve::{
 };
 pub use gap::{
     Aim, Bracket, GapError, GapRoute, NEAR, Short, curve_curve_gap, curve_surface_gap,
-    curve_surface_gap_then, pcurve_edge_gap, pcurve_gap_route, point_curve_gap, seam_angle,
-    vertex_curve_gap,
+    curve_surface_gap_then, pcurve_edge_gap, pcurve_gap_route, point_curve_gap, point_patch_reach,
+    seam_angle, vertex_curve_gap,
 };
 pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
@@ -215,7 +215,7 @@ pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, is_projection, near_form,
     pcurve_of, pcurve_of_projection, pcurve_standing, pcurve_through, phased_helix, phased_row,
-    row_on_wall, row_path, spline_off_plane, standing_of, twin_pcurve,
+    row_on_wall, row_path, ruling_past_apex, spline_off_plane, standing_of, twin_pcurve,
 };
 pub use plane::Plane;
 pub use procedural::{

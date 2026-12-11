@@ -84693,3 +84693,59 @@ pin-shape: none.
 **Tests.** New: `interference::a_screw_drilled_across_its_crevice_end_builds_no_crossing_body` (drill1 and drill8 at 1.5e-5, both orders: refused or Full-clean). The whole scx-boolean test program passes: 695 integration and 305 unit tests.
 
 retries: none. slow-downs: one extra `place` per open end that lies outside a face (rare path). `tilted_bore` went from 1.2898G to 1.2866G instructions:u, which is noise. The drill1/drill8 probe (operands, cut, both unions and their Full checks) went from 198.8G to 3.39G and from 149.9G to 5.16G, because the bad bodies' Full checks are gone. Pin: the whole six-union probe (3 d x 2 drills, with checks) costs 78.8G, release. sampled: none. solidcore bugs: none new (the pin's drill8 check fault is the pin's own). pin-shape: none.
+
+## PF2928 as built (12-06, area-cone-pole-1): lines past a circular cone's apex end their pcurves at the apex
+
+Cause: on the circular twin of PF2871's past-apex cone (`cone_patch_past_apex(2e-3, 1.0)`, read
+as a `Cone`), the two lines run 1.8e-3 mm past the apex. Their exact projection refuses
+(`CrossesPole`), so the writer fitted them, and the joint across the pole was off by the
+overrun: PF2909 refused it `pcurve_pole_needs_edge` after a collapsed edge had been added, and
+that text still said to add one.
+
+Pin: `eval/pcurve.rs` `On::exact` gives a line on a cone the degree-1 pcurve between its ends'
+feet; the record keeps the 7.8e-4 mm edge between the line ends with its pcurve on `v = 0`, and
+`Body::from_record` builds it as one face when trusted (untrusted, its healer refuses it).
+
+Fix:
+- `scx_surface::ruling_past_apex` (new): a cone's ruling whose interval crosses the apex has the
+  pin's pcurve, a line of fixed `u` from its end on the nappe (height kept) to the apex, off the
+  curve by at most the overrun. `Fitter::projected` takes it before the projection; the writer
+  certifies the gap as for every fitted pcurve. The exact projection was tried first and
+  refused: it stands still past the apex, and the check refuses its pace (`TrimShape` Slow).
+- The short edge between the line ends is collapsed by `collapse_within_accuracy` (PF2030), as
+  before; its merged vertex is 2e-3 mm past the apex, past the vertex's own reach of the pole.
+  The reader's collapsed edge at that joint (`Assembler::pole_edge`, new) records the vertex's
+  certified gap from the pole (`scx_brep::pcurve::pole_reach`, over
+  `scx_surface::point_patch_reach`, both new) as the edge's accuracy, so the writer gives the
+  edge its pole and the loop turns along the pole's line; past the document's allowance the
+  face is refused as before. scx keeps one collapsed edge where the pin keeps a 7.8e-4 mm edge
+  on the pole line: scx closes every loop in uv (01 §2.1), the same face.
+- Refusal text: a pole joint just after a collapsed edge placed as a point (its vertex off the
+  pole past its reach) is now `PcurveWriteError::PoleEdgeOffPole`
+  (`pcurve_pole_edge_off_pole`): the edge is there; it needs the accuracy that covers the pole.
+  The reader's PF2909 guard raises the same.
+- The reader's insert-collapsed-edge-and-write-again loop is not a retry (doc on
+  `Assembler::records`): the pin lets a loop jump along a pole's line with no edge, scx needs one
+  at each such joint, and which joints those are is the writer's finding from where the
+  pcurves end. The edge added is the one the opening pass would add, nothing is loosened, and
+  PF2909's bound stands. No Owed tag.
+
+Results:
+- Circular cone: refused `pcurve_pole_needs_edge` -> one face, Full-clean, area the sector's
+  (`0.45 * 4 * hypot(4, 8)`), one collapsed edge with a certified bound 2e-3 mm, saves. Pin: one
+  face. The elliptic twin: unchanged (`use_end_off_vertex`; the pin refuses it too).
+- Cost (instructions:u, one pinned core, best of 3, release both, op-only = build minus load):
+  scx 349.6M, pin 38.2M. 98.6% of scx's is recognizing the B-spline patch as the cone
+  (`scx_surface::recognize` `agree::opposed`, tight NURBS enclosures), untouched here; the rest
+  (~4.9M) is the build. Main refused the same file (`pcurve_pole_needs_edge`) in 441.6M.
+- Tests: `an_edge_past_a_circular_cone_apex_is_refused_at_its_pole_joint` (tests/analytic.rs,
+  PF2909) is removed on purpose: it proved the refusal now replaced by the build;
+  `an_edge_past_a_circular_cone_apex_is_built_ending_at_the_apex` replaces it (face count, Full
+  check, area, the edge's bound, saves). New: `a_ruling_past_the_apex_ends_at_the_apex`
+  (scx-surface pcurve: both slopes and senses, ends, the miss within the overrun, none short of
+  the apex or off a cone); the lune with a collapsed edge off its pole in scx-brep
+  tests/pcurve.rs (`PoleEdgeOffPole`, kind and name).
+
+retries: none. slow-downs: none added (recognition cost is pre-existing). sampled: none.
+solidcore bugs: none. pin-shape: the pcurve is the pin's chord between the ends' feet; the scx
+projection form was refused by the check's pace.

@@ -3786,26 +3786,46 @@ fn an_edge_past_a_patch_side_collapsed_to_a_point_is_refused() {
     );
 }
 
-/// Row PF2909 (12-11): the same face on a circular cone (read as a `Cone`, so no patch is
-/// continued) is refused with the writer's `PoleNeedsEdge` and does not spin. Its lines'
-/// ends past the apex leave the joint after the pole's collapsed edge off by their overrun;
-/// before this row the reader added another collapsed edge there each time the writer named
-/// the joint, and the import never ended (>17 min). A second collapsed edge at a joint ends
-/// the pole's turn where the first did, so the reader now refuses there.
+/// Rows PF2909, PF2928 (12-11): the same face on a circular cone (read as a `Cone`, so no
+/// patch is continued) is built as the pin builds it, one face from the rim to the apex,
+/// Full-clean. The lines' pcurves end at the apex (their projection: the ruling to the apex,
+/// then the apex), the short edge between their ends is collapsed within the 2e-3 mm the
+/// lines stand off the cone, and the collapsed edge at the pole joint records how far its
+/// vertex stands off the apex, about 2e-3 mm (claim `CurveOnSurfaces`), so its use turns
+/// along the apex's line from one line's `u` to the other's. Before PF2909 the import never
+/// ended (the reader added collapsed edges there without end); before PF2928 it was refused
+/// with the writer's `PoleNeedsEdge` (that test is this one now).
 #[test]
-fn an_edge_past_a_circular_cone_apex_is_refused_at_its_pole_joint() {
-    let past = try_built(&cone_patch_past_apex(2e-3, 1.0));
+fn an_edge_past_a_circular_cone_apex_is_built_ending_at_the_apex() {
+    let s = built(&cone_patch_past_apex(2e-3, 1.0));
+    assert_eq!(s.faces.len(), 1);
+    let full = {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_check::check(&s.body, &mut cx, scx_check::Scope::Full).unwrap()
+    };
     assert!(
-        matches!(
-            past,
-            Err(BuildError::Pcurve {
-                cause: PcurveWriteError::PoleNeedsEdge { .. },
-                ..
-            })
-        ),
-        "{:?}",
-        past.as_ref().map(|b| (&b.notes, &b.findings))
+        full.list.is_empty() && full.undecided.is_empty(),
+        "{full:?}"
     );
+    // The sector of the cone of radius 4 at height 8 over 0.9 rad: half the angle times the
+    // radius times the slant height.
+    near(sheet_area(&s), 0.45 * 4.0 * fmath::hypot(4.0, 8.0));
+    let poles: Vec<_> = s
+        .body
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .collect();
+    assert_eq!(poles.len(), 1);
+    let Some(Basis::Certified(cert)) = poles[0].accuracy().map(|r| &r.basis) else {
+        panic!("{:?}", poles[0].accuracy())
+    };
+    assert_eq!(cert.claim, Claim::CurveOnSurfaces);
+    let bound = cert.bound.mm();
+    assert!((1.99e-3..=2e-3 + 1e-5).contains(&bound), "{bound}");
+    saves(&s);
 }
 
 /// Row SD220 (12-08): a face whose arcs lie 2e-3 mm off its spline patch all along but within

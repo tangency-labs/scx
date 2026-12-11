@@ -798,6 +798,34 @@ fn refusals_by_cause() {
     assert_eq!(got, PcurveWriteError::PoleNeedsEdge { lp: 0, at: 1 });
     assert_eq!(got.name(), "pcurve_pole_needs_edge");
 
+    // The same lune with a collapsed edge at its north vertex, written five zones off the
+    // pole (past the edge's and the vertex's reach): the edge is a point there, so the
+    // loop does not turn along the pole's line, and the joint after it is refused as one
+    // beside a collapsed edge off its pole, which another collapsed edge would not turn
+    // either (rows PF2909, PF2928), not as one that needs an edge.
+    let off = vertex(&mut d, o + z + x * (5.0 * zone));
+    let k0 = edge(
+        &mut d,
+        mer_at(f, 0.3),
+        span(-FRAC_PI_2, FRAC_PI_2),
+        [s, off],
+    );
+    let k1 = edge(
+        &mut d,
+        mer_at(f, 1.1),
+        span(-FRAC_PI_2, FRAC_PI_2),
+        [s, off],
+    );
+    let at_off = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [off, off]))
+        .unwrap();
+    let got = err(&d, &sphere, vec![(k1, FWD), (at_off, FWD), (k0, REV)]);
+    assert_eq!(got, PcurveWriteError::PoleEdgeOffPole { lp: 0, at: 2 });
+    assert_eq!(
+        (got.kind(), got.name()),
+        (ErrorKind::Refused, "pcurve_pole_edge_off_pole")
+    );
+
     // Two edges that do not meet.
     let l0 = edge(
         &mut d,
