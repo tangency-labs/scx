@@ -89,7 +89,8 @@ use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::Implicit;
 use scx_ssi::general::axial;
 use scx_surface::{
-    Closed, Cone, CurveSurfaceHit, Cylinder, Plane, Surface, SurfaceError, intersect_curve,
+    Closed, Cone, CurveSurfaceHit, Cylinder, Plane, ProceduralError, Surface, SurfaceError,
+    intersect_curve,
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
@@ -198,6 +199,16 @@ pub enum DraftRefusal {
         /// The face.
         face: FaceId,
     },
+    /// The swept face's drafted wall has no net the wall's shape allows: a row with no proved
+    /// fit (its offset within [`scx_curve::offset_hermite::MIN_SPEED_RATIO`] of a fold, a fit
+    /// not proved within the aim), or a generator tangent along the pull. The cause is the
+    /// wall's own, of kind `Refused` (row `PF2645`).
+    WallNet {
+        /// The face.
+        face: FaceId,
+        /// The wall's refusal.
+        cause: ProceduralError,
+    },
     /// The drafted face's new surface meets `hole`, a face that shares no vertex with it,
     /// inside both faces, or `hole` lies in the band the draft sweeps.
     BreaksThrough {
@@ -246,6 +257,15 @@ pub enum DraftUnsupported {
     WallNotCertified {
         /// The face.
         face: FaceId,
+    },
+    /// A swept face's drafted wall's net was not made within its budget or aim (a row of more
+    /// spans than are built, a fit that ended past its aim): the cause is the wall's own, of
+    /// kind `Unsupported` or `Exhausted` (row `PF2645`).
+    WallNet {
+        /// The face.
+        face: FaceId,
+        /// The wall's cause.
+        cause: ProceduralError,
     },
     /// The general method's section of the drafted face's new surface with a NURBS face, or
     /// with an analytic face it has no closed form with, did not finish, or its certificate is

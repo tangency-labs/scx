@@ -744,9 +744,10 @@ const fn refused(fault: ScrewFault) -> MakeError {
     MakeError::Refused(Refusal::Screw(fault))
 }
 
-/// A procedural error from a motion already validated: only the spans' limit is the
-/// caller's; anything else is our defect.
-fn procedural(e: ProceduralError) -> MakeError {
+/// A procedural error from a motion already validated: only the spans' limit and the
+/// meridian section are the caller's; anything else is our defect. Also the screw sweep's
+/// ([`crate::sweep_screw`]), whose walls are the same screw's (row `PF2645`).
+pub(crate) fn procedural(e: ProceduralError) -> MakeError {
     match e {
         ProceduralError::TooFine { spans } => refused(ScrewFault::TooFine { spans }),
         ProceduralError::Section(f) => refused(ScrewFault::Section(f)),
