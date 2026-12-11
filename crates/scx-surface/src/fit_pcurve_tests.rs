@@ -864,6 +864,44 @@ fn a_circle_on_a_procedural_revolution_fits_within_each_aim() {
     }
 }
 
+/// PF3016: the same circle walked the other way round, from the seam down through the
+/// angle's lower copies (a coil cut by a plane through its axis meets its tube in a circle run
+/// so). The feet moved by whole periods to the walk's copy stand below the net's box, where
+/// the net with its period is the same; taking them back to the box's edge held the walk on
+/// the seam until it jumped by half a turn (`Jumps`). A whole turn, and a part turn across
+/// the seam.
+#[test]
+fn a_circle_run_down_from_a_procedural_revolution_s_seam_fits_within_each_aim() {
+    let (face, bound) = hyperboloid();
+    let h = 0.5;
+    let r = fmath::hypot(1.0 + h, 0.5 * h);
+    // Clockwise seen from +z: the angle at `t` is `-t`.
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, h),
+        Vec3::new(0.0, 0.0, -1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+    let truth = |t: f64| Point3::new(r * fmath::cos(t), -r * fmath::sin(t), h);
+    let stop = Stop::new();
+    let seam = -fmath::atan2(0.5 * h, 1.0 + h);
+    for over in [span(seam, seam + TAU), span(seam - 1.0, seam + 1.0)] {
+        for within in [1e-3, 1e-6] {
+            let mut budget = Budget::unlimited();
+            let aim = PcurveAim::within(within);
+            let fit = spline_pcurve(&circle, &face, over, aim, res(1e-9), &mut budget, &stop);
+            let fit = fit.unwrap_or_else(|e| panic!("{over:?} {within}: {e:?}"));
+            assert!(fit.bound <= within, "{within}: {}", fit.bound);
+            let (to_edge, to_truth) = sampled(&face, &fit.curve(), &circle, truth, over, 2000);
+            assert!(
+                to_edge <= within && to_truth <= within + 1e-12,
+                "{over:?} {within}: {to_edge} {to_truth} (bound {bound})"
+            );
+        }
+    }
+}
+
 /// A procedural face whose net's bound leaves no room under the aim is refused up front.
 #[test]
 fn a_procedural_net_no_nearer_than_the_aim_is_refused() {

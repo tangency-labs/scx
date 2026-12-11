@@ -88367,3 +88367,56 @@ Full-clean, no assumption).
 - Test: holed_block_reblend now asserts the edge-67 NotTangent answer (in (1e-8, 3e-8)), so PF3022 moves it on purpose;
   its comment no longer says the proof does not decide.
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3016 as built (12-12, coil-cut-1): a block on a plane through a coil's axis cuts it
+
+A coil (a screw sweep of a circle, `scx_make::screw`) cut by a block whose face lies on a plane
+holding the coil's axis (the block [0,10]^2 x [0,10] crossed on x = 0 and y = 0) was refused
+`Unsupported(nurbs)` at the imprint (`on_rim`, from `loops_error`). The plane cuts the tube in a
+closed section that starts on the profile seam and runs down in the profile coordinate. The pcurve
+fit on the procedural sweep face (`scx-surface` `fit_pcurve.rs`, `InverseSource::nearest_foot`)
+took every foot back to the net's box after `seam_nearest` had moved it by whole periods to the
+walk's copy, so the walk was held on the seam until it jumped half a turn (`Fit { Jumps }`).
+
+Fix: in a coordinate in which the net records a period (proved closed, `with_net_periods`), a foot
+past the box is kept on the walk's copy. It is still taken on the box's edge where the edge is a
+foot too: under half a period off and its surface point within `tol` of the curve's (a curve along
+the seam, a rounding past it). That keeps the earlier answer on the 23057 bend sweeps, which a
+plain "never clamp a periodic coordinate" broke in the rig corpus. No retry, no raised tolerance.
+
+Truth (closed form): a screw of a profile in an axial plane sweeps x dA dtheta, so the tube over
+angle Theta holds pi r^2 R Theta; the block's floor z = 0 removes (2 pi R / pitch)(2 r^3 / 3)
+(r < pitch / 4). scx matches it to ~1e-11 relative on every case. The pin builds every case
+(checks clean) with volumes ~4e-4 off truth: its coil is fitted to the sweep's 1e-3 tolerance.
+
+| coil (r, R, pitch, turns) | block | scx intersect = truth | pin intersect |
+|---|---|---|---|
+| 0.5, 4, 4, 1 | corner | pi^2/2 - pi/6 = 4.411203 | 4.410808 |
+| 0.5, 4, 4, 1 | x = 0 | pi^2 - pi/6 = 9.346006 | 9.345610 |
+| 0.5, 4, 4, 1 | y = 0 | 9.346006 | 9.345610 |
+| 0.5, 4, 4, 1 | whole | 2 pi^2 - pi/6 = 19.215610 | 19.215214 |
+
+Tests: `scx-rig/tests/ops.rs::a_block_on_a_plane_through_a_coil_s_axis_cuts_it` (three coils,
+blocks on x = 0, y = 0, both and neither, subtract and intersect, closed-form volume within 1e-9
+relative); `scx-surface` `fit_pcurve_tests.rs::a_circle_run_down_from_a_procedural_revolution_s_seam_fits_within_each_aim`
+(fails without the fix with `Jumps`).
+
+Check: Full leaves `SsiRefused { Procedural }` undecided pairs on these bodies (Verdict::Warned, no
+non-manifold, not exhausted). Main gives the same on the block round the whole coil, which it
+builds: a check-side gap, not this fix's.
+
+Cost (instructions:u, op alone = op run minus operands-only run, best of 3, one pinned core,
+release; base 8b4496b713), coil 0.5/4/4/1:
+
+| block, op | main | branch | pin |
+|---|---|---|---|
+| whole, subtract | 1,154,743,208 | 1,153,861,818 (-0.08%) | 1,191,189,894 |
+| whole, intersect | 1,162,423,592 | 1,162,611,261 (+0.02%) | 1,232,479,866 |
+| corner, subtract | refused (1,697,414,147) | 3,360,538,623 | 2,027,961,983 |
+| corner, intersect | refused (1,640,448,920) | 3,364,748,286 | 2,034,622,623 |
+| x = 0, subtract | refused | 4,855,481,543 | 1,384,893,388 |
+| x = 0, intersect | refused | 7,582,878,546 | 1,458,082,865 |
+
+- retries: none. slow-downs: none against main (the extra work is one surface point per foot past
+  the box in a periodic coordinate); against the pin the newly built cut cases are 1.7x-5.2x (an SD
+  row is owed). sampled: none. solidcore bugs: the pin's coil volumes ~4e-4 off truth (sweep
+  tolerance). pin-shape: none.
