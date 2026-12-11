@@ -87849,3 +87849,54 @@ The pin: no equivalent check (the work is scx-check's own), so no pin figure; th
 - slow-downs: one surface certificate per NURBS face of a pair the closed form proves one surface
   (`// perf:` at the site); +0.037% on 566, +0.015% on the pf2984 union test.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3003 as built (12-06, area-fold-check-1): the full check finds a planar NURBS face that folds
+
+Row `PF3003` (plane-cvs-review-1 F3): the dart quad `(0,0), (4,0), (1.8,1.8), (0,4)` made editable is
+the bilinear Coons patch through its corners; its Jacobian is `8t - 16 < 0` at the reflex corner, so the
+face folds there (its normal at uv `(0.99, 0.99)` points down), and the `Scope::Full` check was clean.
+
+**What sees it.** A new test in scx-check, `fold::run`, under `Scope::Full` and `Scope::Feature` (one
+face at a time, so it belongs to both; `Scope::Import` is unchanged), listing `Finding::FaceFolds { face,
+at }`. Asked of a face on a `Surface::Nurbs` with clamped knots and positive weights whose one loop runs
+on its domain's box (every pcurve an axis line or NURBS curve on one side of the box, every point use on
+it), so the face is the whole box, and whose net lies in a slab no thicker than the body's zone. At each
+corner of the box the partials run along the net's first steps; `orient3d(P_c, P_u, P_v, Q)` with `Q`
+2^20 box diagonals off the slab is the exact sign of the Jacobian of the projection from `Q`. Two corners
+of strictly opposite signs prove the fold (continuity, and a one-to-one map of a connected region keeps
+one orientation); the two points over one ray lie in the slab, within the zone. Exact: no Owed tag.
+Everything else (trimmed faces, curved nets, a corner on a pole) is not asked and lists nothing: a net may
+fold past its trim (PF2850's offset corner), and the corner test can only prove, never clear.
+
+Not in the pin: no test of its `AssertValid` reads a planar spline's Jacobian; its plane edit builds the
+dart (review F3). The plane-CV edit's own exact corner refusal is plane-cvs-2's (area-plane-cvs-2); this is
+the check that catches any such face however it was made.
+
+Not changed: scx-rig's `stored` list (SolidCraft's storage tests waived on untouched faces) does not take
+`FaceFolds`; a fold in an operand's untouched face would fail a result. No rig case has one (below).
+
+**Tests** (`crates/scx-make/tests/face_folds.rs`): the dart sheet at t = 1, 1.7, 1.8, 1.95 is listed once
+at its reflex corner under Full and Feature, not under Import (the t = 1.8 normal at uv (0.01, 0.01) and
+(0.99, 0.99) asserted opposite); the dart turned about a skew axis (net not coplanar to rounding) is found;
+convex quads (t = 2, 2.2, 3, straight and turned) and a square are not; the dart trimmed to [0, 0.4]^2 (the
+fold past the trim) and the dart with its reflex corner raised 0.5 (not planar) are not asked; the review's
+repro (the dart plane face through `editable_sheet`) is either refused `Folds` (plane-cvs-2) or built and
+listed. No pin test (the pin has none for this).
+
+**Verdicts.** t_rig (`rig_corpus_progress`, 1004 results checked at Full) passes on this branch: no case
+lists `FaceFolds`, no line moves. The fillets and booleans corpora go through CI.
+
+**Measured** (instructions:u, one pinned P-core, test profile, `t_rig` filtered to the case (op + rig Full
+check), base = main 7f81e3507b, head = this branch, both binaries built in one tree; two runs each):
+
+| case | main | branch |
+|---|---|---|
+| t_rig shell/566 | 178.487e9, 178.492e9 | 178.475e9, 178.500e9 (noise) |
+| t_rig ladder/04-spline-profiles/011 | 341.4945e9, 341.4924e9 | 341.4936e9, 341.4928e9 (noise) |
+
+The pin: no counterpart check (its `AssertValid` has no fold test of a planar spline), so no pin figure.
+The work is one pass over each NURBS face's loop and net and four `orient3d` per asked face.
+
+- retries: none. slow-downs: none measurable (above). sampled: none (exact). solidcore bugs: none recorded
+  (the pin's plane edit building the dart is review F3, plane-cvs-2's; not probed on the pin here).
+  pin-shape: none.
