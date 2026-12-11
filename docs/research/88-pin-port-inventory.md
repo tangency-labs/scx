@@ -84027,3 +84027,29 @@ lost and the seeds found no consistent side.
   test takes one more foot only at a pole within reach of an edge (`vertex_on_edge`), elsewhere
   the caller's. solidcore bugs: none.
   pin-shape: none.
+
+## PF2882 review fixes as built (12-06, ball-seeds-2)
+
+ball-review-1 (FIX) on ball-seeds-1's PF2882: (1) `pole_apart` called a pole apart to first
+order (`s = |h| / sin a` past the reach, then `near_face` at the step), which is unsafe where
+the gap closes faster than linearly; (2) in `isolate`, with both ends dropped as apart and no
+root or turn left, the empty event list read as all near and the whole curve went to
+`path.clip`, an overlap.
+- `contact::pole_apart` now proves apart to second order: within the reach of the pole the
+  gap along the other face's normal closes by at most `sin a * arc` (the tilt),
+  `arc^2 / 2r` (the sphere's fall from its tangent plane) and `k across^2 / 2 (1 + y^2)` (the
+  other surface's rise, `k` its greatest curvature near the foot, `across` the pole's offset
+  across the normal plus the arc, `y = k across`), where `arc = reach (1 + (reach/r)^2)` holds
+  every sphere point within the reach of the pole. Apart only where what is left of `|h|` is
+  past `rounding_of_copies` (which also keeps the inscribed-ball case: a pole on the face to
+  within rounding is never apart). `contact::bend_bound` gives `k`: plane 0, cylinder and
+  sphere `1/R`, torus `max(1/minor, 1/(major - minor))` (horn: none), cone `cos a / rho` at
+  the least axis distance within `2 reach` (none at the apex); NURBS and procedural faces
+  have no bound, so a pole is never apart from them (`vf` and `vertex_on_edge` reached
+  them before; `ef` already skipped NURBS). The first-order crossing is still confirmed with
+  `near_face`; it only narrows.
+- `scx_surface::intersect` `isolate`: where an end was dropped as apart, all events near is
+  no overlap (the runs' roots and turns are the hits), and no event at all is no hit.
+- Counter-case (A r5 at (0,0,5), B r5 at (1e-6, 0, 15 - 1e-11)): height 1e-11, sin 2e-7, so
+  the first-order step is 5e-5 past a reach of 1e-5 and the old test called it apart; the
+  bend terms (2e-11) exceed the height, so it is not apart now.

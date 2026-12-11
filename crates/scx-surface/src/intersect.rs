@@ -618,6 +618,7 @@ fn isolate(
     };
     // An end the caller knows to be apart from the surface is no event: it stands for no
     // run's root or turn ([`intersect_curve_apart`]). A closed curve has no ends.
+    let dropped = kind == Kind::End && apart.contains(&true);
     for (t, apart) in ends.into_iter().zip(apart) {
         if !(apart && kind == Kind::End) {
             events.push(Event::new(c, target, t, kind, tol));
@@ -627,7 +628,13 @@ fn isolate(
     events.dedup_by(|b, a| {
         a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
     });
-    if events.iter().all(|e| e.near) {
+    // With an end dropped as apart the curve is not on the surface there, so the events
+    // left being all near (or none at all) is no overlap: the runs' roots and turns are
+    // the hits, and with no event there is none (PF2882 review).
+    if dropped && events.is_empty() {
+        return Ok(OnSurface::Leaves(Vec::new()));
+    }
+    if !dropped && events.iter().all(|e| e.near) {
         return Ok(OnSurface::Isolated(path.clip(c, target, se, tol)));
     }
     // A closed curve's events are a cycle: start after a far one, so no run is cut in two.

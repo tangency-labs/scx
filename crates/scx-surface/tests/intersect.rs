@@ -1230,6 +1230,56 @@ fn a_seam_from_poles_apart_from_a_ball_beside_it_crosses_it_at_its_roots() {
     );
 }
 
+/// PF2882 review: a short piece of that seam from the south pole (2e-5 long, both ends
+/// about 1.6e-6 from the ball) stays within the tolerance of the ball and crosses it nowhere.
+/// Read plainly, it lies on the ball (an overlap). With its ends known apart there is no
+/// event left, and that is no overlap: no hit.
+#[test]
+fn a_piece_with_its_ends_apart_and_no_root_is_no_overlap() {
+    let d = 4e-3;
+    let ball = sphere(
+        Frame::new(
+            Point3::new(d, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        5.0,
+        Sense::Forward,
+    );
+    let seam: Curve = Circle::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap(),
+        len(5.0),
+        Sense::Forward,
+    )
+    .unwrap()
+    .into();
+    let read = |apart| {
+        intersect_curve_apart(
+            &seam,
+            &Extent1d::new(0.0, 4e-6).unwrap(),
+            &ball.s,
+            &full(&ball.s),
+            zone(1e-5),
+            apart,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let plain = read([false; 2]);
+    assert!(
+        matches!(plain[..], [CurveSurfaceHit::Overlap { .. }]),
+        "{plain:?}"
+    );
+    assert!(read([true; 2]).is_empty());
+}
+
 /// Row PF1766: a procedural revolution of a line meeting its axis is read as its cone in the
 /// revolution's own uv: a line through it meets it where it meets the analytic cone, each
 /// hit's uv the revolution's (its point there is the hit), on both sides of the seam; a
