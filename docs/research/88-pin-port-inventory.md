@@ -84694,7 +84694,7 @@ pin-shape: none.
 
 retries: none. slow-downs: one extra `place` per open end that lies outside a face (rare path). `tilted_bore` went from 1.2898G to 1.2866G instructions:u, which is noise. The drill1/drill8 probe (operands, cut, both unions and their Full checks) went from 198.8G to 3.39G and from 149.9G to 5.16G, because the bad bodies' Full checks are gone. Pin: the whole six-union probe (3 d x 2 drills, with checks) costs 78.8G, release. sampled: none. solidcore bugs: none new (the pin's drill8 check fault is the pin's own). pin-shape: none.
 
-## PF2928 as built (12-06, area-cone-pole-1): lines past a circular cone's apex end their pcurves at the apex
+## PF2928 as built (12-11, area-cone-pole-1): lines past a circular cone's apex end their pcurves at the apex
 
 Cause: on the circular twin of PF2871's past-apex cone (`cone_patch_past_apex(2e-3, 1.0)`, read
 as a `Cone`), the two lines run 1.8e-3 mm past the apex. Their exact projection refuses
@@ -84702,8 +84702,9 @@ as a `Cone`), the two lines run 1.8e-3 mm past the apex. Their exact projection 
 overrun: PF2909 refused it `pcurve_pole_needs_edge` after a collapsed edge had been added, and
 that text still said to add one.
 
-Pin: `eval/pcurve.rs` `On::exact` gives a line on a cone the degree-1 pcurve between its ends'
-feet; the record keeps the 7.8e-4 mm edge between the line ends with its pcurve on `v = 0`, and
+Pin: `eval/pcurve.rs` `along`'s candidate on the NURBS patch (`u` fixed at the middle, `v` from
+the ends' feet, ~803) is the degree-1 pcurve between the lines' ends' feet (not `On::exact`,
+whose Cone x Line arm has no clamp and runs past the apex); the record keeps the 7.8e-4 mm edge between the line ends with its pcurve on `v = 0`, and
 `Body::from_record` builds it as one face when trusted (untrusted, its healer refuses it).
 
 Fix:
@@ -84727,8 +84728,10 @@ Fix:
 - The reader's insert-collapsed-edge-and-write-again loop is not a retry (doc on
   `Assembler::records`): the pin lets a loop jump along a pole's line with no edge, scx needs one
   at each such joint, and which joints those are is the writer's finding from where the
-  pcurves end. The edge added is the one the opening pass would add, nothing is loosened, and
-  PF2909's bound stands. No Owed tag.
+  pcurves end. The edge records its vertex's certified gap, decided at the writer's ask and capped at the
+  allowance (past it: `PoleEdgeOffPole`, also where `pole_edge` finds no edge to add,
+  cone-review-1 F1); the shape of `scx-import-sc` build.rs:865 (ROUTE). The pin has no such
+  repair. No Owed tag.
 
 Results:
 - Circular cone: refused `pcurve_pole_needs_edge` -> one face, Full-clean, area the sector's

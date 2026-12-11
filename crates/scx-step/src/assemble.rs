@@ -1532,9 +1532,18 @@ impl<'a> Assembler<'a> {
     /// opening pass ([`Self::pole_joint`]) finds those at vertices within their reach of a
     /// pole, the writer the rest (row PF2928: lines run past a cone's apex end their
     /// pcurves at the apex, their vertex 2e-3 mm past it). An edge added this way completes
-    /// the topology the writer proved missing, the same edge the opening pass would add:
-    /// nothing is loosened, nudged or done another way, and the loops are then written
-    /// again as they would have been with it from the start (one more write per such joint).
+    /// the topology the writer proved missing. The edge records its vertex's gap from the
+    /// pole ([`Self::pole_edge`]): measured and certified (an interval bound on the vertex's
+    /// distance from the pole's iso line), not chosen or iterated, and capped at the file's
+    /// allowance; where the gap is past that the face is refused
+    /// ([`PcurveWriteError::PoleEdgeOffPole`]: the vertex stands off the pole past what the
+    /// file allows). The accuracy is set only after the writer refuses, where the opening
+    /// pass finds no gap past the vertex's own reach, so it is the answer to the writer's
+    /// ask and not a widening until the face passes; the same shape as the collapsed edge
+    /// `scx-import-sc` adds at the writer's ask (`build.rs`, retry-audit row ROUTE). The
+    /// pin has no such repair (its loops jump along the pole's line with no edge), so there
+    /// is no pin retry to mirror and no Owed tag. The loops are then written again as they
+    /// would have been with the edge from the start (one more write per such joint).
     ///
     /// A joint gets a collapsed edge only while neither use there is collapsed: the writer
     /// shares a pole's turn evenly over a run of collapsed uses, each its part, the last
@@ -1570,7 +1579,7 @@ impl<'a> Assembler<'a> {
                 let pole = Self::pole_edge(draft, &face.surface, v, doc, allowance).ok_or(
                     BuildError::Pcurve {
                         face: face.entity,
-                        cause: PcurveWriteError::PoleNeedsEdge { lp, at },
+                        cause: PcurveWriteError::PoleEdgeOffPole { lp, at },
                     },
                 )?;
                 let c = draft.add_edge(pole)?;
@@ -1662,7 +1671,7 @@ impl<'a> Assembler<'a> {
                     let pole = Self::pole_edge(draft, &face.surface, v, doc, allowance).ok_or(
                         BuildError::Pcurve {
                             face: face.entity,
-                            cause: PcurveWriteError::PoleNeedsEdge { lp, at },
+                            cause: PcurveWriteError::PoleEdgeOffPole { lp, at },
                         },
                     )?;
                     let c = draft.add_edge(pole)?;

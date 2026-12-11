@@ -3701,6 +3701,11 @@ fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continu
 /// (no quadric, so read as the spline it is); 1.0 is a circular one, which the reader
 /// recognises as a cone.
 fn cone_patch_past_apex(past: f64, stretch: f64) -> Exchange {
+    cone_patch_past_apex_in(past, stretch, 0.01)
+}
+
+/// [`cone_patch_past_apex`] in a file stating `tol` mm.
+fn cone_patch_past_apex_in(past: f64, stretch: f64, tol: f64) -> Exchange {
     let f = Frame::new(
         Point3::new(1.0, 2.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
@@ -3759,7 +3764,7 @@ fn cone_patch_past_apex(past: f64, stretch: f64) -> Exchange {
     let face = w.face(&[bx], surface, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let item = w.add(format!("SHELL_BASED_SURFACE_MODEL('cone',(#{shell}))"));
-    w.file_in(&[item], 0.01, false)
+    w.file_in(&[item], tol, false)
 }
 
 /// Row PF2871 (review 12-11): a face whose lines run 2e-3 mm past its patch's side collapsed
@@ -3826,6 +3831,26 @@ fn an_edge_past_a_circular_cone_apex_is_built_ending_at_the_apex() {
     let bound = cert.bound.mm();
     assert!((1.99e-3..=2e-3 + 1e-5).contains(&bound), "{bound}");
     saves(&s);
+}
+
+/// Row PF2928 (cone-review-1, 12-11): the same face in a file stating 1e-3 mm, its lines 2e-3
+/// past the apex: the vertex stands off the pole past the file's allowance, so no collapsed
+/// edge is added and the face is refused for that, `PoleEdgeOffPole` (not `PoleNeedsEdge`,
+/// whose text says to add an edge).
+#[test]
+fn a_cone_apex_vertex_past_the_allowance_is_refused_as_off_the_pole() {
+    let got = try_built(&cone_patch_past_apex_in(2e-3, 1.0, 1e-3));
+    assert!(
+        matches!(
+            got,
+            Err(BuildError::Pcurve {
+                cause: PcurveWriteError::PoleEdgeOffPole { .. },
+                ..
+            })
+        ),
+        "{:?}",
+        got.as_ref().map(|b| (&b.notes, &b.findings))
+    );
 }
 
 /// Row SD220 (12-08): a face whose arcs lie 2e-3 mm off its spline patch all along but within

@@ -148,7 +148,9 @@ pub enum PcurveWriteError {
     /// that is there already but whose vertex stands off the pole past its reach (the zone,
     /// the edge's and the vertex's accuracy): the edge is placed as a point, so the loop does
     /// not turn along the pole's line, and another collapsed edge there would end where it
-    /// does (row PF2909). The edge or its vertex needs the accuracy that covers the pole.
+    /// does (row PF2909); or where the vertex's certified gap from the pole is past the
+    /// file's allowance, so no collapsed edge is added (row PF2928). The edge or its vertex
+    /// needs the accuracy that covers the pole.
     PoleEdgeOffPole {
         /// The loop.
         lp: usize,
@@ -299,8 +301,8 @@ impl fmt::Display for PcurveWriteError {
             ),
             Self::PoleEdgeOffPole { lp, at } => write!(
                 f,
-                "loop {lp}: use {at} meets the use before across a pole, after a collapsed edge \
-                 whose vertex is too far from the pole for it to turn along the pole's line"
+                "loop {lp}: use {at} meets the use before across a pole, but the vertex there is \
+                 too far from the pole for a collapsed edge to turn along the pole's line"
             ),
             Self::Winds { lp } => {
                 write!(f, "loop {lp} winds round the surface: add a seam edge")
@@ -3298,8 +3300,9 @@ impl Fitter<'_> {
         }
         let sum = t.re + t.zone;
         // A line along a cone's ruling run past the apex: the pin's line between the ends'
-        // feet, the far one at the apex (its projection stands still past the apex, row
-        // PF2928). Chosen from the geometry; its gap is certified below as any other's.
+        // feet (`along`'s candidate on the NURBS patch, `eval/pcurve.rs` ~803, not
+        // `On::exact`, which runs on past the apex), the far one at the apex (its
+        // projection stands still past the apex, row PF2928). Chosen from the geometry; its gap is certified below as any other's.
         let pc = match ruling_past_apex(curve, surface, interval) {
             Some(pc) => pc,
             None => {

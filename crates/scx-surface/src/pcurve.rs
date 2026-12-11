@@ -1100,8 +1100,10 @@ pub fn pcurve_of_projection(
 /// The pcurve of a line along a ruling of the cone `surface` that runs past the apex inside
 /// `over`, as the pin writes it (row PF2928): `u` fixed at the ruling, `v` affine in `t` from
 /// the height of the end on the cone's nappe to the apex at the other end, the degree-1 line
-/// between the ends' feet (`eval/pcurve.rs`, `On::exact`, the pin's pcurve of any line on a
-/// cone). Its lift is off the line by at most the line's overrun past the apex: on the
+/// between the ends' feet. The pin gets it as `along`'s candidate on the NURBS patch (`u`
+/// fixed at the middle, `v` from the ends' feet, `eval/pcurve.rs` ~803), not from
+/// `On::exact`, whose Cone x Line arm has no clamp and runs on past the apex onto the other
+/// nappe. Its lift is off the line by at most the line's overrun past the apex: on the
 /// nappe the two are one ruling at heights apart by the overrun's share, and at the far end
 /// the apex stands off the line's end by the overrun. The caller certifies that gap (it is
 /// not the curve's own pcurve; a line off the ruling the farthest sample names fails it).
