@@ -865,14 +865,17 @@ fn lost_sliver(
         let owner = walls.into_iter().flatten().next();
         let single = owner
             .filter(|m| m.bits().is_power_of_two() && walls.into_iter().flatten().all(|w| w == *m));
-        let bound = face_b
+        let read = face_b
             .bounding_box()
             .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x));
-        // Two copies within their feet's rounding over the whole pair stand apart nowhere: no
-        // film, nothing dropped (as the rounding below passes one at the point asked).
-        if bound.is_some_and(|b| b <= film + feet_rounding([face_a, face_b], at)) {
+        // Two copies within their feet's rounding over the whole pair (the bound less its own
+        // rounding, PF2924) stand apart nowhere: no film, nothing dropped (as the rounding
+        // below passes one at the point asked).
+        if read.is_some_and(|f| f.bound - f.rounding <= film + feet_rounding([face_a, face_b], at))
+        {
             return Ok(Reading::Clear);
         }
+        let bound = read.map(|f| f.bound);
         if let (Some(m), Some(bound)) = (single, bound)
             && bound <= zone
         {
@@ -1142,6 +1145,15 @@ pub(crate) fn sheets_held(
     Ok(())
 }
 
+/// What [`film_bound`] reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FilmBound {
+    /// The largest distance, with rounding.
+    bound: f64,
+    /// The rounding `bound` carries.
+    rounding: f64,
+}
+
 /// The largest distance from any point of `b`'s surface inside `within` to `a`'s surface,
 /// with rounding, where the two are cylinders or planes; `None` for any other pair, whose
 /// film is not bounded here.
@@ -1153,7 +1165,7 @@ pub(crate) fn sheets_held(
 /// distance from a line is convex along another line, so those are read at the heights'
 /// ends. Two planes: `a`'s height of `within`'s corners, an affine function's largest over
 /// the box.
-fn film_bound(a: &Surface, b: &Surface, within: &scx_num::extent3d::Extent3d) -> Option<f64> {
+fn film_bound(a: &Surface, b: &Surface, within: &scx_num::extent3d::Extent3d) -> Option<FilmBound> {
     let corners = within.corners();
     let reach = corners
         .iter()
@@ -1180,12 +1192,18 @@ fn film_bound(a: &Surface, b: &Surface, within: &scx_num::extent3d::Extent3d) ->
                     .fold(0.0_f64, f64::max)
             };
             let apart = off(ob, zb, (oa, za)).max(off(oa, za, (ob, zb)));
-            Some((ca.radius().mm() - cb.radius().mm()).abs() + apart + rounding)
+            Some(FilmBound {
+                bound: (ca.radius().mm() - cb.radius().mm()).abs() + apart + rounding,
+                rounding,
+            })
         }
         (Surface::Plane(pa), Surface::Plane(_)) => {
             let (o, n) = (pa.frame().origin(), pa.frame().z().as_vec());
             let (lo, hi) = height(o, n);
-            Some(lo.abs().max(hi.abs()) + rounding)
+            Some(FilmBound {
+                bound: lo.abs().max(hi.abs()) + rounding,
+                rounding,
+            })
         }
         _ => None,
     }
