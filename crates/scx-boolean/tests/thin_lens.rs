@@ -524,6 +524,13 @@ fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid(
                                 solids(&u)
                             ));
                         }
+                        if n == Some(1) {
+                            failed.extend(
+                                welded_clean(&u, what, o, doc)
+                                    .into_iter()
+                                    .map(|e| format!("{at}: {e}")),
+                            );
+                        }
                     }
                     Err(e) => failed.push(format!("{at}: {e:?}")),
                 }
@@ -539,4 +546,55 @@ fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid(
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// What is wrong with the welded union `u` of the pair `what` sunk `o` (none when right): the
+/// full check finds nothing and decides everything, and the weld's circle stands half the
+/// reach off both operands' surfaces at every one of 256 points, the bound `weld` records
+/// without sampling (the surfaces moved half the reach are the faces' parallel offsets). The
+/// samples here only test that bound.
+fn welded_clean(u: &Brep, what: &str, o: f64, doc: Document) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(u, &mut cx, scx_check::Scope::Full).unwrap();
+    if !found.is_clean() {
+        wrong.push(format!("full check {:?} {:?}", found.list, found.undecided));
+    }
+    // Each operand's exact distance out of its material.
+    let off_ball = |c: [f64; 3], p: Point3| (p - Point3::new(c[0], c[1], c[2])).length() - R;
+    let offs = |p: Point3| {
+        if what == "balls" {
+            [off_ball([0.0; 3], p), off_ball([2.0 * R - o, 0.0, 0.0], p)]
+        } else {
+            [p.z, off_ball([0.0, 0.0, R - o], p)]
+        }
+    };
+    let half = 0.5 * doc.resolution().zone().mm();
+    let mut circles = 0;
+    for e in u.edges() {
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        // The weld's arcs, not the balls' meridians (radius R).
+        if !matches!(curve, scx_curve::Curve::Circle(k) if k.radius().mm() < 0.1) {
+            continue;
+        }
+        circles += 1;
+        for i in 0..=256 {
+            let q = curve.point(interval.min() + interval.length() * f64::from(i) / 256.0);
+            for d in offs(q) {
+                // Half the reach: half the zone and the rounding of copies at size 10.
+                if (d - half).abs() > 1e-12 {
+                    wrong.push(format!("weld circle {d:e} off a surface, not {half:e}"));
+                }
+            }
+        }
+    }
+    if circles == 0 {
+        wrong.push("no weld circle".into());
+    }
+    wrong.sort();
+    wrong.dedup();
+    wrong
 }

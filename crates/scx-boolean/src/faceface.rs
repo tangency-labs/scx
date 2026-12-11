@@ -3889,13 +3889,8 @@ fn pairs(
                 && let Closed::Solved(answer) = closed
             {
                 // PF2785: a union's touch where the solids overlap is its weld's curve.
-                let (answer, weld) = crate::weld::weld(
-                    ops,
-                    [face_a, face_b],
-                    [&ua, &ub],
-                    [pa_acc, pb_acc],
-                    answer,
-                )?;
+                let (answer, weld) =
+                    crate::weld::weld(ops, [face_a, face_b], [&ua, &ub], [pa_acc, pb_acc], answer)?;
                 welded = weld.is_some();
                 out.welds.extend(weld);
                 closed = Closed::Solved(answer);
@@ -4357,6 +4352,21 @@ fn weld_seams(
                         continue;
                     };
                     if foot.distance > reach {
+                        continue;
+                    }
+                    // Where the other face's seam crosses the curve at the same place (two
+                    // balls' poles both under the touch, their seams in one half-plane), the
+                    // crossing already found is on both seams: one point, on both edges.
+                    if let Some(q) = out.iter_mut().find(|q: &&mut Point| {
+                        q.at.distance(p) <= reach
+                            && q.on
+                                .get(k)
+                                .is_some_and(|o| o.iter().any(|o| matches!(o, On::Face { .. })))
+                    }) {
+                        if let Some(slot) = q.on.get_mut(k) {
+                            *slot = vec![On::Edge { edge: e, t: foot.t }];
+                        }
+                        q.gap = q.gap.max(foot.distance);
                         continue;
                     }
                     let theirs = face_foot(other.face, other.side, p, budget, stop)?;

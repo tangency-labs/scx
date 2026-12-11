@@ -21,8 +21,9 @@
 //! the curve and refuses it where it reaches the face's boundary), and those outside are as
 //! before: the result is one solid, its faces meeting along the weld where they part by the
 //! reach, the crevice closed at the resolution, its volume the exact union's and a band half
-//! the reach deep round the neck. The weld's edge records the distance measured from its
-//! curve to each surface ([`Weld::off`]), not a bound derived from the overlap.
+//! the reach deep round the neck. The weld's edge records its distance off each surface
+//! ([`Weld::off`]): half the reach, exactly, since the moved surfaces are the faces' parallel
+//! offsets, within the closed form's rounding; nothing is sampled.
 //!
 //! What is asked: both surfaces among plane, sphere, cylinder and torus, read with the exact
 //! distance their own kind has, each convex toward the other where they touch (a ball, a rod,
@@ -50,9 +51,6 @@ use crate::geom::Operands;
 /// gap side is not yet approved, so gaps and exact touches stay two solids.
 const WELD_GAPS: bool = false;
 
-/// Points along the weld's curve its distance off the surfaces is measured at.
-const SAMPLES: usize = 64;
-
 /// A turn less the rounding of a closed conic's span.
 const FULL_TURN: f64 = core::f64::consts::TAU - 1e-9;
 
@@ -65,8 +63,8 @@ pub(crate) struct Weld {
     pub(crate) at: Point3,
     /// How far the solids overlap there (below 0 across a gap, [`WELD_GAPS`]).
     pub(crate) depth: f64,
-    /// How far the weld's curve was measured off `a`'s surface, then `b`'s (by construction
-    /// half the reach each), with the rounding of the measure.
+    /// How far the weld's curve stands off `a`'s surface, then `b`'s: half the reach each by
+    /// construction, with the rounding of the closed form (a bound, [`weld`]).
     pub(crate) off: [f64; 2],
     /// How far the weld's curve reaches from `at`: the band's radius.
     pub(crate) radius: f64,
@@ -214,13 +212,12 @@ pub(crate) fn weld(
     if c.contact != Contact::Transversal {
         return Ok((answer, None));
     }
-    let closed = matches!(
-        c.curve,
-        scx_curve::Curve::Circle(_) | scx_curve::Curve::Ellipse(_)
-    );
-    if !closed {
-        return Ok((answer, None));
-    }
+    // The conic's own frame and its largest semi-axis: the band's radius is read from them.
+    let (frame, semi) = match &c.curve {
+        scx_curve::Curve::Circle(k) => (*k.frame(), k.radius().mm()),
+        scx_curve::Curve::Ellipse(k) => (*k.frame(), k.semi_x().mm().max(k.semi_y().mm())),
+        _ => return Ok((answer, None)),
+    };
     if c.span.length() < FULL_TURN {
         return Err(BooleanError::Refused(
             BooleanRefusal::ThinnerThanResolution {
@@ -228,21 +225,23 @@ pub(crate) fn weld(
             },
         ));
     }
-    // The curve lies on both moved surfaces, `gap` off each of the faces' own by
-    // construction; what is recorded is what is measured along it, by each surface's exact
-    // distance, with the rounding of the measure.
-    let (mut off, mut radius) = ([0.0_f64; 2], 0.0_f64);
-    for i in 0..SAMPLES {
-        let t = c.span.min() + c.span.length() * i as f64 / SAMPLES as f64;
-        let q = c.curve.point(t);
-        let (Some((qa, _)), Some((qb, _))) = (outside(fa, sa, q), outside(fb, sb, q)) else {
-            return Ok((answer, None));
-        };
-        off = [off[0].max(qa.abs()), off[1].max(qb.abs())];
-        radius = radius.max((q - at).length());
-    }
-    let off = off.map(|d| d + rounding);
-    c.near = Length::from_mm(off[0].max(off[1]));
+    // The farthest the conic reaches from `at`: with `h` the height of `at` over the conic's
+    // plane and `rho` its distance from the conic's axis, no point of a conic of largest
+    // semi-axis `semi` is farther than `hypot(h, rho + semi)`.
+    let d = at - frame.origin();
+    let h = d.dot(frame.z().as_vec());
+    let rho = (d - frame.z().as_vec() * h).length();
+    let radius = scx_num::fmath::hypot(h, rho + semi);
+    // The conic lies on both moved surfaces, and each kind's surface moved `gap` along its
+    // normal is its parallel offset (plane, ball, rod, ring's outside: [`outside`] admits no
+    // other), every point of which stands exactly `gap` off the face's own surface. So the
+    // distance off each face is `gap` within the rounding of the closed form and of the
+    // moved frames, at coordinates no larger than `at`'s plus `radius`: a bound, not a
+    // measure (PF2785; no sample is taken).
+    let inf = at.x.abs().max(at.y.abs()).max(at.z.abs()) + radius;
+    let rounding = crate::guard::feet_rounding(faces, Point3::new(inf, inf, inf));
+    let off = [gap + rounding; 2];
+    c.near = Length::from_mm(gap + rounding);
     c.pcurves = [None, None];
     Ok((
         Intersection::Pieces {

@@ -86877,11 +86877,16 @@ How the weld works:
   and stretches of the other operand read along the face. It marks the band in the other operand's solid. It
   refuses by name where it reaches another face, a coincident piece or an edge out of the box.
 - `guard::welds_held` holds the result to one solid region.
-- The weld edge's `near` is the distance measured from the curve to each surface over 64 samples, plus rounding
-  (about half the reach). It is not a bound derived from `o`.
+- The weld edge's `near` is half the reach plus the closed form's rounding (`guard::feet_rounding` at the
+  curve's largest coordinate). It is a bound, not a measure: the moved surfaces are the faces' parallel offsets
+  (plane, ball, rod, ring's outside are the only kinds `weld::outside` admits), so every point of the conic stands
+  exactly half the reach off each face. Nothing is sampled (subres-weld-2; it was 64 samples before). The band's
+  radius is the conic's closed-form farthest reach from the touch, `hypot(h, rho + semi-axis)`.
 - `weld::apart` refuses welds whose bands come within the zone of each other.
-- The public `boolean` reaches the weld through `merge::merge_welding`. The meet of a two-operand union passes the
-  weld flag; every other selection passes false.
+- The public `boolean` reaches the weld through the selection main already hands stage 4 for PF2786's mouths
+  (`mouth::Pinch::of(rule)`, asked only of a two-operand merge): the weld runs where `Pinch::unites` (A, B and
+  both solid: a union whose faces are the boundary alone). `mouth::open` runs first; the weld only where no mouth
+  was opened. A union keeping walls or closures (non-manifold cells) never welds.
 
 What is left as before:
 
@@ -86918,6 +86923,44 @@ The result stays below the pin's cost.
 
 Check lines: sampled: none. retries: none. slow-downs: S2 rises from 6.9M to 105M, but it was wrong before and
 remains under the pin's 169M. pin-shape: none.
+
+### W2-1 rebased (12-06, subres-weld-2)
+
+Rebased from 6eae547ea4 onto d921fd2a03 (PF2911, PF2786/2787, PF2887/2937, PF2938 and CM2 in).
+
+- **Pinch and weld, one ask.** Main's stage 4 now carries the selection's solid cells (`mouth::Pinch`, PF2786)
+  in place of a separate weld flag: the weld runs where `Pinch::unites`. `mouth::open` runs first; a pair whose
+  mouth opened is not welded (a union pinches no wall between two voids, so the two never meet on one pair). A
+  union keeping walls or closures welds nothing, where the flag welded it before. `merge::merge_welding` is gone.
+- **CM2.** The reach is `max(res, acc1, acc2)` plus the rounding of copies (it was this before too; CM2 moved the
+  lens and crevice bars and the check's allowances to the same max). The faces part by the whole reach at the weld,
+  so the kept crevice beyond it is at or above the bar, never collapsed; the welded band is under it. thin_lens and
+  the PF2816 crevice set (interference, boss_over_edge, rim_overhang) pass.
+- **`near` derived, not sampled.** The 64-sample measure of the weld's distance off each surface is gone (see the
+  `near` bullet above). The test samples the circle at 257 points and finds every one half the zone off both
+  operands to 1e-12. Only plane, sphere, cylinder and torus (outer half) reach the weld (`weld::outside`); any other
+  kind keeps its touch as on main, so nothing that welded before refuses.
+- **Two seams at one crossing.** Main's new PF2915 case (`close_balls`
+  `a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty`, a ball 1e-11 into another's pole, 1e-6
+  aside) now welds: both balls' poles lie under the weld, their seams in one half-plane, so both cross the weld at
+  one point. `weld_seams` found it twice, once per seam, and the imprint failed (`Defect(imprint_piece)`). Now the
+  second seam's crossing joins the first point, on both edges. The test also asserts the union there is one solid
+  and Full-clean (touching, two).
+- **Volumes** (`thin_lens`, against the exact union, relative): o = 1e-6, 5e-6, 9e-6, both orders: balls 7.5e-13,
+  ball on block 3.5e-13; one solid each, Full-clean.
+- **Cost**, S2 (two r 5 balls overlapping 1e-6, union), instructions:u, one pinned core, best of 3, one op per
+  process less the load-only run; scx test binary with debug assertions off, pin release probe (default options):
+
+  | | main 8a912ed51c | branch | pin ba1011fe0d |
+  |---|---|---|---|
+  | S2 union | 9.84M (two solids) | 109.34M (one solid) | 246.1M (two solids) |
+
+  The branch is 0.44x the pin. The earlier 104.96M / 168.8M figures came from a 20-op loop, not this method.
+
+Check lines: sampled: none (the weld's `near` is derived). `weld_seams` still finds a seam crossing by 64 samples
+and golden sections, then proves the foot within the reach; a missed crossing leaves a winding loop that refuses,
+not a wrong body. retries: none. slow-downs: S2 9.84M -> 109.34M (wrong before; 0.44x the pin). pin-shape: none.
+solidcore bugs: `near-touch-union-two-lumps` (as before).
 
 solidcore bugs: `near-touch-union-two-lumps` (new entry). Found on main, not fixed here: the union of two r 5 balls
 whose centres are 4e-3 or 1e-2 apart fails `Defect(Seeds)`.
