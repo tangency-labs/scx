@@ -1,14 +1,19 @@
 // Written for solidcorex. Apache-2.0.
 //! The camera filter family (ISO 1948, JIS B 7111): the size table, one test per size (diameter, pitch,
 //! designation, basic dimensions from ISO 724, the 6g and 6H limits from ISO 965-1), the thread of one size built
-//! from its designation, and hostile input to every public function.
+//! from its designation, the item in the catalogue (its place, its threads, its reading, its fit and drill), and
+//! hostile input to every public function.
 
 use scx_num::units::Length;
 
 use super::common::{HOSTILE_F64, HOSTILE_TEXT, HOSTILE_U64};
 use crate::camera_filter::{self, SIZES, Series, Thread};
+use crate::catalogue::{
+    self, Class as CatalogueClass, Distance, Family, FitRule, Group, Item, Misread, Pitch,
+};
 use crate::error::{Sought, ThreadError};
 use crate::metric::{self, Class, Profile};
+use crate::types::Side;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -159,4 +164,159 @@ fn hostile_input_never_panics() {
         let _ = Thread::from_designation(text);
         let _ = Series::from_name(text);
     }
+}
+
+/// The catalogue's item: its name, group and family, its 28 threads in the catalogue's order, and its place among
+/// the items (after STI metric, before Custom).
+#[test]
+fn the_catalogue_item_holds_the_28_threads() {
+    assert_eq!(Item::CameraFilter.name(), "Camera filter (ISO 1948)");
+    assert_eq!(Item::CameraFilter.group(), Group::Speciality);
+    assert_eq!(Item::CameraFilter.family(), Family::CameraFilter);
+    assert_eq!(Family::CameraFilter.name(), "camera_filter");
+    assert_eq!(Family::CameraFilter.items(), [Item::CameraFilter]);
+    assert_eq!(
+        Item::from_name(" camera filter (ISO 1948) "),
+        Some(Item::CameraFilter)
+    );
+    assert_eq!(Item::ALL[Item::ALL.len() - 2], Item::CameraFilter);
+    assert_eq!(Item::ALL[Item::ALL.len() - 1], Item::Custom);
+    let threads = Item::CameraFilter.threads();
+    assert_eq!(threads.len(), SIZES.len());
+    for (t, &(d, p)) in threads.iter().zip(SIZES.iter()) {
+        assert_eq!(t.item(), Item::CameraFilter);
+        assert_eq!(Thread::try_from(*t).unwrap(), Thread::new(d, p).unwrap());
+        assert_eq!(
+            catalogue::Thread::try_from(Thread::new(d, p).unwrap()),
+            Ok(*t)
+        );
+        assert_eq!(t.family(), Family::CameraFilter);
+        let dm = t.dimensions_mm().unwrap();
+        assert_eq!(dm.major.mm(), f64::from(d) / 100.0);
+        assert_eq!(dm.pitch.mm(), f64::from(p) / 100.0);
+        assert_eq!(t.unit(), catalogue::Unit::Millimetre);
+    }
+    // A thread of another item is not a camera filter thread.
+    let m52 = catalogue::find("M52").unwrap();
+    assert!(Thread::try_from(m52).is_err());
+}
+
+/// A filter size beside the coarse series: `M27` stays the coarse M27x3, `M27x0.5` is the filter's, and the
+/// filter reader refuses a bare `M27`.
+#[test]
+fn a_designation_with_its_pitch_reads_as_the_filter_thread() {
+    let coarse = catalogue::find("M27").unwrap();
+    assert_eq!(coarse.item(), Item::IsoMetricCoarse);
+    assert_eq!(coarse.dimensions_mm().unwrap().pitch.mm(), 3.0);
+    let filter = catalogue::find("M27x0.5").unwrap();
+    assert_eq!(filter.item(), Item::CameraFilter);
+    assert_eq!(filter.dimensions_mm().unwrap().pitch.mm(), 0.5);
+    assert!(Thread::from_designation("M27").is_err());
+
+    for (name, d, p) in [
+        ("M40.5x0.5", 40.5, 0.5),
+        ("M52x0.75", 52.0, 0.75),
+        ("M77x0.75", 77.0, 0.75),
+        ("M122x1", 122.0, 1.0),
+    ] {
+        let found = catalogue::find(name).unwrap();
+        assert_eq!(found.item(), Item::CameraFilter);
+        assert_eq!(
+            Item::CameraFilter
+                .find(
+                    Distance::Millimetre(mm(d)),
+                    Pitch::Length(Distance::Millimetre(mm(p)))
+                )
+                .unwrap(),
+            found
+        );
+        assert_eq!(found.designation(), name);
+    }
+}
+
+/// The basic dimensions and the limits through the catalogue are the family's (ISO 724 and ISO 965-1), and the
+/// catalogue's thread takes an ISO 965-1 class it does not list (`5H6H`) as an ISO metric thread does.
+#[test]
+fn the_catalogue_thread_has_the_iso_metric_dimensions_and_classes() {
+    for t in Item::CameraFilter.threads() {
+        let f = Thread::try_from(t).unwrap();
+        let basic = f.basic().unwrap();
+        let d = t.dimensions_mm().unwrap();
+        assert_eq!(d.major, basic.major);
+        assert_eq!(d.pitch, basic.pitch);
+        assert_eq!(d.pitch_diameter, Some(basic.pitch_diameter));
+        assert_eq!(d.minor_internal, Some(basic.minor_internal));
+        let classes = t.classes();
+        assert_eq!(classes.len(), f.classes().len());
+        for name in ["6g", "6H"] {
+            assert!(classes.iter().any(|c| c.name() == name), "{t}: {name}");
+        }
+        for c in classes {
+            assert!(t.limits(c).is_ok(), "{t} {}", c.name());
+        }
+    }
+    let m52 = catalogue::find("M52x0.75").unwrap();
+    let five = CatalogueClass::Metric(Class::from_name("5H6H").unwrap());
+    assert!(!m52.classes().contains(&five));
+    assert!(m52.limits(five).is_ok());
+}
+
+/// Callouts of a filter size read as the filter thread with ISO metric's classes, left hand, starts and
+/// refusals of a class that is none.
+#[test]
+fn designations_classes_and_misreads_work_as_iso_metric() {
+    for input in [
+        "M52x0.75",
+        "M52x0.75-6g",
+        "M52x0.75-6H",
+        "M52x0.75-LH",
+        "M40,5 \u{d7} 0,5",
+        "M52xPh1.5P0.75",
+    ] {
+        let reading = catalogue::read_as_written(input).unwrap();
+        assert_eq!(reading.thread.item(), Item::CameraFilter, "{input}");
+    }
+    let r_6g = catalogue::read("M52x0.75-6g").unwrap();
+    assert_eq!(r_6g.class.as_deref(), Some("6g"));
+    assert!(!r_6g.left_hand);
+    assert!(catalogue::read("M52x0.75-LH").unwrap().left_hand);
+    assert_eq!(catalogue::read("M52xPh1.5P0.75").unwrap().starts, 2);
+    assert_eq!(
+        catalogue::read_as_written("M52x0.75-5g"),
+        Err(Misread::NotAClass("5g".to_string()))
+    );
+    assert_eq!(
+        catalogue::read_as_written("M52x0.75-6g6g"),
+        Err(Misread::RepeatedClass("6g6g".to_string()))
+    );
+}
+
+/// The filter sizes never enter the fit of the coarse series, the item's own fit is over its sizes alone, and the
+/// tap drill of a size is ISO 2306's by its rule.
+#[test]
+fn fit_and_tap_drills_stay_isolated_from_iso_metric_coarse() {
+    for d in [77.0, 112.0] {
+        let fitted = Item::IsoMetricCoarse
+            .fit(mm(d), Side::External, FitRule::Nominal)
+            .unwrap();
+        assert_ne!(fitted.item(), Item::CameraFilter, "coarse at {d} mm");
+    }
+    assert_eq!(
+        Item::CameraFilter.fit(mm(150.0), Side::External, FitRule::Nominal),
+        None
+    );
+    let m52 = catalogue::find("M52x0.75").unwrap();
+    assert_eq!(
+        Item::CameraFilter.fit(mm(52.0), Side::External, FitRule::Nominal),
+        Some(m52)
+    );
+    assert_eq!(
+        Item::CameraFilter.fit(mm(51.2), Side::Internal, FitRule::DrillOnly),
+        Some(m52)
+    );
+    assert_eq!(
+        Item::CameraFilter.fit(mm(51.25), Side::Internal, FitRule::DrillOnly),
+        Some(m52)
+    );
+    assert!((m52.default_tap_drill().unwrap().mm() - 51.2).abs() < 1e-12);
 }

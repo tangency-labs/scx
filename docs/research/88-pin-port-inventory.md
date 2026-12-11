@@ -82264,3 +82264,40 @@ From the fourth review of PF2725 (gc-review-4: F1, F2/b, F3; SD332 measured).
 - Tests: `creased_side_edges::a_convex_chain_of_arc_walls_runs_on_across_its_plain_joins` (the four PF2876 chains, Full-clean, closed form within 1e-5; each within 2e-12), `chain::tests::two_creases_meeting_at_one_vertex_share_the_bound`. The whole scx-blend test program: 1677 passed, 0 failed.
 - SD332 (tangent island chamfer 0.3, op only, instructions:u, one core, release; scx one test call, build-only subtracted; pin `blend_with` on the pin probe, build-only subtracted, one call per process): before PF2725 (673072d888) 6.1792e9, main aef5199d7c 6.6853e9 (+8.2%), this build 6.6851e9 (-0.002% against main), the pin 7.647e9 (8.578e9 less 0.931e9 for the part; the reviewer's 7.65e9). The PF2725 increase is not cut here: it is not in this branch's changes, scx stays 12.6% under the pin, and a release profile without frame pointers did not place it; SD332 stays open with these numbers.
 - retries: none. sampled: none new. slow-downs: per side edge read for sharing, the edges at its own two vertices are read too (one middle reading each, as the face walk's); none in the march (one vertex valence count at a plain Join's exit). solidcore bugs: none. pin-shape: none.
+## PF2872 slice 1 as built (12-06, mesh-count-1)
+
+PF2872: scx meshes the aircraft fuselage with several times the pin's triangles. Measured first (true deviation: each triangle cut 4 to 6 times each way, each point's foot by `Surface::invert`, on the pin's own skin surface for the pin's mesh):
+
+| loft skin, chord | triangles | worst deviation | mean of each triangle's worst |
+|---|---|---|---|
+| pin 0.1 | 24 302 | 0.1094 (17 past the chord) | 0.0343 |
+| scx 0.1 | 143 586 | 0.0838 (proved bound 0.09997) | 0.0086 |
+| pin 0.0625 | 33 184 | 0.0879 (8 past) | 0.0246 |
+| scx 0.0625 | 205 684 | 0.0530 | 0.0061 |
+
+The pin misses its chord and its display angle (`bug:loft-display-mesh-misses-chord-and-angle`).
+
+Where scx's extra points come from, two causes:
+
+- **Narrow cells (this slice).** `Grid::lattice` laid each cell of the grid apart, at least one point each way, and a skin's knot spans (the loft unifies 28 sections' chord parameterisations: about 3300 distinct `u` knots) are far narrower than a lattice step. On SolidCraft's fuselage capture (feature #813, chord 0.1046) the laid lattice was 20 times what the cells' own sides ask: face 94 laid 61 035 points where its cells' area over their sides' triangles is 3 311. The lattice is now laid over blocks of cells (`Grid::blocks`): a row or column of cells a step across or more, or flat, stands alone as before; narrower ones are taken together, with the most of their bends, until the block is `CELL` steps across. Every triangle is still held by `Grid::bound`, which reads the same most over the cells a triangle crosses.
+- **One even lattice over the full second partials (next slices).** On the loft skin the cells are wide, and this slice does not change it (143 418 triangles at 0.1). The proved bound reads the full `|S_ij|`, 4.5 times the normal part over the skin (47 times at the 90th percentile of cells), and the lattice is even in the mesh frame. Simulated from the cells' bounds: a rectangular lattice per cell at the axes bound would lay about 34 000 points, against 70 672 now; with a bound that charges the normal part plus the tangential remainder, about 12 000 to 14 000 (the pin lays 12 383 vertices).
+
+Results (scx-tess probe, test profile, one core; instructions:u of the whole probe run, record read included):
+
+| case | main a7b79c10 | branch | pin |
+|---|---|---|---|
+| capture #813 `display_plan`, triangles | 144 836 | 60 932 | (no pin record) |
+| capture #813, instructions | 459.0G | 175.1G | |
+| capture face 94, triangles | 93 531 | 11 995 | |
+| capture face 94, worst / mean deviation (first cut) | 0.0489 / 0.0106 | 0.0489 / 0.0145 | |
+| capture folded faces 25/62/74/84/105/110/115, lattice points | 1 103 000 | about 116 000 (a first cut closing blocks at one step) | |
+| loft 0.1, triangles | 143 586 | 143 418 | 24 302 |
+| loft 0.1, instructions | 6.92G | 6.93G | 0.64G (`plan` alone) |
+| loft 0.0625, triangles | 205 684 | 205 476 | 33 184 |
+| loft 0.0625, instructions | 8.68G | 8.75G | |
+
+The seven folded faces are still refused `Folded` (PF2880); their lattices are the counts before the refusal. The grid's own bound per face (`Grid::of`) is unchanged: face 25's 166 770 cells take 6.0 s in the test profile, face 74 and 84 3.3 s each, face 105 2.5 s.
+
+Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinder's cells each cut into 400 keep the wide cells' lattice count within a quarter.
+
+retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.

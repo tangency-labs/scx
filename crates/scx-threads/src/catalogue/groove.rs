@@ -327,6 +327,9 @@ impl Thread {
             FamilyThread::Metric(m) if m.profile() == metric::Profile::M => {
                 tap_drills::iso_metric_drill(m.diameter(), m.pitch()).ok()
             }
+            FamilyThread::CameraFilter(t) => {
+                tap_drills::iso_metric_drill(t.diameter(), t.pitch()).ok()
+            }
             FamilyThread::Special(s) if s.item() == Item::IsoMetricFine => {
                 tap_drills::iso_metric_drill(s.major_length(), s.pitch_length()).ok()
             }
