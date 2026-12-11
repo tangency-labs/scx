@@ -6196,12 +6196,16 @@ fn is_ruling(c: &IntersectionCurve) -> bool {
 /// off lies outside the face, no section of the pair; the end brought back is the curve's
 /// crossing of the face's boundary, which [`edge_end`] then reads as any open end on a rim.
 ///
-/// An end on the other face's boundary stays (PF2920): there the other face's rim ends the
-/// piece, and [`edge_end`] reads it there, as before PF2858. lsr3: a shank drilled across
-/// the end of its sub-resolution crevice with the plate's hole wall has the crevice's end
-/// ruling end on the plate's floor or top rim inside the drill's hole; brought back onto the
-/// drill's rim, the union went on to the drill mouth's imprint (PF2894) and built bodies whose
-/// faces cross by 1.2-2.3 mm, where it was refused before.
+/// An end on the other face's boundary is brought back too (PF2942): a shank drilled across
+/// the end of its crevice with the plate's hole wall (lsr3) has the crevice's end ruling end
+/// on the plate's floor or top rim inside the drill's hole, off the shank's face; the piece
+/// ends at the drill's mouth, where [`edge_end`] reads it. Left on the rim (PF2920), the
+/// shank's wall was split along a ruling that runs on into the drill's hole, an edge of one
+/// face (`Defect(Build)`, refused `Unsupported(Nurbs)` at the mouth). Read at the mouth, the
+/// crevice's far side is the mouth, pinched within the zone of the hole's wall, and the union
+/// is refused as thinner than the resolution ([`crate::build`] lens, PF2894), as the pin
+/// refuses it. Before PF2894 that reading went on to build bodies whose faces cross by
+/// 1.2-2.3 mm, which PF2920 stopped by leaving the end on the rim.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn back_on(
     ops: Operands<'_>,
@@ -6223,7 +6227,7 @@ fn back_on(
     };
     let mut at = end;
     let [a, b] = *of;
-    for (o, other) in [(a, b), (b, a)] {
+    for o in [a, b] {
         let outside = |x: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
             Ok(matches!(
                 place(ops, ix, o, curve.point(x), acc, Want::First, budget, stop)?,
@@ -6231,22 +6235,6 @@ fn back_on(
             ))
         };
         if !outside(at, budget)? || outside(from, budget)? {
-            continue;
-        }
-        // An end on the other face's rim stays (PF2920).
-        if matches!(
-            place(
-                ops,
-                ix,
-                other,
-                curve.point(end),
-                acc,
-                Want::First,
-                budget,
-                stop
-            )?,
-            Place::Boundary(_)
-        ) {
             continue;
         }
         at = last(from, at, |x| Ok::<_, BooleanError>(!outside(x, budget)?))?;

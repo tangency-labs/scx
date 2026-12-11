@@ -853,8 +853,10 @@ fn a_screw_whose_seam_runs_up_its_crevice_is_built_as_on_its_made_seam() {
 /// the slot, main's body at 1.2e-5); collapsed, the third face would lose its edge. The
 /// union is refused as thinner than the resolution, in both orders. The slot through the
 /// bottom at 1.2 zones is a trace defect (before PF2788 too): not this test's. A fine drill
-/// (radius 0.02) 3e-5 past the end is refused before the crevice is read, its mouth's
-/// trace unsupported (`Unsupported(Nurbs)`, on main too since PF2920).
+/// (radius 0.02, 3e-5 past the end) is refused the same way (PF2942): the crevice's end
+/// ruling ends at the drill's mouth, not on the plate's rim inside the drill's hole, and the
+/// mouth pinches the crevice's far side. The pin refuses all of the fine drill's unions too
+/// (status 1001).
 #[test]
 fn a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution() {
     let doc = Document::default();
@@ -881,7 +883,11 @@ fn a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution() 
                 .unwrap()
                 .body
         };
-        let mut tools = vec![("drill", drill(end, 0.1)), ("slot up the wall", slot(-2.5))];
+        let mut tools = vec![
+            ("drill", drill(end, 0.1)),
+            ("fine drill", drill(end + 3e-5 / SHANK, 0.02)),
+            ("slot up the wall", slot(-2.5)),
+        ];
         if d > 1.3e-5 {
             tools.push(("slot", slot(-3.5)));
         }
