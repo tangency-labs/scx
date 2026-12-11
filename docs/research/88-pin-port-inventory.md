@@ -84161,3 +84161,46 @@ Now:
 Cost: none measurable. Triangles are unchanged on the loft (143 418, `tessellate` and Prove) and on the #813 capture (Prove 345 836). Instructions: loft `tessellate` 6.972G → 6.971G, loft Prove 7.0871G → 7.0873G, capture Prove 175.726G → 175.710G.
 
 Not this row: `turns` still holds the angle with `SLACK`, and the sampled (Defer) arm still holds its measured reading with it. That reading is not a bound in the first place.
+
+## offset-ssi-3 slice 5 as built (12-11, area-offset-ssi-3-5): PF2850, the G2 joint's slanted side beside a tube
+
+- **The pair.** (1,15) in the shell under a G2 corner: the shell's top against the fill's
+  offset along edge 25 (V8 to V21), a G2 tangent joint. It was the last G2 pair the strict
+  gate refused (`Unresolved` 0.2 from V8).
+- **Cause.** Edge 25 got no band. The fill's pcurve already had a tube. The top's pcurve
+  leaves its box's side, 0.5 off it by the edge's end, so every piece of the top's side band
+  held that offset as slack. That is past the allowance (5.9e-4) at every count:
+  `band::proved` gave `Not` from 8 to 512 pieces (flat-ends depth about 0.5 at the pieces
+  from t = 0.125). The pair was then asked whole along the joint and refused. SD237 lists
+  this as "an unproved 436 ms band on edge 25".
+- **As built (`scx-check` `cross/band.rs`, `laid_along`):**
+  - Row PF2564 gives a slanted side (`floored`: its slack and accuracy reach the allowance
+    on their own) a tube beside a provable side band. It now gets one beside a tube too.
+  - The match over the two sides' floored tubes is now total: one floored side always
+    takes its tube.
+  - Beside a tube the pair is not floored, so the two are not linked through their images
+    (`via` is none, or no band at all where the accuracies need the link). The slanted
+    side band's every piece then holds its slack, past the allowance at every count, so the
+    band was never proved and nothing proved before is given up. The module doc's "Floored
+    sides" and "Slanted sides and narrow ends" say so (chart-review-3).
+- **Tests.** New: `scx-check`
+  `faces_cross_folded_net::a_slanted_side_beside_a_tube_gets_a_tube_along_a_g2_joint`. It
+  asks (1,15) of the slice 3 record and fails on the base, refused. scx-check and
+  scx-offset pass. The strict gate applied locally now passes the G2 test whole.
+- **Costs** (whole tests, test profile, instructions:u, one core; base is slice 3):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | shell under G2 corner 1.25 | 989.05G | 946.33G (-4.3%) | shell op ~174G release (SD237) |
+  | pm1_5c radial holes | 226.33G | 114.51G (-49%) | - |
+  | tube flare two thick | 56.31G | 52.65G (-6.5%) | 50.10G op |
+  | tube flare six thick | 136.39G | 135.46G (-0.7%) | 116G whole |
+  | pm1_8c chord pipe | 355.00G | 355.01G | - |
+  | slot loft | 1716.79G | 1716.83G | - |
+  | smooth vertex | 486.46G | 486.33G | - |
+  | tight corner | 542.78G | 542.79G | - |
+
+  Pairs that were asked whole along such joints, and refused or run out to a decision, now
+  meet a tube. pm1_5c halves for that reason.
+
+retries: none. slow-downs: none. pin-shape: none. sampled: none. solidcore bugs: none.

@@ -34,3 +34,18 @@ fn a_net_folded_past_its_trim_is_charted_over_its_own_parameters_at_a_corner() {
     assert!(list.is_empty(), "{list:?}");
     assert!(undecided.is_empty(), "{undecided:?}");
 }
+
+/// Row `PF2850`: the fill's offset against the shell's top along edge 25, a G2 joint. The
+/// top's pcurve leaves its box's side (0.5 off it by the edge's end), so its side band's
+/// pieces hold that offset as slack past the allowance at every count, while the fill's
+/// pcurve has a tube: the band was never proved and the pair, asked whole along the joint,
+/// was refused. The slanted side now gets a tube beside a tube as beside a side band.
+#[test]
+fn a_slanted_side_beside_a_tube_gets_a_tube_along_a_g2_joint() {
+    let b = read(include_bytes!("data/pf2850_g2_corner_offset.scxr"));
+    let pairs = [(FaceId::from_raw(1), FaceId::from_raw(15))];
+    let (list, undecided) =
+        scx_check::faces_cross_pairs(&b, &pairs, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    assert!(undecided.is_empty(), "{undecided:?}");
+}
