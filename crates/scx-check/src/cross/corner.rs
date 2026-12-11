@@ -200,6 +200,19 @@
 //! - the tangent read's bins take their neighbours within `asin(gap / (seam - off - gap))`
 //!   about `A'` ([`straddle`]).
 //!
+//! **The apart cone over a pole face** (row `PF2704`, from the PF2643 review). The height of
+//! a pole face is read only over the region of its own box about `A'`, which the along lines
+//! at either end of the box bound; these are curves, not rays, and where one bends away from
+//! the face a segment from a point of the face toward `A'` (or `V'`) leaves the region, so
+//! the mean-value segment of the apart cone is not over the face there. The cone's segment
+//! therefore runs from a zero toward `A'`, cut at the circle of radius `max(seam, |A - V|)`
+//! about `V'` (with or without a seam: one route), and is used only for zeros whose
+//! direction from `A'` lies in none of the directions read over the cells at either end of
+//! the side ([`PoleRead`]'s `sides`): the ray from `A'` there meets neither bounding line, and
+//! the region at each plane distance from `A'` is one arc between them (the graph argument
+//! above), so the segment stays over the region. The side directions themselves join the
+//! cone. A zero is never left out of the cone, so no verdict rests on a segment off the face.
+//!
 //! `jet1_over` encloses each knot piece's one-sided partials, so cells across a knot of full
 //! multiplicity are read soundly.
 //!
@@ -3054,22 +3067,51 @@ pub(super) fn local(
         if least.is_nan() || least <= 0.0 {
             return Local::Open;
         }
-        if seam > 0.0 {
-            // A seam (row `PF2643`; module doc, "A pole face past its band"): no graph inside
-            // the seam disc about `V'` (radius `s`), so `D(V')` is not read. On the disc's
-            // circle `|D| <= B`, the two faces' heights there ([`seam_heights`]). For a zero
-            // `y` at `|y - V'| >= inner > e`, the radial segment from `y` to the circle point
-            // `c` toward `V'` stays outside the disc, where both faces are graphs: by the mean
-            // value theorem `|grad D(ξ) . (y - c)| = |D(c)| <= B`, `y - c` along `y - V'` and
-            // `|y - c| = |y - V'| - s`, so `y`'s direction from `V'` is within
-            // `asin(B / (m (|y - V'| - s)))` of the line square to `grad D(ξ)`, and that is at
-            // most `asin(e / |y - V'|)` exactly when `|y - V'| >= s + B / m = e`. So with
-            // `e >= s + B / m` the cone's smear `asin(e / inner)` holds every such zero.
-            let Some(b) = seam_heights(&pole_reads, poles, lifts, grads, v, n, seam) else {
+        if let Some(k) = pole_reads.iter().position(Option::is_some) {
+            // One face read by its pole factor (rows `PF2643`, `PF2704`; module doc, "A pole
+            // face past its band"). Its height is read only over the region of its own box
+            // about `A'`, bounded by the along lines at either end of the box, which may bend
+            // out: a segment from a zero toward `V'` may leave that region (a side bending
+            // away from the face, `a_pole_face_s_side_bending_out_leaves_the_segment_to_its_pole`),
+            // and with a seam no graph is claimed inside the disc of radius `seam` about `V'`.
+            // So the segment is taken toward `A'` and cut at the circle of radius
+            // `s = max(seam, |A - V|)` about `V'`, which holds `A'`: for a zero `y` at
+            // `|y - V'| >= inner > s`, the segment from `y` to `A'` meets that circle once, at
+            // `c`, and `[c, y]` lies outside the disc (row `PF2643`). Where `y`'s direction
+            // from `A'` is in none of the pole face's side directions (`PoleRead::sides`),
+            // the ray from `A'` through `y` meets neither bounding along line, and the region
+            // at each plane distance `ρ` from `A'` is one arc between them (the level set
+            // `{ρ = ρ0}` one curve over the whole side, turning one way), so `[c, y]` lies
+            // over the region and, in the regular face's convex graph domain, over both
+            // graphs (`A'` within twice the allowance of `V'`, as the apexes are). There
+            // `|D(c)| <= B`, the two faces' heights on the circle ([`seam_heights`]), and by
+            // the mean value theorem `|grad D(ξ) . (y - c)| = |D(c)| <= B`, so `y - V'`
+            // (`= (y - c) + (c - V')`, `|c - V'| <= s`) is within `s + B / m` of the line
+            // square to `grad D(ξ)`, and `y`'s direction from `V'` within
+            // `asin((s + B / m) / |y - V'|)` of it: with `e >= s + B / m` the cone's smear
+            // holds every such zero. A zero in a side direction is not read so: those
+            // directions join the cone, seen from `V'` within `asin(|A - V| / |y - V'|)` of
+            // their direction from `A'`, which the smear holds too (`e >= |A - V|`).
+            let (Some(Some(read)), Some(Some(p))) = (pole_reads.get(k), poles.get(k)) else {
                 return Local::Open;
             };
-            e = e.max((seam + b / least) * (1.0 + 16.0 * f64::EPSILON));
+            let [ax, ay, az] = p.apex();
+            let off = (Point3::new(ax, ay, az) - v).length() * (1.0 + 4.0 * f64::EPSILON);
+            if off > 2.0 * allowed {
+                return Local::Open;
+            }
+            let s = seam.max(off);
+            let Some(b) = seam_heights(&pole_reads, poles, lifts, grads, v, n, s) else {
+                return Local::Open;
+            };
+            e = e.max((s + b / least) * (1.0 + 16.0 * f64::EPSILON));
+            for (x, y) in cone_dirs.0.iter_mut().zip(&read.sides.0) {
+                *x |= *y;
+            }
         } else {
+            // Both faces graphs over convex domains holding `V'` and every zero in the ball:
+            // the segment from `V'` to a zero lies over both, and `|D(V')|` is within the two
+            // lifts.
             e = e.max((lifts[0] + lifts[1]) / least);
         }
         false
@@ -3916,6 +3958,11 @@ struct PoleRead {
     /// misses a direction the fan turns less than a turn (`P`'s direction is continuous along
     /// the side and never passes the missed one).
     dirs: Dirs,
+    /// The directions from `A'` of every point read over the cells at either end of the side
+    /// (their runs and rests): they hold the directions of the two along lines bounding the
+    /// region read, `t` at either end of the face's own box (row `PF2704`; module doc, "A
+    /// pole face past its band"). A ray from `A'` in no direction of them meets neither.
+    sides: Dirs,
     /// [`PoleFactor::face_gap`]: the face as evaluated lies within it of the face read.
     gap: f64,
     /// The plane distance from `A'` within which every point of the face over the run
@@ -4188,6 +4235,11 @@ fn pole_read_by(
                     lean: read.lean,
                     grad: (gx, gy),
                     up,
+                    sides: if corner.is_some() {
+                        touched.clone()
+                    } else {
+                        Dirs::none()
+                    },
                     dirs: touched,
                     gap,
                     delta,
@@ -4197,11 +4249,15 @@ fn pole_read_by(
             Some(mut o) if o.up == up => {
                 ratio_into(&mut o.bins, &touched, read.ratio);
                 o.dirs.arc(from, len);
+                if corner.is_some() {
+                    o.sides.arc(from, len);
+                }
                 PoleRead {
                     kmax: o.kmax.max(read.ratio.mag()),
                     lean: o.lean.max(read.lean),
                     grad: (o.grad.0.join(gx), o.grad.1.join(gy)),
                     up,
+                    sides: o.sides,
                     dirs: o.dirs,
                     gap,
                     delta: o.delta.max(delta),
@@ -4220,6 +4276,9 @@ fn pole_read_by(
             touched.arc(r.arc.0, r.arc.1);
             ratio_into(&mut cell.bins, &touched, r.ratio);
             cell.dirs.arc(r.arc.0, r.arc.1);
+            if corner.is_some() {
+                cell.sides.arc(r.arc.0, r.arc.1);
+            }
             cell.kmax = cell.kmax.max(r.ratio.mag());
             cell.grad = (cell.grad.0.join(r.grad.0), cell.grad.1.join(r.grad.1));
         }
@@ -7317,6 +7376,61 @@ mod tests {
         }
         // both axes and both ends
         assert_eq!(seen.len(), 4, "{seen:?}");
+    }
+
+    /// Row `PF2704`: a pole face one of whose bounding along lines bends away from it. The
+    /// flat fan in `z = 0` from the pole at the origin, between the along line
+    /// `(2λ, -λ²)` (the parabola `y = -x²/4`, bending clockwise) and the ray `(0, 2λ)`, lies
+    /// on and above the parabola; the segment from its point `y` on that line at `λ = 0.2` to
+    /// the pole runs below the parabola at every inner point, off the face, so a mean-value
+    /// segment from `y` toward the pole is not over the face's height. `y`'s direction lies
+    /// in the read's side directions, which the apart cone takes whole; the fan's middle does
+    /// not, so the sides take only the cells at either end.
+    #[test]
+    fn a_pole_face_s_side_bending_out_leaves_the_segment_to_its_pole() {
+        let o = ([0.0, 0.0, 0.0], 1.0);
+        let (surf, p) = bezier(&[
+            [o, ([1.0, 0.0, 0.0], 1.0), ([2.0, -1.0, 0.0], 1.0)],
+            [o, ([1.0, 1.0, 0.0], 1.0), ([1.5, 1.5, 0.0], 1.0)],
+            [o, ([0.0, 1.0, 0.0], 1.0), ([0.0, 2.0, 0.0], 1.0)],
+        ]);
+        // The case: the face lies on or above the parabola (its points on a fine grid of its
+        // parameters, a demonstration), and the segment from `y` to the pole lies below it.
+        // (the net's knots run over `[0, 1]` both ways)
+        for i in 0..=64 {
+            for j in 0..=64 {
+                let q = surf.point(Point2::new(f64::from(i) / 64.0, f64::from(j) / 64.0));
+                assert!(q.y >= -0.25 * q.x * q.x - 1e-12, "{q:?}");
+            }
+        }
+        let y = Point2::new(0.4, -0.04);
+        for k in 1..64 {
+            let t = f64::from(k) / 64.0;
+            let (x, h) = (t * y.x, t * y.y);
+            // below the parabola by `0.04 t (1 - t)`
+            assert!(h < -0.25 * x * x - 1e-4 * t * (1.0 - t), "{t}");
+        }
+        let Some(read) = pole_read(&surf, &p, None, 0.5) else {
+            panic!("the fan is read about its pole")
+        };
+        let [e1, e2, _] = p.frame().map(|[x, y, z]| Vec3::new(x, y, z));
+        let bin = |x: f64, z: f64| {
+            let w = Vec3::new(x, z, 0.0);
+            let tau = core::f64::consts::TAU;
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let i =
+                (fmath::atan2(w.dot(e2), w.dot(e1)).rem_euclid(tau) / (tau / BINS as f64)) as usize;
+            i.min(BINS - 1)
+        };
+        assert!(read.sides.0.get(bin(y.x, y.y)).copied().unwrap_or(false));
+        // the in side, the ray straight up, is a side direction too
+        assert!(read.sides.0.get(bin(0.0, 1.0)).copied().unwrap_or(false));
+        // the fan's middle is read but is no side direction
+        let mid = bin(1.0, 1.0);
+        assert!(read.dirs.0.get(mid).copied().unwrap_or(false));
+        assert!(!read.sides.0.get(mid).copied().unwrap_or(true));
+        // every side direction is a direction of the fan
+        assert!(read.sides.0.iter().zip(&read.dirs.0).all(|(s, d)| !s || *d));
     }
 
     /// Row `PF2654`: the octant's pole read by the band route alone (the face past the run
