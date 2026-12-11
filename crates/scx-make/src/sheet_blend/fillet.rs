@@ -6,7 +6,9 @@
 //! `theta` between them. The circle of radius `r` touching both lines has its centre on the
 //! bisector at `r / sin(theta/2)` from the edge, touches each at the setback
 //! `r / tan(theta/2)`, spans `pi - theta`, and has the chord `2 r cos(theta/2)` between its
-//! contacts. Swept along a line (two planes meeting on a line) it is a cylinder; turned round
+//! contacts. Swept along a line (two planes meeting on a line) it is a cylinder; a plane or
+//! cylinder beside a cylinder along its ruling is a cylinder too, the ball placed by the
+//! blend's exact round ([`Blend::exact`]) rather than by the two lines; turned round
 //! an axis (two surfaces of revolution about the axis of the circle they share) a torus, or a
 //! sphere when the centre is on the axis. Every piece is that closed form: the round's
 //! surface, its uv box and the contact curves on the sheets, so nothing is sampled or fitted.
@@ -80,8 +82,9 @@ pub struct Fillet {
     /// How far the face is from the surface it stands for: certified `0` for an exact round,
     /// the net's own for a rolling one (infinite where a span is unproven).
     pub proof: NetProof,
-    /// How far each contact is from the shared edge, along each sheet.
-    pub setback: Length,
+    /// How far the contact with the first and the second sheet is from the shared edge: along
+    /// a plane sheet, its distance in the plane; on a cylinder, the chord to it.
+    pub setbacks: [Length; 2],
     /// Where it touches the first and the second sheet.
     pub contacts: [Contact; 2],
 }
@@ -111,7 +114,7 @@ struct Across {
 /// The section's circle in the plane across the edge at `p`: the ball.
 struct Ball {
     radius: f64,
-    setback: f64,
+    setbacks: [f64; 2],
     centre: Point3,
     contacts: [Point3; 2],
 }
@@ -131,14 +134,16 @@ impl Fillet {
     ///
     /// - [`SheetBlendRefusal::NotSheet`], [`SheetBlendRefusal::OtherDocument`];
     /// - [`SheetBlendRefusal::NoSharedEdge`] when no boundary edge of one coincides with one
-    ///   of the other (ends and middle within the resolution, both lines or both circles),
+    ///   of the other (ends and middle within the resolution, both lines or both circles; a
+    ///   degree-1 NURBS edge of two points is its line, [`Curve::as_line`]),
     ///   [`SheetBlendRefusal::SharedEdges`] when more than one does;
     /// - [`SheetBlendRefusal::Angle`] for sheets folded onto each other or continuing flat
     ///   (the angle below the resolution at the round's radius), [`SheetBlendRefusal::Size`];
     /// - [`SheetBlendUnsupported::Section`] for a chord or conic section or another size law,
     ///   [`SheetBlendUnsupported::NurbsSheet`], [`SheetBlendUnsupported::RollingBall`] for
-    ///   sheets that are neither planes along a line nor surfaces of revolution about the
-    ///   circle's axis, [`SheetBlendUnsupported::SpindleTorus`];
+    ///   sheets that are neither planes or cylinders along a line nor surfaces of revolution
+    ///   about the circle's axis, and for a smooth section or a chord width beside a
+    ///   cylinder, [`SheetBlendUnsupported::SpindleTorus`];
     /// - [`SheetBlendError::Net`] where the rolling blend's net does not build;
     /// - [`SheetBlendError::Make`] when the round's face does not build (a rolling round
     ///   along a whole circle is [`crate::Unsupported::NurbsFace`]: its net meets its seam).
@@ -161,17 +166,15 @@ impl Fillet {
         }
         let across = shared(a, b, res)?;
         let surfaces = [
-            a.face(across.faces[0]).map(|f| f.surface().clone()),
-            b.face(across.faces[1]).map(|f| f.surface().clone()),
+            a.face(across.faces[0]).map(sheet_surface),
+            b.face(across.faces[1]).map(sheet_surface),
         ];
         let [Some(sa), Some(sb)] = surfaces else {
             return Err(SheetBlendError::Defect {
                 why: "the faces along the shared edge",
             });
         };
-        if matches!(sa, Surface::Nurbs(_)) || matches!(sb, Surface::Nurbs(_)) {
-            return Err(unsupported(SheetBlendUnsupported::NurbsSheet));
-        }
+        let (sa, sb) = (sa?, sb?);
         let sec = circle_across(&across, size, res)?;
         let (smooth, order) = match section {
             Section::Circle => (false, 2),
@@ -179,13 +182,24 @@ impl Fillet {
             _ => return Err(unsupported(SheetBlendUnsupported::Section)),
         };
         let edge = match &across.curve {
-            Curve::Line(line) if is_plane(&sa) && is_plane(&sb) => Edge::Straight(line),
+            Curve::Line(line) if along(&sa) && along(&sb) => Edge::Straight(line),
             Curve::Circle(circle) if about(&sa, circle, res) && about(&sb, circle, res) => {
                 Edge::Turned(circle)
             }
             _ => return Err(unsupported(SheetBlendUnsupported::RollingBall)),
         };
-        let contacts = contacts(&across, edge, &sec)?;
+        // A cylinder beside the edge (the line class's other members, 80 §16): the section is
+        // no longer two lines, so the circle across the edge only seeds the blend, whose
+        // exact round places the ball; only a constant circular round is read that way.
+        let curved = !(is_plane(&sa) && is_plane(&sb));
+        if curved
+            && matches!(edge, Edge::Straight(_))
+            && (smooth || !matches!(size, Size::Constant(_)))
+        {
+            return Err(unsupported(SheetBlendUnsupported::RollingBall));
+        }
+        let mut sec = sec;
+        let mut contacts = contacts(&across, edge, &sec)?;
         let ring = match edge {
             Edge::Straight(_) => None,
             Edge::Turned(circle) => Some(ring_of(&across, circle, &sec)?),
@@ -218,6 +232,15 @@ impl Fillet {
             (Some(b), false) => exact_round(b, &ends, [&sa, &sb], size, section, cx)?,
             _ => None,
         };
+        if let Edge::Straight(_) = edge
+            && curved
+        {
+            let Some(ExactRound::Cylinder(round)) = &exact else {
+                return Err(unsupported(SheetBlendUnsupported::RollingBall));
+            };
+            sec = line_ball(&across, round, [&sa, &sb], cx)?;
+            contacts = self::contacts(&across, edge, &sec)?;
+        }
         let closed = match (edge, &exact) {
             (Edge::Straight(line), Some(ExactRound::Cylinder(_))) => {
                 Some(cylinder_round(&across, line, &sec, cx)?)
@@ -237,7 +260,7 @@ impl Fillet {
                 radius: Length::from_mm(sec.radius),
                 order,
                 proof: NetProof::Certified { bound: 0.0 },
-                setback: Length::from_mm(sec.setback),
+                setbacks: sec.setbacks.map(Length::from_mm),
                 contacts,
             });
         }
@@ -253,7 +276,7 @@ impl Fillet {
             radius: Length::from_mm(sec.radius),
             order,
             proof,
-            setback: Length::from_mm(sec.setback),
+            setbacks: sec.setbacks.map(Length::from_mm),
             contacts,
         })
     }
@@ -265,7 +288,7 @@ impl Fillet {
 /// # Errors
 ///
 /// As [`Fillet::between`]; [`SheetBlendUnsupported::CurvedImprint`] when a sheet's face along
-/// the edge is not a plane; [`SheetBlendRefusal::Setback`] when the contact leaves no strip
+/// the edge is not a plane, or a cylinder cut on a ruling; [`SheetBlendRefusal::Setback`] when the contact leaves no strip
 /// to remove or nothing to keep (a setback past the face); [`SheetBlendError::Boolean`] for
 /// the imprint's own refusals; [`SheetBlendError::Make`] when a cut sheet does not finish.
 pub fn fillet_sheets(
@@ -278,23 +301,38 @@ pub fn fillet_sheets(
     let fillet = Fillet::between(a, b, size, section, cx)?;
     let res = cx.doc.resolution().zone().mm();
     let across = shared(a, b, res)?;
-    let setback = fillet.setback.mm();
-    let mut cut = |f: FaceId, inward: Vec3, contact: &Contact, body: &Brep| {
-        let plane = body.face(f).is_some_and(|f| is_plane(f.surface()));
-        if !plane {
-            return Err(unsupported(SheetBlendUnsupported::CurvedImprint));
-        }
-        let whole = match &contact.curve {
-            Curve::Line(_) => true,
-            _ => contact.interval.length() >= core::f64::consts::TAU - res,
+    let t = 0.5 * (across.interval.min() + across.interval.max());
+    let mut cut = |f: FaceId, inward: Vec3, setback: f64, contact: &Contact, body: &Brep| {
+        let face = body.face(f);
+        let nurbs = face.is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        let surface = face.map(sheet_surface).transpose()?;
+        // A plane (a planar NURBS face among them), or a cylinder cut on a ruling (a plane
+        // beside it along a line).
+        let cylinder = match (&surface, &contact.curve) {
+            (Some(Surface::Plane(_)), _) => None,
+            (Some(Surface::Cylinder(c)), Curve::Line(_)) => Some(*c),
+            _ => return Err(unsupported(SheetBlendUnsupported::CurvedImprint)),
         };
-        let c = if whole {
-            Cut::whole(contact.curve.clone())
-        } else {
-            Cut::over(contact.curve.clone(), contact.interval)
+        // A line on a plane is cut whole (past the face); on a cylinder over the edge's
+        // interval, the ruling across the face; on a NURBS face between its corners (a
+        // curved or NURBS face reads no whole line).
+        let c = match &contact.curve {
+            Curve::Line(line) if nurbs => {
+                let corners = super::crossing::corners(face.map(|f| (f.surface(), f.uv_box())));
+                let span = super::crossing::span(line, &corners)
+                    .ok_or_else(|| refused(SheetBlendRefusal::Setback { setback }))?;
+                Cut::over(contact.curve.clone(), span)
+            }
+            Curve::Line(_) if cylinder.is_none() => Cut::whole(contact.curve.clone()),
+            Curve::Line(_) => Cut::over(contact.curve.clone(), contact.interval),
+            _ if contact.interval.length() >= core::f64::consts::TAU - res => {
+                Cut::whole(contact.curve.clone())
+            }
+            _ => Cut::over(contact.curve.clone(), contact.interval),
         };
         let done = imprint_curves(body, f, &[c], cx)?;
-        let strip = |q: Point3| in_strip(&across, inward, setback, q);
+        let reach = contact.curve.point(t);
+        let strip = |q: Point3| in_strip(&across, cylinder.as_ref(), inward, reach, q);
         let gone: Vec<FaceId> = done
             .regions
             .iter()
@@ -308,13 +346,21 @@ pub fn fillet_sheets(
     };
     let ([fa, fb], [ia, ib]) = (across.faces, across.inward);
     let [ca, cb] = &fillet.contacts;
-    let sheets = [cut(fa, ia, ca, a)?, cut(fb, ib, cb, b)?];
+    let [sa, sb] = fillet.setbacks.map(Length::mm);
+    let sheets = [cut(fa, ia, sa, ca, a)?, cut(fb, ib, sb, cb, b)?];
     Ok(FilletSheets { fillet, sheets })
 }
 
 /// Whether `q` (a point of the sheet whose interior lies along `i` from the edge) lies
-/// between the shared edge and the contact.
-fn in_strip(across: &Across, i: Vec3, setback: f64, q: Point3) -> bool {
+/// between the shared edge and the contact, whose point across the edge's middle is `reach`;
+/// `cylinder` is the sheet's surface where it is one (cut on a ruling).
+fn in_strip(
+    across: &Across,
+    cylinder: Option<&Cylinder>,
+    i: Vec3,
+    reach: Point3,
+    q: Point3,
+) -> bool {
     if let Curve::Circle(c) = &across.curve {
         // The radial distance from the axis, against the edge's and the contact's.
         let o = c.frame().origin();
@@ -326,17 +372,81 @@ fn in_strip(across: &Across, i: Vec3, setback: f64, q: Point3) -> bool {
         // A plane across the axis (the only sheet cut here): the strip is the annulus
         // between the edge's circle and the contact's.
         let edge = c.radius().mm();
-        let reach = radial(across.p + i * setback);
-        let r = radial(q);
+        let (reach, r) = (radial(reach), radial(q));
         r > edge.min(reach) && r < edge.max(reach)
+    } else if let Some(cyl) = cylinder {
+        // The turn about the axis from the edge's ruling, the way the sheet leaves it
+        // (`i`, square to the axis there): the strip is the turns short of the contact's.
+        let o = cyl.frame().origin();
+        let z = Vec3::from(cyl.frame().z());
+        let radial = |p: Point3| {
+            let d = p - o;
+            d - z * d.dot(z)
+        };
+        let e = radial(across.p);
+        let turn = |p: Point3| {
+            let w = radial(p);
+            fmath::atan2(w.dot(i), w.dot(e)).rem_euclid(core::f64::consts::TAU)
+        };
+        let at = turn(q);
+        at > 0.0 && at < turn(reach)
     } else {
         let s = (q - across.p).dot(i);
-        s > 0.0 && s < setback
+        s > 0.0 && s < (reach - across.p).dot(i)
+    }
+}
+
+/// The surface of a sheet's face as the round reads it: a NURBS face whose net is proved
+/// planar over its uv box is its plane ([`super::crossing::planar`]), as
+/// [`crate::nurbs_sheet_on_plane`] writes such a face.
+///
+/// # Errors
+///
+/// [`SheetBlendUnsupported::NurbsSheet`] for another NURBS face.
+fn sheet_surface(f: scx_brep::Face<'_>) -> Result<Surface, SheetBlendError> {
+    // perf: a NURBS face pays the planarity proof (its whole net, ~17-30k instructions on a
+    // bilinear sheet) before a non-planar one is refused (PF2967 slow-down, declared).
+    match f.surface() {
+        Surface::Nurbs(n) => f
+            .uv_box()
+            .and_then(|b| super::crossing::planar(n, b))
+            .map(Surface::Plane)
+            .ok_or(unsupported(SheetBlendUnsupported::NurbsSheet)),
+        s => Ok(s.clone()),
     }
 }
 
 fn is_plane(s: &Surface) -> bool {
     matches!(s, Surface::Plane(_))
+}
+
+/// Whether `s` is the same in every section square to a line it holds (the exact line
+/// class, 80 §16): a plane, or a cylinder, whose only lines are rulings along its axis.
+fn along(s: &Surface) -> bool {
+    matches!(s, Surface::Plane(_) | Surface::Cylinder(_))
+}
+
+/// The ball of the exact cylindrical `round` across the edge at its middle: the centre on
+/// the round's axis there, each contact the foot of the centre on its sheet, each setback
+/// that contact's distance from the edge.
+fn line_ball(
+    across: &Across,
+    round: &Cylinder,
+    sheets: [&Surface; 2],
+    cx: &Cx<'_>,
+) -> Result<Ball, SheetBlendError> {
+    let f = round.frame();
+    let (o, z) = (f.origin(), Vec3::from(f.z()));
+    let centre = o + z * (across.p - o).dot(z);
+    let mut budget = cx.budget();
+    let mut foot = |s: &Surface| uv_of(s, centre, &mut budget, cx.stop).map(|uv| s.point(uv));
+    let contacts = [foot(sheets[0])?, foot(sheets[1])?];
+    Ok(Ball {
+        radius: round.radius().mm(),
+        setbacks: contacts.map(|c| c.distance(across.p)),
+        centre,
+        contacts,
+    })
 }
 
 /// Whether `s` is a surface of revolution about `circle`'s axis (within `res`): a plane
@@ -366,14 +476,12 @@ fn shared(a: &Brep, b: &Brep, res: f64) -> Result<Across, SheetBlendError> {
     let boundary = |s: &Brep| -> Vec<EdgeId> {
         s.edges()
             .filter(|e| e.fins().len() == 1)
-            .filter(|e| {
-                matches!(
-                    e.shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Line(_) | Curve::Circle(_),
-                        ..
-                    }
-                )
+            .filter(|e| match e.shape() {
+                // a degree-1 NURBS edge of two points (a NURBS sheet's side) is its line
+                EdgeShape::Curve { curve, .. } => {
+                    matches!(curve, Curve::Circle(_)) || curve.as_line().is_some()
+                }
+                EdgeShape::Collapsed => false,
             })
             .map(scx_brep::Edge::id)
             .collect()
@@ -400,7 +508,7 @@ fn shared(a: &Brep, b: &Brep, res: f64) -> Result<Across, SheetBlendError> {
                 || (a0.distance(b1) <= res && a1.distance(b0) <= res);
             let kind = |s: &Brep, e| {
                 s.edge(e).map(|e| match e.shape() {
-                    EdgeShape::Curve { curve, .. } => matches!(curve, Curve::Line(_)),
+                    EdgeShape::Curve { curve, .. } => curve.as_line().is_some(),
                     EdgeShape::Collapsed => false,
                 })
             };
@@ -428,7 +536,8 @@ fn shared(a: &Brep, b: &Brep, res: f64) -> Result<Across, SheetBlendError> {
     let (fb, ib) = interior(b, edges[1], p, res)?;
     Ok(Across {
         faces: [fa, fb],
-        curve: curve.clone(),
+        // the line a straight NURBS edge is, on its parameter
+        curve: curve.as_line().map_or_else(|| curve.clone(), Curve::Line),
         interval: *interval,
         p,
         inward: [ia, ib],
@@ -519,7 +628,7 @@ fn circle_across(across: &Across, size: Size, res: f64) -> Result<Ball, SheetBle
     let centre = across.p + Vec3::from(bisector) * (radius / s);
     Ok(Ball {
         radius,
-        setback,
+        setbacks: [setback; 2],
         centre,
         contacts: [across.p + ia * setback, across.p + ib * setback],
     })
@@ -679,10 +788,10 @@ fn ring_of(across: &Across, circle: &Circle, sec: &Ball) -> Result<Ring, SheetBl
 /// interior, on the edge's own parameter.
 fn contacts(across: &Across, edge: Edge<'_>, sec: &Ball) -> Result<[Contact; 2], SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
-    let one = |inward: Vec3, p: Point3| -> Result<Contact, SheetBlendError> {
+    let one = |p: Point3| -> Result<Contact, SheetBlendError> {
         let curve = match edge {
             Edge::Straight(line) => Curve::Line(
-                Line::new(line.origin() + inward * sec.setback, line.direction())
+                Line::new(line.origin() + (p - across.p), line.direction())
                     .map_err(|_| defect("a contact line"))?,
             ),
             Edge::Turned(circle) => {
@@ -702,9 +811,8 @@ fn contacts(across: &Across, edge: Edge<'_>, sec: &Ball) -> Result<[Contact; 2],
             interval: across.interval,
         })
     };
-    let [ia, ib] = across.inward;
     let [pa, pb] = sec.contacts;
-    Ok([one(ia, pa)?, one(ib, pb)?])
+    Ok([one(pa)?, one(pb)?])
 }
 
 const fn smooth_order(o: SmoothOrder) -> usize {

@@ -136,7 +136,7 @@ fn a_right_corner_rounds_to_a_quarter_cylinder() {
     )
     .unwrap();
     assert_eq!(f.round, Round::Cylinder);
-    close(f.setback.mm(), 5.0, 1e-12);
+    close(f.setbacks[0].mm(), 5.0, 1e-12);
     // The quarter of a radius-5 cylinder 10 long.
     close(area_of(&f.made.body), 0.5 * PI * 5.0 * 10.0, 1e-8);
     let face = f.made.body.face(f.made.faces).unwrap();
@@ -208,7 +208,11 @@ fn an_open_corner_spans_pi_less_its_angle() {
     )
     .unwrap();
     let theta = 2.0 * PI / 3.0;
-    close(f.setback.mm(), r / scx_num::fmath::tan(theta / 2.0), 1e-12);
+    close(
+        f.setbacks[0].mm(),
+        r / scx_num::fmath::tan(theta / 2.0),
+        1e-12,
+    );
     // Every corner of the round lies on a contact line.
     for q in f.made.body.vertices() {
         let on = f.contacts.iter().any(|c| {
@@ -723,7 +727,7 @@ fn a_curvature_round_is_a_rolling_blend_of_contact_order_3() {
     assert_eq!(f.round, Round::Rolling);
     assert_eq!(f.order, 3);
     close(f.radius.mm(), 5.0, 0.0);
-    close(f.setback.mm(), 5.0, 1e-12);
+    close(f.setbacks[0].mm(), 5.0, 1e-12);
     // The feet's series certify the span: the net is within a bound of the blend's surface.
     let NetProof::Certified { bound } = f.proof else {
         panic!("{:?}", f.proof);
@@ -868,4 +872,281 @@ fn a_chain_along_several_faces_takes_a_support_face_for_each_edge() {
         flat,
         Err(SheetBlendError::Refused(SheetBlendRefusal::NoSupport))
     ));
+}
+
+/// `z = 0` over `x in [-20, 0], y in [0, 10]` and the cylinder of radius 10 about the line
+/// `x = 10, z = 0` along `y`, over its quarter from the shared ruling `x = z = 0` up to
+/// `(10, y, 10)`: it rises from the plane's edge, convex towards the plane (the
+/// umbrella-scan-1 case).
+fn plane_beside_cylinder() -> (Brep, Brep) {
+    let a = flat(
+        p(0.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        v(1.0, 0.0, 0.0),
+        [-20.0, 0.0],
+        [0.0, 10.0],
+    );
+    let frame = Frame::new(p(10.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(1.0, 0.0, 0.0)).unwrap();
+    let cyl = Cylinder::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let (lo, hi) = (
+        cyl.from_step(Point2::new(PI, 0.0)),
+        cyl.from_step(Point2::new(1.5 * PI, 10.0)),
+    );
+    let b = face(
+        &Surface::Cylinder(cyl),
+        &bx([lo.x, hi.x], [lo.y, hi.y]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    (a, b)
+}
+
+/// PF2967: a plane beside a cylinder along its ruling rounds to the exact cylinder the ball
+/// sweeps (the line class of 80 §16), where it was refused as a rolling ball. Truth: the
+/// ball of radius 2 stands 2 above the plane and 12 from the cylinder's axis, so its centre
+/// is `(10 - sqrt(140), y, 2)`; the round turns from straight down to the cylinder's axis,
+/// `acos(1/6)` at radius 2, over the edge's 10 (the pin's `fillet_sheets`: 28.066964951504108).
+#[test]
+fn a_plane_beside_a_cylinder_rounds_to_the_exact_cylinder() {
+    let (a, b) = plane_beside_cylinder();
+    let f = Fillet::between(
+        &a,
+        &b,
+        Size::Constant(Length::from_mm(2.0)),
+        Section::Circle,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_eq!(f.round, Round::Cylinder);
+    assert_eq!(f.proof, NetProof::Certified { bound: 0.0 });
+    let cx = 10.0 - 140f64.sqrt();
+    let truth = 2.0 * 10.0 * scx_num::fmath::acos(1.0 / 6.0);
+    close(area_of(&f.made.body), truth, 1e-9);
+    let Surface::Cylinder(round) = f.made.body.faces().next().unwrap().surface().clone() else {
+        panic!("a cylinder");
+    };
+    close(round.radius().mm(), 2.0, 1e-12);
+    let o = round.frame().origin();
+    close(o.x, cx, 1e-12);
+    close(o.z, 2.0, 1e-12);
+    // The contacts: the plane's straight below the centre, the cylinder's on the line from
+    // its axis to the centre, 10 out.
+    let mid = |c: &Contact| c.curve.point(0.5 * (c.interval.min() + c.interval.max()));
+    let on_plane = mid(&f.contacts[0]);
+    close(on_plane.x, cx, 1e-12);
+    close(on_plane.z, 0.0, 1e-12);
+    let on_cylinder = mid(&f.contacts[1]);
+    let out = v(cx - 10.0, 0.0, 2.0) * (10.0 / 12.0);
+    close(on_cylinder.x, 10.0 + out.x, 1e-12);
+    close(on_cylinder.z, out.z, 1e-12);
+    close(f.setbacks[0].mm(), -cx, 1e-12);
+    close(
+        f.setbacks[1].mm(),
+        on_cylinder.distance(p(0.0, on_cylinder.y, 0.0)),
+        1e-12,
+    );
+    // Each contact is on the round.
+    for c in [on_plane, on_cylinder] {
+        close(c.distance(p(cx, c.y, 2.0)), 2.0, 1e-12);
+    }
+    // Cut back: the plane loses the strip of the setback, the cylinder the turn `alpha` from
+    // the shared ruling to the contact's (`cos alpha = sqrt(140) / 12`).
+    let cut = with_cx(|cx| {
+        fillet_sheets(
+            &a,
+            &b,
+            Size::Constant(Length::from_mm(2.0)),
+            Section::Circle,
+            cx,
+        )
+    })
+    .unwrap();
+    close(area_of(&cut.fillet.made.body), truth, 1e-9);
+    close(area_of(&cut.sheets[0]), (20.0 + cx) * 10.0, 1e-9);
+    let alpha = scx_num::fmath::acos(140f64.sqrt() / 12.0);
+    close(
+        area_of(&cut.sheets[1]),
+        10.0 * (FRAC_PI_2 - alpha) * 10.0,
+        1e-9,
+    );
+    // A smooth section along a cylinder is the general rolling ball, not built here.
+    let e = Fillet::between(
+        &a,
+        &b,
+        Size::Constant(Length::from_mm(2.0)),
+        g2(),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        SheetBlendError::Unsupported(SheetBlendUnsupported::RollingBall)
+    );
+}
+
+/// The same with the sheets swapped, and with the cylinder curving back over the plane (its
+/// axis `x = -10, z = 0`): the ball inside it, 8 from the axis, so its centre is
+/// `(sqrt(60) - 10, y, 2)` and the round turns `acos(-1/4)`.
+#[test]
+fn a_plane_inside_a_cylinder_and_the_swapped_order_round_exactly() {
+    let (a, b) = plane_beside_cylinder();
+    let r2 = || (Size::Constant(Length::from_mm(2.0)), Section::Circle);
+    let swapped = Fillet::between(&b, &a, r2().0, r2().1, &mut PlainCx::new().cx(&doc())).unwrap();
+    assert_eq!(swapped.round, Round::Cylinder);
+    close(
+        area_of(&swapped.made.body),
+        2.0 * 10.0 * scx_num::fmath::acos(1.0 / 6.0),
+        1e-9,
+    );
+    let frame = Frame::new(p(-10.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(1.0, 0.0, 0.0)).unwrap();
+    let cyl = Cylinder::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let (lo, hi) = (
+        cyl.from_step(Point2::new(-FRAC_PI_2, 0.0)),
+        cyl.from_step(Point2::new(0.0, 10.0)),
+    );
+    let inside = face(
+        &Surface::Cylinder(cyl),
+        &bx([lo.x, hi.x], [lo.y, hi.y]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let f = Fillet::between(&a, &inside, r2().0, r2().1, &mut PlainCx::new().cx(&doc())).unwrap();
+    assert_eq!(f.round, Round::Cylinder);
+    close(
+        area_of(&f.made.body),
+        2.0 * 10.0 * scx_num::fmath::acos(-0.25),
+        1e-9,
+    );
+    let Surface::Cylinder(round) = f.made.body.faces().next().unwrap().surface().clone() else {
+        panic!("a cylinder");
+    };
+    close(round.frame().origin().x, 60f64.sqrt() - 10.0, 1e-12);
+    close(round.frame().origin().z, 2.0, 1e-12);
+}
+
+/// The bilinear NURBS sheet `z = 0` over `x in [-10, 10], y in [0, 10]`.
+fn nurbs_flat() -> Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![
+            [-10.0, 0.0, 0.0],
+            [-10.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+        ],
+    )
+    .unwrap();
+    let s = NurbsSurface::new(k(), k(), net, None).unwrap();
+    crate::nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// PF2967: a NURBS sheet proved planar crosses a plane as its plane does: the quarter
+/// cylinder of radius 5 over the crossing's 10 (`pi/2 * 5 * 10`; the pin's `fillet_crossing`
+/// on the same sheet from `ruled`: 78.53981633974483), where it was refused as a NURBS sheet.
+#[test]
+fn a_planar_nurbs_sheet_crossing_a_plane_rounds_as_its_plane() {
+    let a = nurbs_flat();
+    assert!(matches!(
+        a.faces().next().unwrap().surface(),
+        Surface::Nurbs(_)
+    ));
+    let b = flat(
+        p(0.0, 0.0, 0.0),
+        v(1.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        [-10.0, 10.0],
+        [-10.0, 0.0],
+    );
+    let r5 = Size::Constant(Length::from_mm(5.0));
+    let x = with_cx(|cx| fillet_crossing(&a, &b, [SheetSide::Front; 2], r5, Section::Circle, cx))
+        .unwrap();
+    assert_eq!(x.fillet.fillet.round, Round::Cylinder);
+    close(area_of(&x.fillet.fillet.made.body), FRAC_PI_2 * 50.0, 1e-9);
+    // The NURBS part kept is the half in front of `x = 0`, cut back by the setback 5.
+    close(area_of(&x.parts[0]), 100.0, 1e-9);
+    close(area_of(&x.fillet.sheets[0]), 50.0, 1e-9);
+}
+
+/// PF2967: a planar NURBS sheet meeting a plane along its straight (degree-1 NURBS) side
+/// rounds as the plane corner does (the pin's `fillet_sheets` on a spline flat corner:
+/// 78.53981633974482); a NURBS sheet that is not planar is still refused by name.
+#[test]
+fn a_planar_nurbs_corner_rounds_and_a_curved_one_is_refused() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let a = nurbs_flat();
+    // `x = -10` over `y, z in [0, 10]`, standing on the NURBS sheet's side `x = -10`.
+    let b = flat(
+        p(-10.0, 0.0, 0.0),
+        v(-1.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        [0.0, 10.0],
+        [0.0, 10.0],
+    );
+    let r5 = Size::Constant(Length::from_mm(5.0));
+    let f = Fillet::between(&a, &b, r5, Section::Circle, &mut PlainCx::new().cx(&doc())).unwrap();
+    assert_eq!(f.round, Round::Cylinder);
+    close(area_of(&f.made.body), FRAC_PI_2 * 50.0, 1e-9);
+    let cut = with_cx(|cx| fillet_sheets(&a, &b, r5, Section::Circle, cx)).unwrap();
+    close(area_of(&cut.sheets[0]), 150.0, 1e-9);
+    close(area_of(&cut.sheets[1]), 50.0, 1e-9);
+    // One corner lifted (a saddle): the net is not planar, its side `x = -10` still a line.
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![
+            [-10.0, 0.0, 0.0],
+            [-10.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 3.0],
+        ],
+    )
+    .unwrap();
+    let s = NurbsSurface::new(k(), k(), net, None).unwrap();
+    let bump = crate::nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let e = Fillet::between(
+        &bump,
+        &b,
+        r5,
+        Section::Circle,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        SheetBlendError::Unsupported(SheetBlendUnsupported::NurbsSheet)
+    );
+    let cross = flat(
+        p(0.0, 0.0, 0.0),
+        v(1.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        [-10.0, 10.0],
+        [-10.0, 0.0],
+    );
+    let e = with_cx(|cx| {
+        fillet_crossing(
+            &bump,
+            &cross,
+            [SheetSide::Front; 2],
+            r5,
+            Section::Circle,
+            cx,
+        )
+    })
+    .unwrap_err();
+    assert_eq!(
+        e,
+        SheetBlendError::Unsupported(SheetBlendUnsupported::NurbsSheet)
+    );
 }

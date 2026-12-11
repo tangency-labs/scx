@@ -86,12 +86,14 @@ pub enum SheetBlendRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SheetBlendUnsupported {
-    /// A NURBS sheet: the round's contact curves on it come from the NURBS surface-surface
-    /// intersector's output (SM9).
+    /// A NURBS sheet whose net is not proved planar (a planar one is read as its plane): the
+    /// round's contact curves on it come from the NURBS surface-surface intersector's output
+    /// (SM9).
     NurbsSheet,
     /// Two sheets whose round is not a cylinder, torus or sphere (the section is not two
-    /// lines swept along a line or round an axis): the procedural rolling-ball surface
-    /// (scx-blend) it needs is not built.
+    /// lines, or a line and a circle, swept along a line, nor a meridian turned round an
+    /// axis), or a smooth or chord-width round beside a cylinder: the procedural rolling-ball
+    /// surface (scx-blend) it needs is not built.
     RollingBall,
     /// A chord or conic section, or a size law, that no sheet round is built for: only circular
     /// and smooth (Gⁿ) sections of a constant radius or chord width are.
