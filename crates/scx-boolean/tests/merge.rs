@@ -365,7 +365,15 @@ fn the_boolean_is_the_selection_over_the_merge_of_its_operands() {
                     .unwrap()
             });
             assert_eq!(direct.changes, selected.changes, "{op:?}");
-            assert_eq!(direct.report.work, selected.report.work, "{op:?}");
+            // The Boolean asks the stages with its selection's pinch (PF2786); a selection
+            // over a merge made without one reads the merge's tangent contacts for a pinch
+            // first, work the Boolean does not do (and asks the stages again where one is).
+            assert!(
+                direct.report.work <= selected.report.work,
+                "{op:?}: {} against {}",
+                direct.report.work,
+                selected.report.work
+            );
             assert_eq!(
                 direct.body.faces().len(),
                 selected.body.faces().len(),

@@ -2,13 +2,16 @@
 //! Walls a hair thick between two voids, after SolidCraft's sheet-metal cases (PF2682, PF2684).
 //! Everything is judged against closed forms; nothing is read from the pin.
 //!
-//! - **A hole at a wall's end** (PF2682): a 2 thick wall less a radius 4 hole whose rim comes
-//!   `d` past the wall's end. A rim short of the end by less than the zone leaves a wall
-//!   thinner than the resolution between the hole and the outside: refused
-//!   `ThinnerThanResolution` (PF506, docs/12 `sub-resolution-wall-pinched-to-four-fins`). A
-//!   rim on the end, or past it by less than the zone, touches it along a line: the body
-//!   touching itself there, an edge of four fins in radial order (`BO31b`). Past the zone
-//!   either way, the manifold body. The table as it stands, pinned.
+//! - **A hole at a wall's end** (PF2682, PF2786): a 2 thick wall less a radius 4 hole whose
+//!   rim comes `d` past the wall's end. Within the zone either way, the wall between the hole
+//!   and the outside (or beside the line where the rim meets the end) is thinner than the
+//!   resolution, and is opened: a mouth whose edges stand where the surfaces part by the
+//!   zone, named and recorded (Brett's sub-resolution ruling (a), (b), (d)). Before PF2786 a
+//!   rim short of the end was refused `ThinnerThanResolution` (PF506) and one on it or past
+//!   it touched the end in an edge of four fins (`BO31b`). Past the zone either way, the
+//!   exact manifold body.
+//! - **A ball at a block's face** (PF2787): the same for a ball within the zone of a block's
+//!   face, short of it or through it: an open pocket, where a closed cavity was built.
 //! - **A counterbore over a pilot hole** (PF2684): a 2.5 thick plate with a radius 1.5 hole,
 //!   less a ring (radius 3 out, 1.5 in, 1 deep from the top) whose inner wall is the hole's
 //!   wall `δ` off axis. Within the zone the two walls are a coincident pair, and the crescent
@@ -26,8 +29,8 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, Tool, boolean, split_faces};
+use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
@@ -36,7 +39,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 
 const ZONE: f64 = 1e-5;
 
@@ -139,32 +142,104 @@ fn disc_short_of(r: f64, h: f64) -> f64 {
     PI * r * r - (r * r * (h / r).acos() - h * (r * r - h * h).sqrt())
 }
 
+/// `a op b`, held to the contract as a manifold.
+fn done(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+    scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
+    done
+}
+
+/// Whether `done` opened one wall within the zone (PF2786): one `Opened` record, its bound
+/// covering how far the lost volume `lost` stands from the exact `want`, and a face named
+/// left out; else nothing recorded and the volume exact.
+fn opened_within(done: &Done<NoItems>, lost: f64, want: f64, tag: &str) -> bool {
+    let named = done.report.warnings.iter().any(|w| {
+        matches!(
+            w.kind,
+            WarningKind::FeatureRemoved {
+                how: Removal::Opened
+            }
+        )
+    });
+    match done.body.removed() {
+        [] => {
+            assert!(
+                (lost - want).abs() < 1e-9 * want,
+                "{tag}: lost {lost} against {want}"
+            );
+            false
+        }
+        [r] => {
+            assert_eq!(r.how, Removal::Opened, "{tag}");
+            assert!((r.bound - r.area * ZONE).abs() <= 1e-15 * r.bound, "{tag}");
+            assert!(
+                (lost - want).abs() <= r.bound,
+                "{tag}: lost {lost} against {want}, bound {}",
+                r.bound
+            );
+            assert!(named, "{tag}: no face named");
+            true
+        }
+        more => panic!("{tag}: removed {more:?}"),
+    }
+}
+
 #[test]
-fn a_hole_at_a_walls_end_within_the_zone_touches_it_or_is_refused() {
-    // The wall: x 0 to 20, its end at x = 20, 2 thick.
+fn a_hole_at_a_walls_end_within_the_zone_opens_its_mouth() {
+    // The wall: x 0 to 20, its end at x = 20, 2 thick. Within the zone either way the wall
+    // between the hole and the outside, or beside the line where the rim meets the end, is
+    // thinner than the resolution, and is opened: a mouth whose edges stand where the hole's
+    // wall is the zone inside the end (PF2786, reversing the four fins of `BO31b` and the
+    // refusal of PF506). -3e-10 is SolidCraft's sheet-metal capture (PF2682). Both seams: on
+    // the tangent ruling, and turned off it.
     let wall = boxed([0.0, 0.0, -1.0], [20.0, 40.0, 2.0]);
     let whole = volume(&wall);
-    for d in [1e-3, 1e-6, 0.0, -3e-10, -1e-9, -1e-6, -9e-6, -2e-5, -1e-3] {
-        let hole = cyl([16.0 + d, 20.0, -3.0], 4.0, 6.0);
-        let touching = (0.0..ZONE).contains(&d);
-        let contacts = if touching {
-            Contacts::Radial
-        } else {
-            Contacts::Refused
-        };
-        let got = run_with(&wall, &hole, BooleanOp::Subtract, contacts);
-        if -ZONE < d && d < 0.0 {
-            assert!(thinner(&got), "{d}: {:?}", got.map(|b| b.faces().count()));
-            continue;
+    for psi in [0.0, 90.0] {
+        for d in [
+            1e-3, 2e-5, 9e-6, 5e-6, 1e-6, 1e-9, 3e-10, 0.0, -3e-10, -1e-9, -1e-6, -5e-6, -9e-6,
+            -2e-5, -1e-3,
+        ] {
+            let tag = format!("psi {psi} d {d}");
+            let hole = cyl_turned([16.0 + d, 20.0, -3.0], 4.0, 6.0, psi);
+            let got = done(&wall, &hole, BooleanOp::Subtract);
+            let lost = whole - volume(&got.body);
+            let want = 2.0 * disc_short_of(4.0, 4.0 - d);
+            let opened = opened_within(&got, lost, want, &tag);
+            assert_eq!(opened, -ZONE < d && d < ZONE, "{tag}");
         }
-        let lost = whole - volume(&got.unwrap_or_else(|e| panic!("{d}: {e:?}")));
-        // within the zone, the whole disc: the rim on the end
-        let h = if touching { 4.0 } else { 4.0 - d };
-        let want = 2.0 * disc_short_of(4.0, h);
-        assert!(
-            (lost - want).abs() < 1e-9 * want,
-            "{d}: lost {lost} against {want}"
-        );
+    }
+}
+
+#[test]
+fn a_ball_within_the_zone_of_a_blocks_face_opens_a_pocket() {
+    // A block x -6 to 5 + g less a radius 5 ball at the origin: the ball comes within `g` of
+    // the block's face at x = 5 + g. Within the zone, short of the face or through it, the
+    // film over the ball is opened: an open pocket, one shell, where the exact body poking
+    // through by a hair is open too and was built as a closed cavity touching the face at a
+    // point (PF2787).
+    let r = 5.0;
+    for g in [
+        1e-3, 2e-5, 9e-6, 1e-6, 0.0, -1e-6, -5e-6, -9e-6, -2e-5, -1e-3,
+    ] {
+        let tag = format!("g {g}");
+        let x = 2.0 * r + 1.0 + g;
+        let block = boxed([-6.0, -6.0, -6.0], [x, 12.0, 12.0]);
+        let ball = sphere(&at([0.0; 3]), Length::from_mm(r), &Document::default())
+            .unwrap()
+            .body;
+        let got = done(&block, &ball, BooleanOp::Subtract);
+        let cap = |h: f64| PI * h * h * (3.0 * r - h) / 3.0;
+        let want = 4.0 / 3.0 * PI * r * r * r - cap((-g).max(0.0));
+        let lost = 144.0 * x - volume(&got.body);
+        let opened = opened_within(&got, lost, want, &tag);
+        assert_eq!(opened, -ZONE < g && g < ZONE, "{tag}");
+        let shells = got.body.shells().count();
+        let open = g < ZONE;
+        assert_eq!(shells, if open { 2 } else { 4 }, "{tag}");
     }
 }
 

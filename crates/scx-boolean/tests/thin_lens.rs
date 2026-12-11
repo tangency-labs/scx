@@ -198,7 +198,9 @@ fn empty_answers_stay_answers() {
 #[test]
 fn a_wall_thinned_to_the_resolution_at_a_touch_is_kept() {
     // A ball inside a box whose face it stops 1e-6 short of, and one it passes by 1e-6: the
-    // box less the ball is one solid either way, its wall within the resolution at the touch.
+    // box less the ball is one solid either way. Since PF2787 the wall within the resolution
+    // at the touch is opened (a mouth where the face and the ball part by the zone), its
+    // volume under the closed form's accuracy here (`thin_at_the_zone` checks the record).
     let doc = doc(1e-5);
     let ball_v = 4.0 / 3.0 * PI * R * R * R;
     for gap in [1e-6, -1e-6] {

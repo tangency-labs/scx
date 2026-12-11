@@ -71,7 +71,11 @@ fn touched(c: &Point, doc: Document) {
         .count();
     assert_eq!(voids, shape.1.iter().sum::<usize>() - shape.0, "{}", c.name);
     assert!(body.edges().all(|e| e.fins().len() <= 2), "{}", c.name);
-    // Each touch is a vertex of a point loop (a collapsed edge) in a face of each side.
+    // Each touch is a vertex of a point loop (a collapsed edge) in a face of each side, but
+    // where it was opened (PF2787: the wall at the touch under the resolution, recorded).
+    if !body.removed().is_empty() {
+        return;
+    }
     let points = body
         .edges()
         .filter(|e| e.start().id() == e.end().id() && e.fins().len() == 1)
@@ -249,9 +253,11 @@ fn point_contacts(doc: Document) -> Vec<Point> {
                 (INTERSECT, false, sphere_v(5.0)),
                 (SUBTRACT, true, 0.0),
             ],
-            // One region bounded by the box and the ball's wall; the ball's inside is a
-            // void of its own, meeting the outside only at the six points.
-            touch: (1000.0 - sphere_v(5.0), (1, vec![2], 1)),
+            // The box's wall is thinner than the resolution at each of the six touches: since
+            // PF2787 each is opened, a mouth where the face and the ball part by the zone, and
+            // the ball's inside is open to the outside, one region of one shell (it was a void
+            // of its own meeting the outside at six point loops before).
+            touch: (1000.0 - sphere_v(5.0), (1, vec![1], 1)),
         },
     ]
 }

@@ -130,6 +130,9 @@ pub(crate) struct Imprint {
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481): under
     /// [`Proofs::Defer`] a fit or given trim seen well within its aim is not proved.
     pub(crate) proofs: Proofs,
+    /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]): a piece
+    /// of one between the mouth's edges lies within the zone of the other (PF2786).
+    pub(crate) opened: BTreeSet<[FaceId; 2]>,
 }
 
 impl Imprint {
@@ -312,6 +315,7 @@ pub(crate) fn imprint(
         pairs,
         spliced_late: Vec::new(),
         proofs: b.proofs,
+        opened: ff.opened.clone(),
         draft: b.draft,
         pieces: b.pieces,
         cuts,

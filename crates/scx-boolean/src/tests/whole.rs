@@ -575,10 +575,12 @@ fn a_ball_on_a_cube_touches_it_at_a_point() {
 
 #[test]
 fn a_ball_touching_a_face_from_inside_and_crossing_another() {
-    // A ball inside a cube touching its y = 0 face at one point and crossing its top. Each
-    // Boolean keeps some of both faces, but only the difference keeps both at the touch (the
-    // cube's wall thinned to nothing there); union and intersection are smooth there and
-    // hold no touch. The cap above z = 10 has height 1: volume pi h^2 (3r - h) / 3.
+    // A ball inside a cube touching its y = 0 face at one point and crossing its top. Union
+    // and intersection are smooth at the touch and hold no vertex there. The difference
+    // thins the cube's wall to nothing there, under the resolution: since PF2787 the wall is
+    // opened there, a mouth where the face and the ball part by the zone, recorded as
+    // removed, and no vertex at the touch either (it kept the touch as a vertex of both
+    // faces before). The cap above z = 10 has height 1: volume pi h^2 (3r - h) / 3.
     let doc = Document::default();
     let a = cuboid([0.0; 3], [10.0; 3], doc);
     let b = ball([5.0, 2.0, 9.0], 2.0, doc);
@@ -596,6 +598,7 @@ fn a_ball_touching_a_face_from_inside_and_crossing_another() {
             .vertices()
             .filter(|v| v.point().distance(touch) < 1e-9)
             .count();
-        assert_eq!(at, usize::from(which == SUBTRACT), "{which:?}");
+        assert_eq!(at, 0, "{which:?}");
+        assert_eq!(body.removed().is_empty(), which != SUBTRACT, "{which:?}");
     }
 }

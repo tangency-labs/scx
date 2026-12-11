@@ -319,6 +319,10 @@ pub(crate) struct FaceFace {
     /// [`Basis::Sampled`](scx_num::cert::Basis::Sampled) owing
     /// [`Owed::NetGap`](scx_num::cert::Owed::NetGap) (row PF2656).
     pub(crate) nets: BTreeSet<[FaceId; 2]>,
+    /// The face pairs whose tangent contact pinched a wall between two voids, answered by
+    /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
+    /// other there lies inside the mouth and is no contact.
+    pub(crate) opened: BTreeSet<[FaceId; 2]>,
 }
 
 impl FaceFace {
@@ -3724,9 +3728,28 @@ fn pairs(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let found_here = if let Closed::Solved(answer) =
-            ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?
-        {
+        let mut closed = ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?;
+        // A wall the selection pinches at the pair's tangent contact: its mouth instead
+        // (PF2786, [`crate::mouth`]).
+        if let Some(pinch) = found.pinch {
+            let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
+                .ok_or_else(unbounded)?;
+            let (answer, opened) = crate::mouth::open(
+                ops,
+                pinch,
+                [face_a, face_b],
+                [&ua, &ub],
+                reach,
+                closed,
+                budget,
+                stop,
+            )?;
+            closed = answer;
+            if opened {
+                out.opened.insert([fa, fb]);
+            }
+        }
+        let found_here = if let Closed::Solved(answer) = closed {
             match Found::closed(answer) {
                 Some(f) => f,
                 // A kind of answer this stage does not read yet: refused at the first
@@ -3858,15 +3881,19 @@ fn pairs(
             budget,
             stop,
         )?;
-        pole_edge_along(
-            ops,
-            &of,
-            (res.zone().mm() + reach, reach),
-            [found.points.as_slice(), added.as_slice()],
-            &near,
-            budget,
-            stop,
-        )?;
+        // An opened mouth's edge from the pole runs inside the mouth to the mouth's edge
+        // (PF2787, [`mouth_ends`]): opened with the plane's piece there, no contact.
+        if !out.opened.contains(&[fa, fb]) {
+            pole_edge_along(
+                ops,
+                &of,
+                (res.zone().mm() + reach, reach),
+                [found.points.as_slice(), added.as_slice()],
+                &near,
+                budget,
+                stop,
+            )?;
+        }
         for ((((c, closed), given), sampled), stated) in found_here
             .curves
             .iter()
@@ -3890,7 +3917,7 @@ fn pairs(
                 stop,
                 &mut out.sections,
                 (&found.spans, &mut beside, spreads),
-                (&mut fresh, &rulings),
+                (&mut fresh, &rulings, out.opened.contains(&[fa, fb])),
             )?;
             // The open ends made points (`PF1124`): merged points from here on, for this
             // pair's later curves, and the next pass's seeds.
@@ -4281,7 +4308,7 @@ fn sections(
     stop: &Stop,
     out: &mut Vec<Section>,
     (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<(usize, f64)>),
-    (fresh, rulings): (&mut Vec<EdgeEnd>, &[Point3]),
+    (fresh, rulings, opened): (&mut Vec<EdgeEnd>, &[Point3], bool),
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
@@ -4406,6 +4433,15 @@ fn sections(
             let [found, added] = points;
             cuts.push((t, found.len() + added.len() + fresh.len()));
             beside.extend(end.spans.iter().copied());
+            fresh.push(end);
+        }
+    }
+    // An opened mouth's circle no merged point cuts: cut where the quadric face's boundary
+    // edges cross it (PF2787, [`mouth_ends`]).
+    if opened && closed && cuts.is_empty() {
+        for (t, end) in mouth_ends(ops, of, c, &on_curve, reach, budget, stop)? {
+            let [found, added] = points;
+            cuts.push((t, found.len() + added.len() + fresh.len()));
             fresh.push(end);
         }
     }
@@ -5585,6 +5621,114 @@ fn dip_crossings(
                     }
                 }
             }
+        }
+    }
+    Ok(out)
+}
+
+/// The points where the boundary edges of the quadric face of an opened pair (PF2787,
+/// [`crate::mouth`]) cross its mouth's circle `c`, each with the circle's parameter: a new
+/// merged point on the edge at its foot and on the plane's face at its foot there, the zone
+/// off it as the circle stands ([`IntersectionCurve::near`]).
+///
+/// Stage 2 cuts a plane's section of a sphere where the sphere's edges cross the plane; the
+/// mouth stands the zone off the plane, where stage 2 looked for no crossing, so a ball's
+/// seam meeting the mouth around its pole is found here (a loop around a pole is no face's
+/// boundary until the seam is cut where it crosses it). The edge's stretch inside the mouth
+/// is opened with the mouth's piece of the plane, so no span lies on the plane.
+///
+/// perf: one curve-plane intersection per boundary edge of the quadric face, for opened
+/// mouths' circles alone.
+fn mouth_ends(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    c: &IntersectionCurve,
+    on_curve: &Cuts<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, EdgeEnd)>, BooleanError> {
+    let mut out: Vec<(f64, EdgeEnd)> = Vec::new();
+    let Curve::Circle(circle) = &c.curve else {
+        return Ok(out);
+    };
+    let [oa, ob] = *of;
+    let (mine, plane) = match (oa.face.surface(), ob.face.surface()) {
+        (Surface::Plane(_), _) => (ob, oa),
+        (_, Surface::Plane(_)) => (oa, ob),
+        _ => return Ok(out),
+    };
+    let side = mine.side;
+    let k = usize::from(side == Side::B);
+    let flat = Surface::Plane(scx_surface::Plane::new(*circle.frame()));
+    let r = circle.radius().mm() + reach;
+    let Some(uv) = Extent2d::from_bounds(-r, -r, r, r) else {
+        return Ok(out);
+    };
+    let Some(fine) = Resolution::new(ops.a.resolution().zone() * (1.0 / 1024.0)) else {
+        return Ok(out);
+    };
+    let mut edges: Vec<EdgeId> = mine
+        .face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| u.record().edge)
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    for e in edges {
+        let Some(ed) = ops.of(side).edge(e) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = ed.shape() else {
+            continue;
+        };
+        budget.charge(1)?;
+        let hits = scx_surface::intersect_curve(curve, interval, &flat, &uv, fine, budget, stop)
+            .map_err(|x| crate::given::of_edge_face(x, side, e, curve, plane.face.id()))?;
+        for h in hits {
+            let scx_surface::CurveSurfaceHit::Point {
+                t: te, point: p, ..
+            } = h
+            else {
+                continue;
+            };
+            if out.iter().any(|(_, x)| x.point.at.distance(p) <= reach) {
+                continue;
+            }
+            let Some(t) = on_curve.at(p, reach) else {
+                continue;
+            };
+            let at = face_foot(plane.face, plane.side, p, budget, stop)?;
+            let mut on: [Vec<On>; 2] = [Vec::new(), Vec::new()];
+            if let Some(slot) = on.get_mut(k) {
+                slot.push(On::Edge { edge: e, t: te });
+            }
+            if let Some(slot) = on.get_mut(1 - k) {
+                slot.push(On::Face {
+                    face: plane.face.id(),
+                    uv: at.uv,
+                });
+            }
+            let faces = if side == Side::A {
+                [mine.face.id(), plane.face.id()]
+            } else {
+                [plane.face.id(), mine.face.id()]
+            };
+            out.push((
+                t,
+                EdgeEnd {
+                    faces,
+                    point: Point {
+                        at: p,
+                        anchor: None,
+                        gap: at.distance,
+                        on,
+                        tangent: false,
+                    },
+                    spans: Vec::new(),
+                },
+            ));
         }
     }
     Ok(out)
