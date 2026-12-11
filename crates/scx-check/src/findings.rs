@@ -91,6 +91,12 @@
 //!   inside another inner loop, at its sample point. Certified containment; a containment
 //!   the enclosures leave open passes, as the pin's unknown containment does.
 //!
+//! and, under [`Scope::Full`] and [`Scope::Feature`], by the planar NURBS faces that fold
+//! ([`crate::fold`], `PF3003`, not in the pin):
+//!
+//! - [`Finding::FaceFolds`]: a face that is its NURBS surface's whole box, planar to the
+//!   zone, turns opposite ways at two corners of the box. Exact.
+//!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the shape of each NURBS UV trim on
 //! its face ([`crate::trims`], `R10K1`, tests 11 and 13 of the pin's
 //! `SmBSplineCurve::AssertValid`):
@@ -117,6 +123,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsError;
 use scx_ssi::SsiError;
@@ -126,6 +133,7 @@ use crate::clearance;
 use crate::cross;
 use crate::curves;
 use crate::error::CheckError;
+use crate::fold;
 use crate::gaps::{self, Found};
 use crate::health;
 use crate::loops;
@@ -159,7 +167,8 @@ pub enum Scope {
     /// clearance; [`Finding::WideEdge`]), faces crossing ([`Finding::FacesCross`], `CF3`),
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
-    /// NURBS curves ([`Finding::CurveShape`], `PF1882`).
+    /// NURBS curves ([`Finding::CurveShape`], `PF1882`), and a planar NURBS face folding over
+    /// itself ([`Finding::FaceFolds`], `PF3003`).
     Full,
     /// A result checked after each feature (PF2573, ruled 12-09 `PF2570 CHECK SCOPE`): every
     /// test of [`Scope::Full`] but the face pairs, so no [`Finding::FacesCross`] or
@@ -407,6 +416,16 @@ pub enum Finding {
         inner: usize,
         /// The other inner loop it lies inside, by index; `None` for the outer loop.
         within: Option<usize>,
+    },
+    /// Under [`Scope::Full`] and [`Scope::Feature`]: the planar NURBS face folds over itself
+    /// (`PF3003`, [`crate::fold`]): its surface's projection turns one way at the corner `at[0]`
+    /// of its box and the other way at `at[1]`, so part of its region is covered twice. Exact:
+    /// the signs are `orient3d` on the net as stored.
+    FaceFolds {
+        /// The face.
+        face: FaceId,
+        /// Two corners of its uv box where the surface turns opposite ways.
+        at: [Point2; 2],
     },
     /// Under [`Scope::Full`]: two edges of the face cross (`PF776`, [`crate::loops`]): the
     /// boundary passes through itself or through another loop, away from a vertex the two
@@ -1517,6 +1536,7 @@ fn checked(
             undecided.extend(crossed.undecided);
             vanishing_touches = crossed.touches;
         }
+        list.extend(fold::run(body, &mut budget, cx.stop)?);
         let looped = loops::run(body, &mut budget, cx.stop)?;
         list.extend(looped.list);
         undecided.extend(looped.undecided);

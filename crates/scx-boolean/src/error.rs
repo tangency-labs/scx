@@ -75,6 +75,27 @@ pub enum BooleanRefusal {
         /// The face.
         at: Entity,
     },
+    /// Contacts within coincidence of each other chain into one merged point whose places
+    /// (each contact's vertex, else the midpoint of its two members; tangent hits left out)
+    /// spread farther apart than twice the largest coincidence among them: no one place holds
+    /// them (Brett's 12-10 sub-resolution ruling, clause (f): components are taken once from
+    /// the input positions, and a spread past a small multiple of the resolution is refused,
+    /// not chained, PF2789). `at` names the two contacts farthest apart, each by its vertex,
+    /// else its `a` member, with its operand.
+    SpreadPastCoincidence {
+        /// The two contacts' entities, each with its operand.
+        at: [(Operand, Entity); 2],
+    },
+    /// Lens or strip collapses in a chain (PF2204, PF2672) would move one edge of the result
+    /// farther in total than twice the coincidence of the edges it takes the place of (clause
+    /// (f) of Brett's 12-10 sub-resolution ruling, PF2789): each collapse alone moves it by
+    /// less than that coincidence, but the chain would carry its geometry to a place no
+    /// entity within the resolution of where it started holds. `faces` are the operand faces
+    /// (`a`'s, then `b`'s) of the collapse that would pass the cap.
+    CollapsedPastResolution {
+        /// `a`'s face, then `b`'s.
+        faces: [FaceId; 2],
+    },
     /// The operand was finished under another resolution than the operation's document:
     /// it belongs to another document (72 §12.4 row 4: one operation, one document).
     OtherDocument {
@@ -594,6 +615,11 @@ impl BooleanError {
                 | BooleanDefect::Seeds { operand, .. }
                 | BooleanDefect::Classify { operand, .. },
             ) => swap(operand),
+            Self::Refused(BooleanRefusal::SpreadPastCoincidence { at }) => {
+                for (o, _) in at {
+                    swap(o);
+                }
+            }
             _ => {}
         }
         self
@@ -621,6 +647,12 @@ impl BooleanError {
             Self::Refused(BooleanRefusal::ChainCutTwice { .. }) => "chain_cut_twice",
             Self::Refused(BooleanRefusal::TouchUndecided { .. }) => "touch_undecided",
             Self::Refused(BooleanRefusal::ChainContactUnplaced { .. }) => "chain_contact_unplaced",
+            Self::Refused(BooleanRefusal::SpreadPastCoincidence { .. }) => {
+                "spread_past_coincidence"
+            }
+            Self::Refused(BooleanRefusal::CollapsedPastResolution { .. }) => {
+                "collapsed_past_resolution"
+            }
             Self::Refused(BooleanRefusal::OtherDocument { .. }) => "other_document",
             Self::Refused(BooleanRefusal::NotCoplanarSheet { .. }) => "not_coplanar_sheet",
             Self::Refused(BooleanRefusal::BadProfile { .. }) => "bad_profile",
@@ -763,6 +795,16 @@ impl fmt::Display for BooleanError {
             Self::Refused(BooleanRefusal::ChainContactUnplaced { operand, at }) => {
                 write!(f, "{operand}: {at}: no vertex of a split chain lies on its surface")
             }
+            Self::Refused(BooleanRefusal::SpreadPastCoincidence {
+                at: [(o, x), (p, y)],
+            }) => write!(
+                f,
+                "{o}: {x} and {p}: {y} are one merged point only through a chain spread past twice their coincidence"
+            ),
+            Self::Refused(BooleanRefusal::CollapsedPastResolution { faces: [fa, fb] }) => write!(
+                f,
+                "{fa} and {fb}: chained collapses would move an edge past twice its coincidence"
+            ),
             Self::Refused(BooleanRefusal::OtherDocument { operand }) => {
                 write!(f, "{operand}: finished under another document's resolution")
             }

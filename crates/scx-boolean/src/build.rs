@@ -604,7 +604,13 @@ fn selected(
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
     // mouth's edges the selection leaves out are named, and the result records their area
-    // and its bound on the volume, as a film's.
+    // and its bound on the volume, as a film's. A union's mouth closes a crevice between two
+    // solids instead (PF2957), recorded as closed.
+    let how = if crate::mouth::Pinch::of(rule).is_some_and(crate::mouth::Pinch::unites) {
+        Removal::Closed
+    } else {
+        Removal::Opened
+    };
     for pair in &ff.opened {
         let pieces: Vec<&([FaceId; 2], Side, FaceId, f64)> =
             mouth_pieces.iter().filter(|x| x.0 == *pair).collect();
@@ -615,12 +621,10 @@ fn selected(
         let area: f64 = pieces.iter().map(|x| x.3).sum();
         warnings.extend(pieces.iter().map(|x| Warning {
             entity: Entity::Face(x.2),
-            kind: WarningKind::FeatureRemoved {
-                how: Removal::Opened,
-            },
+            kind: WarningKind::FeatureRemoved { how },
         }));
         m.draft.note_removed(Removed {
-            how: Removal::Opened,
+            how,
             area,
             bound: area * ops.a.resolution().zone().mm(),
         });

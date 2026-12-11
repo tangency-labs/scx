@@ -683,13 +683,49 @@ fn k_test<const N: usize>(
     Test::Unique(out)
 }
 
-/// The two halves of `x` across the side whose image is widest: the side's width times the
-/// largest magnitude in its column. `None` when that side cannot be split in `f64`.
+/// The end of `side` that the root box side `x` holds, its lower end first: a root proved in a
+/// box that holds an end of the curve or a side of the extent is taken there.
+fn on_end(x: Ivl, side: Ivl) -> Option<f64> {
+    [side.lo, side.hi]
+        .into_iter()
+        .find(|&e| x.lo <= e && e <= x.hi)
+}
+
+/// Each side's width times `reach`: the cut that weighs a side's parameter width with its
+/// image, kept on a surface with a pole ([`Search::search_range`]).
+fn widths_times(x: &[Ivl; 3], reach: [f64; 3]) -> [f64; 3] {
+    let [u, v, t] = *x;
+    let [ru, rv, rt] = reach;
+    [width(u) * ru, width(v) * rv, width(t) * rt]
+}
+
+/// The image a search box may have along a parameter for its feet to be proved
+/// ([`Search::split_reach`]): `T / 8`, `T = least / bend` the image over which the partial
+/// turns by its own length, `least` its least squared length and `bend` the most length of
+/// its second partial. Zero where that is not a number.
+fn feet_target(least: f64, bend: f64) -> f64 {
+    let t = least / bend / 8.0;
+    if t.is_nan() { 0.0 } else { t }
+}
+
+/// The largest length a 3-vector enclosure holds.
+fn length(a: V3) -> f64 {
+    a.iter().map(|c| c.mag() * c.mag()).sum::<f64>().sqrt()
+}
+
+/// The least squared length a 3-vector enclosure holds.
+fn least_sq(a: V3) -> f64 {
+    a.iter().map(|c| c.mig() * c.mig()).sum()
+}
+
+/// The two halves of `x` across the side whose image is widest: `reach`, each side's width
+/// times the largest magnitude in its column, or the side's width where that is not a
+/// positive number. `None` when that side cannot be split in `f64`.
 fn halve<const N: usize>(x: &[Ivl; N], reach: &[f64; N]) -> Option<[[Ivl; N]; 2]> {
     let mut best: Option<(usize, f64)> = None;
     for (i, (side, &s)) in x.iter().zip(reach).enumerate() {
         let w = width(*side);
-        let r = if s.is_finite() && s > 0.0 { w * s } else { w };
+        let r = if s.is_finite() && s > 0.0 { s } else { w };
         if best.is_none_or(|(_, b)| r > b) {
             best = Some((i, r));
         }
@@ -1849,6 +1885,8 @@ impl<'a> Search<'a> {
         let [cu, cv] = job.clip;
         let start = [cu, cv, t0];
         let floor = self.floor;
+        // `|S_uu|` and `|S_vv|` over the patch, for the cut (`Self::split_reach`): once a range.
+        let bend = self.bend(job, [cu, cv], t0);
         let mut proved: Vec<[Ivl; 3]> = Vec::new();
         let mut stack = vec![start];
         while let Some(x) = stack.pop() {
@@ -1870,8 +1908,15 @@ impl<'a> Search<'a> {
                 continue;
             }
             // Down to the floor the curve lies within the tolerance of the patch over the
-            // whole box: a contact at the tolerance, read by its feet whatever `g` reads.
-            let at_floor = e.reach.iter().fold(0.0_f64, |m, &r| m.max(r)) <= floor;
+            // whole box: a contact at the tolerance, read by its feet whatever `g` reads. Each
+            // side's image is weighed against the image its feet are proved at (PF2708,
+            // `Self::split_reach`); a surface with a pole weighs the images themselves.
+            let weighed = if self.poles.is_empty() {
+                self.split_reach(&e, bend)
+            } else {
+                e.reach
+            };
+            let at_floor = weighed.iter().fold(0.0_f64, |m, &r| m.max(r)) <= floor;
             let crossing = excludes_zero(e.g);
             if crossing {
                 let grown = grow(&x);
@@ -1941,11 +1986,69 @@ impl<'a> Search<'a> {
             if at_floor {
                 return Err(Halt::Undecided(t.mid()));
             }
-            let [lo, hi] = halve(&x, &e.reach).ok_or_else(|| Halt::Undecided(t.mid()))?;
+            // Cut across the widest image, each side's measured against the image its feet
+            // can be proved at (PF2708, `Self::split_reach`). On a surface with a pole the
+            // image across the pole's turn shrinks to nothing while Krawczyk's test and the
+            // polar proof need the box narrow there: such a surface keeps the width-weighted
+            // image, chosen from the surface before the search, not on a failure.
+            let reach = if self.poles.is_empty() {
+                weighed
+            } else {
+                widths_times(&x, e.reach)
+            };
+            let [lo, hi] = halve(&x, &reach).ok_or_else(|| Halt::Undecided(t.mid()))?;
             stack.push(hi);
             stack.push(lo);
         }
         Ok(())
+    }
+
+    /// `|S_uu|` and `|S_vv|` over `y` (each the largest length its enclosure holds); `None`
+    /// where the second partials are not enclosed there.
+    fn bend(&self, job: &Job, y: [Ivl; 2], t: Ivl) -> Option<[f64; 2]> {
+        let j = self.surface::<2>(job, y, self.origin(t.mid()))?;
+        let k = [length(j.get(2, 0)?), length(j.get(0, 2)?)];
+        k.iter().all(|k| k.is_finite()).then_some(k)
+    }
+
+    /// The image of each side of a box that the cut weighs (PF2708): its image, `e.reach`,
+    /// scaled by `floor / target` for a side of the patch whose `target` ([`feet_target`]) is
+    /// below the floor, so the cut takes each side down to the image its feet are proved at,
+    /// and a box is at the floor only once every side is.
+    ///
+    /// A box that is neither dropped nor crossed is read by its feet, Krawczyk's test on
+    /// `G = ((S - C) . S_u, (S - C) . S_v)` over a foot box `Y`. `G`'s diagonal entry for `v`
+    /// is `|S_v|^2 + (S - C) . S_vv`. Over `Y` its first term moves from `|S_v|^2` by up to
+    /// `2 |S_v| |S_vv| w` (`w` `Y`'s width that way), a share `2 i / T` of itself, with
+    /// `i = w |S_v|` `Y`'s image and `T = |S_v|^2 / |S_vv|` the image over which `S_v` turns
+    /// by its own length; likewise for `u`. That share is the part of the entry's spread the
+    /// cut controls (the second term's is the curve's distance from the patch, which no cut
+    /// changes). The foot boxes span the search box each way about the foot
+    /// ([`Self::foot_boxes`]), twice its image, and the share must be at most a half (the
+    /// operator over `Y` must also hold the step from `Y`'s middle and the second term to
+    /// fall inside `Y`): the search box's image at most `T / 8`. Near a side where `S_v` is
+    /// short and turning, as a screwed disc's wall at the ridge (the 23570 case's bottom wall:
+    /// `|S_v|` 0.041 turning at up to `|S_vv|` 35 over the patch, `T` 4.9e-5 against a floor
+    /// of 1.33e-5), cutting by image alone stopped every side at the floor with `v`'s foot box
+    /// too wide to prove. `T` is read from the box's least `|S_u|`, `|S_v|` and the patch's
+    /// bound on the second partials, taken once a range (`bend`; none, and the cut is by
+    /// image). This is the cause the width-weighted cut met by chance: it weighs `v`'s
+    /// parameter width, wide where `S_v` is short.
+    fn split_reach(&self, e: &Enclosed, bend: Option<[f64; 2]>) -> [f64; 3] {
+        let Some([ku, kv]) = bend else {
+            return e.reach;
+        };
+        let [su, sv, _] = e.columns;
+        let mut reach = e.reach;
+        for (r, g) in reach
+            .iter_mut()
+            .zip([feet_target(least_sq(su), ku), feet_target(least_sq(sv), kv)])
+        {
+            if g > 0.0 && g < self.floor {
+                *r *= self.floor / g;
+            }
+        }
+        reach
     }
 
     /// Whether the curve meets the patch over `x` at a pole of the surface and nowhere else
@@ -2172,11 +2275,16 @@ impl<'a> Search<'a> {
         let [ru, rv, rt] = *root;
         let [su, sv, _] = *start;
         let uv = if meets(&[ru, rv], &[su, sv]) || meets(&[ru, rv], &self.on_clip(job, [su, sv])) {
-            Point2::new(ru.mid().clamp(su.lo, su.hi), rv.mid().clamp(sv.lo, sv.hi))
+            let [cu, cv] = self.clip;
+            Point2::new(
+                on_end(ru, cu).unwrap_or_else(|| ru.mid().clamp(su.lo, su.hi)),
+                on_end(rv, cv).unwrap_or_else(|| rv.mid().clamp(sv.lo, sv.hi)),
+            )
         } else {
             return;
         };
-        let t = rt.mid();
+        let ce = Ivl::new(self.ce.min(), self.ce.max());
+        let t = on_end(rt, ce).unwrap_or_else(|| rt.mid());
         // The stretch within `tol`: `|delta'| >= mig(g) / mag(|N|)` over the region.
         let w = self.system(job, region).map_or(0.0, |e| {
             let slope = e.g.mig() / e.normal.mag();
@@ -3641,6 +3749,51 @@ mod tests {
         };
         assert!((t - 100.0).abs() < 1e-9, "{t}");
         assert_eq!(uv.y, 0.0);
+    }
+
+    /// The box is cut across the side whose image is widest, whatever the sides' widths: a
+    /// ray millimetres long in `t` beside a band whose parameter sides are fractions of one
+    /// is cut across the band where the band is wider in space (booleans case 1140, top
+    /// view; PF2708). Sides of no positive image are weighed by their widths.
+    #[test]
+    fn a_box_is_cut_across_its_widest_image() {
+        let x = [
+            Ivl::new(0.0, 0.5),
+            Ivl::new(0.0, 0.25),
+            Ivl::new(0.0, 100.0),
+        ];
+        // `u`'s image 300 mm, `t`'s 100: `u` is cut, though `t` is 200 times as wide
+        let [lo, hi] = halve(&x, &[300.0, 10.0, 100.0]).unwrap();
+        assert_eq!((lo[0], hi[0]), (Ivl::new(0.0, 0.25), Ivl::new(0.25, 0.5)));
+        assert_eq!((lo[2], hi[2]), (x[2], x[2]));
+        // no image anywhere: the widest side
+        let [lo, _] = halve(&x, &[0.0, f64::NAN, 0.0]).unwrap();
+        assert_eq!(lo[2], Ivl::new(0.0, 50.0));
+    }
+
+    /// A box's side is cut to the image its feet are proved at: the screwed disc's wall at the
+    /// ridge in the 23570 case (bottom wall), `|S_v|` 0.041 turning at up to `|S_vv|` 34.5,
+    /// turns its `v` tangent by its own length over an image of 4.9e-5, so its feet are proved
+    /// below 6.1e-6, under a floor of 1.33e-5 (PF2708); a plane's never turns.
+    #[test]
+    fn a_turning_side_is_cut_below_the_floor() {
+        let g = feet_target(0.041 * 0.041, 34.5);
+        assert!(g > 6.0e-6 && g < 6.1e-6, "{g}");
+        assert_eq!(feet_target(1.0, 0.0), f64::INFINITY);
+        assert_eq!(feet_target(0.0, 0.0), 0.0);
+    }
+
+    /// A root proved in a box that holds an end of the curve or a side of the clip is taken
+    /// there, the lower end first, and elsewhere where its middle falls: the rod run into a
+    /// round thread met the screw wall at the rod seam's start, `t = 0`, in a root box
+    /// `[-1.45e-12, 1.47e-12]` whose middle fell either side of it by rounding (PF2708).
+    #[test]
+    fn a_root_holding_an_end_is_taken_on_it() {
+        let side = Ivl::new(0.0, 1.0);
+        assert_eq!(on_end(Ivl::new(-1.45e-12, 1.47e-12), side), Some(0.0));
+        assert_eq!(on_end(Ivl::new(1.0 - 1e-12, 1.0 + 1e-12), side), Some(1.0));
+        assert_eq!(on_end(Ivl::new(-0.5, 1.5), side), Some(0.0));
+        assert_eq!(on_end(Ivl::new(0.25, 0.5), side), None);
     }
 
     /// A net is closed across a direction only where its knots are clamped at both ends and

@@ -20,7 +20,7 @@ use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
-use scx_mass::RelAccuracy;
+use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -231,4 +231,72 @@ fn the_records_survive_a_save_and_reload() {
     let text = scx_record::write_text(&done.body).unwrap();
     let back = scx_record::read_text(&text, &doc, limits).unwrap();
     assert_eq!(back.removed(), done.body.removed());
+}
+
+/// The body's mass report at 1e-12.
+fn report(b: &Brep) -> Mass {
+    mass(
+        b,
+        &MassSpec::new(RelAccuracy::new(1e-12).unwrap()),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// The mass report carries the bound the removed features put on the volume (PF2791): the
+/// sum of the recorded bounds, and it covers the volume's distance from the exact one.
+#[test]
+fn the_mass_report_carries_the_removed_volume_bound() {
+    let zone = Document::default().resolution().zone().mm();
+    // Two blocks a hair apart, united: the closed gap holds 25 x g.
+    for g in [1e-6, 5e-6] {
+        let a = boxed([0.0; 3], [5.0; 3]);
+        let b = boxed([5.0 + g, 0.0, 0.0], [5.0; 3]);
+        let done = run(&a, &b, BooleanOp::Union);
+        let m = report(&done.body);
+        let sum: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+        assert!(m.removed > 0.0, "{g}");
+        assert!(
+            (m.removed - sum).abs() <= 1e-15 * sum,
+            "{g}: {} {sum}",
+            m.removed
+        );
+        // The closed form: 25 g of volume stands between the blocks and the result.
+        assert!(
+            25.0 * g <= m.removed,
+            "{g}: {} against {}",
+            25.0 * g,
+            m.removed
+        );
+        assert!((m.removed - 25.0 * zone).abs() <= 1e-12 * m.removed, "{g}");
+        // The exact volume (250 + 25 g, or 250 where the gap is closed) is within it.
+        let exact = 250.0 + 25.0 * g;
+        assert!(
+            (m.volume - exact).abs() <= m.error.volume + m.removed,
+            "{g}: {} against {exact}",
+            m.volume
+        );
+    }
+    // A film opened: the pocket tool's top a hair under the block's top.
+    let (outer, w, depth, gap) = (10.0, 4.0, 5.0, -1e-9);
+    let a = boxed([0.0; 3], [outer; 3]);
+    let (lo, hi) = (outer - depth, outer + gap);
+    let b = boxed([3.0, 3.0, lo], [w, w, hi - lo]);
+    let done = run(&a, &b, BooleanOp::Subtract);
+    let m = report(&done.body);
+    assert!(
+        m.removed > 0.0 && m.removed <= w * w * zone * (1.0 + 1e-9),
+        "{}",
+        m.removed
+    );
+    let exact = outer.powi(3) - w * w * (hi - lo);
+    assert!((m.volume - exact).abs() <= m.error.volume + m.removed);
+    // Nothing left out: nothing reported.
+    let b = boxed([5.0 + 2e-5, 0.0, 0.0], [5.0; 3]);
+    let a = boxed([0.0; 3], [5.0; 3]);
+    let done = run(&a, &b, BooleanOp::Union);
+    assert_eq!(report(&done.body).removed, 0.0);
+    assert_eq!(report(&a).removed, 0.0);
 }
