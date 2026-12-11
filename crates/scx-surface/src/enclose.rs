@@ -330,7 +330,11 @@ impl Surface {
     }
 
     /// `each` over the parts of `uv` (module docs: arc breaks, knot lines), joined; with
-    /// `swept`, a revolution's or extrusion's too, at its arcs.
+    /// `swept`, a revolution's or extrusion's too, at its arcs. A periodic NURBS surface's
+    /// range past its period is taken into it by whole periods first, as [`Surface::box_over`]
+    /// takes it (review chart-review-4 F3): the end span's polynomial read on past the
+    /// period's end is not the surface there, so a jet and a box over one range enclose one
+    /// map.
     fn over_pieces<'s, R>(
         &'s self,
         uv: Extent2d,
@@ -338,6 +342,29 @@ impl Surface {
         each: impl Fn(&Patch<'s>, Ivl, Ivl) -> Option<R>,
         join: impl Fn(R, R) -> R,
     ) -> Option<R> {
+        self.over_pieces_by(uv, swept, &each, &join)
+    }
+
+    /// [`Surface::over_pieces`] with its readers borrowed, so a periodic range's parts are
+    /// read by the same ones.
+    fn over_pieces_by<'s, R, F, J>(
+        &'s self,
+        uv: Extent2d,
+        swept: bool,
+        each: &F,
+        join: &J,
+    ) -> Option<R>
+    where
+        F: Fn(&Patch<'s>, Ivl, Ivl) -> Option<R>,
+        J: Fn(R, R) -> R,
+    {
+        if let Self::Nurbs(n) = self
+            && let Some(d) = nurbs_domain(n)
+            && let Periods::Over(r) =
+                over_periods(d, uv, |e| self.over_pieces_by(e, swept, each, join), join)
+        {
+            return r;
+        }
         let u = (uv.min().x, uv.max().x);
         let v = (uv.min().y, uv.max().y);
         let cut = |arcs_u: Option<Arcs>, arcs_v: Option<Arcs>| {
