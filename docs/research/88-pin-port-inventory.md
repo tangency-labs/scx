@@ -87850,6 +87850,98 @@ The pin: no equivalent check (the work is scx-check's own), so no pin figure; th
   (`// perf:` at the site); +0.037% on 566, +0.015% on the pf2984 union test.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF2957 slice 1 as built (12-06, line-join-1/2): a union's line crevice beside a cylinder on a plane is closed
+
+Brett's Q4-A (12-11): line contacts within the resolution join. Slice 1 is a cylinder lying along a plane (slice 2,
+two cylinders, is PF2995).
+
+- **Design.** The crevice a union leaves beside a cylinder lying along a plane within the zone (an overlap up to the
+  resolution, an exact touch, a gap strictly under it) is the twin of PF2786/PF2887's wall: a void thinner than the
+  resolution between two solids, which the sub-resolution ruling (a) closes. `mouth::pinched_at` reads it from the
+  same slab cells: where the cell between the surfaces is not solid and the cells either side are, for a union and a
+  pair with a cylinder, the mouth is taken as for a wall. Between the mouth's lines the two faces go, and the solids
+  join along the lines into one manifold solid. `build::selected` records the removal as `Removal::Closed` (not
+  `Opened`) for a union, area and bound area x zone as PF2786. A gap of exactly the resolution is not closed
+  (clause (e)): the four-fin edge as before. Ball touches stay the point weld's (W2-1).
+- **Pin.** Two lumps (docs/12 `near-touch-union-two-lumps`, line-contact sentence added): the probe at ba1011fe0d
+  builds 3 regions, volume 6785.398163397449 (the two summed), at gaps -1e-5 to 1e-5.
+
+Tests changed on purpose (each proved before: a union with material on both sides of a plane-cylinder touch line is
+an edge of four fins under `Contacts::Radial`, the summed volume; now: one solid, `Contacts::Refused`, every removal
+`Closed`, volume in [exact union, exact + bound]):
+
+- `scx-boolean` `tests::tangent::a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it` (union 0 four-fin
+  edges, both orders checked for the record and volume).
+- `drum::a_block_touching_a_cylinder_along_its_whole_seam_is_four_fins` renamed `..._joins_it` (both orders).
+- `drum::a_boss_whose_flat_end_touches_the_drum_along_a_line_is_four_fins_wherever_the_seam_lies` renamed
+  `..._joins_it_wherever_the_seam_lies` (`radial_or_refused` and `is_non_manifold` replaced by `joined`).
+- `ops_cases::a_cylinder_sunk_a_hair_into_a_flat_face_joins_it`: d 1e-6, 5e-6 and 1e-5 now one solid closed (two
+  solids before); 2e-5 unchanged. The exact union subtracts the circular-segment lens.
+- `ops_cases::a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids` (+ `_whole`) renamed
+  `..._unites_to_one_solid` (+ `_whole`): one solid closed at k 1 to 1000.
+- `radial_tie::a_block_tangent_to_a_cylinder_keeps_its_order_round_their_line_edge` split: d 0, 5e-6, 1e-8, -5e-6
+  now `a_block_tangent_to_a_cylinder_within_the_resolution_joins_it` (one solid closed, volume); the radial-order
+  read it proved (#18639, the tie past the contact band) is kept at a gap of exactly the resolution, still four fins:
+  `a_block_the_resolution_off_a_cylinder_keeps_its_order_round_their_line_edge`.
+- `scx-difftest` `t_line_touch`: the four drum-boss scenes now one solid, 0 four-fin edges, one `Closed` record (two
+  solids before); the scene gains a `closed` count; 16/16 built to truth.
+
+- `scx-make` `outline_cuts_rims::a_rim_edge_with_two_faces_across_it_is_not_manifold`: it needs the four-fin
+  edge (a rim with two faces across it, refused `NonManifold`), so the block's face now stands exactly the
+  resolution off the cylinder, where the edge remains (clause (e)); the same refusal.
+- `scx-local` `replace::a_bottom_moved_past_a_pin_touching_a_ribs_flat_side_builds_to_its_closed_form` renamed
+  `a_bottom_moved_past_a_pin_joined_to_a_ribs_flat_side_builds_to_its_closed_form`: the pin tangent to the rib is
+  now one foot, the bottom's loops no longer touch (`touching_loops_hold` None, was `Some(true)`); the moves build
+  to the same closed form. Keeping the touch with the pin the resolution off was tried: `replace` answers
+  `Defect(Pcurves(OffSurface { miss: 1.0e-5 }))` at d 0.07, as main would for that input (found, not fixed here).
+  The touching-loops moves stay covered by the pins-in-a-row and pin-pair tests.
+
+New: `tests/line_join.rs` (`a_cylinder_within_the_resolution_of_a_face_joins_it_into_one_solid`, gaps -1e-5..9e-6
+both orders; `a_cylinder_the_resolution_off_a_face_is_not_joined`; `a_cylinder_overhanging_a_face_within_the_resolution_joins_it_into_one_solid`,
+the old `zz_overhang_probe` asserted: the mouth's lines ending on the block's edges, not the cylinder's rims).
+None removed. Count files: `booleans_count.txt`, `booleans_corpus_progress`, `pin_tests_booleans_progress` unchanged
+(3665#6 is two cylinders, PF2995); rig booleans (`SCX_RIG_ONLY=booleans/`) identical to `rig_count.txt`.
+
+Cost, instructions:u, one pinned core (cpu_core + cpu_atom summed), best of 3, one union per process less the
+load-only run, the `line_join.rs` cylinder-beside-a-block union (r 5, h 10); scx test binary with debug assertions
+off, pin release probe:
+
+| g | main 1c4e4e199a (two solids, four fins) | branch (one solid, closed) | pin ba1011fe0d (two lumps) |
+|---|---|---|---|
+| -5e-6 | 3.37M | 14.97M | 28.09M |
+| 0 | 3.20M | 14.57M | 27.54M |
+| 5e-6 | 3.30M | 14.52M | 29.10M |
+
+The branch is 0.50-0.53x the pin and 4.4-4.6x main (main's is the four-fin answer, not the same work): the second
+meet (the mouth's lines, the faces between them dropped, the solids joined) is a declared slow-down.
+
+Check lines: sampled: none. retries: none. slow-downs: the closed union 4.4-4.6x main's four-fin union (still
+0.5x the pin). pin-shape: none. solidcore bugs: `near-touch-union-two-lumps` (line-contact sentence added).
+Ledger: no keys (beyond the pin, which builds two lumps).
+
+### PF2957 slice 1 fix (12-06, line-join-3, review linejoin-review-1)
+
+Review found two refusals the slice added where main built four fins:
+
+- A gap a hair under the resolution (`cylplane(9.999e-6)`, r 0.1/1/5/100) answered `Defect(Trace)`: the mouth's lines,
+  `sqrt(2 r (res - g))` either side of the contact, passed within the capture distance (about 2e-4) of the rim's
+  tangent point and of each other's ends, and `sections` cut both obliquely (and spread one to the tangent point)
+  into one edge. An opened mouth's curve is now never cut obliquely and never spread to an end (its lines end at
+  `edge_end` points of their own). Narrower still (half-width at most the reach and the zone, 2e-5 here) a line's
+  end on the rim is one place with the rim's tangent point (`LooseSection`): `mouth::too_narrow` decides that up
+  front from the lines' separation, for a crevice only, and leaves the depth rule's tangent line (two solids, four
+  fins, valid under `Contacts::Radial`, as main). A wall's mouth ends on the wall's own edges and is not read (a
+  hole tilted through a wall's end opens at t -2.5e-6 as before; a width rule in `scx_ssi` refused it). No retry.
+- r 100 at an exact touch answered `Defect(LooseSection)`: the line's end at the rim stands exactly the zone off the
+  block's face, and `edge_end` read the next point's rounding gap (8e-16) as its bound, so the stretch to it read as
+  a tie and no end was made. `edge_end` takes the end's stand-off by construction (the mouth's `near`, 0 elsewhere).
+
+New in `tests/line_join.rs`: `a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line`, r 0.1, 1,
+5, 100 at g = res - {1e-7, 1e-8, 1e-9, 1e-10} and one float step under, plus r 100 touching; both orders; joined
+(volume within the bound) where the half-width exceeds 2e-5, else two solids, Radial-valid, nothing removed.
+None removed. Work: two searches skipped on opened curves, one comparison added; no added work on any case.
+
+Check lines: sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none new.
 ## PF3003 as built (12-06, area-fold-check-1): the full check finds a planar NURBS face that folds
 
 Row `PF3003` (plane-cvs-review-1 F3): the dart quad `(0,0), (4,0), (1.8,1.8), (0,4)` made editable is
