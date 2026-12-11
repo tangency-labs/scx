@@ -16,8 +16,8 @@ use scx_brep::op::Done;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, Motion, MoveRefusal, MoveUnsupported, Moved,
-    ReplaceRefusal, move_faces, remove_faces, replace_faces,
+    LocalError, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal, move_faces, remove_faces,
+    replace_faces,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -748,7 +748,9 @@ fn a_nurbs_offset_past_the_radius_of_curvature_is_refused_by_name() {
 }
 
 #[test]
-fn a_procedural_offset_is_unsupported_by_name() {
+fn a_procedural_extrusion_offsets_by_its_definition() {
+    // The cube's top as an extruded line: a procedural face, offset as a NURBS face is (row
+    // PF2964; it was `NurbsOffset` before), to the block one taller.
     let m = cube();
     let line = scx_curve::Line::new(Point3::new(0.0, 0.0, 10.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
     let ex = scx_surface::Extrusion::new(
@@ -764,12 +766,78 @@ fn a_procedural_offset_is_unsupported_by_name() {
     let mut draft = m.body.edit();
     draft.face_mut(m.faces.top).unwrap().surface = p;
     let (body, _) = draft.finish(&doc()).unwrap();
-    assert_eq!(
-        mv(&body, &[m.faces.top], Motion::Offset(mm(1.0))).unwrap_err(),
-        LocalError::Unsupported(LocalCause::Move(MoveUnsupported::NurbsOffset {
-            face: m.faces.top
-        }))
+    moved(&body, &[m.faces.top], Motion::Offset(mm(1.0)), 1100.0);
+}
+
+/// The quadratic Bezier (2,0) (4,2) (2,4), the parabola `x = 2 + y - y^2/4`, closed by lines at
+/// `x = 1`, revolved a full turn about `y`: the wall is a procedural revolution (row PF2964,
+/// umbrella-scan-1's case), and the solid 77.911497809 (Pappus).
+fn revolved_parabola() -> (Brep, FaceId) {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let third =
+        |a: Point2, b: Point2| p(a.x + 2.0 / 3.0 * (b.x - a.x), a.y + 2.0 / 3.0 * (b.y - a.y));
+    let (a, m, c) = (p(2.0, 0.0), p(4.0, 2.0), p(2.0, 4.0));
+    let segs = vec![
+        Segment::cubic(a, third(a, m), third(c, m), c),
+        Segment::line(c, p(1.0, 4.0)),
+        Segment::line(p(1.0, 4.0), p(1.0, 0.0)),
+        Segment::line(p(1.0, 0.0), a),
+    ];
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let made = scx_make::revolve(
+        &region,
+        &plain(),
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let scx_make::Wall::Face(wall) = made.faces.walls[0][0] else {
+        panic!("the parabola's wall is one face")
+    };
+    assert!(
+        made.body
+            .face(wall)
+            .unwrap()
+            .surface()
+            .offsets_as_revolution()
     );
+    close(vol(&made.body), 77.911_497_809_027);
+    (made.body, wall)
+}
+
+#[test]
+fn a_revolved_parabola_wall_offsets_out_to_pappus() {
+    // Truth: pi times the integral of (x^2 - 1) dy over the parabola offset 0.25 along its
+    // outward normal, Q(t) = P(t) + 0.25 n(t), between its crossings of y = 0 and y = 4
+    // (Gauss-Legendre, 500 and 2000 panels agree to every digit). The pin builds
+    // 97.737589012 (6e-9 low).
+    // The wall's offset is a fit within the approximation tolerance, so the volume is held to
+    // 1e-8 relative (the fit's error times the wall's area is under that): scx comes 1.8e-9
+    // low, the pin 6.2e-9.
+    let (b, wall) = revolved_parabola();
+    let done = mv(&b, &[wall], Motion::Offset(mm(0.25))).unwrap();
+    let (got, want) = (vol(&done.body), 97.737_589_613_253);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} != {want}");
+    assert_eq!(class(&done.body), Class::Solid);
+    let again = mv(&b, &[wall], Motion::Offset(mm(0.25))).unwrap();
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&again.body).unwrap()
+    );
+}
+
+#[test]
+fn a_revolved_parabola_wall_offset_in_runs_on_past_its_ends() {
+    // Truth 59.769971152334 (as above, offset -0.25: the offset meridian runs from t = -0.184
+    // to 4.184, past the profile's ends). The pin answers NoEffect, which is wrong
+    // (bug:offset-in-past-profile-no-effect).
+    // The offset meridian of the profile's own span stops short of both end planes (at
+    // y = 0.177 and 3.823); the revolution continued along its generator first reaches them.
+    let (b, wall) = revolved_parabola();
+    let done = mv(&b, &[wall], Motion::Offset(mm(-0.25))).unwrap();
+    let (got, want) = (vol(&done.body), 59.769_971_152_334);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} != {want}");
+    assert_eq!(class(&done.body), Class::Solid);
 }
 
 #[test]
