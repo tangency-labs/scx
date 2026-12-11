@@ -83,7 +83,7 @@
 //! 12-09). A NURBS patch with a side collapsed to `V` (a
 //! setback corner's patch, PF2377) has `S_u x S_v = 0` there, so neither its Hessian nor its
 //! normal is read at its foot. Where the side is a pole ([`scx_nurbs_surface::PoleFactor`],
-//! [`pole_at_foot`]), the face is read from its factor `M - A = λ R` instead ([`pole_read`]),
+//! [`pole_foot`]), the face is read from its factor `M - A = λ R` instead ([`pole_read`]),
 //! the face within [`PoleFactor::face_gap`] of `M` (the side's spread to its tolerance, and
 //! with more than one span across the band's knot insertion, row `PF2515`), the face past the
 //! band proved past the reach: the plane is the pole's own (its `n`, the limit of
@@ -125,7 +125,11 @@
 //! a first frame that was turned to its surface's normal is matched too), its leaving
 //! directions' part along `n` carried in its residual and so in its readings' `lean`, as a
 //! leaning fan's is. Where the frames are not equal bit for bit (the second's normal turned
-//! against `n`) or the two poles are not one point, the corner is open, as before. Both
+//! against `n`), the corner is open, as before. Where the two poles are not one point (row
+//! `PF2850`: the pf87 dome's two NURBS halves, whose apexes round 6e-15 apart), the second is
+//! read about the first's pole ([`PoleFactor::moved_to`]): its readings over boxes are of
+//! `M - A` and do not move, and its face gap grows by the move's length, so the bounds below
+//! carry it as they carry the stored points' rounding. Both
 //! faces are then read as a pole face is, over the one plane: orientation, slopes, sectors
 //! and the expansion about `A`, where at each point of the surface read `M_f` at `ρ` in a
 //! bin the height is within `c_f ρ² ± lean_f ρ` of zero (`c_f` the bin's enclosure), a
@@ -145,6 +149,19 @@
 //! along a shared edge are decided by that edge's band ("A shared edge decides its own
 //! band", below), so the asks no longer reach the tip, where the intersector's edge solves
 //! found the faces' common point along a whole collapsed side and swept it box by box.
+//!
+//! **Two halves meeting at their pole** (row `PF2850`: the pf87 dome's two NURBS halves,
+//! collapsed to the dome's top and meeting along two meridians there). Three things the
+//! loft's tip did not need. The out edge's pcurve can end an ulp off the collapsed side
+//! (`v = 0.9999999999999999` against `1`), so the foot is put on the side the face's own
+//! loop passes the vertex across, as its collapsed use's uv says ([`pole_foot`]); the factor
+//! is still the surface's whole side, read exactly. The two faces share both their edges at
+//! the vertex, and their sectors share bins at each, so neither edge's cone holds all they
+//! share: both edges are taken together where their cones are apart, the band bound the
+//! larger of the two ([`shared_edge`], [`edge_ball`]). And every point of a collapsed side is
+//! the vertex, so the face about it runs along the whole side, and a square about one foot
+//! leaves the asks meeting at the pole: the hole is the square about each foot and a strip
+//! along the whole side, each proved in the ball ([`pole_holes`]).
 //!
 //! **A pole face past its band** (row `PF2643`, its adversarial review of 12-10). Where the
 //! band is narrower than the reach (a loft chamfer's last knot span, 0.0045 mm against a reach
@@ -190,7 +207,13 @@
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
 //! another, neither a seam nor collapsed (a collapsed edge at `V`, a sphere's pole, is part
 //! of the vertex: the pass runs from the use before it to the use after it, row `PF2297`);
-//! no other boundary edge of the face comes within `r`. Each of the two edges leaves `V`'s
+//! no other boundary edge of the face comes within `r`. A seam running into `V` (a
+//! cylinder's seam line meeting its rim there, row `PF2850`) bounds no points of the face: the
+//! loop passes `V` twice, out along the seam and back in along it, and the face's points about
+//! `V` are the one sector from the second pass's out edge to the first pass's in edge. There
+//! the face's box is read a period past each end across the seam ([`across_seam`]: the same
+//! points), each hole about its foot is carried a period over to the box's other end
+//! ([`seam_copies`]), and a band is cut short at either foot. Each of the two edges leaves `V`'s
 //! end within the ball over a parameter run whose derivative is enclosed
 //! ([`Curve::enclose_derivs_over`]); by the mean value theorem every point of that run lies
 //! along a direction of the enclosure's projection from the edge's end (a cone), and the
@@ -606,10 +629,71 @@ fn singular_at(f: Face<'_>, s: &Surface, vertex: VertexId) -> bool {
 }
 
 /// Whether face `f` (read as `s`) is a net with a side collapsed to `vertex` that is read by
-/// its pole factor there ([`pole_at_foot`], Reader A): the corner ball at `vertex` reads that
+/// its pole factor there ([`pole_foot`], Reader A): the corner ball at `vertex` reads that
 /// face from its factor (row `PF2503`).
 pub(super) fn pole_side_at(f: Face<'_>, s: &Surface, vertex: VertexId) -> bool {
-    matches!(s, Surface::Nurbs(_)) && foot(f, vertex).is_some_and(|x| pole_at_foot(s, x).is_some())
+    matches!(s, Surface::Nurbs(_)) && pole_foot(f, s, vertex, None).is_some()
+}
+
+/// Face `f`'s pole at `vertex` (read as `s`, the factor in the frame `about` where given) and
+/// the foot on its side: [`pole_at_foot_about`] at [`foot`], or, where the foot is not on a
+/// collapsed side bit for bit, the side the face's own loop passes the vertex across (row
+/// `PF2850`). A loop through a collapsed use at the vertex (a pole of its uv) says the vertex
+/// is a collapsed side of the surface, and a pcurve recorded at the end of an edge into it
+/// may round off the side by an ulp (the pf87 dome's halves: `0.9999999999999999` against the
+/// side `v = 1`); the side is then the one of the surface's collapsed sides nearest the
+/// collapsed use's own uv (its ends, along the side), strictly nearer than any other, and the
+/// foot is put on it. The factor is the surface's whole collapsed side, read exactly; only
+/// which side is meant comes from the record. `None` where neither reads a pole.
+fn pole_foot(
+    f: Face<'_>,
+    s: &Surface,
+    vertex: VertexId,
+    about: Option<[[f64; 3]; 3]>,
+) -> Option<(Point2, PoleFactor)> {
+    let at = foot(f, vertex)?;
+    if let Some(p) = pole_at_foot_about(s, at, about) {
+        return Some((at, p));
+    }
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    // The collapsed use the loop passes the vertex across: its uv at both ends.
+    let ends = f
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| collapsed(u.edge().shape()) && u.start().id() == vertex)
+        .map(|u| match u.geom() {
+            UseGeom::Point(p) => [*p, *p],
+            UseGeom::Pcurve { curve, interval } => {
+                [curve.point(interval.min()), curve.point(interval.max())]
+            }
+        })
+        .next()?;
+    let factors = match about {
+        Some(frame) => net.pole_factors_about(frame),
+        None => net.leaning_pole_factors(),
+    };
+    let miss = |p: &PoleFactor| {
+        ends.iter()
+            .map(|x| match p.across() {
+                ParamAxis::U => (x.x - p.end()).abs(),
+                ParamAxis::V => (x.y - p.end()).abs(),
+            })
+            .fold(0.0_f64, f64::max)
+    };
+    let mut ranked: Vec<(f64, PoleFactor)> = factors.into_iter().map(|p| (miss(&p), p)).collect();
+    ranked.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut it = ranked.into_iter();
+    let (best, p) = it.next()?;
+    if !best.is_finite() || it.next().is_some_and(|(next, _)| next <= best) {
+        return None;
+    }
+    let snapped = match p.across() {
+        ParamAxis::U => Point2::new(p.end(), at.y),
+        ParamAxis::V => Point2::new(at.x, p.end()),
+    };
+    Some((snapped, p))
 }
 
 /// The foot of `vertex` on face `f`: the parameters, on the out edge's pcurve, of the first
@@ -623,6 +707,25 @@ pub(super) fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
         .map(|u| (u, past_collapsed(u.next())))
         .find(|(u, w)| u.end().id() == vertex && w.start().id() == vertex)?
         .1;
+    use_foot(w, vertex)
+}
+
+/// The feet of `vertex` on face `f`: [`foot`] for each pass of the face's loops through it,
+/// in loop order (two where the face's seam runs into it, one at each end of its box across
+/// the seam).
+pub(super) fn feet(f: Face<'_>, vertex: VertexId) -> Vec<Point2> {
+    f.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| !collapsed(u.edge().shape()))
+        .map(|u| (u, past_collapsed(u.next())))
+        .filter(|(u, w)| u.end().id() == vertex && w.start().id() == vertex)
+        .filter_map(|(_, w)| use_foot(w, vertex))
+        .collect()
+}
+
+/// The parameters of `vertex` on use `w`'s pcurve, at the end of its edge there; `None`
+/// where the edge has no curve or the use no pcurve.
+fn use_foot(w: scx_brep::Use<'_>, vertex: VertexId) -> Option<Point2> {
     let e = w.edge();
     let EdgeShape::Curve { interval, .. } = e.shape() else {
         return None;
@@ -920,73 +1023,127 @@ fn meet_reach(
 /// Face `f`'s passage through `vertex` (at `v`), or `None` where it is not one plain pass
 /// (module doc).
 fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> {
-    let mut found: Option<Passage> = None;
+    let (w, u) = pass_uses(f, vertex)?;
+    let mut edges = [(iv(Vec3::new(0.0, 0.0, 0.0)), 0.0); 2];
+    let mut ends = [v; 2];
+    let ids = [w.edge().id(), u.edge().id()];
+    for (k, x) in [w, u].into_iter().enumerate() {
+        let e = x.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        if e.start().id() == e.end().id() {
+            return None;
+        }
+        // The edge's own parameter at the vertex.
+        let at_start = e.start().id() == vertex;
+        let tv = if at_start {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let d = leaving(curve, *interval, at_start, v, r)?;
+        let at = curve.point(tv);
+        if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
+            *slot = (d, (at - v).length());
+            *x = at;
+        }
+    }
+    Some(Passage {
+        foot: use_foot(w, vertex)?,
+        edges,
+        ids,
+        ends,
+    })
+}
+
+/// The out use and the in use of face `f`'s one pass through `vertex` (module doc, "Each
+/// face's sector"): the pass's own two uses, neither a seam; or, where the face's seam runs
+/// into the vertex (a cylinder's seam line meeting its rim there, row `PF2850`), the loop
+/// passing it twice, in along a use and out along the seam, then back in along the seam's
+/// other use and out along another, the in use of the one pass and the out use of the other:
+/// the seam is no boundary of the face's points, which lie either side of it as one sector.
+/// `None` where the face passes the vertex otherwise.
+fn pass_uses<'a>(f: Face<'a>, vertex: VertexId) -> Option<(scx_brep::Use<'a>, scx_brep::Use<'a>)> {
+    let mut passes = Vec::new();
     for l in f.loops() {
         for u in l.uses().filter(|u| !collapsed(u.edge().shape())) {
             let w = past_collapsed(u.next());
-            if u.end().id() != vertex || w.start().id() != vertex {
-                continue;
-            }
-            if found.is_some() {
-                return None;
-            }
-            let mut edges = [(iv(Vec3::new(0.0, 0.0, 0.0)), 0.0); 2];
-            let mut ends = [v; 2];
-            let ids = [w.edge().id(), u.edge().id()];
-            for (k, x) in [w, u].into_iter().enumerate() {
-                let e = x.edge();
-                let EdgeShape::Curve { curve, interval } = e.shape() else {
-                    return None;
-                };
-                if super::seam(e, f) || e.start().id() == e.end().id() {
+            if u.end().id() == vertex && w.start().id() == vertex {
+                if passes.len() == 2 {
                     return None;
                 }
-                // The edge's own parameter at the vertex.
-                let at_start = e.start().id() == vertex;
-                let tv = if at_start {
-                    interval.min()
-                } else {
-                    interval.max()
-                };
-                let d = leaving(curve, *interval, at_start, v, r)?;
-                let at = curve.point(tv);
-                if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
-                    *slot = (d, (at - v).length());
-                    *x = at;
-                }
+                passes.push((w, u));
             }
-            found = Some(Passage {
-                foot: foot(f, vertex)?,
-                edges,
-                ids,
-                ends,
-            });
         }
     }
-    found
+    let is_seam = |x: scx_brep::Use<'a>| super::seam(x.edge(), f);
+    match passes.as_slice() {
+        [(w, u)] if !is_seam(*w) && !is_seam(*u) => Some((*w, *u)),
+        [(w1, u1), (w2, u2)] => {
+            // Pass 1 leaves along the seam and pass 2 comes back along it, or the other way.
+            let crossing =
+                |(w1, u1): (scx_brep::Use<'a>, scx_brep::Use<'a>),
+                 (w2, u2): (scx_brep::Use<'a>, scx_brep::Use<'a>)| {
+                    (is_seam(w1)
+                        && is_seam(u2)
+                        && w1.edge().id() == u2.edge().id()
+                        && !is_seam(u1)
+                        && !is_seam(w2))
+                    .then_some((w2, u1))
+                };
+            crossing((*w1, *u1), (*w2, *u2)).or_else(|| crossing((*w2, *u2), (*w1, *u1)))
+        }
+        _ => None,
+    }
 }
 
-/// The shared edge of the band (module doc): `E` and its cone in the plane, where the faces
-/// share an edge `E` from the vertex and lie on opposite sides of it (one's out edge and the
-/// other's in edge with both turning the same way about `n` (`ccw`), or the same use of it
-/// with the two turning opposite ways), and their sectors share no bin outside `E`'s cone;
-/// `None` otherwise.
+/// The shared edges of the band (module doc): each `E` (with its slot in `a`'s passage) and
+/// their cones in the plane, where the faces share an edge `E` from the vertex and lie on
+/// opposite sides of it (one's out edge and the other's in edge with both turning the same
+/// way about `n` (`ccw`), or the same use of it with the two turning opposite ways), and
+/// their sectors share no bin outside `E`'s cone; `None` otherwise. Where neither shared edge
+/// does so alone and both of the passage's edges are shared so (two faces meeting along two
+/// edges at the vertex, the pf87 dome's halves at their pole, row `PF2850`), both, with their
+/// cones apart: the sectors then share no bin outside the two cones, and a direction in one
+/// edge's cone lies beside that edge alone.
 fn shared_edge(
     [pa, pb]: [&Passage; 2],
     ccw: [bool; 2],
     [arcs_a, arcs_b]: [&[(f64, f64); 2]; 2],
     [sa, sb]: [&Dirs; 2],
-) -> Option<(EdgeId, usize, Dirs)> {
+) -> Option<(Vec<(EdgeId, usize)>, Dirs)> {
     // The slot of `b`'s passage that puts the faces on opposite sides of an edge in slot `k`
     // of `a`'s.
     let other = |k: usize| if ccw[0] == ccw[1] { 1 - k } else { k };
-    let k = (0..2).find(|&k| pa.ids.get(k).is_some() && pa.ids.get(k) == pb.ids.get(other(k)))?;
-    let id = *pa.ids.get(k)?;
-    let mut own = Dirs::none();
-    for (from, len) in [*arcs_a.get(k)?, *arcs_b.get(other(k))?] {
-        own.arc(from, len);
+    let shared: Vec<usize> = (0..2)
+        .filter(|&k| pa.ids.get(k).is_some() && pa.ids.get(k) == pb.ids.get(other(k)))
+        .collect();
+    let cone_of = |k: usize| -> Option<Dirs> {
+        let mut own = Dirs::none();
+        for (from, len) in [*arcs_a.get(k)?, *arcs_b.get(other(k))?] {
+            own.arc(from, len);
+        }
+        Some(own)
+    };
+    for &k in &shared {
+        let own = cone_of(k)?;
+        if !sa.meets_outside(sb, sb, &own) {
+            return Some((vec![(*pa.ids.get(k)?, k)], own));
+        }
     }
-    (!sa.meets_outside(sb, sb, &own)).then_some((id, k, own))
+    let [k0, k1] = shared.as_slice() else {
+        return None;
+    };
+    let (c0, c1) = (cone_of(*k0)?, cone_of(*k1)?);
+    if c0.meets(&c1, &c1) {
+        return None;
+    }
+    let both = Dirs(c0.0.iter().zip(&c1.0).map(|(x, y)| *x || *y).collect());
+    (!sa.meets_outside(sb, sb, &both)).then_some((
+        vec![(*pa.ids.get(*k0)?, *k0), (*pa.ids.get(*k1)?, *k1)],
+        both,
+    ))
 }
 
 /// What the ball at a vertex has measured, for [`edge_ball`].
@@ -1053,7 +1210,66 @@ fn edge_ball(
     centred: &dyn Fn() -> Option<[f64; 2]>,
     trims: &[(EdgeId, [f64; 2])],
 ) -> Option<Local> {
-    let (id, k, own) = shared_edge(passages, ccw, [arcs_a, arcs_b], [sec_a, sec_b])?;
+    let (edges, own) = shared_edge(passages, ccw, [arcs_a, arcs_b], [sec_a, sec_b])?;
+    // A gap piece that leaves the inner disc must reach a shared edge's end (module doc, "Each
+    // edge from its own end"): one beside any other edge leaves the band undecided.
+    let other = |k: usize| if ccw[0] == ccw[1] { 1 - k } else { k };
+    for (i, j) in jumps.into_iter().enumerate() {
+        if let Some(j) = j.filter(|j| j.reach(m.v) >= m.inner)
+            && !edges
+                .iter()
+                .any(|&(_, k)| j.slot == if i == 0 { k } else { other(k) })
+        {
+            return None;
+        }
+    }
+    // The sectors and `E`'s cone are read from each edge's own end; the contact's cone is
+    // widened by the smear about its apex.
+    let ca = cone.widened(m.smear);
+    if ca.meets_outside(sec_a, sec_b, &own) {
+        return None;
+    }
+    // Each edge's band bound on the slopes given; the ball's bound is the largest (with two
+    // shared edges, a point of both faces past the inner disc lies beside one of them).
+    let bound = |slopes: [f64; 2]| -> Option<f64> {
+        edges.iter().try_fold(0.0_f64, |b, &(id, k)| {
+            let x = edge_bound(
+                body,
+                faces,
+                passages,
+                jumps,
+                ccw,
+                &m,
+                trims,
+                (id, k),
+                slopes,
+            )?;
+            Some(b.max(x))
+        })
+    };
+    let (r, inner) = match bound(m.slopes) {
+        Some(b) => (m.r, b),
+        None if m.least < m.r => (m.least, centred().and_then(bound)?),
+        None => return None,
+    };
+    Some(Local::Ball { at: m.v, r, inner })
+}
+
+/// One shared edge's band bound for [`edge_ball`] (module doc, "A shared edge decides its own
+/// band"): `E` (`id`, in slot `k` of `a`'s passage) read on each face's slope bound `slopes`;
+/// `None` where it is past the allowance or not read.
+#[allow(clippy::too_many_arguments)]
+fn edge_bound(
+    body: &Brep,
+    faces: [Face<'_>; 2],
+    passages: [&Passage; 2],
+    jumps: [Option<&Jump>; 2],
+    ccw: [bool; 2],
+    m: &Reach,
+    trims: &[(EdgeId, [f64; 2])],
+    (id, k): (EdgeId, usize),
+    slopes: [f64; 2],
+) -> Option<f64> {
     // Gap pieces that leave the inner disc (module doc, "Each edge from its own end"): both
     // faces' must reach `E`'s end, `P`, and each lies within `dev` of the chord from `V` to `P`.
     let slots = [k, if ccw[0] == ccw[1] { 1 - k } else { k }];
@@ -1067,7 +1283,7 @@ fn edge_ball(
             continue;
         };
         if j.slot != slot {
-            return None;
+            continue;
         }
         let end = *p.ends.get(slot)?;
         // `J(s) - (V + s (P - V)) = (near - V) + s (along - (P - V))`, `s` in `[0, 1]`.
@@ -1147,18 +1363,7 @@ fn edge_ball(
         }
         (b <= m.allowed).then_some(b)
     };
-    // The sectors and `E`'s cone are read from each edge's own end; the contact's cone is
-    // widened by the smear about its apex.
-    let ca = cone.widened(m.smear);
-    if ca.meets_outside(sec_a, sec_b, &own) {
-        return None;
-    }
-    let (r, inner) = match bound(m.slopes) {
-        Some(b) => (m.r, b),
-        None if m.least < m.r => (m.least, centred().and_then(bound)?),
-        None => return None,
-    };
-    Some(Local::Ball { at: m.v, r, inner })
+    bound(slopes)
 }
 
 /// The sector of face `f` in the plane (module doc): swept from the out edge's cone to the
@@ -1938,7 +2143,7 @@ struct At {
     /// A face's surface charted afresh about the vertex ([`regular_chart`], a sphere's);
     /// `None` where the face's own is read.
     charts: [Option<Surface>; 2],
-    /// A face read by its pole factor at the vertex ([`pole_at_foot`], Reader A); the plane is
+    /// A face read by its pole factor at the vertex ([`pole_foot`], Reader A); the plane is
     /// then that pole's.
     poles: [Option<PoleFactor>; 2],
     /// The lesser of the two heights' gradient magnitudes at their feet over the plane
@@ -1996,11 +2201,16 @@ fn at_vertex(
 ) -> Option<At> {
     let v = body.vertex(vertex)?.point();
     let mut feet = [foot(a, vertex)?, foot(b, vertex)?];
-    let mut poles = if read_poles {
-        [pole_at_foot(sa, feet[0]), pole_at_foot(sb, feet[1])]
-    } else {
-        [None, None]
-    };
+    let mut poles = [None, None];
+    if read_poles {
+        for (k, (f, s)) in [(a, sa), (b, sb)].into_iter().enumerate() {
+            if let Some((at, p)) = pole_foot(f, s, vertex, None)
+                && let (Some(x), Some(y)) = (feet.get_mut(k), poles.get_mut(k))
+            {
+                (*x, *y) = (at, Some(p));
+            }
+        }
+    }
     // Both faces collapsed to the vertex (module doc, "Two faces collapsed to the vertex",
     // row `PF2624`): the second is factored again in the first's frame, so both are read
     // over one plane; open unless that frame is the first's, bit for bit, and the two poles
@@ -2020,7 +2230,7 @@ fn at_vertex(
             tilt: 0.0,
         });
     }
-    let mut own = [a.uv_box(), b.uv_box()];
+    let mut own = [(a, sa), (b, sb)].map(|(f, s)| across_seam(f, s, vertex, f.uv_box()));
     let mut charts = [None, None];
     for (k, s) in [sa, sb].into_iter().enumerate() {
         if let (Some(f), Some(o), Some(c)) = (feet.get_mut(k), own.get_mut(k), charts.get_mut(k))
@@ -2081,16 +2291,92 @@ fn at_vertex(
     })
 }
 
+/// Face `f`'s uv box `own` (of surface `s`) as the ball reads it about `vertex`: where the
+/// face's seam runs into the vertex ([`pass_uses`], row `PF2850`), its points beside the vertex
+/// lie at both ends of the box across the seam's closed direction, so the box runs on a
+/// period past each end there (the same points: the surface repeats over the period) and a
+/// chart about the foot holds the face's points on both sides of the seam. Otherwise `own`.
+fn across_seam(
+    f: Face<'_>,
+    s: &Surface,
+    vertex: VertexId,
+    own: Option<Extent2d>,
+) -> Option<Extent2d> {
+    let own = own?;
+    let seamed = f.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+        super::seam(u.edge(), f)
+            && (u.edge().start().id() == vertex || u.edge().end().id() == vertex)
+    });
+    if !seamed {
+        return Some(own);
+    }
+    let d = s.domain();
+    let [pu, pv] = [d.u.period(), d.v.period()].map(|p| p.unwrap_or(0.0));
+    Extent2d::from_bounds(
+        own.x_min() - pu,
+        own.y_min() - pv,
+        own.x_max() + pu,
+        own.y_max() + pv,
+    )
+}
+
+/// Face `f`'s uv box `uv` run on a period past each end across a seam that runs into `vertex`
+/// ([`across_seam`]); `uv` where none does.
+pub(super) fn seam_box(f: Face<'_>, s: &Surface, vertex: VertexId, uv: Extent2d) -> Extent2d {
+    across_seam(f, s, vertex, Some(uv)).unwrap_or(uv)
+}
+
+/// The copies a period away of a hole `h` of face `f` about `vertex` (row `PF2850`): where the
+/// face's seam runs into the vertex, the hole ([`hole`], read on [`seam_box`]) holds the face's
+/// points either side of the seam, and those past the box's end are the points at its other
+/// end, a period back (the surface repeats over the period, so each copy's image is the
+/// hole's, in the ball by the same proof). Empty where no seam runs into the vertex.
+pub(super) fn seam_copies(
+    f: Face<'_>,
+    s: &Surface,
+    vertex: VertexId,
+    h: Extent2d,
+) -> Vec<Extent2d> {
+    let Some(own) = f.uv_box() else {
+        return Vec::new();
+    };
+    if seam_box(f, s, vertex, own) == own {
+        return Vec::new();
+    }
+    let d = s.domain();
+    let mut out = Vec::new();
+    for (k, p) in [d.u.period(), d.v.period()].into_iter().enumerate() {
+        let Some(p) = p else {
+            continue;
+        };
+        for shift in [-p, p] {
+            let (du, dv) = if k == 0 { (shift, 0.0) } else { (0.0, shift) };
+            if let Some(c) = Extent2d::from_bounds(
+                h.x_min() + du,
+                h.y_min() + dv,
+                h.x_max() + du,
+                h.y_max() + dv,
+            ) && c.intersect(own).is_some()
+            {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 /// The one pole of `s` whose side holds `foot` (Reader A, row `PF2382`): `s` a NURBS
 /// surface, `foot`'s parameter across that pole's side its end. The fan may lean off its
 /// plane (row `PF2515`, [`scx_nurbs_surface::NurbsSurface::leaning_pole_factors`]): the
 /// reading's `lean` holds it, and [`pole_read`] widens every bound by it. `None` where none
 /// does, or two do (a foot at a corner of two collapsed sides).
+#[cfg(test)]
 fn pole_at_foot(s: &Surface, foot: Point2) -> Option<PoleFactor> {
     pole_at_foot_about(s, foot, None)
 }
 
-/// [`pole_at_foot`], the factor read in the frame `about` where it is given
+/// The pole factor of the collapsed side `foot` lies on, bit for bit, the
+/// factor read in the frame `about` where it is given
 /// ([`scx_nurbs_surface::NurbsSurface::pole_factors_about`], row `PF2624`).
 fn pole_at_foot_about(
     s: &Surface,
@@ -2117,11 +2403,19 @@ fn pole_at_foot_about(
 
 /// The second face's pole at `foot` factored in the frame of `first`, the first face's pole at
 /// the same vertex (module doc, "Two faces collapsed to the vertex", row `PF2624`): `None`
-/// unless its frame is `first`'s bit for bit (its surface's normal there on `n`'s side) and its
-/// pole is `first`'s point bit for bit.
+/// unless its frame is `first`'s bit for bit (its surface's normal there on `n`'s side); a
+/// pole elsewhere is read about `first`'s, the move in its face gap (row `PF2850`).
 fn second_pole(s: &Surface, foot: Point2, first: &PoleFactor) -> Option<PoleFactor> {
     let second = pole_at_foot_about(s, foot, Some(first.frame()))?;
-    (second.frame() == first.frame() && second.apex() == first.apex()).then_some(second)
+    if second.frame() != first.frame() {
+        return None;
+    }
+    if second.apex() == first.apex() {
+        return Some(second);
+    }
+    // Two poles a few ulps apart (row `PF2850`, the pf87 dome's halves): the second read about
+    // the first's, the move carried in its face gap.
+    second.moved_to(first.apex())
 }
 
 /// How many cells along its side a pole's band is read over ([`pole_read`]). A choice of
@@ -3199,7 +3493,21 @@ pub(super) fn hole(
     toward: &[Extent2d],
 ) -> Option<Extent2d> {
     let p = passage(f, vertex, at, r)?;
-    let off = (s.point(p.foot) - at).length();
+    // Where the face's seam runs into the vertex, the hole runs on past the box's end across
+    // it ([`across_seam`]); [`seam_copies`] carries it to the other end.
+    hole_at(s, seam_box(f, s, vertex, uv), p.foot, at, r, toward)
+}
+
+/// [`hole`] about the uv point `foot` of the face's box `uv`.
+fn hole_at(
+    s: &Surface,
+    uv: Extent2d,
+    foot: Point2,
+    at: Point3,
+    r: f64,
+    toward: &[Extent2d],
+) -> Option<Extent2d> {
+    let off = (s.point(foot) - at).length();
     if off.is_nan() || off > 0.5 * r {
         return None;
     }
@@ -3216,14 +3524,14 @@ pub(super) fn hole(
     // speeds, far inside the half of `r` left over.
     let about = |[hu, hv]: [f64; 2]| {
         Extent2d::from_bounds(
-            (p.foot.x - hu).max(uv.x_min()),
-            (p.foot.y - hv).max(uv.y_min()),
-            (p.foot.x + hu).min(uv.x_max()),
-            (p.foot.y + hv).min(uv.y_max()),
+            (foot.x - hu).max(uv.x_min()),
+            (foot.y - hv).max(uv.y_min()),
+            (foot.x + hu).min(uv.x_max()),
+            (foot.y + hv).min(uv.y_max()),
         )
     };
     let mut run = about(h)?;
-    if let Some(toward) = toward_hull(p.foot, toward, uv) {
+    if let Some(toward) = toward_hull(foot, toward, uv) {
         // Toward a dropped end run first (row `PF2307`): each side of the first box that `toward`
         // (the foot and the dropped runs, [`toward_hull`]) lies beyond grows on its own, at most to
         // `toward`'s side, doubling its step while the box's image stays in the ball and halving
@@ -3304,6 +3612,110 @@ pub(super) fn hole(
         }
     }
     Some(bx)
+}
+
+/// The holes of a face collapsed to `vertex` (a pole of its uv, row `PF2850`) besides
+/// [`hole`]'s square about the out edge's foot: every point of the collapsed side is the
+/// vertex, so the face about it runs along the whole side, and its two edges leave the vertex
+/// from the side's two ends in uv. So the square about the in edge's foot too ([`hole`]'s
+/// sizing, where the band beside that edge is cut short and the strip past the cut is asked),
+/// and the strip along the whole side, its far side grown as [`hole`]'s sides grow toward a
+/// run (doubling, then halving [`HOLE_HALVINGS`] times). Each box is proved in the ball by its
+/// own image enclosure ([`within`]); sizing only, nothing is re-asked. Empty where the face
+/// passes no collapsed use at the vertex. Taken only where both faces are collapsed there
+/// (`cross::pair`). The pf87 dome's halves at their pole: the square
+/// about one foot held a twelfth of the side, and the asks beside it met at the pole.
+// perf: up to `HOLE_HALVINGS + 1` image enclosures more per doubling for the strip and one
+// square's, per face and ball, only where the face passes the vertex across a collapsed edge.
+pub(super) fn pole_holes(
+    f: Face<'_>,
+    s: &Surface,
+    uv: Extent2d,
+    vertex: VertexId,
+    at: Point3,
+    r: f64,
+) -> Vec<Extent2d> {
+    let mut out = Vec::new();
+    let Some(along) = collapsed_along(f, vertex) else {
+        return out;
+    };
+    let Some(foot_in) = pass_uses(f, vertex).and_then(|(_, u)| use_foot(u, vertex)) else {
+        return out;
+    };
+    out.extend(hole_at(s, uv, foot_in, at, r, &[]));
+    // The strip: the across parameter from the side (the end of `uv` nearer the foot) inward.
+    let Some([su, sv]) = super::band::speeds(&super::as_asked(s).0, uv) else {
+        return out;
+    };
+    let (c, lo, hi, speed) = match along {
+        ParamAxis::U => (foot_in.y, uv.y_min(), uv.y_max(), sv),
+        ParamAxis::V => (foot_in.x, uv.x_min(), uv.x_max(), su),
+    };
+    let (side, inward) = if (c - lo).abs() <= (hi - c).abs() {
+        (lo, 1.0)
+    } else {
+        (hi, -1.0)
+    };
+    let strip = |depth: f64| {
+        let x = (side + inward * depth).clamp(lo, hi);
+        let (a, b) = if inward > 0.0 { (side, x) } else { (x, side) };
+        match along {
+            ParamAxis::U => Extent2d::from_bounds(uv.x_min(), a, uv.x_max(), b),
+            ParamAxis::V => Extent2d::from_bounds(a, uv.y_min(), b, uv.y_max()),
+        }
+        .filter(|&bx| within(s, bx, at, r))
+    };
+    let first = 0.25 * r / speed;
+    if !(first.is_finite() && first > 0.0) {
+        return out;
+    }
+    let Some(mut kept) = strip(first) else {
+        return out;
+    };
+    let (mut depth, mut step, mut halvings) = (first, first, 0);
+    while halvings <= HOLE_HALVINGS && depth < hi - lo {
+        if let Some(bx) = strip(depth + step) {
+            (kept, depth) = (bx, depth + step);
+            if halvings == 0 {
+                step *= 2.0;
+            }
+        } else {
+            step *= 0.5;
+            halvings += 1;
+        }
+    }
+    out.push(kept);
+    out
+}
+
+/// Whether face `f`'s loop passes `vertex` across a collapsed edge (a pole of its uv) along
+/// a side ([`collapsed_along`]): the face's points about the vertex are the whole side's
+/// neighbourhood, which no band along a shared edge holds (row `PF2850`).
+pub(super) fn collapsed_at(f: Face<'_>, vertex: VertexId) -> bool {
+    collapsed_along(f, vertex).is_some()
+}
+
+/// The parameter along the collapsed side face `f`'s loop passes `vertex` across (a pole of
+/// its uv): the axis along which the collapsed use's pcurve runs further. `None` where the
+/// loop passes no collapsed use there, or its use is a point.
+fn collapsed_along(f: Face<'_>, vertex: VertexId) -> Option<ParamAxis> {
+    f.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| collapsed(u.edge().shape()) && u.start().id() == vertex)
+        .find_map(|u| match u.geom() {
+            UseGeom::Point(_) => None,
+            UseGeom::Pcurve { curve, interval } => {
+                let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+                let (du, dv) = ((q.x - p.x).abs(), (q.y - p.y).abs());
+                if du > dv {
+                    Some(ParamAxis::U)
+                } else if dv > du {
+                    Some(ParamAxis::V)
+                } else {
+                    None
+                }
+            }
+        })
 }
 
 /// The least uv box holding `foot` and every box of `toward` (a tube's dropped end runs'
@@ -4665,7 +5077,7 @@ mod tests {
         let (Some(sa), Some(sb)) = (secs(&a), secs(&b)) else {
             panic!("the cones are apart")
         };
-        let Some((id, _, own)) = shared_edge(
+        let Some((edges, own)) = shared_edge(
             [&a, &b],
             [true; 2],
             [&arcs_of(&a, [ex, ey]), &arcs_of(&b, [ex, ey])],
@@ -4673,7 +5085,7 @@ mod tests {
         ) else {
             panic!("opposite sides of E")
         };
-        assert_eq!(id, e);
+        assert_eq!(edges, vec![(e, 0)]);
         assert_eq!(own.0.get(Dirs::bin(0.0)).copied(), Some(true));
         assert_eq!(own.0.get(Dirs::bin(45.0 * DEG)).copied(), Some(false));
         // Folded: B from a direction in A's quadrant round to E, the faces overlapping
@@ -4729,7 +5141,7 @@ mod tests {
         let Some(sr) = sector(arcs_of(&same, [ex, ey]), false) else {
             panic!("the cones are apart")
         };
-        let Some((id, _, _)) = shared_edge(
+        let Some((edges, _)) = shared_edge(
             [&a, &same],
             [true, false],
             [&arcs_of(&a, [ex, ey]), &arcs_of(&same, [ex, ey])],
@@ -4737,7 +5149,7 @@ mod tests {
         ) else {
             panic!("a reversed neighbour on the other side of E")
         };
-        assert_eq!(id, e);
+        assert_eq!(edges, vec![(e, 0)]);
         let over = pass((ex, e), (d(1.0, 0.05), EdgeId::from_raw(2)));
         let Some(so) = sector(arcs_of(&over, [ex, ey]), true) else {
             panic!("the cones are apart")
@@ -4748,6 +5160,57 @@ mod tests {
                 [true, false],
                 [&arcs_of(&a, [ex, ey]), &arcs_of(&over, [ex, ey])],
                 [&sa, &so]
+            )
+            .is_none()
+        );
+    }
+
+    /// Row `PF2850`: two faces meeting along two edges at the vertex (the pf87 dome's halves
+    /// at their pole) share bins in both edges' cones, so neither edge decides alone; both
+    /// together do, their cones apart, and every bin the sectors share lies in one of them.
+    /// Edges whose cones overlap are not taken together.
+    #[test]
+    fn two_shared_edges_decide_together_where_their_cones_are_apart() {
+        let d = |x: f64, y: f64| iv(Vec3::new(x, y, 0.0));
+        let (ex, ey) = (d(1.0, 0.0), d(0.0, 1.0));
+        let (e1, e2) = (EdgeId::from_raw(7), EdgeId::from_raw(8));
+        let pass = |out: (Vec3<Ivl>, EdgeId), inn: (Vec3<Ivl>, EdgeId)| Passage {
+            foot: Point2::new(0.0, 0.0),
+            edges: [(out.0, 0.0), (inn.0, 0.0)],
+            ids: [out.1, inn.1],
+            ends: [Point3::new(0.0, 0.0, 0.0); 2],
+        };
+        // A above the x axis (out along +x, in along -x), B below it (out along -x, in +x).
+        let a = pass((ex, e1), (d(-1.0, 0.0), e2));
+        let b = pass((d(-1.0, 0.0), e2), (ex, e1));
+        let secs = |p: &Passage| sector(arcs_of(p, [ex, ey]), true);
+        let (Some(sa), Some(sb)) = (secs(&a), secs(&b)) else {
+            panic!("the cones are apart")
+        };
+        let arcs = [arcs_of(&a, [ex, ey]), arcs_of(&b, [ex, ey])];
+        let Some((edges, own)) = shared_edge([&a, &b], [true; 2], [&arcs[0], &arcs[1]], [&sa, &sb])
+        else {
+            panic!("both edges together")
+        };
+        assert_eq!(edges, vec![(e1, 0), (e2, 1)]);
+        for deg in [0.0, 180.0] {
+            assert_eq!(own.0.get(Dirs::bin(deg * DEG)).copied(), Some(true));
+        }
+        assert_eq!(own.0.get(Dirs::bin(90.0 * DEG)).copied(), Some(false));
+        // Every bin both sectors hold lies in one of the two cones.
+        assert!(!sa.meets_outside(&sb, &sb, &own));
+        // One edge only shared: as before, it does not decide (the sectors share the other
+        // edge's bins too).
+        let c = pass((d(-1.0, 0.0), EdgeId::from_raw(9)), (ex, e1));
+        let Some(sc) = secs(&c) else {
+            panic!("the cones are apart")
+        };
+        assert!(
+            shared_edge(
+                [&a, &c],
+                [true; 2],
+                [&arcs[0], &arcs_of(&c, [ex, ey])],
+                [&sa, &sc]
             )
             .is_none()
         );
@@ -5674,11 +6137,12 @@ mod tests {
     }
 
     /// Row `PF2624`: two pole faces are read together only where the second's frame is the
-    /// first's bit for bit and their poles are one point. A wall whose apex row is lifted by
-    /// 1e-9 has another pole; a wall run the other way along `u` has its normal, so its frame,
-    /// turned against the first's. Both leave the corner open, as before.
+    /// first's bit for bit. A wall run the other way along `u` has its normal, so its frame,
+    /// turned against the first's: the corner is open, as before. A wall whose apex row is
+    /// lifted by 1e-9 has another pole: read about the first's, its gap carrying the move (row
+    /// `PF2850`; it was open).
     #[test]
-    fn pole_faces_with_other_apexes_or_turned_frames_are_not_read_together() {
+    fn pole_faces_with_turned_frames_are_not_read_together_and_other_apexes_are_moved() {
         let w = walls();
         let foot = Point2::new(0.5, 1.0);
         let Some(pa) = pole_at_foot(&w[0], foot) else {
@@ -5690,7 +6154,18 @@ mod tests {
             pole_at_foot(&lifted, foot).is_some(),
             "the lifted wall has a pole"
         );
-        assert!(second_pole(&lifted, foot, &pa).is_none());
+        // Row `PF2850`: a pole elsewhere is read about the first's, the move in its gap.
+        let Some(moved) = second_pole(&lifted, foot, &pa) else {
+            panic!("the lifted wall is read about the first's pole")
+        };
+        assert_eq!(moved.apex(), pa.apex());
+        let (Some(g0), Some(g1)) = (
+            pole_at_foot_about(&lifted, foot, Some(pa.frame())).and_then(|p| p.face_gap()),
+            moved.face_gap(),
+        ) else {
+            panic!("the gaps")
+        };
+        assert!(g1 >= g0 + 1e-9, "{g0:e} {g1:e}");
         let turned = wall([10.0, 10.0], [10.0, -10.0], [0.0; 2]);
         assert!(
             pole_at_foot(&turned, foot).is_some(),

@@ -1374,7 +1374,9 @@ fn pair(
                     .iter()
                     .enumerate()
                     .any(|(j, &(f, bx))| {
-                        corner::foot(f, k.vertex).is_some_and(|at| {
+                        // Every foot: a face whose seam runs into the vertex has one at each
+                        // end of its box across it (row PF2850).
+                        corner::feet(f, k.vertex).into_iter().any(|at| {
                             bands.iter().any(|(e, strips)| {
                                 body.edge(*e).is_some_and(|e| e.ends().contains(&k.vertex))
                                     && strips.get(j).is_some_and(|s| s.cut_short_at(at, bx))
@@ -1382,7 +1384,14 @@ fn pair(
                         })
                     })
             };
-            if !shared.is_empty() && least == 0.0 && !short() {
+            // And where both faces are collapsed to the vertex (row `PF2850`, the pf87 dome's
+            // halves at their pole): the bands along the shared edges run to within a hair of
+            // the pole, and the asks between them meet there, where both faces lie within the
+            // allowance of each other all round.
+            // perf: one walk of each face's loop per shared-edge vertex, and a ball where both
+            // faces are collapsed there.
+            let poles = || corner::collapsed_at(a, k.vertex) && corner::collapsed_at(b, k.vertex);
+            if !shared.is_empty() && least == 0.0 && !short() && !poles() {
                 continue;
             }
             let towards = [0, 1].map(|j| toward_run(body, &bands, k.vertex, j));
@@ -1442,12 +1451,24 @@ fn pair(
                     return Vec::new();
                 };
                 let h = charted.get(j).map_or(h, |s| {
-                    corner::grown(h, &corner::spent(f, s, uv, k.vertex, at, r, h), uv)
+                    let sx = corner::seam_box(f, s, k.vertex, uv);
+                    corner::grown(h, &corner::spent(f, s, sx, k.vertex, at, r, h), sx)
                 });
                 let run = towards
                     .get(j)
                     .and_then(|t| corner::run_hole(f, charted.get(j)?, uv, k.vertex, at, r, t));
                 let mut hs = vec![h];
+                // perf: a seam's copies of the hole, only where a face's seam runs into the
+                // vertex (row PF2850).
+                if let Some(s) = charted.get(j) {
+                    hs.extend(corner::seam_copies(f, s, k.vertex, h));
+                    // Only where both faces are collapsed to the vertex (row `PF2850`): beside
+                    // a face that is not (11429 call 6's revolved face on its axis against a
+                    // plane), the strip changed the asks and two pairs were refused.
+                    if poles() {
+                        hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r));
+                    }
+                }
                 hs.extend(run);
                 hs
             });

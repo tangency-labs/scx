@@ -570,7 +570,7 @@ fn march_piece(
     } else {
         (tracer, k0)
     };
-    let leg = tracer.march(&k0, dir, limit, join, budget, stop)?;
+    let leg = tracer.march(&k0, dir, limit, join, false, budget, stop)?;
     // the kept rail reaches the join (or the End's plane) on its face; the rolled-on rail
     // does too (a whole piece), or leaves its face first (a piece that rolls on again, row
     // BL16u)

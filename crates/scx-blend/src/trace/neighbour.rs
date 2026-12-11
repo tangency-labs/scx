@@ -223,7 +223,7 @@ pub(super) fn on_neighbour(
                 first,
                 seeds,
                 [start.lims, [start.reach, 0.0]],
-                start.joins,
+                (start.joins, [false; 2]),
                 start.size,
                 start.section,
                 budget,

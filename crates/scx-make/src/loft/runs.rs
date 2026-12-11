@@ -31,11 +31,15 @@
 //!   given one speed ratio there ([`tangent`](super::tangent)), so that the skin is not creased
 //!   between the sections.
 //! - **One knot vector a column.** The runs that pair are over `[0, 1]` with one degree and one
-//!   knot vector. Where knots of different sections nearly agree they share their mean: two knots
-//!   a breath apart would put control points a breath apart. Each section's knot is moved while its
-//!   spans are still Bézier curves between knots of full multiplicity, so no curve changes. A
-//!   break its own curve does not need (a cut the matching made where nothing was drawn) takes no
-//!   part and moves with the needed breaks round it ([`carry_unneeded`], the pin's #25995).
+//!   knot vector. Where knots of different sections nearly agree they share a place: two knots a
+//!   breath apart would put control points a breath apart. Only a knot of full multiplicity in its
+//!   own curve moves (to the mean, or onto a held knot it is near), while the spans are still
+//!   Bézier curves, so no curve changes. A knot its curve has at less than full multiplicity is
+//!   smooth there and is held (moved by a rounding at most, to meet a held knot of a section of
+//!   the same shape): moved further, it would stay at full multiplicity and crease the skin
+//!   between the sections (the pin moves it). A break its own curve does not need (a cut the
+//!   matching made where nothing was drawn) takes no part and moves with the needed breaks round
+//!   it ([`carry_unneeded`], the pin's #25995).
 
 use scx_num::math::{EFF_ZERO_RAD, EFF_ZERO_SQRT};
 use scx_num::vector3d::{Point3, Vec3};
@@ -50,6 +54,9 @@ use super::two_rails::unit;
 /// curve. The pin takes 128 by an estimate; here it is a proved bound, whose own count of its
 /// roundings reaches 30,000 for a rational curve of degree 6.
 const REMOVAL: f64 = 131_072.0;
+/// How far two breaks on `[0, 1]` may differ by rounding alone ([`REMOVAL`] roundings of 1): the
+/// breaks of two sections of one shape, placed apart, are one knot, though each is held.
+const ROUNDING: f64 = REMOVAL * f64::EPSILON;
 /// How far two numbers of size 1 may differ and be one: parameters, speed ratios and weights'
 /// slopes (the pin's `ONE_DERIVATIVE`).
 pub(super) const SAME: f64 = EFF_ZERO_SQRT;
@@ -344,17 +351,31 @@ fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
     let given: Vec<Vec<f64>> = curves.iter().map(inner).collect();
     // A break its own curve does not need (a cut the matching made where nothing was drawn) is
     // removed below; it takes no part in the sharing, which would move it off the point where it
-    // is removable and so keep it as a crease (the pin's #25995).
-    let needed = curves
+    // is removable and so keep it as a crease (the pin's #25995). A break its curve needs at less
+    // than full multiplicity (the curve is smooth there) is held where it is: moved, the spans
+    // either side would be stretched apart and the knot kept at full multiplicity, a line where
+    // the skin is no longer smooth between the sections (bug:loft-share-creases-simple-knots).
+    let kinds = curves
         .iter()
         .zip(&given)
         .map(|(c, b)| {
-            let own = inner(&simplified(c.clone())?);
-            Ok(b.iter().map(|u| own.contains(u)).collect())
+            let own = simplified(c.clone())?;
+            let (p, knots) = (own.degree(), own.knot_vector());
+            Ok(b.iter()
+                .map(|&u| match knots.multiplicity(u) {
+                    0 => Break::Unneeded,
+                    m if m < p => Break::Held,
+                    _ => Break::Free,
+                })
+                .collect())
         })
-        .collect::<Result<Vec<Vec<bool>>, LoftError>>()?;
+        .collect::<Result<Vec<Vec<Break>>, LoftError>>()?;
+    let needed: Vec<Vec<bool>> = kinds
+        .iter()
+        .map(|k| k.iter().map(|&k| k != Break::Unneeded).collect())
+        .collect();
     let mut breaks = given.clone();
-    share(&mut breaks, &needed, near);
+    share(&mut breaks, &kinds, near);
     for ((m, b), n) in breaks.iter_mut().zip(&given).zip(&needed) {
         carry_unneeded(m, b, n);
     }
@@ -369,21 +390,37 @@ fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
         .collect()
 }
 
-/// Gives the `needed` breaks of different curves that lie within `near` of the first of them
-/// their mean. Means can come near the next breaks, so the passes are repeated until none moves.
-fn share(breaks: &mut [Vec<f64>], needed: &[Vec<bool>], near: f64) {
+/// What a break of a column's curve is to its own curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Break {
+    /// The curve does not need it: it is removed, and moves with the needed breaks round it.
+    Unneeded,
+    /// The curve needs it at less than full multiplicity, smooth there: it moves by a rounding at
+    /// most ([`ROUNDING`]).
+    Held,
+    /// A knot of full multiplicity in the curve: its spans are apart, so it may move freely.
+    Free,
+}
+
+/// Brings breaks of different curves that lie within `near` of the first of them to one place:
+/// their mean, or where there are held ones among them, the mean of those if they differ by no
+/// more than [`ROUNDING`]; held ones further apart keep the group where it is. So a held break
+/// moves by a rounding at most. Means can come near the next breaks, so the passes are repeated
+/// until none moves.
+fn share(breaks: &mut [Vec<f64>], kinds: &[Vec<Break>], near: f64) {
+    let kind = |s: usize, i: usize| {
+        kinds
+            .get(s)
+            .and_then(|k| k.get(i))
+            .copied()
+            .unwrap_or(Break::Free)
+    };
     for _ in 0..SHARE_PASSES {
         let mut all: Vec<(f64, usize, usize)> = breaks
             .iter()
             .enumerate()
             .flat_map(|(s, b)| b.iter().enumerate().map(move |(i, &u)| (u, s, i)))
-            .filter(|&(_, s, i)| {
-                needed
-                    .get(s)
-                    .and_then(|n| n.get(i))
-                    .copied()
-                    .unwrap_or(true)
-            })
+            .filter(|&(_, s, i)| kind(s, i) != Break::Unneeded)
             .collect();
         all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut changed = false;
@@ -399,14 +436,33 @@ fn share(breaks: &mut [Vec<f64>], needed: &[Vec<bool>], near: f64) {
                 })
                 .count();
             let (together, after) = rest.split_at(count.max(1));
-            let mean = together.iter().map(|m| m.0).sum::<f64>() / together.len() as f64;
-            for &(u, s, i) in together.iter().filter(|_| together.len() > 1) {
+            rest = after;
+            if together.len() < 2 {
+                continue;
+            }
+            let held: Vec<f64> = together
+                .iter()
+                .filter(|&&(_, s, i)| kind(s, i) == Break::Held)
+                .map(|m| m.0)
+                .collect();
+            let (low, high) = held
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &u| {
+                    (l.min(u), h.max(u))
+                });
+            let to = if held.is_empty() {
+                together.iter().map(|m| m.0).sum::<f64>() / together.len() as f64
+            } else if high - low <= ROUNDING {
+                held.iter().sum::<f64>() / held.len() as f64
+            } else {
+                continue;
+            };
+            for &(u, s, i) in together {
                 if let Some(x) = breaks.get_mut(s).and_then(|b| b.get_mut(i)) {
-                    changed |= u != mean;
-                    *x = mean;
+                    changed |= u != to;
+                    *x = to;
                 }
             }
-            rest = after;
         }
         if !changed {
             return;
@@ -729,12 +785,14 @@ mod tests {
         }
     }
 
-    /// A cut no curve needs between two joints of different sections that share their mean, past
-    /// the mean (the pin's #25995 test): the cut moves with its own curve's joint, so it stays
-    /// before it and is still removed, leaving the shared joint and the second joint of each.
-    /// Kept where it was, the joint moved past the cut and the column's knots lost their order.
+    /// A cut no curve needs 1e-5 before its own joint, beside a joint of the other section 6e-5
+    /// before it (the pin's #25995 test, whose joints the pin shares at their mean, past the cut).
+    /// The joints are simple knots of C2 splines, so they are held where they are (no shared mean:
+    /// bug:loft-share-creases-simple-knots), and the cut is still removed: each curve has both
+    /// sections' two joints, all simple. The cut carried past a shared mean is
+    /// `a_cut_past_the_mean_of_a_shared_corner_moves_with_it`.
     #[test]
-    fn a_cut_past_the_mean_of_a_shared_knot_moves_with_its_joint() {
+    fn a_cut_beside_a_near_joint_of_the_other_section_is_removed() {
         // Small sections (30 um), so knots share within 1e-4 (the control gap over the length)
         // and a cut that close to a joint is still a piece the curve can lose.
         let a = [
@@ -772,7 +830,175 @@ mod tests {
         ];
         let runs = section_runs(&sections, false, GAP).unwrap();
         for (s, counts) in knot_counts(&runs).iter().enumerate() {
-            assert_eq!(counts.len(), 3, "{s}: {counts:?}");
+            assert_eq!(counts, &[1; 4], "{s}: {counts:?}");
+        }
+    }
+
+    /// Two fit splines 30 mm long whose joints are 5e-7 apart in parameter, within the column's
+    /// `near` (1e-6): each joint is a simple knot of a C2 curve, so it is held, not moved to the
+    /// mean. Each curve is as drawn on its own parameter, and every knot of the column is simple:
+    /// the skin is C2 across them. Shared, each joint would stay a triple knot (C0) and the skin
+    /// would crease between the sections (bug:loft-share-creases-simple-knots).
+    #[test]
+    fn near_simple_knots_of_other_sections_are_held_and_stay_simple() {
+        let a = [[0.0, 0.0, 0.0], [10.0, 4.0, 0.0], [20.0, 4.0, 0.0]];
+        let ca = chords(&a);
+        let ta: f64 = ca.iter().sum();
+        let d = 5e-7;
+        let mut b = a.map(|[x, y, _]| [x, y, 10.0]);
+        // The last chord runs along x: made longer, it moves the joint back by `d`.
+        b[2][0] += d * ta * ta / (ca[0] - d * ta);
+        let cb = chords(&b);
+        let (ja, jb) = (ca[0] / ta, cb[0] / cb.iter().sum::<f64>());
+        assert!((ja - jb - d).abs() < 1e-12, "{}", ja - jb);
+        let sections = [
+            RunSection {
+                pieces: fit(&a),
+                joins: vec![true; 2],
+            },
+            RunSection {
+                pieces: fit(&b),
+                joins: vec![true; 2],
+            },
+        ];
+        let runs = section_runs(&sections, false, GAP).unwrap();
+        for (s, counts) in knot_counts(&runs).iter().enumerate() {
+            assert_eq!(counts, &[1, 1], "{s}: {counts:?}");
+        }
+        for (given, run) in sections.iter().zip(&runs) {
+            let [run] = run.as_slice() else { panic!() };
+            assert!(strays(given, run) < 1e-9);
+        }
+        let knots = inner(&runs[0][0].curve);
+        assert!((knots[0] - jb).abs() < 1e-12 && (knots[1] - ja).abs() < 1e-12);
+    }
+
+    /// Degree-1 curves 10 um long, every break a corner (a knot of full multiplicity, so free to
+    /// move). The first's corner `ja` and the second's 6e-5 before it share their mean, within
+    /// `near` (1e-4); the first's cut, 1e-5 before `ja` where nothing turns, is past the mean, and
+    /// moves with its corner, so it stays before it and is removed (the pin's #25995 test, on
+    /// corners).
+    #[test]
+    fn a_cut_past_the_mean_of_a_shared_corner_moves_with_it() {
+        let (ja, jb, cut) = (0.4, 0.4 - 6e-5, 0.4 - 1e-5);
+        let (p0, p1, p2) = ([0.0, 0.0, 0.0], [0.004, 0.003, 0.0], [0.01, 0.0, 0.0]);
+        let on = |t: f64| core::array::from_fn(|k| p0[k] + (p1[k] - p0[k]) * t / ja);
+        let first = curve(&[0.0, 0.0, cut, ja, 1.0, 1.0], &[p0, on(cut), p1, p2], None);
+        let lift = |q: [f64; 3]| [q[0], q[1], 0.01];
+        let second = curve(
+            &[0.0, 0.0, jb, 1.0, 1.0],
+            &[lift(p0), lift(p1), lift(p2)],
+            None,
+        );
+        let [column] = unify_columns(&[vec![first, second]])
+            .unwrap()
+            .try_into()
+            .unwrap();
+        for c in &column {
+            assert_eq!(c.knots(), &[0.0, 0.0, 0.5 * (ja + jb), 1.0, 1.0]);
+        }
+    }
+
+    /// Two C2 cubics whose simple knots differ by a few roundings (as two sections of one shape,
+    /// placed apart, do): they are one knot, simple in both, and neither curve changes shape.
+    #[test]
+    fn held_knots_a_rounding_apart_are_one_simple_knot() {
+        let h = 0.45;
+        let points = [
+            [0.0, 0.0, 0.0],
+            [3.0, 4.0, 0.0],
+            [8.0, 5.0, 0.0],
+            [13.0, 2.0, 0.0],
+            [18.0, 0.0, 0.0],
+        ];
+        let at_knot = |u: f64, z: f64| {
+            curve(
+                &[0.0, 0.0, 0.0, 0.0, u, 1.0, 1.0, 1.0, 1.0],
+                &points.map(|[x, y, _]| [x, y, z]),
+                None,
+            )
+        };
+        let other = h + 4.0 * f64::EPSILON;
+        let given = [at_knot(h, 0.0), at_knot(other, 5.0)];
+        let [column] = unify_columns(&[given.to_vec()])
+            .unwrap()
+            .try_into()
+            .unwrap();
+        for (c, g) in column.iter().zip(&given) {
+            let knots = inner(c);
+            assert_eq!(knots.len(), 1, "{knots:?}");
+            assert_eq!(c.knot_vector().multiplicity(knots[0]), 1);
+            assert!((knots[0] - h).abs() <= 4.0 * f64::EPSILON);
+            for i in 0..=32 {
+                let u = f64::from(i) / 32.0;
+                assert!(at(c, u).distance(at(g, u)) < 1e-12, "at {u}");
+            }
+        }
+        // Knots further apart than a rounding are each the curve's own.
+        let apart = [at_knot(h, 0.0), at_knot(h + 1e-9, 5.0)];
+        let [column] = unify_columns(&[apart.to_vec()])
+            .unwrap()
+            .try_into()
+            .unwrap();
+        for c in &column {
+            assert_eq!(inner(c), [h, h + 1e-9]);
+        }
+    }
+
+    /// A cubic's corner (a knot of full multiplicity, free) 5e-7 from a C2 cubic's simple knot
+    /// (held) moves onto it, so the column has one knot there and neither curve changes shape.
+    #[test]
+    fn a_free_corner_moves_onto_a_held_knot_beside_it() {
+        let h = 0.45;
+        let held = curve(
+            &[0.0, 0.0, 0.0, 0.0, h, 1.0, 1.0, 1.0, 1.0],
+            &[
+                [0.0, 0.0, 0.0],
+                [3.0, 4.0, 0.0],
+                [8.0, 5.0, 0.0],
+                [13.0, 2.0, 0.0],
+                [18.0, 0.0, 0.0],
+            ],
+            None,
+        );
+        let f = h + 5e-7;
+        let free = curve(
+            &[0.0, 0.0, 0.0, 0.0, f, f, f, 1.0, 1.0, 1.0, 1.0],
+            &[
+                [0.0, 0.0, 9.0],
+                [4.0, 3.0, 9.0],
+                [7.0, 6.0, 9.0],
+                [9.0, 6.0, 9.0],
+                [12.0, 3.0, 9.0],
+                [15.0, 2.0, 9.0],
+                [18.0, 0.0, 9.0],
+            ],
+            None,
+        );
+        let given = [held.clone(), free.clone()];
+        let [column] = unify_columns(&[given.to_vec()])
+            .unwrap()
+            .try_into()
+            .unwrap();
+        for c in &column {
+            assert_eq!(inner(c), [h]);
+        }
+        for i in 0..=32 {
+            let u = f64::from(i) / 32.0;
+            assert!(
+                at(&column[0], u).distance(at(&held, u)) < 1e-12,
+                "held at {u}"
+            );
+            // The free curve on its old parameter, stretched either side of its corner.
+            let old = if u <= h {
+                u * f / h
+            } else {
+                f + (u - h) * (1.0 - f) / (1.0 - h)
+            };
+            assert!(
+                at(&column[1], u).distance(at(&free, old)) < 1e-9,
+                "free at {u}"
+            );
         }
     }
 

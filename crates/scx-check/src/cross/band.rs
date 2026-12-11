@@ -51,6 +51,23 @@
 //! but a fold, so smooth joints are banded too, as wide as at the smoothest crease. A pair of
 //! pieces takes the smaller of the two bounds each proves.
 //!
+//! **Planar edges** (row `PF2846`). Where the edge's tangent turns between two pieces and the
+//! directions into the bands lie close to it, neither bound settles them: an oblique skin's
+//! walls meeting at the section the sweep is cut at (PF2847), a disc leaning 85 degrees,
+//! near its top, where the crease between the walls goes through zero and both walls run
+//! along the section's plane within a few degrees (the pieces either side of the top a
+//! seventh of the circle apart, their bound 2 mm against an allowance of 1e-5). An edge that
+//! lies in a plane (proved on its hull, `scx_curve::plane_of`, within the allowance) has a
+//! normal `n` across its tangent everywhere: `s (n . alpha) + s' (-n . beta)` is at most
+//! `|n| e` plus twice the edge's distance from the plane, whatever `t - t'` (`planar`). So
+//! where the two bands run into opposite sides of the plane (each face on its side of the
+//! section) each is bounded with no `|t - t'|` term. Read only where no count proves the
+//! band without it: the counts are then searched again, the plane used for a pair of pieces
+//! neither bound above settles. A band proved before is proved as it was (a split blend's
+//! rail at 9 mm, `named_size_round_9`, proved at 8 pieces with the plane, dropped an end run
+//! twice as long as at 16 without, whose asks did not decide). Not where the images are
+//! linked directly (below), whose link is not through the edge.
+//!
 //! **Pieces apart** (row `PF2564`). Where a band is wide against a short, bent edge (two
 //! blend nets meeting smoothly along a corner patch's edge 1.5 mm long, their bands about
 //! 2 mm deep: pt-d9128fea's F15/F32 and F31/F33), the box of a piece near one end meets the
@@ -291,8 +308,10 @@
 use core::cell::OnceCell;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, UseGeom, VertexId};
+use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -1206,7 +1225,10 @@ fn band_of(
     };
     // The search over counts, at the tubes' width as `sides` lays them.
     let search =
-        |sides: &[Side<'_>; 2], budget: &mut Budget| -> Option<[Strip; 2]> {
+        |sides: &[Side<'_>; 2],
+         plane: Option<&PlaneOf>,
+         budget: &mut Budget|
+         -> Option<[Strip; 2]> {
             let mut first = None;
             // A smooth joint ending where a face's net side collapses to the vertex, read there by
             // its pole factor (row `PF2503`), or any joint ending where both faces' do (row
@@ -1244,6 +1266,7 @@ fn band_of(
                     Cut::even(n),
                     allowed,
                     smooth,
+                    plane,
                     budget,
                 )?;
                 // perf: a band proved only by dropping failing end pieces still tries every count
@@ -1350,6 +1373,7 @@ fn band_of(
                 cut,
                 allowed,
                 smooth,
+                plane,
                 budget,
             )?;
             // A graded cut drops for failing pairs only where the band first proved may (above).
@@ -1369,8 +1393,26 @@ fn band_of(
             }
             Some(found((tubes, stretches)))
         };
+    // The edge's plane, read once where no count proves the band without it (module doc,
+    // "Planar edges"): the counts are searched again with it, so no band proved before
+    // changes.
+    // perf: row PF2846: an edge no count proves is read for its plane and, where it lies in
+    // one, searched over every count again: theta 85 skins' Full checks, S rho 3 240
+    // 8.972e9 -> 9.644e9 instructions (+7.5%, decided), the hairpin 2.984e9 -> 3.790e9
+    // (+27.0%, still undecided).
+    let plane = OnceCell::new();
+    let plane = || {
+        plane
+            .get_or_init(|| plane_of_edge(curve, via.as_ref(), (t0, t1), allowed))
+            .as_ref()
+    };
     let mut sides = sides;
-    if let Some(found) = search(&sides, budget) {
+    if let Some(found) = search(&sides, None, budget) {
+        return Some(found);
+    }
+    if let Some(pl) = plane()
+        && let Some(found) = search(&sides, Some(pl), budget)
+    {
         return Some(found);
     }
     // No count proves the band at the tubes' full width: where a face is procedural, whose
@@ -1391,7 +1433,7 @@ fn band_of(
     if !narrowed || !refused_unbanded {
         return None;
     }
-    search(&sides, budget)
+    search(&sides, None, budget).or_else(|| search(&sides, Some(plane()?), budget))
 }
 
 /// How much finer (`2^m`) a graded block ([`Cut`]) of `k` of `n` equal pieces is cut at its
@@ -1766,6 +1808,7 @@ fn proved(
     cuts: Cut,
     allowed: f64,
     smooth: bool,
+    plane: Option<&PlaneOf>,
     budget: &mut Budget,
 ) -> Option<Verdict> {
     let points = cuts.points((t0, t1));
@@ -1978,6 +2021,8 @@ fn proved(
         cuts.run_ends((t0, t1), cuts.n().div_ceil(tube::END_RUN)),
         (t0, t1),
     );
+    // The edge's plane, where it has one (module doc, "Planar edges"): read only where a pair
+    // of pieces is not settled otherwise.
     let [pa, pb] = &pieces;
     for p in pa {
         for q in pb {
@@ -2046,20 +2091,42 @@ fn proved(
             });
             // The bands' sides, where the faces meet flat (module doc, "Flat ends").
             let sided = sided(tau, alpha, beta, e, dt).map(|(a, b)| (a * up, b * up));
-            let (ka, kb) = match (cramer, sided) {
-                (Some(c), Some(d)) => (c.0.min(d.0), c.1.min(d.1)),
-                (Some(k), None) | (None, Some(k)) => k,
-                (None, None) => {
-                    if ends.drop(p.own, q.own) {
-                        continue;
-                    }
-                    return Some(Verdict::Not);
-                }
+            let depth = |(ka, kb): (f64, f64)| {
+                (
+                    grow(
+                        Ivl::from(ka) * Ivl::from(na)
+                            + Ivl::from(sides[0].acc)
+                            + Ivl::from(p.slack),
+                    ),
+                    grow(
+                        Ivl::from(kb) * Ivl::from(nb)
+                            + Ivl::from(sides[1].acc)
+                            + Ivl::from(q.slack),
+                    ),
+                )
             };
-            let da =
-                grow(Ivl::from(ka) * Ivl::from(na) + Ivl::from(sides[0].acc) + Ivl::from(p.slack));
-            let db =
-                grow(Ivl::from(kb) * Ivl::from(nb) + Ivl::from(sides[1].acc) + Ivl::from(q.slack));
+            let mut ks = match (cramer, sided) {
+                (Some(c), Some(d)) => Some((c.0.min(d.0), c.1.min(d.1))),
+                (Some(k), None) | (None, Some(k)) => Some(k),
+                (None, None) => None,
+            };
+            // The edge's plane where neither settles the pair, on the second search (module
+            // doc, "Planar edges").
+            if ks.is_none_or(|k| {
+                let (da, db) = depth(k);
+                da.min(db) > allowed
+            }) && let Some(k) = plane.and_then(|pl| planar(pl, alpha, beta, e))
+            {
+                let k = (k.0 * up, k.1 * up);
+                ks = Some(ks.map_or(k, |c| (c.0.min(k.0), c.1.min(k.1))));
+            }
+            let Some(k) = ks else {
+                if ends.drop(p.own, q.own) {
+                    continue;
+                }
+                return Some(Verdict::Not);
+            };
+            let (da, db) = depth(k);
             // Pieces whose own stretches do not meet, tried apart by their halved boxes
             // where neither bound settles them (module doc, "Pieces apart").
             // perf: row PF2564: up to APART_READS box readings for each such pair, every count.
@@ -2374,6 +2441,47 @@ impl Ends {
     }
 }
 
+/// The plane the edge `curve` over `span` lies in, within `allowed` (`scx_curve::plane_of`,
+/// proved on its hull), where the bands are linked through the edge (`via` none: module doc,
+/// "Images measured against each other" links them through an image instead).
+fn plane_of_edge(
+    curve: &Curve,
+    via: Option<&Images<'_>>,
+    (t0, t1): (f64, f64),
+    allowed: f64,
+) -> Option<PlaneOf> {
+    if via.is_some() {
+        return None;
+    }
+    let span = Extent1d::new(t0, t1)?;
+    plane_of(&[(curve, span)], allowed).ok().flatten()
+}
+
+/// Bounds on how far into the two bands, in their parameters, a point of both faces lies,
+/// from the edge's plane `pl` (module doc, "Planar edges"); `None` where the directions into
+/// the bands are not proved on opposite sides of it.
+///
+/// A point of both is `C(t) + s alpha = C(t') + s' beta + eps` with `s, s' >= 0` and
+/// `|eps| <= e`, and `C(t)`, `C(t')` lie within `pl.deviation` of the plane, so for its unit
+/// normal `n`, `s (n . alpha) + s' (-n . beta) = n . (C(t') - C(t)) + n . eps`, at most
+/// `2 deviation + |n| e`: where both terms on the left are positive each is bounded, whatever
+/// `t - t'` and however the edge's tangent turns between them.
+fn planar(pl: &PlaneOf, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64) -> Option<(f64, f64)> {
+    let n = pl.normal.as_vec().map(Ivl::from);
+    let (a, b) = (n.dot(alpha), -n.dot(beta));
+    // the side of the plane band `a` runs into
+    let (ma, mb) = if a.lo > 0.0 && b.lo > 0.0 {
+        (a.lo, b.lo)
+    } else if a.hi < 0.0 && b.hi < 0.0 {
+        (-a.hi, -b.hi)
+    } else {
+        return None;
+    };
+    let r = Ivl::from(n.norm().hi) * Ivl::from(e) + Ivl::from(2.0) * Ivl::from(pl.deviation);
+    let k = ((r / Ivl::from(ma)).hi, (r / Ivl::from(mb)).hi);
+    (k.0.is_finite() && k.1.is_finite()).then_some(k)
+}
+
 /// Bounds on how far into the two bands, in their parameters, a point of both faces lies,
 /// from the bands' sides alone (module doc, "Flat ends"); `None` where the directions into
 /// the bands are not proved on opposite sides of a plane through the edge's tangent.
@@ -2683,6 +2791,7 @@ mod tests {
                 Cut::even(n),
                 allowed,
                 false,
+                None,
                 budget,
             )
             .unwrap_or_else(|| unreachable!())
@@ -2726,6 +2835,7 @@ mod tests {
                 Cut::even(n),
                 allowed,
                 false,
+                None,
                 &mut Budget::unlimited(),
             )
             .unwrap_or_else(|| unreachable!())
@@ -2996,6 +3106,40 @@ mod tests {
         assert!(a < 1e-6, "{a}");
     }
 
+    /// The edge's plane bounds two bands running into its two sides to the slack and the
+    /// plane's deviation however far the edge's tangent turns between the pieces (the bands'
+    /// sides give a bound of the spread in `t` there), and gives nothing where a band's
+    /// direction is not proved off the plane or both run into one side.
+    #[test]
+    fn the_edge_s_plane_bounds_bands_either_side_of_it() {
+        let span = |a: f64, b: f64| Ivl::from(a).hull(Ivl::from(b));
+        let one = |x: f64| Ivl::from(x);
+        let pl = PlaneOf {
+            origin: scx_num::vector3d::Point3::ORIGIN,
+            normal: Vec3::new(0.0, 0.0, 1.0)
+                .normalized()
+                .unwrap_or_else(|| unreachable!()),
+            deviation: 1e-13,
+        };
+        let e = 1e-7;
+        // a half turn of the edge's tangent between the pieces, the bands within about six
+        // degrees of the plane
+        let tau = Vec3::new(span(-1.0, 1.0), span(0.0, 1.0), one(0.0));
+        let alpha = Vec3::new(span(0.9, 1.1), span(-0.1, 0.1), one(0.1));
+        let beta = Vec3::new(span(-1.1, -0.9), span(-0.1, 0.1), one(-0.1));
+        let (a, b) = sided(tau, alpha, beta, e, 0.5).unwrap_or_else(|| unreachable!());
+        assert!(a.min(b) > 0.1, "{a} {b}");
+        let (a, b) = planar(&pl, alpha, beta, e).unwrap_or_else(|| unreachable!());
+        let want = (e + 2e-13) / 0.1 * (1.0 + 1e-12);
+        assert!(a <= want && b <= want, "{a} {b} {want}");
+        // the other way round: both read off the plane's other side
+        let (a, b) = planar(&pl, beta, alpha, e).unwrap_or_else(|| unreachable!());
+        assert!(a <= want && b <= want, "{a} {b} {want}");
+        let across = Vec3::new(span(0.9, 1.1), one(0.0), span(-0.1, 0.1));
+        assert!(planar(&pl, across, beta, e).is_none());
+        assert!(planar(&pl, alpha, alpha, e).is_none());
+    }
+
     /// The band and the rest of a box meet at the band's far side, to the bit, on either side.
     #[test]
     fn a_band_and_the_rest_meet_at_its_far_side() {
@@ -3187,6 +3331,7 @@ mod tests {
                 Cut::even(n),
                 allowed,
                 false,
+                None,
                 &mut Budget::unlimited(),
             ) {
                 Some(Verdict::Proved(tubes, stretches)) => Some((tubes, stretches)),

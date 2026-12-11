@@ -2465,8 +2465,15 @@ impl Grid {
         odd
     }
 
-    /// The face's inner points: a staggered lattice in each knot span of its box, at the
-    /// side the span's `M` allows, each point clear of the boundary.
+    /// The face's inner points: a staggered lattice in each block of its box's cells, at the
+    /// side the block's bend allows ([`Grid::side`]), each point clear of the boundary.
+    ///
+    /// A block is a run of whole cells ([`Grid::blocks`]): one cell where the cells are at
+    /// least a lattice step wide, more where they are narrower. A lattice laid cell by cell
+    /// gives each cell a point at least, each way, so a band of knot spans far narrower than
+    /// the chord needs (a skin's close knot pairs) would be filled to its own spacing.
+    /// A block's bend is the most of its cells', what [`Grid::bound`] charges a triangle across
+    /// them.
     ///
     /// # Errors
     ///
@@ -2480,32 +2487,29 @@ impl Grid {
     ) -> Result<(), f64> {
         let most = (budget.remaining() as f64).min(MAX_POINTS);
         let (su, sv) = self.mesh;
-        let nu = self.us.len().saturating_sub(1);
         let mut count = 0.0;
         let mut near: Vec<[u32; 2]> = Vec::new();
         let mut index = Rows::default();
-        for (j, wv) in self.vs.windows(2).enumerate() {
-            // The boundary segments that reach this row of cells, for its rows' crossings.
-            if let [v0, v1] = wv {
-                near.clear();
-                for &[a, b] in &s.segments {
-                    let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
-                        continue;
-                    };
-                    if p.y.max(q.y) >= *v0 && p.y.min(q.y) <= *v1 {
-                        near.push([a, b]);
-                    }
+        for (rows, columns) in self.blocks() {
+            let (Some(&v0), Some(&v1)) = (self.vs.get(rows.0), self.vs.get(rows.1)) else {
+                continue;
+            };
+            // The boundary segments that reach this band of rows, for its rows' crossings.
+            near.clear();
+            for &[a, b] in &s.segments {
+                let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
+                    continue;
+                };
+                if p.y.max(q.y) >= v0 && p.y.min(q.y) <= v1 {
+                    near.push([a, b]);
                 }
-                index.build(&s.uv, &near, *v0, *v1);
             }
-            for (i, wu) in self.us.windows(2).enumerate() {
-                let ([u0, u1], [v0, v1]) = (wu, wv) else {
+            index.build(&s.uv, &near, v0, v1);
+            for (i0, i1, bend) in columns {
+                let (Some(&u0), Some(&u1)) = (self.us.get(i0), self.us.get(i1)) else {
                     continue;
                 };
-                let Some(&m) = self.m.get(j * nu + i) else {
-                    continue;
-                };
-                let side = self.side(m);
+                let side = self.side(bend);
                 if !side.is_finite() {
                     continue;
                 }
@@ -2546,7 +2550,74 @@ impl Grid {
         }
         Ok(())
     }
+
+    /// The lattice's blocks ([`Grid::lattice`]): bands of whole rows of cells, each cut into
+    /// runs of whole columns, with each run's bend, the most of its cells'. A row of cells at
+    /// least a lattice step deep at its own bend is a band of its own, as before, and so is a
+    /// flat one (no lattice); narrower rows are taken together until the band is [`CELL`]
+    /// steps deep at its bend, or a row of its own comes. A band's columns are run the same
+    /// way. A block [`CELL`] steps across rounds its count of steps up by an eighth at most,
+    /// where one a step across could double it.
+    fn blocks(&self) -> Vec<Band> {
+        let (su, sv) = self.mesh;
+        let nu = self.us.len().saturating_sub(1);
+        let nv = self.vs.len().saturating_sub(1);
+        let cell = |i: usize, j: usize| self.m.get(j * nu + i).copied().unwrap_or(Bend::ZERO);
+        let gap = |xs: &[f64], a: usize, b: usize| match (xs.get(a), xs.get(b)) {
+            (Some(&x), Some(&y)) => y - x,
+            _ => 0.0,
+        };
+        let mut out = Vec::new();
+        let mut j0 = 0;
+        while j0 < nv {
+            // The band: rows from `j0`, the bend over all their cells.
+            let mut band = Bend::ZERO;
+            let mut j1 = j0;
+            while j1 < nv {
+                let row = (0..nu).fold(Bend::ZERO, |b, i| b.max(cell(i, j1)));
+                let step = ROW * self.side(row);
+                // A flat row (no lattice of its own) or one a step deep is a band of its own.
+                let alone = !step.is_finite() || gap(&self.vs, j1, j1 + 1) * sv >= step;
+                if j1 > j0 && alone {
+                    break;
+                }
+                band = band.max(row);
+                j1 += 1;
+                if alone || gap(&self.vs, j0, j1) * sv >= CELL * ROW * self.side(band) {
+                    break;
+                }
+            }
+            let mut columns = Vec::new();
+            let mut i0 = 0;
+            while i0 < nu {
+                let mut run = Bend::ZERO;
+                let mut i1 = i0;
+                while i1 < nu {
+                    let column = (j0..j1).fold(Bend::ZERO, |b, j| b.max(cell(i1, j)));
+                    let step = self.side(column);
+                    let alone = !step.is_finite() || gap(&self.us, i1, i1 + 1) * su >= step;
+                    if i1 > i0 && alone {
+                        break;
+                    }
+                    run = run.max(column);
+                    i1 += 1;
+                    if alone || gap(&self.us, i0, i1) * su >= CELL * self.side(run) {
+                        break;
+                    }
+                }
+                columns.push((i0, i1, run));
+                i0 = i1;
+            }
+            out.push(((j0, j1), columns));
+            j0 = j1;
+        }
+        out
+    }
 }
+
+/// A band of rows of a grid's cells, `(first, past the last)`, and its runs of columns, each
+/// `(first, past the last, bend)` ([`Grid::blocks`]).
+type Band = ((usize, usize), Vec<(usize, usize, Bend)>);
 
 /// The refusal for a lattice that needs `needed` points at least ([`Grid::lattice`]): the
 /// budget's where it has fewer left, else the face's too fine for a mesh's index.
@@ -3519,6 +3590,44 @@ mod tests {
         grid.lattice(&surface, &mut s, &Budget::new(u64::MAX))
             .unwrap();
         assert!(s.uv.len() as f64 >= needed);
+    }
+
+    /// PF2872: cells far narrower than a lattice step (a skin's knot spans, a few hundred
+    /// thousandths of its width each) take no more points than the same bends over wide
+    /// cells: the lattice is laid over blocks of them, not one point at least each.
+    #[test]
+    fn narrow_cells_are_laid_as_wide_ones() {
+        let (surface, wide) = finer_cylinder(0.01, 100.0);
+        let mut narrow = finer_cylinder(0.01, 100.0).1;
+        // Each column of cells cut into 400, each with its column's bend.
+        let (nu, nv) = (wide.us.len() - 1, wide.vs.len() - 1);
+        let parts = 400;
+        narrow.us = (0..nu)
+            .flat_map(|i| {
+                let (a, b) = (wide.us[i], wide.us[i + 1]);
+                (0..parts).map(move |k| a + (b - a) * k as f64 / parts as f64)
+            })
+            .chain([wide.us[nu]])
+            .collect();
+        narrow.m = (0..nv)
+            .flat_map(|j| (0..nu * parts).map(move |i| (i / parts, j)))
+            .map(|(i, j)| wide.m[j * nu + i])
+            .collect();
+        let laid = |grid: &Grid| {
+            let mut s = polygon(&surface, &RING);
+            let before = s.uv.len();
+            grid.lattice(&surface, &mut s, &Budget::unlimited())
+                .unwrap();
+            s.uv.len() - before
+        };
+        let (a, b) = (laid(&wide), laid(&narrow));
+        assert!(a > 0, "no lattice");
+        assert!(
+            b <= a + a / 4,
+            "{b} points over narrow cells, {a} over wide"
+        );
+        assert!(b * 2 >= a, "{b} points over narrow cells, {a} over wide");
+        assert!(b < nu * parts * nv, "{b} points, one a cell at least");
     }
 
     /// The unit square in space and `uv`, and its grid with the one crease `u = 0.5`.

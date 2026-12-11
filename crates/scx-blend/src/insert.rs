@@ -12749,12 +12749,14 @@ impl Insert<'_> {
                         let face = face.id();
                         return Err(InsertError::Unbounded { edge, face });
                     }
-                    Between::Undecided => owed.push((face.id(), edge)),
+                    // recorded to the reach the search ran to (row PF2878: a Join's section,
+                    // searched to the intersection tolerance, was recorded to the zone alone)
+                    Between::Undecided => owed.push((face.id(), edge, reach)),
                 }
             }
         }
-        for (face, edge) in owed {
-            let bound = undecided(zone);
+        for (face, edge, reach) in owed {
+            let bound = undecided(reach);
             self.draft
                 .edit_face(face, |rec| {
                     for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {

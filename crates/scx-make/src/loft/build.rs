@@ -253,7 +253,11 @@ pub(super) fn no_corners(how: &Loft) -> Result<(), LoftError> {
 const CORNER_PIECE: usize = MAX_DEGREE + 1;
 
 /// `corners` checked against `count` sections and `ends` ([`Loft::with_corners`]).
-fn corners_checked(corners: &[usize], count: usize, ends: [LoftEnd; 2]) -> Result<(), LoftError> {
+pub(super) fn corners_checked(
+    corners: &[usize],
+    count: usize,
+    ends: [LoftEnd; 2],
+) -> Result<(), LoftError> {
     let mut from = 0;
     for &k in corners {
         let short = k < from + CORNER_PIECE - 1 || k + CORNER_PIECE > count;

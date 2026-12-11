@@ -466,8 +466,13 @@ fn shaping_a_sliver_ends() {
             (all[&scx_tess::face_id(u.face)] - u.angle).abs() < 1e-9,
             "{u:?} {all:?}"
         );
-        let corner = all[&scx_tess::face_id(u.face)] < sharpest(&mesh)[&scx_tess::face_id(u.face)];
-        assert_eq!(u.limits.contains(&ShapeLimit::Corner), corner, "{u:?}");
+        // A corner sharper than every other angle is named; one as sharp as another angle,
+        // which shaping left for its own reason too, may be named beside it (the pin's limits,
+        // each reason a triangle stayed for).
+        let f = scx_tess::face_id(u.face);
+        if all[&f] < sharpest(&mesh)[&f] {
+            assert!(u.limits.contains(&ShapeLimit::Corner), "{u:?}");
+        }
     }
     let least = sharpest(&mesh);
     for (f, a) in &least {
