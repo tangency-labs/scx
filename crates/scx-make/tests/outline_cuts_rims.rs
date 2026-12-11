@@ -248,9 +248,12 @@ fn a_rim_where_a_hemisphere_meets_a_cylinder_smoothly_is_cut_at_the_contour() {
 
 /// A rim edge with more than one face across it is refused, not guessed: a block of width 5
 /// and a cylinder of radius 7.5 along x resting on its top face (the pin's tangent-line case,
-/// as `scx-boolean`'s `ops_cases` build it), united. The line of contact is one edge of four
-/// fins: the cylinder's wall slit on both sides of it, and the block face split into two by
-/// it. With the wall alone as the face set, the two block faces are across the line.
+/// as `scx-boolean`'s `ops_cases` build it), united, the block's face exactly the resolution
+/// off the cylinder. The line of contact is one edge of four fins: the cylinder's wall slit on
+/// both sides of it, and the block face split into two by it. With the wall alone as the face
+/// set, the two block faces are across the line. Within the resolution the union closes the
+/// crevice into one solid instead (PF2957), so the face stands the resolution off, where the
+/// four-fin edge remains (clause (e)); before PF2957 the face lay on the cylinder.
 #[test]
 fn a_rim_edge_with_two_faces_across_it_is_not_manifold() {
     let doc = Document::default();
@@ -262,7 +265,7 @@ fn a_rim_edge_with_two_faces_across_it_is_not_manifold() {
     )
     .unwrap()
     .body;
-    let slab = block(&at([0.0; 3]), [mm(5.0), mm(7.5), mm(5.0)], &doc)
+    let slab = block(&at([0.0, -1e-5, 0.0]), [mm(5.0), mm(7.5), mm(5.0)], &doc)
         .unwrap()
         .body;
     let both = unite_or(&cylinder_on_edge, &slab, BooleanOp::Union);

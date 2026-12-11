@@ -24,6 +24,15 @@
 //! leaves solids sharing nothing (a trough touching a block's bottom along its whole length)
 //! splits the body, and is refused by the guard (clause (c), PF2784).
 //!
+//! A union's crevice is the wall's twin (PF2957, Brett's Q4-A 12-11): where a cylinder lies
+//! along a plane within the zone, each solid on its own side, the cell between them is a void
+//! thinner than the resolution between two solids, which clause (a) closes. The same mouth
+//! answers the pair: between its lines the two faces lie within the zone of each other, are
+//! read as one place facing each other and go, and the solids join along the lines into one
+//! (the exact union's lens inside, the crevice about it closed; its area recorded as closed).
+//! Gaps strictly under the zone, exact touches and overlaps up to the tolerance alike, as the
+//! mouth reads them. A ball's touch is the point weld's ([`crate::weld`]), not this.
+//!
 //! The wall is read for both ways the surfaces could lie (the quadric short of the plane or
 //! past it), as the cells either side of the contact ([`crate::guard::slab`]): a wall in one
 //! of them is what the depth rule's one answer stands for. A cell of both operands' material
@@ -107,8 +116,9 @@ fn plane_and_quadric(a: &Surface, b: &Surface) -> bool {
     matches!((a, b), (Surface::Plane(_), q) | (q, Surface::Plane(_)) if quadric(q))
 }
 
-/// Whether the contact of `faces` (`a`'s, then `b`'s) at `at`, a plane and a cylinder or
-/// sphere tangent there, pinches a wall between two voids under `pinch` (module docs).
+/// What the contact of `faces` (`a`'s, then `b`'s) at `at`, a plane and a cylinder or sphere
+/// tangent there, pinches under `pinch` (module docs): a wall between two voids, a union's
+/// crevice, or nothing (`None`).
 ///
 /// Its work is nothing for a pair of other kinds, and only the cell labels where no way the
 /// surfaces could lie makes a wall (a union, an intersection, a ball on a box's outside);
@@ -124,26 +134,42 @@ fn pinched_at(
     at: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<Option<Pinched>, BooleanError> {
     if !plane_and_quadric(fa.surface(), fb.surface()) {
-        return Ok(false);
+        return Ok(None);
     }
     let cells = Labels::PLAIN.face_cells(ops.a, fa.id())?;
     let b_back = material_back(ops.b, fb.id())?;
+    // PF2957: a union's crevice along a cylinder's line on a plane (a void between two solids,
+    // thinner than the resolution) is the wall's twin: closed along the same mouth.
+    // perf: a closed crevice pays the mouth's meet as an opened wall does: the line-join union
+    // is 4.4-4.6x main's four-fin answer, 0.5x the pin's (88, PF2957 slice 1).
+    let line = matches!(fa.surface(), Surface::Cylinder(_))
+        || matches!(fb.surface(), Surface::Cylinder(_));
     let walled = |s: f64, toward: bool| {
         let [below, between, above] = slab(Labels::PLAIN, cells, b_back, s, toward);
-        pinch.solid(between)
+        let wall = pinch.solid(between)
             && between.bits().is_power_of_two()
             && !pinch.solid(below)
-            && !pinch.solid(above)
+            && !pinch.solid(above);
+        let crevice = line
+            && pinch.unites()
+            && !pinch.solid(between)
+            && pinch.solid(below)
+            && pinch.solid(above);
+        if wall {
+            Some(Pinched::Wall)
+        } else {
+            crevice.then_some(Pinched::Crevice)
+        }
     };
     // The cells first, for each way the surfaces could lie: where none is a wall (a union,
     // an intersection, most subtractions) no foot is taken, as the guard's `lost_sliver`.
     if ![(1.0, true), (1.0, false), (-1.0, true), (-1.0, false)]
         .into_iter()
-        .any(|(s, t)| walled(s, t))
+        .any(|(s, t)| walled(s, t).is_some())
     {
-        return Ok(false);
+        return Ok(None);
     }
     let normal = |face: Face<'_>, side: Side, budget: &mut Budget| {
         let (uv, _, _) = surface_foot(face, side, at, budget, stop)?;
@@ -154,7 +180,7 @@ fn pinched_at(
         )
     };
     let (Some(na), Some(nb)) = (normal(fa, Side::A, budget)?, normal(fb, Side::B, budget)?) else {
-        return Ok(false);
+        return Ok(None);
     };
     let toward = na.dot(nb) > 0.0;
     // The cell between lies outside the quadric, where the surfaces part both ways from the
@@ -165,18 +191,55 @@ fn pinched_at(
         (_, Some(out)) => s * na.dot(out) < 0.0,
         _ => false,
     };
-    if !((outside(1.0) && walled(1.0, toward)) || (outside(-1.0) && walled(-1.0, toward))) {
-        return Ok(false);
-    }
+    let Some(kind) = [1.0, -1.0]
+        .into_iter()
+        .find_map(|s| outside(s).then(|| walled(s, toward)).flatten())
+    else {
+        return Ok(None);
+    };
     // At a face's edge the cells there are other faces' too: a round's tangent line on the
     // edge to the flat it rounds into is no wall (a seam, one face either side, is no edge).
     let zone = ops.a.resolution().zone().mm();
     for (face, side) in [(fa, Side::A), (fb, Side::B)] {
         if at_edge(ops, face, side, at, zone, budget, stop)? {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(kind))
+}
+
+/// What a tangent contact pinches ([`pinched_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pinched {
+    /// A wall of one operand's material between two voids.
+    Wall,
+    /// A union's void between two solids (PF2957).
+    Crevice,
+}
+
+/// Whether a crevice's mouth is too narrow to be one: its lines stand no farther from each
+/// other than twice the coincidence and the zone, so each lies within the reach and the
+/// zone of the contact. There the lines end where the quadric's rim stands the zone off the
+/// plane, one place with the rim's tangent point on it, and a line's end cannot be told from
+/// that point (linejoin-review-1: a gap a hair under the resolution, half-widths up to
+/// 1.5e-5 at every radius, `Defect(LooseSection)`). Such a crevice is left as the depth rule
+/// answers it, the four-fin edge of two solids, as before PF2957. A wall's mouth ends on the
+/// wall's own edges, away from any rim (a hole tilted through a wall's end), and is not read.
+fn too_narrow(mouth: &Closed<Intersection>, reach: f64, zone: f64) -> bool {
+    let Closed::Solved(Intersection::Pieces { curves, .. }) = mouth else {
+        return false;
+    };
+    let mut lines = curves.iter().filter_map(|c| match &c.curve {
+        scx_curve::Curve::Line(l) => Some(l),
+        _ => None,
+    });
+    let (Some(a), Some(b)) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let u = a.direction();
+    let v = b.origin() - a.origin();
+    let across = v - u * (v.dot(u) / u.dot(u));
+    across.length() <= 2.0 * (reach + zone)
 }
 
 /// The direction away from a cylinder's axis or a sphere's centre at `at`; `None` for any
@@ -315,7 +378,7 @@ pub(crate) fn pinches(
     }
     for (pair, at) in asked {
         stop.check()?;
-        if pinched_at(ops, pinch, faces(pair)?, at, budget, stop)? {
+        if pinched_at(ops, pinch, faces(pair)?, at, budget, stop)?.is_some() {
             return Ok(true);
         }
     }
@@ -349,9 +412,9 @@ pub(crate) fn open(
     let Some(at) = tangent_at(&answer) else {
         return Ok((answer, false));
     };
-    if !pinched_at(ops, pinch, faces, at, budget, stop)? {
+    let Some(kind) = pinched_at(ops, pinch, faces, at, budget, stop)? else {
         return Ok((answer, false));
-    }
+    };
     // perf: only a pinched pair pays: the mouth's curves are cut, imprinted and proved as
     // any crossing's (a ball in a box less a hair, 7.0M to 14.5M instructions; the box less
     // its inscribed ball, six mouths, 11.8M to 42.3M; the pin 70.8M and 118.9M).
@@ -363,7 +426,11 @@ pub(crate) fn open(
         [reach, reach],
         ops.a.resolution(),
     ) {
-        Some(mouth) if mouth_on_faces(faces, &mouth, reach.length().mm(), budget, stop)? => {
+        Some(mouth)
+            if !(kind == Pinched::Crevice
+                && too_narrow(&mouth, reach.length().mm(), ops.a.resolution().zone().mm()))
+                && mouth_on_faces(faces, &mouth, reach.length().mm(), budget, stop)? =>
+        {
             Ok((mouth, true))
         }
         _ => Ok((answer, false)),

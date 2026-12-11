@@ -87898,3 +87898,298 @@ release build, base = main 7018aa75c1):
   interiors' touching path (+0.07..0.17% above); +5.7% on the NURBS sunk rod, which now pays two
   classifications of the NURBS body to answer Overlap where main gave up undecided.
 - sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no pin function (beyond the pin).
+## PF3009 as built (12-06)
+
+**Case.** The PF111 rib `[1, 1.4] x [-1, 1]` and pin r 0.07 under a 4 x 4 x 1 block, the pin the
+resolution (1e-5) off the rib's `x = 1` side. The union reads that line within the coincidence
+reach as a touch: a four-fin vertical line on the pin's cylinder, the resolution off the rib's
+two `x = 1` faces, its record Measured 1e-5 (the rib's uses Certified 1e-5). `replace_faces` of
+the bottom by `z = -d` answered `Defect(Pcurves(OffSurface { miss: 1e-5 }))` at d 0.07 and
+d -0.05 on main; the pin (`OffsetFacesExecutive::offset_faces`, every fix on) builds both to the
+closed form `16 (1 + d) + (0.14 - d) (0.8 + pi r^2)`, manifold.
+
+**Cause.** The line is no replaced face's, so it keeps its curve, but its bottom vertex moves
+(the touch is kept whole at the foot, `pinch_at`), so it is in the plan's edges with a new run.
+The draft gave every planned edge the record of its sampled test or its caller, else none: the
+line's record was dropped, and the pcurve writer, reading the edge's reach as the zone, called
+the rib's exact miss (1e-5 plus rounding) off the surface. `needs_fit` already sent the rib's
+faces to the fitting writer for that recorded edge ("carried or cut", PF1179); only the record
+was lost.
+
+**Fix.** `replace::kept_record`: a planned edge with a record in the input, none of whose faces
+is replaced, gets a new record over its new run: `Claim::CurveOnSurfaces`, the largest certified
+gap (`scx_surface::curve_surface_gap`, `Aim::near` of the ratio limit, `Method::Interval`) from each
+of its faces' surfaces (the widened one where the face's NURBS surface was widened). One route,
+up front, for every such edge: the old record bounds the old run only, and a move lengthens the
+run (d -0.05) as often as it shortens it (d 0.07). A gap not proved within
+`MAX_ACCURACY_RATIO` zones refuses `ReplaceUnsupported::KeptEdgeUnproved { edge }` (new variant).
+An edge sampled or given by the caller keeps that record, as before.
+
+**Tests.** `replace::a_bottom_moved_past_a_pin_the_resolution_off_a_ribs_flat_side_builds_to_its_closed_form`:
+both moves build to the closed form, Solid, the moved bottom's loops still touch and hold, and the
+four-fin line's record is Certified `CurveOnSurfaces` in `[res, 1.01 res)`. Pin tests: the pin's
+`fork_a96ce9f_offset_faces` two-pin touches are already covered by the PF111 tests; no pin test of
+the rib case (the probe above is its answer).
+
+**Measured** (instructions:u, one pinned core, server-side, best of 3, op = run minus a run that
+builds the input only; scx built with debug assertions off; pin release probe):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| d 0.07 | 1.01e6 (Defect) | 3.90e6 | 2265e6 |
+| d -0.05 | 0.95e6 (Defect) | 3.91e6 | 2310e6 |
+
+- retries: none. slow-downs: one certified curve-surface gap per face of each recorded edge kept
+  on its curve over a new run (`// perf:` at the site); main's figure is a Defect, not a build.
+- sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2708 rim-share slice 2 as built (12-06): a ray's box cut across its widest image, each side down to where its feet are proved; a root on an end
+
+Branch `area-rim-share-3` (slice 2, after `area-rim-share-2` failed CI), on slice 1 (PF2981).
+The held split of hlr-ray-cost-1 slice 1 and hlr-ray-cost-2 (`area-hlr-ray-cost-2-1`
+65742f07c1), rebased: `nurbs_hits::halve` cut the side with the largest width times image
+(each side's width times its column's largest magnitude), so a ray millimetres long in `t`
+rising beside a band whose parameter sides are fractions of one was cut along its length while
+the band stayed hundreds of millimetres wide in space, and every piece failed Krawczyk's test
+and the feet route (booleans 1140 b223, top view). It now cuts the side whose image is widest.
+A surface with a pole keeps the width-weighted image (across the pole's turn the image shrinks
+to nothing while Krawczyk's test and the polar proof need the box narrow), chosen from the
+surface before the search, not on a failure.
+
+**Why the image cut alone failed CI** (`area-rim-share-2` e78c63b19a: scx-rig
+`a_sector_groove_less_its_screwed_disc_at_its_bottom_wall_is_decided_at_the_ridge` and t_rig
+booleans/23570 bottom-wall, both tolerances, refused `Unsupported("nurbs")`). The groove's
+line at r 11 leaves the ramp's ridge along the wall's tangent; at the ridge (`v = 0` of the
+wall's patch) the wall's `S_v` is short, 0.041, and turning, `|S_vv|` up to 34.5 over the
+patch, so `S_v` turns by its own length over an image of `T = |S_v|^2 / |S_vv|` = 4.9e-5,
+under four floors (1.33e-5). The feet are proved by Krawczyk on
+`G = ((S - C) . S_u, (S - C) . S_v)`, whose `v` diagonal entry `|S_v|^2 + (S - C) . S_vv`
+moves over a foot box of image `i` by a share `2 i / T` of itself from its first term alone;
+the foot boxes span the search box each way about the foot, twice its image. The image cut
+stopped all three sides together at the floor (images 1.1e-5, 1.0e-5, 1.1e-5, `v` 2.4e-4 wide
+in parameter), the foot boxes 6e-4 wide in `v`: both foot tests open, undecided at the floor.
+Main's width-weighted cut met the cause by chance (it weighs `v`'s parameter width, wide where
+`S_v` is short) and took `v` to an image of 2.5e-6.
+
+**The rule** (`Search::split_reach`, `feet_target`): each side's image is weighed against the
+image at which its feet are proved, `T / 8` (the share above at most a half, with the foot box
+twice the search box), where that is below the floor: a side's image is scaled by
+`floor / target`, for the cut and for reading the box at the floor. `T` is the box's least
+squared `|S_u|`, `|S_v|` over the patch's bound on `|S_uu|`, `|S_vv|`, one second-order
+enclosure per patch and range. Where `T / 8` is at or above the floor (every b223 band:
+`T` 9-22 mm) the cut is the image cut. Not a constant chosen by tuning: two tries that were
+not taken, measured: (a) the target with the curve's distance `rho` in it, `(T - 2 rho) / 8`,
+leaves no positive target on the 23570 wall (`rho` 2.3e-5 at the floor against `T / 2`
+2.4e-5) though main proves those feet at a `v` image of 2.5e-6 (the bound
+`|S - C| |S_vv|` on that term is too coarse), and that term is the curve's distance, which no
+cut changes; (b) the box's
+own second-order bound at every cut cost b223 top more than twice its time for no case it
+decides. A per-clip share cap (the brief's example) was not needed.
+
+`take_root` takes a root whose proved box holds an end of the curve or a side of the clip
+there (`on_end`), not where the box's middle falls by rounding: the rod seam's start met the
+screw wall at `t = 0` in a box `[-1.45e-12, 1.47e-12]`, its middle `-7.9e-15` on main and
+`+8e-15` under the split. With the split alone, `rod_into_thread::the_seams_anywhere_give_the_same_answers`
+refused `Nurbs { AfterFoot }` (slice 1's case); on slice 1 it builds.
+
+No pin function mapped (no ledger keys move): scx's certified ray search; the pin's NURBS ray
+is a sampled grid plus Newton.
+
+**Tests** (`scx-surface` `nurbs_hits` module): `a_box_is_cut_across_its_widest_image`,
+`a_root_holding_an_end_is_taken_on_it`, `a_turning_side_is_cut_below_the_floor` (the 23570
+wall's target 6.1e-6, under the floor; a plane's infinite). The scx-rig sector-groove tests
+(both walls), t_rig booleans/23570 (all four: built truth), scx-make `rod_into_thread` (6) and
+`spire` (1) pass locally. Removed: none.
+
+**Costs** (instructions:u, scx test profile, one core, main box; pin release):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| booleans 1140 b223 top (HLR view) | 36.62T, 3025 s | 4.09T, 418 s (slice 2's image cut alone: 3.75T, 339 s) | 405-455 s |
+| 23570 bottom-wall (5e-5), whole construction + op | 123.65G | 123.70G | refuses `LoopLeftOpen` after 25.16G (op) |
+| 23570 bottom-wall tight nets (2e-6), whole + op | 123.65G | 123.70G | builds, 10.47G (op) |
+
+b223 top: 8.9x fewer than main; the rule costs 9% over the image cut alone (the patch bound
+and the weighing at every cut). The sector-groove op alone (whole run less the run without the
+last boolean) reads 57-62G on both main and branch, the split noisy by a few G between
+processes; scx is about 5.5x the pin's op on the tight nets, on main as on the branch (test
+profile with debug assertions against the pin's release), not changed here. The rig ops test is
+the 23570 bottom-wall case at 5e-5.
+
+**retries:** none. **slow-downs:** b223 top +9% over slice 2's first cut, still 8.9x under main;
+none against main. **sampled:** none. **solidcore bugs:** none (the pin refuses the 5e-5 bottom
+wall, `LoopLeftOpen(SectorsDisagree)`; scx builds the closed form `479 pi / 24`).
+**pin-shape:** none.
+
+## PF2957 slice 1 as built (12-06, line-join-1/2): a union's line crevice beside a cylinder on a plane is closed
+
+Brett's Q4-A (12-11): line contacts within the resolution join. Slice 1 is a cylinder lying along a plane (slice 2,
+two cylinders, is PF2995).
+
+- **Design.** The crevice a union leaves beside a cylinder lying along a plane within the zone (an overlap up to the
+  resolution, an exact touch, a gap strictly under it) is the twin of PF2786/PF2887's wall: a void thinner than the
+  resolution between two solids, which the sub-resolution ruling (a) closes. `mouth::pinched_at` reads it from the
+  same slab cells: where the cell between the surfaces is not solid and the cells either side are, for a union and a
+  pair with a cylinder, the mouth is taken as for a wall. Between the mouth's lines the two faces go, and the solids
+  join along the lines into one manifold solid. `build::selected` records the removal as `Removal::Closed` (not
+  `Opened`) for a union, area and bound area x zone as PF2786. A gap of exactly the resolution is not closed
+  (clause (e)): the four-fin edge as before. Ball touches stay the point weld's (W2-1).
+- **Pin.** Two lumps (docs/12 `near-touch-union-two-lumps`, line-contact sentence added): the probe at ba1011fe0d
+  builds 3 regions, volume 6785.398163397449 (the two summed), at gaps -1e-5 to 1e-5.
+
+Tests changed on purpose (each proved before: a union with material on both sides of a plane-cylinder touch line is
+an edge of four fins under `Contacts::Radial`, the summed volume; now: one solid, `Contacts::Refused`, every removal
+`Closed`, volume in [exact union, exact + bound]):
+
+- `scx-boolean` `tests::tangent::a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it` (union 0 four-fin
+  edges, both orders checked for the record and volume).
+- `drum::a_block_touching_a_cylinder_along_its_whole_seam_is_four_fins` renamed `..._joins_it` (both orders).
+- `drum::a_boss_whose_flat_end_touches_the_drum_along_a_line_is_four_fins_wherever_the_seam_lies` renamed
+  `..._joins_it_wherever_the_seam_lies` (`radial_or_refused` and `is_non_manifold` replaced by `joined`).
+- `ops_cases::a_cylinder_sunk_a_hair_into_a_flat_face_joins_it`: d 1e-6, 5e-6 and 1e-5 now one solid closed (two
+  solids before); 2e-5 unchanged. The exact union subtracts the circular-segment lens.
+- `ops_cases::a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids` (+ `_whole`) renamed
+  `..._unites_to_one_solid` (+ `_whole`): one solid closed at k 1 to 1000.
+- `radial_tie::a_block_tangent_to_a_cylinder_keeps_its_order_round_their_line_edge` split: d 0, 5e-6, 1e-8, -5e-6
+  now `a_block_tangent_to_a_cylinder_within_the_resolution_joins_it` (one solid closed, volume); the radial-order
+  read it proved (#18639, the tie past the contact band) is kept at a gap of exactly the resolution, still four fins:
+  `a_block_the_resolution_off_a_cylinder_keeps_its_order_round_their_line_edge`.
+- `scx-difftest` `t_line_touch`: the four drum-boss scenes now one solid, 0 four-fin edges, one `Closed` record (two
+  solids before); the scene gains a `closed` count; 16/16 built to truth.
+
+- `scx-make` `outline_cuts_rims::a_rim_edge_with_two_faces_across_it_is_not_manifold`: it needs the four-fin
+  edge (a rim with two faces across it, refused `NonManifold`), so the block's face now stands exactly the
+  resolution off the cylinder, where the edge remains (clause (e)); the same refusal.
+- `scx-local` `replace::a_bottom_moved_past_a_pin_touching_a_ribs_flat_side_builds_to_its_closed_form` renamed
+  `a_bottom_moved_past_a_pin_joined_to_a_ribs_flat_side_builds_to_its_closed_form`: the pin tangent to the rib is
+  now one foot, the bottom's loops no longer touch (`touching_loops_hold` None, was `Some(true)`); the moves build
+  to the same closed form. Keeping the touch with the pin the resolution off was tried: `replace` answers
+  `Defect(Pcurves(OffSurface { miss: 1.0e-5 }))` at d 0.07, as main would for that input (found, not fixed here).
+  The touching-loops moves stay covered by the pins-in-a-row and pin-pair tests.
+
+New: `tests/line_join.rs` (`a_cylinder_within_the_resolution_of_a_face_joins_it_into_one_solid`, gaps -1e-5..9e-6
+both orders; `a_cylinder_the_resolution_off_a_face_is_not_joined`; `a_cylinder_overhanging_a_face_within_the_resolution_joins_it_into_one_solid`,
+the old `zz_overhang_probe` asserted: the mouth's lines ending on the block's edges, not the cylinder's rims).
+None removed. Count files: `booleans_count.txt`, `booleans_corpus_progress`, `pin_tests_booleans_progress` unchanged
+(3665#6 is two cylinders, PF2995); rig booleans (`SCX_RIG_ONLY=booleans/`) identical to `rig_count.txt`.
+
+Cost, instructions:u, one pinned core (cpu_core + cpu_atom summed), best of 3, one union per process less the
+load-only run, the `line_join.rs` cylinder-beside-a-block union (r 5, h 10); scx test binary with debug assertions
+off, pin release probe:
+
+| g | main 1c4e4e199a (two solids, four fins) | branch (one solid, closed) | pin ba1011fe0d (two lumps) |
+|---|---|---|---|
+| -5e-6 | 3.37M | 14.97M | 28.09M |
+| 0 | 3.20M | 14.57M | 27.54M |
+| 5e-6 | 3.30M | 14.52M | 29.10M |
+
+The branch is 0.50-0.53x the pin and 4.4-4.6x main (main's is the four-fin answer, not the same work): the second
+meet (the mouth's lines, the faces between them dropped, the solids joined) is a declared slow-down.
+
+Check lines: sampled: none. retries: none. slow-downs: the closed union 4.4-4.6x main's four-fin union (still
+0.5x the pin). pin-shape: none. solidcore bugs: `near-touch-union-two-lumps` (line-contact sentence added).
+Ledger: no keys (beyond the pin, which builds two lumps).
+
+### PF2957 slice 1 fix (12-06, line-join-3, review linejoin-review-1)
+
+Review found two refusals the slice added where main built four fins:
+
+- A gap a hair under the resolution (`cylplane(9.999e-6)`, r 0.1/1/5/100) answered `Defect(Trace)`: the mouth's lines,
+  `sqrt(2 r (res - g))` either side of the contact, passed within the capture distance (about 2e-4) of the rim's
+  tangent point and of each other's ends, and `sections` cut both obliquely (and spread one to the tangent point)
+  into one edge. An opened mouth's curve is now never cut obliquely and never spread to an end (its lines end at
+  `edge_end` points of their own). Narrower still (half-width at most the reach and the zone, 2e-5 here) a line's
+  end on the rim is one place with the rim's tangent point (`LooseSection`): `mouth::too_narrow` decides that up
+  front from the lines' separation, for a crevice only, and leaves the depth rule's tangent line (two solids, four
+  fins, valid under `Contacts::Radial`, as main). A wall's mouth ends on the wall's own edges and is not read (a
+  hole tilted through a wall's end opens at t -2.5e-6 as before; a width rule in `scx_ssi` refused it). No retry.
+- r 100 at an exact touch answered `Defect(LooseSection)`: the line's end at the rim stands exactly the zone off the
+  block's face, and `edge_end` read the next point's rounding gap (8e-16) as its bound, so the stretch to it read as
+  a tie and no end was made. `edge_end` takes the end's stand-off by construction (the mouth's `near`, 0 elsewhere).
+
+New in `tests/line_join.rs`: `a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line`, r 0.1, 1,
+5, 100 at g = res - {1e-7, 1e-8, 1e-9, 1e-10} and one float step under, plus r 100 touching; both orders; joined
+(volume within the bound) where the half-width exceeds 2e-5, else two solids, Radial-valid, nothing removed.
+None removed. Work: two searches skipped on opened curves, one comparison added; no added work on any case.
+
+Check lines: sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none new.
+## PF3003 as built (12-06, area-fold-check-1): the full check finds a planar NURBS face that folds
+
+Row `PF3003` (plane-cvs-review-1 F3): the dart quad `(0,0), (4,0), (1.8,1.8), (0,4)` made editable is
+the bilinear Coons patch through its corners; its Jacobian is `8t - 16 < 0` at the reflex corner, so the
+face folds there (its normal at uv `(0.99, 0.99)` points down), and the `Scope::Full` check was clean.
+
+**What sees it.** A new test in scx-check, `fold::run`, under `Scope::Full` and `Scope::Feature` (one
+face at a time, so it belongs to both; `Scope::Import` is unchanged), listing `Finding::FaceFolds { face,
+at }`. Asked of a face on a `Surface::Nurbs` with clamped knots and positive weights whose one loop runs
+on its domain's box (every pcurve an axis line or NURBS curve on one side of the box, every point use on
+it), so the face is the whole box, and whose net lies in a slab no thicker than the body's zone. At each
+corner of the box the partials run along the net's first steps; `orient3d(P_c, P_u, P_v, Q)` with `Q`
+2^20 box diagonals off the slab is the exact sign of the Jacobian of the projection from `Q`. Two corners
+of strictly opposite signs prove the fold (continuity, and a one-to-one map of a connected region keeps
+one orientation); the two points over one ray lie in the slab, within the zone. Exact: no Owed tag.
+Everything else (trimmed faces, curved nets, a corner on a pole) is not asked and lists nothing: a net may
+fold past its trim (PF2850's offset corner), and the corner test can only prove, never clear.
+
+Not in the pin: no test of its `AssertValid` reads a planar spline's Jacobian; its plane edit builds the
+dart (review F3). The plane-CV edit's own exact corner refusal is plane-cvs-2's (area-plane-cvs-2); this is
+the check that catches any such face however it was made.
+
+Not changed: scx-rig's `stored` list (SolidCraft's storage tests waived on untouched faces) does not take
+`FaceFolds`; a fold in an operand's untouched face would fail a result. No rig case has one (below).
+
+**Tests** (`crates/scx-make/tests/face_folds.rs`): the dart sheet at t = 1, 1.7, 1.8, 1.95 is listed once
+at its reflex corner under Full and Feature, not under Import (the t = 1.8 normal at uv (0.01, 0.01) and
+(0.99, 0.99) asserted opposite); the dart turned about a skew axis (net not coplanar to rounding) is found;
+convex quads (t = 2, 2.2, 3, straight and turned) and a square are not; the dart trimmed to [0, 0.4]^2 (the
+fold past the trim) and the dart with its reflex corner raised 0.5 (not planar) are not asked; the review's
+repro (the dart plane face through `editable_sheet`) is either refused `Folds` (plane-cvs-2) or built and
+listed. No pin test (the pin has none for this).
+
+**Verdicts.** t_rig (`rig_corpus_progress`, 1004 results checked at Full) passes on this branch: no case
+lists `FaceFolds`, no line moves. The fillets and booleans corpora go through CI.
+
+**Measured** (instructions:u, one pinned P-core, test profile, `t_rig` filtered to the case (op + rig Full
+check), base = main 7f81e3507b, head = this branch, both binaries built in one tree; two runs each):
+
+| case | main | branch |
+|---|---|---|
+| t_rig shell/566 | 178.487e9, 178.492e9 | 178.475e9, 178.500e9 (noise) |
+| t_rig ladder/04-spline-profiles/011 | 341.4945e9, 341.4924e9 | 341.4936e9, 341.4928e9 (noise) |
+
+The pin: no counterpart check (its `AssertValid` has no fold test of a planar spline), so no pin figure.
+The work is one pass over each NURBS face's loop and net and four `orient3d` per asked face.
+
+Work units: the test charges each NURBS face's net size. `faces_cross_nurbs::valid_twins_are_clean`
+bounds the Prism twin's Full work at a measured 1907 (SD278); the fold pass adds 24 (its nets' points),
+so the bound is 1931 now (the first CI run failed on it: 1931 > 1907).
+
+- retries: none. slow-downs: +24 work units on the Prism twin (bound moved, above); no measurable
+  instructions on the rig cases. sampled: none (exact). solidcore bugs: none recorded
+  (the pin's plane edit building the dart is review F3, plane-cvs-2's; not probed on the pin here).
+  pin-shape: none.
+## PF2789 as built (12-06, merge-cap-1): clause (f), merged points and chained collapses capped at twice the coincidence
+
+Brett's 12-10 sub-resolution ruling, clause (f): merge components are computed once per op from the input positions; a spread above a small multiple (~2x) of the resolution is refused, not chained. docs/09 §2 "Merged points" said the spread is a `Measured` accuracy "never a `Defect`"; it now states the refusal.
+
+- **Merged points** (`scx-boolean` `points.rs`, `spread`, run on every group `split_chains` returns, before the point is made). Each contact has a place: the vertex one of its members reads as (`as_vertex`, `a` first), else the midpoint of its two members. Tangent contacts are left out: their hit is placed only to within the stretch the two edges stay within reach along, and `one_touch` joins them only where that stretch is proved. Places farther apart than twice the largest reach among the group's contacts refuse `BooleanRefusal::SpreadPastCoincidence { at }`, naming the two contacts farthest apart (vertex, else `a` member, with operand). The factor 2 is the ruling's.
+- Why places, not member points: a contact's own member points need not pair. The flush block's edge lying on the NURBS bulge (`nurbs::blocks_flush_with_a_flat_nurbs_top_are_built`) is one contact whose face foot is 0.25 mm along the edge from the edge's end; the vertex holds it. PF1793's tangent hit stands 2.06e-5 along the G2 profile from the touch vertex (reach 1e-5), joined by `one_touch` over a proved piece. A first cut on raw member points refused both; the place rule builds both as on main.
+- **Chained collapses** (`build/lens.rs`, `Moves`): each collapse's kept edge records how far geometry has been carried onto it: what its gone edges carried plus the collapse's width, or what the kept edge already carried if more. A collapse that would carry past twice the largest pre-op reach of the edges it joins (at least the zone) refuses `BooleanRefusal::CollapsedPastResolution { faces }` (the operand faces, as `ThinnerThanResolution` names them). One collapse alone never reaches it (its width is under its reach).
+- Open: an edge turned by `unseam` (PF2763) gets a new id and starts from 0 carried; a chain through a seam turn is under-counted. No test builds a chained collapse past the cap (test-gaps line).
+- Cost (instructions:u, op alone = op run minus operands-only run, best of 3, one pinned core, release; base 7018aa75c1): c1 two 10 mm boxes stacked, the upper slid 3e-6 in x and y (eight corner pairs merged with a gap): main 8,181,657, branch 8,193,751 (+0.15%), pin 369,466,444. c2 two boxes side by side 4e-6 apart, the second 2e-6 up: main 6,188,507, branch 6,197,520 (+0.15%), pin 37,319,316. t_rig: rig_count.txt unchanged on bless (no verdict moves). scx-boolean: 1026/1026 pass.
+## PF2791 as built (12-06): the mass report carries the removed-feature volume bound
+
+`scx_mass::Mass` has a new field `removed` (mm^3): the sum of `Removed::bound` over `Brep::removed()`
+(PF2783), summed with a compensated sum. Zero for a body nothing was left out of. It is a separate
+field, not added to `error.volume`: `error` is the integration's own error estimate and `removed` is a
+different kind of bound (a modelling bound from the 12-10 sub-resolution ruling (d)), so a caller reads
+`|volume - exact| <= error.volume + removed`. The moments and area are not widened (the ruling's bound is
+on volume). Only `mass` carries it; `volume`/`area` return an `Estimate` and are unchanged. No other
+construction of `Mass` exists in the workspace.
+
+Tests (`scx-boolean/tests/removed_features.rs::the_mass_report_carries_the_removed_volume_bound`):
+blocks 1e-6 and 5e-6 apart united (removed == area x zone == 25 x zone, covers the closed form 25 g,
+volume within `error + removed` of the exact), a tool top 1e-9 under the block's top (removed <= 16 x zone),
+no feature removed (blocks 2e-5 apart, and a plain block): removed == 0.
+
+- retries: none. slow-downs: none (one sum over the body's removed list). sampled: none.
+  solidcore bugs: none. pin-shape: none (the pin has no removed-feature record to report).

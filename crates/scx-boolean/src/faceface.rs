@@ -4834,6 +4834,10 @@ fn sections(
         // contacts) lies under the resolution of both faces, not on the curve, and the band
         // goes with the other operand: cut onto the curve it would join the band's inside to
         // its rim (a seam's dip 2.2e-4 inside a weld 7.4e-3 across, the seam grazing it).
+        // Nor is an opened mouth's curve: each of its lines ends where it crosses an edge, on
+        // the curve, and a narrow mouth's lines pass within the capture distance of each
+        // other's ends, where an oblique cut ran both into one edge (PF2957: the mouth 2e-4
+        // wide).
         if let Some(t) = on_curve.at(p.at, d) {
             if c.curve.point(t).distance(p.at) > reach {
                 widened.push((t, i));
@@ -4841,6 +4845,7 @@ fn sections(
                 cuts.push((t, i));
             }
         } else if !welded
+            && !opened
             && let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
             && c.curve.point(t).distance(p.at) <= d.max(ix.capture(ops))
         {
@@ -5086,18 +5091,27 @@ fn sections(
                 let ends = match ends {
                     [Some(i), Some(j)] => Some([i, j]),
                     [None, None] if closed => None,
-                    _ => match spread_end(
-                        ops,
-                        points,
-                        near,
-                        of,
-                        &curve,
-                        t,
-                        ends,
-                        (reach, ix.capture(ops)),
-                        budget,
-                        stop,
-                    )? {
+                    // An opened mouth's line ends on a rim where the rim stands the zone off
+                    // the other face: a point of its own (`edge_end`, PF2887), never the
+                    // rim's tangent point the mouth replaces, however near it (PF2957: a gap
+                    // a hair under the resolution, the lines within the capture distance of
+                    // that point, ran both lines into it).
+                    _ => match if opened {
+                        None
+                    } else {
+                        spread_end(
+                            ops,
+                            points,
+                            near,
+                            of,
+                            &curve,
+                            t,
+                            ends,
+                            (reach, ix.capture(ops)),
+                            budget,
+                            stop,
+                        )?
+                    } {
                         // The dip is proved a touch: the piece ends at its tangent point,
                         // which records the spread to the piece's open end.
                         Some(Spread {
@@ -5154,8 +5168,16 @@ fn sections(
                                 }
                                 *at = back_on(ops, ix, of, &curve, t, *at, acc, budget, stop)?;
                                 let p = curve.point(*at);
-                                let Some(end) =
-                                    edge_end(ops, ix, points, of, (p, band), acc, budget, stop)?
+                                let Some(end) = edge_end(
+                                    ops,
+                                    ix,
+                                    points,
+                                    of,
+                                    (p, band, if opened { c.near.mm() } else { 0.0 }),
+                                    acc,
+                                    budget,
+                                    stop,
+                                )?
                                 else {
                                     return Err(BooleanError::Defect(
                                         BooleanDefect::LooseSection { faces },
@@ -6229,7 +6251,8 @@ fn dip_crossings(
                     let Some(t) = on_curve.at(p, reach) else {
                         continue;
                     };
-                    if let Some(end) = edge_end(ops, ix, points, of, (p, None), acc, budget, stop)?
+                    if let Some(end) =
+                        edge_end(ops, ix, points, of, (p, None, 0.0), acc, budget, stop)?
                     {
                         out.push((t, end));
                     }
@@ -6478,13 +6501,19 @@ fn rim_edges(
 /// search, which reads the ruling's end, where the gap is the coincidence itself, as a tie.
 /// The stretch's middle is still checked, so a stretch through the walls' parting (to the
 /// other band's ruling or contact) is no such end.
+///
+/// `stand` is how far the end may stand off the other face by construction: an opened
+/// mouth's line ([`crate::mouth`]) ends where the edge stands the zone off it (its `near`),
+/// so the stretch is proved within that beyond the reach, not the next point's gap alone,
+/// which at an exact touch is rounding and read the end's own stand-off as a tie (PF2957: a
+/// cylinder of radius 100 touching a block's face). 0 for any other end.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn edge_end(
     ops: Operands<'_>,
     ix: &Index,
     points: [&[Point]; 2],
     of: &[Of<'_>; 2],
-    (p, band): (Point3, Option<&[Point3]>),
+    (p, band, stand): (Point3, Option<&[Point3]>, f64),
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -6530,7 +6559,7 @@ fn edge_end(
                 let Some(n) = merged(points, j) else {
                     continue;
                 };
-                let within = reach + n.gap;
+                let within = reach + n.gap.max(stand);
                 if n.at.distance(p) <= within || !touches(other, &n.on) {
                     continue;
                 }
