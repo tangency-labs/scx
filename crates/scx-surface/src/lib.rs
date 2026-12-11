@@ -52,7 +52,8 @@
 //!   (research 74 §42.5, §46).
 //! - [`project_curve`] and [`drop_curve`]: a curve projected onto a kind along a direction,
 //!   or dropped onto it square to it, in closed form, or a typed refusal naming the fitter
-//!   ([`ProjectError::NeedsFitter`]) (research 75 SF1).
+//!   ([`ProjectError::NeedsFitter`]) (research 75 SF1); [`fit_drop`]: the drop with no closed
+//!   form onto a cylinder, a sphere or a ring torus, fitted and its distance proved (PF2963).
 //! - [`pcurve_of`]: the exact pcurve of a curve lying on a surface, checked by lifting, or a
 //!   typed [`PcurveError`] (63 D10, §4.11); [`pcurve_of_projection`]: the pcurve of a curve's
 //!   closest-point projection onto a surface it stands near, for a writer that certifies
@@ -109,6 +110,7 @@ mod cover;
 mod cylinder;
 pub mod datum;
 mod distance_floor;
+mod drop_fit;
 mod edit;
 mod enclose;
 mod error;
@@ -174,6 +176,7 @@ pub use closed::Closed;
 pub use cone::Cone;
 pub use cover::{COVER_SAMPLES, Cover, GrownCover, Growth};
 pub use cylinder::Cylinder;
+pub use drop_fit::{DropFitError, fit_drop};
 pub use edit::UvMap;
 pub use enclose::{Along, AlongForm, AlongPart};
 pub use error::{Size, SurfaceError};

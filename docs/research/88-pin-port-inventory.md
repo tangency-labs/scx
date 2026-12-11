@@ -86293,3 +86293,79 @@ retries: none. slow-downs: none (op -75%). sampled: `moved_round.rs` `recorded`,
 **Costs** (instructions:u, op only, one call per process; scx in the test profile, the pin release): main refuses at 12.8e6, branch builds at 12.4e6, pin 528e6.
 
 retries: none. slow-downs: none. sampled: none (closed form). pin-shape: none. solidcore bugs: none.
+## PF2963 as built (12-11, area-slotfit-1): a curve dropped onto a cylinder, sphere or ring torus with no closed drop
+
+**Gap.** `trim_by_dropped_curves` of the pin's slot (half width 3 drawn in y = 20, round ends) onto the half cylinder r 10 refused `Unsupported(Dropped(NeedsFitter { Circle onto Cylinder }))`; the pin builds both regions within 9.5e-6 of the closed form (umbrella-scan-1).
+
+**Route.** The pin drops each curve by `DropAndTrimCurve` (a march of foot points in uv, each span accepted by its sampled `TestSpanAccuracy`) and lifts it (`LiftCurve`). scx: `scx_surface::fit_drop` fits `foot(curve(t))` as a cubic B-spline at the curve's own parameter with FT3's halving search (`fit_within`). The foot is closed form on a cylinder (`o + h z + r w/|w|`), a sphere (`o + r q/|q|`) and a ring torus (the near meridian circle's), evaluated over f64, intervals and jets, so every span's distance from the exact drop is certified within the approximation tolerance (half the zone); ends held along the drop's own tangent, so a closed curve's drop closes smoothly. `trim_by_dropped_curves` takes it where `drop_curve` answers `NeedsFitter`: the kind decides the route up front, nothing is tried twice. A curve within the zone of the points with no single foot (axis, centre, centre circle; read at 64 samples) is `DroppedRefusal::OnAxis`; a fit not proved is the new `DroppedUnsupported::Unproven`. A cone, NURBS or procedural face stays `NeedsFitter` (cone: the foot is piecewise with the apex; NURBS: needs the certified inversion per point).
+
+**Tests.** Pin tests ported as truths (crates/scx-boolean/tests/trim_dropped.rs): `a_slot_dropped_onto_a_half_cylinder_cuts_out_its_closed_form_area`, `a_slot_drawn_farther_away_drops_onto_a_narrower_piece` (bound (approx + zone) 2 pi a, the pin's TOL 2 pi a in scx's tolerances). New: crates/scx-surface/tests/drop_fit.rs (slot ends at d 20 and 40, whole circle closes with one tangent, sphere, ring torus against its implicit equation, refusals).
+
+`drop_curve` also takes a circle about a cylinder's axis in closed form (the circle of the wall's radius at its height, same parameter): the tube ring of the old NeedsFitter test now parts the wall into two bands of 400 pi, the pin's answer. A tilted ring's fitted closed loop across the wall's seam is still refused `DoesNotCut` (PF2978; the pin keeps 400 pi).
+
+**Costs** (instructions:u, op only, one call per process; scx in the test profile, opt 2 with debug assertions, the pin release): slot on the half cylinder: main refuses at 0.6e6, branch builds at 894e6, pin 310e6 (2.9x the pin: the certified interval fits, drop and pcurve); tube ring: main 0.2e6 (refusal), branch 1.8e6 (closed form, builds), pin 188e6; tilted ring: branch 3.1e9 to refuse (PF2978), pin 721e6.
+
+retries: none (the `NeedsFitter` arm is the route for a pair with no closed form, chosen by kind; the fit is one search). slow-downs: the slot 2.9x the pin (SD row asked). sampled: none (certified; the 64-sample axis check, refined by golden section, only refuses early). pin-shape: none. solidcore bugs: none.
+
+## PF2974 as built (12-06, slide-defect-1): a ruling whole turns from atan2's gets its pcurve
+
+**Case.** PF2966's truncated cylinder (`z = 3 + y/2` cut) slid 2 along the cut plane's normal
+`n`. The body is not certified convex (its ellipse edge turns by a varying angle), so
+`sweep_envelope::slide` takes the pin's prism route: each leading face's slid piece. The ellipse
+top's piece stands a wall on its ellipse arc, a procedural extrusion of the conic over the edge's
+interval `[2.5 pi, 3.5 pi]` (generator range `[1.25, 1.75]` turns). Its two rulings (the arc
+ends' paths along `n`) got no exact pcurve, and `exact_loops` refused
+`Defect(Pcurve(NeedsFit))`.
+
+**Cause.** `scx_surface::pcurve::extrusion_ruling` read the ruling's angle with `atan2`
+(parameter in `(-0.5, 0.5]` turns) and tried only that turn and one either side, `[u0, u0 - 1,
+u0 + 1]`. A generator range two or more turns away found none. Not a missing pin piece: the
+pcurve exists in closed form (a line of fixed `u`).
+
+**Fix.** The turn copy `u0 + j` inside the range with the fewest whole turns `j` (0, then -1
+before +1, then further out), computed from the range's ends. Wherever the old three found one,
+the new rule picks the same one, so no other result moves. The slide now builds `3 pi + 2 (pi
+sqrt(5/4) + s (6 - pi/4))`, `s = 1/sqrt 5`, = 21.113674365 (the pin's), route
+`SlideFaces`, checked Solid.
+
+**Tests (new).** `scx-surface extrusion_hits::a_ruling_turns_away_from_atan2_has_its_pcurve`
+(a wall at -3..5 turns, rulings at the range's ends and inside: the pcurve is the line of fixed
+`u` in range and lifts onto the edge); `scx-make sweep_solid::a_face_bounded_by_an_ellipse_slides_along_its_normal`
+(route, solid, volume vs closed form and the pin). Both fail on main. No pin test applies (the
+pin fits or reads its own SurfOfExtrusion pcurves). No tests removed.
+
+**Costs** (instructions:u of the op alone, best of 3, one core, test profile with
+debug-assertions off; pin figure from PF2966's measurement, release probe):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| slid 2 along `n` | 4,647,402 (refused `NeedsFit`) | 3,531,224,592 (built) | 21,979M |
+
+The built case is 0.16x the pin's op.
+
+retries: none. slow-downs: none (the refused case now builds; the turn choice is O(1)). sampled:
+none. pin-shape: none. solidcore bugs: none.
+
+## PF2976 as built (12-06, area-ellipse-len-1): an ellipse's length bracket from its speed's cosine series
+
+SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an extruded ellipse (semi-axes 15, 8) asked 1e-9 gave a middle 1.4e-8 above the AGM perimeter 73.93979017871268. Reproduced on main 753df04e: the bracket encloses the perimeter but is wider than asked, [73.93979013142987, 73.93979025389868], 1.22e-7, `short: Cap` at 65,536 pieces, at every width below about 1e-7; the B-spline halving narrows with the square of the piece length, so this ellipse would need about 1.6e6 pieces for 1e-9. Copies moved, turned or reversed gave the same bracket here (the form is built in the frame); copies over different parameter ranges are cut at different knots and differ. The pin (ba1011fe0d, `length_bound`) is the same algorithm: refused `LengthPastPieceCap { reached: 1.2246896e-7, pieces: 65536 }`; its uncertified `Curve::length` gives 73.93979017822589 (4.9e-10 low).
+
+- `scx_curve::ellipse_length::bracket` (new): `f(t) = sqrt(A - B cos 2t)` is analytic in the strip `|Im 2t| < ln((a + b) / |a - b|)` and at most `sqrt(a^2 + b^2)` there, so its cosine coefficients fall as `q^k`, `q = |a - b| / (a + b)`. The trapezoid rule on `N` nodes gives them with a certified aliasing bound; the length is `c_0 D + sum c_k (sin 2k t2 - sin 2k t1) / 2k`, truncated at `N / 2` with a certified tail. Nodes' speeds and the final combination in outward-rounded intervals (`Ivl`), the coefficient sums in doubles with an a-priori `gamma_(n+2)` bound; `fmath` cos and sin are correctly rounded. `N` doubles from 8 until the truncation is within half the width asked (or the length's rounding); past `8 MAX_PIECES` products (`N = 1024`) it returns `None` and `Curve::length_bracket` takes the B-spline's bracket as before. Depends only on `a`, `b` and the range, so copies anywhere agree bit for bit.
+- 15 by 8, full turn: width 1e-9 -> [73.93979017871149, 73.93979017871385], 2.4e-12 wide, middle 1.4e-14 from the AGM (64 nodes); width 0 stops at the same 2.4e-12 with `short: Floor`.
+- Beyond pin (the pin's route cannot reach the width); truth over pin: the AGM in 50-digit decimal arithmetic.
+- Tests (scx-curve `tests/nurbs_form.rs`): `an_ellipse_s_length_bracket_holds_its_agm_perimeter_as_narrow_as_asked` (six ellipses incl. b > a, a circle as an ellipse and 10 by 0.5, widths 1e-3 to 1e-11 of the length, width 0 under 1e-12; the AGM helper checked against 50-digit values); `copies_of_an_ellipse_share_its_length_bracket_and_its_arcs_hold_their_lengths` (moved, turned, reversed copies bit-equal; quarter and half turns; an arc against Simpson; an arc and its complement sum to the perimeter); `a_flat_ellipse_s_length_bracket_still_holds_its_perimeter` (10 by 0.1, the B-spline route). Pin tests: `curve_length_bound.rs` has no ellipse of unequal radii; already covered by `a_curve_s_length_bracket_holds_its_length` for the ellipse kinds.
+- Costs, op only, instructions:u on one core, scx test profile with debug assertions off, pin release (load-only run subtracted both sides):
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| 15 by 8, turn, 1e-9 | 1161.6M (refused, 1.2e-7) | 1184.3M (short Cap, 1.2e-7) | 0.11M (2.4e-12) |
+| 15 by 8, turn, 1e-6 | 260.1M | 266.9M | 0.05M |
+| 10 by 0.5, turn, 1e-9 | 767.5M (refused, floor 2.5e-8) | 799.0M (short Floor) | 9.47M (1.7e-11) |
+| 10 by 0.5, turn, 1e-6 | 52.6M | 54.1M | 2.65M |
+| 10 by 0.1, turn, 1e-6 | 16.3M | 17.0M | 17.0M (B-spline route) |
+| 7 by 3, arc 0.1, 1e-3 | 0.74M | 0.77M | 0.05M |
+| 10 by 0.5, arc 0.1, 1e-3 | 0.74M | 0.77M | 0.81M (1.09x pin) |
+| 10 by 0.5, arc 0.1, 1e-6 | 1.47M | 1.53M | 2.64M (1.80x pin) |
+| 10 by 0.5, arc 1.5, 1e-3 | 0.74M | 0.77M | 2.64M (3.57x pin) |
+
+- slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).

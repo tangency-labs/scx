@@ -480,6 +480,36 @@ fn a_meridian_line_drops_onto_a_cone_leaving_out_the_apex() {
     assert_eq!(drop_curve(&c, e, &s, res()), Err(ProjectError::Flattened));
 }
 
+#[test]
+fn a_circle_about_a_cylinders_axis_drops_to_the_circle_at_its_height() {
+    // Wider and narrower than the wall, either sense: the feet are the wall's circle at the
+    // same parameter (the tube ring of PF2963's tests).
+    let s = cylinder(10.0);
+    for r in [12.0, 4.0] {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let c: Curve = Circle::new(z_frame(p(0.0, 0.0, 20.0)), Length::from_mm(r), sense)
+                .unwrap()
+                .into();
+            let e = ext(0.5, 5.0);
+            let out = drop_curve(&c, e, &s, res()).unwrap();
+            assert_eq!(out.len(), 1);
+            check_dropped(&c, &s, &out);
+        }
+    }
+    // Tilted or off the axis: no closed form.
+    let tilted = circle(
+        Frame::new(p(0.0, 0.0, 20.0), v(0.1, 0.0, 1.0), Vec3::X).unwrap(),
+        12.0,
+    );
+    let off = circle(z_frame(p(0.5, 0.0, 20.0)), 12.0);
+    for c in [tilted, off] {
+        assert!(matches!(
+            drop_curve(&c, ext(0.0, 1.0), &s, res()),
+            Err(ProjectError::NeedsFitter { .. })
+        ));
+    }
+}
+
 // ------------------------------------------------------------------ refusals
 
 #[test]

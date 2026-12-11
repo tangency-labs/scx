@@ -57,6 +57,7 @@ mod curve;
 pub mod datum;
 mod deform;
 mod edit;
+mod ellipse_length;
 mod error;
 mod extent;
 mod hull;

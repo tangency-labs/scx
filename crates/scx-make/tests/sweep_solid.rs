@@ -670,3 +670,24 @@ fn a_face_bounded_by_an_ellipse_sweeps_exactly() {
         }
     }
 }
+
+/// Row PF2974: the truncated cylinder slid 2 along its cut plane's normal `n`. The body is
+/// not certified convex (its ellipse edge turns by a varying angle), so it takes the pin's
+/// prism route: each leading face's slid piece. The ellipse top's piece stands a wall on
+/// the ellipse (an extrusion of the conic, over a turn past `2 pi`) whose rulings at the
+/// arc's ends had no exact pcurve, a `Defect(Pcurve(NeedsFit))` (the ruling's turn was
+/// sought only within one turn of `atan2`'s). It builds `3 pi + 2 (pi sqrt(5 / 4) +
+/// s (6 - pi / 4))`, `s = 1 / sqrt 5` (its volume plus 2 times its shadow along `n`), the
+/// pin's 21.113674365.
+#[test]
+fn a_face_bounded_by_an_ellipse_slides_along_its_normal() {
+    let (body, n) = truncated_cylinder();
+    let s = 1.0 / 5.0_f64.sqrt();
+    let want = 3.0 * PI + 2.0 * (PI * 1.25_f64.sqrt() + s * (6.0 - PI / 4.0));
+    let pin = 21.113_674_365;
+    assert!((want - pin).abs() < 1e-8, "{want} vs the pin's {pin}");
+    let swept = sweep(&body, n * 2.0).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(swept.route, Route::SlideFaces);
+    is_solid(&swept.body);
+    close(volume(&swept.body), want);
+}

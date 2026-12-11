@@ -15,6 +15,7 @@ mod bounded_solve;
 mod chart_parameters;
 mod closed_nets;
 mod curves_on_surfaces;
+mod drop_fit;
 mod drop_truth;
 mod eval_tp;
 mod extend;
