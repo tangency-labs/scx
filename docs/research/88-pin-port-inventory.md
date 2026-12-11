@@ -85621,3 +85621,72 @@ retries: none. The revolution route is chosen up front, from the net. A refused 
 goes to `meet_surface` as before; that fall-through was already there and is not new.
 slow-downs: the neck is +0.019% (130k instructions, one more `offsets_by` pass over the asks); the rest
 are cheaper. pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2950 as built (12-11, railed-join-1): a smooth edge's image fitted in pieces
+
+scx's `shell` of the pin's own railed loft (top face 0 open, 2 mm in) refused
+`Unsupported(Join { edge: 9, why: Crease })` after 10 s; the pin builds it.
+
+Cause, in `stations::smooth_image` (the carried image of an edge whose faces are tangent
+along it):
+- It fitted one cubic through uniform stations over the source edge and its run-ons (PF2722).
+- The moved run-on meets the moved edge with a slope jump at the source edge's ends: the
+  continued faces' normal is only G1 to the faces there (the Ruled continuation).
+- Inside the edge, the walls are cubic along the seam with C2 knots (the edge curve's own
+  knots, 13 of them on the pin's loft), so the normals are only C1 there and the moved
+  edge's curvature jumps.
+- Across both kinds of junction, a cubic through uniform stations converges as the square of
+  the spacing (4x per doubling: 1.6e-3, 4.4e-4, 9.6e-5, 2.5e-5 on edge 8) or stalls (edge 9:
+  1.3e-4 at 256 spans), against the 5e-6 tolerance. The fit refused.
+
+As built:
+- `moved_breaks` (new) lists where the moved edge may be less than C3: the edge curve's knots,
+  each pcurve's knots, and where a straight pcurve crosses a knot line of its face's NURBS
+  surface inside the domain. A curved pcurve's crossings are not found (it converges more
+  slowly across them, as before).
+- `smooth_image` cuts the stations' range at the run-on junctions and those breaks. Each piece
+  is fitted on its own by `smooth_piece` (the old doubling loop, unchanged: it stops, refused,
+  where a doubling no longer lowers the deviation). The pieces are joined C0
+  (`NurbsCurve::joined`, a knot of the cubic's degree at each junction).
+- Each cubic meets the shared junction station to its solve's rounding (7e-15 seen), so the
+  join's gap is the measured distance of the two ends, and half of it is added to the record.
+  The record stays `Owed::CreaseStations`: largest deviation, plus the joint, plus the nets'
+  gap, plus the near-tangent half-difference.
+- An edge with no breaks and no run-on is one piece, as before (its last station is now the
+  interval's end exactly, not `first + (last - first) * 1`).
+- A break within 1e-9 of the edge's span from an end or from the break before it is that
+  junction (`distinct_breaks`): a straight pcurve's crossing read through its affine map fell
+  one unit in the last place below the end on the spline prism's NURBS round
+  (`t_offset_inputs::a_spline_prism_s_nurbs_round_shells_tangent_to_its_wall`), a piece of no
+  width that refused the edge in the first CI run; it builds as before, test unchanged.
+
+Results:
+- The pin's loft shells: 19 faces (the pin's 19), Import-clean, Full-clean by hand (137 s,
+  no findings, none undecided). Volume 63697.61809 (scx-mass, 1e-10, error 1.1e-5) against
+  the independent truth 63697.61925 (88 PF2947): -1.2e-3 (1.8e-8 rel). The pin's own shell
+  measures 63697.61250 (-6.8e-3).
+- Which scx-offset tests reach a cut (census over the whole program): both railed-loft shells
+  (16 and 13 breaks, run-ons) and two slot-loft shells (run-on only). All 766 tests pass, none
+  changed. New test `railed_loft_shell::the_pins_railed_loft_shells_two_millimetres_with_its_top_open`
+  with data `tests/data/pin_railed_loft.scx.txt` (the pin's body as opened by `scx_import_sc`,
+  written as an scx record).
+
+Costs (instructions:u, one pinned core, best of 3, test profile with debug-assertions off;
+op = shell run minus load run; pin: release probe, `solidcraft_kernel::shell` on the pin's
+body, decode-only run subtracted; G = 1e9):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| pin's loft, shell op | 163.1G (refused) | 196.8G (builds) | 210.9G |
+| scx's loft, shell op | 721.3G | 250.3G (-65%) | 204.4G (88 PF2933, engine route) |
+| railed_loft_shell scx loft, whole test | 728.6G | 263.4G (-64%) | |
+| slot_loft joined, open both ends, whole test | 1705.9G | 729.8G (-57%) | |
+| slot_loft integrated volumes, whole test | 336.29G | 336.45G (+0.05%) | |
+
+The scx loft's shell was spending most of its op in the stalled single-cubic fits (SD345:
+3.0x the pin before, now 1.22x).
+
+retries: none (one cut set decided before any fit; each piece's doubling is the stated-bound
+refinement the single fit had). slow-downs: slot_loft integrated volumes +0.05%; no other
+measured case is slower. sampled: `Owed::CreaseStations` as before (the joint's half gap is
+added to the record). solidcore bugs: none. pin-shape: none.
