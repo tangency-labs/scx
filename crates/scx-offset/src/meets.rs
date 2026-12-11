@@ -97,6 +97,11 @@ pub(crate) enum Meet {
         /// The net's certified bound from the exact offset (its fit accuracy); the sampled
         /// rule's stated estimate where the net is deferred.
         bound: f64,
+        /// Whether the net was fitted by the pin's sampled rule under `Proofs::Defer`
+        /// (`Owed::OffsetFit`, row PF2827): its bound is then an estimate, kept out of the
+        /// join's fits map ([`Meet::fit`], row PF2873), and the caller notes the deferral on
+        /// the face (`Cx::defer_at`, row PF2852).
+        deferred: bool,
     },
     /// The fitted net of a round moved along its normals, and its rails on it.
     Round(MovedRound),
@@ -106,17 +111,23 @@ pub(crate) enum Meet {
 
 impl Meet {
     /// The fit accuracy of a stand-in fitted to the exact offset: a net's certified bound, a
-    /// revolution's bound from its offset meridian's fit (an estimate under `Proofs::Defer`,
-    /// row PF2849); `None` for a closed form, a moved round or no stand-in.
+    /// revolution's bound from its offset meridian's fit (row PF2849); `None` for a closed
+    /// form, a moved round, no stand-in, or a fit deferred under `Proofs::Defer`, whose bound
+    /// is only an estimate (only proved fits enter the join's fits map, rows PF2849, PF2873).
     pub(crate) fn fit(&self) -> Option<Accuracy> {
         match *self {
-            Self::Net { bound, .. }
+            Self::Net {
+                bound,
+                deferred: false,
+                ..
+            }
             | Self::Revolved {
                 bound,
                 deferred: false,
                 ..
             } => Accuracy::new(Length::from_mm(bound)),
-            Self::Revolved { deferred: true, .. }
+            Self::Net { deferred: true, .. }
+            | Self::Revolved { deferred: true, .. }
             | Self::Exact(_)
             | Self::Round(_)
             | Self::No(_) => None,
@@ -224,6 +235,7 @@ pub(crate) fn meet_surface(
         net,
         exact: made.surface.clone(),
         bound: o.bound(),
+        deferred: o.proof().deferred().is_some(),
     })
 }
 
@@ -392,6 +404,92 @@ mod tests {
                         "{proofs:?} at {uv:?}: {gap:e} past {bound:e}"
                     );
                 }
+            }
+        }
+    }
+
+    /// A 60 x 20 plate 5 thick with a cubic Bezier bump on its side y = 0 (the #25306 case of
+    /// `tests/pin_move_pm1_8c_d.rs`), and its bump wall: one NURBS face, no revolution.
+    fn plate_with_a_bump() -> (Brep, FaceId) {
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::Vec3;
+        use scx_planar::{Region, Segment};
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let doc = Document::default();
+        let region = Region::new(
+            vec![
+                Segment::line(p(10.0, 0.0), p(30.0, 0.0)),
+                Segment::line(p(30.0, 0.0), p(30.0, -20.0)),
+                Segment::line(p(30.0, -20.0), p(-30.0, -20.0)),
+                Segment::line(p(-30.0, -20.0), p(-30.0, 0.0)),
+                Segment::line(p(-30.0, 0.0), p(-10.0, 0.0)),
+                Segment::Cubic {
+                    start: p(-10.0, 0.0),
+                    c1: p(-5.0, 10.0),
+                    c2: p(5.0, 10.0),
+                    end: p(10.0, 0.0),
+                },
+            ],
+            vec![],
+            doc.resolution(),
+        )
+        .unwrap();
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let body = scx_make::extrude(
+            &region,
+            &frame,
+            scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(5.0)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap()
+            .id();
+        (body, wall)
+    }
+
+    /// Row PF2873: a net fitted to a NURBS face's offset enters the join's fits map
+    /// (`Meet::fit`) with its certified bound under Prove; under Defer it is the pin's sampled
+    /// fit (row PF2827), marked deferred, and its stated estimate enters no map. Both nets
+    /// stand within the aim of the exact offset by their bound.
+    #[test]
+    fn a_deferred_offset_net_enters_no_fits_map() {
+        let (body, wall) = plate_with_a_bump();
+        let face = body.face(wall).unwrap();
+        let aim = body.resolution().approx().mm();
+        let zone = body.resolution().zone().mm();
+        let d = 0.5;
+        let distances = BTreeMap::from([(wall, d)]);
+        for proofs in [Proofs::Prove, Proofs::Defer] {
+            let meet = meet_surface(
+                face,
+                Length::from_mm(d),
+                &distances,
+                (aim, proofs),
+                zone,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let Meet::Net {
+                bound, deferred, ..
+            } = &meet
+            else {
+                panic!("not a net under {proofs:?}");
+            };
+            assert_eq!(*deferred, proofs == Proofs::Defer);
+            assert!(*bound > 0.0 && *bound <= aim, "{bound:e} against {aim:e}");
+            match proofs {
+                Proofs::Prove => assert_eq!(meet.fit().unwrap().length().mm(), *bound),
+                Proofs::Defer => assert!(meet.fit().is_none(), "a deferred fit is recorded"),
             }
         }
     }
