@@ -642,12 +642,16 @@ fn replaced_on_nets(
             }
             Meet::Net { net, exact, .. } => {
                 nets = true;
-                // A net fitted under `Proofs::Defer` (row PF2827): its bound is an estimate.
+                // A net fitted under `Proofs::Defer` (row PF2827): its bound is an estimate,
+                // and the net is the face, so no record of the body carries its distance from
+                // the exact offset (`fits` is read by the replacement only). The face carries
+                // the note (row PF2852), settled on its first edge that owes no proof, where
+                // `op::deferred` lists it.
                 if let Surface::Procedural(p) = &exact
                     && let Definition::Offset(o) = p.definition()
                     && o.proof().deferred().is_some()
                 {
-                    let _ = cx.defer(Owed::OffsetFit);
+                    let _ = cx.defer_at(Owed::OffsetFit, Some(scx_brep::Entity::Face(face)));
                 }
                 with.push((face, net));
                 exacts.insert(face, exact);

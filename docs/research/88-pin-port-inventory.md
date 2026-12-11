@@ -81986,3 +81986,40 @@ scored as before, the same route). slow-downs: up to 400 uv cells per piece stil
 allowance against a flat-read face, and once per face its normal angle and its trims' lifts
 (`// perf:` at the call); measured net on 566 -10.1% total; 4567 +0.0003%, 1525 +0.003% (noise).
 solidcore bugs: none. pin-shape: none (scx's own routing).
+
+## PF2852 as built (12-06, area-shell-deferred-1): deferred offset nets listed by op::deferred
+
+Fast mode, after PF2827 (fast-offset-fit-1 F4). A shell's or offset's face fitted under
+`Proofs::Defer` by the pin's sampled rule is its own net, so no record of the body carried the
+fit's distance from the exact offset and `op::deferred(body)` listed nothing for it.
+- `scx_offset::join::replaced_on_nets` notes the deferral on the face it builds
+  (`Cx::defer_at(Owed::OffsetFit, Some(face))`, as PF2826 does for a revolved meridian fit)
+  instead of `cx.defer`, which only counted it for the memo.
+- `Brep::owe` (scx-brep) placed a face's note on the first edge whose own record owed nothing.
+  `op::deferred` lists one skipped proof per entity, the least of the edge's own and its uses'
+  bounds, so a face on deferred pcurves (every use bound `PcurveEdgeGap`, 179) hid the note
+  (`OffsetFit` is 187), and where every edge's own record owed one the note was dropped without
+  a word. A deferral now goes only where `op::deferred` lists it: on an edge none of whose
+  records owes a proof, else on an end of those edges that owes none; where every one is taken
+  `owe` returns `false`, so `settle` warns `WarningKind::Deferred` on the outside instead of
+  dropping it. Sampled (retry) notes are placed as before.
+- notch (lsp scratch case, 40 offset nets): on current main the shell under Defer lists 40
+  `OffsetFit` entities (none before) and its Full check is Clean, with or without this change.
+  The 40 undecided pairs fast-offset-fit-1 saw were on its older base (ba2e71ffc1); main has
+  decided them since. Main before PF2827 under Defer: 8 undecided (FacesCross, Exhausted, on
+  the inner walls' adjacent pairs 44/45 ... 79/80); Prove: 16 undecided, the same kind, not
+  touched by this row.
+- Cost (instructions:u, release, one pinned core, op only, main 9980064b6c -> branch): notch
+  Defer 130.816G -> 130.818G, Prove 282.094G -> 282.037G; rail Defer 250.594G -> 250.556G,
+  Prove 267.522G -> 267.499G; r16806 Defer 47.495G -> 47.510G (+0.03%), Prove 85.772G ->
+  85.749G; r3669 Defer 5.533G -> 5.532G, Prove 6.623G -> 6.623G. The added work is one pass
+  over the loops' uses per deferral noted, only under Defer (`// perf:` at
+  `Brep::owe_deferred`).
+- Tests: scx-offset `a_deferred_offset_net_is_listed_by_op_deferred` (the #25306 bump wall
+  offset 0.5 under Defer lists `OffsetFit`, under Prove nothing; solid, volume within the
+  slack of Prove's); scx-brep `a_face_deferral_goes_where_op_deferred_lists_it` (a face whose
+  use bounds are all deferred takes the note on a vertex; once every edge and end is taken the
+  note is warned of). Removed: none.
+- sampled: none (OffsetFit is a Deferred kind). retries: none. slow-downs: none measured
+  (above, within noise); one pass over the uses per deferral, Defer only. solidcore bugs:
+  none. pin-shape: none.
