@@ -156,6 +156,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`fill-point-foot-on-first-grid-patch`](#fill-point-foot-on-first-grid-patch): the general fill measures and holds a point at the foot on the patch nearest on a coarse grid, not at the point's nearest foot, so it reports a miss of 0.12 where its fill passes within 2.1e-6 and refines for nothing.
 - [`g2-setback-fill-hooks`](#g2-setback-fill-hooks): a curvature-continuous setback fill's boundary on a face crosses its rounds' rail lines toward the rounded edge and turns back (a hook), 0.22 r at the default setback.
 - [`g2-fill-bulges-past-planes`](#g2-fill-bulges-past-planes): a G2 corner patch on a convex box corner, set back 11 to 15 at r 5, reaches up to 1.3e-3 past the box's planes inside its trim.
+- [`loft-share-creases-simple-knots`](#loft-share-creases-simple-knots): a loft through smooth spline sections whose knots nearly agree moves them to a shared mean, leaving triple knots where the skin creases between the sections.
 
 **Solver, boxes and queries**
 
@@ -1613,6 +1614,17 @@ Evidence: `crates/scx-blend/tests/g2_hook.rs`; `t_fillets` DIFFERS (`cov-fillet-
 - scx: the same figures (SolidCraft measured 5.9e-4, 1.3e-3, 3.4e-6, 6.5e-6 and 2.8e-4 on scx's patch). The hole boundary and the fill are the pin's. Recorded and accepted for parity. The fix (row PF2211, tier L, with the fill research PF2047) needs the fill to keep that sign, for example hull rows like PF2143's.
 
 Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps_the_g2_patch_inside_the_box_planes` (ignored, PF2211); pin probe of the SolidCraft test at 303f928276.
+
+### `loft-share-creases-simple-knots`
+
+**A loft through smooth (C2) spline sections whose knots of different sections nearly agree moves them to their mean, so each becomes a triple knot and the skin is only C0 there, creased between the sections.**
+
+- Input: SolidCraft's 28-section fuselage (sections at stations 360 to 985, each a closed cubic spline through 121 points, fitted as 120 Bezier pieces joined as one drawn curve, `loft_runs` with tangent joints). Rebuilt with `scx_planar::spline::fit_beziers` the column's knots are bit-equal to SolidCraft's capture.
+- Truth: every section is a C2 cubic spline, and each keeps its own shape on its own parameter, so all its knots stay simple when the column's curves are brought to one knot vector (inserting the other sections' knots changes no curve). A skin through C2 curves on one knot vector with simple knots is C2 along the sections: there is no crease.
+- solidcore (current pin, probe of `loft_runs` on the same Bezier pieces): the column has 3532 knots, 118 of them triple and 9 double. `unify_column` moves breaks of different sections within `near` (here 1e-6 in parameter) to their mean without asking whether the break is smooth in its own curve; moved, the spans either side are stretched by different factors, so the knot cannot be removed again and stays at full multiplicity. The sections stay G1 at those knots, but their speed ratios differ from section to section, so the skin creases between them (SolidCraft measured up to 0.0046 degrees; 144 joints lost parametric C2).
+- scx before PF2889: the same (3523 knots, 118 triple). scx now moves only a break of full multiplicity in its own curve (to the mean, or onto held breaks beside it); a simple or partial knot is held, and moves only to meet held knots a rounding away (`REMOVAL` roundings of 1, as sections of one shape placed apart give). The fuselage column has 3313 knots, all simple: 210 fewer control points per section (3309 against 3519), no C0 knot line, and its closest control points 2.1e-3 apart (1.5e-4 before).
+- Evidence: `scx-make/src/loft/runs.rs` tests `near_simple_knots_of_other_sections_are_held_and_stay_simple`, `held_knots_a_rounding_apart_are_one_simple_knot`, `a_free_corner_moves_onto_a_held_knot_beside_it`; research 88, "PF2889 as built".
+- Seen: current pin (probed).
 
 ## Solver, boxes and queries
 

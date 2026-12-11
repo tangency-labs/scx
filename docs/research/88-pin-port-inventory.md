@@ -82301,3 +82301,40 @@ The seven folded faces are still refused `Folded` (PF2880); their lattices are t
 Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinder's cells each cut into 400 keep the wide cells' lattice count within a quarter.
 
 retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.
+
+## PF2889 as built (12-06, area-loft-share-1): a loft column shares only knots of full multiplicity
+Beyond the pin (bug:loft-share-creases-simple-knots). `scx_make::loft::runs::unify` brought the
+breaks of different sections within `near` to their mean, as the pin's `unify_column` does. A
+break that is a simple (or partial) knot of its own C2 curve, moved, has its spans stretched
+apart by different factors, so `simplified` can no longer remove it: it stays a triple knot and
+the skin creases between the sections.
+- Each break is now one of `Break::Unneeded` (removed; carried by `carry_unneeded`, as before),
+  `Break::Held` (its curve keeps it at less than full multiplicity) or `Break::Free` (full
+  multiplicity). A group of breaks within `near` goes to its mean when no held break is in it,
+  to the mean of its held breaks when those lie within `ROUNDING` (= `REMOVAL` x eps, the
+  removal's own rounding scale) of each other, and stays as it is otherwise. So a held break
+  moves by a rounding at most: sections of one shape placed apart (the fuselage's middle) give
+  knots a few ulps apart, which without this would be distinct knots with control points
+  1.6e-13 apart. No curve changes shape beyond that rounding; a free break is a joint between
+  spans already apart.
+- SolidCraft's 28-section fuselage (closed cubic splines, 120 pieces each, one run; rebuilt with
+  `fit_beziers`, bit-equal to the capture): main 3523 knots, 118 triple, closest control points
+  1.46e-4; branch 3313 knots, all simple, 3309 control points per section against 3519,
+  closest 2.14e-3. The pin on the same Bezier pieces: 3532 knots, 118 triple, 9 double.
+- Cost (instructions:u, one pinned core, best of 3, op only = run minus load; scx in release,
+  pin release probe of `loft_runs(.., true, true)`): main 30.847G, branch 30.813G (-0.1%), pin
+  6.375G. scx is 4.8x the pin on main and on the branch alike; 70% of it is the knot removal's
+  proof in `simplified` (`deviation::Net::blossom_into`, `check_continuous`), which builds the
+  whole curve's net for each knot, quadratic in spans. Filed for an SD row, not on this branch.
+- Tests (scx-make `loft::runs`): new `near_simple_knots_of_other_sections_are_held_and_stay_simple`
+  (C2 splines whose joints are 5e-7 apart stay simple and as drawn),
+  `held_knots_a_rounding_apart_are_one_simple_knot`,
+  `a_cut_past_the_mean_of_a_shared_corner_moves_with_it` (the pin's #25995 carry, on degree-1
+  corners, which still share their mean), `a_free_corner_moves_onto_a_held_knot_beside_it`.
+  Re-expected on purpose: `a_cut_past_the_mean_of_a_shared_knot_moves_with_its_joint`, renamed
+  `a_cut_beside_a_near_joint_of_the_other_section_is_removed`: its joints are simple knots of C2
+  splines, which the pin shares (3 knots a curve) and scx now holds (4 simple knots a curve); it
+  still proves the unneeded cut is removed. Removed: none.
+- Rig: `SCX_RIG_ONLY=loft`, 120 lines, identical to main's.
+- sampled: none. retries: none. slow-downs: none (-0.1% on the fuselage). solidcore bugs:
+  loft-share-creases-simple-knots (new). pin-shape: none.
