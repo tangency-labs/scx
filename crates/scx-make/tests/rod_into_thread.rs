@@ -338,3 +338,69 @@ fn adapt(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64, depth: u32) -> f64 {
     }
     adapt(f, a, m, tol / 2.0, depth + 1) + adapt(f, m, b, tol / 2.0, depth + 1)
 }
+
+/// The true screw wall's point at profile angle `a` and turn `t` (the test's own thread:
+/// the profile circle turned by `t` about the y axis and risen `t / pi`), and its two
+/// partial derivatives.
+fn wall(a: f64, t: f64) -> [Vec3; 3] {
+    let (sa, ca, st, ct) = (fmath::sin(a), fmath::cos(a), fmath::sin(t), fmath::cos(t));
+    let r = 5.5 + 0.4 * ca;
+    [
+        Vec3::new(r * ct, 0.5 + 0.4 * sa + t / PI, -r * st),
+        Vec3::new(-0.4 * sa * ct, 0.4 * ca, 0.4 * sa * st),
+        Vec3::new(-r * st, 1.0 / PI, -r * ct),
+    ]
+}
+
+/// The distance from `p` to the true screw wall: its foot by Gauss-Newton from the point's
+/// own turn and profile angle (a foot point's residual is normal to both derivatives).
+fn to_wall(p: Point3) -> f64 {
+    let q = Vec3::new(p.x, p.y, p.z);
+    let mut t = fmath::atan2(-p.z, p.x);
+    let mut a = fmath::atan2(p.y - 0.5 - t / PI, fmath::hypot(p.x, p.z) - 5.5);
+    for _ in 0..30 {
+        let [s, sa, st] = wall(a, t);
+        let w = s - q;
+        let (g1, g2) = (w.dot(sa), w.dot(st));
+        let (h11, h12, h22) = (sa.dot(sa), sa.dot(st), st.dot(st));
+        let det = h11 * h22 - h12 * h12;
+        a -= (h22 * g1 - h12 * g2) / det;
+        t -= (h11 * g2 - h12 * g1) / det;
+    }
+    let [s, ..] = wall(a, t);
+    (s - q).length()
+}
+
+/// The walls' sections that touch at the rim (0 deg there, crossing at up to 16 deg at the
+/// rod's end) record a contact's claim, within their bound of each true surface (docs/09
+/// PF1001), and the bound holds of the true walls, not only of the screw's net (PF2656):
+/// sampled densely, the farthest point is `5.40e-6` from the true screw wall (net-record-4,
+/// against `8.69e-6` recorded; main's `4.18e-6` fell short of it) and `2.2e-6` from the rod.
+#[test]
+fn the_touching_sections_hold_their_record_of_the_true_walls() {
+    let got = run(BooleanOp::Subtract, true);
+    let mut seen = 0;
+    for e in got.edges() {
+        let Some(r) = e.accuracy() else { continue };
+        if r.basis
+            != (scx_num::cert::Basis::Sampled {
+                owed: scx_num::cert::Owed::TangentContact,
+            })
+        {
+            continue;
+        }
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        seen += 1;
+        let (mut screw, mut rod) = (0.0_f64, 0.0_f64);
+        for i in 0..=4000 {
+            let p = curve.point(interval.min() + interval.length() * f64::from(i) / 4000.0);
+            screw = screw.max(to_wall(p));
+            rod = rod.max((fmath::hypot(p.x - 5.5, p.y - 0.5) - 0.4).abs());
+        }
+        let acc = r.acc.length().mm();
+        assert!(screw <= acc && rod <= acc, "{screw:e} {rod:e} vs {acc:e}");
+    }
+    assert_eq!(seen, 2);
+}

@@ -112,8 +112,19 @@ Two quantities, never one field serving both.
 
 - **Meaning.** A proved upper bound on how far the stored entity lies from the exact entity it
   stands for. A vertex is a ball of that radius, an edge a tube, and a face a band.
-- **For a construction**, it comes from the certificate: δ + max εᵢ for an edge, the net's ε for a
-  procedural face, and 0 for exact classes (definitions doc §5).
+- **For a construction**, it comes from the certificate: δ for an edge traced on the faces' own
+  surfaces, the net's ε for a procedural face, and 0 for exact classes (definitions doc §5).
+  Changed 12-11 (PF2656): an edge traced where a side was read through a net standing for its
+  surface within ε is **not** within δ + max εᵢ of the surfaces' crossing. Each net's gap moves
+  the crossing along the other surface, so at an angle θ between the surfaces the crossing moves
+  by up to `sqrt(ε_a² + ε_b² + 2|cos θ| ε_a ε_b) / sin θ` (measured: δ + max εᵢ fell short of
+  the truth on three of four thread cases, by up to 2x at 22°). Such an edge records, as proved,
+  the march's Krawczyk test with each side's residual widened by its gap (the inverse Jacobian
+  carries the angle), span by span, each section taking its own spans' bound. Where that proof
+  is missing (an unproved span, the field path, a gap that is no certified bound) it records
+  δ plus the angle form above with θ sampled along the section, as Sampled owing `NetGap`. A
+  contact (a curve on both surfaces) records δ + max εᵢ, since it bounds each surface and not
+  the crossing. A pcurve records its residual plus its own side's ε.
 - **For imported data**, it is the stated value, raised only to an enclosed gap and recorded
   (§6 below).
 - **It never grows to let a check pass.**

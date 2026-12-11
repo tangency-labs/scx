@@ -141,6 +141,9 @@ fn widened(mut t: Traced, delta: [Option<f64>; 2]) -> Traced {
             CurveBound::ToSurfaces(l) => CurveBound::ToSurfaces(grow(l, far)),
         };
         c.away = c.away.map(|a| a.map(|l| grow(l, far)));
+        // A gap of the image moves a crossing by more than the gap where the surfaces meet
+        // at a small angle (row PF2656): no bound of the definitions' crossing is carried.
+        c.definitions = None;
         for (on, d) in c.on_surface.iter_mut().zip(delta) {
             if let Some(d) = d {
                 *on = OnSurface::Within(match *on {
@@ -339,6 +342,7 @@ impl Pair<'_> {
             true,
             &[],
             None,
+            None,
             budget,
             stop,
         )
@@ -407,6 +411,7 @@ impl Pair<'_> {
             &[],
             found.tolerance(),
             found.floor(),
+            None,
             None,
             self.swap,
             budget,
@@ -541,6 +546,7 @@ impl Pair<'_> {
                 },
                 on_surface: self.turned(reach.map(OnSurface::Within)),
                 away: None,
+                definitions: None,
             },
         })
     }

@@ -822,7 +822,7 @@ fn chain<const D: usize>(
 }
 
 /// How many points of each span the sampled span test checks: the pin's `NUM_TEST_POINTS`.
-const SPAN_SAMPLES: u32 = 5;
+pub const SPAN_SAMPLES: u32 = 5;
 
 /// Normals closer to parallel than this (the squared sine of their angle) leave the
 /// sampled span test no plane pair to solve: the surfaces touch there, and the sample is
