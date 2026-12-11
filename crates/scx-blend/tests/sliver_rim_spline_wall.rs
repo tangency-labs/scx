@@ -118,9 +118,14 @@ fn the_rails_cross_both_spline_seams_and_join_at_the_crossings() {
     }
 }
 
-/// PF2639: the round builds, as the pin's does, a solid with no defect found (the full
-/// check leaves two face-pair intersections near vertex 28's end undecided, at a lens sliver
-/// about 1e-5 across; the pin's test asserts its body's validity list empty). The round
+/// PF2639 and PF2945: the round builds, as the pin's does, a solid with no defect found and
+/// every face pair decided (the pin's test asserts its body's validity list empty; the pin
+/// asks no face-pair question). Before PF2945 the full check left the round on the wall
+/// (the result's faces 27 and 24) undecided beside its vertex 41, where the corner patch
+/// at edge 49's end meets them: the wall's band along their joint dropped a 0.404 run
+/// there, which the corner's ball, sized to the run's image (0.82), could not be read over
+/// (the round's curvature holds a ball to 0.59). The run is now graded within half that
+/// (0.101, its ball 0.30 and proved). The round
 /// takes 395.2 of the body's 1730.9 away, the rim being acute (the wall leans in, about 35
 /// degrees to the floor at the joins). The truth is the removed section integrated along
 /// the four runs: in the plane of each section's ball centre and feet, the region between
@@ -140,6 +145,7 @@ fn the_sliver_rim_round_builds() {
     let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.list.is_empty(), "{report:?}");
+    assert!(report.undecided.is_empty(), "{:?}", report.undecided);
     let vol = |b: &Brep| {
         volume(
             b,

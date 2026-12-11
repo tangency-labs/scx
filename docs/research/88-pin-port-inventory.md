@@ -85967,3 +85967,31 @@ The other plane's rim is read at -90 degrees in both (120.963757). scx's rim is 
 - the narrowest along the open chain (90, at the ridge ends; the pin's #25530 rule widened to open chains): 22 build at 519.7459, seam-free but 3.6% off the pin at every seam, since each chamfer is far smaller than asked off the ridge ends.
 
 retries: none (no code). slow-downs: none (no code). sampled: none. pin-shape: none.
+
+## PF2945 as built (12-06): the sliver rim round's last undecided face pair (sliver-crossing-1)
+
+**The case.** SolidCraft's sliver rim round (PF2639; `scx-blend` `sliver_rim_spline_wall`), r 2 on edges 49, 45, 46 and 52. The rail-crossing-4 hand-off recorded two undecided pairs (16/27 and 16/32) near vertex 28's end. On main d921fd2a03 those are decided (later chart rows), and the Full check leaves one pair: the result's faces 24 (the spline wall, NURBS) and 27 (the round on edge 49, a blend), `SsiRefused { Untraced }` at (-33.196, 59.145, 16.075). That point is 0.14 from the result's vertex 41, where corner patch 31 meets the wall and the round.
+
+**Why this corner differs from the other end.** The two faces share edge 56, a smooth joint, and the wall's band along it is a tube. The tube drops an end run at each vertex: 0.093 at vertex 40 and 0.404 at vertex 41. The corner ball at each end is sized to hold the certified image of the hull of the foot and the run's pcurve (`corner::reach_toward`, row PF2307). That is 0.26 at vertex 40, but 0.82 at vertex 41. The farthest a ball can be read there is 0.59 (`1 / (4 kappa)`: the round's curvature, past which the face may stop being a graph over the ball's plane). At vertex 41 the round's graph over the ball's plane was therefore not proved: the domain path's polygon, grown past the net's corner, is not proved one-to-one. So the ball was left open, the run went to the asks, and the intersector refused at the joint.
+
+The band grades a dropped run (row PF1983, "Runs within the ball") only where the run reaches past the widest readable ball (0.404 < 0.59). `levels` then cuts to half that widest ball, because the ball wanted is about twice the run. The trigger and the target disagreed.
+
+**Fix.** At a smooth joint, a run is graded once it reaches past half the widest ball (`band.rs`, `band_of`'s `grade`; the capped case already used half). At vertex 41 the run is graded to 0.101, and the ball, of radius 0.303, is proved. The Full check of the round now reads Solid, with no findings and no undecided pairs.
+
+**Truth.** Face 27 sampled against the wall over the last 3 units of its length, at 11 sections across: the distance from the wall's surface grows from 0 at the joint (|d| up to 8e-11) to 0.2 mm, positive. Every foot past the joint lies outside the wall's face. So the faces meet only along edge 56, and "no crossing" is the true answer.
+
+**The pin's verdict.** The pin's test (`blend_fit::a_sliver_rim_along_a_round_on_an_extended_spline_wall_is_certified`) asserts `body.validity()` empty: closed shells, every face meshes, positive volume. The pin asks no face-pair question at any level (scx-check `Scope::Feature` doc), so it has no verdict on this pair. scx's Full check now decides it, as clean.
+
+**Tests.** `the_sliver_rim_round_builds` now also asserts `report.undecided` empty. The pin has no test for this. No tests removed. scx-check `cross::` tests: 161 passed.
+
+**Costs.** Measured in the test profile, instructions:u, one pinned core, best of 3: the Full check of the round's result, read from its record, less the read alone.
+
+| | main d921fd2a03 | branch | pin |
+|---|---|---|---|
+| Full check of the result | 336.53G (1 pair undecided) | 345.68G (+2.7%, all decided) | no face-pair check exists |
+
+The round itself is unchanged: `band` is read only under `Scope::Full`.
+
+retries: none. The grading bar is chosen from the run's reach and the widest ball, before anything is asked.
+slow-downs: the Full check of this result is +2.7% (9.15G: one more band proof, on the graded cut, at vertex 41's end). Elsewhere, any smooth joint whose dropped run lies between half and all of its widest ball now pays one more band proof on a graded cut. That is not measured on the corpora (the coordinator's case-cost runs per gate batch). A `// perf: row PF2945` comment marks it at the site.
+pin-shape: none. sampled: none. solidcore bugs: none.
