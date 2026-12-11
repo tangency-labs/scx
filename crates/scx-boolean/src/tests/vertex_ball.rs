@@ -6,7 +6,7 @@
 //! truth: an arc of radius `R` tangent to the cube's top front edge at `x = X_T` stands
 //! `X_T^2 / (2 R)` (to first order) off it at the edge's end `x = 0`.
 
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, EdgeId};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -17,9 +17,7 @@ use scx_num::vector3d::Vec3;
 
 use super::{loosened, pt, unit};
 use crate::error::BooleanError;
-use crate::faceface::{
-    Beside, Coincidence, Placed, RunProof, beside_cut, beside_its_edge, curve_failed, runs_along,
-};
+use crate::faceface::{Coincidence, RunProof, beside_its_edge, curve_failed, runs_along};
 use crate::geom::{Operands, Side, nurbs_at};
 
 const R: f64 = 1.0;
@@ -145,11 +143,12 @@ fn a_failed_curve_query_refuses_rather_than_reading_as_not_along() {
     );
 }
 
-/// PF2911: a piece proved off the cube's top front edge stands beside it as a section of its
-/// own unless the other operand's face lies on a face of the edge by stage 3's coincidences
-/// (the piece is then the edge's own crossing, its gap the section's error, and is read along
-/// it). The other face here is `b`'s face 0; the cube's top and front faces bound the edge,
-/// and another face does not.
+/// PF2911, PF2954: a piece proved off the cube's top front edge would stand beside it as a
+/// section of its own (and so refuses, a strip thinner than the resolution) unless the other
+/// operand's face lies on a face of the edge by stage 3's coincidences (the piece is then the
+/// edge's own crossing, its gap the section's error, and is read along it). The other face
+/// here is `b`'s face 0; the cube's top and front faces bound the edge, and another face does
+/// not.
 #[test]
 fn a_piece_proved_off_its_edge_stands_beside_it_unless_the_other_face_lies_on_the_edges_face() {
     let doc = Document::default();
@@ -175,73 +174,4 @@ fn a_piece_proved_off_its_edge_stands_beside_it_unless_the_other_face_lies_on_th
     for f in fins {
         assert!(!beside_its_edge(ops, Side::A, e, x, &[lying(f)]));
     }
-}
-
-/// PF2911 (review F1): which of a crease's lying cuts on a face a section placed beside the
-/// crease stands for (dropped), which are other stretches (kept), and which refuse. The
-/// section here runs between merged points 2 and 3 over the crease's parameters `[0.5, 1]`,
-/// both ends cuts of the crease.
-#[test]
-fn a_section_placed_beside_a_crease_stands_only_for_the_cut_it_runs_beside() {
-    let ext = |a, b| Extent1d::new(a, b).unwrap();
-    let placed = Placed {
-        side: Side::A,
-        edge: EdgeId::from_raw(7),
-        face: FaceId::from_raw(1),
-        ends: [2, 3],
-        extent: ext(0.5, 1.0),
-        on: [true, true],
-    };
-    let none = |_| false;
-    // A section split at the merged point 2 into a piece read along the crease (from 1 to 2)
-    // and the placed piece (from 2 to 3): the along piece's cut shares only the point 2 with
-    // the placed piece, a stretch of its own, and stays (case A).
-    assert_eq!(
-        beside_cut(ext(0.0, 0.5), [1, 2], &placed, none),
-        Beside::Keep
-    );
-    // The cut between the section's own ends: the two would join the same two points, which
-    // the check may read as one edge (the thread through a bore): refused.
-    assert_eq!(
-        beside_cut(ext(0.5, 1.0), [2, 3], &placed, none),
-        Beside::Refuse
-    );
-    // Past the far end, another stretch: kept.
-    assert_eq!(
-        beside_cut(ext(1.0, 1.5), [3, 4], &placed, none),
-        Beside::Keep
-    );
-    // A cut from the section's end on to a point it does not hold (where the crease runs on
-    // to the face's rim, say): it would lose a cut of the face if dropped, so it refuses
-    // (case B).
-    assert_eq!(
-        beside_cut(ext(0.5, 1.2), [2, 5], &placed, none),
-        Beside::Refuse
-    );
-    // A point inside the extent that the section does not hold splits the cut: refused.
-    assert_eq!(
-        beside_cut(ext(0.5, 0.8), [2, 6], &placed, none),
-        Beside::Refuse
-    );
-    // The thread's shape: the section's near end off the crease (its foot at 5e-5), the cut
-    // running on to the crease's end vertex (point 8) that another edge joins to that end.
-    let thread = Placed {
-        ends: [9, 3],
-        extent: ext(5e-5, 1.0),
-        on: [false, true],
-        ..placed
-    };
-    assert_eq!(
-        beside_cut(ext(0.0, 1.0), [8, 3], &thread, |m| m == 8),
-        Beside::Drop
-    );
-    assert_eq!(
-        beside_cut(ext(0.0, 1.0), [8, 3], &thread, none),
-        Beside::Refuse
-    );
-    // Both ends bridged, neither the section's: not what it stands for.
-    assert_eq!(
-        beside_cut(ext(0.0, 1.0), [8, 7], &thread, |_| true),
-        Beside::Refuse
-    );
 }

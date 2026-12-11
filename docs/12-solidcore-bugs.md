@@ -33,6 +33,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
+- [`chamfer-wedge-at-link-middle`](#chamfer-wedge-at-link-middle): a chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`round-end-past-step-gains-volume`](#round-end-past-step-gains-volume): a round ending on a notched step comes out bigger than the body it rounds.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
@@ -224,6 +225,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sub-resolution-wall-pinched-to-four-fins`](#sub-resolution-wall-pinched-to-four-fins): a cut leaving a wall thinner than the resolution between two voids along a line: solidcore closes the wall into an edge of four fins, a body touching itself; scx refuses it.
 - [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
 - [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
+- [`thread-end-beside-crease-faces-cross`](#thread-end-beside-crease-faces-cross): a shaft cut by right- and left-hand thread grooves, its end a hair (1.3e-6 to 1.4e-6) above the flanks' crease: solidcore reads the end's section along the crease and builds a body whose faces cross; scx refuses it as thinner than the resolution.
 
 - [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
 - [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
@@ -450,6 +452,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore, the two rims and the end's arc alone: the truth, 16220.360346449, on the wall in two faces, but refused (`NoRoom`) on the wall in one face with its seam down y = -10. With the seam down y = +10 it builds the same blend. Where a turn is refused, its source builds the convex and the concave chamfer together instead. On the one-face wall the refusal of the first turn is measured. On the two-face wall that the second turn is refused is inferred from the result, not traced.
 - scx: the truth on every one of these bodies. Where the seam is the wall's own it is turned away from the cusp. Where a notch leaves it nowhere to go, the blend is refused, and the edges are never built together.
 - Evidence: `crates/scx-blend/tests/turned_over_sides.rs`, `a_wall_in_two_faces_is_chamfered_as_one`, `a_seam_down_a_cusp_is_turned_out_of_the_way` and `a_refused_turn_is_refused`; research 88, "PF915 as built".
+- Seen: current pin.
+
+### `chamfer-wedge-at-link-middle`
+
+**A chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.**
+
+- Input: the cylinder of radius 5 and height 12 under the ridge roof (two planes through y = 0, z = 8, slopes 0.6 each side), its side a NURBS face with the seam at angle `s`; the whole rim chamfered 1 in one call. The ridge's two ends are sharp corners, so each plane's rim is its own tangent chain; the seam splits one of them in two.
+- Truth: the same solid for every `s` (528.3185307 before the chamfer), so the same chamfer. A chamfer's sizes become fixed offsets at one wedge per chain (research 80, `BL54a`), so its truth is the unsplit rim's: the pin's own body with the seam at a ridge end (`s` = 0 or 180), 501.910445313506.
+- solidcore (ba1011fe0d, probe): the wedge is read at each edge's parameter middle and the chain takes the narrowest, so the seam's vertex moves it: 508.578126 at `s` = 30 or 150, 507.374545 at 60 or 120, 506.609530 at 75 or 105, 506.019328 at 85 or 95, 505.697201 at 90, 501.910445 at 0 or 180 (1.3% apart); at 10, 170, -10 and within 2 of the ridge it refuses. The rim is one rational quadratic split at the seam, so the middles are not the angular ones: 14.468 and 104.468 degrees at `s` = 30.
+- scx: the same rule, on an exact ellipse whose parameter is the angle, so the middles are 15 and 105 degrees: 508.539069 at 30 (-7.7e-5 from the pin), 507.272174 at 60 (-2.0e-4, and Full check undecided). Read at the pin's middle points instead, scx gives the pin's bodies to 9e-9 (508.578121533, 507.374543075, Full-clean): the gap is the curves' parametrisation, not the wedge code.
+- Evidence: research 88, "PF2953 (a) as found".
 - Seen: current pin.
 
 ### `blend-end-wall-by-order-round-the-vertex`
@@ -2118,6 +2131,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore: refuses (1) `TooLarge { BandsOverlap }` and (2) `NoRoom`, as its tests assert.
 - scx: builds both, within 1e-15 of the truth (`oracles.rs`, `rounds_both_sides_of_the_thin_wall_meet_at_the_ridge_s_volume`, `ring_chamfers_crossing_at_the_corners_meet_the_ridge_s_volume`), under the 12-06 ruling (kept boss in a band: a valid body at the solid's closed form is SCX-BETTER where the pin refuses).
 - Seen: current pin (ba1011fe0d). A refusal by solidcore, listed because scx answers differently on purpose.
+
+### `thread-end-beside-crease-faces-cross`
+
+**A shaft cut by right- and left-hand thread grooves, its end plane a hair above the crease where the two hands' flanks cross: solidcore reads the end's section along the crease and builds a body whose faces cross; scx refuses it (`ThinnerThanResolution`).**
+
+- Input: the M10 both-hands grooves of `crates/scx-make/tests/thread_both_hands.rs`. Each groove is the trapezoid from the root radius 4.1881 out to 5.075, with flanks at 30 degrees, screwed 9 turns from z = -1.5 at pitch 1.5, one hand about +z and the other about -z. The two are united, then subtracted from (or united with) a cylinder of radius 5 and height 9 whose foot is at z = 1.3e-6, 1.37e-6 or 1.4e-6 (SolidCraft's case, nudged).
+- Truth: the two hands' flanks cross along a planar spiral in z = 0. The end plane at the foot crosses only one flank there, `foot / sin 30` from the crease (2.74e-6 at 1.37e-6), so the strip of flank between the crease and the end's section is thinner than the resolution (1e-5) at every point. The 12-10 sub-resolution ruling (a) calls such a region absent. The cut removes the closed form 165.382337859 (module docs of the test). By construction.
+- solidcore (ba1011fe0d, probe, sweep tolerance 1.5e-4): builds every foot from 1.2e-6 to 1.5e-6 (subtract 76 faces, 541.4774; union 123 faces, 829.0621). It reads the end's section along the fitted crease. Its body cannot be saved (`Body::to_record`: an edge curve with no B-spline form has no exact record). So it was checked through scx's build with the same along reading (a probe). At 1.37e-6 and 1.4e-6 that body fails the Full check in both ops: two `FacesCross` of the end face and a flank, depth lower bounds 1.0002e-5 to 1.0111e-5 against an allowance of 1e-5.
+- scx: refuses feet 1.3e-6, 1.37e-6 and 1.4e-6 `ThinnerThanResolution` in both ops (PF2954; Brett 12-11). Between PF2911 and PF2954 it built the strip at 1.37e-6 and 1.4e-6 (66 / 92 faces, the Full check undecided on it) and refused 1.3e-6 `BesideCut`. At 1.2e-6 it builds as solidcore does; at 1.5e-6 it refuses `NonManifold` (PF2929 owns building the band). Test: `crates/scx-make/tests/thread_both_hands.rs`, `both_hands_refuse_a_section_proved_off_the_crease_it_follows`.
+- Evidence: research 88, "PF2895 as built", "PF2911 slice 2 as built" and "PF2954 as built".
+- Seen: current pin.
 
 ### `seam-split-blend-face`
 
