@@ -84945,6 +84945,24 @@ Within the zone the rod opens, within the bound; past it, the result is exact.
 docs/12 `sub-resolution-wall-pinched-to-four-fins` updated. It now covers the rim-closed mouths
 and the refused splits, which solidcore builds at an edge of four fins.
 
+Review fix (pinch-review-3 F1 and F2; PF2937). The lines of scx-ssi `section::mouth::cylinder` run
+along the axis, so with a tilt their stand-off from the plane varies by the lean over the
+face's height. They had been placed the zone off at the middle, which let a lean within the
+tolerance open wall up to `zone + lean` thick (clause (e)). The tilted F1 rods also became a
+`LooseSection` defect. Now the lines are placed from the far end: the zone off there,
+`zone - 2 lean` at the near end. They open only while the lean is under half the zone;
+otherwise the depth rule's answer stands, and `near` is the zone. Tests:
+- `thin_at_the_zone::a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone`:
+  - small tilts open with every mouth vertex within the zone;
+  - the F1 rods build the exact cavity, as main does;
+  - F2 (-9e-6 rising 1.5e-5) is refused `ThinnerThanResolution`, as on main.
+- `..._a_hole_tilted_a_hair_at_a_walls_end_opens_only_where_its_mouth_stays_within_the_zone`
+  (PF2937):
+  - tilts 0, +-6e-7 and 1.5e-6 open within the zone; on main, 6e-7 and 1.5e-6 were
+    `Defect(LooseSection)`;
+  - -2.5e-6 is refused by name; main gave `Defect(LooseSection)`.
+- Still open, on main and here: +2.5e-6 is `Defect(Loops)` on the depth-rule path.
+
 API change: `scx_step::Note::Projected { face, edge, bound }` is split from `Note::Fitted`.
 The reader used to report an exact projection (`Fitter::projected`, no fit made) as a fit.
 `scx_brep::PROJECTED_GAP_WIDTH` names the share of the zone that a projection's gap is

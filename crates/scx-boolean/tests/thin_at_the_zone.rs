@@ -767,3 +767,116 @@ fn a_rod_lying_in_a_block_within_the_zone_of_its_top_opens_its_mouth() {
         }
     }
 }
+
+/// A block 20 x 20 x 10 less a rod r 2 from x = 5, 10 long, its top ruling `d0` past the
+/// block's top z = 10 at the near cap and rising `rise` over its length.
+fn tilted_rod(d0: f64, rise: f64) -> Brep {
+    let t = rise / 10.0;
+    cylinder(
+        &Frame::new(
+            Point3::new(5.0, 10.0, 8.0 + d0),
+            Vec3::new(1.0, 0.0, t),
+            Vec3::new(-t, 0.0, 1.0),
+        )
+        .unwrap(),
+        Length::from_mm(2.0),
+        Length::from_mm(10.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// How far below `z` the lowest vertex within 1e-3 of it stands (0 for none below).
+fn sunk_below(b: &Brep, z: f64) -> f64 {
+    b.vertices()
+        .map(|v| z - v.point().z)
+        .filter(|&s| s.abs() < 1e-3)
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone() {
+    // pinch-review-3's probes (PF2887 F1, F2; PF2937). The mouth's lines run along the rod's
+    // axis, so a tilt changes their stand-off from the top by the lean over the rod's length.
+    // Placed from the far end, the zone off the top there, they open no wall the zone thick or
+    // more (clause (e)), and they do while the lean over the half length is under half the
+    // zone. Past that, no mouth: the depth rule's answer stands, as before PF2786.
+    let blk = boxed([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]);
+    let whole = volume(&blk);
+    let rod = 40.0 * PI;
+    // Opened, every mouth vertex within the zone of the top.
+    for (d0, rise) in [(0.0, -4e-6), (0.0, -8e-6), (-2e-6, -6e-6), (0.0, 0.0)] {
+        let tag = format!("d0 {d0} rise {rise}");
+        let got = done(&blk, &tilted_rod(d0, rise), BooleanOp::Subtract);
+        let lost = whole - volume(&got.body);
+        assert!(opened_within(&got, lost, rod, &tag), "{tag}");
+        let sunk = sunk_below(&got.body, 10.0);
+        assert!(
+            sunk <= ZONE * (1.0 + 1e-9),
+            "{tag}: a vertex {sunk:e} under the top"
+        );
+    }
+    // Touching the top at one cap and past the zone at the other: the cavity, exact (a
+    // `LooseSection` defect on PF2887's first tip).
+    for (d0, rise) in [
+        (0.0, -1.2e-5),
+        (0.0, -1.6e-5),
+        (-2e-6, -1.2e-5),
+        (0.0, -3e-5),
+    ] {
+        let tag = format!("d0 {d0} rise {rise}");
+        let got = done(&blk, &tilted_rod(d0, rise), BooleanOp::Subtract);
+        let lost = whole - volume(&got.body);
+        assert!(!opened_within(&got, lost, rod, &tag), "{tag}");
+    }
+    // Within the zone along its middle but the lean past half the zone: refused, as before
+    // PF2786 (PF2887's first tip opened it, its mouth 1.75e-5 under the top at x = 5).
+    let got = run(&blk, &tilted_rod(-9e-6, 1.5e-5), BooleanOp::Subtract);
+    assert!(thinner(&got), "{got:?}");
+}
+
+#[test]
+fn a_hole_tilted_a_hair_at_a_walls_end_opens_only_where_its_mouth_stays_within_the_zone() {
+    // PF2937: PF2786's hole at a wall's end (x = 20), tilted `t` about y so its tangent ruling
+    // leans off the end by `3 t` over the hole's half height. Opened while that is under half
+    // the zone, the mouth within the zone of the end everywhere.
+    let wall = boxed([0.0, 0.0, -1.0], [20.0, 40.0, 2.0]);
+    let whole = volume(&wall);
+    let hole = |t: f64| {
+        cylinder(
+            &Frame::new(
+                Point3::new(16.0, 20.0, -3.0),
+                Vec3::new(t, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, -t),
+            )
+            .unwrap(),
+            Length::from_mm(4.0),
+            Length::from_mm(6.0),
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    };
+    // The disc's area through the wall 2 thick (the tilt's change to it is under 1e-11).
+    let want = 2.0 * disc_short_of(4.0, 4.0);
+    for t in [0.0, 6e-7, -6e-7, 1.5e-6] {
+        let tag = format!("t {t}");
+        let got = done(&wall, &hole(t), BooleanOp::Subtract);
+        let lost = whole - volume(&got.body);
+        assert!(opened_within(&got, lost, want, &tag), "{tag}");
+        let sunk = got
+            .body
+            .vertices()
+            .map(|v| 20.0 - v.point().x)
+            .filter(|s| s.abs() < 1e-3)
+            .fold(0.0, f64::max);
+        assert!(
+            sunk <= ZONE * (1.0 + 1e-9),
+            "{tag}: a vertex {sunk:e} inside the end"
+        );
+    }
+    // Leaning past half the zone the other way: refused, as the depth rule's answer.
+    let got = run(&wall, &hole(-2.5e-6), BooleanOp::Subtract);
+    assert!(thinner(&got), "{got:?}");
+}

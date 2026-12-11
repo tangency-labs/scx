@@ -66,8 +66,13 @@ pub(in crate::analytic) fn opened(
     Some(answer)
 }
 
-/// A cylinder whose axis runs along the plane within `tol` over its height: the two lines,
-/// and how far they may stand from the plane (the move, plus the lean over the height).
+/// A cylinder whose axis runs along the plane within half the zone over its height: the two
+/// lines, and how far they may stand from the plane (the zone). The lines run along the axis,
+/// so their stand-off from the plane changes by the lean over the height: they are placed
+/// from the end where they stand farthest, the zone off the plane there and nearer it
+/// everywhere else, so no wall the zone thick or more is opened (clause (e)). A lean of half
+/// the zone or more would bring the lines' near end to the plane or past it: no mouth, and
+/// the depth rule's answer stands (PF2937).
 fn cylinder(
     k: &Cylinder,
     se: &Extent2d,
@@ -84,12 +89,13 @@ fn cylinder(
     let d = n.dot(p0 - axes.o);
     let (_, [v0, v1]) = step_bounds(|p| k.to_step(p), se);
     let (vm, hh) = (0.5 * (v0 + v1), 0.5 * (v1 - v0));
-    // Along the axis within the tolerance over the height (as the depth rule's lines are).
+    // Along the plane within half the zone over the height: the lines' stand-off changes by
+    // twice this from end to end.
     let lean_by = nz.abs() * hh;
     if s == 0.0
         || !matches!(
-            lean_by.partial_cmp(&tol),
-            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+            lean_by.partial_cmp(&(0.5 * zone)),
+            Some(core::cmp::Ordering::Less)
         )
     {
         return None;
@@ -100,8 +106,9 @@ fn cylinder(
     if !(depth <= tol && depth > -zone) {
         return None;
     }
-    // The plane moved the zone towards the axis.
-    let delta = dm.abs() - zone / s;
+    // The plane moved towards the axis by the zone less the lean: the lines stand the zone
+    // off it at their far end and `zone - 2 lean_by` (above none) at the near one.
+    let delta = dm.abs() - (zone - lean_by) / s;
     if !(0.0..r).contains(&delta) {
         return None;
     }
@@ -111,7 +118,7 @@ fn cylinder(
         let at = add(add(toward, scale(e_t, side * half)), scale(Z, vm));
         found.line(axes.point(at), axes.z, Transversal)?;
     }
-    Some(zone + lean_by)
+    Some(zone)
 }
 
 /// A sphere within `tol` of the plane: the circle, and how far it may stand from the plane.
