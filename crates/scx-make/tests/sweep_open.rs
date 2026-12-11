@@ -141,6 +141,17 @@ fn edges(b: &Brep) -> (usize, usize) {
     (edges.count(), free)
 }
 
+/// Edges on a fitted curve: a NURBS of more knots than any exact form here has (an exact
+/// cubic has 8, an ellipse arc or circle of up to four quarter pieces 12).
+fn fitted(b: &Brep) -> usize {
+    b.edges()
+        .filter(|e| {
+            matches!(e.shape(), EdgeShape::Curve { curve: scx_curve::Curve::Nurbs(n), .. }
+                if n.knots().len() > 12)
+        })
+        .count()
+}
+
 /// The application's `sweep_sheet_areas`: a line along x swept up z, straight (length times
 /// height), round a quarter turn (a quarter cylinder of radius 5 about an axis along x), along a
 /// path with a corner (mitred walls, 10 times both legs), a closed square's four walls, a
@@ -892,10 +903,14 @@ fn cubic_chains_crossing_the_mitre_next_to_an_arc_are_filled() {
         assert_eq!(mitre(&body), segs.len(), "case {k}");
         let (_, free) = edges(&body);
         assert_eq!((body.faces().len(), free), shape, "case {k}");
+        // where the runs meet the cuts share the lead's exact image; only the arc run's cut
+        // over each gap (its revolution's section) is fitted
+        assert_eq!(fitted(&body), segs.len(), "case {k}");
     }
     // onto a bend (the arc leaving): the same S, one gap face
     let (body, _) = swept_procedural(&cubics(&s_bend), &xy(), &onto_a_bend());
     assert_eq!(mitre(&body), 1);
+    assert_eq!(fitted(&body), 1);
     // an ellipse arc, `(cos phi, 1.5 sin phi)` for `phi` from -1 to 1: its crossing in closed
     // form (`conic_crossings`), at `phi = 0`
     let e = |phi: f64| Point2::new(fmath::cos(phi), 1.5 * fmath::sin(phi));
@@ -914,6 +929,7 @@ fn cubic_chains_crossing_the_mitre_next_to_an_arc_are_filled() {
     });
     near(area_of(&body), want, 1e-8);
     assert_eq!(mitre(&body), 1);
+    assert_eq!(fitted(&body), 1);
 }
 
 /// kc-make6 (KC-18): a chain tilted from a path of lines at its start is swept where it lies,
@@ -1275,6 +1291,8 @@ fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
         assert_eq!(f.walls.len(), 2);
         // the chain's end vertices' paths and the two rims
         assert_eq!(edges(&body).1, 9);
+        // the arc run's cuts are its walls' rulings, exact
+        assert_eq!(fitted(&body), 0, "back {facing_back}");
     }
     let line = chain(&[[0.0, 0.0], [10.0, 0.0]]);
     for pieces in [&lca, &acl] {
@@ -1303,6 +1321,7 @@ fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
         assert_eq!(body.faces().len(), 6, "back {facing_back}");
         assert_eq!(f.walls.len(), 2);
         assert_eq!(edges(&body), (16, 9));
+        assert_eq!(fitted(&body), 0, "back {facing_back}");
     }
     assert!(matches!(
         refused(&arched, &xy(), &lca),
@@ -1315,6 +1334,8 @@ fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
         // the chain's end vertices' paths, the two rims (one cut in two by the plane) and the
         // gap face's edge across the rim
         assert_eq!(edges(&body), (18, 11));
+        // only the arc run's cut over the arch (its torus's section) is fitted
+        assert_eq!(fitted(&body), 1, "back {facing_back}");
         let faces: Vec<f64> = body
             .faces()
             .map(|f| {
@@ -1625,12 +1646,12 @@ fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_it
         } => Yz::Arc(start, centre, angle),
         _ => unreachable!("arcs"),
     };
-    for (profile, by, back, app, faces) in [
-        (&bent, &bent_by[..], false, 137.735525165, 4),
-        (&arched, &arched_by, false, 181.173292034, 4),
-        (&down, &down_by, false, 87.427691626, 8),
-        (&down, &down_by, true, 137.735525165, 4),
-        (&arched, &arched_by, true, 107.801238184, 8),
+    for (profile, by, back, app, faces, fits) in [
+        (&bent, &bent_by[..], false, 137.735525165, 4, 0),
+        (&arched, &arched_by, false, 181.173292034, 4, 1),
+        (&down, &down_by, false, 87.427691626, 8, 0),
+        (&down, &down_by, true, 137.735525165, 4, 0),
+        (&arched, &arched_by, true, 107.801238184, 8, 0),
     ] {
         let truth = between_arcs_truth(by, &tilted(back), yz(first), yz(second));
         near(truth, app, 1e-9);
@@ -1638,6 +1659,9 @@ fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_it
         near(area_of(&body), truth, 1e-8);
         assert_eq!(body.faces().len(), faces);
         assert_eq!(f.walls.len(), 2);
+        // the arched chain facing the path's way cuts both tori through their mirror plane:
+        // the runs' cuts share the arriving run's fit, one edge
+        assert_eq!(fitted(&body), fits);
     }
 }
 

@@ -1255,6 +1255,20 @@ a gap (the chain wholly behind the plane, main) takes about 0.3 s, its fit withi
 lead's extrusion on the mitre plane (an affine image of the profile segment), or a relative width for `tightened`
 when the lower bound is far above `GAP_WIDTH`. SD60.
 
+**Resolved (stitch-gap-cost-2 slice 1, PF1623, 2026-12-11), with SD77 and SD87.** `sweep::gap::filled` now writes
+each run's cut edge on its exact curve where one is known, before the gap faces copy them: where the runs meet, the
+lead's image of the profile segment (an affine map of its exact form, the same curve on both runs); over a gap, that
+image on the side with no arc, and an arc run's ruling where its wall is a cylinder about the axis or a plane square
+to it; over a gap of no area (two arcs' tori cut through their mirror plane), the arriving run's own fit on the
+leaving run's edge. The stitch then joins one curve on both sides. Op only, release, instructions:u best of 3 on one
+pinned core, main then branch, against the pin's release probe (`sweep_sheet`, which sews over the gap): S cubic at
+a quarter then a line 46.48G / 0.573G (pin 0.670G); two S cubics 87.63G / 1.487G (1.559G); onto a bend 78.58G /
+0.275G (1.002G); ellipse not probed; bent chain tilted facing back, up then a quarter (SD77) 24.33G / 0.093G
+(0.142G), its mirror 21.64G / 0.085G (0.130G); the arched chain on those paths (SD87) 19.42G / 0.266G (0.414G) and
+24.05G / 0.253G (0.427G); between two arcs (KCM9-2) bent 72.38G / 0.188G (0.179G, 1.05x), arched 218.49G /
+0.622G (0.950G). What is left of the arched cases' stitch is two rational quadratic rims at the path's joint (the
+same arch built twice, one reversed), about 0.8 s each in a test build; not a mitre cut.
+
 ### A chamfered hole through a round, shelled: the offset nets' enclosures (shell-tan2 slice 1, 2026-12-06, SD110)
 
 Found on 2026-12-06 (shell-tan2 slice 1, PF770), **deferred, measured.** #24797 at y 40 (a hole through a rounded

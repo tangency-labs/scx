@@ -1061,16 +1061,13 @@ fn swept(
                 }
                 gaps.extend(filled.faces.into_iter().map(|g| (m.corner, g)));
             }
-            // perf: a general (cubic, Bézier, ellipse) chain crossing the mitre plane next to an
-            // arc: the stitch's `tightened` gap search (curve_curve_gap to 1e-9) on the arriving
-            // run's fitted cut against the leaving run's exact one, about 1e-7 apart, is nearly
-            // all of the op: the S cubic at a quarter then a line 94.3G instructions against the
-            // app's 441M (214x), two S cubics 180.5G vs 956M, onto a bend 151.9G vs 561M (all
-            // refused before); SD60, docs/13. The same stitch on a tilted chain whose gap is
-            // filled (kc-make7: the arriving run's fitted cut on a procedural revolution against
-            // the leaving run's lead): the bent chain tilted 0.1, up then a quarter facing back,
-            // 35.1G instructions against the app's 81M (430x, the stitch 2.4 s of it; the app
-            // sews over the gap), its mirror 29.2G (both refused before); SD87 for
+            // The runs' cut edges carry their exact curves where one is known (`gap::filled`:
+            // the lead's image of the segment, an arc run's ruling, the arriving run's own cut
+            // over a gap of no area), so the stitch joins one curve on both sides and does not
+            // search two fits' gap to 1e-9 (SD60, SD77, SD87: the S cubic at a quarter then a
+            // line 46.5G -> 573M instructions against the app's 670M; the bent chain tilted
+            // facing back up then a quarter 24.3G -> 93M against 142M; the arched chain between
+            // two arcs 218.5G -> 622M against 950M).
             parts.extend(gaps.into_iter().map(|(corner, body)| {
                 Part {
                     at_corners: body
