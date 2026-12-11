@@ -319,6 +319,10 @@ pub(crate) struct FaceFace {
     /// [`Basis::Sampled`](scx_num::cert::Basis::Sampled) owing
     /// [`Owed::NetGap`](scx_num::cert::Owed::NetGap) (row PF2656).
     pub(crate) nets: BTreeSet<[FaceId; 2]>,
+    /// The face pairs whose tangent contact pinched a wall between two voids, answered by
+    /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
+    /// other there lies inside the mouth and is no contact.
+    pub(crate) opened: BTreeSet<[FaceId; 2]>,
 }
 
 impl FaceFace {
@@ -374,6 +378,10 @@ struct Index {
     /// The boundary edges whose small-angle window was left undecided
     /// ([`FaceFace::undecided`]).
     undecided: Mutex<BTreeSet<(Side, EdgeId)>>,
+    /// The pieces read along a boundary edge by their samples while proved to leave it
+    /// ([`RunProof::Apart`]): the edge's side, the edge, and the other side's face of the
+    /// pair, for [`apart_off_its_faces`] once every pair's coincidence is known.
+    apart: Mutex<BTreeSet<(Side, EdgeId, FaceId)>>,
     /// The operands' capture distance ([`Operands::capture`]), read on first need.
     capture: OnceLock<f64>,
 }
@@ -459,6 +467,7 @@ impl Index {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
+            apart: Mutex::new(BTreeSet::new()),
             capture: OnceLock::new(),
         };
         // The faces each vertex and edge bounds, among the touched.
@@ -903,8 +912,14 @@ fn judge(
             let owing = match proof {
                 RunProof::Proved => None,
                 RunProof::Retried => Some(&ix.retried),
-                RunProof::Unproved => Some(&ix.runs),
+                RunProof::Unproved | RunProof::Apart => Some(&ix.runs),
             };
+            if proof == RunProof::Apart {
+                let mut apart = ix.apart.lock().unwrap_or_else(PoisonError::into_inner);
+                for x in faces.iter().filter(|o| o.side != side) {
+                    apart.insert((side, nearest, x.face.id()));
+                }
+            }
             if let Some(set) = owing {
                 set.lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1174,6 +1189,99 @@ pub(crate) enum RunProof {
     Retried,
     /// Not proved: the samples alone put it there.
     Unproved,
+    /// Not proved, and proved to leave the edge: some point of the piece stands farther than
+    /// the allowance from every point of the edge's stretch (the one-sided gap's lower bound
+    /// is past it, [`proved_apart`]). Owed as [`RunProof::Unproved`] where the other face lies
+    /// on a face of the edge, else refused ([`apart_off_its_faces`], PF2895).
+    Apart,
+}
+
+/// [`RunProof::Apart`] where the piece of `curve` over `t` is proved to stand farther than
+/// `allowance` somewhere from every point of `edge` over `interval`, else
+/// [`RunProof::Unproved`]: the gap's bracket ([`Aim::near`] of the allowance) straddling it,
+/// or the search ending on the budget or the geometry, proves nothing either way.
+// perf: one curve-curve gap search per piece the paired path left unproved, to `Aim::near`
+// of the allowance (measured on the thread ops of PF2895 in docs/88).
+fn proved_apart(
+    curve: &Curve,
+    t: Extent1d,
+    edge: &Curve,
+    interval: &Extent1d,
+    allowance: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<RunProof, BooleanError> {
+    let reached = match scx_surface::curve_curve_gap(
+        curve,
+        &t,
+        edge,
+        interval,
+        Aim::near(allowance),
+        budget,
+        stop,
+    ) {
+        Ok(gap) => Some(gap),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => return Err(BooleanError::Cancelled),
+        Err(GapError::Undecided { reached, .. }) => Some(reached),
+        Err(_) => None,
+    };
+    Ok(
+        if reached.is_some_and(|gap| gap.exceeds(allowance) == Some(true)) {
+            RunProof::Apart
+        } else {
+            RunProof::Unproved
+        },
+    )
+}
+
+/// The first piece of `apart` ([`RunProof::Apart`]: `side`'s edge and the other side's face
+/// it is a piece of) whose edge is a crease of two faces of its operand and whose other face
+/// lies on neither by stage 3's coincidences (`coincident`), refused as
+/// [`BooleanUnsupported::RunApart`] (PF2895).
+///
+/// Where the other face is coincident with a face of the edge, the piece is that face's
+/// crossing with the edge's other face, the edge itself in exact geometry: its gap from the
+/// edge is the section's own error (a cone's coincident wall in `18252-draft-cone#5`, the
+/// coincident cylinders of the fillet1019 defeature cases), and the samples' verdict stands,
+/// owed as before. Where it crosses both faces of the edge, the piece is a section of its
+/// own that leaves the edge's coincidence: read along the edge, two faces of the result
+/// would meet along it while their own crossing stands past their accuracy from it (the
+/// both-hands thread's end plane over a fitted flank-flank edge, a `FacesCross` at `Full`).
+/// Building it needs the piece placed beside the edge; not built yet.
+///
+/// A sheet's open edge (one face) is not decided here: the samples' verdict stands owed as
+/// before. The fillet1019 defeature cases read two such pieces 4.9e-3 off a sheet's open
+/// edge, on a face of the other side 0.7 degrees from the sheet's own; main refuses both
+/// later by name (`GapDoesNotClose`), as the pin refuses them.
+pub(crate) fn apart_off_its_faces(
+    ops: Operands<'_>,
+    apart: &BTreeSet<(Side, EdgeId, FaceId)>,
+    coincident: &[Coincidence],
+) -> Result<(), BooleanError> {
+    let on = |side: Side, f: FaceId, x: FaceId| {
+        let pair = match side {
+            Side::A => [f, x],
+            Side::B => [x, f],
+        };
+        coincident.iter().any(|c| c.faces == pair)
+    };
+    for &(side, e, x) in apart {
+        let Some(ed) = ops.of(side).edge(e) else {
+            continue;
+        };
+        // a crease of two faces of its operand, neither under the other face
+        let crease = ed.fins().len() == 2 && !ed.fins().any(|fin| on(side, fin.face, x));
+        if crease {
+            return Err(BooleanError::Unsupported(BooleanUnsupported::RunApart {
+                operand: side.operand(),
+                edge: e,
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// [`RunProof::Proved`] where `proved`, else [`RunProof::Unproved`].
@@ -1357,13 +1465,10 @@ pub(crate) fn runs_along(
         // perf: a second paired path, only where the first failed and a vertex ball holds an
         // end; no corpus case reaches it (not measured: none to measure).
         let ball = vertex_ball(ops, side, [v, w], [p, q]);
-        return Ok(
-            if ball > reach && proved_within([t0, s0], [t1, s1], ball, budget)? {
-                RunProof::Retried
-            } else {
-                RunProof::Unproved
-            },
-        );
+        if ball > reach && proved_within([t0, s0], [t1, s1], ball, budget)? {
+            return Ok(RunProof::Retried);
+        }
+        return proved_apart(curve, t, edge, interval, reach.max(ball), budget, stop);
     }
     // Through the seam: a foot on the seam is at either end of the edge's interval. A foot
     // within the coincidence of the seam's point is taken as on it (a foot of the seam's
@@ -3724,9 +3829,28 @@ fn pairs(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let found_here = if let Closed::Solved(answer) =
-            ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?
-        {
+        let mut closed = ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?;
+        // A wall the selection pinches at the pair's tangent contact: its mouth instead
+        // (PF2786, [`crate::mouth`]).
+        if let Some(pinch) = found.pinch {
+            let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
+                .ok_or_else(unbounded)?;
+            let (answer, opened) = crate::mouth::open(
+                ops,
+                pinch,
+                [face_a, face_b],
+                [&ua, &ub],
+                reach,
+                closed,
+                budget,
+                stop,
+            )?;
+            closed = answer;
+            if opened {
+                out.opened.insert([fa, fb]);
+            }
+        }
+        let found_here = if let Closed::Solved(answer) = closed {
             match Found::closed(answer) {
                 Some(f) => f,
                 // A kind of answer this stage does not read yet: refused at the first
@@ -3858,15 +3982,19 @@ fn pairs(
             budget,
             stop,
         )?;
-        pole_edge_along(
-            ops,
-            &of,
-            (res.zone().mm() + reach, reach),
-            [found.points.as_slice(), added.as_slice()],
-            &near,
-            budget,
-            stop,
-        )?;
+        // An opened mouth's edge from the pole runs inside the mouth to the mouth's edge
+        // (PF2787, [`mouth_ends`]): opened with the plane's piece there, no contact.
+        if !out.opened.contains(&[fa, fb]) {
+            pole_edge_along(
+                ops,
+                &of,
+                (res.zone().mm() + reach, reach),
+                [found.points.as_slice(), added.as_slice()],
+                &near,
+                budget,
+                stop,
+            )?;
+        }
         for ((((c, closed), given), sampled), stated) in found_here
             .curves
             .iter()
@@ -3890,7 +4018,7 @@ fn pairs(
                 stop,
                 &mut out.sections,
                 (&found.spans, &mut beside, spreads),
-                (&mut fresh, &rulings),
+                (&mut fresh, &rulings, out.opened.contains(&[fa, fb])),
             )?;
             // The open ends made points (`PF1124`): merged points from here on, for this
             // pair's later curves, and the next pass's seeds.
@@ -3999,6 +4127,11 @@ fn pairs(
         .undecided
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
+    let apart = ix
+        .apart
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    apart_off_its_faces(ops, &apart, &out.coincident)?;
     Ok((out, made))
 }
 
@@ -4281,7 +4414,7 @@ fn sections(
     stop: &Stop,
     out: &mut Vec<Section>,
     (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<(usize, f64)>),
-    (fresh, rulings): (&mut Vec<EdgeEnd>, &[Point3]),
+    (fresh, rulings, opened): (&mut Vec<EdgeEnd>, &[Point3], bool),
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
@@ -4406,6 +4539,15 @@ fn sections(
             let [found, added] = points;
             cuts.push((t, found.len() + added.len() + fresh.len()));
             beside.extend(end.spans.iter().copied());
+            fresh.push(end);
+        }
+    }
+    // An opened mouth's circle no merged point cuts: cut where the quadric face's boundary
+    // edges cross it (PF2787, [`mouth_ends`]).
+    if opened && closed && cuts.is_empty() {
+        for (t, end) in mouth_ends(ops, of, c, &on_curve, reach, budget, stop)? {
+            let [found, added] = points;
+            cuts.push((t, found.len() + added.len() + fresh.len()));
             fresh.push(end);
         }
     }
@@ -5585,6 +5727,114 @@ fn dip_crossings(
                     }
                 }
             }
+        }
+    }
+    Ok(out)
+}
+
+/// The points where the boundary edges of the quadric face of an opened pair (PF2787,
+/// [`crate::mouth`]) cross its mouth's circle `c`, each with the circle's parameter: a new
+/// merged point on the edge at its foot and on the plane's face at its foot there, the zone
+/// off it as the circle stands ([`IntersectionCurve::near`]).
+///
+/// Stage 2 cuts a plane's section of a sphere where the sphere's edges cross the plane; the
+/// mouth stands the zone off the plane, where stage 2 looked for no crossing, so a ball's
+/// seam meeting the mouth around its pole is found here (a loop around a pole is no face's
+/// boundary until the seam is cut where it crosses it). The edge's stretch inside the mouth
+/// is opened with the mouth's piece of the plane, so no span lies on the plane.
+///
+/// perf: one curve-plane intersection per boundary edge of the quadric face, for opened
+/// mouths' circles alone.
+fn mouth_ends(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    c: &IntersectionCurve,
+    on_curve: &Cuts<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, EdgeEnd)>, BooleanError> {
+    let mut out: Vec<(f64, EdgeEnd)> = Vec::new();
+    let Curve::Circle(circle) = &c.curve else {
+        return Ok(out);
+    };
+    let [oa, ob] = *of;
+    let (mine, plane) = match (oa.face.surface(), ob.face.surface()) {
+        (Surface::Plane(_), _) => (ob, oa),
+        (_, Surface::Plane(_)) => (oa, ob),
+        _ => return Ok(out),
+    };
+    let side = mine.side;
+    let k = usize::from(side == Side::B);
+    let flat = Surface::Plane(scx_surface::Plane::new(*circle.frame()));
+    let r = circle.radius().mm() + reach;
+    let Some(uv) = Extent2d::from_bounds(-r, -r, r, r) else {
+        return Ok(out);
+    };
+    let Some(fine) = Resolution::new(ops.a.resolution().zone() * (1.0 / 1024.0)) else {
+        return Ok(out);
+    };
+    let mut edges: Vec<EdgeId> = mine
+        .face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| u.record().edge)
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    for e in edges {
+        let Some(ed) = ops.of(side).edge(e) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = ed.shape() else {
+            continue;
+        };
+        budget.charge(1)?;
+        let hits = scx_surface::intersect_curve(curve, interval, &flat, &uv, fine, budget, stop)
+            .map_err(|x| crate::given::of_edge_face(x, side, e, curve, plane.face.id()))?;
+        for h in hits {
+            let scx_surface::CurveSurfaceHit::Point {
+                t: te, point: p, ..
+            } = h
+            else {
+                continue;
+            };
+            if out.iter().any(|(_, x)| x.point.at.distance(p) <= reach) {
+                continue;
+            }
+            let Some(t) = on_curve.at(p, reach) else {
+                continue;
+            };
+            let at = face_foot(plane.face, plane.side, p, budget, stop)?;
+            let mut on: [Vec<On>; 2] = [Vec::new(), Vec::new()];
+            if let Some(slot) = on.get_mut(k) {
+                slot.push(On::Edge { edge: e, t: te });
+            }
+            if let Some(slot) = on.get_mut(1 - k) {
+                slot.push(On::Face {
+                    face: plane.face.id(),
+                    uv: at.uv,
+                });
+            }
+            let faces = if side == Side::A {
+                [mine.face.id(), plane.face.id()]
+            } else {
+                [plane.face.id(), mine.face.id()]
+            };
+            out.push((
+                t,
+                EdgeEnd {
+                    faces,
+                    point: Point {
+                        at: p,
+                        anchor: None,
+                        gap: at.distance,
+                        on,
+                        tangent: false,
+                    },
+                    spans: Vec::new(),
+                },
+            ));
         }
     }
     Ok(out)
@@ -7190,6 +7440,7 @@ mod place_tests {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
+            apart: Mutex::new(BTreeSet::new()),
             capture: std::sync::OnceLock::new(),
         }
     }

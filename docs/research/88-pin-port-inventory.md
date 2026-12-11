@@ -81194,6 +81194,56 @@ sampled: none. retries: none. slow-downs: one seam test per face at each corner 
 (`seamed_at`), and at a seam vertex up to three candidate boxes per run and closed direction.
 solidcore bugs: none. pin-shape: none.
 
+## PF2890 as built (12-06, area-unroll-ssi-2): a joint's closed curve read through its pass-through vertices
+
+PF2838 slice 4 left SLANT at every seam but ±90 and the SSPLIT family undecided. Rounding a
+slanted rim on the NURBS wall makes the rim's spring curve one closed curve in two edges. They
+are cut where the round's own seam meets the curve and again where the wall's seam does. At the
+round's seam vertex, two things kept the corner open.
+
+- **The round's seam uses are not exact moves.** Its pcurves lie at `pi / 2` and `5 pi / 2`,
+  each rounded on its own, so their difference misses the period by an ulp. Slices 2-3 asked
+  the ring tube for exact moves (`exact_shift`). The bit-exact condition is now replaced by an
+  enclosed one (`band::tube::seam_move`, ruled 12-06). Each point's move is read exactly
+  (`eft::two_sum`) and must lie within an ulp of each of the two stored coordinates and of the
+  period. The ulps between the uses are a sliver of the surface's parameters along the seam,
+  unread or read twice. The surface itself is periodic bit for bit, so every bound read over
+  the box holds there; the sliver is within the joint slack the tube already carries. No slack
+  was added and no tolerance raised. A pair one ulp past the round's real pair either way still
+  cancels; two ulps past does not.
+- **The wall's seam vertex lies inside the ball.** It is 0.37 from the round's seam vertex,
+  and the ball's least reach (about 0.47, from the dropped runs) holds it, so the edge from `V`
+  ended inside the ball and `corner::leaving` refused it. Where an edge's far end lies within
+  the ball's reach and is a pass-through vertex, the edge is read on through it
+  (scx-check `cross/corner.rs`, `run`, `through`; module doc "A pass-through vertex"). A
+  pass-through vertex is one where both faces the edge bounds pass the vertex once
+  (`pass_uses`: plainly, or across their own seam), from the edge onto one other edge, the same
+  for both. The edges must share one curve, their parameters running on bit for bit there.
+  Then `leaving` proves, as for any edge, that the run leaves the ball once and stays out. A run
+  that comes back round to `V` is cut at its middle, each of `V`'s two edges reading its half.
+  The chain is followed through at most 8 vertices (`THROUGH`, a choice of method).
+
+**Effect** (blend-track review probes, 510; slice 4 at 70 undecided): 31 undecided. 39 bodies
+are now Full-clean, all SLANT and SSPLIT bodies with the seam off ±90. None changed volume and
+no verdict was lost (311 probes refused by the builder, the same on both sides).
+
+**Tests.** scx-check `band::tube::tests::seam_uses_are_moves_of_each_other_by_the_period_to_an_ulp`
+(replaces `seam_uses_are_exact_moves_of_each_other`, which asked for an exact move and is
+removed on purpose: the round's own pair, the pair one ulp past either way and the move a tenth
+off the period are each checked here, alongside its old cases). scx-blend
+`rim_ring_on_nurbs::a_rim_round_on_a_nurbs_wall_with_the_seam_off_the_rims_ends_checks_clean`
+(seam at 0 at slope 0.3, and at 135 at slope 0.05: Full-clean, nothing undecided, the analytic
+round's volume to 1e-7). Pin tests: none.
+
+**Cost** (instructions:u, one pinned core, debug-assertions off, whole blend and check, against
+slice 4): review slant_top 904.499G -> 906.672G (+0.24%: the bodies now decided read their
+corners' balls and the work inside them); old_roof 1554.065G -> 1554.110G (+0.003%). The pin cannot run these bodies: they are built by scx-blend's review probes,
+with no pin harness.
+
+sampled: none. retries: none. slow-downs: per corner edge, one distance from the vertex, and
+where its far end lies in the ball a walk of the two faces' loops per pass-through vertex, at
+most 8 (`// perf:` on `run`). solidcore bugs: none. pin-shape: none.
+
 ## PF2823 as built (12-11, area-tess-refine-1): curved::refine keeps the face's triangulation between rounds
 
 A large NURBS face (a lofted drone fuselage, 2 m long) at chord 0.1 mm took 30-95 s: `refine`
@@ -82833,6 +82883,14 @@ body's size is the nearer reading of PF2029's rule.
   (the pin has no size rule here).
 - retries: none. slow-downs: one read of the body's edge curves and vertex points, one foot
   per vertex, per `as_surfaces` call (measured above). sampled: none. solidcore bugs: none. pin-shape: none.
+- Known strict sides (re-review 12-11, P row filed by the coordinator; no code change): (a)
+  under a refusal of the shells or the body (`faces_made`) no vertex box is taken, so a later
+  left-out round judges the remaining faces on their own edges; (b) the vertex box misses the
+  body's extent where it comes from curve bulges between vertices (a can 1 mm tall and 100
+  across whose circles' vertices sit on one seam: 1 mm taken against about 141 mm). Both
+  judge a face by a smaller size than the body's, so they leave out faces, never keep one
+  past the body's rule.
+
 ## PF2871 as built (12-06, area-fish-step-3): the fish sheet's PastPatch faces after PF2868, and the undecided gap's kind
 
 Tracking row. After PF2868 (FS1) and PF2870 the three fish cuts were re-run (`face16727`,
@@ -83097,6 +83155,264 @@ the skin creases between the sections.
 - sampled: none. retries: none. slow-downs: none (-0.1% on the fuselage). solidcore bugs:
   loft-share-creases-simple-knots (new). pin-shape: none.
 
+
+
+## PF2786, PF2787 as built (12-06, area-pinch-open-1): a wall pinched at a tangent section is opened
+
+Brett's 12-10 sub-resolution ruling, clauses (a), (b) and (e): where a plane and a cylinder along it,
+or a plane and a sphere, touch within the coincidence and the selection makes the cell between them a
+wall of one operand's material between two voids, the wall is thinner than the resolution along the
+contact and is absent there. Before, stage 4's closed form answered one tangent line or touch point
+(the depth rule) and the build closed the wall: an edge of four fins (`BO31b`), a cavity meeting the
+outside at a point loop (`BO25`), or `ThinnerThanResolution` (PF506).
+
+- **Pinch** (`scx-boolean/src/mouth.rs`). The Boolean asks the stages with its rule's cells
+  (`Pinch::of`, boundary rules only). At a pair whose closed form has a tangent contact, the cells
+  either side are read for both ways the surfaces could lie (`guard::slab`): a wall is a cell solid
+  with one operand's bit, both neighbours void, lying outside the quadric (inside it, the cell is the
+  quadric's cap past the plane, a lump of its own). A contact within the zone of a face's edge (not a
+  seam) is no wall: the cells there are other faces' too.
+- **Mouth** (`scx-ssi/src/analytic/section/mouth.rs`, `analytic::opened`). The section of the
+  quadric by the plane moved the zone towards it: two lines or a circle on the quadric, each curve's
+  `near` the zone (plus a cylinder's lean over its height), Measured as a coincident pair's.
+  Opened only where each line ends on the surface of a face beside the plane's face (a hole through a
+  wall's end: the lines end on the wall's top and bottom); a line ending elsewhere leaves the wall's
+  end against a face the mouth does not open, so the pair keeps its tangent answer (see the gap
+  below).
+- **Cuts** (`faceface::mouth_ends`). A mouth's circle no merged point cuts is cut where the
+  quadric face's boundary edges cross it (a ball's seam around its pole); `pole_edge_along` is not
+  asked of an opened pair (the seam's stretch from the pole lies inside the mouth). Edges lying on
+  the plane at an opened pair are dropped (`mouth::drop_lying`).
+- **Classify**. A point on a seam of an opened pair's face is on that face; a piece inside the mouth
+  (of more than one face where the seam crosses it) is read by `lies_on`, and its uv box's corners
+  are not asked to lie within the reach.
+- **Record**. The plane's pieces inside the mouth the selection leaves out are named:
+  `FeatureRemoved { Opened }` and `Removed { Opened, area, bound = area x zone }` per opened pair.
+- **Merge path**. `boolean`, `combine_with` and `proved_with` ask the last meet with the pinch
+  (`merge_for`); a selection over a merge made without one reads its tangent contacts
+  (`mouth::pinches`) and asks the stages again where one pinches (`Fold::built`, declared perf).
+
+- **Seam strips**. An opened pair's section is not joined into a seam lying on the plane
+  (`seam_strip::seam_strips`): the edges lying there are inside the mouth, and the strip's sine
+  is not proved for walls this near tangent (asking it read every window's pieces, 100x the op).
+
+**Cost** (instructions:u, one pinned core, best of 3, Boolean only, against main aef5199d7c):
+s3 hole at a wall's end d = 0 6.25M -> 9.31M (four fins -> the opened mouth); S1 g = 1e-6
+9.36M -> 17.05M (two voids -> the open pocket); s3 d = 2e-5, S1 g = 1e-3, two blocks, a bore
+through a block: +0.1% (the pinch read at tangent contacts). No pin numbers: these are probe
+bodies with no recorded pin case.
+
+**Deviation from the row: d > 0 uses the zone mouth, not the exact crossing.** A quadric passing the
+plane by d in (0, tol] crosses it exactly, but that crossing leaves sub-resolution notches beside the
+wall's end (clause (a) says they are absent) and its rim and arc vertices merge for d below a few
+nanometres (Trace defects at seam 90, a silently closed face at seam 0 in probes). The zone mouth is
+one construction for every d in (-zone, tol], continuous across d = 0, and its volume error is within
+the record's bound (s3 hole at a wall's end, d = 9e-6: -7.2e-8 against 4.9e-7).
+
+**Gap (not opened by this slice):** a tangent line that ends inside the plane's face at the end of
+the quadric's face (a rod lying inside a block, its end caps' rims touching the face; PF2716's pin at
+the boss's top), or runs past the plane face's rim where another face stands (`drum`'s hole whose
+flat end touches the bore). Those faces would have to stand off by the zone too; they keep `BO31b`'s
+four fins. Suggested follow-up row.
+
+Tests (old answer -> new):
+- `thin_at_the_zone::a_hole_at_a_walls_end_within_the_zone_opens_its_mouth` replaces
+  `a_hole_at_a_walls_end_within_the_zone_touches_it_or_is_refused` (removed on purpose: it pinned
+  d < 0 to `ThinnerThanResolution` and d in [0, 9e-6] to an edge of four fins). Now every d in
+  (-zone, zone), including PF2682's -3e-10, at seams 0 and 90, builds manifold with one
+  `Removed { Opened }` whose bound covers the volume change; +-2e-5 and +-1e-3 are unchanged.
+- `thin_at_the_zone::a_ball_within_the_zone_of_a_blocks_face_opens_a_pocket` (new, S1): gap in
+  (-zone, zone) builds the open pocket (2 shells: outside and the block's), was 2 voids.
+- `tests::tangent::a_ball_inside_a_box_touching_its_top_opens_a_mouth_there` (renamed from
+  `..._leaves_a_cavity_meeting_it_at_a_point`): point loops -> one record.
+- `tests::whole::a_ball_touching_a_face_from_inside_and_crossing_another`: Subtract's vertex at the
+  touch 1 -> 0, one record.
+- `tests::contacts` `seam-box-minus-sphere`: (1, [2], 1) -> (1, [1], 1); the point-loop check is
+  skipped for an opened body.
+- `recipes`: `seam-box-minus-sphere` moved from `touches_inside_a_face_are_built` (the recipe's
+  exact point loops: area, two shells) to `a_box_less_its_inscribed_ball_opens_a_mouth_at_each_touch`
+  (six records, one region of one shell, volume within the bounds).
+- `ops_cases::a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it` (PF1672): one edge
+  of six fins -> none (the block less the hole is opened; the cylinder touches neither mouth edge),
+  volume within the block's record.
+- `merge::the_boolean_is_the_selection_over_the_merge_of_its_operands`: equal work -> the Boolean's
+  work at most the selection's.
+- PF2232, `revolve_sheet_tp`, `tilted_film`, `drum`, `pf2716`, `thin_lens`: unchanged.
+
+
+## PF2786, PF2787 finished (12-11, area-pinch-open-2): regressions, costs, re-expected tests
+
+The first slice's CI run failed nine tests; this slice fixes the two real regressions, takes the
+non-pinch cost back to main's, and re-expects the rest to the opened result (coordinator ruling
+12-11).
+
+- **Pinch read last where it costs** (`mouth::pinched_at`). The cells either side are read first
+  for all four ways the surfaces could lie (labels only); where none is a wall (a union, an
+  intersection, a ball on a box's outside) no foot is taken. The surface feet and the edge feet
+  follow only for a pair that could pinch. This takes `tangent-sphere-box` and the seam recipes'
+  rise away (t_slice work equal to main's on all but `seam-box-minus-sphere`).
+- **A mouth's line ends on a face, not its surface** (`mouth::mouth_ends_on_rim`). The trench
+  stock of the pin's `chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit`
+  (pt-63eaab8c34c4ccd9, scx-blend `bands_cross`): an r 0.5 rod tangent to the trench's wall
+  x = 54 whose line ends at the trench's floor. The floor stands on the void's side of the wall's
+  plane, across a concave corner, so the line's end lies the zone past the floor's edge, where the
+  rod only touches it; the rod's piece between the lines was left uncut and classify refused it
+  (`Defect(Seeds)`). The end must now lie inside the beside face (`face_foot`, `UvSide::Inside`);
+  the trench keeps its tangent line, as on main and in the pin. Test:
+  `thin_at_the_zone::a_hole_tangent_to_a_trench_wall_above_its_floor_keeps_the_tangent_line`.
+- **Seam cut by a mouth, then rounded** (scx-blend `pin_move_pm1_3a`, socket turns `t` = 1e-2,
+  0.1): the ball touches the plate's top, the mouth opens there and the sphere's seam runs through
+  it. Before PF2896 the rim round's fit read the seam's piece from the mouth to the pole as a side
+  edge (TooLarge), and past that the sphere's loop did not close in uv; reproduced without a pinch
+  (a ball with a hole drilled across its seam), so a blend gap, row PF2896, merged as SH1.
+
+**Cost** (instructions:u, Boolean only (op run less operand-only run), release, one pinned core,
+best of 3, main 6870a092ff -> branch; pin `ba1011fe0d` op-only on the same bodies):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| S1 ball in a box less 1e-6 (opens a pocket) | 7.00M | 14.53M | 70.80M |
+| S1 at 0 | 7.00M | 12.44M | 70.80M |
+| S1 at 1e-3 | 3.61M | 3.60M | 64.75M |
+| s3 hole at a wall's end d = 0 (opens) | 3.55M | 6.21M | 50.94M |
+| s3 d = 2e-5 | 4.51M | 4.51M | 114.99M |
+| `seam-box-minus-sphere` (six mouths) | 11.76M | 42.29M | 118.86M |
+| `tangent-sphere-box` | 3.74M | 3.74M | 62.13M |
+| two blocks / a bore through a block | 3.25M / 2.52M | 3.25M / 2.52M | - |
+
+Only pinched pairs pay (the mouth's curves cut, imprinted and proved as a crossing's); t_slice's
+`seam-box-minus-sphere` work 86 -> 452, re-blessed. The pin keeps that recipe's touches as point
+contacts (two shells, the mouths' area kept): recorded in `pin_defects::slice`
+(`bug:sub-resolution-wall-pinched-to-four-fins`, whose entry now says what scx opens).
+
+Tests re-expected on purpose (old answer -> new; what each proved):
+- scx-prismatic `contacts::a_hole_tangent_to_a_side_from_inside_opens_the_side_along_a_line`: an
+  edge of four fins with the closed-form volume -> every edge two fins, one `Removed { Opened }`,
+  volume within its bound.
+- scx-step `write::a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary`: four-use
+  edges written and read back -> two-use edges; the reader fits the mouth's Measured pcurves,
+  proved within the zone (`Note::Fitted`), volume within the record's bound.
+- scx-step `write::a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid`: the
+  tangent line of five uses -> the sheet's edge alone in the mouth, three uses at the far wall;
+  `a_sheet_on_an_edge_of_two_solids_is_written_beside_them_and_each_solid_whole` keeps the
+  five-use write.
+- scx-make `pinched_prism_truth::a_pinched_prism_is_the_rectangles_prism_less_the_discs_prisms`:
+  the Boolean cut's radial touch lines -> two opened mouths, none radial, all edges two fins,
+  volume within the bounds; the extruded prism keeps its touch lines (a pinched profile, not a
+  Boolean; suggested consistency row).
+- scx-blend `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds`: the
+  socket now opened at the touch; with PF2896 (SH1) merged the round builds Full-clean as
+  before (doc comment updated).
+- scx-testkit recipe `seam-box-minus-sphere` truth: 2 shells, point loops, cube + sphere area ->
+  1 shell of genus 5, area less the six mouths' bands.
+- t_booleans: `ladder/02-booleans/018-hole-tangent-to-side-face#6` and
+  `ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6` re-blessed (opened, the volume within
+  the record's bound instead of the touching body's exact one).
+
+Not in this merge: PF2887 (cap-ended tangent lines: a rod lying in a block, the drum's flat end on
+a bore still give four fins). retries: none. sampled: none. pin-shape: none.
+## PF2871 (a) as built (12-06, area-fish-step-4): a continued patch kept at a raised gap
+
+Ruling 12-11 (coordinator, for review): where the pin's whole continuation (`MAX_EXTENSION`)
+brings an edge nearer but not within the allowance, keep the continued patch with the smaller
+raise under the existing `GapPastBody` rule; the body must pass the Full check, else the face
+keeps refusing `step_edge_past_patch`; past the rule, refuse as before.
+
+Fix (`scx-step` `assemble/extend.rs`, `continued_patch`): in that case each edge's gap on the
+whole continuation is asked in turn. The continued patch is kept when every gap is within the
+body's rule (`gap x MAX_ACCURACY_RATIO <= Assembler::size`) and none is worse than on the patch
+as given; the ends no edge needs are then dropped as before, judged against the same rule, and
+each gap past the zone is the edge's raise through the gap pass's usual record. The face is
+still refused at the first nearer edge where an edge is past the rule or worse, or where the
+whole continuation has an internal pole (`scx_surface::internal_pole_of`, new: the check's test
+2, `HasInternalPole`, exact control-point comparison at the net tolerance; a side collapsed to
+a point becomes an inner pole line once continued). The pole test stands in for the ruling's
+Full-check condition up front: the op does not run the check (12-08 rule).
+
+- Fish cuts: #16727 still refused. Its continuation crosses the patch's `v = 0` side, which
+  is partly collapsed, and so has an internal pole. Without the pole test the face built
+  (`around16727` SURF, 3 faces, #13348 raised to 5.69e-4 mm), but the import check found
+  `SurfaceFlaw InternalPole { V, 0.0 }` and `Crease`, and Full found 4 more undecided
+  (`EdgeOffFace`/`PcurveOffEdge` AtAllowance on #16707, `SsiRefused`, `RadialOrder`). That
+  fails the ruling's condition (2). #17292 and #18030 stay refused (0.049/0.055 mm continued,
+  past 31.3/1000). The pin keeps all of these, and its check fails them.
+- Synthetic: `an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch`
+  (elliptic half tube, arcs 2e-3 mm off, file stating 1e-7 mm) goes refused -> built, with both
+  arcs raised to about 2e-3 mm on the continued patch and Full clean. Arcs 0.05 mm off still
+  refuse.
+- Costs (instructions:u, dev profile, SURF, whole import, best of 3; slice 3 -> slice 4):
+  `around16727` 9.886G -> 9.881G (-0.05%), `face16727` (refused) 6.200G -> 6.210G (+0.16%),
+  `rational9` (refused) 52.118G -> 52.124G (+0.01%). The first draft asked every edge before
+  refusing and checked the pole on the kept patch: +20.7%, +2.8%, +18.0%. It was reordered so
+  a refusal comes at the first nearer edge as on main. Pin (release, whole import):
+  `around16727` 368.4G. The synthetic case was not measured on the pin (no pin run of the test
+  file).
+- Tests: the PF1836 test above re-expected on purpose (its 1e-7 mm half expected
+  `step_edge_past_patch`, which proved the continuation refused past the allowance; it now
+  expects the raised build and Full clean, plus a 0.05 mm case that still refuses);
+  `scx-surface health::tests::coincident_points_at_a_knot_are_a_pole` extended for
+  `internal_pole_of`. Removed: none. Gap: no test drives the pole refusal through
+  `continued_patch` (test-gaps.md).
+- Review fixes (12-11): (a) each edge's gap on a kept continued patch is raised to the exact
+  pcurve writer's reading there (`writer_reading`, row PF2658), as on the patch as given, so
+  the writer's ULP-level `pcurve_off_surface` refusal cannot come back on a continued patch;
+  (b) the internal-pole test also covers the allowance path: it runs on the patch as kept
+  (after the unneeded ends are dropped), on both paths, so a face left as given or kept
+  without the collapsed end is not refused for it. Test:
+  `an_edge_past_a_patch_side_collapsed_to_a_point_is_refused` (an elliptic cone's patch, its
+  apex side collapsed, two lines run 2e-3 mm past the apex in a file stating 0.01 mm: built
+  before with `InternalPole`, now refused; the held `step_edge_past_patch` is named after the
+  draft's own refusal of the lines' ends on the patch as given, `UseEndOffVertex`). Costs over
+  PF2870's branch (slices 3 and 4 together, instructions:u): `around16727` 9.879G -> 9.909G
+  (+0.31%), `face16727` 6.199G -> 6.192G (-0.11%), `rational9` 52.076G -> 52.130G (+0.10%).
+  Found while building the test: the same face on a circular cone (read as the `Cone`
+  quadric) does not finish; `scx_brep::pcurve::place_items` spins for over 17 minutes
+  (row needed; not this branch's code).
+- retries: none. The widened path is decided from the gaps already asked of the continuation;
+  nothing is asked again with other settings. slow-downs: above. sampled: none (the pole test
+  is exact). solidcore bugs: none. pin-shape: none.
+
+## PF2869 checked (12-06, area-fish-step-4): no change; the fish edges are fitted once PastPatch is past
+
+PF2869 asked that `uv_line` offer a NURBS face's boundary iso line within the edge's recorded
+accuracy, not the zone, for the polyline-chord edges 7e-3 to 2.8e-2 mm off #16727. Tried and
+not kept. The affine iso line's same-parameter gap is past the edge's recorded accuracy on
+#16727's edges: three fail the three-point screen at their reach (0.0071, 0.0073, 0.0281 mm),
+and #13348's certified line gap [0.023801, 0.023814] mm is above its 0.023797 mm accuracy
+(the accuracy is the distance to the surface; the line, affine in the edge's parameter, is
+not the nearest point). The probe with the `PastPatch` refusal switched off (no code kept)
+builds #16727 on `around16727` with the fitted pcurves (`fitted_loops`), with or without the
+widened `uv_line`; that cut's sheet then keeps 3 faces and refuses `step_gap_past_body` only
+on #17292 and #18030 (gaps 0.084 and 0.090 mm). So the face's blocker is PF2871's cause (a),
+the continuation rule, not the iso lines. The pin fits these with SMLib's trims and raises the
+edges to their gaps (its check then fails the body, Test #59 and #82).
+## PF2897 slice 1 as built (12-06, join-cost-1): equal-weight rational edge curves read as polynomials
+
+SolidCraft's call, `join(brep, edge, gap = zone, angle = 0.5 deg, curvature = 0.5 deg / length)` then `smooth`, `tangent`, `crease(1e-9)`, took about 300 ms per body on the fillet-rim Blob (PF2885's capture, 5 edges). Nearly all of it was one edge, where the round meets the top plane: its curve is a cubic with 284 knots stored rational with every weight 1. A rational curve's jet over an interval is a quotient of enclosures, so the Lagrange remainder of the piece models was about 1.8e6 at piece width 1/32 and still 4e-6 at 1/128, and the proof halved every piece down to 1/256 or less (4278 units, 4661 with the other claims).
+
+- **Polynomial twin (`Edge::poly`, `NurbsCurve::as_polynomial`).** A NURBS curve whose weights are all one number is its polynomial curve on the same knots exactly (the basis sums to one, so the weights cancel), as `NurbsSurface::as_polynomial` already does for nets. `Edge` keeps the twin and reads its piece models and `resolves` from it. Point brackets at the stations still read the stored curve, so the station witnesses are bit for bit the same. A polynomial of degree below `N + first` has zero remainders (`low_polynomial`), so no jet over the piece is taken.
+- **Net composition (`NetUse::along_cell`).** The bivariate Taylor terms' weights `du^a dv^b / (a! b!)` are formed once per cell instead of once per coordinate, and terms along a held (iso) coordinate are skipped. Each term scales the model by the float partial (`scale`) instead of multiplying two models. Brackets change only in their last digits and are no wider; every decision is the same.
+
+Per edge, instructions:u of `join` alone (record read subtracted), dev profile with debug-assertions off, one pinned core, best of 3. Base is main 45e139cdc4. The pin column runs SolidCraft's pin-side `smooth_edges::join` copied as it is (8 span middles plus the ends, float evaluation, uncertified) in a release build. The pin cannot read an scx record, so it runs on the same Blob rebuilt in solidcore from the 7-piece rim profile (extrude 10, r1 rim fillet): the same shape and edges, but not the captured curves.
+
+| edge | answer (scx, both builds) | base | branch | pin | pin answer |
+|---|---|---|---|---|---|
+| bottom rim | crease at a station | 1.69M | 1.69M | 0.18M | crease |
+| wall seam | G2 | 6.86M | 3.54M | 0.30M | smooth |
+| wall / round | G1, G2 refuted; crease(1e-9) true (station angle 1.18e-9) | 731.8M | 472.3M | 0.62M | tangent, not smooth, no crease |
+| round / top | G1, G2 refuted | 5478.1M | 211.9M | 0.53M | tangent, not smooth, no crease |
+| round seam | G2; crease(1e-9) true (station angle 1.18e-9) | 73.3M | 43.8M | 0.67M | smooth |
+| total | | 6.29G | 0.733G | 2.05M | |
+
+Every `Join` value is the same before and after: proved order, limit witness and drop, and station witness. The round/top edge goes from 372 ms to about 20 ms. The two crease(1e-9) answers the pin does not give come from certified station angles just above 1e-9. Base gives them too, and the pin's crease rule allows for the off-surface distance times curvature, so they are not changed here.
+
+What remains on the wall/round edge: 179 pieces each for G0 and G1, none split. About half of them are the one-ulp pieces `NetUse::crossings` cuts at each of the net's knot lines (every 1/16). Cutting once per crossing halves that edge's cost (472M to 269M), but it moves the G2 refutation's witness by one ulp, and every net-use proof downstream shares those cuts, so it is left for a slice of its own. The rest is `partials_over_piece` at orders 2, 6 and 7, and interval multiplies.
+
+The held SolidCraft body in `tests/join.rs` shows continuity's proofs cheaper too: 30020 units to 8648, while join stays at 3114. Its cost margin is now asserted at 2x, not 4x, with no decision changed.
+
+Tests added: `equal_weights_drop_to_the_same_points` (scx-nurbs `curve.rs`). `an_edge_curve_whose_weights_are_all_one_number_is_read_as_a_polynomial` (scx-bodyq `along.rs`): a weight-2 cubic gives the same hull at the polynomial's 7 units, where reading it rational costs 28.
+
+retries: none. slow-downs: none; `Edge::of` builds the twin once per edge (one copy of the knots and points, only for equal-weight rational curves). sampled: none. solidcore bugs: none. pin-shape: none.
 ## offset-ssi-3 slice 1 as built (12-11, area-offset-ssi-3-1): SD335, the dome's pole pair
 
 - **Cause.** SD335 read the outward dome's meridian bands as 3e-8 wide. They were laid 1.9e-3
@@ -83330,3 +83646,276 @@ no face is left unshaped at any of the six runs. Not covered by a test: the 8 fl
 - slow-downs: the Newton projection per added point on every non-plane shaped face (above);
   `// perf:` at the call.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2907 as built (12-06, prove-skin-1): a band's runs share its rows
+
+PF2907: on SolidCraft's fuselage loft (the PF2872 skin, chord 0.1, `DISPLAY_ANGLE`), `display_plan` under `Proofs::Prove` returned `Ok` with the skin in `unmeshed` (`Defect(Refinement)`), drawing only the caps (1494 triangles). Bisected to PF2872 slice 1 (`Grid::blocks`): its parent built the skin (1 742 872 triangles). Not PF2880's crease halving and not MA2's shaping: the face ran out of `ROUNDS` in the centroid refinement held to the chord, before shaping.
+
+Cause: a band of several narrow rows laid each run of columns at that run's own row spacing, so neighbouring runs met with rows apart, and the triangles joining them reached across most of a row. Near `u` 0.116 and 0.883 the skin's `u` speed is 18 mm a unit against the frame's 704 (the lattice there is 0.01 mm by 8 mm in space): those triangles stood on edge (`bound_in` "fold", the facet normal across the surface's), and a centroid put in one only moved the fold to its neighbour, a column a round (4 a round at the end), past the 32 rounds. Splitting the long side instead (the pin's `flat_long_side`, tried) walks the same way; the triangulation's frame re-forms the slivers. Fix: `Grid::lattice` lays a band of several rows at one row spacing across its runs, the least any of them asks; a band of one row keeps each run's own (its runs are cells, as before PF2872).
+
+Op-only instructions:u (test profile with debug assertions off, one P-core, record read subtracted; pin release probe, loft built from the same sections, build-only subtracted):
+
+| case | main e7e5cb4fdc | branch | before PF2872 s1 (2a00befe86) | pin |
+|---|---|---|---|---|
+| loft 0.1 Prove + angle, triangles | 1 494 (skin refused) | 341 296 | 1 742 872 | 24 800 |
+| loft 0.1 Prove + angle, instructions | 169.25G | 170.01G | 202.16G | 0.648G |
+| loft 0.1 Prove no angle, triangles / instructions | 143 418 / 6.648G | 143 418 / 6.648G | 143 586 / 6.634G | 24 302 / 0.636G |
+| loft 0.1 Defer + angle, triangles / instructions | 404 834 / 13.529G | 404 834 / 13.529G | 404 834 / 14.067G | |
+| capture #813 no angle (chord 0.1046), triangles / instructions | 345 804 / 185.25G | 345 804 / 185.25G | | (no pin record) |
+
+The built skin costs 262 times the pin's op and has 14 times its triangles: PF2872/PF2903's (the grid's bounds and the even lattice), not this row's.
+
+Tests: `a_bands_runs_share_its_rows` (scx-tess `grid.rs`, fails on main): a cylinder's rows cut into 50 with every other column bent four times as much; in every band of several rows whose runs bend apart, every run lays the same rows. `tests/display_plan.rs`'s `display` asks `is_whole()`: a face left out is `Ok` with `unmeshed` named, so the helper says so. `t_tess_bodies` meshes with `tessellate` (an unmeshed face is an error there) and `t_rig` does not mesh. The capture is SolidCraft's and stays out of the repository; no other body reproduces the fold (the 14 and 61 section lofts mesh on main).
+
+retries: none. slow-downs: loft Prove + angle 169.25G (refused) -> 170.01G (built, +0.45%); no other case measured moves. sampled: none. solidcore bugs: none. pin-shape: none.
+## offset-ssi-3 slice 2 as built (12-11, area-offset-ssi-3-2): PF2850, the tube flare's split corner
+
+- **The pairs.** In the tube flare shelled 6 thick, the offset gate asks two pairs at the
+  split corner, vertex 11 at (8.43, -81.16, 94):
+  - the tube's top (face 14, a plane) against the flare round's offset (face 15, a net), which
+    meet tangentially along the line edge 35 into the vertex;
+  - face 15 against the flare's top (face 16).
+
+  The general intersector refused both `Unresolved` about 0.35 from the vertex. They pass
+  the gate today only because the gate is not yet strict.
+- **Cause.** The tube along edge 35 drops an end run of 0.31 at vertex 11, and the run's hull
+  reaches 0.64 from the vertex, so the ball is sized to the cap, 0.4415. Face 15's other edge
+  from the vertex (edge 40) is 0.44 long and ends at 0.441455672, inside that radius, on
+  edges that set the cap. A ball that holds an edge whole reads no passage (`leaving`), so
+  the ball stayed open. The asks then met the faces along the joint and past the corner.
+- **As built (`scx-check` `cross/corner.rs`):**
+  - `far_end`: where the ball would reach the far end of an edge of either face's pass through
+    the vertex, it stops `FAR_SHARE` (0.9) of the way there. This cuts only a ball that would
+    otherwise be open.
+  - `leaving` cuts the pieces near the rim down to a quarter of the first piece
+    (`LEAVING_FINEST`), not to the first piece. The far end then lies a tenth past the ball,
+    and the pieces past it are proved by their own boxes.
+  - `hole_at` grows the side with the farthest to go first. The run leaves the foot along a
+    diagonal in uv, and its enclosure is wider than the run. Grown in the fixed order, the
+    side across the run took the ball's room, and the hole stopped 0.2 along the run, inside
+    the dropped run.
+
+  Each change is sizing or a choice of method. Every box kept is still proved by its own
+  enclosure.
+- **The pairs now:** both decided, about 60 ms each on the probe. With the strict gate
+  (PF2795) applied locally, the tube-flare tests pass; on the base the 6-thick shell is
+  refused `FacesRefused` at (14, 15).
+- **Tests.**
+  - New: `scx-check` `faces_cross_far_end::a_tangent_pair_into_a_corner_whose_other_edge_ends_at_the_cap_is_decided`.
+    It reads the gate's body from its record (`data/pf2850_tube_flare_six.scxr`, 334 kB) and
+    asks both pairs. It fails on the base with both refused.
+  - scx-check passes (352) and scx-offset passes (1115 with scx-check).
+- **Costs** (whole tests, test profile, instructions:u, one core; base ecdf3597a6):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | tube flare two thick | 56.04G | 56.32G (+0.5%) | shell op 50.10G (SD22) |
+  | tube flare six thick | 135.42G | 136.40G (+0.7%) | whole test 116G |
+  | G2 corner, short of the least radius | 695.62G | 695.70G | - |
+  | tight corner both ways | 542.78G | 542.78G | - |
+  | slot loft | 1716.95G | 1716.87G | - |
+  | smooth vertex | 486.36G | 486.44G | - |
+  | pm1_8c chord pipe inward | 355.00G | 354.97G | - |
+  | pm1_5c radial holes | 236.46G | 236.42G | - |
+
+  The flare's added cost is the ball now proved at vertex 11 and its hole's image
+  enclosures.
+
+retries: none. slow-downs: the tube flare +0.5% and +0.7% (one more ball proved); the
+others are within ±0.02%. pin-shape: none. sampled: none. solidcore bugs: none.
+## PF2794 as built (12-06, area-thread-lh-2): a section doubled by a lying piece is folded into it
+
+- **Case.** SolidCraft's M10 thread with both hands: the two grooves are united and cut from a
+  shaft whose end is at z 0. A crossing of the two roots' edges lies on that plane. The
+  union's vertex there lies 1.37e-6 below it, so a 2.4e-5 stretch of the root helix lies on
+  the end plane (a lying piece). Beside it lies the end's section of the root cylinder, a
+  circle arc. The two join the same two vertices 1.37e-6 apart, which is well inside the
+  resolution. Together they bounded a loop of no area, and the cut refused (`LoopSense`).
+- **Pin.** The pin builds it. Its cut at z 0 removes 165.3823356 at tolerance 1e-6 (the
+  closed form is 165.38233786), the same as at z 0.1 and 0.3.
+- **Route** (imprint stage, `imprint/doubled.rs`, after the lying pieces). This follows Brett's
+  sub-resolution ruling (12-10, clauses a, b, d, e). A crossing section is folded into a
+  lying operand piece when all of these hold:
+  - the section cuts the face the piece lies on;
+  - the section also cuts a face of the piece's own edge;
+  - the section joins the same two draft vertices;
+  - every point of it is proved within the two edges' coincidence (`ops.coincidence`, max of
+    res and both accuracies) of the piece.
+
+  The bound is measured in the piece's chord frame. It is closed form on a line, circle or
+  ellipse, and the certified control hull otherwise, grown by its rounding. It counts the
+  distance across and how far the section runs past the piece's ends. Tangent sections are
+  not folded: they are contacts along their line, which the build slits (BO31b).
+
+  What happens on a fold:
+  - The piece's edge is kept, and the section's edge is merged into it.
+  - The piece records the measured bound as its accuracy (Measured, at least its old value).
+  - The section is removed from the cut lists, and its slot in `Imprint::sections` names the
+    piece (the list stays parallel to stage 4's sections).
+  - From then on the edge stands for a crossing (`Imprint::folded`). Classify seeds nothing
+    from it, and the build's lying-slit loop skips it.
+
+  The face's own trace drops it as a dangling cut, so the end face passes beside it and no
+  edge gets four fins. Nothing at or above the resolution is removed. The route makes no
+  retry and raises no tolerance.
+- **Result.** The cut removes the closed form at z 0 (165.38233786, rel 1.4e-11), at z 0.75
+  (where the hands' flanks cross in the end plane, which also refused on main) and at
+  z 0.3. Both grooves run along the cut. At z 0 the full check finds no defect. This closes
+  PF2691's "Left" note on z 0.
+- **Costs** (instructions:u, op only, release builds without debug assertions, one pinned
+  core, best of 3, one host):
+
+  | Cut | Pin | Main | Branch |
+  |---|---|---|---|
+  | z 0 | 27211.9M (tol 1e-6); 26736.8M (tol 1.5e-4) | refuses at 4871.2M | 6354.3M, 0.23x the pin |
+  | z 0.3 | 27788.8M | 3431.7M | 3438.9M, +0.2% (the pass over the lying pieces) |
+  | z 0.75 | — | refuses at 5223.4M | 7389.4M |
+- Tests:
+  - `scx-make` `thread_both_hands::both_hands_cut_where_their_edges_cross_the_ends` (new).
+  - `scx-boolean` `imprint::doubled::tests::{two_lines_apart_by_their_ends,
+    a_closed_chord_has_no_bound}` (new).
+  - No pin tests: the row comes from a SolidCraft test. No tests removed.
+  - scx-boolean suite (951) and t_rig unchanged.
+- sampled: none. retries: none. slow-downs: none (a `// perf:` note on the pass). solidcore
+  bugs: none. pin-shape: none.
+
+## PF2794 follow-up as built (12-06, area-thread-lh-4): the off-edge refusal is withdrawn; the fold stands alone
+
+- **Case.** tl-review-2 cut the same two grooves, over 9 turns, from a shaft whose foot is
+  1.37e-6 above SolidCraft's. With the fold, subtract and union return the closed form, but
+  the full check finds a proved `FacesCross`: the end face and a flank meet at the union's
+  fitted flank-flank edge (a planar spiral from the roots' crossing out to the shaft's rim,
+  recorded 2.5e-6 sampled, standing up to 6.3e-6 from both flanks) while their own crossing
+  stands up to 1.005e-5 from it, past their 1e-5 allowance. Stage 4 reads the end plane's
+  section of each flank along that edge: every sample puts it there, the paired path does
+  not prove it, and the verdict stands owed (`RunAlongSampled`). Main refuses there
+  (`LoopSense`). The fold is not the cause: it fires at the roots' crossings with bound
+  2.9e-6, as at feet 1e-6 and 2.5e-6, which check clean.
+- **Tried: refuse a piece proved off the edge it follows** (area-thread-lh-3, 7b1bce3519,
+  `BooleanUnsupported::RunApart`): where the paired path fails on an open edge, bracket the
+  piece's one-sided gap from the edge (`curve_curve_gap`, `Aim::near`) and refuse when its
+  lower bound is past the allowance. It made the thread refuse, but CI failed eight tests
+  and two count files, all clean builds on main that it turned into `RunApart`.
+- **Tried: the same, only between the piece's end balls** (this branch, not kept): refuse
+  only where both ends of the piece are on the edge (held by the merge, or within the
+  allowance of it) and the gap is bounded over the piece between the balls of radius the
+  allowance round its ends. That puts back the eight tests: each was a tail leaving the
+  edge at one end (the three `vertex_ball` arcs end 4.5e-4 and 1.25e-3 off the edge; the two
+  scx-blend rails pieces end 1.00e-5 off with the departure growing to that end; the three
+  `a_cusp_swept_onto_a_coaxial_cylinder` pieces are 1e-5 long, all ball). It does not put
+  back the count files. Dense samples (4097 points along the piece, each against 20001 along
+  the edge) show both are interior departures with both ends on the edge, as the thread's:
+  - `feature_executive/generated::single_face_fillet1019_*` and `fillet_each_fillet1019`: a
+    piece 9.05 long leaves its edge by 5.5e-3 at 1.1% along (allowance 3.27e-4; lower bound
+    4.92e-3). Main builds four of them to the pin's volume and features, and the other two
+    refuse by name where the pin refuses.
+  - rig `booleans/18252-draft-cone-side-past-a-notch-in-its-rim#5`: a NURBS piece 3.37 long
+    leaves its edge by 1.27e-5 at 68% along (allowance 1e-5; lower bound 1.2698e-5), the
+    thread's ratio. Pin built; main builds it.
+  The thread's section leaves by 1.005e-5 at 36% along with both ends within 6e-6. No rule
+  on the piece and the edge alone separates it from 18252#5: what makes the thread's body
+  wrong is that the two faces' own crossing stands past their accuracy from the edge, which
+  is the full check's question, and an op may not answer it of its own result (12-08 Brett,
+  ops don't self-check).
+- **Kept.** The fold (f36f892d3d) alone, and the thread test now runs the full check at
+  feet 0.3 and 0.75 as well as 0 (all clean). `RunApart` and its test are withdrawn. The
+  9-turn foot-1.37e-6 subtract and union build Ok with the `FacesCross` above where main
+  refuses `LoopSense`: reported to the coordinator for a row (the section read along an
+  edge it does not follow, where neither the samples' verdict nor a gap bound decides it).
+  tl-review-2's five tilted cylinder-box intersects that build with a `RadialOrder` finding
+  do so on main as well (not this branch's; for a row).
+- **Costs** (instructions:u, op only, release builds without debug assertions, one pinned
+  core, best of 3, one host; main is aef5199d7c, the branch is the fold on it; pin figures
+  from the PF2794 section above, the 9-turn cases not measured on the pin):
+
+  | Op | Pin | Main | Branch |
+  |---|---|---|---|
+  | subtract, foot 0 | 27211.9M | refuses at 4862.4M | 6323.7M, 0.23x the pin |
+  | subtract, foot 0.3 | 27788.8M | 3401.8M | 3404.0M, +0.06% on main |
+  | subtract, foot 0.75 | — | refuses at 5188.3M | 7260.1M |
+  | subtract, foot 1.37e-6 (9 turns) | not measured | refuses at 3200.5M | 6133.9M (Ok, `FacesCross` at Full) |
+  | union, foot 1.37e-6 (9 turns) | not measured | refuses at 3198.4M | 5909.0M (Ok, `FacesCross` at Full) |
+  | union, foot 0 (9 turns) | not measured | refuses at 5241.8M | 6692.5M |
+- Tests: `scx-make` `thread_both_hands::both_hands_cut_where_their_edges_cross_the_ends` runs
+  the full check at feet 0.3 and 0.75 too. Removed against area-thread-lh-3 (never on main):
+  `both_hands_refuse_a_section_proved_off_the_edge_it_follows`, which proved the 9-turn
+  foot-1.37e-6 cut and union refuse `RunApart`; withdrawn with the refusal, on purpose.
+- sampled: none new. retries: none. slow-downs: none beyond the fold's pass (+0.06% at foot
+  0.3). solidcore bugs: none. pin-shape: none.
+
+## PF2895 as built (12-06, area-thread-lh-5): a section proved off a crease it follows, crossing both its faces, refuses
+
+- **Case.** The PF2794 follow-up above: the both-hands grooves over 9 turns, the shaft foot
+  1.37e-6 above SolidCraft's. With the fold, subtract and union built Ok, and the full check
+  found a proved `FacesCross` (end face and flank, depth lower bound 1.005e-5 against
+  1e-5). Main refuses there (`LoopSense`). The pin builds both (subtract 541.4774, union
+  829.0621) and passes its `CheckLevel::All`, which has no face-crossing test.
+- **What the piece is.** Stage 4 reads the end plane's section of each flank (7.65 long)
+  along the union's fitted flank-flank edge; the paired path does not prove it, and its
+  one-sided gap from the edge has lower bound 1.0019e-5, past the 1e-5 reach. The plane
+  crosses both faces of the edge (30 and 150 degrees). In exact geometry the section stands
+  2.7e-6 from the crease (the foot over the flank's 30 degrees): the departure is the fitted
+  edge's error (recorded 2.5e-6 sampled, standing up to 5.6e-6 from a flank) and the
+  section's, so the piece is a section of its own beside the edge, not the edge.
+- **What separates it from the cases the PF2794 follow-up could not.** In rig
+  `18252-draft-cone#5` (gap 1.2698e-5) the other face is the cone that lies on the edge's
+  other face (stage 3 records the two coincident): the piece is that face's crossing with
+  the edge's own face, the edge itself in exact geometry, and its gap is the section's
+  error. In the fillet1019 defeature cases the other face lies on a face of the edge the same
+  way, or the edge is a sheet's open edge (one face). The eight tests that failed the
+  area-thread-lh-3 refusal pass: at their worst points a face of the other side passes
+  within 3e-9 of a face of the edge (diagnostic surface feet), and the three `vertex_ball`
+  arcs, which call the proof alone, now read `Apart`.
+- **Rule.** Where the paired path fails on an open edge, the piece's gap from the edge's
+  stretch is bracketed (`curve_curve_gap`, `Aim::near` of the allowance, the
+  area-thread-lh-3 search); a lower bound past it is `RunProof::Apart`, owed
+  `RunAlongSampled` as an unproved run. Once every pair's coincidence is known (end of the
+  stage-4 pass), a piece proved apart refuses with `BooleanUnsupported::RunApart` naming the
+  edge where the edge is a crease of two faces and the other operand's face lies on neither
+  by stage 3's coincidences. Elsewhere the samples' verdict stands, owed as before. Not a
+  self-check: the rule reads the operands and stage 3's own answers, never the result.
+- **Not decided here.** A sheet's open edge: the two fillet1019 pieces 4.9e-3 off a sheet's
+  open edge (`single_face_fillet1019_1` and `_4`) stand owed; main refuses both later by name
+  (`GapDoesNotClose`), as the pin refuses them.
+- **Checks.** `defeature_replay_count` and `rig_corpus_progress` (full) unchanged; scx-boolean,
+  scx-blend, scx-make and scx-rig suites pass.
+- **Costs** (instructions:u, op only, release builds without debug assertions, one pinned
+  core, best of 3, one host; main is e7e5cb4fdc, fold is the PF2794 fold on it, branch is
+  fold + this row; the pin is ba1011fe0d's probe at sweep tolerance 1.5e-4 on the same host,
+  where its foot-0 cut reads 36894.5M against the 27211.9M of the PF2794 section's host):
+
+  | Op | Pin | Main | Fold | Branch |
+  |---|---|---|---|---|
+  | subtract, foot 0 | 36894.5M | refuses at 4865.6M | 9280.1M | 9285.8M (+0.06% on fold), 0.25x the pin |
+  | subtract, foot 0.3 | 36658.9M | 5916.8M | 5915.3M | 5915.6M |
+  | subtract, foot 0.75 | 38150.9M | refuses at 5226.2M | 10083.9M | 10081.0M |
+  | subtract, foot 1.37e-6 (9 turns) | 40067.7M | refuses at 3278.7M | 9207.2M (Ok, `FacesCross` at Full) | refuses at 4574.3M |
+  | union, foot 1.37e-6 (9 turns) | 48395.6M | refuses at 3287.2M | 9077.7M (Ok, `FacesCross` at Full) | refuses at 4565.5M |
+  | union, foot 0 (9 turns) | 43628.3M | refuses at 5237.5M | 9570.8M | 9569.6M |
+- Tests: `scx-make` `thread_both_hands::both_hands_refuse_a_section_proved_off_the_edge_it_follows`
+  (the 9-turn foot-1.37e-6 cut and union refuse `RunApart`); `scx-boolean`
+  `vertex_ball::a_piece_proved_off_its_edge_stands_only_where_the_other_face_lies_on_the_edges_face`
+  (the crease rule against stage 3's coincidences); the three `vertex_ball` arcs past the
+  coincidence now assert `RunProof::Apart` where they asserted `Unproved` (same cases, the
+  finer answer). No test removed.
+- sampled: none new (an apart piece that stands is owed `RunAlongSampled` as before).
+  retries: none. slow-downs: one curve-curve gap search per piece the paired path leaves
+  unproved (`// perf:` at `proved_apart`); within noise on the thread ops above. solidcore
+  bugs: none (the pin builds the case; its check has no face-crossing test). pin-shape: none.
+## PF2901 slice 1 as built (12-11, mesh-refine-1): a crease side is halved only under its own fold
+
+PF2880 (merged 12-11) halves a crease's side in place of the centroid when a failing triangle on it faces away from the surface. Its premise is a lattice point beside a slit lying nearer the slit than the slit's chord sags. On SolidCraft's aircraft piece (#813) the rule also fired where that premise is false: under the deferred display plan (`Proofs::Defer`) on faces 62 and 74, and under the per-direction lattice (PF2872's experiment) on face 62. There the triangle's third corner lies far from the chord (a boundary point 0.13 away against a sag of 1e-9 on face 62), so the triangle is too big for its bend, not standing on a sagging chord. Halving the side then fans the same corner over two folded halves, twice as many each round: face 74 had 163 840 halved sides at round 16, and `split` reads every segment for each side, so each round cost more than the last. Main's Defer display plan of the piece did not finish (killed after 4 min, 99% in `refine`).
+
+`curved::refine` now halves the side only where its chord sags past the third corner (`sags_past`: the surface point at the side's `uv` middle is farther from the chord's middle than the corner is from the chord's line). Otherwise the triangle takes its centroid as any failing triangle does. Each halving quarters the side's sag, so a side is halved at most log4(sag / distance) times. No bound changed: every triangle is still read by the same bound before it is kept.
+
+Results (scx-tess probe, test profile, one core, instructions:u of the whole run, record read included; capture #813 at chord 0.10457905752536364):
+
+| case | main ccb25d10 | branch | pin |
+|---|---|---|---|
+| capture `display_plan` Prove, triangles | 345 804 | 345 804 | no pin record of the capture |
+| capture Prove, instructions | 203.85G | 203.86G | |
+| capture `display_plan` Defer | killed after 4 min (runaway) | 169.7G, 547 076 triangles | |
+| face 62 alone, per-direction lattice (PF2872 experiment, not on this branch) | runaway (143k sides halved by round 18) | 7.0 s, 28 727 triangles | 48 905 triangles (mesh-fold-1's figure) |
+
+Tests: `a_fold_far_from_a_creases_chord_takes_its_centroid` (tests/nurbs.rs) is a block top whose strip between two creases a hundredth apart is pulled back over its crease. Under Defer at chord 0.2, main halves 1, 2, 3, 6, 12, ... 6144 sides by round 13 and runs out of a budget of a million units after 43 s; the branch meshes it closed in 630 triangles in 9 ms. `a_side_is_halved_only_where_its_chord_sags_past_the_far_corner` (curved.rs) covers the premise on a cylinder. PF2880's `a_fold_on_a_creases_chord_halves_the_crease` passes unchanged.
+
+retries: none. slow-downs: one surface point per crease side under a folded failing triangle, read again by `split` when the side is halved (faces with creases only; capture Prove +0.002%). sampled: none. solidcore bugs: none. pin-shape: none.

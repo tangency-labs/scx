@@ -399,6 +399,18 @@ pub enum BooleanUnsupported {
         /// The edge.
         edge: EdgeId,
     },
+    /// A piece of a section or of a lying edge that every sample reads along an edge of an
+    /// operand, yet is proved to leave it (some point of the piece stands farther than the
+    /// edge's coincidence from all of it), where the other operand's face lies on neither
+    /// face of the edge: a section of its own beside the edge, not the edge's own crossing.
+    /// Building it needs the piece placed beside the edge, within the coincidence's order of
+    /// it (PF2895). The operand and its edge.
+    RunApart {
+        /// The operand.
+        operand: Operand,
+        /// The edge.
+        edge: EdgeId,
+    },
     /// A mass query the build needs of the result that scx-mass does not answer yet: a
     /// shell's volume sign, which places it among the regions, beside a traced edge say
     /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
@@ -573,6 +585,7 @@ impl BooleanError {
                 | BooleanUnsupported::HornPole { operand, .. }
                 | BooleanUnsupported::WireInFaceShell { operand, .. }
                 | BooleanUnsupported::PoleEdgeAlong { operand, .. }
+                | BooleanUnsupported::RunApart { operand, .. }
                 | BooleanUnsupported::LoopSense { operand, .. }
                 | BooleanUnsupported::PlanarEdge { operand, .. },
             )
@@ -658,6 +671,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
             Self::Unsupported(BooleanUnsupported::WireInFaceShell { .. }) => "wire_in_face_shell",
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { .. }) => "pole_edge_along",
+            Self::Unsupported(BooleanUnsupported::RunApart { .. }) => "run_apart",
             Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -969,6 +983,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { operand, edge }) => write!(
                 f,
                 "{operand}: {edge}: an edge running from a pole along the other face within coincidence is not built yet"
+            ),
+            Self::Unsupported(BooleanUnsupported::RunApart { operand, edge }) => write!(
+                f,
+                "{operand}: {edge}: a piece the samples read along the edge is proved to leave its coincidence, and is not built yet"
             ),
             Self::Unsupported(BooleanUnsupported::LoopSense { operand, face }) => write!(
                 f,

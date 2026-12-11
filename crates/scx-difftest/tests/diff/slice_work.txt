@@ -13,7 +13,7 @@ seam-sphere-box 35
 seam-box-sphere 29
 off-seam-sphere-box 41
 seam-sphere-sphere 12
-seam-box-minus-sphere 86
+seam-box-minus-sphere 452
 tpipe 20760
 seam-cylinder-sphere 12
 off-seam-cylinder-sphere 9

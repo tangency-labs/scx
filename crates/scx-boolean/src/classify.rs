@@ -235,6 +235,11 @@ pub(crate) fn classify(
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
+        // A section folded into the lying piece it doubled (`PF2794`) is that piece's edge
+        // now, which seeds nothing (below).
+        if m.folded.binary_search(&edge).is_ok() {
+            continue;
+        }
         let Some(view) = m.draft.edge(edge) else {
             return Err(BooleanError::Defect(BooleanDefect::Draft));
         };
@@ -434,6 +439,15 @@ fn point_class(
     let g = match pc {
         PointClass::In(r) => return Ok(Some((class_of(other, r), None))),
         PointClass::On(Entity::Face(g)) => g,
+        // On a seam, an edge with one face on both sides, of a face whose pair stage 4 opened
+        // at a pinch: on that face (PF2786: a mouth's piece on a plane within the zone of a
+        // ball, its inside point on the ball's seam).
+        PointClass::On(Entity::Edge(e))
+            if let Some(g) = seam_face(other, e)
+                && opened_with(m, side, first, g) =>
+        {
+            g
+        }
         // On an edge or vertex of the other, a point says nothing of the side the piece lies
         // on (the pin's classify_remaining takes its next point, #6472): the piece's other
         // inside points place it, as after a face below (PF902: a chamfer plane touched along
@@ -465,8 +479,9 @@ fn point_class(
         return Ok(None);
     };
     // A lone piece no section bounds, found on a face of the other: on it when the whole
-    // piece is (the max rule's one place).
-    if faces.len() == 1
+    // piece is (the max rule's one place). So is a piece inside a mouth stage 4 opened
+    // (PF2787), of more than one face where the quadric's seam runs across it.
+    if (faces.len() == 1 || opened_with(m, side, first, g))
         && let Some(c) = lies_on(ops, m, side, mine, first, g, budget, stop)?
     {
         return Ok(Some((c, Some(g))));
@@ -479,6 +494,27 @@ fn point_class(
             against: g,
         })),
     }
+}
+
+/// Whether the draft face `f` of `side` is a piece of a face stage 4 opened at a pinch with
+/// the other side's face `g` ([`crate::imprint::Imprint::opened`]).
+fn opened_with(m: &Imprint, side: Side, f: FaceId, g: FaceId) -> bool {
+    m.pieces.iter().any(|(&(s, of), ps)| {
+        s == side
+            && ps.contains(&f)
+            && m.opened.contains(&match side {
+                Side::A => [of, g],
+                Side::B => [g, of],
+            })
+    })
+}
+
+/// The one face on both sides of the edge `e` of `body`, a seam: `None` for an edge between
+/// two faces or one missing.
+fn seam_face(body: &Brep, e: EdgeId) -> Option<FaceId> {
+    let mut faces = body.edge(e)?.fins().map(|f| f.face);
+    let first = faces.next()?;
+    faces.all(|f| f == first).then_some(first)
 }
 
 /// [`Class::On`] for the lone plane draft face `f` of `side` by [`lies_on`] against the plane
@@ -614,7 +650,16 @@ fn lies_on(
     let reach = piece_reach(ops, fa, gb, &piece) + ends;
     let corners = piece.corners();
     let near = |d: Option<f64>| d.is_some_and(|d| d <= reach);
-    if !near(far_from(gb.surface(), &corners))
+    // A piece of a pair opened at a pinch (PF2786, [`crate::mouth`]) whose inside point lies
+    // on the other's face: the piece between the mouth's edges, which stand where the
+    // surfaces part by the zone, so within it they part by less (the mouth's own bound, which
+    // a box over a disc's corners does not see).
+    let pair = match side {
+        Side::A => [mine, g],
+        Side::B => [g, mine],
+    };
+    if !m.opened.contains(&pair)
+        && !near(far_from(gb.surface(), &corners))
         && !near(turned_far(m, f, gb.surface()))
         && !near(slice_far(view.surface(), uv_box, gb.surface()))
     {

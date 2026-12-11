@@ -243,6 +243,25 @@ impl<const D: usize> NurbsCurve<D> {
         }
     }
 
+    /// The same curve as a polynomial curve where every weight is one number: the weights then
+    /// cancel (the basis sums to one), so the points are the curve's exactly, on the same
+    /// knots (as `NurbsSurface::as_polynomial`). `None` where the weights differ; a polynomial
+    /// curve is itself.
+    #[must_use]
+    pub fn as_polynomial(&self) -> Option<Cow<'_, Self>> {
+        let Some(weights) = self.weights() else {
+            return Some(Cow::Borrowed(self));
+        };
+        let first = weights.first()?;
+        weights.iter().all(|w| w == first).then(|| {
+            Cow::Owned(Self::from_valid_parts(
+                self.knots.clone(),
+                self.points.clone(),
+                None,
+            ))
+        })
+    }
+
     /// The point `C(u)`, on the piece `side` picks at a knot ([`Approach`]).
     ///
     /// Errors when `u` is not finite, or when the evaluation is not finite
@@ -1047,6 +1066,44 @@ mod tests {
     }
 
     /// `|got - want| <= tol (1 + |want|)` for every coordinate.
+    #[test]
+    fn equal_weights_drop_to_the_same_points() {
+        // Every weight 2: the polynomial twin has the curve's points exactly, on the same
+        // knots; weights that differ have no twin, and a polynomial curve is its own.
+        let knots =
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [3.0, -1.0, 1.0],
+            [4.0, 0.5, 0.0],
+            [5.0, 1.0, 2.0],
+            [7.0, 0.0, 0.0],
+        ];
+        let rational = NurbsCurve::new(knots.clone(), points.clone(), Some(vec![2.0; 6])).unwrap();
+        let twin = rational.as_polynomial().unwrap();
+        assert!(twin.weights().is_none());
+        assert_eq!(twin.knots(), rational.knots());
+        for k in 0..=64 {
+            let u = f64::from(k) / 64.0;
+            let (a, b) = (
+                rational.point(u, Approach::Above).unwrap(),
+                twin.point(u, Approach::Above).unwrap(),
+            );
+            assert!(close(&a, &b, 1e-14), "{u}: {a:?} {b:?}");
+        }
+        let mut weights = vec![2.0; 6];
+        weights[2] = 2.5;
+        assert!(
+            NurbsCurve::new(knots.clone(), points.clone(), Some(weights))
+                .unwrap()
+                .as_polynomial()
+                .is_none()
+        );
+        let plain = NurbsCurve::new(knots, points, None).unwrap();
+        assert!(matches!(plain.as_polynomial(), Some(Cow::Borrowed(_))));
+    }
+
     fn close(got: &[f64; 3], want: &[f64; 3], tol: f64) -> bool {
         got.iter()
             .zip(want)

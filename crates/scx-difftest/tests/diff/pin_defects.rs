@@ -4691,11 +4691,19 @@ pub fn ssi_coaxial() -> PinDefect<(crate::t_ssi_coaxial::Case,), crate::t_ssi::P
 ///   width): points `2c` off a face, which the resolution leaves outside, the pin answers
 ///   inside (and a few the reverse).
 ///
+/// - Topology and area: a ball subtracted from inside a block, touching a face within the
+///   resolution; the wall between the ball's void and the outside is thinner than the
+///   resolution at the touch and absent there, a mouth (PF2787); the pin keeps the point
+///   contact (two shells where the face touches the ball, the whole of both areas).
+///
 /// `bug:point-in-solid-wrong-near-boundary`,
 /// `bug:resolution-sized-features`,
-/// `bug:body-minus-itself-is-invalid-empty`.
+/// `bug:body-minus-itself-is-invalid-empty`,
+/// `bug:sub-resolution-wall-pinched-to-four-fins`.
 pub fn slice() -> Vec<crate::t_slice::SliceDefect> {
-    use crate::t_slice::{Check, PinOutcome, RES, SliceDefect, misplaced, near_coplanar};
+    use crate::t_slice::{
+        Check, PinOutcome, RES, SliceDefect, ball_pinched_on_a_plane, misplaced, near_coplanar,
+    };
     use scx_testkit::recipe::{Op, Outcome, Shape};
     vec![
         SliceDefect {
@@ -4746,6 +4754,44 @@ pub fn slice() -> Vec<crate::t_slice::SliceDefect> {
                     Ok(())
                 } else {
                     Err(format!("pin patches {got}, truth {want}"))
+                }
+            },
+        },
+        SliceDefect {
+            reason: "the pin keeps a ball's touch on a plane from inside as a point contact",
+            check: Check::Topology,
+            applies: ball_pinched_on_a_plane,
+            holds: |r, _, run| {
+                let want = match &r.outcome {
+                    Outcome::Built(t) => t.shells,
+                    o => return Err(format!("truth {o:?}")),
+                };
+                let f = run.facts.as_ref().ok_or("no body")?;
+                let got = f.topo.as_ref().map_err(Clone::clone)?.shells;
+                if got > want {
+                    Ok(())
+                } else {
+                    Err(format!("pin shells {got}, truth {want}"))
+                }
+            },
+        },
+        SliceDefect {
+            reason: "the pin keeps the area a ball's mouth on a plane opens",
+            check: Check::Area,
+            applies: ball_pinched_on_a_plane,
+            holds: |r, _, run| {
+                let want = r.truth.as_ref().and_then(|t| t.area).ok_or("no area")?;
+                let got = *run
+                    .facts
+                    .as_ref()
+                    .ok_or("no body")?
+                    .area
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                if got > want {
+                    Ok(())
+                } else {
+                    Err(format!("pin area {got}, truth {want}"))
                 }
             },
         },

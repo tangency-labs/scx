@@ -569,6 +569,37 @@ pub fn intersect(
     }
 }
 
+/// Where `a` over `ae` and `b` over `be`, a plane and a cylinder along it or a plane and a
+/// sphere, part by no more than [`intersect`]'s tolerance at their nearest: the opened mouth
+/// in place of the one tangent line or touch point `intersect` answers by the depth rule
+/// (PF2786, PF2787; [`section::mouth`]). The exact section where the quadric passes the plane,
+/// else the section where the surfaces part by the zone, its curves recording that as their
+/// [`IntersectionCurve::near`]. `None` for any other pair, or a quadric farther than the zone
+/// from the plane (a wall at or above the resolution).
+#[must_use]
+pub fn opened(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> Option<Closed<Intersection>> {
+    let [acc_a, acc_b] = acc;
+    let tol = coincident(res, acc_a, acc_b).mm();
+    let zone = res.zone().mm();
+    match (a, b) {
+        (_, Surface::Plane(p)) => {
+            section::mouth::opened(a, ae, p, be, tol, zone, Order::PlaneSecond)
+        }
+        (Surface::Plane(p), _) => {
+            section::mouth::opened(b, be, p, ae, tol, zone, Order::PlaneFirst)
+                .map(|c| c.map(Intersection::swapped))
+        }
+        _ => None,
+    }
+}
+
 /// The section of `s` over `se` by `plane` over `pe` (module docs), within `tol`'s zone:
 /// the curves run along `n_s x n_plane`. [`Closed::General`] for a NURBS surface (but a
 /// ruled net whose columns along its degree-one sweep are translates along one vector, cut

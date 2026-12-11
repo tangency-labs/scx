@@ -350,6 +350,7 @@ fn walls(
     let (met, _) = meet(
         ops,
         &Incidences::NONE,
+        None,
         doc,
         cx.settings.proofs,
         budget,

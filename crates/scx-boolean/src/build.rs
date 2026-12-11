@@ -473,6 +473,8 @@ fn selected(
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
     // drops, read before it goes.
     let mut dropped: Vec<crate::guard::Dropped> = Vec::new();
+    // PF2786: each piece left out of a wall opened at a pinch, read before it goes.
+    let mut mouth_pieces: Vec<([FaceId; 2], Side, FaceId, f64)> = Vec::new();
     // Each draft edge's faces, by operand face: a piece on the other side's face shares its
     // edges with that face's pieces (its partner among the pair it is a copy of).
     let mut edge_faces: BTreeMap<EdgeId, Vec<(Side, FaceId)>> = BTreeMap::new();
@@ -564,6 +566,9 @@ fn selected(
                     edges,
                 });
             }
+            if let Some((pair, area)) = crate::mouth::opened_piece(ff, &m, side, of, f) {
+                mouth_pieces.push((pair, side, f, area));
+            }
             m.draft.remove_face(f);
         }
     }
@@ -590,6 +595,29 @@ fn selected(
             how: film.how,
             area: film.area,
             bound: film.area * ops.a.resolution().zone().mm(),
+        });
+    }
+    // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
+    // mouth's edges the selection leaves out are named, and the result records their area
+    // and its bound on the volume, as a film's.
+    for pair in &ff.opened {
+        let pieces: Vec<&([FaceId; 2], Side, FaceId, f64)> =
+            mouth_pieces.iter().filter(|x| x.0 == *pair).collect();
+        let named = |p: FaceId| warnings.iter().any(|w| w.entity == Entity::Face(p));
+        if pieces.is_empty() || pieces.iter().any(|x| named(x.2)) {
+            continue;
+        }
+        let area: f64 = pieces.iter().map(|x| x.3).sum();
+        warnings.extend(pieces.iter().map(|x| Warning {
+            entity: Entity::Face(x.2),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Opened,
+            },
+        }));
+        m.draft.note_removed(Removed {
+            how: Removal::Opened,
+            area,
+            bound: area * ops.a.resolution().zone().mm(),
         });
     }
     // A solid kept elsewhere is bounded by a kept face that lies within coincidence of no
@@ -711,6 +739,11 @@ fn selected(
         let Some(e) = m.lying.get(i).copied().flatten() else {
             continue;
         };
+        // A piece a crossing section was folded into stands for that crossing, not a
+        // contact along the face (`PF2794`).
+        if m.folded.binary_search(&e).is_ok() {
+            continue;
+        }
         let other = l.side.other();
         let edge_kept = ops.of(l.side).edge(l.edge).is_some_and(|x| {
             x.fins()

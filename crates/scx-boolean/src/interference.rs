@@ -279,7 +279,15 @@ fn intersection_has_material(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let (met, _) = meet(ops, &Incidences::NONE, doc, Proofs::Prove, budget, stop)?;
+    let (met, _) = meet(
+        ops,
+        &Incidences::NONE,
+        None,
+        doc,
+        Proofs::Prove,
+        budget,
+        stop,
+    )?;
     let built = build(
         ops,
         met.imprinted,

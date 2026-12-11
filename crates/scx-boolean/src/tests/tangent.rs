@@ -153,9 +153,11 @@ fn a_cylinder_inside_a_bigger_one_touches_its_wall_from_within() {
 }
 
 #[test]
-fn a_ball_inside_a_box_touching_its_top_leaves_a_cavity_meeting_it_at_a_point() {
-    // A point touch inside the top face: the box less the ball meets itself there, a point
-    // loop on each face (BO25), with no edge of four fins.
+fn a_ball_inside_a_box_touching_its_top_opens_a_mouth_there() {
+    // A point touch inside the top face: the box less the ball thins the top to nothing
+    // there, under the resolution, so since PF2787 the wall is opened, a mouth where the top
+    // and the ball part by the zone, recorded as removed (it met itself there before, a point
+    // loop on each face, BO25). No edge of four fins either way.
     let doc = Document::default();
     let bx = cuboid([0.0; 3], [10.0; 3], doc);
     let b = ball([5.0, 5.0, 7.0], 3.0, doc);
@@ -167,6 +169,8 @@ fn a_ball_inside_a_box_touching_its_top_leaves_a_cavity_meeting_it_at_a_point() 
         built(0.0, 0),
     ];
     case("ball under top", &bx, &b, want, doc);
+    let cut = result(&bx, &b, SUBTRACT, doc);
+    assert_eq!(cut.removed().len(), 1, "ball under top: the mouth's record");
 }
 
 #[test]

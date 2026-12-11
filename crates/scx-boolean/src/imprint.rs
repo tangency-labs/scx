@@ -105,6 +105,10 @@ pub(crate) struct Imprint {
     /// Each stage-4 lying piece's draft edge, in the pieces' order, where it is a cut
     /// (inside the face, `along` none).
     pub(crate) lying: Vec<Option<EdgeId>>,
+    /// The lying pieces' edges that a crossing section was folded into
+    /// ([`Build::doubled`], `PF2794`), ascending: each stands for that section, a crossing of
+    /// the face it lies on with the operand's own faces, not a contact along it.
+    pub(crate) folded: Vec<EdgeId>,
     /// The draft edges that are pieces of a curved NURBS operand edge a sample or contact
     /// was placed on through its foot ([`FaceFace::feet`]), ascending: the result records
     /// them [`Basis::Sampled`] ([`Imprint::record_sampled`]).
@@ -130,6 +134,9 @@ pub(crate) struct Imprint {
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481): under
     /// [`Proofs::Defer`] a fit or given trim seen well within its aim is not proved.
     pub(crate) proofs: Proofs,
+    /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]): a piece
+    /// of one between the mouth's edges lies within the zone of the other (PF2786).
+    pub(crate) opened: BTreeSet<[FaceId; 2]>,
 }
 
 impl Imprint {
@@ -253,6 +260,7 @@ pub(crate) fn imprint(
     b.split(found)?;
     b.sections(ff)?;
     b.lying(ff)?;
+    b.doubled(ff)?;
     b.alike()?;
     b.reach()?;
     let shells = b.shells()?;
@@ -312,12 +320,14 @@ pub(crate) fn imprint(
         pairs,
         spliced_late: Vec::new(),
         proofs: b.proofs,
+        opened: ff.opened.clone(),
         draft: b.draft,
         pieces: b.pieces,
         cuts,
         sections: b.sections,
         points: b.at,
         lying: b.lying,
+        folded: b.folded,
     })
 }
 
@@ -401,6 +411,8 @@ struct Build<'a> {
     sections: Vec<EdgeId>,
     /// Each lying piece's edge where it is a cut, in order.
     lying: Vec<Option<EdgeId>>,
+    /// The lying pieces' edges a section was folded into, ascending ([`Build::doubled`]).
+    folded: Vec<EdgeId>,
     /// The draft edges made or rewritten here, whose ends `reach` checks.
     made: Vec<EdgeId>,
     pieces: BTreeMap<(Side, FaceId), Vec<FaceId>>,
@@ -425,6 +437,7 @@ impl<'a> Build<'a> {
             cuts: Vec::new(),
             sections: Vec::new(),
             lying: Vec::new(),
+            folded: Vec::new(),
             made: Vec::new(),
             pieces: BTreeMap::new(),
             given: BTreeMap::new(),
@@ -2799,6 +2812,8 @@ impl ChordFrame {
         Some((along, (h1 * h1 + h2 * h2).sqrt()))
     }
 }
+
+mod doubled;
 
 #[cfg(test)]
 mod next_tests;
