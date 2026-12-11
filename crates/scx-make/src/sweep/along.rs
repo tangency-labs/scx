@@ -176,6 +176,10 @@ struct Lp {
 }
 
 /// A procedural error from a motion already checked: the caller's defect never, ours.
+/// Not [`ProceduralError::TooFine`] either, the one limit a sweep's definition has: it caps a
+/// screw's net (`Sweep::new` counts a screw's rows), and the motion here is always a path's,
+/// whose net is fitted under the fit's own cap, which ends the search (its `Ended`) and does
+/// not refuse (row `PF2994`).
 fn procedural(e: ProceduralError) -> MakeError {
     MakeError::Defect(Defect::Surface(SurfaceError::Procedural(e)))
 }

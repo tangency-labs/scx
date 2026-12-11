@@ -61,6 +61,15 @@ impl Pinch {
         })
     }
 
+    /// Whether the selection is a union's: both operands alone and both together solid, so it
+    /// welds the touches where the operands overlap under the resolution ([`crate::weld`],
+    /// PF2785).
+    pub(crate) fn unites(self) -> bool {
+        [Membership::A, Membership::B, Membership::BOTH]
+            .into_iter()
+            .all(|m| self.solid(m))
+    }
+
     fn solid(self, m: Membership) -> bool {
         usize::try_from(m.bits())
             .ok()

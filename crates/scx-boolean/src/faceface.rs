@@ -285,6 +285,9 @@ pub(crate) struct FaceFace {
     pub(crate) coincident: Vec<Coincidence>,
     /// The touch points.
     pub(crate) touches: Vec<Touch>,
+    /// The touches of a union welded at the resolution in their place ([`crate::weld`]):
+    /// each pair's sections are its weld's curve.
+    pub(crate) welds: Vec<crate::weld::Weld>,
     /// The curved NURBS edges a sample or a contact was placed on through its foot, by
     /// side: what builds from them owes
     /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot) (80 `BO23k` as built).
@@ -3670,6 +3673,7 @@ fn stage(
         }
         seeds.extend(made);
     };
+    crate::weld::apart(&out.welds, ops.a.resolution().zone().mm())?;
     found.points.extend(added);
     // A tangent point a proved dip ends a piece at records the spread to the piece's end
     // (`spread_end`), as the vertex made there records its gap.
@@ -3864,6 +3868,7 @@ fn pairs(
         let mut closed = ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?;
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
+        let mut welded = false;
         if let Some(pinch) = found.pinch {
             let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
                 .ok_or_else(unbounded)?;
@@ -3880,6 +3885,15 @@ fn pairs(
             closed = answer;
             if opened {
                 out.opened.insert([fa, fb]);
+            } else if pinch.unites()
+                && let Closed::Solved(answer) = closed
+            {
+                // PF2785: a union's touch where the solids overlap is its weld's curve.
+                let (answer, weld) =
+                    crate::weld::weld(ops, [face_a, face_b], [&ua, &ub], [pa_acc, pb_acc], answer)?;
+                welded = weld.is_some();
+                out.welds.extend(weld);
+                closed = Closed::Solved(answer);
             }
         }
         let found_here = if let Closed::Solved(answer) = closed {
@@ -4029,6 +4043,14 @@ fn pairs(
                 stop,
             )?;
         }
+        if welded {
+            for p in weld_seams(ops, &of, &found_here.curves, reach, budget, stop)? {
+                let i = found.points.len() + added.len();
+                ix.add(i, &p);
+                near.push(i);
+                added.push(p);
+            }
+        }
         for ((((c, closed), given), sampled), stated) in found_here
             .curves
             .iter()
@@ -4052,7 +4074,7 @@ fn pairs(
                 stop,
                 (&mut out.sections, &mut off),
                 (&found.spans, &mut beside, spreads),
-                (&mut fresh, &rulings, out.opened.contains(&[fa, fb])),
+                (&mut fresh, &rulings, out.opened.contains(&[fa, fb]), welded),
             )?;
             // The open ends made points (`PF1124`): merged points from here on, for this
             // pair's later curves, and the next pass's seeds.
@@ -4260,6 +4282,181 @@ fn pole_points(
         }
     }
     Ok(())
+}
+
+/// The points where a weld's curve ([`crate::weld`]) passes a seam of either face, each a new
+/// merged point on the seam's edge and inside the other face. The curve stands off both
+/// surfaces by half the reach, so no stage-3 point marks where it crosses a seam, as one
+/// marks where a section on the surfaces themselves does; a weld about a pole (a ball's
+/// bottom on a plate) crosses its seam once, and its loop winds without the cut there.
+///
+/// A weld's faces are a plane's (no seam) and a ball's, and a ball's seam is a meridian: the
+/// crossings are the circle's against the seam's half-plane, in closed form
+/// ([`crate::weld::seam_crossings`]), each proved on the edge by its foot within `reach`. A
+/// seam is an edge both of whose uses are the face's. A weld does no seam work outside welds.
+///
+/// Two crossings within `reach` of each other:
+/// - on the two faces' seams at one place, within the feet's rounding (two balls' poles
+///   under the touch, their seams in one half-plane, PF2915): one point, at the circle's
+///   middle between them, its foot on each seam taken there and proved within `reach`;
+/// - on the two faces' seams farther apart (one ball's seam turned less than `reach / r`
+///   from the other's): the piece of the circle between them is an edge shorter than the
+///   resolution, which no body of it holds; at one vertex, the circle's piece beside it
+///   would run across the other face's seam in its uv;
+/// - on one face's seam (the circle grazes the seam's half-plane): the circle runs across the
+///   seam for less than the resolution, an edge as short.
+///
+/// # Errors
+///
+/// [`BooleanRefusal::ShorterThanResolution`] for two crossings within `reach` that are not
+/// one place; [`BooleanRefusal::ThinnerThanResolution`] on the pair where a crossing lies
+/// outside the other face or a merged point's feet are not within `reach` of both seams;
+/// [`BooleanUnsupported::Nurbs`] where a seam's foot owes a proof; the feet's errors.
+fn weld_seams(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    curves: &[(IntersectionCurve, bool)],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point>, BooleanError> {
+    let thin = || {
+        BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+            faces: [of[0].face.id(), of[1].face.id()],
+        })
+    };
+    let short = || BooleanError::Refused(BooleanRefusal::ShorterThanResolution);
+    let faces = [of[0].face, of[1].face];
+    let mut out = Vec::new();
+    for (c, _) in curves {
+        let Curve::Circle(circle) = &c.curve else {
+            continue;
+        };
+        // Every crossing: the face's index, its seam, the circle's parameter and the point.
+        let mut crossings: Vec<(usize, Edge<'_>, f64, Point3)> = Vec::new();
+        for (k, o) in of.iter().enumerate() {
+            let Surface::Sphere(sphere) = o.face.surface() else {
+                continue;
+            };
+            let mut uses: Vec<EdgeId> = o
+                .face
+                .loops()
+                .flat_map(|l| l.uses().map(|u| u.record().edge))
+                .collect();
+            uses.sort_unstable();
+            let seams: Vec<EdgeId> = uses
+                .array_windows::<2>()
+                .filter(|[a, b]| a == b)
+                .map(|[a, _]| *a)
+                .collect();
+            for &e in &seams {
+                let Some(edge) = ops.of(o.side).edge(e) else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    continue;
+                };
+                let mid = curve.point(interval.mid());
+                let Some(ts) = crate::weld::seam_crossings(circle, c.span, sphere, mid) else {
+                    continue;
+                };
+                for t in ts {
+                    let p = c.curve.point(t);
+                    let Some(foot) = edge_foot(edge, o.side, p, reach, budget, stop)? else {
+                        continue;
+                    };
+                    if foot.distance <= reach {
+                        foot.certified(e, o.side)?;
+                        crossings.push((k, edge, t, p));
+                    }
+                }
+            }
+        }
+        // The circle's parameters `t` and `s` apart round the turn.
+        let apart = |t: f64, s: f64| {
+            let d = (t - s).rem_euclid(TAU);
+            d.min(TAU - d)
+        };
+        let mut done = vec![false; crossings.len()];
+        for (i, &(k, edge, t, p)) in crossings.iter().enumerate() {
+            if done.get(i).copied().unwrap_or(true) {
+                continue;
+            }
+            let with =
+                crossings.iter().enumerate().skip(i + 1).find(|(j, q)| {
+                    !done.get(*j).copied().unwrap_or(true) && q.3.distance(p) <= reach
+                });
+            let mut on: [Vec<On>; 2] = Default::default();
+            let (at, gap) = if let Some((j, &(l, other_edge, s, q))) = with {
+                if l == k || q.distance(p) > crate::guard::feet_rounding(faces, p) {
+                    return Err(short());
+                }
+                if let Some(slot) = done.get_mut(j) {
+                    *slot = true;
+                }
+                // One point for both seams, at the circle's middle between the crossings,
+                // each seam's foot taken there (not the crossing's own) and proved within
+                // reach.
+                let half = 0.5 * apart(t, s);
+                let m = if (s - t).rem_euclid(TAU) <= PI {
+                    t + half
+                } else {
+                    t - half
+                };
+                let at = c.curve.point(m);
+                let mut gap = 0.0_f64;
+                for (side_k, e) in [(k, edge), (l, other_edge)] {
+                    let Some(o) = of.get(side_k) else {
+                        continue;
+                    };
+                    let foot = edge_foot(e, o.side, at, reach, budget, stop)?
+                        .filter(|f| f.distance <= reach)
+                        .ok_or_else(thin)?
+                        .certified(e.id(), o.side)?;
+                    if let Some(slot) = on.get_mut(side_k) {
+                        slot.push(On::Edge {
+                            edge: e.id(),
+                            t: foot.t,
+                        });
+                    }
+                    gap = gap.max(foot.distance);
+                }
+                (at, gap)
+            } else {
+                let (Some(o), Some(other)) = (of.get(k), of.get(1 - k)) else {
+                    continue;
+                };
+                let foot = edge_foot(edge, o.side, p, reach, budget, stop)?
+                    .ok_or_else(thin)?
+                    .certified(edge.id(), o.side)?;
+                let theirs = face_foot(other.face, other.side, p, budget, stop)?;
+                if theirs.side != Some(UvSide::Inside) || theirs.distance > reach {
+                    return Err(thin());
+                }
+                if let Some(slot) = on.get_mut(k) {
+                    slot.push(On::Edge {
+                        edge: edge.id(),
+                        t: foot.t,
+                    });
+                }
+                if let Some(slot) = on.get_mut(1 - k) {
+                    slot.push(On::Face {
+                        face: other.face.id(),
+                        uv: theirs.uv,
+                    });
+                }
+                (p, foot.distance.max(theirs.distance))
+            };
+            out.push(Point {
+                at,
+                anchor: None,
+                gap,
+                on,
+                tangent: false,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Refuses a pair where an edge of one face runs from a pole vertex along the other face
@@ -4482,7 +4679,7 @@ fn sections(
     stop: &Stop,
     (out, off): (&mut Vec<Section>, &mut Vec<OffEdge>),
     (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<(usize, f64)>),
-    (fresh, rulings, opened): (&mut Vec<EdgeEnd>, &[Point3], bool),
+    (fresh, rulings, opened, welded): (&mut Vec<EdgeEnd>, &[Point3], bool, bool),
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
@@ -4542,13 +4739,21 @@ fn sections(
         // made at a section's end ([`edge_end`]) holds the next face's section no farther either
         // (PF2532: the corner's next face meets the edge 0.057 on, its own point, the edge
         // between the two lying on the wall).
+        // A weld's curve ([`crate::weld`]) is cut at no oblique point: it stands half the
+        // reach off both surfaces, where they part by the reach, and the edges that cross it
+        // are its seams, crossed in closed form ([`weld_seams`]) on the curve. A point inside
+        // its band (an edge's dip within the reach of the other face, the lens's own
+        // contacts) lies under the resolution of both faces, not on the curve, and the band
+        // goes with the other operand: cut onto the curve it would join the band's inside to
+        // its rim (a seam's dip 2.2e-4 inside a weld 7.4e-3 across, the seam grazing it).
         if let Some(t) = on_curve.at(p.at, d) {
             if c.curve.point(t).distance(p.at) > reach {
                 widened.push((t, i));
             } else {
                 cuts.push((t, i));
             }
-        } else if let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
+        } else if !welded
+            && let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
             && c.curve.point(t).distance(p.at) <= d.max(ix.capture(ops))
         {
             oblique.push((t, i));

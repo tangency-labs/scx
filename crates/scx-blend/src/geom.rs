@@ -3035,6 +3035,217 @@ struct SharedNet {
     floor: Option<f64>,
 }
 
+/// The stations at a net's knots, solved once for both rails where a rail's pcurve is
+/// built on them ([`NetFeet::rail`], row PF2940).
+struct NetFeet {
+    /// The net's distinct `u` knots inside the rails' runs (spine parameters); empty for a net
+    /// whose `u` is not the spine's (a revolution net).
+    at: Vec<f64>,
+    /// Each knot's feet and their derivatives along `t` from below and from above, once
+    /// solved.
+    solved: Option<Vec<FootNode>>,
+}
+
+/// One node of a rail's pcurve ([`NetFeet::rail`]): the feet's parameters (`u1, v1, u2, v2`)
+/// and their derivatives along `t` read from below and from above (the same but at a spine's
+/// knot).
+#[derive(Clone, Copy)]
+struct FootNode {
+    t: f64,
+    x: [f64; 4],
+    below: [f64; 4],
+    above: [f64; 4],
+}
+
+impl NetFeet {
+    fn new(
+        grid: &scx_nurbs_surface::NurbsSurface<3>,
+        leader: Leader,
+        overs: [Extent1d; 2],
+        closes: &[[f64; 2]],
+    ) -> Self {
+        let mut at = Vec::new();
+        if matches!(leader, Leader::Spine) {
+            let lo = overs[0].min().min(overs[1].min());
+            let hi = overs[0].max().max(overs[1].max());
+            // a closing piece's knots are no stations: the net there is the close's own
+            // piece ([`BlendNet::closed`]), its rows no feet solved at its knots, and the
+            // traced rail's piece there is the close's straight feet, which the pcurve keeps
+            let closed = |u: f64| closes.iter().any(|&[a, b]| a.min(b) <= u && u <= a.max(b));
+            at.extend(
+                grid.knots(ParamAxis::U)
+                    .iter()
+                    .copied()
+                    .filter(|&u| lo < u && u < hi && !closed(u)),
+            );
+            at.dedup();
+        }
+        Self { at, solved: None }
+    }
+
+    /// Rail `j`'s pcurve over `over` on the net's stations: the traced rail's ends and knots
+    /// (each side's derivative as the trace stored it, `C0` where the trace joined across a
+    /// support's knot line) and a node at each of the net's knots outside its tangent closes,
+    /// the feet there and their derivative ([`Blend::feet_jet`], seeded on the traced rails),
+    /// less any whose foot is within the zone of a trace node's; the cubic Hermite through the
+    /// nodes. So the pcurve passes through the feet the net's row passes through (the pin's uv
+    /// curves on its stations, the rails' knots and the net's). `None` for a
+    /// revolution net, a net with no knot inside `over`, or a traced rail that is no NURBS.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::Station`] where a net knot's feet are not found.
+    fn rail(
+        &mut self,
+        cx: &Ctx<'_>,
+        j: usize,
+        rail: &Curve2,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<Curve2>, GeomError> {
+        let Curve2::Nurbs(traced) = rail else {
+            return Ok(None);
+        };
+        if j > 1 || !self.at.iter().any(|&t| over.min() < t && t < over.max()) {
+            return Ok(None);
+        }
+        if self.solved.is_none() {
+            // perf: the feet and their derivative once per net knot, shared by both rails
+            let mut nodes = Vec::with_capacity(self.at.len());
+            for &t in &self.at {
+                budget.charge(1)?;
+                nodes.push(cx.foot_node(t)?);
+            }
+            self.solved = Some(nodes);
+        }
+        let Some(solved) = &self.solved else {
+            return Ok(None);
+        };
+        let (iu, iv) = (2 * j, 2 * j + 1);
+        let put = |x: &mut [f64; 4], p: Vec2| {
+            if let Some(a) = x.get_mut(iu) {
+                *a = p.x;
+            }
+            if let Some(b) = x.get_mut(iv) {
+                *b = p.y;
+            }
+        };
+        // places within the operation's resolution's zone of each other are one place: two
+        // nodes there, read a hair apart, would be a span no control point could shape (a
+        // hairpin)
+        let surface = cx.blend.supports().get(j).map(Support::surface);
+        let zone = cx.res.zone().mm();
+        let same = |p: Point2, q: Point2| {
+            surface.map_or(p == q, |s| (s.point(p) - s.point(q)).length() <= zone)
+        };
+        // the traced rail's own nodes: `over`'s ends and its knots inside `over`, each with
+        // its two sides' derivatives as the trace stored them (`C0` where the trace joined
+        // across a support's knot line): the pin's stations are the rails' knots and the
+        // net's together. A knot at one place with an end of `over` or with the knot kept
+        // before it is that node: the edge's interval may end a rounding away from the
+        // trace's own knot there (6.5e-12 on `pt-859a93d35e74df8c`'s rails), and the
+        // Hermite of the two would turn sharply between them
+        let place = |t: f64| {
+            let p = rail.point(t);
+            Point2::new(p.x, p.y)
+        };
+        let breaks = rail_breaks(traced.knots(), over, place, same);
+        let mut nodes: Vec<FootNode> = breaks
+            .iter()
+            .map(|&t| {
+                let mut n = FootNode {
+                    t,
+                    x: [0.0; 4],
+                    below: [0.0; 4],
+                    above: [0.0; 4],
+                };
+                let p = rail.point(t);
+                put(&mut n.x, Vec2::new(p.x, p.y));
+                put(&mut n.below, rail.jet::<1>(t, Approach::Below).d[0]);
+                put(&mut n.above, rail.jet::<1>(t, Approach::Above).d[0]);
+                n
+            })
+            .collect();
+        // a net knot whose foot is within the zone of a trace node's is that node, the one
+        // station solved twice (a seam's or a knot line's crossing, solved by the trace and
+        // reached again by the net's bisection, lands a hair apart): the operation holds
+        // places within its resolution's zone to be one, and a span between them would be a
+        // hairpin no control point could shape
+        let one_place = |n: &FootNode, b: f64| {
+            let p = Point2::new(
+                n.x.get(iu).copied().unwrap_or(0.0),
+                n.x.get(iv).copied().unwrap_or(0.0),
+            );
+            same(p, place(b))
+        };
+        nodes.extend(
+            solved
+                .iter()
+                .filter(|n| {
+                    over.min() < n.t && n.t < over.max() && !breaks.iter().any(|&b| one_place(n, b))
+                })
+                .copied(),
+        );
+        nodes.sort_by(|a, b| a.t.total_cmp(&b.t));
+        let at = |x: &[f64; 4], i: usize| x.get(i).copied().unwrap_or(0.0);
+        let Some(first) = nodes.first() else {
+            return Ok(None);
+        };
+        let mut knots = vec![first.t; 4];
+        let mut points = vec![[at(&first.x, iu), at(&first.x, iv)]];
+        for (a, b) in nodes.iter().zip(nodes.iter().skip(1)) {
+            let h = b.t - a.t;
+            let ctl = |x: &[f64; 4], d: &[f64; 4], k: f64| {
+                [
+                    at(x, iu) + k * h / 3.0 * at(d, iu),
+                    at(x, iv) + k * h / 3.0 * at(d, iv),
+                ]
+            };
+            points.extend([
+                ctl(&a.x, &a.above, 1.0),
+                ctl(&b.x, &b.below, -1.0),
+                [at(&b.x, iu), at(&b.x, iv)],
+            ]);
+            knots.extend([b.t; 3]);
+        }
+        knots.push(nodes.last().map_or(first.t, |n| n.t));
+        let curve = scx_nurbs::KnotVector::new(3, knots)
+            .ok()
+            .and_then(|kv| NurbsCurve::new(kv, points, None).ok());
+        Ok(curve.map(|c| Curve2::Nurbs(Arc::new(c))))
+    }
+}
+
+/// The traced rail's own nodes of a rail's pcurve on a net's stations ([`NetFeet::rail`]):
+/// `over`'s ends and the rail's knots `knots` inside `over`, in order, less any knot at one
+/// place (`same`, on the places `place` reads) with an end of `over` or with the knot kept
+/// before it: the end or that knot stands for it. Two nodes at one place, read a hair apart,
+/// make a span no control point could shape (a hairpin); an edge's interval may end a
+/// rounding away from the trace's own knot there (6.5e-12 on `pt-859a93d35e74df8c`'s rails).
+fn rail_breaks(
+    knots: &[f64],
+    over: Extent1d,
+    place: impl Fn(f64) -> Point2,
+    same: impl Fn(Point2, Point2) -> bool,
+) -> Vec<f64> {
+    let end = place(over.max());
+    let mut breaks = vec![over.min()];
+    let mut last = place(over.min());
+    for &k in knots {
+        if over.min() < k && k < over.max() && breaks.last().is_some_and(|&b| b < k) {
+            let at = place(k);
+            if !same(at, last) && !same(at, end) {
+                breaks.push(k);
+                last = at;
+            }
+        }
+    }
+    if breaks.last().is_some_and(|&b| b < over.max()) {
+        breaks.push(over.max());
+    }
+    breaks
+}
+
 struct Ctx<'a> {
     body: &'a Brep,
     run: &'a Run,
@@ -3103,6 +3314,7 @@ impl Ctx<'_> {
         over: Extent1d,
         traced: Option<f64>,
         sampled: bool,
+        feet: &mut NetFeet,
         budget: &mut Budget,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
         budget.charge(1)?;
@@ -3115,7 +3327,14 @@ impl Ctx<'_> {
         if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
             return Ok((pc, true, Some(0.0)));
         }
-        let rail = s.rail();
+        // the pin's uv curve under a net (`FilletSection::build` with `replace_rails`): the
+        // Hermite of the stations' feet on the net's own knots, so the pcurve and the net's
+        // row share their stations (row PF2940)
+        let on_knots = match k {
+            Some(j) => feet.rail(self, j, s.rail(), over, budget)?,
+            None => None,
+        };
+        let rail = on_knots.as_ref().unwrap_or_else(|| s.rail());
         let Some(traced) = traced else {
             return Ok((rail.clone(), false, None));
         };
@@ -3149,6 +3368,36 @@ impl Ctx<'_> {
             Err(e) => Err(e),
         };
         self.placed(face, reach, got)
+    }
+
+    /// The feet at the spine parameter `t` and their derivatives from each side
+    /// ([`NetFeet::rail`]).
+    fn foot_node(&self, t: f64) -> Result<FootNode, GeomError> {
+        let supports = self.blend.supports();
+        let rail_at = |j: usize| {
+            supports
+                .get(j)
+                .map_or(Point2::ORIGIN, |s| s.rail().point(t))
+        };
+        let seed = [rail_at(0), rail_at(1)];
+        let station = |cause| GeomError::Station {
+            edge: self.edge(),
+            cause,
+        };
+        // perf: the feet and their first derivative only (no station proof, no knot probe)
+        let (x, above) = self
+            .blend
+            .feet_jet(t, seed, Approach::Above)
+            .map_err(station)?;
+        let below = if self.blend.at_spine_knot(t) {
+            self.blend
+                .feet_jet(t, seed, Approach::Below)
+                .map_err(station)?
+                .1
+        } else {
+            above
+        };
+        Ok(FootNode { t, x, below, above })
     }
 
     /// The rail `rail`, traced on a closed chamfer's support net (unrolled) whose certified
@@ -6136,6 +6385,14 @@ impl Ctx<'_> {
             .zip(self.run.faces())
             .zip(overs);
         let extrusion = self.blend.extrusion_round();
+        let closes: Vec<[f64; 2]> = self
+            .run
+            .closes()
+            .iter()
+            .flatten()
+            .map(scx_surface::blend::TangentClose::t)
+            .collect();
+        let mut feet = NetFeet::new(grid, leader, overs, &closes);
         for (i, ((s, face), over)) in sides.enumerate() {
             budget.charge(1)?;
             let t = over.mid();
@@ -6177,14 +6434,22 @@ impl Ctx<'_> {
                     Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?;
                 (curve, copied, Curve2::Line(line))
             };
-            let (mut on_support, mut closed_form, mut bound) =
-                self.on_support(s, face, &curve, over, traced, sampled.is_some(), budget)?;
+            let (mut on_support, mut closed_form, mut bound) = self.on_support(
+                s,
+                face,
+                &curve,
+                over,
+                traced,
+                sampled.is_some(),
+                &mut feet,
+                budget,
+            )?;
             if bound.is_none()
                 && let Some(f) = floor
             {
                 let at = Some(f + self.run.bound());
                 (on_support, closed_form, bound) =
-                    self.on_support(s, face, &curve, over, at, true, budget)?;
+                    self.on_support(s, face, &curve, over, at, true, &mut feet, budget)?;
                 if bound.is_some() {
                     sampled = Some(Basis::Sampled {
                         owed: Owed::NetSpanFloor,
@@ -8086,5 +8351,35 @@ mod tests {
             assert_eq!(nets.of(other), (NetBy::Fit, proofs));
         }
         assert_eq!(NetPlan::PROVED.of(other), (NetBy::Fit, Proofs::Prove));
+    }
+
+    /// A rail's pcurve on a net's stations keeps one node per place (row PF2940): a traced
+    /// knot a rounding past the edge's end, or within the zone of the knot before it, is
+    /// that node, so no span of the Hermite is a hairpin (`pt-859a93d35e74df8c`'s
+    /// `TrimShape` Sharp at a 6.5e-12 span); knots apart past the zone all stay.
+    #[test]
+    fn a_rails_nodes_a_hair_apart_are_one() {
+        let place = |t: f64| super::Point2::new(t, 0.0);
+        let same = |p: super::Point2, q: super::Point2| (p - q).length() <= 1e-5;
+        let over = Extent1d::new(0.0, 10.0).unwrap();
+        let knots = [
+            -1.0,
+            -1.0,
+            6.5e-12,
+            3.0,
+            3.0 + 1e-9,
+            5.0,
+            10.0 - 1e-11,
+            11.0,
+        ];
+        assert_eq!(
+            super::rail_breaks(&knots, over, place, same),
+            [0.0, 3.0, 5.0, 10.0]
+        );
+        let apart = [1.0, 2.0];
+        assert_eq!(
+            super::rail_breaks(&apart, over, place, same),
+            [0.0, 1.0, 2.0, 10.0]
+        );
     }
 }
