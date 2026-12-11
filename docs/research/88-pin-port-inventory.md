@@ -84808,6 +84808,171 @@ retries: none.
 slow-downs: none; bent between two arcs is 1.05x the pin (from 404x), every other case below the pin.
 sampled: none new.
 solidcore bugs: none.
+
+
+## PF2887 as built (12-11, area-pinch-open-3): a mouth closes on the rims its lines cross
+
+Row PF2887 (tier S). Cap-ended tangent lines still gave `BO31b` edges of four fins after
+PF2786/PF2787. Examples: a rod lying in a block with its top ruling within the zone of the top;
+a cavity touching a block's side; a hole whose flat end touches the drum's bore. The mouth was
+opened only where each line ended on a face beside the plane's face (`mouth_ends_on_rim`). Brett's
+12-10 sub-resolution ruling (b) opens a wall wherever the result is a manifold solid with no
+four-fin edge.
+
+- **A mouth's lines run across both faces** (`mouth::mouth_on_faces`, replacing
+  `mouth_ends_on_rim`). Each line's middle must lie inside both faces, within the reach and the
+  line's stand-off. Where a line leaves the faces it crosses a boundary edge, which closes the
+  opening there. That edge is one of three kinds:
+  - a face beside the plane's (a hole at a wall's end, as before);
+  - the quadric face's end rim (the rod's cap rim, whose arc between the lines lies within the
+    zone of the top);
+  - the plane face's own rim (the hole end's rim arcs, within the zone of the bore).
+
+  `faceface::edge_end` (PF1124) already makes the merged points and lying spans there. PF2716's
+  pin, whose far line runs past the boss's rim, keeps its tangent answer (12, 1) at the fine
+  resolution, as the pin does.
+- **`drop_lying` keeps a rim** (`!any` -> `!all`). A lying edge is dropped only where every face
+  beside it is opened with the face it lies on (a seam inside the mouth). A rim between a wall
+  and a cap stays and bounds the mouth. Before, the rim's arc was dropped, and the rod's piece
+  between the lines was left uncut (`Defect(Seeds)`, or a closed body with nothing recorded).
+- **Guard**: an opened pair is read as one place by `thin_at_contacts`'s lying asks and by
+  `pinched_corner`, as a coincident pair is. Before, both refused the mouth's corners
+  `ThinnerThanResolution`.
+- **A lone film's pieces read once** (`removed::lone_asks`). A pair with several lone pieces was
+  asked at the first piece alone, and its area was that piece's. The drum's hole cut on the
+  bore's seam opens the bore in two pieces under one piece of the hole's end, so the recorded
+  bound was half the true one: 5.37e-7 against a loss of 7.16e-7 at `off` = 5e-6. The pair is now
+  asked at all its pieces' vertices. Its area is the larger of its two sides' summed pieces.
+- **A split is refused** (ruling (c), coordinator 12-11, (A)). Two cases open at a touch that
+  runs across a whole face, leaving two solids that share nothing:
+  - a trough (r 100) touching a block's bottom along its whole length;
+  - a disc tangent to a stepped block's back.
+
+  With the rims kept, the PF2784 sheet guard sees the split and refuses `ThinnerThanResolution`.
+  Main dropped the rims, so the guard never saw the sheet, and it built the two solids apart. The
+  pin builds both at an edge of four fins.
+
+**Cost**: instructions:u, Boolean only (op run less operand-only run), release, one pinned core,
+best of 3. Columns: main `31de8b580b`, the branch, and the pin `ba1011fe0d` op-only on the same
+bodies.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| rod r 2 lying in a block, top ruling on the top (opens) | 2.85M (four fins) | 14.44M | 114.97M |
+| cavity touching a block's side (opens) | 2.86M (four fins) | 14.52M | 111.27M |
+| drum hole, flat end on the bore (opens) | 190.63M (four fins) | 362.09M | 1020.86M |
+| cradle: block less the r 100 trough (refused, a split) | 12.58M (built apart) | 17.17M | 86.88M |
+| hole at a wall's end d = 0 (opened before and after) | 6.21M | 9.66M | 50.93M |
+
+- The opened cases pay as PF2786's do. The mouth's curves and the rim stretches are cut,
+  imprinted and proved.
+- The wall's-end hole's rise comes from the `drop_lying` rule (measured by toggling it in a test
+  build: 7.09M against 10.7M). Its end face's rims now stay and are cut; the build is unchanged.
+- The rule that dropped them is the one that let the trough's split through, so the cost stays
+  with a `// perf:` note. Row: none filed; ask the coordinator if one is wanted.
+
+Tests re-expected on purpose. For each: before -> now, and what it proved.
+- `src/tests/tangent.rs` `a_cylinder_inside_a_box_touching_its_top_is_four_fins_only_as_a_cavity`
+  -> `..._opens_its_mouth_as_a_cavity`.
+  - Before: the subtraction kept one edge of four fins in the slit top.
+  - Now: no four-fin edge, one `Opened` record, volume within its bound. The other three
+    operations are unchanged.
+- `drum::a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_wherever_the_seam_lies`
+  -> `..._opens_its_mouth_wherever_the_seam_lies`.
+  - Before: an edge of four fins under the radial contract at phases 0/22.5/90/180 and seams
+    0/90.
+  - Now: Full-contract solid, one `Opened` record, volume within its bound (to 1e-13).
+  - Offsets of +-5e-6 added. The `off` = +5e-6 case on the bore's seam caught the lone-film bound.
+- `ops_cases::a_cavity_touching_the_outside_along_a_line_is_one_solid_with_a_void`
+  -> `..._opens_its_mouth`.
+  - Before: one solid with a void, joined at 1 or 2 four-fin edges.
+  - Now: one solid of one shell, no void, every edge two fins, one `Opened` record per line,
+    volume within their bounds.
+- `thin_at_the_zone::a_hole_tangent_to_a_trench_wall_above_its_floor_keeps_the_tangent_line`
+  -> `..._opens_its_mouth`. This is the trench stock of the pin's
+  `chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit`.
+  - Before: not opened, two four-fin edges.
+  - Now: opened at the trench wall, one `Opened` record, volume within its bound of the closed
+    form.
+  - The rod's edge touch at the slot's corner (55, 2) keeps its edge of four fins (radial
+    contract), as in the pin.
+- `tp_kernel_contact::a_disc_cut_tangent_to_the_back_of_a_stepped_block_leaves_two_posts`
+  -> `..._is_refused_as_a_split`.
+  - Before: two posts built apart (the split not seen), with the closed-form volume.
+  - Now: refused `ThinnerThanResolution`. The pin builds the posts at an edge of four fins.
+- `pf48_49` #24065/#24261 (`a_box_filling_a_trough_that_touches_the_bottom_joins`,
+  `..._cuts_and_intersects_either_way`).
+  - Before: the cradle was cut in one piece and opened into two solids apart, the wall recorded `Opened` but the split not seen.
+  - Now: the cradle is the pin's, two halves joined at an edge of four fins. The joins, cuts and
+    intersections and their volumes are unchanged.
+  - New `a_trough_touching_the_bottom_along_its_length_is_refused_as_a_split` holds the one-piece
+    cut's refusal.
+
+- scx-step `write::a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary` (the pin's
+  `a_blind_hole_tangent_to_a_side_leaves_the_side_a_crack`).
+  - Before: an edge of four uses, the side one face on both sides of the line, written as two
+    edges that the reader joined (PF1070).
+  - Now: opened at the hole's end rim, every `EDGE_CURVE` of two uses, read back to the same
+    faces and edges, volume within the record's bound.
+  - The reader writes the mouth's four edges on the side's plane (two lines standing the zone
+    off it, and the end rim's two arcs between them, within the zone of it) as their exact
+    projections, not fits. Their certified bounds are the edges' gaps off the plane (the
+    zone, by `analytic::opened`'s construction) plus up to the gap search's width
+    (`PROJECTED_GAP_WIDTH`, zone/64): 1.0000000010e-5 for the lines and 1.015625e-5 for the
+    arcs. The test checks each edge's gap from the file's exact curves (within the zone) and
+    bound minus gap (within the width), per the 12-11 ruling on opened-mouth edges at the
+    zone. The closed-form gap is row PF2932. The outline test
+    (`a_hole_tangent_to_the_outline_...`) checks its mouth the same way.
+  - The pin keeps the crack. The PF1070 join is still written and read by
+    `a_prism_of_a_pinched_profile_is_written_as_a_manifold_boundary`.
+- difftest `t_line_touch::a_flat_end_touching_a_curved_face_along_a_line_builds_wherever_the_seam_lies`:
+  - Before: the eight drum hole scenes each kept an edge of four fins (radial contract).
+  - Now: each opens, Full contract, one `Opened` record, volume within its bound plus the mass
+    accuracy.
+  - The boss and 3665 column scenes are unchanged.
+- difftest `t_booleans` corpus count: `booleans/17439-cylinder-cavity-along-x-touching-the-floor#8`,
+  `...-touching-a-wall-along-a-line#8` and `...-touching-two-walls-along-lines#8` move from
+  `built truth+pin` to `built truth`.
+  - They still meet the closed-form volume.
+  - They no longer match the pin's area at 1e-6: scx opens the cavity's wall at each touch line,
+    and the pin keeps the four-fin touch.
+  - Re-blessed by hand, those three lines only.
+
+New test: `thin_at_the_zone::a_rod_lying_in_a_block_within_the_zone_of_its_top_opens_its_mouth`.
+It covers three seam turns (0, 90, 37 degrees) and d in {+-1e-3, +-2e-5, +-9e-6, +-1e-6, 0}.
+Within the zone the rod opens, within the bound; past it, the result is exact.
+
+docs/12 `sub-resolution-wall-pinched-to-four-fins` updated. It now covers the rim-closed mouths
+and the refused splits, which solidcore builds at an edge of four fins.
+
+Review fix (pinch-review-3 F1 and F2; PF2937). The lines of scx-ssi `section::mouth::cylinder` run
+along the axis, so with a tilt their stand-off from the plane varies by the lean over the
+face's height. They had been placed the zone off at the middle, which let a lean within the
+tolerance open wall up to `zone + lean` thick (clause (e)). The tilted F1 rods also became a
+`LooseSection` defect. Now the lines are placed from the far end: the zone off there,
+`zone - 2 lean` at the near end. They open only while the lean is under half the zone;
+otherwise the depth rule's answer stands, and `near` is the zone. Tests:
+- `thin_at_the_zone::a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone`:
+  - small tilts open with every mouth vertex within the zone;
+  - the F1 rods build the exact cavity, as main does;
+  - F2 (-9e-6 rising 1.5e-5) is refused `ThinnerThanResolution`, as on main.
+- `..._a_hole_tilted_a_hair_at_a_walls_end_opens_only_where_its_mouth_stays_within_the_zone`
+  (PF2937):
+  - tilts 0, +-6e-7 and 1.5e-6 open within the zone; on main, 6e-7 and 1.5e-6 were
+    `Defect(LooseSection)`;
+  - -2.5e-6 is refused by name; main gave `Defect(LooseSection)`.
+- Still open, on main and here: +2.5e-6 is `Defect(Loops)` on the depth-rule path.
+
+API change: `scx_step::Note::Projected { face, edge, bound }` is split from `Note::Fitted`.
+The reader used to report an exact projection (`Fitter::projected`, no fit made) as a fit.
+`scx_brep::PROJECTED_GAP_WIDTH` names the share of the zone that a projection's gap is
+certified to. With the split, scx-step
+`tp_step::a_line_a_hair_skew_to_its_cylinders_ruling_is_fitted` is renamed
+`..._takes_the_nearest_ruling` and expects `Note::Projected`. It proved, and still proves,
+that the 8 um skew line gets a pcurve certified within the uncertainty. That pcurve was
+always the nearest ruling, never a fit; the old name and note said fit.
+
+retries: none. sampled: none. slow-downs: the `drop_lying` rule, above (`// perf:`).
 pin-shape: none.
 
 ## PF2788 / PF2816 / PF2894 as built (12-11, coinc-max-1, coinc-max-2): coincidence at the wider reach
@@ -84892,3 +85057,58 @@ pin-shape: none.
 retries: none. slow-downs: none (the op is cheaper; one curve gap per edge pair beside a
 crevice's fold; a point against a line is now one closed-form read in place of a search). sampled: none new. solidcore bugs: `boss-over-edge-sliver-dropped` (new),
 `screw-crevice-union-refused-or-invalid` (updated). pin-shape: none.
+## PF2931 as built (12-11, side-cut-check-1): a side face against its rounds at a seam on the joint
+
+Cause: with seam_at_joint (PF2742 part 1) a LEAN roof's closed NURBS side face is unrolled
+across its own seam, and the rail crossing the seam leaves a short rail piece (7.4e-4 mm at a
+seam 0.1 degrees off the joint, 7.4e-5 at 0.01) between the seam vertex and the blend's cut.
+The bodies match truth to about 1e-8 (relative volume), and the pin builds and checks them
+valid (CheckLevel::All). But scx's Full check left the side face against its rounds undecided
+in 40 places over the 33 ERR->UND probes of btg-review-3's set (family (b)), for three
+reasons:
+- Unresolved at the seam and cut vertices: the corner ball was capped at the short piece's
+  far end, rounding 5e-15 under it, so the FAR_SHARE cut (PF2850) did not apply. The ball
+  reached the far vertex and was open at `passage`.
+- Procedural: a rail's mitre-net pcurve recorded at 8.6e-6 against the 1e-5 allowance left
+  no count to prove the tube band, so the round was asked as itself. Its certified image gap
+  is 3.3e-6.
+- Unresolved along the rail near those vertices: the tube's dropped end run (0.5 to 1 mm)
+  was too long for a ball capped at the short piece. Grading (PF1983) stopped at MAX_FINER,
+  and `corner::widest` read the cap with `want = 0`, so a rail's whole box held the seam
+  vertex 7e-9 away.
+
+Fix (scx-check, `cross/corner.rs`, `cross/band.rs`):
+- `local`: cut the ball to `FAR_SHARE` of the far end wherever it reaches past that share.
+- `laid_along`: the images are fitted (`fitted`, certified by `image_gap_under`'s
+  mean-value-theorem enclosures; the samples only choose the caps) where the least bound is
+  `hair_under` the allowance, not only at or past it. A side already within its cap keeps its
+  record, unmeasured.
+- `Widest::capped` (new): the ball is cut by a near edge. A run dropped there is graded to half
+  the ball, so the one hole about the foot holds both runs leaving a seam vertex. It may go
+  `CAPPED_LEVELS` = 16 levels past MAX_FINER (about two pieces a level). `widest` takes the
+  run's reach as the cap's `want`.
+
+No tolerance raised, no retry, no topology filter. sampled: none (every new bound is
+certified). Tests: unit tests in band.rs (`fitted` keeps a side within its cap;
+`levels` at a capped end). The body-level LEAN probes come with seam_at_joint
+(blend-track-gap-5).
+
+Results: on the 33 probes (seam_at_joint branch plus this change), the side face's undecided
+pairs go from 40 to 0. All 41 left are family (a): rounds against each other at the ridge, 39
+Stalled and 2 FacesCross at the allowance (depth bracket [0, 1.2e-5]). On SolidCraft 20176
+r1.9#8, 6 undecided go to 2 (PF2939: corner tangent along a rail at a run end; PF2940: face
+3's pcurve on edge 73 is 7e-6 off its edge, blend side). The pin checks the probes valid.
+
+Cost (instructions:u, whole probe: blend plus Full check; seam_at_joint branch before ->
+after; the pin's whole build and CheckLevel::All on the same roof):
+
+| case | before | after | pin |
+|---|---|---|---|
+| sym r1 seam 90.1 | 32.8e9 (4 undecided) | 34.2e9 (1, family (a)) | 5.7e9 |
+| sym r1 seam 90.01 | 28.7e9 (3) | 32.4e9 (1, family (a)) | 6.8e9 |
+| asym r1 seam -60 | 50.6e9 (3) | 56.2e9 (2, family (a)) | 9.8e9 |
+
+On main, no verdict moves in scx-check's tests (182 + 174 unit) or scx-offset's (713). Cost:
+scx-check tests 1237.7e9 -> 1271.1e9 (+2.7%), scx-offset tests 14561e9 -> 14606e9 (+0.3%).
+retries: none. slow-downs: the probes +4% to +13% (they decide where before they refused);
+main's suites +2.7% / +0.3%. sampled: none. solidcore bugs: none. pin-shape: none.

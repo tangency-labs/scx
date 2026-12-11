@@ -172,6 +172,11 @@ pub(crate) fn thin_at_contacts(
                 other: sense,
             });
             let inside_pair = paired.contains(&faces);
+            // A pair opened at a pinch (PF2887): an edge lying within the zone of the
+            // plane bounds the mouth, read as one place with it, no contact.
+            if ff.opened.contains(&faces) {
+                return None;
+            }
             let asked = match along {
                 None => !(inside_pair && opens.contains(&own)),
                 Some(_) => !inside_pair,
@@ -307,6 +312,10 @@ fn pinched_corner(
         .coincident
         .iter()
         .any(|c| c.faces == pair(f0) || c.faces == pair(f1))
+        // the corner of a mouth (PF2887): its pieces are read as one place, as a coincident
+        // pair's
+        || ff.opened.contains(&pair(f0))
+        || ff.opened.contains(&pair(f1))
     {
         return Ok(None);
     }

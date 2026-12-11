@@ -2207,10 +2207,11 @@ fn ids_in(text: &str) -> Vec<u64> {
 /// A wedge of a cylinder 10 mm in radius and 5 mm high, from -120 to 180 degrees, whose one top
 /// corner is written 8 um off the cylinder and 0.1 um low, under an uncertainty of 0.02 mm. The
 /// gap is inside the uncertainty, but the edge from that corner is a line 8 um skew to every
-/// ruling of the cylinder, so it has no closed-form pcurve there: its pcurve is fitted, its
-/// certified bound within the uncertainty, as the pin fits it.
+/// ruling of the cylinder, so it lies on no uv line there. Its pcurve is its projection's
+/// closed form, the ruling nearest it ([`Note::Projected`], no fit made), its certified bound
+/// within the uncertainty; the pin fits one.
 #[test]
-fn a_line_a_hair_skew_to_its_cylinders_ruling_is_fitted() {
+fn a_line_a_hair_skew_to_its_cylinders_ruling_takes_the_nearest_ruling() {
     let (r, h): (f64, f64) = (10.0, 5.0);
     let (from, to) = (-2.0 * PI / 3.0, PI);
     let (off, below, past) = (0.008, 1e-4, 1e-4);
@@ -2295,7 +2296,7 @@ fn a_line_a_hair_skew_to_its_cylinders_ruling_is_fitted() {
     assert!(
         s.notes.iter().any(|n| matches!(
             n,
-            Note::Fitted { edge, bound, .. } if *edge == e_q && *bound <= 2e-2
+            Note::Projected { edge, bound, .. } if *edge == e_q && *bound <= 2e-2
         )),
         "{:?}",
         s.notes

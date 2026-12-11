@@ -440,7 +440,12 @@ fn selected(
             Side::A => [of, g],
             Side::B => [g, of],
         };
-        lone_pieces.push(crate::removed::Lone { faces, at, area });
+        lone_pieces.push(crate::removed::Lone {
+            faces,
+            of_a: side == Side::A,
+            at,
+            area,
+        });
     }
     // PF2819: each lens at a touch or tangent line the selection leaves out, with the pieces
     // of its two faces whose uv boxes hold the contact (every piece of a face where none

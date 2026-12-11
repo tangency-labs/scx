@@ -83,6 +83,12 @@ use crate::op::Raise;
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::use_proof::{OnSurface, UseProof};
 
+/// The width, as a share of the zone, to which the fitting writer certifies an exact
+/// projection's gap off its surface ([`FittedUse`] with no fits): its bound is the curve's
+/// gap off the surface to within this share of the zone above (row PF2932 owes closed-form
+/// gaps for the exact forms).
+pub const PROJECTED_GAP_WIDTH: f64 = 1.0 / 64.0;
+
 /// Why the writer gave no pcurves. Nothing is written when it errs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -3314,7 +3320,7 @@ impl Fitter<'_> {
             &pc,
             curve,
             &interval,
-            t.zone / 64.0,
+            t.zone * PROJECTED_GAP_WIDTH,
             self.budget,
             self.stop,
         )
@@ -3525,7 +3531,8 @@ pub struct FittedUse {
     /// estimate, recorded
     /// `Deferred { PcurveEdgeGap }`.
     pub deferred: bool,
-    /// How many fits the search made.
+    /// How many fits the search made: none for an exact projection, its bound the curve's
+    /// certified gap off the surface ([`PROJECTED_GAP_WIDTH`]).
     pub fits: usize,
     /// The edge's raise, where the bound is unproven or past D10's sum (the edge's reach,
     /// the zone and a certified off-surface gap).

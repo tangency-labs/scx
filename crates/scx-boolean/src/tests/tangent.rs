@@ -8,7 +8,8 @@
 //! ruling that ends inside a face (short of its rims) where both sides of it are kept is
 //! the same edge of four fins, the face slit along it (`BO31b`); a whole circle inside a
 //! face cuts it in two and is a circular edge of four fins with no slit. A point touch
-//! inside a face is a point loop (BO25). An
+//! inside a face is a point loop (BO25). Where the wall between a cavity and the outside is
+//! thinner than the resolution beside a ruling, it is opened instead (PF2887). An
 //! operation that keeps one side of the touch builds. The point touches of a sphere against
 //! a cylinder or torus off its axis are in [`super::contacts`]'s point contacts.
 
@@ -82,15 +83,30 @@ fn a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it() {
 }
 
 #[test]
-fn a_cylinder_inside_a_box_touching_its_top_is_four_fins_only_as_a_cavity() {
+fn a_cylinder_inside_a_box_touching_its_top_opens_its_mouth_as_a_cavity() {
     // The same ruling from inside: the box less the cylinder is a cavity meeting the outer
-    // boundary along it, an edge of four fins in the slit top face (BO31b).
+    // boundary along it. The wall between them is thinner than the resolution beside the
+    // ruling, so it is opened (PF2887; Brett's sub-resolution ruling (a), (b)): a manifold
+    // solid whose mouth closes on the cylinder's cap rims, one wall recorded `Opened`, its
+    // volume within the bound (which the case's 1e-9 holds). Before PF2887 an edge of four
+    // fins in the slit top face (`BO31b`, as the pin builds it).
     let doc = Document::default();
     let (vb, vc) = box_and_cylinder_volumes();
     let bx = cuboid([0.0; 3], [10.0; 3], doc);
     let c = cyl([2.0, 5.0, 8.0], X, Y, 2.0, 6.0, doc);
-    let want = [built(vb, 0), built(vb - vc, 1), built(vc, 0), built(0.0, 0)];
+    let want = [built(vb, 0), built(vb - vc, 0), built(vc, 0), built(0.0, 0)];
     case("cylinder under top", &bx, &c, want, doc);
+    let cut = result(&bx, &c, SUBTRACT, doc);
+    let [r] = cut.removed() else {
+        panic!("{:?}", cut.removed());
+    };
+    assert_eq!(r.how, scx_brep::op::Removal::Opened);
+    let got = volume(&cut);
+    assert!(
+        (got - (vb - vc)).abs() <= r.bound,
+        "{got} against {}",
+        vb - vc
+    );
 }
 
 #[test]

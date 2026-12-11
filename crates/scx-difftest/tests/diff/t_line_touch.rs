@@ -14,7 +14,9 @@
 //! **Gate (scx, against truth).** Every scene builds wherever the line lies: its solid
 //! regions (one, or two for the boss, which meets the drum only along the line), its touching
 //! lines edges of four fins that `Contacts::Radial` proves, and the
-//! closed-form volume to 1e-9. The pin's outcome on the same scenes was reported beside
+//! closed-form volume to 1e-9. A hole's flat end on the bore is opened instead (PF2887,
+//! Brett's sub-resolution ruling 12-10 (b); before, an edge of four fins, as the pin builds
+//! it): a manifold solid, one `Opened` record, the volume within its bound. The pin's outcome on the same scenes was reported beside
 //! scx's (never judged) until QK14; the gate is truth alone. `difftest t_line_touch: ...`
 //! gives the count.
 
@@ -71,6 +73,9 @@ struct Scene {
     lines: usize,
     /// Solid regions: a boss touching the drum only along a line is a second solid.
     solids: usize,
+    /// Walls opened at the line (PF2887): each an `Opened` record, the volume within their
+    /// bounds.
+    opened: usize,
 }
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
@@ -192,8 +197,9 @@ fn scenes() -> Vec<Scene> {
                     }),
                 ),
                 truth: annulus() - share(),
-                lines: 1,
+                lines: 0,
                 solids: 1,
+                opened: 1,
             });
         }
         out.push(Scene {
@@ -212,6 +218,7 @@ fn scenes() -> Vec<Scene> {
             truth: annulus() + PI * HOLE * HOLE * 5.0,
             lines: 1,
             solids: 2,
+            opened: 0,
         });
         // 3665's shape: the channel's walls have their seams at +x.
         let wall = |radius: f64| {
@@ -257,6 +264,7 @@ fn scenes() -> Vec<Scene> {
             truth: 72000.0 - 3104.0 * PI,
             lines: 2,
             solids: 1,
+            opened: 0,
         });
     }
     out
@@ -289,13 +297,31 @@ fn scx_side(sc: &Scene) -> Result<String, String> {
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let settings = Settings::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::contract(&body, &mut cx, Contacts::Radial).map_err(|e| format!("contract {e:?}"))?;
+    let contacts = if sc.lines == 0 {
+        Contacts::Refused
+    } else {
+        Contacts::Radial
+    };
+    scx_check::contract(&body, &mut cx, contacts).map_err(|e| format!("contract {e:?}"))?;
+    let removed = body.removed();
+    if removed.len() != sc.opened
+        || removed
+            .iter()
+            .any(|r| r.how != scx_brep::op::Removal::Opened)
+    {
+        return Err(format!("removed {removed:?}, {} opened wanted", sc.opened));
+    }
+    let bound: f64 = removed.iter().map(|r| r.bound).sum();
     let v = scx_volume(&body);
     let rel = (v - sc.truth).abs() / sc.truth;
-    if rel > 1e-9 {
+    // the volume's own accuracy, 1e-10 of itself, beside the opened walls' bound
+    if (v - sc.truth).abs() > bound + 1e-9 * sc.truth {
         return Err(format!("volume {v} against {} (rel {rel:.1e})", sc.truth));
     }
-    Ok(format!("built, {four} x 4 fins, radial ok, rel {rel:.0e}"))
+    Ok(format!(
+        "built, {four} x 4 fins, {} opened, contract ok, rel {rel:.0e}",
+        sc.opened
+    ))
 }
 
 #[test]

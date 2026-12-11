@@ -2309,9 +2309,12 @@ pub(super) fn local(
     // A ball reaching an edge's far end holds that edge whole, and no passage is read
     // (`leaving`): where the run's reach takes the ball to the cap and the cap is an edge
     // from the vertex ending on another (the tube flare's short edge, row `PF2850`), the ball
-    // stops [`FAR_SHARE`] of the way to that end. Only a ball that would be open is cut.
+    // stops [`FAR_SHARE`] of the way to that end. Only a ball that would be open is cut. So
+    // too a ball reaching past that share and no further, the cap rounding a hair under
+    // the far end (row `PF2931`: a rail's 7.4e-4 end piece between a seam and a blend's cut,
+    // its cap 5e-15 short of the far end, whose ball reached the end and was open).
     let r = match far_end([a, b], vertex, v) {
-        Some(far) if far <= r => FAR_SHARE * far,
+        Some(far) if FAR_SHARE * far < r => FAR_SHARE * far,
         _ => r,
     };
     // The inner disc is at most the room wide: a ball no wider proves nothing past it.
@@ -3938,6 +3941,8 @@ fn pole_tangent(
 /// their joint. Where they cannot be read and a face vanishes at the vertex (module doc, "A
 /// face vanishing at the vertex"), the radius [`vanishing_reach`] sizes, cut to [`cap`],
 /// marked as such ([`Widest::vanishing`]). `None` where neither can be read: sizing only.
+/// `want` is the run's reach: [`cap`] halves an edge whose box lies nearer than that (row
+/// `PF2931`: a rail's whole box held the seam vertex at the joint, read as 7e-9 from it).
 pub(super) fn widest(
     body: &Brep,
     faces: [Face<'_>; 2],
@@ -3945,6 +3950,7 @@ pub(super) fn widest(
     bounds: [&[Bound<'_>]; 2],
     vertex: VertexId,
     allowed: f64,
+    want: f64,
 ) -> Option<Widest> {
     // Reader A is not read here: the widest ball stays on the faces' own charts, and a vanishing
     // face's sizing as it is (row PF2382, review finding 9).
@@ -3961,9 +3967,12 @@ pub(super) fn widest(
         Some((at.v, kappa))
     });
     if let Some((v, kappa)) = read {
+        let near = cap(bounds, body, vertex, v, want);
+        let r = (0.25 / kappa).min(near);
         return Some(Widest {
-            r: (0.25 / kappa).min(cap(bounds, body, vertex, v, 0.0)),
+            r,
             vanishing: false,
+            capped: near < 0.25 / kappa,
         });
     }
     let r = faces
@@ -3971,9 +3980,11 @@ pub(super) fn widest(
         .filter_map(|&f| vanishing_reach(f, vertex, allowed))
         .reduce(f64::min)?;
     let v = body.vertex(vertex)?.point();
+    let near = cap(bounds, body, vertex, v, want);
     Some(Widest {
-        r: r.min(cap(bounds, body, vertex, v, 0.0)),
+        r: r.min(near),
         vanishing: true,
+        capped: near < r,
     })
 }
 
@@ -4021,6 +4032,9 @@ pub(super) struct Widest {
     pub(super) r: f64,
     /// Sized by [`vanishing_reach`]: no ball is read at the vertex.
     pub(super) vanishing: bool,
+    /// Cut to [`cap`]: another edge passes nearer the vertex than the faces' curvature
+    /// would let the ball reach (a short edge at a blend's cut, row `PF2931`).
+    pub(super) capped: bool,
 }
 
 /// Where face `f` vanishes at `vertex` (module doc, "A face vanishing at the vertex"): its

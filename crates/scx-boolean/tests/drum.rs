@@ -133,9 +133,14 @@ fn truth(d: Drum) -> f64 {
 }
 
 fn volume(b: &Brep) -> f64 {
+    volume_to(b, 1e-10)
+}
+
+/// `b`'s volume to `rel` of itself.
+fn volume_to(b: &Brep, rel: f64) -> f64 {
     scx_mass::volume(
         b,
-        RelAccuracy::new(1e-10).unwrap(),
+        RelAccuracy::new(rel).unwrap(),
         &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
@@ -254,15 +259,19 @@ fn radial_or_refused(r: Result<Brep, BooleanError>, want: f64, what: &str) -> bo
     true
 }
 
-/// BO31, `BO31b`: a hole whose flat end lies on the bore's tangent plane touches the bore along
-/// a ruling 6 long, with material on both sides of it. Wherever the ruling lies (phases 0,
-/// 22.5, 90 and 180 from the bore's seam) the result has it as an edge of four fins (D5),
-/// which the default contract refuses by design and the radial contract proves, with the
-/// closed-form volume (`DRUM` less one hole from the plane out): on the seam it is the seam
-/// edge; off it, the bore's face is slit along the ruling (`BO31b`). Through holes start on the
-/// plane, blind ones end on it; seams 0 and 90 about the hole's axis.
+/// BO31, PF2887: a hole whose flat end lies on the bore's tangent plane touches the bore along
+/// a ruling 6 long, with material on both sides of it. The wall between the hole and the
+/// bore is thinner than the resolution beside the ruling, so it is opened (Brett's
+/// sub-resolution ruling (a), (b)): wherever the ruling lies (phases 0, 22.5, 90 and 180 from
+/// the bore's seam), with the end on the plane or `off` past it within the zone either way,
+/// the result is a manifold solid whose mouth closes on the end's rim arcs (which lie within
+/// the zone of the bore), one wall recorded as `Opened`, the volume (`DRUM` less one hole
+/// from the end out) within its bound. Through holes start on the end, blind ones end on it;
+/// seams 0 and 90 about the hole's axis. Before PF2887 an edge of four fins along the ruling
+/// (`BO31b`, as the pin builds it): the mouth was not opened where its lines ran past the
+/// end's rim.
 #[test]
-fn a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_wherever_the_seam_lies() {
+fn a_hole_whose_flat_end_touches_the_bore_along_a_line_opens_its_mouth_wherever_the_seam_lies() {
     let drum = bored();
     let (b, a) = (DRUM.bore, DRUM.hole);
     let want = truth(Drum {
@@ -272,22 +281,43 @@ fn a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_wherever_the
     // `truth` takes eight holes; one is the annulus less an eighth of their share.
     let annulus = PI * (DRUM.r * DRUM.r - b * b) * DRUM.h;
     let want = annulus - (annulus - want) / 8.0;
-    for (phase, built) in [(0.0_f64, true), (22.5, true), (90.0, true), (180.0, true)] {
+    for phase in [0.0_f64, 22.5, 90.0, 180.0] {
         let (s, c) = (sin(phase.to_radians()), cos(phase.to_radians()));
-        for seam in [0.0_f64, 90.0] {
-            let (ss, cs) = (sin(seam.to_radians()), cos(seam.to_radians()));
-            let x = [-s * ss, c * ss, cs];
-            let far = DRUM.r + 5.0;
-            let through = cyl(&frame([b * c, b * s, 10.0], [c, s, 0.0], x), a, far - b);
-            let blind = cyl(
-                &frame([far * c, far * s, 10.0], [-c, -s, 0.0], x),
-                a,
-                far - b,
-            );
-            for (what, hole) in [("through", through), ("blind", blind)] {
-                let what = format!("{what} phase {phase} seam {seam}");
-                let r = outcome(&drum, &hole, BooleanOp::Subtract);
-                assert_eq!(radial_or_refused(r, want, &what), built, "{what}");
+        for off in [0.0, 5e-6, -5e-6] {
+            // the hole's end `off` further out keeps a disc of the hole's by `off` more
+            let want = want + PI * a * a * off;
+            let e = b + off;
+            for seam in [0.0_f64, 90.0] {
+                let (ss, cs) = (sin(seam.to_radians()), cos(seam.to_radians()));
+                let x = [-s * ss, c * ss, cs];
+                let far = DRUM.r + 5.0;
+                let through = cyl(&frame([e * c, e * s, 10.0], [c, s, 0.0], x), a, far - e);
+                let blind = cyl(
+                    &frame([far * c, far * s, 10.0], [-c, -s, 0.0], x),
+                    a,
+                    far - e,
+                );
+                for (what, hole) in [("through", through), ("blind", blind)] {
+                    let what = format!("{what} phase {phase} off {off} seam {seam}");
+                    let body = outcome(&drum, &hole, BooleanOp::Subtract)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let doc = Document::default();
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let settings = Settings::new();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    scx_check::contract(&body, &mut cx, Contacts::Refused)
+                        .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+                    let [r] = body.removed() else {
+                        panic!("{what}: removed {:?}", body.removed());
+                    };
+                    assert_eq!(r.how, scx_brep::op::Removal::Opened, "{what}");
+                    let got = volume_to(&body, 1e-13);
+                    assert!(
+                        (got - want).abs() <= r.bound,
+                        "{what}: volume {got} against {want}, bound {}",
+                        r.bound
+                    );
+                }
             }
         }
     }
