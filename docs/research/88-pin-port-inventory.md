@@ -86447,3 +86447,31 @@ solidcore bugs: none.
 retries: none. slow-downs: none on paths that built before (only the refused procedural case
 now does work). sampled: none. solidcore bugs: offset-in-past-profile-no-effect. pin-shape:
 none.
+
+## offset-extend-tangent-3 slice A as built (12-06): PF2409's parted-side rule lands; the slot loft refuses by name
+
+**What.** Row PF2409's parted-side rule, from offset-extend-tangent-1 and -2 (ruled 12-11). An offset NURBS face goes on Ruled (the pin's `Continuity::Ruled`, end tangents) past each side holding a met edge where the neighbour's offset parts from its own. A station's signed reach lies past the edge, off the face, by more than the zone, and the neighbour is offset too (`e != 0`). The face goes on Natural past every other side (`scx_offset::margin::Margins::parted`, `scx_surface::extend_ruled_past`, `extend_sides_over_by`). An open or kept neighbour keeps its own surface, so it does not part (the joined slot loft's open top, ruling 12-11).
+
+**Sampled.** The parted read is made at the margin's stations (`EDGE_SAMPLES`), not proved. A parting that peaks between stations within the zone at each one is missed, and its side goes on Natural. The read owes `Owed::PartedSampled` (188, `parted_sampled`, `crates/scx-num/src/cert/owed/PartedSampled.md`) on the face wherever it was made (`Margins::parted_read`: a met edge whose neighbour is offset too; `crate::meets::meet_surface`). Proof owed: a certified enclosure of the signed reach along each met edge (both faces' normals over the edge's pcurve boxes, and the edge's tangent), row PF2977. Not attempted in this slice: scx has normal cones over uv boxes (`Surface::normal_cone_over`), but no enclosure of the reach's form along an edge. The pin makes no such read; it continues every side Ruled.
+
+**The slot loft (shell_slot_loft, open at its bottom, 1 and 0.5).** Main built these with the walls continued Natural past the corner rulings. The volumes were within 5e-7, but the cavity's corner edges were 0.9e-3 to 3.6e-3 off the walls' Ruled meet at 1 (the pin is within 3.3e-5). With the rule, both refuse. The slot's lines meet its arcs tangentially, so at each corner ruling's bottom end the walls' normals agree (|dot| = 1). Their inward offsets therefore meet tangentially at that end's offset: (-20, -9.524, -0.153) at 0.5, (-20, -9.048, -0.306) at 1, (-20, -8.096, -0.611) at 2. That point is below the open bottom, off both walls, in their continuations. scx-ssi does not make edge 2's section through that tangent contact. At 0.5 it is Unresolved at (-20.015, -9.531, -0.176), size 9.8e-6. At 1 the march (`march.rs` `walk`) meets a seed already used, a second arc along the same branch, at (-20.48, -9.28, -1.03), after a step of 1.40 that passed the contact.
+
+Ruling (a') (coordinator 12-11): when an edge's section is Stalled or Unresolved, scx-offset maps the failure to `OffsetError::TangentEndOutside { edge, at, cause }` (`crate::join::tangent_end_outside`), with the section's error as its source, if all of these are proved:
+- the edge's two faces are offset by the same distance d;
+- both faces have a parted side;
+- at an end of the edge the faces are tangent: `scx_bodyq::convex_at` gives `Convexity::Tangent` within zone / |d|, the angle at which offsets d away part by the zone;
+- that end lies on a plane face that is not offset;
+- the failure point lies past that plane, off the material's side, by more than the zone.
+Without that proof the generic error passes through. Nothing is predicted and nothing is refused up front. Once scx-ssi makes these sections (PF2941), the cases build with no change here. At 2 the march stalls at the top tangency (-5.70, -2.85, 18.83), on the faces' side of the open plane, so the refusal stays the generic one (PF2487, PF2533); the test now accepts Stalled as well as Uncertified.
+
+**Tests.**
+- Added: `shell_slot_loft::a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends` (1 and 0.5 refuse TangentEndOutside at a tangent corner end (±20, ±10, 0), with a Stalled or Unresolved source).
+- Added: `the_joined_loft_s_cavity_corners_lie_on_the_ruled_meet` (joined loft open at its bottom, 1 and 0.5: 4 cavity corners within the zone of the walls' Ruled meet). Its truth (`corner_rulings`, `off`, `ruled`, `ruled_meet`, `cavity_corners_off_the_ruled_meet`) is offset-extend-tangent-2's probe, moved into the file.
+- PF2409's cavity volumes: `ruled_extension.rs` (offset-extend-1's closed-form tests, on this branch).
+- Ignored on purpose with `PF2941` (main built them; they come back when PF2941 lands): `a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes` (proved the volume at 1 and 0.5 against the integration plus corner wedges; it cannot see the corner error) and `the_shell_one_thick_keeps_no_v_in_its_corner_edges` (proved no V in the corner edges at 1, PF2571).
+- No test was removed.
+- tube_flare (`offset_tube_flare::`, 3 tests) passes with the e != 0 fix. 26766 (`t_rig` shell/, 71 cases) matches the count file: 26766 #2 built, pin=built.
+
+retries: none added. `extend_ruled_past` keeps the first Ruled growth when its second ask is refused, and leaves the Ruled sides ungrown when the first ask is refused. That is the pin's own two-step sizing, as `extend_ruled_by_margin` on main does (not failure-triggered method switching). The TangentEndOutside mapping renames a refusal; it is not a retry.
+slow-downs: see the costs below. `tangent_end_outside` runs only after a section has already failed: it does one `extension_margins` per face and one `convex_at` per end.
+pin-shape: none.

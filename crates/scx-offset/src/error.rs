@@ -17,6 +17,7 @@ use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_ssi::SsiError;
 use scx_surface::OffsetError as SurfaceOffsetError;
 
 use crate::sheets::OffsetSheetsError;
@@ -685,6 +686,22 @@ pub enum OffsetError {
         /// Where the two voids touch.
         at: Point3,
     },
+    /// Edge `edge`'s section failed (`cause`, stalled or unresolved) where its two faces are
+    /// proved tangent at an end of it that lies on a face not offset (a shell's open face),
+    /// and both faces' sides part, so they are continued Ruled: the two offsets meet
+    /// tangentially at that end's offset, off both faces in their continuations, a tangent
+    /// contact of the section that the general intersector does not resolve (row PF2941).
+    /// A slot lofted to a circle, shelled open at its bottom (its walls tangent where the
+    /// slot's lines meet its arcs). The pin builds these; a capability gap, not an impossible
+    /// input: the cause through [`std::error::Error::source`].
+    TangentEndOutside {
+        /// The edge, of the input.
+        edge: EdgeId,
+        /// The end where its faces are tangent, on the input.
+        at: Point3,
+        /// The section's own refusal.
+        cause: SsiError,
+    },
 }
 
 impl OffsetError {
@@ -719,9 +736,10 @@ impl OffsetError {
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
-            Self::Unsupported(_) | Self::TubeFolds { .. } | Self::TubeNotCertified { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::Unsupported(_)
+            | Self::TubeFolds { .. }
+            | Self::TubeNotCertified { .. }
+            | Self::TangentEndOutside { .. } => ErrorKind::Unsupported,
             Self::Exhausted | Self::FacesUndecided { .. } => ErrorKind::Exhausted,
             Self::Local(e) => e.kind(),
             Self::Round(e) | Self::Reblend(e) => e.kind(),
@@ -772,6 +790,7 @@ impl OffsetError {
             Self::MissesWall { .. } => "offset_misses_wall",
             Self::WallsTouch { .. } => "offset_walls_touch",
             Self::VoidsTouch { .. } => "offset_voids_touch",
+            Self::TangentEndOutside { .. } => "offset_tangent_end_outside",
         }
     }
 }
@@ -863,6 +882,9 @@ impl fmt::Display for OffsetError {
             Self::VoidsTouch { .. } => f.write_str(
                 "a dome's inset ball would touch the main cavity at one point, so the two voids would meet there",
             ),
+            Self::TangentEndOutside { .. } => f.write_str(
+                "an edge's faces are tangent at an end on an open face, and the section of their offsets through that contact is not made",
+            ),
         }
     }
 }
@@ -875,6 +897,7 @@ impl std::error::Error for OffsetError {
             Self::Round(e) | Self::Reblend(e) => Some(e),
             Self::Boolean(e) => Some(e),
             Self::Ceiling(e) => Some(e),
+            Self::TangentEndOutside { cause, .. } => Some(cause),
             _ => None,
         }
     }
