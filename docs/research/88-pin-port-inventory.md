@@ -85112,3 +85112,80 @@ On main, no verdict moves in scx-check's tests (182 + 174 unit) or scx-offset's 
 scx-check tests 1237.7e9 -> 1271.1e9 (+2.7%), scx-offset tests 14561e9 -> 14606e9 (+0.3%).
 retries: none. slow-downs: the probes +4% to +13% (they decide where before they refused);
 main's suites +2.7% / +0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2933/PF2625 as built (12-11, railed-shell-1): a continuation that keeps its normal
+
+SolidCraft's `a_shell_of_a_railed_loft_between_rounded_rectangles_builds` shells a railed loft
+of two rounded rectangles 2 mm inward with its top open. On main it ran 334 s (4.80T
+instructions:u) and then refused face 1 as `NotWithin { bound: inf, ended: Floor }`.
+
+Why the bound was infinite:
+- Face 1 is a degree-4 quarter-round corner, u knots [1,1,1,1,1,1.5,1.5,1.5,2,2,2,2,2].
+- Its meets ask margins of 3.0 to 4.8 mm per side, so the fit box grows to u [0.41, 2.96],
+  v [-0.05, 1.04].
+- The end pieces' own polynomial (the Natural continuation, 12-05) loses its normal there,
+  near u 0.45 and past u 2.2.
+- The offset's enclosure is unbounded on those cells. The certified search halved their rows
+  and columns every round (124 x 857 cells by fit 25) and ended at the rounding floor of
+  another cell.
+
+The pin continues the base Ruled (`reach.rs` `extended_by_margin`, `Continuity::Ruled`, one
+margin, asked again by margin^2/shortest).
+
+As built (ruled 12-11, "PF2933 revised"):
+- `meets.rs` keeps the per-side Natural continuation, unless some asked NURBS face's
+  continuation is not proved to keep its normal past its own box. `keeps_normal` decides this
+  with `Surface::normal_proved_over` (new, `normal_angle.rs`), once for the join and before
+  any fit. In that case every NURBS face is continued by `scx_surface::extend_ruled_by_margin`
+  (new, `extend.rs`): the pin's Ruled continuation, one margin, the margin^2/shortest re-ask.
+  Its closure test's `Owed::SurfaceClosure` is carried on `Meet::Net` and noted on the face.
+- Every face goes Ruled, not only the flagged one. With the corners Ruled and the sides
+  Natural, the shell built in 27 s, but its Full check left SSI pairs undecided (`Untraced`
+  and `Unresolved` between neighbouring walls).
+- In the scx-offset program only one other test flags a face:
+  `offset_thin::a_neck_whose_net_bulges_certifies_only_on_a_finer_cut`. It is unchanged.
+- A cell left unbounded at the end of the fit is now `ProceduralError::Unbounded { cell }`
+  (`procedural_unbounded`), not `NotWithin` at Floor. The cusp test
+  `an_offset_over_a_cusp_names_the_unbounded_cell` covers it.
+
+Ruled everywhere, as the pin does it and as the first 12-11 ruling had it, moved 8 scx-offset
+tests, 7 of them builds the pin makes:
+- Section `Unresolved` on tube_flare 2 and 6 and on slot_loft 1.
+- `StepControl` on pf87 block.
+- A `LoopOpen` pcurve.
+- `TopologyChanges` on the sharp corner.
+
+Why Ruled extensions fail downstream is row PF2941.
+
+Results:
+- The railed loft builds: 19 faces, shell volume 63712.14. The pin builds 19 faces, volume
+  63697.61.
+- The Full check of the result is clean but costs 9.2T instructions:u (340 s in a test build).
+  The test checks `Scope::Import`; the Full run was by hand. An SD row was asked for.
+- Test `railed_loft_shell::a_railed_loft_shells_two_millimetres_with_its_top_open`
+  (`// perf:`, 33 s in a test build), with data in `tests/data/railed_loft.scx.txt`.
+- Cost (instructions:u, release, one core):
+  - Op: scx 614.9G, pin 204.4G (SolidCraft engine `solid.shell`); the whole scx test is
+    613.2G. Filed as SD345.
+  - On main the op refused after 4.80T.
+- The per-join normal check, measured on the whole test, main against branch, release:
+  - shell_railed_loft far end: 139.5G -> 139.6G (pin op 68.6G); both ends: 145.6G -> 145.6G
+    (pin op 62.0G).
+  - tube_flare t 2: 50.90G -> 50.94G; t 6: 129.86G -> 129.99G (the pin's whole test 116G).
+  - pf87 block: 87.33G -> 87.35G. slot_loft bottom: 307.68G -> 307.90G.
+  - g2 corner: 891.0G -> 891.2G. round_curved: 274.53G -> 274.71G.
+  - pm1_8c pipe: 339.9G -> 340.4G (+0.15%). sharp corner: 3.62G -> 3.64G.
+- Tests: scx-offset 765/765 pass, none changed. New tests:
+  - `a_normal_is_proved_off_a_cusp_and_not_over_it` (scx-surface, normal_angle).
+  - `an_offset_over_a_cusp_names_the_unbounded_cell` (scx-surface, procedural offset).
+  - The railed-loft shell.
+
+retries: `extend_ruled_by_margin` asks once more (margin^2/shortest, the pin's re-ask), keeping
+the first ask if the second is refused; a refused first ask leaves the base as it is. Both are
+the pin's.
+slow-downs: SD345 (the op, 3.0x the pin); the Full check's 9.2T on this body (SD asked).
+sampled: `Owed::SurfaceClosure` from the Ruled continuation's closure test, now noted on Net
+faces.
+solidcore bugs: none.
+pin-shape: one margin for every side on the Ruled route (the pin's); per-side sizing is
+PF2934.

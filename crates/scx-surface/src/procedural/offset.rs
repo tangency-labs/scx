@@ -456,6 +456,11 @@ impl Offset {
         .map_err(ProceduralError::Fit)?;
         let bound = fit.bound.value();
         if !bound.is_finite() {
+            // A cell with no finite enclosure is the definition's, not the fit's: named as
+            // the cell where the offset is not proved defined (PF2625).
+            if let Some(c) = fit.cells.iter().find(|c| !c.bound.value().is_finite()) {
+                return Err(ProceduralError::Unbounded { cell: c.uv });
+            }
             return Err(ProceduralError::NotWithin {
                 bound,
                 ended: fit.ended,
