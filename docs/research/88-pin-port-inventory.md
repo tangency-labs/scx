@@ -84506,3 +84506,17 @@ No refusal kind is left, so no kernel change. The slice is test-only: `the_slive
   meet a tube. pm1_5c halves for that reason.
 
 retries: none. slow-downs: none. pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2920 as built (12-11, lsr3-bisect-2): back_on leaves an end on the other face's rim
+
+**Regression.** The lsr3 sweep (seated-screw unions with drill and slot cuts) went from 11 hard-wrong bodies (Ok, but the Full check finds faces crossing) to 35. A bisect over the merges named TB1 (PF2858). PE2 keeps the base count, and TB1's merge brings it to 34. Disabling `back_on` on main restores the base refusals.
+
+**Cause.** `back_on` brings an open end that lies outside a face back onto it. The 24 new bodies are radial drills across the end of the sub-resolution crevice (drill1: r 0.02, 3e-5 past the end, at z -3; drill8: r 0.05, at the end, at z 0) at d 1.2e-5, 1.5e-5 and 1.9e-5, seam 0 and pi/2, both orders. The crevice's end ruling (the plate's hole wall against the shank's wall, one zone apart) ends on the plate's floor or top rim, which is inside the drill's hole and so off the shank's face. `back_on` moved that end up to the drill's rim. The union then went on to the drill mouth's imprint error (PF2894, the same FacesCross at the plate's bottom that the 11 base bodies show) and built bodies whose faces cross by 1.2-2.3 mm. Before TB1, `edge_end` read the end on the plate's rim, and the union was refused (Unsupported Nurbs AfterFoot, NonManifold). The drilled operand itself is Full-clean.
+
+**Fix.** An end that `place` finds on the other face's boundary stays where it is, and `edge_end` reads it there as before PF2858. This choice is made up front from the geometry; it is not a fallback. The tilted-bore cases (whose end is past the bore's rim and inside the pilot hole's wall) keep their moved ends. All three `tilted_bore` tests fail when `back_on` is disabled and pass with the fix.
+
+**Pin.** It refuses the drill1 union at d 1.2e-5, 1.5e-5 and 1.9e-5 (status 1001). It builds drill8 at 1.5e-5 and 1.9e-5 with 15 faces, but its own check fails that body (Test #36, a suspicious edge near the seam). scx's old drill8 volume agrees with the pin's to 3e-8. So the crossing is in how the faces are joined at the drill mouth (PF2894), not in the volume.
+
+**Tests.** New: `interference::a_screw_drilled_across_its_crevice_end_builds_no_crossing_body` (drill1 and drill8 at 1.5e-5, both orders: refused or Full-clean). The whole scx-boolean test program passes: 695 integration and 305 unit tests.
+
+retries: none. slow-downs: one extra `place` per open end that lies outside a face (rare path). `tilted_bore` went from 1.2898G to 1.2866G instructions:u, which is noise. The drill1/drill8 probe (operands, cut, both unions and their Full checks) went from 198.8G to 3.39G and from 149.9G to 5.16G, because the bad bodies' Full checks are gone. Pin: the whole six-union probe (3 d x 2 drills, with checks) costs 78.8G, release. sampled: none. solidcore bugs: none new (the pin's drill8 check fault is the pin's own). pin-shape: none.
