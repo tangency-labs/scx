@@ -81253,3 +81253,29 @@ crossings that have no true intersection. It does not, so no code changed.
 - Not checked: turned torus/torus pairs (`Touch::bends`); the same tolerance reading applies.
 - Cost: none (test only). sampled: none. retries: none. slow-downs: none. solidcore bugs:
   none. pin-shape: none. No tests removed.
+
+## PF2707 re-check as built (12-06, stealth-regress-1): both regressions build on main; a test from #27111's numbers
+
+- **Re-check.** The two SolidCraft stealth census solids that built at eef7f0719 and refused at
+  gate 720 (#27111 `gap_past_body`, #27114 `step_degenerate_edge`) both build on main
+  4de6bb0fd9, read with `ProvedTo::Source` + healing and with `ProvedTo::Document`: #27111 12
+  faces, #27114 98 faces, Solid, no findings (the face counts they had at eef7f0719). No bisect
+  was needed again: stealth-census-1 bisected the regression to PF2065 (d35701677f), and
+  stealth-census-2 slice 1 (PF2707, `feature_reach` recognition accuracy) moved both.
+- **Cause, confirmed on main.** With `build::run`'s recognition accuracy put back to the body's
+  whole allowance, both refuse on main as `gap_past_body`: #27111 edge 9.0916e-3 mm off its face
+  in a body 1.9499 mm across (the census figure exactly), #27114 7.37e-3 mm in 6.11 mm. Both are
+  plates a few um thick (1 um, 5 um) in files stating 0.01 mm whose walls are ruled cubic
+  B-splines of 19 poles; read as a quadric within 0.01 mm, the wall stands its rim edges up to
+  9 um off. #27114's `step_degenerate_edge` at gate 720 was the same misreading collapsing a
+  5 um edge (PF2030). The read mode does not explain the refusal: it happens under both.
+- **Test.** scx-step `a_thin_plates_spline_wall_is_not_read_as_a_quadric_off_by_more_than_its_edges`
+  rebuilds #27111's wall from its numbers (the 19 poles and knots of the B-spline surface, the
+  plate 7.7 to 7.701 mm, its straight outline E D C B) and asserts a Solid of 7 faces, every
+  recognition within a quarter of the plate's thickness, and the volume, the outline's area with
+  the spline's part integrated exactly (Gauss on each span), times 1 um, to 1e-3. It fails on the
+  old accuracy with #27111's own refusal (edge 0.0090916 mm off, body 1.9499 mm) and passes on
+  main. It complements `a_wall_off_a_plane_by_more_than_its_edges_are_long_is_not_taken_for_one`
+  (the `sign_undecided` form, a rational arc read as a plane). No kernel code changed.
+- Cost: no code changed, so main equals head. Whole read+build, instructions:u, one pinned core,
+  best of 3, release probe: #27111 455.8 M, #27114 4156.2 M.
