@@ -14,7 +14,7 @@ use scx_brep::{
     Absent, EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull,
 };
 use scx_curve::CurveError;
-use scx_make::MakeError;
+use scx_make::{EditableError, MakeError};
 use scx_num::error::ErrorKind;
 use scx_nurbs_surface::net_edit::NetEditError;
 use scx_surface::{OffsetError, SurfaceError};
@@ -173,6 +173,8 @@ pub enum LocalDefect {
     NetEdit(NetEditError),
     /// A region closed inside out could not be turned the right way out.
     Reverse(ReverseError),
+    /// An analytic face's exact form was not made for a face it takes (PF2961).
+    Editable(EditableError),
 }
 
 impl LocalError {
@@ -442,6 +444,7 @@ impl fmt::Display for LocalDefect {
             Self::Tangency(e) => write!(f, "a tangency proof failed on a valid body: {e}"),
             Self::Offset(e) => write!(f, "an offset of an analytic surface failed: {e}"),
             Self::NetEdit(e) => write!(f, "a control-net edit was refused: {e}"),
+            Self::Editable(e) => write!(f, "the face's exact form: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
         }
     }
