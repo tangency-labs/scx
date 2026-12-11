@@ -1000,8 +1000,8 @@ fn a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary() {
     // and the Boolean opens it there (PF2786, Brett's sub-resolution ruling 12-10 (a), (b)):
     // the body is a manifold, so the file is too, every `EDGE_CURVE` of two uses, and reads
     // back to the same faces and edges. (Before PF2786 the line was one edge of four uses,
-    // written as two; `a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary` and
-    // `a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges` still write those.)
+    // written as two; `a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges`
+    // still writes those.)
     // The mouth's edges are Measured (the zone off the plane), so the reader fits their
     // pcurves, proved within the zone. Truth: the block less the hole's cylinder, from the
     // closed form, within the mouth's recorded bound.
@@ -1041,17 +1041,45 @@ fn a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary() {
 
 #[test]
 fn a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary() {
-    // The pin's `a_blind_hole_tangent_to_a_side_leaves_the_side_a_crack`: the side is one face
-    // on both sides of the tangent line (joined below the hole). Its two wedges of material are
-    // the side's one use and a half of the hole, and the other half of the hole and the side's
-    // other use; each is an `EDGE_CURVE` of two uses.
+    // The pin's `a_blind_hole_tangent_to_a_side_leaves_the_side_a_crack`: a blind hole whose
+    // side touches the block's side along a line from the hole's flat end to the top. The wall
+    // between them is thinner than the resolution beside the line, and the Boolean opens it,
+    // the mouth closing on the hole's end rim (PF2887, Brett's sub-resolution ruling 12-10
+    // (a), (b)): the body is a manifold, written with every `EDGE_CURVE` of two uses, and reads
+    // back to the same faces and edges. Before PF2887 the line was one edge of four uses, the
+    // side one face on both sides of it, written as two edges the reader joined (PF1070;
+    // still written and joined by `a_prism_of_a_pinched_profile_is_written_as_a_manifold_boundary`).
+    // The pin keeps the crack. Truth: the closed form, within the mouth's recorded bound.
     let body = block_less_cylinder([30.0, 20.0, 10.0], [10.0, 15.0, 2.0], 5.0, 9.0);
-    four_uses_written(&body, "blind");
-    // The reader joins the two into the edge of four uses (PF1070).
-    let (_, built) = round_trip(&body, "blind");
+    assert!(body.edges().all(|e| e.fins().len() == 2));
+    let [r] = body.removed() else {
+        panic!("removed {:?}", body.removed());
+    };
+    let w = written(&body, "blind");
+    edges_have_two_uses(&w.exchange);
+    let (_, imp) = read_back(&w.text);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let [read] = &imp.built[..] else {
+        panic!("{} bodies", imp.built.len());
+    };
+    let zone = doc().resolution().zone().mm();
+    for n in &read.notes {
+        match n {
+            Note::PastRatio { .. } => {}
+            Note::Fitted { bound, proved, .. } => assert!(*proved && *bound <= zone, "{n:?}"),
+            other => panic!("the reader had to turn or recognise: {other:?}"),
+        }
+    }
+    let built = &read.body;
     assert_eq!(built.faces().len(), body.faces().len());
     assert_eq!(built.edges().count(), body.edges().count());
-    close(measure(&built).0, 6000.0 - PI * 25.0 * 8.0, 1e-7);
+    let want = 6000.0 - PI * 25.0 * 8.0;
+    let got = measure(built).0;
+    assert!(
+        (got - want).abs() <= r.bound + 1e-7 * want,
+        "{got} vs {want} within {}",
+        r.bound
+    );
 }
 
 #[test]

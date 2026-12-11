@@ -84908,6 +84908,27 @@ Tests re-expected on purpose. For each: before -> now, and what it proved.
   - New `a_trough_touching_the_bottom_along_its_length_is_refused_as_a_split` holds the one-piece
     cut's refusal.
 
+- scx-step `write::a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary` (the pin's
+  `a_blind_hole_tangent_to_a_side_leaves_the_side_a_crack`).
+  - Before: an edge of four uses, the side one face on both sides of the line, written as two
+    edges that the reader joined (PF1070).
+  - Now: opened at the hole's end rim, every `EDGE_CURVE` of two uses, read back to the same
+    faces and edges, volume within the record's bound.
+  - The pin keeps the crack. The PF1070 join is still written and read by
+    `a_prism_of_a_pinched_profile_is_written_as_a_manifold_boundary`.
+- difftest `t_line_touch::a_flat_end_touching_a_curved_face_along_a_line_builds_wherever_the_seam_lies`:
+  - Before: the eight drum hole scenes each kept an edge of four fins (radial contract).
+  - Now: each opens, Full contract, one `Opened` record, volume within its bound plus the mass
+    accuracy.
+  - The boss and 3665 column scenes are unchanged.
+- difftest `t_booleans` corpus count: `booleans/17439-cylinder-cavity-along-x-touching-the-floor#8`,
+  `...-touching-a-wall-along-a-line#8` and `...-touching-two-walls-along-lines#8` move from
+  `built truth+pin` to `built truth`.
+  - They still meet the closed-form volume.
+  - They no longer match the pin's area at 1e-6: scx opens the cavity's wall at each touch line,
+    and the pin keeps the four-fin touch.
+  - Re-blessed by hand, those three lines only.
+
 New test: `thin_at_the_zone::a_rod_lying_in_a_block_within_the_zone_of_its_top_opens_its_mouth`.
 It covers three seam turns (0, 90, 37 degrees) and d in {+-1e-3, +-2e-5, +-9e-6, +-1e-6, 0}.
 Within the zone the rod opens, within the bound; past it, the result is exact.
