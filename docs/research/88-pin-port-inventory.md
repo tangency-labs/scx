@@ -83978,6 +83978,147 @@ retries: none. slow-downs: none (one constraint walk per halved side, replacing 
 retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
 sampled: none. solidcore bugs: none.
 
+## PF2882 as built (12-06, ball-seeds-1): a sphere's pole in a shallow crossing's band is apart
+
+Two r5 balls whose centres are `d` apart square to their axes: on main every op failed from
+`d` 1.8e-5 to 1e-2 (Build 1.8e-5..1e-4, imprint loops 1.8e-4..3.2e-4, Seeds 5.6e-4..1e-2);
+along the axes (z, through the poles) and aslant (1,1,1) they built. Each pole stands
+`d^2 / 2r` from the other ball, within the reach for `d` up to `sqrt(2 r res)` = 1e-2, while
+the crossing circle passes `d / 2` from it at an angle `d / r`. The pole was read as a
+contact (vf pole on the face, ve pole on the seam, ef end hits), and in `isolate` the seam's
+run end (the pole) stood for the run's root, as for a thin lens, so the crossing 5e-3 on was
+lost and the seeds found no consistent side.
+- `contact::pole_apart` (scx-boolean): a vertex that is a sphere's pole (a collapsed edge,
+  every wall the one sphere) is apart from a face of the other side where the sphere crosses
+  that face beyond the reach: the first-order crossing `s = |h| / sin a` from the pole's
+  height `h` and the normals' angle `a`, beyond the reach, and the sphere's point there within
+  the reach of the face (`near_face`). A pole is no corner (the sphere is smooth there), so
+  unlike PF1745's planar walls this holds at any reach. `vf`, `vertex_on_edge` (each face of
+  the edge) and `ef`'s end hits skip such a pole. A pole on the face to within the rounding
+  of its coordinates (`rounding_of_copies`) meets it there and is never apart: a ball
+  inscribed in a cylinder's end touches the wall at its pole, where the height and the
+  normals' angle are both rounding (booleans/16870, scx-weld's three-quarter fusion cap).
+  The test reuses the caller's foot (`vf`'s, or an end hit's uv on the face's own surface),
+  so the `tangent-sphere-box` work count is unchanged.
+- `scx_surface::intersect_curve_apart`: `intersect_curve` with ends the caller knows are
+  apart; such an end is no event in `isolate`, so it stands for no run's root or turn and the
+  run's root is the hit. `ef` reads again with it only where a plain hit is at an end that is
+  such a pole (analytic surfaces; a NURBS curve keeps its root beside its end, PF1085).
+- Sweep (d 1e-6..1 in quarter decades; x, z, oblique; union, intersect, subtract; 1e-5
+  resolution): the whole x band 3.2e-5..1e-2 now builds, contract clean, volumes within 6e-9
+  of the closed-form lens (most within 1e-13). Unchanged from main: x 1.8e-5 Defect(Build)
+  for all ops (pin: intersect valid, union and subtract built invalid); oblique 5.6e-6
+  `no_exact_pcurve` (pin valid); subtract at `d` up to 1e-5 refused thinner_than_resolution
+  (pin empty; thin_lens ruling). Rows: PF2898 (x 1.8e-5), PF2899 (oblique 5.6e-6); SD336
+  for the x band's cost against the pin's.
+- Cost (instructions:u, release, one pinned core, op only, no check, best of 3 (9 for the
+  cases built before), main 254cf51e90 -> branch, measured back to back; pin ba1011fe0d):
+  x u 4e-3 fail 2.884G -> 5.613G (pin 5.169G); x u 1e-2 fail 2.917G -> 5.551G (pin 1.257G);
+  x i 1e-2 fail 2.911G -> 9.699G (pin 1.258G); x s 1e-2 fail 2.891G -> 5.748G (pin 1.259G);
+  x u 1e-4 fail 0.207G -> 5.945G (pin 1.196G); built before: x u 0.1 52.143M -> 52.152M
+  (pin 1.334G), z u 1e-2 17.665M -> 17.656M (pin 0.261G), o u 1e-2 2.881G -> 2.879G (pin
+  1.065G). The newly built x band costs 1.1-8x the pin's (SD336).
+- Tests: scx-boolean `close_balls::balls_a_little_apart_square_to_their_axes_are_built` (x
+  at 3.2e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1) and `..._along_and_aslant_their_axes_are_built` (z,
+  oblique at 1e-3, 1e-2), each op against the closed-form lens volume; scx-surface
+  `a_seam_from_poles_apart_from_a_ball_beside_it_crosses_it_at_its_roots` (plain read: the
+  two poles; with the ends apart: the two crossings at `d / 2`). Removed: none.
+- sampled: none. retries: none. slow-downs: none on cases built before (above); the pole
+  test takes one more foot only at a pole within reach of an edge (`vertex_on_edge`), elsewhere
+  the caller's. solidcore bugs: none.
+  pin-shape: none.
+
+## PF2882 review fixes as built (12-06, ball-seeds-2)
+
+ball-review-1 (FIX) on ball-seeds-1's PF2882: (1) `pole_apart` called a pole apart to first
+order (`s = |h| / sin a` past the reach, then `near_face` at the step), which is unsafe where
+the gap closes faster than linearly; (2) in `isolate`, with both ends dropped as apart and no
+root or turn left, the empty event list read as all near and the whole curve went to
+`path.clip`, an overlap.
+- `contact::pole_apart` now proves apart to second order: within the reach of the pole the
+  gap along the other face's normal closes by at most `sin a * arc` (the tilt),
+  `arc^2 / 2r` (the sphere's fall from its tangent plane) and `k across^2 / 2 (1 + y^2)` (the
+  other surface's rise, `k` its greatest curvature near the foot, `across` the pole's offset
+  across the normal plus the arc, `y = k across`), where `arc = reach (1 + (reach/r)^2)` holds
+  every sphere point within the reach of the pole. Apart only where what is left of `|h|` is
+  past `rounding_of_copies` (which also keeps the inscribed-ball case: a pole on the face to
+  within rounding is never apart). `contact::bend_bound` gives `k`: plane 0, cylinder and
+  sphere `1/R`, torus `max(1/minor, 1/(major - minor))` (horn: none), cone `cos a / rho` at
+  the least axis distance within `2 reach` (none at the apex); NURBS and procedural faces
+  have no bound, so a pole is never apart from them (`vf` and `vertex_on_edge` reached
+  them before; `ef` already skipped NURBS). The first-order crossing is still confirmed with
+  `near_face`; it only narrows.
+- `scx_surface::intersect` `isolate`: where an end was dropped as apart, all events near is
+  no overlap (the runs' roots and turns are the hits), and no event at all is no hit.
+- Counter-case (A r5 at (0,0,5), B r5 at (1e-6, 0, 15 - 1e-11)): height 1e-11, sin 2e-7, so
+  the first-order step is 5e-5 past a reach of 1e-5 and the old test called it apart; the
+  bend terms (2e-11) exceed the height, so it is not apart now.
+
+## PF2915 as built (12-06, ball-seeds-2): a ball resting on a pole within the rounding
+
+ball-review-1 item 5: A r5 at (0,0,5), B r5 at (1e-6, 0, 15 - 1e-11). The intersection
+returned a body with no face, which `scx_check::contract` refuses (`Breach::Empty`); the same
+on main and after PF2882. That body is scx's empty result (guard.rs: an empty result, no
+faces, is a correct answer), the one two disjoint balls and two balls exactly 10 apart give.
+It is reached honestly here: the lens is 1e-11 deep, within `guard::feet_rounding`
+(`EPS_REL` of the faces' size, the pin's `SM_EFF_ZERO`, 1.0e-11 at size 10, plus 16 ulps of
+the coordinates), so `lost_sliver` reads the touch point as an exact touch, and
+`witness::refute_empty` finds no vertex of either ball strictly inside the other. Past that
+rounding (depth 3e-11 and deeper, along z) the intersection is refused
+`ThinnerThanResolution`, a sub-resolution lump (PF2748). The union (two balls joined at the
+touch, four shells) and the difference are built, contract-clean, at the closed-form volumes.
+The pin refuses all three ops (`triangle_decomposition`: legs shorter than the base), at depth
+1e-11 as at deeper ones.
+- No code change. Test: scx-boolean
+  `close_balls::a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch` (the
+  review's case and the exact touch along z: intersection empty, no face and no shell;
+  union and difference contract-clean at the closed-form volumes).
+- Open for review: the 1e-11 depth is the guard's stated numeric zero, not the true rounding
+  of these coordinates (about 1e-14); reading it as a lump would refuse the intersection
+  `ThinnerThanResolution` as at 3e-11.
+
+PF2882 review fixes, cost (instructions:u, release, one pinned core, op only (run minus
+load-only run), no check, best of 3; main ddb1aa95d7 / ball-seeds-1 rebased ede5782fa5 /
+review fixes 7a7254a281; pin ba1011fe0d, same cases, release probe with SolidCraft's fixes,
+`boolean` under `Contract::Closed`):
+x u 4e-3 refused 2.820G / 5.610G / 5.610G (pin 31.50G); x u 1e-2 refused 2.812G / 5.569G /
+5.569G (pin 24.62G); x i 1e-2 refused 2.812G / 9.732G / 9.732G (pin 16.60G); x s 1e-2
+refused 2.812G / 5.573G / 5.573G (pin 20.56G); x u 1e-4 refused 0.206G / 5.754G / 5.754G
+(pin 27.47G); built on main: x u 0.1 47.238M / 47.241M / 47.241M (pin 23.03G), z u 1e-2
+15.235M / 15.236M / 15.237M (pin 4.885G), o u 1e-2 2.7777G / 2.7776G / 2.7776G (pin
+8.534G); the PF2915 case (rest): u 5.79M / 7.91M / 6.88M, i 4.06M / 6.18M / 5.15M, s 4.06M /
+6.18M / 5.15M (pin refuses at 0.6-0.9M). Every case builds the same topology on both
+branches, and close_balls' volumes hold. The pin figures are about 5-20x ball-seeds-1's
+(1.2-5.2G) on the same cases; this probe calls `make_sphere` and `boolean` once per process,
+with or without SolidCraft's fixes (x u 1e-2: 24.83G without), and the cause of the
+difference is not found. retries: none. slow-downs: the review fixes cost nothing measurable
+on the x band (+1e-6 %); against main the PF2915 case costs +1.1M (+19 % u, +27 % i and s)
+for the pole test's feet (ball-seeds-1's branch: +2.1M); sampled: none. solidcore bugs: none.
+pin-shape: none.
+
+## PF2882 and PF2915 second review fixes as built (12-06, ball-seeds-3)
+
+ball-review-2: PF2882's second-order bound is sound; one cone fix. PF2915's empty answer at
+1e-11 is not a proved touch.
+- `contact::bend_bound` takes the span it must cover, and `pole_apart` passes `2 * across`.
+  The rise term covers points of `other` up to `across` (the pole's offset plus the arc,
+  about `2.25 * reach`) across the foot's normal, rising at most `0.27 * across` along it
+  while `y` is at most a half: all within `2 * across` of the foot. The old `2 * reach` did
+  not cover them for a cone, whose curvature `cos a / rho` is read at the least axis
+  distance in that span. Plane, cylinder, sphere and torus bounds are global and unchanged,
+  so no ball case moves (cost unchanged by construction: the sphere/sphere path computes the
+  same values; the read moved after the normal, which both return "not apart" on `None`).
+- PF2915: the 1e-11 rest case's empty intersection is the guard's numeric zero, not a proof
+  of touch. `guard::feet_rounding` reads the feet's rounding as `EPS_REL * size` (the pin's
+  `SM_EFF_ZERO`, 1.0e-11 at size 10), kept for pin parity; the closed-form feet are exact to
+  about 3.5e-14, and the lens (9.95e-12 deep, about 1.4e-5 wide) is the same object as the
+  3e-11 lens refused `ThinnerThanResolution` (PF2748). Empty at a depth up to
+  `EPS_REL * size` is that numeric zero. Debt row PF2924 reads the feet's real rounding.
+  `close_balls::a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch` now takes
+  empty or `ThinnerThanResolution` for the 1e-11 intersection (comment names PF2924) and
+  keeps the exact-touch (centres 10 apart) intersection empty; union and difference unchanged.
+- Tests removed: none. sampled: none. retries: none. slow-downs: none (no ball case reaches
+  the changed cone read). solidcore bugs: none. pin-shape: none.
 ## PF2909 as built (12-06, area-cone-hang-1): a pole joint beside a collapsed use is refused
 
 Cause: the STEP reader (`scx-step` `assemble.rs`, `Assembler::records`) answers the writer's

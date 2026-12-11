@@ -1,0 +1,170 @@
+// Written for solidcorex. Apache-2.0.
+//! Two balls of radius 5 whose centres are a little apart (PF2882).
+//!
+//! Centres `d` apart square to the balls' axes: each pole stands `d^2 / 2r` from the other
+//! ball, within the resolution for `d` up to `sqrt(2 r res)` (0.01 at the default 1e-5),
+//! while the crossing circle passes `d / 2` from it. The poles lie in the band of a shallow
+//! crossing (the balls part by 2e-3 rad at `d` 0.01), not on the other ball: the seam's
+//! crossing is a hit of its own beside the run's end at the pole, and the pole is apart
+//! from the other ball, its face and its seam. Union, intersection and subtraction built
+//! from 3.2e-5 to 0.01 (they failed `classify_seeds`, `imprint_loops` or `build`), each
+//! checked against the closed-form lens; the pin builds them all. Along the axes (through
+//! the poles) and aslant they were built before and still are.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// The operands' geometry and the closed forms the test checks against, not code under test.
+#![allow(clippy::disallowed_methods)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_check::Contacts;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::made::sphere;
+
+const R: f64 = 5.0;
+
+fn ball(c: Point3, doc: Document) -> Brep {
+    let at = Frame::new(c, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    sphere(&at, Length::from_mm(R), &doc).unwrap().body
+}
+
+/// The volume of `op` on two balls of radius `R` whose centres are `d` apart: the lens is
+/// `pi (4R + d) (2R - d)^2 / 12`.
+fn want(op: BooleanOp, d: f64) -> f64 {
+    let h = 2.0 * R - d;
+    let lens = PI * (4.0 * R + d) * h * h / 12.0;
+    let ball = 4.0 / 3.0 * PI * R * R * R;
+    match op {
+        BooleanOp::Union => 2.0 * ball - lens,
+        BooleanOp::Intersect => lens,
+        BooleanOp::Subtract => ball - lens,
+    }
+}
+
+fn check(dir: Vec3, d: f64) {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+        let (a, b) = (ball(c, doc), ball(c + dir * d, doc));
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(&a, &b, op, &mut cx)
+            .unwrap_or_else(|e| panic!("{dir:?} d {d} {op:?}: {}", e.name()));
+        scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{dir:?} d {d} {op:?}: contract {e:?}"));
+        let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+        let v = scx_mass::volume(
+            &done.body,
+            acc,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        // Well inside the resolution's sliver over the balls' area (314 * 1e-5).
+        let w = want(op, d);
+        assert!(
+            (v - w).abs() <= 1e-7,
+            "{dir:?} d {d} {op:?}: {v} against {w}"
+        );
+    }
+}
+
+#[test]
+fn balls_a_little_apart_square_to_their_axes_are_built() {
+    for d in [3.162e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1] {
+        check(Vec3::new(1.0, 0.0, 0.0), d);
+    }
+}
+
+#[test]
+fn balls_a_little_apart_along_and_aslant_their_axes_are_built() {
+    let s = 1.0 / 3f64.sqrt();
+    for d in [1e-3, 1e-2] {
+        check(Vec3::new(0.0, 0.0, 1.0), d);
+        check(Vec3::new(s, s, s), d);
+    }
+}
+
+/// PF2915 (ball-review-1): B rests on A's north pole, 1e-11 into it and 1e-6 aside (centres
+/// `10 - 1e-11` apart along z), and B exactly touching A (centres 10 apart along z).
+///
+/// Exactly touching, the intersection is the empty result (no face, no shell: a correct
+/// answer, which `scx_check::contract` does not take, as it takes no empty body).
+///
+/// At 1e-11 the lens the balls share is 9.95e-12 deep and about 1.4e-5 wide, the same object
+/// as the 3e-11 lens PF2748 refuses `ThinnerThanResolution`. Empty there is not proved a
+/// touch: it is the guard's numeric zero (the feet's rounding read as `EPS_REL` of the
+/// faces' size, the pin's `SM_EFF_ZERO`, 1e-11 at size 10), kept for pin parity, while the
+/// closed-form feet are exact to about 3.5e-14. Debt PF2924: read the feet's real rounding,
+/// and this intersection refuses `ThinnerThanResolution`. Until then empty or that refusal
+/// is taken.
+///
+/// The union and the difference are built, contract-clean, at the closed-form volumes (the
+/// lens adds nothing at 1e-7). The pin refuses all three (`triangle_decomposition`: legs
+/// shorter than the base).
+#[test]
+fn a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    for (at, d, exact) in [
+        (
+            Point3::new(1e-6, 0.0, 15.0 - 1e-11),
+            (1e-12_f64 + (10.0 - 1e-11) * (10.0 - 1e-11)).sqrt(),
+            false,
+        ),
+        (Point3::new(0.0, 0.0, 15.0), 10.0, true),
+    ] {
+        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+            let (a, b) = (ball(c, doc), ball(at, doc));
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(&a, &b, op, &mut cx);
+            if op == BooleanOp::Intersect && !exact {
+                // PF2924 debt: empty (the guard's numeric zero) or the refusal truth owes.
+                match got {
+                    Ok(done) => assert_eq!(
+                        [done.body.faces().len(), done.body.shells().len()],
+                        [0, 0],
+                        "{at:?} {op:?}"
+                    ),
+                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+                        ..
+                    })) => {}
+                    Err(e) => panic!("{at:?} {op:?}: {}", e.name()),
+                }
+                continue;
+            }
+            let done = got.unwrap_or_else(|e| panic!("{at:?} {op:?}: {}", e.name()));
+            let body = &done.body;
+            if op == BooleanOp::Intersect {
+                assert_eq!(
+                    [body.faces().len(), body.shells().len()],
+                    [0, 0],
+                    "{at:?} {op:?}"
+                );
+                continue;
+            }
+            scx_check::contract(body, &mut cx, Contacts::Refused)
+                .unwrap_or_else(|e| panic!("{at:?} {op:?}: contract {e:?}"));
+            let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            let v = scx_mass::volume(
+                body,
+                acc,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            let w = want(op, d);
+            assert!((v - w).abs() <= 1e-7, "{at:?} {op:?}: {v} against {w}");
+        }
+    }
+}
