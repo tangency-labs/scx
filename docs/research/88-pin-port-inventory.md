@@ -86855,3 +86855,69 @@ Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `
 
 sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
 error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
+
+## W2-1 as built (12-06, subres-weld-1): interior point welds
+
+The problem: a union of two solids that overlap by `o` at a point, `0 < o <` resolution, came back as two solids
+meeting at that point (docs/12 `near-touch-union-two-lumps`). The closed forms' one tangency rule reads a lens that
+shallow as a touch.
+
+How the weld works:
+
+- Where a union's face pair answers one tangent point, `weld::weld` reads the overlap at it. The surfaces may be
+  plane, sphere, cylinder or torus (the outer half only), each convex toward the other. The overlap uses each
+  kind's exact signed distance.
+- The weld is made only when the overlap is past rounding and strictly under the resolution.
+- `weld::weld` moves both surfaces half the reach out of their material and asks the closed form again. They cross
+  along one closed conic, which replaces the touch as the pair's section.
+- `faceface::weld_seams` cuts the conic where it passes a seam. A ball's pole under the touch needs this: without
+  the cut, the loop round the pole winds (`Winds`).
+- `classify::welded` floods the band on each side from the pieces beside the curve that lie in its box. The box is
+  the curve's, widened by the zone plus the overlap. The flood crosses every edge but the weld's own: seams, poles,
+  and stretches of the other operand read along the face. It marks the band in the other operand's solid. It
+  refuses by name where it reaches another face, a coincident piece or an edge out of the box.
+- `guard::welds_held` holds the result to one solid region.
+- The weld edge's `near` is the distance measured from the curve to each surface over 64 samples, plus rounding
+  (about half the reach). It is not a bound derived from `o`.
+- `weld::apart` refuses welds whose bands come within the zone of each other.
+- The public `boolean` reaches the weld through `merge::merge_welding`. The meet of a two-operand union passes the
+  weld flag; every other selection passes false.
+
+What is left as before:
+
+- Gaps and exact touches. The gap side is its own commit behind `weld::WELD_GAPS`, which is false (not approved).
+- Line contacts (cylinders along a line): a later slice.
+- Pairs the moved closed forms do not answer with one conic, such as sphere against cylinder.
+- A lens exactly the resolution deep. This covers #21104's cylinder sunk by the resolution on its seam, and acid-4
+  stage 5's ball sunk 1e-5.
+- Where the band reaches its face's boundary, the weld refuses. Offsetting the body there is W2-2.
+
+Tests:
+
+- `thin_lens.rs` `a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid`:
+  - two r 5 balls, and a ball on a block with its pole at the touch;
+  - `o` = 1e-6, 5e-6 and 9e-6 give one solid at the exact union's volume within 1e-9 relative, under the full
+    contract, in both orders;
+  - 1e-5 keeps the earlier answer (volume checked);
+  - 0 and -1e-6 give two solids;
+  - the balls' differences are checked too.
+- The rest of scx-boolean (987 tests) passes unchanged: no test was re-expected and none removed.
+
+Costs, user instructions per op (perf stat instructions:u, one pinned core, release; 20 ops less a 20-iteration
+baseline):
+
+| Case | main (55c8d100ee) | W2-1 | pin (ba1011fe0d) |
+|---|---|---|---|
+| S2: two r 5 balls overlapping 1e-6, union | 6.88M (two solids) | 104.96M (one solid) | 168.8M (two solids) |
+| acid-4 stage 5: ball sunk 1e-5 into the cylinders' top | 3.374M | 3.376M (+0.06%, not welded) | 88.3M |
+| two overlapping blocks, union | 2.977M | 2.978M (+0.03%) | 11.8M |
+
+Where S2's cost goes: interval arithmetic, `Arcs::direction_series` and `chart::length`. These certify the weld
+edge's pcurves, which lie half the reach off both surfaces. A later perf row can make that certification cheaper.
+The result stays below the pin's cost.
+
+Check lines: sampled: none. retries: none. slow-downs: S2 rises from 6.9M to 105M, but it was wrong before and
+remains under the pin's 169M. pin-shape: none.
+
+solidcore bugs: `near-touch-union-two-lumps` (new entry). Found on main, not fixed here: the union of two r 5 balls
+whose centres are 4e-3 or 1e-2 apart fails `Defect(Seeds)`.

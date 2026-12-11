@@ -285,6 +285,9 @@ pub(crate) struct FaceFace {
     pub(crate) coincident: Vec<Coincidence>,
     /// The touch points.
     pub(crate) touches: Vec<Touch>,
+    /// The touches of a union welded at the resolution in their place ([`crate::weld`]):
+    /// each pair's sections are its weld's curve.
+    pub(crate) welds: Vec<crate::weld::Weld>,
     /// The curved NURBS edges a sample or a contact was placed on through its foot, by
     /// side: what builds from them owes
     /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot) (80 `BO23k` as built).
@@ -3670,6 +3673,7 @@ fn stage(
         }
         seeds.extend(made);
     };
+    crate::weld::apart(&out.welds, ops.a.resolution().zone().mm())?;
     found.points.extend(added);
     // A tangent point a proved dip ends a piece at records the spread to the piece's end
     // (`spread_end`), as the vertex made there records its gap.
@@ -3864,6 +3868,7 @@ fn pairs(
         let mut closed = ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?;
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
+        let mut welded = false;
         if let Some(pinch) = found.pinch {
             let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
                 .ok_or_else(unbounded)?;
@@ -3880,6 +3885,20 @@ fn pairs(
             closed = answer;
             if opened {
                 out.opened.insert([fa, fb]);
+            } else if pinch.unites()
+                && let Closed::Solved(answer) = closed
+            {
+                // PF2785: a union's touch where the solids overlap is its weld's curve.
+                let (answer, weld) = crate::weld::weld(
+                    ops,
+                    [face_a, face_b],
+                    [&ua, &ub],
+                    [pa_acc, pb_acc],
+                    answer,
+                )?;
+                welded = weld.is_some();
+                out.welds.extend(weld);
+                closed = Closed::Solved(answer);
             }
         }
         let found_here = if let Closed::Solved(answer) = closed {
@@ -4028,6 +4047,14 @@ fn pairs(
                 budget,
                 stop,
             )?;
+        }
+        if welded {
+            for p in weld_seams(ops, &of, &found_here.curves, reach, budget, stop)? {
+                let i = found.points.len() + added.len();
+                ix.add(i, &p);
+                near.push(i);
+                added.push(p);
+            }
         }
         for ((((c, closed), given), sampled), stated) in found_here
             .curves
@@ -4261,6 +4288,112 @@ fn pole_points(
     }
     Ok(())
 }
+
+/// The points where a weld's curve ([`crate::weld`]) passes a seam of either face, each a new
+/// merged point on the seam's edge and inside the other face. The curve stands off both
+/// surfaces by half the reach, so no stage-3 point marks where it crosses a seam, as one
+/// marks where a section on the surfaces themselves does; a weld about a pole (a ball's
+/// bottom on a plate) crosses its seam once, and its loop winds without the cut there.
+/// The nearest approach is searched on `WELD_SEAM_SAMPLES` points of the curve, then
+/// narrowed by golden sections; one within `reach` is the crossing. A seam is an edge both
+/// of whose uses are the face's. A weld does no seam work outside welds.
+fn weld_seams(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    curves: &[(IntersectionCurve, bool)],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point>, BooleanError> {
+    let mut out = Vec::new();
+    for (k, (o, other)) in of.iter().zip(of.iter().rev()).enumerate() {
+        let mut uses: Vec<EdgeId> = o
+            .face
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.record().edge))
+            .collect();
+        uses.sort_unstable();
+        let seams: Vec<EdgeId> = uses
+            .array_windows::<2>()
+            .filter(|[a, b]| a == b)
+            .map(|[a, _]| *a)
+            .collect();
+        for &e in &seams {
+            let Some(edge) = ops.of(o.side).edge(e) else {
+                continue;
+            };
+            for (c, _) in curves {
+                let at = |t: f64, budget: &mut Budget| -> Result<f64, BooleanError> {
+                    Ok(
+                        edge_foot(edge, o.side, c.curve.point(t), f64::INFINITY, budget, stop)?
+                            .map_or(f64::INFINITY, |f| f.distance),
+                    )
+                };
+                let n = WELD_SEAM_SAMPLES;
+                let dt = c.span.length() / f64::from(n);
+                let ts: Vec<f64> = (0..n).map(|i| c.span.min() + dt * f64::from(i)).collect();
+                let mut ds = Vec::with_capacity(ts.len());
+                for &t in &ts {
+                    ds.push(at(t, budget)?);
+                }
+                // The curve is closed: each sample's neighbours wrap round.
+                for (i, (&t, &d)) in ts.iter().zip(&ds).enumerate() {
+                    let before = ds.get((i + ds.len() - 1) % ds.len()).copied();
+                    let after = ds.get((i + 1) % ds.len()).copied();
+                    if !(before.is_some_and(|b| d <= b) && after.is_some_and(|a| d < a)) {
+                        continue;
+                    }
+                    let (mut lo, mut hi) = (t - dt, t + dt);
+                    for _ in 0..GOLDEN_STEPS {
+                        let (x1, x2) = (hi - GOLDEN * (hi - lo), lo + GOLDEN * (hi - lo));
+                        if at(x1, budget)? <= at(x2, budget)? {
+                            hi = x2;
+                        } else {
+                            lo = x1;
+                        }
+                    }
+                    let p = c.curve.point(0.5 * (lo + hi));
+                    let Some(foot) = edge_foot(edge, o.side, p, reach, budget, stop)? else {
+                        continue;
+                    };
+                    if foot.distance > reach {
+                        continue;
+                    }
+                    let theirs = face_foot(other.face, other.side, p, budget, stop)?;
+                    if theirs.side != Some(UvSide::Inside) || theirs.distance > reach {
+                        continue;
+                    }
+                    let mut on: [Vec<On>; 2] = Default::default();
+                    if let Some(slot) = on.get_mut(k) {
+                        slot.push(On::Edge { edge: e, t: foot.t });
+                    }
+                    if let Some(slot) = on.get_mut(1 - k) {
+                        slot.push(On::Face {
+                            face: other.face.id(),
+                            uv: theirs.uv,
+                        });
+                    }
+                    out.push(Point {
+                        at: p,
+                        anchor: None,
+                        gap: foot.distance.max(theirs.distance),
+                        on,
+                        tangent: false,
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Points along a weld's curve the search for its seam crossings starts from.
+const WELD_SEAM_SAMPLES: u32 = 64;
+
+/// The golden section's ratio, and its steps: each narrows the bracket to 0.618 of itself,
+/// 60 of them from a 64th of a turn to under the float's rounding of the parameter.
+const GOLDEN: f64 = 0.618_033_988_749_894_8;
+const GOLDEN_STEPS: usize = 60;
 
 /// Refuses a pair where an edge of one face runs from a pole vertex along the other face
 /// (`BO32d`): the vertex is a merged point at the pole (within `zone` of it, the vertex within

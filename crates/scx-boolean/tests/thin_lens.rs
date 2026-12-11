@@ -457,3 +457,86 @@ fn the_size_rule_leaves_a_part_of_normal_size_at_the_default_resolution() {
     let (v, _) = measure(&run(&cube, &raised, BooleanOp::Subtract, doc).unwrap());
     close(v, s * s * h, 1e-9, "slab volume");
 }
+
+/// The solid regions of `b`.
+fn solids(b: &Brep) -> usize {
+    b.regions().filter(|r| r.is_solid()).count()
+}
+
+/// A cap of a ball of radius `r`, `h` deep.
+fn cap(r: f64, h: f64) -> f64 {
+    PI * h * h * (3.0 * r - h) / 3.0
+}
+
+/// PF2785 W2-1 (Brett's sub-resolution ruling (a), (c)): two solids a union joins that overlap
+/// by less than the resolution at a point are one solid exactly, through a neck `2 sqrt(2 R o)`
+/// across (2.2e-3 for two balls of radius 5 overlapping by 1e-6). The closed forms read that
+/// lens as a touch, so the union was two solids meeting at a point (S2 of sliver-adv-2). It is
+/// welded: one solid, its faces meeting along a circle where they part by the zone, which
+/// passes the full check, its volume the exact union's to the band closed round the neck
+/// (under 1e-9 here). Two balls, and a ball on a block's face, in both orders. A gap and an
+/// exact touch are two solids exactly, built as before; so is any selection but a union's.
+#[test]
+fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid() {
+    let doc = doc(1e-5);
+    let ball_v = 4.0 / 3.0 * PI * R * R * R;
+    let block_v = 20.0 * 20.0 * 10.0;
+    let mut failed = Vec::new();
+    for o in [1e-6, 5e-6, 9e-6, 1e-5, 0.0, -1e-6] {
+        let pairs = [
+            (
+                "balls",
+                ball([0.0; 3], doc),
+                ball([2.0 * R - o, 0.0, 0.0], doc),
+                2.0 * ball_v - 2.0 * cap(R, o / 2.0).max(0.0),
+            ),
+            (
+                "ball on block",
+                block(
+                    &at([-10.0, -10.0, -10.0]),
+                    [20.0, 20.0, 10.0].map(Length::from_mm),
+                    &doc,
+                )
+                .unwrap()
+                .body,
+                ball([0.0, 0.0, R - o], doc),
+                block_v + ball_v - cap(R, o).max(0.0),
+            ),
+        ];
+        for (what, a, b, want) in pairs {
+            for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let at = format!("{what} o {o} order {order}");
+                match run(x, y, BooleanOp::Union, doc) {
+                    Ok(u) => {
+                        // Welded strictly under the resolution; at it, as before the weld
+                        // (the volume only: the touch is read at the tolerance).
+                        let n = if o > 0.0 && o < 1e-5 {
+                            Some(1)
+                        } else if o < 1e-5 {
+                            Some(2)
+                        } else {
+                            None
+                        };
+                        let (v, _) = measure(&u);
+                        if n.is_some_and(|n| solids(&u) != n) || (v - want).abs() > 1e-9 * want {
+                            failed.push(format!(
+                                "{at}: {} solids, volume {v} (want {want})",
+                                solids(&u)
+                            ));
+                        }
+                    }
+                    Err(e) => failed.push(format!("{at}: {e:?}")),
+                }
+                // The difference and the intersection are as before: the ball whole less
+                // nothing, and the lens refused or nothing.
+                if o > 0.0 && o < 1e-5 && what == "balls" {
+                    let (v, _) = measure(&run(x, y, BooleanOp::Subtract, doc).unwrap());
+                    if (v - (ball_v - cap(R, o / 2.0) * 2.0)).abs() > 1e-9 * ball_v {
+                        failed.push(format!("{at}: difference volume {v}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
