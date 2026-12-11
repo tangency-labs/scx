@@ -83050,3 +83050,64 @@ the skin creases between the sections.
 - Rig: `SCX_RIG_ONLY=loft`, 120 lines, identical to main's.
 - sampled: none. retries: none. slow-downs: none (-0.1% on the fuselage). solidcore bugs:
   loft-share-creases-simple-knots (new). pin-shape: none.
+
+## PF2871 (a) as built (12-06, area-fish-step-4): a continued patch kept at a raised gap
+
+Ruling 12-11 (coordinator, for review): where the pin's whole continuation (`MAX_EXTENSION`)
+brings an edge nearer but not within the allowance, keep the continued patch with the smaller
+raise under the existing `GapPastBody` rule; the body must pass the Full check, else the face
+keeps refusing `step_edge_past_patch`; past the rule, refuse as before.
+
+Fix (`scx-step` `assemble/extend.rs`, `continued_patch`): in that case each edge's gap on the
+whole continuation is asked in turn. The continued patch is kept when every gap is within the
+body's rule (`gap x MAX_ACCURACY_RATIO <= Assembler::size`) and none is worse than on the patch
+as given; the ends no edge needs are then dropped as before, judged against the same rule, and
+each gap past the zone is the edge's raise through the gap pass's usual record. The face is
+still refused at the first nearer edge where an edge is past the rule or worse, or where the
+whole continuation has an internal pole (`scx_surface::internal_pole_of`, new: the check's test
+2, `HasInternalPole`, exact control-point comparison at the net tolerance; a side collapsed to
+a point becomes an inner pole line once continued). The pole test stands in for the ruling's
+Full-check condition up front: the op does not run the check (12-08 rule).
+
+- Fish cuts: #16727 still refused. Its continuation crosses the patch's `v = 0` side, which
+  is partly collapsed, and so has an internal pole. Without the pole test the face built
+  (`around16727` SURF, 3 faces, #13348 raised to 5.69e-4 mm), but the import check found
+  `SurfaceFlaw InternalPole { V, 0.0 }` and `Crease`, and Full found 4 more undecided
+  (`EdgeOffFace`/`PcurveOffEdge` AtAllowance on #16707, `SsiRefused`, `RadialOrder`). That
+  fails the ruling's condition (2). #17292 and #18030 stay refused (0.049/0.055 mm continued,
+  past 31.3/1000). The pin keeps all of these, and its check fails them.
+- Synthetic: `an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch`
+  (elliptic half tube, arcs 2e-3 mm off, file stating 1e-7 mm) goes refused -> built, with both
+  arcs raised to about 2e-3 mm on the continued patch and Full clean. Arcs 0.05 mm off still
+  refuse.
+- Costs (instructions:u, dev profile, SURF, whole import, best of 3; slice 3 -> slice 4):
+  `around16727` 9.886G -> 9.881G (-0.05%), `face16727` (refused) 6.200G -> 6.210G (+0.16%),
+  `rational9` (refused) 52.118G -> 52.124G (+0.01%). The first draft asked every edge before
+  refusing and checked the pole on the kept patch: +20.7%, +2.8%, +18.0%. It was reordered so
+  a refusal comes at the first nearer edge as on main. Pin (release, whole import):
+  `around16727` 368.4G. The synthetic case was not measured on the pin (no pin run of the test
+  file).
+- Tests: the PF1836 test above re-expected on purpose (its 1e-7 mm half expected
+  `step_edge_past_patch`, which proved the continuation refused past the allowance; it now
+  expects the raised build and Full clean, plus a 0.05 mm case that still refuses);
+  `scx-surface health::tests::coincident_points_at_a_knot_are_a_pole` extended for
+  `internal_pole_of`. Removed: none. Gap: no test drives the pole refusal through
+  `continued_patch` (test-gaps.md).
+- retries: none. The widened path is decided from the gaps already asked of the continuation;
+  nothing is asked again with other settings. slow-downs: above. sampled: none (the pole test
+  is exact). solidcore bugs: none. pin-shape: none.
+
+## PF2869 checked (12-06, area-fish-step-4): no change; the fish edges are fitted once PastPatch is past
+
+PF2869 asked that `uv_line` offer a NURBS face's boundary iso line within the edge's recorded
+accuracy, not the zone, for the polyline-chord edges 7e-3 to 2.8e-2 mm off #16727. Tried and
+not kept. The affine iso line's same-parameter gap is past the edge's recorded accuracy on
+#16727's edges: three fail the three-point screen at their reach (0.0071, 0.0073, 0.0281 mm),
+and #13348's certified line gap [0.023801, 0.023814] mm is above its 0.023797 mm accuracy
+(the accuracy is the distance to the surface; the line, affine in the edge's parameter, is
+not the nearest point). The probe with the `PastPatch` refusal switched off (no code kept)
+builds #16727 on `around16727` with the fitted pcurves (`fitted_loops`), with or without the
+widened `uv_line`; that cut's sheet then keeps 3 faces and refuses `step_gap_past_body` only
+on #17292 and #18030 (gaps 0.084 and 0.090 mm). So the face's blocker is PF2871's cause (a),
+the continuation rule, not the iso lines. The pin fits these with SMLib's trims and raises the
+edges to their gaps (its check then fails the body, Test #59 and #82).

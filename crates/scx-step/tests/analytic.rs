@@ -3637,21 +3637,59 @@ fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
 /// Row PF1836: a face's arcs run a little past its spline patch's start and lie 2e-3 mm off
 /// the tube all along (as a producer's ellipse beside its bicubic). In a file stating 0.01 mm
 /// the patch is continued to them and the face built, the arcs on the continued patch at their
-/// gap, as the pin continues the patch and its edge tolerance takes the gap. Stated 1e-7 mm,
-/// the continued patch still leaves them past the allowance, and the face is refused.
+/// gap, as the pin continues the patch and its edge tolerance takes the gap.
+///
+/// Row PF2871 (ruling 12-11): stated 1e-7 mm, the continued patch still leaves them past the
+/// allowance (the test expected `step_edge_past_patch` before this row), but their gap on it
+/// is within the body's rule for a raised gap (2e-3 x 1000 under the sheet's 6.35 mm), so the
+/// face is built on the continued patch with each arc raised to its gap there, and the body
+/// passes the Full check. Arcs 0.05 mm off (50 mm past the sheet's size) still refuse.
 #[test]
 fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch() {
-    let file = |uncertainty| elliptic_patch_off(0.5, (-0.01, 0.4), 2e-3, uncertainty);
-    let s = try_built(&file(0.01)).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(s.faces.len(), 1);
-    assert!(
-        s.notes
-            .iter()
-            .any(|n| matches!(n, Note::PatchContinued { .. })),
-        "{:?}",
-        s.notes
-    );
-    let past = try_built(&file(1e-7)).unwrap_err();
+    let file = |off, uncertainty| elliptic_patch_off(0.5, (-0.01, 0.4), off, uncertainty);
+    for uncertainty in [0.01, 1e-7] {
+        let s =
+            try_built(&file(2e-3, uncertainty)).unwrap_or_else(|e| panic!("{uncertainty}: {e:?}"));
+        assert_eq!(s.faces.len(), 1);
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::PatchContinued { .. })),
+            "{uncertainty}: {:?}",
+            s.notes
+        );
+        assert!(
+            s.findings.list.is_empty() && s.findings.undecided.is_empty(),
+            "{uncertainty}: {:?}",
+            s.findings
+        );
+        let full = {
+            let doc = Document::default();
+            let (settings, stop) = (Settings::new(), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::check(&s.body, &mut cx, scx_check::Scope::Full).unwrap()
+        };
+        assert!(
+            full.list.is_empty() && full.undecided.is_empty(),
+            "{uncertainty}: {full:?}"
+        );
+        if uncertainty < 2e-3 {
+            // Past the file's claim: each arc's gap on the continued patch is a raise, at
+            // about the 2e-3 mm it stands off, never the larger gap on the patch as given.
+            let arcs: Vec<_> = s
+                .raised
+                .iter()
+                .filter(|r| r.gap == GapKind::EdgeToFace)
+                .collect();
+            assert_eq!(arcs.len(), 2, "{:?}", s.raised);
+            assert!(
+                arcs.iter().all(|r| r.after >= 1.9e-3 && r.after <= 2.1e-3),
+                "{arcs:?}"
+            );
+        }
+    }
+    let past = try_built(&file(0.05, 1e-7)).unwrap_err();
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
 }
 
