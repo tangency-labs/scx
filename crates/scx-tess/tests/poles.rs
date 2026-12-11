@@ -201,9 +201,12 @@ fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
 /// mesh of the same body at the same display tolerance: the pin's 624 and 308 (its
 /// `solidcore_tess::plan`, measured for row PF2598), 572 (the full round's cylinders and
 /// planes, measured for row PF2607) and 774 (the notched block of corpus 1080, its
-/// `blend_ordered` replayed in the pin for row PF2633), within 30%. Read at the bends alone (the lattice no longer
-/// than its sag allows) the counts were 412 and 126, and the full round's proved lattice laid
-/// 4690.
+/// `blend_ordered` replayed in the pin for row PF2633), within 30% above and 40% below. Read at
+/// the bends alone (the lattice no longer than its sag allows) the counts were 412 and 126, and
+/// the full round's proved lattice laid 4690. Sized by the second partials' parts off the
+/// surface (PF2902: a part along it only moves the point along the surface) the corner and last
+/// row lay 440 and 200, against 612 and 226 sized by the whole partials; every triangle is still
+/// read to the chord, so fewer than the pin's is the surface needing fewer, not a coarser bound.
 #[test]
 fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
     for (name, text, pin) in [
@@ -236,7 +239,7 @@ fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
         let (d, _) = display_mesh(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
         let n = d.triangles().len() as f64;
         assert!(
-            (0.7 * pin..=1.3 * pin).contains(&n),
+            (0.6 * pin..=1.3 * pin).contains(&n),
             "{name}: {n} triangles, the pin {pin}"
         );
     }

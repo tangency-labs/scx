@@ -406,6 +406,38 @@ impl Triangulation {
         debug_assert_eq!(self.t.n, n + k);
         Ok(())
     }
+
+    /// Adds `at` after the points held, as [`Triangulation::insert`] does, and where the side
+    /// from `a` to `b` is a segment, makes the segment two, from `a` to the point and from
+    /// the point to `b`, as a fresh run given those halves would: for a point at a segment's
+    /// middle that rounding has put just off it, which an insert would leave beside a whole
+    /// segment. A side that is no segment, or no side at all, only has the point inserted.
+    ///
+    /// One unit of `budget` per point and per flip.
+    ///
+    /// # Errors
+    ///
+    /// As [`Triangulation::insert`]'s; [`CdtError::NoSuchPoint`] (segment 0) for an end not
+    /// held; [`CdtError::Crossing`] where a half would cross another segment and the
+    /// triangulation is not lenient.
+    pub fn split(
+        &mut self,
+        [a, b]: [u32; 2],
+        at: Point2,
+        budget: &mut Budget,
+    ) -> Result<(), CdtError> {
+        let n = self.t.n;
+        if a >= n || b >= n {
+            return Err(CdtError::NoSuchPoint { segment: 0 });
+        }
+        let uses = if a == b { 0 } else { self.t.unmark(a, b)? };
+        self.insert(&[at], budget)?;
+        for _ in 0..uses {
+            self.t.constrain(a, n, self.lenient, budget)?;
+            self.t.constrain(n, b, self.lenient, budget)?;
+        }
+        Ok(())
+    }
 }
 
 /// The indices of `p` along a Hilbert curve over their box, ties in `(x, y)` order (equal
@@ -881,6 +913,32 @@ impl Cdt {
         let (_, j) = self.facing(t, u)?;
         self.tri_mut(u)?.bump(j);
         Ok(())
+    }
+
+    /// Makes the side from `a` to `b` no segment, on both its triangles; returns how many
+    /// times it was one (none where it is no side).
+    fn unmark(&mut self, a: u32, b: u32) -> Result<u8, CdtError> {
+        let Some((t, k)) = self.side(a, b)? else {
+            return Ok(0);
+        };
+        let uses = nth(self.tri(t)?.c, k);
+        if uses == 0 {
+            return Ok(0);
+        }
+        let u = nth(self.tri(t)?.n, k);
+        if u == NONE {
+            return Err(CdtError::Lost);
+        }
+        let (_, j) = self.facing(t, u)?;
+        for (x, i) in [(t, k), (u, j)] {
+            let [c0, c1, c2] = &mut self.tri_mut(x)?.c;
+            *match i % 3 {
+                0 => c0,
+                1 => c1,
+                _ => c2,
+            } = 0;
+        }
+        Ok(uses)
     }
 
     fn constrain(
@@ -1568,6 +1626,65 @@ mod tests {
         assert_eq!(area(&all, &tris), 4.0);
         // No side runs along the whole bottom: it is split at its middle.
         assert!(tris.iter().all(|t| !(t.contains(&0) && t.contains(&1))));
+    }
+
+    /// PF2902: a point put just off a segment's middle splits it as a fresh run with the
+    /// halves would; a slit used twice stays a slit, its halves used twice.
+    #[test]
+    fn a_split_segment_is_its_two_halves_as_a_fresh_run_makes_them() {
+        let (pts, segs) = rings(&[vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, 1.0), p(0.0, 1.0)]]);
+        let mut b = Budget::unlimited();
+        let mut live = Triangulation::new(&pts, &segs, Lenient::No, &mut b).unwrap();
+        live.insert(&[p(1.0, 0.5), p(3.0, 0.4)], &mut b).unwrap();
+        // Just inside the bottom side: an insert alone would keep the side whole.
+        let mid = p(2.0, 1e-12);
+        live.split([0, 1], mid, &mut b).unwrap();
+        let all = [pts.clone(), vec![p(1.0, 0.5), p(3.0, 0.4), mid]].concat();
+        let halves = [[0, 6], [6, 1], [1, 2], [2, 3], [3, 0]];
+        let tris = live.triangles().unwrap();
+        check(&all, &halves, &tris, 7);
+        assert_eq!(
+            shape(&all, &tris),
+            shape(&all, &run(&all, &halves).unwrap())
+        );
+        // No segment there: the point is only inserted.
+        live.split([4, 5], p(2.0, 0.45), &mut b).unwrap();
+        assert_eq!(live.len(), 8);
+        assert_eq!(
+            live.split([0, 9], p(2.0, 0.7), &mut b),
+            Err(CdtError::NoSuchPoint { segment: 0 })
+        );
+
+        // A slit into the square, listed twice, split at its middle.
+        let pts = vec![
+            p(0.0, 0.0),
+            p(4.0, 0.0),
+            p(4.0, 4.0),
+            p(0.0, 4.0),
+            p(2.0, 0.0),
+            p(2.0, 2.0),
+        ];
+        let segs = vec![[0, 4], [4, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 4]];
+        let mut live = Triangulation::new(&pts, &segs, Lenient::No, &mut b).unwrap();
+        let mid = p(2.0 + 1e-13, 1.0);
+        live.split([4, 5], mid, &mut b).unwrap();
+        let all = [pts.clone(), vec![mid]].concat();
+        let halves = vec![
+            [0, 4],
+            [4, 1],
+            [1, 2],
+            [2, 3],
+            [3, 0],
+            [4, 6],
+            [6, 5],
+            [5, 6],
+            [6, 4],
+        ];
+        let tris = live.triangles().unwrap();
+        assert_eq!(
+            shape(&all, &tris),
+            shape(&all, &run(&all, &halves).unwrap())
+        );
     }
 
     /// PF2823: an inserted point at a point held, or at one inserted before it, and a point

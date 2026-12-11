@@ -2048,8 +2048,8 @@ fn turned([a, b, c]: [u32; 3]) -> (u32, u32, u32) {
 }
 
 /// A face's triangulation kept from round to round of [`refine`] while a round only adds its
-/// centroids (row PF2823): the triangulation itself, the triangles read so far that passed with
-/// their readings, and the points placed.
+/// centroids (row PF2823) or halves crease sides (PF2902): the triangulation itself, the
+/// triangles read so far that passed with their readings, and the points placed.
 struct Live {
     cdt: Triangulation,
     /// Triangles that passed the bound, each turned to start at its least corner ([`turned`]),
@@ -2166,10 +2166,9 @@ pub(crate) fn refine(
     // The triangulation of the points so far and what is known of its triangles, kept while
     // a round only adds its centroids (row PF2823): a round then inserts its new points and
     // reads only the triangles not read before. Anything else that changes the points (a
-    // lattice laid, a fold mended) starts it again; a crease's side halved starts the
-    // triangulation again but keeps the readings (PF2902).
+    // lattice laid, a fold mended) starts it again. A crease's side halved is split in the
+    // triangulation held (PF2902).
     let mut live: Option<Live>;
-    let mut kept: Option<Passed>;
     let reader = Reader {
         bound,
         side,
@@ -2180,7 +2179,6 @@ pub(crate) fn refine(
     };
     'mesh: loop {
         live = None;
-        kept = None;
         loop {
             stop.check()?;
             let held = live.as_ref().map_or(0, |l| l.cdt.len());
@@ -2209,7 +2207,7 @@ pub(crate) fn refine(
                 None => live.insert(Live {
                     cdt: Triangulation::new(&s.xy, &s.segments, s.lenient, budget)
                         .map_err(failed)?,
-                    passed: kept.take().unwrap_or_default(),
+                    passed: Passed::default(),
                     placed: None,
                     fresh: Vec::new(),
                     boundary: None,
@@ -2286,24 +2284,40 @@ pub(crate) fn refine(
             if !halve.is_empty() {
                 halve.sort_unstable();
                 halve.dedup();
+                let first = s.uv.len();
+                if l.cdt.len() != first {
+                    return Err(lost());
+                }
                 split(s, &halve, surface).ok_or_else(lost)?;
+                // Each middle goes into the triangulation held, its side's segment made two
+                // there (PF2902). A halved side is a segment no more, its halves are new, and
+                // no other side stops or starts being one: a triangle still there has the
+                // same corners and boundary sides, so the same reading, kept.
+                for (&side, at) in halve.iter().zip(s.uv.get(first..).unwrap_or_default()) {
+                    let xy = Point2::new(at.x * scale.0, at.y * scale.1);
+                    s.xy.push(xy);
+                    l.cdt.split(side, xy, budget).map_err(failed)?;
+                }
                 halve.clear();
+                l.passed.extend(l.fresh.drain(..));
+                l.boundary = None;
                 // The other failing triangles' centroids go in with the halves, as they would
                 // the round after; where one repeats a point, they are all left to that round.
-                let mut placed = Placed::of(s, scale);
+                let mut placed = match l.placed.take() {
+                    Some(mut p) => {
+                        for at in s.uv.get(first..).unwrap_or_default() {
+                            p.add(*at);
+                        }
+                        p
+                    }
+                    None => Placed::of(s, scale),
+                };
                 if added.iter().all(|g| placed.add(*g)) {
                     for g in added {
                         s.push(g, surface.point(g), None, false);
                     }
+                    l.placed = Some(placed);
                 }
-                // A halved side is a segment no more, its halves are new, and no other side
-                // stops or starts being one: a triangle that is still there has the same
-                // corners and boundary sides, so the same reading.
-                kept = live.take().map(|l| {
-                    let mut passed = l.passed;
-                    passed.extend(l.fresh);
-                    passed
-                });
                 round += 1;
                 if round > ROUNDS {
                     return Err(defect(TessDefect::Refinement {
