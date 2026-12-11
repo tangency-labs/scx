@@ -82744,6 +82744,148 @@ Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinde
 
 retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.
 
+## PF2883 as built (12-06, area-to-next-1): extrude To Next on a prism the caller made
+
+SolidCraft main calls solidcore's ops `stop::extrude_to_next` (newer than pin ba1011fe0d; read
+from SolidCraft main db4d9c4c's solidcore). It takes a prism and the bodies in its way, where
+`scx_prismatic::extrude_to_next` took a profile and a reach, and refused cases the pin builds.
+
+- **Built.** `scx_prismatic::prism_to_next(prism, along, bodies, cx) -> Next` follows the pin's
+  route. The prism's caps are found by the proved normal angle of its faces with `along`
+  (`scx_bodyq::face_normal_angle`, the pin's `CAP_ANGLE` 1e-7 ported by name). The prism and
+  the bodies are merged once (`scx_boolean::merge`). Two selections come from that merge: the
+  prism in air and the prism inside the bodies. Of each, the lumps holding a piece of the start
+  cap are kept. Both holding one is `Mixed`. A kept lump holding the far cap gives
+  `PartlyClear { near }`, or `NothingWithin` when no part of it ends on a body. Every
+  body-derived face of a kept lump must face away from the start over all of it, to within the
+  pin's `BLOCKING_ANGLE`; otherwise the result is `RunsOnPast { body, face }`, or
+  `Unproved { body, face }` when that is not proved. Lineage is the pin's `Origin` provenance
+  as a `scx_brep::Carry` rule over the selection's and the part's changes. `Next` carries the
+  kept solid (`Featured`, changes against the prism as operand 0 and body `j` as operand
+  `j + 1`), `from` (each face's `NextFace::Prism` or `NextFace::Body`), `hit` and `inside`.
+- **Inside start.** A profile that starts inside the bodies' material is now built up to the
+  face it leaves by. Main refused this case (`StartCovered`).
+- **Shared code.** `extrude_to_next(UpTo, stops, cx)` makes the extrusion and calls
+  `prism_to_next`, so there is one implementation. Its old flood across edges plus the
+  wall-side proof is gone. Gone with it are `PartialShadow`/`SideUndecided(EdgeId)` (now
+  `RunsOnPast`/`Unproved` naming the body face) and `StartCovered`.
+- **Wrong on main.** A body wholly inside the column's way, touching no wall, under a slab
+  (`a_body_within_the_column_is_not_passed`). Main's flood never reached the inner block's
+  void shell and returned Ok, with the block's shadow filled. Truth: the lines through the
+  block stop at its underside. The pin and the branch refuse it `RunsOnPast` (body 1).
+- **Pin differences.** Bodies whose box is apart from the prism's box are left out before the
+  merge. This is exact, and SolidCraft does the same before it calls the pin. More than 63 near
+  bodies is refused `TooManyBodies` (Unsupported), where the pin takes 10 000, because a merge
+  membership holds 64 operands. The inside selection is built only when a start-cap face was
+  cut or lost, since a whole start face has air over all of it.
+- **Tests.** Ported: the pin's `a_prism_to_next_ends_at_the_first_face_in_its_way` and
+  `a_prism_to_next_from_inside_and_its_refusals`, and SolidCraft's
+  `a_solid_to_next_ends_at_the_first_body`. New: `a_body_within_the_column_is_not_passed`
+  (tests/prism_to_next.rs). In tests/up_to.rs, the partial-shadow case is now `RunsOnPast`
+  and `PartlyClear` carries `near` (z = 110). No test removed.
+- **Costs** (release, op-only instructions:u, one core, best of 3, one call per process; the
+  pin is SolidCraft main's solidcore ops with all fixes):
+
+  | Prism case | pin | scx | scx/pin |
+  |---|---|---|---|
+  | slab | 53.07M | 7.39M | 0.14 |
+  | two slabs | 97.88M | 14.08M | 0.14 |
+  | step (down) | 73.60M | 9.89M | 0.13 |
+  | round onto frustum | 1376.55M | 206.68M | 0.15 |
+  | inside | 38.70M | 5.97M | 0.15 |
+  | flush | 48.23M | 6.74M | 0.14 |
+  | mixed (refused) | 35.87M | 3.90M | 0.11 |
+  | missed (refused) | 42.54M | 3.66M | 0.09 |
+  | runs on past (refused) | 87.46M | 10.81M | 0.12 |
+  | inner block (refused) | 75.22M | 8.74M | 0.12 |
+
+  | Profile form (up_to cases) | main | branch | change |
+  |---|---|---|---|
+  | slab | 7.09M | 7.23M | +2.1% |
+  | two stops | 10.65M | 13.92M | +30.7% |
+  | base among stops | 8.79M | 10.30M | +17.2% |
+  | half (refused) | 3.89M | 4.04M | +3.9% |
+  | beside (refused) | 1.10M | 1.00M | -9.1% |
+  | partial shadow / runs on past (refused) | 7.94M | 11.22M | +41.2% |
+  | inner block | 8.90M (wrong Ok) | 9.16M (refused) | +2.8% |
+
+  The rise is the merge folding each near body in turn, where main subtracted the bodies'
+  union. That is the price of every face's lineage (`hit`, `from`). Skipping the inside
+  selection took most of the first figures off (two stops was +51%). Every case stays at or
+  under 0.15 of the pin. There is a `// perf:` comment at the merge.
+
+retries: none. slow-downs: profile form against main, as in the table above (built up to
++30.7%, refused up to +41.2%); no case is slower than the pin. pin-shape: none. sampled: none.
+solidcore bugs: none (pin right on every case; main wrong on the inner block).
+
+## PF2883 review fixes (12-06, area-to-next-2)
+
+An independent review of PF2883 as built found three faults. All three are fixed on the same branch:
+
+- **Wrong Ok on a trimmed start face.** The inside selection was skipped when every start face
+  kept its id, was not split and was not removed. A body over part of the start face trims or
+  holes the face but keeps its id, so the part of the profile that starts inside was lost. A
+  side block over the strip x 9..10 (through the slab, or ending at z 10) gave `Ok` v = 1800.
+  An island block under the middle gave `RunsOnPast`. The pin gives `Mixed` for all three. The
+  skip now needs the face as it was. That means its edges are the prism's own, none of them
+  touched, split or merged, and its geometry is untouched. A `Touch::Boundary` for its sides
+  alone is still whole: it comes from renumbered regions when the air falls into several
+  lumps. With the touch alone as the test, step and frustum went +15% / +1%. Measured both
+  ways; the edge test was kept.
+- **63-body limit.** Where more than 63 near bodies meet the prism's box, they are now united
+  64 at a time before the merge (the pin's `union_all`), repeated until 63 or fewer are left.
+  Each group carries its faces' tags (`scx_brep::carry`) and its history. `MAX_BODIES` is now
+  the pin's 10 000, refused `TooManyBodies` (now `Refused`) at the parameters.
+- **Operand numbers in `Next::kept.changes`.** The merge named near body `k` as operand
+  `k + 1`. Now the changes are joined through the new `scx_brep::Changes::join_all`
+  (`Changes::join` for any number of operands; `join` now calls it), so body `j` is operand
+  `j + 1` and a group's faces name the bodies it united.
+- **Tests.** New: `a_start_face_kept_but_trimmed_is_mixed` (the three review cases, each in
+  both orders), `the_changes_name_each_body_by_its_place` (apart bodies before the slab), and
+  `more_bodies_than_one_merge_takes` (64 and 65 slabs over the stopping slab, the slab first and
+  last, plus 10 001 bodies refused), all in scx-prismatic tests/prism_to_next.rs. In scx-boolean
+  tests/join.rs: `join_all_with_empty_histories_renumbers_a_merges_operands` and
+  `a_merge_joined_through_a_group_union_names_the_bodies_it_started_from`. No test removed.
+- **Costs** (release, op-only instructions:u, one core, best of 3, one call per process; pin =
+  SolidCraft main 9801859526's solidcore ops; prev = PF2883 as built, rebased):
+
+  | Prism case | pin | prev | now | now/pin |
+  |---|---|---|---|---|
+  | slab | 44.18M | 6.75M | 6.87M | 0.16 |
+  | two slabs | 88.88M | 13.44M | 13.66M | 0.15 |
+  | step (down) | 59.49M | 8.89M | 9.07M | 0.15 |
+  | round onto frustum | 1092.28M | 150.51M | 150.21M | 0.14 |
+  | inside | 29.85M | 5.34M | 5.37M | 0.18 |
+  | flush | 39.30M | 6.11M | 6.14M | 0.16 |
+  | mixed (refused) | 35.79M | 3.90M | 3.90M | 0.11 |
+  | missed (refused) | 42.56M | 3.65M | 3.66M | 0.09 |
+  | runs on past (refused) | 87.74M | 10.81M | 10.82M | 0.12 |
+  | inner block (refused) | 75.37M | 8.74M | 8.75M | 0.12 |
+  | side strip (Mixed; prev wrong Ok) | 113.24M | 16.08M | 16.12M | 0.14 |
+  | low side strip (Mixed; prev wrong Ok) | 80.43M | 9.84M | 11.83M | 0.15 |
+  | island (Mixed; prev RunsOnPast) | 79.59M | 9.03M | 10.96M | 0.14 |
+  | 64 slabs + slab | 4658.72M | refused | 1358.59M | 0.29 |
+  | 65 slabs + slab | 4758.41M | refused | 1364.82M | 0.29 |
+
+  | Profile form (up_to cases) | main | prev | now | now/main |
+  |---|---|---|---|---|
+  | slab | 7.09M | 7.23M | 7.37M | +3.9% |
+  | two stops | 10.65M | 13.92M | 14.15M | +32.8% |
+  | base among stops | 8.79M | 10.30M | 10.42M | +18.6% |
+  | half (refused) | 3.89M | 4.04M | 4.05M | +4.0% |
+  | beside (refused) | 1.10M | 1.00M | 1.01M | -8.7% |
+  | runs on past (refused) | 7.94M | 11.22M | 11.22M | +41.3% |
+  | inner block (main wrong Ok) | 8.90M | 9.16M | 9.17M | +3.0% |
+
+  Against prev, the join of the changes costs +0.3% to +2% on every built case. The two
+  review cases that now build the inside selection cost +20% (they were wrong). Against main,
+  the profile form is as PF2883 as built recorded (SD334).
+
+retries: none. slow-downs: +0.3% to +2% on built cases against PF2883 as built (the changes
+join); low side strip and island +20%/+21% (the inside selection they need); the union of
+groups only past 63 near bodies (refused before); profile form against main as in SD334. No
+case is slower than the pin. pin-shape: none. sampled: none. solidcore bugs: none (the pin is
+right on all three review cases).
 ## PF2746 as built (12-06, area-sharp-trim-1-1): a rail joint a sliver from a spine knot stands on the knot
 
 - Case: `pt-93414cfccd70516c#0` (the pin's `a_round_on_the_top_rim_of_a_drafted_ellipse_matches_its_closed_form`, the issue's sizes, its other capture of the body, the rim's four edges rounded r 0.2 and turned mitred). The pin builds it (volume 1017.301623345). Main refused it (`geom_net`: the certified net's `NetError::Joint` from `joint_sliver`, PF2589's honest refusal of the sliver body that failed the check with `TrimShape:Sharp`).
