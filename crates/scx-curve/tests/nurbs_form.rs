@@ -262,8 +262,8 @@ fn a_curve_s_length_bracket_holds_its_length() {
     ));
 }
 
-/// Closed forms: a circle's parameter at length `s` is `s / R` on, through its form as
-/// directly, and a parabola's matches its closed-form length.
+/// Closed forms: a circle's parameter at length `s` is `s / R`, and a parabola's matches
+/// its closed-form length (PF2985: on the parabola itself, not its form).
 #[test]
 fn arc_length_parameters_match_closed_forms() {
     let f = tilted();
@@ -275,19 +275,13 @@ fn arc_length_parameters_match_closed_forms() {
     };
     assert!(4.0 * (param - PI / 4.0).abs() <= bound + 1e-15, "{param}");
     assert!(bound <= 1e-12);
-    let form = c.nurbs_form(ext(0.0, PI)).unwrap();
-    let AtLength::Reached { param, bound } = form.parameter_at_length(0.0, PI, 1e-4).unwrap()
-    else {
-        panic!()
-    };
-    assert!(4.0 * (param - PI / 4.0).abs() <= bound + 1e-12, "{param}");
 
     let p: Curve = Parabola::new(f, mm(2.5), Sense::Forward).unwrap().into();
     let len = |t: f64| 2.5 * (t * (1.0 + t * t).sqrt() + t.asinh());
-    let form = p.nurbs_form(ext(0.0, 2.0)).unwrap();
     let want = 1.3;
-    let AtLength::Reached { param, bound } =
-        form.parameter_at_length(0.0, len(want), 1e-6).unwrap()
+    let AtLength::Reached { param, bound } = p
+        .parameter_at_length(ext(0.0, 2.0), 0.0, len(want), 1e-6)
+        .unwrap()
     else {
         panic!()
     };
@@ -300,29 +294,32 @@ fn arc_length_past_the_end_and_refusals() {
     let c: Curve = Ellipse::new(tilted(), mm(2.0), mm(1.0), Sense::Forward)
         .unwrap()
         .into();
-    let form = c.nurbs_form(ext(0.0, 1.0)).unwrap();
-    let AtLength::PastEnd { param, .. } = form.parameter_at_length(0.0, 2.5, 1e-6).unwrap() else {
+    let over = ext(0.0, 1.0);
+    let at = |start: f64, length: f64, accuracy: f64| {
+        c.parameter_at_length(over, start, length, accuracy)
+    };
+    let AtLength::PastEnd { param, .. } = at(0.0, 2.5, 1e-6).unwrap() else {
         panic!()
     };
     assert!((param - 1.0).abs() < 1e-12);
-    let AtLength::PastEnd { param, .. } = form.parameter_at_length(0.5, -1.5, 1e-6).unwrap() else {
+    let AtLength::PastEnd { param, .. } = at(0.5, -1.5, 1e-6).unwrap() else {
         panic!()
     };
     assert!(param.abs() < 1e-12);
     assert!(matches!(
-        form.parameter_at_length(0.0, 1.0, 0.0),
-        Err(ArcLengthError::Accuracy { .. })
+        at(0.0, 1.0, 0.0),
+        Err(CurveError::ArcLength(ArcLengthError::Accuracy { .. }))
     ));
     assert!(matches!(
-        form.parameter_at_length(0.0, f64::NAN, 1e-6),
-        Err(ArcLengthError::Length { .. })
+        at(0.0, f64::NAN, 1e-6),
+        Err(CurveError::ArcLength(ArcLengthError::Length { .. }))
     ));
     assert!(matches!(
-        form.parameter_at_length(1.5, 0.1, 1e-6),
-        Err(ArcLengthError::StartOutside { .. })
+        at(1.5, 0.1, 1e-6),
+        Err(CurveError::ArcLength(ArcLengthError::StartOutside { .. }))
     ));
     // zero length is the start
-    let AtLength::Reached { param, .. } = form.parameter_at_length(0.25, 0.0, 1e-6).unwrap() else {
+    let AtLength::Reached { param, .. } = at(0.25, 0.0, 1e-6).unwrap() else {
         panic!()
     };
     assert!((param - 0.25).abs() < 1e-6);

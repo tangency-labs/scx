@@ -86767,6 +86767,26 @@ retries: none added. `extend_ruled_past` keeps the first Ruled growth when its s
 slow-downs: see the costs below. `tangent_end_outside` runs only after a section has already failed: it does one `extension_margins` per face and one `convex_at` per end.
 pin-shape: none.
 
+## PF2985 as built (12-06, area-length-param-1): the parameter at a length on the curve itself
+
+`Curve::parameter_at_length` for every kind but the line and the circle went through `NurbsForm::parameter_at_length`: the pin's bisection (`enclose_parameter_at_length`) on the NURBS form's brackets, its parameter mapped back through the form's map. The brackets are certified for the rounded form, not the curve (PF2982), and the map rounds too, so a short arc's answer could miss by far more than its bound: the parabola 2.5 over `[1.2, 1.2000001]` landed 8.2e-9 along from the exact parameter, the hyperbola 3 by 2 over `[0.5, 0.5000001]` 2.0e-8, each with a bound of 2.9e-13; long arcs of the ellipse 15 by 8 and the hyperbola 1 by 5 were refused at 1e-9 (`BelowFloor`, the twin's pieces ran out). docs/12 `parameter-at-length-on-the-twin`.
+
+- `scx_nurbs::arc_length::parameter_by_brackets`: the pin's bisection, unchanged, over any range, generic over the length brackets and the point rounding. `NurbsCurve::parameter_at_length` is one caller (its own brackets over its domain).
+- `Curve::parameter_at_length`: every kind but the line and the circle bisects its own `Curve::length_bracket` (PF2982's pieces, the ellipse's series) in its own parameter, with the pin's `evaluation_rounding` at the curve's form degree (`Curve::rounding_at`, shared with `ends_with_rounding`). `NurbsForm::parameter_at_length` removed (its only caller).
+- The ellipse's route (ellipse-review-1 note 2), `scx_curve::conic_length::ellipse_route`, decided up front: its own pieces where the series' floor (`ellipse_length::floor`: `eps M max(D, 2 pi)` and the ends' sines, about `4 eps M |t| q / (1 - q)`) is past the width and the pieces' rounding and the pieces reach it within `MAX_PIECES`; else the cheaper route where both reach the width (a piece at 192 series products, measured; `// perf:` at `PIECE_PRODUCTS`); else the series within its cost, the pieces past it. The pieces' count is estimated from one piece per part (`sqrt(k G / w)`, at least `SUM_EVERY` past the first pieces, as the halving sums only that often; `SUM_EVERY` made public). `ellipse_length::bracket` split into `nodes` (the plan) and `bracket` (the sum).
+- Tests (`crates/scx-curve/tests/conic_length.rs`): `the_parameter_at_a_length_holds_the_exact_parameter`, 17 cases of `tests/data/conic_params.txt` (50-digit mpmath, `conic_lengths.py params`: Newton on the quadrature, as the doubles below and above, with the speed there), strict: the distance to the exact parameter, as length, within the bound less the point's rounding; on the old route 7 of 17 failed (4 refused, 2 missed, 1 no form). `an_ellipse_arc_past_the_series_floor_takes_its_pieces` (74514 by 859081 over [1, 1.001] and [2 pi, 2 pi + 3.9e-6] at 1e-12 of the length; 15 by 8 over [7.5e8, 7.5e8 + 1] at 1e-9: the series stopped at 3e-9 and 2.5e-6); two cases added to `conic_lengths.txt`. `every_curve_s_length_bracket_holds_its_exact_length` no longer excuses the series' floor (no case needs it). `tests/nurbs_form.rs` `arc_length_parameters_match_closed_forms` and `arc_length_past_the_end_and_refusals` call `Curve::parameter_at_length`; the circle-through-its-form check is dropped with `NurbsForm::parameter_at_length` (the circle's own closed form is still checked there). Pin tests: none for short arcs (`geom/datum/curve/tests.rs` cases are covered by `datum_tests.rs`).
+- t_rig: `rig_corpus_progress` passes unchanged (before the rebase onto main).
+- Costs, op only (one `parameter_at_length` per process, load-only run subtracted), instructions:u on one core, best of 3, release on both sides, the same host:
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| ellipse 15 by 8 from -1.3, 20 along, 1e-6 | 8,250M | 8,173M | 7.00M |
+| same, 1e-8 | 53,811M (bound 1.37e-8, over) | 56,119M (BelowFloor) | 8.65M |
+| ellipse 15 by 8 from 0.1, 4e-7 along, 1e-12 | 0.742M | 0.799M | 0.971M (1.31x pin) |
+| cubic over [0.2, 0.9], 2 along, 1e-6 | 1,154M | 674M | 645M |
+| same, 1e-8 | 18,169M | 12,526M | 11,521M |
+
+retries: none. slow-downs: the short ellipse arc at 1e-12, 1.21x main and 1.31x the pin (the route's one piece per part, and the pieces' bisection steps against the B-spline's); the route estimate adds one piece per part to every ellipse bracket. sampled: none. pin-shape: none. solidcore bugs: `parameter-at-length-on-the-twin`.
 ## PF2984 as built (12-06, abut-overlap-1): a net on the other body's cylinder touching along a curve
 
 **Case.** The truncated cylinder (`z = 3 + y/2` cut, 3 pi) united with its top face's prism
