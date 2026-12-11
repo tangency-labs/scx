@@ -199,9 +199,9 @@ use super::traced::{
 };
 use super::valley::{self, Margins};
 use super::zeros::{
-    ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, Remade, RimSpan, Rules, Screen,
-    Square, StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net, diagonal,
-    lerp, link, off_pole, off_rim, range, rim, strict_sign,
+    ArcOut, Cell, CellOut, Chain, Claim, Critical, Halt, Near, Open, Remade, RimSpan, Rules,
+    Screen, Square, StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net,
+    diagonal, lerp, link, off_pole, off_rim, range, rim, strict_sign,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -904,6 +904,7 @@ impl FieldRules<'_> {
             )
         };
         let near = |zeros, wide, proved, rim| Near {
+            claim: Claim::Contact,
             rect: *uv,
             bbox: *bbox,
             uv: to_uv(y),
@@ -1001,11 +1002,33 @@ impl FieldRules<'_> {
             return Some(Critical::Refine);
         }
         let zeros = zeros(reach);
+        // A square whose least point `y` is clamped to a side off the rim, where `sigma g` is
+        // proved still falling out across that side (every graph square off the rim: its
+        // strictly signed derivative), holds no least point of `sigma g` over the extent: its
+        // claim at `y` is the slope of a contact in a neighbour (row PF2874). A
+        // least point on the side itself (a contact on the grid line) leaves the slope
+        // unproved there, and both squares claim it outright, as before.
+        let sides = cell.rim_sides(q);
+        let out = |d: Ivl, at: f64, lo: usize| {
+            (at <= 0.0 && d.lo > 0.0 && sides.get(lo) != Some(&true))
+                || (at >= 1.0 && d.hi < 0.0 && sides.get(lo + 1) != Some(&true))
+        };
+        let claim = if (graph && !rim_least) || out(hs, y[0], 0) || out(ht, y[1], 2) {
+            Claim::Slope
+        } else {
+            Claim::Contact
+        };
         Some(match zeros {
-            Some(z) if proved => Critical::Touch(near(Some(z), false, true, false)),
+            Some(z) if proved => Critical::Touch(Near {
+                claim,
+                ..near(Some(z), false, true, false)
+            }),
             Some(_) if graph => return None,
             Some(_) => Critical::Refine,
-            None if proved => Critical::Touch(near(None, false, true, false)),
+            None if proved => Critical::Touch(Near {
+                claim,
+                ..near(None, false, true, false)
+            }),
             None => Critical::Clear,
         })
     }
@@ -1211,6 +1234,7 @@ impl FieldRules<'_> {
                 })
                 .flatten();
             let near = |wide| Near {
+                claim: Claim::Contact,
                 rect: *uv,
                 bbox: *bbox,
                 uv: at,
@@ -1314,6 +1338,7 @@ impl FieldRules<'_> {
             )
             .and_then(|z| z.intersect(*bbox));
             let near = |wide| Near {
+                claim: Claim::Contact,
                 rect: *uv,
                 bbox: *bbox,
                 uv: at,
@@ -3900,7 +3925,17 @@ fn touches(
     let boxes: Vec<Extent3d> = near.iter().map(|n| n.bbox).collect();
     let mut out_touches = Vec::new();
     for group in box_groups(&boxes, tol) {
-        let members: Vec<&Near> = group.iter().filter_map(|&k| near.get(k)).collect();
+        // The slopes of a contact join the group of the squares round it, and are
+        // no touch themselves: a group of slopes alone is the side of a contact answered
+        // elsewhere (a shallow loop's lens, row PF2874).
+        let members: Vec<&Near> = group
+            .iter()
+            .filter_map(|&k| near.get(k))
+            .filter(|n| n.claim == Claim::Contact)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
         let zeros = members
             .iter()
             .filter_map(|n| n.zeros)

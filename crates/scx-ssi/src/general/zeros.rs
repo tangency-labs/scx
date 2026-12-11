@@ -1269,6 +1269,19 @@ pub(super) struct Near {
     /// point has no neighbour (row PF2112): a touch there whose foot lies past the field
     /// side's extent is no contact of the faces, and is dropped, not refused.
     pub(super) rim: bool,
+    /// What the square's claim stands for: a contact, or the slope of one a neighbour holds.
+    pub(super) claim: Claim,
+}
+
+/// What a [`Near`] square's claim stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Claim {
+    /// The square may hold a least point of the field: its claim may be the touch.
+    Contact,
+    /// The square holds no least point of the field over the extent: `uv` is on a side off
+    /// the rim, the field proved still falling out across it (row PF2874). It joins a
+    /// touch's group but is never the touch, and a group of slopes alone is no touch.
+    Slope,
 }
 
 /// What the rules' critical test of a square finds.
