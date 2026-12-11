@@ -81148,6 +81148,52 @@ stretches per pair on a closed edge.
 
 sampled: none. retries: none. slow-downs: the ring reads and the stretch candidates above (`// perf:` on the ring boxes, the joint slack and `stretch`). solidcore bugs: none. pin-shape: none.
 
+## PF2838 slice 4 as built (12-06, area-unroll-ssi-2): a dropped run at a seam vertex is read beside the foot
+
+PF2850 reads a corner ball across a face's own seam: the loop passes the vertex twice, the box
+runs on a period past each end (`across_seam`), and holes are copied a period over
+(`seam_copies`). On the blend-track roofs, three bodies were still undecided there. A rim tube's
+dropped end run at the wall's seam vertex lay at one end of the wall's box while the foot lay at
+the other. `toward_hull` then took the hull of the foot and the run across the whole period
+(least reach 11.19 on the e2e body). The ball was capped at the next edge, and the round's
+passage did not leave it.
+
+Each dropped run of a face whose seam runs into the vertex is now read beside the foot (scx-check
+`cross/corner.rs`, `runs_about`). It is moved a period either way along each closed direction,
+or not at all, whichever puts its middle nearest the foot. Its moved sides are rounded outward
+(`period_moved`); the surface repeats over the period, so these are the same points. This applies
+in `reach_toward`, `hole` and `run_hole`, each on the box run on past its ends (`seam_box`). A
+run hull reaching past the face's box is cut out of the asks only where it lies in the box. Faces
+without a seam at the vertex are read as before.
+
+This replaces the first version of this slice, which read such a corner on the face's cover with
+its own pass, seam and hole parts. PF2850 landed the same corner first; this slice keeps its
+design and adds only the runs.
+
+**Effect** (blend-track review probes, 510; main at 73 undecided): 70 undecided. LEAN flat r1 seam
+-90, roof-y0.05 r1 seam 90 nurbs and roof-asym-slope r1 seam 90 nurbs are now Full-clean; LEAN
+asym r1 seam -90 and roof-unequal r0.5/r2 and r1/r1.5 seam 90 changed only their undecided
+cause. No verdict lost. The rest (SLANT at every seam but ±90, SSPLIT) is the round's own seam
+vertex on a spring circle of two edges, whose far end (the wall's seam vertex) lies inside the
+ball (row PF2890).
+
+**Tests.** scx-check `corner::tests::a_run_moved_a_period_holds_its_points_moved` (the moved
+box holds every moved point, rounded outward, along its own axis only). scx-blend
+`rim_ring_on_nurbs::a_roof_rim_round_across_the_walls_seam_checks_clean` (the flat roof's rims
+rounded on the NURBS wall with its seam at -90: Full-clean, nothing undecided; on main one corner
+pair stays Unresolved). Pin tests: none. Removed: none.
+
+**Cost** (instructions:u, one pinned core, debug-assertions off, whole blend and check, against
+main): review slant_top 905.060G -> 905.776G (+0.08%); old_roof 1563.433G -> 1558.248G (-0.33%:
+the bodies now decided ask less). The slant_top rise is the balls now sized at its seam corners
+and the work inside them. The pin cannot run these bodies: they are built by scx-blend's review probes,
+with no pin harness. The added work is one seam test per face at each sized corner, and at a
+seam vertex one move per run and closed direction.
+
+sampled: none. retries: none. slow-downs: one seam test per face at each corner with dropped runs
+(`seamed_at`), and at a seam vertex up to three candidate boxes per run and closed direction.
+solidcore bugs: none. pin-shape: none.
+
 ## PF2823 as built (12-11, area-tess-refine-1): curved::refine keeps the face's triangulation between rounds
 
 A large NURBS face (a lofted drone fuselage, 2 m long) at chord 0.1 mm took 30-95 s: `refine`
@@ -83078,3 +83124,54 @@ The held SolidCraft body in `tests/join.rs` shows continuity's proofs cheaper to
 Tests added: `equal_weights_drop_to_the_same_points` (scx-nurbs `curve.rs`). `an_edge_curve_whose_weights_are_all_one_number_is_read_as_a_polynomial` (scx-bodyq `along.rs`): a weight-2 cubic gives the same hull at the polynomial's 7 units, where reading it rational costs 28.
 
 retries: none. slow-downs: none; `Edge::of` builds the twin once per edge (one copy of the knots and points, only for equal-weight rational curves). sampled: none. solidcore bugs: none. pin-shape: none.
+## offset-ssi-3 slice 1 as built (12-11, area-offset-ssi-3-1): SD335, the dome's pole pair
+
+- **Cause.** SD335 read the outward dome's meridian bands as 3e-8 wide. They were laid 1.9e-3
+  wide, as inward; the 3e-8 is the rim strip. No count proved them, so the halves f3 and f5
+  were asked whole, 6e-8 apart along both meridians: one ask of 80 s on the probe. Each side
+  is recorded at 3.333e-6, a hair under a third of the allowance (1.0e-5), so the least bound
+  through the edge, `2 acc + acc'`, is 9.999e-6. That leaves 1e-9 of room, under the slacks,
+  and every count fails. Inward the sides are recorded at 5.4e-6, past a third, so the images
+  were linked (`least >= allowed`) and the bands proved, dropping their pole ends.
+- **Fix 1 (`band::hair_under`).** Where the least bound through the edge takes half the
+  allowance or more (`ROOM_SHARE`), the images are measured against each other too, and the
+  closer link taken (`v.gap < acc_a + acc_b`), as floored tubes and swept walls already do.
+  The dome's images lie 3.3e-6 apart; through them the bands prove at 16 pieces, dropping the
+  pole ends as inward. Both links are certified; this picks which one is read, before any
+  piece is cut.
+- **Fix 2 (`cross::pole_runs`, `Strip::run_toward`).** Both shells then left two asks of 1 to 3 s
+  each beside the meridians near the pole: the strip of each band past its stretch, between the
+  stretch's end and the pole ball's hole. The ball was sized to the dropped run's reach only,
+  so its hole did not take the strip. Where both faces are collapsed to the vertex (as the
+  PF2850 pole holes), each side band that dropped a run there now adds its strip past the
+  stretch toward the vertex to the runs the ball is sized for (`toward_run`, row PF2307). The
+  ball grows (outward 0.067 to 0.163, inward 0.028 to 0.067), is proved, and its hole takes
+  the strip. Every box the hole takes is still proved in the ball by its own image.
+- **The pair** (probe, one run): outward 84 s to 1.4 s, inward 7 s to 0.7 s, both decided, no
+  undecided. The four cylinder pairs (6 ms each) are unchanged.
+- **Tests.**
+  - `pf87_shells`: the outward shell is now searched for crossings too, asserting none found
+    and none undecided (it was left out at 75 s). The `crossed` parameter is gone.
+  - New unit test `faces_a_hair_under_a_third_off_their_edge_are_banded_through_their_images`:
+    rim sides recorded a hair under a third, pcurves 1e-8 off their sides. No count proves
+    through the edge; through the images it does. `hair_under` is false where half is left.
+  - The scx-check test program passes (348).
+- **Costs** (test profile, debug assertions on, instructions:u, one core, best of 3; op only:
+  the test returning after the shell call less the test returning before it, 0.222G; base
+  254cf51e90. The pin: probe on `solidcore_ops::shell` of the same capsule with its dome as
+  the sphere's rational NURBS, release, one call per process, less the run without the shell):
+
+  | Op | pin | base | branch | branch / pin |
+  |---|---|---|---|---|
+  | dome outward, shell | 9.28G | 1975.34G | 35.40G | 3.8 |
+  | dome inward, shell | 7.40G | 110.05G | 35.97G | 4.9 |
+
+  Whole tests: outward 1986G unsearched on base, 68.9G searched here; inward 238.5G to 69.8G.
+  Before OS2 the outward op was about 380G. The ratio to the pin is still past 1.5; it is not
+  this slice's (the gate passed the pole pair refused before OS2 and the op was 380G then),
+  and part of it is the test profile's debug assertions.
+
+retries: none. slow-downs: none on these cases (5.6x and 3.1x faster). Added work: an image
+link measured on every side band whose least bound takes half the allowance or more (`//
+perf:` at the site); a larger pole ball where both faces are collapsed at a vertex and a side
+band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.

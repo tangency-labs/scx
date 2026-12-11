@@ -162,3 +162,69 @@ fn a_rim_round_on_a_nurbs_wall_with_the_seam_at_the_rims_ends_checks_clean() {
         );
     }
 }
+
+/// A cylinder of radius 5 and height 12, its seam `seam` degrees about z, less the half
+/// spaces above the planes `z = 8 - s y` and `z = 8 + s y`: a flat roof of two slopes.
+fn roofed(s: f64, seam: f64) -> Brep {
+    let doc = Document::default();
+    let a = seam.to_radians();
+    let at = Frame::new(
+        Point3::ORIGIN,
+        Vec3::Z,
+        Vec3::new(fmath::cos(a), fmath::sin(a), 0.0),
+    )
+    .unwrap();
+    let mut body = made::cylinder(&at, mm(5.0), mm(12.0), &doc).unwrap().body;
+    for sign in [1.0, -1.0] {
+        let n = Vec3::new(0.0, sign * s, 1.0).normalized().unwrap().as_vec();
+        let across = n.cross(Vec3::X).normalized().unwrap().as_vec();
+        let o = Point3::new(0.0, 0.0, 8.0) - Vec3::X * 20.0 - across * 20.0;
+        let block = made::block(
+            &Frame::new(o, n, Vec3::X).unwrap(),
+            [mm(40.0), mm(40.0), mm(20.0)],
+            &doc,
+        )
+        .unwrap()
+        .body;
+        body = boolean_with(
+            &body,
+            &block,
+            BooleanOp::Subtract,
+            MergeFaces::AcrossOperandEdges,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+    }
+    body
+}
+
+/// Row PF2838 slice 4: the flat roof's two rim edges rounded at radius 1 on the NURBS wall,
+/// the wall's seam at -90 degrees. The round's faces pass a vertex of the wall's seam, where
+/// the wall's two passes are one on its cover; the corner is read there and the body checks
+/// Full-clean, nothing undecided.
+#[test]
+fn a_roof_rim_round_across_the_walls_seam_checks_clean() {
+    let (s, seam) = (0.05, -90.0);
+    let b = on_nurbs(&roofed(s, seam));
+    let y = 5.0 * 0.75_f64.sqrt();
+    let edges = [1.0, -1.0].map(|sign| edge_at(&b, Point3::new(-2.5, sign * y, 8.0 - s * y)));
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    let built = blend(&b, &[ask], &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .done
+        .body;
+    let found = scx_check::check(
+        &built,
+        &mut PlainCx::new().cx(&Document::default()),
+        Scope::Full,
+    )
+    .unwrap();
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+}
