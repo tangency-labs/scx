@@ -21,13 +21,15 @@
 //! | cylinder | a line parallel to the axis | the rulings where the plane of the line and `D` meets the cylinder: none, one (grazing) or two | — |
 //! | cylinder | a line in a plane through the axis | — | its ruling on each side of the axis: a line |
 //! | cylinder | a line square to the axis, off it | — | an arc of the circle at the line's height |
+//! | cylinder | a circle about the axis (centre on it, plane square to it) | — | the circle of the cylinder's radius at its height, at the same parameter |
 //! | cone | a line in a plane through the axis, `D` along the axis | a generator on each side of the axis: a line | — |
 //! | cone | a line in a plane through the axis | — | a generator on each side, where its feet are not the apex: a line |
 //!
 //! Every other pair is [`ProjectError::NeedsFitter`] (Unsupported): its image is no curve
 //! kind (a line projected along a slant onto a cylinder is an arc of an ellipse run at a
 //! non-uniform speed; a circle dropped onto a cylinder off its axis is a space quartic), and
-//! the step-5 fitter answers it. The name says which path replaces the refusal; it is never
+//! the step-5 fitter answers it ([`fit_drop`](crate::fit_drop) onto a cylinder, a sphere or
+//! a ring torus, PF2963). The name says which path replaces the refusal; it is never
 //! an empty answer.
 //!
 //! **Pieces.** The answer is one [`Projected`] per piece, ordered along the curve (and for a
@@ -208,6 +210,8 @@ pub fn drop_curve(
         (Surface::Cylinder(cy), Curve::Line(l)) => {
             drop_cylinder(l, ce, cy, zone).and_then(|r| r.ok_or_else(|| needs_fitter(c, s)))
         }
+        (Surface::Cylinder(cy), Curve::Circle(ci)) => drop_coaxial(ci, ce, cy, zone)
+            .and_then(|r| r.map(|p| vec![p]).ok_or_else(|| needs_fitter(c, s))),
         (Surface::Cone(co), Curve::Line(l)) => {
             drop_cone(l, ce, co, zone).and_then(|r| r.ok_or_else(|| needs_fitter(c, s)))
         }
@@ -477,6 +481,36 @@ fn project_cone(
 /// A line dropped onto a cylinder: in a plane through the axis, each side's ruling (the
 /// foot keeps the height); square to the axis and off it, the arc at its height. `None`
 /// for any other line.
+/// A circle about the cylinder's axis: its centre within the zone of the axis and its points
+/// within the zone of the plane square to the axis through the centre. The feet are the
+/// circle of radius `r` in that plane, on the source's frame and sense, so the image of the
+/// point at `t` is the image circle's point at `t`. `Ok(None)` for any other circle.
+fn drop_coaxial(
+    ci: &Circle,
+    ce: Extent1d,
+    cy: &Cylinder,
+    zone: f64,
+) -> Result<Option<Projected>, ProjectError> {
+    let a = cy.axes();
+    let f = ci.frame();
+    let q = f.origin() - a.o;
+    let off = (q - a.z * q.dot(a.z)).length();
+    let tilt = f.z().as_vec().cross(a.z).length();
+    if off > zone || ci.radius().mm() * tilt > zone {
+        return Ok(None);
+    }
+    let centre = a.o + a.z * q.dot(a.z);
+    let frame = Frame::new(centre, f.z().as_vec(), f.x().as_vec())
+        .ok_or(ProjectError::Image(CurveError::NotFinite(Part::Origin)))?;
+    let circle = Circle::new(frame, cy.radius(), ci.sense()).map_err(ProjectError::Image)?;
+    Ok(Some(Projected {
+        curve: Curve::Circle(circle),
+        extent: ce,
+        from: ce,
+        kept: Some(ParamShift::NONE),
+    }))
+}
+
 fn drop_cylinder(
     l: &Line,
     ce: Extent1d,

@@ -29,8 +29,13 @@
 //!    with the edges and vertices only they used; what is left is a sheet.
 //!
 //! On a face that is not a plane a drop is imprinted by the uv route of
-//! [`imprint_curves`](crate::imprint_curves), and a curve with no closed drop onto it
-//! ([`ProjectError::NeedsFitter`]) is [`DroppedUnsupported::NeedsFitter`].
+//! [`imprint_curves`](crate::imprint_curves). A curve with no closed drop onto it
+//! ([`ProjectError::NeedsFitter`]) is dropped by [`fit_drop`] onto a cylinder, a sphere or a
+//! ring torus (PF2963; the pin drops every curve by its `DropAndTrimCurve` march): the fit is
+//! proved within the approximation tolerance of the exact drop, or the curve is
+//! [`DroppedUnsupported::Unproven`]; onto a cone, a NURBS or another parametric face it is
+//! still [`DroppedUnsupported::NeedsFitter`]. The kind decides the route: the closed form
+//! where the pair has one, else the fit; nothing is tried twice.
 //!
 //! The body is operand 0 of the result's lineage. It is read only.
 
@@ -43,7 +48,10 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{round_down, round_up};
 use scx_num::vector3d::Point3;
-use scx_surface::{CurveKind, ProjectError, Surface, SurfaceKind, drop_curve};
+use scx_nurbs::fit::FitError;
+use scx_surface::{
+    CurveKind, DropFitError, ProjectError, Surface, SurfaceKind, drop_curve, fit_drop,
+};
 
 use crate::boolean::{NoItems, same_document};
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
@@ -77,14 +85,16 @@ pub enum DroppedRefusal {
     /// Two curves share a stretch on a face.
     Overlap([Source; 2]),
     /// The curve is a line along the axis of a cylinder or cone face: every point of a circle
-    /// of the surface is a foot.
+    /// of the surface is a foot. Also a curve that meets, within the zone, the points of a
+    /// cylinder, sphere or torus face with no single foot (its axis, centre or centre circle),
+    /// where its drop is not a curve.
     OnAxis(Source),
     /// The curve's drop onto a face cannot be built as a curve (an overflow).
     Unrepresentable(Source),
 }
 
 /// What dropped curves do not answer yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum DroppedUnsupported {
     /// The drop of the curve onto a face has no closed form: the fitter of step 5 answers it.
@@ -99,10 +109,47 @@ pub enum DroppedUnsupported {
         /// The surface's kind.
         surface: SurfaceKind,
     },
+    /// The drop of the curve onto a face was fitted ([`fit_drop`]) but not proved within the
+    /// approximation tolerance: a curve passing close to the surface's axis or centre.
+    Unproven {
+        /// The curve.
+        source: Source,
+        /// The face.
+        face: FaceId,
+        /// The fit's bound, past the aim (infinite where the fitter refused its source).
+        bound: f64,
+    },
 }
 
 const fn refused(c: DroppedRefusal) -> BooleanError {
     BooleanError::Refused(BooleanRefusal::Dropped(c))
+}
+
+/// [`fit_drop`]'s refusal of `source` on `face`, as the entry's.
+fn not_fitted(e: DropFitError, source: Source, face: FaceId) -> BooleanError {
+    let unsupported = |c| BooleanError::Unsupported(BooleanUnsupported::Dropped(c));
+    match e {
+        DropFitError::NoFitter { curve, surface } => unsupported(DroppedUnsupported::NeedsFitter {
+            source,
+            face,
+            curve,
+            surface,
+        }),
+        DropFitError::NoSingleFoot => refused(DroppedRefusal::OnAxis(source)),
+        DropFitError::Fit(FitError::Exhausted(x)) => BooleanError::of_budget(x),
+        DropFitError::Fit(FitError::Stopped(_)) => BooleanError::Cancelled,
+        DropFitError::Unproven { bound, .. } => unsupported(DroppedUnsupported::Unproven {
+            source,
+            face,
+            bound,
+        }),
+        // The fitter's own refusals of the source: not proved either.
+        _ => unsupported(DroppedUnsupported::Unproven {
+            source,
+            face,
+            bound: f64::INFINITY,
+        }),
+    }
 }
 
 /// A piece of a drop to imprint on the face being cut.
@@ -222,8 +269,15 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
                     continue;
                 }
             }
+            // No closed drop: the fitted one, where the kind has a closed foot (PF2963).
             let found = match drop_curve(curve, extent, &surface, res) {
                 Ok(p) => p,
+                Err(ProjectError::NeedsFitter { .. }) => {
+                    match fit_drop(curve, extent, &surface, res, &mut budget, cx.stop) {
+                        Ok(p) => vec![p],
+                        Err(e) => return Err(not_fitted(e, source, f)),
+                    }
+                }
                 Err(e) => drop(e)?,
             };
             for p in found {
