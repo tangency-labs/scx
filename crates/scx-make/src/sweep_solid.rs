@@ -1045,8 +1045,8 @@ pub(crate) fn prism(
     moved(&made.body, &shear, doc).map(Some)
 }
 
-/// A planar face's region in `frame`'s `x, y` plane: its loops, outer first, of lines and
-/// arcs (scx-boolean's planar reader, which is crate-private there). A NURBS edge is read
+/// A planar face's region in `frame`'s `x, y` plane: its loops, outer first, of lines, arcs
+/// and ellipse arcs (scx-boolean's planar reader, which is crate-private there). A NURBS edge is read
 /// as the line, arc or single cubic it is proved to be, or a polynomial one span by span
 /// (`scx_planar::edge_segments`, the pin's `prism::read::read_pieces` with `each_span`); any
 /// other is refused by name.
@@ -1096,6 +1096,31 @@ pub(crate) fn face_region(
                     } else {
                         Segment::arc(centre, s, e, sense)
                     });
+                }
+                Curve::Ellipse(el) => {
+                    // As scx-boolean's planar reader (`Reads::WithEllipses`): counter-clockwise
+                    // about the frame's z when an even number of these turn it; a whole ellipse
+                    // is two arcs met half a turn on (row PF2966). The quadric route's union then
+                    // runs at about 2.4 times the pin's work (row SD353).
+                    let ef = el.frame();
+                    let flips = [
+                        el.sense() == Sense::Reversed,
+                        u.sense() == Sense::Reversed,
+                        ef.z().dot(*frame.z()) < 0.0,
+                    ];
+                    let ccw = flips.into_iter().filter(|&b| b).count() % 2 == 0;
+                    let sense = if ccw { Sense::Forward } else { Sense::Reversed };
+                    let centre = local(ef.origin());
+                    let major = local(ef.origin() + *ef.x() * el.semi_x().mm()) - centre;
+                    let ratio = el.semi_y().mm() / el.semi_x().mm();
+                    let [e0, e1] = edge.ends();
+                    if e0 == e1 && interval.max() - interval.min() > core::f64::consts::TAU - 1e-9 {
+                        let m = local(curve.point(interval.mid()));
+                        segs.push(Segment::ellipse(centre, major, ratio, [s, m], sense));
+                        segs.push(Segment::ellipse(centre, major, ratio, [m, e], sense));
+                    } else {
+                        segs.push(Segment::ellipse(centre, major, ratio, [s, e], sense));
+                    }
                 }
                 Curve::Nurbs(_) => {
                     // read in the curve's own direction, then turned the way the use runs

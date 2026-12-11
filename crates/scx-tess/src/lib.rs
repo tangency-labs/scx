@@ -64,7 +64,7 @@ mod wire;
 
 pub(crate) use scx_tess_model::{error, mesh};
 
-pub use edge::{EdgeSampler, EdgeSamples, sample_edge};
+pub use edge::{EdgeSampler, EdgeSamples, sample_edge, sample_edge_curve};
 pub use face::{plan, tessellate, tessellate_faces};
 pub use form::form_of;
 pub use guided::mesh_with_guides;

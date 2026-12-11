@@ -85942,6 +85942,17 @@ the source at `from`, both sides cover the source once; the hyperbola checks the
 parameter and heights `[-1, 1]`, the pin's rows; a hyperbola's on its cylinder). No pin PR tests
 (dispatch gaps, not pin fixes).
 
+**Costs** (instructions:u of the op alone, best of 3, one core, the same host for all three):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| ruled, parabola side | 864 (refused `Form`) | 155,708 | 2,347,742 |
+| patch, parabola side | 542 (refused `Form`) | 949,306 | 2,432,676 |
+| project, parabola onto its cylinder | 5,019 (refused `NeedsFitter`) | 201,374,986 | 87,020,877 |
+
+slow-downs: the projection is 2.31x the pin (row SD352: the fitter's SSI root finding and
+Bernstein products; cited at `nurbs_of`). ruled and patch are under the pin.
+
 retries: none (the forms are chosen up front from the curve kind). sampled: none new (the fitter's
 runs keep `Owed::ProjectFit`). pin-shape: none. solidcore bugs: none.
 
@@ -86044,3 +86055,90 @@ face's last attempt only.
 retries: none new (the existing stuck-face last attempt, `Owed::ScxRetry` as before).
 slow-downs: none; no other test reaches the path. sampled: none. solidcore bugs: none.
 pin-shape: none.
+## PF2886 tess-edge slice 1 as built (12-06): an edge's curve alone, `sample_edge_curve`
+
+**Cause of the slow save.** SolidCraft's save stamp names edges by digests of their sampled points. It calls the free `scx_tess::sample_edge` once per edge. Each call builds the proved grid of every NURBS face of the edge, over the whole face (`Grid::of`), and a seam edge builds it once for each of its two uses. The test case is the 28-section fuselage loft (SolidCraft's sections, scx loft: 3 faces, skin 3306 x 25 spans), sampled at SolidCraft's save spec, `MeshTolerance::display_of(1045.79)` (chord 1.0458 at `DISPLAY_ANGLE`). Build: test profile (debug assertions on). Counts are instructions:u with the loft-only run subtracted; wall times are from one server.
+
+| route | all 3 edges | wall |
+|---|---|---|
+| free `sample_edge` per edge | 433G | 20.3 s (seam 11.2 s) |
+| one `EdgeSampler` (PF2649), same bits | 116G | 4.7 s |
+| `sample_edge_curve` (this slice) | 4.6G | 0.30 s |
+| pin `curve_points`, its own loft of the same sections (54 faces, 156 edges) | 12M | 2.8 ms |
+
+One proved skin grid takes 4.35 s: 0.77 s for the 82k span bounds and 3.36 s for the eager cell pass (3306 x 126 cells, 40k of them quartered). The cell pass is slice 2 (lazy cells, ruled 12-11). On the real 983-face body, every split skin face's grid is rebuilt for each edge use: the 37+ min.
+
+**Built.** `scx_tess::sample_edge_curve(edge, spec, budget, stop)`: the pin's `curve_points` rules (chord, angle, edge length) on the edge's curve, reading no face. It is `sample_edge_for` with no face meshed, so it adds no new sampling code. Its points depend only on the curve and its interval, so they do not move when an adjacent face changes (a face-lattice sample does, through the face's aspect). `sample_edge`'s docs now name `EdgeSampler` for many edges and `sample_edge_curve` for points that need not meet a mesh.
+
+**Mapping.** `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_edge_curve (partial: a free curve with no edge, a wire or sketch curve, has no entry)`.
+
+**Tests.** The pin's `a_curves_points_stay_within_the_tolerance_and_end_on_its_ends` is ported in `wire.rs` `curve_samples_lie_on_the_curve_and_are_the_edge_samples_where_no_face_asks_more`, on the primitives' circles at three chords and the display angle. That test also checks the samples equal `sample_edge`'s bit for bit where no face asks more. `a_closed_curve_starts_from_four_segments` is ported in `curve_samples_keep_the_curves_own_count_where_a_face_asks_more`: a closed circle at chord 100 is 4 segments. `a_straight_spline_is_one_chord_and_a_bad_interval_is_refused` is not portable: an edge's interval is valid by construction, and a line has no interior samples (covered by the existing wire tests). `a_closed_curves_points_close_on_themselves...` (closed periodic B-spline) is not ported (no free curve entry; test-gaps line). New: `nurbs.rs` `curve_samples_read_no_nurbs_face_grid` checks that the bumped block's NURBS top edges are charged less than through `sample_edge`, with no more segments.
+
+retries: none. slow-downs: none (a new entry; no existing path changed). sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2966 as built (12-11, area-conic-forms-2): a planar face bounded by an ellipse slides
+
+`sweep_solid`'s `face_region` (the prism's read of a planar face) refused an ellipse edge
+(`SweepSolidUnsupported::Edge`). It now reads it as scx-boolean's planar reader does
+(`Reads::WithEllipses`): a `Segment::Ellipse` counter-clockwise about the frame's z by the same
+three flips as a circle, a whole ellipse two arcs met half a turn on. The prism then takes the
+quadric route as for any planar face (extruded, sheared along the slide).
+
+- **Case (umbrella-scan-1 D).** A cylinder r 1 h 6 cut by `z = 3 + y/2`, slid 5 along y: builds
+  `3 pi + 5 (6 + pi/4)` = 43.351768778 (the pin's, closed form). Control D2 (slid along x) is
+  unchanged at `3 pi + 30`.
+- **Tried and left.** Sending an oblique ellipse prism to `sweep_envelope::slide` (as oblique
+  arcs go) fails: the body is not certified convex (the ellipse edge's turn varies), and the prism
+  route's boolean refuses the NURBS wall (`EdgeSurface`). The quadric route builds it.
+- **Found, not fixed (rows PF2973, PF2974, tier P).** (1) The same body slid 2 along z: the pin builds 5 pi; scx
+  now refuses later, in the union (`Unsupported(Nurbs { RoundOverlap })`: the sheared prism's NURBS
+  wall lies on the body's cylinder), where main refused `Edge` at once (PF2973). (2) Slid 2 along the cut
+  plane's normal: the pin builds 21.113674365 (closed form `3 pi + 2 (pi sqrt(5/4) + s (6 - pi/4))`);
+  scx refuses `Defect(Pcurve(NeedsFit))` in a prism, on main as on this branch (pre-existing,
+  PF2974).
+
+**Test (new).** `sweep_solid::a_face_bounded_by_an_ellipse_sweeps_exactly` (D and D2: route
+Quadric, solid, volume vs closed form, D vs the pin's figure).
+
+**Costs** (instructions:u of the op alone, best of 3, one core, the same host for all three):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| D, slid 5 along y | 922,189 (refused `Edge`) | 12,080,903,189 | 5,052M (43.351768778) |
+| D2, slid 5 along x | 46,880,297 | 46,880,038 | 1,853M |
+| slid 2 along z (PF2973) | 51,176 (refused `Edge`) | 57,578,292 (refused `RoundOverlap`) | 3,984M (5 pi) |
+| slid 2 along the cut normal (PF2974) | 4,597,244 (refused `NeedsFit`) | 4,597,450 (same) | 21,979M |
+
+slow-downs: D is 2.39x the pin (row SD353: interval NURBS surface evaluation and enclosure in the
+union; cited at `face_region`'s ellipse arm). The z slide refuses later than main, at 57.6M
+against main's 0.05M, still far under the pin's build.
+
+retries: none. sampled: none. pin-shape: none (scx's own planar reader shape; the reader is a copy
+of scx-boolean's crate-private one, as `face_region`'s doc already says). solidcore bugs: none.
+
+## PF2945 as built (12-06): the sliver rim round's last undecided face pair (sliver-crossing-1)
+
+**The case.** SolidCraft's sliver rim round (PF2639; `scx-blend` `sliver_rim_spline_wall`), r 2 on edges 49, 45, 46 and 52. The rail-crossing-4 hand-off recorded two undecided pairs (16/27 and 16/32) near vertex 28's end. On main d921fd2a03 those are decided (later chart rows), and the Full check leaves one pair: the result's faces 24 (the spline wall, NURBS) and 27 (the round on edge 49, a blend), `SsiRefused { Untraced }` at (-33.196, 59.145, 16.075). That point is 0.14 from the result's vertex 41, where corner patch 31 meets the wall and the round.
+
+**Why this corner differs from the other end.** The two faces share edge 56, a smooth joint, and the wall's band along it is a tube. The tube drops an end run at each vertex: 0.093 at vertex 40 and 0.404 at vertex 41. The corner ball at each end is sized to hold the certified image of the hull of the foot and the run's pcurve (`corner::reach_toward`, row PF2307). That is 0.26 at vertex 40, but 0.82 at vertex 41. The farthest a ball can be read there is 0.59 (`1 / (4 kappa)`: the round's curvature, past which the face may stop being a graph over the ball's plane). At vertex 41 the round's graph over the ball's plane was therefore not proved: the domain path's polygon, grown past the net's corner, is not proved one-to-one. So the ball was left open, the run went to the asks, and the intersector refused at the joint.
+
+The band grades a dropped run (row PF1983, "Runs within the ball") only where the run reaches past the widest readable ball (0.404 < 0.59). `levels` then cuts to half that widest ball, because the ball wanted is about twice the run. The trigger and the target disagreed.
+
+**Fix.** At a smooth joint, a run is graded once it reaches past half the widest ball (`band.rs`, `band_of`'s `grade`; the capped case already used half). At vertex 41 the run is graded to 0.101, and the ball, of radius 0.303, is proved. The Full check of the round now reads Solid, with no findings and no undecided pairs.
+
+**Truth.** Face 27 sampled against the wall over the last 3 units of its length, at 11 sections across: the distance from the wall's surface grows from 0 at the joint (|d| up to 8e-11) to 0.2 mm, positive. Every foot past the joint lies outside the wall's face. So the faces meet only along edge 56, and "no crossing" is the true answer.
+
+**The pin's verdict.** The pin's test (`blend_fit::a_sliver_rim_along_a_round_on_an_extended_spline_wall_is_certified`) asserts `body.validity()` empty: closed shells, every face meshes, positive volume. The pin asks no face-pair question at any level (scx-check `Scope::Feature` doc), so it has no verdict on this pair. scx's Full check now decides it, as clean.
+
+**Tests.** `the_sliver_rim_round_builds` now also asserts `report.undecided` empty. The pin has no test for this. No tests removed. scx-check `cross::` tests: 161 passed.
+
+**Costs.** Measured in the test profile, instructions:u, one pinned core, best of 3: the Full check of the round's result, read from its record, less the read alone.
+
+| | main d921fd2a03 | branch | pin |
+|---|---|---|---|
+| Full check of the result | 336.53G (1 pair undecided) | 345.68G (+2.7%, all decided) | no face-pair check exists |
+
+The round itself is unchanged: `band` is read only under `Scope::Full`.
+
+retries: none. The grading bar is chosen from the run's reach and the widest ball, before anything is asked.
+slow-downs: the Full check of this result is +2.7% (9.15G: one more band proof, on the graded cut, at vertex 41's end). Elsewhere, any smooth joint whose dropped run lies between half and all of its widest ball now pays one more band proof on a graded cut. That is not measured on the corpora (the coordinator's case-cost runs per gate batch). A `// perf: row PF2945` comment marks it at the site.
+pin-shape: none. sampled: none. solidcore bugs: none.

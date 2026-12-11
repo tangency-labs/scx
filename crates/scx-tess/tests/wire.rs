@@ -19,7 +19,7 @@ use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_tess::{Mesh, TessError, TessRefusal, TessSpec, sample_edge, wireframe};
+use scx_tess::{Mesh, TessError, TessRefusal, TessSpec, sample_edge, sample_edge_curve, wireframe};
 use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
 
 fn mm(v: f64) -> Length {
@@ -308,4 +308,89 @@ fn an_empty_budget_or_a_set_stop_ends_the_wireframe() {
     let mut b = Budget::unlimited();
     wireframe(&body, &spec(0.01), &mut b, &Stop::new()).unwrap();
     assert_eq!(b.used(), 278 + 56);
+}
+
+/// `sample_edge_curve` (the pin's `curve_points`, PF2886): the edge's curve alone, by the same
+/// rules. Every point lies on the curve at its parameter, inside the edge's interval in order,
+/// each circle chord sags within the stated chord (the pin's quarter-circle test, on the
+/// primitives' circles), and where no adjacent face asks for more (a plane, a cylinder, a
+/// cone) the samples are `sample_edge`'s to the bit, at a chord alone and under the display
+/// angle.
+#[test]
+fn curve_samples_lie_on_the_curve_and_are_the_edge_samples_where_no_face_asks_more() {
+    let stop = Stop::new();
+    for (name, body) in bodies() {
+        let quiet = !(name.starts_with("sphere") || name.starts_with("torus"));
+        for asked in [
+            spec(0.1),
+            spec(0.01),
+            spec(0.001),
+            spec(0.05).with_angle(scx_tess::DISPLAY_ANGLE).unwrap(),
+        ] {
+            for e in body.edges() {
+                let s = sample_edge_curve(e, &asked, &mut Budget::unlimited(), &stop).unwrap();
+                let w = sample_edge(e, &asked, &mut Budget::unlimited(), &stop).unwrap();
+                assert!(s.chord() <= asked.chord(), "{name}: {:?}", s.chord());
+                assert!(s.segments() <= w.segments(), "{name} {}", e.id());
+                if quiet {
+                    assert_eq!(s.params(), w.params(), "{name} {}", e.id());
+                    assert_eq!(s.points(), w.points(), "{name} {}", e.id());
+                    assert_eq!(s.chord(), w.chord(), "{name} {}", e.id());
+                }
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    assert!(s.points().is_empty(), "{name}");
+                    continue;
+                };
+                let (lo, hi) = (interval.min(), interval.max());
+                assert!(s.params().windows(2).all(|p| p[0] < p[1]), "{name}");
+                for (&t, &p) in s.params().iter().zip(s.points()) {
+                    assert!(lo < t && t < hi, "{name}: {t} outside [{lo}, {hi}]");
+                    assert_eq!(curve.point(t), p, "{name} at {t}");
+                }
+                if let Curve::Circle(circle) = curve {
+                    let (o, r) = (circle.frame().origin(), circle.radius().mm());
+                    let mut poly = vec![e.start().point()];
+                    poly.extend_from_slice(s.points());
+                    poly.push(e.end().point());
+                    for w in poly.windows(2) {
+                        let m = Point3::new(
+                            0.5 * (w[0].x + w[1].x),
+                            0.5 * (w[0].y + w[1].y),
+                            0.5 * (w[0].z + w[1].z),
+                        );
+                        let gap = r - m.distance(o);
+                        assert!(
+                            gap <= s.chord().mm() * (1.0 + 1e-9) + 1e-12,
+                            "{name}: {gap}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The curve's samples read no face: on the sphere and the torus, whose faces ask for shorter
+/// segments than their circles do at a coarse chord, `sample_edge` gives more segments and
+/// `sample_edge_curve` keeps the circle's own count; a closed circle at a chord past its radius
+/// is four segments, no segment over a quarter turn (the pin's closed curve from four
+/// segments).
+#[test]
+fn curve_samples_keep_the_curves_own_count_where_a_face_asks_more() {
+    let stop = Stop::new();
+    let mut fewer = 0;
+    for (name, body) in bodies() {
+        for e in body.edges() {
+            let s = sample_edge_curve(e, &spec(0.5), &mut Budget::unlimited(), &stop).unwrap();
+            let w = sample_edge(e, &spec(0.5), &mut Budget::unlimited(), &stop).unwrap();
+            fewer += usize::from(s.segments() < w.segments());
+            let [a, b] = e.ends();
+            if a == b && matches!(e.shape(), EdgeShape::Curve { .. }) {
+                let coarse =
+                    sample_edge_curve(e, &spec(100.0), &mut Budget::unlimited(), &stop).unwrap();
+                assert_eq!(coarse.segments(), 4, "{name} {}", e.id());
+            }
+        }
+    }
+    assert!(fewer > 0);
 }
