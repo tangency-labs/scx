@@ -1881,6 +1881,12 @@ fn blocks_overlapping_by_about_the_tolerance_unite_to_one_block() {
 /// fins in the Boolean's certified radial order, two solids touching along it, of volume
 /// `2000 - 40 pi + 48 pi`. The pin builds each at 2025.13274122871[83|85]; main refused
 /// `NonManifold` (the slit of research 75 took four fins only).
+///
+/// Since PF2786 the block less the hole is no edge of four fins: the wall between the hole and
+/// the outside is thinner than the resolution along the line, so it opens a mouth there, two
+/// lines where the top and the hole part by the zone (the block's removal record bounds the
+/// volume it left). The cylinder standing on the line then touches neither of the mouth's
+/// edges: two solids apart, no edge of more than two fins, the volume within that bound.
 #[test]
 fn a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it() {
     let want = 2000.0 + 8.0 * PI;
@@ -1893,6 +1899,8 @@ fn a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it() {
         );
         let a = go(&block, &hole, BooleanOp::Subtract);
         one_solid_of(&a, 2000.0 - 40.0 * PI, "block less hole");
+        let opened: f64 = a.removed().iter().map(|r| r.bound).sum();
+        assert!(opened > 0.0, "dx {dx}: the mouth's record");
         let above = cyl_on(
             &frame([dx, -6.0, 2.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
             2.0,
@@ -1913,10 +1921,10 @@ fn a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it() {
                 .map(|e| e.fins().len())
                 .filter(|&n| n > 2)
                 .collect();
-            assert_eq!(radial, [6], "{what}");
+            assert_eq!(radial, [0; 0], "{what}");
             let v = volume(&u);
             assert!(
-                (v - want).abs() <= 1e-10 * want,
+                (v - want).abs() <= 1e-10 * want + opened,
                 "{what}: {v}, closed form {want}"
             );
         }

@@ -87,6 +87,8 @@ struct Fold<'a> {
     count: usize,
     /// The work the merge spent.
     work: u64,
+    /// The selection's solid cells the last stages were asked with ([`merge_for`]).
+    asked: Option<crate::mouth::Pinch>,
 }
 
 /// The cells of a merge as a body: every cell in an operand a region of its own, the faces
@@ -152,6 +154,21 @@ fn number(i: usize) -> Operand {
 ///   while operand `k` is merged names operand `k` for its entities, and operand 0 for
 ///   the merge of the operands before it (operand 0 itself when `k` is 1).
 pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, BooleanError> {
+    merge_for(operands, None, cx)
+}
+
+/// [`merge`], its last stages asked with the solid cells of the one selection to follow
+/// (`pinch`), where the merge is of two operands: stage 4 then opens a wall that selection
+/// pinches at a tangent contact ([`crate::mouth`], PF2786) without the stages run twice.
+///
+/// # Errors
+///
+/// As [`merge`].
+pub(crate) fn merge_for<'a>(
+    operands: &[&'a Brep],
+    pinch: Option<crate::mouth::Pinch>,
+    cx: &mut Cx<'_>,
+) -> Result<Merged<'a>, BooleanError> {
     let count = operands.len();
     if operands.is_empty() {
         return Err(BooleanError::Refused(BooleanRefusal::NoOperands));
@@ -198,6 +215,7 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
         let (met, _) = meet(
             ops,
             &Incidences::NONE,
+            None,
             doc,
             cx.settings.proofs,
             &mut budget,
@@ -232,9 +250,11 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
         a: left.get(),
         b: tool.get(),
     };
+    let asked = pinch.filter(|_| cells.is_none());
     let (met, _) = meet(
         ops,
         &Incidences::NONE,
+        asked,
         doc,
         cx.settings.proofs,
         &mut budget,
@@ -253,6 +273,7 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
             last,
             count,
             work: budget.used(),
+            asked,
         },
     })
 }
@@ -420,6 +441,32 @@ impl Fold<'_> {
         let labels = Labels {
             cells: self.cells.as_ref(),
             tool: self.bit,
+        };
+        // A wall the selection pinches at a tangent contact of stages asked for no one
+        // selection (a merge kept for several, [`Merged::select`]): the stages again, the pair
+        // answered by its mouth (PF2786, [`crate::mouth`]). A merge asked for this selection
+        // ([`merge_for`]) opened it already.
+        // perf: stages 1 to 4 twice, only for a selection from a shared merge that pinches a
+        // wall at a plane's tangent contact with a cylinder or sphere (refused or four fins
+        // before); else two feet per such tangent contact.
+        let meet = match crate::mouth::Pinch::of(rule) {
+            Some(pinch)
+                if self.cells.is_none()
+                    && self.asked != Some(pinch)
+                    && crate::mouth::pinches(ops, &meet.ff, pinch, &mut budget, cx.stop)? =>
+            {
+                crate::boolean::meet(
+                    ops,
+                    &Incidences::NONE,
+                    Some(pinch),
+                    *cx.doc,
+                    cx.settings.proofs,
+                    &mut budget,
+                    cx.stop,
+                )?
+                .0
+            }
+            _ => meet,
         };
         let built = build(
             ops,

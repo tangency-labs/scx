@@ -187,12 +187,9 @@ pub(crate) fn proved_with(
         let proof = CrossProof::new(&done.body, []);
         return Ok((done, proof));
     }
-    let (done, proof) = crate::merge::merge(&[a, b], cx)?.into_select_proved(
-        &Rule::of(op),
-        MergeFaces::KeepOperandEdges,
-        inherit,
-        cx,
-    )?;
+    let rule = Rule::of(op);
+    let (done, proof) = crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(&rule), cx)?
+        .into_select_proved(&rule, MergeFaces::KeepOperandEdges, inherit, cx)?;
     if done.body.faces().next().is_none() {
         refute_empty(a, b, op, &mut cx.budget(), cx.stop)?;
     }
@@ -289,7 +286,8 @@ pub fn combine_with(
     across: MergeFaces,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    crate::merge::merge(&[a, b], cx)?.into_select(rule, across, cx)
+    crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(rule), cx)?
+        .into_select(rule, across, cx)
 }
 
 /// [`combine`] with `facts` stated ([`crate::boolean_given`]): no facts is [`combine`].
@@ -320,6 +318,7 @@ pub(crate) fn staged(
     let (met, found) = meet(
         ops,
         facts,
+        crate::mouth::Pinch::of(rule),
         *cx.doc,
         cx.settings.proofs,
         &mut budget,
@@ -386,6 +385,7 @@ pub(crate) struct Meet {
 pub(crate) fn meet(
     ops: Operands<'_>,
     facts: &Incidences,
+    pinch: Option<crate::mouth::Pinch>,
     doc: Document,
     proofs: Proofs,
     budget: &mut Budget,
@@ -395,10 +395,12 @@ pub(crate) fn meet(
     let mut found = interfere_given(ops, &given, budget, stop)?;
     given.judge_edges(ops, &found, budget, stop)?;
     found.tangent = given.tangent_pairs();
-    let ff = match face_face_sampled(ops, &mut found, budget, stop) {
+    found.pinch = pinch;
+    let mut ff = match face_face_sampled(ops, &mut found, budget, stop) {
         Ok(ff) => ff,
         Err(e) => return Err(found.after_feet(e)),
     };
+    crate::mouth::drop_lying(ops, &mut ff);
     given.judge_faces(&ff)?;
     let imprinted =
         imprint(ops, &found, &ff, doc, proofs, budget, stop).map_err(|e| ff.after_feet(e))?;
@@ -436,6 +438,10 @@ pub(crate) struct Interference {
     /// The face pairs stated tangent along an edge ([`Fact::TangentAlong`](crate::Fact::TangentAlong)),
     /// for stage 4 to prove and skip (row AR-24).
     pub(crate) tangent: Vec<crate::given::TangentPair>,
+    /// The selection's solid cells, where stage 4 opens a wall it pinches at a tangent
+    /// contact ([`crate::mouth`], PF2786); `None` for a caller that reads the meet for no one
+    /// selection.
+    pub(crate) pinch: Option<crate::mouth::Pinch>,
 }
 
 impl Interference {
@@ -533,5 +539,6 @@ pub(crate) fn interfere_pairs(
         ranged,
         readings: found.readings,
         tangent: Vec::new(),
+        pinch: None,
     })
 }

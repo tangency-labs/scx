@@ -7,8 +7,8 @@
 //! - the body contract: `Contacts::Radial` proves it; the manifold-only default refuses it by
 //!   name at a touch edge, and the edges of more than two fins are exactly the touch lines;
 //! - the relation to the Boolean: the rectangle's prism less the two discs' prisms
-//!   (`scx_boolean`, BO31's tangent bore) is the same point set, with a four-fin edge on the
-//!   same two lines;
+//!   (`scx_boolean`) opens each wall pinched at a touch line (PF2786): a manifold within its
+//!   recorded bound of the same volume, where the prism keeps the four-fin edges;
 //! - `classify_point` in each cusp, past the zone: material beside the circle, void inside
 //!   it, and the touch line on the body's boundary;
 //! - the tessellation's volume within the chord's bound of the closed form, and the mesh
@@ -215,12 +215,25 @@ fn a_pinched_prism_is_the_rectangles_prism_less_the_discs_prisms() {
     }
     let made = prism(&pinched(Sense::Forward));
     let (vc, vm) = (volume(&cut), volume(&made));
-    assert!(rel(vc, exact()) < 1e-9, "Boolean {vc}");
+    // The Boolean opens each wall pinched between a disc's void and the outside (PF2786,
+    // Brett's sub-resolution ruling 12-10 (a), (b)): a manifold, each mouth recorded, the
+    // volume within the records' bound of the closed form. The prism keeps the profile's
+    // touch lines (four fins).
+    let bound: f64 = cut.removed().iter().map(|r| r.bound).sum();
+    assert_eq!(cut.removed().len(), 2, "{:?}", cut.removed());
+    assert!(
+        cut.removed()
+            .iter()
+            .all(|r| r.how == scx_brep::op::Removal::Opened)
+    );
+    assert!(
+        (vc - exact()).abs() <= bound + 1e-9 * exact(),
+        "Boolean {vc} within {bound}"
+    );
     assert!(rel(vm, exact()) < 1e-9, "prism {vm}");
-    assert_eq!(radial_lines(&cut), touch_lines(), "the Boolean's contacts");
+    assert!(radial_lines(&cut).is_empty(), "the Boolean's contacts");
+    assert!(cut.edges().all(|e| e.fins().len() == 2));
     assert_eq!(radial_lines(&made), touch_lines(), "the prism's contacts");
-    let counts = |b: &Brep| [b.faces().len(), b.edges().len(), b.vertices().len()];
-    assert_eq!(counts(&made), counts(&cut));
 }
 
 #[test]

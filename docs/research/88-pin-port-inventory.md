@@ -83155,6 +83155,162 @@ the skin creases between the sections.
 - sampled: none. retries: none. slow-downs: none (-0.1% on the fuselage). solidcore bugs:
   loft-share-creases-simple-knots (new). pin-shape: none.
 
+
+
+## PF2786, PF2787 as built (12-06, area-pinch-open-1): a wall pinched at a tangent section is opened
+
+Brett's 12-10 sub-resolution ruling, clauses (a), (b) and (e): where a plane and a cylinder along it,
+or a plane and a sphere, touch within the coincidence and the selection makes the cell between them a
+wall of one operand's material between two voids, the wall is thinner than the resolution along the
+contact and is absent there. Before, stage 4's closed form answered one tangent line or touch point
+(the depth rule) and the build closed the wall: an edge of four fins (`BO31b`), a cavity meeting the
+outside at a point loop (`BO25`), or `ThinnerThanResolution` (PF506).
+
+- **Pinch** (`scx-boolean/src/mouth.rs`). The Boolean asks the stages with its rule's cells
+  (`Pinch::of`, boundary rules only). At a pair whose closed form has a tangent contact, the cells
+  either side are read for both ways the surfaces could lie (`guard::slab`): a wall is a cell solid
+  with one operand's bit, both neighbours void, lying outside the quadric (inside it, the cell is the
+  quadric's cap past the plane, a lump of its own). A contact within the zone of a face's edge (not a
+  seam) is no wall: the cells there are other faces' too.
+- **Mouth** (`scx-ssi/src/analytic/section/mouth.rs`, `analytic::opened`). The section of the
+  quadric by the plane moved the zone towards it: two lines or a circle on the quadric, each curve's
+  `near` the zone (plus a cylinder's lean over its height), Measured as a coincident pair's.
+  Opened only where each line ends on the surface of a face beside the plane's face (a hole through a
+  wall's end: the lines end on the wall's top and bottom); a line ending elsewhere leaves the wall's
+  end against a face the mouth does not open, so the pair keeps its tangent answer (see the gap
+  below).
+- **Cuts** (`faceface::mouth_ends`). A mouth's circle no merged point cuts is cut where the
+  quadric face's boundary edges cross it (a ball's seam around its pole); `pole_edge_along` is not
+  asked of an opened pair (the seam's stretch from the pole lies inside the mouth). Edges lying on
+  the plane at an opened pair are dropped (`mouth::drop_lying`).
+- **Classify**. A point on a seam of an opened pair's face is on that face; a piece inside the mouth
+  (of more than one face where the seam crosses it) is read by `lies_on`, and its uv box's corners
+  are not asked to lie within the reach.
+- **Record**. The plane's pieces inside the mouth the selection leaves out are named:
+  `FeatureRemoved { Opened }` and `Removed { Opened, area, bound = area x zone }` per opened pair.
+- **Merge path**. `boolean`, `combine_with` and `proved_with` ask the last meet with the pinch
+  (`merge_for`); a selection over a merge made without one reads its tangent contacts
+  (`mouth::pinches`) and asks the stages again where one pinches (`Fold::built`, declared perf).
+
+- **Seam strips**. An opened pair's section is not joined into a seam lying on the plane
+  (`seam_strip::seam_strips`): the edges lying there are inside the mouth, and the strip's sine
+  is not proved for walls this near tangent (asking it read every window's pieces, 100x the op).
+
+**Cost** (instructions:u, one pinned core, best of 3, Boolean only, against main aef5199d7c):
+s3 hole at a wall's end d = 0 6.25M -> 9.31M (four fins -> the opened mouth); S1 g = 1e-6
+9.36M -> 17.05M (two voids -> the open pocket); s3 d = 2e-5, S1 g = 1e-3, two blocks, a bore
+through a block: +0.1% (the pinch read at tangent contacts). No pin numbers: these are probe
+bodies with no recorded pin case.
+
+**Deviation from the row: d > 0 uses the zone mouth, not the exact crossing.** A quadric passing the
+plane by d in (0, tol] crosses it exactly, but that crossing leaves sub-resolution notches beside the
+wall's end (clause (a) says they are absent) and its rim and arc vertices merge for d below a few
+nanometres (Trace defects at seam 90, a silently closed face at seam 0 in probes). The zone mouth is
+one construction for every d in (-zone, tol], continuous across d = 0, and its volume error is within
+the record's bound (s3 hole at a wall's end, d = 9e-6: -7.2e-8 against 4.9e-7).
+
+**Gap (not opened by this slice):** a tangent line that ends inside the plane's face at the end of
+the quadric's face (a rod lying inside a block, its end caps' rims touching the face; PF2716's pin at
+the boss's top), or runs past the plane face's rim where another face stands (`drum`'s hole whose
+flat end touches the bore). Those faces would have to stand off by the zone too; they keep `BO31b`'s
+four fins. Suggested follow-up row.
+
+Tests (old answer -> new):
+- `thin_at_the_zone::a_hole_at_a_walls_end_within_the_zone_opens_its_mouth` replaces
+  `a_hole_at_a_walls_end_within_the_zone_touches_it_or_is_refused` (removed on purpose: it pinned
+  d < 0 to `ThinnerThanResolution` and d in [0, 9e-6] to an edge of four fins). Now every d in
+  (-zone, zone), including PF2682's -3e-10, at seams 0 and 90, builds manifold with one
+  `Removed { Opened }` whose bound covers the volume change; +-2e-5 and +-1e-3 are unchanged.
+- `thin_at_the_zone::a_ball_within_the_zone_of_a_blocks_face_opens_a_pocket` (new, S1): gap in
+  (-zone, zone) builds the open pocket (2 shells: outside and the block's), was 2 voids.
+- `tests::tangent::a_ball_inside_a_box_touching_its_top_opens_a_mouth_there` (renamed from
+  `..._leaves_a_cavity_meeting_it_at_a_point`): point loops -> one record.
+- `tests::whole::a_ball_touching_a_face_from_inside_and_crossing_another`: Subtract's vertex at the
+  touch 1 -> 0, one record.
+- `tests::contacts` `seam-box-minus-sphere`: (1, [2], 1) -> (1, [1], 1); the point-loop check is
+  skipped for an opened body.
+- `recipes`: `seam-box-minus-sphere` moved from `touches_inside_a_face_are_built` (the recipe's
+  exact point loops: area, two shells) to `a_box_less_its_inscribed_ball_opens_a_mouth_at_each_touch`
+  (six records, one region of one shell, volume within the bounds).
+- `ops_cases::a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it` (PF1672): one edge
+  of six fins -> none (the block less the hole is opened; the cylinder touches neither mouth edge),
+  volume within the block's record.
+- `merge::the_boolean_is_the_selection_over_the_merge_of_its_operands`: equal work -> the Boolean's
+  work at most the selection's.
+- PF2232, `revolve_sheet_tp`, `tilted_film`, `drum`, `pf2716`, `thin_lens`: unchanged.
+
+
+## PF2786, PF2787 finished (12-11, area-pinch-open-2): regressions, costs, re-expected tests
+
+The first slice's CI run failed nine tests; this slice fixes the two real regressions, takes the
+non-pinch cost back to main's, and re-expects the rest to the opened result (coordinator ruling
+12-11).
+
+- **Pinch read last where it costs** (`mouth::pinched_at`). The cells either side are read first
+  for all four ways the surfaces could lie (labels only); where none is a wall (a union, an
+  intersection, a ball on a box's outside) no foot is taken. The surface feet and the edge feet
+  follow only for a pair that could pinch. This takes `tangent-sphere-box` and the seam recipes'
+  rise away (t_slice work equal to main's on all but `seam-box-minus-sphere`).
+- **A mouth's line ends on a face, not its surface** (`mouth::mouth_ends_on_rim`). The trench
+  stock of the pin's `chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit`
+  (pt-63eaab8c34c4ccd9, scx-blend `bands_cross`): an r 0.5 rod tangent to the trench's wall
+  x = 54 whose line ends at the trench's floor. The floor stands on the void's side of the wall's
+  plane, across a concave corner, so the line's end lies the zone past the floor's edge, where the
+  rod only touches it; the rod's piece between the lines was left uncut and classify refused it
+  (`Defect(Seeds)`). The end must now lie inside the beside face (`face_foot`, `UvSide::Inside`);
+  the trench keeps its tangent line, as on main and in the pin. Test:
+  `thin_at_the_zone::a_hole_tangent_to_a_trench_wall_above_its_floor_keeps_the_tangent_line`.
+- **Seam cut by a mouth, then rounded** (scx-blend `pin_move_pm1_3a`, socket turns `t` = 1e-2,
+  0.1): the ball touches the plate's top, the mouth opens there and the sphere's seam runs through
+  it. Before PF2896 the rim round's fit read the seam's piece from the mouth to the pole as a side
+  edge (TooLarge), and past that the sphere's loop did not close in uv; reproduced without a pinch
+  (a ball with a hole drilled across its seam), so a blend gap, row PF2896, merged as SH1.
+
+**Cost** (instructions:u, Boolean only (op run less operand-only run), release, one pinned core,
+best of 3, main 6870a092ff -> branch; pin `ba1011fe0d` op-only on the same bodies):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| S1 ball in a box less 1e-6 (opens a pocket) | 7.00M | 14.53M | 70.80M |
+| S1 at 0 | 7.00M | 12.44M | 70.80M |
+| S1 at 1e-3 | 3.61M | 3.60M | 64.75M |
+| s3 hole at a wall's end d = 0 (opens) | 3.55M | 6.21M | 50.94M |
+| s3 d = 2e-5 | 4.51M | 4.51M | 114.99M |
+| `seam-box-minus-sphere` (six mouths) | 11.76M | 42.29M | 118.86M |
+| `tangent-sphere-box` | 3.74M | 3.74M | 62.13M |
+| two blocks / a bore through a block | 3.25M / 2.52M | 3.25M / 2.52M | - |
+
+Only pinched pairs pay (the mouth's curves cut, imprinted and proved as a crossing's); t_slice's
+`seam-box-minus-sphere` work 86 -> 452, re-blessed. The pin keeps that recipe's touches as point
+contacts (two shells, the mouths' area kept): recorded in `pin_defects::slice`
+(`bug:sub-resolution-wall-pinched-to-four-fins`, whose entry now says what scx opens).
+
+Tests re-expected on purpose (old answer -> new; what each proved):
+- scx-prismatic `contacts::a_hole_tangent_to_a_side_from_inside_opens_the_side_along_a_line`: an
+  edge of four fins with the closed-form volume -> every edge two fins, one `Removed { Opened }`,
+  volume within its bound.
+- scx-step `write::a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary`: four-use
+  edges written and read back -> two-use edges; the reader fits the mouth's Measured pcurves,
+  proved within the zone (`Note::Fitted`), volume within the record's bound.
+- scx-step `write::a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid`: the
+  tangent line of five uses -> the sheet's edge alone in the mouth, three uses at the far wall;
+  `a_sheet_on_an_edge_of_two_solids_is_written_beside_them_and_each_solid_whole` keeps the
+  five-use write.
+- scx-make `pinched_prism_truth::a_pinched_prism_is_the_rectangles_prism_less_the_discs_prisms`:
+  the Boolean cut's radial touch lines -> two opened mouths, none radial, all edges two fins,
+  volume within the bounds; the extruded prism keeps its touch lines (a pinched profile, not a
+  Boolean; suggested consistency row).
+- scx-blend `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds`: the
+  socket now opened at the touch; with PF2896 (SH1) merged the round builds Full-clean as
+  before (doc comment updated).
+- scx-testkit recipe `seam-box-minus-sphere` truth: 2 shells, point loops, cube + sphere area ->
+  1 shell of genus 5, area less the six mouths' bands.
+- t_booleans: `ladder/02-booleans/018-hole-tangent-to-side-face#6` and
+  `ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6` re-blessed (opened, the volume within
+  the record's bound instead of the touching body's exact one).
+
+Not in this merge: PF2887 (cap-ended tangent lines: a rod lying in a block, the drum's flat end on
+a bore still give four fins). retries: none. sampled: none. pin-shape: none.
 ## PF2871 (a) as built (12-06, area-fish-step-4): a continued patch kept at a raised gap
 
 Ruling 12-11 (coordinator, for review): where the pin's whole continuation (`MAX_EXTENSION`)
@@ -83309,6 +83465,187 @@ link measured on every side band whose least bound takes half the allowance or m
 perf:` at the site); a larger pole ball where both faces are collapsed at a vertex and a side
 band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.
 
+## min-angle port slice 2 as built (12-11, area-min-angle-3-1, PF1101): the families measured; the circumcentre projected
+
+**What was measured.** Every shaped curved-face family against the pin, at 25 degrees
+(`MESH_MIN_ANGLE`), on three scx trees: before MA2 (2a00befe86), main with MA2 (ccb25d10ff) and
+this branch. Bodies: the eleven fillets-corpus bodies of `t_fillets::deviation` and its shaped
+tests (the nine of `MOST`, the tee `cov-junction-tee-equal-round#3` and the boss
+`16654-...-beside-a-boss-flush-with-its-top-r0-5#12`), each at chord 0.02 and 0.005 of the pin's
+body diagonal (the same absolute chord on both sides); a sphere (radius 20), torus (30, 8), frustum
+(20 to 5 over 40) and a spline-profile vase (cubic, revolved), each at chords 0.5 and 0.05; the
+lofted fuselage of 14 and 61 sections at 2, 0.5 and 0.1. The fillet bodies are the bodies scx
+builds (dumped once as record text); the pin builds its own from the same case (the call
+replayed, `blend_ordered`), so the two meshes are of bodies that agree to the corpus's tolerance,
+not of one body. The primitives are made by the same profile on both sides. Per run: triangles,
+triangles under 25 degrees, sharpest angle (all triangles, in space), the largest chord bound
+scx states (as a share of the chord), and op = instructions:u, one core, release build (debug
+assertions off), best of 3, the run less the run that stops after loading the body (the pin: the
+call and `to_record` less the same plus the mesh; one call per process). Not measured: the
+t_tess_bodies knurled cap (planar and cylinder faces only; no NURBS, no pin counterpart).
+
+**A regression found: the 61-section fuselage at chord 2.** Before MA2 11484 triangles with 82
+under; main 3568 with **3314 under, sharpest 0.0031 rad** (the pin: 3486 with 0 under). Cause:
+slice 1 took the point added for a sharp triangle from the circumcentre in space carried to
+`uv` by the triangle's affine map, and read the surface there. For a thin triangle on a curved
+face the circumcentre is a long way off the surface and the affine map carries it far past the
+triangle: the point landed beside the triangle's corners, was `Crowded`, and the triangle was
+given up (3314 of the face's 3418 triangles). The pin does not stop there: its `project` takes
+the closest point of the surface to the circumcentre, from the affine guess, and accepts it
+within the circumradius plus the chord. That step was not ported in slice 1. Now
+`shape::foot` is the pin's `uv::newton` (damped Gauss-Newton, Levenberg-Marquardt, from the
+guess, at most 60 steps, a unit of the budget each; it ends where a step moves the point by no
+more than the resolution zone, the pin's 1e-15 in `uv`), and a point farther than the reach is
+given up (the pin's `None`). A plane is its own plane and takes no projection. The pin's
+whole-surface grid search after a miss is not ported (`project` is `partial` in the ledger): a
+run with scx's own global foot (`Surface::foot_near`) after a local miss gave the same meshes
+on all 36 runs but two (1207-bar-top at 0.005: 5306 against 5406 triangles; the 61 fuselage at
+chord 2: 8520 against 8522), so a miss is rare. Result: 8522 triangles, 0 under, sharpest 0.4365
+(the pin 3486, 0.4365).
+
+**Shape, per family** (tris / under 25 degrees / sharpest rad):
+
+| body | chord | before MA2: tris / under / sharpest | main: tris / under / sharpest | this branch: tris / under / sharpest | pin: tris / under / sharpest |
+|---|---|---|---|---|---|
+| 1207-f-bar-top-edge-and-boss-arc-together#3 | 1.879 | 2480 / 23 / 0.0167 | 738 / 6 / 0.1870 | 752 / 5 / 0.1870 | 270 / 2 / 0.3360 |
+| 1207-f-bar-top-edge-and-boss-arc-together#3 | 0.4698 | 19959 / 5567 / 0.0040 | 5370 / 33 / 0.2636 | 5406 / 33 / 0.2636 | 794 / 0 / 0.4366 |
+| 16654-f-drum-rim-under-a-box-standing-across | 1.454 | 776 / 0 / 0.4376 | 700 / 0 / 0.4374 | 704 / 0 / 0.4374 | 314 / 0 / 0.4425 |
+| 16654-f-drum-rim-under-a-box-standing-across | 0.3635 | 1556 / 0 / 0.4397 | 1344 / 0 / 0.4369 | 1344 / 0 / 0.4369 | 1448 / 0 / 0.4391 |
+| chamfer-slot-back-wall-across-a-rounded-groo | 0.8246 | 576 / 29 / 0.0719 | 482 / 37 / 0.0719 | 490 / 37 / 0.0719 | 492 / 34 / 0.1050 |
+| chamfer-slot-back-wall-across-a-rounded-groo | 0.2062 | 978 / 5 / 0.3081 | 904 / 5 / 0.2079 | 904 / 5 / 0.2079 | 996 / 5 / 0.2079 |
+| 324-f-over-hole-cut-by-overlong-cylinder#3 | 0.9165 | 308 / 0 / 0.4384 | 312 / 0 / 0.4384 | 314 / 0 / 0.4387 | 478 / 1 / 0.2978 |
+| 324-f-over-hole-cut-by-overlong-cylinder#3 | 0.2291 | 660 / 0 / 0.4370 | 616 / 0 / 0.4370 | 618 / 0 / 0.4392 | 524 / 1 / 0.2561 |
+| 3779-chamfer-all-spline-spans#3 | 0.7621 | 2704 / 190 / 0.1599 | 2560 / 214 / 0.1599 | 2500 / 213 / 0.1599 | 1098 / 118 / 0.0538 |
+| 3779-chamfer-all-spline-spans#3 | 0.1905 | 3870 / 147 / 0.2687 | 3620 / 176 / 0.2412 | 3772 / 167 / 0.2412 | 1150 / 118 / 0.0538 |
+| every-block-cylinder-crease-concave-arc-r2#3 | 0.9007 | 354 / 11 / 0.2273 | 324 / 15 / 0.2273 | 324 / 15 / 0.2273 | 266 / 5 / 0.1271 |
+| every-block-cylinder-crease-concave-arc-r2#3 | 0.2252 | 750 / 3 / 0.0851 | 724 / 3 / 0.0851 | 724 / 3 / 0.0851 | 720 / 2 / 0.2367 |
+| cov-f-g2-oblique-three-edge-corner#3 | 0.7483 | 1004 / 0 / 0.4367 | 1378 / 0 / 0.4368 | 928 / 0 / 0.4398 | 167 / 0 / 0.4424 |
+| cov-f-g2-oblique-three-edge-corner#3 | 0.1871 | 4112 / 0 / 0.4372 | 3810 / 0 / 0.4366 | 3454 / 0 / 0.4364 | 818 / 0 / 0.4364 |
+| 1207-f-concave-arc-at-boss#3 | 1.879 | 440 / 4 / 0.2754 | 414 / 4 / 0.2754 | 414 / 4 / 0.2754 | 188 / 0 / 0.4449 |
+| 1207-f-concave-arc-at-boss#3 | 0.4698 | 554 / 2 / 0.3733 | 558 / 2 / 0.3733 | 558 / 2 / 0.3733 | 452 / 0 / 0.4376 |
+| 3779-f-all-spline-spans#3 | 0.7621 | 2656 / 190 / 0.1599 | 2394 / 224 / 0.1491 | 2382 / 205 / 0.1491 | 1234 / 144 / 0.1077 |
+| 3779-f-all-spline-spans#3 | 0.1905 | 3706 / 154 / 0.2687 | 3408 / 176 / 0.2386 | 3496 / 170 / 0.2028 | 1270 / 144 / 0.1077 |
+| cov-junction-tee-equal-round#3 | 1.339 | 698 / 8 / 0.1241 | 734 / 7 / 0.1170 | 734 / 6 / 0.0933 | 336 / 10 / 0.1169 |
+| cov-junction-tee-equal-round#3 | 0.3347 | 1830 / 6 / 0.1175 | 1760 / 7 / 0.1175 | 1720 / 6 / 0.1111 | 1238 / 9 / 0.1160 |
+| 16654-f-drum-rim-beside-a-boss-flush-with-it | 1.079 | 9062 / 31 / 0.0000 | 8076 / 26 / 0.0000 | 8036 / 26 / 0.0000 | 542 / 84 / 0.0776 |
+| 16654-f-drum-rim-beside-a-boss-flush-with-it | 0.2697 | 10148 / 24 / 0.0010 | 8970 / 22 / 0.0010 | 8998 / 22 / 0.0010 | 3708 / 6 / 0.0187 |
+| prim-sphere | 0.5 | 388 / 0 / 0.4650 | 388 / 0 / 0.4650 | 388 / 0 / 0.4650 | 634 / 0 / 0.4405 |
+| prim-sphere | 0.05 | 5104 / 0 / 0.4366 | 4962 / 0 / 0.4367 | 4918 / 0 / 0.4365 | 7184 / 0 / 0.4366 |
+| prim-torus | 0.5 | 1584 / 0 / 0.4427 | 1584 / 0 / 0.4427 | 1584 / 0 / 0.4427 | 1984 / 0 / 0.4364 |
+| prim-torus | 0.05 | 14406 / 0 / 0.4422 | 14406 / 0 / 0.4422 | 14406 / 0 / 0.4422 | 19120 / 0 / 0.4365 |
+| prim-cone | 0.5 | 342 / 0 / 0.4406 | 314 / 0 / 0.4406 | 314 / 0 / 0.4406 | 358 / 0 / 0.4388 |
+| prim-cone | 0.05 | 1872 / 429 / 0.1502 | 2724 / 0 / 0.4370 | 2726 / 0 / 0.4399 | 3222 / 0 / 0.4365 |
+| prim-vase | 0.5 | 1712 / 0 / 0.4416 | 1648 / 0 / 0.4416 | 1648 / 0 / 0.4416 | 670 / 0 / 0.4368 |
+| prim-vase | 0.05 | 11480 / 0 / 0.4395 | 10952 / 0 / 0.4371 | 10952 / 0 / 0.4371 | 7238 / 0 / 0.4364 |
+| lofted_fuselage | 2 | 11512 / 6 / 0.1245 | 9058 / 0 / 0.4364 | 9114 / 0 / 0.4364 | 3434 / 0 / 0.4366 |
+| lofted_fuselage | 0.5 | 13176 / 12066 / 0.0269 | 30762 / 0 / 0.4363 | 30878 / 0 / 0.4363 | 13026 / 0 / 0.4364 |
+| lofted_fuselage | 0.1 | 56638 / 54062 / 0.0245 | 137368 / 0 / 0.4363 | 137344 / 0 / 0.4363 | 57430 / 0 / 0.4363 |
+| lofted_fuselage_61 | 2 | 8530 / 51 / 0.1517 | 3568 / 3314 / 0.0031 | 8522 / 0 / 0.4365 | 3486 / 0 / 0.4365 |
+| lofted_fuselage_61 | 0.5 | 10512 / 9852 / 0.0096 | 24208 / 0 / 0.4363 | 24238 / 0 / 0.4364 | 13144 / 0 / 0.4364 |
+| lofted_fuselage_61 | 0.1 | 40960 / 39659 / 0.0130 | 97994 / 0 / 0.4364 | 97956 / 0 / 0.4364 | 58520 / 0 / 0.4363 |
+
+**Chord bound.** No family is worse in the chord bound than before MA2 by more than its
+triangle count explains: the stated bound is within the chord on all 36 runs (0.37 to 1.000 of
+it); it is nearer the chord where there are fewer triangles (the 14-section fuselage at chord 2:
+0.991 to 1.000; the bar-top fillet 0.944 to 0.957; the g2-oblique corner 0.995 before MA2, 0.999 on main, 0.995 now).
+
+**Families that are not worse than before MA2, and where the branch is better.**
+- Spheres, tori, frustums, vase (analytic and a spline profile): unchanged shape within a few
+  triangles; the frustum at chord 0.05 had 429 triangles under 25 degrees (sharpest 0.150) and now
+  none.
+- The 14-section fuselage: 0.5 and 0.1 left 12066 / 54062 triangles under (unshaped) before MA2 and
+  now none; at 2 six under, now none. The 61-section fuselage: as above.
+- The bar-top fillet at 0.005: 5567 under (0.004 rad) before MA2, 33 now (0.264); the pin 0.
+- The g2-oblique corner, 0.75 and 0.19: 1004 / 4112 triangles before MA2, 928 / 3454 now; the pin
+  167 / 818 (still 5.5 and 4.2 times the triangles, and the cost gap below).
+
+**Residual shape differences from before MA2 (small, in faces named `Narrow` or `Corner`, which
+the pin leaves too).** Each is a face the angle cannot be reached on (a strip narrower than the
+chord, or a boundary corner sharper than the angle), where which triangles are cut is a matter of
+order; scx is at or above the pin's sharpest in all but the tee tip.
+- 3779 chamfer/fillet spline-span strips (8 faces each): under 25 degrees 190 to 213 and 190 to 205
+  at 0.76 (the pin 118, 144), 147 to 167 and 154 to 170 at 0.19; sharpest at 0.19 0.2687 to 0.2412
+  and 0.2028 (the pin 0.054, 0.108). MA2 alone had made these 214 / 224 / 176 / 176; the projection
+  recovers some.
+- chamfer-slot: 29 to 37 under at 0.82 (the pin 34, 0.105 sharpest); 0.2062: sharpest 0.3081 to
+  0.2079 (the pin 0.2079).
+- every-block-cylinder-crease: 11 to 15 under at 0.90 (the pin 5); sharpest the same.
+- the tee's sharp tip: 0.1241 (0.117 at the finer chord) to 0.0933 (0.1111) with the tip's triangle
+  an ear of the tip edge on the face named `Narrow, Corner`; the pin 0.1169 (0.1160). The deviation
+  test `a_round_with_a_sharp_tip_is_shaped_to_an_end` (0.2 rad) is unchanged and passes.
+  This is the one place a shape number is worse than the pin's as well as than before MA2; left
+  as recorded (not chased: the tip corner is the face's own).
+
+**Cost, instructions:u (op = tessellation only).** Before MA2 -> main -> branch -> pin:
+
+| body | chord | op before MA2 | op main | op this branch | op pin | branch / pin |
+|---|---|---|---|---|---|---|
+| 1207-f-bar-top-edge-and-boss-arc-together#3 | 1.879 | 4.625e+09 | 2.875e+08 | 3.252e+08 | 4.190e+07 | 7.8x |
+| 1207-f-bar-top-edge-and-boss-arc-together#3 | 0.4698 | 3.486e+11 | 4.748e+09 | 6.520e+09 | 1.106e+08 | 59.0x |
+| 16654-f-drum-rim-under-a-box-standing-across | 1.454 | 1.743e+08 | 6.724e+07 | 6.672e+07 | 3.502e+07 | 1.9x |
+| 16654-f-drum-rim-under-a-box-standing-across | 0.3635 | 2.572e+08 | 1.550e+08 | 1.536e+08 | 1.915e+08 | 0.8x |
+| chamfer-slot-back-wall-across-a-rounded-groo | 0.8246 | 1.184e+08 | 7.756e+07 | 8.046e+07 | 8.578e+07 | 0.9x |
+| chamfer-slot-back-wall-across-a-rounded-groo | 0.2062 | 1.692e+08 | 1.119e+08 | 1.144e+08 | 1.508e+08 | 0.8x |
+| 324-f-over-hole-cut-by-overlong-cylinder#3 | 0.9165 | 6.126e+07 | 3.146e+07 | 3.288e+07 | 2.240e+08 | 0.1x |
+| 324-f-over-hole-cut-by-overlong-cylinder#3 | 0.2291 | 1.257e+08 | 6.197e+07 | 6.563e+07 | 6.914e+07 | 0.9x |
+| 3779-chamfer-all-spline-spans#3 | 0.7621 | 9.873e+08 | 6.164e+08 | 6.551e+08 | 2.723e+08 | 2.4x |
+| 3779-chamfer-all-spline-spans#3 | 0.1905 | 1.848e+09 | 1.118e+09 | 8.837e+08 | 2.500e+08 | 3.5x |
+| every-block-cylinder-crease-concave-arc-r2#3 | 0.9007 | 8.137e+07 | 4.369e+07 | 4.248e+07 | 4.950e+07 | 0.9x |
+| every-block-cylinder-crease-concave-arc-r2#3 | 0.2252 | 1.768e+08 | 8.950e+07 | 8.998e+07 | 1.067e+08 | 0.8x |
+| cov-f-g2-oblique-three-edge-corner#3 | 0.7483 | 1.075e+09 | 1.044e+09 | 9.150e+08 | 1.864e+07 | 49.1x |
+| cov-f-g2-oblique-three-edge-corner#3 | 0.1871 | 6.954e+09 | 2.479e+09 | 2.249e+09 | 3.390e+08 | 6.6x |
+| 1207-f-concave-arc-at-boss#3 | 1.879 | 9.850e+07 | 4.677e+07 | 4.710e+07 | 2.584e+07 | 1.8x |
+| 1207-f-concave-arc-at-boss#3 | 0.4698 | 1.209e+08 | 8.946e+07 | 8.962e+07 | 5.559e+07 | 1.6x |
+| 3779-f-all-spline-spans#3 | 0.7621 | 8.635e+08 | 5.220e+08 | 6.639e+08 | 2.711e+08 | 2.4x |
+| 3779-f-all-spline-spans#3 | 0.1905 | 1.805e+09 | 7.229e+08 | 8.032e+08 | 2.744e+08 | 2.9x |
+| cov-junction-tee-equal-round#3 | 1.339 | 2.537e+08 | 2.145e+08 | 2.249e+08 | 8.079e+07 | 2.8x |
+| cov-junction-tee-equal-round#3 | 0.3347 | 1.222e+09 | 4.476e+08 | 5.007e+08 | 2.151e+08 | 2.3x |
+| 16654-f-drum-rim-beside-a-boss-flush-with-it | 1.079 | 6.888e+09 | 1.336e+09 | 1.345e+09 | 1.445e+08 | 9.3x |
+| 16654-f-drum-rim-beside-a-boss-flush-with-it | 0.2697 | 6.335e+09 | 1.713e+09 | 1.726e+09 | 6.769e+08 | 2.6x |
+| prim-sphere | 0.5 | 6.925e+06 | 7.154e+06 | 6.820e+06 | 1.317e+08 | 0.1x |
+| prim-sphere | 0.05 | 2.225e+09 | 5.070e+08 | 5.034e+08 | 1.643e+09 | 0.3x |
+| prim-torus | 0.5 | 1.907e+07 | 1.992e+07 | 2.020e+07 | 2.044e+08 | 0.1x |
+| prim-torus | 0.05 | 3.185e+08 | 3.378e+08 | 3.389e+08 | 2.653e+09 | 0.1x |
+| prim-cone | 0.5 | 4.352e+07 | 3.098e+07 | 3.052e+07 | 3.546e+07 | 0.9x |
+| prim-cone | 0.05 | 5.636e+08 | 4.529e+08 | 4.650e+08 | 5.507e+08 | 0.8x |
+| prim-vase | 0.5 | 4.649e+07 | 4.560e+07 | 4.416e+07 | 6.440e+07 | 0.7x |
+| prim-vase | 0.05 | 1.137e+09 | 4.173e+08 | 4.183e+08 | 1.314e+09 | 0.3x |
+| lofted_fuselage | 2 | 2.956e+10 | 1.811e+09 | 2.144e+09 | 8.761e+08 | 2.4x |
+| lofted_fuselage | 0.5 | 3.124e+09 | 6.161e+09 | 7.185e+09 | 3.205e+09 | 2.2x |
+| lofted_fuselage | 0.1 | 1.152e+10 | 3.143e+10 | 3.596e+10 | 2.567e+10 | 1.4x |
+| lofted_fuselage_61 | 2 | 2.261e+10 | 2.221e+09 | 3.311e+09 | 1.057e+09 | 3.1x |
+| lofted_fuselage_61 | 0.5 | 1.894e+09 | 6.252e+09 | 7.194e+09 | 3.272e+09 | 2.2x |
+| lofted_fuselage_61 | 0.1 | 8.226e+09 | 2.354e+10 | 2.684e+10 | 2.332e+10 | 1.2x |
+
+
+Over 1.5 times the pin (for SD rows): the g2-oblique corner (49x at 0.75, 6.6x at 0.19; 5.6 and
+4.2 times the pin's triangles: scx's NURBS lattice, PF2872), the bar-top fillet at 0.005 (59x,
+7.8x at 0.02; 6.8 and 2.8 times the triangles, one face `lenient`), the boss beside the drum (9.3x
+and 2.6x; 15 and 2.4 times the triangles: scx keeps a sliver at the cusp the pin leaves), 3779
+chamfer/fillet (2.4 to 3.5x; 2.3 to 3 times the triangles), the fuselages (1.2 to 3.1x; 1.4 to 2.6
+times the triangles), the tee (2.3 to 2.8x), the concave-arc-at-boss fillet (1.6 to 1.8x) and the
+drum under a box at the coarser chord (1.9x). At or under 1.5x: the drum under a box at 0.0036,
+chamfer-slot, 324 and every-block (0.1 to 0.9x), and the sphere, torus, frustum and vase (0.1 to
+0.9x).
+The projection's own cost against main (same bodies): between -21% and +37% on the fillet bodies
+(the bar-top at 0.005 +37%, the 3779 fillets +11 to +27%, chamfer-slot at 0.82 +4%, the others
+within 6%), +17% on the 14-section fuselage at 0.5 and 0.1, and +50% on the 61-section fuselage
+at 2, which is now shaped (8522 triangles where main stopped at 3568). The Newton steps' count
+per point was not measured.
+
+**Tests.** `shape::tests::the_circumcentre_is_projected_onto_the_surface` (a cylinder, the
+foot from three turns, a reach too short, a budget of none), `a_walk_past_the_step_limit_is_lost`
+(the walk's 4096 steps, a point at step 4091 found and one past it lost), `a_flip_pass_stops_at_its_limit`
+(a given number of flips, the side popped first), `shaping_stops_at_the_most_points` (a face at
+`MOST_POINTS` adds none and is named `Points`, with room it adds), `two_edge_sides_at_a_vertex_are_a_sliver_only_across_a_whole_short_edge`
+(the vertex rule's cases). `tests/nurbs.rs a_lofted_fuselage_under_the_min_angle_...` now also asserts
+no face is left unshaped at any of the six runs. Not covered by a test: the 8 flips a triangle and
+256 a point limits as constants (the flip mechanism is; their values are the pin's).
+
+- retries: none. A point whose projection misses the reach gives its triangle up (the pin's `None`).
+- slow-downs: the Newton projection per added point on every non-plane shaped face (above);
+  `// perf:` at the call.
+- sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2907 as built (12-06, prove-skin-1): a band's runs share its rows
 
 PF2907: on SolidCraft's fuselage loft (the PF2872 skin, chord 0.1, `DISPLAY_ANGLE`), `display_plan` under `Proofs::Prove` returned `Ok` with the skin in `unmeshed` (`Defect(Refinement)`), drawing only the caps (1494 triangles). Bisected to PF2872 slice 1 (`Grid::blocks`): its parent built the skin (1 742 872 triangles). Not PF2880's crease halving and not MA2's shaping: the face ran out of `ROUNDS` in the centroid refinement held to the chord, before shaping.
@@ -83603,3 +83940,19 @@ With normal-part sizing on top (not on this branch): capture Defer 88.9G, 491 21
 Tests: `a_triangle_has_one_key_whichever_corner_comes_first` (curved.rs). The crate's tests pass unchanged (oracle-checked meshes, PF2880's and PF2901's crease tests).
 
 retries: none. slow-downs: one `Placed` set of the face's points per halving round (replaces a full re-read of the face). sampled: none. solidcore bugs: none. pin-shape: none.
+## offset-ssi-3 slice 4 as built (12-11, area-offset-ssi-3-4): PF2913, seam copies rounded outward
+
+- **What.** `scx-check` `cross/corner.rs` `seam_copies` (PF2850) moved a hole by a period
+  with plain sums, so a moved side could round inward by an ulp and the copy could miss the
+  hole's points moved exactly. Found by unroll-ssi-2; US4's `period_moved` already rounds
+  outward.
+- **As built.** The copies are made by the new `period_copies`, which moves each one with
+  `period_moved`: its moved sides are rounded outward by the move's rounding. Nothing else
+  changes. The copies are at most a few ulps wider.
+- **Test.** `cross::corner::tests::a_holes_copy_a_period_across_the_seam_holds_its_sides_moved_exactly`.
+  The hole's low side plus the period (tau) rounds up, which the test checks with the exact
+  sum's error term. A plain-sum copy fails the test, and the outward-rounded copy holds the
+  hole's sides moved exactly.
+
+retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
+sampled: none. solidcore bugs: none.
