@@ -86576,6 +86576,37 @@ none. pin-shape: none.
 - Cost (cylinder, three points; release build with debug-assertions off, instructions:u per call after the first): main 0.3k (refused `NotNurbs`), branch 2.42M, pin 62.7M (main box, atom + core). A NURBS face's edit adds two pcurve evaluations per moved edge (not measured separately).
 
 retries: none. slow-downs: none (main refused these cases; NURBS faces gain two point evaluations per moved edge). sampled: none (the form is exact, the pole proof certified). solidcore bugs: none. pin-shape: none. Remaining: plane faces (the pin's Coons spline), to be a follow-up row.
+## PF2987 as built (12-06, plane-cvs-1): control-net edits of plane faces on their Coons spline
+
+PF2961 left plane faces refused `NotNurbs` in `move_face_cvs`, `move_face_net` and `rebuild_face`. The pin (`face_sheet`, the kernel's `face_spline_sheet`) edits a plane face as the Coons spline of its one loop of three or four edges, each edge a side in loop order (`sheet_sided_loop`).
+
+- `cvs.rs` `edit_net`: a plane face is read on `scx_make::editable_sheet`'s spline. Its sides are the face's uses in loop order on `VMin`, `UMax`, `VMax`, `UMin` (`scx_make::coons`), and the ties are the spline's own. `face_net` takes a `Cx` now, as the sheet is made through it.
+- A moved edge takes the spline's iso, in the side's direction for the use's sense (`coons_ends`). A kept line or polynomial spline keeps its curve and gets an exact affine pcurve on its side (`coons_pcurve`; the spline's side is the edge's own form reparametrised affinely). A kept conic or rational edge is not affine in the spline's parameter, so it takes the side as its curve (the same circle, a NURBS form) and its uses on the face take the axis line. Its other face must then be planar (re-pcurved as before), else the edit is refused `NetUnsupported::Neighbour`. The pin keeps the conic and fits a new pcurve.
+- A three-sided face's fourth side is a pole at the loop's first vertex. The edited face passes it as a collapsed edge (the body's pole idiom, as a cone's apex), so it has one edge more than the pin's, whose face drops the degenerate side.
+- Refusals: `NetUnsupported::Editable { face, why }` with `EditableUnsupported::{Holes, Sides { count }, Collapsed, Folds}`, as the pin's "a planar face with holes" / "a planar face of other than three or four edges". The pin's `EdgeLeftBehind` where a moved corner ends a kept curve is kept.
+- Sampled: where `net_faces_front` cannot decide the spline's normal, the sheet is `Sampled { CoonsFold }` (scx-make, PF2961's form), and the edit owes `Owed::CoonsFold` on the face and reports it.
+- Tests (`net_edit_plane.rs`):
+  - `a_box_corner_raised_takes_its_vertical_edge_along`: the pin's test. A 2x3x4 box's top corner raised 1, and its bottom corner lowered 1: Full-clean, same counts, volume 25.5 (closed form, the pin's 25.5).
+  - `each_corner_of_a_triangle_raised_keeps_it_flat`: each top corner of a 4-3-5 triangular prism raised 1: Full-clean, one edge more (the pole), volume 14 (closed form; the pin's 13.999999999999998, 14, and for the third corner 14 with its own check failing: solidcore-bug note below).
+  - `a_quarter_discs_pole_raised_is_a_quarter_cone`: a quarter-disc sheet's pole raised 1 is a quarter of the right cone: area pi r s / 4.
+  - `a_kept_arc_whose_wall_is_a_cylinder_is_refused_naming_the_wall`: the quarter disc extruded, its top's pole raised: refused `Neighbour` naming the cylinder wall. The pin builds it (23.942851100432012).
+  - `a_corner_raised_where_a_round_ends_is_refused_naming_the_round_s_arc`: the pin's test. Refused `EdgeLeftBehind` at the round's end (the pin's too). The far corner builds, with volume `2(12 - r^2 + pi r^2 / 4) + 1.25` (the pin's 25.142699081446487).
+  - `plane_faces_the_spline_does_not_take_are_refused_by_name`: disc (`Sides { count: 1 }`), pentagon (`Sides { count: 5 }`), holed square (`Holes`), through all four entry points. The pin refuses these too.
+  - `a_box_top_rebuilt_is_the_same_box`: `rebuild_face` of a box top to (3,3)/(2,2): volume 24.
+  - `net_edit.rs` `a_plane_faces_net_is_its_coons_spline` (was `a_face_with_no_net_says_why`).
+- Pin tests: `a_box_corner_raised_takes_its_vertical_edge_along` and `a_corner_raised_where_a_round_ends_is_refused` (solidcore-ops `face_cvs.rs`) are ported.
+- Cost (one edit, release build with debug-assertions off, instructions:u, best of 3, the edit less the run without it, one host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| box top corner | 1.4k (refused `NotNurbs`) | 842k | 37.08M |
+| triangle corner (0, 0) | 0.9k (refused) | 864k | 37.67M |
+| round, far corner | 0.9k (refused) | 911k | 48.91M |
+| round, near corner | 1.0k (refused) | 374k (refused `EdgeLeftBehind`) | 5.33M (refused) |
+| extruded quarter disc, pole | 1.0k (refused) | 621k (refused `Neighbour`) | 118.80M (built) |
+
+retries: none. slow-downs: none (main refused these). sampled: `Owed::CoonsFold` at the edit when the sheet is sampled (the sheet's own site, PF2961's). solidcore bugs: the pin's triangle edit at the (0, 3) corner builds a body its own check fails (volume right). pin-shape: none (kept edges' pcurves are exact rather than the pin's refit). Remaining: a kept conic whose other face is curved (the pin refits its pcurve; follow-up row).
+
 ## PF2960 as built (12-06, area-q7-meet-1): ruled sides that meet at an end are a pole
 
 `scx_make::ruled` refused `RuledUnsupported::MeetingSides` when the two curves shared an end point within the zone, so a NURBS ruling between, say, a curve and a line from its start was not made. The pin (`solidcore_ops::surface::ruled`: `create_ruled_surface`, then `sheet` over the whole box) builds it: its face drops the degenerate side and has 3 edges, or 2 when the sides meet at both ends.
