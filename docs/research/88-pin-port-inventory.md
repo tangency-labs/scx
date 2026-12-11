@@ -86283,6 +86283,44 @@ retries: none. slow-downs: none (op -75%). sampled: `moved_round.rs` `recorded`,
 `Owed::MovedRound` (103), now on a measured rail gap; proof owed: the gap enclosed by
 `pcurve_edge_gap`; pin method `certified_offset_surface`. solidcore bugs: none. pin-shape: none.
 
+## PF2974 as built (12-06, slide-defect-1): a ruling whole turns from atan2's gets its pcurve
+
+**Case.** PF2966's truncated cylinder (`z = 3 + y/2` cut) slid 2 along the cut plane's normal
+`n`. The body is not certified convex (its ellipse edge turns by a varying angle), so
+`sweep_envelope::slide` takes the pin's prism route: each leading face's slid piece. The ellipse
+top's piece stands a wall on its ellipse arc, a procedural extrusion of the conic over the edge's
+interval `[2.5 pi, 3.5 pi]` (generator range `[1.25, 1.75]` turns). Its two rulings (the arc
+ends' paths along `n`) got no exact pcurve, and `exact_loops` refused
+`Defect(Pcurve(NeedsFit))`.
+
+**Cause.** `scx_surface::pcurve::extrusion_ruling` read the ruling's angle with `atan2`
+(parameter in `(-0.5, 0.5]` turns) and tried only that turn and one either side, `[u0, u0 - 1,
+u0 + 1]`. A generator range two or more turns away found none. Not a missing pin piece: the
+pcurve exists in closed form (a line of fixed `u`).
+
+**Fix.** The turn copy `u0 + j` inside the range with the fewest whole turns `j` (0, then -1
+before +1, then further out), computed from the range's ends. Wherever the old three found one,
+the new rule picks the same one, so no other result moves. The slide now builds `3 pi + 2 (pi
+sqrt(5/4) + s (6 - pi/4))`, `s = 1/sqrt 5`, = 21.113674365 (the pin's), route
+`SlideFaces`, checked Solid.
+
+**Tests (new).** `scx-surface extrusion_hits::a_ruling_turns_away_from_atan2_has_its_pcurve`
+(a wall at -3..5 turns, rulings at the range's ends and inside: the pcurve is the line of fixed
+`u` in range and lifts onto the edge); `scx-make sweep_solid::a_face_bounded_by_an_ellipse_slides_along_its_normal`
+(route, solid, volume vs closed form and the pin). Both fail on main. No pin test applies (the
+pin fits or reads its own SurfOfExtrusion pcurves). No tests removed.
+
+**Costs** (instructions:u of the op alone, best of 3, one core, test profile with
+debug-assertions off; pin figure from PF2966's measurement, release probe):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| slid 2 along `n` | 4,647,402 (refused `NeedsFit`) | 3,531,224,592 (built) | 21,979M |
+
+The built case is 0.16x the pin's op.
+
+retries: none. slow-downs: none (the refused case now builds; the turn choice is O(1)). sampled:
+none. pin-shape: none. solidcore bugs: none.
 
 ## PF2976 as built (12-06, area-ellipse-len-1): an ellipse's length bracket from its speed's cosine series
 

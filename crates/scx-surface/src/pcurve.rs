@@ -2571,8 +2571,8 @@ fn extrusion_rims(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curv
 /// The pcurve of a line along an extrusion of a conic generator (a ruling: a vertex's path
 /// beside a conic edge slid out of its plane, `scx_make::sweep_selected`): `u` fixed at the
 /// generator's turn parameter of the line's foot on the conic's plane (taken along the
-/// extrusion), `v` affine in the line's parameter. Of the angle's turns the one in the
-/// generator's range is kept. `None` for any other pair, a line not along the extrusion, or
+/// extrusion), `v` affine in the line's parameter. Of the angle's turns in the generator's
+/// range the one fewest whole turns from `atan2`'s is kept. `None` for any other pair, a line not along the extrusion, or
 /// a foot outside the range; the caller's lifting check decides.
 fn extrusion_ruling(curve: &Curve, s: &Procedural, over: Extent1d) -> Option<Curve2> {
     let (Curve::Line(l), Definition::Extrusion(e)) = (curve, s.definition()) else {
@@ -2605,10 +2605,16 @@ fn extrusion_ruling(curve: &Curve, s: &Procedural, over: Extent1d) -> Option<Cur
     let phi = fmath::atan2((aa * db - ab * da) / det, (bb * da - ab * db) / det);
     let range = e.range();
     let reach = 1e-9 * (range.max() - range.min());
+    // The turn copy `u0 + j` in the range nearest the angle's own (`j = 0`, else the
+    // fewest whole turns, `-1` before `+1`): a range may lie any number of turns from
+    // `atan2`'s (an ellipse edge's interval past `2 pi`, row PF2974).
     let u0 = TURN.parameter(phi);
-    let u = [u0, u0 - 1.0, u0 + 1.0]
-        .into_iter()
-        .find(|u| (range.min() - reach..=range.max() + reach).contains(u))?;
+    let lo = (range.min() - reach - u0).ceil();
+    let hi = (range.max() + reach - u0).floor();
+    if !lo.partial_cmp(&hi).is_some_and(core::cmp::Ordering::is_le) {
+        return None;
+    }
+    let u = u0 + if hi < 0.0 { hi } else { lo.max(0.0) };
     Line2::new(Point2::new(u, v_at(t0) - slope * t0), Vec2::new(0.0, slope))
         .ok()
         .map(Curve2::Line)
