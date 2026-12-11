@@ -20,15 +20,23 @@
 //! no section to trace there: those rows are the moved edges, given to the replacement, which
 //! holds them to both faces.
 //!
+//! **The record.** Every edge of the moved round is recorded as sampled ([`recorded`]). A rail
+//! stands at what the fit achieved there, measured: its largest distance from both its faces,
+//! read at points of every piece of the rail (`rail_gap`), and never less than the fit's aim
+//! (row PF2850); a gap past the aim is recorded as it is. The proof owed is that gap enclosed
+//! (as `scx_surface::pcurve_edge_gap` encloses it), after the net's distance from the moved
+//! round. Any other edge of the round stands within the zone.
+//!
 //! **Cost.** The fit's samples and four points of each of its spans, each one evaluation of the
-//! round. Nothing is read of a body without such a round.
+//! round; then five points of each piece of each rail on each of its two faces. Nothing is read
+//! of a body without such a round.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UseGeom};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -43,7 +51,9 @@ use scx_surface::{
     SurfaceFnF64, approximate_sampled,
 };
 
-use crate::error::{NetWhy, OffsetDefect, OffsetError, OffsetSurfaceError, Part};
+use crate::error::{
+    NetWhy, OffsetDefect, OffsetError, OffsetSurfaceError, OffsetUnsupported, Part,
+};
 use crate::margin::extension_margin;
 use crate::surface::clamped;
 
@@ -167,17 +177,48 @@ fn rails(face: Face<'_>, net: &NurbsSurface<3>) -> BTreeMap<EdgeId, Curve> {
     out
 }
 
-/// `body` with the edges of `rounds` recorded as sampled (module docs): each keeps the larger
-/// accuracy it has, or stands within the zone as an edge with no record does.
-pub(crate) fn recorded(body: &Brep, rounds: &[FaceId], cx: &Cx<'_>) -> Result<Brep, OffsetError> {
+/// `body` with the edges of `rounds` recorded as sampled (module docs, "The record"). A rail
+/// (`rails`: a row of the net given as the moved edge) is recorded at the larger of its
+/// measured gap ([`rail_gap`]) and the fit's aim, `AIM * aim`: the fit's achieved distance,
+/// never the aim alone, and the measured gap where it is past the aim. Any other edge of a
+/// round stands within the zone, as an edge with no record does. Either keeps a larger
+/// accuracy it has.
+///
+/// # Errors
+///
+/// [`NetWhy::Apart`] (inside [`OffsetError::Unsupported`]) for a rail whose gap is not
+/// finite, and the finish's defects.
+pub(crate) fn recorded(
+    body: &Brep,
+    rounds: &[FaceId],
+    rails: &BTreeSet<EdgeId>,
+    aim: f64,
+    cx: &Cx<'_>,
+) -> Result<Brep, OffsetError> {
     let Some(within) = Accuracy::new(body.resolution().zone()) else {
         return Ok(body.clone());
     };
     let mut draft = body.edit();
     for face in rounds.iter().filter_map(|&f| body.face(f)) {
         for u in face.uses() {
-            if let Some(g) = draft.edge_mut(u.edge().id()) {
-                let acc = g.accuracy.as_deref().map_or(within, |r| r.acc);
+            let edge = u.edge();
+            let floor = if rails.contains(&edge.id()) {
+                let gap = rail_gap(edge);
+                if !gap.is_finite() {
+                    return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
+                        face: face.id(),
+                        why: NetWhy::Apart,
+                    }));
+                }
+                Accuracy::new(Length::from_mm(gap.max(AIM * aim))).unwrap_or(within)
+            } else {
+                within
+            };
+            if let Some(g) = draft.edge_mut(edge.id()) {
+                let acc = g
+                    .accuracy
+                    .as_deref()
+                    .map_or(floor, |r| if r.acc > floor { r.acc } else { floor });
                 g.accuracy = Some(Arc::new(Recorded {
                     acc,
                     basis: Basis::Sampled {
@@ -191,6 +232,58 @@ pub(crate) fn recorded(body: &Brep, rounds: &[FaceId], cx: &Cx<'_>) -> Result<Br
         .finish(cx.doc)
         .map(|(b, _)| b)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))
+}
+
+/// The largest distance, read at points, between `edge`'s curve and each of its faces through
+/// its pcurve there, `|S(p(t)) - C(t)|` (a pcurve shares its edge's parameter): at the ends,
+/// the middle and [`PLACES`] of every piece between the curve's and the pcurves' knots inside
+/// the edge's interval. Infinite where a point is not finite or a use is not a pcurve.
+fn rail_gap(edge: scx_brep::Edge<'_>) -> f64 {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return f64::INFINITY;
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let inside = |k: &[f64]| {
+        k.iter()
+            .copied()
+            .filter(|&t| t > lo && t < hi)
+            .collect::<Vec<_>>()
+    };
+    let mut breaks = vec![lo, hi];
+    if let Curve::Nurbs(n) = curve {
+        breaks.extend(inside(n.knots()));
+    }
+    let mut pcurves = Vec::new();
+    for u in edge.uses() {
+        let UseGeom::Pcurve { curve: p, .. } = u.geom() else {
+            return f64::INFINITY;
+        };
+        if let Curve2::Nurbs(n) = p {
+            breaks.extend(inside(n.knots()));
+        }
+        pcurves.push((u.face().surface(), p));
+    }
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    let mut most = 0.0_f64;
+    for (&a, &b) in breaks.iter().zip(breaks.iter().skip(1)) {
+        let at = [0.0, 0.5, 1.0]
+            .into_iter()
+            .chain(PLACES)
+            .map(|f| a + (b - a) * f);
+        for t in at {
+            let c = curve.point(t);
+            for (s, p) in &pcurves {
+                let off = (s.point(p.point(t)) - c).length();
+                // a point that is not finite is not within any accuracy
+                if off.is_nan() {
+                    return f64::INFINITY;
+                }
+                most = most.max(off);
+            }
+        }
+    }
+    most
 }
 
 /// The round's points moved by `d` along its unit normals, over a box of its domain.

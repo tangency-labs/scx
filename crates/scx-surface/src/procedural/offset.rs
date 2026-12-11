@@ -780,6 +780,31 @@ impl Offset {
         series::jet::<D>(&(self.def(), side), uv)
     }
 
+    /// The point and first partials at `uv` read from `side`, enclosed (row `PF2951`): each
+    /// interval holds the exact value, so its far end's distance from any reading bounds that
+    /// reading's error, rounding included. Each direction is read over the one-unit box on
+    /// its side of `uv` (inward at the net's edge): a box ending on a knot line holds its own
+    /// side's partials there ([`NurbsSurface::partials_over`]), so a break reads one piece.
+    /// Unplaced or placed alike (the placement is in the enclosure).
+    #[must_use]
+    pub fn partials_enclosed(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<[Ivl; 3], 1> {
+        let one = |t: f64, side: Approach, (lo, hi): (f64, f64)| {
+            let above = match side {
+                Approach::Above => t < hi,
+                Approach::Below => t <= lo,
+            };
+            if above {
+                Ivl::new(t, t.next_up())
+            } else {
+                Ivl::new(t.next_down(), t)
+            }
+        };
+        let (o, [su, sv]) = (self.over, side);
+        let u = one(uv.x, su, (o.x_min(), o.x_max()));
+        let v = one(uv.y, sv, (o.y_min(), o.y_max()));
+        BoxJet::partials(&self.def().jet::<3, 3, 2>(u, v))
+    }
+
     /// A box holding, for every `(u, v)` in `uv`, a positive multiple of the surface's normal
     /// `S_u x S_v`: the base's own there, as `B_u x B_v (1 - k1 d)(1 - k2 d)` is the offset's
     /// and both factors are positive where it does not fold (module docs). Each reversal turns
