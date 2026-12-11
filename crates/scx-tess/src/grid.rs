@@ -963,7 +963,8 @@ type Part = (Point2, Point2, Bend);
 type Halves = [(Point2, Point2, Seconds); 2];
 
 /// A triangle in the scaled `uv`: its smallest enclosing circle's squared radius, its sides'
-/// absolute `(du, dv)`, and its box's widths.
+/// absolute `(du, dv)`, and its box's widths, each bounded above, rounding included
+/// ([`Grid::shape`]; PF2917).
 struct Shape {
     r2: f64,
     sides: [(f64, f64); 3],
@@ -2186,13 +2187,17 @@ impl Grid {
     /// at most `w_u² / 4` (Popoviciu), and `sum w_i |e_iu e_iv| <= w_u w_v / 4` by Cauchy and
     /// Schwarz. On a triangle long along a direction the surface hardly bends that far
     /// under the first, which charges the largest bend to every direction.
+    ///
+    /// The sag is bounded above, rounding included: `t`'s parts are ([`Grid::shape`]), and
+    /// each product and sum here of positive parts adds `ε/2` at most. It holds the chord
+    /// with no slack (PF2917).
     fn sag(&self, bend: Bend, delta: f64, t: &Shape) -> Option<f64> {
+        const E: f64 = f64::EPSILON;
         let [q0, q1, q2] = bend.q;
         let (wu, wv) = t.widths;
-        let axes =
-            (q0 * wu * wu + 2.0 * q1 * wu * wv + q2 * wv * wv) / 8.0 * (1.0 + 8.0 * f64::EPSILON);
-        let sag = (0.5 * bend.m * t.r2).min(axes) + 2.0 * delta;
-        (sag.is_finite() && sag <= self.chord * (1.0 + SLACK)).then_some(sag)
+        let axes = (q0 * wu * wu + 2.0 * q1 * wu * wv + q2 * wv * wv) / 8.0 * (1.0 + 8.0 * E);
+        let sag = ((0.5 * bend.m * t.r2 * (1.0 + 2.0 * E)).min(axes) + 2.0 * delta) * (1.0 + E);
+        (sag.is_finite() && sag <= self.chord).then_some(sag)
     }
 
     /// Whether the normal turns at most the angle bound along each side of a triangle of
@@ -2214,18 +2219,42 @@ impl Grid {
         })
     }
 
-    /// The `uv` triangle's shape in the scaled `uv`.
+    /// The `uv` triangle's shape in the scaled `uv`, each part bounded above, rounding
+    /// included (PF2917).
+    ///
+    /// A difference of `uv` is rounded to within `ε/2` of itself and scaled, within `ε/2` again,
+    /// so a scaled difference `d` is within `2ε` of the exact one, relatively; sums of squares
+    /// of such, all positive, within `8ε`. The doubled area `u × v` cancels, so its error is
+    /// charged against the products' sizes, `8ε (|u_x v_y| + |u_y v_x|)`, and its least
+    /// square taken. The enclosing circle is half the longest side where the triangle is obtuse
+    /// past any doubt, else its circumcircle, never the smaller ([`enclosing_squared`]).
     fn shape(&self, uv: [Point2; 3]) -> Shape {
+        const E: f64 = f64::EPSILON;
         let (su, sv) = self.scale;
-        let xy = uv.map(|p| Point2::new(p.x * su, p.y * sv));
-        let side = |p: Point2, q: Point2| ((q.x - p.x).abs(), (q.y - p.y).abs());
-        let sides = [side(xy[0], xy[1]), side(xy[1], xy[2]), side(xy[2], xy[0])];
-        let (u, v) = (xy[1] - xy[0], xy[2] - xy[0]);
-        let cr = u.x * v.y - u.y * v.x;
-        let r2 = enclosing_squared(sides.map(|(a, b)| a * a + b * b), cr * cr);
-        let lo = |f: fn(&Point2) -> f64| xy.iter().map(f).fold(f64::INFINITY, f64::min);
-        let hi = |f: fn(&Point2) -> f64| xy.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
-        let widths = (hi(|p| p.x) - lo(|p| p.x), hi(|p| p.y) - lo(|p| p.y));
+        let d = |p: Point2, q: Point2| ((q.x - p.x) * su, (q.y - p.y) * sv);
+        let ds = [d(uv[0], uv[1]), d(uv[1], uv[2]), d(uv[2], uv[0])];
+        let sides = ds.map(|(a, b)| (a.abs() * (1.0 + 2.0 * E), b.abs() * (1.0 + 2.0 * E)));
+        let squared = ds.map(|(a, b)| a * a + b * b);
+        let [a, b, c] = squared.map(|q| q * (1.0 + 8.0 * E));
+        let [la, lb, lc] = squared.map(|q| q * (1.0 - 8.0 * E));
+        let longest = a.max(b).max(c);
+        let r2 = if 2.0 * la.max(lb).max(lc) >= (a + b + c) * (1.0 + 2.0 * E) {
+            longest / 4.0 * (1.0 + E)
+        } else {
+            let ((ux, uy), (vx, vy)) = (ds[0], (-ds[2].0, -ds[2].1));
+            let cr = (ux * vy - uy * vx).abs() - 8.0 * E * ((ux * vy).abs() + (uy * vx).abs());
+            if cr > 0.0 {
+                a * b * c * (1.0 + 4.0 * E) / (4.0 * cr * cr * (1.0 - 4.0 * E))
+            } else {
+                f64::INFINITY
+            }
+        };
+        let width = |f: fn(&Point2) -> f64, s: f64| {
+            let lo = uv.iter().map(f).fold(f64::INFINITY, f64::min);
+            let hi = uv.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+            (hi - lo) * s * (1.0 + 2.0 * E)
+        };
+        let widths = (width(|p| p.x, su), width(|p| p.y, sv));
         Shape { r2, sides, widths }
     }
 
