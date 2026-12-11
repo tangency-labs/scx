@@ -83977,3 +83977,56 @@ retries: none. slow-downs: none (one constraint walk per halved side, replacing 
 
 retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
 sampled: none. solidcore bugs: none.
+
+## PF2922 as built (12-06, unify-cost-1): runs::unify's knot work no longer quadratic in the knots
+
+SolidCraft's 28-section fuselage (closed cubic splines, 120 Bezier pieces each; research 103 §9.1)
+spent 28.1G of `section_runs`' 30.83G in `runs::unify`. Two costs, both linear work per knot done
+over the whole curve, so quadratic in its spans; neither is a change to what is computed.
+
+- **The removal's proof** (`NurbsCurve::remove_knot`, scx-nurbs `removal.rs`). After each copy
+  removed, the certified distance to the curve as given was read over the whole curve
+  (`deviation::distance`). Removing any number of the copies of `u` changes only the spans from
+  the knot `p` places before `u`'s first copy to the knot `p` places after its last
+  (`changed_by_removals`); outside them both curves keep their knots and points bit for bit, so
+  each span there bounds the rounding term alone, which every span's bound holds. The bound is
+  now `deviation::distance_within` over that window, the same number to the bit for a
+  polynomial curve (same origin, same net size, same per-span bound). A rational span's bound
+  depends on its own weights even where the pieces agree, so a rational curve is still read
+  whole (its cost is unchanged).
+- **The knot union** (`CompatibleCurves::from_curves`, `compatible.rs`). Once the proof was
+  windowed, three quarters of what was left was inserting the union of the column's knots into
+  each curve one knot at a time, each insertion building and checking the whole curve.
+  `NurbsCurve::with_knots_raised` (`curve.rs`) makes each A5.1 insertion in place on one point
+  buffer: the same old points, knots and factors (`Insertion::new_points`, shared with
+  `points_into`), the points after it moved up, only the new points checked (the others were
+  checked before); where one fails, the curve so far is built and that insertion made by
+  `insert_knot`, which gives its error. Same curves and same first error, bit for bit.
+
+The fuselage's runs hash (every knot, point and piece index of all 28 sections' runs) is the same
+on main and the branch; knots 3305, as before.
+
+**Cost** (instructions:u, one pinned P-core, best of 3, op only = run minus load-only run;
+release probe, the same one as 103 §9; pin ba1011fe0d release probe of `loft_runs(.., true, true)`
+and of its whole loft on the same Bezier pieces):
+
+| | main 5f241ce8 | removal windowed | branch | pin |
+|---|---|---|---|---|
+| `section_runs` | 30.826G | 10.279G | **2.342G** | 6.377G (`loft_runs`) |
+| whole loft | 50.08G | | **21.60G** | 65.14G |
+
+`section_runs` is 0.37x the pin's `loft_runs` (was 4.8x); the whole loft 0.33x the pin's (was
+0.77x). What is left of `section_runs`: `deviation::Net::new` (34%, the whole net's rows and size
+per bound, needed for the bound to be the whole curve's to the bit), the window's blossoms (23%),
+the per-removal `KnotVector::new` / `NurbsCurve::new` checks (19%).
+
+Tests: scx-nurbs `nc1_truth::a_removal_is_bounded_on_the_spans_it_changes_as_on_the_whole_curve`
+(a long cubic with simple, double and triple knots, clamped and unclamped: every removal's bound
+equals the whole curve's `distance` to the bit, and the tolerance is held to it; a window cut to
+the copies' own spans fails it), `curve::tests::raising_knots_in_place_is_inserting_them_one_by_one`
+(random curves of every knot and weight kind, degrees 1-5 and 9: the same curve or the same error
+as `insert_knot` knot by knot, with knots past the degree and outside the domain). The loft's own
+tests (`loft::runs`, 52) unchanged. Removed: none.
+
+retries: none. slow-downs: none (every op it touches does less work; a rational removal costs as
+before). pin-shape: none. sampled: none. solidcore bugs: none.
