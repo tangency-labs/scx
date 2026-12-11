@@ -408,7 +408,7 @@ pub(crate) fn shape(
             }
             continue;
         }
-        let Some(at) = at else {
+        let Some(mut at) = at else {
             m.give_up(ti);
             continue;
         };
@@ -421,10 +421,22 @@ pub(crate) fn shape(
             }
         };
         if m.crowds(s, landed, at, CROWDED * longest)? {
-            dead.insert(sorted(t));
-            s.limit(ShapeLimit::Crowded);
-            m.give_up(ti);
-            continue;
+            // A triangle that fails the chord is not left failing for its circumcentre's
+            // crowding (the face would go back to its unshaped triangulation): its middle is
+            // put in instead, as refinement puts it, where that crowds and encroaches on
+            // nothing (PF2851 on the 61-section fuselage at chord 2).
+            let inside = if fails {
+                middle_point(&m, s, sh, ti, [a, b, c], CROWDED * longest, min, budget)?
+            } else {
+                None
+            };
+            let Some((to, q, p)) = inside else {
+                dead.insert(sorted(t));
+                s.limit(ShapeLimit::Crowded);
+                m.give_up(ti);
+                continue;
+            };
+            (located, cc, at) = (to, q, p);
         }
         let n = u32::try_from(s.uv.len()).map_err(|_| CdtError::Lost)?;
         let Some((made, facing)) = m.insert(located, n, false)? else {
@@ -459,6 +471,36 @@ pub(crate) fn shape(
         worst,
         leaning,
     })
+}
+
+/// The middle (in the scaled `uv`) of the triangle `ti` with corners `xy`, located, with its
+/// point on the surface: `None` where it lands outside the triangulation, encroaches on a kept
+/// side, or lies within `crowd` of a corner around it.
+#[allow(clippy::too_many_arguments)]
+fn middle_point(
+    m: &Mesh,
+    s: &Points,
+    sh: &Shaping<'_>,
+    ti: u32,
+    xy: [Point2; 3],
+    crowd: f64,
+    min: f64,
+    budget: &mut Budget,
+) -> Result<Option<(Located, Point2, Point3)>, Halt> {
+    let [a, b, c] = xy;
+    let q = Point2::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0);
+    let to = m.locate(s, ti, q, budget)?;
+    let landed = match to {
+        Located::Inside(tj) | Located::OnSide(tj, ..) => tj,
+        Located::Beyond(..) | Located::Lost => return Ok(None),
+    };
+    let p = sh
+        .surface
+        .point(Point2::new(q.x / sh.scale.0, q.y / sh.scale.1));
+    if !encroaches(m, s, to, Some(p), min)?.is_empty() || m.crowds(s, landed, p, crowd)? {
+        return Ok(None);
+    }
+    Ok(Some((to, q, p)))
 }
 
 /// Where a point lies in the face's triangulation (the pin's `Located`).
