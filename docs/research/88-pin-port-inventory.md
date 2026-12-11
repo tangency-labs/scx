@@ -82023,3 +82023,26 @@ fit's distance from the exact offset and `op::deferred(body)` listed nothing for
 - sampled: none (OffsetFit is a Deferred kind). retries: none. slow-downs: none measured
   (above, within noise); one pass over the uses per deferral, Defer only. solidcore bugs:
   none. pin-shape: none.
+
+## PF2873 as built (12-11, area-shell-deferred-1): a Defer-fitted offset net enters no fits map
+
+After PF2849 (revolved fits). Under `Proofs::Defer` the join's `Meet::Net` arm still put the
+sampled net's stated estimate (PF2827, `Owed::OffsetFit`) in the fits map, which the replacement
+and `saddle_end::reach` read as a proved distance from the exact offset. Same rule as PF2849:
+only proved fits enter the map.
+- `Meet::Net` carries `deferred` (the offset's proof is deferred); `Meet::fit` is `None` for a
+  deferred net as for a deferred revolution, and the join notes the deferral on the face
+  (PF2852) from that flag instead of re-reading the offset's proof.
+- Shell rig (`SCX_RIG_ONLY=shell`, 211 lines, main aef5199d7c -> branch): every line identical
+  under Prove and under Defer; checks 87 results, 78 clean, 9 warned, 0 fail in all four runs;
+  152 pin=built lines unchanged (outcome parity with the pin; the pin's op cost is not
+  measured, `pin-cost.sh` covers fillets and booleans only). notch under Defer: 40 `OffsetFit`
+  listed, Full check Clean.
+- Cost (instructions:u, release, one pinned core, op only, main -> branch): notch Defer
+  130.807G -> 130.827G, Prove 282.120G -> 282.074G; rail Defer 250.599G -> 250.616G, Prove
+  267.494G -> 267.534G; r16806 Defer 47.498G -> 47.501G, Prove 85.771G -> 85.772G; r3669 Defer
+  5.533G -> 5.532G, Prove 6.621G -> 6.624G (all within 0.02%).
+- Tests: scx-offset `meets::a_deferred_offset_net_enters_no_fits_map` (the #25306 bump wall's
+  net under Prove enters with its bound; under Defer it is marked deferred and enters none).
+  Removed: none.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
