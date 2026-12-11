@@ -54,11 +54,12 @@ impl<const D: usize> CompatibleCurves<D> {
         }
         let union = knot_union(&work);
         for c in &mut work {
-            for &(knot, multiplicity) in &union {
-                let have = c.knot_vector().multiplicity(knot);
-                if have < multiplicity {
-                    *c = Cow::Owned(c.insert_knot(knot, multiplicity - have)?);
-                }
+            // Each knot of the union inserted in order where the curve has fewer copies.
+            if union
+                .iter()
+                .any(|&(knot, multiplicity)| c.knot_vector().multiplicity(knot) < multiplicity)
+            {
+                *c = Cow::Owned(c.with_knots_raised(&union)?);
             }
         }
         assemble(&work)
