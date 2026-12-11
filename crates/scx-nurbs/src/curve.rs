@@ -452,6 +452,63 @@ impl<const D: usize> NurbsCurve<D> {
         }
     }
 
+    /// The curve with each knot of `knots` (distinct, in increasing order) raised to the
+    /// multiplicity given with it where it has less: the curve that
+    /// [`NurbsCurve::insert_knot`] gives with the knots inserted one after another, bit for
+    /// bit, errors included, without building a curve per knot (PF2922:
+    /// [`CompatibleCurves::from_curves`](crate::CompatibleCurves::from_curves) built and
+    /// checked the whole curve for each knot of a union of thousands, quadratic in them).
+    ///
+    /// Each insertion is A5.1 on the points so far, made in place: the points after it move
+    /// up, and its new points are written from the same old points and knots with the same
+    /// arithmetic ([`Insertion`]). A curve built per insertion is checked whole; the points
+    /// an insertion does not write were checked before, so only its new ones are checked
+    /// here. Where a check fails, the curve so far is built and that insertion made on it as
+    /// [`NurbsCurve::insert_knot`] makes it, which gives its error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsCurve::insert_knot`] for the first insertion that errs.
+    pub(crate) fn with_knots_raised(&self, knots: &[(f64, usize)]) -> Result<Self> {
+        let degree = self.degree();
+        let mut all = self.knots.knots().to_vec();
+        let (curve, done) = match &self.rational {
+            None => {
+                let mut points = self.points.clone();
+                let done = raise(&mut all, &mut points, degree, knots, |q: &[[f64; D]]| {
+                    check_finite(q).is_ok()
+                });
+                let kv = KnotVector::new(degree, all)?;
+                (Self::new(kv, points, None)?, done)
+            }
+            Some(r) => {
+                let mut h = r.homogeneous();
+                let done = raise(&mut all, &mut h, degree, knots, |q: &[Weighted<D>]| {
+                    q.iter().all(|w| {
+                        w.weight > 0.0
+                            && w.weight.is_finite()
+                            && w.point
+                                .iter()
+                                .all(|x| x.is_finite() && (x / w.weight).is_finite())
+                    })
+                });
+                let (weighted, weights) = split_weights(h);
+                let kv = KnotVector::new(degree, all)?;
+                (Self::from_homogeneous(kv, weighted, weights)?, done)
+            }
+        };
+        match knots.get(done..) {
+            Some(&[(u, m), ref rest @ ..]) => {
+                // Stopped at `u`: its insertion as `insert_knot` makes it gives the error.
+                let have = curve.knots.multiplicity(u);
+                curve
+                    .insert_knot(u, m.saturating_sub(have))?
+                    .with_knots_raised(rest)
+            }
+            _ => Ok(curve),
+        }
+    }
+
     /// The two pieces of the curve over `[U[p], u]` and `[u, U[m-p]]`, for `u` strictly
     /// inside the domain, as `crv_split` at the pin: `u` is inserted until its multiplicity
     /// is the degree, and each piece gets end knots of multiplicity `p + 1`.
@@ -670,7 +727,6 @@ impl Insertion<'_> {
         qw: &mut [P],
         rw: &mut Vec<P>,
     ) -> Option<()> {
-        let (up, u) = (self.knots, self.u);
         let to = |x: usize| isize::try_from(x).ok();
         let (p, k, s, r) = (
             to(self.degree)?,
@@ -693,7 +749,24 @@ impl Insertion<'_> {
         for i in k - s..=n {
             set(qw, i + r, get(pw, i)?)?;
         }
-        // The new ones.
+        self.new_points(rw, qw, 0)
+    }
+
+    /// The new points of the insertion, `qw[k - p + 1..k - s + r]` (`k` the span, `s` the
+    /// multiplicity, `r` the times), from the old ones `rw` (`pw[k - p..=k - s]`, used up as
+    /// scratch), each written to `out[i - base]` for its index `i` in `qw`. Nothing else is
+    /// read or written.
+    fn new_points<P: Control>(&self, rw: &mut [P], out: &mut [P], base: usize) -> Option<()> {
+        let base = isize::try_from(base).ok()?;
+        let mut put = |i: isize, x: P| set(out, i - base, x);
+        let (up, u) = (self.knots, self.u);
+        let to = |x: usize| isize::try_from(x).ok();
+        let (p, k, s, r) = (
+            to(self.degree)?,
+            to(self.span)?,
+            to(self.multiplicity)?,
+            to(self.times)?,
+        );
         let mut l = k - p;
         for i in 1..=r {
             l = k - p + i;
@@ -707,14 +780,78 @@ impl Insertion<'_> {
                 let c = P::affine(alf, beta, get(rw, j + 1)?, get(rw, j)?);
                 set(rw, j, c)?;
             }
-            set(qw, l, get(rw, 0)?)?;
-            set(qw, k + r - i - s, get(rw, p - i - s)?)?;
+            put(l, get(rw, 0)?)?;
+            put(k + r - i - s, get(rw, p - i - s)?)?;
         }
         for i in l + 1..k - s {
-            set(qw, i, get(rw, i - l)?)?;
+            put(i, get(rw, i - l)?)?;
         }
         Some(())
     }
+}
+
+/// [`NurbsCurve::with_knots_raised`] on the curve's knots `all` and (homogeneous) `points`
+/// of degree `degree`, in place: each knot of `list` (distinct, increasing) is inserted where
+/// it has less than its multiplicity there, by [`Insertion`] with [`Factors::Complement`] as
+/// [`NurbsCurve::insert_knot`] does, the points after it moved up. Returns how many entries
+/// of `list` are done; it stops at the first whose insertion is not allowed (not strictly
+/// inside the domain, or past the degree) or whose new points fail `ok`, with `all` and
+/// `points` as they were before it.
+fn raise<P: Control>(
+    all: &mut Vec<f64>,
+    points: &mut Vec<P>,
+    degree: usize,
+    list: &[(f64, usize)],
+    ok: impl Fn(&[P]) -> bool,
+) -> usize {
+    let mut rw: Vec<P> = Vec::with_capacity(degree + 1);
+    let mut new: Vec<P> = Vec::with_capacity(2 * degree);
+    for (done, &(u, want)) in list.iter().enumerate() {
+        let (Some(&low), Some(&high)) = (
+            all.get(degree),
+            all.len().checked_sub(degree + 1).and_then(|i| all.get(i)),
+        ) else {
+            return done;
+        };
+        let above = all.partition_point(|&k| k <= u);
+        let s = above - all.partition_point(|&k| k < u);
+        if s >= want {
+            continue;
+        }
+        let times = want - s;
+        if !(u.is_finite() && low < u && u < high) || want > degree {
+            return done;
+        }
+        // The span of `u` from above, and the old points the new ones are made of,
+        // `points[span - p..=span - s]`.
+        let span = above - 1;
+        let (Some(first), Some(last)) = (span.checked_sub(degree), span.checked_sub(s)) else {
+            return done;
+        };
+        let Some(old) = points.get(first..=last) else {
+            return done;
+        };
+        rw.clear();
+        rw.extend_from_slice(old);
+        // The new points `qw[span - p + 1..span - s + times]`.
+        new.clear();
+        new.resize(times + degree - s - 1, P::ZERO);
+        let plan = Insertion {
+            factors: Factors::Complement,
+            knots: all,
+            degree,
+            span,
+            multiplicity: s,
+            times,
+            u,
+        };
+        if plan.new_points(&mut rw, &mut new, first + 1).is_none() || !ok(&new) {
+            return done;
+        }
+        points.splice(first + 1..last, new.iter().copied());
+        all.splice(above..above, core::iter::repeat_n(u, times));
+    }
+    list.len()
 }
 
 /// The control points and knots of a degree elevation (A5.9's plan, with a stable knot
@@ -1434,5 +1571,59 @@ mod tests {
         assert!(all(&c.insert_knot(0.7, 2).unwrap()));
         let (l, r) = c.split(0.3).unwrap();
         assert!(all(&l) && all(&r));
+    }
+
+    /// PF2922: raising many knots in place is the curve `insert_knot` gives knot by knot, bit
+    /// for bit (points, weights, knots), and the same first error: on random curves of every
+    /// knot and weight kind, with new knots, existing ones raised, a knot raised past the
+    /// degree and one outside the domain.
+    #[test]
+    fn raising_knots_in_place_is_inserting_them_one_by_one() {
+        let one_by_one = |c: &NurbsCurve<3>, list: &[(f64, usize)]| -> Result<NurbsCurve<3>> {
+            let mut c = c.clone();
+            for &(u, want) in list {
+                let have = c.knot_vector().multiplicity(u);
+                if have < want {
+                    c = c.insert_knot(u, want - have)?;
+                }
+            }
+            Ok(c)
+        };
+        let mut rng = Rng::new(2922);
+        let (mut built, mut refused) = (0, 0);
+        for d in curves(29) {
+            if has_break(&d) {
+                continue;
+            }
+            let c = ours(&d);
+            let p = c.degree();
+            for round in 0..4 {
+                let mut list: Vec<(f64, usize)> = (0..12)
+                    .map(|_| (rng.next_f64(), 1 + (rng.next_u64() % p as u64) as usize))
+                    .collect();
+                // The curve's own knots, raised.
+                for (k, m) in c.knot_vector().breakpoints() {
+                    if 0.0 < k && k < 1.0 {
+                        list.push((k, (m + 1).min(p)));
+                    }
+                }
+                if round == 1 {
+                    list.push((0.5, p + 1));
+                }
+                if round == 2 {
+                    list.push((1.5, 1));
+                }
+                list.sort_by(|a, b| a.0.total_cmp(&b.0));
+                list.dedup_by(|a, b| a.0 == b.0);
+                let want = one_by_one(&c, &list);
+                assert_eq!(c.with_knots_raised(&list), want, "degree {p} round {round}");
+                if want.is_ok() {
+                    built += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(built > 50 && refused > 20, "{built} {refused}");
     }
 }

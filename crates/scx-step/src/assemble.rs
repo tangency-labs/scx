@@ -1523,6 +1523,16 @@ impl<'a> Assembler<'a> {
     /// normal, adding a collapsed edge at each joint at a pole (and where the writer finds
     /// one the distance test missed).
     ///
+    /// A joint gets a collapsed edge only while neither use there is collapsed: the writer
+    /// shares a pole's turn evenly over a run of collapsed uses, each its part, the last
+    /// ending where the next use starts, so a second collapsed edge at a joint ends the run
+    /// where the first did and the writer refuses the joint after it again. Where the writer
+    /// names a joint beside a collapsed use, the face is refused with that cause (row PF2909:
+    /// lines run past a cone's apex left the joint across the pole off by their overrun, and
+    /// the reader added collapsed edges there without end). Each edge added turns one joint
+    /// with no collapsed use into two with one, so the loops get at most as many as they had
+    /// joints, and the writing stops.
+    ///
     /// A use with no exact pcurve (a B-spline edge or face, or an analytic pair with no
     /// closed form) is fitted by the step-5 fitter ([`Draft::fitted_loops`]) to D10's aim;
     /// the edges it fitted are returned. A face whose uses are all exact does no fitting
@@ -1602,12 +1612,24 @@ impl<'a> Assembler<'a> {
                         face: face.entity,
                         cause: PcurveWriteError::PoleNeedsEdge { lp, at },
                     })?;
-                    let &(e, s) =
-                        uses.get(at_in % uses.len().max(1))
-                            .ok_or(BuildError::Pcurve {
-                                face: face.entity,
-                                cause: PcurveWriteError::PoleNeedsEdge { lp, at },
-                            })?;
+                    let m = uses.len().max(1);
+                    let &(e, s) = uses.get(at_in % m).ok_or(BuildError::Pcurve {
+                        face: face.entity,
+                        cause: PcurveWriteError::PoleNeedsEdge { lp, at },
+                    })?;
+                    // A collapsed use at this joint already: another would end the run
+                    // where this one does (see the doc above).
+                    let before = uses.get((at_in + m - 1) % m).map(|&(b, _)| b);
+                    if [Some(e), before]
+                        .into_iter()
+                        .flatten()
+                        .any(|u| !ends.contains_key(&u))
+                    {
+                        return Err(BuildError::Pcurve {
+                            face: face.entity,
+                            cause: PcurveWriteError::PoleNeedsEdge { lp, at },
+                        });
+                    }
                     let v = ends
                         .get(&e)
                         .map(|v| if s == Sense::Forward { v[0] } else { v[1] })

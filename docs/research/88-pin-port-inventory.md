@@ -83978,6 +83978,400 @@ retries: none. slow-downs: none (one constraint walk per halved side, replacing 
 retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
 sampled: none. solidcore bugs: none.
 
+## PF2882 as built (12-06, ball-seeds-1): a sphere's pole in a shallow crossing's band is apart
+
+Two r5 balls whose centres are `d` apart square to their axes: on main every op failed from
+`d` 1.8e-5 to 1e-2 (Build 1.8e-5..1e-4, imprint loops 1.8e-4..3.2e-4, Seeds 5.6e-4..1e-2);
+along the axes (z, through the poles) and aslant (1,1,1) they built. Each pole stands
+`d^2 / 2r` from the other ball, within the reach for `d` up to `sqrt(2 r res)` = 1e-2, while
+the crossing circle passes `d / 2` from it at an angle `d / r`. The pole was read as a
+contact (vf pole on the face, ve pole on the seam, ef end hits), and in `isolate` the seam's
+run end (the pole) stood for the run's root, as for a thin lens, so the crossing 5e-3 on was
+lost and the seeds found no consistent side.
+- `contact::pole_apart` (scx-boolean): a vertex that is a sphere's pole (a collapsed edge,
+  every wall the one sphere) is apart from a face of the other side where the sphere crosses
+  that face beyond the reach: the first-order crossing `s = |h| / sin a` from the pole's
+  height `h` and the normals' angle `a`, beyond the reach, and the sphere's point there within
+  the reach of the face (`near_face`). A pole is no corner (the sphere is smooth there), so
+  unlike PF1745's planar walls this holds at any reach. `vf`, `vertex_on_edge` (each face of
+  the edge) and `ef`'s end hits skip such a pole. A pole on the face to within the rounding
+  of its coordinates (`rounding_of_copies`) meets it there and is never apart: a ball
+  inscribed in a cylinder's end touches the wall at its pole, where the height and the
+  normals' angle are both rounding (booleans/16870, scx-weld's three-quarter fusion cap).
+  The test reuses the caller's foot (`vf`'s, or an end hit's uv on the face's own surface),
+  so the `tangent-sphere-box` work count is unchanged.
+- `scx_surface::intersect_curve_apart`: `intersect_curve` with ends the caller knows are
+  apart; such an end is no event in `isolate`, so it stands for no run's root or turn and the
+  run's root is the hit. `ef` reads again with it only where a plain hit is at an end that is
+  such a pole (analytic surfaces; a NURBS curve keeps its root beside its end, PF1085).
+- Sweep (d 1e-6..1 in quarter decades; x, z, oblique; union, intersect, subtract; 1e-5
+  resolution): the whole x band 3.2e-5..1e-2 now builds, contract clean, volumes within 6e-9
+  of the closed-form lens (most within 1e-13). Unchanged from main: x 1.8e-5 Defect(Build)
+  for all ops (pin: intersect valid, union and subtract built invalid); oblique 5.6e-6
+  `no_exact_pcurve` (pin valid); subtract at `d` up to 1e-5 refused thinner_than_resolution
+  (pin empty; thin_lens ruling). Rows: PF2898 (x 1.8e-5), PF2899 (oblique 5.6e-6); SD336
+  for the x band's cost against the pin's.
+- Cost (instructions:u, release, one pinned core, op only, no check, best of 3 (9 for the
+  cases built before), main 254cf51e90 -> branch, measured back to back; pin ba1011fe0d):
+  x u 4e-3 fail 2.884G -> 5.613G (pin 5.169G); x u 1e-2 fail 2.917G -> 5.551G (pin 1.257G);
+  x i 1e-2 fail 2.911G -> 9.699G (pin 1.258G); x s 1e-2 fail 2.891G -> 5.748G (pin 1.259G);
+  x u 1e-4 fail 0.207G -> 5.945G (pin 1.196G); built before: x u 0.1 52.143M -> 52.152M
+  (pin 1.334G), z u 1e-2 17.665M -> 17.656M (pin 0.261G), o u 1e-2 2.881G -> 2.879G (pin
+  1.065G). The newly built x band costs 1.1-8x the pin's (SD336).
+- Tests: scx-boolean `close_balls::balls_a_little_apart_square_to_their_axes_are_built` (x
+  at 3.2e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1) and `..._along_and_aslant_their_axes_are_built` (z,
+  oblique at 1e-3, 1e-2), each op against the closed-form lens volume; scx-surface
+  `a_seam_from_poles_apart_from_a_ball_beside_it_crosses_it_at_its_roots` (plain read: the
+  two poles; with the ends apart: the two crossings at `d / 2`). Removed: none.
+- sampled: none. retries: none. slow-downs: none on cases built before (above); the pole
+  test takes one more foot only at a pole within reach of an edge (`vertex_on_edge`), elsewhere
+  the caller's. solidcore bugs: none.
+  pin-shape: none.
+
+## PF2882 review fixes as built (12-06, ball-seeds-2)
+
+ball-review-1 (FIX) on ball-seeds-1's PF2882: (1) `pole_apart` called a pole apart to first
+order (`s = |h| / sin a` past the reach, then `near_face` at the step), which is unsafe where
+the gap closes faster than linearly; (2) in `isolate`, with both ends dropped as apart and no
+root or turn left, the empty event list read as all near and the whole curve went to
+`path.clip`, an overlap.
+- `contact::pole_apart` now proves apart to second order: within the reach of the pole the
+  gap along the other face's normal closes by at most `sin a * arc` (the tilt),
+  `arc^2 / 2r` (the sphere's fall from its tangent plane) and `k across^2 / 2 (1 + y^2)` (the
+  other surface's rise, `k` its greatest curvature near the foot, `across` the pole's offset
+  across the normal plus the arc, `y = k across`), where `arc = reach (1 + (reach/r)^2)` holds
+  every sphere point within the reach of the pole. Apart only where what is left of `|h|` is
+  past `rounding_of_copies` (which also keeps the inscribed-ball case: a pole on the face to
+  within rounding is never apart). `contact::bend_bound` gives `k`: plane 0, cylinder and
+  sphere `1/R`, torus `max(1/minor, 1/(major - minor))` (horn: none), cone `cos a / rho` at
+  the least axis distance within `2 reach` (none at the apex); NURBS and procedural faces
+  have no bound, so a pole is never apart from them (`vf` and `vertex_on_edge` reached
+  them before; `ef` already skipped NURBS). The first-order crossing is still confirmed with
+  `near_face`; it only narrows.
+- `scx_surface::intersect` `isolate`: where an end was dropped as apart, all events near is
+  no overlap (the runs' roots and turns are the hits), and no event at all is no hit.
+- Counter-case (A r5 at (0,0,5), B r5 at (1e-6, 0, 15 - 1e-11)): height 1e-11, sin 2e-7, so
+  the first-order step is 5e-5 past a reach of 1e-5 and the old test called it apart; the
+  bend terms (2e-11) exceed the height, so it is not apart now.
+
+## PF2915 as built (12-06, ball-seeds-2): a ball resting on a pole within the rounding
+
+ball-review-1 item 5: A r5 at (0,0,5), B r5 at (1e-6, 0, 15 - 1e-11). The intersection
+returned a body with no face, which `scx_check::contract` refuses (`Breach::Empty`); the same
+on main and after PF2882. That body is scx's empty result (guard.rs: an empty result, no
+faces, is a correct answer), the one two disjoint balls and two balls exactly 10 apart give.
+It is reached honestly here: the lens is 1e-11 deep, within `guard::feet_rounding`
+(`EPS_REL` of the faces' size, the pin's `SM_EFF_ZERO`, 1.0e-11 at size 10, plus 16 ulps of
+the coordinates), so `lost_sliver` reads the touch point as an exact touch, and
+`witness::refute_empty` finds no vertex of either ball strictly inside the other. Past that
+rounding (depth 3e-11 and deeper, along z) the intersection is refused
+`ThinnerThanResolution`, a sub-resolution lump (PF2748). The union (two balls joined at the
+touch, four shells) and the difference are built, contract-clean, at the closed-form volumes.
+The pin refuses all three ops (`triangle_decomposition`: legs shorter than the base), at depth
+1e-11 as at deeper ones.
+- No code change. Test: scx-boolean
+  `close_balls::a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch` (the
+  review's case and the exact touch along z: intersection empty, no face and no shell;
+  union and difference contract-clean at the closed-form volumes).
+- Open for review: the 1e-11 depth is the guard's stated numeric zero, not the true rounding
+  of these coordinates (about 1e-14); reading it as a lump would refuse the intersection
+  `ThinnerThanResolution` as at 3e-11.
+
+PF2882 review fixes, cost (instructions:u, release, one pinned core, op only (run minus
+load-only run), no check, best of 3; main ddb1aa95d7 / ball-seeds-1 rebased ede5782fa5 /
+review fixes 7a7254a281; pin ba1011fe0d, same cases, release probe with SolidCraft's fixes,
+`boolean` under `Contract::Closed`):
+x u 4e-3 refused 2.820G / 5.610G / 5.610G (pin 31.50G); x u 1e-2 refused 2.812G / 5.569G /
+5.569G (pin 24.62G); x i 1e-2 refused 2.812G / 9.732G / 9.732G (pin 16.60G); x s 1e-2
+refused 2.812G / 5.573G / 5.573G (pin 20.56G); x u 1e-4 refused 0.206G / 5.754G / 5.754G
+(pin 27.47G); built on main: x u 0.1 47.238M / 47.241M / 47.241M (pin 23.03G), z u 1e-2
+15.235M / 15.236M / 15.237M (pin 4.885G), o u 1e-2 2.7777G / 2.7776G / 2.7776G (pin
+8.534G); the PF2915 case (rest): u 5.79M / 7.91M / 6.88M, i 4.06M / 6.18M / 5.15M, s 4.06M /
+6.18M / 5.15M (pin refuses at 0.6-0.9M). Every case builds the same topology on both
+branches, and close_balls' volumes hold. The pin figures are about 5-20x ball-seeds-1's
+(1.2-5.2G) on the same cases; this probe calls `make_sphere` and `boolean` once per process,
+with or without SolidCraft's fixes (x u 1e-2: 24.83G without), and the cause of the
+difference is not found. retries: none. slow-downs: the review fixes cost nothing measurable
+on the x band (+1e-6 %); against main the PF2915 case costs +1.1M (+19 % u, +27 % i and s)
+for the pole test's feet (ball-seeds-1's branch: +2.1M); sampled: none. solidcore bugs: none.
+pin-shape: none.
+
+## PF2882 and PF2915 second review fixes as built (12-06, ball-seeds-3)
+
+ball-review-2: PF2882's second-order bound is sound; one cone fix. PF2915's empty answer at
+1e-11 is not a proved touch.
+- `contact::bend_bound` takes the span it must cover, and `pole_apart` passes `2 * across`.
+  The rise term covers points of `other` up to `across` (the pole's offset plus the arc,
+  about `2.25 * reach`) across the foot's normal, rising at most `0.27 * across` along it
+  while `y` is at most a half: all within `2 * across` of the foot. The old `2 * reach` did
+  not cover them for a cone, whose curvature `cos a / rho` is read at the least axis
+  distance in that span. Plane, cylinder, sphere and torus bounds are global and unchanged,
+  so no ball case moves (cost unchanged by construction: the sphere/sphere path computes the
+  same values; the read moved after the normal, which both return "not apart" on `None`).
+- PF2915: the 1e-11 rest case's empty intersection is the guard's numeric zero, not a proof
+  of touch. `guard::feet_rounding` reads the feet's rounding as `EPS_REL * size` (the pin's
+  `SM_EFF_ZERO`, 1.0e-11 at size 10), kept for pin parity; the closed-form feet are exact to
+  about 3.5e-14, and the lens (9.95e-12 deep, about 1.4e-5 wide) is the same object as the
+  3e-11 lens refused `ThinnerThanResolution` (PF2748). Empty at a depth up to
+  `EPS_REL * size` is that numeric zero. Debt row PF2924 reads the feet's real rounding.
+  `close_balls::a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch` now takes
+  empty or `ThinnerThanResolution` for the 1e-11 intersection (comment names PF2924) and
+  keeps the exact-touch (centres 10 apart) intersection empty; union and difference unchanged.
+- Tests removed: none. sampled: none. retries: none. slow-downs: none (no ball case reaches
+  the changed cone read). solidcore bugs: none. pin-shape: none.
+
+## PF2924 as built (12-06, ball-seeds-3): closed-form feet keep their own rounding
+
+`guard::feet_rounding` read every pair of feet as rounded to `EPS_REL` of the faces' size
+(the pin's `SM_EFF_ZERO`, 1e-11 at size 10). A plane's, cylinder's, cone's, sphere's or
+torus's foot is a closed form (`invert`), a few roundings of the point and the frame's
+origin, so for two such faces the rounding is now `16` ulps of `|at| + 2 |origin|` (the
+largest analytic frame origin); `EPS_REL * size` stays wherever a NURBS or procedural face
+(an iterative inversion's foot) is one of the two. All six call sites (guard 371, 540, 873,
+886; removed 161, 439) read it. `film_bound` now also returns the rounding it adds
+(`FilmBound`), and the "copies within rounding over the whole pair" test compares the bound
+less its own rounding (64 ulps of the box's reach) with the feet's: two exact copies stay
+apart nowhere. Without that split, coincident copies read as films (11 tests in scx-blend,
+scx-local and scx-offset failed); with it they are back as on main.
+- Close-contact verdicts, measured with a side channel (a temporary log of every reading
+  between the new and the old rounding) over scx-boolean, scx-make, scx-prismatic,
+  scx-weld, scx-offset, scx-taper, scx-fates, scx-local, scx-cadir, scx-plastic,
+  scx-fabrication, scx-surfacing, scx-gears, scx-frames, scx-paths, scx-step, scx-repair,
+  scx-import-sc, scx-hlr, scx-mesh and scx-blend tests (7628 run). Feet readings fell between
+  the two roundings in 10 tests (besides the copies' film bounds above); two verdicts changed, both to `ThinnerThanResolution`:
+  - close_balls rest (r5 balls 1e-11 into one another at a pole, 1e-6 aside): intersect
+    empty -> refused (union, difference unchanged). The pin refuses all three ops
+    (`triangle_decomposition`). Test renamed
+    `a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty` and asserts the
+    refusal; the exact touch stays empty.
+  - revolve_sheet_tp cone wall cut with the tool's corner at r = 4 + 1e-12: built -> refused,
+    the same sub-resolution wall as 4 + 1e-10 (PF506 ruling). The pin builds it valid at
+    128 pi - 9 (as it builds 4 + 1e-10, `bug:sub-resolution-wall-pinched-to-four-fins`).
+    `a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume` re-expected.
+  The other eight (ops_cases' stadium-hole hair cut, interference's tilted screw crevice,
+  sliver's two pie-slice wedges, revolve_sheet_tp's cone-rim cuts at other slopes and at
+  4 - 1e-11 / 4 - 1e-12, ng11's hair-band round, end_section's round under the lip,
+  short_end's cone end) kept their verdicts. Difftest corpora: by CI.
+- Cost (instructions:u, release, one pinned core, op only = run minus load-only run, best of
+  3; ball-seeds-3 355c86de2 -> this branch; pin ba1011fe0d release probe, one call per
+  process): rest u 6.875M -> 6.874M, rest i 5.148M (empty) -> 5.202M (refused, +1.1%), rest s
+  5.146M -> 5.145M (pin refuses each at 0.6-0.9M, ball-seeds-2's figure); cone corner 4.0
+  16.317M -> 16.315M (pin 1.412G), 4 + 1e-12 16.111M (built) -> 10.479M (refused) (pin
+  1.329G built), 4 - 1e-12 16.678M -> 16.677M (pin 1.187G), 4 + 1e-10 10.699M -> 10.698M
+  refused both (pin 1.579G built).
+- Tests: close_balls (renamed, refusal asserted), revolve_sheet_tp (re-expected); removed:
+  none. sampled: none. retries: none. slow-downs: +1.1% on the rest intersect, which now
+  refuses after reading the lens (no added work elsewhere: a match on the two surface kinds
+  per call). solidcore bugs: none new (`bug:sub-resolution-wall-pinched-to-four-fins`
+  covers the 1e-12 corner). pin-shape: none.
+
+## PF2882 test rename (12-06, ball-seeds-3)
+
+`close_balls::a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch` (named in
+the PF2915 sections above) is now
+`close_balls::a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty`.
+## PF2909 as built (12-06, area-cone-hang-1): a pole joint beside a collapsed use is refused
+
+Cause: the STEP reader (`scx-step` `assemble.rs`, `Assembler::records`) answers the writer's
+`PcurveWriteError::PoleNeedsEdge` by adding a collapsed edge at the joint and writing the loops
+again, with no bound. The writer (`scx_brep::pcurve::place_items`) calls a joint "at a pole"
+when its point is within the joint's budget of the pole (`joint`), but gives a collapsed use its
+pole only within `zone + re + rv` of it; past that the use is a point (no turn). On the circular
+twin of PF2871's past-apex cone (read as a `Cone`), the two lines end 1.8e-3 mm past the apex,
+the short edge between them is dropped and its vertices merged, and the collapsed edge added at
+that joint is a point: the joint after it stays 0.138 off in `u` and is named again, one joint
+later. Each round added one more collapsed edge and rewrote the loop (quadratic in the run), so
+the import never ended (>17 min).
+
+Fix: a joint gets a collapsed edge only while neither use there is collapsed. The writer shares
+a pole's turn over a run of collapsed uses evenly, the last ending where the next use starts
+(or all are points where no pole is proved), so a second edge at a joint ends the run where the
+first did and the joint after it is the same. Where the writer names a joint beside a collapsed
+use, the face is refused with that `PoleNeedsEdge`. Termination by argument: each edge added
+turns one joint with no collapsed use into two that have one, so at most as many edges are
+added as the loops had joints. The opening `pole_joint` pass already kept to this rule.
+`scx-import-sc` bounds its own loop by its joint count and is unchanged.
+
+- Circular cone (`cone_patch_past_apex(2e-3, 1.0)`): did not end -> refused
+  `pcurve_pole_needs_edge` at the second write. The pin builds it as one face, keeping the
+  7.8e-4 mm edge between the line ends on the apex's line (its pcurves end at `v = 0`); the
+  pin's own `Body::from_record` refuses that record without healing ("the healer changed the
+  record's topology"). The elliptic twin: unchanged (`use_end_off_vertex`; the pin refuses it,
+  no exact pcurve of a line on a spline). Building the circular one as the pin does (lines'
+  pcurves ended at the pole, the short edge on the pole line) is a follow-up row, not this one.
+- Tests: `an_edge_past_a_circular_cone_apex_is_refused_at_its_pole_joint` (new, tests/analytic.rs,
+  beside the elliptic `an_edge_past_a_patch_side_collapsed_to_a_point_is_refused`, whose
+  fixture now takes the x stretch). Removed: none. scx-step's whole test program passes.
+- Costs (instructions:u, one pinned core, best of 3, whole import through the FS4 probe, `SURF`
+  set; scx dev profile, pin release; main 333777ab83 -> branch):
+  `around16727` 9.5844G -> 9.5837G (-0.01%), pin 468.8M (load only 38.1M);
+  `face16727` (refused) 5.9235G -> 5.9224G (-0.02%), pin 161.2M (load 13.3M);
+  `rational9` (refused) 51.054G -> 51.049G (-0.01%), pin 1100.0M (load 69.9M);
+  elliptic cone (refused) 122.75M -> 122.76M (+0.01%), pin 12.7M (load 3.0M);
+  circular cone: main does not end -> 465.6M refused, pin 38.6M built (load 3.0M).
+  The circular refusal comes after one added collapsed edge and a second write, including the
+  fit of the line across the apex (scx/pin 12x, dev vs release).
+
+retries: none added. The reader's existing PoleNeedsEdge insert-and-rewrite loop
+(`Assembler::records`) is a repair loop the pin does not have in this form; this row only bounds
+it. slow-downs: none (all cases within noise; the circular case went from not ending to 465.6M).
+sampled: none. solidcore bugs: none (the pin's record needs its healer; not shown wrong).
+pin-shape: none.
+## PF2922 as built (12-06, unify-cost-1): runs::unify's knot work no longer quadratic in the knots
+
+SolidCraft's 28-section fuselage (closed cubic splines, 120 Bezier pieces each; research 103 §9.1)
+spent 28.1G of `section_runs`' 30.83G in `runs::unify`. Two costs, both linear work per knot done
+over the whole curve, so quadratic in its spans; neither is a change to what is computed.
+
+- **The removal's proof** (`NurbsCurve::remove_knot`, scx-nurbs `removal.rs`). After each copy
+  removed, the certified distance to the curve as given was read over the whole curve
+  (`deviation::distance`). Removing any number of the copies of `u` changes only the spans from
+  the knot `p` places before `u`'s first copy to the knot `p` places after its last
+  (`changed_by_removals`); outside them both curves keep their knots and points bit for bit, so
+  each span there bounds the rounding term alone, which every span's bound holds. The bound is
+  now `deviation::distance_within` over that window, the same number to the bit for a
+  polynomial curve (same origin, same net size, same per-span bound). A rational span's bound
+  depends on its own weights even where the pieces agree, so a rational curve is still read
+  whole (its cost is unchanged).
+- **The knot union** (`CompatibleCurves::from_curves`, `compatible.rs`). Once the proof was
+  windowed, three quarters of what was left was inserting the union of the column's knots into
+  each curve one knot at a time, each insertion building and checking the whole curve.
+  `NurbsCurve::with_knots_raised` (`curve.rs`) makes each A5.1 insertion in place on one point
+  buffer: the same old points, knots and factors (`Insertion::new_points`, shared with
+  `points_into`), the points after it moved up, only the new points checked (the others were
+  checked before); where one fails, the curve so far is built and that insertion made by
+  `insert_knot`, which gives its error. Same curves and same first error, bit for bit.
+
+The fuselage's runs hash (every knot, point and piece index of all 28 sections' runs) is the same
+on main and the branch; knots 3305, as before.
+
+**Cost** (instructions:u, one pinned P-core, best of 3, op only = run minus load-only run;
+release probe, the same one as 103 §9; pin ba1011fe0d release probe of `loft_runs(.., true, true)`
+and of its whole loft on the same Bezier pieces):
+
+| | main 5f241ce8 | removal windowed | branch | pin |
+|---|---|---|---|---|
+| `section_runs` | 30.826G | 10.279G | **2.342G** | 6.377G (`loft_runs`) |
+| whole loft | 50.08G | | **21.60G** | 65.14G |
+
+`section_runs` is 0.37x the pin's `loft_runs` (was 4.8x); the whole loft 0.33x the pin's (was
+0.77x). What is left of `section_runs`: `deviation::Net::new` (34%, the whole net's rows and size
+per bound, needed for the bound to be the whole curve's to the bit), the window's blossoms (23%),
+the per-removal `KnotVector::new` / `NurbsCurve::new` checks (19%).
+
+Tests: scx-nurbs `nc1_truth::a_removal_is_bounded_on_the_spans_it_changes_as_on_the_whole_curve`
+(a long cubic with simple, double and triple knots, clamped and unclamped: every removal's bound
+equals the whole curve's `distance` to the bit, and the tolerance is held to it; a window cut to
+the copies' own spans fails it), `curve::tests::raising_knots_in_place_is_inserting_them_one_by_one`
+(random curves of every knot and weight kind, degrees 1-5 and 9: the same curve or the same error
+as `insert_knot` knot by knot, with knots past the degree and outside the domain). The loft's own
+tests (`loft::runs`, 52) unchanged. Removed: none.
+
+retries: none. slow-downs: none (every op it touches does less work; a rational removal costs as
+before). pin-shape: none. sampled: none. solidcore bugs: none.
+## offset-ssi-3 slice 3 as built (12-11, area-offset-ssi-3-3): PF2850, the G2 corner fill's corner charts
+
+- **The pairs.** The shell under a G2 corner, 1.25 thick: the offset's gate asks the fill's
+  offset (face 15, a dense bicubic net) against the walls about its corners, faces 3, 4, 6,
+  7 and 8. The intersector refused all five `Unresolved`, 0.03 to 0.3 from the corners at
+  vertices 8, 13, 15 and 19. They pass the gate today only because the gate is not yet
+  strict.
+- **Cause.** The corner balls were open where `local` proves each face a graph over the
+  ball's plane (`general::height_hessian_over`). The net's parametrization is very uneven
+  near its corners: `S_u . e1` runs from 0.67 to 1.88 on a uv box 0.4 by 0.9. Its Jacobian
+  enclosed over the ball's chart box held a singular matrix, though the face is a graph
+  there. Cutting the box finer is not enough either. Past the face's trim, still inside the
+  chart box, the net folds over: below vertex 8 and 0.3 from it, `S_u x S_v` turns over
+  (the projected Jacobian's determinant reaches -0.18). So the coordinates are no chart on
+  the box at all, only on the face's own parameters.
+- **As built (`scx-check` `cross/corner.rs`):**
+  - `graph_over`: the whole box first, as before. Where that fails, `graph_pieces` tries
+    the box in pieces. Where that fails too, it tries the convex hull of `near_cells`: the
+    cells of the box not proved past the ball nor outside the face (`Face::side_of_cell`),
+    halved up to 7 times. Near the trim a cell is kept whole only when proved inside the
+    face.
+  - `one_to_one` proves that the plane's coordinates take no two points of the convex
+    region to one. The chord directions in uv are cut into 16 sectors. For each sector, one
+    direction `c` of the plane is taken, and `c . J(u) w` is proved positive over every
+    piece meeting the region, for the whole sector. By the mean value theorem along the
+    segment, `c . (P(p) - P(q)) > 0`.
+  - One matrix for all directions (the inverse of the middle's Jacobian, needing a positive
+    definite symmetric part of `M J`) failed where the parametrization nearly folds.
+  - The Hessian, gradient and side of the normal are then the hulls of the pieces' own
+    (`graph_whole`).
+
+  Each choice (piece and sector counts, halvings) is a choice of method. Every piece is
+  proved by its own enclosure, and pieces left out are proved to miss the region.
+- **Review fixes (chart-review-1, verdict FIX):**
+  - F1, unsound: a sphere is read about a vertex on a chart turned afresh
+    (`regular_chart`), whose parameters are not the face's, but `near_cells` read its
+    cells against the face's own boundary. So cells holding the face's points in the ball
+    could be proved outside and dropped. Now the face's region is read only on its own
+    chart (`own_region`). New unit test:
+    `a_sphere_charted_afresh_reads_its_cells_without_the_face_s_boundary` (a lune about
+    its pole).
+  - F2: `one_to_one`'s half turn ended at `(cos pi, sin pi) = (-1, 1.2e-16)`, so the
+    directions within 1.2e-16 rad of `-(1, 0)` were in no sector. Its two end edges are now
+    exactly `(1, 0)` and `(-1, 0)`.
+  - F3: over the near hull `H`, the chart held only over `P(H)`. That ends about one cell
+    past the face's trims, so it is not convex, and the segments the inner disc's Taylor
+    bound, the apart cone and a shared edge's band read between points of both faces
+    need not lie over it. Rather than argue about non-convex domains, the path now proves
+    a convex domain (`graph_domain`):
+    - `K` is the convex hull, in the plane, of the cells' image boxes and of the square of
+      half-width `2 allowed + |S(foot) - V|` about `V`. That square holds the inner disc
+      (under the allowance), the apexes and the tangency (within `e < inner`), and the
+      foot.
+    - `U` is the convex hull of the cells grown 2 cells each way (then 4, if that fails),
+      clipped to the surface's domain, together with the foot.
+    - `P` of every piece of `U`'s boundary is proved off `K`.
+    - With `P` proved one to one on `U`, `P(U)` is the region bounded by
+      `P(boundary of U)`. `K` is connected, misses that boundary and holds `P(foot)`, so
+      `K` lies inside `P(U)`. The face is then a graph over the convex `K`, and every
+      segment the later arguments read lies over it.
+    - Growing by 4 cells first failed face 4's ball: one to one was not proved over the
+      wider polygon. Growing by 1 cell failed the boundary proof. Growing by 2 decides
+      all five pairs.
+- **Second review (chart-review-2: F1, F2 and the F3 argument hold):**
+  - G1: a shared edge's band steps from a common point to the trim point beside it, up to
+    twice the allowance away. At the ball's rim that point can lie past the reach, so its
+    cell could be dropped. The cells are now read to `reach + 2 allowed` (with the chart
+    box at that reach).
+  - G2: the tangent path's Taylor at `T` read its Hessian from a box chart about `T`, not
+    from the graph over the face's parameters. A face charted by `graph_domain` now uses
+    that graph's Hessian (`Graph::domain`), the only one proved over `K`.
+  - Cost: the G2 test 989.05G -> 990.35G (+0.13%); pm1_5c unchanged (226.33G).
+- **The pairs now:** (3,15), (4,15), (6,15), (7,15) and (8,15) are decided. (1,15) is still
+  refused near vertex 8: its shared edge 25 (a G2 tangent joint with the top) is not
+  banded. `band::proved` returns `Not` at every count, because the pieces from the edge's
+  t = 0.125 have a flat-ends depth of about 0.5 against an allowance of 5.9e-4 (SD237
+  lists this unproved band). That is the next slice.
+- **Tests.** New: `scx-check` `faces_cross_folded_net::a_net_folded_past_its_trim_is_charted_over_its_own_parameters_at_a_corner`.
+  It reads the gate's body (`data/pf2850_g2_corner_offset.scxr`, 2.4 MB: the dense net,
+  which hardly compresses) and asks (6,15) and (4,15). It fails on the base with both
+  refused. scx-check and scx-offset pass.
+- **Costs** (whole tests, test profile, instructions:u, one core; base 263ab8c152):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | shell under G2 corner 1.25 | 695.60G | 1000.22G (+44%); 990.35G (+42%) with both reviews' fixes | shell op ~174G release (SD237) |
+  | pm1_5c radial holes | 236.12G | 228.00G (-3.4%); 226.34G (-4.1%) with the review fixes | - |
+  | tube flare six / two thick | 136.40G / 56.32G | 136.42G / 56.32G | 116G whole / 50.10G op |
+  | pm1_8c chord pipe | 355.02G | 355.00G | - |
+  | slot loft | 1716.83G | 1716.83G | - |
+  | smooth vertex | 486.46G | 486.34G | - |
+  | tight corner | 542.80G | 542.80G | - |
+
+  The G2 test's added cost: the five pairs, refused at their first unresolved ask before,
+  now run every ask to a decision. (3,15) asks 898 boxes, 0.85 s -> 4.0 s on the probe.
+  The corner work (the charts in pieces, `near_cells`, the holes) is about 1 s of that,
+  once in each of the offset's two gates. pm1_5c is faster: 50 of its balls, open before,
+  are proved over the box in pieces and save asks. `near_cells` is read only where the box
+  in pieces fails (4 balls in the G2 gate, none elsewhere). So is `graph_domain`, the
+  review's F3 fix: one boundary proof per ball, no more than 2 tries.
+
+retries: none. slow-downs: shell under G2 corner +44% (pairs decided rather than refused;
+`// perf:` noted). pin-shape: none. sampled: none. solidcore bugs: none.
 
 ## PF2912 design (12-11, mesh-refine-1): a deferred lattice twice the side its bend asks, read to 15/16 of the chord
 
@@ -84070,3 +84464,45 @@ The three plan_trace refusals of PF2590 (SolidCraft gaps list, 12-09) were re-ru
 | (c) `a_round_whose_contact_line_misses_the_seam_it_joins_across_names_the_radius_that_fits` (`knife_tip_loop::the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`) | r 6 builds to the opening's volume, seam at +X or -X; 1.6 s | refuses r 6, naming about 3.724 (docs/12 `round-refused-on-a-seam`) | TR3 (PF2590 c), PF2644, PF2688 |
 
 No refusal kind is left, so no kernel change. The slice is test-only: `the_sliver_rim_round_builds` was `#[ignore]`d as about 220 s in release; it now runs in about 25 s, so it runs in CI again. Two stale `perf:` notes (40 s and 290 s from before PF2589) are removed.
+## offset-ssi-3 slice 5 as built (12-11, area-offset-ssi-3-5): PF2850, the G2 joint's slanted side beside a tube
+
+- **The pair.** (1,15) in the shell under a G2 corner: the shell's top against the fill's
+  offset along edge 25 (V8 to V21), a G2 tangent joint. It was the last G2 pair the strict
+  gate refused (`Unresolved` 0.2 from V8).
+- **Cause.** Edge 25 got no band. The fill's pcurve already had a tube. The top's pcurve
+  leaves its box's side, 0.5 off it by the edge's end, so every piece of the top's side band
+  held that offset as slack. That is past the allowance (5.9e-4) at every count:
+  `band::proved` gave `Not` from 8 to 512 pieces (flat-ends depth about 0.5 at the pieces
+  from t = 0.125). The pair was then asked whole along the joint and refused. SD237 lists
+  this as "an unproved 436 ms band on edge 25".
+- **As built (`scx-check` `cross/band.rs`, `laid_along`):**
+  - Row PF2564 gives a slanted side (`floored`: its slack and accuracy reach the allowance
+    on their own) a tube beside a provable side band. It now gets one beside a tube too.
+  - The match over the two sides' floored tubes is now total: one floored side always
+    takes its tube.
+  - Beside a tube the pair is not floored, so the two are not linked through their images
+    (`via` is none, or no band at all where the accuracies need the link). The slanted
+    side band's every piece then holds its slack, past the allowance at every count, so the
+    band was never proved and nothing proved before is given up. The module doc's "Floored
+    sides" and "Slanted sides and narrow ends" say so (chart-review-3).
+- **Tests.** New: `scx-check`
+  `faces_cross_folded_net::a_slanted_side_beside_a_tube_gets_a_tube_along_a_g2_joint`. It
+  asks (1,15) of the slice 3 record and fails on the base, refused. scx-check and
+  scx-offset pass. The strict gate applied locally now passes the G2 test whole.
+- **Costs** (whole tests, test profile, instructions:u, one core; base is slice 3):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | shell under G2 corner 1.25 | 989.05G | 946.33G (-4.3%) | shell op ~174G release (SD237) |
+  | pm1_5c radial holes | 226.33G | 114.51G (-49%) | - |
+  | tube flare two thick | 56.31G | 52.65G (-6.5%) | 50.10G op |
+  | tube flare six thick | 136.39G | 135.46G (-0.7%) | 116G whole |
+  | pm1_8c chord pipe | 355.00G | 355.01G | - |
+  | slot loft | 1716.79G | 1716.83G | - |
+  | smooth vertex | 486.46G | 486.33G | - |
+  | tight corner | 542.78G | 542.79G | - |
+
+  Pairs that were asked whole along such joints, and refused or run out to a decision, now
+  meet a tube. pm1_5c halves for that reason.
+
+retries: none. slow-downs: none. pin-shape: none. sampled: none. solidcore bugs: none.

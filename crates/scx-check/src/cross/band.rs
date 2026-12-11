@@ -154,7 +154,8 @@
 //! too where either face is procedural, whose pair is refused unbanded before anything is
 //! asked (row `PF2404`: a round's rail on a boss cylinder dipping 0.01 mm toward the edge's
 //! vertex where the round rolls onto a plate's round, the joint's slack 1e-2 mm against an
-//! allowance of 1e-5); elsewhere the pair is asked whole as before (rig 16806's shelled loft walls, which tubes
+//! allowance of 1e-5); so too beside a provable side band or a tube ("Floored sides", rows
+//! `PF2564`, `PF2850`); elsewhere the pair is asked whole as before (rig 16806's shelled loft walls, which tubes
 //! there left to asks that ran out the offset's budget). A tube may drop end runs; where the
 //! edge ends at a vertex the other face narrows to (a chamfer collapsing at a crease's top),
 //! the asks would meet the faces along the joint beyond the dropped run. Pieces of either
@@ -179,7 +180,13 @@
 //! band (row `PF2564`: 11429's upright round, its pcurve on the revolved face 0.149 mm off
 //! the box's side, the plane's side clean) gets a tube as wide as its own certified offset
 //! from the side, no chosen factor, and the provable side keeps its band; rig 16806's walls
-//! keep their verdicts. The accuracies are those
+//! keep their verdicts. So too one slanted side beside a tube (row `PF2850`, the shell under
+//! a G2 corner: the top's pcurve 0.5 mm off its box's side by edge 25's end, beside the fill
+//! offset's tube). The pair is not floored, so the two are not linked through their images
+//! (`via` none, or no band where the accuracies need that link), and a side band's every
+//! piece is then bounded with its slack, past the allowance at every count: the band was
+//! never proved, and the pair was asked whole along the joint, where it was refused. The
+//! slanted side takes its tube instead. The accuracies are those
 //! measured again where they leave no band ("Measured edges", row `PF2436`): where that
 //! refit leaves room, `slanted` reads the refit accuracies, and floored tubes are still
 //! linked through their images where those lie closer than the two accuracies together;
@@ -1143,9 +1150,13 @@ fn laid_along<'a>(
     // tube as wide as its measured certified offset from the side, `off`, no chosen factor:
     // the provable side keeps its band. Decided from the sides before any piece is cut.
     // perf: row PF2564: a tube where the pair was asked whole.
-    let one_slanted = |t: &Option<tube::Tube<'_>>, other: &Side<'_>| {
-        t.is_some() && matches!(other.kind, Kind::Side { .. })
-    };
+    // So too beside a tube (row `PF2850`, the G2 corner fill's offset against the shell's top
+    // along edge 25, a G2 joint: the top's pcurve leaves its box's side, 0.5 mm off it by the
+    // edge's end, while the fill's pcurve already has a tube): the slanted side band's every
+    // piece holds that offset as slack, past the allowance at every count (the pair not
+    // floored, `via` is none beside a tube, below), so the band was never proved and the pair
+    // was asked whole along the joint, where it was refused.
+    // perf: row PF2850: a tube where the pair was asked whole and refused.
     let floored = match <[Option<tube::Tube<'_>>; 2]>::try_from(floored).ok()? {
         [Some(ta), Some(tb)] => {
             // Both floored: each keeps the crease's reach (above).
@@ -1153,15 +1164,15 @@ fn laid_along<'a>(
             b.kind = Kind::Tube(tube::Tube { reach, ..tb });
             true
         }
-        [ta, None] if one_slanted(&ta, &b) => {
-            a.kind = Kind::Tube(ta?);
+        [Some(ta), None] => {
+            a.kind = Kind::Tube(ta);
             false
         }
-        [None, tb] if one_slanted(&tb, &a) => {
-            b.kind = Kind::Tube(tb?);
+        [None, Some(tb)] => {
+            b.kind = Kind::Tube(tb);
             false
         }
-        _ => false,
+        [None, None] => false,
     };
     Some(Laid {
         edge,

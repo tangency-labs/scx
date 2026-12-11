@@ -184,6 +184,36 @@ pub fn intersect_curve(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+    intersect_curve_apart(c, ce, s, se, res, [false; 2], budget, stop)
+}
+
+/// [`intersect_curve`] where the caller knows that an end of the extent (`apart[0]` its
+/// start, `apart[1]` its end) is apart from the surface though within `tol` of it: a sphere's
+/// pole in the band of a shallow crossing, the sphere crossing the surface beyond the
+/// tolerance (PF2882, `scx-boolean`'s `pole_apart`). Such an end never stands for a run's
+/// root or turn, as [`classify`] lets an end do (the thin lens): the run's root is its
+/// crossing, and a run that is only that end is no hit. Read so for an analytic surface
+/// against a conic or line; elsewhere (a NURBS curve, whose run keeps its root beside its
+/// end, PF1085, or a procedural surface) the answer is [`intersect_curve`]'s, and the caller
+/// drops a hit at the apart end.
+///
+/// # Errors
+///
+/// As [`intersect_curve`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "intersect_curve's arguments and the ends"
+)]
+pub fn intersect_curve_apart(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    apart: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
     if let Surface::Nurbs(n) = s {
         return crate::nurbs_hits::intersect(c, ce, s, n, se, res, budget, stop);
     }
@@ -266,7 +296,7 @@ pub fn intersect_curve(
         return Err(SurfaceError::NurbsIntersection);
     };
     let found = match (c, Path::of(c, ce)) {
-        (_, Some(path)) => isolate(c, ce, &path, &target, se, res, budget, stop)?,
+        (_, Some(path)) => isolate(c, ce, &path, &target, se, res, apart, budget, stop)?,
         (Curve::Nurbs(n), None) => {
             nurbs_curve::isolate(n, c, ce, s, &target, se, res, budget, stop)?
         }
@@ -538,7 +568,7 @@ pub fn curve_on_surface(
             )));
         }
     }
-    isolate(c, ce, &path, &target, se, res, budget, stop)
+    isolate(c, ce, &path, &target, se, res, [false; 2], budget, stop)
 }
 
 /// [`intersect_curve`]'s events and their reading, after the curve and surface are taken.
@@ -553,6 +583,7 @@ fn isolate(
     target: &Target,
     se: &Extent2d,
     res: Resolution,
+    apart: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<OnSurface, SurfaceError> {
@@ -585,14 +616,25 @@ fn isolate(
     } else {
         ([ce.min(), ce.max()], Kind::End)
     };
-    for t in ends {
-        events.push(Event::new(c, target, t, kind, tol));
+    // An end the caller knows to be apart from the surface is no event: it stands for no
+    // run's root or turn ([`intersect_curve_apart`]). A closed curve has no ends.
+    let dropped = kind == Kind::End && apart.contains(&true);
+    for (t, apart) in ends.into_iter().zip(apart) {
+        if !(apart && kind == Kind::End) {
+            events.push(Event::new(c, target, t, kind, tol));
+        }
     }
     events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
     events.dedup_by(|b, a| {
         a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
     });
-    if events.iter().all(|e| e.near) {
+    // With an end dropped as apart the curve is not on the surface there, so the events
+    // left being all near (or none at all) is no overlap: the runs' roots and turns are
+    // the hits, and with no event there is none (PF2882 review).
+    if dropped && events.is_empty() {
+        return Ok(OnSurface::Leaves(Vec::new()));
+    }
+    if !dropped && events.iter().all(|e| e.near) {
         return Ok(OnSurface::Isolated(path.clip(c, target, se, tol)));
     }
     // A closed curve's events are a cycle: start after a far one, so no run is cut in two.
