@@ -511,9 +511,27 @@ pub(crate) enum Side<'a> {
 /// interior knots), and its two faces.
 pub(crate) struct Edge<'a> {
     pub(crate) curve: &'a Curve,
+    /// The curve as a polynomial curve where it is a rational NURBS curve whose weights are
+    /// all one number ([`polynomial_twin`]): the same curve, whose models over a piece have no
+    /// remainder past its degree.
+    poly: Option<Curve>,
     pub(crate) lo: f64,
     pub(crate) hi: f64,
     pub(crate) faces: Faces<'a>,
+}
+
+/// `curve` as a polynomial curve, where it is a rational NURBS curve whose weights are all one
+/// number: the same curve exactly ([`NurbsCurve::as_polynomial`](scx_nurbs::NurbsCurve::as_polynomial)).
+/// Read over a piece as a rational curve, its jets are quotients of interval sums whose
+/// widths grow with the piece far faster than the curve bends: a blend rim's degree-3 curve
+/// stored with unit weights halved its pieces to 1/256 of its span for its gap (PF2897).
+fn polynomial_twin(curve: &Curve) -> Option<Curve> {
+    let Curve::Nurbs(n) = curve else { return None };
+    if !n.is_rational() {
+        return None;
+    }
+    let poly = n.as_polynomial()?.into_owned();
+    Some(Curve::Nurbs(std::sync::Arc::new(poly)))
 }
 
 impl Faces<'_> {
@@ -583,9 +601,10 @@ impl<'a> Faces<'a> {
 
 impl<'a> Edge<'a> {
     /// The part `[lo, hi]` of `curve`, with `faces` across it.
-    pub(crate) const fn across(curve: &'a Curve, lo: f64, hi: f64, faces: Faces<'a>) -> Self {
+    pub(crate) fn across(curve: &'a Curve, lo: f64, hi: f64, faces: Faces<'a>) -> Self {
         Self {
             curve,
+            poly: polynomial_twin(curve),
             lo,
             hi,
             faces,
@@ -646,12 +665,7 @@ impl<'a> Edge<'a> {
                 net,
             }
         };
-        Ok(Self {
-            curve,
-            lo: interval.min(),
-            hi: interval.max(),
-            faces,
-        })
+        Ok(Self::across(curve, interval.min(), interval.max(), faces))
     }
 
     /// The first pieces: the interval cut at the curve's interior knots, so that no piece's
@@ -722,12 +736,19 @@ impl<'a> Edge<'a> {
         Some((dc, ddc))
     }
 
-    /// Whether the curve is a polynomial of degree below `N + 1` on each knot span (a
-    /// NURBS curve with no weights): its derivatives of order `N + 1` and above are then
-    /// exactly zero on a piece within a span, and [`Edge::turn`]'s remainders need no jet
-    /// over the piece.
-    fn low_polynomial(&self) -> bool {
-        matches!(self.curve, Curve::Nurbs(n) if n.weights().is_none() && n.degree() <= N)
+    /// The curve its models over a piece are read on: its polynomial twin where it has one
+    /// ([`polynomial_twin`]), else itself. The two are one curve.
+    fn jets(&self) -> &Curve {
+        self.poly.as_ref().unwrap_or(self.curve)
+    }
+
+    /// Whether the curve is a polynomial of degree below `N + first` on each knot span (a
+    /// NURBS curve with no weights, or weights all one number): its derivatives of order
+    /// `N + first` and above are then exactly zero on a piece within a span, and the models
+    /// of its derivatives from `first` on need no jet over the piece (their remainders are
+    /// zero).
+    fn low_polynomial(&self, first: usize) -> bool {
+        matches!(self.jets(), Curve::Nurbs(n) if n.weights().is_none() && n.degree() < N + first)
     }
 
     /// The models of the curve's derivatives `first..first + M` over `[lo, hi]` (the 0th its
@@ -740,18 +761,13 @@ impl<'a> Edge<'a> {
         first: usize,
     ) -> Option<[Vec3<Tm>; M]> {
         let span = Span::of(lo, hi);
-        let at = self
-            .curve
-            .jet_over::<Ivl, K>(Ivl::from(span.m), Approach::Above);
-        // A low polynomial's remainders past `first` are exactly zero (no jet over the piece).
-        let zero = first >= 1 && self.low_polynomial();
-        let over = if zero {
+        let curve = self.jets();
+        let at = curve.jet_over::<Ivl, K>(Ivl::from(span.m), Approach::Above);
+        // A low polynomial's remainders are exactly zero (no jet over the piece).
+        let over = if self.low_polynomial(first) {
             None
         } else {
-            Some(
-                self.curve
-                    .jet_over::<Ivl, K>(Ivl::new(lo, hi), Approach::Above),
-            )
+            Some(curve.jet_over::<Ivl, K>(Ivl::new(lo, hi), Approach::Above))
         };
         let p0 = Vec3::new(at.point.x, at.point.y, at.point.z);
         // derivative k of C at m (k = 0 the point), and over the piece
@@ -802,7 +818,7 @@ impl<'a> Edge<'a> {
         let width = |x: Ivl| x.hi - x.lo;
         let rounding = width(p.x).max(width(p.y)).max(width(p.z));
         let over = self
-            .curve
+            .jets()
             .jet_over::<Ivl, 1>(Ivl::new(lo, hi), Approach::Above);
         let [d] = over.d;
         let speed = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt().hi;
@@ -1699,6 +1715,60 @@ mod tests {
         let turned = claim.turned(&edge, f, &mut budget, &stop).unwrap();
         let along = claim.along(&edge, f, &mut budget, &stop).unwrap();
         (turned, along)
+    }
+
+    /// A cubic along the x axis from 0 to 10 over unevenly spaced points and knots, every
+    /// weight `w` (`None` polynomial).
+    fn cubic_along_x(w: Option<f64>) -> Curve {
+        let knots = scx_nurbs::KnotVector::new(
+            3,
+            vec![
+                0.0, 0.0, 0.0, 0.0, 0.1, 0.25, 0.3, 0.55, 0.6, 0.8, 1.0, 1.0, 1.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let xs = [0.0, 0.4, 1.5, 2.0, 4.5, 5.0, 7.5, 9.0, 9.7, 10.0];
+        let points = xs.iter().map(|&x| [x, 0.0, 0.0]).collect::<Vec<_>>();
+        let weights = w.map(|w| vec![w; points.len()]);
+        Curve::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, weights).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn an_edge_curve_whose_weights_are_all_one_number_is_read_as_a_polynomial() {
+        // PF2897: a rational edge curve whose weights are all equal is its polynomial twin;
+        // its models come from the twin, so the proof and its cost are the polynomial's (the
+        // quotient's enclosure over a piece is far wider and halves the pieces many times).
+        let mm = Length::from_mm;
+        let flat = Surface::Plane(scx_surface::Plane::new(up([0.0; 3])));
+        // a cylinder of radius 50 about a line along x, resting on the plane along the x axis,
+        // its normal turned inward to meet the plane's: the faces are tangent along the edge
+        let axis = Frame::new(
+            scx_num::vector3d::Point3::new(0.0, 0.0, 50.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let side = Surface::Cylinder(Cylinder::new(axis, mm(50.0), Sense::Reversed).unwrap());
+        let f = [
+            Field::natural(&flat).unwrap(),
+            Field::natural(&side).unwrap(),
+        ];
+        let claim = angle_claim(1e-8).unwrap();
+        let run = |curve: &Curve| {
+            let edge = Edge::across(curve, 0.0, 1.0, Faces::Two(Box::new(f)));
+            let mut budget = Budget::unlimited();
+            let proof = claim.along(&edge, &f, &mut budget, &Stop::new()).unwrap();
+            (proof, budget.used())
+        };
+        let (plain, plain_cost) = run(&cubic_along_x(None));
+        let (weighted, weighted_cost) = run(&cubic_along_x(Some(2.0)));
+        let Proof::Holds(hull) = plain else {
+            panic!("the tangent faces hold")
+        };
+        assert!(matches!(weighted, Proof::Holds(h) if h.lo == hull.lo && h.hi == hull.hi));
+        assert_eq!(plain_cost, weighted_cost);
     }
 
     #[test]

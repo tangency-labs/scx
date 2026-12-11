@@ -1242,11 +1242,16 @@ impl<'a> Assembler<'a> {
                 self.notes.push(Note::PatchContinued {
                     face: self.faces.get(fi).map_or(0, |f| f.entity),
                 });
-                // Each edge that was off keeps its gap on the continued patch.
-                for ((_, id, ..), per) in edges.iter().zip(found.iter_mut()) {
+                // Each edge that was off keeps its gap on the continued patch, raised to the
+                // writer's reading there as a gap on the patch as given is (row PF2658).
+                let kept = self.faces.get(fi).map(|f| &f.surface);
+                for ((_, id, curve, interval, _), per) in edges.iter().zip(found.iter_mut()) {
                     if let Some(k) = list.iter().position(|o| o.1 == *id) {
+                        let g = gaps.get(k).copied().flatten().map(|g| {
+                            kept.map_or(g, |s| g.max(writer_reading(curve, *interval, s, res)))
+                        });
                         for slot in per.iter_mut().filter(|x| x.0 == fi) {
-                            slot.1 = gaps.get(k).copied().flatten();
+                            slot.1 = g;
                         }
                     }
                 }

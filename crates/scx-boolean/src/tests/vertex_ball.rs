@@ -16,8 +16,8 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 
 use super::{loosened, pt, unit};
-use crate::error::BooleanError;
-use crate::faceface::{RunProof, curve_failed, runs_along};
+use crate::error::{BooleanError, BooleanUnsupported};
+use crate::faceface::{Coincidence, RunProof, apart_off_its_faces, curve_failed, runs_along};
 use crate::geom::{Operands, Side, nurbs_at};
 
 const R: f64 = 1.0;
@@ -87,11 +87,13 @@ fn an_arc_leaving_an_edge_inside_its_corners_ball_runs_along_it() {
     assert!((sag - 4.501_013e-4).abs() < 1e-9, "{sag:e}");
     let loose = loosened(&unit(doc), [0.0, 0.0, 1.0], 1e-3, doc);
     assert_eq!(along(&loose, &b, x_t), RunProof::Retried);
-    assert_eq!(along(&unit(doc), &b, x_t), RunProof::Unproved);
+    // proved 4.5e-4 off the edge at the corner, past the coincidence (PF2895)
+    assert_eq!(along(&unit(doc), &b, x_t), RunProof::Apart);
 }
 
 /// The arc tangent at `x = 0.05` stands 1.25e-3 off the edge at the corner, past the
-/// corner's 1e-3: its end is outside the ball, so the ball does not widen the proof.
+/// corner's 1e-3: its end is outside the ball, so the ball does not widen the proof, and
+/// the arc is proved off the edge past it (PF2895).
 #[test]
 fn an_arc_ending_outside_its_corners_ball_does_not_run_along_the_edge() {
     let doc = Document::default();
@@ -100,17 +102,18 @@ fn an_arc_ending_outside_its_corners_ball_does_not_run_along_the_edge() {
     let sag = tail(x_t).2;
     assert!((sag - 1.250_782e-3).abs() < 1e-9, "{sag:e}");
     let loose = loosened(&unit(doc), [0.0, 0.0, 1.0], 1e-3, doc);
-    assert_eq!(along(&loose, &b, x_t), RunProof::Unproved);
+    assert_eq!(along(&loose, &b, x_t), RunProof::Apart);
 }
 
 /// The ball is the corner's at the edge's own end: a corner that records 1e-3 at the other
-/// end of the edge, `(1, 0, 1)`, holds neither end of the arc and does not widen the proof.
+/// end of the edge, `(1, 0, 1)`, holds neither end of the arc and does not widen the proof:
+/// the arc is proved off the edge (PF2895).
 #[test]
 fn a_loose_corner_at_the_edges_far_end_does_not_widen_the_proof() {
     let doc = Document::default();
     let b = unit(doc);
     let loose = loosened(&unit(doc), [1.0, 0.0, 1.0], 1e-3, doc);
-    assert_eq!(along(&loose, &b, 0.03), RunProof::Unproved);
+    assert_eq!(along(&loose, &b, 0.03), RunProof::Apart);
 }
 
 /// A failed foot, inversion or certificate in `runs_along` passes on, as the pin's
@@ -138,4 +141,40 @@ fn a_failed_curve_query_refuses_rather_than_reading_as_not_along() {
         ),
         nurbs_at(e, Side::B, crate::error::NurbsSite::CurveSearch)
     );
+}
+
+/// PF2895: a piece proved off the cube's top front edge refuses unless the other operand's
+/// face lies on a face of the edge by stage 3's coincidences (the piece is then the edge's own
+/// crossing, its gap the section's error). The other face here is `b`'s face 0; the cube's
+/// top and front faces bound the edge, and another face does not.
+#[test]
+fn a_piece_proved_off_its_edge_stands_only_where_the_other_face_lies_on_the_edges_face() {
+    let doc = Document::default();
+    let a = unit(doc);
+    let b = unit(doc);
+    let e = top_front(&a);
+    let fins: Vec<_> = a.edge(e).unwrap().fins().map(|f| f.face).collect();
+    let off = a
+        .faces()
+        .map(scx_brep::Face::id)
+        .find(|f| !fins.contains(f))
+        .unwrap();
+    let x = b.faces().next().unwrap().id();
+    let ops = Operands { a: &a, b: &b };
+    let apart = [(Side::A, e, x)].into_iter().collect();
+    let lying = |f| Coincidence {
+        faces: [f, x],
+        same: true,
+        shared: Vec::new(),
+        film: 0.0,
+    };
+    let refused = Err(BooleanError::Unsupported(BooleanUnsupported::RunApart {
+        operand: Side::A.operand(),
+        edge: e,
+    }));
+    assert_eq!(apart_off_its_faces(ops, &apart, &[]), refused);
+    assert_eq!(apart_off_its_faces(ops, &apart, &[lying(off)]), refused);
+    for f in fins {
+        assert_eq!(apart_off_its_faces(ops, &apart, &[lying(f)]), Ok(()));
+    }
 }

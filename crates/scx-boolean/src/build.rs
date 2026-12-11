@@ -711,6 +711,11 @@ fn selected(
         let Some(e) = m.lying.get(i).copied().flatten() else {
             continue;
         };
+        // A piece a crossing section was folded into stands for that crossing, not a
+        // contact along the face (`PF2794`).
+        if m.folded.binary_search(&e).is_ok() {
+            continue;
+        }
         let other = l.side.other();
         let edge_kept = ops.of(l.side).edge(l.edge).is_some_and(|x| {
             x.fins()

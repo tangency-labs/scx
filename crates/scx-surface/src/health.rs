@@ -319,6 +319,15 @@ fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     })
 }
 
+/// The internal pole of `s` as [`nurbs_health`] finds it (its test 2, `HasInternalPole`, at
+/// the net's tolerance), `None` where it has none: an exact comparison of control points, no
+/// sampling. For a caller that makes a surface (a patch continued past a side collapsed to a
+/// point makes that side an inner knot line) and keeps it only where it has none.
+#[must_use]
+pub fn internal_pole_of(s: &NurbsSurface<3>) -> Option<Flaw> {
+    internal_pole(s, &net_points(s), NET_TOL)
+}
+
 /// `SmBSplineSurface::HasInternalPole`: at some interior knot of one direction, a span of
 /// the other direction whose control points active at the knot all lie within `tol` of the
 /// first of them (the iso line at the knot is then one point over the span). U knots first,
