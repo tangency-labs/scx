@@ -82613,3 +82613,37 @@ The seven folded faces are still refused `Folded` (PF2880); their lattices are t
 Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinder's cells each cut into 400 keep the wide cells' lattice count within a quarter.
 
 retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.
+
+## PF2870 as built (12-06, area-fish-step-2): a face built alone is held to its body's size
+
+When a solid is refused and its faces come in as surfaces (`build::as_surfaces`), each face is
+first built alone to find the ones to leave out. Each of those builds judged the gap rule
+(`BuildError::GapPastBody`, row PF2029: a gap raised past a thousandth of the body's size, Test
+82's ratio) and the walls step against the box of that one face's edges, not the body's. On
+SolidCraft's fish sheet (body about 31.3 mm) faces whose edges stand 7e-3 to 2.8e-2 mm off were
+left out against their own size (on the `around16727` cut, #20614: gap 0.0281 mm against 9.97 mm).
+
+Fix (`scx-step` `build.rs`, `assemble.rs`, `assemble/walls.rs`): `as_surfaces` takes the box of
+the body's vertices (`corners`: each `EDGE_CURVE`'s two `VERTEX_POINT`s as written) once, and
+each face built alone is assembled `within_body` of it: `Assembler::size` is the diagonal of
+the face's edge box joined with that vertex box. The body's edge box holds its vertex box, so
+the size taken is never more than the body's own: no face is kept that the whole body's rule
+would leave out. The final sheet (the kept faces built together) is judged on its own edges as
+before. The pin builds these faces alone through SMLib and raises the body tolerance to cover
+the widest edge (`cover_widest_tolerance`, `topology/brep/p2.rs`), so it keeps them all; the
+body's size is the nearer reading of PF2029's rule.
+
+- Result (SURF, `around16727`): main keeps 1 face (#20614 left out, `step_gap_past_body`), the
+  branch keeps 2 (#20614 kept with its gap recorded); #16727, #17292, #18030 stay left out
+  `step_edge_past_patch` (PF2871). The pin keeps all 5 as an open body. `face16727` and
+  `rational9` unchanged.
+- Costs (instructions:u, one pinned core, dev profile with debug assertions, whole import incl.
+  parse, best of 3): `around16727` SURF main 9.818G -> branch 9.893G (+0.76%, the kept face
+  built in the joint sheet); `face16727` (refused) 6.187G -> 6.196G (+0.14%). Pin (release,
+  `step_import`, whole run) on `around16727`: 368.4G.
+- Tests: `scx-step tp_kernel::a_face_built_alone_is_held_to_its_bodys_size` (a can whose bottom
+  is on an unsupported surface, lid 0.016 mm above its rim: the lid alone is 14.1 mm across, the
+  can 17.3 mm; fails on main with the lid left out). Removed: none. Pin tests: none for this
+  (the pin has no size rule here).
+- retries: none. slow-downs: one read of the body's vertex points per `as_surfaces` call
+  (measured above). sampled: none. solidcore bugs: none. pin-shape: none.

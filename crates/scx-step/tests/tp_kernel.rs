@@ -933,6 +933,11 @@ fn can_with_its_lid_at(lid_z: f64) -> Exchange {
 
 /// [`can_with_its_lid_at`] in a context that states `uncertainty` mm.
 fn can_within(lid_z: f64, uncertainty: f64) -> Exchange {
+    exchange(&can_data(lid_z, uncertainty))
+}
+
+/// The data section of [`can_within`].
+fn can_data(lid_z: f64, uncertainty: f64) -> String {
     let mut w = W {
         s: format!(
             "#1=CARTESIAN_POINT('',(0.,0.,0.));
@@ -976,7 +981,7 @@ fn can_within(lid_z: f64, uncertainty: f64) -> Exchange {
         n: 100,
     };
     w.rep(&[22], uncertainty, false);
-    exchange(&w.s)
+    w.s
 }
 
 /// The can of [`can_with_its_lid_at`] with a cavity, a 1 mm ball at its middle (a sphere of
@@ -1082,6 +1087,34 @@ fn a_gap_within_the_files_uncertainty_is_not_held_to_the_bodys_size() {
         (250.0 * PI - 1e-6..=251.25 * PI + 1e-6).contains(&v),
         "volume {v}"
     );
+}
+
+/// Row PF2870: a face built alone for a refused body's sheet is held to the body's size,
+/// not its own. The can's bottom is on a surface the build does not take yet, so the solid
+/// is refused and its faces are built alone; its lid lies 0.016 mm above its rim, past what
+/// the lid alone (a disk 14.1 mm across its box) carries as accuracy (0.016 x 1000 > 14.1)
+/// but within what the can (17.3 mm across) carries. The lid is kept, its rim's gap a
+/// raise, as the solid's own build would have kept it; only the bottom is left out.
+#[test]
+fn a_face_built_alone_is_held_to_its_bodys_size() {
+    let mut text = can_data(10.016, 1e-7);
+    let plane = "#14=PLANE('',#5);";
+    assert_eq!(text.matches(plane).count(), 1);
+    text = text.replace(
+        plane,
+        "#14=CURVE_BOUNDED_SURFACE('',#46,(),.F.);\n#46=PLANE('',#5);",
+    );
+    let ex = exchange(&text);
+    let imp = imported_as_surfaces(&ex);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let b = &imp.built[0];
+    let s = b.surfaces.as_ref().unwrap();
+    let out: Vec<u64> = s.left_out.iter().map(|u| u.entity).collect();
+    assert_eq!(out, [15], "{:?}", s.left_out);
+    let mut kept: Vec<u64> = b.faces.iter().map(|(e, _)| *e).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [20, 45]);
+    assert!(b.raised.iter().any(|r| r.entity == 35), "{:?}", b.raised);
 }
 
 /// A block 0.08 by 0.06 by 0.005 mm in a file that states 0.01 mm, each face's plane

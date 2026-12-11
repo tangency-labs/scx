@@ -104,7 +104,7 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
-    let (body_out, mut parts) = run(ex, body, cx, None, work)?;
+    let (body_out, mut parts) = run(ex, body, cx, None, None, work)?;
     parts.notes.splice(0..0, flat.iter().copied());
     finished(body, body_out, parts, None, cx, work)
 }
@@ -157,7 +157,7 @@ fn exterior(
     // Each face once, the first time the body lists it.
     let sheets = exploded(body, |f| keep.remove(&f.entity));
     let join = allowance_of(*cx.doc, body);
-    let (out, mut parts) = run(ex, &sheets, cx, Some(join), work)?;
+    let (out, mut parts) = run(ex, &sheets, cx, Some(join), None, work)?;
     parts.notes.push(Note::ExteriorVoidsKept {
         body: body.entity,
         faces,
@@ -265,7 +265,7 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
     let sheets = exploded(body, |_| true);
-    let (exploded, parts) = run(ex, &sheets, cx, Some(join), work)?;
+    let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work)?;
     let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
     parts.notes.splice(0..0, flat.iter().copied());
     finished(body, sewn, parts, Some(report), cx, work)
@@ -356,6 +356,8 @@ fn as_surfaces(
             | BuildError::Mass { .. }
             | BuildError::Stitch(_)
     );
+    // Each face built alone is judged by the body's size, not its own (row PF2870).
+    let outer = (!faces_made).then(|| corners(ex, body)).flatten();
     for plan in body.shells.iter().flat_map(|s| &s.faces) {
         if !seen.insert(plan.entity) || faces_made {
             continue;
@@ -364,7 +366,7 @@ fn as_surfaces(
         let alone = exploded(body, |f| {
             f.entity == plan.entity && core::mem::take(&mut first)
         });
-        if let Err(why) = run(ex, &alone, cx, Some(join), work) {
+        if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
             left_out.push(Unbuilt {
                 entity: plan.entity,
                 why,
@@ -384,7 +386,7 @@ fn as_surfaces(
     let together = |out: &BTreeSet<u64>, cx: &mut Cx<'_>| {
         let mut once = BTreeSet::new();
         let sheets = exploded(body, |f| !out.contains(&f.entity) && once.insert(f.entity));
-        let (exploded, parts) = run(ex, &sheets, cx, Some(join), &mut *work)?;
+        let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, &mut *work)?;
         let (sewn, parts, report) =
             sew_on(&exploded, parts, SolidOrSheet::Sheet, join, cx, &mut *work)?;
         Ok((sheets, sewn, parts, report))
@@ -631,6 +633,23 @@ fn linked(body: &Brep, parts: &Assembled) -> Result<()> {
     Ok(())
 }
 
+/// The box of the points of `body`'s vertices (each `EDGE_CURVE`'s two), as written;
+/// `None` where none can be read. The box of the body's edges holds it.
+fn corners(ex: &Exchange, body: &ImportedBody) -> Option<Extent3d> {
+    let reader = Reader::new(ex, body.context.units);
+    let at = |v: u64| -> Option<Point3> {
+        let p = ex.get(v)?.record("VERTEX_POINT")?.get(1)?.as_ref_id()?;
+        let q = reader.point(p).ok()?;
+        Some(Point3::new(q[0], q[1], q[2]))
+    };
+    body_edges(ex, body)
+        .into_iter()
+        .flat_map(|(_, ends, _)| ends)
+        .filter_map(at)
+        .filter_map(Extent3d::from_point)
+        .reduce(Extent3d::union)
+}
+
 /// The body's allowance as [`Assembler::allowance`].
 fn allowance_of(doc: Document, body: &ImportedBody) -> f64 {
     allowance(doc, body.context.uncertainty)
@@ -638,13 +657,15 @@ fn allowance_of(doc: Document, body: &ImportedBody) -> f64 {
 
 /// Everything of the build but the check: the finished body and what it says. With `join`,
 /// every face is made on edges and vertices of its own, its vertices within `join` of each
-/// other one vertex (a sheet per face, for [`close`]). The joins, the recognition and the
-/// assembly all draw on `work`.
+/// other one vertex (a sheet per face, for [`close`]). With `outer`, `body` is some faces of
+/// a body whose vertices span `outer` ([`Assembler::within_body`]). The joins, the
+/// recognition and the assembly all draw on `work`.
 fn run(
     ex: &Exchange,
     body: &ImportedBody,
     cx: &mut Cx<'_>,
     join: Option<f64>,
+    outer: Option<Extent3d>,
     work: &mut Budget,
 ) -> Result<(Brep, Assembled)> {
     let shells = body
@@ -662,14 +683,20 @@ fn run(
         curveless: None,
         owed: Vec::new(),
         reader: Reader::new(ex, body.context.units),
-        asm: Assembler::new(
-            cx.doc,
-            body.kind,
-            body.context.uncertainty,
-            body.proved_to,
-            shells,
-            join,
-        ),
+        asm: {
+            let asm = Assembler::new(
+                cx.doc,
+                body.kind,
+                body.context.uncertainty,
+                body.proved_to,
+                shells,
+                join,
+            );
+            match outer {
+                Some(o) => asm.within_body(o),
+                None => asm,
+            }
+        },
         joins: Joins::default(),
         poly_sides: BTreeMap::new(),
         next_side: past_last_entity(ex),

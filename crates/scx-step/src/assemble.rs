@@ -336,6 +336,9 @@ pub struct Assembler<'a> {
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
+    /// The box of the whole body's vertices, where its faces are built apart from it
+    /// ([`Assembler::within_body`]).
+    body: Option<Extent3d>,
 }
 
 /// What the fitting writer spends: the build's budget and the caller's stop.
@@ -404,7 +407,31 @@ impl<'a> Assembler<'a> {
             held: None,
             kept_past: None,
             split: Vec::new(),
+            body: None,
         }
+    }
+
+    /// This assembly as one of faces built apart from the rest of their body (a refused
+    /// body's faces built alone, [`build_as_surfaces`](crate::build_as_surfaces)), whose
+    /// vertices span `outer`: the body's size ([`BuildError::GapPastBody`]'s rule, and the
+    /// walls step's) is taken over `outer` as well as these faces' edges, the body's, not
+    /// one face's (row PF2870). `outer` is the box of the body's vertices, which its edges'
+    /// box holds: the size taken is at most the body's own.
+    #[must_use]
+    pub(crate) fn within_body(mut self, outer: Extent3d) -> Self {
+        self.body = Some(outer);
+        self
+    }
+
+    /// The body's size: the diagonal of the box of its edges (and of the whole body's
+    /// vertices, [`Self::within_body`]); `None` with no edge.
+    fn size(&self) -> Option<f64> {
+        self.edges
+            .iter()
+            .filter_map(edge_in_box)
+            .reduce(Extent3d::union)
+            .map(|b| self.body.map_or(b, |o| b.union(o)))
+            .map(|b| b.size().length())
     }
 
     /// The accuracy a gap, or a surface written as another kind, is allowed without a raise:
@@ -1224,12 +1251,7 @@ impl<'a> Assembler<'a> {
         }
         // The widest an edge's accuracy may be raised: the body's size over Test 82's ratio
         // (PF1659), the size the diagonal of the box of the body's edges.
-        let size = self
-            .edges
-            .iter()
-            .filter_map(edge_in_box)
-            .reduce(Extent3d::union)
-            .map(|b| b.size().length());
+        let size = self.size();
         // Each edge whose gap past the zone is now its accuracy, with that accuracy.
         let mut recorded: Vec<(EdgeId, f64)> = Vec::new();
         for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
