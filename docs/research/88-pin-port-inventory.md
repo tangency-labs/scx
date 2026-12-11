@@ -84044,3 +84044,17 @@ The previous lattice broke it on the same faces, at 1.20 and 1.03 times the chor
 After this change, every curved face of the capture is within the chord. The worst are face 84 at 0.993 and face 74 at 0.979. Saddle triangles (indefinite second form at the middle) are no worse: face 84's worst is one of them.
 
 The quarters cost about a third more instructions than the middles alone, but no more triangles. Both cases still stay well under the pre-PF2912 instructions.
+## PF2917 as built (12-11, mesh-refine-1): the proved grid's sag is an enclosure
+
+Research 102 §9 found that `Grid::sag` did not enclose. It read a triangle's shape from the rounded scaled `uv`, with a `(1 + 8ε)` factor that covered the products but not the cancelling differences. It then accepted `sag <= chord (1 + 1e-12)` (`SLACK`).
+
+Now:
+
+- `Grid::shape` takes each difference in `uv` before it scales. That keeps each scaled difference within `2ε` of the exact one, relatively.
+- The doubled area's cancellation is charged against its products' sizes.
+- The enclosing circle is half the longest side only where the triangle is obtuse past any doubt; otherwise it is the circumcircle, which is never the smaller.
+- `Grid::sag` rounds its products and its sum up, and holds the chord with no slack.
+
+Cost: none measurable. Triangles are unchanged on the loft (143 418, `tessellate` and Prove) and on the #813 capture (Prove 345 836). Instructions: loft `tessellate` 6.972G → 6.971G, loft Prove 7.0871G → 7.0873G, capture Prove 175.726G → 175.710G.
+
+Not this row: `turns` still holds the angle with `SLACK`, and the sampled (Defer) arm still holds its measured reading with it. That reading is not a bound in the first place.
