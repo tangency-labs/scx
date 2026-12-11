@@ -85463,3 +85463,53 @@ sampled: none. solidcore bugs: none.
 retries: none (the cap leaves a ball Open; nothing is tried again). slow-downs: none
 measured (every case above is cheaper); the cap adds one comparison per domain read.
 pin-shape: none. sampled: none. solidcore bugs: none.
+## PF2947 as built (12-11, railed-volume-1): the railed-loft shell volumes against truth
+
+PF2947 asked which railed-loft shell is right: scx 63712.14 or the pin 63697.61 (+2.3e-4 rel).
+Both are, each for its own loft. The two shells come from different lofts.
+
+- The scx test's loft (`tests/data/railed_loft.scx.txt`, SolidCraft's loft as made on scx) and
+  the pin's loft (SolidCraft's same commands on the pin) have exact end sections (arc
+  deviation 3e-14 on both) and are G1 at every wall seam (3e-8 rad on both). They differ in
+  between: the corner walls' area is 686.1791 against 684.4235, the long walls' 8367.2298
+  against 8367.2268. The loft volumes are 444254.7418 against 444253.1378 (+1.60), and the
+  cavities 380542.5980 against 380555.5186 (-12.92). Together that is the +14.53 of the row.
+- Truth for each loft, found without scx code: an own rational B-spline evaluator on the walls'
+  control nets, the exact offset `S - 2 n` with normals from the patches' first and second
+  derivatives, and the divergence theorem with `(x, y, 0) / 2`. That field is zero on the flat
+  caps, so only the walls count, each offset trimmed to `2 <= z <= 100`. No offset needs its
+  patch continued, so the truth does not depend on the continuation (PF2934 is not involved).
+  Gauss-Legendre per knot span gives the same value to 1e-9 at 10 and 20 points.
+
+| | loft | truth | measured | off |
+|---|---|---|---|---|
+| scx shell of the scx loft | 444254.74177 | 63712.14381 | 63712.14326 (scx-mass, 1e-10) | -5.5e-4 (8.6e-9 rel) |
+| pin shell of the pin loft | 444253.13782 | 63697.61925 | 63697.61250 (SMLib, 1e-8) | -6.8e-3 (1.1e-7 rel) |
+
+The offset walls' areas also match truth. On the scx loft, the long wall is 8153.881228 against
+8153.881230 and the corner 348.382024 against 348.382026. On the pin loft, the pin's long wall
+is 8153.861659 against 8153.861643, and its wide wall 4261.006965 against 4261.006966.
+
+Test: `railed_loft_shell::a_railed_loft_shells_two_millimetres_with_its_top_open` now checks
+the volume against the independent truth (63712.14381), allowing the measure's error plus the
+zone times the shell's area (about 1.05). Before, the bound was only "between 0.9 and 1 times
+2 mm times the outside". No test was removed. The pin's loft is 14.5 off this truth, so the
+check tells the two apart.
+
+Found on the way (not this row; rows asked):
+- scx's `shell` of the pin's loft (the pin's own body, opened with `scx_import_sc`, top face 0
+  open, 2 mm inward) refuses: `Unsupported(Join { edge: 9, why: Crease })` after 10 s. The pin
+  builds it. Edge 9 is the G1 seam between a corner wall and a long wall.
+  `stations::smooth_image` runs the seam on past both ends by 4.34 (PF2722) and fits one cubic
+  through uniform stations. The moved run-on has a slope jump at the source edge's ends: about
+  0.18 of 104 mm per unit t (1.7e-3 relative), because the Ruled continuation's normal is only
+  G1 across the face boundary. So the fit's deviation stalls near the junction (2.98e-3,
+  1.04e-3, 3.5e-4, 8.5e-5, then 1.3e-4 at 256 spans, against 5e-6) and it refuses. A fit with a
+  knot at each junction, or one piece for each side of it, would see no jump. The scx loft's
+  seams have the same route and their jump is small enough to pass.
+- scx-mass cannot measure the pin's shell as scx opens it: `volume` and `face_area` return
+  `Defect(StepControl)` on its Procedural offset faces 11, 13, 14, 15 and 17, at 1e-6 to 1e-9.
+
+retries: none (test-only). slow-downs: none in code; the test measures the shell's area in
+place of the loft's area and volume (cost about the same, not measured). sampled: none.
+solidcore bugs: none (the pin's shell matches truth on its loft). pin-shape: none.
