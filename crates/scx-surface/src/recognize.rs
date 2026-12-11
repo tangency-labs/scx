@@ -256,6 +256,10 @@ pub enum RecognizeKinds {
     /// A plane alone: the first kind of [`recognize`]'s order, for a caller that reads only a
     /// flat face as its plane (no other kind's certificate is paid for).
     Plane,
+    /// A cylinder alone, for a caller that reads only a face on a cylinder as that cylinder
+    /// (no other kind's candidate or certificate is paid for; a plane, a sphere or a cone
+    /// answers `None`).
+    Cylinder,
 }
 
 impl RecognizeKinds {
@@ -266,6 +270,7 @@ impl RecognizeKinds {
             Self::UpToCylinder => matches!(kind, Kind::Plane | Kind::Sphere | Kind::Cylinder),
             Self::AllButCone => !matches!(kind, Kind::Cone),
             Self::Plane => matches!(kind, Kind::Plane),
+            Self::Cylinder => matches!(kind, Kind::Cylinder),
         }
     }
 
@@ -279,6 +284,7 @@ impl RecognizeKinds {
             ),
             Self::AllButCone => !matches!(surface, Surface::Cone(_)),
             Self::Plane => matches!(surface, Surface::Plane(_)),
+            Self::Cylinder => matches!(surface, Surface::Cylinder(_)),
         }
     }
 }

@@ -647,6 +647,52 @@ fn a_tilted_square_s_procedural_walls_are_banded_on_their_definitions() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
+/// Row PF2671: the square of half-width 5 twisted a quarter turn round the quarter bend of
+/// radius 30 (`tw`, research 88 "sweep-fit-cost-4 slice 1"): Cavalieri's `100 * 15 pi`. Its
+/// walls are fitted within the aim `5e-6` of their definitions, the third with a pad of
+/// 4.65e-6, so that wall's accuracy on its net (its own plus twice the pad) is past the
+/// allowance. Its pair with the opposite wall shares no edge and no vertex, and its pads
+/// together are within the ask's coincidence: it is asked on the nets and decided clean
+/// (scx-check `cross` module doc, "Procedural faces as their nets"). Its pairs with the two
+/// caps share an edge, and nothing read on its net there can settle the claims under the
+/// allowance: they stay refused, `SsiRefused` for the procedural operand (before, three).
+#[test]
+fn a_twisted_square_round_a_bend_is_decided_by_the_full_check() {
+    let made = sweep(
+        &region(square(5.0), Vec::new()),
+        &bend_start(),
+        &bend(),
+        &shaped(FRAC_PI_2, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
+    assert_near(measure(&made.body).volume, 100.0 * 15.0 * PI, "tw");
+    let found = scx_check::check(
+        &made.body,
+        &mut PlainCx::new().cx(&doc()),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    let left: Vec<(usize, usize, &str)> = found
+        .undecided
+        .iter()
+        .map(|u| match u {
+            scx_check::Undecided::SsiRefused { a, b, cause } => {
+                (a.index(), b.index(), cause.name())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        left,
+        [(2, 4, "ssi_procedural"), (2, 5, "ssi_procedural")],
+        "{:?}",
+        found.undecided
+    );
+}
+
 /// A circle of radius `r` about the plane's origin.
 fn disc(r: f64) -> Region {
     region(

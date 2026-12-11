@@ -17,12 +17,14 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_check::{Scope, Undecided};
+use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::math::Affine;
+use scx_num::vector3d::Vec3;
 
 fn read(text: &str) -> Brep {
     scx_record::read_text(text, &Document::default(), scx_record::Limits::default()).unwrap()
@@ -48,10 +50,9 @@ fn close(got: f64, want: f64, what: &str) {
 
 /// The union is the slide's 5 pi, either operand first, its faces the five of the two
 /// operands' outsides (bottom disc, the body's wall, the wall's two nets, the moved top).
-/// The full check finds nothing; it cannot yet decide the body's wall against the nets it
-/// continues on one cylinder (the general intersector has no coincident answer: the smooth
-/// joint's reading as one cylinder is PF2832's planes' kin, not built), so its only
-/// undecided pairs are those, refused by the intersector.
+/// The full check is clean: the body's wall and the nets it continues on one cylinder are
+/// read as that cylinder at their smooth joint (row PF2992, `scx-check`'s cylinder kin of
+/// PF2832's planes) and scored by the coincident rule.
 #[test]
 fn a_net_on_the_other_bodys_cylinder_touching_along_a_curve_unites() {
     let body = read(include_str!("data/pf2984/body.txt"));
@@ -68,13 +69,10 @@ fn a_net_on_the_other_bodys_cylinder_touching_along_a_curve_unites() {
             Scope::Full,
         )
         .unwrap();
-        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
         assert!(
-            found
-                .undecided
-                .iter()
-                .all(|u| matches!(u, Undecided::SsiRefused { .. })),
-            "{what}: {:?}",
+            found.is_clean(),
+            "{what}: {:?} {:?}",
+            found.list,
             found.undecided
         );
     }
@@ -103,6 +101,36 @@ fn a_net_on_the_other_bodys_cylinder_touching_along_a_curve_cuts_nothing() {
             "{what}: {:?} {:?}",
             found.list,
             found.undecided
+        );
+    }
+}
+
+/// The wall slid 0.1 down the body's cylinder (abut-review-1's thin overlap): its nets now
+/// overlap the body's wall in a band below the ellipse that no lattice point of the touching
+/// read sees, so the pair reads as a touch and stage 4's check that no edge of either face
+/// runs inside the other refuses it, `RoundOverlap` by name, either operand first (the
+/// `Touching::shares` refusal path).
+#[test]
+fn a_net_overlapping_the_other_bodys_cylinder_in_a_thin_band_refuses() {
+    let body = read(include_str!("data/pf2984/body.txt"));
+    let doc = Document::default();
+    let mut draft = read(include_str!("data/pf2984/wall.txt")).into_draft();
+    draft
+        .transform(&Affine::translation(Vec3::new(0.0, 0.0, -0.1)), &doc)
+        .unwrap();
+    let wall = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    for (a, b, what) in [(&body, &wall, "body | wall"), (&wall, &body, "wall | body")] {
+        let got = boolean(a, b, BooleanOp::Union, &mut PlainCx::new().cx(&doc));
+        assert!(
+            matches!(
+                got,
+                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                    site: NurbsSite::RoundOverlap,
+                    ..
+                }))
+            ),
+            "{what}: {:?}",
+            got.map(|r| r.body.faces().count())
         );
     }
 }
