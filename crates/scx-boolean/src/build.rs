@@ -442,6 +442,32 @@ fn selected(
         };
         lone_pieces.push(crate::removed::Lone { faces, at, area });
     }
+    // PF2819: each lens at a touch or tangent line the selection leaves out, with the pieces
+    // of its two faces whose uv boxes hold the contact (every piece of a face where none
+    // does), read before the selection removes them.
+    let mut lenses: Vec<(crate::removed::Lens, Vec<FaceId>)> = Vec::new();
+    for lens in crate::removed::lenses(ops, ff, rule, labels, budget, stop)? {
+        let mut named = Vec::new();
+        for ((side, of), uv) in [Side::A, Side::B].into_iter().zip(lens.faces).zip(lens.uv) {
+            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
+            let holding: Vec<FaceId> = pieces
+                .iter()
+                .copied()
+                .filter(|&p| {
+                    m.draft
+                        .face(p)
+                        .and_then(scx_brep::Face::uv_box)
+                        .is_some_and(|b| b.contains_point(uv, 0.0))
+                })
+                .collect();
+            named.extend(if holding.is_empty() {
+                pieces.to_vec()
+            } else {
+                holding
+            });
+        }
+        lenses.push((lens, named));
+    }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
@@ -590,10 +616,18 @@ fn selected(
     )?;
     // What the build drops between coincident pairs, with the kept faces along each sheet's
     // outline, held to the result's connectivity once it is built (PF2784): the films read
-    // above, and the walls opened and gaps closed PF2783 read on coincident pairs (a lone
-    // piece's own reading is `thin_at_contacts`').
-    let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
-    for film in left_out.iter().filter(|f| paired.contains(&f.faces)) {
+    // above, and the walls opened and gaps closed PF2783 read on coincident pairs and on
+    // strips (PF2751's pairs of pieces read as one place; `PF2748`: a slot under a top
+    // tilted a hair under the plate's, read as a strip, split the plate). A lone piece's own
+    // reading is `thin_at_contacts`' (holding its film too refuses the pin's grooved-target
+    // wedge cuts, whose kept groove sliver lies on the wedge's plane).
+    let mut held: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
+    held.extend(
+        cls.strips
+            .iter()
+            .filter_map(|&[pa, pb]| Some([cls.owner.get(&pa)?.1, cls.owner.get(&pb)?.1])),
+    );
+    for film in left_out.iter().filter(|f| held.contains(&f.faces)) {
         match film.how {
             Removal::Opened => thin.walls.insert(film.faces),
             Removal::Closed => thin.gaps.insert(film.faces),
@@ -608,6 +642,18 @@ fn selected(
             .map(|fc| (fc.id(), fc.uses().map(|u| u.record().edge).collect())),
     );
     let films = thin.films;
+    // PF2819: the guard passed, so each lens found above is left out of the result.
+    for (lens, named) in lenses {
+        warnings.extend(named.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved { how: lens.how },
+        }));
+        m.draft.note_removed(Removed {
+            how: lens.how,
+            area: lens.area,
+            bound: lens.area * ops.a.resolution().zone().mm(),
+        });
+    }
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()

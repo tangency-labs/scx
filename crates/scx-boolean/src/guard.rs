@@ -216,17 +216,7 @@ pub(crate) fn thin_at_contacts(
                     BooleanRefusal::ThinnerThanResolution { faces },
                 ));
             }
-            Reading::Film { owner, bound } => {
-                thin.walls.insert(faces);
-                match thin.films.iter_mut().find(|f| f.faces == faces) {
-                    Some(f) => f.bound = f.bound.max(bound),
-                    None => thin.films.push(Film {
-                        faces,
-                        owner,
-                        bound,
-                    }),
-                }
-            }
+            Reading::Film { owner, bound } => thin.film(faces, owner, bound),
         }
     }
     // A lying piece that bounds a strip (`classify::strips`) stands off its face by no wall:
@@ -238,10 +228,14 @@ pub(crate) fn thin_at_contacts(
         .filter(|(i, _)| !strip_edges.contains(i))
     {
         stop.check()?;
-        if let Some(faces) = pinched_corner(ops, ff, l, rule, labels, budget, stop)? {
-            return Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { faces },
-            ));
+        match pinched_corner(ops, ff, l, rule, labels, budget, stop)? {
+            None => {}
+            Some((faces, Reading::Film { owner, bound })) => thin.film(faces, owner, bound),
+            Some((faces, _)) => {
+                return Err(BooleanError::Refused(
+                    BooleanRefusal::ThinnerThanResolution { faces },
+                ));
+            }
         }
     }
     Ok(thin)
@@ -269,6 +263,12 @@ pub(crate) fn thin_at_contacts(
 /// the face; else a foot on the face and on each face beside the edge, and a convexity
 /// reading where the edge stands off past rounding.
 ///
+/// The pair (`a`'s face, then `b`'s) with [`Reading::Lost`] for a pinched wall, or with
+/// [`Reading::Film`] where a face beside the edge lies under the resolution of the face over
+/// its whole extent (Brett's sub-resolution ruling (a), (e)): the film between them is
+/// dropped as a coincident pair's is, held to the result's connectivity ((c),
+/// [`sheets_held`]) and recorded at its thickness ([`Film`]) (`PF2748`).
+///
 /// # Errors
 ///
 /// The feet's errors.
@@ -280,7 +280,7 @@ fn pinched_corner(
     labels: Labels<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[FaceId; 2]>, BooleanError> {
+) -> Result<Option<([FaceId; 2], Reading)>, BooleanError> {
     if l.along.is_some() {
         return Ok(None);
     }
@@ -390,15 +390,23 @@ fn pinched_corner(
     if !lost(s > 0.0)? {
         return Ok(None);
     }
-    // A face turned toward the face that lies within the zone of it over its whole extent
-    // is a film between them no thicker than the resolution, not a wall pinched at the
-    // edge: built as the faces on one another build (as a coincident pair is, `PF2684`).
+    // A face turned toward the face that lies under the resolution of it over its whole
+    // extent is a film between them thinner than the resolution, not a wall pinched at the
+    // edge: built as the faces on one another build (as a coincident pair is, `PF2684`), the
+    // film of the face's operand, held and recorded as one (`PF2748`).
     let zone = own.resolution().zone().mm();
     for &(d, f) in &toward {
-        if d > NORMAL_ROUNDING
-            && within_plane(face.surface(), own.face(f).ok_or_else(defect)?, zone)
-        {
-            return Ok(None);
+        if d <= NORMAL_ROUNDING {
+            continue;
+        }
+        if let Some(bound) = within_plane(face.surface(), own.face(f).ok_or_else(defect)?, zone) {
+            return Ok(Some((
+                pair(f),
+                Reading::Film {
+                    owner: l.side,
+                    bound,
+                },
+            )));
         }
     }
     // perf: one convexity reading per lying edge that stands off its face past rounding with
@@ -412,28 +420,37 @@ fn pinched_corner(
         .iter()
         .max_by(|p, q| p.0.total_cmp(&q.0))
         .map_or(f0, |&(_, f)| f);
-    Ok(Some(pair(nearest)))
+    Ok(Some((pair(nearest), Reading::Lost)))
 }
 
-/// Whether the planar face `f` lies within `zone` of the plane `of` everywhere: a planar
-/// face's distance from a plane is affine on it, so it is largest at a corner of its boundary;
-/// every boundary edge a line, each end within. `false` for any other surface or edge.
-fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> bool {
+/// How far the planar face `f` stands from the plane `of` at most, with rounding, where that
+/// is proved under `zone` (the resolution) everywhere: a planar face's distance from a plane
+/// is affine on it, so it is largest at a corner of its boundary; every boundary edge a line,
+/// each end read. `None` at or past the zone (nothing at or above the resolution is removed,
+/// Brett's sub-resolution ruling (e)), and for any other surface or edge.
+fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
     let (Surface::Plane(p), Surface::Plane(_)) = (of, f.surface()) else {
-        return false;
+        return None;
     };
     let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
-    f.loops().all(|l| {
-        l.uses().all(|u| match u.edge().shape() {
-            EdgeShape::Curve {
-                curve: scx_curve::Curve::Line(line),
-                interval,
-            } => [interval.min(), interval.max()]
-                .into_iter()
-                .all(|t| (line.point(t) - o).dot(n).abs() <= zone),
-            _ => false,
-        })
-    })
+    let (mut far, mut reach) = (0.0_f64, 0.0_f64);
+    for u in f.loops().flat_map(scx_brep::Loop::uses) {
+        let EdgeShape::Curve {
+            curve: scx_curve::Curve::Line(line),
+            interval,
+        } = u.edge().shape()
+        else {
+            return None;
+        };
+        for t in [interval.min(), interval.max()] {
+            let q = line.point(t);
+            far = far.max((q - o).dot(n).abs());
+            reach = reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+        }
+    }
+    // The corners' heights are each a few roundings at the coordinates' magnitude.
+    let bound = far + COORD_ROUNDINGS * f64::EPSILON * reach;
+    (bound < zone).then_some(bound)
 }
 
 /// Below this offset of two feet along a normal is their rounding: relative to the faces' own
@@ -708,9 +725,10 @@ enum Reading {
     Clear,
     /// A solid sliver lost, or a wall pinched to an edge.
     Lost,
-    /// The film between a coincident pair, of one operand's material alone (`owner`'s),
-    /// proved no thicker than `bound` over the whole of the pair: built as the copies on one
-    /// another, the film dropped ([`Film`]).
+    /// The film between a coincident pair, or between a planar face and the plane a convex
+    /// edge of its operand lies on ([`pinched_corner`]), of one operand's material alone
+    /// (`owner`'s), proved no thicker than `bound` over the whole of the pair: built as the
+    /// copies on one another, the film dropped ([`Film`]).
     Film { owner: Side, bound: f64 },
 }
 
@@ -726,11 +744,29 @@ pub(crate) struct Thin {
     pub(crate) gaps: BTreeSet<[FaceId; 2]>,
 }
 
-/// A film [`thin_at_contacts`] let the build drop (PF2684): between the coincident pair
-/// `faces` (`a`'s, then `b`'s), of `owner`'s material alone, between two voids of the result,
-/// and no thicker than `bound` mm anywhere over the pair. The build answers for it: the
-/// owner's component keeps a face of the result, else it is refused; and the edges of the
-/// pair's faces are recorded as off the exact result by `bound`.
+impl Thin {
+    /// The film between `faces`, of `owner`'s material, no thicker than `bound`: a wall whose
+    /// dropped pieces are held to the result's connectivity, recorded at the largest bound
+    /// read on the pair.
+    fn film(&mut self, faces: [FaceId; 2], owner: Side, bound: f64) {
+        self.walls.insert(faces);
+        match self.films.iter_mut().find(|f| f.faces == faces) {
+            Some(f) => f.bound = f.bound.max(bound),
+            None => self.films.push(Film {
+                faces,
+                owner,
+                bound,
+            }),
+        }
+    }
+}
+
+/// A film [`thin_at_contacts`] let the build drop (PF2684, PF2748): between the coincident
+/// pair `faces` (`a`'s, then `b`'s), or a planar face and the plane a convex edge of its
+/// operand lies on ([`pinched_corner`]), of `owner`'s material alone, between two voids of
+/// the result, and no thicker than `bound` mm anywhere over the pair. The build answers for
+/// it: its dropped pieces are held to the result's connectivity ([`sheets_held`]), and the
+/// edges of the pair's kept pieces are recorded as off the exact result by `bound`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Film {
     pub(crate) faces: [FaceId; 2],
@@ -860,9 +896,10 @@ pub(crate) fn sheets(
 /// lump of its own, removed; two or more, and it was the only bridge between them, the body
 /// split. A gap's are the void regions beside it: none, and it was a void shell of its own,
 /// closed. Each refused `ThinnerThanResolution` on one of its pairs. A gap that joined two
-/// solids is closed, as the ruling's (a) has it. An empty result (two blocks overlapping by
-/// less than the resolution, intersected: the pin's answer too, PF2783's `Opened`) is left
-/// as built: what it removed is recorded whole.
+/// solids is closed, as the ruling's (a) has it. An empty result with a wall dropped (the
+/// strip cubes' wedge, intersected: the pin answers empty) is a lump removed whole: refused
+/// as well (`PF2748`, coordinator 12-10; docs/12
+/// `sub-resolution-lump-refused-where-the-pin-empties`).
 ///
 /// # Errors
 ///
@@ -872,10 +909,16 @@ pub(crate) fn sheets_held(
     live: impl Fn(FaceId) -> FaceId,
     sheets: &[Sheet],
 ) -> Result<(), BooleanError> {
-    if body.faces().next().is_none() {
-        return Ok(());
-    }
+    let empty = body.faces().next().is_none();
     for sheet in sheets {
+        if empty {
+            if sheet.wall {
+                return Err(BooleanError::Refused(
+                    BooleanRefusal::ThinnerThanResolution { faces: sheet.faces },
+                ));
+            }
+            continue;
+        }
         let mut regions = BTreeSet::new();
         for face in sheet.beside.iter().filter_map(|&f| body.face(live(f))) {
             for s in [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back] {

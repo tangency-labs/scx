@@ -4512,6 +4512,8 @@ fn sections(
                         BooleanUnsupported::SectionBesidePole { faces },
                     ));
                 }
+                // The piece's extent, its open ends brought back onto the faces (`back_on`).
+                let mut cut = [t.min(), t.max()];
                 let ends = match ends {
                     [Some(i), Some(j)] => Some([i, j]),
                     [None, None] if closed => None,
@@ -4577,11 +4579,12 @@ fn sections(
                         // from its next point: a point of its own (`PF1124`).
                         None => {
                             let mut got = ends;
-                            for (slot, at) in got.iter_mut().zip([t.min(), t.max()]) {
+                            for (slot, at) in got.iter_mut().zip(cut.iter_mut()) {
                                 if slot.is_some() {
                                     continue;
                                 }
-                                let p = curve.point(at);
+                                *at = back_on(ops, ix, of, &curve, t, *at, acc, budget, stop)?;
+                                let p = curve.point(*at);
                                 let Some(end) =
                                     edge_end(ops, ix, points, of, (p, band), acc, budget, stop)?
                                 else {
@@ -4605,6 +4608,9 @@ fn sections(
                         }
                     },
                 };
+                // An end moves only inward, no farther than `judge`'s last sample before it, so
+                // the extent is never empty; `t` itself where no end moved.
+                let t = Extent1d::new(cut[0], cut[1]).unwrap_or(t);
                 let kept = match ends {
                     Some(at) => hook_cut(
                         ops, points, of, &curve, t, at, reach, faces, spreads, budget, stop,
@@ -5566,6 +5572,57 @@ fn dip_crossings(
 /// beside the band's coincident piece of two cylinders.
 fn is_ruling(c: &IntersectionCurve) -> bool {
     matches!(c.curve, Curve::Line(_)) && c.near > Length::ZERO
+}
+
+/// The open end `end` of the kept piece of `curve` over `t`, brought back onto both faces: where
+/// the end stands outside a face (farther than coincidence from it, [`Place::Outside`]), the
+/// last place, by bisection from `judge`'s last sample before the end, that is not outside it
+/// (PF2858). `end` itself where it is outside neither face, or where that sample is outside too.
+///
+/// A closed form clips its curves to the faces' uv boxes ([`analytic::intersect`]), and a
+/// boundary edge that is no iso line of its face leaves the box loose by as much as the edge
+/// leans across the iso lines: a bore's wall tilted `a` from its plane floor has its floor rim
+/// run `r a` across the wall's height, so the section of the wall with a pilot hole's wall
+/// (two lines where the walls cross) was clipped `r a` past the rim, 1.2e-5 under the floor at
+/// `a = 8e-6`. Stage 2 cuts such a piece where it crosses the rim, at the rim's contact with
+/// the other face; a rim lying within coincidence of the other face (stage 2's span, the
+/// floor's inner edge on the hole's wall) gives no such contact, and the end, past the rim by
+/// more than coincidence, was then no point of [`edge_end`]: `Defect(LooseSection)`. What is cut
+/// off lies outside the face, no section of the pair; the end brought back is the curve's
+/// crossing of the face's boundary, which [`edge_end`] then reads as any open end on a rim.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn back_on(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: &[Of<'_>; 2],
+    curve: &Curve,
+    t: Extent1d,
+    end: f64,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    // `judge`'s last sample before the end (as [`ends_beside`] reads it).
+    let step = t.length() / f64::from(1_u32 << REFINE);
+    let from = if end > t.mid() {
+        end - step
+    } else {
+        end + step
+    };
+    let mut at = end;
+    for o in of {
+        let outside = |x: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
+            Ok(matches!(
+                place(ops, ix, *o, curve.point(x), acc, Want::First, budget, stop)?,
+                Place::Outside
+            ))
+        };
+        if !outside(at, budget)? || outside(from, budget)? {
+            continue;
+        }
+        at = last(from, at, |x| Ok::<_, BooleanError>(!outside(x, budget)?))?;
+    }
+    Ok(at)
 }
 
 /// Whether a kept piece of a section ends open on a boundary edge `E` of one face, where `E`

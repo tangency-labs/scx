@@ -6818,6 +6818,267 @@ fn a_wall_off_a_plane_by_more_than_its_edges_are_long_is_not_taken_for_one() {
     }
 }
 
+/// The point at `t` of the B-spline of degree `p` on `ctrl` over the full knot vector `knots`
+/// (de Boor).
+fn de_boor(ctrl: &[[f64; 2]], knots: &[f64], p: usize, t: f64) -> [f64; 2] {
+    let n = ctrl.len();
+    let k = (p..n).rev().find(|&k| knots[k] <= t).unwrap_or(p);
+    let mut d: Vec<[f64; 2]> = ctrl[k - p..=k].to_vec();
+    for r in 1..=p {
+        for j in (r..=p).rev() {
+            let i = j + k - p;
+            let a = (t - knots[i]) / (knots[i + p + 1 - r] - knots[i]);
+            d[j] = [0, 1].map(|c| (1.0 - a) * d[j - 1][c] + a * d[j][c]);
+        }
+    }
+    d[p]
+}
+
+/// `∫ (x y' - y x') dt / 2` along the cubic B-spline on `ctrl` over the full knot vector
+/// `knots`: the area its chord-to-origin sweep encloses, exact (three Gauss points a span; the
+/// integrand is a quintic there).
+fn spline_sweep(ctrl: &[[f64; 2]], knots: &[f64]) -> f64 {
+    let p = 3;
+    let n = ctrl.len();
+    let dctrl: Vec<[f64; 2]> = (0..n - 1)
+        .map(|i| {
+            let s = p as f64 / (knots[i + p + 1] - knots[i + 1]);
+            [0, 1].map(|c| s * (ctrl[i + 1][c] - ctrl[i][c]))
+        })
+        .collect();
+    let dknots = &knots[1..knots.len() - 1];
+    let g = [
+        (-(0.6_f64).sqrt(), 5.0 / 9.0),
+        (0.0, 8.0 / 9.0),
+        ((0.6_f64).sqrt(), 5.0 / 9.0),
+    ];
+    let mut sum = 0.0;
+    for w in knots.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if b <= a {
+            continue;
+        }
+        for (x, wt) in g {
+            let t = 0.5 * (a + b) + 0.5 * (b - a) * x;
+            let [px, py] = de_boor(ctrl, knots, p, t);
+            let [dx, dy] = de_boor(&dctrl, dknots, p - 1, t);
+            sum += 0.5 * (b - a) * wt * 0.5 * (px * dy - py * dx);
+        }
+    }
+    sum
+}
+
+/// PF2707 (SolidCraft stealth census #27111, the numbers as written): a plate 1 um thick
+/// (z 7.7 to 7.701) in a file stating 0.01 mm, one wall a ruled cubic B-spline of 19 poles
+/// (not a circle) bowing 0.3 mm off its 0.96 mm chord, the rest planes. Recognised within the
+/// body's whole allowance, the wall was read as a quadric up to 9 um off the spline, its rim
+/// edges then 9.1 um off their face in a 1.95 mm body: `gap_past_body`. A recognition is held
+/// to the gaps' reach, a quarter of the 1 um edges (PF2387), so the plate is built with every
+/// recognised surface within that of the file's, and its volume is the outline's area (the
+/// spline's part exact) times 1 um.
+#[test]
+fn a_thin_plates_spline_wall_is_not_read_as_a_quadric_off_by_more_than_its_edges() {
+    use scx_step::ProvedTo;
+    let (lo, hi) = (7.7, 7.701);
+    let h = hi - lo;
+    // The wall's poles in plan (#41032), its rows at z 7.701 and 7.69956 (v over 0..1.44e-4).
+    let poles: [[f64; 2]; 19] = [
+        [-1.5, 0.02094717668488],
+        [-1.498179256273, 0.04548198000445],
+        [-1.494625333576, 0.09337163798026],
+        [-1.482650564253, 0.162634459647],
+        [-1.465887147069, 0.227499459062],
+        [-1.443122426383, 0.287549758871],
+        [-1.416081486278, 0.343542325382],
+        [-1.38291006222, 0.394447263988],
+        [-1.345013336969, 0.441127126917],
+        [-1.301783181743, 0.48307546254],
+        [-1.253225721222, 0.520404316059],
+        [-1.199666683039, 0.553314715103],
+        [-1.140562343428, 0.581080461048],
+        [-1.076665223461, 0.604941689622],
+        [-1.007357845063, 0.623431025435],
+        [-0.933059606948, 0.638135662501],
+        [-0.853477479004, 0.647658001655],
+        [-0.798646729756, 0.65058945291],
+        [-0.770491803279, 0.652094717668],
+    ];
+    let knots: [f64; 17] = [
+        0.0,
+        0.06803871595886,
+        0.132805256025,
+        0.194200643169,
+        0.253123234368,
+        0.310224107845,
+        0.365909749382,
+        0.420834873177,
+        0.47627712454,
+        0.532170041731,
+        0.589987914723,
+        0.649852968168,
+        0.712577315355,
+        0.77846474105,
+        0.84809343567,
+        0.921997816757,
+        1.0,
+    ];
+    let mults = "4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4";
+    let ks = knots.map(real).join(",");
+    // The outline counterclockwise from above: E D C B, then the wall from B back to A, then
+    // down to E. The wall's spline runs A to B.
+    let plan: [[f64; 2]; 5] = [
+        [-1.5, -0.593806921676],
+        [0.0, -0.593806921676],
+        [0.0, 0.01275045537341],
+        poles[18],
+        poles[0],
+    ];
+    let mut w = W::default();
+    let at = |c: [f64; 2], z: f64| [c[0], c[1], z];
+    let vb: Vec<(u64, V)> = plan
+        .iter()
+        .map(|&c| (w.vertex(at(c, lo)), at(c, lo)))
+        .collect();
+    let vt: Vec<(u64, V)> = plan
+        .iter()
+        .map(|&c| (w.vertex(at(c, hi)), at(c, hi)))
+        .collect();
+    let up: Vec<u64> = (0..5).map(|k| w.line_edge(vb[k], vt[k], true)).collect();
+    // Straight sides k -> k+1 for k in 0..3 (E D, D C, C B); the wall is 3 -> 4 (B A).
+    let bot: Vec<u64> = (0..3)
+        .map(|k| w.line_edge(vb[k], vb[k + 1], true))
+        .collect();
+    let top: Vec<u64> = (0..3)
+        .map(|k| w.line_edge(vt[k], vt[k + 1], true))
+        .collect();
+    let close_b = w.line_edge(vb[4], vb[0], true);
+    let close_t = w.line_edge(vt[4], vt[0], true);
+    let spline = |w: &mut W, z: f64, from: u64, to: u64| {
+        let pts: Vec<u64> = poles.iter().map(|&c| w.pt(at(c, z))).collect();
+        let k = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,({mults}),({ks}),.UNSPECIFIED.)",
+            list(&pts)
+        ));
+        w.add(format!("EDGE_CURVE('',#{from},#{to},#{k},.T.)"))
+    };
+    // A to B on each level.
+    let wall_b = spline(&mut w, lo, vb[4].0, vb[3].0);
+    let wall_t = spline(&mut w, hi, vt[4].0, vt[3].0);
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64, same: bool| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        w.face(&[bound], surface, same)
+    };
+    let mut faces = Vec::new();
+    let s = w.plane([0.0, 0.0, hi], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    faces.push(face(
+        &mut w,
+        &[
+            (top[0], true),
+            (top[1], true),
+            (top[2], true),
+            (wall_t, false),
+            (close_t, true),
+        ],
+        s,
+        true,
+    ));
+    let s = w.plane([0.0, 0.0, lo], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    faces.push(face(
+        &mut w,
+        &[
+            (close_b, false),
+            (wall_b, true),
+            (bot[2], false),
+            (bot[1], false),
+            (bot[0], false),
+        ],
+        s,
+        true,
+    ));
+    // A straight side from P to Q: outward is to the right of P -> Q in plan.
+    let mut side = |w: &mut W, p: usize, q: usize, b: u64, t: u64| {
+        let (a, c) = (plan[p], plan[q]);
+        let d = [c[0] - a[0], c[1] - a[1], 0.0];
+        let s = w.plane(at(a, lo), [d[1], -d[0], 0.0], d);
+        faces.push(face(
+            w,
+            &[(b, true), (up[q], true), (t, false), (up[p], false)],
+            s,
+            true,
+        ));
+    };
+    side(&mut w, 0, 1, bot[0], top[0]);
+    side(&mut w, 1, 2, bot[1], top[1]);
+    side(&mut w, 2, 3, bot[2], top[2]);
+    side(&mut w, 4, 0, close_b, close_t);
+    let rows: Vec<String> = poles
+        .iter()
+        .map(|&c| {
+            let (a, b) = (w.pt(at(c, hi)), w.pt(at(c, 7.69956)));
+            format!("(#{a},#{b})")
+        })
+        .collect();
+    let s = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,({mults}),(2,2),({ks}),(0.,1.44E-4),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    // The wall from B to A in plan; its natural normal (along the spline A to B, then down)
+    // points out of the plate.
+    faces.push(face(
+        &mut w,
+        &[
+            (wall_b, false),
+            (up[4], true),
+            (wall_t, true),
+            (up[3], false),
+        ],
+        s,
+        true,
+    ));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('plate',#{shell})"));
+    let ex = w.file_in(&[solid], 0.01, false);
+    let full: Vec<f64> = [knots[0]; 3]
+        .into_iter()
+        .chain(knots)
+        .chain([knots[16]; 3])
+        .collect();
+    let straight: f64 = (0..4)
+        .map(|k| {
+            let (a, b) = (plan[k], plan[(k + 1) % 5]);
+            0.5 * (a[0] * b[1] - b[0] * a[1])
+        })
+        .sum::<f64>()
+        + {
+            let (a, b) = (plan[4], plan[0]);
+            0.5 * (a[0] * b[1] - b[0] * a[1])
+        };
+    // `straight` is the outline with the wall's chord B A; the wall replaces that chord by the
+    // spline traversed backwards.
+    let chord = {
+        let (a, b) = (plan[3], plan[4]);
+        0.5 * (a[0] * b[1] - b[0] * a[1])
+    };
+    let want = (straight - chord - spline_sweep(&poles, &full)) * h;
+    for proved in [ProvedTo::Document, ProvedTo::Source] {
+        let s = try_built_with(&ex, &ReadOptions::default().proving_to(proved))
+            .unwrap_or_else(|e| panic!("{proved:?}: {e} ({})", e.name()));
+        assert_eq!(s.findings.class, scx_check::Class::Solid, "{proved:?}");
+        assert_eq!(counts(&s)[2], 7, "{proved:?}");
+        for n in &s.notes {
+            if let Note::Recognized { deviation, .. } = *n {
+                assert!(deviation <= 0.25 * h, "{proved:?} {n:?}");
+            }
+        }
+        let v = vol(&s);
+        assert!(
+            (v - want).abs() <= 1e-3 * want,
+            "{proved:?} {v} against {want}"
+        );
+    }
+}
+
 /// The pin's `a_long_wound_rational_edge_with_coarse_accuracy_is_split_for_its_pcurve_fit`: a
 /// strip between two rational helices of 24 turns (pitch 1.25 mm, 96 quarters), 0.5 mm apart,
 /// under a coarse 0.1 mm uncertainty. The pin splits each helix so its Hermite pcurve fit holds
