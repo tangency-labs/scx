@@ -108,7 +108,7 @@ fn balls_a_little_apart_along_and_aslant_their_axes_are_built() {
 /// lens adds nothing at 1e-7). The pin refuses all three (`triangle_decomposition`: legs
 /// shorter than the base).
 #[test]
-fn a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch() {
+fn a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty() {
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
     let c = Point3::new(0.0, 0.0, R);
     for (at, d, exact) in [

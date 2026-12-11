@@ -447,12 +447,15 @@ fn rays_at_45() -> [[f64; 2]; 2] {
 /// r in [4, 12] its height is 1, so the cut removes the square's 9 and leaves 128 pi - 9 (the
 /// lens's area is under 1e-7). A `corner_r` of 0 is the reported script, its square written
 /// to six digits (its corner 3e-7 inside the circle). Every radius at, inside, or past the
-/// resolution outside the rim is one valid body. A corner 1e-10 to 1e-6 outside the rim
+/// resolution outside the rim is one valid body. A corner 1e-12 to 1e-6 outside the rim
 /// leaves, along the tool's side, a wall that thin between the tool and the wall's inside
 /// (the cylinder r = 4): a wall between two voids thinner than the resolution along a
 /// tangent line, refused `ThinnerThanResolution` by scx's ruling (`PF506`), where the pin's
 /// contact tolerance closes it into an edge of four fins
-/// (`bug:sub-resolution-wall-pinched-to-four-fins`).
+/// (`bug:sub-resolution-wall-pinched-to-four-fins`). At 1e-12 the wall was read as an exact
+/// touch while the guard took `EPS_REL` of the faces' size (2e-11 here) as its feet's
+/// rounding; the feet are closed forms, exact to about 5e-14 (PF2924), so it is the same
+/// wall as at 1e-10. The pin builds it (volume 128 pi - 9, valid).
 #[test]
 fn a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume() {
     let wall = turned_about_z(&[[4.0, 0.0], [12.0, 8.0], [12.0, 9.0], [4.0, 1.0]]);
@@ -492,7 +495,8 @@ fn a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume() {
             ([corner_r * s, corner_r * s], [s, s])
         };
         let sliver =
-            [4.0 + 1e-10, 4.0 + 1e-9, 4.0 + 1e-7, 4.0 + 3e-7, 4.0 + 1e-6].contains(&corner_r);
+            [4.0 + 1e-12, 4.0 + 1e-10, 4.0 + 1e-9, 4.0 + 1e-7, 4.0 + 3e-7, 4.0 + 1e-6]
+                .contains(&corner_r);
         match cut_at_a_rim(&wall, corner, along, [-5.0, 15.0]) {
             Ok(Err(e)) if sliver && thinner(&e) => {}
             Ok(Ok(v)) if !sliver && (v - want).abs() <= 1e-6 => {}
