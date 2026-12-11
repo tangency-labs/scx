@@ -1381,6 +1381,5 @@ fn rims_asked_apart_and_mitred_at_a_corner_go_first_together() {
         assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}");
         assert!(((v0 - v) - 72.1370).abs() < 1e-4, "{}", v0 - v);
         assert_eq!(out.faces().count(), one.done.body.faces().count());
-        assert!(got.removed.is_empty());
     }
 }

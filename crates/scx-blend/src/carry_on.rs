@@ -1155,17 +1155,13 @@ pub(crate) fn carry_on(
     let Some(made) = run_on(&flat, asks, opts, cx)? else {
         return Ok(None);
     };
-    let Blended {
-        done,
+    let Blended { done, made, fills } = made;
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok(Some(Blended::new(
+        Done::new(done.body, changes, done.report),
         made,
         fills,
-        removed,
-    } = made;
-    let changes = first.then(done.changes, &done.body, |o| o);
-    Ok(Some(Blended {
-        removed,
-        ..Blended::new(Done::new(done.body, changes, done.report), made, fills)
-    }))
+    )))
 }
 
 /// [`carry_on`] on a body whose faces about the edges are read as they are.

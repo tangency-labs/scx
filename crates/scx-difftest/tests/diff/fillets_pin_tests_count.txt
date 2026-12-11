@@ -1064,7 +1064,7 @@ pt-9f5de007e06e2541#0 refused - pin=refused geom_past_side_edge fits 1.4900000
 pt-9f60eca667dc6717#0 built - pin=built -
 pt-9f8201170a93152f#0 built - pin=built -
 pt-9f87a724eced165e#0 built - pin=built -
-pt-a02defbcc61e60d8#0 built sampled pin=built owed=RibTangentEnd
+pt-a02defbcc61e60d8#0 built sampled pin=built owed=RibTangentEnd differs=1e-2
 pt-a0512a39dbdc302e#0 built - pin=built -
 pt-a0537c98ef42b37e#0 built - pin=built -
 pt-a07a0ddc624c7b7e#0 built sampled pin=built owed=MitreNet

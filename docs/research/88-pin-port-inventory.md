@@ -80373,6 +80373,101 @@ may be deferred):
 **Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
+## PF2798 as built (12-06, area-intent-blend-1): an asked edge the lead round swallows is carried, not dropped
+
+- **Row.** `PF2798`, from the owner's selection-intent ruling (docs/07 §12, generalising
+  `PF2689`). `overflow_first` (row `PF1271`, the pin's `overflow_first`) blended the Off lead
+  first and listed every other asked edge it took away whole in `Blended::removed`, never
+  rounded (the pin's `dropped`). `saddle_first` (row `PF2160`) had the same pattern, latent.
+- **Truth.** The intersection of the single rounds (`PF2689`, mitre-adv-1). On a 20 mm cube
+  with the x edge at the origin R21 and the y and z uprights R5: A (R21 alone) 6107.529370,
+  B and C (an upright alone) 7892.699082 each, A∩B∩C by the Boolean 6053.122712 (7 faces,
+  Full-clean), A∩B 6080.326041 (6 faces). With one upright, the two asks blended in one pass
+  (the overflow-first split switched off in a probe) give the crease trim's 6080.326041, the
+  same body by another route; with both, that pass refuses the three-round corner
+  (`Unrolled` `Corner`). Rounding the successor edge (where the R21 meets x = 0) at R5
+  instead gives 5950.700789: it takes 156.83 from A where the uprights' rounds take 54.41,
+  so it is not the carry. The pin: 6107.529370, `dropped [false, true, true]`, valid.
+- **Built.** `insert::carry_swallowed`: after the passes, each swallowed edge's round alone
+  on the body asked (its ask's size, section and turn rule) is intersected with the passes'
+  body; the faces the passes made are carried through the Boolean
+  (`keep_features::carry_made`), the round's own faces are named by its ask and that ask's
+  chain, and the changes compose. It is taken only where every chain of the plan is convex
+  (a round takes material away, so the joint request is the intersection); otherwise, or
+  where the round alone or the Boolean does not finish, `InsertError::Swallowed { edge,
+  cause: SwallowedWhy }` names the pick (`Adds`, `Alone`, `Boolean`). The branch builds the
+  probes at the truth: R21 with R5 uprights 6053.122712, one upright 6080.326041, R25 with R5
+  5326.936183, R21 with R3 6093.065399, R8 5926.900953, R12 5620.185943, all Full-clean.
+- **Retired.** `Blended::removed`, `OpenBlended::removed` and every pass-through
+  (`touching_faces`, `closed_turn`, `rollover::cusp`, `blended_fans`, `carry_on`,
+  `keep_features`, `split_back`, `split_support`, and insert's `seams_across`, `blend_asked`,
+  `blend_clean`, `blend_off_by`, `blend_turned_back`, `blend_placed`, `blend_lawful`,
+  `crossing_in_turns`, `in_turns`, `blend_seams`, `on_edited`, `settled`). touching_faces'
+  "an asked edge is removed where a larger round took all the cut left of it" went with it:
+  its inner pass now carries such an edge itself.
+- **Mapping.** `solidcore_ops::blend::overflow_first` -> `scx_blend::insert::overflow_first`
+  (partial as before; the `dropped` report not ported: replaced by `carry_swallowed`).
+  `solidcore_ops::blend::mixed_saddle_passes` -> `scx_blend::insert::saddle_first` (whole;
+  the swallowed edge carried likewise).
+- **Tests.** `consumed.rs`: `a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes`
+  (proved the three asks built the R21 alone, bit-equal, and listed y and z removed) is
+  renamed `..._and_the_edges_it_takes_are_carried` and re-expected: R5 and R3 uprights to a
+  quadrature of the three regions (`carried`), Full-clean, 7 faces (6 with one upright),
+  every ask naming faces, either ask order, bit-equal on a repeat.
+  `what_the_lead_leaves_is_rounded_after_it` re-expected to the carried corner plus the boss.
+  The `removed.is_empty()` assertions in `basin_walls.rs`, `overflow.rs`,
+  `overflow_first.rs` (two) and `touching_flat.rs` are gone with the field (nothing left to
+  assert). The pin's `overflow_goes_first_on_a_cube_corner_matches_the_closed_form` stays
+  ported as the consumed.rs test, with the answer the ruling gives.
+
+## PF2798 slice 2 as built (12-10, area-intent-blend-2): the carry keeps a concave round's material
+
+- **Why.** ib-review-1's F1 (coord rulings, 12-10): the plate [0, 10]^2 x [0, 3] with a boss
+  r1.5, 1 tall, at (5, 7) on its top; asked: the boss root (concave) r0.3, the top front R3.5
+  and the bottom front r1. The R3.5 goes first and takes the r1 whole. Main built
+  281.029729583 (the r1 dropped); slice 1 refused `Swallowed { cause: Adds }`, because any
+  concave chain in the plan refused the carry, though the root lies far from the r1.
+- **Built.** `insert::carry_swallowed` takes the region the swallowed edge's round alone takes
+  away, `body − alone`, from the passes' body: `passes − (body − alone)`. Where every chain of
+  the plan is convex the passes lie in the body asked and that equals `passes ∩ alone`, so
+  the one intersection is kept there (the route is chosen up front from the plan's bends,
+  not a retry). With a concave chain the region is built (`Subtract`) and taken away
+  (`Subtract`): the concave round's added material, outside the body asked, is kept.
+- **Refusals.** `SwallowedWhy::Adds` now only where (a) the swallowed edge's own round is
+  concave (it adds; no region taken away carries it), or (b) the region meets material a
+  concave round added: a face of the body asked bounding the region comes out as a face of
+  the cut (the region opened into material outside the body asked), or the cut reaches a
+  face a concave chain made or one of its edges. Truly failing carries still refuse, not
+  drop (Brett 12-10).
+- **F2 ruling kept.** A carried ask whose round leaves no face (the sliver bottom rounds at
+  `r = 3.5 - sqrt(12) ± eps`) is Ok and honoured, as slice 1 built it.
+- **saddle_first.** The plan of a saddle always has a concave chain, so slice 1 refused every
+  saddle carry. With (a)/(b) a saddle carry is taken where it can be, but no case reaches
+  it: a convex odd round takes away only what lies between its two faces within its
+  setback (its pair must outrun the setback and its other end has no other asked edge), so
+  a swallowed asked edge there is a face feature, and the first pass refuses such a face
+  `Consumed` (probe: a kite boss on a plate, 45 degrees, odd upright R3 or R4, floor pair
+  r2, a shallow hole in the kite's side near the nose with its rim asked r0.1: `Consumed`
+  at d = 2, 2.5, 3); a concave odd round buries what it swallows, which (b) refuses.
+- **Results.** F1 279.522338073 against the truth 279.522338073 (the two front rounds'
+  intersection by quadrature, `plate_front`, plus the boss 2.25π plus the root's Pappus
+  volume 2π (1.5 + 0.3 d) 0.09 (1 − π/4)), Full-clean, 10 faces, every ask naming faces.
+  The boss rim (convex r0.3) in its place: 279.158274634, as slice 1. Every other
+  ib-review-1 probe (plate parallel, cube threshold, the sliver cases) prints the same line
+  as on slice 1, the three-round corner gap below R20 included (row PF2839).
+- **Tests.** `consumed.rs`:
+  `a_concave_round_away_from_the_carried_one_keeps_it` (F1 at the truth, the rim control,
+  bit-equal on a repeat; the plate alone in either order at `plate_front`). No test removed.
+- retries: none (the two routes are chosen from the plan's bends before anything is built;
+  a failing Boolean refuses `Swallowed`). slow-downs: F1's op (one call per process, op run minus
+  body-only run, best of 3, instructions:u on one pinned core, the test profile with debug
+  assertions on) 124.0M against main's drop 62.7M (1.98x): one blend alone and two
+  Booleans, where main dropped the edge (`// perf:` at the site); the rim control 142.6M
+  against main's 96.7M (1.47x) and slice 1's 149.3M (its route
+  unchanged). Slice 1 refused F1 at 63.3M. The pin's op on F1 not measured
+  (no pin recorder case; it drops the edge as main does). Convex plans take slice 1's code
+  unchanged (one Boolean). sampled: none. solidcore
+  bugs: none new (docs/12 `overflowed-round-drops-an-asked-edge`). pin-shape: none.
 ## thin-res-1 slice 2 as built (12-06, PF2681): a chamfered pin a hair off its hole touches it
 No pin function ported. SolidCraft's pin, as captured at gate 722, is chamfered 0.5 at its top and has its seam turned
 35 degrees off x. `scx_boolean::interference` did not answer Touch for it:

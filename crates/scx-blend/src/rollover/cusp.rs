@@ -224,7 +224,6 @@ pub(crate) fn roll(
         },
         made: second_made,
         fills: second_fills,
-        removed: second_removed,
     } = second;
     let work = first.done.report.work + report.work;
     let changes: Changes = first.done.changes.then(next, &out, |o| o);
@@ -238,16 +237,11 @@ pub(crate) fn roll(
     }));
     let mut fills = first.fills;
     fills.extend(second_fills);
-    let mut removed = first.removed;
-    removed.extend(second_removed);
-    let both = Blended {
-        removed,
-        ..Blended::new(
-            Done::new(out.clone(), changes, crate::insert::reported(&out, work)),
-            made,
-            fills,
-        )
-    };
+    let both = Blended::new(
+        Done::new(out.clone(), changes, crate::insert::reported(&out, work)),
+        made,
+        fills,
+    );
     Ok(Rolled::Built(Box::new(renamed(both, plan))))
 }
 
