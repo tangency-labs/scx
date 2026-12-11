@@ -174,3 +174,62 @@ fn a_chain_contact_no_vertex_can_hold_is_refused() {
         })
     );
 }
+
+/// Edge contacts along `a`'s and `b`'s shared vertical edge (x = y = 1, from z = -1 to 1),
+/// at `steps` resolutions apart up to `span` resolutions: each within reach of the next, so
+/// one component, and no vertex holds any of them.
+fn edge_chain(span: f64, steps: usize) -> Result<Vec<crate::points::Point>, BooleanError> {
+    let doc = scx_brep::Document::default();
+    let r = doc.resolution().zone().mm();
+    let a = cuboid([0.0, 0.0, -1.0], [1.0, 1.0, 1.0], doc);
+    let b = cuboid([1.0, 1.0, -1.0], [2.0, 2.0, 1.0], doc);
+    let (ea, eb) = (
+        edge_along_z(&a, pt([1.0, 1.0, 0.0])),
+        edge_along_z(&b, pt([1.0, 1.0, 0.0])),
+    );
+    #[expect(clippy::cast_precision_loss, reason = "a few steps")]
+    let contacts: Vec<Contact> = (0..=steps)
+        .map(|k| {
+            let z = span * r * k as f64 / steps as f64;
+            let p = pt([1.0, 1.0, z]);
+            contact(
+                (On::Edge { edge: ea, t: z }, p),
+                (On::Edge { edge: eb, t: z }, p),
+                r,
+            )
+        })
+        .collect();
+    merge(
+        Operands { a: &a, b: &b },
+        &Touched::default(),
+        &contacts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// PF2789 (clause (f) of Brett's 12-10 sub-resolution ruling): a chain of edge-edge contacts
+/// 0.75 resolutions apart spreading 3 resolutions along the shared edge is one component,
+/// but no point lies within the resolution of all its places: refused by name, the two
+/// contacts farthest apart (the chain's ends, each named by `a`'s edge) named, not merged into one point
+/// at their mean. A chain spreading 1.5 resolutions, under twice the reach, is still one
+/// point.
+#[test]
+fn an_edge_contact_chain_spread_past_twice_the_resolution_is_refused() {
+    let e = edge_chain(3.0, 4).unwrap_err();
+    let BooleanError::Refused(BooleanRefusal::SpreadPastCoincidence { at }) = e else {
+        panic!("{e:?}");
+    };
+    let doc = scx_brep::Document::default();
+    let a = cuboid([0.0, 0.0, -1.0], [1.0, 1.0, 1.0], doc);
+    let ea = edge_along_z(&a, pt([1.0, 1.0, 0.0]));
+    assert_eq!(
+        at,
+        [
+            (Operand::from_raw(0), Entity::Edge(ea)),
+            (Operand::from_raw(0), Entity::Edge(ea))
+        ]
+    );
+    let points = edge_chain(1.5, 2).unwrap();
+    assert_eq!(points.len(), 1);
+}

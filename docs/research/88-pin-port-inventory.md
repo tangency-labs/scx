@@ -87942,3 +87942,67 @@ New in `tests/line_join.rs`: `a_cylinder_a_hair_under_the_resolution_off_a_face_
 None removed. Work: two searches skipped on opened curves, one comparison added; no added work on any case.
 
 Check lines: sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none new.
+## PF3003 as built (12-06, area-fold-check-1): the full check finds a planar NURBS face that folds
+
+Row `PF3003` (plane-cvs-review-1 F3): the dart quad `(0,0), (4,0), (1.8,1.8), (0,4)` made editable is
+the bilinear Coons patch through its corners; its Jacobian is `8t - 16 < 0` at the reflex corner, so the
+face folds there (its normal at uv `(0.99, 0.99)` points down), and the `Scope::Full` check was clean.
+
+**What sees it.** A new test in scx-check, `fold::run`, under `Scope::Full` and `Scope::Feature` (one
+face at a time, so it belongs to both; `Scope::Import` is unchanged), listing `Finding::FaceFolds { face,
+at }`. Asked of a face on a `Surface::Nurbs` with clamped knots and positive weights whose one loop runs
+on its domain's box (every pcurve an axis line or NURBS curve on one side of the box, every point use on
+it), so the face is the whole box, and whose net lies in a slab no thicker than the body's zone. At each
+corner of the box the partials run along the net's first steps; `orient3d(P_c, P_u, P_v, Q)` with `Q`
+2^20 box diagonals off the slab is the exact sign of the Jacobian of the projection from `Q`. Two corners
+of strictly opposite signs prove the fold (continuity, and a one-to-one map of a connected region keeps
+one orientation); the two points over one ray lie in the slab, within the zone. Exact: no Owed tag.
+Everything else (trimmed faces, curved nets, a corner on a pole) is not asked and lists nothing: a net may
+fold past its trim (PF2850's offset corner), and the corner test can only prove, never clear.
+
+Not in the pin: no test of its `AssertValid` reads a planar spline's Jacobian; its plane edit builds the
+dart (review F3). The plane-CV edit's own exact corner refusal is plane-cvs-2's (area-plane-cvs-2); this is
+the check that catches any such face however it was made.
+
+Not changed: scx-rig's `stored` list (SolidCraft's storage tests waived on untouched faces) does not take
+`FaceFolds`; a fold in an operand's untouched face would fail a result. No rig case has one (below).
+
+**Tests** (`crates/scx-make/tests/face_folds.rs`): the dart sheet at t = 1, 1.7, 1.8, 1.95 is listed once
+at its reflex corner under Full and Feature, not under Import (the t = 1.8 normal at uv (0.01, 0.01) and
+(0.99, 0.99) asserted opposite); the dart turned about a skew axis (net not coplanar to rounding) is found;
+convex quads (t = 2, 2.2, 3, straight and turned) and a square are not; the dart trimmed to [0, 0.4]^2 (the
+fold past the trim) and the dart with its reflex corner raised 0.5 (not planar) are not asked; the review's
+repro (the dart plane face through `editable_sheet`) is either refused `Folds` (plane-cvs-2) or built and
+listed. No pin test (the pin has none for this).
+
+**Verdicts.** t_rig (`rig_corpus_progress`, 1004 results checked at Full) passes on this branch: no case
+lists `FaceFolds`, no line moves. The fillets and booleans corpora go through CI.
+
+**Measured** (instructions:u, one pinned P-core, test profile, `t_rig` filtered to the case (op + rig Full
+check), base = main 7f81e3507b, head = this branch, both binaries built in one tree; two runs each):
+
+| case | main | branch |
+|---|---|---|
+| t_rig shell/566 | 178.487e9, 178.492e9 | 178.475e9, 178.500e9 (noise) |
+| t_rig ladder/04-spline-profiles/011 | 341.4945e9, 341.4924e9 | 341.4936e9, 341.4928e9 (noise) |
+
+The pin: no counterpart check (its `AssertValid` has no fold test of a planar spline), so no pin figure.
+The work is one pass over each NURBS face's loop and net and four `orient3d` per asked face.
+
+Work units: the test charges each NURBS face's net size. `faces_cross_nurbs::valid_twins_are_clean`
+bounds the Prism twin's Full work at a measured 1907 (SD278); the fold pass adds 24 (its nets' points),
+so the bound is 1931 now (the first CI run failed on it: 1931 > 1907).
+
+- retries: none. slow-downs: +24 work units on the Prism twin (bound moved, above); no measurable
+  instructions on the rig cases. sampled: none (exact). solidcore bugs: none recorded
+  (the pin's plane edit building the dart is review F3, plane-cvs-2's; not probed on the pin here).
+  pin-shape: none.
+## PF2789 as built (12-06, merge-cap-1): clause (f), merged points and chained collapses capped at twice the coincidence
+
+Brett's 12-10 sub-resolution ruling, clause (f): merge components are computed once per op from the input positions; a spread above a small multiple (~2x) of the resolution is refused, not chained. docs/09 §2 "Merged points" said the spread is a `Measured` accuracy "never a `Defect`"; it now states the refusal.
+
+- **Merged points** (`scx-boolean` `points.rs`, `spread`, run on every group `split_chains` returns, before the point is made). Each contact has a place: the vertex one of its members reads as (`as_vertex`, `a` first), else the midpoint of its two members. Tangent contacts are left out: their hit is placed only to within the stretch the two edges stay within reach along, and `one_touch` joins them only where that stretch is proved. Places farther apart than twice the largest reach among the group's contacts refuse `BooleanRefusal::SpreadPastCoincidence { at }`, naming the two contacts farthest apart (vertex, else `a` member, with operand). The factor 2 is the ruling's.
+- Why places, not member points: a contact's own member points need not pair. The flush block's edge lying on the NURBS bulge (`nurbs::blocks_flush_with_a_flat_nurbs_top_are_built`) is one contact whose face foot is 0.25 mm along the edge from the edge's end; the vertex holds it. PF1793's tangent hit stands 2.06e-5 along the G2 profile from the touch vertex (reach 1e-5), joined by `one_touch` over a proved piece. A first cut on raw member points refused both; the place rule builds both as on main.
+- **Chained collapses** (`build/lens.rs`, `Moves`): each collapse's kept edge records how far geometry has been carried onto it: what its gone edges carried plus the collapse's width, or what the kept edge already carried if more. A collapse that would carry past twice the largest pre-op reach of the edges it joins (at least the zone) refuses `BooleanRefusal::CollapsedPastResolution { faces }` (the operand faces, as `ThinnerThanResolution` names them). One collapse alone never reaches it (its width is under its reach).
+- Open: an edge turned by `unseam` (PF2763) gets a new id and starts from 0 carried; a chain through a seam turn is under-counted. No test builds a chained collapse past the cap (test-gaps line).
+- Cost (instructions:u, op alone = op run minus operands-only run, best of 3, one pinned core, release; base 7018aa75c1): c1 two 10 mm boxes stacked, the upper slid 3e-6 in x and y (eight corner pairs merged with a gap): main 8,181,657, branch 8,193,751 (+0.15%), pin 369,466,444. c2 two boxes side by side 4e-6 apart, the second 2e-6 up: main 6,188,507, branch 6,197,520 (+0.15%), pin 37,319,316. t_rig: rig_count.txt unchanged on bless (no verdict moves). scx-boolean: 1026/1026 pass.

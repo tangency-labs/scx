@@ -151,8 +151,15 @@ purpose: at the sum, a groove 1.5e-5 deep in a block at a 1e-5 tolerance comes o
 (pin `docs/booleans.md` §5, §10).
 
 **Merged points** take the rule of 01 §4.2: components of "within coincidence", numbered in
-item-index order; an operand vertex is the merged point; the spread is a `Measured` accuracy with a
-warning, never a `Defect`; the vertex ball covers every edge and p-curve end the merge moves.
+item-index order, taken once per operation from the input positions; an operand vertex is the
+merged point; the spread is a `Measured` accuracy with a warning, never a `Defect`; the vertex ball
+covers every edge and p-curve end the merge moves. A component whose contacts' places (the vertex a member reads as, else the
+midpoint of the two members; tangent hits, placed only along their stretch, left out) spread
+farther apart than twice the largest coincidence among its contacts is refused by name
+(`BooleanRefusal::SpreadPastCoincidence`), not chained into one point (Brett's 12-10
+sub-resolution ruling, clause (f), PF2789). Likewise a chain of lens or strip collapses may carry an
+edge's geometry at most twice the coincidence of the edges it joins in total
+(`BooleanRefusal::CollapsedPastResolution`).
 
 There is no angle tolerance (changed 11-26, 01 §4.2: 04 row 42 read as "no angle tolerance at all").
 Coincidence angles come from accuracy divided by size. The 20°, 25° and 3° literals become named,
