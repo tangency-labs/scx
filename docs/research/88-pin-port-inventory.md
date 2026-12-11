@@ -85429,3 +85429,37 @@ the coarse-then-fine K of slice 1 is unchanged). slow-downs: the five rows above
 on main (from slice 1; each one is lower in this slice); `domain_growth` adds 8 point
 enclosures per side of `U0` and one first-order enclosure per domain read. pin-shape: none.
 sampled: none. solidcore bugs: none.
+
+## PF2944 as built (12-11, pf2944-corner-cap): corner chart follow-ups (chart-review-5 N1-N3)
+- **Cap (N1).** `domain_growth` gives no growth past `MOST_GROWTH`, 1024 finest cells
+  (eight times the chart box's side), so the domain path leaves the ball Open instead of
+  reading a `U` many charts or periods wide. A choice of method: twice the most any ball
+  asked over the scx-check and scx-offset tests (512.2 cells, one ball). It can only leave a
+  ball Open, never decide one.
+- **Box graph once (N2).** The box path's graph over `wide` does not depend on `K`, so it is
+  read once (a `OnceCell` per face read) for the coarse and the fine `K`, and only where the
+  box holds the foot and `covers` holds for it (the cheaper test once `K`'s cells are read).
+  Same predicate as before, in the other order: no verdict can move.
+- **Doc (N3).** `domain_growth`'s `sigma` is named the least singular value at one point,
+  an estimate, not a bound over `U`.
+- **Census** (corner balls over the scx-check and scx-offset tests, base 18cf02d78c vs this
+  branch): box 710 -> 710, domain 3290 -> 3290, Open 0 -> 0, fine-`K` reads 8 -> 8; growths
+  identical (max 512.2, 99 past 64), none past the cap. Box graphs read 4008 -> 716.
+  scx-check 182 and scx-offset 714 pass on both.
+- **Costs** (whole tests, instructions:u, one P-core, test profile with debug-assertions
+  off; pin from the PF2923 tables, release probe, op calls alone; G = 1e9):
+
+  | Test | main 18cf02d78c | branch | pin |
+  |---|---|---|---|
+  | swept_bar tapered | 60.53G | 60.38G (-0.26%) | 0.97G |
+  | pm1_5c radial holes | 172.86G | 172.83G (-0.01%) | 717.8G |
+  | valid_twins | 13.50G | 13.48G (-0.10%) | not portable (no NURBS rewrite op) |
+  | far_end tangent pair | 4.187G | 4.173G (-0.33%) | 0.23G |
+  | pm1_8c saddle past boss (SD347) | 7.507G | 7.506G (-0.02%) | 16.1G |
+
+  The box graph was a small part of these tests' cost; K's read cell by cell is still most
+  of what PF2923 added (SD347 and the other PF2923 SD rows stay open).
+
+retries: none (the cap leaves a ball Open; nothing is tried again). slow-downs: none
+measured (every case above is cheaper); the cap adds one comparison per domain read.
+pin-shape: none. sampled: none. solidcore bugs: none.
