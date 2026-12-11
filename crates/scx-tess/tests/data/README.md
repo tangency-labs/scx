@@ -59,3 +59,8 @@ thick at `x = -10`, so the band's two ellipse edges run closer than their chords
 `lofted_fuselage.txt` (`tests/nurbs.rs`, PF2823) is scx-make's loft through fourteen circles
 of radius 12 to 150 mm at stations 0 to 2000 mm along z, their centres rising 0 to 84 mm in y:
 a drone fuselage, one NURBS wall between two planar caps.
+
+`lofted_fuselage_61.txt` (`tests/nurbs.rs`, PF2851) is scx-make's loft through sixty-one
+circles in planes `z = 2000 t` (`t` from 0 to 1 in sixtieths), centred at `y = 84 t²`, of
+radius `12 + 138 sin(π min(t, 0.6) / 1.2) (1 - 0.6 max(t - 0.6, 0))`: the same kind of
+fuselage, one NURBS wall of sixty-one sections between two planar caps.

@@ -81388,6 +81388,47 @@ sliver joins its neighbour, whose step is the least over both, so every step sti
 - retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
   solidcore bugs: none. pin-shape: none.
 
+## PF2851 as built (12-06)
+
+A lofted fuselage (14 or 61 circular sections, one NURBS wall between two planar caps) shaped
+to `MESH_MIN_ANGLE` left the wall unmeshed with `Defect(Refinement)` at chords 0.5 and 0.1
+(meshed at 2). Unshaped, the wall's lattice holds the chord with no added point.
+
+Cause: `curved::refine` flipped every round's triangles to the surface's Delaunay rule
+(`shape::flip_in_space`) from the first round. The lattice's cells are longer along the body
+than round it, so the flips lay triangles across several cells round the body, which truly fail
+the chord (box sag); each round's centroids re-flip the next columns, so the failures run across
+the wall as a front a column or two a round: 26 rounds at chord 2, 58 at 0.5, 111 at 0.1, against
+`ROUNDS` 32, with no chord-held triangulation kept to end at (that was saved only before a
+shaping round). The pin (`mesher/shape.rs::shape`) starts its shaping from the face's
+triangulation already held to the sag, flips once, and runs one queue of sharp, long and
+sag-failing triangles with in-place circumcentre inserts and a point budget.
+
+Fix (the pin's order): a shaped face first holds the chord in `uv` unflipped, keeps that
+triangulation as the one it ends at, and is then read again flipped, as every round after. If
+the chord's rounds run out on the flips, the face ends at the chord-held triangulation, named
+unshaped (`ShapeLimit::Points`) instead of a defect. Faces that hold the chord at once flipped
+read one more triangulation round (the unflipped pass) and otherwise mesh as before.
+
+- Tests: `scx-tess tests/nurbs.rs a_lofted_fuselage_under_the_min_angle_meshes_or_names_its_unshaped_face`
+  (14 and 61 sections, the latter in `tests/data/lofted_fuselage_61.txt`, chords 2, 0.5, 0.1:
+  no unmeshed face, closed, within the chord, every triangle sharper than the angle on a face
+  named unshaped). scx-tess all 244 pass; difftest `t_fillets::deviation` (the shaped fillet
+  cases) 5/5 pass unchanged.
+- Results: 14 sections 11512 / 13176 / 56638 triangles at chords 2 / 0.5 / 0.1 (main: 11512 /
+  wall unmeshed / wall unmeshed), 61 sections 8530 / 10512 / 40960; the wall is named unshaped
+  at each chord (sharpest 0.12 / 0.027 / 0.024 rad on 14 sections). The pin shapes the wall to
+  the angle (14 sections: 3434 / 13026 / 57430 triangles, sharpest 0.436 rad); that is PF1101.
+- Cost (one host, test profile, instructions:u, one core, best of 3, `plan` alone = run minus
+  load): 14 sections chord 2 34.77G -> 34.81G (+0.1%), 0.5 3.78G (refused) -> 3.86G (+2%, now
+  meshed), 0.1 14.27G -> 14.21G; 61 sections chord 2 26.05G -> 26.20G (+0.6%), 0.5 2.26G ->
+  2.34G (+3%), 0.1 9.96G -> 10.21G (+2.5%). The pin's op (release): 14 sections 0.88G / 3.20G /
+  25.67G, 61 sections 1.06G / 3.27G / 23.32G. scx at chord 2 is 33x / 25x the pin (main's own
+  shaping rounds, unchanged here; PF1101); at 0.5 and 0.1 within 1.2x / 0.6x.
+- retries: none (the chord-held end is the pin's own starting triangulation, not a retry).
+  slow-downs: one copy of a shaped face's triangles (`// perf:`), and one unflipped
+  triangulation pass per shaped face. sampled: none. solidcore bugs: none. pin-shape: none (the
+  round-based shaping itself stays catalogued under PF1101).
 ## PF2864 as built (12-11)
 
 PF2864: `scx_tess::tessellate` of an aircraft fuselage loft (28 periodic 120-span sections) refused `Defect(Duplicate { face: 1 })` on a planar cap at chord 0.0625. Re-run on main f8d9ad41d9 (after PF2856's sliver cut in `edge::stepped`): gone. Chord 0.0625: 205684 triangles, max chord bound 0.06249 (0.1: 143586 triangles, unchanged); `display_plan` Prove/Defer meshes at 0.0625 and 0.1 build as before (release build, one call each). With `edge.rs` put back to its pre-PF2856 text the same loft, and its first two sections alone, refuse `Duplicate` again, so PF2856 is the fix and no further change was needed.
