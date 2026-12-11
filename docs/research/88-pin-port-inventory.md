@@ -82252,3 +82252,99 @@ only proved fits enter the map.
   net under Prove enters with its bound; under Defer it is marked deferred and enters none).
   Removed: none.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## PF2862 as built (12-06, area-sweep-skin-2): an oblique chain's sheet is cut where the path's curvature jumps
+
+- **Case.** PF2847 cut an oblique region's skin at each joint where the path's curvature
+  jumps, but an open chain's sheet (`sweep_point_path_open`, `loft_sheet`) had no corners, so
+  its one skin still rounded the walls' crease off. A line chain (a band) and a circle chain
+  (a ring) at theta 70, r 1.54, along PF2847's S-curve (two rho 5 quarters as cubics) and line
+  3 into a quarter: main gave one face and areas off by -4.4e-5, +4.9e-5 (S band, ring) and
+  +2.8e-5, +7.3e-5 (line-arc band, ring).
+- **Decision.** The same cut: new `scx_make::loft::loft_sheet_with_corners` (a free sheet
+  through the sections with a knot of full multiplicity at the corner sections, so its walls
+  split into faces there; `written` and `free_sheet` take the corners, the face cuts at the
+  corners' v added to the creases' cuts). `path_sweep`'s `sheets` takes the joints `Walk::creased`
+  found and uses it where the chain's run is one with creases; elsewhere `loft_sheet` as
+  before. No new constant; refused with `LoftRefusal::Corner` on a closed-across sheet.
+- **Truth.** A band along `u` sweeps `2 h L cos theta` (the `kappa s` term is along `u` and
+  cancels); a ring sweeps `integral A(kappa) ds`, `A` the closed-form speed integral over the
+  circle (test doc). Branch: within 1e-9 of both, a face per span, Import-clean.
+- **Costs** (instructions:u, op only = run minus inputs-only run, best of 3, release on both
+  sides, one host, one pinned core; main 9715146074 vs branch; the pin's
+  `sweep_sheet_point_path_with` through a pin probe, one op = two runs minus one):
+
+  | case (sheet, theta 70) | pin | main | branch |
+  |---|---|---|---|
+  | S-curve band | 0.102G (refused: SMLib gap 1.3e-3) | 2.4971G | 2.5023G (+0.21%) |
+  | S-curve ring | 0.174G (one face, +2.0e-5) | 2.5272G | 2.5413G (+0.56%) |
+  | line 3, quarter: band | 0.041G (-7.4e-7) | 1.2622G | 1.2647G (+0.20%) |
+  | line 3, quarter: ring | 0.085G (+2.7e-8) | 1.2777G | 1.2847G (+0.55%) |
+
+  The cut costs under 0.6% (one more knot row and face). scx is 15 to 30x the pin on these on
+  main already (not this change).
+- **Tests.** New: `scx-paths` `path_sweep` `an_oblique_chain_is_cut_where_the_path_s_curvature_jumps`
+  (band and ring along both paths, area to 1e-9, two faces). No tests removed.
+- solidcore bugs: docs/12 `oblique-skin-rounds-joint-crease` (the sheet sweep too: pin probe
+  above). sampled: none new (the sheet stays `Owed::PathSkin`; the cut is exact). retries:
+  none. slow-downs: +0.2% to +0.6% (above). pin-shape: none.
+
+## PF2846 as built (12-06, area-sweep-skin-2): near-fold oblique sweeps decided at the folds and the cut
+
+- **Case.** cs-review-2's theta 85 skins (a disc leaning 85 degrees about Z, r = q rho cos
+  theta) left Full `RadialOrder` Precision/Exhausted and `SsiRefused` undecided, seven of
+  them added by PF2847's cut.
+- **Radial (the folds).** On the two-fin cap/wall edges the pair's angle at the middle is
+  plus or minus pi/2 but its spread `2 k rho` is large (the wall's curvature near its fold,
+  k about 305, gives spread 0.003 to 0.010), and over pieces near the fold the angle's sine
+  dips under the spread though it stays certified one-signed; halving never ends
+  (Precision). Two fins can only swap where their angle passes zero, so a two-fin pair kept
+  `Near` whose sine is certified nonzero with its middle sign is kept (`Edgewise::parted`;
+  74 §66.2 decisions 1 and 2: how close they come is the contact classifier's, and on a
+  two-fin edge this pass reports only a proved sign change). No tolerance changed.
+- **Cross (the cut).** The walls either side of the cut section meet along the section's
+  circle; near the disc's top the crease goes through zero, and there both walls run within a
+  few degrees of the section's plane, so the band's Cramer bound fails (the determinant is
+  zero) and the sided bound carries `|t - t'|` times the turning tangent: pieces either side
+  of the top a seventh of the circle apart bound 2 mm deep against an allowance of 1e-5, the
+  band is not taken, and the general intersector refuses the tangency (`Unresolved`, size
+  5e-6 to 1e-5). New bound ("Planar edges", `band::planar`): an edge proved within the
+  allowance of a plane (`scx_curve::plane_of` on its hull; deviation 4e-13 here) has a normal
+  across its tangent everywhere, so where the two bands run into opposite sides of it, `s (n .
+  alpha) + s' (-n . beta) <= |n| e + 2 deviation` bounds each with no `|t - t'|` term. Read
+  only where no count proves the band without it: the counts are then searched again, the
+  plane used for a pair of pieces neither old bound settles; not where the images are linked
+  directly. Used on the first search, it proved scx-blend's split rail at 9 mm
+  (`named_size_round_9`, `foot_at_9_rolls_onto_the_plate_round_as_the_pin`) at 8 pieces with
+  an end run dropped twice as long as at 16 without it, and that run's asks were refused
+  (CI on the first tip); so a band proved before is proved as it was.
+- **Results** (the probe set: p7 cases of cs-review-2, skin route): S rho 3 240 (3 to 0
+  undecided), S rho 5 170 r 0.39 and r 0.43 (1 and 3 to 0), ring 330 (1 to 0), ring 180 (to
+  0), S rho 5 90 stays 0; volumes unchanged. Left: the hairpins rho 1.5 q 0.8/0.95/0.99
+  (1 each) and SS rho 3 240 faces 4/6 (1, size 0.0235, not at a cut; it was undecided before
+  PF2847). At the hairpin's arc-to-line cut the band is the smooth joint's (the middle reading
+  is the crease's zero), 0.4 mm deep, and over it the arc wall turns back across the section's
+  plane (its direction rotates past the plane's 5 degrees within about 0.13 mm of arc), so
+  `n . alpha` is not one-signed over the band and the plane gives nothing; the same pieces'
+  sided bound is 8e-3 deep. Closing it needs a narrower band where the plane holds or a
+  different link (follow-up row asked).
+- **Costs** (Full check of the skin solid; op only = check, inputs = the sweep; as above,
+  release, best of 3, pinned core):
+
+  | case (theta 85, r 0.99 rho cos theta) | main | branch |
+  |---|---|---|
+  | ring 330 rho 10 | 5.600G (1 undecided) | 4.962G (-11.4%, 0) |
+  | S rho 3 240 | 8.972G (3) | 9.644G (+7.5%, 0) |
+  | S rho 5 170 | 6.321G (3) | 6.052G (-4.3%, 0) |
+  | hairpin rho 1.5 | 2.984G (1) | 3.790G (+27.0%, 1) |
+
+  The second search costs a full pass over the counts where the first proves none: S rho 3
+  240 pays it and is decided; the hairpin pays it and is not. The plane used on the first
+  search measured 5.882G and 2.685G, but changed bands proved before (above). The pin's
+  skin rounds the crease (no cut), so there is no like-for-like pin check.
+- **Tests.** New: `scx-check` `cross::band::tests::the_edge_s_plane_bounds_bands_either_side_of_it`;
+  `scx-paths` `path_sweep` `near_fold_oblique_skins_are_decided` (ring 330, S rho 3 240, S
+  rho 5 170 at theta 85, Full with nothing undecided). No tests removed.
+- sampled: none. retries: none. slow-downs: the second search, S rho 3 240 +7.5% and the
+  hairpin +27.0% (SD row asked). solidcore bugs: none new (the pin's skin rounds the crease,
+  `oblique-skin-rounds-joint-crease`). pin-shape: none.

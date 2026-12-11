@@ -75,7 +75,8 @@ pub use runs::{RunSection, SectionRun, joined_pieces, section_runs, unify_column
 pub use section::Section;
 pub use sheet::{
     LoftCapped, LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_capped,
-    loft_capped_loops, loft_open, loft_sheet, loft_sheet_with_ends, open_connectors,
+    loft_capped_loops, loft_open, loft_sheet, loft_sheet_with_corners, loft_sheet_with_ends,
+    open_connectors,
 };
 pub use space::{
     CurveSection, SegmentsNearest, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space,
