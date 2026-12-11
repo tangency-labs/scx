@@ -86875,6 +86875,51 @@ Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `
 
 sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
 error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
+## cone-segment-1 slice 1 as built (PF2704, 12-06)
+
+Proof gap in scx-check's corner ball (no pin counterpart: solidcore has no such check). The
+apart meeting cone reads its zeros' directions by a mean-value segment: from `V'` (the older
+`D(V')` argument) or, with a seam, to the circle point `c`. With a face read by its pole
+factor, the face's height is read only over the region of its own box about `A'`, which the
+along lines at either end of the box bound. Those lines are curves, and where one bends away
+from the face a segment from a point of the face toward the pole leaves the region.
+
+The case (test `a_pole_face_s_side_bending_out_leaves_the_segment_to_its_pole`): a flat fan
+in `z = 0` from the origin between the along line `(2λ, -λ²)` (the parabola `y = -x²/4`)
+and the ray `(0, 2λ)`. The face lies on and above the parabola, and the segment from its
+side point `(0.4, -0.04)` to the pole runs below it at every inner point, so it is off the
+face.
+
+Fix (one route, with or without a seam): the segment runs from a zero `y` toward `A'` and is
+cut at the circle of radius `s = max(seam, |A - V|)` about `V'`. This is used only for zeros
+whose direction from `A'` is in none of the pole read's new `sides` directions: the
+directions of every point read over the cells at either end of the side (runs and rests),
+which hold both bounding along lines. A ray from `A'` in another direction meets neither
+line. The region at each plane distance from `A'` is one arc between them (the level-set
+argument of PF2654/PF2643), so `[c, y]` lies over the region and over the regular face's
+convex graph domain. `|D(c)| <= B` (`seam_heights` at `s`), so `e >= s + B / m`. The side
+directions join the cone, seen from `V'` within `asin(|A - V| / |y - V'|)` of their
+direction from `A'`, which the smear holds. A pole apex more than twice the allowance from
+`V` leaves the corner open, since `A'` must lie in the regular face's graph domain. No zero
+is left out of the cone, so no verdict rests on a segment off the face.
+
+Left open: the shared edge's band segment (`edge_bound`, length at most `2 band` from a point
+over the band to its trim point) assumes the same of a pole face over its band. It is short,
+but it is not proved over the region near the corner. That is a separate row if wanted.
+
+Moved: on t_rig and t_fillets, main reads 43 apart-cone balls with a pole face (35 decided
+by the cone, all in booleans/4431-tapered-text-cut-over-block-edge at z = 40). The branch
+reads 33. The two pairs at the vertex (15.10, 20.78, 40) are no longer decided by the cone,
+because a side direction meets both sectors. The case's landing is unchanged (built rig,
+check warned on both main and the branch), and t_rig and t_fillets pass. scx-check's tests
+pass (363).
+
+Cost (instructions:u, one pinned core, best of 3, test profile, the case's rig run whole):
+booleans/4431 main 91.727G, branch 91.731G (+0.004%, noise). The pin has no such check, so
+there is no pin figure for this proof.
+
+retries: none. slow-downs: none measured (the side arcs are one bin sweep per end cell of a
+pole read). sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
 
 ## W2-1 as built (12-06, subres-weld-1): interior point welds
 
