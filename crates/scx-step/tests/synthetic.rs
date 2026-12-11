@@ -116,7 +116,7 @@ fn reads_a_solid_under_each_protocol() {
             (b.entity, b.name.as_str(), b.kind),
             (40, "Cube", SolidOrSheet::Solid)
         );
-        assert_eq!(b.representation, 50);
+        assert_eq!(b.representation, Some(50));
         assert_eq!(b.shells.len(), 1);
         let s = &b.shells[0];
         assert_eq!(
@@ -195,7 +195,9 @@ fn several_uncertainties_take_the_largest_and_say_so() {
     );
     assert_eq!(
         got.report.warnings,
-        vec![ImportWarning::SeveralUncertainties { representation: 50 }]
+        vec![ImportWarning::SeveralUncertainties {
+            representation: Some(50)
+        }]
     );
 }
 
@@ -275,7 +277,7 @@ fn missing_units_are_read_only_when_assumed_and_the_assumption_is_recorded() {
     // The uncertainty has no unit: it is in the (file's) length unit.
     assert_eq!(c.uncertainty, Uncertainty::Stated(0.5 * 25.4));
     assert_eq!(got.report.assumed.len(), 1);
-    assert_eq!(got.report.assumed[0].representation, 50);
+    assert_eq!(got.report.assumed[0].representation, Some(50));
     assert_eq!(got.report.assumed[0].which, c.assumed);
 
     // No context: both assumed, and an unitless uncertainty cannot exist.

@@ -11,6 +11,7 @@ use crate::error::StepError;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::skeleton::{self, ShellPlan};
+use crate::tessellated;
 use crate::units::{self, Resolved, UnitsFault};
 
 /// What the caller decides about a read.
@@ -130,8 +131,10 @@ pub struct ImportedBody {
     pub name: String,
     /// Solid or sheet.
     pub kind: SolidOrSheet,
-    /// The first representation (entity id, in id order) that lists it.
-    pub representation: u64,
+    /// The first representation (entity id, in id order) that lists it; `None` for a body of
+    /// the file's unlisted topology (a file whose topology no representation lists, read in
+    /// its one geometric representation context).
+    pub representation: Option<u64>,
     /// The units and uncertainty of that representation's context.
     pub context: Resolved,
     /// Its shells: a solid's outer shell first, then its voids.
@@ -178,7 +181,64 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         .collect();
     let mut assumed = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {
+        let context = units::resolve(ex, ctx, opts.assume_units).map_err(|f| match f {
+            UnitsFault::Missing(missing) => match representation {
+                Some(representation) => StepError::NoUnits {
+                    representation,
+                    missing,
+                },
+                None => StepError::UnlistedContext {
+                    contexts: Vec::new(),
+                },
+            },
+            // Only a context names units, so only one can name two: `ctx` is that context.
+            UnitsFault::Conflicting(which) => StepError::ConflictingUnits {
+                context: ctx.or(representation).unwrap_or_default(),
+                which,
+            },
+        })?;
+        if context.assumed.any() {
+            assumed.push(AssumedUnits {
+                representation,
+                units: context.units,
+                which: context.assumed,
+            });
+        }
+        if context.several_uncertainties {
+            warnings.push(ImportWarning::SeveralUncertainties { representation });
+        }
+        Ok::<_, StepError>(context)
+    };
+    // One body's plan into `bodies`, or its fault into `skipped`.
+    let mut plan =
+        |entity: u64, name: &str, representation: Option<u64>, context: Resolved, planned| {
+            match planned {
+                Ok((kind, shells)) => bodies.push(ImportedBody {
+                    entity,
+                    name: name.to_owned(),
+                    kind,
+                    representation,
+                    context,
+                    shells,
+                    proved_to: opts.proved_to,
+                }),
+                Err(e) => skipped.push(Skipped {
+                    entity,
+                    why: SkipReason::Malformed(Box::new(e)),
+                }),
+            }
+        };
+    // Whether any representation lists something read as a body: a body, or a tessellated
+    // item (read by `tessellated`). Only a file that lists none is read from its unlisted
+    // topology, as the pin does (its `with_selection_mode`, when nothing is planned).
+    let mut lists_any = false;
     for rep in &products.representations {
+        lists_any |= rep.items.iter().any(|i| match &i.kind {
+            ItemKind::Body(_) => true,
+            ItemKind::Other(name) => tessellated::is_name(name),
+            _ => false,
+        });
         let listed: Vec<_> = rep
             .items
             .iter()
@@ -190,43 +250,37 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         if listed.is_empty() {
             continue;
         }
-        let context = units::resolve(ex, rep.context, opts.assume_units).map_err(|f| match f {
-            UnitsFault::Missing(missing) => StepError::NoUnits {
-                representation: rep.entity,
-                missing,
-            },
-            UnitsFault::Conflicting(which) => StepError::ConflictingUnits {
-                context: rep.context.unwrap_or(rep.entity),
-                which,
-            },
-        })?;
-        if context.assumed.any() {
-            assumed.push(AssumedUnits {
-                representation: rep.entity,
-                units: context.units,
-                which: context.assumed,
-            });
-        }
-        if context.several_uncertainties {
-            warnings.push(ImportWarning::SeveralUncertainties {
-                representation: rep.entity,
-            });
-        }
+        let context = resolve(Some(rep.entity), rep.context)?;
         for (item, kind) in listed {
-            match skeleton::body(ex, item.entity, kind) {
-                Ok((shape, shells)) => bodies.push(ImportedBody {
-                    entity: item.entity,
-                    name: item.name.clone(),
-                    kind: shape,
-                    representation: rep.entity,
-                    context,
-                    shells,
-                    proved_to: opts.proved_to,
-                }),
-                Err(e) => skipped.push(Skipped {
-                    entity: item.entity,
-                    why: SkipReason::Malformed(Box::new(e)),
-                }),
+            let planned = skeleton::body(ex, item.entity, kind);
+            plan(item.entity, &item.name, Some(rep.entity), context, planned);
+        }
+    }
+    if !lists_any {
+        let roots = skeleton::unlisted(ex);
+        if !roots.is_empty() {
+            // The file's topology is listed by no representation: it is read in the file's
+            // one geometric representation context, the only one that can be its units.
+            // With several, which one is not said, so the read refuses; with none, only
+            // assumed units read it.
+            let contexts: Vec<u64> = ex
+                .instances()
+                .filter(|(_, e)| e.has("GEOMETRIC_REPRESENTATION_CONTEXT"))
+                .map(|(id, _)| id)
+                .collect();
+            if contexts.len() > 1 {
+                return Err(StepError::UnlistedContext { contexts });
+            }
+            let context = resolve(None, contexts.first().copied())?;
+            for (id, kind) in roots {
+                let name = ex
+                    .get(id)
+                    .and_then(|e| e.params().first())
+                    .and_then(scx_p21::Param::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let planned = skeleton::unlisted_body(ex, id, kind);
+                plan(id, &name, None, context, planned);
             }
         }
     }

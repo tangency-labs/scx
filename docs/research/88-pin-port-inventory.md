@@ -88209,3 +88209,57 @@ SolidCraft PR #29456; the pin (ba1011fe0d) has the overshoot too.
 - Tests: PR's 10 `side_planes.rs` unit tests ported (`loft::rails::side_planes::tests`; `a_callers_planes_are_checked` not portable: `move_rail_station` not ported); PR's `tests/loft_rails.rs` half nose and half frustum ported (scx-make `loft_rails::a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom`, `a_half_frustum_along_two_straight_rails_is_exact`); `a_rail_with_no_nurbs_form_is_refused_as_a_rail_not_a_section_curve` not portable (scx rails are NURBS by type); engine test as scx-rig `ops::a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0`.
 - Cost (scx-make test profile, debug assertions on, instructions:u on one core, best of 3, op = probe minus empty probe 1.52M): half nose loft (Scale) main 361.5M, side planes only 397.6M (+10.0%), branch (with flat-wall planes) 402.7M (+11.4%). The kept stations differ from the turned ones, so the guided loop's certificate work differs; not split further. Pin not measured (the pin builds the overshooting body; #29456 is not in it).
 - retries: none (station_map chooses the kept or turned move up front from the geometry, the PR's own decision; nothing re-runs on failure). slow-downs: +11.4% on the half nose loft (above), `// perf:` at `station_map`. sampled: none. solidcore bugs: the pin's overshoot (fixed upstream by #29456). pin-shape: none.
+
+## PF3017 as built (12-12): STEP topology no representation lists
+
+SolidCraft gate 748 item 14 (case 2): a file whose one `OPEN_SHELL` no representation lists read
+as no bodies (`ImportWarning::NoBodies`); the pin reads it. The pin's route (kernel-solidcore
+`step_in` `with_selection_mode`, the `UNLISTED` representation, and solidcore-step
+`topology::roots`): when nothing is planned from the file's representations, the file's unlisted
+topology is read in the file's one geometric representation context, if it has exactly one.
+
+Ported to `scx_step::read` in one path, decided up front: a file that lists no body (nor a
+tessellated item) in any representation is read from `skeleton::unlisted`, the pin's `roots`
+(solids and surface models no entity refers to, then shells no solid, model or shell lists,
+then faces no shell lists, id order within each; a style, layer or invisibility reference does
+not count). A solid or model is planned as when listed; a shell on its own is a sheet of that
+shell; a face on its own a sheet of that face (`skeleton::unlisted_body`, the pin's
+`item_shells`/`shell_faces` branches for a shell or face item). The bodies carry
+`ImportedBody::representation == None` (was `u64`; the pin's sentinel `u64::MAX` is not
+ported), and so do `AssumedUnits` and `ImportWarning::SeveralUncertainties` for them.
+
+Differs from the pin by name, not by result: with several contexts the pin reads in default
+units (millimetres, no stated uncertainty); scx refuses `StepError::UnlistedContext { contexts }`
+(`unlisted_context`), since which context the numbers are in is not said. With none, the pin
+takes its defaults; scx reads only with `ReadOptions::assume_units` (reported in
+`ImportReport::assumed`), else the same refusal with no contexts, as a listed representation
+whose context names no units is `NoUnits`.
+
+**Tests** (scx-step `tests/analytic.rs`):
+- `an_open_shell_no_representation_lists_is_a_sheet_of_it`: the triage cases 1-3; case 2
+  reads as one sheet with no representation, builds Full-clean with area 100 and the same
+  counts as case 1 (listed in a surface model).
+- `a_face_no_shell_lists_is_a_one_face_sheet`: ported from the pin's test of that name
+  (`FACE_SURFACE` triangle of `POLY_LOOP` bound, area 31.5), plain and styled on a layer.
+- `a_solid_no_representation_lists_is_read_unless_a_body_is_listed`: a bare
+  `MANIFOLD_SOLID_BREP` reads as a solid (volume 6000, Full-clean); a stray face beside a
+  listed solid stays out (the pin reads unlisted topology only when nothing is planned).
+- `unlisted_topology_needs_the_files_one_context`: two contexts refuse by name; none refuses
+  unless units are assumed, and then the assumption is reported.
+- `synthetic.rs`: three assertions re-typed to `Some(50)` for the `Option` fields.
+
+**Measured** (instructions:u, one pinned core, release (debug assertions off), import = parse,
+read and build of the file's bodies, op = import run minus file-load run, best of 3; scx base
+7018aa75c1; the pin's `step_import_unchecked` on the same files):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 1: one-face `OPEN_SHELL` in a surface model | 584,142 (built) | 583,213 (built, -0.2%) | 5,889,510 |
+| 2: the same shell, listed by no representation | 247,851 (no bodies) | 587,908 (built) | 5,945,070 |
+
+Case 2 now builds at about the cost of case 1 (0.10x the pin). The unlisted scan runs only for
+a file that lists no body; a file that lists one pays one pass over its representations' items.
+
+- retries: none. slow-downs: none (case 2 goes from no bodies to built; case 1 unchanged).
+- sampled: none. solidcore bugs: none. pin-shape: none (the pin's `u64::MAX` representation
+  sentinel is replaced by `representation: None`).
