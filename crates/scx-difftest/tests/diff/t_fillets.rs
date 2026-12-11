@@ -222,9 +222,19 @@ const DIFFERS: [(&str, &str); 7] = [
 /// `sphere_on_plane_round`): 21.230274639 - 0.084201229 = 21.146073410. The turn moves only
 /// the seam and the poles, not the volume.
 ///
+/// `pt-a02defbcc61e60d8#0` (the pin's
+/// `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`, row `PF2798`,
+/// `bug:overflowed-round-drops-an-asked-edge`): the 20 mm cube's corner R21 on x with R5 on
+/// the y and z uprights, beside a notched boss rounded 0.3. The pin drops both uprights; the
+/// truth carries them, the intersection of the single rounds: the R21's 6107.529369550 less
+/// twice `int xb(z) (sqrt(441 - (21 - z)^2) - 1) dz` (scx-blend's `consumed.rs` `carried`,
+/// Simpson at 4e5 steps), 6053.122711734, plus what the boss adds with its rounds on the
+/// plain cube by the pin's own build, 149.545854747 (the two blends are disjoint, as the pin
+/// test says): 6202.668566481.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 18] = [
+const TRUTHS: [(&str, usize, f64, f64); 19] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -293,6 +303,7 @@ const TRUTHS: [(&str, usize, f64, f64); 18] = [
     ("pt-5dd9286d12aa2c90", 0, 31638.816646247, ACCURACY),
     ("pt-86450fdcc46646df", 0, 21.146073410325, ACCURACY),
     ("pt-92f9afe6c037f4b1", 0, 21.146073410325, ACCURACY),
+    ("pt-a02defbcc61e60d8", 0, 6202.668566481, ACCURACY),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
 /// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,

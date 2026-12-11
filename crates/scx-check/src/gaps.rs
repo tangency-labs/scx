@@ -900,6 +900,7 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::EdgesWithinCoincidence { a, b, .. } => {
             (22, Entity::Edge(*a), Some(Entity::Edge(*b)), 0, 0)
         }
+        Finding::EdgeAlongChain { edge, chain, .. } => chain_key(*edge, *chain),
         Finding::OddEuler { face, .. } => (23, Entity::Face(*face), None, 0, 0),
         Finding::TubeNotClear {
             entity, reaches, ..
@@ -935,6 +936,18 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
 }
 
 /// Two edges of a face; two crossings of one pair stay in the order they were found.
+/// The sort key of an edge along a chain (`PF2767`): the edge, the chain's first edge, then
+/// its second.
+fn chain_key(edge: EdgeId, [a, b]: [EdgeId; 2]) -> (u8, Entity, Option<Entity>, u8, u64) {
+    (
+        25,
+        Entity::Edge(edge),
+        Some(Entity::Edge(a)),
+        0,
+        u64::from(b.raw()),
+    )
+}
+
 fn loops_key(
     kind: u8,
     face: FaceId,
@@ -980,6 +993,7 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
         Undecided::EdgesWithinCoincidence { a, b, .. } => {
             (22, Entity::Edge(*a), Some(Entity::Edge(*b)), 0, 0)
         }
+        Undecided::EdgeAlongChain { edge, chain, .. } => chain_key(*edge, *chain),
         Undecided::TubeNotClear {
             entity, reaches, ..
         } => (15, *entity, Some(*reaches), 0, 0),

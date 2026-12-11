@@ -60,8 +60,6 @@ pub struct OpenBlended {
     pub made: Vec<MadeFace>,
     /// Each opened corner's hole, in the fills' order.
     pub holes: Vec<Hole>,
-    /// The asked edges taken away whole before they were rounded, as [`Blended::removed`].
-    pub removed: Vec<EdgeId>,
 }
 
 /// Why [`blend_open`] gives no sheet.
@@ -106,18 +104,13 @@ pub fn blend_open(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<OpenBlended, OpenError> {
-    let Blended {
-        done,
-        made,
-        fills,
-        removed,
-    } = blend_with(body, asks, opts, cx).map_err(OpenError::Blend)?;
+    let Blended { done, made, fills } =
+        blend_with(body, asks, opts, cx).map_err(OpenError::Blend)?;
     if fills.is_empty() {
         return Ok(OpenBlended {
             done,
             made,
             holes: Vec::new(),
-            removed,
         });
     }
     let any: BTreeSet<FaceId> = fills
@@ -145,7 +138,6 @@ pub fn blend_open(
         done: Done::new(sheet.body, changes, report),
         made,
         holes,
-        removed,
     })
 }
 

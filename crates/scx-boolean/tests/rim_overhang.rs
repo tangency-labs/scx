@@ -84,6 +84,31 @@ fn one_clean_solid(body: &Brep, want: f64, rel: f64, what: &str) {
     assert!((v - want).abs() <= rel * want, "{what}: {v} vs {want}");
 }
 
+/// As [`one_clean_solid`], but the full check finds only the sliver's boss arc along the rim
+/// arc the seam vertex splits (`EdgeAlongChain`, PF2767; PF2816).
+fn sliver_along_the_rim(body: &Brep, want: f64, what: &str) {
+    let doc = Document::default();
+    scx_check::contract(
+        body,
+        &mut PlainCx::new().cx(&doc),
+        scx_check::Contacts::Refused,
+    )
+    .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+    let found = scx_check::check(body, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
+        .unwrap_or_else(|e| panic!("{what}: check {e:?}"));
+    assert!(
+        matches!(
+            found.list.as_slice(),
+            [scx_check::Finding::EdgeAlongChain { .. }]
+        ),
+        "{what}: {:?}",
+        found.list
+    );
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+    let v = volume(body);
+    assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} vs {want}");
+}
+
 /// The torus of radii 1.8 and 0.6 about z, its seam meridian on +X, less everything below
 /// z = 0: the half torus whose flat face's outer rim is the circle of radius 2.4.
 fn half_torus(doc: Document) -> Brep {
@@ -121,7 +146,17 @@ fn a_boss_overhanging_a_half_torus_flat_face_by_a_tolerance_joins() {
     for d in [1e-7, 1e-6, 3e-6, 5e-6, 7e-6, 9e-6, 1e-5, 1.5e-5, 2e-5] {
         let boss = rod([2.33 + d, 0.0, -0.14], 0.07, 0.14, doc);
         let joined = op(&half, &boss, BooleanOp::Union, doc);
-        one_clean_solid(&joined, want, 1e-8, &format!("d {d:e}"));
+        if d == 1.5e-5 {
+            // The rim's seam vertex (+X) lies inside the overhang and splits the rim arc the
+            // sliver's boss arc runs along: the full check finds the arc along that chain of
+            // two (PF2767), at a gap of 1.5e-5 under the summed reaches' 2e-5. The sliver is
+            // above the resolution, so it is the right body (12-10 sub-resolution ruling);
+            // the summed allowance is what PF2788 replaces and PF2816 moves the check to
+            // max(res, acc1, acc2), after which this case checks clean again.
+            sliver_along_the_rim(&joined, want, &format!("d {d:e}"));
+        } else {
+            one_clean_solid(&joined, want, 1e-8, &format!("d {d:e}"));
+        }
         let faces = if d <= 1e-5 { 4 } else { 5 };
         assert_eq!(joined.faces().count(), faces, "d {d:e}");
     }

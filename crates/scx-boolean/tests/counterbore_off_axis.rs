@@ -19,8 +19,9 @@
 //!   and 300 at `o = 6e-6`. The window is now held to the gap its ends' vertices record.
 //!
 //! Every case now builds, its contract held with the tangent line an edge of four fins in
-//! radial order (`BO31b`) and its volume the plate's less the ring's plus the crescent's, or
-//! is refused with a typed cause: `ThinnerThanResolution` where the crescent is within the
+//! radial order (`BO31b`) and its volume the plate's less the ring's plus the crescent's (or,
+//! where the crescent is thinner than the resolution everywhere, opened with its thickness
+//! recorded as a raised accuracy: PF2784), or is refused with a typed cause: `ThinnerThanResolution` where the crescent is within the
 //! zone (PF506), `NonManifold` where the tangent line cannot be kept as a slit. Never a
 //! defect.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -113,8 +114,23 @@ fn judged(plate: &Brep, whole: f64, o: f64, psi: f64, full: bool, wrong: &mut Ve
     // The ring's material within the plate on axis, 1 deep, radius 3 less 1.5, less the
     // crescent kept between the walls, 1 high.
     let want = PI * (9.0 - 2.25) - PI * ((1.5 + o) * (1.5 + o) - 2.25);
-    match run(plate, &ring(o, psi), BooleanOp::Subtract) {
-        Ok(body) => {
+    match boolean(
+        plate,
+        &ring(o, psi),
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&Document::default()),
+    ) {
+        Ok(done) => {
+            // A crescent thinner than the resolution everywhere (`2 o` under the zone) may
+            // be opened (Brett's sub-resolution ruling, PF2784): the ring's whole material
+            // lost, the move recorded as an accuracy of at least the crescent's thickness.
+            let opened = done
+                .report
+                .raised
+                .iter()
+                .any(|r| r.after.length().mm() >= 2.0 * o * (1.0 - 1e-6));
+            let want = if opened { PI * (9.0 - 2.25) } else { want };
+            let body = done.body;
             let doc = Document::default();
             let mut plain = PlainCx::new();
             let mut cx = plain.cx(&doc);

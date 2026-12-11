@@ -36,10 +36,12 @@
 //! circle's is `r dt^2 / 8`. The circle is a contact (`CurveBound::ToSurfaces`), the loop
 //! a crossing, and the nodes `Crossing` nodes (two circle arcs and two loop arcs leave
 //! each). The form is taken where the equalities hold exactly in the frames' numbers (the
-//! sweeps that make this pair build it so), or where the numbers stand within the gap
-//! `closed` takes a node within of its level (`min(tol, bar^2 / 32 r)`): the radii's
-//! difference, the axis's height off the torus's plane and its tilt over the reach, and
-//! `| R - |c| |` together (PF2676: a weld's cap turned and moved, each a rounding off). A gap
+//! sweeps that make this pair build it so), proved in exact arithmetic (`Proved`: a turned
+//! frame's rounded height and tilt can read zero where the true ones are not, PF2817), or
+//! where the numbers stand within the gap `closed` takes a node within of its level
+//! (`min(tol, bar^2 / 32 r)`): the radii's difference, the axis's height off the torus's
+//! plane and its tilt over the reach, and `| R - |c| |` together, each with its rounding
+//! (PF2676: a weld's cap turned and moved, each a rounding off). A gap
 //! `g` parts the circle into curves within `sqrt((2 r + g) g)` of it, under a quarter of the
 //! bar, which each point's error then carries, as a node within the gap of its level does.
 //! There the true curves are two loops that avoid the nodes, which neither the circle nor
@@ -74,7 +76,7 @@
 //! `place`): in the span's chord bound and in the bisections that cut a span at an
 //! extent's rim or a periodic seam (a node can sit on the cylinder's seam; read at its
 //! cylinder's angle the bisection ran over the wrong stretch of the loop). Taken only where
-//! the equalities other than `|c| = R` hold exactly and `R - |c|` is off `0` and `2 r` by
+//! the equalities other than `|c| = R` are proved exact and `R - |c|` is off `0` and `2 r` by
 //! more than `cu`'s rounding; `cu`'s rounding is in every point's forward error.
 //!
 //! # Beside a node
@@ -143,6 +145,7 @@
 //! by the parameter, so the turning points (where `w`'s root is a square root of the
 //! angle) need no other chart.
 
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -241,6 +244,72 @@ enum Form {
     },
 }
 
+/// A square pair's departures from the touching pair, in the frames' own numbers (each axis
+/// a direction of any length, each origin a point), from exact arithmetic ([`Expansion`])
+/// (PF2817): a rounding that happens to read zero proves nothing here. `on_plane`: the
+/// cylinder's axis on the torus's plane and square to its axis (`z_t . z_k = 0` and
+/// `o . z_t = 0`, `o = o_k - o_t`) exactly; `tangent`: the axis exactly at `R` from the
+/// centre (`c = o . (z_t x z_k) / |z_t x z_k|`, so `T^2 = R^2 N^2` with `T` the triple
+/// product and `N^2 = |z_t x z_k|^2`). `h`, `tilt` and `dd` bound the true `|h|`, the
+/// sine of the axes' angle off square and `| |c| - R |` (`|T^2 - R^2 N^2| / (R N^2)`, as
+/// `|c| + R >= R`), each read once from its exact value and rounded up.
+#[derive(Clone, Copy, Debug)]
+struct Proved {
+    on_plane: bool,
+    tangent: bool,
+    h: f64,
+    tilt: f64,
+    dd: f64,
+}
+
+impl Proved {
+    fn of(ot: Point3, ok: Point3, zt: Vec3, zk: Vec3, big: f64) -> Self {
+        let exact = |v: Vec3| [Expansion::of(v.x), Expansion::of(v.y), Expansion::of(v.z)];
+        let dot = |a: &[Expansion; 3], b: &[Expansion; 3]| {
+            a[0].mul(&b[0]).add(&a[1].mul(&b[1])).add(&a[2].mul(&b[2]))
+        };
+        let cross = |a: &[Expansion; 3], b: &[Expansion; 3]| {
+            [
+                a[1].mul(&b[2]).sub(&a[2].mul(&b[1])),
+                a[2].mul(&b[0]).sub(&a[0].mul(&b[2])),
+                a[0].mul(&b[1]).sub(&a[1].mul(&b[0])),
+            ]
+        };
+        let (zt, zk) = (exact(zt), exact(zk));
+        let o = [
+            Expansion::difference(ok.x, ot.x),
+            Expansion::difference(ok.y, ot.y),
+            Expansion::difference(ok.z, ot.z),
+        ];
+        let (tilt, h) = (dot(&zt, &zk), dot(&o, &zt));
+        let n = cross(&zt, &zk);
+        let (t, n2) = (dot(&o, &n), dot(&n, &n));
+        let r = Expansion::of(big);
+        let d = t.mul(&t).sub(&r.mul(&r).mul(&n2));
+        // `x / y` for an exact `x` over a positive exact `y`, rounded up
+        let over = |x: &Expansion, y: f64| {
+            if x.sign() == 0 {
+                0.0
+            } else if y > 0.0 {
+                up(x.enclosure().mag() / y * (1.0 + 4.0 * f64::EPSILON))
+            } else {
+                f64::INFINITY
+            }
+        };
+        let (zt2, zk2) = (
+            dot(&zt, &zt).enclosure().mig(),
+            dot(&zk, &zk).enclosure().mig(),
+        );
+        Self {
+            on_plane: tilt.sign() == 0 && h.sign() == 0,
+            tangent: d.sign() == 0,
+            h: over(&h, zt2.sqrt()),
+            tilt: over(&tilt, (zt2 * zk2).sqrt()),
+            dd: over(&d, big * n2.enclosure().mig()),
+        }
+    }
+}
+
 /// [`Pair::jet_beside`]'s enclosures over a span.
 #[derive(Clone, Copy, Debug)]
 struct Beside {
@@ -293,8 +362,12 @@ impl<'s> Pair<'s> {
                 up(8.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + o.z.abs() + big + small + rk));
             // The cylinder's axis on a tangent of the centre circle, the radii equal: the
             // tubes touch along a meridian (module docs, "Touching"). Exact only: the curves
-            // are the ideal pair's, and a gap would part the circle.
-            let exact = small == rk && h == 0.0 && zt.dot(zk) == 0.0;
+            // are the ideal pair's, and a gap would part the circle. The rounded `h` and tilt
+            // reading zero proves nothing (PF2817: a pair turned 0.7 rad reads both zero
+            // with a true height of -1.4e-16), so [`Proved`] decides in exact arithmetic.
+            // Only where the radii alone keep within the gap: no other pair is either.
+            let proved = ((small - rk).abs() <= gap).then(|| Proved::of(ot, ok, zt, zk, big));
+            let exact = small == rk && proved.is_some_and(|p| p.on_plane);
             // The axis a secant of the centre circle (module docs, "Secant"), off both ends
             // of its range by more than `cu`'s rounding: `R - |c|` above zero and under
             // `2 r`, and `R + |c|` above `2 r`, so the near loops keep off `X = 0`.
@@ -304,8 +377,12 @@ impl<'s> Pair<'s> {
             // How far the numbers stand from those equalities: the radii's difference, the
             // axis's height off the torus's plane, its tilt out of it over the reach, and
             // `R - |c|` (PF2676: a pair made turned, each a rounding off).
-            let ideal = up((small - rk).abs() + h.abs() + zt.dot(zk).abs() * reach + dd.abs());
-            if exact && cu.abs() == big {
+            // Each read from its exact value (PF2817): a pair not proved touching stands
+            // off by at least the roundings that read zero, so it is never the exact pair.
+            let ideal = proved.map_or(f64::INFINITY, |p| {
+                up((small - rk).abs() + p.h + p.tilt * reach + p.dd)
+            });
+            if exact && proved.is_some_and(|p| p.tangent) && cu.abs() == big {
                 Form::Touching {
                     cu,
                     g0: -o.dot(zk),
