@@ -212,6 +212,17 @@ fn wall(b: &Brep, t: f64) -> f64 {
         .body;
     let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import).unwrap().class);
     assert_eq!(class, Class::Solid, "shell {t}");
+    // Each offset tight-corner patch runs tangent to the cylinder beside it along their
+    // edge; against the strips of that cylinder below the edge's tube band the patch's
+    // valley floors along the edge, within the tolerance of the whole cylinder but not of
+    // the strip, are proved off it (row PF2850): no pair is left undecided.
+    let found = with_cx(|cx| scx_check::faces_cross(&s, cx)).unwrap();
+    assert!(
+        found.undecided.is_empty(),
+        "shell {t}: {:?}",
+        found.undecided
+    );
+    assert!(found.list.is_empty(), "shell {t}: {:?}", found.list);
     vol(&s)
 }
 

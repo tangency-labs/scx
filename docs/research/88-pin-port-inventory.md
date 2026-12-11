@@ -85581,3 +85581,47 @@ exact test reaches the pinch before the build, so the rise stands as a declared 
 retries: none. slow-downs: the fine drill's refusal, +33-42% over main (above); one bisection (`last`) per open end that lies outside a face on
 the other face's rim, as PF2858 had it (rare path). sampled: none. solidcore bugs: none.
 pin-shape: none.
+
+## offset-strict-2 slice 1 as built (12-11, area-offset-strict-2-1): PF2850, the tight corner's floors
+
+- **Cause.** The four tight-corner pairs (16,19), (17,19), (17,20), (18,20) of the shelled
+  rounded box each ask a narrow strip of the radius-4 cylinder, below the tube band about
+  the edge it shares with the offset corner patch, against the whole patch. The patch runs
+  tangent to the whole cylinder along that edge, so `valley::piece` gives a floor there, in
+  a square whose box meets the strip's corner (in height and in angle both). The strip's
+  own points are 0.012 from the patch at the nearest (sampled 300x300), but nothing cut the
+  floor away: `valley::chains` could not chain it and the pair ended `Unresolved` (1e-5).
+  The 11-12 hand-off read the floor as outside the strip in angle; it is not: the floor's
+  box straddles the strip's angle and height at once, so neither a height nor an angle test
+  on the whole square drops it.
+- **Fix (certified, one route).** `FieldRules::floor_apart` (scx-ssi `general/field.rs`):
+  each floor a valley piece returns is tested before it is kept. Where every floor vertex is
+  apart from the face, its zone (`Floor::zone`: the square, or a sliver's band) is quartered
+  up to `FLOOR_CUT_DEPTH` (8) times until every part's certified box is apart from every
+  partner box of the field side or past a side of its extent (`past_side`), the screen's own
+  geometric drop tests. Such a floor holds no point within the tolerance of the face and is
+  dropped. A floor on the face fails at its first vertex. Not a retry: it runs on every floor,
+  up front.
+- **Tried and dropped.** An angle test for a cylinder field side (`Cylinder::apart_beside`,
+  half-planes through the arc's end rulings) in `drops` and in the cut: it decided nothing
+  more and cut no part sooner on these cases, so it is not in the slice.
+- **Moved.** The four pairs decide (probe on the dump records: undecided empty, none found).
+  `shell_tight_corner` `wall` now runs `scx_check::faces_cross` on all four shells and asserts
+  nothing undecided and nothing crossing; on main it fails on the pairs above. The test runs
+  32 s -> 51 s (test profile). scx-ssi suite unchanged (622 pass).
+- **Costs** (instructions:u, op only = shell minus making the part, best of 3, one core;
+  scx built with debug assertions off; pin release, oss5 probe; main 7c676ceff4):
+
+  | Shell | main | branch | pin |
+  |---|---|---|---|
+  | convex in | 177.85G | 377.96G (+112%) | 46.40G |
+  | convex out | 187.67G | 187.66G | 46.17G |
+  | concave in | 93.41G | 93.42G | 19.14G |
+  | concave out | 89.24G | 160.48G (+80%) | 17.81G |
+
+  The rise is the op's own crossing gate searching the whole pair where on main it stopped
+  at the first refused strip (1013 traced strips against 13 on the (16,19) probe); the cut
+  itself is about 4000 part boxes there. Declared at the site (`// perf:`); an SD row is asked.
+
+retries: none. slow-downs: convex in +112%, concave out +80% (op, above). pin-shape: none.
+sampled: none. solidcore bugs: none.

@@ -219,6 +219,12 @@ const NEWTON_STEPS: usize = 8;
 /// the surface point it is centred at.
 const ROUNDING: f64 = 1e-6;
 
+/// The most times a valley floor's zone is quartered to prove it off the field side's face
+/// ([`FieldRules::floor_apart`]): parts 256 times smaller across than the zone. A work cap
+/// only: a floor not proved off by then is kept and chained as before. Only the parts not yet
+/// proved are quartered, each charged to the budget.
+const FLOOR_CUT_DEPTH: u32 = 8;
+
 /// A box grown by `r` on every side, rounded outward.
 pub(super) fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
     let dn = |x: f64| (Ivl::from(x) - Ivl::from(r)).lo;
@@ -788,6 +794,68 @@ impl FieldRules<'_> {
                 && drop_bound(self.form, bbox, self.net.delta, self.tol)
                     .is_some_and(|c| c < self.b.drop && signed_past(g, wk, c)))
             || past_side(self.ns, self.fs, self.fe, bbox, self.tol).is_some()
+    }
+
+    /// Whether the box `b` of the net side holds no point within the tolerance of the field
+    /// side's face, as the screen's geometric drops read it ([`Self::drops`]): apart from
+    /// every partner's box or past a side of the extent ([`past_side`]).
+    fn apart(&self, b: &Extent3d) -> bool {
+        self.partners.iter().all(|p| boxes_apart(b, p, self.tol))
+            || past_side(self.ns, self.fs, self.fe, b, self.tol).is_some()
+    }
+
+    /// Whether the valley floor `f` lies off the field side's face (PF2850): its zone (its
+    /// square, or a sliver's band in it: [`valley::Floor::zone`]), cut into quarters up to
+    /// [`FLOOR_CUT_DEPTH`] times, has every part's certified box ([`Surface::box_over`])
+    /// proved [`apart`](Self::apart). Every exact zero of the floor lies there, so such a
+    /// floor holds no common point of the faces: the net side
+    /// runs tangent to the field side's whole surface there (a NURBS patch along a cylinder's
+    /// rim against a strip of the face beside that rim, whose box meets the square's but
+    /// whose points are not near it). Tried only where every vertex of the floor is apart
+    /// alone, so a floor on the face pays one test per vertex. Each part tested is charged.
+    ///
+    /// # Errors
+    ///
+    /// The budget's exhaustion and the stop's.
+    fn floor_apart(
+        &self,
+        f: &valley::Floor,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SsiError> {
+        let Some(zone) = f.zone() else {
+            return Ok(false);
+        };
+        if !f
+            .vertices()
+            .all(|v| Extent3d::from_point(self.ns.point(v)).is_some_and(|b| self.apart(&b)))
+        {
+            return Ok(false);
+        }
+        let mut parts = vec![(zone, 0)];
+        while let Some((q, depth)) = parts.pop() {
+            budget.charge(1)?;
+            stop.check()?;
+            if self.ns.box_over(q).is_some_and(|b| self.apart(&b)) {
+                continue;
+            }
+            if depth == FLOOR_CUT_DEPTH {
+                return Ok(false);
+            }
+            let m = q.mid();
+            for (lo, hi) in [
+                (q.min(), m),
+                (Point2::new(m.x, q.y_min()), Point2::new(q.x_max(), m.y)),
+                (Point2::new(q.x_min(), m.y), Point2::new(m.x, q.y_max())),
+                (m, q.max()),
+            ] {
+                let Some(e) = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y) else {
+                    return Ok(false);
+                };
+                parts.push((e, depth + 1));
+            }
+        }
+        Ok(true)
     }
 
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
@@ -4881,7 +4949,15 @@ pub(super) fn traced(
         let o = match trace_or_floors(&cell, &wk, margins, budget, stop) {
             Ok(PieceOut::Cell(o)) => o,
             Ok(PieceOut::Floors(f)) => {
-                floors.extend(f.floors);
+                // perf: PF2850, a pair whose floors are proved off the face is now decided where
+                // it was refused at its first such floor, so the whole pair is searched: the
+                // tight corner's shell inward 177.8G -> 378.0G op (pin 46.4G), the pocket's
+                // outward 89.2G -> 160.5G (pin 17.8G), most of it the pair's other strips.
+                for x in f.floors {
+                    if !piece.floor_apart(&x, budget, stop)? {
+                        floors.push(x);
+                    }
+                }
                 shoulders.extend(f.shoulders);
                 crossing_squares
                     .extend(f.crossings.into_iter().map(|r| (r, piece.partners.clone())));
