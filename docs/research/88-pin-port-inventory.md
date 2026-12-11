@@ -82253,6 +82253,102 @@ only proved fits enter the map.
   Removed: none.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## min-angle port slice 1 as built (12-06, area-min-angle-2-1, PF1101): shaping as one queue in place
+
+**Before.** `curved::refine` shaped a face in rounds, at most 24 (`shape::ROUNDS`). Each round
+built a fresh `uv` CDT, flipped the whole face to Delaunay in space (`flip_in_space`) and took
+circumcentres under a round-snapshot rule (`shape::points`, with a half-radius "taken" wait and
+a scan of every segment per point). Where the rounds ran out the face fell back to its clean
+triangulation (PF2851).
+
+**Now (the pin's `shape`).** Shaping starts from the triangulation held to the chord in `uv` and
+edits it in place (`shape::Mesh`: triangles, a side map, kept sides, frozen fan triangles,
+stuck flags and a cached chord reading per slot):
+
+- the sides are first flipped to Delaunay in space (Lawson, the pin's margin, `uv` winding
+  kept), at most 8 flips a triangle;
+- one FIFO queue holds every triangle that is sharp, fails the chord or is long. scx reads the
+  chord with its proved bound and the size field (`curved::Reader`, the per-triangle logic
+  refine used before), where the pin samples the sag and tests `LONG * h`;
+- a triangle gets its circumcentre in space, carried to `uv` by its own affine map, found by a
+  walk (`Mesh::locate`, 4096 steps) and inserted in place (3 or 4 triangles), then flipped
+  locally (at most 256 flips a point). The new and flipped triangles go back on the queue;
+- encroachment: the side the walk passes, and the landed triangle's and its neighbours' sides,
+  by diametral ball in space (segments) or lens (ring sides). A ring side is halved in the face
+  (at most twice) or the point moves to its off-centre; a crease side is halved in place; an
+  edge side is asked cut (`Points::splits`) unless the narrow rule holds;
+- bounds: the floor `(1e-3 chord)^2`, the pin's `CROWDED` quarter of the longest side, a point
+  budget of `MOST_POINTS` (200000, the pin's `MAX_MESH_REFINE`) less the face's points, a unit
+  of the budget per pop, flip and walk step, and a stop check every 1024 pops.
+
+No rounds and no whole-face re-flip. If a triangle is still off the chord at the end (it waits
+on an edge cut), shaping answers `Shaped::Short`: the face's points and side lists go back to
+the mark taken before shaping (`Points::mark`/`restore`) and the face keeps its chord-held
+triangulation, named `Points` when nothing else is named. The cut rounds then go on as before.
+
+**Why not TR1's incremental insert.** `scx_algo::Triangulation` keeps its triangulation
+Delaunay in the scaled `uv`. Shaping needs it Delaunay in space, and its flips undo uv
+Delaunay sides, so the triangulation cannot host them. The shape-local mesh is the pin's route.
+
+**Narrow rule, refined.** The pin calls a triangle with two edge sides an ear of one curve, and
+cuts it. On a half annulus 1e-4 wide (`a_half_annulus_narrower_than_the_chord_is_named_narrow`),
+the end triangles have one side on the 1e-4 end edge and one on an arc. Cutting the arc there
+halves it toward the vertex round after round. The two arc walls, shaped in a different order,
+then cut their arcs at different stations, so the cap's two arcs crossed. Now two edge sides
+that meet at a vertex, one of them a whole edge (vertex to vertex) shorter than the chord, also
+count as a sliver: that edge is the face's width there (`EdgeSides::sliver`). An ear of one
+curve, and a corner whose short side is only a piece of a longer edge (the tee's sharp tip in
+`a_round_with_a_sharp_tip_is_shaped_to_an_end`, left at 0.1194 rad when any short side counted),
+are still cut.
+
+**Fuselage (instructions:u, best of 3, one core, release, the same host; op = run less
+load-only; pin with one call per process; angle 25 degrees).**
+
+| sections, chord | main tris / under / sharpest / op | head tris / under / sharpest / op | pin tris / under / sharpest / op |
+|---|---|---|---|
+| 14, 2 | 11512 / 6 / 0.1245 / 29.80e9 | 9058 / 0 / 0.4364 / 1.82e9 | 3434 / 0 / 0.4366 / 0.88e9 |
+| 14, 0.5 | 13176 / 12066 / 0.0269 / 3.13e9 | 30762 / 0 / 0.4363 / 6.21e9 | 13026 / 0 / 0.4364 / 3.20e9 |
+| 14, 0.1 | 56638 / 54062 / 0.0245 / 11.55e9 | 137368 / 0 / 0.4363 / 31.75e9 | 57430 / 0 / 0.4363 / 25.67e9 |
+| 61, 2 | 8530 / 51 / 0.1517 / 22.82e9 | 7512 / 0 / 0.4366 / 1.53e9 | 3486 / 0 / 0.4365 / 1.06e9 |
+| 61, 0.5 | 10512 / 9852 / 0.0096 / 1.90e9 | 21890 / 0 / 0.4364 / 4.78e9 | 13144 / 0 / 0.4364 / 3.27e9 |
+| 61, 0.1 | 40960 / 39659 / 0.0130 / 8.24e9 | 97922 / 0 / 0.4364 / 23.73e9 | 58520 / 0 / 0.4363 / 23.32e9 |
+
+Main named the face unshaped at every chord: its rounds ran out and it kept the clean
+triangulation. Head shapes every face fully, as the pin does: 0 triangles under the angle, the
+sharpest 0.436 rad, every chord bound within the chord. Its cost is 1.0-1.2x the pin's at chord
+0.1 and 1.5-2.1x at the coarser chords. The extra cost follows the extra triangles: head has
+1.7-2.6x the pin's triangles, because scx's chord refinement and seeding start from more points
+than the pin's. That is PF2872's (mesh-count-1), not shaping's.
+
+**Tests.** The unit tests in `shape::tests`:
+
+- the pin's sum-of-angles flip test;
+- flips in space, kept and fan sides;
+- the walk landing (Inside, OnSide, Beyond a kept side);
+- insert in place;
+- the crowd check;
+- the floor;
+- a crease side halved;
+- a square with a close pair shaped in place (area kept, Delaunay in space, determinism);
+- a triangle off the chord taking its circumcentre;
+- a triangle left off the chord giving `Short`;
+- the budget bounding shaping.
+
+`tests/shape.rs` `shaping_a_sliver_ends` now names Corner when a corner is sharper than every
+other angle; it no longer requires that Corner be absent when another angle ties the corner.
+On the 2 degree wedge one tip face has a 2 degree non-corner angle in its narrow part, named
+Narrow, beside its corner.
+
+Removed tests (on purpose):
+
+- `a_point_crowded_by_one_of_its_round_waits`: proved the rounds' half-radius wait rule, gone
+  with the rounds;
+- `a_unit_is_charged_for_every_sixty_four_begun`: proved the segment-scan charge, gone with the
+  scan;
+- `a_round_charges_what_its_circumcentres_are_held_against`: replaced by
+  `shaping_is_bounded_by_the_budget`;
+- `a_corner_crowds_a_point_within_a_quarter_of_the_longest_side`: replaced by
+  `a_point_is_crowded_by_corners_around_where_it_lands` on `Mesh::crowds`.
 ## PF2862 as built (12-06, area-sweep-skin-2): an oblique chain's sheet is cut where the path's curvature jumps
 
 - **Case.** PF2847 cut an oblique region's skin at each joint where the path's curvature

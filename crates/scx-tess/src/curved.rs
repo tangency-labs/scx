@@ -758,6 +758,87 @@ pub(crate) struct Held {
     pub(crate) leans: bool,
 }
 
+/// What a triangle's reading against the face's chord says of it ([`Reader::read`]).
+#[derive(Clone, Debug)]
+pub(crate) enum Read {
+    /// It holds, with its bound.
+    Holds(Held),
+    /// It fails on these boundary segments alone (each as its edge points' mesh indices, the
+    /// lower first, [`crate::shape::cuttable`]): they are cut instead of a point added.
+    Cut(Vec<[u32; 2]>),
+    /// It fails: a point is added in it.
+    Fails,
+}
+
+/// How a face's triangles are read against its chord, by [`refine`] and by the shaping it
+/// runs ([`crate::shape`]): the face's bound, its boundary sides' own failing, whether the
+/// bound reads which sides are the boundary's ([`Corners::rim`]), the resolution zone, the
+/// face's size (for [`along_ruling`]) and its surface.
+pub(crate) struct Reader<'a> {
+    pub(crate) bound: &'a dyn Fn(&Corners) -> Option<Held>,
+    pub(crate) side: &'a SideFails<'a>,
+    pub(crate) rims: bool,
+    pub(crate) zone: f64,
+    pub(crate) size: f64,
+    pub(crate) surface: &'a Surface,
+}
+
+impl Reader<'_> {
+    /// The reading of triangle `t` of `s`; `boundary` is the face's boundary sides
+    /// ([`boundary_sides`]), read when first needed. `None` for an index out of range.
+    pub(crate) fn read(
+        &self,
+        s: &Points,
+        t: [u32; 3],
+        boundary: &mut Option<Vec<[u32; 2]>>,
+    ) -> Option<Read> {
+        let [t0, t1, t2] = t;
+        let mut c = corners(s, t)?;
+        if self.rims {
+            let on = boundary.get_or_insert_with(|| boundary_sides(s));
+            for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
+                *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
+            }
+        }
+        // A triangle whose sides are all within the resolution is a point to the body: it
+        // lies within its longest side of its corners, which are on the surface, and its normal
+        // says nothing (slivers where edges meet closer than the zone).
+        let [a, b, cc] = c.at;
+        let longest = (b - a)
+            .length()
+            .max((cc - b).length())
+            .max((a - cc).length());
+        if longest <= self.zone {
+            return Some(Read::Holds(Held {
+                sag: longest,
+                leans: false,
+            }));
+        }
+        match (self.bound)(&c) {
+            Some(h) if !along_ruling(&c, longest, self.size, self.surface) => Some(Read::Holds(h)),
+            _ => {
+                // A boundary side that fails alone holds the triangle out whatever is put
+                // inside: it is cut instead of a point added.
+                let on = boundary.get_or_insert_with(|| boundary_sides(s));
+                let mut cuts = Vec::new();
+                for (i, j, p, q) in [(0, 1, t0, t1), (1, 2, t1, t2), (2, 0, t2, t0)] {
+                    if on.binary_search(&[p.min(q), p.max(q)]).is_ok()
+                        && (self.side)(&c, i, j)
+                        && let Some(k) = crate::shape::cuttable(s, p, q, self.zone)
+                    {
+                        cuts.push(k);
+                    }
+                }
+                Some(if cuts.is_empty() {
+                    Read::Fails
+                } else {
+                    Read::Cut(cuts)
+                })
+            }
+        }
+    }
+}
+
 impl Held {
     /// A plane's triangle.
     pub(crate) const FLAT: Self = Self {
@@ -1453,6 +1534,35 @@ impl Points {
         self.strips.clear();
     }
 
+    /// What shaping changes of the points ([`crate::shape`]), as it was before, to be put back
+    /// where shaping falls short ([`Points::restore`]).
+    fn mark(&self) -> Mark {
+        Mark {
+            points: self.uv.len(),
+            xy: self.xy.len(),
+            segments: self.segments.clone(),
+            creases: self.creases.clone(),
+            fans: self.fans.clone(),
+            ring: self.ring.clone(),
+            guides: self.guides.clone(),
+        }
+    }
+
+    /// The points as they were at `m`: those added since taken out, the sides halved since
+    /// whole again.
+    fn restore(&mut self, m: Mark) {
+        self.uv.truncate(m.points);
+        self.at.truncate(m.points);
+        self.mesh.truncate(m.points);
+        self.pole.truncate(m.points);
+        self.xy.truncate(m.xy);
+        self.segments = m.segments;
+        self.creases = m.creases;
+        self.fans = m.fans;
+        self.ring = m.ring;
+        self.guides = m.guides;
+    }
+
     /// Notes `why` as a limit of the face's shaping, once.
     pub(crate) fn limit(&mut self, why: crate::ShapeLimit) {
         crate::stats::note(&mut self.limits, why);
@@ -1910,8 +2020,16 @@ pub(crate) fn gather(
     Ok(chord)
 }
 
-/// A triangulation held to the chord: its triangles, its worst bound and its leaning triangles.
-type Clean = (Vec<[u32; 3]>, f64, Vec<[u32; 3]>);
+/// The points' state before shaping ([`Points::mark`]).
+struct Mark {
+    points: usize,
+    xy: usize,
+    segments: Vec<[u32; 2]>,
+    creases: Vec<[u32; 2]>,
+    fans: Vec<[u32; 3]>,
+    ring: Vec<([u32; 2], u8)>,
+    guides: Vec<Vec<u32>>,
+}
 
 /// A face's triangulation kept from round to round of [`refine`] while a round only adds its
 /// centroids (row PF2823): the triangulation itself, the triangles read so far that passed with
@@ -1974,14 +2092,8 @@ pub(crate) fn refine(
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
-    let mut shaped = 0;
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
-    // The last triangulation held to the chord before a shaping round, its worst bound and its
-    // leaning triangles: where the chord's rounds run out on a shaping round's points, the face
-    // ends there, named unshaped (the pin's shaping ends at its point budget, `Points`), rather
-    // than a defect (PF2395).
-    let mut clean: Option<Clean> = None;
     let mut cuts: Vec<[u32; 2]> = Vec::new();
     // The crease sides folded triangles stand on, to halve ([`faces_away`]).
     let mut halve: Vec<[u32; 2]> = Vec::new();
@@ -2031,17 +2143,22 @@ pub(crate) fn refine(
             return Ok(());
         }
     }
-    // Every triangle held to the chord, then, when shaped, a round of shaping points and the
-    // chord again, until a round adds none. Then the folds, and all of it again for the points
-    // mending them moved.
+    // Every triangle held to the chord in `uv`, then, when shaped, shaped in place
+    // ([`crate::shape`]). Then the folds, and all of it again for the points mending them
+    // moved.
     // The triangulation of the points so far and what is known of its triangles, kept while
     // a round only adds its centroids (row PF2823): a round then inserts its new points and
     // reads only the triangles not read before. Anything else that changes the points (a
-    // lattice laid, a crease split, a shaping round, a fold mended) starts it again.
+    // lattice laid, a crease split, a fold mended) starts it again.
     let mut live: Option<Live>;
-    // Whether the triangles are flipped to the surface's Delaunay rule ([`crate::shape`]): only
-    // once shaped, and only after the face holds the chord unflipped (PF2851).
-    let mut in_space = false;
+    let reader = Reader {
+        bound,
+        side,
+        rims,
+        zone,
+        size,
+        surface,
+    };
     'mesh: loop {
         live = None;
         loop {
@@ -2083,14 +2200,7 @@ pub(crate) fn refine(
             worst = 0.0;
             leaning.clear();
             tris.retain(|t| !pole_pair(s, *t));
-            if shaping.is_some() && in_space {
-                crate::shape::flip_in_space(s, &mut tris).ok_or_else(lost)?;
-            }
             tris.extend_from_slice(&s.fans);
-            // The boundary's sides, where the bound reads them ([`Corners::rim`]).
-            if rims && l.boundary.is_none() {
-                l.boundary = Some(boundary_sides(s));
-            }
             for t in &tris {
                 // A triangle read in an earlier round of this triangulation passed then, and
                 // its reading is a function of its corners (and of the boundary's sides,
@@ -2103,57 +2213,22 @@ pub(crate) fn refine(
                     }
                     continue;
                 }
-                let mut c = corners(s, *t).ok_or_else(lost)?;
-                if let Some(on) = l.boundary.as_ref().filter(|_| rims) {
-                    for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
-                        *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
-                    }
-                }
-                // A triangle whose sides are all within the resolution is a point to the body:
-                // it lies within its longest side of its corners, which are on the surface, and
-                // its normal says nothing (slivers where edges meet closer than the zone).
-                let [a, b, cc] = c.at;
-                let longest = (b - a)
-                    .length()
-                    .max((cc - b).length())
-                    .max((a - cc).length());
-                if longest <= zone {
-                    worst = worst.max(longest);
-                    l.fresh.push((
-                        (t0, t1, t2),
-                        Held {
-                            sag: longest,
-                            leans: false,
-                        },
-                    ));
-                    continue;
-                }
-                match bound(&c) {
-                    Some(h) if !along_ruling(&c, longest, size, surface) => {
+                match reader.read(s, *t, &mut l.boundary).ok_or_else(lost)? {
+                    Read::Holds(h) => {
                         l.fresh.push(((t0, t1, t2), h));
                         worst = worst.max(h.sag);
                         if h.leans {
                             leaning.push(*t);
                         }
                     }
-                    _ => {
-                        // A boundary side that fails alone holds the triangle out whatever is
-                        // put inside: it is cut instead of a point added.
-                        let mut held = false;
-                        let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
-                        for (i, j, p, q) in [(0, 1, t0, t1), (1, 2, t1, t2), (2, 0, t2, t0)] {
-                            if on.binary_search(&[p.min(q), p.max(q)]).is_ok()
-                                && side(&c, i, j)
-                                && let Some(k) = crate::shape::cuttable(s, p, q, zone)
-                            {
-                                cuts.push(k);
-                                held = true;
-                            }
-                        }
+                    Read::Cut(k) => cuts.extend(k),
+                    Read::Fails => {
+                        let c = corners(s, *t).ok_or_else(lost)?;
                         // A triangle folded over a crease's side stands on a chord that sags
                         // more than its third corner is from the crease: its centroid would
                         // only close in on the chord, so the side is halved (PF2880).
-                        if !held && !s.creases.is_empty() && faces_away(&c, surface) {
+                        let mut held = false;
+                        if !s.creases.is_empty() && faces_away(&c, surface) {
                             for (p, q) in [(t0, t1), (t1, t2), (t2, t0)] {
                                 if s.creases.iter().any(|k| *k == [p, q] || *k == [q, p]) {
                                     halve.push([p.min(q), p.max(q)]);
@@ -2189,12 +2264,6 @@ pub(crate) fn refine(
                 live = None;
                 round += 1;
                 if round > ROUNDS {
-                    if let Some(c) = clean.take() {
-                        (tris, worst, leaning) = c;
-                        shaping = None;
-                        s.limit(crate::ShapeLimit::Points);
-                        break;
-                    }
                     return Err(defect(TessDefect::Refinement {
                         face: face_index(id),
                     }));
@@ -2203,28 +2272,11 @@ pub(crate) fn refine(
             }
             if added.is_empty() {
                 if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
-                    // Held to the chord in `uv` before any flip (the pin's order: its shaping
-                    // starts from the face's triangulation held to the sag): kept as the face's
-                    // end should the chord's rounds run out on the flips in space (PF2851),
-                    // then read again flipped, as every round after.
-                    if shaping.is_some() && !in_space {
-                        // perf: a copy of the triangles once a shaped face (PF2851).
-                        clean = Some((tris.clone(), worst, leaning.clone()));
-                        l.passed.extend(l.fresh.drain(..));
-                        in_space = true;
-                        continue;
-                    }
                     break;
                 }
                 live = None;
                 round += 1;
                 if round > ROUNDS {
-                    if let Some(c) = clean.take() {
-                        (tris, worst, leaning) = c;
-                        shaping = None;
-                        s.limit(crate::ShapeLimit::Points);
-                        break;
-                    }
                     return Err(defect(TessDefect::Refinement {
                         face: face_index(id),
                     }));
@@ -2241,12 +2293,6 @@ pub(crate) fn refine(
             }
             round += 1;
             if round > ROUNDS {
-                if let Some(c) = clean.take() {
-                    (tris, worst, leaning) = c;
-                    shaping = None;
-                    s.limit(crate::ShapeLimit::Points);
-                    break;
-                }
                 return Err(defect(TessDefect::Refinement {
                     face: face_index(id),
                 }));
@@ -2268,18 +2314,34 @@ pub(crate) fn refine(
             }
         }
         if let Some(min) = shaping {
-            if shaped < crate::shape::ROUNDS {
-                // perf: a copy of the triangles a shaping round (PF2395).
-                clean = Some((tris.clone(), worst, leaning.clone()));
-                if shape_round(s, &tris, min, scale, zone, s.tol, surface, budget)
-                    .map_err(failed)?
-                {
-                    shaped += 1;
-                    continue;
+            // Shaped in place from the triangulation held to the chord in `uv` (the pin's
+            // order: its shaping starts from the face's triangulation held to the sag). Where
+            // shaping leaves a triangle off the chord, the face keeps that triangulation,
+            // named unshaped (PF2851).
+            let sh = crate::shape::Shaping {
+                min,
+                scale,
+                zone,
+                chord: s.tol,
+                surface,
+            };
+            // perf: a copy of the face's sides and fans once a shaped face, to put back
+            // where shaping falls short.
+            let mark = s.mark();
+            match crate::shape::shape(s, &tris, &sh, &reader, budget, stop) {
+                Ok(crate::shape::Shaped::Done {
+                    tris: t,
+                    worst: w,
+                    leaning: l,
+                }) => (tris, worst, leaning) = (t, w, l),
+                Ok(crate::shape::Shaped::Short) => {
+                    s.restore(mark);
+                    if s.limits.is_empty() {
+                        s.limit(crate::ShapeLimit::Points);
+                    }
                 }
-            } else {
-                // The rounds ran out: named if the face is left sharper ([`unshaped`]).
-                s.limit(crate::ShapeLimit::Points);
+                Err(crate::shape::Halt::Cdt(e)) => return Err(failed(e)),
+                Err(crate::shape::Halt::Stopped) => return Err(TessError::Cancelled),
             }
         }
         // A triangle that folds back on another face's may lean at a corner alone.
@@ -3219,33 +3281,6 @@ pub(crate) fn split_chains(chains: &mut [Vec<u32>], [x, y]: [u32; 2], m: u32) {
             k += 1;
         }
     }
-}
-
-/// One shaping round of [`refine`]: adds to `s` the points [`crate::shape::points`] takes,
-/// on `surface`. Returns whether it added any, or the error of [`crate::shape::points`]. Kept out
-/// of line, so unshaped meshing's loop is compiled as before.
-#[cold]
-#[inline(never)]
-fn shape_round(
-    s: &mut Points,
-    tris: &[[u32; 3]],
-    min: f64,
-    scale: (f64, f64),
-    zone: f64,
-    chord: f64,
-    surface: &Surface,
-    budget: &mut Budget,
-) -> Result<bool, CdtError> {
-    let mut added = Vec::new();
-    let mut halve = Vec::new();
-    crate::shape::points(
-        s, tris, min, scale, zone, chord, surface, &mut added, &mut halve, budget,
-    )?;
-    for &(g, at) in &added {
-        s.push(g, at, None, false);
-    }
-    split(s, &halve, surface).ok_or(CdtError::Lost)?;
-    Ok(!(added.is_empty() && halve.is_empty()))
 }
 
 /// Names in `s.unshaped` the sharpest triangle of `tris` where it is sharper than `min`.
