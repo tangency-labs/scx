@@ -87849,41 +87849,80 @@ The pin: no equivalent check (the work is scx-check's own), so no pin figure; th
 - slow-downs: one surface certificate per NURBS face of a pair the closed form proves one surface
   (`// perf:` at the site); +0.037% on 566, +0.015% on the pf2984 union test.
 - sampled: none. solidcore bugs: none. pin-shape: none.
-## PF2708 rim-share slice 2 as built (12-06): a ray's box cut across its widest image; a root on an end
+## PF2708 rim-share slice 2 as built (12-06): a ray's box cut across its widest image, each side down to where its feet are proved; a root on an end
 
-Branch `area-rim-share-2`, on slice 1 (PF2981). The held split of hlr-ray-cost-1 slice 1 and
-hlr-ray-cost-2 (`area-hlr-ray-cost-2-1` 65742f07c1), rebased: `nurbs_hits::halve` cut the side
-with the largest width times image (each side's width times its column's largest magnitude),
-so a ray millimetres long in `t` rising beside a band whose parameter sides are fractions of
-one was cut along its length while the band stayed hundreds of millimetres wide in space, and
-every piece failed Krawczyk's test and the feet route (booleans 1140 b223, top view). It now
-cuts the side whose image is widest. A surface with a pole keeps the width-weighted image
-(across the pole's turn the image shrinks to nothing while Krawczyk's test and the polar proof
-need the box narrow), chosen from the surface before the search, not on a failure.
+Branch `area-rim-share-3` (slice 2, after `area-rim-share-2` failed CI), on slice 1 (PF2981).
+The held split of hlr-ray-cost-1 slice 1 and hlr-ray-cost-2 (`area-hlr-ray-cost-2-1`
+65742f07c1), rebased: `nurbs_hits::halve` cut the side with the largest width times image
+(each side's width times its column's largest magnitude), so a ray millimetres long in `t`
+rising beside a band whose parameter sides are fractions of one was cut along its length while
+the band stayed hundreds of millimetres wide in space, and every piece failed Krawczyk's test
+and the feet route (booleans 1140 b223, top view). It now cuts the side whose image is widest.
+A surface with a pole keeps the width-weighted image (across the pole's turn the image shrinks
+to nothing while Krawczyk's test and the polar proof need the box narrow), chosen from the
+surface before the search, not on a failure.
+
+**Why the image cut alone failed CI** (`area-rim-share-2` e78c63b19a: scx-rig
+`a_sector_groove_less_its_screwed_disc_at_its_bottom_wall_is_decided_at_the_ridge` and t_rig
+booleans/23570 bottom-wall, both tolerances, refused `Unsupported("nurbs")`). The groove's
+line at r 11 leaves the ramp's ridge along the wall's tangent; at the ridge (`v = 0` of the
+wall's patch) the wall's `S_v` is short, 0.041, and turning, `|S_vv|` up to 34.5 over the
+patch, so `S_v` turns by its own length over an image of `T = |S_v|^2 / |S_vv|` = 4.9e-5,
+under four floors (1.33e-5). The feet are proved by Krawczyk on
+`G = ((S - C) . S_u, (S - C) . S_v)`, whose `v` diagonal entry `|S_v|^2 + (S - C) . S_vv`
+moves over a foot box of image `i` by a share `2 i / T` of itself from its first term alone;
+the foot boxes span the search box each way about the foot, twice its image. The image cut
+stopped all three sides together at the floor (images 1.1e-5, 1.0e-5, 1.1e-5, `v` 2.4e-4 wide
+in parameter), the foot boxes 6e-4 wide in `v`: both foot tests open, undecided at the floor.
+Main's width-weighted cut met the cause by chance (it weighs `v`'s parameter width, wide where
+`S_v` is short) and took `v` to an image of 2.5e-6.
+
+**The rule** (`Search::split_reach`, `feet_target`): each side's image is weighed against the
+image at which its feet are proved, `T / 8` (the share above at most a half, with the foot box
+twice the search box), where that is below the floor: a side's image is scaled by
+`floor / target`, for the cut and for reading the box at the floor. `T` is the box's least
+squared `|S_u|`, `|S_v|` over the patch's bound on `|S_uu|`, `|S_vv|`, one second-order
+enclosure per patch and range. Where `T / 8` is at or above the floor (every b223 band:
+`T` 9-22 mm) the cut is the image cut. Not a constant chosen by tuning: two tries that were
+not taken, measured: (a) the target with the curve's distance `rho` in it, `(T - 2 rho) / 8`,
+leaves no positive target on the 23570 wall (`rho` 2.3e-5 at the floor against `T / 2`
+2.4e-5) though main proves those feet at a `v` image of 2.5e-6 (the bound
+`|S - C| |S_vv|` on that term is too coarse), and that term is the curve's distance, which no
+cut changes; (b) the box's
+own second-order bound at every cut cost b223 top more than twice its time for no case it
+decides. A per-clip share cap (the brief's example) was not needed.
+
 `take_root` takes a root whose proved box holds an end of the curve or a side of the clip
 there (`on_end`), not where the box's middle falls by rounding: the rod seam's start met the
 screw wall at `t = 0` in a box `[-1.45e-12, 1.47e-12]`, its middle `-7.9e-15` on main and
-`+8e-15` under the split.
+`+8e-15` under the split. With the split alone, `rod_into_thread::the_seams_anywhere_give_the_same_answers`
+refused `Nurbs { AfterFoot }` (slice 1's case); on slice 1 it builds.
 
-With the split alone, `rod_into_thread::the_seams_anywhere_give_the_same_answers` refused
-`Nurbs { AfterFoot }` (the rod-end circle's crossings of the screw wall move ~6e-16 and the
-march's start at the rim touch moves 1.2e-14, across the rim: slice 1's case); on slice 1 it
-builds. `spire::a_square_spire_is_the_common_of_two_cubic_extrusions` passes (it failed on the
-first split only; main's `tighten` change since fixed it).
+No pin function mapped (no ledger keys move): scx's certified ray search; the pin's NURBS ray
+is a sampled grid plus Newton.
 
-No pin function mapped (no ledger keys move): scx's certified ray search; the pin's NURBS ray is
-a sampled grid plus Newton.
+**Tests** (`scx-surface` `nurbs_hits` module): `a_box_is_cut_across_its_widest_image`,
+`a_root_holding_an_end_is_taken_on_it`, `a_turning_side_is_cut_below_the_floor` (the 23570
+wall's target 6.1e-6, under the floor; a plane's infinite). The scx-rig sector-groove tests
+(both walls), t_rig booleans/23570 (all four: built truth), scx-make `rod_into_thread` (6) and
+`spire` (1) pass locally. Removed: none.
 
-**Tests** (`scx-surface` `nurbs_hits` module): `a_box_is_cut_across_its_widest_image` (the side
-of widest image cut, not the widest side; the widest side where no image is positive) and
-`a_root_holding_an_end_is_taken_on_it` (the rod seam's box at `t = 0`, either end, and none).
-scx-make `spire` and `rod_into_thread` cover the two cases that held the split. Removed: none.
+**Costs** (instructions:u, scx test profile, one core, main box; pin release):
 
-**Costs** (instructions:u, scx test profile, one core, a loaded host; pin release from
-hlr-ray-cost-1): booleans 1140 b223 top, main 36.62T (3025 s) -> branch 3.75T (339 s), 9.8x
-fewer, 64 lines on both; pin 405-455 s. The 12-10 figure (1400 s -> 113 s) was on an idler
-host; the ratio holds. Unpinned on the branch: front 111 s, iso 14 s.
-rod_into_thread and spire: built where they refused with the split alone.
+| case | main | branch | pin |
+|---|---|---|---|
+| booleans 1140 b223 top (HLR view) | 36.62T, 3025 s | 4.09T, 418 s (slice 2's image cut alone: 3.75T, 339 s) | 405-455 s |
+| 23570 bottom-wall (5e-5), whole construction + op | 123.65G | 123.70G | refuses `LoopLeftOpen` after 25.16G (op) |
+| 23570 bottom-wall tight nets (2e-6), whole + op | 123.65G | 123.70G | builds, 10.47G (op) |
 
-**retries:** none. **slow-downs:** none found (b223 top 9.8x cheaper). **sampled:** none.
-**solidcore bugs:** none. **pin-shape:** none.
+b223 top: 8.9x fewer than main; the rule costs 9% over the image cut alone (the patch bound
+and the weighing at every cut). The sector-groove op alone (whole run less the run without the
+last boolean) reads 57-62G on both main and branch, the split noisy by a few G between
+processes; scx is about 5.5x the pin's op on the tight nets, on main as on the branch (test
+profile with debug assertions against the pin's release), not changed here. The rig ops test is
+the 23570 bottom-wall case at 5e-5.
+
+**retries:** none. **slow-downs:** b223 top +9% over slice 2's first cut, still 8.9x under main;
+none against main. **sampled:** none. **solidcore bugs:** none (the pin refuses the 5e-5 bottom
+wall, `LoopLeftOpen(SectorsDisagree)`; scx builds the closed form `479 pi / 24`).
+**pin-shape:** none.
