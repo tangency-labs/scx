@@ -83,7 +83,7 @@ use crate::geom::{
 };
 use crate::imprint::unbounded;
 use crate::points::Point;
-use crate::reading::Answer;
+use crate::reading::{Answer, Touching};
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
 pub(crate) const REFINE: u32 = 3;
@@ -2572,7 +2572,7 @@ fn from_total_key(k: i64) -> f64 {
 
 /// The lattice over a face's uv box [`same_sphere`] tries for a point inside both faces:
 /// `SAME_SPHERE_LATTICE` squared cell middles.
-const SAME_SPHERE_LATTICE: u32 = 8;
+pub(crate) const SAME_SPHERE_LATTICE: u32 = 8;
 
 /// The most points beside the region [`same_sphere`] names.
 const SAME_SPHERE_POINTS: usize = 4;
@@ -3745,6 +3745,7 @@ fn pairs(
     let mut off = Vec::new();
     let mut fresh = Vec::new();
     let mut made = Vec::new();
+    let mut touching: Vec<Touching> = Vec::new();
     // The seeds first: merged points from the start, their stretches lying spans.
     for seed in seeds {
         let i = found.points.len() + added.len();
@@ -3914,16 +3915,16 @@ fn pairs(
             {
                 continue;
             }
-            let read = readings
-                .intersect(
-                    ops,
-                    [face_a, face_b],
-                    [&ua, &ub],
-                    [pa_acc, pb_acc],
-                    budget,
-                    stop,
-                )?
-                .and_then(|r| Some((Found::read(&r)?, r.gaps)));
+            let answer = readings.intersect(
+                ops,
+                [face_a, face_b],
+                [&ua, &ub],
+                [pa_acc, pb_acc],
+                budget,
+                stop,
+            )?;
+            touching.extend(answer.as_ref().and_then(|r| r.touch));
+            let read = answer.and_then(|r| Some((Found::read(&r)?, r.gaps)));
             if let Some((f, [ga, gb])) = read {
                 (acc_a, acc_b) = (widened(pa_acc, ga)?, widened(pb_acc, gb)?);
                 reach = ops.coincidence(acc_a, acc_b);
@@ -4161,6 +4162,17 @@ fn pairs(
             .then(p.t.min().total_cmp(&q.t.min()))
     });
     out.lying.dedup();
+    // A coincident pair read as touching along edges only (PF2984) shares a region after all
+    // where an edge of either face runs inside the other: refused as before, by name.
+    for t in &touching {
+        if out
+            .lying
+            .iter()
+            .any(|l| t.shares(l.side, l.edge, l.face, l.along, ops))
+        {
+            return Err(t.refused());
+        }
+    }
     out.feet = ix.feet.into_inner().unwrap_or_else(PoisonError::into_inner);
     out.runs = ix.runs.into_inner().unwrap_or_else(PoisonError::into_inner);
     out.retried = ix

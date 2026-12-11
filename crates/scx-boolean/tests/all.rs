@@ -55,6 +55,7 @@ mod pf1542_lshape;
 mod pf1793;
 mod pf2716;
 mod pf2728;
+mod pf2984;
 mod pf48_49;
 mod pf983;
 mod pin_in_hole;
