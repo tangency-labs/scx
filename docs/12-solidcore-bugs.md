@@ -30,6 +30,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void fills the void in.
+- [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
@@ -1004,6 +1005,16 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe): `Err(NoEffect)`.
 - scx: the wall is a procedural revolution; it is continued along its generator by a quarter of its span each way, then offset as the revolution of its offset meridian, which meets both end planes: built to the truth within 1e-8 relative. Test: `crates/scx-local/tests/move_faces.rs`, `a_revolved_parabola_wall_offset_in_runs_on_past_its_ends`.
 - Evidence: research 88, "PF2964 as built"; umbrella-scan-1 (PF2959).
+
+### `slot-loft-shell-tangent-corner-ends-refused`
+
+**A slot lofted to a circle and shelled open at its bottom: solidcore builds it with the cavity's corners on the truth; scx refuses it by name, where before row PF2409 it built the corners off the truth.**
+
+- Input: the loft of `crates/scx-offset/tests/shell_slot_loft.rs` (`slot_to_circle`: the slot from (-20, 0) to (20, 0), 20 wide, on z = 0, to the circle of radius 8 on z = 20, each segment a section of its own), shelled inward 1 or 0.5 with the bottom open (`Join::Extend`).
+- Truth: each cavity corner edge is where the two walls' inward offsets meet, continued along their end tangents (Ruled) past the corner ruling, where the offsets part. It is worked independently of both kernels from the walls alone: each wall's offset and its one-sided tangent across the ruling, met level by level by Newton's method (`ruled_meet` in that test file).
+- solidcore (ba1011fe0d, probe of `solidcore_ops::shell`): builds t = 1 (volume 2229.107755) with its corner edges within 3.3e-5 of the Ruled meet. It refuses t = 0.5 and t = 2.
+- scx: before PF2409 (main to 12-11), it built t = 1 and 0.5 with the walls continued Natural past the corner rulings. The volumes are within 5e-7 of the integrated ones, which cannot tell the corners apart, but the cavity's corner edges are 0.9e-3 to 3.6e-3 off the Ruled meet at t = 1, and 2.2e-4 to 8.2e-4 off at t = 0.5: a wrong solid. Since PF2409 the parted sides go on Ruled. The slot's lines meet its arcs tangentially, so at each corner ruling's bottom end the walls' offsets meet tangentially, below the open bottom and off both walls. scx-ssi does not make the section through that tangent contact (Unresolved at 0.5, Stalled at 1), so the shell refuses `OffsetError::TangentEndOutside` at the edge and its tangent end, with the section's refusal as its source. It builds once PF2941 makes that section. The joined loft (`slot_to_circle_joined`, walls tangent all along the rulings) builds, its corners within 1e-5 of the Ruled meet. Tests: `a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends`, `the_joined_loft_s_cavity_corners_lie_on_the_ruled_meet`.
+- Evidence: research 88, "offset-extend-tangent-3 slice A as built"; the probes of offset-extend-tangent-2 (12-11).
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections

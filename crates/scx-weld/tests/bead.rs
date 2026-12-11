@@ -2435,3 +2435,111 @@ fn the_throat_round_trips_through_every_crown_and_bad_sizes_are_named() {
         );
     }
 }
+
+/// A 60 x 60 x 10 plate whose +x side is the cubic Bezier (30,-30) (40,-10) (40,10) (30,30),
+/// `x = 30 + 30 t (1 - t)` at `y = 60 t - 30`, with a 10 x 10 block standing on it (z 9 to
+/// 29), unioned (umbrella-scan-1's case, row PF2968). The joint is the block's +x foot edge,
+/// x = 5 at z = 10, and the plate's top its first face: a face with a free-form trim far from
+/// the joint, which the room reads by its hulls.
+fn plate_with_a_cubic_side() -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let ext = |outer: Vec<Segment>, z0: f64, z1: f64| {
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(z0), mm(z1)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let side = Segment::Cubic {
+        start: p(30.0, -30.0),
+        c1: p(40.0, -10.0),
+        c2: p(40.0, 10.0),
+        end: p(30.0, 30.0),
+    };
+    let plate = ext(
+        vec![
+            line(p(-30.0, -30.0), p(30.0, -30.0)),
+            side,
+            line(p(30.0, 30.0), p(-30.0, 30.0)),
+            line(p(-30.0, 30.0), p(-30.0, -30.0)),
+        ],
+        0.0,
+        10.0,
+    );
+    let r = [p(-5.0, -5.0), p(5.0, -5.0), p(5.0, 5.0), p(-5.0, 5.0)];
+    let block = ext(
+        (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect(),
+        9.0,
+        29.0,
+    );
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&plate, &block, scx_boolean::BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let edge = body
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            ) && [e.start().point(), e.end().point()]
+                .iter()
+                .all(|q| (q.x - 5.0).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9)
+        })
+        .unwrap();
+    let top = edge
+        .uses()
+        .map(scx_brep::Use::face)
+        .find(
+            |f| matches!(f.surface(), Surface::Plane(pl) if pl.frame().z().as_vec().z.abs() > 0.9),
+        )
+        .unwrap()
+        .id();
+    (body.clone(), edge.id(), top)
+}
+
+#[test]
+fn a_plate_with_a_cubic_side_takes_a_bead_beside_its_block() {
+    // The bead is a body of its own. The pin builds 45.000000000000 here and 480 at leg 32,
+    // and names 32.2916665 at leg 33; closed forms 4.5 x 10, 48 x 10 and the room below.
+    let (body, edge, top) = plate_with_a_cubic_side();
+    let j = |d: f64| Joint {
+        edge,
+        legs: legs(d, 3.0),
+        along: Some(top),
+        across: None,
+    };
+    let b = run(&body, j(3.0), Crown::Flat).unwrap();
+    assert_solid(&b.done.body);
+    close(volume(&b.done.body), 45.0, 1e-9);
+    // The room on the top is the cubic's least x in the slab less the joint's 5: at
+    // y = +-5, t = 7/12, x = 30 + 30 (7/12) (5/12). The slab stops the zone short of the
+    // joint's ends and the hulls read it within the zone below, so it is held to the zone.
+    let room = 30.0 + 30.0 * (7.0 / 12.0) * (5.0 / 12.0) - 5.0;
+    let b = run(&body, j(32.0), Crown::Flat).unwrap();
+    close(volume(&b.done.body), 0.5 * 32.0 * 3.0 * 10.0, 1e-9);
+    match run(&body, j(33.0), Crown::Flat) {
+        Err(BeadError::Refused(BeadRefusal::LegPastFace {
+            face, room: got, ..
+        })) => {
+            assert_eq!(face, top);
+            let zone = Document::default().resolution().zone().mm();
+            assert!(
+                (got.mm() - room).abs() <= zone,
+                "room {} want {room}",
+                got.mm()
+            );
+        }
+        other => panic!("{:?}", other.map(|b| b.done.body.faces().len())),
+    }
+}
