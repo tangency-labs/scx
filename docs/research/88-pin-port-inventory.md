@@ -82422,3 +82422,77 @@ The seven folded faces are still refused `Folded` (PF2880); their lattices are t
 Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinder's cells each cut into 400 keep the wide cells' lattice count within a quarter.
 
 retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.
+
+## PF2883 as built (12-06, area-to-next-1): extrude To Next on a prism the caller made
+
+SolidCraft main calls solidcore's ops `stop::extrude_to_next` (newer than pin ba1011fe0d; read
+from SolidCraft main db4d9c4c's solidcore). It takes a prism and the bodies in its way, where
+`scx_prismatic::extrude_to_next` took a profile and a reach, and refused cases the pin builds.
+
+- **Built.** `scx_prismatic::prism_to_next(prism, along, bodies, cx) -> Next` follows the pin's
+  route. The prism's caps are found by the proved normal angle of its faces with `along`
+  (`scx_bodyq::face_normal_angle`, the pin's `CAP_ANGLE` 1e-7 ported by name). The prism and
+  the bodies are merged once (`scx_boolean::merge`). Two selections come from that merge: the
+  prism in air and the prism inside the bodies. Of each, the lumps holding a piece of the start
+  cap are kept. Both holding one is `Mixed`. A kept lump holding the far cap gives
+  `PartlyClear { near }`, or `NothingWithin` when no part of it ends on a body. Every
+  body-derived face of a kept lump must face away from the start over all of it, to within the
+  pin's `BLOCKING_ANGLE`; otherwise the result is `RunsOnPast { body, face }`, or
+  `Unproved { body, face }` when that is not proved. Lineage is the pin's `Origin` provenance
+  as a `scx_brep::Carry` rule over the selection's and the part's changes. `Next` carries the
+  kept solid (`Featured`, changes against the prism as operand 0 and body `j` as operand
+  `j + 1`), `from` (each face's `NextFace::Prism` or `NextFace::Body`), `hit` and `inside`.
+- **Inside start.** A profile that starts inside the bodies' material is now built up to the
+  face it leaves by. Main refused this case (`StartCovered`).
+- **Shared code.** `extrude_to_next(UpTo, stops, cx)` makes the extrusion and calls
+  `prism_to_next`, so there is one implementation. Its old flood across edges plus the
+  wall-side proof is gone. Gone with it are `PartialShadow`/`SideUndecided(EdgeId)` (now
+  `RunsOnPast`/`Unproved` naming the body face) and `StartCovered`.
+- **Wrong on main.** A body wholly inside the column's way, touching no wall, under a slab
+  (`a_body_within_the_column_is_not_passed`). Main's flood never reached the inner block's
+  void shell and returned Ok, with the block's shadow filled. Truth: the lines through the
+  block stop at its underside. The pin and the branch refuse it `RunsOnPast` (body 1).
+- **Pin differences.** Bodies whose box is apart from the prism's box are left out before the
+  merge. This is exact, and SolidCraft does the same before it calls the pin. More than 63 near
+  bodies is refused `TooManyBodies` (Unsupported), where the pin takes 10 000, because a merge
+  membership holds 64 operands. The inside selection is built only when a start-cap face was
+  cut or lost, since a whole start face has air over all of it.
+- **Tests.** Ported: the pin's `a_prism_to_next_ends_at_the_first_face_in_its_way` and
+  `a_prism_to_next_from_inside_and_its_refusals`, and SolidCraft's
+  `a_solid_to_next_ends_at_the_first_body`. New: `a_body_within_the_column_is_not_passed`
+  (tests/prism_to_next.rs). In tests/up_to.rs, the partial-shadow case is now `RunsOnPast`
+  and `PartlyClear` carries `near` (z = 110). No test removed.
+- **Costs** (release, op-only instructions:u, one core, best of 3, one call per process; the
+  pin is SolidCraft main's solidcore ops with all fixes):
+
+  | Prism case | pin | scx | scx/pin |
+  |---|---|---|---|
+  | slab | 53.07M | 7.39M | 0.14 |
+  | two slabs | 97.88M | 14.08M | 0.14 |
+  | step (down) | 73.60M | 9.89M | 0.13 |
+  | round onto frustum | 1376.55M | 206.68M | 0.15 |
+  | inside | 38.70M | 5.97M | 0.15 |
+  | flush | 48.23M | 6.74M | 0.14 |
+  | mixed (refused) | 35.87M | 3.90M | 0.11 |
+  | missed (refused) | 42.54M | 3.66M | 0.09 |
+  | runs on past (refused) | 87.46M | 10.81M | 0.12 |
+  | inner block (refused) | 75.22M | 8.74M | 0.12 |
+
+  | Profile form (up_to cases) | main | branch | change |
+  |---|---|---|---|
+  | slab | 7.09M | 7.23M | +2.1% |
+  | two stops | 10.65M | 13.92M | +30.7% |
+  | base among stops | 8.79M | 10.30M | +17.2% |
+  | half (refused) | 3.89M | 4.04M | +3.9% |
+  | beside (refused) | 1.10M | 1.00M | -9.1% |
+  | partial shadow / runs on past (refused) | 7.94M | 11.22M | +41.2% |
+  | inner block | 8.90M (wrong Ok) | 9.16M (refused) | +2.8% |
+
+  The rise is the merge folding each near body in turn, where main subtracted the bodies'
+  union. That is the price of every face's lineage (`hit`, `from`). Skipping the inside
+  selection took most of the first figures off (two stops was +51%). Every case stays at or
+  under 0.15 of the pin. There is a `// perf:` comment at the merge.
+
+retries: none. slow-downs: profile form against main, as in the table above (built up to
++30.7%, refused up to +41.2%); no case is slower than the pin. pin-shape: none. sampled: none.
+solidcore bugs: none (pin right on every case; main wrong on the inner block).
