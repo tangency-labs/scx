@@ -61,9 +61,20 @@ fn within(s: &Surface, b: Extent2d) -> Option<Extent2d> {
     ))
 }
 
+/// An overlap and the largest gap it was bridged over with the parameter there ([`bridged`]).
+type Bridged = (CurveSurfaceHit, Option<(f64, f64)>);
+
 /// `hits` with the overlaps that one overlap of `wide` covers taken as one, from the first
-/// one's start to the last one's end; other hits as they are.
-fn bridged(hits: Vec<CurveSurfaceHit>, wide: &[CurveSurfaceHit]) -> Vec<CurveSurfaceHit> {
+/// one's start to the last one's end, each gap between two of them bridged only where `gap`
+/// measures it (the edge's distance from the face over the gap, and the parameter where it
+/// is largest) below `limit`; other hits as they are. Each overlap comes with the largest gap
+/// it bridged and where (`None` where none).
+fn bridged<E>(
+    hits: Vec<CurveSurfaceHit>,
+    wide: &[CurveSurfaceHit],
+    limit: f64,
+    mut gap: impl FnMut(Extent1d) -> Result<(f64, f64), E>,
+) -> Result<Vec<Bridged>, E> {
     let runs: Vec<Extent1d> = wide
         .iter()
         .filter_map(|h| match h {
@@ -71,35 +82,46 @@ fn bridged(hits: Vec<CurveSurfaceHit>, wide: &[CurveSurfaceHit]) -> Vec<CurveSur
             CurveSurfaceHit::Point { .. } => None,
         })
         .collect();
-    let mut out: Vec<CurveSurfaceHit> = Vec::with_capacity(hits.len());
+    let mut out: Vec<Bridged> = Vec::with_capacity(hits.len());
+    // For each run, the last overlap it holds in `out`: its index and span.
     let mut joined: Vec<Option<(usize, Extent1d)>> = vec![None; runs.len()];
     for h in hits {
         let CurveSurfaceHit::Overlap { t } = h else {
-            out.push(h);
+            out.push((h, None));
             continue;
         };
         let Some(k) = runs
             .iter()
             .position(|r| r.min() <= t.min() && t.max() <= r.max())
         else {
-            out.push(h);
+            out.push((h, None));
             continue;
         };
-        match joined.get_mut(k) {
-            Some(Some((at, span))) => {
+        let Some(slot) = joined.get_mut(k) else {
+            out.push((h, None));
+            continue;
+        };
+        if let Some((at, span)) = slot {
+            // Pieces that meet or overlap join with no gap.
+            let g = match Extent1d::new(span.max(), t.min()) {
+                Some(between) => gap(between)?,
+                None => (0.0, t.min()),
+            };
+            if g.0 < limit {
                 *span = span.union(t);
-                if let Some(CurveSurfaceHit::Overlap { t: o }) = out.get_mut(*at) {
+                if let Some((CurveSurfaceHit::Overlap { t: o }, most)) = out.get_mut(*at) {
                     *o = *span;
+                    if most.is_none_or(|m| m.0 < g.0) {
+                        *most = Some(g);
+                    }
                 }
+                continue;
             }
-            Some(slot) => {
-                *slot = Some((out.len(), t));
-                out.push(h);
-            }
-            None => out.push(h),
         }
+        *slot = Some((out.len(), t));
+        out.push((h, None));
     }
-    out
+    Ok(out)
 }
 
 /// Where on its operand a member of a contact lies.
@@ -221,6 +243,10 @@ pub(crate) struct Span {
     /// the net a procedural face is read through ([`read_as`]). Only an open end of the span
     /// is judged by it (`faceface::left_at_rim`, `PF745`).
     pub(crate) read: f64,
+    /// The largest gap between two overlap pieces the span was bridged over ([`ef`],
+    /// PF2989, PF3002), and the edge's point there: the edge's measured distance from the
+    /// face, below the coincidence. The result records it ([`crate::build`]).
+    pub(crate) bridged: Option<(f64, Point3)>,
 }
 
 /// What stage 2 found: contacts and spans, each in candidate order.
@@ -2134,34 +2160,68 @@ fn ef(
         }
     }
     // Two copies of one curve, the edge's and the face's, may be apart by their recorded
-    // accuracies, and by the rounding of copies where nothing is recorded (two circles within
-    // it are one circle, as [`band_crossings`] reads them). The face's box is where its own
-    // copy reaches, so the edge's copy may pass that box's side by as much where the curve
-    // turns along it (a hole's edge at its lowest point; PF2989: a rod's end circle moved
-    // `1e-14` off a thread's start rim passes the end disc's box by that much for `2e-7` mm
-    // of the rim), and the overlap read in the exact box breaks there into pieces whose inner
+    // accuracies, and by the contact tolerance (the resolution) where nothing larger is
+    // recorded: two places closer than that are one place (12-10 sub-resolution ruling (a)).
+    // The face's box is where its own copy reaches, so the edge's copy may pass that box's
+    // side by as much where the curve turns along it (a hole's edge at its lowest point;
+    // PF2989: a rod's end circle moved `1e-14` off a thread's start rim passes the end disc's
+    // box by that much for `2e-7` mm of the rim; PF3002: a pocket's top `1.5e-6` under a
+    // bored block's end face, the bore's end circle passing the pocket's sides' boxes by
+    // that much), and the overlap read in the exact box breaks there into pieces whose inner
     // ends meet no point (where stage 2 then made an edge-edge contact of the two rims, at an
-    // arbitrary place along them, which held the march's end `1.2e-6` from it). Where one run
-    // read over the box grown by that much covers several pieces, they are one overlap. Only
-    // the gaps are bridged: the ends stay the exact box's, as at a corner where the edge
-    // leaves the face a grown run would go on past the corner's point.
-    // perf: one more read of the edge over the grown box, only where the exact box's read
-    // gave more than one overlap (before PF2989, only where an accuracy was recorded).
-    let apart = acc
+    // arbitrary place along them, which held the march's end `1.2e-6` from it; or left the
+    // pocket's span loose, `LooseSpan`). Where one run read over the box grown by that much
+    // and the rounding of copies covers several pieces, they are one overlap, each gap
+    // bridged only where the edge's distance from the face over it, measured, is below the
+    // coincidence by more than the rounding of copies: nothing at or above the resolution is
+    // closed (ruling (e)). Only the gaps are bridged: the ends stay the exact box's, as at a
+    // corner where the edge leaves the face a grown run would go on past the corner's point.
+    // The span records the largest gap it bridged, raised onto the edge's pieces as a
+    // measured accuracy with a warning (ruling (d), [`Span::bridged`]).
+    // perf: one more read of the edge over the grown box, and three feet on the face per gap,
+    // only where the exact box's read gave more than one overlap (before PF2989, only where
+    // an accuracy was recorded).
+    let rounding = rounding_of_copies(ops.size()).mm();
+    let coincide = acc
         .zip(face_acc)
         .map(|(p, q)| p.sum(q))
         .or_else(|| acc.or(face_acc).map(Accuracy::length))
         .map_or(0.0, Length::mm)
-        .max(rounding_of_copies(ops.size()).mm());
+        .max(ops.a.resolution().contact().mm());
     let pieces = hits
         .iter()
         .filter(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))
         .count();
+    let mut bridges: Vec<(Extent1d, f64, Point3)> = Vec::new();
     if pieces > 1
-        && let Some(grown) = within(&surface, grown_by(&surface, over, apart))
+        && let Some(grown) = within(&surface, grown_by(&surface, over, coincide + rounding))
     {
         let (wide, _) = read(&grown, budget)?;
-        hits = bridged(hits, &wide);
+        // The edge's distance from the face's surface inside its exact box over a gap,
+        // measured at its quarter points (Basis::Measured: sampled, not a bound).
+        let off = |between: Extent1d| -> Result<(f64, f64), BooleanError> {
+            let mut most = (0.0_f64, between.mid());
+            for k in 1..4_u8 {
+                let t = between.min() + between.length() * f64::from(k) / 4.0;
+                let foot = surface
+                    .invert(curve.point(t), None, Some(&over), budget, stop)
+                    .map_err(|x| BooleanError::of_surface(x, operand, f, NurbsSite::SurfaceFoot))?
+                    .into_foot();
+                if foot.distance > most.0 {
+                    most = (foot.distance, t);
+                }
+            }
+            Ok(most)
+        };
+        hits = bridged(hits, &wide, coincide - rounding, off)?
+            .into_iter()
+            .map(|(h, g)| {
+                if let (CurveSurfaceHit::Overlap { t }, Some((g, at))) = (&h, g) {
+                    bridges.push((*t, g, curve.point(at)));
+                }
+                h
+            })
+            .collect();
     }
     if let Curve::Line(line) = curve
         && hits
@@ -2452,6 +2512,7 @@ fn ef(
                     t,
                     ranged,
                     read: reach + gap,
+                    bridged: bridges.iter().find(|b| b.0 == t).map(|b| (b.1, b.2)),
                 });
             }
         }

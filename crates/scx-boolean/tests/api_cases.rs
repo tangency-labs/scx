@@ -24,12 +24,13 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, Entity};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -82,12 +83,26 @@ fn ball(c: [f64; 3], r: f64, turn: f64) -> Brep {
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, BooleanError> {
+    run_done(a, b, op).map(|d| d.body)
+}
+
+fn run_done(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Done<NoItems>, BooleanError> {
     let doc = Document::default();
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(a, b, op, &mut cx).map(|d| d.body)
+    boolean(a, b, op, &mut cx)
+}
+
+/// `body`'s full check ([`scx_check::Scope::Full`]).
+fn full_findings(body: &Brep) -> scx_check::Findings {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap()
 }
 
 /// The cases a test saw the Boolean refuse by name, as `label op: name`, and its other errors
@@ -97,7 +112,12 @@ struct Log(Vec<String>);
 
 impl Log {
     fn ans(&mut self, label: &str, a: &Brep, b: &Brep, op: BooleanOp) -> Option<Brep> {
-        match run(a, b, op) {
+        self.done(label, a, b, op).map(|d| d.body)
+    }
+
+    /// [`Log::ans`] with the operation's report.
+    fn done(&mut self, label: &str, a: &Brep, b: &Brep, op: BooleanOp) -> Option<Done<NoItems>> {
+        match run_done(a, b, op) {
             Ok(r) => Some(r),
             Err(e @ BooleanError::Unsupported(_)) => {
                 self.0.push(format!("{label} {op:?}: {}", e.name()));
@@ -546,15 +566,27 @@ fn a_nearly_axial_bore_through_a_cylinder() {
 }
 
 /// #17098's numbers: a block with a bore of radius 4.5 along z, cut by a pocket 2 deep ending
-/// 1.5e-6 short of the block's end face, from the block's bottom to 0.005 above the bore's
-/// axis, its two sides tangent to the bore. The pocket takes its box less the bore's part of
-/// it, the disc below the chord `h` above its centre.
-fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(strict: bool) {
+/// `s` short of the block's end face, from the block's bottom to 0.005 above the bore's axis,
+/// its two sides tangent to the bore. The pocket takes its box less the bore's part of it,
+/// the disc below the chord `h` above its centre. #17098's own shortfall is 1.524e-6.
+///
+/// PF3002 (12-10 sub-resolution ruling (a), (e)): a strip between the pocket's top and the
+/// end face thinner than the resolution (1e-5) is absent, the pocket reaching the end face
+/// (the pin's volume, taking the strip, `taken / 2 * s`, with the pocket); at the resolution
+/// it stays. Until PF3002 the test kept the strip at 1.524e-6 (the volume the exact boxes
+/// give; every shortfall ended in `Defect(LooseSpan)` instead). A strip that is absent is
+/// recorded on the bore's end edge: a measured accuracy below the resolution, raised with a
+/// warning (ruling (d)). The strict twins also ask the full check for no finding. At exactly
+/// the resolution the strip stays, but the bore's end circle is still read as lying on the
+/// pocket's top (within the contact reach, not proved past it) in two pieces that are not
+/// bridged, and the cut ends in `Defect(LooseSpan)`, as on main for every shortfall.
+fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(strict: bool, tops: &[f64]) {
     let (cx, cy, r) = (-26.724_830_725_384_454, 4.363_269_403_785_069, 4.5);
     let bottom = -2.311_730_596_423_852;
     let (x0, x1) = (-31.224_830_725_366_328, -22.224_830_725_456_723);
-    let (top, z1) = (bottom + 6.68, 25.999_998_476);
+    let top = bottom + 6.68;
     let (height, length) = (14.55, 26.0);
+    let res = Document::default().resolution().contact().mm();
     let mut log = Log::default();
     let bk = blk([cx - 18.0, bottom, 0.0], [36.0, height, length]);
     let bore = cyl([cx, cy, -1.0], r, length + 2.0);
@@ -566,31 +598,76 @@ fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(strict: bool) {
         0.0,
         "bored",
     );
-    let pocket = blk([x0, bottom, z1 - 2.0], [x1 - x0, top - bottom, 2.0]);
-    if let Some(out) = log.ans("pocket", &bored, &pocket, BooleanOp::Subtract) {
-        let h = top - cy;
-        let below = PI * r * r / 2.0 + h * (r * r - h * h).sqrt() + r * r * (h / r).asin();
-        let taken = ((x1 - x0) * (top - bottom) - below) * 2.0;
+    let h = top - cy;
+    let below = PI * r * r / 2.0 + h * (r * r - h * h).sqrt() + r * r * (h / r).asin();
+    let taken = ((x1 - x0) * (top - bottom) - below) * 2.0;
+    for &z1 in tops {
+        let s = length - z1;
+        let label = format!("pocket short {s:.4e}");
+        let pocket = blk([x0, bottom, z1 - 2.0], [x1 - x0, top - bottom, 2.0]);
+        let Some(done) = log.done(&label, &bored, &pocket, BooleanOp::Subtract) else {
+            continue;
+        };
+        let out = &done.body;
+        let absent = s < res;
+        let strip = if absent { taken / 2.0 * s } else { 0.0 };
         holds(
-            &out,
-            36.0 * height * length - PI * r * r * length - taken,
+            out,
+            36.0 * height * length - PI * r * r * length - taken - strip,
             1e-9,
             0.0,
-            "pocket",
+            &label,
         );
+        // One solid: its shell and the outside's (not two lumps).
+        assert_eq!(out.shells().len(), 2, "{label}: shells");
+        assert_eq!(out.regions().filter(|r| r.is_solid()).count(), 1, "{label}");
+        let raised: Vec<_> = done.report.raised.iter().collect();
+        assert_eq!(!raised.is_empty(), absent, "{label}: raised {raised:?}");
+        for x in raised {
+            let Entity::Edge(e) = x.entity else {
+                panic!("{label}: {x:?}")
+            };
+            let rec = out.edge(e).unwrap().accuracy().unwrap();
+            assert_eq!(rec.basis, Basis::Measured, "{label}");
+            assert!(
+                rec.acc == x.after && x.after.length().mm() < res,
+                "{label}: {x:?}"
+            );
+            assert!(
+                done.report
+                    .warnings
+                    .iter()
+                    .any(|w| w.entity == x.entity && w.kind == WarningKind::AccuracyRaised),
+                "{label}: no warning for {x:?}"
+            );
+        }
+        if strict {
+            let full = full_findings(out);
+            assert!(full.list.is_empty(), "{label}: {:?}", full.list);
+        }
     }
     log.expect(&[], strict);
 }
 
+/// The pocket's tops a shortfall under the resolution short of the end face at 26 (#17098's
+/// own, 25.999998476, 1.524e-6 short).
+const POCKET_TOPS: [f64; 4] = [26.0 - 1e-9, 26.0 - 1e-7, 25.999_998_476, 26.0 - 9.9e-6];
+
 #[test]
 fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts() {
-    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(false);
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(false, &POCKET_TOPS);
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(false, &[26.0 - 1e-5]);
 }
 
 #[test]
-#[ignore = "BO-defect: the pocket cut ends in Defect(LooseSpan)"]
 fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_whole() {
-    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true);
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true, &POCKET_TOPS);
+}
+
+#[test]
+#[ignore = "BO-defect: a pocket exactly the resolution short of the end face ends in Defect(LooseSpan)"]
+fn a_pocket_the_resolution_short_of_the_end_face_keeps_the_strip_whole() {
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true, &[26.0 - 1e-5]);
 }
 
 /// #16937: a block 40 x 20 x 60 less a hole of radius 8 about `(-20, -2)` touching its side

@@ -88279,3 +88279,60 @@ SolidCraft PR #29456; the pin (ba1011fe0d) has the overshoot too.
 - Test: holed_block_reblend now asserts the edge-67 NotTangent answer (in (1e-8, 3e-8)), so PF3022 moves it on purpose;
   its comment no longer says the proof does not decide.
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3002 rule 1 as built (12-06, area-rod-nudge-3): an edge's overlap on a face is bridged over gaps below the resolution, recorded
+
+Stage 2's bridging (`scx-boolean/src/contact.rs` `ef`, PF2989) now grows the face's box by the coincidence (the larger
+of the recorded accuracies and the contact tolerance, the resolution) plus the rounding of copies, not by the rounding
+of copies alone. That follows Brett's 12-10 sub-resolution ruling: (a) two places closer than the resolution are one
+place, and (e) nothing at or above the resolution is closed. Each gap between two overlap pieces of one wide run is
+measured: the edge's distance from the face's surface inside the exact box, at the gap's quarter points
+(`Basis::Measured`, sampled). The gap is bridged only where that distance is below the coincidence by more than the
+rounding of copies, so a strip at exactly the resolution stays. A bridged span carries its largest gap
+(`Span::bridged`). The imprint maps it to the edge's draft pieces over the span (`Imprint::bridged`). The build
+raises each piece's recorded accuracy to the gap, `Measured`, with a `Raise` and an `AccuracyRaised` warning
+(`build::record_bridged`), as `record_film` does for ruling (d).
+
+No pin function is ported: the pin answers this case through SMLib's coincidence tolerance. Mapping: none (scx's
+own stage 2).
+
+Pocket (`api_cases` `a_pocket_tangent_to_a_bore_just_past_its_axis_cuts`, #17098, shortfall `s` of the pocket's top
+under the end face): at 1e-9, 1e-7, 1.524e-6 and 9.9e-6 main ended in `Defect(LooseSpan)` (edge 18, the bore's end
+circle, read on the pocket's top in two pieces split where it grazes the pocket's tangent side); the branch builds
+one solid (its shell and the outside's: the two shells the rod-nudge-2 sweep saw are right), Full clean, volume the
+strip-dropped one (truth less `taken / 2 * s`, the pin's to its digits), the gap (1e-9 at s = 1e-9) recorded
+`Measured` on the edges meeting the gap's point (the bore circle's pieces over the span are gone with the strip), with
+`AccuracyRaised` warnings. At exactly 1e-5 the strip stays (ruling (e)) and the cut still ends in
+`Defect(LooseSpan)` as on main: the stage-2 reach still reads the circle as lying on the top (within the contact,
+not proved past it) though the gap is not bridged. Kept as the ignored strict test
+`a_pocket_the_resolution_short_of_the_end_face_keeps_the_strip_whole`; the non-strict test runs it.
+
+Tests changed on purpose: the pocket test's truth at 1.524e-6 kept the strip (the exact boxes' volume); it now
+expects the strip-dropped volume, as the 12-10 ruling makes the strip absent; what the old truth proved (the exact
+cut) is not a valid answer under the ruling. The strict twin `..._whole` was ignored (LooseSpan) and now runs over the
+four sub-resolution shortfalls. None removed.
+
+Rod sweep (rod-nudge-2's 480 cases, `rod_into_thread`, seams x axes x moves x ops), branch against main 2af3ff192b's
+table: B/Bd/R/T 193/125/153/9 -> 196/123/152/9, identical to the rule-1 prototype case by case. Moved: SEAMS[3] x
+-1e-13 u/rt/tr UvGap -> clean; built-with-findings -> refused Nurbs/Imprint on SEAMS[2] x -1e-11 u/tr, x -3e-6 rt and
+SEAMS[3] y -3e-6 rt; refused -> built-with-findings on SEAMS[2] x -1e-10 rt, -1e-9 u/rt and SEAMS[3] y +1e-5 u/tr. No
+built volume off the moved quadrature by more than 1e-8.
+
+Cost, instructions:u, one pinned core, best of 3, op alone (op run less operands-only run), scx test binaries
+with debug assertions off, the pin's release probe; one host:
+
+| case | main 9e40a961d7 | branch | pin ba1011fe0d |
+|---|---|---|---|
+| pocket s 1.524e-6, subtract | 4.26M (Defect) | 15.44M | 2300.24M |
+| rod SEAMS[0] unmoved, union | 15733.31M | 15732.98M | 2509.45M |
+| rod SEAMS[3] x -1e-13, union | 9719.22M (UvGap) | 17233.48M | 2481.46M |
+
+The pocket is 0.0067x the pin. The rod union is 6.3x the pin on main and branch alike (pre-existing). SEAMS[3] x
+-1e-13 costs 1.77x main: main's answer left a uv gap; the branch builds it clean at about the unmoved case's cost
+(6.9x the pin, as the unmoved union's 6.3x).
+
+Check lines: retries: none (the bridged read is the PF2989 read over a wider box, decided up front where the exact
+read gave more than one overlap; an unbridged gap is not read again). slow-downs: one more read over a wider box and
+three surface feet per gap, only where the exact read gave several overlaps (as before); SEAMS[3] x -1e-13 union
+9719M -> 17233M (1.77x main, was a gapped answer); pocket 4.26M -> 15.44M (was a Defect). sampled: the gap is a
+`Basis::Measured` record (sampled at the quarter points), not an Owed site. pin-shape: none. solidcore bugs:
+`pin-moved-rod-wrong-body` (new).
