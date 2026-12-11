@@ -82252,3 +82252,86 @@ only proved fits enter the map.
   net under Prove enters with its bound; under Defer it is marked deferred and enters none).
   Removed: none.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## PF2874, PF2875 as built (12-11, area-touch-miss-1): lenses stage 4 missed at slanted crossings and on seams
+
+- **PF2874: two rods crossing at a slant, a hair into each other.** A rod r 3 along x and a
+  rod r 2 at 30 to 60 degrees to it, 1e-6 into it: the field path (`scx-ssi`
+  `general/field.rs`) traced the lens as a closed loop. Its critical test let each square
+  proved within the coincidence claim a touch at its least point `y`, including squares
+  whose `y` Newton had clamped to a side where the field still falls out across it. Every
+  graph square round the lens is one of these. Their claims, about 0.005 apart, made one
+  group whose zeros spread past the tolerance, so `touches` refused it `Unresolved`. They
+  also met the loop's box, so lens `one`'s `alone` test failed and the loop was never proved
+  shallow. The general intersector refused and the march answered a transversal curve, so
+  the 1e-6 lens built a silently empty body, and at 5e-6 classification refused `ThinWall`.
+- **The fix.** Such a square holds no least point of the field over the extent: the
+  neighbour past that side does. Its claim is now marked `Near::side`, the slope of a contact
+  answered elsewhere. A side claim still joins its group, so it still bridges the squares
+  round a contact as before. It is never the touch, and a group of side claims alone is no
+  touch. Lens `one`'s `alone` test passes it by. A least point on the grid line itself
+  leaves the slope unproved there, so both squares there still claim it outright (the
+  square-crossed rods, whose contact lies on a dyadic line).
+  - SSI result: one touch at 30, 45 and 60 degrees, as at 90.
+  - Boolean result: rods at 10 to 90 degrees, 1e-6 and 5e-6 into each other, refuse
+    `ThinnerThanResolution` (ruling (c), PF2748). With a second lump keeping the solid, the
+    lens is recorded (PF2819).
+- **PF2875: a ball dipping into a torus's inner equator from the hole.** The closed form
+  found the touch at (7, 0, 0). Stage 4 (`faceface.rs`) drops a touch that lies on both
+  faces' boundaries as "where their edges meet, a stage-3 point already". This one lay on
+  the ball's seam and on the torus's seam meridian, and was dropped. With the ball's seam
+  turned off it, the guard refused as at the outer equator.
+  - The fix: a seam is no boundary there, because the face runs on across it. A touch is
+    dropped only when it lies on both boundaries and one of them is a real edge. Each place
+    asks the first boundary edge as before, and asks every edge only past a seam it finds
+    first. Without that, `t_slice`'s corner-contact union took 14% more work.
+  - Result: alone, the intersection refuses `ThinnerThanResolution` with the seams together
+    or apart. Union and subtraction build the closed forms' volumes. With a second lump, the
+    lens is recorded at `2 pi h / sqrt(k1 k2)`, where `k2 = 1/2 - 1/7`.
+- **The pin** (ba1011fe0d, release, instructions:u, op minus load, best of 3, one pinned
+  core). The intersections:
+
+  | case | answer | cost |
+  |---|---|---|
+  | rods 0 degrees, 1e-6 | empty | 31.5M |
+  | rods 30 degrees, 1e-6 | `SM_ERR` (1001) | 178.8M |
+  | rods 90 degrees, 1e-6 | empty | 35.4M |
+  | torus inner, 1e-6 | empty | 723.8M |
+  | torus outer, 1e-6 | empty | 274.8M |
+
+  More of the pin's answers:
+  - Rods at 30, 60 and 90 degrees with 5e-6 give `SM_ERR` (1001).
+  - At 2e-5 it builds the inner lens. It answers the outer one empty, though that lens is
+    past the resolution.
+  - The inner-equator union and subtraction build 1810.039113834376 and 1776.528792196085,
+    the same volumes as scx.
+- **scx costs** (the same cases, release, instructions:u, op minus load, best of 3, one
+  pinned core, main 673072d888 vs branch):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | rods 30 degrees | 1381.6M, empty | 56.1M, refused | 178.8M |
+  | rods 0 degrees | 6.12M | 6.12M | 31.5M |
+  | rods 90 degrees | 18.77M | 18.77M | 35.4M |
+  | torus inner | 9.20M, empty | 8.57M, refused | 723.8M |
+  | torus outer | 5.49M | 5.50M | 274.8M |
+  | inner-equator union | 17.18M | 17.19M | not measured |
+  | inner-equator subtraction | 12.20M | 12.21M | not measured |
+
+  `t_slice` work counts are at baseline.
+- **Tests.**
+  - `scx-ssi` `tangent.rs` `rods_crossing_at_a_slant_a_hair_into_each_other_touch_once`: 30,
+    45, 60 and 90 degrees, both orders, one touch within 1e-6 of the truth.
+  - `scx-boolean` `touch_lenses.rs`:
+    - `a_lens_left_out_between_cylinders_crossed_at_a_slant_is_recorded`: area
+      `2 pi h sqrt(ra rb) / sin 30`.
+    - `a_lens_left_out_where_a_ball_dips_into_a_torus_from_its_hole_is_recorded`.
+    - `a_lens_alone_is_refused_at_any_crossing_or_from_the_hole`: rods at 10, 30, 45, 60 and
+      90 degrees refuse, and apart they are empty. The inner-equator ball refuses with its
+      seam on and off the torus's, and its union and subtraction match the closed forms.
+
+  No tests removed.
+- retries: none. slow-downs: a seam found first at a touch asks the place again for every
+  edge (only at touches on seams). sampled: none. solidcore bugs: the pin's `SM_ERR` on
+  slanted rods at 1e-6 and 5e-6, and its empty outer-equator intersection at 2e-5 (a lens
+  past the resolution). pin-shape: none.
