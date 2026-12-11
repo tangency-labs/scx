@@ -75,13 +75,14 @@ fn full(b: &Brep, class: Class) {
     assert_eq!(found.class, class);
 }
 
-/// The index of the net point of face `f` at `at`.
+/// The index of the net point of face `f` at `at` (to 1e-12 in each coordinate).
 fn index_at(b: &Brep, f: FaceId, at: [f64; 3]) -> (usize, usize) {
     let net = with_cx(|cx| face_net(b, f, cx).unwrap());
     let pts = net.surface.points();
     for i in 0..pts.nrows() {
         for j in 0..pts.ncols() {
-            if pts.get(i, j) == Some(&at) {
+            let q = pts.get(i, j).unwrap();
+            if (0..3).all(|k| (q[k] - at[k]).abs() <= 1e-12) {
                 return (i, j);
             }
         }
@@ -366,4 +367,171 @@ fn a_box_top_rebuilt_is_the_same_box() {
     full(&done.done.body, Class::Solid);
     let v = vol(&done.done.body);
     assert!((v - 24.0).abs() < 1e-12 * 24.0, "{v}");
+}
+
+/// The box of [`a_box_corner_raised_takes_its_vertical_edge_along`] with its top's corner at
+/// the origin raised 1 (the top a net face now, on its spline).
+fn box_top_raised() -> (scx_make::Made<scx_make::ExtrudeFaces>, Brep) {
+    let m = extrude(
+        polygon(&[(0.0, 0.0), (2.0, 0.0), (2.0, 3.0), (0.0, 3.0)]),
+        vec![],
+        &plain(),
+        4.0,
+    );
+    let top = m.faces.end;
+    let c = index_at(&m.body, top, [0.0, 0.0, 4.0]);
+    let r = with_cx(|cx| move_face_cvs(&m.body, top, &[(c, [0.0, 0.0, 5.0])], cx).unwrap()).body;
+    (m, r)
+}
+
+/// A wall edited after the top (PF2987 review F1): the box's top raised at the origin, then
+/// the wall x = 0 (or y = 0) raised 1 more at that corner. The wall is a plane, edited on its
+/// spline; the top, a net face tied to it along their edge, moves with it and gives the
+/// edge its iso in its own parameter; the wall's use takes the axis line affine in it. The
+/// top is the bilinear patch of corner heights 6, 4, 4, 4: the volume is 2 * 3 * 18 / 4 =
+/// 27, the pin's (27 to 1e-15). Each was a defect (the top's pcurve on the old interval).
+#[test]
+fn a_wall_edited_after_the_top_takes_the_top_along_their_edge() {
+    let (m, r) = box_top_raised();
+    for wall in [m.faces.walls[0][3], m.faces.walls[0][0]] {
+        let c = index_at(&r, wall, [0.0, 0.0, 5.0]);
+        let done = with_cx(|cx| move_face_cvs(&r, wall, &[(c, [0.0, 0.0, 6.0])], cx).unwrap());
+        full(&done.body, Class::Solid);
+        assert_eq!(counts(&done.body), counts(&r));
+        let v = vol(&done.body);
+        assert!((v - 27.0).abs() < 1e-12 * 27.0, "{v}");
+    }
+}
+
+/// The top edited again (PF2987 review F2): after its corner at the origin is raised, its
+/// corner at (2, 3) or (2, 0) raised 1 too, and the wall x = 2 raised at (2, 0). The first
+/// edit's kept edges took pcurves affine in their own parameter; the second takes the iso
+/// afresh there. Each top is bilinear with corner heights summing to 18: volume 27, the
+/// pin's (27 to 1e-15). Each was refused `Trimmed`.
+#[test]
+fn a_top_edited_twice_takes_its_kept_edges_afresh() {
+    let (m, r) = box_top_raised();
+    let top = m.faces.end;
+    for (face, at) in [
+        (top, [2.0, 3.0, 4.0]),
+        (top, [2.0, 0.0, 4.0]),
+        (m.faces.walls[0][1], [2.0, 0.0, 4.0]),
+    ] {
+        let c = index_at(&r, face, at);
+        let to = [at[0], at[1], 5.0];
+        let done = with_cx(|cx| move_face_cvs(&r, face, &[(c, to)], cx).unwrap());
+        full(&done.body, Class::Solid);
+        assert_eq!(counts(&done.body), counts(&r));
+        let v = vol(&done.body);
+        assert!((v - 27.0).abs() < 1e-12 * 27.0, "{at:?}: {v}");
+    }
+}
+
+/// A wall of a triangle prism edited after its top (PF2987 review F1): the prism on (0, 0),
+/// (4, 0), (0, 3), 2 high, its top raised 1 at (4, 0); then its wall x = 0 raised 0.5 at
+/// either top corner. The top stays the flat triangle through its corners, so the volume is
+/// the area times their mean height: 6 * 7.5 / 3 = 15. The pin refuses both
+/// (`EdgeLeftBehind`: its top drops the pole's side); here the top's pole is a collapsed edge
+/// and the edit builds.
+#[test]
+fn a_triangle_prisms_wall_edited_after_its_top() {
+    let m = extrude(
+        polygon(&[(0.0, 0.0), (4.0, 0.0), (0.0, 3.0)]),
+        vec![],
+        &plain(),
+        2.0,
+    );
+    let top = m.faces.end;
+    let c = index_at(&m.body, top, [4.0, 0.0, 2.0]);
+    let r = with_cx(|cx| move_face_cvs(&m.body, top, &[(c, [4.0, 0.0, 3.0])], cx).unwrap()).body;
+    let wall = m.faces.walls[0][2];
+    for (y, z) in [(0.0, 2.0), (3.0, 2.0)] {
+        let c = index_at(&r, wall, [0.0, y, z]);
+        let to = [0.0, y, z + 0.5];
+        let done = with_cx(|cx| move_face_cvs(&r, wall, &[(c, to)], cx).unwrap());
+        full(&done.body, Class::Solid);
+        assert_eq!(counts(&done.body), counts(&r));
+        let v = vol(&done.body);
+        assert!((v - 15.0).abs() < 1e-12 * 15.0, "({y}, {z}): {v}");
+    }
+}
+
+/// A shallow dart (0, 0), (4, 0), (t, t), (0, 4) prism, 1 high (PF2987 review F3): for
+/// 1.6 < t < 2 its top's spline folds at the reflex corner (Jacobian `8 t - 16`), which the
+/// pin's sampled grid misses: the pin builds each corner's edit, a folded top (raising the
+/// reflex corner at t = 1.7 gives its body a volume of -7.73). Refused `Folds` from the
+/// net's corner, exact. At t = 2.2 (convex) each corner raised 1 builds: the bilinear top's
+/// volume is the area `4 t` plus a twelfth of the Jacobians at the raised corner and its two
+/// neighbours (16 at the origin, `4 t` at (4, 0) and (0, 4), `8 t - 16` at (t, t)), the
+/// pin's to 1e-9.
+#[test]
+fn a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds() {
+    for t in [1.7, 1.8, 1.95] {
+        let m = extrude(
+            polygon(&[(0.0, 0.0), (4.0, 0.0), (t, t), (0.0, 4.0)]),
+            vec![],
+            &plain(),
+            1.0,
+        );
+        let f = m.faces.end;
+        let want = NetUnsupported::Editable {
+            face: f,
+            why: EditableUnsupported::Folds,
+        };
+        let got = with_cx(|cx| face_net(&m.body, f, cx)).map(|_| ());
+        assert!(
+            matches!(&got, Err(LocalError::Unsupported(LocalCause::Net(n))) if *n == want),
+            "t = {t}: {got:?}"
+        );
+    }
+    let t = 2.2;
+    let m = extrude(
+        polygon(&[(0.0, 0.0), (4.0, 0.0), (t, t), (0.0, 4.0)]),
+        vec![],
+        &plain(),
+        1.0,
+    );
+    let (j0, j1, j2) = (16.0, 4.0 * t, 8.0 * t - 16.0);
+    for (at, raise) in [
+        ([0.0, 0.0], j0 + 2.0 * j1),
+        ([4.0, 0.0], j0 + j1 + j2),
+        ([t, t], j2 + 2.0 * j1),
+    ] {
+        let c = index_at(&m.body, m.faces.end, [at[0], at[1], 1.0]);
+        let to = [at[0], at[1], 2.0];
+        let done = with_cx(|cx| move_face_cvs(&m.body, m.faces.end, &[(c, to)], cx).unwrap());
+        full(&done.body, Class::Solid);
+        let truth = 4.0 * t + raise / 12.0;
+        let v = vol(&done.body);
+        assert!((v - truth).abs() < 1e-12 * truth, "{at:?}: {v} vs {truth}");
+    }
+}
+
+/// An analytic face edited beside a net face (the PF2987 review's check of PF2961's exact
+/// form for F1's gap): a half cylinder of radius 5, 2 high, its wall two quarter cylinders.
+/// The first quarter's top corner at (5, 0) pulled out to (5.5, 0) (in its plane wall and
+/// its top: the quarter a net face now); then the second quarter's top corner on their
+/// shared edge pulled out to (0, 5.5). The first, tied along that edge, moves with it and
+/// gives the edge its iso; the second's form takes the axis line affine in it. Volumes the
+/// pin's (78.54 + 1.25 = 79.79, then 82.33), to its 1e-9.
+#[test]
+fn an_analytic_face_edited_beside_a_net_face_takes_its_edge() {
+    let segs = vec![
+        Segment::arc(p(0.0, 0.0), p(5.0, 0.0), p(0.0, 5.0), Sense::Forward),
+        Segment::arc(p(0.0, 0.0), p(0.0, 5.0), p(-5.0, 0.0), Sense::Forward),
+        Segment::line(p(-5.0, 0.0), p(5.0, 0.0)),
+    ];
+    let m = extrude(segs, vec![], &plain(), 2.0);
+    let [a, b] = [m.faces.walls[0][0], m.faces.walls[0][1]];
+    let c = index_at(&m.body, a, [5.0, 0.0, 2.0]);
+    let r = with_cx(|cx| move_face_cvs(&m.body, a, &[(c, [5.5, 0.0, 2.0])], cx).unwrap()).body;
+    full(&r, Class::Solid);
+    let v = vol(&r);
+    assert!((v - 79.789_816_339_744_82).abs() < 1e-9 * v, "{v}");
+    let c = index_at(&r, b, [0.0, 5.0, 2.0]);
+    let done = with_cx(|cx| move_face_cvs(&r, b, &[(c, [0.0, 5.5, 2.0])], cx).unwrap());
+    full(&done.body, Class::Solid);
+    assert_eq!(counts(&done.body), counts(&r));
+    let v = vol(&done.body);
+    assert!((v - 82.325_583_312_511_91).abs() < 1e-9 * v, "{v}");
 }

@@ -1123,8 +1123,9 @@ fn follow_and_splice(
 /// The curve of the moved edge `edge` that `face`'s use runs along `side` of `moved`, with
 /// its interval: the iso curve there, run as the use runs from the edge's start to its end
 /// (the iso over the along-coordinates `a0` to `a1` of the use's two ends, or reversed, its
-/// parameter negated, over `-a0` to `-a1`). On a net face, whose pcurve is the iso's own
-/// parameter, that is the edge's interval as it was; on an analytic face's form (PF2961),
+/// parameter negated, over `-a0` to `-a1`). On a net face whose pcurve is the iso's own
+/// parameter, that is the edge's interval as it was; on one whose pcurve is affine in it
+/// (a plane's Coons spline edited before, PF2987), and on an analytic face's form (PF2961),
 /// whose pcurve runs in the edge's own parameter, the iso's. On a plane's Coons spline
 /// (PF2987) the use runs the whole side, its ends the side's ([`coons_ends`]).
 fn moved_curve(
@@ -1139,49 +1140,17 @@ fn moved_curve(
     let trimmed = NetUnsupported::Trimmed { face, edge };
     let u = f.uses().find(|u| u.record().edge == edge).ok_or(trimmed)?;
     let domain = domain_box(moved);
-    if let Form::Coons { .. } = form {
-        let (fixed_axis, at, [a0, a1]) = coons_ends(domain, side, u.record().sense);
-        let iso = moved.iso(fixed_axis, at).map_err(NetEditError::Surface)?;
-        let (curve, span, reversed) = if a0 < a1 {
-            (iso, Extent1d::new(a0, a1), false)
-        } else {
-            (iso.reversed(), Extent1d::new(-a0, -a1), true)
-        };
-        return Ok((curve, span.ok_or(trimmed)?, reversed));
-    }
-    let UseGeom::Pcurve { curve, interval } = u.geom() else {
-        return Err(trimmed.into());
-    };
-    // A net face's pcurve is the iso's own parameter or its negation; it is kept, so any
-    // other is refused. An analytic face's form takes the side's line afresh.
-    let identity = match curve {
-        Curve2::Line(l) => {
-            let (o, d) = (l.origin(), l.direction());
-            match side {
-                Boundary::UMin | Boundary::UMax => o.y == 0.0 && d.y.abs() == 1.0,
-                Boundary::VMin | Boundary::VMax => o.x == 0.0 && d.x.abs() == 1.0,
-            }
+    // A plane's Coons spline: the use runs the whole side. A net face's use is an axis line
+    // on its side (`box_sides`), an analytic face's form shares the surface's uv: either way
+    // the iso runs between the side coordinates of the use's ends, and the use takes the
+    // side's line afresh in the iso's parameter (`splice`).
+    let (fixed_axis, at, [a0, a1]) = match form {
+        Form::Coons { .. } => coons_ends(domain, side, u.record().sense),
+        Form::Own | Form::Exact => {
+            let (axis, at) = side_axis(domain, side);
+            (axis, at, pcurve_ends(u.geom(), axis).ok_or(trimmed)?)
         }
-        _ => false,
     };
-    if !(form == Form::Exact || identity) {
-        return Err(trimmed.into());
-    }
-    let [[u0, u1], [v0, v1]] = domain;
-    let (fixed_axis, at) = match side {
-        Boundary::UMin => (ParamAxis::U, u0),
-        Boundary::UMax => (ParamAxis::U, u1),
-        Boundary::VMin => (ParamAxis::V, v0),
-        Boundary::VMax => (ParamAxis::V, v1),
-    };
-    let along = |p: Point2| match fixed_axis {
-        ParamAxis::U => p.y,
-        ParamAxis::V => p.x,
-    };
-    let (a0, a1) = (
-        along(curve.point(interval.min())),
-        along(curve.point(interval.max())),
-    );
     let iso = moved.iso(fixed_axis, at).map_err(NetEditError::Surface)?;
     let (curve, span, reversed) = if a0 < a1 {
         (iso, Extent1d::new(a0, a1), false)
@@ -1211,17 +1180,39 @@ fn coons_ends(domain: [[f64; 2]; 2], side: Boundary, sense: Sense) -> (ParamAxis
     }
 }
 
-/// The pcurve of an unmoved edge of a plane's Coons spline (PF2987) along `side` of its box
-/// `domain`, used with `sense`: the side's axis line, affine in the edge's parameter over
-/// `interval` from the side's coordinate at the edge's start to that at its end. Exact for
-/// an edge the spline's side is an affine reparametrisation of ([`affine_side`]).
-fn coons_pcurve(
-    domain: [[f64; 2]; 2],
-    side: Boundary,
-    sense: Sense,
+/// The axis side `side` of the box `domain` is fixed in, and where.
+fn side_axis(domain: [[f64; 2]; 2], side: Boundary) -> (ParamAxis, f64) {
+    let [[u0, u1], [v0, v1]] = domain;
+    match side {
+        Boundary::UMin => (ParamAxis::U, u0),
+        Boundary::UMax => (ParamAxis::U, u1),
+        Boundary::VMin => (ParamAxis::V, v0),
+        Boundary::VMax => (ParamAxis::V, v1),
+    }
+}
+
+/// The along-coordinates (the one not fixed in `fixed_axis`) of the start and end of the
+/// pcurve `geom`, which run with its edge from start to end; `None` for a point.
+fn pcurve_ends(geom: &UseGeom, fixed_axis: ParamAxis) -> Option<[f64; 2]> {
+    let UseGeom::Pcurve { curve, interval } = geom else {
+        return None;
+    };
+    let along = |p: Point2| match fixed_axis {
+        ParamAxis::U => p.y,
+        ParamAxis::V => p.x,
+    };
+    Some([
+        along(curve.point(interval.min())),
+        along(curve.point(interval.max())),
+    ])
+}
+
+/// The axis line fixed at `at` in `axis`, affine in an edge's parameter over `interval`
+/// from the along-coordinate `s0` at the edge's start to `s1` at its end.
+fn axis_pcurve(
+    (axis, at, [s0, s1]): (ParamAxis, f64, [f64; 2]),
     interval: Extent1d,
 ) -> Result<UseGeom, LocalError> {
-    let (axis, at, [s0, s1]) = coons_ends(domain, side, sense);
     let (a, b) = (interval.min(), interval.max());
     let rate = (s1 - s0) / (b - a);
     let o = s0 - a * rate;
@@ -1234,6 +1225,19 @@ fn coons_pcurve(
         curve: Curve2::Line(line),
         interval,
     })
+}
+
+/// The pcurve of an unmoved edge of a plane's Coons spline (PF2987) along `side` of its box
+/// `domain`, used with `sense`: the side's axis line, affine in the edge's parameter over
+/// `interval` from the side's coordinate at the edge's start to that at its end. Exact for
+/// an edge the spline's side is an affine reparametrisation of ([`affine_side`]).
+fn coons_pcurve(
+    domain: [[f64; 2]; 2],
+    side: Boundary,
+    sense: Sense,
+    interval: Extent1d,
+) -> Result<UseGeom, LocalError> {
+    axis_pcurve(coons_ends(domain, side, sense), interval)
 }
 
 /// Whether a plane's Coons spline keeps edge shape `shape` as its side up to an affine
@@ -1308,10 +1312,21 @@ fn splice(
     let tol = zone(body);
     let mut draft = body.edit();
     let edited: Vec<FaceId> = edits.iter().map(|e| e.face).collect();
-    // the moved edges and their curves, the first edit that has each giving it
+    // the moved edges and their curves, the first edit that has each giving it: a net
+    // face's first (its iso in its own parameter keeps its other net faces' pcurves), then
+    // an analytic face's form's or a plane's spline's. Every other edited face holding the
+    // edge is tied to the giver along it (`seam_twins`: the rows' knots map affinely, their
+    // points within the tolerance), so its side is the same curve, affine in the giver's
+    // parameter: its use takes that axis line (below).
     let mut moved_edges: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     let mut spans: BTreeMap<EdgeId, (Extent1d, bool)> = BTreeMap::new();
-    for edit in edits {
+    let mut givers: BTreeMap<EdgeId, FaceId> = BTreeMap::new();
+    let own = |e: &&Edit| e.form == Form::Own;
+    for edit in edits
+        .iter()
+        .filter(own)
+        .chain(edits.iter().filter(|e| !own(e)))
+    {
         for &(edge, side) in &edit.net.sides {
             if moved_edges.contains_key(&edge) {
                 continue;
@@ -1331,6 +1346,7 @@ fn splice(
             steps += c.points().len() as u64;
             moved_edges.insert(edge, Curve::Nurbs(Arc::new(c)));
             spans.insert(edge, (span, reversed));
+            givers.insert(edge, edit.face);
         }
     }
     // the vertices that moved: each corner of an edited face's box whose net point moved
@@ -1445,61 +1461,68 @@ fn splice(
         };
         f.surface = Surface::Nurbs(Arc::new(edit.moved.clone()).with_smooth_periods());
         let domain = domain_box(&edit.moved);
-        if let Form::Coons { .. } = edit.form {
-            // A plane's uses all take their sides of the spline (PF2987): a moved edge's
-            // the axis line in the moved iso's parameter, a kept one's affine in its own.
-            let Some(lp) = f.loops.first_mut() else {
-                continue;
-            };
-            for (u, &(edge, side)) in lp.uses.iter_mut().zip(&edit.net.sides) {
-                if u.edge != edge {
-                    return Err(absent(edge).into());
-                }
-                u.geom = match spans.get(&edge) {
-                    Some(&(span, reversed)) => side_pcurve(domain, side, reversed, span)?,
-                    None => match body.edge(edge).map(|e| e.shape().clone()) {
-                        Some(EdgeShape::Curve { interval, .. }) => {
-                            coons_pcurve(domain, side, u.sense, interval)?
-                        }
-                        _ => return Err(absent(edge).into()),
-                    },
-                };
-                u.bound = None;
-            }
-            if let Some(e) = pole {
-                // The pole's use runs its side from `v1` to `v0`, as the loop does there.
-                let [[u0, _], [v0, v1]] = domain;
-                let line = Line2::new(Point2::new(u0, v1), Vec2::new(0.0, v0 - v1))
-                    .map_err(LocalDefect::Curve)?;
-                let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
-                lp.uses.push(EdgeUse::new(
-                    e,
-                    Sense::Forward,
-                    UseGeom::Pcurve {
-                        curve: Curve2::Line(line),
-                        interval: unit,
-                    },
-                ));
-            }
-            continue;
-        }
-        if edit.form != Form::Exact {
-            continue;
-        }
-        // An analytic face's uses of a moved edge: the axis line of their side, in the
-        // moved iso's parameter (PF2961). Its other uses stay, exact on the form.
         let Some(lp) = f.loops.first_mut() else {
             continue;
         };
         for (u, &(edge, side)) in lp.uses.iter_mut().zip(&edit.net.sides) {
-            let Some(&(span, reversed)) = spans.get(&edge) else {
-                continue;
-            };
             if u.edge != edge {
                 return Err(absent(edge).into());
             }
-            u.geom = side_pcurve(domain, side, reversed, span)?;
-            u.bound = None;
+            let geom = match (spans.get(&edge), givers.get(&edge)) {
+                // The giver's use: the side's axis line in its iso's parameter.
+                (Some(&(span, reversed)), Some(&g)) if g == edit.face => {
+                    side_pcurve(domain, side, reversed, span)?
+                }
+                // Another's: the side's axis line, affine in the giver's parameter from this
+                // side's coordinate at the edge's start to that at its end. Tied to the giver
+                // only where its own row along the edge moved too.
+                (Some(&(span, _)), _) => {
+                    if !edit.changed(side) {
+                        return Err(NetUnsupported::Neighbour { face: edit.face }.into());
+                    }
+                    let ends = match edit.form {
+                        Form::Coons { .. } => coons_ends(domain, side, u.sense),
+                        Form::Own | Form::Exact => {
+                            let (axis, at) = side_axis(domain, side);
+                            let ends =
+                                pcurve_ends(&u.geom, axis).ok_or(NetUnsupported::Trimmed {
+                                    face: edit.face,
+                                    edge,
+                                })?;
+                            (axis, at, ends)
+                        }
+                    };
+                    axis_pcurve(ends, span)?
+                }
+                // An unmoved edge of a plane's spline: affine in its own parameter (exact,
+                // `affine_side`). A net face's or an analytic face's form's stays.
+                (None, _) => match (edit.form, body.edge(edge).map(scx_brep::Edge::shape)) {
+                    (Form::Coons { .. }, Some(EdgeShape::Curve { interval, .. })) => {
+                        coons_pcurve(domain, side, u.sense, *interval)?
+                    }
+                    (Form::Coons { .. }, _) => return Err(absent(edge).into()),
+                    (Form::Own | Form::Exact, _) => continue,
+                },
+            };
+            if u.geom != geom {
+                u.geom = geom;
+                u.bound = None;
+            }
+        }
+        if let Some(e) = pole {
+            // The pole's use runs its side from `v1` to `v0`, as the loop does there.
+            let [[u0, _], [v0, v1]] = domain;
+            let line = Line2::new(Point2::new(u0, v1), Vec2::new(0.0, v0 - v1))
+                .map_err(LocalDefect::Curve)?;
+            let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
+            lp.uses.push(EdgeUse::new(
+                e,
+                Sense::Forward,
+                UseGeom::Pcurve {
+                    curve: Curve2::Line(line),
+                    interval: unit,
+                },
+            ));
         }
     }
     for (edge, curve) in moved_edges.iter().chain(&followed) {
