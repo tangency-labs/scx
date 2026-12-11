@@ -239,8 +239,24 @@ const MAX_LEN_FRACTION: f64 = 1.0 / 5.0;
 
 /// How many times longer than the side its bend asks across a sampled face's lattice side may
 /// be along a direction the face hardly bends (the pin's `mesher::size::ASPECT`): cells close
-/// to square without doubling the rows along every straight direction.
-const ASPECT: f64 = 2.0;
+/// to square without doubling the rows along every straight direction. A sampled lattice's side
+/// is this many times the side its bend asks across, the measured sag refining it, as the pin's
+/// (`face_size`; PF2912).
+pub(crate) const ASPECT: f64 = 2.0;
+
+/// The least share of a triangle's greatest sag that [`sag`]'s points read, where the surface
+/// over the triangle is its second-order form (PF2912). There the gap between the triangle and
+/// the surface at barycentric `w` is `e(x) = 1/2 Σ w_i Q(p_i - x)`. Along a side `a`→`b` this is
+/// `t (1 - t) Q(b - a) / 2`, at its most (either sign) at the middle, which is read. `e` peaks
+/// inside only where its Hessian `-Q` is definite and the peak, the triangle's circumcentre in
+/// `Q`'s metric, lies inside. On a saddle or a cylinder (`Q` indefinite or semidefinite), every
+/// extreme of `e` lies on a side and is read whole. Inside a definite form, the four points read
+/// at least 15/16 of it. That figure was found by search over triangles (0.93750 the least) and
+/// is not proved. What the third and higher derivatives add over a triangle is not looked at:
+/// [`Owed::SampledDisplayMesh`], as the pin's `mesher::sag`, which reads the same points and
+/// holds them to the whole chord. A side on the face's boundary is not read; its sag is the
+/// edge's, held to the chord by the edge's own sampling.
+pub(crate) const SEEN: f64 = 15.0 / 16.0;
 
 /// The least [`ASPECT`] may cut the longest side to, as a part of the body's ([`longest`]),
 /// so a tiny bend (a hem) does not tie the whole length of its straight sides to its radius
@@ -345,28 +361,37 @@ pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<f64> {
     let [a, b, c] = t.at;
     let [qa, qb, qc] = t.uv;
     let [pa, pb, pc] = t.pole;
-    let half = |x: Point3, y: Point3| x + (y - x) * 0.5;
     let [ra, rb, rc] = t.rim;
-    let at = [
-        (false, middle(t.uv, t.pole), a + ((b - a) + (c - a)) / 3.0),
-        (ra, between(qa, qb, pa, pb), half(a, b)),
-        (rb, between(qb, qc, pb, pc), half(b, c)),
-        (rc, between(qc, qa, pc, pa), half(c, a)),
+    let mut most = off(surface, middle(t.uv, t.pole), a + ((b - a) + (c - a)) / 3.0)?;
+    let sides = [
+        (ra, qa, qb, a, b, pa, pb),
+        (rb, qb, qc, b, c, pb, pc),
+        (rc, qc, qa, c, a, pc, pa),
     ];
-    at.into_iter()
-        .filter(|&(rim, _, _)| !rim)
-        .try_fold(0.0_f64, |most, (_, q, x)| {
-            Some(most.max(off(surface, q, x)?))
-        })
+    for (rim, p, q, x, y, on_x, on_y) in sides {
+        if rim {
+            continue;
+        }
+        for f in SIDE_AT {
+            most = most.max(off(surface, along(p, q, on_x, on_y, f), x + (y - x) * f)?);
+        }
+    }
+    Some(most)
 }
 
-/// The middle of the side from `p` to `q`, in `u` the end's off a pole where one is on one.
-fn between(p: Point2, q: Point2, on_p: bool, on_q: bool) -> Point2 {
-    let y = 0.5 * (p.y + q.y);
+/// Where along each side [`sag`] reads, as parts of it: the middle, which sees the whole of a
+/// side's sag where the surface is its second-order form along it, and the quarters, which see
+/// most of it where the bend gathers toward one end (PF2912: on #813's face 84 a side whose
+/// middle reads 0.095 rises to 0.129 at seven tenths of its length, 0.127 at three quarters).
+const SIDE_AT: [f64; 3] = [0.25, 0.5, 0.75];
+
+/// The point `f` of the way from `p` to `q`, in `u` the end's off a pole where one is on one.
+fn along(p: Point2, q: Point2, on_p: bool, on_q: bool, f: f64) -> Point2 {
+    let y = p.y + (q.y - p.y) * f;
     match (on_p, on_q) {
         (true, false) => Point2::new(q.x, y),
         (false, true) => Point2::new(p.x, y),
-        _ => Point2::new(0.5 * (p.x + q.x), y),
+        _ => Point2::new(p.x + (q.x - p.x) * f, y),
     }
 }
 
@@ -582,5 +607,98 @@ mod tests {
         let got = sag(&s, &rim).unwrap();
         assert!((got - centre).abs() <= 1e-14, "{got} {centre}");
         assert!(centre < diag);
+    }
+
+    /// PF2912: on a paraboloid (a definite second form) the points [`sag`] reads see at least
+    /// [`SEEN`] of each triangle's greatest sag, here read finely, over random triangles.
+    #[test]
+    fn the_points_read_see_fifteen_sixteenths_of_the_sag_on_a_bowl() {
+        // `z = h (u² + v²)` over the unit square, `x = u`, `y = v`: the degree-2 net.
+        let h = 0.01;
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let a = [0.0, 0.0, 1.0];
+        let mut pts = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                pts.push([0.5 * i as f64, 0.5 * j as f64, h * (a[i] + a[j])]);
+            }
+        }
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+        ));
+        let mut rng = scx_num::hash::Rng::new(2912);
+        let mut least = f64::INFINITY;
+        for _ in 0..400 {
+            let uv = [(); 3].map(|()| Point2::new(rng.next_f64(), rng.next_f64()));
+            let at = uv.map(|q| s.point(q));
+            let t = Corners {
+                uv,
+                at,
+                pole: [false; 3],
+                rim: [false; 3],
+            };
+            let read = sag(&s, &t).unwrap();
+            let n = 48;
+            let mut most: f64 = 0.0;
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (wb, wc) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                    let q = uv[0] + (uv[1] - uv[0]) * wb + (uv[2] - uv[0]) * wc;
+                    let x = at[0] + (at[1] - at[0]) * wb + (at[2] - at[0]) * wc;
+                    most = most.max(off(&s, q, x).unwrap());
+                }
+            }
+            if most > 1e-9 {
+                least = least.min(read / most);
+            }
+        }
+        assert!(least >= SEEN * (1.0 - 1e-3), "{least}");
+        assert!(least < 0.99, "{least}");
+    }
+
+    /// PF2912: on a saddle `z = h (u² - v²)` every extreme of a triangle's gap to the surface
+    /// lies on a side, so the points [`sag`] reads see all of it (to the fine reading's step),
+    /// over random triangles.
+    #[test]
+    fn the_points_read_see_all_of_the_sag_on_a_saddle() {
+        let h = 0.01;
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let a = [0.0, 0.0, 1.0];
+        let mut pts = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                pts.push([0.5 * i as f64, 0.5 * j as f64, h * (a[i] - a[j])]);
+            }
+        }
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+        ));
+        let mut rng = scx_num::hash::Rng::new(2912);
+        let mut least = f64::INFINITY;
+        for _ in 0..400 {
+            let uv = [(); 3].map(|()| Point2::new(rng.next_f64(), rng.next_f64()));
+            let at = uv.map(|q| s.point(q));
+            let t = Corners {
+                uv,
+                at,
+                pole: [false; 3],
+                rim: [false; 3],
+            };
+            let read = sag(&s, &t).unwrap();
+            let n = 48;
+            let mut most: f64 = 0.0;
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (wb, wc) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                    let q = uv[0] + (uv[1] - uv[0]) * wb + (uv[2] - uv[0]) * wc;
+                    let x = at[0] + (at[1] - at[0]) * wb + (at[2] - at[0]) * wc;
+                    most = most.max(off(&s, q, x).unwrap());
+                }
+            }
+            if most > 1e-9 {
+                least = least.min(read / most);
+            }
+        }
+        assert!(least >= 1.0 - 1e-3, "{least}");
     }
 }
