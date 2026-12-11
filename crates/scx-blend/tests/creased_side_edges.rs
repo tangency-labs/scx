@@ -26,6 +26,10 @@
 //!   two turns add, so the bound is split between the creases near each other and these build
 //!   as on main (they had built a vertex that was not manifold, an undecided torus pair, a
 //!   volume 1.2e-5 off, or refused `End(AtSmooth)` and `SsiPair`).
+//! - The fourth review: a chain of short arc walls whose creases all stand within the rounds'
+//!   reach shares the bound along the whole chain, not only over the side edge's own faces;
+//!   and a plain Join's section gap on the second face is recorded, so a thin plate's volume
+//!   no longer depends on where the body stands.
 
 #![allow(
     clippy::unwrap_used,
@@ -666,5 +670,132 @@ fn two_creases_a_short_wall_apart_share_the_bound() {
         let off = vol(&part).0 - vol(&out).0;
         // within the zone over a unit of the blend's area (main within 1.6e-12 on these)
         assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+    }
+}
+
+/// The fourth review's counterexamples: a line wall, a chain of `n` short arc walls `s` long
+/// and a long arc wall, every crease between them folded `k` of the unseen bound (alternate
+/// signs where `alt`). Each crease's own faces hold at most two others, but the chain's
+/// creases all stand within the rounds' reach, so their turns add: the bound is split between
+/// every crease the walk across the chain finds (`chain::share`). These build as on main
+/// (Full-clean, within the zone over the blend's area of the closed form), or refuse where main
+/// refuses: never a body a Full check leaves undecided.
+#[test]
+fn a_chain_of_short_walls_shares_the_bound_along_it() {
+    // (r, n, s, k, alt, R, convex, built on main)
+    let cases = [
+        // Full undecided where main is clean
+        (0.3, 2, 1e-3, 0.34, true, 5.0, true, true),
+        (0.3, 2, 1e-3, 0.49, false, 5.0, false, true),
+        // refused (SsiPair) where main is clean
+        (0.3, 3, 1e-4, 0.3, true, 5.0, false, true),
+        (0.3, 5, 1e-3, 0.3, false, 5.0, false, true),
+        (0.3, 2, 3e-2, 0.34, false, 5.0, true, true),
+        // built with Full undecided where main refuses
+        (0.3, 2, 9e-2, 0.49, false, 50.0, false, false),
+    ];
+    for (r, n, s, k, alt, big, convex, built) in cases {
+        let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));
+        let mut segs = vec![Seg {
+            len: 50.0,
+            big: f64::INFINITY,
+            convex: false,
+            kink: 0.0,
+        }];
+        for i in 0..=n {
+            let sign = if alt && i % 2 == 1 { -1.0 } else { 1.0 };
+            segs.push(Seg {
+                len: if i < n { s } else { 20.0_f64.min(big) },
+                big: if i < n { big } else { big.max(50.0) },
+                convex: if i < n { convex } else { !convex },
+                kink: sign * k * bound,
+            });
+        }
+        let (part, edges) = curved_plate(&segs, 2.0 * r + 1.0);
+        let what = format!("r {r} n {n} s {s} k {k} alt {alt} R {big} convex {convex}");
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(r)),
+            section: BlendSection::Circle,
+        }];
+        match with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx)) {
+            Ok(d) => {
+                let out = d.done.body;
+                assert_clean(&out, &what);
+                let want = plate_want(&segs, r, true);
+                let off = vol(&part).0 - vol(&out).0;
+                assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+            }
+            Err(e) => assert!(!built, "{what}: {e:?}"),
+        }
+    }
+}
+
+/// `b`'s volume moved by `v`.
+fn vol_at(b: &Brep, v: Vec3) -> f64 {
+    let doc = Document::default();
+    let mut d = b.edit();
+    d.transform(&scx_num::math::Affine::translation(v), &doc)
+        .unwrap();
+    vol(&d.finish(&doc).unwrap().0).0
+}
+
+/// The fourth review's thin plate: a line wall running on into an arc wall of radius 20 bent
+/// toward the material, folded at their side edge by 0.99 of the unseen bound, 2.2 high. The
+/// round's or chamfer's plain Join there is the line wall's section; the arc wall's own section
+/// meets it 4.3e-6 apart. Left unrecorded, that gap leaked the volume differently for each
+/// origin (2.6e-6 between placements); recorded, the volume is the closed form wherever the
+/// body stands.
+#[test]
+fn a_joins_section_gap_leaves_the_volume_where_the_body_stands() {
+    let (r, h) = (1.0, 2.2);
+    let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));
+    let segs = [
+        Seg {
+            len: 50.0,
+            big: f64::INFINITY,
+            convex: false,
+            kink: 0.0,
+        },
+        Seg {
+            len: 20.0,
+            big: 20.0,
+            convex: true,
+            kink: -0.99 * bound,
+        },
+    ];
+    let (part, edges) = curved_plate(&segs, h);
+    for round in [true, false] {
+        let (size, section) = if round {
+            (Size::Radius(Length::from_mm(r)), BlendSection::Circle)
+        } else {
+            (
+                Size::Chamfer(Chamfer::Equal(Length::from_mm(r))),
+                BlendSection::Chord,
+            )
+        };
+        let asks = [BlendAsk {
+            edges: edges.clone(),
+            size,
+            section,
+        }];
+        let out = with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx))
+            .unwrap()
+            .done
+            .body;
+        let what = format!("round {round}");
+        assert_clean(&out, &what);
+        let want = plate_want(&segs, r, round);
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(-50.0, 0.0, -1.2),
+            Vec3::new(100.0, 100.0, 100.0),
+        ] {
+            let off = vol_at(&part, v) - vol_at(&out, v);
+            assert!(
+                (off - want).abs() < 1e-9,
+                "{what} at {v:?}: off {off} want {want}"
+            );
+        }
     }
 }

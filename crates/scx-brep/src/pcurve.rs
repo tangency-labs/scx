@@ -1959,6 +1959,36 @@ fn standing(
     if !matches!(curve, Curve::Nurbs(_)) {
         return Between::NotHere;
     }
+    searched(surface, pc, curve, over, zone, reach, narrow)
+}
+
+/// [`between_samples`] for a line or conic edge whose pcurve is not its own form: another
+/// face's section the edge was made from, which this face's own section meets only within
+/// the resolution (a blend's Join between two rounds whose sections differ, row `PF2725`).
+/// The writer's rule that bounds a form where it is made says nothing of such a pair, so
+/// the gap is searched as a spline's is.
+#[must_use]
+pub fn between_sections(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    zone: Length,
+    reach: Length,
+) -> Between {
+    searched(surface, pc, curve, over, zone, reach, Narrow::First)
+}
+
+/// [`standing`]'s search, for any curve.
+fn searched(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    zone: Length,
+    reach: Length,
+    narrow: Narrow,
+) -> Between {
     let (zone, reach) = (zone.mm(), reach.mm());
     let fine = zone / 1024.0;
     let judge = |upper: f64| {

@@ -844,17 +844,21 @@ pub(crate) fn along(body: &Brep, edge: EdgeId) -> Result<Vec<f64>, TraceError> {
 const MOST_SHARED: usize = 4;
 
 /// How many ways the unseen bound of side edge `edge`'s crease is split where a round meets
-/// it at `at` with reach `reach` (row `PF2725`, the third review): one, and one more for each
-/// other edge of either of its faces, sharing no vertex with it, whose box (grown by its
-/// records and the resolution) comes within twice the reach of `at`: that crease's own rounds
-/// reach as far from it, so their sections and this one's may meet, and the two turns add
-/// (a short wall between two folds each just under the whole bound built a vertex that was
-/// not manifold, and a volume `1.2e-5` off). Each such crease must itself read unseen with
-/// the bound split as many ways, along its whole length ([`along`]), so the turns together
-/// stay within the zone. Edges at `edge`'s own ends (the rounded edges, a thin plate's floor)
-/// are this crease's own corner, not another crease. `None` (read as before, by
-/// [`ROUNDING`]) where an edge has no box, more than [`MOST_SHARED`] are near, or one of them
-/// does not read unseen so split.
+/// it at `at` with reach `reach` (row `PF2725`, the third and fourth reviews): one for it and
+/// one for each other crease near, found by walking from its faces across creases: every
+/// edge of a face walked whose box (grown by its records and the resolution) comes within
+/// twice the reach of `at` is near, as that crease's own rounds reach as far from it, so their
+/// sections and this one's may meet and the turns add. A near edge whose faces run on into
+/// each other at its middle within the whole bound ([`unseen_at`]) is a crease, counted, and
+/// its other face walked in turn, so a chain of short walls counts every crease along it, not
+/// only the two on this crease's faces (fourth review: walls `1e-3` long, each crease a third
+/// of the bound, built bodies Full left undecided, and refused where main built). Any other
+/// near edge is a corner: it must end at a vertex of this crease or of a crease counted (the
+/// rounded edges, a thin plate's floor), each crease's own corner. Each crease must itself read
+/// unseen with the bound split as many ways, along its whole length ([`along`]), so the turns
+/// together stay within the zone. `None` (read as before, by [`ROUNDING`]) where an edge has
+/// no box or does not read, more than [`MOST_SHARED`] others are near, a corner ends at no
+/// crease, or a crease does not read unseen so split.
 ///
 /// # Errors
 ///
@@ -870,7 +874,6 @@ pub(crate) fn share(
     let Some(e) = body.edge(edge) else {
         return Ok(None);
     };
-    let ends = [e.start().id(), e.end().id()];
     let near = 2.0 * reach * (1.0 + gamma(4));
     let Some(point) = scx_num::extent3d::Extent3d::from_point(at) else {
         return Ok(None);
@@ -878,32 +881,66 @@ pub(crate) fn share(
     if !near.is_finite() {
         return Ok(None);
     }
-    let mut others: Vec<EdgeId> = Vec::new();
-    for f in e.fins() {
-        let Some(face) = body.face(f.face) else {
+    // the creases found, `edge` first, and the vertices they end at
+    let mut creases: Vec<EdgeId> = vec![edge];
+    let own = [e.start().id(), e.end().id()];
+    let mut ends: Vec<VertexId> = own.to_vec();
+    let mut corners: Vec<[VertexId; 2]> = Vec::new();
+    let mut seen: Vec<EdgeId> = vec![edge];
+    let mut walked: Vec<FaceId> = Vec::new();
+    let mut next = 0;
+    while let Some(&c) = creases.get(next) {
+        next += 1;
+        let Some(crease) = body.edge(c) else {
             return Ok(None);
         };
-        for o in face.uses().map(scx_brep::Use::edge) {
-            if o.id() == edge
-                || others.contains(&o.id())
-                || ends.contains(&o.start().id())
-                || ends.contains(&o.end().id())
-            {
+        for f in crease.fins() {
+            if walked.contains(&f.face) {
                 continue;
             }
-            match o.bounding_box() {
-                Some(b) if b.min_distance(&point) * (1.0 - gamma(4)) > near => {}
-                Some(_) => others.push(o.id()),
-                None => return Ok(None),
+            walked.push(f.face);
+            let Some(face) = body.face(f.face) else {
+                return Ok(None);
+            };
+            for o in face.uses().map(scx_brep::Use::edge) {
+                if seen.contains(&o.id()) {
+                    continue;
+                }
+                seen.push(o.id());
+                let pair = [o.start().id(), o.end().id()];
+                // `edge`'s own corner, unread, as before the fourth review
+                if pair.iter().any(|v| own.contains(v)) {
+                    continue;
+                }
+                match o.bounding_box() {
+                    Some(b) if b.min_distance(&point) * (1.0 - gamma(4)) > near => continue,
+                    Some(_) => {}
+                    None => return Ok(None),
+                }
+                let Ok((_, [lo, hi])) = curve_of(body, o.id()) else {
+                    return Ok(None);
+                };
+                if unseen_at(body, o.id(), &[0.5 * (lo + hi)], reach, 1.0, budget, stop)? {
+                    creases.push(o.id());
+                    ends.extend(pair);
+                    if creases.len() > MOST_SHARED + 1 {
+                        return Ok(None);
+                    }
+                } else {
+                    corners.push(pair);
+                }
             }
         }
     }
-    if others.len() > MOST_SHARED {
+    if !corners
+        .iter()
+        .all(|pair| pair.iter().any(|v| ends.contains(v)))
+    {
         return Ok(None);
     }
     #[allow(clippy::cast_precision_loss)]
-    let ways = (others.len() + 1) as f64;
-    for o in others {
+    let ways = creases.len() as f64;
+    for &o in creases.iter().skip(1) {
         let Ok(at) = along(body, o) else {
             return Ok(None);
         };

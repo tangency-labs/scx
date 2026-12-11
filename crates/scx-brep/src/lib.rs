@@ -69,7 +69,7 @@ pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, Verte
 pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::{
     Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PcurveWriteError, Projected, Written,
-    between_samples, chart_gap, turns_past_check, undecided, within_reach,
+    between_samples, between_sections, chart_gap, turns_past_check, undecided, within_reach,
 };
 pub use proof::{Contacts, ContractProof};
 pub use record::{
