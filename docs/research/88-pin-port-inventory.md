@@ -85112,6 +85112,46 @@ On main, no verdict moves in scx-check's tests (182 + 174 unit) or scx-offset's 
 scx-check tests 1237.7e9 -> 1271.1e9 (+2.7%), scx-offset tests 14561e9 -> 14606e9 (+0.3%).
 retries: none. slow-downs: the probes +4% to +13% (they decide where before they refused);
 main's suites +2.7% / +0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2742 family (a) as built (12-11, blend-track-gap-5): a ridge mitre's tubes proved through their images
+
+Rounds along a cylinder's rim under a ridge roof meet at the ridge in a mitre. The two rounds'
+faces (mitre nets, `MitreNet`) share the mitre edge, a crease that closes to a tangent joint
+where the mitre reaches the cylinder. Each net is fitted 3.3e-6 to 4e-6 from the edge at an
+allowance of 1e-5, so the least bound a band through the edge holds (`least_of`) sits just under
+or past the allowance. Tubes were linked through their images only where both sides were
+floored, so the pair was asked whole and the intersector stalled where the crease closes
+(`SsiRefused` `Stalled` at the ridge): Ok with Full undecided where the pin builds and validates.
+
+- `scx-check` `cross::band::band_of`: a crease's tubes (turn short of smooth) are linked through
+  their images also where the least bound leaves under `ROOM_SHARE` of the allowance
+  (`hair_under`), on both sides of the allowance. The images lie far closer to each other than
+  to the edge; `Images::of` measures them, so a pair that really crosses still fails the proof
+  and is asked whole. Smooth joints keep the old rule (`split_invariance` `dprism_none_round`
+  still passes).
+- Settles PF2742 part 2 (PERIODIC R(1.0) seam 60) and the two `FacesCross` 21-22 at
+  `AtAllowance` on LEAN sym r0.5 seam 150 / 90.1 (seen with `seam_at_joint`), the same pair and
+  place: the band now proves, so neither the stall nor the bracket is left.
+
+Results (510-probe blend-track review set, main vs this slice): 10 UND->OK, none OK->UND (SLANT s
+0.3 R(1.0) seam -45's tag is run twice and its two runs differ on main too); Stalled 18 -> 0.
+- PERIODIC R(1.0) seam 60: Full-clean, V 524.833923866; pin 524.833942425 (valid, [7,12,7]).
+- LEAN sym r0.5 (seam 90, periodic): Full-clean, V 527.447615763; pin 527.447628046 (valid,
+  [7,12,7]).
+- Cost (instructions:u, one pinned core, best of 3, release, the Full check alone = blend and
+  check minus blend, on main with `SCC1`): radius 1 seam 60: main 27.12G (undecided), slice
+  24.25G, pin 2.30G; radius 0.5 seam 90: main 7.78G (undecided), slice 14.32G, pin 2.63G. The
+  radius 0.5 rise is NURBS enclosures past the proved band: main gave up at the stall, the
+  slice decides the rest of the pair. Both were over 1.5x the pin before this slice. Over the
+  crates' own suites (dev profile, one run each): scx-check 1589.9G -> 1593.9G (+0.25%),
+  scx-offset 13626.6G -> 13847.8G (+1.6%).
+- No crease tube that proved before (through the edge or the planar bound, `PF2846`) is now
+  undecided: scx-check's tests, scx-paths' (`PF2846`/`PF2847` oblique skins) and the probe set
+  all hold.
+
+Tests: `ridge_mitre_check` (scx-blend): both bodies Full-clean, volumes against the pin's.
+
+retries: none. slow-downs: the radius 0.5 body's check 7.78G -> 14.32G (it now decides instead
+of stalling; `// perf:` at the site). sampled: none new. solidcore bugs: none. pin-shape: none.
 
 ## PF2938 as built (12-11, area-tilt-hole-1): a near-tangent cylinder is read where the plane face lies
 
