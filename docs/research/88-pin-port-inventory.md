@@ -83582,3 +83582,24 @@ Results (scx-tess probe, test profile, one core, instructions:u of the whole run
 Tests: `a_fold_far_from_a_creases_chord_takes_its_centroid` (tests/nurbs.rs) is a block top whose strip between two creases a hundredth apart is pulled back over its crease. Under Defer at chord 0.2, main halves 1, 2, 3, 6, 12, ... 6144 sides by round 13 and runs out of a budget of a million units after 43 s; the branch meshes it closed in 630 triangles in 9 ms. `a_side_is_halved_only_where_its_chord_sags_past_the_far_corner` (curved.rs) covers the premise on a cylinder. PF2880's `a_fold_on_a_creases_chord_halves_the_crease` passes unchanged.
 
 retries: none. slow-downs: one surface point per crease side under a folded failing triangle, read again by `split` when the side is halved (faces with creases only; capture Prove +0.002%). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2902 slice 1 as built (12-11, mesh-refine-1): a crease side halved keeps the readings
+
+Cause of the capture Defer regression under normal-part sizing (`sampled::bends` reading |N·s_ij| in place of |s_ij|, the PF2872 experiment): the coarser lattice leaves more triangles folded over crease sides, so `refine` takes more rounds that halve a side (face 25 of #813: 21 rounds against 3). A round that halves a side dropped the face's triangulation and every reading kept with it, and threw away that round's centroids. Each such round then read all ~107k triangles of the face again, and the next round found the same centroids again. Face 25 alone went from 1.2 s to 3.7 s.
+
+`curved::refine` now keeps the readings over a halving: a halved side is no longer a segment, its halves are new, and no other side stops or starts being one, so a triangle still there has the same corners and boundary sides and so the same reading. Readings are keyed by the corners turned to start at the least (`turned`), so a fresh triangulation that lists a triangle from another corner finds it. The round's other failing centroids go in with the halves (all of them, or none where one repeats a point), as they would have the round after. The triangulation itself is still made again: `Triangulation::insert` splits a segment only for a point exactly on it, and a side's `uv` middle, once scaled, need not be.
+
+Results (scx-tess probe, test profile, one core, instructions:u of the whole run; capture #813 at chord 0.10457905752536364, loft = SolidCraft fuselage control at chord 0.1):
+
+| case | main + PF2901 slice 1 | branch | pin |
+|---|---|---|---|
+| capture `display_plan` Defer | 169.7G, 547 076 triangles | 86.1G, 547 242 triangles | no pin record of the capture |
+| capture Prove | 203.9G, 345 804 triangles | 188.0G, 345 836 triangles | |
+| loft Defer, min angle on | 14.7G, 404 834 triangles | 14.7G, 404 834 triangles | 0.64G, 24 302 triangles (`plan` alone, no min angle) |
+| loft `tessellate` | 6.97G, 143 418 triangles | 6.97G, 143 418 triangles | 0.64G, 24 302 triangles |
+
+With normal-part sizing on top (not on this branch): capture Defer 88.9G, 491 214 triangles (+3.3% instructions, -10.2% triangles); loft Defer 4.6G, 113 052 triangles (-69%, -72%). The +3.3% is the remaining triangulation rebuilds on face 25 (9 halving rounds against 3).
+
+Tests: `a_triangle_has_one_key_whichever_corner_comes_first` (curved.rs). The crate's tests pass unchanged (oracle-checked meshes, PF2880's and PF2901's crease tests).
+
+retries: none. slow-downs: one `Placed` set of the face's points per halving round (replaces a full re-read of the face). sampled: none. solidcore bugs: none. pin-shape: none.
