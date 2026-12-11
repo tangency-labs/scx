@@ -104,9 +104,6 @@ pub enum RuledRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum RuledUnsupported {
-    /// A side with no exact NURBS form here (a parabola) that is
-    /// not met by the planar case.
-    Form(Which),
     /// The two sides meet at an end, so a ruling is a point (a collapsed edge on a NURBS
     /// face, which is not written yet). Lines and arcs in one plane do not come here.
     MeetingSides,
@@ -153,7 +150,6 @@ impl RuledError {
             Self::Refused(RuledRefusal::Interval(_)) => "ruled_interval",
             Self::Refused(RuledRefusal::Closed(_)) => "ruled_closed_side",
             Self::Refused(RuledRefusal::NoArea) => "ruled_no_area",
-            Self::Unsupported(RuledUnsupported::Form(_)) => "ruled_curve_form",
             Self::Unsupported(RuledUnsupported::MeetingSides) => "ruled_meeting_sides",
             Self::Compatible(_) => "ruled_not_compatible",
             Self::Surface(_) => "ruled_surface",
@@ -191,8 +187,7 @@ impl From<MakeError> for RuledError {
 /// - [`RuledRefusal::Interval`] for a side whose interval is not in its curve's domain,
 ///   [`RuledRefusal::Closed`] for a closed side, [`RuledRefusal::NoArea`] for two sides on
 ///   one line.
-/// - [`RuledUnsupported::Form`] for a side with no exact NURBS form (and not in the planar
-///   case), [`RuledUnsupported::MeetingSides`] for sides that meet at an end off a plane.
+/// - [`RuledUnsupported::MeetingSides`] for sides that meet at an end off a plane.
 /// - [`RuledError::Compatible`] when the forms cannot be made compatible exactly, and a
 ///   [`MakeError`] when the body does not finish.
 pub fn ruled(

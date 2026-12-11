@@ -85911,6 +85911,39 @@ retries: none (one cut set decided before any fit; each piece's doubling is the 
 refinement the single fit had). slow-downs: slot_loft integrated volumes +0.05%; no other
 measured case is slower. sampled: `Owed::CreaseStations` as before (the joint's half gap is
 added to the record). solidcore bugs: none. pin-shape: none.
+## PF2962 as built (12-11, area-conic-forms-1): open conics take their exact NURBS forms
+
+umbrella-scan-1 found three places that refused a parabola or hyperbola although
+`scx_curve::Curve::nurbs_form` (curve slice 1, the pin's `Parabola::make_nurb` and
+`Hyperbola::make_nurb`) gives each its exact form. The pin has no parabola kind in its record; it is
+handed the same curve as its Bezier, so it builds all three. Each is now routed to the exact form.
+
+- **scx-make `exact_form`** (`ruled`, `coons`, `n_sided`, `chain_side`, the loft's stations). The
+  `Curve::Parabola` guard is gone: a parabola takes its quadratic Bezier on its own parameter. The
+  guard was the only source of `FormFault::Unsupported`, so that variant goes, and with it
+  `RuledUnsupported::Form` (`ruled_curve_form`) and `PatchUnsupported::Form` (`patch_curve_form`),
+  which nothing else built. Removed on purpose: no test pinned either refusal.
+- **scx-bodyq `nurbs_of`** (the fitter of `project_curve_onto_body`). A line, a parabola and a
+  hyperbola take `Curve::nurbs_form` and map the sweep's `u` back through its `FormMap` (`Same`, or a
+  hyperbola's `Boost`); circles and ellipses keep their quarter pieces, NURBS curves stay whole. The
+  old `Option<(lo, d)>` is a small `Back` enum. `NeedsFitter` now only names a refused form.
+- **scx-boolean `curve_sweep::sweep`**. A parabola or hyperbola piece is extruded as its exact
+  NURBS form over its span (`open_conic_form`), as the pin extrudes the Bezier. It was refused
+  `NotFinite(0)` because `heights` has no open-conic arm. `SweepUnsupported::Generator` is kept but
+  no longer reached from `sweep` (doc says so).
+
+**Tests (new).** `ruled::tests::a_parabola_side_rules_exactly` (area vs Simpson quadrature of the
+closed-form map and the pin's 13.079034867320406, side on `z = x^2/4`);
+`patch::a_parabola_side_patches_exactly` (side sampled within 1e-12, area vs Simpson of the Coons
+map and the pin's 11.285589371911552); `project_onto_body::a_parabola_onto_a_wall_lands_on_both_sides_by_the_fitter`
+and `..._a_hyperbola_...` (image on the wall and the conic's cylinder within 1e-5, each run's ends
+the source at `from`, both sides cover the source once; the hyperbola checks the Boost map back);
+`curve_sweep_tests::an_open_conic_is_swept_as_its_exact_form` (the parabola's extrusion over its own
+parameter and heights `[-1, 1]`, the pin's rows; a hyperbola's on its cylinder). No pin PR tests
+(dispatch gaps, not pin fixes).
+
+retries: none (the forms are chosen up front from the curve kind). sampled: none new (the fitter's
+runs keep `Owed::ProjectFit`). pin-shape: none. solidcore bugs: none.
 
 ## PF2953 (a) as found (12-11, area-chamfer-wedge-1-docs): the chain wedge read at link middles
 

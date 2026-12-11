@@ -17,7 +17,7 @@ use std::f64::consts::PI;
 
 use scx_bodyq::{BodyqError, OnFace, project_curve_onto_body};
 use scx_brep::{Brep, Document, FaceId};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Hyperbola, Line, Parabola};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Owed};
 use scx_num::extent1d::Extent1d;
@@ -335,4 +335,75 @@ fn a_sampled_cut_is_bisected_to_the_face_not_its_edges_record() {
     let (a, b) = if a.x < b.x { (a, b) } else { (b, a) };
     assert!(near(a, Point3::new(0.0, 6.125, 2.0)), "{a:?}");
     assert!(near(b, Point3::new(10.0, 6.125, 2.0)), "{b:?}");
+}
+
+/// An open conic onto a cylinder's wall (row PF2962): the fitter takes its exact form (the
+/// parabola's quadratic Bezier, the hyperbola's rational quadratic arc; the pin's
+/// `make_nurb`), lands on the near and the far side, and maps each run back to the conic's own
+/// parameter. Each image point is on the wall, `x² + y² = 9`, and on the conic's cylinder along
+/// x, `z = on(y)`; each run's start is the source point at its `from` start moved along x, and
+/// the runs on each side cover the source once.
+fn an_open_conic_onto_a_wall(conic: &Curve, e: (f64, f64), on: impl Fn(f64) -> f64) {
+    let m = cylinder(&Frame::WORLD, mm(3.0), mm(4.0), &Document::default()).unwrap();
+    let runs = project(&m.body, None, conic, e, -UnitVec3::X).unwrap();
+    assert!(runs.len() >= 2, "{runs:?}");
+    let (mut near_side, mut far_side) = (0.0, 0.0);
+    for r in &runs {
+        assert_eq!(r.face, m.faces.wall);
+        assert_eq!(
+            r.basis,
+            Basis::Sampled {
+                owed: Owed::ProjectFit
+            }
+        );
+        for k in 0..=16 {
+            let t = r.extent.min() + (r.extent.max() - r.extent.min()) * f64::from(k) / 16.0;
+            let p = r.curve.point(t);
+            assert!((p.x * p.x + p.y * p.y - 9.0).abs() <= 1e-5, "{p:?}");
+            assert!((p.z - on(p.y)).abs() <= 1e-5, "{p:?}");
+        }
+        let from = r.from.unwrap();
+        let (a, b) = ends(r);
+        let (s0, s1) = (conic.point(from.min()), conic.point(from.max()));
+        let at = |p: Point3, q: Point3| (p.y - q.y).abs() <= TOL && (p.z - q.z).abs() <= TOL;
+        assert!(
+            at(a, s0) && at(b, s1) || at(a, s1) && at(b, s0),
+            "{a:?} {b:?} {from:?}"
+        );
+        if a.x > 0.0 {
+            near_side += from.max() - from.min();
+        } else {
+            far_side += from.max() - from.min();
+        }
+    }
+    let whole = e.1 - e.0;
+    assert!((near_side - whole).abs() <= TOL, "{near_side}");
+    assert!((far_side - whole).abs() <= TOL, "{far_side}");
+}
+
+/// The parabola `(10, -t, 1 + t²/2)`, `t` in `[-2, 2]` (umbrella-scan-1; the pin builds it
+/// from the same parabola's Bezier within 1e-6).
+#[test]
+fn a_parabola_onto_a_wall_lands_on_both_sides_by_the_fitter() {
+    let frame = Frame::new(Point3::new(10.0, 0.0, 1.0), Vec3::X, Vec3::Z).unwrap();
+    let parabola = Curve::Parabola(Parabola::new(frame, mm(0.5), Sense::Forward).unwrap());
+    assert!(parabola.point(2.0).distance(Point3::new(10.0, -2.0, 3.0)) < 1e-12);
+    an_open_conic_onto_a_wall(&parabola, (-2.0, 2.0), |y| 1.0 + 0.5 * y * y);
+}
+
+/// The hyperbola `(10, -sinh t, cosh t)`, `t` in `[-1, 1.2]`: its form's parameter is not the
+/// hyperbola's, so the runs' `from` checks the map back.
+#[test]
+fn a_hyperbola_onto_a_wall_lands_on_both_sides_by_the_fitter() {
+    let frame = Frame::new(Point3::new(10.0, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
+    let h = Hyperbola::new(frame, mm(1.0), mm(1.0), Sense::Forward).unwrap();
+    let hyperbola = Curve::Hyperbola(h);
+    assert!(
+        hyperbola.point(1.0).distance(Point3::new(
+            10.0,
+            -scx_num::fmath::sinh(1.0),
+            scx_num::fmath::cosh(1.0)
+        )) < 1e-12
+    );
+    an_open_conic_onto_a_wall(&hyperbola, (-1.0, 1.2), |y| (1.0 + y * y).sqrt());
 }

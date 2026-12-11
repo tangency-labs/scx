@@ -108,9 +108,7 @@ pub fn sweep_stations(
     for (curve, side) in profile.iter().enumerate() {
         let form = exact_form(&side.curve, side.interval).map_err(|f| match f {
             FormFault::Nurbs(e) => MakeError::from(LoftError::from(e)),
-            FormFault::Unsupported | FormFault::Interval => {
-                refused(LoftRefusal::Form { section: 0, curve })
-            }
+            FormFault::Interval => refused(LoftRefusal::Form { section: 0, curve }),
         })?;
         forms.push(Curve::Nurbs(Arc::new(form)));
     }

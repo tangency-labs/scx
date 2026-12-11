@@ -713,9 +713,7 @@ impl Chain {
         for (curve, side) in sides.iter().enumerate() {
             let form = skin_form(&side.curve, side.interval).map_err(|f| match f {
                 FormFault::Nurbs(e) => LoftError::from(e),
-                FormFault::Unsupported | FormFault::Interval => {
-                    refused(LoftRefusal::Form { section, curve })
-                }
+                FormFault::Interval => refused(LoftRefusal::Form { section, curve }),
             })?;
             let finite = points_of(&form).iter().all(|p| p.is_finite())
                 && form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0));
@@ -779,7 +777,7 @@ impl Chain {
         let section = source.section;
         let form = circle_form(&c, turn).map_err(|f| match f {
             FormFault::Nurbs(e) => LoftError::from(e),
-            FormFault::Unsupported | FormFault::Interval => LoftError::Refused(LoftRefusal::Form {
+            FormFault::Interval => LoftError::Refused(LoftRefusal::Form {
                 section,
                 curve: source.curve,
             }),

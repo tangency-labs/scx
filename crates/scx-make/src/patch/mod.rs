@@ -8,8 +8,8 @@
 //! round one loop in the order given, each running either way: it is turned to run on from
 //! the one before (the pin's rule). Every join must be within the document's zone, otherwise
 //! [`PatchRefusal::Gap`] names it with its distance. Each side takes its exact NURBS form (a
-//! line's degree 1, a circle's, an ellipse's or a hyperbola's rational quadratic arcs, a NURBS curve
-//! restricted); other kinds are [`PatchUnsupported::Form`].
+//! line's degree 1, a circle's, an ellipse's or a hyperbola's rational quadratic arcs, a
+//! parabola's quadratic Bezier, a NURBS curve restricted).
 //!
 //! **Made compatible exactly.** The forms are worked in homogeneous coordinates `(w P, w)` as
 //! polynomial curves in four dimensions, so a rational side is blended as its numerator and
@@ -597,8 +597,6 @@ pub enum PatchRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum PatchUnsupported {
-    /// A side with no exact NURBS form here (a parabola).
-    Form(usize),
     /// The blended weights of a rational patch are not all positive.
     Weights,
     /// An n-sided patch's centre (the mean of the sides' middles) is within the zone of a
@@ -821,7 +819,6 @@ impl PatchError {
             Self::Refused(PatchRefusal::MatchPoints { .. }) => "patch_match_points",
             Self::Refused(PatchRefusal::PointOutside(_)) => "patch_point_outside",
             Self::Refused(PatchRefusal::CrownMissesPoints { .. }) => "patch_crown_points",
-            Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
             Self::Unsupported(PatchUnsupported::CentrePlane) => "patch_centre_plane",
@@ -1050,7 +1047,6 @@ fn form_of(
     }
     .map_err(|f| match f {
         FormFault::Nurbs(e) => PatchError::Compatible(e),
-        FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
         FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
     })?;
     let [a, b] = ends(&f)?;
@@ -1075,9 +1071,9 @@ fn form_of(
 ///
 /// # Errors
 ///
-/// [`PatchError::Unsupported`] for a side with no exact form, [`PatchError::Refused`] for an
-/// interval not finite, [`PatchError::Compatible`] for sides that do not meet within the zone
-/// (end to start) or cannot be joined; no sides is [`PatchRefusal::Curves`].
+/// [`PatchError::Refused`] for an interval not finite, [`PatchError::Compatible`] for sides
+/// that do not meet within the zone (end to start) or cannot be joined; no sides is
+/// [`PatchRefusal::Curves`].
 pub fn chain_side(sides: &[PatchSide], doc: &Document) -> Result<PatchSide, PatchError> {
     let zone = doc.resolution().zone().mm();
     let forms: Vec<NurbsCurve<3>> = sides
@@ -1089,7 +1085,6 @@ pub fn chain_side(sides: &[PatchSide], doc: &Document) -> Result<PatchSide, Patc
             }
             exact_form(&s.curve, s.interval).map_err(|f| match f {
                 FormFault::Nurbs(e) => PatchError::Compatible(e),
-                FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
                 FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
             })
         })
