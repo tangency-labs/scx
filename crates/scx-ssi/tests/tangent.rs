@@ -277,6 +277,55 @@ fn cylinder_on_a_plane_leaning_within_the_tolerance_is_one_tangent_line() {
     }
 }
 
+/// Cylinder r = 1 about x, 20 long, on a plane face 4 wide, `z = -1 + a x` for x in -2 to 2,
+/// `a` = 2e-7: over the plane face the plane stands within 4e-7 of the generator, under the
+/// tolerance, so the depth rule answers one tangent line there, though over the cylinder's
+/// whole length it would lean off it by 2e-6, past the tolerance. The lean and the depth are
+/// read over the heights where both faces lie (PF2938: a hole taller than the wall it is
+/// tilted through); read over the cylinder's own height the pair was a near-tangent ellipse
+/// crossing the plane face twice.
+#[test]
+fn cylinder_longer_than_a_plane_face_is_read_where_the_face_is() {
+    let a = 2e-7;
+    for a in [a, -a] {
+        let pl = plane_side(
+            frame(p(0.0, 0.0, -1.0), v(-a, 0.0, 1.0), v(1.0, 0.0, a)),
+            [-2.0, 2.0],
+            [-2.0, 2.0],
+        );
+        let c = cylinder(
+            frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+            1.0,
+            Sense::Forward,
+            [0.0, TAU],
+            [-10.0, 10.0],
+        );
+        for (f, x, y) in [("closed", &c, &pl), ("swapped", &pl, &c)] {
+            let form = (f, (&x.surface, x.extent), (&y.surface, y.extent));
+            let (r, _) = ask(&form);
+            let Ok(Answer::Closed(Intersection::Pieces { curves, points })) = r else {
+                panic!("{a} {f}: {r:?}")
+            };
+            let [k] = curves.as_slice() else {
+                panic!("{a} {f}: {curves:?}")
+            };
+            assert!(
+                points.is_empty() && k.contact == Contact::Tangent,
+                "{a} {f}: {k:?}"
+            );
+            let ends = [k.span.min(), k.span.max()].map(|t| k.curve.point(t));
+            for q in ends {
+                assert!(hypot(q.y, q.z + 1.0) <= TOL, "{a} {f}: {q:?}");
+            }
+            let (lo, hi) = (ends[0].x.min(ends[1].x), ends[0].x.max(ends[1].x));
+            assert!(
+                (lo + 2.0).abs() <= 1e-6 && (hi - 2.0).abs() <= 1e-6,
+                "{a} {f}: [{lo}, {hi}]"
+            );
+        }
+    }
+}
+
 /// Torus R 3, r 1 on its tangent plane z = 1: the circle of radius 3, whole.
 #[test]
 fn torus_is_tangent_to_a_plane_along_a_circle() {

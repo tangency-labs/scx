@@ -11,6 +11,7 @@ use core::f64::consts::TAU;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
@@ -177,7 +178,14 @@ pub(super) fn section(
             Some(PlanePlane::Other) => Some(()),
             None => None,
         },
-        Surface::Cylinder(k) => cylinder(k, se, n, p0, tol, &mut found),
+        Surface::Cylinder(k) => {
+            // perf: four corner points per plane-cylinder pair. A cylinder taller than the
+            // plane face it nears now reads tangent where it leans within the zone over the
+            // face, so the boolean opens it by the mouth (its lines cut and proved) rather
+            // than as a film: about twice the Boolean (research 88, PF2938).
+            let span = heights(&Axes::new(k.frame(), k.sense()), plane, pe);
+            cylinder(k, se, n, p0, span, tol, &mut found)
+        }
         Surface::Cone(k) => cone(k, se, n, p0, tol, &mut found),
         Surface::Sphere(k) => {
             sphere(k, plane, p0, tol, &mut found);
@@ -288,10 +296,7 @@ fn plane_plane(
     let m = se.mid();
     let fm = f(m.x, m.y);
     let g = a * a + b * b;
-    let at = k.point(scx_num::vector2d::Point2::new(
-        m.x - fm * a / g,
-        m.y - fm * b / g,
-    ));
+    let at = k.point(Point2::new(m.x - fm * a / g, m.y - fm * b / g));
     found.line(at, fs.z().cross(n), Transversal)?;
     Some(PlanePlane::Other)
 }
@@ -301,12 +306,36 @@ fn corners_of(e: &Extent2d) -> [(f64, f64); 4] {
     [(u0, v0), (u1, v0), (u0, v1), (u1, v1)]
 }
 
-/// A cylinder: an ellipse, a circle, two lines or a tangent line.
+/// The heights along `axes`' axis that the plane face over `pe` spans: its extent's corners'
+/// heights (a height is linear in the plane's parameters, so the corners bound it).
+pub(super) fn heights(axes: &Axes, plane: &Plane, pe: &Extent2d) -> [f64; 2] {
+    let (u0, u1, v0, v1) = (pe.x_min(), pe.x_max(), pe.y_min(), pe.y_max());
+    [(u0, v0), (u1, v0), (u0, v1), (u1, v1)]
+        .map(|(u, v)| axes.local(plane.point(Point2::new(u, v)))[2])
+        .iter()
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &h| {
+            [lo.min(h), hi.max(h)]
+        })
+}
+
+/// The heights of a cylinder face over `se` (its step bounds' second span) where the plane
+/// face can meet it, `span` the plane face's ([`heights`]): the two cut to one another, `None`
+/// where they do not overlap. Past the plane face's span the cylinder meets no face of the
+/// plane, so the depth rule and the mouth read their lean and depth over the cut heights
+/// only: a hole taller than the wall it is tilted through is read where the wall is (PF2938).
+pub(super) fn cut_heights(face: [f64; 2], span: [f64; 2]) -> Option<[f64; 2]> {
+    let (v0, v1) = (face[0].max(span[0]), face[1].min(span[1]));
+    (v0 <= v1).then_some([v0, v1])
+}
+
+/// A cylinder: an ellipse, a circle, two lines or a tangent line; its face over `se` read
+/// only over the heights `span` (a plane face's, [`heights`]; unbounded for a whole plane).
 pub(super) fn cylinder(
     k: &Cylinder,
     se: &Extent2d,
     n: Vec3,
     p0: Point3,
+    span: [f64; 2],
     tol: f64,
     found: &mut Found,
 ) -> Option<()> {
@@ -315,7 +344,10 @@ pub(super) fn cylinder(
     let (nl, s, e_r, e_t) = lean(&axes, n);
     let nz = nl[2];
     let d = n.dot(p0 - axes.o);
-    let ([u0, u1], [v0, v1]) = step_bounds(|p| k.to_step(p), se);
+    let ([u0, u1], face) = step_bounds(|p| k.to_step(p), se);
+    let Some([v0, v1]) = cut_heights(face, span) else {
+        return Some(());
+    };
     if apart(d, nz, s, [(v0, r), (v1, r)], tol) {
         return Some(());
     }
