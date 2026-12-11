@@ -86370,6 +86370,21 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 
 - slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).
 
+## PF2961 as built (12-06, area-q7-cvs-1): control-net edits of analytic faces on their exact form
+
+`move_face_cvs`, `move_face_net` and `rebuild_face` refused `NotNurbs` for any face not on a NURBS surface. The pin's `move_face_cvs` first makes the face a sheet with a net (`face_sheet`, the kernel's `editable_sheet`): an analytic face gets its exact NURBS form, and a plane face gets a Coons spline of its edges.
+
+- `cvs.rs` `edit_net`: a NURBS face is read as before. An analytic face is read on `scx_make::editable_sheet`'s form, which is in the surface's own (NURBS-compatible) uv, so the face's pcurves already lie on the form's box sides. The read takes an angle line at one height (`Curve2::AngleLine`, rate 0) as an axis line, and a pole's point use as the side whose iso line the form collapses (`NurbsSurface::collapsed`, proved on control points; a cone's apex).
+- Each moved edge takes its interval from the use's pcurve end points (on a net face, the edge's own interval as before). On the form, the face's uses of a moved edge take that side's axis line in the iso's parameter. An unmoved edge keeps its curve and pcurve, which are exact on the form.
+- Refusals: `NetUnsupported::Editable { face, why }` for a face the form does not cover whole (`EditableUnsupported`), and `LocalDefect::Editable` for a defect. A plane face stays `NotNurbs` (the Coons spline is not taken yet). `face_net` and `surface_net` read NURBS faces only, as the pin's `face_net` and `face_surface_net` do.
+- Tests (`net_edit.rs`):
+  - `a_cylinders_side_takes_moved_control_points`: three bottom-rim points (45, 90, 135 degrees) moved 1 along y, which keeps the rim tangent-continuous. The body is Full-clean, with the same face and edge counts. The volume matches the ruled solid's (Simpson's rule in t over shoelace areas, exact for this quadratic) and the pin's 824.668071567320908 to 1e-9.
+  - `a_cones_side_takes_moved_rim_points_and_keeps_its_apex`: the same move on a cone to its apex. The body is Full-clean, the apex stays one collapsed edge at z = 10, and the volume equals a third of the height times the moved rim's area and the pin's 287.979326579064491 to 1e-9.
+  - A single rim point moved off the tangent lines creases the face at the circle's double knot, in the pin as here. The full check flags it, so it is not a test case.
+- Pin tests: the pin has none for analytic faces (not portable: none exist); its NURBS-face tests were already covered (PT22).
+- Cost (cylinder, three points; release build with debug-assertions off, instructions:u per call after the first): main 0.3k (refused `NotNurbs`), branch 2.42M, pin 62.7M (main box, atom + core). A NURBS face's edit adds two pcurve evaluations per moved edge (not measured separately).
+
+retries: none. slow-downs: none (main refused these cases; NURBS faces gain two point evaluations per moved edge). sampled: none (the form is exact, the pole proof certified). solidcore bugs: none. pin-shape: none. Remaining: plane faces (the pin's Coons spline), to be a follow-up row.
 ## PF2960 as built (12-06, area-q7-meet-1): ruled sides that meet at an end are a pole
 
 `scx_make::ruled` refused `RuledUnsupported::MeetingSides` when the two curves shared an end point within the zone, so a NURBS ruling between, say, a curve and a line from its start was not made. The pin (`solidcore_ops::surface::ruled`: `create_ruled_surface`, then `sheet` over the whole box) builds it: its face drops the degenerate side and has 3 edges, or 2 when the sides meet at both ends.

@@ -678,3 +678,235 @@ fn a_surface_net_reads_trimmed_faces_and_refuses_by_kind_and_size() {
         Err(LocalError::Refused(LocalRefusal::NoFace(_)))
     ));
 }
+
+/// The solid cylinder of radius 5 and height 10 on the z axis, and its side face.
+fn solid_cylinder() -> (Brep, FaceId) {
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::cylinder(
+        &frame,
+        scx_num::units::Length::from_mm(5.0),
+        scx_num::units::Length::from_mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    (m.body, m.faces.wall)
+}
+
+fn volume_of(b: &Brep) -> f64 {
+    let spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-12).unwrap())
+        .with_about(Point3::ORIGIN);
+    scx_mass::mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+/// The area `curve` bounds in its plane `z = const`, by the shoelace formula on `n` points
+/// (the closed curve's polygon; its error falls as `1 / n^2`).
+fn enclosed(curve: &scx_nurbs::NurbsCurve<3>, n: u32) -> f64 {
+    let d = curve.domain();
+    let at = |k: u32| {
+        let t = d.min() + (d.max() - d.min()) * f64::from(k) / f64::from(n);
+        curve.point(t, scx_nurbs::Approach::Above).unwrap()
+    };
+    let mut sum = 0.0;
+    let mut p = at(0);
+    for k in 1..=n {
+        let q = at(k);
+        sum += p[0] * q[1] - q[0] * p[1];
+        p = q;
+    }
+    0.5 * sum
+}
+
+/// Control points of a cylinder's side moved (row PF2961; main refused it as `NotNurbs`):
+/// the face is edited on its exact NURBS form, as the pin's `move_face_cvs` makes it a sheet
+/// first (`editable_sheet`). The bottom rim's points at 45, 90 and 135 degrees, `(5, 5, 0)`,
+/// `(0, 5, 0)` and `(-5, 5, 0)`, moved 1 along y stay in the bottom's plane and keep the rim
+/// tangent-continuous at its knots (each moved point stays on the lines through its
+/// neighbours the circle's tangents ran along; one point alone moved off them creases the
+/// face at the knot, in the pin as here), so the bottom face takes the moved rim. The body
+/// passes the full check; its volume is the ruled solid's between the moved rim and the top
+/// circle (every cross-section `(1 - t) C0 + t C1`, the two rows of equal weights, so its
+/// area is quadratic in `t` and Simpson's rule in `t` is exact over the shoelace areas) and
+/// the pin's 824.668071567320908 (`move_face_cvs` on `make_cylinder`, the same points).
+#[test]
+fn a_cylinders_side_takes_moved_control_points() {
+    let (b, wall) = solid_cylinder();
+    let before = volume_of(&b);
+    let form = with_cx(|cx| scx_make::editable_sheet(&b, wall, cx).unwrap().unwrap());
+    let Surface::Nurbs(n) = form.body.face(form.faces.face).unwrap().surface().clone() else {
+        panic!("a NURBS form");
+    };
+    let net = n.points();
+    let find = |x: f64, y: f64| {
+        let mut at = None;
+        for i in 0..net.nrows() {
+            for j in 0..net.ncols() {
+                let p = net.get(i, j).unwrap();
+                if (p[0] - x).abs() < 1e-9 && (p[1] - y).abs() < 1e-9 && p[2].abs() < 1e-9 {
+                    at = Some((i, j));
+                }
+            }
+        }
+        at.expect("a rim point")
+    };
+    let moves = [(5.0, 5.0), (0.0, 5.0), (-5.0, 5.0)].map(|(x, y)| (find(x, y), [x, y + 1.0, 0.0]));
+    let done = with_cx(|cx| move_face_cvs(&b, wall, &moves, cx).unwrap());
+    let r = done.body;
+    let found = with_cx(|cx| scx_check::check(&r, cx, Scope::Full).unwrap());
+    assert!(found.is_clean(), "{:?}", found.list);
+    assert_eq!(found.class, Class::Solid);
+    assert_eq!(r.faces().count(), b.faces().count());
+    assert_eq!(r.edges().count(), b.edges().count());
+    // the face is on the moved form, the moved point where it was put
+    let Surface::Nurbs(m) = r.face(wall).unwrap().surface().clone() else {
+        panic!("the side on its form");
+    };
+    for (at, to) in moves {
+        assert_eq!(m.points().get(at.0, at.1), Some(&to));
+    }
+    // the truth: the ruled solid between the two rims
+    let d = m.domain();
+    let (v0, v1) = (d.y_interval().min(), d.y_interval().max());
+    let (axis, low, high) = if (m
+        .point([d.x_min(), v0], [scx_nurbs::Approach::Above; 2])
+        .unwrap()[2])
+        .abs()
+        < 1e-12
+        && (m
+            .point([d.x_min(), v1], [scx_nurbs::Approach::Above; 2])
+            .unwrap()[2]
+            - 10.0)
+            .abs()
+            < 1e-12
+    {
+        (ParamAxis::V, v0, v1)
+    } else {
+        let (u0, u1) = (d.x_interval().min(), d.x_interval().max());
+        (ParamAxis::U, u0, u1)
+    };
+    let c0 = m.iso(axis, low).unwrap();
+    let c1 = m.iso(axis, high).unwrap();
+    let blend = |t: f64| {
+        let pts: Vec<[f64; 3]> = c0
+            .points()
+            .iter()
+            .zip(c1.points())
+            .map(|(p, q)| {
+                [
+                    (1.0 - t) * p[0] + t * q[0],
+                    (1.0 - t) * p[1] + t * q[1],
+                    (1.0 - t) * p[2] + t * q[2],
+                ]
+            })
+            .collect();
+        scx_nurbs::NurbsCurve::new(
+            c0.knot_vector().clone(),
+            pts,
+            c0.weights().map(<[f64]>::to_vec),
+        )
+        .unwrap()
+    };
+    let n = 200_000;
+    let a = [0.0, 0.5, 1.0].map(|t| enclosed(&blend(t), n).abs());
+    let truth = 10.0 * (a[0] + 4.0 * a[1] + a[2]) / 6.0;
+    let got = volume_of(&r);
+    assert!((got - truth).abs() < 1e-8 * truth, "{got} vs {truth}");
+    let pin = 824.668_071_567_320_9;
+    assert!((got - pin).abs() < 1e-9 * pin, "{got} vs the pin's {pin}");
+    assert!(got > before);
+}
+
+/// A cone's side to its apex takes moved rim points (row PF2961): its form's apex row is a
+/// pole (a collapsed edge, whose use is a point in uv), read as the side it stands on, and
+/// it stays one point. The same three rim points as the cylinder's move 1 along y; the
+/// volume is a cone's, a third of the height times the area the moved rim bounds, and the
+/// pin's 287.979326579064491 (`move_face_cvs` on `make_cone(5, 0, 10)`).
+#[test]
+fn a_cones_side_takes_moved_rim_points_and_keeps_its_apex() {
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::cone(
+        &frame,
+        [
+            scx_num::units::Length::from_mm(5.0),
+            scx_num::units::Length::from_mm(0.0),
+        ],
+        scx_num::units::Length::from_mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let (b, wall) = (m.body, m.faces.wall);
+    let form = with_cx(|cx| scx_make::editable_sheet(&b, wall, cx).unwrap().unwrap());
+    let Surface::Nurbs(n) = form.body.face(form.faces.face).unwrap().surface().clone() else {
+        panic!("a NURBS form");
+    };
+    let net = n.points();
+    let find = |x: f64, y: f64| {
+        let mut at = None;
+        for i in 0..net.nrows() {
+            for j in 0..net.ncols() {
+                let p = net.get(i, j).unwrap();
+                if (p[0] - x).abs() < 1e-9 && (p[1] - y).abs() < 1e-9 && p[2].abs() < 1e-9 {
+                    at = Some((i, j));
+                }
+            }
+        }
+        at.expect("a rim point")
+    };
+    let moves = [(5.0, 5.0), (0.0, 5.0), (-5.0, 5.0)].map(|(x, y)| (find(x, y), [x, y + 1.0, 0.0]));
+    let r = with_cx(|cx| move_face_cvs(&b, wall, &moves, cx).unwrap()).body;
+    let found = with_cx(|cx| scx_check::check(&r, cx, Scope::Full).unwrap());
+    assert!(found.is_clean(), "{:?}", found.list);
+    assert_eq!(found.class, Class::Solid);
+    let collapsed = r
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .count();
+    assert_eq!(collapsed, 1, "the apex stays a pole");
+    let top = r.vertices().map(|v| v.point().z).fold(f64::MIN, f64::max);
+    assert!((top - 10.0).abs() < 1e-12);
+    // the truth: the moved rim, the bottom face's one edge
+    let Surface::Nurbs(s) = r.face(wall).unwrap().surface().clone() else {
+        panic!("the side on its form");
+    };
+    let d = s.domain();
+    let rim = [
+        d.y_interval().min(),
+        d.y_interval().max(),
+        d.x_interval().min(),
+        d.x_interval().max(),
+    ]
+    .into_iter()
+    .zip([ParamAxis::V, ParamAxis::V, ParamAxis::U, ParamAxis::U])
+    .map(|(at, axis)| s.iso(axis, at).unwrap())
+    .find(|c| {
+        let dm = c.domain();
+        let p = c.point(dm.min(), scx_nurbs::Approach::Above).unwrap();
+        let q = c
+            .point(0.5 * (dm.min() + dm.max()), scx_nurbs::Approach::Above)
+            .unwrap();
+        p[2].abs() < 1e-12 && q[2].abs() < 1e-12 && (p[0] - q[0]).abs() > 1.0
+    })
+    .expect("the rim");
+    let truth = 10.0 * enclosed(&rim, 200_000).abs() / 3.0;
+    let got = volume_of(&r);
+    assert!((got - truth).abs() < 1e-8 * truth, "{got} vs {truth}");
+    let pin = 287.979_326_579_064_5;
+    assert!((got - pin).abs() < 1e-9 * pin, "{got} vs the pin's {pin}");
+}
