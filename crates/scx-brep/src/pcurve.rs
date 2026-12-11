@@ -2622,7 +2622,8 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
 /// The joint from `end` to `start` holds within `budget` (3-D) taken to uv by the
 /// surface's larger speed at `end`, or away from a pole by each direction's own speed
 /// ([`crate::check::joint_off_pole`]), as `finish` checks it; otherwise the use `at` of loop
-/// `lp` is refused, across a pole's line when `end` lifts to a pole.
+/// `lp` is refused, across a pole's line when `end` lifts to a pole or the joint runs along
+/// a net's collapsed line ([`crate::check::along_collapsed`]).
 fn joint(
     surface: &Surface,
     end: Point2,
@@ -2643,10 +2644,12 @@ fn joint(
         return Ok(());
     }
     let p = surface.point(end);
+    // A net's collapsed line is a pole too (PF2813): the joint jumps along it.
     let at_pole = poles(surface)
         .into_iter()
         .flatten()
-        .any(|pole| (pole.point - p).length() <= budget);
+        .any(|pole| (pole.point - p).length() <= budget)
+        || crate::check::along_collapsed(surface, end, start, budget);
     Err(if at_pole {
         PcurveWriteError::PoleNeedsEdge { lp, at }
     } else {

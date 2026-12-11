@@ -1110,3 +1110,64 @@ fn a_slanted_wall_lapping_past_its_seam_wraps_whatever_its_top_vertex_allows() {
         );
     }
 }
+
+/// A Duffy triangle's sheet: the net quadratic across (`u`) and linear along (`v`), its side
+/// `u = 0` collapsed to the apex and bulged between, the pole a collapsed edge used along
+/// that side (as `iso_sheet` writes it, and the stitch since PF2699).
+fn duffy_sheet() -> (scx_brep::Brep, FaceId) {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let (apex, b, c) = ([-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 2.0, 0.0]);
+    let mid = |p: [f64; 3]| [-0.5, p[1], 0.3];
+    let pts = vec![apex, apex, mid(b), mid(c), b, c];
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap();
+    let on = Surface::Nurbs(Arc::new(n.clone()));
+    let loops = scx_brep::iso_face::box_loops(&n.domain()).unwrap();
+    scx_brep::iso_face::iso_sheet(
+        &on,
+        &n,
+        loops,
+        true,
+        &mut scx_num::budget::Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+}
+
+/// PF2813: the body the stitch wrote before PF2699, built by hand: a Duffy triangle's pole
+/// used as a point, so the loop jumps along the net's collapsed side from where it meets the
+/// pole to where it leaves. Its ends lift to one point and the net has no speed along that
+/// side, so each direction's own speed passed the joint and `finish` called the body clean;
+/// a mesher then took the jump for a side of the face with both ends at the pole's vertex.
+/// The side is proved collapsed on the control points, so the jump is now refused as a loop
+/// open in uv. The sheet as written, the pole used along the side, still finishes.
+#[test]
+fn a_pole_used_as_a_point_on_a_nets_collapsed_side_is_open() {
+    let (body, face) = duffy_sheet();
+    let mut d = body.edit();
+    let f = d.face_mut(face).unwrap();
+    let mut poles = 0;
+    for u in &mut f.loops[0].uses {
+        if let UseGeom::Pcurve { curve, interval } = &u.geom {
+            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+            if a.x == 0.0 && b.x == 0.0 {
+                poles += 1;
+                u.geom = UseGeom::Point(a);
+            }
+        }
+    }
+    assert_eq!(poles, 1);
+    let err = d.finish(&Document::default()).unwrap_err();
+    assert!(
+        matches!(
+            err.cause,
+            FinishCause::Geometry(GeometryCause::LoopOpenInUv { .. })
+        ),
+        "{:?}",
+        err.cause
+    );
+    let mut d = body.edit();
+    d.face_mut(face).unwrap();
+    d.finish_checking_all(&Document::default()).unwrap();
+}

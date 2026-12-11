@@ -911,7 +911,9 @@ fn a_callers_full_check_findings_heal() {
 /// Against the pin's: the pcurve's control points are at its knots' Greville abscissae (so
 /// that it runs on the edge's parameter, as scx's finish asks) and the hairpin's control
 /// point is `0.015` out, not `0.03` (the pin's stands `7.4e-3` off its edge, past the
-/// edge's `5e-3`, which scx's finish refuses).
+/// edge's `5e-3`, which scx's finish refuses), and the pole is a collapsed edge used along
+/// the row from `(0, -1)` to `(1, -1)`, where the pin's loop jumps: a loop is closed in uv,
+/// so scx's finish refuses the jump (PF2813).
 fn pole_sheet() -> Brep {
     use scx_num::fmath::{cos, sin};
     use scx_num::vector2d::Point2;
@@ -997,6 +999,18 @@ fn pole_sheet() -> Brep {
         u.bound = recorded(5e-3);
         uses.push(u);
     }
+    // the pole: a collapsed edge used along the row, where the pin's loop jumps (PF2813)
+    let e = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [pole, pole]))
+        .unwrap();
+    uses.push(EdgeUse::new(
+        e,
+        Sense::Forward,
+        UseGeom::Pcurve {
+            curve: line2([0.0, -1.0], [1.0, -1.0]),
+            interval: unit,
+        },
+    ));
     d.add_face(FaceRecord::new(
         surface,
         [outer, outer],
