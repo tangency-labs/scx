@@ -86408,7 +86408,10 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
   a ball within the allowance at both vertices; on main the ball's radius is 0). scx-offset
   `pin_move_pm1_8c::a_pipe_with_a_chord_rounded_branch_shells_inward` now asserts nothing
   undecided; `moves_far_in` asserts only `(5,8)` SsiRefused is left. t_rig `SCX_RIG_ONLY=fillets`
-  and `=shell` unchanged; scx-check `cross::corner` 54 pass. Removed: none.
+  and `=shell` unchanged; scx-check lib 181 pass. Removed: none. Changed:
+  `cross::tests::a_crossing_claims_its_bound_away_from_its_node_and_a_vertex_holds_its_node_run`
+  reads what a corner record alone holds at the cylinder's seam vertex; that vertex is a ring's
+  and now proves its own ball, so the test starts the pair with no local balls (on purpose).
 - **Costs** (instructions:u, taskset one core, best of 3, scx-offset test program with debug
   assertions off; op = the case less making the rounded tee, 16.53G; base db549b0a02):
 
