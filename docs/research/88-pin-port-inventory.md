@@ -86876,6 +86876,106 @@ Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `
 sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
 error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
 
+
+## PF2940 as built (12-11, area-blend-track-gap-6-2): a rail's pcurve on its net's stations
+- **The gap.** On a support with no closed-form pcurve, the rail's pcurve was the traced rail. Its
+  knots are the trace's stations, and the net's row (the edge's curve) is built on the net's own
+  knots. So between them the two were parametrised apart: at the net's knots, the pcurve lifted onto
+  the support stood off the row by the trace's accuracy (1.08e-6 on the NURBS drum's rim round).
+  The pin builds these uv curves on the net's stations (`FilletSection::build` with
+  `replace_rails`, solidcore-kernel `blend/fillet_section/section.rs`): the cubic Hermite of the
+  feet with their sided derivatives on the net's `u` knots.
+- **As built (`scx-blend` `geom.rs`, `scx-surface` `blend/rail.rs`).**
+  - `NetFeet` holds the net's `u` knots inside the rails' runs, for a net led by the spine only (a
+    revolution net's `u` is not the spine's: no change there).
+  - `NetFeet::rail` lays rail `j`'s pcurve on nodes: `over`'s ends and the traced rail's knots,
+    each with the trace's own sided derivatives (`C0` where the trace joined across a support's
+    knot line or seam), and each net knot, with the feet there and their derivative. Then the
+    cubic Hermite through them (each interior knot triple). The pin's stations are the rails'
+    knots and the centre line's together, so keeping every trace knot is its shape. (A cut that
+    kept only the trace's corners, a derivative jump past a rounding bound, left long Hermite
+    spans between net knots: on `1213-round-end-circle-of-bent-tube#3` the pcurve's end stood
+    3.35e-5 off its vertex, past the 3e-5 allowed, `blend_finish` failed. Dropped.)
+  - A net knot whose foot is within the resolution's zone of a trace node's foot is that node (a
+    seam's or knot line's crossing solved by the trace and reached again by the net's bisection
+    lands a hair apart; a span between them is a hairpin). This replaced a 4-ulp merge in `t`,
+    which missed 14755's and `pt-416c88890bc0b66b`'s pairs (`TrimShape:Sharp`).
+  - The traced rail's own nodes follow the same rule (`rail_breaks`): a knot within the zone of
+    an end of `over`, or of the knot kept before it, is that node. The edge's interval ends a
+    rounding (6.5e-12) away from the trace's own knot on each turn of `pt-859a93d35e74df8c`'s
+    rail, and the Hermite span between the two, its chord rounding-sized, turned sharply there:
+    radius 4.2e-6 to 8.7e-6 against 2.1e-3 allowed, `TrimShape:Sharp` on 29 uses. With the
+    rule the case is warned, as on main. Keeping only the trace's corners also avoided it, but
+    left `1213-round-end-circle-of-bent-tube#3`'s pcurve end 3.35e-5 off its vertex (above).
+  - A tangent close's knots are no stations: the net there is the close's own piece
+    (`BlendNet::closed`), and the traced rail's piece there is the close's straight feet, which
+    the pcurve keeps. Feet solved at the close's net knots stood 9e-5 off the row near the
+    vanishing end of the peg rounds (`PcurveOffEdge` on both `report-peg-concave` rounds).
+  - The feet at a net knot come from the new `Blend::feet_jet`: Newton from the traced rails
+    (`feet_from`), and the derivative is the middle of the station's series where its box test
+    holds there, else central differences either side, as `rail_knot_sampled` reads them. There is
+    no proof: the pcurve's gap to the row is measured after, by the same `within`/`sampled_gap`
+    asks as before, so nothing new is claimed. They are solved once per net and shared by both
+    rails.
+  - `on_support` lays the rail this way after the closed form fails. It keeps the traced rail
+    where `NetFeet::rail` gives none (a non-NURBS trace, or no net knot inside `over`).
+  - An earlier cut that used the net's knots alone, with no trace corners, gave 58 OK->ERR on the
+    LEAN/SLANT/SSPLIT probes: `PcurveOffEdge` about 2e-4 and `AtSeam` refusals, because a rational
+    cylinder's knot lines are not on the net's knots. Keeping the corners is what the pin's
+    stations amount to there.
+- **Who it reaches.** The fillets, blend_replay and booleans corpora (986 cases) keep every verdict.
+  The btg probe families (LEAN, SLANT, SSPLIT, NURBS-drum seams, 513 rows) keep every verdict too,
+  with 9 volumes moving by at most 1e-12.
+- **Test (new).**
+  `nurbs_support::a_rails_pcurve_on_a_nurbs_support_meets_the_nets_row_at_the_nets_knots`: a rim
+  round r 1 on a drum (r 5, h 4) whose side is a NURBS image. At each interior knot of the new
+  edges' NURBS curves on the side, the pcurve lifted onto the side meets the curve within 1e-12.
+  Main gives 1.08e-6 and fails it.
+  `geom::tests::a_rails_nodes_a_hair_apart_are_one` (unit, `rail_breaks`): a knot 6.5e-12 past
+  an end, one within 1e-9 of the knot before it and one 1e-11 short of the far end are folded
+  into those nodes; knots apart past the zone all stay.
+- **Costs.** Instructions:u, best of 3. The scx figures are whole tests on one core. The pin figure
+  is the op alone. G = 1e9.
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | drum rim round r 1 (new test) | 1.1828G | 1.2247G (+3.5%) | 0.297G |
+  | drum rim rounds r 1 and r 0.5 (`a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam`) | 4.5397G | 4.6774G (+3.0%) | not run |
+  | corpus total (986 cases, op plus check) | 21602.6G | 21628.4G (+0.12%) | |
+  | fillets `14755-round-between-cone-and-plane-chamfers` | 20.72G | 40.69G (1.96x) | |
+  | fillets `12034-round-loft-square-to-circle-circular-rim` | 28.01G | 29.69G (+6.0%) | |
+
+  14755 is the one case past the 1.2 threshold. Its op stays about 0.5% of the run, and the rise
+  is all in `scx_check`'s cross band (`image_tangent`, `image_gap`, about 34% of the run on the
+  branch), proving the new pcurve on the chamfer's sampled face 1. Both sides record the same use
+  bound (5.08e-6, the net's), and the new rail is nearer the row (sampled gap 1.51e-6 against
+  1.89e-6) with fewer knots (44 against 47). So the check is slower on a pcurve that is no worse.
+  Why is not found yet (SD row asked for).
+
+  On the final tip (12-11, with the one-place rule for trace nodes), main 442dc4dfad vs branch, scx
+  in the test profile (debug assertions on), whole case (op, truth and check), the pin's
+  `kernel_cases` whole case in release (case minus a no-case run); instructions:u, best of 3, one core:
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | rig `14755-round-between-cone-and-plane-chamfers` | 22.621G | 22.616G (-0.02%) | 2.405G |
+  | rig `report-peg-concave-round-then-front-round-r2` | 39.333G | 39.403G (+0.18%) | 4.395G |
+  | rig `report-peg-concave-round-r3-then-front-round-r1-5` | 31.644G | 31.744G (+0.31%) | 6.958G |
+  | rig `1213-round-end-circle-of-bent-tube` | 33.719G | 34.129G (+1.22%) | 22.984G |
+  | fillets pin_tests `pt-859a93d35e74df8c` (op and check) | 2043.5G | 2089.8G (+2.27%) | refused |
+  | `a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam` | 4.554G | 4.730G (+3.9%) | not run |
+  | drum rim round r 1 (new test) | (no test) | 1.232G | 0.297G (op) |
+
+  The scx-to-pin ratios are whole runs (scx's include its truth comparison and check, in the test
+  profile) and are about the same on main; the op-alone ratio was not measured on these cases.
+
+retries: none new. A net knot's derivative is the series where its box holds, else central
+differences: the rule the net's own knots and `rail_knot_sampled` already follow, chosen per knot up
+front, not retried on failure. The 4-ulp merge is a rounding bound, not a retry.
+slow-downs: per net, the feet and their derivative at each net knot (`// perf:` at `NetFeet::rail`).
+The drum test is +3.5% (42M; its whole test includes the check), and 14755's check is 1.96x (SD row asked for). pin-shape: none (the pin's
+`replace_rails` laid in scx's net and trace types). sampled: none new (the gap asks are unchanged;
+`TraceAtSeam` stays where it was). solidcore bugs: none.
 ## PF2671 and PF2994 as built (12-06): a procedural pair that meets on nothing is asked; a path sweep's walls have no `TooFine`
 
 **PF2671 (ruling 12-11, option (b) only).** `tw` is the square of half-width 5 twisted a quarter turn round the

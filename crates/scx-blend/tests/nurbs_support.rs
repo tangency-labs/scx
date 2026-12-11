@@ -475,3 +475,47 @@ fn a_turn_on_nurbs_planes_is_mitred_on_the_planes() {
         assert_eq!(got.made.len(), flat.made.len());
     }
 }
+
+/// The largest distance, at the knots of a new edge's curve (the net's row, its knots the
+/// net's stations) inside its interval, between that curve and its pcurve on `support` lifted
+/// onto the support: `None` where no new edge on `support` has a NURBS curve with an interior
+/// knot.
+fn row_gap_at_net_knots(out: &Brep, support: FaceId, before: &Brep) -> Option<f64> {
+    let face = out.face(support).unwrap();
+    let mut most: Option<f64> = None;
+    for u in face.uses() {
+        let edge = out.edge(u.record().edge).unwrap();
+        if before.edge(edge.id()).is_some() {
+            continue;
+        }
+        let (EdgeShape::Curve { curve, interval }, scx_brep::UseGeom::Pcurve { curve: pc, .. }) =
+            (edge.shape(), u.geom())
+        else {
+            continue;
+        };
+        let scx_curve::Curve::Nurbs(row) = curve else {
+            continue;
+        };
+        for &k in row.knots() {
+            if interval.min() < k && k < interval.max() {
+                let d = (face.surface().point(pc.point(k)) - curve.point(k)).length();
+                most = Some(most.map_or(d, |m| m.max(d)));
+            }
+        }
+    }
+    most
+}
+
+/// The rail's pcurve on a NURBS support is the pin's (`FilletSection::build` with
+/// `replace_rails`, row PF2940): the Hermite of the stations' feet on the knots the net and the
+/// trace share, so at each of the net's knots it lifts onto the very point the net's row
+/// passes through (the exact feet), where the traced rail alone, its knots elsewhere, lies
+/// off it by its trace's accuracy: the rim of a NURBS drum, its rail across the side's knot
+/// lines and seam.
+#[test]
+fn a_rails_pcurve_on_a_nurbs_support_meets_the_nets_row_at_the_nets_knots() {
+    let (body, rim, side) = nurbs_drum(4.0);
+    let got = run(&body, rim, 1.0).unwrap();
+    let gap = row_gap_at_net_knots(&got.done.body, side, &body).unwrap();
+    assert!(gap <= 1e-12, "drum: {gap:e}");
+}
