@@ -1,57 +1,83 @@
 // Written for solidcorex. Apache-2.0.
 //! Shaping a face to a smallest angle ([`crate::TessSpec::with_min_angle`], the pin's
-//! `MeshSpec` and Ruppert shaping of its `mesh`), run by [`crate::curved::refine`] once
-//! every triangle holds the face's chord bound.
+//! `MeshSpec` and the Delaunay refinement on the surface of its `shape`), run by
+//! [`crate::curved::refine`] once every triangle holds the face's chord bound in `uv`.
 //!
-//! **A round.** Each triangle sharper than the angle in space, not on a pole and not
-//! sharpest at a corner between two boundary segments (a corner of the boundary keeps its
-//! angle), asks for a point at its circumcentre in space, carried to the scaled `uv` the face is
-//! triangulated in by the triangle's own affine map. The triangles are first made Delaunay in
-//! space by flips ([`flip_in_space`], the pin's `Mesh::flip`), so the circumcentre is clear of
-//! the corners around it; a point nearer one of them than [`CROWDED`] of the triangle's longest
+//! **One mesh, a queue (the pin's `shape`).** The face's triangulation held to the chord is
+//! first made Delaunay in space by flips ([`Mesh::flip`], the pin's `Mesh::flip`: a side whose
+//! two opposite corners' angles in space add up past half a turn is flipped, where both new
+//! triangles keep their turn in the scaled `uv`). Then every triangle goes through a queue,
+//! once and again whenever it changes: one sharper than the angle in space (not on a pole and
+//! not sharpest at a corner between two boundary segments, which keeps its angle), or one whose
+//! chord bound fails (the pin's `sags` and `long`: scx's bound is the face's proved one, which
+//! holds the size field too), gets a point at its circumcentre in space, carried to the scaled
+//! `uv` by the triangle's own affine map. The point is put in place ([`Mesh::insert`], three
+//! triangles in one, or four in two on a side) and the sides facing it flipped in space, at most
+//! [`FLIPS_PER_POINT`]; what the insert and its flips made goes back on the queue. A face is
+//! never triangulated again while it is shaped.
+//!
+//! **Held back.** A point nearer a corner around it than [`CROWDED`] of the triangle's longest
 //! side in space (the pin's rule, held against the corners of the triangle it lands in and of
-//! its neighbours) is not added, nor one of a round closer than half its radius, or that
-//! fraction in space, to one already taken: those wait for the next round. A point inside a boundary segment's
-//! diametral circle, or beyond a segment from the triangle (outside the face), is not added:
-//! the segment is cut instead (Ruppert's rule). A boundary segment is an edge's, shared with
-//! the face across it, so the cut is not made here: it is asked of the caller, which cuts the
-//! edge at the segment's middle parameter and meshes every face again
-//! ([`crate::face`]); the face's shaping goes on meanwhile, gathering every cut it asks.
+//! its neighbours) is not added, and that triangle is not tried again. A point inside a boundary
+//! segment's diametral ball, or past a segment from the triangle (the walk to it stops there,
+//! outside the face), is not added: the segment is cut instead (Ruppert's rule). A boundary
+//! segment is an edge's, shared with the face across it, so the cut is not made here: it is
+//! asked of the caller, which cuts the edge at the segment's middle parameter and meshes every
+//! face again ([`crate::face`]). A triangle whose chord fails on a boundary side alone has that
+//! side cut too (as [`crate::curved::refine`] does).
 //!
 //! **Pole caps.** A ring side of a pole's cap ([`crate::cap`]) is no edge's: a point that
 //! would fall in its lens halves it in the face where the halves of its fan's angle at the pole
 //! still keep the angle, at most [`MOST_RING_SPLITS`] times (the pin's `split_ring`), else is
 //! moved to the side's off-centre (the pin's `off_centre`, Üngör): the point on its bisector
 //! toward the face from which it is seen at half a turn less twice the angle, so the triangle on
-//! it keeps the angle at both ends.
+//! it keeps the angle at both ends. The caps' fans are never flipped or refined.
 //!
 //! **Creases.** A side of a crease line laid in the face ([`crate::grid`]) is no edge's either:
 //! a point that would cut one has it halved in the face, on the crease, by the same
 //! [`SHORTEST`] rule as an edge's segment, never asked of the edges.
 //!
-//! **Ending.** At most [`ROUNDS`] rounds a face and [`crate::face::CUT_ROUNDS`] rounds of
-//! cuts a body; a segment no longer than [`SHORTEST`] zones in space is not cut. What is
-//! left sharper is named, never hidden ([`crate::PlanStats::unshaped`]). The chord bound is
-//! checked again after every round, as every triangle was before shaping: a point on the
-//! surface only makes triangles smaller, and a cut edge's halves keep their bound (each
-//! curve's bound grows with the step).
+//! **Ending.** Every loop is bounded: the points added ([`MOST_POINTS`] a face, the pin's
+//! `MAX_MESH_REFINE`, named [`ShapeLimit::Points`]), the flips of the first pass
+//! ([`FLIPS_PER_TRIANGLE`] a triangle) and after each point ([`FLIPS_PER_POINT`]), the steps of
+//! each walk ([`WALK_STEPS`]), and a unit of the budget for every triangle taken from the queue,
+//! every step walked and every flip. What is left sharper is named, never hidden
+//! ([`crate::PlanStats::unshaped`]). A triangle left failing the chord (its point held back, or
+//! the points spent) is not left in the mesh: the face is the triangulation it started from,
+//! held to the chord, named unshaped ([`Shaped::Short`]), where the pin would leave the
+//! triangle off the surface by more than the chord.
 
-use scx_num::budget::Budget;
+use std::collections::{BTreeSet, VecDeque};
+use std::hash::BuildHasherDefault;
+
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::fmath::{atan2, tan};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, sqrt};
 use scx_surface::Surface;
 
 use crate::cdt::CdtError;
-use crate::curved::{Points, Split, corners};
-use crate::stats::{ShapeLimit, note};
+use crate::curved::{Points, Read, Reader, Split, corners};
+use crate::stats::ShapeLimit;
 
-/// The most shaping rounds one face runs (each a triangulation) before what is left is named.
-pub(crate) const ROUNDS: usize = 24;
+/// The most points shaping adds to a face, less the points it has already (the pin's
+/// `MAX_MESH_REFINE`, less the points its refinement for the sag added).
+pub(crate) const MOST_POINTS: usize = 200_000;
 
-/// The flips per triangle one pass of [`flip_in_space`] may make (the pin's
+/// The flips per triangle the first pass of [`Mesh::flip`] may make (the pin's
 /// `FLIPS_PER_TRIANGLE`).
 const FLIPS_PER_TRIANGLE: usize = 8;
+
+/// The flips the pass after one new point may make (the pin's `FLIPS_PER_POINT`).
+const FLIPS_PER_POINT: usize = 256;
+
+/// The steps of the walk to a new point; past them it is lost and not added (the pin's
+/// `WALK_STEPS`).
+const WALK_STEPS: usize = 4096;
+
+/// How far, as a share of a triangle's longest side in the scaled `uv`, a point may lie past
+/// one of its sides and still be on it, for the walk (the pin's `locate`).
+const ON_SIDE: f64 = 1e-12;
 
 /// The most times a pole cap's ring side is halved from a side of the ring as made (the pin's
 /// `MAX_RING_SPLITS`).
@@ -80,216 +106,898 @@ const FLOOR: f64 = 1e-3;
 /// halves would be too short to tell apart.
 pub(crate) const SHORTEST: f64 = 4.0;
 
-/// How many segments or points a circumcentre is held against for one unit of budget.
-///
-/// One of them takes about 3 ns, and the mesher's other units about 300 ns each, so a unit for
-/// every one would spend a budget in a hundredth of the time the caller meant by it. A hundred of
-/// them is about a unit; this is the power of two below. Uncharged, a face whose shaping goes on
-/// adding points runs for seconds within any budget.
-const SCANS: u64 = 64;
-
-/// The units for holding a circumcentre against `n` segments or points.
-fn scans(n: usize) -> u64 {
-    (n as u64).div_ceil(SCANS)
+/// What shaping a face reads: the angle, the scale of the `uv` it is triangulated in, the
+/// resolution zone, the spec's chord (the narrow rule's, the pin's `tol`) and the surface.
+pub(crate) struct Shaping<'a> {
+    pub(crate) min: f64,
+    pub(crate) scale: (f64, f64),
+    pub(crate) zone: f64,
+    pub(crate) chord: f64,
+    pub(crate) surface: &'a Surface,
 }
 
-/// Adds to `added` (in `uv`) the circumcentres a round takes for the triangles `tris` of `s`
-/// sharper than `min`, to `s.splits` the boundary segments it would cut, and to `halve` the pole
-/// caps' ring sides and the creases' sides it halves in the face. `budget` is charged
-/// for every segment and every point taken that a circumcentre is held against ([`scans`]).
-///
-/// A triangle of the loops' points alone, with at most one side on an edge, that is lower than
-/// the `chord` over its longest side ([`narrower_than`]) lies where the face is narrower than
-/// the chord: two of its curves within the chord of each other, finer than the mesh resolves
-/// anything. The edge segments it encroaches on are not cut, as cutting would halve them round
-/// after round toward the sliver's width without widening it; it is left as it is and the face
-/// named [`ShapeLimit::Narrow`] (the pin's narrow rule in `shape`, #17669). An ear of one curve
-/// (two sides on the edge, its height that curve's sag) is cut as before.
-///
-/// A triangle of no more area than [`FLOOR`] of the chord squared is left as it is and the
-/// face named [`ShapeLimit::Floor`] (the pin's `floor` in `shape`, #15446): two of its corners
-/// within the resolution of each other (vertices of a tangent cusp a few `1e-7` apart, 16654)
-/// would otherwise have their segments halved toward them every cut round.
+/// How shaping a face ended.
+#[derive(Debug)]
+pub(crate) enum Shaped {
+    /// Every triangle holds the chord, shaped as far as the limits let it: the triangles, their
+    /// worst bound and those that lean.
+    Done {
+        tris: Vec<[u32; 3]>,
+        worst: f64,
+        leaning: Vec<[u32; 3]>,
+    },
+    /// A triangle was left failing the chord: the face keeps the triangulation shaping started
+    /// from. The points shaping added stay in the face's points, on no triangle.
+    Short,
+}
+
+/// Why shaping stopped short of an answer.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Halt {
+    /// The triangulation's fault or the budget's end.
+    Cdt(CdtError),
+    /// The caller stopped it.
+    Stopped,
+}
+
+impl From<CdtError> for Halt {
+    fn from(e: CdtError) -> Self {
+        Self::Cdt(e)
+    }
+}
+
+impl From<Exhausted> for Halt {
+    fn from(e: Exhausted) -> Self {
+        Self::Cdt(e.into())
+    }
+}
+
+impl From<Stopped> for Halt {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}
+
+/// How often the queue checks the caller's stop: every this many triangles taken.
+const STOP_EVERY: u32 = 1024;
+
+/// Shapes the triangles `tris` of `s` (held to the chord in the scaled `uv`, the caps' fans
+/// among them) to the angle `sh.min` in space, adding points to `s` (the pin's `shape`): see
+/// the module. `read` reads a triangle's chord bound as [`crate::curved::refine`] does.
 ///
 /// # Errors
 ///
-/// [`CdtError::Lost`] for a triangle index out of range, [`CdtError::Exhausted`] when the budget
-/// runs out.
-pub(crate) fn points(
+/// [`CdtError::Lost`] for an index out of range, [`CdtError::Exhausted`] when the budget runs
+/// out, [`Halt::Stopped`] when the caller stops it.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn shape(
     s: &mut Points,
     tris: &[[u32; 3]],
-    min: f64,
-    scale: (f64, f64),
-    zone: f64,
-    chord: f64,
-    surface: &Surface,
-    added: &mut Vec<(Point2, Point3)>,
-    halve: &mut Vec<[u32; 2]>,
+    sh: &Shaping<'_>,
+    read: &Reader<'_>,
     budget: &mut Budget,
-) -> Result<(), CdtError> {
-    let segs = sorted_segments(s);
-    let floor = if chord.is_finite() && chord > 0.0 {
-        let least = FLOOR * chord;
+    stop: &Stop,
+) -> Result<Shaped, Halt> {
+    let min = sh.min;
+    let mut fans = s.fans.clone();
+    fans.sort_unstable();
+    let mut m = Mesh::new(s, tris, |t| fans.binary_search(&t).is_ok())?;
+    // The surface's Delaunay triangulation of the points the `uv` one was made of.
+    let mut all: Vec<(u32, u32)> = m
+        .sides
+        .iter()
+        .filter(|(_, ts)| ts[1] != NONE && **ts != MANY)
+        .map(|(e, _)| *e)
+        .collect();
+    all.sort_unstable();
+    let first = FLIPS_PER_TRIANGLE.saturating_mul(m.tris.len().max(1));
+    m.flip(s, all, first, budget)?;
+    let floor = if sh.chord.is_finite() && sh.chord > 0.0 {
+        let least = FLOOR * sh.chord;
         least * least
     } else {
         0.0
     };
+    let most = MOST_POINTS.saturating_sub(s.uv.len());
+    let mut added = 0usize;
+    let mut boundary = None;
     let mut edge_sides = None;
-    let mut taken: Vec<(Point2, f64)> = Vec::new();
-    let mut sides = None;
-    for t in tris {
-        let angle = answerable(s, *t, zone, &segs).ok_or(CdtError::Lost)?;
-        if angle.is_nan() || angle >= min {
+    // The triangles (their corners, sorted) given up on for a point crowded or a ring side they
+    // may not split: they stay given up whatever changes round them (the pin's `dead`).
+    let mut dead: BTreeSet<[u32; 3]> = BTreeSet::new();
+    let sorted = |mut t: [u32; 3]| {
+        t.sort_unstable();
+        t
+    };
+    let mut queue: VecDeque<u32> = (0..m.tris.len())
+        .filter_map(|t| u32::try_from(t).ok())
+        .collect();
+    let mut taken = 0u32;
+    while let Some(ti) = queue.pop_front() {
+        budget.charge(1)?;
+        taken = taken.wrapping_add(1);
+        if taken.is_multiple_of(STOP_EVERY) {
+            stop.check()?;
+        }
+        let Some(&t) = m.tris.get(ti as usize) else {
+            continue;
+        };
+        if m.is_stuck(ti) || m.is_frozen(ti) || collapsed(s, t) || dead.contains(&sorted(t)) {
+            continue;
+        }
+        let reading = m.reading(ti, s, read, &mut boundary)?;
+        let fails = !matches!(reading, Read::Holds(_));
+        let angle = answerable(s, t, sh.zone, &|e| m.kept(e)).ok_or(CdtError::Lost)?;
+        let sharp = angle < min;
+        if !(sharp || fails) {
+            continue;
+        }
+        if let Read::Cut(ks) = reading {
+            // A boundary side that fails alone holds the triangle out whatever is put inside
+            // it: it is cut instead (as `refine` asks it).
+            for ends in ks {
+                let split = Split { ends, at: 0.5 };
+                if !s.splits.contains(&split) {
+                    s.splits.push(split);
+                }
+            }
+            if !s.cut_folds {
+                s.limit(ShapeLimit::Rounds);
+            }
+            m.give_up(ti);
             continue;
         }
         let [a, b, c] = t.map(|i| s.xy.get(i as usize).copied());
         let [pa, pb, pc] = t.map(|i| s.at.get(i as usize).copied());
         let (Some(a), Some(b), Some(c), Some(pa), Some(pb), Some(pc)) = (a, b, c, pa, pb, pc)
         else {
-            return Err(CdtError::Lost);
+            return Err(CdtError::Lost.into());
         };
         // A triangle of no more area than the floor is left as it is (the pin's `floor` in
         // `shape`): finer than the chord resolves anything, so a point in it or a cut beside
-        // it only halves toward it round after round.
+        // it only halves toward it.
         let area = 0.5 * (pb - pa).cross(pc - pa).length();
         if area.is_nan() || area <= floor {
-            note(&mut s.limits, ShapeLimit::Floor);
+            if sharp {
+                s.limit(ShapeLimit::Floor);
+            }
+            m.give_up(ti);
             continue;
         }
-        let Some((plain, r)) = circle(a, b, c) else {
-            note(&mut s.limits, ShapeLimit::Floor);
+        if added >= most {
+            s.limit(ShapeLimit::Points);
+            break;
+        }
+        let Some((plain, _)) = circle(a, b, c) else {
+            if sharp {
+                s.limit(ShapeLimit::Floor);
+            }
+            m.give_up(ti);
             continue;
         };
         // The circumcentre in space, carried to `uv` by the triangle's own map (the pin's): the
-        // triangles are Delaunay in space ([`flip_in_space`]), so it is the point that removes
-        // the triangle. The circle's centre in `uv` only for a triangle with none in space.
-        let cc = circumcentre([pa, pb, pc]).map_or(plain, |[wa, wb, wc]| {
+        // triangles are Delaunay in space, so it is the point that removes the triangle. The
+        // circle's centre in `uv` only for a triangle with none in space.
+        let mut cc = circumcentre([pa, pb, pc]).map_or(plain, |[wa, wb, wc]| {
             Point2::new(
                 wa * a.x + wb * b.x + wc * c.x,
                 wa * a.y + wb * b.y + wc * c.y,
             )
         });
-        let g = Point2::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0);
-        let uv = Point2::new(cc.x / scale.0, cc.y / scale.1);
-        let narrow = narrower_than([pa, pb, pc], chord)
-            && edge_sides
-                .get_or_insert_with(|| EdgeSides::of(s))
-                .sliver(*t);
-        // The point in space, found when first asked (a ring side's lens, or the crowd).
-        let mut at = None;
-        budget.charge(scans(s.segments.len()))?;
-        let mut hit = false;
-        let mut ring = None;
-        for &[i, j] in &s.segments {
-            let (Some(p), Some(q)) = (s.xy.get(i as usize), s.xy.get(j as usize)) else {
-                return Err(CdtError::Lost);
-            };
-            let depth = s
-                .ring
-                .iter()
-                .find(|r| r.0 == [i, j] || r.0 == [j, i])
-                .map(|r| r.1);
-            let near = if let Some(depth) = depth {
-                // A ring side's lens (the pin's `encroaches`): seen from the point at more than
-                // half a turn less twice the angle, in space.
-                let (Some(&pi), Some(&pj)) = (s.at.get(i as usize), s.at.get(j as usize)) else {
-                    return Err(CdtError::Lost);
-                };
-                let p3 = *at.get_or_insert_with(|| surface.point(uv));
-                let seen = corner_angle([p3, pi, pj], 0);
-                let near = seen > core::f64::consts::PI - 2.0 * min || crosses(g, cc, *p, *q);
-                if near && ring.is_none() {
-                    ring = Some(([i, j], depth));
-                }
-                near
-            } else {
-                // A boundary segment's diametral ball, in space (the pin's `encroaches`): the
-                // angle is read there, and the scaled `uv` is not isometric where the lattice is
-                // drawn at an aspect (PF1805): a long thin triangle on a segment short in space
-                // but long in `uv` has its circumcentre inside the segment's circle there, and the
-                // segment was cut, every cut round, without the triangle ever shaping (PF2395).
-                let (Some(&pi), Some(&pj)) = (s.at.get(i as usize), s.at.get(j as usize)) else {
-                    return Err(CdtError::Lost);
-                };
-                let p3 = *at.get_or_insert_with(|| surface.point(uv));
-                let near = (p3 - pi).dot(p3 - pj) < 0.0 || crosses(g, cc, *p, *q);
-                if near && s.creases.iter().any(|c| *c == [i, j] || *c == [j, i]) {
-                    // A crease's side is no edge's: halved in the face.
-                    if !long_enough(s, i, j, zone)? {
-                        note(&mut s.limits, ShapeLimit::Narrow);
-                    } else if !halve.iter().any(|h| *h == [i, j] || *h == [j, i]) {
-                        halve.push([i, j]);
-                    }
-                } else if near && narrow {
-                    // Narrower than the chord: not cut (the pin's narrow rule).
-                    note(&mut s.limits, ShapeLimit::Narrow);
-                } else if near {
-                    match cuttable(s, i, j, zone) {
-                        Some(ends) => {
-                            if !s.cut_folds {
-                                // Asked past the cut rounds: the rounds do not cut it.
-                                note(&mut s.limits, ShapeLimit::Rounds);
-                            }
-                            s.splits.push(Split { ends, at: 0.5 });
-                        }
-                        None if !long_enough(s, i, j, zone)? || unresolved(s, i, j) => {
-                            note(&mut s.limits, ShapeLimit::Narrow);
-                        }
-                        None => note(&mut s.limits, ShapeLimit::SidesOnNoEdge),
-                    }
-                }
-                near
-            };
-            hit |= near;
-        }
-        let (cc, uv) = match ring {
-            None if hit => continue,
-            None => (cc, uv),
-            Some((side, depth)) => {
-                if halves(s, side, depth, min).ok_or(CdtError::Lost)? {
-                    if !halve.iter().any(|h| *h == side || *h == [side[1], side[0]]) {
-                        halve.push(side);
-                    }
-                    continue;
-                }
-                let Some(q) = off_centre(s, tris, side, min) else {
-                    note(&mut s.limits, ShapeLimit::SidesOnNoEdge);
-                    continue;
-                };
-                let uv = Point2::new(q.x / scale.0, q.y / scale.1);
-                at = None;
-                (q, uv)
-            }
-        };
-        let at = at.unwrap_or_else(|| surface.point(uv));
         let longest = (pb - pa)
             .length()
             .max((pc - pb).length())
             .max((pa - pc).length());
-        let crowds = |p: Point3| (p - at).length() < CROWDED * longest;
-        // The points of this round are on no triangle yet: held against here, in both measures.
-        budget.charge(scans(taken.len()))?;
-        if taken
-            .iter()
-            .zip(added.iter())
-            .any(|(&(p, rp), &(_, q))| dist2(p, cc) < 0.25 * r.max(rp) * r.max(rp) || crowds(q))
-        {
+        let unscaled = |q: Point2| Point2::new(q.x / sh.scale.0, q.y / sh.scale.1);
+        let mut located = m.locate(s, ti, cc, budget)?;
+        let mut at = match located {
+            Located::Inside(_) | Located::OnSide(..) => Some(sh.surface.point(unscaled(cc))),
+            Located::Beyond(..) | Located::Lost => None,
+        };
+        let mut near = encroaches(&m, s, located, at, min)?;
+        if !near.is_empty() && near.iter().all(|e| ring_depth(s, *e).is_some()) {
+            // Only ring sides: the first is halved in the face, where its fan's halves keep
+            // the angle; otherwise the point is moved to the side's off-centre, which lies on
+            // the edge of its lens and so encroaches on nothing it is for.
+            let e = near.first().copied().ok_or(CdtError::Lost)?;
+            let depth = ring_depth(s, e).ok_or(CdtError::Lost)?;
+            if added < most
+                && halves(s, [e.0, e.1], depth, min).ok_or(CdtError::Lost)?
+                && let Some((made, facing)) = m.split_ring(s, e, sh, CROWDED * longest)?
+            {
+                added += 1;
+                let flipped = m.flip(s, facing, FLIPS_PER_POINT, budget)?;
+                queue.extend(made);
+                queue.extend(flipped);
+                queue.push_back(ti);
+                continue;
+            }
+            let moved = match off_centre(&m, s, e, min)? {
+                Some((from, q)) => {
+                    let to = m.locate(s, from, q, budget)?;
+                    let p = match to {
+                        Located::Inside(_) | Located::OnSide(..) => {
+                            Some(sh.surface.point(unscaled(q)))
+                        }
+                        Located::Beyond(..) | Located::Lost => None,
+                    };
+                    (p.is_some() && encroaches(&m, s, to, p, min)?.is_empty()).then_some((to, q, p))
+                }
+                None => None,
+            };
+            let Some((to, q, p)) = moved else {
+                dead.insert(sorted(t));
+                s.limit(ShapeLimit::SidesOnNoEdge);
+                m.give_up(ti);
+                continue;
+            };
+            (located, cc, at) = (to, q, p);
+            near.clear();
+        }
+        if !near.is_empty() {
+            let narrow = narrower_than([pa, pb, pc], sh.chord)
+                && edge_sides
+                    .get_or_insert_with(|| EdgeSides::of(s))
+                    .sliver(t, &s.at, sh.chord);
+            let mut halved = None;
+            for &(i, j) in &near {
+                if ring_depth(s, (i, j)).is_some() {
+                    // A ring side beside a segment: the segment is dealt with, the ring kept.
+                    continue;
+                }
+                if s.creases.iter().any(|c| *c == [i, j] || *c == [j, i]) {
+                    // A crease's side is no edge's: halved in the face.
+                    if !long_enough(s, i, j, sh.zone)? {
+                        s.limit(ShapeLimit::Narrow);
+                    } else if halved.is_none() && added < most {
+                        halved = m.halve(s, (i, j), sh)?;
+                    }
+                } else if narrow {
+                    // Narrower than the chord: not cut (the pin's narrow rule).
+                    s.limit(ShapeLimit::Narrow);
+                } else {
+                    match cuttable(s, i, j, sh.zone) {
+                        Some(ends) => {
+                            if !s.cut_folds {
+                                // Asked past the cut rounds: the rounds do not cut it.
+                                s.limit(ShapeLimit::Rounds);
+                            }
+                            let split = Split { ends, at: 0.5 };
+                            if !s.splits.contains(&split) {
+                                s.splits.push(split);
+                            }
+                        }
+                        None if !long_enough(s, i, j, sh.zone)? || unresolved(s, i, j) => {
+                            s.limit(ShapeLimit::Narrow);
+                        }
+                        None => s.limit(ShapeLimit::SidesOnNoEdge),
+                    }
+                }
+            }
+            if let Some((made, facing)) = halved {
+                added += 1;
+                let flipped = m.flip(s, facing, FLIPS_PER_POINT, budget)?;
+                queue.extend(made);
+                queue.extend(flipped);
+                queue.push_back(ti);
+            } else {
+                m.give_up(ti);
+            }
             continue;
         }
-        let sides = sides.get_or_insert_with(|| Sides::of(tris));
-        let landed = sides.landed(s, tris, *t, g, cc, budget)?;
-        if landed
-            .into_iter()
-            .chain(sides.beyond(landed))
-            .any(|i| s.at.get(i as usize).copied().is_some_and(crowds))
-        {
-            note(&mut s.limits, ShapeLimit::Crowded);
+        let Some(at) = at else {
+            m.give_up(ti);
+            continue;
+        };
+        // Not a sliver's worth from a corner of the triangle it lands in or of its neighbours.
+        let landed = match located {
+            Located::Inside(tj) | Located::OnSide(tj, ..) => tj,
+            Located::Beyond(..) | Located::Lost => {
+                m.give_up(ti);
+                continue;
+            }
+        };
+        if m.crowds(s, landed, at, CROWDED * longest)? {
+            dead.insert(sorted(t));
+            s.limit(ShapeLimit::Crowded);
+            m.give_up(ti);
             continue;
         }
-        taken.push((cc, r));
-        added.push((uv, at));
+        let n = u32::try_from(s.uv.len()).map_err(|_| CdtError::Lost)?;
+        let Some((made, facing)) = m.insert(located, n, false)? else {
+            m.give_up(ti);
+            continue;
+        };
+        s.push(unscaled(cc), at, None, false);
+        s.xy.push(cc);
+        added += 1;
+        let flipped = m.flip(s, facing, FLIPS_PER_POINT, budget)?;
+        queue.extend(made);
+        queue.extend(flipped);
     }
-    Ok(())
+    // Every triangle read: the worst bound and the leaning ones, or short where one fails.
+    let mut worst = 0.0f64;
+    let mut leaning = Vec::new();
+    for ti in 0..m.tris.len() {
+        let ti = u32::try_from(ti).map_err(|_| CdtError::Lost)?;
+        let t = *m.tris.get(ti as usize).ok_or(CdtError::Lost)?;
+        match m.reading(ti, s, read, &mut boundary)? {
+            Read::Holds(h) => {
+                worst = worst.max(h.sag);
+                if h.leans {
+                    leaning.push(t);
+                }
+            }
+            Read::Cut(_) | Read::Fails => return Ok(Shaped::Short),
+        }
+    }
+    Ok(Shaped::Done {
+        tris: m.tris,
+        worst,
+        leaning,
+    })
+}
+
+/// Where a point lies in the face's triangulation (the pin's `Located`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Located {
+    /// Inside the triangle.
+    Inside(u32),
+    /// On the side `a b` of the triangle, `a b` in its turn.
+    OnSide(u32, u32, u32),
+    /// Past the kept or outer side `a b`.
+    Beyond(u32, u32),
+    /// Not found within [`WALK_STEPS`].
+    Lost,
+}
+
+/// A side as its two ends, the smaller first.
+fn key(a: u32, b: u32) -> (u32, u32) {
+    (a.min(b), a.max(b))
+}
+
+/// The triangle `t` turned to start at its corner `k`.
+fn turn(t: [u32; 3], k: usize) -> [u32; 3] {
+    let [a, b, c] = t;
+    match k % 3 {
+        0 => [a, b, c],
+        1 => [b, c, a],
+        _ => [c, a, b],
+    }
+}
+
+/// Whether two of `t`'s corners are one point in space (the copies of a pole): such a
+/// triangle is never flipped or refined.
+fn collapsed(s: &Points, [a, b, c]: [u32; 3]) -> bool {
+    let at = |k: u32| s.at.get(k as usize).copied();
+    match (at(a), at(b), at(c)) {
+        (Some(pa), Some(pb), Some(pc)) => pa == pb || pb == pc || pc == pa,
+        _ => true,
+    }
+}
+
+/// The depth of the ring side `e` (how often it was halved), `None` for a side on no ring.
+fn ring_depth(s: &Points, (i, j): (u32, u32)) -> Option<u8> {
+    s.ring
+        .iter()
+        .find(|r| r.0 == [i, j] || r.0 == [j, i])
+        .map(|r| r.1)
+}
+
+/// The face's triangulation as shaping changes it in place (the pin's `Mesh`): the triangles,
+/// each side's one or two triangles, the kept sides (boundary segments, crease sides, ring
+/// sides), and each triangle's state.
+struct Mesh {
+    tris: Vec<[u32; 3]>,
+    sides: SideMap,
+    kept: SideSet,
+    /// A pole cap's fan: never flipped or refined.
+    frozen: Vec<bool>,
+    /// Given up on until it changes.
+    stuck: Vec<bool>,
+    /// Its chord reading, once read, until it changes.
+    read: Vec<Option<Read>>,
+}
+
+impl Mesh {
+    fn new(
+        s: &Points,
+        tris: &[[u32; 3]],
+        fan: impl Fn([u32; 3]) -> bool,
+    ) -> Result<Self, CdtError> {
+        let n = tris.len();
+        let mut kept =
+            SideSet::with_capacity_and_hasher(s.segments.len(), BuildHasherDefault::default());
+        kept.extend(s.segments.iter().map(|&[i, j]| key(i, j)));
+        let mut m = Self {
+            tris: tris.to_vec(),
+            sides: SideMap::with_capacity_and_hasher(n * 2, BuildHasherDefault::default()),
+            kept,
+            frozen: tris.iter().map(|&t| fan(t)).collect(),
+            stuck: vec![false; n],
+            read: vec![None; n],
+        };
+        for ti in 0..n {
+            m.link(u32::try_from(ti).map_err(|_| CdtError::Lost)?);
+        }
+        Ok(m)
+    }
+
+    fn kept(&self, e: (u32, u32)) -> bool {
+        self.kept.contains(&e)
+    }
+
+    fn is_frozen(&self, ti: u32) -> bool {
+        self.frozen.get(ti as usize).copied().unwrap_or(false)
+    }
+
+    fn is_stuck(&self, ti: u32) -> bool {
+        self.stuck.get(ti as usize).copied().unwrap_or(true)
+    }
+
+    fn give_up(&mut self, ti: u32) {
+        if let Some(x) = self.stuck.get_mut(ti as usize) {
+            *x = true;
+        }
+    }
+
+    /// Triangle `ti`'s chord reading, read once until it changes.
+    fn reading(
+        &mut self,
+        ti: u32,
+        s: &Points,
+        read: &Reader<'_>,
+        boundary: &mut Option<Vec<[u32; 2]>>,
+    ) -> Result<Read, CdtError> {
+        if let Some(Some(r)) = self.read.get(ti as usize) {
+            return Ok(r.clone());
+        }
+        let t = *self.tris.get(ti as usize).ok_or(CdtError::Lost)?;
+        let r = read.read(s, t, boundary).ok_or(CdtError::Lost)?;
+        if let Some(slot) = self.read.get_mut(ti as usize) {
+            *slot = Some(r.clone());
+        }
+        Ok(r)
+    }
+
+    fn link(&mut self, ti: u32) {
+        let Some(&[a, b, c]) = self.tris.get(ti as usize) else {
+            return;
+        };
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            let e = self.sides.entry(key(p, q)).or_insert([NONE, NONE]);
+            *e = match *e {
+                [NONE, _] => [ti, NONE],
+                [t, NONE] if t != NONE - 1 => [t, ti],
+                _ => MANY,
+            };
+        }
+    }
+
+    fn unlink(&mut self, ti: u32) {
+        let Some(&[a, b, c]) = self.tris.get(ti as usize) else {
+            return;
+        };
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            let k = key(p, q);
+            if let Some(e) = self.sides.get_mut(&k) {
+                if *e == MANY {
+                    continue;
+                }
+                *e = match *e {
+                    [x, y] if x == ti => [y, NONE],
+                    [x, y] if y == ti => [x, NONE],
+                    other => other,
+                };
+                if e[0] == NONE {
+                    self.sides.remove(&k);
+                }
+            }
+        }
+    }
+
+    /// Puts triangle `t` in slot `ti` (a new slot at the end), linked, its state new, a fan
+    /// where `frozen`.
+    fn set(&mut self, ti: u32, t: [u32; 3], frozen: bool) {
+        let i = ti as usize;
+        if i < self.tris.len() {
+            self.unlink(ti);
+            if let Some(slot) = self.tris.get_mut(i) {
+                *slot = t;
+            }
+            if let Some(f) = self.frozen.get_mut(i) {
+                *f = frozen;
+            }
+            self.renew(ti);
+        } else {
+            self.tris.push(t);
+            self.frozen.push(frozen);
+            self.stuck.push(false);
+            self.read.push(None);
+        }
+        self.link(ti);
+    }
+
+    /// Triangle `ti` changed: not given up on, not read.
+    fn renew(&mut self, ti: u32) {
+        if let Some(x) = self.stuck.get_mut(ti as usize) {
+            *x = false;
+        }
+        if let Some(r) = self.read.get_mut(ti as usize) {
+            *r = None;
+        }
+    }
+
+    /// The other triangle on the side `a b` than `ti`.
+    fn across(&self, a: u32, b: u32, ti: u32) -> Option<u32> {
+        let e = self.sides.get(&key(a, b))?;
+        if *e == MANY {
+            return None;
+        }
+        e.iter().copied().find(|&x| x != ti && x != NONE)
+    }
+
+    /// The next slot.
+    fn next(&self, ahead: usize) -> Result<u32, CdtError> {
+        u32::try_from(self.tris.len() + ahead).map_err(|_| CdtError::Lost)
+    }
+
+    /// Flips the sides in `queue` that break the surface's Delaunay rule, and those that then
+    /// do, at most `left` times (the pin's `Mesh::flip`): a side on no kept line, between two
+    /// triangles of no fan, whose two opposite corners see it in space at more than half a turn
+    /// together (past [`FLIP_MARGIN`]), where both new triangles keep their turn in `uv`. A unit
+    /// of `budget` a flip. The triangles changed.
+    fn flip(
+        &mut self,
+        s: &Points,
+        mut queue: Vec<(u32, u32)>,
+        mut left: usize,
+        budget: &mut Budget,
+    ) -> Result<Vec<u32>, CdtError> {
+        let at = |k: u32| s.at.get(k as usize).copied().ok_or(CdtError::Lost);
+        let xy = |k: u32| s.xy.get(k as usize).copied().ok_or(CdtError::Lost);
+        let mut changed = Vec::new();
+        while let Some(e) = queue.pop() {
+            if left == 0 {
+                break;
+            }
+            if self.kept(e) {
+                continue;
+            }
+            let Some(&[t1, t2]) = self.sides.get(&e) else {
+                continue;
+            };
+            if t2 == NONE || [t1, t2] == MANY || self.is_frozen(t1) || self.is_frozen(t2) {
+                continue;
+            }
+            let (Some(&ta), Some(&tb)) = (self.tris.get(t1 as usize), self.tris.get(t2 as usize))
+            else {
+                return Err(CdtError::Lost);
+            };
+            // `ta` as `a b c` with the side `a b`, and `d` the far corner of `tb`.
+            let Some([a, b, c]) = (0..3)
+                .map(|k| turn(ta, k))
+                .find(|&[x, y, _]| key(x, y) == e)
+            else {
+                continue;
+            };
+            let Some(d) = tb.into_iter().find(|&x| x != a && x != b) else {
+                continue;
+            };
+            if c == d || self.sides.contains_key(&key(c, d)) || collapsed(s, ta) || collapsed(s, tb)
+            {
+                continue;
+            }
+            let (pa, pb, pc, pd) = (at(a)?, at(b)?, at(c)?, at(d)?);
+            if !past_half_turn([pc, pa, pb], [pd, pb, pa]) {
+                continue;
+            }
+            let (qa, qb, qc, qd) = (xy(a)?, xy(b)?, xy(c)?, xy(d)?);
+            if orient(qa, qd, qc) <= 0.0 || orient(qd, qb, qc) <= 0.0 || pc == pd {
+                continue;
+            }
+            budget.charge(1)?;
+            left -= 1;
+            // Both taken out before either is put back: a side of one new triangle is on the
+            // other old one till then.
+            self.unlink(t1);
+            self.unlink(t2);
+            for (ti, t) in [(t1, [a, d, c]), (t2, [d, b, c])] {
+                if let Some(slot) = self.tris.get_mut(ti as usize) {
+                    *slot = t;
+                }
+                self.renew(ti);
+                self.link(ti);
+            }
+            changed.extend([t1, t2]);
+            queue.extend([key(a, d), key(d, b), key(b, c), key(c, a)]);
+        }
+        Ok(changed)
+    }
+
+    /// Where the walk from triangle `from` to `q` (in the scaled `uv`) ends (the pin's
+    /// `locate`): a unit of `budget` a step.
+    fn locate(
+        &self,
+        s: &Points,
+        from: u32,
+        q: Point2,
+        budget: &mut Budget,
+    ) -> Result<Located, CdtError> {
+        let xy = |k: u32| s.xy.get(k as usize).copied().ok_or(CdtError::Lost);
+        let mut t = from;
+        for _ in 0..WALK_STEPS {
+            budget.charge(1)?;
+            let tri = *self.tris.get(t as usize).ok_or(CdtError::Lost)?;
+            let ps = [xy(tri[0])?, xy(tri[1])?, xy(tri[2])?];
+            let size = (0..3)
+                .map(|k| {
+                    let [p0, p1, _] = turn_points(ps, k);
+                    p0.distance(p1)
+                })
+                .fold(0.0, f64::max);
+            let mut out = None;
+            let mut on = None;
+            for k in 0..3 {
+                let [a, b, _] = turn(tri, k);
+                let [pa, pb, _] = turn_points(ps, k);
+                let len = pa.distance(pb);
+                if len.is_nan() || len <= 0.0 {
+                    continue;
+                }
+                let side = orient(pa, pb, q) / len;
+                if side < -ON_SIDE * size {
+                    out = Some((a, b));
+                    break;
+                }
+                if side <= ON_SIDE * size {
+                    on = Some((a, b));
+                }
+            }
+            match out {
+                None => {
+                    return Ok(on.map_or(Located::Inside(t), |(a, b)| Located::OnSide(t, a, b)));
+                }
+                Some((a, b)) => {
+                    if self.kept(key(a, b)) {
+                        return Ok(Located::Beyond(a, b));
+                    }
+                    match self.across(a, b, t) {
+                        Some(next) => t = next,
+                        None => return Ok(Located::Beyond(a, b)),
+                    }
+                }
+            }
+        }
+        Ok(Located::Lost)
+    }
+
+    /// Puts the point `n` in triangle `ti`, or on its side `x y` (a kept one only where `kept`
+    /// says so): the triangles made, and the sides facing the new point (to flip). `None` where
+    /// it may not be put there. Each part of a fan is a fan.
+    #[allow(clippy::type_complexity)]
+    fn insert(
+        &mut self,
+        at: Located,
+        n: u32,
+        kept: bool,
+    ) -> Result<Option<(Vec<u32>, Vec<(u32, u32)>)>, CdtError> {
+        match at {
+            Located::Inside(ti) => {
+                let [a, b, c] = *self.tris.get(ti as usize).ok_or(CdtError::Lost)?;
+                let f = self.is_frozen(ti);
+                let (t2, t3) = (self.next(0)?, self.next(1)?);
+                self.set(ti, [a, b, n], f);
+                self.set(t2, [b, c, n], f);
+                self.set(t3, [c, a, n], f);
+                Ok(Some((
+                    vec![ti, t2, t3],
+                    vec![key(a, b), key(b, c), key(c, a)],
+                )))
+            }
+            Located::OnSide(ti, x, y) => {
+                if self.kept(key(x, y)) && !kept {
+                    return Ok(None);
+                }
+                let tj = self.across(x, y, ti);
+                let tri = *self.tris.get(ti as usize).ok_or(CdtError::Lost)?;
+                let Some(c) = tri.into_iter().find(|&v| v != x && v != y) else {
+                    return Err(CdtError::Lost);
+                };
+                let d = match tj {
+                    Some(tj) => {
+                        let o = *self.tris.get(tj as usize).ok_or(CdtError::Lost)?;
+                        Some((
+                            tj,
+                            o.into_iter()
+                                .find(|&v| v != x && v != y)
+                                .ok_or(CdtError::Lost)?,
+                        ))
+                    }
+                    None => None,
+                };
+                let fi = self.is_frozen(ti);
+                // `x y c` on one side, `y x d` on the other: each in two at the new point.
+                let t3 = self.next(0)?;
+                self.set(ti, [x, n, c], fi);
+                self.set(t3, [n, y, c], fi);
+                let mut made = vec![ti, t3];
+                let mut facing = vec![key(y, c), key(c, x)];
+                if let Some((tj, d)) = d {
+                    let fj = self.is_frozen(tj);
+                    let t4 = self.next(0)?;
+                    self.set(tj, [y, n, d], fj);
+                    self.set(t4, [n, x, d], fj);
+                    made.extend([tj, t4]);
+                    facing.extend([key(x, d), key(d, y)]);
+                }
+                Ok(Some((made, facing)))
+            }
+            Located::Beyond(..) | Located::Lost => Ok(None),
+        }
+    }
+
+    /// Halves the kept side `x y` (a crease's or a ring's) in the face at its middle in `uv`, on
+    /// the surface: the side's lists in `s` ([`crate::curved::split`]) and the triangles on it.
+    #[allow(clippy::type_complexity)]
+    fn halve(
+        &mut self,
+        s: &mut Points,
+        (x, y): (u32, u32),
+        sh: &Shaping<'_>,
+    ) -> Result<Option<(Vec<u32>, Vec<(u32, u32)>)>, CdtError> {
+        let Some(&[t1, t2]) = self.sides.get(&key(x, y)) else {
+            return Ok(None);
+        };
+        if [t1, t2] == MANY {
+            return Ok(None);
+        }
+        // The triangle with the side in its turn, the other one's beyond it.
+        let mut on = None;
+        for ti in [t1, t2] {
+            if ti == NONE {
+                continue;
+            }
+            let tri = *self.tris.get(ti as usize).ok_or(CdtError::Lost)?;
+            if let Some([p, q, _]) = (0..3)
+                .map(|k| turn(tri, k))
+                .find(|&[p, q, _]| key(p, q) == key(x, y))
+            {
+                on = Some((ti, p, q));
+                break;
+            }
+        }
+        let Some((ti, p, q)) = on else {
+            return Ok(None);
+        };
+        let n = u32::try_from(s.uv.len()).map_err(|_| CdtError::Lost)?;
+        crate::curved::split(s, &[[x, y]], sh.surface).ok_or(CdtError::Lost)?;
+        let uv = *s.uv.get(n as usize).ok_or(CdtError::Lost)?;
+        s.xy.push(Point2::new(uv.x * sh.scale.0, uv.y * sh.scale.1));
+        self.kept.remove(&key(x, y));
+        self.kept.extend([key(x, n), key(n, y)]);
+        self.insert(Located::OnSide(ti, p, q), n, true)
+    }
+
+    /// Halves the ring side `e` in the face (the pin's `split_ring`): unless a corner of the two
+    /// triangles on it lies nearer the new point than `crowd`, which leaves all as it was.
+    #[allow(clippy::type_complexity)]
+    fn split_ring(
+        &mut self,
+        s: &mut Points,
+        e: (u32, u32),
+        sh: &Shaping<'_>,
+        crowd: f64,
+    ) -> Result<Option<(Vec<u32>, Vec<(u32, u32)>)>, CdtError> {
+        let Some(&[t1, t2]) = self.sides.get(&e) else {
+            return Ok(None);
+        };
+        if t2 == NONE || [t1, t2] == MANY {
+            return Ok(None);
+        }
+        let (a, b) = (
+            s.uv.get(e.0 as usize).ok_or(CdtError::Lost)?,
+            s.uv.get(e.1 as usize).ok_or(CdtError::Lost)?,
+        );
+        let p = sh
+            .surface
+            .point(Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y)));
+        for ti in [t1, t2] {
+            let tri = *self.tris.get(ti as usize).ok_or(CdtError::Lost)?;
+            for k in tri {
+                if (*s.at.get(k as usize).ok_or(CdtError::Lost)? - p).length() < crowd {
+                    return Ok(None);
+                }
+            }
+        }
+        self.halve(s, e, sh)
+    }
+
+    /// Whether a corner of triangle `tj` or of a triangle across one of its sides lies nearer
+    /// `p` than `crowd` in space (the pin's crowd rule).
+    fn crowds(&self, s: &Points, tj: u32, p: Point3, crowd: f64) -> Result<bool, CdtError> {
+        let tri = *self.tris.get(tj as usize).ok_or(CdtError::Lost)?;
+        let mut around = vec![tri];
+        for k in 0..3 {
+            let [x, y, _] = turn(tri, k);
+            if let Some(o) = self.across(x, y, tj) {
+                around.push(*self.tris.get(o as usize).ok_or(CdtError::Lost)?);
+            }
+        }
+        for v in around.into_iter().flatten() {
+            if (*s.at.get(v as usize).ok_or(CdtError::Lost)? - p).length() < crowd {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The corners `p` turned to start at corner `k`.
+fn turn_points(p: [Point2; 3], k: usize) -> [Point2; 3] {
+    let [a, b, c] = p;
+    match k % 3 {
+        0 => [a, b, c],
+        1 => [b, c, a],
+        _ => [c, a, b],
+    }
+}
+
+/// The kept sides the point `p` (located `at`) encroaches on (the pin's `encroaches`): the one
+/// the walk stopped past, and those of the triangle it lands in and of that triangle's
+/// neighbours (but a pole's fan, which owns its sides) that it lies in the diametral ball of in
+/// space, for a segment; for a ring side, in its lens (Shewchuk, "Delaunay refinement mesh
+/// generation", 1997, §3.4: the points that see it at more than half a turn less twice `min`),
+/// since a ring side is never cut: a point outside the lens on its bisector makes the triangle on
+/// it keep `min` at its ends.
+fn encroaches(
+    m: &Mesh,
+    s: &Points,
+    at: Located,
+    p: Option<Point3>,
+    min: f64,
+) -> Result<Vec<(u32, u32)>, CdtError> {
+    let mut near = Vec::new();
+    match at {
+        Located::Beyond(x, y) => near.push(key(x, y)),
+        Located::Inside(tj) | Located::OnSide(tj, ..) => {
+            let Some(p) = p else { return Ok(near) };
+            let tri = *m.tris.get(tj as usize).ok_or(CdtError::Lost)?;
+            let mut around = vec![tj];
+            for k in 0..3 {
+                let [x, y, _] = turn(tri, k);
+                around.extend(m.across(x, y, tj));
+            }
+            for tk in around {
+                if m.is_frozen(tk) {
+                    continue;
+                }
+                let tri = *m.tris.get(tk as usize).ok_or(CdtError::Lost)?;
+                for k in 0..3 {
+                    let [x, y, _] = turn(tri, k);
+                    let e = key(x, y);
+                    if !m.kept(e) || near.contains(&e) {
+                        continue;
+                    }
+                    let px = *s.at.get(x as usize).ok_or(CdtError::Lost)?;
+                    let py = *s.at.get(y as usize).ok_or(CdtError::Lost)?;
+                    if px == py {
+                        continue;
+                    }
+                    let inside = if ring_depth(s, e).is_some() {
+                        corner_angle([p, px, py], 0) > core::f64::consts::PI - 2.0 * min
+                    } else {
+                        (p - px).dot(p - py) < 0.0
+                    };
+                    if inside {
+                        near.push(e);
+                    }
+                }
+            }
+        }
+        Located::Lost => {}
+    }
+    Ok(near)
 }
 
 /// Whether the triangle `p` is lower than `chord` over its longest side: its smallest height,
@@ -305,6 +1013,9 @@ pub(crate) fn narrower_than(p: [Point3; 3], chord: f64) -> bool {
 struct EdgeSides {
     sides: Vec<(u32, u32)>,
     on_loop: Vec<bool>,
+    /// Whether each point is one of the body's vertices, where one edge ends and the next
+    /// begins.
+    vertex: Vec<bool>,
 }
 
 impl EdgeSides {
@@ -332,95 +1043,47 @@ impl EdgeSides {
                 *k = true;
             }
         }
-        Self { sides, on_loop }
+        let vertex = s
+            .mesh
+            .iter()
+            .map(|m| m.is_some_and(|m| (m as usize) < s.vertices))
+            .collect();
+        Self {
+            sides,
+            on_loop,
+            vertex,
+        }
     }
 
-    /// Whether `t` is of the loops' points alone with at most one side on an edge: a sliver
-    /// across the face where it is narrow, not an ear of one curve.
-    fn sliver(&self, t: [u32; 3]) -> bool {
+    /// Whether `t` is of the loops' points alone and no ear of one curve: a sliver across the
+    /// face where it is narrow. An ear has two sides on an edge, its height that curve's sag,
+    /// and is cut. Two sides meeting at a vertex are on two edges, and where one of them is a
+    /// whole edge (vertex to vertex) shorter than `chord`, that edge is the face's own width
+    /// there: the face is narrower than the chord, and a cut of the other side halves it toward
+    /// a sliver no wider (each half again), so it is a sliver too. `at` is each point's place
+    /// in space.
+    fn sliver(&self, t: [u32; 3], at: &[Point3], chord: f64) -> bool {
         let looped = t
             .iter()
             .all(|&i| self.on_loop.get(i as usize).copied().unwrap_or(false));
         let [a, b, c] = t;
-        let on_edge = [(a, b), (b, c), (c, a)]
-            .into_iter()
-            .filter(|&(x, y)| self.sides.binary_search(&(x.min(y), x.max(y))).is_ok())
-            .count();
-        looped && on_edge <= 1
-    }
-}
-
-/// A round's triangles by their sides: each side its smaller index first, with the corner across
-/// from it, sorted. A side is on one triangle or two.
-struct Sides(Vec<([u32; 2], u32)>);
-
-impl Sides {
-    fn of(tris: &[[u32; 3]]) -> Self {
-        let mut sides: Vec<_> = tris
-            .iter()
-            .flat_map(|&[a, b, c]| [(a, b, c), (b, c, a), (c, a, b)])
-            .map(|(p, q, o)| ([p.min(q), p.max(q)], o))
-            .collect();
-        sides.sort_unstable();
-        Self(sides)
-    }
-
-    /// The corner across the side `p q` from `o`, none past the boundary.
-    fn across(&self, p: u32, q: u32, o: u32) -> Option<u32> {
-        let side = [p.min(q), p.max(q)];
-        let from = self.0.partition_point(|s| s.0 < side);
-        self.0
-            .iter()
-            .skip(from)
-            .take_while(|s| s.0 == side)
-            .map(|s| s.1)
-            .find(|&x| x != o)
-    }
-
-    /// The corners across the sides of `t`.
-    fn beyond(&self, [a, b, c]: [u32; 3]) -> impl Iterator<Item = u32> {
-        [(a, b, c), (b, c, a), (c, a, b)]
-            .into_iter()
-            .filter_map(|(p, q, o)| self.across(p, q, o))
-    }
-
-    /// The triangle `to` lies in, walked to from `from` inside `t` along the line between them
-    /// (the pin's `Mesh::locate`): the last one reached where the line leaves the face. A unit
-    /// of `budget` for every triangle passed.
-    fn landed(
-        &self,
-        s: &Points,
-        tris: &[[u32; 3]],
-        t: [u32; 3],
-        from: Point2,
-        to: Point2,
-        budget: &mut Budget,
-    ) -> Result<[u32; 3], CdtError> {
-        let at = |i: u32| s.xy.get(i as usize).copied().ok_or(CdtError::Lost);
-        let (mut t, mut came) = (t, None);
-        for _ in 0..tris.len() {
-            budget.charge(1)?;
-            let [a, b, c] = t;
-            let mut next = None;
-            for (p, q, o) in [(a, b, c), (b, c, a), (c, a, b)] {
-                if came == Some([p.min(q), p.max(q)]) {
-                    continue;
-                }
-                let (x, y) = (at(p)?, at(q)?);
-                // Past the side, and through it: the line has its ends on either hand.
-                if orient(x, y, to) * orient(x, y, at(o)?) < 0.0
-                    && orient(from, to, x) * orient(from, to, y) <= 0.0
-                {
-                    next = self
-                        .across(p, q, o)
-                        .map(|n| ([p, q, n], [p.min(q), p.max(q)]));
-                    break;
-                }
-            }
-            let Some((n, side)) = next else { break };
-            (t, came) = (n, Some(side));
-        }
-        Ok(t)
+        let on = |x: u32, y: u32| self.sides.binary_search(&(x.min(y), x.max(y))).is_ok();
+        let sides = [on(a, b), on(b, c), on(c, a)];
+        // The corner the two edge sides share, with their far ends.
+        let ear = match sides {
+            [true, true, false] => Some((b, a, c)),
+            [false, true, true] => Some((c, b, a)),
+            [true, false, true] => Some((a, c, b)),
+            _ => None,
+        };
+        let vertex = |k: u32| self.vertex.get(k as usize).copied().unwrap_or(false);
+        // A whole edge, vertex to vertex, shorter than the chord.
+        let short = |x: u32, y: u32| match (at.get(x as usize), at.get(y as usize)) {
+            (Some(&p), Some(&q)) => vertex(y) && (q - p).length() < chord,
+            _ => false,
+        };
+        let across_vertex = ear.is_some_and(|(k, x, y)| vertex(k) && (short(k, x) || short(k, y)));
+        looped && (sides.iter().filter(|&&x| x).count() <= 1 || across_vertex)
     }
 }
 
@@ -445,23 +1108,39 @@ fn halves(s: &Points, [i, j]: [u32; 2], depth: u8, min: f64) -> Option<bool> {
     Some(0.5 * corner_angle([at(apex)?, at(i)?, at(j)?], 0) >= min)
 }
 
-/// The off-centre of the ring side `side` (Üngör, "Off-centers: a new type of Steiner points for
+/// The off-centre of the ring side `e` (Üngör, "Off-centers: a new type of Steiner points for
 /// computing size-optimal quality-guaranteed Delaunay triangulations", 2004; the pin's
 /// `off_centre`), in the scaled `uv`: on the side's bisector toward the face, at the height over
 /// it from which it is seen at half a turn less twice `min` (a hair more, [`OFF_CENTRE_MARGIN`]),
-/// carried to `uv` by the affine map of the triangle of `tris` beyond the side. `None` where there
-/// is no such triangle, or the point would lie past its far corner.
-fn off_centre(s: &Points, tris: &[[u32; 3]], [i, j]: [u32; 2], min: f64) -> Option<Point2> {
-    let c = tris
-        .iter()
-        .find(|t| t.contains(&i) && t.contains(&j) && !s.fans.contains(t))
-        .and_then(|t| t.iter().copied().find(|&k| k != i && k != j))?;
-    let at = |k: u32| s.at.get(k as usize).copied();
-    let xy = |k: u32| s.xy.get(k as usize).copied();
+/// carried to `uv` by the affine map of the triangle beyond the side (no fan), with that
+/// triangle to walk from. `None` where there is no such triangle, or the point would lie past
+/// its far corner.
+fn off_centre(
+    m: &Mesh,
+    s: &Points,
+    e: (u32, u32),
+    min: f64,
+) -> Result<Option<(u32, Point2)>, CdtError> {
+    let Some(&ts) = m.sides.get(&e) else {
+        return Ok(None);
+    };
+    if ts == MANY {
+        return Ok(None);
+    }
+    let Some(other) = ts.into_iter().find(|&t| t != NONE && !m.is_frozen(t)) else {
+        return Ok(None);
+    };
+    let tri = *m.tris.get(other as usize).ok_or(CdtError::Lost)?;
+    let (i, j) = e;
+    let Some(c) = tri.into_iter().find(|&k| k != i && k != j) else {
+        return Err(CdtError::Lost);
+    };
+    let at = |k: u32| s.at.get(k as usize).copied().ok_or(CdtError::Lost);
+    let xy = |k: u32| s.xy.get(k as usize).copied().ok_or(CdtError::Lost);
     let (px, py, pc) = (at(i)?, at(j)?, at(c)?);
     let length = (py - px).length();
     if length.is_nan() || length <= 0.0 {
-        return None;
+        return Ok(None);
     }
     let along = (py - px) * (1.0 / length);
     let mid = px + (py - px) * 0.5;
@@ -470,129 +1149,32 @@ fn off_centre(s: &Points, tris: &[[u32; 3]], [i, j]: [u32; 2], min: f64) -> Opti
     let height = 0.5 * length * tan(min * (1.0 + OFF_CENTRE_MARGIN));
     let f = height / reach;
     if f.is_nan() || f >= 1.0 {
-        return None;
+        return Ok(None);
     }
     // `mid + f (w - (w . along) along)`, in the triangle's weights.
     let h = f * w.dot(along) / length;
     let (wx, wy, wc) = (0.5 * (1.0 - f) + h, 0.5 * (1.0 - f) - h, f);
     let (a, b, d) = (xy(i)?, xy(j)?, xy(c)?);
-    Some(Point2::new(
-        wx * a.x + wy * b.x + wc * d.x,
-        wx * a.y + wy * b.y + wc * d.y,
-    ))
+    Ok(Some((
+        other,
+        Point2::new(
+            wx * a.x + wy * b.x + wc * d.x,
+            wx * a.y + wy * b.y + wc * d.y,
+        ),
+    )))
 }
 
-/// Flips the sides of `tris` (in `s`'s points) to the surface's Delaunay rule (the pin's
-/// `Mesh::flip`, Lawson's flips by angles in space): a side, on no segment, whose two opposite
-/// corners' angles in space add up past half a turn is flipped, where both new triangles keep
-/// their turn in the scaled `uv`. The triangulation in `uv` is Delaunay there, which is not the
-/// surface's where its `uv` stretches (a sphere toward its poles), and shaping such a
-/// triangulation by circumcentres in space only adds points. At most [`FLIPS_PER_TRIANGLE`]
-/// flips a triangle.
-pub(crate) fn flip_in_space(s: &Points, tris: &mut [[u32; 3]]) -> Option<()> {
-    let key = |a: u32, b: u32| (a.min(b), a.max(b));
-    let segs = sorted_segments(s);
-    // Kept sides (the pin's `kept`): boundary segments and the pole rings.
-    let kept = |e: (u32, u32)| {
-        segs.binary_search(&e).is_ok() || s.ring.iter().any(|r| key(r.0[0], r.0[1]) == e)
-    };
-    // Each side's triangles: one, two, or (never in a triangulation) more, marked by `MANY`.
-    let mut sides: SideMap =
-        SideMap::with_capacity_and_hasher(tris.len() * 2, std::hash::BuildHasherDefault::default());
-    for (k, &[a, b, c]) in tris.iter().enumerate() {
-        let k = u32::try_from(k).ok()?;
-        for (p, q) in [(a, b), (b, c), (c, a)] {
-            let e = sides.entry(key(p, q)).or_insert([NONE, NONE]);
-            *e = match *e {
-                [NONE, _] => [k, NONE],
-                [t, NONE] if t != NONE - 1 => [t, k],
-                _ => MANY,
-            };
-        }
-    }
-    // Every side between two triangles, in order, the last first (the pin's queue).
-    let mut queue: Vec<(u32, u32)> = sides
-        .iter()
-        .filter(|(_, ts)| ts[1] != NONE && **ts != MANY)
-        .map(|(e, _)| *e)
-        .collect();
-    queue.sort_unstable();
-    let at = |k: u32| s.at.get(k as usize).copied();
-    let xy = |k: u32| s.xy.get(k as usize).copied();
-    let collapsed = |[a, b, c]: [u32; 3]| {
-        let (Some(pa), Some(pb), Some(pc)) = (at(a), at(b), at(c)) else {
-            return true;
-        };
-        pa == pb || pb == pc || pc == pa
-    };
-    let mut left = FLIPS_PER_TRIANGLE.saturating_mul(tris.len().max(1));
-    while let Some(e) = queue.pop() {
-        if left == 0 {
-            break;
-        }
-        if kept(e) {
-            continue;
-        }
-        let Some(&[t1, t2]) = sides.get(&e) else {
-            continue;
-        };
-        if t2 == NONE || [t1, t2] == MANY {
-            continue;
-        }
-        let (ta, tb) = (*tris.get(t1 as usize)?, *tris.get(t2 as usize)?);
-        // `ta` as `a b c` with the side `a b`, and `d` the far corner of `tb`.
-        let [p, q, r] = ta;
-        let Some([a, b, c]) = [[p, q, r], [q, r, p], [r, p, q]]
-            .into_iter()
-            .find(|&[x, y, _]| key(x, y) == e)
-        else {
-            continue;
-        };
-        let Some(d) = tb.into_iter().find(|&x| x != a && x != b) else {
-            continue;
-        };
-        if c == d || sides.contains_key(&key(c, d)) || collapsed(ta) || collapsed(tb) {
-            continue;
-        }
-        let (pa, pb, pc, pd) = (at(a)?, at(b)?, at(c)?, at(d)?);
-        // Locally Delaunay in space: the corners facing the side see it at less than half a
-        // turn together (the pin's margin).
-        if !past_half_turn([pc, pa, pb], [pd, pb, pa]) {
-            continue;
-        }
-        let (qa, qb, qc, qd) = (xy(a)?, xy(b)?, xy(c)?, xy(d)?);
-        if orient(qa, qd, qc) <= 0.0 || orient(qd, qb, qc) <= 0.0 || pc == pd {
-            continue;
-        }
-        left -= 1;
-        *tris.get_mut(t1 as usize)? = [a, d, c];
-        *tris.get_mut(t2 as usize)? = [d, b, c];
-        sides.remove(&e);
-        sides.insert(key(c, d), [t1, t2]);
-        // `a d` moves from `t2` to `t1`, `b c` from `t1` to `t2`.
-        for (side, from, to) in [(key(a, d), t2, t1), (key(b, c), t1, t2)] {
-            if let Some(ts) = sides.get_mut(&side) {
-                for t in ts.iter_mut() {
-                    if *t == from {
-                        *t = to;
-                    }
-                }
-            }
-        }
-        queue.extend([key(a, d), key(d, b), key(b, c), key(c, a)]);
-    }
-    Some(())
-}
-
-/// No triangle on that side of a side ([`flip_in_space`]).
+/// No triangle on that side of a side ([`Mesh`]).
 const NONE: u32 = u32::MAX;
 
-/// A side on more than two triangles, which no flip takes ([`flip_in_space`]).
+/// A side on more than two triangles, which no flip takes ([`Mesh`]).
 const MANY: [u32; 2] = [NONE - 1, NONE - 1];
 
 /// A triangulation's sides by their ends, hashed by [`SideHasher`].
-type SideMap =
-    std::collections::HashMap<(u32, u32), [u32; 2], std::hash::BuildHasherDefault<SideHasher>>;
+type SideMap = std::collections::HashMap<(u32, u32), [u32; 2], BuildHasherDefault<SideHasher>>;
+
+/// A set of sides by their ends, hashed by [`SideHasher`].
+type SideSet = std::collections::HashSet<(u32, u32), BuildHasherDefault<SideHasher>>;
 
 /// Fibonacci hashing of a side's two indices (Knuth, TAOCP 6.4): each word is mixed in and
 /// multiplied by 2^64 over the golden ratio. The keys are indices made here, never input, so a
@@ -628,10 +1210,11 @@ pub(crate) fn sharpest_named(
     zone: f64,
 ) -> Option<(f64, bool)> {
     let segs = sorted_segments(s);
+    let seg = |e: (u32, u32)| segs.binary_search(&e).is_ok();
     let mut least = core::f64::consts::FRAC_PI_3;
     let mut corner = false;
     for t in tris {
-        match measured(s, *t, zone, &segs)? {
+        match measured(s, *t, zone, &seg)? {
             Measured::Unanswered => {}
             Measured::Angle(a) => least = least.min(a),
             Measured::Corner(a) => {
@@ -653,18 +1236,23 @@ enum Measured {
     Angle(f64),
 }
 
-/// `t`'s smallest angle in space, or infinity for a triangle shaping does
-/// not answer for: a corner on a pole, every side within the zone (a point to the body), or
-/// its sharpest corner between two boundary segments.
-fn answerable(s: &Points, t: [u32; 3], zone: f64, segs: &[(u32, u32)]) -> Option<f64> {
-    Some(match measured(s, t, zone, segs)? {
+/// `t`'s smallest angle in space, or infinity for a triangle shaping does not answer for: a
+/// corner on a pole, every side within the zone (a point to the body), or its sharpest corner
+/// between two boundary segments (`seg`, by a side's ends, the smaller first).
+fn answerable(s: &Points, t: [u32; 3], zone: f64, seg: &dyn Fn((u32, u32)) -> bool) -> Option<f64> {
+    Some(match measured(s, t, zone, seg)? {
         Measured::Angle(a) => a,
         Measured::Unanswered | Measured::Corner(_) => f64::INFINITY,
     })
 }
 
 /// `t`'s smallest angle in space and where it is.
-fn measured(s: &Points, t: [u32; 3], zone: f64, segs: &[(u32, u32)]) -> Option<Measured> {
+fn measured(
+    s: &Points,
+    t: [u32; 3],
+    zone: f64,
+    seg: &dyn Fn((u32, u32)) -> bool,
+) -> Option<Measured> {
     let c = corners(s, t)?;
     if c.pole.iter().any(|&p| p) {
         return Some(Measured::Unanswered);
@@ -683,7 +1271,7 @@ fn measured(s: &Points, t: [u32; 3], zone: f64, segs: &[(u32, u32)]) -> Option<M
     }
     let (angle, k) = best;
     let at = |i: usize| t.get(i % 3).copied().unwrap_or(0);
-    let side = |x: u32, y: u32| segs.binary_search(&(x.min(y), x.max(y))).is_ok();
+    let side = |x: u32, y: u32| seg(key(x, y));
     if side(at(k), at(k + 1)) && side(at(k), at(k + 2)) {
         return Some(Measured::Corner(angle));
     }
@@ -794,42 +1382,28 @@ fn circumcentre(p: [Point3; 3]) -> Option<[f64; 3]> {
     (sum.is_finite() && sum > 0.0).then(|| w.map(|v| v / sum))
 }
 
-fn dist2(p: Point2, q: Point2) -> f64 {
-    (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)
-}
-
 /// Twice the signed area of the triangle `a b c`.
 fn orient(a: Point2, b: Point2, c: Point2) -> f64 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
-/// Whether the segment from `g` to `h` meets the segment from `p` to `q` (touching counts).
-fn crosses(g: Point2, h: Point2, p: Point2, q: Point2) -> bool {
-    let (d1, d2) = (orient(p, q, g), orient(p, q, h));
-    let (d3, d4) = (orient(g, h, p), orient(g, h, q));
-    let opposite = |x: f64, y: f64| (x <= 0.0 && y >= 0.0) || (x >= 0.0 && y <= 0.0);
-    opposite(d1, d2) && opposite(d3, d4) && !(d1 == 0.0 && d2 == 0.0)
-}
-
 #[cfg(test)]
 mod tests {
-    use scx_num::budget::Budget;
+    use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
     use scx_num::vector2d::Point2;
-    use scx_num::vector3d::Point3;
+    use scx_num::vector3d::{Point3, sqrt};
     use scx_surface::{Plane, Surface};
 
-    use scx_num::vector3d::sqrt;
-
     use super::{
-        FLIP_MARGIN, FLOOR, SCANS, Sides, corner_angle, flip_in_space, past_half_turn, points,
-        scans,
+        FLIP_MARGIN, FLOOR, Halt, Located, Mesh, Shaped, Shaping, corner_angle, key,
+        past_half_turn, shape,
     };
     use crate::ShapeLimit;
     use crate::cdt::CdtError;
-    use crate::curved::Points;
+    use crate::curved::{Corners, Held, Points, Reader};
 
-    /// The chord the rounds here are run at: below every triangle's height, so none is narrow.
+    /// The chord the shaping here is run at: below every triangle's height, so none is narrow.
     const CHORD: f64 = 1e-3;
 
     /// Points at `xy`, in space at `z = 0`, and the plane they are on.
@@ -853,23 +1427,115 @@ mod tests {
     ];
     const TRIS: [[u32; 3]; 3] = [[0, 1, 2], [1, 0, 3], [0, 4, 3]];
 
-    fn added(s: &mut Points, tris: &[[u32; 3]], on: &Surface, scale: (f64, f64)) -> usize {
-        let mut added = Vec::new();
-        let budget = &mut Budget::unlimited();
-        let done = points(
-            s,
-            tris,
-            0.15,
-            scale,
-            1e-6,
-            CHORD,
-            on,
-            &mut added,
-            &mut Vec::new(),
-            budget,
-        );
-        assert_eq!(done, Ok(()));
-        added.len()
+    #[expect(clippy::unnecessary_wraps, reason = "the bound's own signature")]
+    fn holds(_: &Corners) -> Option<Held> {
+        Some(Held {
+            sag: 0.0,
+            leans: false,
+        })
+    }
+
+    fn never(_: &Corners, _: usize, _: usize) -> bool {
+        false
+    }
+
+    /// Shapes `tris` of `s` on `on` to `min`, every triangle read as `bound` says.
+    fn run(
+        s: &mut Points,
+        tris: &[[u32; 3]],
+        on: &Surface,
+        min: f64,
+        chord: f64,
+        bound: &dyn Fn(&Corners) -> Option<Held>,
+        budget: &mut Budget,
+    ) -> Result<Shaped, Halt> {
+        let sh = Shaping {
+            min,
+            scale: (1.0, 1.0),
+            zone: 1e-6,
+            chord,
+            surface: on,
+        };
+        let read = Reader {
+            bound,
+            side: &never,
+            rims: false,
+            zone: 1e-6,
+            size: 0.0,
+            surface: on,
+        };
+        shape(s, tris, &sh, &read, budget, &Stop::new())
+    }
+
+    /// The triangles of a shaping that ended with every triangle holding the chord.
+    fn done(r: Result<Shaped, Halt>) -> Vec<[u32; 3]> {
+        match r {
+            Ok(Shaped::Done { tris, .. }) => tris,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The sharpest angle of `tris` in space.
+    fn sharpest(s: &Points, tris: &[[u32; 3]]) -> f64 {
+        tris.iter()
+            .map(|t| {
+                let p = t.map(|i| s.at[i as usize]);
+                (0..3)
+                    .map(|k| corner_angle(p, k))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Twice the area in `uv` of `tris`, each with its turn (all positive in a triangulation).
+    fn areas(s: &Points, tris: &[[u32; 3]]) -> Vec<f64> {
+        tris.iter()
+            .map(|&[a, b, c]| super::orient(s.xy[a as usize], s.xy[b as usize], s.xy[c as usize]))
+            .collect()
+    }
+
+    /// A square of side 10 with its boundary points `step` apart, as segments, and `inner`
+    /// points; triangulated.
+    fn square(step: usize, inner: &[(f64, f64)]) -> (Points, Surface, Vec<[u32; 3]>) {
+        let mut xy = Vec::new();
+        let n = 10 / step;
+        for k in 0..n {
+            xy.push(((k * step) as f64, 0.0));
+        }
+        for k in 0..n {
+            xy.push((10.0, (k * step) as f64));
+        }
+        for k in 0..n {
+            xy.push((10.0 - (k * step) as f64, 10.0));
+        }
+        for k in 0..n {
+            xy.push((0.0, 10.0 - (k * step) as f64));
+        }
+        let b = xy.len();
+        xy.extend_from_slice(inner);
+        let (mut s, on) = flat(&xy);
+        for k in 0..b {
+            let k = k as u32;
+            s.segments.push([k, (k + 1) % b as u32]);
+        }
+        let tris = crate::cdt::triangulate(&s.xy, &s.segments, &mut Budget::unlimited()).unwrap();
+        (s, on, tris)
+    }
+
+    /// Every side of `tris` not on a segment is between two triangles that are Delaunay in
+    /// space (the pin's rule, within its margin).
+    fn delaunay_in_space(s: &Points, tris: &[[u32; 3]]) -> bool {
+        let m = Mesh::new(s, tris, |_| false).unwrap();
+        m.sides.iter().all(|(&e, ts)| {
+            if m.kept(e) || ts[1] == super::NONE {
+                return true;
+            }
+            let (ta, tb) = (m.tris[ts[0] as usize], m.tris[ts[1] as usize]);
+            let c = ta.into_iter().find(|&v| v != e.0 && v != e.1).unwrap();
+            let d = tb.into_iter().find(|&v| v != e.0 && v != e.1).unwrap();
+            let at = |k: u32| s.at[k as usize];
+            !past_half_turn([at(c), at(e.0), at(e.1)], [at(d), at(e.1), at(e.0)])
+        })
     }
 
     /// The sine-of-the-sum test agrees with the pin's sum of arctangents, from both angles
@@ -904,10 +1570,10 @@ mod tests {
 
     /// A square in `uv` that is a flat rhombus in space, cut along its long diagonal: the corners
     /// facing that side see it at 254 degrees together, so it is flipped to the short one (the
-    /// pin's `Mesh::flip`), unless it is a boundary segment.
+    /// pin's `Mesh::flip`), unless it is a boundary segment or one triangle is a fan's.
     #[test]
     fn a_side_not_delaunay_in_space_is_flipped_unless_kept() {
-        for kept in [false, true] {
+        for (kept, fan) in [(false, false), (true, false), (false, true)] {
             let (mut s, _) = flat(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
             s.at = vec![
                 Point3::new(0.0, 0.0, 0.0),
@@ -918,120 +1584,22 @@ mod tests {
             if kept {
                 s.segments.push([0, 2]);
             }
-            let mut tris = [[0, 1, 2], [0, 2, 3]];
-            assert_eq!(flip_in_space(&s, &mut tris), Some(()));
-            let want = if kept {
+            let mut m = Mesh::new(&s, &[[0, 1, 2], [0, 2, 3]], |t| fan && t == [0, 2, 3]).unwrap();
+            let budget = &mut Budget::unlimited();
+            let changed = m.flip(&s, vec![key(0, 2)], 8, budget).unwrap();
+            let want = if kept || fan {
                 [[0, 1, 2], [0, 2, 3]]
             } else {
                 [[2, 3, 1], [3, 0, 1]]
             };
-            assert_eq!(tris, want, "{kept}");
+            assert_eq!(m.tris, want, "{kept} {fan}");
+            assert_eq!(changed.len(), if kept || fan { 0 } else { 2 });
+            assert_eq!(budget.used(), changed.len() as u64 / 2);
         }
     }
 
-    /// A corner of the triangle a point lands in, and one across a side of it, crowd the point
-    /// from a quarter of the sharp triangle's longest side in, in space (the pin's `CROWDED`).
-    #[test]
-    fn a_corner_crowds_a_point_within_a_quarter_of_the_longest_side() {
-        for corner in [3, 4] {
-            for (away, add) in [(2.5 * (1.0 - 1e-9), 0), (2.5 * (1.0 + 1e-9), 1)] {
-                let (mut s, on) = flat(&SHARP);
-                if let Some(p) = s.at.get_mut(corner) {
-                    *p = Point3::new(5.0 + away, -4.0, 0.0);
-                }
-                assert_eq!(
-                    added(&mut s, &TRIS, &on, (1.0, 1.0)),
-                    add,
-                    "{corner} {away}"
-                );
-            }
-        }
-    }
-
-    /// A sharp triangle of area 5 gets its point while the floor, `(1e-3 chord)^2`, is under
-    /// that, and none (named Floor) from where it reaches it (the pin's `floor`, #15446).
-    #[test]
-    fn a_triangle_within_the_floor_gets_no_point() {
-        let at = sqrt(5.0) / FLOOR;
-        for (chord, add) in [(at * (1.0 - 1e-9), 1), (at * (1.0 + 1e-9), 0)] {
-            let (mut s, on) = flat(&SHARP);
-            let mut added = Vec::new();
-            let done = points(
-                &mut s,
-                &TRIS,
-                0.15,
-                (1.0, 1.0),
-                1e-6,
-                chord,
-                &on,
-                &mut added,
-                &mut Vec::new(),
-                &mut Budget::unlimited(),
-            );
-            assert_eq!(done, Ok(()));
-            assert_eq!(added.len(), add, "{chord}");
-            assert!(s.splits.is_empty(), "{chord}");
-            assert_eq!(s.limits.contains(&ShapeLimit::Floor), add == 0, "{chord}");
-        }
-    }
-
-    /// A sharp triangle's circumcentre in the diametral circle of its side `0 1`: as a crease's
-    /// side that side is halved in the face, as an edge's segment it is asked of the edges, and
-    /// no point is placed either way.
-    #[test]
-    fn a_crease_side_a_point_would_cut_is_halved_in_the_face() {
-        for crease in [true, false] {
-            let (mut s, on) = flat(&SHARP);
-            s.segments.push([0, 1]);
-            if crease {
-                s.creases.push([1, 0]);
-            } else {
-                s.mesh[0] = Some(7);
-                s.mesh[1] = Some(3);
-            }
-            let (mut added, mut halve) = (Vec::new(), Vec::new());
-            let budget = &mut Budget::unlimited();
-            let done = points(
-                &mut s,
-                &TRIS,
-                0.15,
-                (1.0, 1.0),
-                1e-6,
-                CHORD,
-                &on,
-                &mut added,
-                &mut halve,
-                budget,
-            );
-            assert_eq!(done, Ok(()));
-            assert!(added.is_empty(), "{crease}");
-            let asked: Vec<_> = s.splits.iter().map(|x| x.ends).collect();
-            if crease {
-                assert_eq!((halve, asked), (vec![[0, 1]], vec![]));
-            } else {
-                assert_eq!((halve, asked), (vec![], vec![[3, 7]]));
-            }
-        }
-    }
-
-    /// Two points of one round far apart in the scaled `uv` and near in space: the second waits.
-    #[test]
-    fn a_point_crowded_by_one_of_its_round_waits() {
-        let two: Vec<_> = SHARP
-            .into_iter()
-            .chain(SHARP.map(|(x, y)| (x, y + 100.0)))
-            .collect();
-        let tris: Vec<_> = TRIS
-            .into_iter()
-            .chain(TRIS.map(|t| t.map(|i| i + 5)))
-            .collect();
-        for (scale, add) in [((1.0, 1.0), 2), ((1.0, 1000.0), 1)] {
-            let (mut s, on) = flat(&two);
-            assert_eq!(added(&mut s, &tris, &on, scale), add, "{scale:?}");
-        }
-    }
-
-    /// The walk goes through every triangle between, and stops in the last one on the way out.
+    /// The walk goes through every triangle between, lands on a side it ends on, and stops past
+    /// the side it leaves the face by, or past a kept side: a unit a step.
     #[test]
     fn the_walk_lands_where_the_point_is() {
         let xy: Vec<_> = (0..10)
@@ -1046,79 +1614,248 @@ mod tests {
                 }
             })
             .collect();
-        let (s, _) = flat(&xy);
-        let sides = Sides::of(&tris);
-        let from = Point2::new(0.3, 0.3);
-        for (to, want) in [
-            ((0.2, 0.4), 0),
-            ((2.2, 0.5), 4),
-            ((3.9, 0.6), 7),
-            ((9.0, 0.6), 7),
+        let (mut s, _) = flat(&xy);
+        for (to, want, steps) in [
+            ((0.2, 0.4), Located::Inside(0), 1),
+            ((2.2, 0.5), Located::Inside(4), 5),
+            ((3.9, 0.6), Located::Inside(7), 8),
+            ((1.0, 0.5), Located::OnSide(1, 2, 3), 2),
+            ((9.0, 0.6), Located::Beyond(8, 9), 8),
         ] {
+            let m = Mesh::new(&s, &tris, |_| false).unwrap();
             let budget = &mut Budget::unlimited();
-            let to = Point2::new(to.0, to.1);
-            let first = tris.first().copied().unwrap_or_default();
-            let t = sides.landed(&s, &tris, first, from, to, budget);
-            let sorted = |mut t: [u32; 3]| {
-                t.sort_unstable();
-                t
-            };
-            let want_t = tris.get(want).copied().unwrap_or_default();
-            assert_eq!(t.map(sorted), Ok(sorted(want_t)), "{to:?}");
-            assert_eq!(budget.used(), want as u64 + 1);
+            let got = m.locate(&s, 0, Point2::new(to.0, to.1), budget).unwrap();
+            assert_eq!(got, want, "{to:?}");
+            assert_eq!(budget.used(), steps, "{to:?}");
+        }
+        // A kept side stops the walk.
+        s.segments.push([4, 5]);
+        let m = Mesh::new(&s, &tris, |_| false).unwrap();
+        let got = m.locate(&s, 0, Point2::new(3.5, 0.5), &mut Budget::unlimited());
+        assert_eq!(got, Ok(Located::Beyond(4, 5)));
+    }
+
+    /// A point inside a triangle makes three, one on a side between two makes four; a fan's
+    /// parts are fans; the sides facing the point are given to flip.
+    #[test]
+    fn a_point_is_put_in_place() {
+        let (s, _) = flat(&SHARP);
+        let mut m = Mesh::new(&s, &TRIS, |t| t == [0, 4, 3]).unwrap();
+        let (made, facing) = m.insert(Located::Inside(1), 5, false).unwrap().unwrap();
+        assert_eq!(made, vec![1, 3, 4]);
+        assert_eq!(facing, vec![key(1, 0), key(0, 3), key(3, 1)]);
+        assert_eq!(&m.tris[1..], &[[1, 0, 5], [0, 4, 3], [0, 3, 5], [3, 1, 5]]);
+        let (made, facing) = m
+            .insert(Located::OnSide(2, 0, 4), 6, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!((made, facing), (vec![2, 5], vec![key(4, 3), key(3, 0)]));
+        assert_eq!(m.frozen, [false, false, true, false, false, true]);
+        // A kept side takes no point unless asked.
+        let (mut s, _) = flat(&SHARP);
+        s.segments.push([1, 0]);
+        let mut m = Mesh::new(&s, &TRIS, |_| false).unwrap();
+        assert_eq!(m.insert(Located::OnSide(0, 0, 1), 5, false), Ok(None));
+        let (made, _) = m
+            .insert(Located::OnSide(0, 0, 1), 5, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(made, vec![0, 3, 1, 4]);
+    }
+
+    /// The corners of the triangle a point lands in and of those across its sides crowd it, and
+    /// none farther (the pin's crowd rule).
+    #[test]
+    fn a_point_is_crowded_by_corners_around_where_it_lands() {
+        let (s, _) = flat(&SHARP);
+        let m = Mesh::new(&s, &TRIS, |_| false).unwrap();
+        // `(9, 2)` is 1 from corner 2 (of triangle 0) and sqrt(5) from corner 1.
+        let p = Point3::new(9.0, 2.0, 0.0);
+        assert_eq!(m.crowds(&s, 1, p, 1.5), Ok(true));
+        assert_eq!(m.crowds(&s, 2, p, 1.5), Ok(false));
+        assert_eq!(m.crowds(&s, 2, p, sqrt(5.0) * (1.0 + 1e-9)), Ok(true));
+        assert_eq!(m.crowds(&s, 2, p, sqrt(5.0) * (1.0 - 1e-9)), Ok(false));
+    }
+
+    /// A sharp triangle of area 5 gets its point while the floor, `(1e-3 chord)^2`, is under
+    /// that, and none (named Floor) from where it reaches it (the pin's `floor`, #15446).
+    #[test]
+    fn a_triangle_within_the_floor_gets_no_point() {
+        let at = sqrt(5.0) / FLOOR;
+        for (chord, add) in [(at * (1.0 - 1e-9), true), (at * (1.0 + 1e-9), false)] {
+            let (mut s, on) = flat(&SHARP);
+            let tris = done(run(
+                &mut s,
+                &TRIS,
+                &on,
+                0.15,
+                chord,
+                &holds,
+                &mut Budget::unlimited(),
+            ));
+            assert_eq!(s.uv.len() > SHARP.len(), add, "{chord}");
+            assert_eq!(tris.len() > TRIS.len(), add, "{chord}");
+            assert!(s.splits.is_empty(), "{chord}");
+            assert_eq!(s.limits.contains(&ShapeLimit::Floor), !add, "{chord}");
         }
     }
 
-    /// Two flat triangles far from each other, each with a corner sharper than 0.2 rad, and `n`
-    /// boundary segments far from both.
-    fn two_slivers(n: usize) -> (Points, [[u32; 3]; 2]) {
-        let mut s = Points::default();
-        for x in [0.0, 100.0] {
-            for (dx, y) in [(0.0, 0.0), (1.0, 0.0), (0.5, 0.05)] {
-                s.xy.push(Point2::new(x + dx, y));
+    /// A sharp triangle's circumcentre past its side `0 1`: as a crease's side that side is
+    /// halved in the face (a point at its middle, on the crease), as an edge's segment it is
+    /// asked of the edges, and no point is placed.
+    #[test]
+    fn a_crease_side_a_point_would_cut_is_halved_in_the_face() {
+        for crease in [true, false] {
+            let (mut s, on) = flat(&SHARP);
+            s.segments.push([0, 1]);
+            if crease {
+                s.creases.push([1, 0]);
+            } else {
+                s.mesh[0] = Some(7);
+                s.mesh[1] = Some(3);
+            }
+            let r = run(
+                &mut s,
+                &TRIS,
+                &on,
+                0.15,
+                CHORD,
+                &holds,
+                &mut Budget::unlimited(),
+            );
+            let tris = done(r);
+            let asked: Vec<_> = s.splits.iter().map(|x| x.ends).collect();
+            if crease {
+                assert!(asked.is_empty());
+                assert_eq!(s.uv.get(5), Some(&Point2::new(5.0, 0.0)));
+                assert!(s.creases.len() >= 2, "{:?}", s.creases);
+                assert!(s.creases.contains(&[1, 5]) || s.creases.iter().any(|c| c[1] == 5));
+                assert!(areas(&s, &tris).iter().all(|&a| a > 0.0));
+            } else {
+                assert_eq!(asked, vec![[3, 7]]);
+                assert_eq!((s.uv.len(), tris.len()), (SHARP.len(), TRIS.len()));
             }
         }
-        for x in [0.0, 1.0] {
-            s.xy.push(Point2::new(x, 1.0e4));
-        }
-        s.at.extend(s.xy.iter().map(|p| Point3::new(p.x, p.y, 0.0)));
-        s.uv.extend_from_slice(&s.xy);
-        s.mesh.resize(s.xy.len(), None);
-        s.pole.resize(s.xy.len(), false);
-        s.segments.resize(n, [6, 7]);
-        (s, [[0, 1, 2], [3, 4, 5]])
     }
 
+    /// A square with two inner points close together: shaped, every triangle keeps the angle
+    /// or the face names why, the triangles still cover the square with their turns kept, the
+    /// sides off the boundary are Delaunay in space, and the same input is the same mesh.
     #[test]
-    fn a_unit_is_charged_for_every_sixty_four_begun() {
-        let n = SCANS as usize;
-        let got = [0, 1, n, n + 1, 2 * n, 2 * n + 1].map(scans);
-        assert_eq!(got, [0, 1, 1, 2, 2, 3]);
+    fn a_square_with_a_close_pair_is_shaped_in_place() {
+        let min = 25f64.to_radians();
+        let inner = [(5.0, 5.0), (5.05, 5.4), (2.0, 7.0), (8.0, 3.0)];
+        let (mut s, on, tris) = square(2, &inner);
+        let out = done(run(
+            &mut s,
+            &tris,
+            &on,
+            min,
+            CHORD,
+            &holds,
+            &mut Budget::unlimited(),
+        ));
+        assert!(sharpest(&s, &tris) < min);
+        assert!(
+            sharpest(&s, &out) >= min || !s.limits.is_empty(),
+            "{:?}",
+            s.limits
+        );
+        let a = areas(&s, &out);
+        assert!(a.iter().all(|&x| x > 0.0));
+        let total: f64 = a.iter().sum();
+        assert!((total - 200.0).abs() < 1e-9, "{total}");
+        assert!(delaunay_in_space(&s, &out));
+        let (mut again, on, tris) = square(2, &inner);
+        let twice = done(run(
+            &mut again,
+            &tris,
+            &on,
+            min,
+            CHORD,
+            &holds,
+            &mut Budget::unlimited(),
+        ));
+        assert_eq!((out, s.uv), (twice, again.uv));
     }
 
-    /// Each of the two circumcentres is held against all 130 segments (3 units) and walked to
-    /// from its triangle (1 unit, as it lands outside the two), the second held against the
-    /// first too (1 unit): 9 units are enough and 8 are not.
+    /// A triangle whose chord fails (here every one with a side longer than 1 and a corner
+    /// within 3 of the middle, so no point is near the boundary) gets its circumcentre until
+    /// every one holds; the triangles still cover the face.
     #[test]
-    fn a_round_charges_what_its_circumcentres_are_held_against() {
-        let run = |units: u64| {
-            let (mut s, tris) = two_slivers(130);
-            let mut added = Vec::new();
-            let done = points(
-                &mut s,
-                &tris,
-                0.2,
-                (1.0, 1.0),
-                1e-6,
-                CHORD,
-                &Surface::Plane(Plane::new(Frame::WORLD)),
-                &mut added,
-                &mut Vec::new(),
-                &mut Budget::new(units),
-            );
-            (done, added.len())
+    fn a_triangle_off_the_chord_takes_its_circumcentre() {
+        let middle = Point3::new(5.0, 5.0, 0.0);
+        let short = |c: &Corners| {
+            let [a, b, d] = c.at;
+            let longest = (b - a).length().max((d - b).length()).max((a - d).length());
+            let near = c.at.iter().any(|&p| (p - middle).length() < 3.0);
+            (longest <= 1.0 || !near).then_some(Held {
+                sag: if near { longest } else { 0.0 },
+                leans: false,
+            })
         };
-        assert_eq!(run(9), (Ok(()), 2));
-        assert!(matches!(run(8), (Err(CdtError::Exhausted(_)), 1)));
+        let (mut s, on, tris) = square(2, &[(5.0, 5.0)]);
+        let r = run(
+            &mut s,
+            &tris,
+            &on,
+            0.0,
+            CHORD,
+            &short,
+            &mut Budget::unlimited(),
+        );
+        let Ok(Shaped::Done {
+            tris: out, worst, ..
+        }) = r
+        else {
+            panic!("{r:?} {:?} {:?}", s.limits, s.splits);
+        };
+        assert!(worst <= 1.0 && worst > 0.5, "{worst}");
+        assert!(s.uv.len() > 30, "{}", s.uv.len());
+        let total: f64 = areas(&s, &out).iter().sum();
+        assert!((total - 200.0).abs() < 1e-9, "{total}");
+        assert!(delaunay_in_space(&s, &out));
+    }
+
+    /// A triangle left off the chord (its point would land outside the face, no segment to cut)
+    /// leaves the face short: the caller keeps the triangulation it started from.
+    #[test]
+    fn a_triangle_left_off_the_chord_is_short() {
+        let never_holds = |_: &Corners| None;
+        let (mut s, on) = flat(&SHARP[..3]);
+        let r = run(
+            &mut s,
+            &TRIS[..1],
+            &on,
+            0.0,
+            CHORD,
+            &never_holds,
+            &mut Budget::unlimited(),
+        );
+        assert!(matches!(r, Ok(Shaped::Short)), "{r:?}");
+    }
+
+    /// The queue charges a unit for every triangle taken, step walked and flip: a budget too
+    /// small ends it exhausted.
+    #[test]
+    fn shaping_is_bounded_by_the_budget() {
+        let min = 25f64.to_radians();
+        let inner = [(5.0, 5.0), (5.05, 5.4)];
+        let (mut s, on, tris) = square(2, &inner);
+        let all = &mut Budget::unlimited();
+        done(run(&mut s, &tris, &on, min, CHORD, &holds, all));
+        let used = all.used();
+        assert!(used > tris.len() as u64);
+        let (mut s, on, tris) = square(2, &inner);
+        let r = run(
+            &mut s,
+            &tris,
+            &on,
+            min,
+            CHORD,
+            &holds,
+            &mut Budget::new(used - 1),
+        );
+        assert!(matches!(r, Err(Halt::Cdt(CdtError::Exhausted(_)))), "{r:?}");
     }
 }
