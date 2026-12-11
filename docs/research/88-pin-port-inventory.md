@@ -86522,10 +86522,10 @@ first use inside the op):
 
 | Case | main | branch | pin |
 |---|---|---|---|
-| body ∪ wall | 52,626,000 (refused `RoundOverlap`) | 463,048,000 (built, 5 pi) | 772,903,000 (built, 5 pi) |
-| wall ∪ body | not measured | not measured | 816,944,000 (built, 5 pi) |
+| body ∪ wall | 52,626,000 (refused `RoundOverlap`) | 463,510,000 (built, 5 pi) | 772,903,000 (built, 5 pi) |
+| wall ∪ body | refused on main (`RoundOverlap`), not measured | 493,404,000 (built, 5 pi) | 816,944,000 (built, 5 pi) |
 
-The built case is 0.60x the pin's op. `one_outside` runs only where main refused.
+The built cases are 0.60x the pin's op. `one_outside` runs only where main refused.
 
 retries: none. slow-downs: none (only cases main refused reach the new code). sampled:
 none. pin-shape: none. solidcore bugs: none.
