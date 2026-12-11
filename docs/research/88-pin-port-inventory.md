@@ -86307,3 +86307,20 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 | 10 by 0.5, arc 1.5, 1e-3 | 0.74M | 0.77M | 2.64M (3.57x pin) |
 
 - slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).
+
+## PF2960 as built (12-06, area-q7-meet-1): ruled sides that meet at an end are a pole
+
+`scx_make::ruled` refused `RuledUnsupported::MeetingSides` when the two curves shared an end point within the zone, so a NURBS ruling between, say, a curve and a line from its start was not made. The pin (`solidcore_ops::surface::ruled`: `create_ruled_surface`, then `sheet` over the whole box) builds it: its face drops the degenerate side and has 3 edges, or 2 when the sides meet at both ends.
+
+- `ruled/nurbs.rs`: the hand-written four-sided `square_sheet` (and its refusal) is gone; the ruled surface goes to `face_nurbs::nurbs_sheet`, which already writes a side that is one point as a pole (a collapsed edge on the box side, proved on the control points). Two sides that are one curve within the zone (`closure::ends_within` along the ruling) have no area and are refused `NoArea`, as the pin's `Status(1001)`. `RuledUnsupported` and `RuledError::Unsupported` are removed (no other variant).
+- Reach: a two-section `surface.loft` does not come here (the pin's loft goes through `solidcore_ops::sweep`, and scx's through `scx_make::loft`, whose grid already writes collapsed edges). `ruled` is reached by the ruled strip (`scx-surfacing`), `project_trim` and the mixed-split test. So the row stays P.
+- Tests: `sides_meeting_at_an_end_are_a_pole`: a cubic bulge and a line from its start (and the reversed join from its end): 1 pole and 3 curves, the sides being the two curves. The area matches Simpson's rule on the ruled surface's closed form and the pin's 27.105013975040364 to 1e-9. The body is Full-clean, and the area survives `reverse_sheet`. `sides_meeting_at_both_ends_are_a_lens_and_one_curve_is_no_area`: the bulge and a cubic in the xy plane through the same ends give 2 poles and 2 curves, with area against Simpson and the pin's 22.9862253469473; the body is Full-clean. A curve ruled to itself is `NoArea`.
+- Pin tests: none of the pin's tests cover meeting sides (not portable: none exist).
+- Cost (release build with debug-assertions off, instructions:u per call, averaged over 100 calls after the first, one pinned core):
+
+| case | main | branch | pin (one call, less the empty run) |
+|---|---|---|---|
+| meeting at an end | 19.6k (refused) | 167.5k | 4.17M |
+| four sides (no meeting) | 152.1k | 171.9k (+13%) | 2.39M |
+
+retries: none. slow-downs: four-sided NURBS ruling +13% (+20k instructions a call): `nurbs_sheet` checks each side for a pole and the surface for closure, which `square_sheet` skipped. sampled: none (the pole proof is certified on control points). solidcore bugs: none. pin-shape: none.
