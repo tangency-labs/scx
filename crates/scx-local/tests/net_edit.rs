@@ -377,19 +377,18 @@ fn a_corner_a_curve_of_the_plane_ends_is_left_behind() {
     ));
 }
 
+/// A plane face's net is the Coons spline of its edges (row PF2987; main refused it as
+/// `NotNurbs`): the square's bilinear 2 by 2, its four edges on the four sides.
 #[test]
-fn a_face_with_no_net_says_why() {
+fn a_plane_faces_net_is_its_coons_spline() {
     let p = plane_sheet(0.0);
     let face = p.faces().next().unwrap().id();
-    assert!(matches!(
-        face_net(&p, face),
-        Err(LocalError::Unsupported(LocalCause::Net(
-            NetUnsupported::NotNurbs(_)
-        )))
-    ));
+    let net = with_cx(|cx| face_net(&p, face, cx)).unwrap();
+    assert_eq!(net.dims(), (2, 2));
+    assert_eq!(net.sides.len(), 4);
     let b = sheet(bump(0.0, 1.0));
     let f = b.faces().next().unwrap().id();
-    let net = face_net(&b, f).unwrap();
+    let net = with_cx(|cx| face_net(&b, f, cx)).unwrap();
     assert_eq!(net.dims(), (3, 3));
     assert_eq!(net.sides.len(), 4);
     assert!(net.ties.is_empty());
@@ -617,7 +616,10 @@ fn a_sheets_surface_net_reports_its_knots_and_degrees() {
     assert_eq!((read.trimmed, read.same_sense), (None, None));
     assert_eq!(read.edit_refusal(), None);
     // the same net the edits read
-    assert_eq!(read.surface, face_net(&b, face).unwrap().surface);
+    assert_eq!(
+        read.surface,
+        with_cx(|cx| face_net(&b, face, cx)).unwrap().surface
+    );
 }
 
 /// The pin's `a_face_net_reads_trimmed_faces_and_refuses_by_kind_and_size` (#26261): a
@@ -653,7 +655,7 @@ fn a_surface_net_reads_trimmed_faces_and_refuses_by_kind_and_size() {
             .points()
     );
     assert!(matches!(
-        face_net(&trimmed, face),
+        with_cx(|cx| face_net(&trimmed, face, cx)),
         Err(LocalError::Unsupported(LocalCause::Net(
             NetUnsupported::Trimmed { .. }
         )))

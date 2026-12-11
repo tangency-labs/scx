@@ -43,22 +43,42 @@
 //! form as on the surface. A face the form does not cover whole ([`NetUnsupported::Editable`]:
 //! trimmed inside its box, or a surface with no exact form) is refused by name.
 //!
+//! **A face on a plane** (row PF2987) is edited on the Coons spline of its edges, as the pin
+//! makes it a sheet first ([`scx_make::editable_sheet`], the pin's `face_spline_sheet`): one
+//! loop of three or four edges, each a side of the spline in the loop's order (`v = 0`, then
+//! `u = 1`, `v = 1`, `u = 0`; a three-sided face's fourth side is a pole at its first
+//! vertex), the pin's `sheet_sided_loop`. The spline is on parameters of its own, so every
+//! use of the face takes a pcurve on its box: a moved edge's the side's axis line in the
+//! moved iso's parameter; a kept line's or polynomial spline's the side's axis line affine in
+//! its own parameter, exact (the spline's side is that curve, reparametrised affinely). A
+//! kept conic or rational edge would need its rational parameter: it takes the spline's side
+//! as its curve instead (the same points), and its other faces follow as a moved edge's do.
+//! The pin makes the kept edges' pcurves again on the spline (fitted); scx's are exact.
+//! A plane face the spline does not take (holes, other than three or four edges, a patch
+//! that folds) is refused by name ([`NetUnsupported::Editable`]).
+//!
 //! An edit is exact: no fit, no sampling, so nothing is owed (a refit's distance is
-//! certified, so nothing is owed for it either). What the pin does and this
-//! does not yet: a face on a plane (the pin's Coons spline of its edges), and a neighbour on
-//! a curved surface other than a net face (the pin refuses that too).
+//! certified, so nothing is owed for it either), except a plane's spline whose no-fold
+//! verdict is the pin's sampled grid (where its net does not decide it): the edited face
+//! owes [`Owed::CoonsFold`]. What the pin does and this does not yet: a neighbour on a
+//! curved surface other than a net face (the pin refuses that too).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use core::fmt;
 
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Absent, Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
+use scx_brep::op::{Cx, Done, Report, record_owed, sampled_warnings};
+use scx_brep::{
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin, UseGeom,
+    VertexId,
+};
 use scx_curve::{AngleAxis, Curve, Curve2, Line, Line2};
 use scx_make::{EditableError, EditableUnsupported, editable_sheet};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -159,12 +179,13 @@ pub enum NetRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum NetUnsupported {
-    /// The face is not on a NURBS surface: a plane (its Coons spline is not edited yet), or,
-    /// where a NURBS surface is read as it is ([`surface_net`]), any other kind.
+    /// The face is not on a NURBS surface, where a NURBS surface is read as it is
+    /// ([`surface_net`], [`face_net`]).
     NotNurbs(FaceId),
-    /// The face is on an analytic surface whose exact NURBS form is not the face's net
-    /// ([`scx_make::editable_sheet`]): the face is trimmed inside its box, or the surface
-    /// has no exact form.
+    /// The face is on an analytic surface whose exact NURBS form is not the face's net, or a
+    /// plane whose Coons spline is not ([`scx_make::editable_sheet`]): the face is trimmed
+    /// inside its box, the surface has no exact form, or the plane face has holes, other than
+    /// three or four edges, or a spline that folds.
     Editable {
         /// The face.
         face: FaceId,
@@ -431,17 +452,44 @@ fn net_on(
     })
 }
 
-/// Face `face` of `body` as the net an edit moves, and whether it is an analytic face's exact
-/// form (module docs, PF2961): a NURBS face's own net ([`read_net`]); an analytic face's
-/// form over its box as [`scx_make::editable_sheet`] makes it, the face's uses on its sides.
-/// A plane's Coons spline is not taken yet ([`NetUnsupported::NotNurbs`]).
-fn edit_net(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<(FaceNet, bool), LocalError> {
+/// Where the net an edit moves comes from ([`edit_net`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// The face's own NURBS surface: its pcurves are the net's, kept.
+    Own,
+    /// An analytic face's exact form (PF2961), in the surface's own uv: its uses of a moved
+    /// edge take the axis line of their side, the others stay.
+    Exact,
+    /// A plane face's Coons spline (PF2987), on parameters of its own: every use takes a
+    /// pcurve on the spline's box. `sampled` when the spline's no-fold verdict is the pin's
+    /// sampled grid ([`Owed::CoonsFold`], [`scx_make::Editable::basis`]).
+    Coons {
+        /// The fold verdict is sampled.
+        sampled: bool,
+    },
+}
+
+/// The sides of a plane face's Coons spline its loop's uses run along, in the loop's
+/// order: [`scx_make::coons`] puts its first side at `v = 0`, then `u = 1`, `v = 1` and
+/// `u = 0` (the fourth a point for a three-sided face, with no use).
+const COONS_SIDES: [Boundary; 4] = [
+    Boundary::VMin,
+    Boundary::UMax,
+    Boundary::VMax,
+    Boundary::UMin,
+];
+
+/// Face `face` of `body` as the net an edit moves, and where it comes from (module docs):
+/// a NURBS face's own net ([`read_net`]); an analytic face's exact form over its box, or a
+/// plane face's Coons spline of its edges, as [`scx_make::editable_sheet`] makes them. The
+/// exact form's uses lie on its sides as they lay on the surface; the Coons spline's uses
+/// are its sides in the loop's order ([`COONS_SIDES`], the pin's `sheet_sided_loop`).
+fn edit_net(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<(FaceNet, Form), LocalError> {
     let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
-    match f.surface() {
-        Surface::Nurbs(_) => return Ok((read_net(body, face)?, false)),
-        Surface::Plane(_) => return Err(NetUnsupported::NotNurbs(face).into()),
-        _ => {}
+    if let Surface::Nurbs(_) = f.surface() {
+        return Ok((read_net(body, face)?, Form::Own));
     }
+    let plane = matches!(f.surface(), Surface::Plane(_));
     let sheet = match editable_sheet(body, face, cx) {
         Ok(Some(sheet)) => sheet,
         Ok(None) => return Err(NetUnsupported::NotNurbs(face).into()),
@@ -459,7 +507,28 @@ fn edit_net(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<(FaceNet, bool
         Some(Surface::Nurbs(n)) => Arc::clone(n),
         _ => return Err(NetUnsupported::NotNurbs(face).into()),
     };
-    Ok((net_on(body, face, &form)?, true))
+    if !plane {
+        return Ok((net_on(body, face, &form)?, Form::Exact));
+    }
+    // `editable_sheet` took the plane face's one loop of three or four edges.
+    let sides = f
+        .uses()
+        .zip(COONS_SIDES)
+        .map(|(u, s)| (u.record().edge, s))
+        .collect();
+    if let Some(why) = knot_refusal(face, &form) {
+        return Err(why.into());
+    }
+    let ties = form.net_ties(zone(body))?;
+    let sampled = sheet.faces.basis.is_some();
+    Ok((
+        FaceNet {
+            surface: form,
+            sides,
+            ties,
+        },
+        Form::Coons { sampled },
+    ))
 }
 
 /// A face's control net as it is read for display ([`surface_net`]): the net of the NURBS
@@ -554,16 +623,17 @@ pub fn surface_net(body: &Brep, face: FaceId, max_points: usize) -> Result<Surfa
 }
 
 /// The control net of face `face` of `body`: the net [`move_face_cvs`] and
-/// [`move_face_net`] move, its own ties included. The pin's `face_net` on a face on a NURBS
-/// surface.
+/// [`move_face_net`] move, its own ties included. A NURBS face's own, an analytic face's
+/// exact form and a plane face's Coons spline (module docs). The pin's `face_net`.
 ///
 /// # Errors
 ///
-/// [`LocalRefusal::NoFace`] for a face the body does not hold; [`NetUnsupported::NotNurbs`],
-/// [`NetUnsupported::Holes`] and [`NetUnsupported::Trimmed`] for a face that is not its
-/// NURBS surface's whole box.
-pub fn face_net(body: &Brep, face: FaceId) -> Result<FaceNet, LocalError> {
-    read_net(body, face)
+/// [`LocalRefusal::NoFace`] for a face the body does not hold; [`NetUnsupported::Holes`] and
+/// [`NetUnsupported::Trimmed`] for a NURBS face that is not its surface's whole box;
+/// [`NetUnsupported::Editable`] for another face [`scx_make::editable_sheet`] does not take;
+/// [`LocalDefect::Editable`] for its defects.
+pub fn face_net(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<FaceNet, LocalError> {
+    edit_net(body, face, cx).map(|(net, _)| net)
 }
 
 /// Every net face of `body` ([`face_net`]), by id.
@@ -950,9 +1020,9 @@ struct Edit {
     points: Vec<Index>,
     /// Every side and corner moved (a refit, whose net is not the old one's).
     whole: bool,
-    /// The face is an analytic face's exact form (PF2961): its uses of a moved edge take the
-    /// axis line of their side, as the edge is the moved form's iso curve now.
-    form: bool,
+    /// Where the face's net came from: an analytic face's exact form (PF2961) or a plane's
+    /// Coons spline (PF2987) gives its uses new pcurves ([`Form`]).
+    form: Form,
 }
 
 impl Edit {
@@ -991,7 +1061,7 @@ impl Edit {
 fn follow_and_splice(
     body: &Brep,
     face: FaceId,
-    (net, form): (FaceNet, bool),
+    (net, form): (FaceNet, Form),
     moved: NurbsSurface<3>,
     picked: &[Index],
     cx: &mut Cx<'_>,
@@ -1044,7 +1114,7 @@ fn follow_and_splice(
             moved,
             points: points.into_keys().collect(),
             whole: false,
-            form: false,
+            form: Form::Own,
         });
     }
     splice(body, &edits, steps, cx)
@@ -1055,18 +1125,30 @@ fn follow_and_splice(
 /// (the iso over the along-coordinates `a0` to `a1` of the use's two ends, or reversed, its
 /// parameter negated, over `-a0` to `-a1`). On a net face, whose pcurve is the iso's own
 /// parameter, that is the edge's interval as it was; on an analytic face's form (PF2961),
-/// whose pcurve runs in the edge's own parameter, the iso's.
+/// whose pcurve runs in the edge's own parameter, the iso's. On a plane's Coons spline
+/// (PF2987) the use runs the whole side, its ends the side's ([`coons_ends`]).
 fn moved_curve(
     body: &Brep,
     face: FaceId,
     edge: EdgeId,
     side: Boundary,
     moved: &NurbsSurface<3>,
-    form: bool,
+    form: Form,
 ) -> Result<(NurbsCurve<3>, Extent1d, bool), LocalError> {
     let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
     let trimmed = NetUnsupported::Trimmed { face, edge };
     let u = f.uses().find(|u| u.record().edge == edge).ok_or(trimmed)?;
+    let domain = domain_box(moved);
+    if let Form::Coons { .. } = form {
+        let (fixed_axis, at, [a0, a1]) = coons_ends(domain, side, u.record().sense);
+        let iso = moved.iso(fixed_axis, at).map_err(NetEditError::Surface)?;
+        let (curve, span, reversed) = if a0 < a1 {
+            (iso, Extent1d::new(a0, a1), false)
+        } else {
+            (iso.reversed(), Extent1d::new(-a0, -a1), true)
+        };
+        return Ok((curve, span.ok_or(trimmed)?, reversed));
+    }
     let UseGeom::Pcurve { curve, interval } = u.geom() else {
         return Err(trimmed.into());
     };
@@ -1082,10 +1164,10 @@ fn moved_curve(
         }
         _ => false,
     };
-    if !(form || identity) {
+    if !(form == Form::Exact || identity) {
         return Err(trimmed.into());
     }
-    let [[u0, u1], [v0, v1]] = domain_box(moved);
+    let [[u0, u1], [v0, v1]] = domain;
     let (fixed_axis, at) = match side {
         Boundary::UMin => (ParamAxis::U, u0),
         Boundary::UMax => (ParamAxis::U, u1),
@@ -1107,6 +1189,68 @@ fn moved_curve(
         (iso.reversed(), Extent1d::new(-a0, -a1), true)
     };
     Ok((curve, span.ok_or(trimmed)?, reversed))
+}
+
+/// A Coons spline's side `side` of its box `domain` (`[[u0, u1], [v0, v1]]`) as a use of
+/// sense `sense` runs it ([`COONS_SIDES`]): the axis it is fixed in, where, and the
+/// along-coordinates of the edge's start and end. The loop runs `v = v0` toward `u1`,
+/// `u = u1` toward `v1`, `v = v1` toward `u0` and `u = u0` toward `v0`; a reversed use's
+/// edge runs the other way.
+fn coons_ends(domain: [[f64; 2]; 2], side: Boundary, sense: Sense) -> (ParamAxis, f64, [f64; 2]) {
+    let [[u0, u1], [v0, v1]] = domain;
+    let (axis, at, ends) = match side {
+        Boundary::VMin => (ParamAxis::V, v0, [u0, u1]),
+        Boundary::UMax => (ParamAxis::U, u1, [v0, v1]),
+        Boundary::VMax => (ParamAxis::V, v1, [u1, u0]),
+        Boundary::UMin => (ParamAxis::U, u0, [v1, v0]),
+    };
+    let [a, b] = ends;
+    match sense {
+        Sense::Forward => (axis, at, [a, b]),
+        Sense::Reversed => (axis, at, [b, a]),
+    }
+}
+
+/// The pcurve of an unmoved edge of a plane's Coons spline (PF2987) along `side` of its box
+/// `domain`, used with `sense`: the side's axis line, affine in the edge's parameter over
+/// `interval` from the side's coordinate at the edge's start to that at its end. Exact for
+/// an edge the spline's side is an affine reparametrisation of ([`affine_side`]).
+fn coons_pcurve(
+    domain: [[f64; 2]; 2],
+    side: Boundary,
+    sense: Sense,
+    interval: Extent1d,
+) -> Result<UseGeom, LocalError> {
+    let (axis, at, [s0, s1]) = coons_ends(domain, side, sense);
+    let (a, b) = (interval.min(), interval.max());
+    let rate = (s1 - s0) / (b - a);
+    let o = s0 - a * rate;
+    let (origin, dir) = match axis {
+        ParamAxis::U => (Point2::new(at, o), Vec2::new(0.0, rate)),
+        ParamAxis::V => (Point2::new(o, at), Vec2::new(rate, 0.0)),
+    };
+    let line = Line2::new(origin, dir).map_err(LocalDefect::Curve)?;
+    Ok(UseGeom::Pcurve {
+        curve: Curve2::Line(line),
+        interval,
+    })
+}
+
+/// Whether a plane's Coons spline keeps edge shape `shape` as its side up to an affine
+/// change of parameter: a line, or a polynomial NURBS curve ([`scx_make::coons`] takes
+/// either's exact form over its interval, maps it onto `[0, 1]` and makes it compatible by
+/// degree raising and knot insertion, none of which moves a parameter). A conic's or a
+/// rational curve's side is in another parameter (its rational form's, standardised), so
+/// such an edge is given the spline's side as its curve instead (PF2987).
+fn affine_side(shape: &EdgeShape) -> bool {
+    match shape {
+        EdgeShape::Curve { curve, .. } => match curve {
+            Curve::Line(_) => true,
+            Curve::Nurbs(c) => c.weights().is_none(),
+            _ => false,
+        },
+        EdgeShape::Collapsed => false,
+    }
 }
 
 /// The pcurve of a use along `side` of the box `domain` of an edge [`moved_curve`] made over
@@ -1169,11 +1313,17 @@ fn splice(
     let mut spans: BTreeMap<EdgeId, (Extent1d, bool)> = BTreeMap::new();
     for edit in edits {
         for &(edge, side) in &edit.net.sides {
-            if !edit.changed(side) || moved_edges.contains_key(&edge) {
+            if moved_edges.contains_key(&edge) {
                 continue;
             }
             let e = body.edge(edge).ok_or_else(|| absent(edge))?;
             if matches!(e.shape(), EdgeShape::Collapsed) {
+                continue;
+            }
+            // A plane's Coons spline keeps an unmoved edge only where its side is the edge
+            // in an affine parameter; any other edge takes the side as its curve.
+            let given = matches!(edit.form, Form::Coons { .. }) && !affine_side(e.shape());
+            if !(edit.changed(side) || given) {
                 continue;
             }
             let (c, span, reversed) =
@@ -1198,7 +1348,11 @@ fn splice(
             if a == b {
                 continue;
             }
-            let Some(c) = edit.corner(a, b) else {
+            // A three-sided Coons spline's loop runs from its `v = v1` side straight to its
+            // `v = v0` side, at the pole its `u = u0` side collapses to.
+            let pole = matches!(edit.form, Form::Coons { .. })
+                && (a, b) == (Boundary::VMax, Boundary::VMin);
+            let Some(c) = edit.corner(a, b).or_else(|| pole.then_some((0, 0))) else {
                 continue;
             };
             if !edit.moved_point(c) {
@@ -1258,16 +1412,82 @@ fn splice(
         followed.insert(e.id(), Curve::Line(Line::through(start, end)?));
     }
     for edit in edits {
+        // A three-sided Coons spline's `u = u0` side is a pole at the loop's first vertex,
+        // which the face's loop passes as a collapsed edge there (the body's idiom for a
+        // pole, as a cone's apex; the pin's face drops the degenerate side).
+        let pole = match (edit.form, edit.net.sides.as_slice()) {
+            (Form::Coons { .. }, [_, _, _]) => {
+                let f = body
+                    .face(edit.face)
+                    .ok_or(LocalRefusal::NoFace(edit.face))?;
+                let at = f
+                    .uses()
+                    .next()
+                    .map(|u| u.start().id())
+                    .ok_or(LocalDefect::Boundary)?;
+                Some(
+                    draft
+                        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [at, at]))
+                        .map_err(LocalDefect::Full)?,
+                )
+            }
+            _ => None,
+        };
+        if let Some(e) = pole {
+            draft
+                .adjacency_mut(e)
+                .ok_or_else(|| absent(e))?
+                .fins
+                .push(Fin::new(edit.face, Sense::Forward));
+        }
         let Some(f) = draft.face_mut(edit.face) else {
             continue;
         };
         f.surface = Surface::Nurbs(Arc::new(edit.moved.clone()).with_smooth_periods());
-        if !edit.form {
+        let domain = domain_box(&edit.moved);
+        if let Form::Coons { .. } = edit.form {
+            // A plane's uses all take their sides of the spline (PF2987): a moved edge's
+            // the axis line in the moved iso's parameter, a kept one's affine in its own.
+            let Some(lp) = f.loops.first_mut() else {
+                continue;
+            };
+            for (u, &(edge, side)) in lp.uses.iter_mut().zip(&edit.net.sides) {
+                if u.edge != edge {
+                    return Err(absent(edge).into());
+                }
+                u.geom = match spans.get(&edge) {
+                    Some(&(span, reversed)) => side_pcurve(domain, side, reversed, span)?,
+                    None => match body.edge(edge).map(|e| e.shape().clone()) {
+                        Some(EdgeShape::Curve { interval, .. }) => {
+                            coons_pcurve(domain, side, u.sense, interval)?
+                        }
+                        _ => return Err(absent(edge).into()),
+                    },
+                };
+                u.bound = None;
+            }
+            if let Some(e) = pole {
+                // The pole's use runs its side from `v1` to `v0`, as the loop does there.
+                let [[u0, _], [v0, v1]] = domain;
+                let line = Line2::new(Point2::new(u0, v1), Vec2::new(0.0, v0 - v1))
+                    .map_err(LocalDefect::Curve)?;
+                let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
+                lp.uses.push(EdgeUse::new(
+                    e,
+                    Sense::Forward,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(line),
+                        interval: unit,
+                    },
+                ));
+            }
+            continue;
+        }
+        if edit.form != Form::Exact {
             continue;
         }
         // An analytic face's uses of a moved edge: the axis line of their side, in the
         // moved iso's parameter (PF2961). Its other uses stay, exact on the form.
-        let domain = domain_box(&edit.moved);
         let Some(lp) = f.loops.first_mut() else {
             continue;
         };
@@ -1334,13 +1554,26 @@ fn splice(
             .map_err(LocalDefect::Pcurves)?;
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let (made, changes) = draft
+    let mark = cx.scratch.owed_mark();
+    let (mut made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| LocalDefect::Finish(un.cause))?;
     for e in edits {
         steps += e.points.len() as u64;
+        // A plane's Coons spline taken on the pin's sampled no-fold grid: the edited face
+        // owes the proof (`scx_make::editable_sheet`).
+        if e.form == (Form::Coons { sampled: true }) {
+            cx.scratch.owe(Owed::CoonsFold, Some(Entity::Face(e.face)));
+        }
     }
-    Ok(Done::new(made, changes, Report::empty(steps)))
+    let report = match record_owed(&mut made, cx.scratch, mark) {
+        Some(mut warnings) => {
+            warnings.extend(sampled_warnings(&made));
+            Report::new(warnings, Vec::new(), Vec::new(), steps)
+        }
+        None => Report::empty(steps),
+    };
+    Ok(Done::new(made, changes, report))
 }
 
 #[cfg(test)]
