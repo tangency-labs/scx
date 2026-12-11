@@ -22,12 +22,13 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId, FaceSide, VertexId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, Motion, ReplaceRefusal, ReplaceUnsupported, move_faces,
 };
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::domain::ParamDomain;
 use scx_num::fmath::{acos, asin, cos, sin, sin_cos, tan};
 use scx_num::frame::Frame;
@@ -405,6 +406,20 @@ fn a_pipe_with_a_chord_rounded_branch_shells_inward() {
         .unwrap()
         .body;
     assert_eq!(class(&made), Class::Solid);
+    rails_recorded_under_the_zone(&made);
+    // The whole check finds nothing wrong. It leaves undecided only pairs the intersector
+    // refuses, the round against a moved cylinder where the round's seam meets its rail
+    // (PF2850's ring-edge corner, a later slice).
+    let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!(
+        found
+            .undecided
+            .iter()
+            .all(|u| matches!(u, Undecided::SsiRefused { .. })),
+        "{:?}",
+        found.undecided
+    );
     // bug:chord-round-low-volume
     let (got, want) = (
         vol(rounded),
@@ -439,6 +454,35 @@ fn a_pipe_with_a_chord_rounded_branch_shells_inward() {
         lo < got && got < hi,
         "volume {got} outside [{lo}, {hi}] (sharp tee shelled {sharp})"
     );
+}
+
+/// The moved round's rails, the edges it shares with the moved cylinders, are recorded at what
+/// its fit achieved there, measured, not at the zone (PF2850): sampled, owed `MovedRound`, and
+/// at least the fit's aim, a tenth of the zone.
+fn rails_recorded_under_the_zone(b: &Brep) {
+    let zone = b.resolution().zone().mm();
+    let mut rails = 0;
+    for e in b.edges() {
+        let Some(r) = e.accuracy() else { continue };
+        if !matches!(
+            r.basis,
+            Basis::Sampled {
+                owed: Owed::MovedRound
+            }
+        ) {
+            continue;
+        }
+        let faces: Vec<_> = e.fins().map(|n| n.face).collect();
+        if faces.iter().all(|f| Some(f) == faces.first()) {
+            // the round's own seam stands within the zone
+            assert!(r.acc.length().mm() >= zone, "{:?}", e.id());
+            continue;
+        }
+        rails += 1;
+        let acc = r.acc.length().mm();
+        assert!(acc >= 0.1 * zone && acc < zone, "{:?}: {acc}", e.id());
+    }
+    assert_eq!(rails, 2);
 }
 
 /// The volume a round `chord` wide adds where a branch of radius `branch` up from a pipe's axis

@@ -86142,3 +86142,49 @@ The round itself is unchanged: `band` is read only under `Scope::Full`.
 retries: none. The grading bar is chosen from the run's reach and the widest ball, before anything is asked.
 slow-downs: the Full check of this result is +2.7% (9.15G: one more band proof, on the graded cut, at vertex 41's end). Elsewhere, any smooth joint whose dropped run lies between half and all of its widest ball now pays one more band proof on a graded cut. That is not measured on the corpora (the coordinator's case-cost runs per gate batch). A `// perf: row PF2945` comment marks it at the site.
 pin-shape: none. sampled: none. solidcore bugs: none.
+## offset-strict-4 slice 1 as built (12-11, area-offset-strict-4-1): PF2850 step 2a, the moved round's rails recorded as measured
+
+- **Ruling.** 12-11 "PF2850 strict-gate leftovers": a moved round's edge record may drop from the
+  zone to what the fit achieved, measured (Sampled, owed `MovedRound` as before), never its aim
+  alone; a measured gap past the aim is recorded as it is.
+- **Change.** `scx-offset` `moved_round::recorded` takes the rails (`MovedRound::rails`, the net's
+  rows given to the replacement as the moved edges) and records each at
+  `max(rail_gap, AIM * approx)`, with `AIM * approx` a tenth of the zone (the fit's own aim).
+  `rail_gap` reads `|S(p(t)) - C(t)|` on both of the rail's faces (a pcurve shares its edge's
+  parameter, as `scx_surface::pcurve_edge_gap` reads it) at the ends, the middle and the two
+  Gauss places of every piece between the curve's and the pcurves' knots inside the edge. A gap
+  that is not finite refuses `NetWhy::Apart` (no record can hold it). A larger record the edge
+  already has is kept. The round's other edges (its own seam, its ends) stay at the zone.
+  `Owed::MovedRound`'s doc names the new owed proof: that gap enclosed (`pcurve_edge_gap`).
+- **Measured gaps.** Conic round on the block (`offset_blends`): 4e-16 to 5e-15, recorded at the
+  aim (1e-6). Chord pipe shell: 2.6e-8 to 4.6e-7, recorded at the aim. No rail reached the aim.
+- **Full check.** Every scx-offset test that reaches `moved_round::recorded` (found by a temporary
+  panic there: 6 tests, 15 recorded bodies) passed with a temporary `scx_check::edge_gaps`
+  (Scope::Full on all the round faces' edges) after each record: no finding, nothing undecided.
+  The six pass as committed.
+- **Not moved by this step.** The chord pipe's gate pairs (0,8) and (5,8) and the shell's (9,11)
+  stay `SsiRefused Unresolved` on main and on the branch, identically: (0,8) at (10.12, 0.04,
+  13.0) size 6.2e-6, (5,8) at (1, 0, 22.12) and (0,8)/(9,11) at (10.12, 0, 18) size 1e-5, the last
+  where the round's seam meets its rail (the ring-edge vertex). Dropping the round's own seam
+  record to its measured gap (0) as well was tried and moved nothing either, so it is not in the
+  slice. The record was not what held them: the ring-edge corner ball (scx-check `cross/corner.rs`,
+  next slice) is.
+- **Tests.** `offset_blends::a_round_that_is_no_circle_moves_in_place_with_both_its_supports`
+  now asserts the rails' records in [zone/10, zone), the ends at the zone, and a Full check with
+  nothing found or undecided. `pin_move_pm1_8c::a_pipe_with_a_chord_rounded_branch_shells_inward`
+  asserts the two rails recorded under the zone (`rails_recorded_under_the_zone`) and a Full check
+  of the shell with nothing found and only `SsiRefused` undecided. Removed: none.
+- **Costs** (instructions:u, one P-core, best of 3; scx test program built with debug assertions
+  off; op = the chord pipe's shell less making the rounded tee; base d921fd2a03):
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | chord pipe shelled 2 in, op | 144.05G | 35.50G (-75%) | whole test 136.1G (release; tee, chord round, shell, check All, volumes): no op-only probe |
+
+  The op is cheaper, most likely because the gate's crossing search now gets a band along each
+  rail (the band's least bound `2 acc + acc'` drops from 3e-5 to a few 1e-6, under the 1e-5
+  allowance) and no longer searches the rails' strips whole; not traced further. The rail read itself is 5 points per piece per face.
+
+retries: none. slow-downs: none (op -75%). sampled: `moved_round.rs` `recorded`, existing tag
+`Owed::MovedRound` (103), now on a measured rail gap; proof owed: the gap enclosed by
+`pcurve_edge_gap`; pin method `certified_offset_surface`. solidcore bugs: none. pin-shape: none.
