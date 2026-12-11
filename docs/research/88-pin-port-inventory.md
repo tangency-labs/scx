@@ -82253,6 +82253,127 @@ only proved fits enter the map.
   Removed: none.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## offset-ssi-1 dome slice as built (12-11, area-offset-ssi-1-1): PF2850 slice 1
+
+- **The refused pairs.** With the strict gate restored locally, the seven tests refuse on 21
+  face pairs in all. Each one goes to `scx_ssi::general::intersect`, and each is refused
+  near a vertex where the corner ball stayed open or was never tried:
+  - pf87 dome, inward and outward: cylinder f0 against dome halves f3 and f5, at the rim
+    vertex where the cylinder's seam runs in; and f3 against f5 at the pole.
+  - tube flare (14,15), (15,16): a plane against a NURBS face, 0.33 from V11. The ball
+    there is open at the passage check.
+  - pm1_5c spheroid bore (0,2), (0,3): refused `Procedural`, before any ask.
+  - pm1_8c chord pipe (0,8), (5,8): no band (shared edge recorded at 1e-5, Sampled
+    MovedRound), and no ball tried at V5 or V6.
+  - tight corner (16,19), (17,19), (17,20), (18,20): balls proved at V25 and V28, refused
+    0.45 away.
+  - G2 corner, f15 against six faces: balls open at V13 and V15, refused near V8, where no
+    ball is tried.
+- **This slice: a seam into a corner.** Where a cylinder's seam line meets its rim at a
+  vertex, the face's loop passes the vertex twice: out along the seam, then back in along
+  it. `passage` refused seams, so the ball there stayed open. The seam bounds no points of
+  the face, so as built:
+  - `pass_uses` reads the two passes as one sector, from the second pass's out edge to the
+    first pass's in edge.
+  - `at_vertex` widens the face's box a period past each end across the seam
+    (`across_seam`). The holes are clipped to that box (`seam_box`).
+  - Each hole about a foot is carried a period over to the box's other end
+    (`seam_copies`).
+  - A band is cut short at either foot: `cross::short` reads `corner::feet`, every pass's
+    foot, not the first only.
+
+  The dome's four cylinder pairs are now decided, about 17 ms each on the probe.
+- **Left for the next slice: the pole pair f3 x f5.**
+  - Inward: the pole ball is tried (least 0.0276, cut short). It is open at `meet_reach`'s
+    `r <= room` check, after `at_vertex` reads only f5's pole factor. f3's foot is read off
+    its pcurve at (0, 0.9999999999999999), one ulp off the collapsed side `v = 1`, so
+    `pole_at_foot` does not see the pole. Snapping the foot onto the side reads both
+    poles, but the ball is still open, at the `at_vertex` gate.
+  - Outward: no ball is tried at the pole (least 0, not cut short).
+- **Tests.** `pf87_shells` dome inward now runs `scx_check::faces_cross` on the shell and
+  allows only a NURBS-against-NURBS `SsiRefused` (the pole pair). Before, the test asserted
+  nothing about undecided pairs; on the base it fails this check on the four cylinder pairs.
+  The outward shell's search costs about 38 s, nearly all on the pole pair it refuses, so it
+  is left out until the pole slice; both shells take the same path at the seam. The
+  scx-check suite passes unchanged (331).
+- **Costs** (test profile, instructions:u, one core pinned; base 882dd0cd27):
+
+  | Test | base | branch |
+  |---|---|---|
+  | dome inward, with the shell's crossing search | 53.005G | 53.157G (+0.3%) |
+  | dome outward, with the shell's crossing search | 759.38G | 759.53G (+0.02%) |
+  | half torus notched at its seam | 48.056G | 48.057G |
+  | tube flare two thick | 61.54G | 61.54G |
+
+  The op and the search cost the same as before. The inward test pays 24G for its added
+  search (29.05G before), which is test cost, not op cost.
+
+retries: none. slow-downs: none in the op (+0.3% at most); the dome inward test is 29G to
+53G for its new crossing search. pin-shape: none. sampled: none. solidcore bugs: none.
+
+## offset-ssi-2 pole slice as built (12-11, area-offset-ssi-2-1): PF2850 slice 2
+
+- **The pair.** The pf87 dome's two NURBS halves, f3 and f5, both collapse to the pole and
+  meet along two meridians there. Both shells now decide the pair (found none, undecided
+  none). Before, inward refused it at the `at_vertex` gate and outward never tried a ball.
+- **As built (`scx-check` `cross/corner.rs`, `cross.rs`; `scx-nurbs-surface` `pole_factor`):**
+  - `pole_foot`: the foot is put on the collapsed side that the face's own loop passes the
+    vertex across, as its collapsed use's uv says. The side must be strictly nearest that uv;
+    on a tie, nothing is read. f3's pcurve ends at `v = 0.9999999999999999`. The factor is
+    still the surface's whole side, read exactly.
+  - `PoleFactor::moved_to` and `second_pole`: the halves' apexes round about 6e-15 apart.
+    The second pole is read about the first's apex. Its box readings are of `M - A` and do
+    not move, and `face_gap` grows by the move's length, rounded up. Frames must still be
+    equal bit for bit.
+  - `shared_edge` and `edge_ball`: the faces share both edges at the vertex, and their
+    sectors share bins at each. Where neither edge decides alone and both edges' cones are
+    apart, both are taken together. Every reaching gap piece must reach one of them, and the
+    band bound is the larger of the two edges' (`edge_bound`).
+  - `pole_holes`: every point of the side is the vertex, so a square about one foot left the
+    asks meeting at the pole. Each face also gets the square about its in edge's foot, plus a
+    strip along the whole side, grown as `hole` grows its sides. Every box is proved in the
+    ball.
+    Taken only where both faces are collapsed to the vertex. Beside a face that is not
+    (blend-track 11429 call 6: a revolved face on its axis against a plane), the strip
+    changed the asks, and F8/F10 and F9/F10 were refused (difftest
+    `a_slanted_side_beside_a_provable_one_is_tubed`, caught by CI).
+  - `cross::pair`: a ball is tried where both faces are collapsed to the vertex, even when
+    the bands run to it (outward: least 0, not cut short).
+- **Tests.**
+  - New unit tests: `two_shared_edges_decide_together_where_their_cones_are_apart`, and
+    `a_factor_moved_to_another_pole_carries_the_move_in_its_gap` (the readings still hold
+    about the moved apex).
+  - Changed on purpose: the PF2624 test `pole_faces_with_other_apexes_or_turned_frames_are_
+    not_read_together` is now `..._with_turned_frames_are_not_read_together_and_other_
+    apexes_are_moved`. The lifted wall (apex +1e-9) is now read, with its gap at least 1e-9
+    larger. The turned frame is still open.
+  - `pf87_shells` dome inward now asserts that the crossing search leaves nothing undecided
+    and finds nothing. Before, it allowed the pole pair's `SsiRefused`.
+  - Outward stays unsearched: about 75 s, see below.
+- **Costs** (test profile, instructions:u, one test at a time; base 735e25ddb3, slice 1 on
+  main):
+
+  | Test | base | branch |
+  |---|---|---|
+  | dome inward, with the shell's crossing search | 52.86G (2.2 s) | 247.42G (9.4 s) |
+  | dome outward, op only | 380.84G (17.7 s) | 1986.39G (91.3 s) |
+
+  The pin was not measured on these cases this slice.
+
+  The cost is the pole pair, now proved where it was refused at once. The offset op's own
+  gate asks it too, so the outward op pays it as well; the gate passed the refusal before.
+  The lever is the bands along the meridians:
+  - Inward, they are 2.3e-3 wide. The only slow asks are the two pieces next to the pole
+    where the band stops, about 3 s each.
+  - Outward, they are 3e-8 wide, so the halves are asked whole, 6e-8 apart along both
+    meridians. That is one ask of about 73 s, spent in interval Taylor enclosures.
+
+  Why the outward bands are so narrow (the band module's accuracy margins on a smooth
+  joint) is the next thing to read.
+
+retries: none. slow-downs: yes. Dome inward test 4.7x; dome outward op 5.2x (380G to
+1986G), the pole pair proved where it was refused. SD row asked; lever above. pin-shape:
+none. sampled: none. solidcore bugs: none.
 ## PF2876-PF2878 as built (12-06, area-groove-chamfer-5): plain Joins run on, creases at one vertex share, recorded Join gaps
 
 From the fourth review of PF2725 (gc-review-4: F1, F2/b, F3; SD332 measured).
