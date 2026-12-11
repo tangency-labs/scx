@@ -35,7 +35,7 @@
 use core::f64::consts::TAU;
 
 use scx_bodyq::{PointClass, classify_point};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, RegionId};
 use scx_make::{Screw, ScrewAxis, cylinder, screw};
@@ -68,6 +68,11 @@ const BOTH_HANDS: f64 = 165.382_337_859_497_06;
 
 /// The groove of one hand: `1.0` right, `-1.0` left.
 fn groove(hand: f64) -> Brep {
+    screwed(hand, 8.0)
+}
+
+/// The groove of one hand over `turns`.
+fn screwed(hand: f64, turns: f64) -> Brep {
     let doc = Document::default();
     let c: Vec<Point2> = SECTION.iter().map(|&[x, y]| Point2::new(x, y)).collect();
     let segs = (0..4)
@@ -83,7 +88,7 @@ fn groove(hand: f64) -> Brep {
     };
     let motion = Screw {
         pitch: PITCH * hand,
-        turns: 8.0,
+        turns,
         law: vec![],
     };
     screw(&region, &plane, axis, &motion, &mut PlainCx::new().cx(&doc))
@@ -186,5 +191,26 @@ fn both_hands_cut_where_their_edges_cross_the_ends() {
         let found =
             scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
         assert!(found.list.is_empty(), "{foot}: {:?}", found.list);
+    }
+}
+
+/// `PF2895`: the grooves over 9 turns (both ends past the shaft's), the shaft `1.37e-6` above
+/// SolidCraft's start. The end plane's section of each hand's flank is read by its samples
+/// along the union's fitted flank-flank edge (a planar spiral from the roots' crossing out to
+/// the shaft's rim) while it is proved to leave it by `1.002e-5`, just past the edge's
+/// coincidence, and the plane lies on neither flank. Taken along, the end and the flank would
+/// meet at that edge while their own crossing stands past their accuracy from it (a
+/// `FacesCross` at the full check). Not built yet: the cut and the union both refuse, naming
+/// the edge, rather than build a body the check refutes.
+#[test]
+fn both_hands_refuse_a_section_proved_off_the_edge_it_follows() {
+    let both = op(&screwed(1.0, 9.0), &screwed(-1.0, 9.0), BooleanOp::Union);
+    let s = shaft(1.37e-6);
+    for how in [BooleanOp::Subtract, BooleanOp::Union] {
+        let doc = Document::default();
+        match boolean(&s, &both, how, &mut PlainCx::new().cx(&doc)) {
+            Err(BooleanError::Unsupported(BooleanUnsupported::RunApart { .. })) => {}
+            got => panic!("{how:?}: {:?}", got.map(|o| volume(&o.body))),
+        }
     }
 }
