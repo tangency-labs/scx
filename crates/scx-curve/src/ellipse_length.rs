@@ -53,7 +53,7 @@ const FIRST_NODES: usize = 8;
 // ellipse 10 by 0.5 at width 1e-9) costs what about 530 pieces do; an ellipse's B-spline
 // bracket at width 1e-9 takes 10^4 to 65,536 pieces (1.18e9 on 15 by 8, against 0.11M for
 // its series). An arc of a flat ellipse asked a loose width can cost more than its few
-// pieces did: 10 by 0.5 over 1.5 at 1e-3, 2.6M against 0.77M (PF2976 slow-down).
+// pieces did: 10 by 0.5 over 1.5 at 1e-3, 2.6M against 0.77M (SD355).
 const MOST_PRODUCTS: usize = 8 * MAX_PIECES;
 
 /// `[x - e, x + e]`, rounded outward.

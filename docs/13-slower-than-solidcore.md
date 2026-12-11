@@ -19,7 +19,7 @@ Each entry gives:
 
 ## Entries
 
-### An arc of a flattish ellipse asked a loose length width (SD pending, PF2976, scx-curve, 2026-12-11)
+### An arc of a flattish ellipse asked a loose length width (SD355, PF2976, scx-curve, 2026-12-11)
 
 scx `area-ellipse-len-1` against solidcore ba1011fe0d and scx main 753df04e: user-mode instructions on one pinned core, op only (a load-only run subtracted). scx: `Curve::length_bracket` on `Curve::Ellipse` in the test profile with debug assertions off; the pin: a release probe calling `Curve::length_bound` on an `Ellipse` arc of the same angle.
 
@@ -35,7 +35,7 @@ scx `area-ellipse-len-1` against solidcore ba1011fe0d and scx main 753df04e: use
 
 **Ideas left (estimates).** Take the B-spline route when the series' node count times its per-product cost is above the halving's likely pieces (an estimate from the width and the curvature), or sum the coefficients by FFT (`N log N`, not `N^2 / 2`): either brings these back to about the pin's cost.
 
-**Follow-up row:** SD pending (asked of the coordinator with PF2976).
+**Follow-up row:** SD355.
 
 ### Splitting by a whole NURBS torus (SD13, PF1243, scx-boolean, 2026-12-09)
 
