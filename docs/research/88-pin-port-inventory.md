@@ -86876,6 +86876,50 @@ Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `
 sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
 error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
 
+## offset-strict-6 slice 1 as built (12-11, area-offset-strict-6): PF2986, narrow bands on a closed edge
+
+- **Cause.** The moves -7 pair `(5,8)` (the branch cylinder moved to radius 1 against the chord
+  round moved in by 7) meets along rail `e9`, a ring 12.7 long. Its band (a tube on the branch,
+  a side band on the round) is laid at the reach `APART` allowances over `sin theta`, 0.41 mm,
+  at every count. Each piece is that wide in space, so the pairs of pieces whose boxes meet span
+  the same arc of the ring at every count, and the ring's tangent turns over that arc as much
+  at 512 pieces as at 8. At 128 every tube piece holds; the first failing pair (tube piece
+  4 pieces away from the side piece) has Cramer's determinant enclosing 0 (a tangent joint) and
+  the sided bound `k = e (|w| + g / c) / c_a` with `g / c` from the tangent's hull over the pair's
+  stretch: depth 1.29e-5 at an allowance of 1.0e-5. At 8-64 and 256-512 tube pieces fail their
+  own claims (most `sigma (p' x d) > 0` over `T`, which grows to many pieces because the box's
+  `l`-range is the reach, not the piece). Narrow tubes (PF2563) did not change it: their width
+  cap (`NARROW` times the piece) is above the reach at these counts, and the side band on the
+  round, which they do not narrow, is the fixed-width party of the failing pair.
+- **Fix (scx-check `cross/band.rs`).** `banded`: on a closed edge whose band no count proves at
+  the full reach, the edge is laid again with both sides' reach cut to `RING_NARROW` (a quarter)
+  and searched over every count again (`laid_along` takes the share; 1 everywhere else). The
+  proof is unchanged and holds at any width (module doc, "Narrow bands on a closed edge"); a
+  band proved at the full reach is taken as before, so no proved band changes; a pair refused
+  at its first ask (`refused`) is not searched again. Moves -7: proved at 128 pieces; the
+  pair is decided (Full check: nothing found, nothing undecided). Tried and dropped: a quarter
+  of the reach on every closed edge up front proved `e9` but left `(0,8)` (edge 8 against the
+  pipe, proved at the full reach before) refused at the joint, so the narrowed search runs only
+  where the full reach proves at no count. `RING_NARROW` is a choice of method like `WIDEST`:
+  a quarter and a sixteenth both prove here (128 and 64 pieces). No tolerance changed.
+- **Tests.** scx-offset `pin_move_pm1_8c::a_pipe_with_a_chord_rounded_branch_shells_inward`:
+  `moves_far_in` now asserts nothing undecided (was: only `(5,8)` SsiRefused). Removed: none.
+  No scx-check unit test with a small tangent ring (no maker for one in scx-check's
+  dev-dependencies); a test-gaps line is added.
+- **Costs** (instructions:u, taskset one core, best of 3, scx-offset test program with debug
+  assertions off; op = the case less making the rounded tee, 16.47G; base = main with PF2850
+  step 2b):
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | moves -7 (offset_faces + Full check), op | 80.77G, `(5,8)` refused | 93.15G (+15.3%), decided | no op-only probe; whole test 136.1G (release, offset-strict-4) |
+
+  The narrowed search is the added work (a second lay and count search, 8 to 128 pieces, on
+  the one closed edge that failed). Declared at the site (`// perf:` in `banded`).
+
+retries: none (the narrowed search is a proof search over a stated sizing, as the counts and
+PF2563's narrow tubes are; declared: band.rs `banded`, after `band_of` fails on a closed edge).
+slow-downs: moves -7 op +15.3% (above). sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## PF2940 as built (12-11, area-blend-track-gap-6-2): a rail's pcurve on its net's stations
 - **The gap.** On a support with no closed-form pcurve, the rail's pcurve was the traced rail. Its
