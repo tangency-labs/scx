@@ -81280,3 +81280,11 @@ sliver joins its neighbour, whose step is the least over both, so every step sti
   this case: not measured.
 - retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
   solidcore bugs: none. pin-shape: none.
+
+## PF2864 as built (12-11)
+
+PF2864: `scx_tess::tessellate` of an aircraft fuselage loft (28 periodic 120-span sections) refused `Defect(Duplicate { face: 1 })` on a planar cap at chord 0.0625. Re-run on main f8d9ad41d9 (after PF2856's sliver cut in `edge::stepped`): gone. Chord 0.0625: 205684 triangles, max chord bound 0.06249 (0.1: 143586 triangles, unchanged); `display_plan` Prove/Defer meshes at 0.0625 and 0.1 build as before (release build, one call each). With `edge.rs` put back to its pre-PF2856 text the same loft, and its first two sections alone, refuse `Duplicate` again, so PF2856 is the fix and no further change was needed.
+
+Test added: `loft_periodic_cap_mesh` (scx-make, `tests/loft_periodic_cap_mesh.rs`, data `tests/data/loft_periodic_pair.txt`): the two fuselage sections at x = 360 and 380 (120 joined cubic spans each) lofted and tessellated at chord 0.0625; the mesh must come out and hold the body's volume within its chord bound. Fails with `Duplicate` on the pre-PF2856 `edge.rs`; passes on main. 0.2 s.
+
+retries: none. slow-downs: none (tests only).
