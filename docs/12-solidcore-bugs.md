@@ -33,6 +33,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
+- [`chamfer-wedge-at-link-middle`](#chamfer-wedge-at-link-middle): a chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`round-end-past-step-gains-volume`](#round-end-past-step-gains-volume): a round ending on a notched step comes out bigger than the body it rounds.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
@@ -450,6 +451,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore, the two rims and the end's arc alone: the truth, 16220.360346449, on the wall in two faces, but refused (`NoRoom`) on the wall in one face with its seam down y = -10. With the seam down y = +10 it builds the same blend. Where a turn is refused, its source builds the convex and the concave chamfer together instead. On the one-face wall the refusal of the first turn is measured. On the two-face wall that the second turn is refused is inferred from the result, not traced.
 - scx: the truth on every one of these bodies. Where the seam is the wall's own it is turned away from the cusp. Where a notch leaves it nowhere to go, the blend is refused, and the edges are never built together.
 - Evidence: `crates/scx-blend/tests/turned_over_sides.rs`, `a_wall_in_two_faces_is_chamfered_as_one`, `a_seam_down_a_cusp_is_turned_out_of_the_way` and `a_refused_turn_is_refused`; research 88, "PF915 as built".
+- Seen: current pin.
+
+### `chamfer-wedge-at-link-middle`
+
+**A chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.**
+
+- Input: the cylinder of radius 5 and height 12 under the ridge roof (two planes through y = 0, z = 8, slopes 0.6 each side), its side a NURBS face with the seam at angle `s`; the whole rim chamfered 1 in one call. The ridge's two ends are sharp corners, so each plane's rim is its own tangent chain; the seam splits one of them in two.
+- Truth: the same solid for every `s` (528.3185307 before the chamfer), so the same chamfer. A chamfer's sizes become fixed offsets at one wedge per chain (research 80, `BL54a`), so its truth is the unsplit rim's: the pin's own body with the seam at a ridge end (`s` = 0 or 180), 501.910445313506.
+- solidcore (ba1011fe0d, probe): the wedge is read at each edge's parameter middle and the chain takes the narrowest, so the seam's vertex moves it: 508.578126 at `s` = 30 or 150, 507.374545 at 60 or 120, 506.609530 at 75 or 105, 506.019328 at 85 or 95, 505.697201 at 90, 501.910445 at 0 or 180 (1.3% apart); at 10, 170, -10 and within 2 of the ridge it refuses. The rim is one rational quadratic split at the seam, so the middles are not the angular ones: 14.468 and 104.468 degrees at `s` = 30.
+- scx: the same rule, on an exact ellipse whose parameter is the angle, so the middles are 15 and 105 degrees: 508.539069 at 30 (-7.7e-5 from the pin), 507.272174 at 60 (-2.0e-4, and Full check undecided). Read at the pin's middle points instead, scx gives the pin's bodies to 9e-9 (508.578121533, 507.374543075, Full-clean): the gap is the curves' parametrisation, not the wedge code.
+- Evidence: research 88, "PF2953 (a) as found".
 - Seen: current pin.
 
 ### `blend-end-wall-by-order-round-the-vertex`
