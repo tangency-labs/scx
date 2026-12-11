@@ -350,6 +350,7 @@ pub fn split_faces(
         ranged: BTreeSet::new(),
         readings: crate::reading::Readings::default(),
         tangent: Vec::new(),
+        pinch: None,
     };
     let ff = FaceFace {
         sections: cuts

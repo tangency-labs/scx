@@ -136,6 +136,8 @@ fn only_the_recipes_near_the_resolution_depend_on_it() {
         "crease-0.3c",
         "crease-10c",
         "crease-3c",
+        // its six mouths stand where the surfaces part by the zone (PF2787)
+        "seam-box-minus-sphere",
     ];
     want.sort_unstable();
     assert_eq!(moved, want);
@@ -367,9 +369,16 @@ fn booleans_agree_with_textbook_formulas() {
             sum(sphere(7.5), blk(5.0, 17.5, 15.0)),
         ),
         ("seam-sphere-sphere", sum(sphere(3.0), sphere(2.0))),
+        // Opened at the six touches (PF2787): each mouth stands where the surfaces part by
+        // the zone 1e-5, a face losing the disc of radius^2 `2 r z - z^2` and the ball the
+        // cap of area `2 pi r z`; the volume moves below any accuracy asked.
         (
             "seam-box-minus-sphere",
-            (1000.0 - 500.0 * PI / 3.0, 600.0 + 100.0 * PI),
+            (
+                1000.0 - 500.0 * PI / 3.0,
+                600.0 + 100.0 * PI
+                    - 6.0 * (PI * (2.0 * 5.0 * 1e-5 - 1e-10) + 2.0 * PI * 5.0 * 1e-5),
+            ),
         ),
         ("seam-torus-sphere", sum(torus, sphere(2.0))),
         ("seam-torus-box", sum(torus, blk(6.0, 4.0, 6.0))),

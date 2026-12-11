@@ -542,7 +542,16 @@ pub(super) fn recipes(res: f64) -> Vec<Recipe> {
         )
         .pinched(),
     );
-    // The box less its inscribed r = 5 sphere, which touches every face at its centre.
+    // The box less its inscribed r = 5 sphere, which touches every face at its centre. The
+    // wall between the ball's void and the outside is thinner than the resolution at each
+    // touch, and is opened there (PF2787, Brett's sub-resolution ruling 12-10 (a), (b)): one
+    // shell, the faces joined through six mouths (genus 5). Each mouth stands where the
+    // surfaces part by the zone `z` (`res`): the face loses a disc of `pi (2 r z - z^2)` and the
+    // ball a cap of `2 pi r z`; the volume moves by `pi (r z^2 - 2 z^3 / 3)` a mouth, below
+    // any accuracy asked. Cells: the cube's 8 vertices and 12 edges, and the six mouth
+    // circles, the one the seam runs through cut twice and the two the seam ends on (the
+    // poles inside them) once.
+    let z = res;
     v.push(
         recipe(
             "seam-box-minus-sphere",
@@ -551,16 +560,19 @@ pub(super) fn recipes(res: f64) -> Vec<Recipe> {
             vec![step(Op::Difference, sphere_at([5.0; 3], 5.0))],
             built(
                 1,
-                2,
-                0,
+                1,
+                5,
                 cells(
-                    20,
-                    12,
+                    15,
+                    19,
                     false,
                     &[(Kind::Plane, 2, 0, 6), (Kind::Sphere, 6, 0, 1)],
                 ),
             ),
-            truth(cube_v - 500.0 * PI / 3.0, cube_a + 100.0 * PI),
+            truth(
+                cube_v - 500.0 * PI / 3.0,
+                cube_a + 100.0 * PI - 6.0 * PI * (4.0 * 5.0 * z - z * z),
+            ),
         )
         .pinched(),
     );

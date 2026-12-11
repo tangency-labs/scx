@@ -269,9 +269,11 @@ fn a_round_on_a_spheres_rim_turned_a_little_builds() {
 
 /// #23000 (row `PF1100`): a quarter about z first, the socket. The ball's seam runs over the
 /// top from the rim, touches the plate's top at a point outside the round, and ends at a pole
-/// inside it; the rail crosses both seam pieces. What is left of the sphere does not wrap, so
-/// both pieces, the pole and its edge go, and the touch stays as a loop of the plate's
-/// collapsed edge alone (the pin keeps the seam as a side edge: the same solid).
+/// inside it; the rail crosses both seam pieces. The wall at the touch is thinner than the
+/// resolution and is opened (PF2787): a mouth that cuts the seam there, its piece from the
+/// mouth to the pole read through by the round (PF2896). What is left of the sphere does not
+/// wrap, so the pieces in the band, the pole and its edge go (the pin keeps the touch as a
+/// point and the seam as a side edge: the same solid within the mouth's bound).
 #[test]
 fn a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds() {
     let (r, f) = (0.975, 0.3);

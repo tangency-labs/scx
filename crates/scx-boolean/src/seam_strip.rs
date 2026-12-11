@@ -126,7 +126,11 @@ pub(crate) fn seam_strips(
         let Some([r0, r1]) = s.ends else {
             continue;
         };
-        if r0 == r1 {
+        // An opened pair's section is its mouth's edge, the zone off the plane's face; the
+        // edges lying on that face there are inside the mouth (PF2786), no seam to join.
+        // perf: the strip's sine is not proved for walls this near tangent, and asking it
+        // reads every window's pieces.
+        if r0 == r1 || ff.opened.contains(&s.faces) {
             continue;
         }
         'side: for side in Side::BOTH {

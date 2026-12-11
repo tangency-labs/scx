@@ -83155,6 +83155,162 @@ the skin creases between the sections.
 - sampled: none. retries: none. slow-downs: none (-0.1% on the fuselage). solidcore bugs:
   loft-share-creases-simple-knots (new). pin-shape: none.
 
+
+
+## PF2786, PF2787 as built (12-06, area-pinch-open-1): a wall pinched at a tangent section is opened
+
+Brett's 12-10 sub-resolution ruling, clauses (a), (b) and (e): where a plane and a cylinder along it,
+or a plane and a sphere, touch within the coincidence and the selection makes the cell between them a
+wall of one operand's material between two voids, the wall is thinner than the resolution along the
+contact and is absent there. Before, stage 4's closed form answered one tangent line or touch point
+(the depth rule) and the build closed the wall: an edge of four fins (`BO31b`), a cavity meeting the
+outside at a point loop (`BO25`), or `ThinnerThanResolution` (PF506).
+
+- **Pinch** (`scx-boolean/src/mouth.rs`). The Boolean asks the stages with its rule's cells
+  (`Pinch::of`, boundary rules only). At a pair whose closed form has a tangent contact, the cells
+  either side are read for both ways the surfaces could lie (`guard::slab`): a wall is a cell solid
+  with one operand's bit, both neighbours void, lying outside the quadric (inside it, the cell is the
+  quadric's cap past the plane, a lump of its own). A contact within the zone of a face's edge (not a
+  seam) is no wall: the cells there are other faces' too.
+- **Mouth** (`scx-ssi/src/analytic/section/mouth.rs`, `analytic::opened`). The section of the
+  quadric by the plane moved the zone towards it: two lines or a circle on the quadric, each curve's
+  `near` the zone (plus a cylinder's lean over its height), Measured as a coincident pair's.
+  Opened only where each line ends on the surface of a face beside the plane's face (a hole through a
+  wall's end: the lines end on the wall's top and bottom); a line ending elsewhere leaves the wall's
+  end against a face the mouth does not open, so the pair keeps its tangent answer (see the gap
+  below).
+- **Cuts** (`faceface::mouth_ends`). A mouth's circle no merged point cuts is cut where the
+  quadric face's boundary edges cross it (a ball's seam around its pole); `pole_edge_along` is not
+  asked of an opened pair (the seam's stretch from the pole lies inside the mouth). Edges lying on
+  the plane at an opened pair are dropped (`mouth::drop_lying`).
+- **Classify**. A point on a seam of an opened pair's face is on that face; a piece inside the mouth
+  (of more than one face where the seam crosses it) is read by `lies_on`, and its uv box's corners
+  are not asked to lie within the reach.
+- **Record**. The plane's pieces inside the mouth the selection leaves out are named:
+  `FeatureRemoved { Opened }` and `Removed { Opened, area, bound = area x zone }` per opened pair.
+- **Merge path**. `boolean`, `combine_with` and `proved_with` ask the last meet with the pinch
+  (`merge_for`); a selection over a merge made without one reads its tangent contacts
+  (`mouth::pinches`) and asks the stages again where one pinches (`Fold::built`, declared perf).
+
+- **Seam strips**. An opened pair's section is not joined into a seam lying on the plane
+  (`seam_strip::seam_strips`): the edges lying there are inside the mouth, and the strip's sine
+  is not proved for walls this near tangent (asking it read every window's pieces, 100x the op).
+
+**Cost** (instructions:u, one pinned core, best of 3, Boolean only, against main aef5199d7c):
+s3 hole at a wall's end d = 0 6.25M -> 9.31M (four fins -> the opened mouth); S1 g = 1e-6
+9.36M -> 17.05M (two voids -> the open pocket); s3 d = 2e-5, S1 g = 1e-3, two blocks, a bore
+through a block: +0.1% (the pinch read at tangent contacts). No pin numbers: these are probe
+bodies with no recorded pin case.
+
+**Deviation from the row: d > 0 uses the zone mouth, not the exact crossing.** A quadric passing the
+plane by d in (0, tol] crosses it exactly, but that crossing leaves sub-resolution notches beside the
+wall's end (clause (a) says they are absent) and its rim and arc vertices merge for d below a few
+nanometres (Trace defects at seam 90, a silently closed face at seam 0 in probes). The zone mouth is
+one construction for every d in (-zone, tol], continuous across d = 0, and its volume error is within
+the record's bound (s3 hole at a wall's end, d = 9e-6: -7.2e-8 against 4.9e-7).
+
+**Gap (not opened by this slice):** a tangent line that ends inside the plane's face at the end of
+the quadric's face (a rod lying inside a block, its end caps' rims touching the face; PF2716's pin at
+the boss's top), or runs past the plane face's rim where another face stands (`drum`'s hole whose
+flat end touches the bore). Those faces would have to stand off by the zone too; they keep `BO31b`'s
+four fins. Suggested follow-up row.
+
+Tests (old answer -> new):
+- `thin_at_the_zone::a_hole_at_a_walls_end_within_the_zone_opens_its_mouth` replaces
+  `a_hole_at_a_walls_end_within_the_zone_touches_it_or_is_refused` (removed on purpose: it pinned
+  d < 0 to `ThinnerThanResolution` and d in [0, 9e-6] to an edge of four fins). Now every d in
+  (-zone, zone), including PF2682's -3e-10, at seams 0 and 90, builds manifold with one
+  `Removed { Opened }` whose bound covers the volume change; +-2e-5 and +-1e-3 are unchanged.
+- `thin_at_the_zone::a_ball_within_the_zone_of_a_blocks_face_opens_a_pocket` (new, S1): gap in
+  (-zone, zone) builds the open pocket (2 shells: outside and the block's), was 2 voids.
+- `tests::tangent::a_ball_inside_a_box_touching_its_top_opens_a_mouth_there` (renamed from
+  `..._leaves_a_cavity_meeting_it_at_a_point`): point loops -> one record.
+- `tests::whole::a_ball_touching_a_face_from_inside_and_crossing_another`: Subtract's vertex at the
+  touch 1 -> 0, one record.
+- `tests::contacts` `seam-box-minus-sphere`: (1, [2], 1) -> (1, [1], 1); the point-loop check is
+  skipped for an opened body.
+- `recipes`: `seam-box-minus-sphere` moved from `touches_inside_a_face_are_built` (the recipe's
+  exact point loops: area, two shells) to `a_box_less_its_inscribed_ball_opens_a_mouth_at_each_touch`
+  (six records, one region of one shell, volume within the bounds).
+- `ops_cases::a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it` (PF1672): one edge
+  of six fins -> none (the block less the hole is opened; the cylinder touches neither mouth edge),
+  volume within the block's record.
+- `merge::the_boolean_is_the_selection_over_the_merge_of_its_operands`: equal work -> the Boolean's
+  work at most the selection's.
+- PF2232, `revolve_sheet_tp`, `tilted_film`, `drum`, `pf2716`, `thin_lens`: unchanged.
+
+
+## PF2786, PF2787 finished (12-11, area-pinch-open-2): regressions, costs, re-expected tests
+
+The first slice's CI run failed nine tests; this slice fixes the two real regressions, takes the
+non-pinch cost back to main's, and re-expects the rest to the opened result (coordinator ruling
+12-11).
+
+- **Pinch read last where it costs** (`mouth::pinched_at`). The cells either side are read first
+  for all four ways the surfaces could lie (labels only); where none is a wall (a union, an
+  intersection, a ball on a box's outside) no foot is taken. The surface feet and the edge feet
+  follow only for a pair that could pinch. This takes `tangent-sphere-box` and the seam recipes'
+  rise away (t_slice work equal to main's on all but `seam-box-minus-sphere`).
+- **A mouth's line ends on a face, not its surface** (`mouth::mouth_ends_on_rim`). The trench
+  stock of the pin's `chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit`
+  (pt-63eaab8c34c4ccd9, scx-blend `bands_cross`): an r 0.5 rod tangent to the trench's wall
+  x = 54 whose line ends at the trench's floor. The floor stands on the void's side of the wall's
+  plane, across a concave corner, so the line's end lies the zone past the floor's edge, where the
+  rod only touches it; the rod's piece between the lines was left uncut and classify refused it
+  (`Defect(Seeds)`). The end must now lie inside the beside face (`face_foot`, `UvSide::Inside`);
+  the trench keeps its tangent line, as on main and in the pin. Test:
+  `thin_at_the_zone::a_hole_tangent_to_a_trench_wall_above_its_floor_keeps_the_tangent_line`.
+- **Seam cut by a mouth, then rounded** (scx-blend `pin_move_pm1_3a`, socket turns `t` = 1e-2,
+  0.1): the ball touches the plate's top, the mouth opens there and the sphere's seam runs through
+  it. Before PF2896 the rim round's fit read the seam's piece from the mouth to the pole as a side
+  edge (TooLarge), and past that the sphere's loop did not close in uv; reproduced without a pinch
+  (a ball with a hole drilled across its seam), so a blend gap, row PF2896, merged as SH1.
+
+**Cost** (instructions:u, Boolean only (op run less operand-only run), release, one pinned core,
+best of 3, main 6870a092ff -> branch; pin `ba1011fe0d` op-only on the same bodies):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| S1 ball in a box less 1e-6 (opens a pocket) | 7.00M | 14.53M | 70.80M |
+| S1 at 0 | 7.00M | 12.44M | 70.80M |
+| S1 at 1e-3 | 3.61M | 3.60M | 64.75M |
+| s3 hole at a wall's end d = 0 (opens) | 3.55M | 6.21M | 50.94M |
+| s3 d = 2e-5 | 4.51M | 4.51M | 114.99M |
+| `seam-box-minus-sphere` (six mouths) | 11.76M | 42.29M | 118.86M |
+| `tangent-sphere-box` | 3.74M | 3.74M | 62.13M |
+| two blocks / a bore through a block | 3.25M / 2.52M | 3.25M / 2.52M | - |
+
+Only pinched pairs pay (the mouth's curves cut, imprinted and proved as a crossing's); t_slice's
+`seam-box-minus-sphere` work 86 -> 452, re-blessed. The pin keeps that recipe's touches as point
+contacts (two shells, the mouths' area kept): recorded in `pin_defects::slice`
+(`bug:sub-resolution-wall-pinched-to-four-fins`, whose entry now says what scx opens).
+
+Tests re-expected on purpose (old answer -> new; what each proved):
+- scx-prismatic `contacts::a_hole_tangent_to_a_side_from_inside_opens_the_side_along_a_line`: an
+  edge of four fins with the closed-form volume -> every edge two fins, one `Removed { Opened }`,
+  volume within its bound.
+- scx-step `write::a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary`: four-use
+  edges written and read back -> two-use edges; the reader fits the mouth's Measured pcurves,
+  proved within the zone (`Note::Fitted`), volume within the record's bound.
+- scx-step `write::a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid`: the
+  tangent line of five uses -> the sheet's edge alone in the mouth, three uses at the far wall;
+  `a_sheet_on_an_edge_of_two_solids_is_written_beside_them_and_each_solid_whole` keeps the
+  five-use write.
+- scx-make `pinched_prism_truth::a_pinched_prism_is_the_rectangles_prism_less_the_discs_prisms`:
+  the Boolean cut's radial touch lines -> two opened mouths, none radial, all edges two fins,
+  volume within the bounds; the extruded prism keeps its touch lines (a pinched profile, not a
+  Boolean; suggested consistency row).
+- scx-blend `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds`: the
+  socket now opened at the touch; with PF2896 (SH1) merged the round builds Full-clean as
+  before (doc comment updated).
+- scx-testkit recipe `seam-box-minus-sphere` truth: 2 shells, point loops, cube + sphere area ->
+  1 shell of genus 5, area less the six mouths' bands.
+- t_booleans: `ladder/02-booleans/018-hole-tangent-to-side-face#6` and
+  `ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6` re-blessed (opened, the volume within
+  the record's bound instead of the touching body's exact one).
+
+Not in this merge: PF2887 (cap-ended tangent lines: a rod lying in a block, the drum's flat end on
+a bore still give four fins). retries: none. sampled: none. pin-shape: none.
 ## PF2871 (a) as built (12-06, area-fish-step-4): a continued patch kept at a raised gap
 
 Ruling 12-11 (coordinator, for review): where the pin's whole continuation (`MAX_EXTENSION`)

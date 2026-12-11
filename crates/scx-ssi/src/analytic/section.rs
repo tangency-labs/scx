@@ -19,6 +19,7 @@ use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
 use super::{Intersection, extruded, nodal, swept};
 
 pub(super) mod hyperboloid;
+pub(super) mod mouth;
 
 /// A conic's semi-axis longer than this many units of its last place past the tolerance is
 /// beyond the precision of the closed form: [`Closed::General`]. `2^-50`, a few units of
