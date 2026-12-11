@@ -86370,6 +86370,27 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 
 - slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).
 
+## PF2982 as built (12-06, length-enclose-1): conic and NURBS length brackets enclose the exact length
+
+ellipse-review-1 note 1: the B-spline route's length bracket missed the exact ellipse length on short arcs. Cause, measured: the route brackets the form (`Curve::nurbs_form`), whose control points, weights and mapped parameter range are rounded at the curve's size, so the bracket is certified for the form and misses the curve by about `eps` times its size (relative to the arc, `eps` size over length; at `t = 5` the mapped range alone put a 1e-10 arc of the ellipse 0.001 by 0.002 0.5% off). Every conic form and every NURBS restriction does it: on main the forms missed 11 of the 18 cases in `tests/data/conic_lengths.txt` at width 0 and had no form for one (the circle's form missed too, but `Curve` takes a circle's closed form). The pin is the same route (docs/12 `conic-length-bracket-misses-short-arcs`).
+
+- `scx_nurbs::length`: the halving is generic over `Pieces` (`piece(a, b) -> PieceBracket`); `bracket_by_halving` and `at_most_by_halving` are the pin's `spline_bound` and `spline_at_most` loops unchanged, a knot span (`Span`) one implementation, `spans_of` the pin's `breaks`.
+- `scx_curve::conic_length` (new): the ellipse, hyperbola and parabola as `Pieces` on their own closed forms. Each conic's chord over `[t1, t2]` is `2 S(h) T(m)` exactly (`S` = sin, sinh, identity; `T` the tangent at the middle parameter), so its length has no cancellation; the three are convex, so the cone of tangents is spanned by the end tangents, `tan phi = |T(t) x T(m)| / T(t) . T(m)`, cross products `ab sin h`, `ab sinh h`, `4F^2 h`; length in `[c, c / cos phi]`, and at most the largest speed times the span. Intervals throughout (`Ivl` `sin_cos`, `sinh_cosh`); `h` and `m` points where the difference and sum are exact. An ellipse's range is cut at the quarter turns first.
+- `Curve::length_bracket`: an ellipse takes the series (PF2976) where it answers, else its pieces; a parabola and a hyperbola their pieces; a NURBS curve its own pieces over the range (no restriction). `Curve::length_at_most`: the same, early stop as before. Domain checks as `nurbs_form`'s (empty extent, more than a turn, outside a NURBS domain, a hyperbola's ends not finite). A short hyperbola arc whose form failed (2 by 0.5 over `[10, 10.000001]`) now has a bracket.
+- `scx_num` `Ivl` `sin_cos` and `sinh_cosh`: a point interval evaluates once (same bits).
+- Not changed, same flaw, for a row: `NurbsForm::parameter_at_length` (`Curve::parameter_at_length` for every kind but line and circle) encloses the parameter on the form, so its bound is the form's, not the curve's. The ellipse series' floor (`eps` times its size, ellipse-review-1 note 2) still makes a short arc's series bracket wider than the pieces' would be; the bracket encloses.
+- Tests: `crates/scx-curve/tests/conic_length.rs` against `tests/data/conic_lengths.txt` (18 cases, 50-digit mpmath from `conic_lengths.py`, truth as the doubles below and above): `every_curve_s_length_bracket_holds_its_exact_length` (strict enclosure at width 0 and at a millionth of the length, met except at the series' floor; short conic arcs within 512 eps), `every_curve_s_length_is_proved_either_side_of_its_exact_length` (`length_at_most` a millionth either side), `a_flat_ellipse_s_short_arc_is_bracketed_to_its_rounding`, `copies_of_a_conic_share_its_length_bracket`. Pin tests: none for short arcs (`curve_length_bound.rs`).
+- Costs, op only, instructions:u on one core, best of 3, scx test profile with debug assertions off, pin release, load-only run subtracted:
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| ellipse 10 by 0.1, turn, 1e-6 (past the series) | 18.00M | 17.98M | 16.59M |
+| ellipse 10 by 0.01, arc 1e-7, width 0 | not run (twin's parameter) | 0.044M (misses) | 0.032M |
+| ellipse 15 by 8, `length_at_most` over [0.3, 2.1], 25 | not run (twin's parameter) | 0.830M | 0.743M |
+| hyperbola 1 by 5 over [-2, 3], 1e-6 | 9.75M | 9.64M | 13.77M (1.41x pin) |
+| cubic NURBS over [0.3, 0.7], 1e-9 | not run | 183.7M | 129.3M |
+
+retries: none. slow-downs: the hyperbola's pieces cost 1.43x main, 1.41x the pin, on its long arc (four `sinh_cosh` per piece against the twin's blossoms); not filed. sampled: none. pin-shape: none (the pin's halving and chord and cone bound, on the conic's own form). solidcore bugs: `conic-length-bracket-misses-short-arcs`.
 
 ## offset-strict-5 slice 1 as built (12-11, area-offset-strict-5-1): PF2850, the ring-edge corner ball
 

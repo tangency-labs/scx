@@ -196,6 +196,37 @@ pub(crate) struct Span {
     cone: Vec<(Terms, Terms)>,
 }
 
+/// A piece's bracket for the halving ([`bracket_by_halving`]): its length lies in
+/// `[lower, upper]`, and `geometric` is the part of the width halving narrows (infinite
+/// without an upper bound), the rest being rounding.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PieceBracket {
+    /// At most the piece's length.
+    pub lower: f64,
+    /// At least the piece's length.
+    pub upper: f64,
+    /// The part of `upper - lower` halving narrows.
+    pub geometric: f64,
+}
+
+/// What brackets the pieces of a curve's length for the halving ([`bracket_by_halving`]):
+/// a NURBS curve's knot span here, a conic's exact form in `scx-curve` (PF2982).
+pub trait Pieces {
+    /// The certified bracket of the length over `[a, b]`, `a < b`; `None` where the bound
+    /// does not hold (a piece outside the part, its rounding not finite).
+    fn piece(&self, a: f64, b: f64) -> Option<PieceBracket>;
+}
+
+impl Pieces for Span {
+    fn piece(&self, a: f64, b: f64) -> Option<PieceBracket> {
+        Span::piece(self, a, b).map(|p| PieceBracket {
+            lower: p.lower,
+            upper: p.upper,
+            geometric: p.geometric,
+        })
+    }
+}
+
 /// One piece `[a, b]` of a knot span and its bracket.
 #[derive(Debug, Clone, Copy)]
 struct Piece {
@@ -505,39 +536,22 @@ fn summed<'p>(pieces: impl Iterator<Item = &'p Piece>, n: usize) -> Option<(f64,
     (n > 0).then(|| ((lower * (1.0 - g)).max(0.0), upper * (1.0 + g)))
 }
 
-/// The pieces' queue over a range and the spans they lie on.
-struct Halving {
-    spans: Vec<Span>,
+/// The pieces' queue over a range and the parts they lie on.
+struct Halving<S> {
+    spans: Vec<S>,
     queue: BinaryHeap<Queued>,
     done: Vec<Piece>,
 }
 
-impl Halving {
-    /// The first pieces: the range cut at the knots inside it.
-    fn new(c: &NurbsCurve<3>, range: Extent1d) -> Result<Self, LengthError> {
-        let domain = c.domain();
-        let (a, b) = (range.min(), range.max());
-        if !(a.is_finite() && b.is_finite() && domain.min() <= a && b <= domain.max()) {
-            return Err(LengthError::Range { range, domain });
-        }
-        if c.degree() == 0 {
-            return Err(LengthError::Degree);
-        }
-        let mut breaks = vec![a];
-        breaks.extend(c.knots().iter().copied().filter(|&t| a < t && t < b));
-        breaks.push(b);
-        breaks.dedup();
-        let mut spans = Vec::new();
-        let mut queue = BinaryHeap::new();
-        for w in breaks.windows(2) {
-            let [lo, hi] = *w else { continue };
-            if hi <= lo {
-                continue;
-            }
+impl<S: Pieces> Halving<S> {
+    /// The first pieces: each part over its range.
+    fn of(parts: Vec<(S, f64, f64)>) -> Result<Self, LengthError> {
+        let mut spans = Vec::with_capacity(parts.len());
+        let mut queue = BinaryHeap::with_capacity(parts.len());
+        for (span, lo, hi) in parts {
             let mid = 0.5 * (lo + hi);
-            let span = Span::of(c, mid).ok_or(LengthError::Span { at: mid })?;
-            let piece = span.piece(lo, hi).ok_or(LengthError::Span { at: mid })?;
-            queue.push(Queued(spans.len(), piece));
+            let p = span.piece(lo, hi).ok_or(LengthError::Span { at: mid })?;
+            queue.push(Queued(spans.len(), Piece::of(lo, hi, p)));
             spans.push(span);
         }
         Ok(Self {
@@ -577,9 +591,164 @@ impl Halving {
         let span = self.spans.get(s).ok_or(LengthError::Span { at: m })?;
         let left = span.piece(piece.a, m).ok_or(LengthError::Span { at: m })?;
         let right = span.piece(m, piece.b).ok_or(LengthError::Span { at: m })?;
-        self.queue.push(Queued(s, left));
-        self.queue.push(Queued(s, right));
+        self.queue.push(Queued(s, Piece::of(piece.a, m, left)));
+        self.queue.push(Queued(s, Piece::of(m, piece.b, right)));
         Ok(Some(true))
+    }
+}
+
+impl Piece {
+    fn of(a: f64, b: f64, p: PieceBracket) -> Self {
+        Self {
+            a,
+            b,
+            lower: p.lower,
+            upper: p.upper,
+            geometric: p.geometric,
+        }
+    }
+}
+
+/// The first pieces of `c` over `range`: the range cut at the knots inside it, each on its
+/// knot span.
+fn spans_of(c: &NurbsCurve<3>, range: Extent1d) -> Result<Vec<(Span, f64, f64)>, LengthError> {
+    let domain = c.domain();
+    let (a, b) = (range.min(), range.max());
+    if !(a.is_finite() && b.is_finite() && domain.min() <= a && b <= domain.max()) {
+        return Err(LengthError::Range { range, domain });
+    }
+    if c.degree() == 0 {
+        return Err(LengthError::Degree);
+    }
+    let mut breaks = vec![a];
+    breaks.extend(c.knots().iter().copied().filter(|&t| a < t && t < b));
+    breaks.push(b);
+    breaks.dedup();
+    let mut parts = Vec::with_capacity(breaks.len());
+    for w in breaks.windows(2) {
+        let [lo, hi] = *w else { continue };
+        if hi <= lo {
+            continue;
+        }
+        let mid = 0.5 * (lo + hi);
+        let span = Span::of(c, mid).ok_or(LengthError::Span { at: mid })?;
+        parts.push((span, lo, hi));
+    }
+    Ok(parts)
+}
+
+/// The length over `parts` (each a [`Pieces`] over its range, the ranges not overlapping)
+/// as a certified bracket, the piece whose bracket halving narrows most halved first until
+/// the bracket is no wider than `width`, the pieces reach [`MAX_PIECES`], or the widest piece
+/// is mostly rounding (module docs; the pin's `spline_bound` halving). A bracket wider than
+/// asked is returned as it stands, with [`LengthBracket::short`] naming why.
+///
+/// # Errors
+///
+/// [`LengthError::Width`] for a width not finite or negative; [`LengthError::Span`] where a
+/// piece has no bracket.
+pub fn bracket_by_halving<S: Pieces>(
+    parts: Vec<(S, f64, f64)>,
+    width: f64,
+) -> Result<LengthBracket, LengthError> {
+    if !(width.is_finite() && width >= 0.0) {
+        return Err(LengthError::Width { width });
+    }
+    let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+        return Ok(LengthBracket {
+            lower: 0.0,
+            upper: 0.0,
+            pieces: 0,
+            short: None,
+        });
+    };
+    let at = 0.5 * (first.1 + last.2);
+    let mut h = Halving::of(parts)?;
+    let mut pieces = h.queue.len();
+    let mut halvings = 0_usize;
+    let mut floored = false;
+    while pieces < MAX_PIECES {
+        if halvings.is_multiple_of(SUM_EVERY)
+            && h.bracket().is_some_and(|(lo, hi)| hi - lo <= width)
+        {
+            break;
+        }
+        match h.halve()? {
+            Some(true) => {
+                pieces += 1;
+                halvings += 1;
+            }
+            Some(false) => {}
+            None => {
+                floored = true;
+                break;
+            }
+        }
+    }
+    let count = h.count();
+    let (lower, upper) = h.bracket().ok_or(LengthError::Span { at })?;
+    let wide = upper - lower > width;
+    let short = if !wide {
+        None
+    } else if floored || count < MAX_PIECES {
+        Some(Short::Floor)
+    } else {
+        Some(Short::Cap)
+    };
+    Ok(LengthBracket {
+        lower,
+        upper,
+        pieces: count,
+        short,
+    })
+}
+
+/// Whether the length over `parts` (as [`bracket_by_halving`]) is at most `limit`,
+/// certified, stopping as soon as the pieces settle it (the pin's `spline_at_most`):
+/// `Some(true)` where it is proved at most `limit`, `Some(false)` where it is proved more,
+/// `None` where `most` pieces (at most [`MAX_PIECES`]) or the rounding do not settle it.
+///
+/// # Errors
+///
+/// [`LengthError::Width`] for a limit not finite or negative; [`LengthError::Span`] where a
+/// piece has no bracket.
+pub fn at_most_by_halving<S: Pieces>(
+    parts: Vec<(S, f64, f64)>,
+    limit: f64,
+    most: usize,
+) -> Result<Option<bool>, LengthError> {
+    if !(limit.is_finite() && limit >= 0.0) {
+        return Err(LengthError::Width { width: limit });
+    }
+    if parts.is_empty() {
+        return Ok(Some(true));
+    }
+    let mut h = Halving::of(parts)?;
+    let mut pieces = h.queue.len();
+    let mut halvings = 0_usize;
+    let most = most.min(MAX_PIECES);
+    loop {
+        if halvings.is_multiple_of(SUM_EVERY)
+            && let Some((lower, upper)) = h.bracket()
+        {
+            if upper <= limit {
+                return Ok(Some(true));
+            }
+            if lower > limit {
+                return Ok(Some(false));
+            }
+        }
+        if pieces >= most {
+            return Ok(None);
+        }
+        match h.halve()? {
+            Some(true) => {
+                pieces += 1;
+                halvings += 1;
+            }
+            Some(false) => {}
+            None => return Ok(None),
+        }
     }
 }
 
@@ -614,46 +783,7 @@ impl NurbsCurve<3> {
             }
             return Ok(empty(0));
         }
-        let mut h = Halving::new(self, range)?;
-        let mut pieces = h.queue.len();
-        let mut halvings = 0_usize;
-        let mut floored = false;
-        while pieces < MAX_PIECES {
-            if halvings.is_multiple_of(SUM_EVERY)
-                && h.bracket().is_some_and(|(lo, hi)| hi - lo <= width)
-            {
-                break;
-            }
-            match h.halve()? {
-                Some(true) => {
-                    pieces += 1;
-                    halvings += 1;
-                }
-                Some(false) => {}
-                None => {
-                    floored = true;
-                    break;
-                }
-            }
-        }
-        let count = h.count();
-        let (lower, upper) = h
-            .bracket()
-            .ok_or_else(|| LengthError::Span { at: range.mid() })?;
-        let wide = upper - lower > width;
-        let short = if !wide {
-            None
-        } else if floored || count < MAX_PIECES {
-            Some(Short::Floor)
-        } else {
-            Some(Short::Cap)
-        };
-        Ok(LengthBracket {
-            lower,
-            upper,
-            pieces: count,
-            short,
-        })
+        bracket_by_halving(spans_of(self, range)?, width)
     }
 
     /// Whether the curve's length over `range` is at most `limit`, certified, stopping as soon
@@ -676,32 +806,6 @@ impl NurbsCurve<3> {
         if range.max() <= range.min() {
             return Ok(Some(true));
         }
-        let mut h = Halving::new(self, range)?;
-        let mut pieces = h.queue.len();
-        let mut halvings = 0_usize;
-        let most = most.min(MAX_PIECES);
-        loop {
-            if halvings.is_multiple_of(SUM_EVERY)
-                && let Some((lower, upper)) = h.bracket()
-            {
-                if upper <= limit {
-                    return Ok(Some(true));
-                }
-                if lower > limit {
-                    return Ok(Some(false));
-                }
-            }
-            if pieces >= most {
-                return Ok(None);
-            }
-            match h.halve()? {
-                Some(true) => {
-                    pieces += 1;
-                    halvings += 1;
-                }
-                Some(false) => {}
-                None => return Ok(None),
-            }
-        }
+        at_most_by_halving(spans_of(self, range)?, limit, most)
     }
 }

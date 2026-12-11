@@ -3094,3 +3094,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: at 1e-6 both equators refuse `ThinnerThanResolution`; the inner and outer lenses are recorded with a second lump. Tests: `crates/scx-boolean/tests/touch_lenses.rs`.
 - Evidence: research 88, "PF2874, PF2875 as built".
 - Seen: current pin.
+
+### `conic-length-bracket-misses-short-arcs`
+
+**solidcore's certified length bracket of an ellipse, a parabola or a hyperbola is its B-spline twin's, and misses the conic's exact length on short arcs.**
+
+- Input: `Curve::length_bound` (scx `Curve::length_bracket`, `length_at_most`) of the ellipse 10 by 0.01 over `[0.3, 0.3000001]`, the hyperbola 3 by 2 over `[0.5, 0.5000001]`, the parabola of focal distance 2.5 over `[1.2, 1.2000001]`; a NURBS curve over part of its domain.
+- Truth: 2.955217986039073456e-7, 2.744089080597234396e-7, 7.810249872522124962e-7 (50-digit mpmath quadrature of each curve's speed, `crates/scx-curve/tests/data/conic_lengths.py`).
+- solidcore (ba1011fe0d): `spline_bound` on the twin, which is certified for the twin's rounded control points and weights and its mapped parameter range, not for the conic; the two differ by about `eps` times the conic's size. scx main ported it: [2.9552179675312605e-7, 2.9552179675313605e-7], [2.7440891083828675e-7, 2.7440891083829654e-7], [7.810249890515561e-7, 7.81024989051583e-7], none holding the truth; a tiny ellipse's arc (0.001 by 0.002 over `[5, 5 + 1e-10]`) was off by 0.5%. A NURBS curve's restriction rounds its points the same way. On a long arc the pin's bracket equals scx main's to 1 ulp (hyperbola 1 by 5 over `[-2, 3]`); the short arcs were not probed on the pin (its ellipse bracket takes the twin's parameter, and the short hyperbola has no twin: `NoNurbsForm`).
+- scx: the conics' own chord and cone pieces (`scx_curve::conic_length`), a NURBS curve's own pieces over the range; every case holds its truth. Tests: `crates/scx-curve/tests/conic_length.rs`.
+- Evidence: research 88, "PF2982 as built".
+- Seen: current pin.
