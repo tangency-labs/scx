@@ -225,6 +225,7 @@ mod tests {
             entity: 4,
             gap: scx_step::GapKind::EdgeToFace,
             reached: Bracket::new(0.0, 1.0).unwrap(),
+            why: scx_surface::Short::Exhausted(scx_num::budget::Exhausted { limit: 1 }),
         };
         assert_eq!(of_build_error(&u).category, Category::SkippedUndecided);
         // A typed refusal names its cause.
