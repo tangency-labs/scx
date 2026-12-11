@@ -791,17 +791,17 @@ fn selected(
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, budget, stop)?;
     // PF2204: a lens under the coincidence is one edge; a cellular build keeps its walls.
-    let mut raised = if cellular {
-        Vec::new()
+    let (mut raised, collapsed) = if cellular {
+        (Vec::new(), BTreeMap::new())
     } else {
-        let (w, r) = lens::lenses(&mut m, doc, budget, stop)?;
-        for x in &w {
+        let done = lens::lenses(&mut m, doc, budget, stop)?;
+        for x in &done.warnings {
             if let Entity::Face(f) = x.entity {
                 kept.remove(&f);
             }
         }
-        warnings.extend(w);
-        r
+        warnings.extend(done.warnings);
+        (done.raised, done.across)
     };
     // The tool's features left out on its way are the result's too (`a`'s come with its
     // draft).
@@ -854,11 +854,16 @@ fn selected(
     let cells = cells
         .then(|| region_cells(&body, &kept, rule))
         .transpose()?;
-    crate::guard::sheets_held(
-        &body,
-        |f| absorbed.get(&f).map_or(f, |&(s, _, _)| s),
-        &sheets,
-    )?;
+    // A kept face as it is in the body: merged into its survivor, then each lens or strip
+    // collapse onto the face across (one of its own shell: the same regions, PF2857).
+    let live = |f: FaceId| {
+        let mut f = absorbed.get(&f).map_or(f, |&(s, _, _)| s);
+        while let Some(&g) = collapsed.get(&f) {
+            f = g;
+        }
+        f
+    };
+    crate::guard::sheets_held(&body, live, &sheets)?;
     for &(survivor, _, _) in absorbed.values() {
         kept.remove(&survivor);
     }

@@ -92,12 +92,15 @@ struct Collapse {
 /// The pair tests read each edge's reach as it was before this op ([`Reaches`]): an edge
 /// raised by one collapse does not license the next (a tilted screw's crevice, 2.2e-5 wide,
 /// read against its top rim raised to 1.9e-5 by the lens over it, ls-review-1).
+///
+/// Also each face collapsed, with the face across that took its place ([`Lenses::across`]).
 pub(crate) fn lenses(
     m: &mut Imprint,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<Warning>, Vec<Raise>), BooleanError> {
+) -> Result<Lenses, BooleanError> {
+    let mut collapsed = BTreeMap::new();
     let mut raised = Vec::new();
     let mut reaches = Reaches::of(m, doc);
     let mut todo: BTreeSet<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
@@ -159,6 +162,7 @@ pub(crate) fn lenses(
         };
         let (kept, across, strip) = (c.kept, c.across, c.strip);
         if collapse(m, &c, doc, budget, stop, &mut out, &mut raised)? {
+            collapsed.insert(c.face, across);
             let fins = &m
                 .draft
                 .edge(kept)
@@ -204,7 +208,20 @@ pub(crate) fn lenses(
             return Err(refused(m, f, across));
         }
     }
-    Ok((out, raised))
+    Ok(Lenses {
+        warnings: out,
+        raised,
+        across: collapsed,
+    })
+}
+
+/// What [`lenses`] did: its warnings and raises, and each face it collapsed with the face
+/// across that took its place, one of its own shell beside it, so with the same regions
+/// either side (PF2857).
+pub(crate) struct Lenses {
+    pub(crate) warnings: Vec<Warning>,
+    pub(crate) raised: Vec<Raise>,
+    pub(crate) across: BTreeMap<FaceId, FaceId>,
 }
 
 /// The op's refusal for a face `f` of the draft that lies within the resolution of face
