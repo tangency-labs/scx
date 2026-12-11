@@ -15,7 +15,7 @@ use scx_num::units::Length;
 use scx_p21::P21Error;
 use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
-use scx_surface::{Bracket, GapError, OffsetError, Surface, SurfaceError};
+use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
 use crate::{GapKind, Imported, Raise, SolidOrSheet};
 
@@ -126,8 +126,10 @@ pub enum BuildError {
         /// The `EDGE_CURVE` (or the `POLY_LOOP`).
         edge: u64,
     },
-    /// A gap the budget did not decide: the body is not built rather than built on a
-    /// sampled guess (R2).
+    /// A gap the search did not decide: the body is not built rather than built on a
+    /// sampled guess (R2). Its kind is the search's ([`GapError::kind`]): a budget that ran
+    /// out is the caller's limit, a stop the caller's, floating point that ends a search with
+    /// no finite bound the method's (row PF2871).
     Undecided {
         /// The edge or vertex.
         entity: u64,
@@ -135,6 +137,8 @@ pub enum BuildError {
         gap: GapKind,
         /// The bracket reached.
         reached: Bracket,
+        /// Why the search ended.
+        why: Short,
     },
     /// A gap that cannot be measured (its range is not finite, or its surface is procedural).
     Gap {
@@ -227,7 +231,11 @@ impl BuildError {
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
             Self::Curveless { cause, .. } => cause.kind(),
-            Self::Undecided { .. } => ErrorKind::Exhausted,
+            Self::Undecided { reached, why, .. } => GapError::Undecided {
+                reached: *reached,
+                why: *why,
+            }
+            .kind(),
             Self::Gap { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::Mass { cause, .. } => cause.kind(),
@@ -283,6 +291,7 @@ impl fmt::Display for BuildError {
                 entity,
                 gap,
                 reached,
+                ..
             } => write!(
                 f,
                 "the {} gap of #{entity} is undecided in [{}, {}] mm",

@@ -82744,6 +82744,51 @@ Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinde
 
 retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.
 
+## PF2871 as built (12-06, area-fish-step-3): the fish sheet's PastPatch faces after PF2868, and the undecided gap's kind
+
+Tracking row. After PF2868 (FS1) and PF2870 the three fish cuts were re-run (`face16727`,
+`around16727`, `rational9`; surfaces of refused on and off) and the `step_edge_past_patch`
+faces traced in `extend::continued_patch`. Each is a face on a rational corner patch whose `u`
+end spans are tiny (3.1e-7 to 1.2e-6 of a 0.008 `u` range: the rows by the collapsed corner),
+so the pin's `MAX_EXTENSION` (5 % of the end span, `assembly/extend.rs`, kept as is) continues
+`u` by under 1e-7 and only `v` (a single span) by 0.05. The whole continuation brings the edge
+nearer but not within the allowance (1e-5 mm), which is the `PastPatch` refusal:
+
+| face | edge | gap on the patch as given (mm) | on the whole continuation (mm) |
+|---|---|---|---|
+| #16727 | #13348 | 0.0238 | 5.69e-4 |
+| #17292 | #13331 | 0.0838 | 0.0490 |
+| #18030 | #13375 | 0.0903 | 0.0555 |
+
+Each face also has edges 7.1e-3 to 8.6e-2 mm off that no continuation moves (#16697, #16707,
+#17272, #17286, #17999 on these faces, #16723 on #20614; PF2869 is about such edges). The pin
+(`step_import`, SMLib trims) keeps every one of these faces with the edges' tolerances raised
+to their gaps (up to 8.418e-2 mm on `face16727`, 3.993e-1 mm on `rational9`), and its own
+check then fails the body (`SmBrep` Test #59 x4 and #82 x4 on `face16727`; 26 and 22 on
+`rational9`). `rational9` in scx is refused `shell_not_connected` with or without surfaces of
+refused (its faces built alone do not sew into one sheet), the pin keeps all 9 faces as an
+open body.
+
+Causes, for rows (coordinator): (a) #16727: past the pin's continuation by 5.7e-4 mm, while
+the gap on the patch as given (0.0238) is under the body's size over Test 82's ratio
+(31.3 mm / 1000): keeping the continued patch with its smaller gap raised, as the given
+patch's gap would be, is a widening (ruling needed). (b) #17292, #18030: their gaps on either
+patch are past the body's size over the ratio (`step_gap_past_body` once (a) is ruled), as the
+pin's failed Test #82 says too. (c) `rational9` `shell_not_connected` under surfaces of refused.
+
+The question on `import.rs:230`: no. `BuildError::Undecided` was always `Exhausted`, though
+the gap search reports why it ended: a spent budget (Exhausted), the stop (Cancelled),
+floating point with no finite bound or a collapsed side's seam angle (Unsupported) or an inner
+search's defect (Defect). The variant now carries the search's `why: Short` and its kind is the
+search's (`GapError::kind`); its name stays `step_gap_undecided`. A stop was already turned
+into `Cancelled` by `on_one_budget`; the others change only the reported kind. `PcurveFit`
+(`step_waits_pcurve_fit`) is a different refusal (`Waits::PcurveFit`, Unsupported): the pcurve
+fit, not the gap search.
+
+- Tests: `scx-step assemble::gap_tests::an_undecided_gap_keeps_its_searchs_kind`. Removed: none.
+- Costs: none (an enum field and a kind match). retries: none. slow-downs: none (no work
+  added; not measured). sampled: none. solidcore bugs: none (the pin's bodies fail its own
+  check, recorded above). pin-shape: none.
 ## PF2883 as built (12-06, area-to-next-1): extrude To Next on a prism the caller made
 
 SolidCraft main calls solidcore's ops `stop::extrude_to_next` (newer than pin ba1011fe0d; read
