@@ -87624,6 +87624,66 @@ Removed: none.
 sampled: none. retries: none. slow-downs: the pre-PF2691 replica's check op +49% (it was
 refused; now decided); others within noise. solidcore bugs: none. pin-shape: none.
 
+## net-record-3 slice as built (12-11, area-net-record-3): PF2656 net records, design B continued
+
+Ruling 12-11 (PF2656 after net-record-2): (b) per-span locality, (a) rim end spans, (c) the Cauchy-Schwarz gap rows, R2 Sampled
+for whatever B does not cover, never R1.
+
+- **scx-ssi.** `Certificate::definitions` is now a `Definitions` map: each march span's Hermite hull box with its bound (from the
+  Krawczyk test with each side's residual widened by its gap; infinite where a span has none). Compact grows boxes and bounds by
+  its move, the local frame moves boxes by `+c` (rounding and the curve's move added), joins concatenate. `Certificate` is no
+  longer `Copy`. (c) The gap test takes the first three residual rows as one vector (`|Y_i . F| <= |Y_i| |F|`), up to `sqrt 3`
+  under the box form; the plane row takes half. (a) A span whose widened box reaches past a net's knots is halved towards the
+  piece that still reaches past, each half inside proved alone, until a tail within the gaps' sum of its proved neighbour's end
+  (bound: neighbour's bound + the tail's hull reach); no box ever leaves the knots box (condition 3 kept).
+- **scx-boolean.** Each section takes the largest bound of the map's pieces its control-point box meets (`local_definitions`).
+  `FaceFace::nets` holds each side's `NetGap { gap, certified }`. Where both gaps are certified and every piece the section meets
+  is bounded, the crossing records that bound (Certified); a contact records its bound + the larger gap (Certified). Every other
+  net section records Sampled `NetGap`: a crossing's accuracy + the angle form `sqrt(ea^2 + eb^2 + 2|cos| ea eb) / sin`, sin
+  sampled where the pin's sampled span test samples (`SPAN_SAMPLES` inside each knot span and the knots, at the pcurves' uv), a
+  contact's (tangent, or sampled `TangentContact`) + the larger gap. R1 (`+ max e` on a crossing) is gone.
+- docs/09 §3 corrected: `delta + max e` is no bound for a crossing traced on nets.
+
+## net-record-4 slice as built (12-11, area-net-record-4): PF2656 design B finished
+
+Ruling 12-11: at a net's rim take (ii), R2 Sampled `NetGap`; drop the rim halving unless it decides a case; (i)/(iii) are PF2997
+(L), the field-path term PF2996 (L).
+
+- **Rim halving dropped.** Logged over every test of scx-ssi, scx-boolean, scx-make, scx-paths, scx-taper, scx-offset and
+  scx-local (4493 tests, all passing on the net-record-3 tip), the halving proved a rim span 0 times: it decided nothing and cost
+  up to two Krawczyk tests per halving. A span whose widened boxes leave a net's knots now has no certified bound, and its
+  section records Sampled `NetGap`.
+- **rod_into_thread contacts verified against truth.** The 24 `TangentContact` records (8.38e-6 / 8.69e-6) against probe
+  truth 4.0e-5 were the blocker. They claim `CurveOnSurfaces` (docs/09 §5, PF1001: tangent at the rim, 0 deg, crossing at up
+  to 16 deg further down), not a distance from the crossing. They were checked independently against the analytic walls: the
+  rod `(x-5.5)^2+(y-0.5)^2 = 0.16` and the screw wall `((5.5+0.4 cos a) cos t, 0.5+0.4 sin a+t/pi, -(5.5+0.4 cos a) sin t)`,
+  with feet by Gauss-Newton (orthogonality 1e-15) and the crossing branch as the root of the screw's implicit form on the
+  cylinder. 20001 points per edge were sampled, on thread-less-rod, union and rod-less-thread; all three agree:
+
+  | edge | record | true rod | true screw | true crossing (not claimed) | main's record |
+  |---|---|---|---|---|---|
+  | from (5.1, 0.5, 0) | 8.69e-6 | 2.20e-6 | 5.40e-6 | 3.98e-5 at z = -0.12 (1.3 deg) | 4.18e-6, short of 5.40e-6 |
+  | from (5.9, 0.5, 0) | 8.38e-6 | 1.76e-6 | 4.67e-6 | 4.01e-5 at z = -0.14 (1.5 deg) | 3.87e-6, short of 4.67e-6 |
+
+  The probe's 3.98e-5 / 4.01e-5 is right, and it is not a tangency artefact: the edge lies on the screw's net, about 4.5e-6 off
+  the true wall, and at 1.3 deg that moves the crossing about 4e-5. That distance is one the record does not claim. The record
+  holds its own claim, which main's did not. Test: `rod_into_thread::the_touching_sections_hold_their_record_of_the_true_walls`
+  (4001 samples per edge, the true screw distance by foot point).
+- Thread feet: Brett's conditional ruling failed condition (b). `both_hands_refuse_a_section_proved_off_the_crease_it_follows`
+  stays ignored, waiting on PF2954. PF2656 builds feet 0..2e-6 (64/90 faces, same volumes as foot 0); 3e-6 refuses `AfterFoot`;
+  5e-6 builds with 2 `FacesCross` + 2 `LoopsCross` undecided.
+- Costs: instructions:u on one pinned core, debug assertions off, op alone = op run minus a load-only run, best of 3.
+  rod_into_thread thread less rod: main 15.717e9, branch 15.719e9 (+0.01%), pin 2.613e9 (the pin's own probe, ScrewWalls
+  Joined, volume 8.215501084680806). scx is 6.0x the pin on main and on the branch; the gap was there before this slice.
+  Thread suite, whole tests, main -> branch: both_hands_cut_the_closed_form_volume 234.7e9 -> 151.8e9 (0.65x),
+  both_hands_cut_where_their_edges_cross_the_ends 562.4e9 -> 243.2e9 (0.43x), thread_in_bore cross bore 91.2e9 -> 84.7e9
+  (0.93x), thread_tip_ease 82.7e9 -> 81.3e9 (0.98x); rod_into_thread, thread_on_shank, thread_cross_hole_mesh and
+  thread_in_bore crest within 0.03%. The pin was not measured on the thread suite.
+- Check lines: sampled: crossings with no certified span bound (rim spans, unproved spans, the field path, uncertified gaps)
+  and contacts, Sampled `Owed::NetGap` (186) at `scx-boolean` imprint `sections`, angle form in `net_shift`; the thread cases
+  (thread_both_hands crease and flanks, thread_in_bore, thread_tip_ease, rod_into_thread). A certified rim term is PF2997 and
+  the field-path term PF2996. retries: none. slow-downs: a second Krawczyk test per span the first proves, on net pairs only
+  (`// perf:` at the site); the measured thread cases got no slower (above). pin-shape: none. solidcore bugs: none new.
 ## PF3001 as built (12-06, area-partner-cert-1): a net read at a smooth joint is proved on its partner's own surface
 
 Hardening of "PF2832 as built" and "PF2992 as built" (cylnet-review-1 point 1). scx-check reads a

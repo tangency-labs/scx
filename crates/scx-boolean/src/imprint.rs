@@ -64,6 +64,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::general::CurveBound;
 use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_surface_gap_then};
 
 use crate::boolean::Interference;
@@ -766,13 +767,67 @@ impl Build<'_> {
                     .map(stated_record)
                     .transpose()?,
             };
-            // A section traced on a procedural face's net states its bounds against the net,
-            // not the face's definition, and an end at a small angle is not held by them
-            // either: its record owes both proofs (PF2656), its accuracy kept. An edge keeps
-            // one owed proof, so one the sampled span test took keeps the lower code's.
-            if ff.nets.contains(&s.faces) {
-                let net = Basis::Sampled { owed: Owed::NetGap };
-                geom.accuracy = Some(owing(net, geom.accuracy.as_deref()));
+            // A section traced on a procedural face's net states its bounds against the net
+            // (PF2656). Where each side's gap from its face's surface is a certified bound, a
+            // crossing the march proved with the gaps over every piece the section meets
+            // records its distance from the surfaces' own crossing (`Stated::definitions`),
+            // and a contact (within its bound of each net) records that bound plus the larger
+            // gap; each pcurve's bound takes its side's gap (below). Any other section's
+            // record owes the proof (Sampled, `Owed::NetGap`): a contact's (tangent by the
+            // section's `contact`, or where the sampled span test found the surfaces touch,
+            // `Owed::TangentContact`) widened by the larger gap, a crossing's by the gaps' shift of the crossing at the faces'
+            // angle, sampled along it ([`Self::net_shift`]; docs/09 §3), never by the larger
+            // gap alone, which falls short at an angle. An edge keeps one owed proof, so one
+            // the sampled span test took keeps the lower code's.
+            let mut gaps = [0.0; 2];
+            if let Some(&[ga, gb]) = ff.nets.get(&s.faces) {
+                let held = ga.certified && gb.certified;
+                if held {
+                    gaps = [ga.gap, gb.gap];
+                }
+                let e = ga.gap.max(gb.gap);
+                let proved = match (held, &s.sampled, s.stated) {
+                    (true, None, Some(st)) => match (st.curve, st.definitions) {
+                        (CurveBound::ToIntersection(_), Some(d)) if d.is_finite() => {
+                            Some(CurveBound::ToIntersection(Length::from_mm(d)))
+                        }
+                        (CurveBound::ToSurfaces(l), _) => {
+                            Some(CurveBound::ToSurfaces(l + Length::from_mm(e)))
+                        }
+                        (CurveBound::ToIntersection(_), _) => None,
+                    },
+                    _ => None,
+                };
+                geom.accuracy = if let Some(curve) = proved {
+                    Some(stated_record(curve.cert(Reads::NONE))?)
+                } else {
+                    let net = Basis::Sampled { owed: Owed::NetGap };
+                    // A contact's curve is held to each surface, not to a crossing: the
+                    // gap moves it off each by the gap alone (the angle form would divide
+                    // by the vanishing sine there).
+                    let touch = Basis::Sampled {
+                        owed: Owed::TangentContact,
+                    };
+                    let contact = s.contact != scx_ssi::analytic::Contact::Transversal
+                        || s.sampled.as_deref().is_some_and(|r| r.basis == touch);
+                    let shift = if contact {
+                        e
+                    } else {
+                        self.net_shift(s, [ga.gap, gb.gap]).ok_or_else(unbounded)?
+                    };
+                    let wide = match geom.accuracy.as_deref() {
+                        Some(r) => Recorded {
+                            acc: Accuracy::new(r.acc.length() + Length::from_mm(shift))
+                                .ok_or_else(unbounded)?,
+                            basis: r.basis,
+                        },
+                        None => Recorded {
+                            acc: Accuracy::new(Length::from_mm(shift)).ok_or_else(unbounded)?,
+                            basis: net,
+                        },
+                    };
+                    Some(owing(net, Some(&wide)))
+                };
             }
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
@@ -802,7 +857,10 @@ impl Build<'_> {
                 let stated = s.stated.filter(|_| s.sampled.is_none());
                 let bound = stated
                     .map(|st| {
-                        let on = st.on_surface.get(k).copied().unwrap_or(0.0);
+                        // The pcurve's image on the net, plus the net's gap from the face's
+                        // surface at the same uv (PF2656; 0 for a side read as itself).
+                        let on = st.on_surface.get(k).copied().unwrap_or(0.0)
+                            + gaps.get(k).copied().unwrap_or(0.0);
                         let chart = self
                             .ops
                             .of(side)
@@ -841,6 +899,78 @@ impl Build<'_> {
             }
         }
         Ok(())
+    }
+
+    /// How far the gaps `g` of a section's two nets (row PF2656) may move the crossing of the
+    /// faces' surfaces from the nets', sampled along the section: at each sample, the faces'
+    /// normals at its pcurves' uv (each net's uv is its surface's) meet at an angle `theta`,
+    /// and two planes moved by `g_a` and `g_b` move their line by
+    /// `sqrt(g_a^2 + g_b^2 + 2 |cos theta| g_a g_b) / sin theta`; the largest. Samples as the
+    /// pin's sampled span test takes them (`SPAN_SAMPLES` points inside each knot span, and
+    /// the knots), each at the pcurves' uv (a side with none at the curve point's foot).
+    /// Sampled, not a bound (the least angle may fall between samples); proof owed by
+    /// `Owed::NetGap`. `None` where no sample has both normals, or the faces are parallel at
+    /// one (no shift is bounded there).
+    // perf: per net section without a proved bound, two pcurve points and two normals per
+    // sample (seven per knot span); an inversion per sample for a side with no pcurve.
+    fn net_shift(&self, s: &crate::faceface::Section, g: [f64; 2]) -> Option<f64> {
+        let [fa, fb] = s.faces;
+        let surf = [
+            self.ops.a.face(fa)?.surface(),
+            self.ops.b.face(fb)?.surface(),
+        ];
+        // A side with no pcurve (one that jumps across a seam) reads the curve's foot on its
+        // surface, on a budget of its own (the stage holds none here).
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let mut uv = |k: usize, t: f64| -> Option<Point2> {
+            match s.pcurves.get(k)? {
+                Some(pc) => Some(pc.point(t)),
+                None => surf
+                    .get(k)?
+                    .invert(s.curve.point(t), None, None, &mut budget, &stop)
+                    .ok()
+                    .map(|inv| inv.foot().at),
+            }
+        };
+        let Curve::Nurbs(n) = &s.curve else {
+            return None;
+        };
+        let (lo, hi) = (s.t.min(), s.t.max());
+        let mut knots: Vec<f64> = n
+            .knots()
+            .iter()
+            .copied()
+            .filter(|k| *k > lo && *k < hi)
+            .collect();
+        knots.dedup();
+        let cuts: Vec<f64> = core::iter::once(lo)
+            .chain(knots)
+            .chain(core::iter::once(hi))
+            .collect();
+        let k = scx_ssi::general::SPAN_SAMPLES;
+        let [ga, gb] = g;
+        let mut worst: Option<f64> = None;
+        for (&t0, &t1) in cuts.iter().zip(cuts.iter().skip(1)) {
+            for i in 0..=k + 1 {
+                let t = t0 + (t1 - t0) * f64::from(i) / f64::from(k + 1);
+                let [Some(na), Some(nb)] = [0, 1].map(|k| {
+                    let at = uv(k, t)?;
+                    surf.get(k)?.normal(at, [Approach::Below; 2])
+                }) else {
+                    continue;
+                };
+                let (na, nb) = (na.as_vec(), nb.as_vec());
+                let sin = na.cross(nb).length();
+                let cos = na.dot(nb).abs();
+                let q = (ga * ga + gb * gb + 2.0 * cos * ga * gb).sqrt() / sin;
+                if !q.is_finite() {
+                    return None;
+                }
+                worst = Some(worst.map_or(q, |x| x.max(q)));
+            }
+        }
+        worst
     }
 
     /// `b`'s pieces that run along `a`'s, by `b`'s edge and piece index: `a`'s draft edge,

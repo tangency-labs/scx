@@ -709,6 +709,7 @@ pub(super) fn branch(
                 OnSurface::Within(Length::from_mm(ob)),
             ],
             away: None,
+            definitions: None,
         },
     }))
 }

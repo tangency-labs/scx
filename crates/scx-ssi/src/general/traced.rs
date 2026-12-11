@@ -11,6 +11,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 
+use super::net::up;
 use crate::analytic::{Contact, Overlap};
 
 /// Where two surfaces meet within their extents, traced by the general method: curves,
@@ -359,7 +360,7 @@ impl CurveBound {
 /// ([`CurveBound::cert`], [`OnSurface::cert`]); this crate knows no keys.
 ///
 /// Non-exhaustive: row SM8 may keep per-span bounds as a field.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Certificate {
     /// The 3D curve's bound.
@@ -371,6 +372,122 @@ pub struct Certificate {
     /// `curve` is the looser bound of its spans beside a node (row PF2451); `None` where
     /// `curve` holds as tightly everywhere.
     pub away: Option<Away>,
+    /// Where a side was read through a net standing for its surface within a stated gap
+    /// ([`intersect_read`](super::intersect_read), row PF2656): how far a crossing of the
+    /// surfaces the reads stand for lies from the curve, piece by piece ([`Definitions`]).
+    /// `curve` and `on_surface` stay the bounds against the reads, which the tracing's own
+    /// bars judge. A piece with no such bound (a span proved by another bound, a node's or a
+    /// corner's bracket, which holds of the reads only) has an infinite one. `None` where no
+    /// gap was stated, or no piece has a bound.
+    pub definitions: Option<Definitions>,
+}
+
+/// How far a crossing of the surfaces two reads stand for lies from a traced curve (row
+/// PF2656, [`Certificate::definitions`]): on the plane across the curve, at every point, a
+/// crossing of the surfaces stood for lies within the bound of a piece whose box holds the
+/// point. Each piece is one of the march's spans, proved by the Krawczyk test with each side's
+/// residual widened by its gap (the same-uv gap moves the surfaces' crossing by
+/// `|Y| (e_a + e_b)`, `Y` the test's inverse Jacobian, whatever their angle); it proves
+/// existence, not uniqueness, of that crossing. Every point of the curve lies in some piece's
+/// box, so a part of the curve within a box takes the largest bound of the pieces meeting it
+/// ([`Self::over`]): a section along a steep crease does not take a shallow flank's bound
+/// from the same branch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Definitions {
+    /// The largest piece's bound: what holds at every point of the curve.
+    pub within: Length,
+    /// The pieces: a box (low and high corners, axis-aligned) holding a piece of the curve,
+    /// and the bound at every point of the curve in that piece (infinite where none is
+    /// proved).
+    pub pieces: Arc<[(Point3, Point3, Length)]>,
+}
+
+impl Definitions {
+    /// The bound over `pieces`: `None` where there are none.
+    #[must_use]
+    pub fn of(pieces: Vec<(Point3, Point3, Length)>) -> Option<Self> {
+        let within = pieces.iter().map(|p| p.2).reduce(Length::max)?;
+        Some(Self {
+            within,
+            pieces: pieces.into(),
+        })
+    }
+
+    /// The same claims with `f` of each bound (the boxes kept).
+    #[must_use]
+    pub fn map(&self, f: impl Fn(Length) -> Length) -> Self {
+        Self {
+            within: f(self.within),
+            pieces: self
+                .pieces
+                .iter()
+                .map(|&(lo, hi, l)| (lo, hi, f(l)))
+                .collect(),
+        }
+    }
+
+    /// The claims of the curve moved by at most `d` (mm) anywhere: each box grown by `d`
+    /// (rounded up), each bound by `d`, as a point of the moved curve lies within `d` of a
+    /// point of a piece.
+    #[must_use]
+    pub fn moved(&self, d: f64) -> Self {
+        let pieces = self
+            .pieces
+            .iter()
+            .map(|&(a, b, l)| {
+                (
+                    Point3::new(
+                        (a.x - d).next_down(),
+                        (a.y - d).next_down(),
+                        (a.z - d).next_down(),
+                    ),
+                    Point3::new(
+                        (b.x + d).next_up(),
+                        (b.y + d).next_up(),
+                        (b.z + d).next_up(),
+                    ),
+                    Length::from_mm(up(l.mm() + d)),
+                )
+            })
+            .collect();
+        Self {
+            within: Length::from_mm(up(self.within.mm() + d)),
+            pieces,
+        }
+    }
+
+    /// The claims of two curves joined into one: every piece of each.
+    #[must_use]
+    pub fn joined(&self, o: &Self) -> Self {
+        Self {
+            within: self.within.max(o.within),
+            pieces: self.pieces.iter().chain(o.pieces.iter()).copied().collect(),
+        }
+    }
+
+    /// The bound that holds at every point of the curve inside the box from `lo` to `hi`:
+    /// the largest bound of the pieces whose boxes meet it (a point of the curve lies in some
+    /// piece's box, and that box meets any box the point lies in). [`Self::within`] for a box
+    /// that is not one (a corner not finite, or `lo` past `hi`), or that no piece meets.
+    #[must_use]
+    pub fn over(&self, lo: Point3, hi: Point3) -> Length {
+        if !(lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z) {
+            return self.within;
+        }
+        self.pieces
+            .iter()
+            .filter(|(a, b, _)| {
+                a.x <= hi.x
+                    && lo.x <= b.x
+                    && a.y <= hi.y
+                    && lo.y <= b.y
+                    && a.z <= hi.z
+                    && lo.z <= b.z
+            })
+            .map(|p| p.2)
+            .reduce(Length::max)
+            .unwrap_or(self.within)
+    }
 }
 
 /// What a crossing branch's 3D curve holds outside balls about the nodes it ends at (row

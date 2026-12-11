@@ -143,7 +143,7 @@ fn compact(
     let [Curve2::Nurbs(pa), Curve2::Nurbs(pb)] = &br.pcurves else {
         return None;
     };
-    let cert = br.certificate;
+    let cert = &br.certificate;
     // A branch whose pcurves' claims are already past the bar (a tangent contact's loose
     // residual) is left as traced: its re-proof against the bar would not end within it.
     let r = |o: OnSurface| match o {
@@ -255,6 +255,10 @@ fn compact(
             OnSurface::Within(Length::from_mm(on_b)),
         ],
         away,
+        // The crossing of the surfaces the reads stand for, as the claim above: within `d + e`
+        // of the compacted curve, `d` its certified distance from the old one, each piece's
+        // box grown by `e` to hold the compacted curve's points beside it (row PF2656).
+        definitions: cert.definitions.as_ref().map(|d| d.moved(e)),
     };
     let Curve::Nurbs(curve) = curve else {
         return None;
@@ -406,6 +410,7 @@ mod tests {
                 curve: CurveBound::ToIntersection(Length::from_mm(1e-9)),
                 on_surface: [within, within],
                 away: None,
+                definitions: None,
             },
         }
     }
@@ -526,6 +531,7 @@ mod tests {
                 curve: CurveBound::ToIntersection(claim),
                 on_surface: [OnSurface::Within(claim); 2],
                 away: None,
+                definitions: None,
             },
         }
     }

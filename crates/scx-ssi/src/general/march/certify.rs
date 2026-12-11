@@ -7,7 +7,7 @@
 use scx_num::jet::SurfaceJet;
 use scx_nurbs_surface::ParamAxis;
 
-use super::super::traced::{Away, CurveBound};
+use super::super::traced::{Away, CurveBound, Definitions};
 use super::{
     Approach, Arc, Certificate, Corr, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface, Point2,
     Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, node_reach, set_coord, solve4,
@@ -194,6 +194,31 @@ fn away(vs: &[Vert], spans: &[Span], round: f64) -> Option<Away> {
     })
 }
 
+/// The bounds of a branch's spans `spans` (between vertices `vs`) on their distance from a
+/// crossing of the surfaces the reads stand for (row PF2656, [`Definitions`]): each span's
+/// Hermite's Bézier points' box (which hulls it) with its bound plus `round`, infinite for a
+/// span with none. `None` where no span has one, or a span is unproved.
+fn definitions(vs: &[Vert], spans: &[Span], round: f64) -> Option<Definitions> {
+    let mut pieces = Vec::with_capacity(spans.len());
+    for (s, w) in spans.iter().zip(vs.windows(2)) {
+        let (p, [a, b]) = (s.proved?, [*w.first()?, w.get(1)?.arriving()]);
+        let c = Hermite::new(a.p, a.t, b.p, b.t);
+        let [q0, rest @ ..] = c.b;
+        let (lo, hi) = rest.iter().fold((q0, q0), |(l, h), q| {
+            (
+                Point3::new(l.x.min(q.x), l.y.min(q.y), l.z.min(q.z)),
+                Point3::new(h.x.max(q.x), h.y.max(q.y), h.z.max(q.z)),
+            )
+        });
+        let d = p.def.map_or(f64::INFINITY, |d| up(d + round));
+        pieces.push((lo, hi, Length::from_mm(d)));
+    }
+    if pieces.iter().all(|p| p.2.mm().is_infinite()) {
+        return None;
+    }
+    Definitions::of(pieces)
+}
+
 fn iv(x: f64) -> Ivl {
     Ivl::from(x)
 }
@@ -240,6 +265,14 @@ fn eval2(b: &[Point2; 4], s: f64) -> Point2 {
     Point2::new(x, y)
 }
 
+/// Whether the box `uv` lies inside `n`'s domain, its knots' box (row PF2656: where a net's
+/// gap from the surface it stands for holds).
+fn inside(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> bool {
+    let d = n.domain();
+    let [u, v] = uv;
+    d.x_min() <= u.lo && u.hi <= d.x_max() && d.y_min() <= v.lo && v.hi <= d.y_max()
+}
+
 /// The box of a pcurve's span (its Bézier points' hull).
 fn box2(b: &[Point2; 4]) -> [Ivl; 2] {
     let f = |g: fn(&Point2) -> f64| {
@@ -281,6 +314,10 @@ impl Leaves {
 struct Proved {
     on: [f64; 2],
     dist: f64,
+    /// Its distance from a crossing of the surfaces the sides stand for, where the march
+    /// has their gaps (`March::gaps`) and the Krawczyk test proved it with them (row PF2656);
+    /// `None` otherwise.
+    def: Option<f64>,
 }
 
 /// What re-solving a vertex on a second knot line decided ([`March::on_both_lines`],
@@ -645,6 +682,7 @@ impl March<'_, '_> {
         );
         let [oa, ob] = on;
         let away = away(&vs, &spans, round).filter(|a| a.within.mm() < up(dist + round));
+        let definitions = self.gaps.and_then(|_| definitions(&vs, &spans, round));
         Ok((
             vs,
             Certificate {
@@ -654,6 +692,7 @@ impl March<'_, '_> {
                     OnSurface::Within(Length::from_mm(up(ob + round))),
                 ],
                 away,
+                definitions,
             },
         ))
     }
@@ -1084,6 +1123,7 @@ impl March<'_, '_> {
                     conceded: Some(Proved {
                         on: [direct; 2],
                         dist: direct,
+                        def: None,
                     }),
                     stuck: false,
                 };
@@ -1102,6 +1142,20 @@ impl March<'_, '_> {
         } else {
             self.krawczyk(&c, &pc, on, a.t + b.t, [a, b])
         };
+        // Where the sides are nets standing for other surfaces within stated gaps (row
+        // PF2656): the same test with each side's residual widened by its gap, after the
+        // residual's bar, which judges the reads alone (no split shrinks a gap). It proves a
+        // crossing of the surfaces stood for (existence; the Jacobian is the nets', so not
+        // uniqueness), its boxes held inside the nets' knots, where the gaps hold: a span at
+        // a net's rim, whose boxes reach past the knots, has no such bound (its section is
+        // recorded Sampled, `Owed::NetGap`; a certified rim term is row PF2997). Only the
+        // Krawczyk test's bound carries the gaps: a node's bound or a corner's bracket holds
+        // of the reads only, so a span they prove has no such bound.
+        // perf: a second Krawczyk test per span the first proves, on net pairs only.
+        let def = match (k, self.gaps) {
+            (Some(_), Some(g)) => self.krawczyk_by(&c, &pc, on, a.t + b.t, [a, b], Some(g)),
+            _ => None,
+        };
         // Beside a crossing corner, the span's bracket (row PF2533): a second proof of the
         // same bound, read from each surface's enclosed height over the corner's plane, where the Krawczyk test's
         // inverse Jacobian grows as one over the surfaces' angle. Both are proofs; the span
@@ -1114,7 +1168,7 @@ impl March<'_, '_> {
             .reduce(f64::min);
         let dist = k.unwrap_or(f64::INFINITY).min(direct);
         if dist <= DISTANCE * self.tol {
-            let proved = Proved { on, dist };
+            let proved = Proved { on, dist, def };
             // Proved to the march's own bar but looser than the caller needs (`aim`): split,
             // keeping this bound should the split not close, and from `NODE_DEPTH` splits
             // keep it (a bound its vertices' own errors dominate no split shrinks), as the
@@ -1138,7 +1192,7 @@ impl March<'_, '_> {
         let late = s.depth >= NODE_DEPTH;
         let retry =
             late && stuck && k.is_none() && !s.stuck && a.node.is_none() && b.node.is_none();
-        let conceded = (k.is_some() || direct <= cap || gap).then_some(Proved { on, dist });
+        let conceded = (k.is_some() || direct <= cap || gap).then_some(Proved { on, dist, def });
         // A span beside a node whose bound by the node is past the caller's aim is split on
         // past `NODE_DEPTH` (row PF2451): its half away from the node may close the test, and
         // the half beside it is bounded by its own, shorter reach. It stops where the
@@ -1692,6 +1746,34 @@ impl March<'_, '_> {
         along: Vec3,
         ends: [&Vert; 2],
     ) -> Option<f64> {
+        self.krawczyk_by(c, pc, on, along, ends, None)
+    }
+
+    /// [`Self::krawczyk`], and with `gaps` (row PF2656) the same test for the surfaces the
+    /// sides' reads stand for, each within its gap of its read at the same uv: each side's
+    /// residual widened by its gap. The contraction then holds for the surfaces stood for:
+    /// `x - Y F(x)` with their residual lies within `|Y| G` of the nets' (`G` the gaps'
+    /// part of the residual), so by Brouwer's fixed-point theorem a crossing of theirs lies
+    /// in the box. The Jacobian is still the nets', so the point is proved to exist, not to
+    /// be unique. The residual's first three rows are one vector, `S_A - S_B`, whose length
+    /// is at most the sum of the widened residuals, so each row of `Y` takes it by its own
+    /// length (Cauchy-Schwarz: `|Y_i . F| <= |Y_i| |F|`), up to `sqrt 3` below the sum of
+    /// the row's magnitudes the box form takes; the fourth row, the plane's, is at most half
+    /// of it. The widened boxes must lie inside the nets' knots' boxes, where the gaps hold
+    /// (no proof where one does not).
+    fn krawczyk_by(
+        &self,
+        c: &Hermite,
+        pc: &[[Point2; 4]; 2],
+        on: [f64; 2],
+        along: Vec3,
+        ends: [&Vert; 2],
+        gaps: Option<[f64; 2]>,
+    ) -> Option<f64> {
+        let on = match gaps {
+            Some([ga, gb]) => [up(on[0] + ga), up(on[1] + gb)],
+            None => on,
+        };
         let [b0, .., b3] = c.b;
         // Across the chord; across `along` (the ends' tangents) where the chord is too short
         // to have a direction.
@@ -1735,7 +1817,13 @@ impl March<'_, '_> {
         };
         let jm = [row(0), row(1), row(2), j4];
         let m = inv4(&jm)?;
-        let z: [f64; 4] = m.map(|r| up(r.iter().zip(f).map(|(x, y)| x.abs() * y).sum::<f64>()));
+        let z: [f64; 4] = match gaps {
+            None => m.map(|r| up(r.iter().zip(f).map(|(x, y)| x.abs() * y).sum::<f64>())),
+            Some(_) => m.map(|[r0, r1, r2, r3]| {
+                let len = up(up(r0 * r0 + r1 * r1 + r2 * r2).sqrt());
+                up(up(len * fsum) + up(r3.abs() * up(0.5 * fsum)))
+            }),
+        };
         let scale = |b: &[Ivl; 2]| b.iter().fold(0.0_f64, |s, x| s.max(x.mag())) + 1.0;
         let (sa, sb) = (scale(&xa), scale(&xb));
         let floor = [sa, sa, sb, sb].map(|s| 4.0 * f64::EPSILON * s);
@@ -1750,8 +1838,14 @@ impl March<'_, '_> {
             ]
         };
         let [r0, r1, r2, r3] = r;
-        let ja = fa.over(widen(xa, r0, r1))?;
-        let jb = fb.over(widen(xb, r2, r3))?;
+        let (wa, wb) = (widen(xa, r0, r1), widen(xb, r2, r3));
+        // With gaps, the widened boxes must lie inside each net's knots' box, where a read's
+        // gap holds (row PF2656): past it, `jets` reads the end pieces continued.
+        if gaps.is_some() && !(inside(na, wa) && inside(nb, wb)) {
+            return None;
+        }
+        let ja = fa.over(wa)?;
+        let jb = fb.over(wb)?;
         let (au, av) = (part(&ja, 1, 0)?, part(&ja, 0, 1)?);
         let (bu, bv) = (part(&jb, 1, 0)?, part(&jb, 0, 1)?);
         let neg = |v: Vec3<Ivl>| v.map(|x| Ivl::new(-x.hi, -x.lo));

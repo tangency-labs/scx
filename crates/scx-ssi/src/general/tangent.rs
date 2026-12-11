@@ -251,7 +251,7 @@ fn answer(
         .candidates_mut()
         .leave_found(&mut met, budget, stop)
         .map_err(cut)?;
-    let rest = surveyed(a, ae, b, be, &survey, swap, &[], None, budget, stop).map_err(cut)?;
+    let rest = surveyed(a, ae, b, be, &survey, swap, &[], None, None, budget, stop).map_err(cut)?;
     for r in &rest.branches {
         let (lo, hi) = r.curve.knot_vector().ends();
         let mid = Curve::Nurbs(Arc::clone(&r.curve)).point(0.5 * (lo + hi));
@@ -827,6 +827,7 @@ fn branch(
         },
         on_surface: [OnSurface::Within(within); 2],
         away: None,
+        definitions: None,
     };
     let b = hermite_branch(&pts, ends, r.closed, certificate, swap).map_err(cut)?;
     debug_assert_eq!(r.closed, b.ends == Ends::Closed);

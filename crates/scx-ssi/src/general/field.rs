@@ -3947,6 +3947,7 @@ fn branch(
                 OnSurface::Within(Length::from_mm(ob)),
             ],
             away,
+            definitions: None,
         },
     }))
 }
