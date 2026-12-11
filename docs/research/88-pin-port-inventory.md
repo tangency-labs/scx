@@ -84025,3 +84025,238 @@ retries: none added. The reader's existing PoleNeedsEdge insert-and-rewrite loop
 it. slow-downs: none (all cases within noise; the circular case went from not ending to 465.6M).
 sampled: none. solidcore bugs: none (the pin's record needs its healer; not shown wrong).
 pin-shape: none.
+## PF2922 as built (12-06, unify-cost-1): runs::unify's knot work no longer quadratic in the knots
+
+SolidCraft's 28-section fuselage (closed cubic splines, 120 Bezier pieces each; research 103 §9.1)
+spent 28.1G of `section_runs`' 30.83G in `runs::unify`. Two costs, both linear work per knot done
+over the whole curve, so quadratic in its spans; neither is a change to what is computed.
+
+- **The removal's proof** (`NurbsCurve::remove_knot`, scx-nurbs `removal.rs`). After each copy
+  removed, the certified distance to the curve as given was read over the whole curve
+  (`deviation::distance`). Removing any number of the copies of `u` changes only the spans from
+  the knot `p` places before `u`'s first copy to the knot `p` places after its last
+  (`changed_by_removals`); outside them both curves keep their knots and points bit for bit, so
+  each span there bounds the rounding term alone, which every span's bound holds. The bound is
+  now `deviation::distance_within` over that window, the same number to the bit for a
+  polynomial curve (same origin, same net size, same per-span bound). A rational span's bound
+  depends on its own weights even where the pieces agree, so a rational curve is still read
+  whole (its cost is unchanged).
+- **The knot union** (`CompatibleCurves::from_curves`, `compatible.rs`). Once the proof was
+  windowed, three quarters of what was left was inserting the union of the column's knots into
+  each curve one knot at a time, each insertion building and checking the whole curve.
+  `NurbsCurve::with_knots_raised` (`curve.rs`) makes each A5.1 insertion in place on one point
+  buffer: the same old points, knots and factors (`Insertion::new_points`, shared with
+  `points_into`), the points after it moved up, only the new points checked (the others were
+  checked before); where one fails, the curve so far is built and that insertion made by
+  `insert_knot`, which gives its error. Same curves and same first error, bit for bit.
+
+The fuselage's runs hash (every knot, point and piece index of all 28 sections' runs) is the same
+on main and the branch; knots 3305, as before.
+
+**Cost** (instructions:u, one pinned P-core, best of 3, op only = run minus load-only run;
+release probe, the same one as 103 §9; pin ba1011fe0d release probe of `loft_runs(.., true, true)`
+and of its whole loft on the same Bezier pieces):
+
+| | main 5f241ce8 | removal windowed | branch | pin |
+|---|---|---|---|---|
+| `section_runs` | 30.826G | 10.279G | **2.342G** | 6.377G (`loft_runs`) |
+| whole loft | 50.08G | | **21.60G** | 65.14G |
+
+`section_runs` is 0.37x the pin's `loft_runs` (was 4.8x); the whole loft 0.33x the pin's (was
+0.77x). What is left of `section_runs`: `deviation::Net::new` (34%, the whole net's rows and size
+per bound, needed for the bound to be the whole curve's to the bit), the window's blossoms (23%),
+the per-removal `KnotVector::new` / `NurbsCurve::new` checks (19%).
+
+Tests: scx-nurbs `nc1_truth::a_removal_is_bounded_on_the_spans_it_changes_as_on_the_whole_curve`
+(a long cubic with simple, double and triple knots, clamped and unclamped: every removal's bound
+equals the whole curve's `distance` to the bit, and the tolerance is held to it; a window cut to
+the copies' own spans fails it), `curve::tests::raising_knots_in_place_is_inserting_them_one_by_one`
+(random curves of every knot and weight kind, degrees 1-5 and 9: the same curve or the same error
+as `insert_knot` knot by knot, with knots past the degree and outside the domain). The loft's own
+tests (`loft::runs`, 52) unchanged. Removed: none.
+
+retries: none. slow-downs: none (every op it touches does less work; a rational removal costs as
+before). pin-shape: none. sampled: none. solidcore bugs: none.
+## offset-ssi-3 slice 3 as built (12-11, area-offset-ssi-3-3): PF2850, the G2 corner fill's corner charts
+
+- **The pairs.** The shell under a G2 corner, 1.25 thick: the offset's gate asks the fill's
+  offset (face 15, a dense bicubic net) against the walls about its corners, faces 3, 4, 6,
+  7 and 8. The intersector refused all five `Unresolved`, 0.03 to 0.3 from the corners at
+  vertices 8, 13, 15 and 19. They pass the gate today only because the gate is not yet
+  strict.
+- **Cause.** The corner balls were open where `local` proves each face a graph over the
+  ball's plane (`general::height_hessian_over`). The net's parametrization is very uneven
+  near its corners: `S_u . e1` runs from 0.67 to 1.88 on a uv box 0.4 by 0.9. Its Jacobian
+  enclosed over the ball's chart box held a singular matrix, though the face is a graph
+  there. Cutting the box finer is not enough either. Past the face's trim, still inside the
+  chart box, the net folds over: below vertex 8 and 0.3 from it, `S_u x S_v` turns over
+  (the projected Jacobian's determinant reaches -0.18). So the coordinates are no chart on
+  the box at all, only on the face's own parameters.
+- **As built (`scx-check` `cross/corner.rs`):**
+  - `graph_over`: the whole box first, as before. Where that fails, `graph_pieces` tries
+    the box in pieces. Where that fails too, it tries the convex hull of `near_cells`: the
+    cells of the box not proved past the ball nor outside the face (`Face::side_of_cell`),
+    halved up to 7 times. Near the trim a cell is kept whole only when proved inside the
+    face.
+  - `one_to_one` proves that the plane's coordinates take no two points of the convex
+    region to one. The chord directions in uv are cut into 16 sectors. For each sector, one
+    direction `c` of the plane is taken, and `c . J(u) w` is proved positive over every
+    piece meeting the region, for the whole sector. By the mean value theorem along the
+    segment, `c . (P(p) - P(q)) > 0`.
+  - One matrix for all directions (the inverse of the middle's Jacobian, needing a positive
+    definite symmetric part of `M J`) failed where the parametrization nearly folds.
+  - The Hessian, gradient and side of the normal are then the hulls of the pieces' own
+    (`graph_whole`).
+
+  Each choice (piece and sector counts, halvings) is a choice of method. Every piece is
+  proved by its own enclosure, and pieces left out are proved to miss the region.
+- **Review fixes (chart-review-1, verdict FIX):**
+  - F1, unsound: a sphere is read about a vertex on a chart turned afresh
+    (`regular_chart`), whose parameters are not the face's, but `near_cells` read its
+    cells against the face's own boundary. So cells holding the face's points in the ball
+    could be proved outside and dropped. Now the face's region is read only on its own
+    chart (`own_region`). New unit test:
+    `a_sphere_charted_afresh_reads_its_cells_without_the_face_s_boundary` (a lune about
+    its pole).
+  - F2: `one_to_one`'s half turn ended at `(cos pi, sin pi) = (-1, 1.2e-16)`, so the
+    directions within 1.2e-16 rad of `-(1, 0)` were in no sector. Its two end edges are now
+    exactly `(1, 0)` and `(-1, 0)`.
+  - F3: over the near hull `H`, the chart held only over `P(H)`. That ends about one cell
+    past the face's trims, so it is not convex, and the segments the inner disc's Taylor
+    bound, the apart cone and a shared edge's band read between points of both faces
+    need not lie over it. Rather than argue about non-convex domains, the path now proves
+    a convex domain (`graph_domain`):
+    - `K` is the convex hull, in the plane, of the cells' image boxes and of the square of
+      half-width `2 allowed + |S(foot) - V|` about `V`. That square holds the inner disc
+      (under the allowance), the apexes and the tangency (within `e < inner`), and the
+      foot.
+    - `U` is the convex hull of the cells grown 2 cells each way (then 4, if that fails),
+      clipped to the surface's domain, together with the foot.
+    - `P` of every piece of `U`'s boundary is proved off `K`.
+    - With `P` proved one to one on `U`, `P(U)` is the region bounded by
+      `P(boundary of U)`. `K` is connected, misses that boundary and holds `P(foot)`, so
+      `K` lies inside `P(U)`. The face is then a graph over the convex `K`, and every
+      segment the later arguments read lies over it.
+    - Growing by 4 cells first failed face 4's ball: one to one was not proved over the
+      wider polygon. Growing by 1 cell failed the boundary proof. Growing by 2 decides
+      all five pairs.
+- **Second review (chart-review-2: F1, F2 and the F3 argument hold):**
+  - G1: a shared edge's band steps from a common point to the trim point beside it, up to
+    twice the allowance away. At the ball's rim that point can lie past the reach, so its
+    cell could be dropped. The cells are now read to `reach + 2 allowed` (with the chart
+    box at that reach).
+  - G2: the tangent path's Taylor at `T` read its Hessian from a box chart about `T`, not
+    from the graph over the face's parameters. A face charted by `graph_domain` now uses
+    that graph's Hessian (`Graph::domain`), the only one proved over `K`.
+  - Cost: the G2 test 989.05G -> 990.35G (+0.13%); pm1_5c unchanged (226.33G).
+- **The pairs now:** (3,15), (4,15), (6,15), (7,15) and (8,15) are decided. (1,15) is still
+  refused near vertex 8: its shared edge 25 (a G2 tangent joint with the top) is not
+  banded. `band::proved` returns `Not` at every count, because the pieces from the edge's
+  t = 0.125 have a flat-ends depth of about 0.5 against an allowance of 5.9e-4 (SD237
+  lists this unproved band). That is the next slice.
+- **Tests.** New: `scx-check` `faces_cross_folded_net::a_net_folded_past_its_trim_is_charted_over_its_own_parameters_at_a_corner`.
+  It reads the gate's body (`data/pf2850_g2_corner_offset.scxr`, 2.4 MB: the dense net,
+  which hardly compresses) and asks (6,15) and (4,15). It fails on the base with both
+  refused. scx-check and scx-offset pass.
+- **Costs** (whole tests, test profile, instructions:u, one core; base 263ab8c152):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | shell under G2 corner 1.25 | 695.60G | 1000.22G (+44%); 990.35G (+42%) with both reviews' fixes | shell op ~174G release (SD237) |
+  | pm1_5c radial holes | 236.12G | 228.00G (-3.4%); 226.34G (-4.1%) with the review fixes | - |
+  | tube flare six / two thick | 136.40G / 56.32G | 136.42G / 56.32G | 116G whole / 50.10G op |
+  | pm1_8c chord pipe | 355.02G | 355.00G | - |
+  | slot loft | 1716.83G | 1716.83G | - |
+  | smooth vertex | 486.46G | 486.34G | - |
+  | tight corner | 542.80G | 542.80G | - |
+
+  The G2 test's added cost: the five pairs, refused at their first unresolved ask before,
+  now run every ask to a decision. (3,15) asks 898 boxes, 0.85 s -> 4.0 s on the probe.
+  The corner work (the charts in pieces, `near_cells`, the holes) is about 1 s of that,
+  once in each of the offset's two gates. pm1_5c is faster: 50 of its balls, open before,
+  are proved over the box in pieces and save asks. `near_cells` is read only where the box
+  in pieces fails (4 balls in the G2 gate, none elsewhere). So is `graph_domain`, the
+  review's F3 fix: one boundary proof per ball, no more than 2 tries.
+
+retries: none. slow-downs: shell under G2 corner +44% (pairs decided rather than refused;
+`// perf:` noted). pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2912 design (12-11, mesh-refine-1): a deferred lattice twice the side its bend asks, read to 15/16 of the chord
+
+Measured on the lofted fuselage at chord 0.1 under `Proofs::Defer`: 112 338 triangles, all lattice (55 250 points, no refine point, no failing triangle). The pin's display plan of the same body lays 24 302. The sampled grid sizes its lattice twice over. `Grid::side` holds an even lattice triangle to the chord at the sampled bend (with the `SIDE` margin). On top of that, `side_cap` applies the pin's own rule: `ASPECT` (2) times the side that sags the chord at radius `1 / k_max`. The pin uses only the second. Its lattice is twice the side its bend asks, and it then refines by the measured sag.
+
+Following the pin alone falls short on two counts.
+
+- **The cap alone (bend sizing off) does not finish.** On #813, six faces run past `ROUNDS` (faces 25, 62, 74, 84, 110, 115). Their lattice is the cap, a fifth of the body. Refinement then reaches the C0 knot lines that are no creases (`creases_of` drops a hinge under `MERGE` chords). There, triangles a few 1e-10 wide in `u` fail the fold test: their 3D normal is meaningless at that width. Each one's centroid lies on the same line and makes more of them, about 1.2 times as many each round, from round 21 on face 25.
+- **A coarse lattice read at four points misses sag.** The true deviation (the probe's six-way subdivision, feet on the surface) reaches 0.145 of a 0.1 chord with the cap alone, and 0.104 at a lattice twice the bend's side. Where the surface over a triangle is its second-order form `Q`, the gap at `x` is `e(x) = 1/2 Σ w_i Q(p_i - x)`. Along a side `a`→`b` it is `t (1 - t) Q(b - a) / 2`, at its most (either sign) at the side's middle, which is read. `e` has an interior extreme only where its Hessian `-Q` is definite (a bowl or a dome) and its peak lies inside: the peak is the triangle's circumcentre `o` in `Q`'s metric, where `e = R² - |x - o|²`. On a saddle or a cylinder, every extreme lies on a side, so the four points (the middle and the inner sides' middles) read it whole. On a definite form with `o` inside, the share read is the least over the four points of `1 - |x - o|² / R²`. A random search over 20 000 triangles with local descent finds the least share 0.93750, so 15/16 is the bound (found numerically, not proved here).
+
+Design:
+
+1. A sampled grid's lattice side is `ASPECT` times the side its bend asks: both the chord side and the angle side. This is the pin's `face_size` rule, and the edge and cap limits still apply. The proved grid is unchanged.
+2. A sampled grid's triangle holds when its measured sag is at most 15/16 of the chord (`sampled::SEEN`). Its reported sag is the measured one over 15/16.
+
+Probe results, loft at chord 0.1 under Defer (record read included, 0.08G):
+
+| lattice side / reading | triangles | instructions | worst true deviation / chord |
+|---|---|---|---|
+| main (bend side, chord) | 112 338 | 4.46G | 0.78 |
+| cap alone, chord | 21 498 | 1.68G | 1.45 |
+| twice the bend side, chord | 33 724 | 1.92G | 1.006 |
+| twice the bend side, 0.95 chord | 34 488 | | 0.956 |
+| pin's display plan | 24 302 | 0.64G | not measured |
+
+As built: twice the bend side, read to 15/16 of the chord.
+
+| case | before | after | pin |
+|---|---|---|---|
+| loft, Defer | 4.46G / 113 018 | 1.99G / 34 718 (worst true deviation 0.956 chord) | 0.64G / 24 302 |
+| loft, Defer with the angle bound | | 2.12G / 34 742 | |
+| #813 capture, Defer | 66.0G / 491 212 | 41.3G / 215 494 | no record |
+| #813 capture, Prove | 175.7G / 345 836 | 175.7G / 345 836 (unchanged) | |
+| loft, `tessellate` | 6.97G / 143 418 | 6.97G / 143 418 (unchanged) | |
+
+The bumped block's sampled test (`tests/nurbs.rs`) measured a triangle's offset across the top's plane. That is at least the distance, but on the bump's slopes it reads up to a fifth more: 0.0059 where the nearest surface point is 0.0043 away, at chord 0.005. The test now takes the lesser of that offset and the length to the foot Newton finds. Both are at least the distance, so the bound is still one-sided.
+
+What remains of the loft gap (34 718 against 24 302 triangles, 1.99G against 0.64G):
+
+- About 1.4 times the pin's triangles. Reading to 15/16 of the chord asks about 1.07 times the points. The rest comes from the refinement the reading asks for and from the lattice's rim, not yet split between the two.
+- About 55k instructions per triangle, against the pin's 26k (record read taken out: 1.91G against 0.64G). Not yet profiled. The likely candidates are the CDT, where the pin advances a front, and the reads that refinement makes.
+
+Owed (`Owed::SampledDisplayMesh`, as before; the pin's method is `mesher::sag`, which reads the same four points and holds them to the whole chord): the 15/16 is for the second-order form. What the third and higher derivatives add over a triangle is not looked at, and 15/16 itself is a search result, not a proof. Saddles are the easy case: the four points read their whole quadratic gap (`the_points_read_see_all_of_the_sag_on_a_saddle`).
+
+### PF2912 sides read at their quarters too
+
+#813's capture, measured face by face (true deviation, six-way subdivision, feet on the surface), broke the chord on two faces with the middles alone:
+
+- face 84 at 1.22 times the chord;
+- face 94 at 1.002 times the chord.
+
+The previous lattice broke it on the same faces, at 1.20 and 1.03 times the chord, so this is not new. On face 84 the worst side is interior and 7.8 mm long. Its sag profile is lopsided: 0.095 at the middle, 0.129 at seven tenths of the length, 0.127 at three quarters. The bend gathers toward one end. That is the higher-order term the quadratic share leaves owed. It is not a saddle: saddles read whole, as above.
+
+`sampled::sag` now reads each inner side at a quarter, a half and three quarters (`SIDE_AT`), as well as the middle of the triangle.
+
+| case | middles only | with quarters | before PF2912 | pin |
+|---|---|---|---|---|
+| loft, Defer | 1.99G / 34 718 | 2.95G / 34 798 | 4.46G / 113 018 | 0.64G / 24 302 |
+| loft, Defer with the angle bound | 2.12G / 34 742 | 3.08G / 34 822 | | |
+| #813 capture, Defer | 41.3G / 215 494 | 51.7G / 216 136 | 66.0G / 491 212 | no record |
+| worst true deviation / chord, capture | 1.22 (face 84) | 0.993 (face 84) | 1.20 (face 84) | |
+| worst true deviation / chord, loft | 0.956 | 0.937 | 0.78 | |
+
+After this change, every curved face of the capture is within the chord. The worst are face 84 at 0.993 and face 74 at 0.979. Saddle triangles (indefinite second form at the middle) are no worse: face 84's worst is one of them.
+
+The quarters cost about a third more instructions than the middles alone, but no more triangles. Both cases still stay well under the pre-PF2912 instructions.
+## PF2917 as built (12-11, mesh-refine-1): the proved grid's sag is an enclosure
+
+Research 102 §9 found that `Grid::sag` did not enclose. It read a triangle's shape from the rounded scaled `uv`, with a `(1 + 8ε)` factor that covered the products but not the cancelling differences. It then accepted `sag <= chord (1 + 1e-12)` (`SLACK`).
+
+Now:
+
+- `Grid::shape` takes each difference in `uv` before it scales. That keeps each scaled difference within `2ε` of the exact one, relatively.
+- The doubled area's cancellation is charged against its products' sizes.
+- The enclosing circle is half the longest side only where the triangle is obtuse past any doubt; otherwise it is the circumcircle, which is never the smaller.
+- `Grid::sag` rounds its products and its sum up, and holds the chord with no slack.
+
+Cost: none measurable. Triangles are unchanged on the loft (143 418, `tessellate` and Prove) and on the #813 capture (Prove 345 836). Instructions: loft `tessellate` 6.972G → 6.971G, loft Prove 7.0871G → 7.0873G, capture Prove 175.726G → 175.710G.
+
+Not this row: `turns` still holds the angle with `SLACK`, and the sampled (Defer) arm still holds its measured reading with it. That reading is not a bound in the first place.
