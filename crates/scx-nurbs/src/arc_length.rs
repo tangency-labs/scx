@@ -179,128 +179,162 @@ impl NurbsCurve<3> {
         e.is_finite().then_some(e)
     }
 
-    /// The bracket of the length between `a` and `b`, in either order, no wider than
-    /// `width`.
-    fn bracket(&self, a: f64, b: f64, width: f64) -> Result<(f64, f64), ArcLengthError> {
-        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        if lo == hi {
-            return Ok((0.0, 0.0));
-        }
-        let range = Extent1d::new(lo, hi).ok_or(ArcLengthError::NotEnclosed)?;
-        // taken as it stands, none refused for its width (module docs)
-        let b = self.length_bracket(range, width)?;
-        Ok((b.lower, b.upper))
-    }
-
     /// The parameter `length` (negative: backwards) along the curve from `start`, enclosed to
     /// `accuracy` (module docs): [`AtLength::Reached`] with a bound at most `accuracy` on how
-    /// far along the curve it may lie from the exact one, or [`AtLength::PastEnd`].
+    /// far along the curve it may lie from the exact one, or [`AtLength::PastEnd`]. The
+    /// curve's own length brackets ([`NurbsCurve::length_bracket`]) over its domain, through
+    /// [`parameter_by_brackets`].
     ///
     /// # Errors
     ///
-    /// [`ArcLengthError::Accuracy`], [`ArcLengthError::Length`] and
-    /// [`ArcLengthError::StartOutside`] for the inputs; [`ArcLengthError::BelowFloor`] where
-    /// the brackets' rounding leaves the bound past the accuracy;
-    /// [`ArcLengthError::NotEnclosed`] where an end's rounding is not finite;
-    /// [`ArcLengthError::NotResolved`] where the
-    /// parameter's resolution runs out first; the enclosure's own causes.
+    /// As [`parameter_by_brackets`].
     pub fn parameter_at_length(
         &self,
         start: f64,
         length: f64,
         accuracy: f64,
     ) -> Result<AtLength, ArcLengthError> {
-        if !(accuracy.is_finite() && accuracy > 0.0) {
-            return Err(ArcLengthError::Accuracy { accuracy });
-        }
-        if !length.is_finite() {
-            return Err(ArcLengthError::Length { length });
-        }
-        let domain = self.domain();
-        if !(domain.min() <= start && start <= domain.max()) {
-            return Err(ArcLengthError::StartOutside { start, domain });
-        }
-        let eps = accuracy / SHARES;
-        let forward = length >= 0.0;
-        let s = length.abs();
-        let end = if forward { domain.max() } else { domain.min() };
-        let between = |t: f64| self.bracket(start, t, eps);
-        let whole = between(end)?;
-        if s > whole.1 {
-            let bound = self.rounding_at(end).ok_or(ArcLengthError::NotEnclosed)?;
-            return Ok(AtLength::PastEnd { param: end, bound });
-        }
-
-        // `t_a`: the greatest parameter found whose length's upper bracket is at most `s`.
-        let (mut a, mut upper_a) = (start, 0.0);
-        let (mut b, mut upper_b) = (end, whole.1);
-        if upper_b <= s {
-            (a, upper_a) = (b, upper_b);
-        }
-        // a bisection that reaches the parameter resolution first is unresolved: judged after
-        // the bound, so a floor past the accuracy is reported as that (the pin's order)
-        let mut resolved = true;
-        while upper_b - upper_a > eps {
-            let m = 0.5 * (a + b);
-            if m == a || m == b {
-                resolved = false;
-                break;
-            }
-            let upper = between(m)?.1;
-            if upper <= s {
-                (a, upper_a) = (m, upper);
-            } else {
-                (b, upper_b) = (m, upper);
-            }
-        }
-
-        // `t_b`: the least parameter found whose length's lower bracket is at least `s`; the
-        // end is taken to be one (the exact parameter is on the curve).
-        let (mut c, mut lower_c) = (start, 0.0);
-        let (mut d, mut lower_d) = (end, whole.0);
-        if s <= 0.0 {
-            (d, lower_d) = (c, lower_c);
-        }
-        while lower_d - lower_c > eps {
-            let m = 0.5 * (c + d);
-            if m == c || m == d {
-                resolved = false;
-                break;
-            }
-            let lower = between(m)?.0;
-            if lower >= s {
-                (d, lower_d) = (m, lower);
-            } else {
-                (c, lower_c) = (m, lower);
-            }
-        }
-
-        // `t_a <= t* <= t_b` in the direction of travel; a pair out of order is rounding of
-        // equal parameters.
-        let (near, far) = if forward == (a <= d) { (a, d) } else { (d, a) };
-        let middle = 0.5 * (near + far);
-        let rounding = self
-            .rounding_at(middle)
-            .ok_or(ArcLengthError::NotEnclosed)?;
-        let bound = self
-            .bracket(near, middle, eps)?
-            .1
-            .max(self.bracket(middle, far, eps)?.1)
-            + rounding;
-        // a bracket wider than asked leaves a bound past the accuracy: refused, never
-        // answered loosely
-        if bound > accuracy {
-            return Err(ArcLengthError::BelowFloor {
-                accuracy,
-                floor: bound,
-            });
-        }
-        if !resolved {
-            return Err(ArcLengthError::NotResolved);
-        }
-        Ok(AtLength::Reached {
-            param: middle,
-            bound,
-        })
+        parameter_by_brackets(
+            self.domain(),
+            start,
+            length,
+            accuracy,
+            |range, width| {
+                let b = self.length_bracket(range, width)?;
+                Ok((b.lower, b.upper))
+            },
+            |t| self.rounding_at(t),
+        )
     }
+}
+
+/// The parameter `length` (negative: backwards) along a curve from `start`, within `range`,
+/// enclosed to `accuracy` (module docs), from the curve's own length brackets: `bracket`
+/// gives a certified bracket `(lower, upper)` of the length over a range, no wider than the
+/// width asked where its rounding lets it be (none refused for its width), and `rounding_at`
+/// the rounding of the curve's evaluated point at a parameter (`None` where not finite).
+/// [`AtLength::Reached`] with a bound at most `accuracy` on how far along the curve it may
+/// lie from the exact one, or [`AtLength::PastEnd`] at `range`'s end. A NURBS curve's
+/// ([`NurbsCurve::parameter_at_length`]) and every curve kind's in `scx-curve` (PF2985), so
+/// the parameter is the curve's own, not a form's.
+///
+/// # Errors
+///
+/// [`ArcLengthError::Accuracy`], [`ArcLengthError::Length`] and
+/// [`ArcLengthError::StartOutside`] for the inputs; [`ArcLengthError::BelowFloor`] where
+/// the brackets' rounding leaves the bound past the accuracy;
+/// [`ArcLengthError::NotEnclosed`] where an end's rounding is not finite;
+/// [`ArcLengthError::NotResolved`] where the parameter's resolution runs out first; the
+/// brackets' own causes.
+pub fn parameter_by_brackets<E: From<ArcLengthError>>(
+    range: Extent1d,
+    start: f64,
+    length: f64,
+    accuracy: f64,
+    bracket: impl Fn(Extent1d, f64) -> Result<(f64, f64), E>,
+    rounding_at: impl Fn(f64) -> Option<f64>,
+) -> Result<AtLength, E> {
+    if !(accuracy.is_finite() && accuracy > 0.0) {
+        return Err(ArcLengthError::Accuracy { accuracy }.into());
+    }
+    if !length.is_finite() {
+        return Err(ArcLengthError::Length { length }.into());
+    }
+    if !(range.min() <= start && start <= range.max()) {
+        return Err(ArcLengthError::StartOutside {
+            start,
+            domain: range,
+        }
+        .into());
+    }
+    // the bracket of the length between `a` and `b`, in either order, no wider than `width`,
+    // taken as it stands, none refused for its width (module docs)
+    let bracket = |a: f64, b: f64, width: f64| -> Result<(f64, f64), E> {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        if lo == hi {
+            return Ok((0.0, 0.0));
+        }
+        let over = Extent1d::new(lo, hi).ok_or(ArcLengthError::NotEnclosed)?;
+        bracket(over, width)
+    };
+    let eps = accuracy / SHARES;
+    let forward = length >= 0.0;
+    let s = length.abs();
+    let end = if forward { range.max() } else { range.min() };
+    let between = |t: f64| bracket(start, t, eps);
+    let whole = between(end)?;
+    if s > whole.1 {
+        let bound = rounding_at(end).ok_or(ArcLengthError::NotEnclosed)?;
+        return Ok(AtLength::PastEnd { param: end, bound });
+    }
+
+    // `t_a`: the greatest parameter found whose length's upper bracket is at most `s`.
+    let (mut a, mut upper_a) = (start, 0.0);
+    let (mut b, mut upper_b) = (end, whole.1);
+    if upper_b <= s {
+        (a, upper_a) = (b, upper_b);
+    }
+    // a bisection that reaches the parameter resolution first is unresolved: judged after
+    // the bound, so a floor past the accuracy is reported as that (the pin's order)
+    let mut resolved = true;
+    while upper_b - upper_a > eps {
+        let m = 0.5 * (a + b);
+        if m == a || m == b {
+            resolved = false;
+            break;
+        }
+        let upper = between(m)?.1;
+        if upper <= s {
+            (a, upper_a) = (m, upper);
+        } else {
+            (b, upper_b) = (m, upper);
+        }
+    }
+
+    // `t_b`: the least parameter found whose length's lower bracket is at least `s`; the
+    // end is taken to be one (the exact parameter is on the curve).
+    let (mut c, mut lower_c) = (start, 0.0);
+    let (mut d, mut lower_d) = (end, whole.0);
+    if s <= 0.0 {
+        (d, lower_d) = (c, lower_c);
+    }
+    while lower_d - lower_c > eps {
+        let m = 0.5 * (c + d);
+        if m == c || m == d {
+            resolved = false;
+            break;
+        }
+        let lower = between(m)?.0;
+        if lower >= s {
+            (d, lower_d) = (m, lower);
+        } else {
+            (c, lower_c) = (m, lower);
+        }
+    }
+
+    // `t_a <= t* <= t_b` in the direction of travel; a pair out of order is rounding of
+    // equal parameters.
+    let (near, far) = if forward == (a <= d) { (a, d) } else { (d, a) };
+    let middle = 0.5 * (near + far);
+    let rounding = rounding_at(middle).ok_or(ArcLengthError::NotEnclosed)?;
+    let bound = bracket(near, middle, eps)?
+        .1
+        .max(bracket(middle, far, eps)?.1)
+        + rounding;
+    // a bracket wider than asked leaves a bound past the accuracy: refused, never answered
+    // loosely
+    if bound > accuracy {
+        return Err(ArcLengthError::BelowFloor {
+            accuracy,
+            floor: bound,
+        }
+        .into());
+    }
+    if !resolved {
+        return Err(ArcLengthError::NotResolved.into());
+    }
+    Ok(AtLength::Reached {
+        param: middle,
+        bound,
+    })
 }

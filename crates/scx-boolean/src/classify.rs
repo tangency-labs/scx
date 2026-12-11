@@ -232,12 +232,19 @@ pub(crate) fn classify(
             return Err(seeds(&owner, *first));
         }
     }
+    // PF2785: each weld's pieces on the touch's side of its curve are in the other operand,
+    // marked (their points lie within the zone of the other's surface, where no point test
+    // is sure of a side), and its curve seeds nothing.
+    let welded = welded(ops, ff, m, &owner, &on, &mut set)?;
+    for &(root, c) in &welded {
+        put(&mut answer, &owner, &mut set, root, c)?;
+    }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
         // A section folded into the lying piece it doubled (`PF2794`) is that piece's edge
-        // now, which seeds nothing (below).
-        if m.folded.binary_search(&edge).is_ok() {
+        // now, which seeds nothing (below); so is a weld's curve (PF2785).
+        if m.folded.binary_search(&edge).is_ok() || ff.welds.iter().any(|w| w.faces == s.faces) {
             continue;
         }
         let Some(view) = m.draft.edge(edge) else {
@@ -302,6 +309,12 @@ pub(crate) fn classify(
         let Some(&seed) = answer.get(&set.root(root)) else {
             continue;
         };
+        // A band's pieces lie within the zone of the other surface, where no point test is
+        // sure of a side: their class is the weld's, put before every seed, so a section's
+        // seed that disagrees is already a defect of the seeds ([`put`]).
+        if welded.iter().any(|&(w, _)| set.root(w) == set.root(root)) {
+            continue;
+        }
         if matches!(seed, Class::On { .. }) {
             continue;
         }
@@ -341,6 +354,144 @@ pub(crate) fn classify(
         strip_edges,
         strips: strip_faces,
     })
+}
+
+/// The pieces each weld of `ff` leaves in the other operand (PF2785, [`crate::weld`]), each
+/// with its class: in the other operand's solid beside its welded face.
+///
+/// On each side the band is flooded from the pieces of the welded face beside the weld's
+/// curve whose edges all lie within the band's box (the curve's, wider by the zone and the
+/// overlap: the lens and the crevice about the touch), across every edge but the weld's own:
+/// a seam, a pole, a stretch of the other operand's face read along it. Every piece reached
+/// must be the welded face's, every edge crossed within the box, and every piece its pieces
+/// are joined with in the band: a flood that reaches another face, a coincident piece or an
+/// edge out of the box is the band past the face's boundary, refused.
+///
+/// # Errors
+///
+/// [`BooleanRefusal::ThinnerThanResolution`] on the weld's faces as above, or where no piece
+/// about the touch is found.
+fn welded(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    m: &Imprint,
+    owner: &BTreeMap<FaceId, (Side, FaceId)>,
+    on: &BTreeMap<FaceId, Class>,
+    set: &mut Joins,
+) -> Result<Vec<(FaceId, Class)>, BooleanError> {
+    let mut out = Vec::new();
+    for w in &ff.welds {
+        let refused =
+            || BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces: w.faces });
+        let edges: BTreeSet<EdgeId> = ff
+            .sections
+            .iter()
+            .zip(&m.sections)
+            .filter(|(s, _)| s.faces == w.faces)
+            .map(|(_, &e)| e)
+            .collect();
+        let zone = ops.a.resolution().zone().mm();
+        // An edge's certified box (`Curve::enclose_tight_over`: a circle's arc to rounding,
+        // any other curve's enclosure); `None` for a pole, which lies within any box its
+        // edges' do. Nothing is sampled: the band's box holds every point of the weld's
+        // curve, and an edge is within it only where its whole enclosure is.
+        let boxed = |e: EdgeId| -> Result<Option<Extent3d>, BooleanError> {
+            match m.draft.edge(e).and_then(scx_brep::Edge::shape) {
+                Some(EdgeShape::Curve { curve, interval }) => {
+                    let p = curve.enclose_tight_over(interval.min(), interval.max());
+                    Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
+                        .map(Some)
+                        .ok_or_else(refused)
+                }
+                _ => Ok(None),
+            }
+        };
+        let mut hull: Option<Extent3d> = None;
+        for &e in &edges {
+            if let Some(b) = boxed(e)? {
+                hull = Some(hull.map_or(b, |h| h.union(b)));
+            }
+        }
+        let reach = hull
+            .and_then(|r| r.expanded(zone + w.depth.abs()))
+            .ok_or_else(refused)?;
+        let within = |e: EdgeId| {
+            boxed(e).is_ok_and(|b| {
+                b.is_none_or(|b| {
+                    reach.contains_point(b.min(), 0.0) && reach.contains_point(b.max(), 0.0)
+                })
+            })
+        };
+        let uses = |f: FaceId| -> Vec<EdgeId> {
+            m.draft.face(f).map_or_else(Vec::new, |v| {
+                v.loops()
+                    .flat_map(|l| l.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+                    .collect()
+            })
+        };
+        for side in Side::BOTH {
+            let (mine, theirs) = match side {
+                Side::A => (w.faces[0], w.faces[1]),
+                Side::B => (w.faces[1], w.faces[0]),
+            };
+            let ours = |f: FaceId| owner.get(&f) == Some(&(side, mine));
+            let mut band = BTreeSet::new();
+            for &e in &edges {
+                for f in m.draft.edge(e).ok_or_else(refused)?.fins() {
+                    if ours(f.face) && uses(f.face).into_iter().all(within) {
+                        band.insert(f.face);
+                    }
+                }
+            }
+            if band.is_empty() {
+                return Err(refused());
+            }
+            let mut todo: Vec<FaceId> = band.iter().copied().collect();
+            while let Some(f) = todo.pop() {
+                if on.contains_key(&f) {
+                    return Err(refused());
+                }
+                for e in uses(f) {
+                    if edges.contains(&e) {
+                        continue;
+                    }
+                    if !within(e) {
+                        return Err(refused());
+                    }
+                    for x in m.draft.edge(e).ok_or_else(refused)?.fins() {
+                        match owner.get(&x.face) {
+                            // A stretch of the other operand's welded face read along
+                            // this face: its pieces are the other side's band. Any other
+                            // face of the other operand is past the band.
+                            Some(&(s, f)) if s != side && f == theirs => {}
+                            _ if ours(x.face) => {
+                                if band.insert(x.face) {
+                                    todo.push(x.face);
+                                }
+                            }
+                            _ => return Err(refused()),
+                        }
+                    }
+                }
+            }
+            let roots: BTreeSet<FaceId> = band.iter().map(|&f| set.root(f)).collect();
+            if owner
+                .keys()
+                .any(|&f| !band.contains(&f) && roots.contains(&set.root(f)))
+            {
+                return Err(refused());
+            }
+            let other = ops.of(side.other());
+            let face = other.face(theirs).ok_or_else(refused)?;
+            let region = [FaceSide::Front, FaceSide::Back]
+                .into_iter()
+                .map(|s| face.shell(s).region())
+                .find(|r| r.is_solid())
+                .ok_or_else(refused)?;
+            out.extend(band.into_iter().map(|f| (f, Class::In(region.id()))));
+        }
+    }
+    Ok(out)
 }
 
 /// Gives the component of `f` the class `c`: [`BooleanDefect::Seeds`] if it has another.

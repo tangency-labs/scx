@@ -237,12 +237,23 @@ fn surfaces_apart_or_a_lens_past_the_resolution_record_nothing() {
     }
     // Two balls a hair apart or overlapping, united or one less the other: no lens left
     // out (the overlap's lens is solid beside solid, a face moved within the resolution).
+    // United while overlapping, they are welded (PF2785) and the weld records the crevice it
+    // closes round the neck, one `Closed` removal (thin_lens
+    // `a_weld_names_and_records_the_crevice_it_closes`), not a lens.
     for g in [1e-6, -1e-6] {
         let a = ball([0.0; 3], 5.0);
         let b = ball([10.0 + g, 0.0, 0.0], 5.0);
         for op in [BooleanOp::Union, BooleanOp::Subtract] {
             let done = run(&a, &b, op);
-            assert!(done.body.removed().is_empty(), "{g} {op:?}");
+            let removed = done.body.removed();
+            if g < 0.0 && op == BooleanOp::Union {
+                assert!(
+                    matches!(removed, [r] if r.how == Removal::Closed),
+                    "{g} {op:?}: {removed:?}"
+                );
+            } else {
+                assert!(removed.is_empty(), "{g} {op:?}");
+            }
         }
     }
 }
