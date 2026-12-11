@@ -407,7 +407,7 @@ pub enum BooleanUnsupported {
     /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
     Mass(MassUnsupported),
     /// Curves given to [`trim_by_dropped_curves`](crate::trim_by_dropped_curves) whose drop
-    /// waits for the fitter.
+    /// waits for a fitter or was not proved.
     Dropped(DroppedUnsupported),
 }
 
@@ -926,6 +926,16 @@ impl fmt::Display for BooleanError {
                 } => write!(
                     f,
                     "chain {} curve {} dropped onto {face} ({surface}): a {curve} has no closed drop",
+                    source.chain, source.curve
+                ),
+                DroppedUnsupported::Unproven {
+                    source,
+                    face,
+                    bound,
+                } => write!(
+                    f,
+                    "chain {} curve {} dropped onto {face}: the fitted drop is not proved within \
+                     the approximation tolerance (bound {bound} mm)",
                     source.chain, source.curve
                 ),
             },
