@@ -86369,3 +86369,48 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 | 10 by 0.5, arc 1.5, 1e-3 | 0.74M | 0.77M | 2.64M (3.57x pin) |
 
 - slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).
+
+## PF2978 as built (12-06)
+
+A loop dropped round a cylinder wall across its seam (tube of radius 10, ring of radius 12 about
+the axis at z = 20) was refused `DoesNotCut(0)` once PF2963 fits the drop: the fitted drop is a
+spline given with its interval, and the uv route of `imprint_curves` took a curve as closed only
+when no interval was given. Read as open, a loop starting on the seam met it once and kept nothing
+(`Misses`); one starting anywhere else had its ends "hanging" (`Dangles`). Either way
+`trim_by_dropped_curves` took the chain off the wall.
+
+- **The change.** `imprint_curves::uv::read`: a curve is closed when its two ends are one point
+  (within the coincidence), whether its interval is given or not. A closed curve is cut at its
+  start, as before, so each piece is one interval, and its two ends meet each other: nothing
+  hangs. A wall's seam needs nothing more: the pieces' pcurves run on past the period and the
+  imprint already reads them (as a whole circle round a wall, `a_cylinder_wall_is_split_by_a_circle_round_it`).
+  The same holds for a closed spline inside any face (a fitted drop of a circle off the axis,
+  or a spline loop on a plane, which goes the uv route).
+- **The pin** (probe on its `trim_by_dropped_curves`, tolerance 1e-6): the ring of radius 12, 10
+  or 8 round the tube keeps one face of 1256.637061436 (2 pi 10 20); round the closed can (wall
+  and ends) it keeps the band and the end disc, 1570.796326795 (r 12, 10), or the band and the
+  annulus 1369.734396965 (r 8). With PF2963's fitted drop on top of this slice (scratch, not
+  committed) scx gives the same: 1256.637061435918 in one face, 1570.796326794897 and
+  1369.734396965150 in two, also for r 3 (1542.521992912589 = band + annulus, closed form).
+- **Mapping.** `solidcore::topology::brep::p2::merge_curves_on_surface ->
+  scx_boolean::imprint_curves::uv::imprint_uv (whole)`: closed curves given with their interval
+  now close, as the pin's merge takes a closed curve.
+- **Tests.** `imprint_curves::a_closed_spline_round_a_wall_parts_it_across_its_seam` (the wall of
+  the unit can, the rational spline of a circle at half height starting at 0, 1, pi and 5 rad:
+  two bands of pi, volume pi, contract passes); `imprint_curves::a_closed_spline_inside_a_face_cuts_a_disc_from_it`
+  (the cube's top: disc 0.09 pi and the rest; the same spline short of a turn still `Dangles`).
+  The trim's own ring test (`trim_dropped::a_cylinder_is_read_only_as_far_as_its_drop`) needs
+  PF2963's fitter: on PF2963's branch it asserts `DoesNotCut(0)`; with both landed it keeps
+  the band (1256.637061435918, one face). Pin tests: the pin has no ring-round-a-seam test; its
+  `a_slot_across_a_closed_faces_seam_cuts_like_one_clear_of_it` goes with PF2963. Removed: none.
+- **Costs** (instructions:u, one core, best of 3, server lane; scx test program in the test
+  profile, debug assertions on; op = the trim less building the tube):
+
+  | Case | main | branch | branch + PF2963 | pin (release) |
+  |---|---|---|---|---|
+  | ring r12 round the tube, trim | refused NeedsFitter before the imprint (path unchanged) | same | built, 1.71M | 182.95M |
+
+  The change adds two curve evaluations per curve given with an interval on the uv route.
+
+retries: none. slow-downs: none measured (two point evaluations per interval-given curve in
+`read`). sampled: none. solidcore bugs: none. pin-shape: none.
