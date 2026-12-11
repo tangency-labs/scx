@@ -2028,6 +2028,9 @@ pub(crate) fn refine(
     // reads only the triangles not read before. Anything else that changes the points (a
     // lattice laid, a crease split, a shaping round, a fold mended) starts it again.
     let mut live: Option<Live>;
+    // Whether the triangles are flipped to the surface's Delaunay rule ([`crate::shape`]): only
+    // once shaped, and only after the face holds the chord unflipped (PF2851).
+    let mut in_space = false;
     'mesh: loop {
         live = None;
         loop {
@@ -2069,7 +2072,7 @@ pub(crate) fn refine(
             worst = 0.0;
             leaning.clear();
             tris.retain(|t| !pole_pair(s, *t));
-            if shaping.is_some() {
+            if shaping.is_some() && in_space {
                 crate::shape::flip_in_space(s, &mut tris).ok_or_else(lost)?;
             }
             tris.extend_from_slice(&s.fans);
@@ -2158,6 +2161,17 @@ pub(crate) fn refine(
             }
             if added.is_empty() {
                 if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
+                    // Held to the chord in `uv` before any flip (the pin's order: its shaping
+                    // starts from the face's triangulation held to the sag): kept as the face's
+                    // end should the chord's rounds run out on the flips in space (PF2851),
+                    // then read again flipped, as every round after.
+                    if shaping.is_some() && !in_space {
+                        // perf: a copy of the triangles once a shaped face (PF2851).
+                        clean = Some((tris.clone(), worst, leaning.clone()));
+                        l.passed.extend(l.fresh.drain(..));
+                        in_space = true;
+                        continue;
+                    }
                     break;
                 }
                 live = None;
