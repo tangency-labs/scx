@@ -3000,3 +3000,25 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Also refused (PF2867): the same cubes with every edge a straight degree-1 NURBS curve (`strip_cubes_with_nurbs_straight_edges_union_to_one_solid_and_refuse_the_intersection`, d 2e-6 to 9.99e-6), whose wedge's pieces are read as lone pieces lying on the other cube's faces: a lone piece's film is held against a lump or shell removed whole (not against a split, which would refuse the pin's grooved-target wedge cuts); and below the collapse offsets (`below_the_collapse_offsets_the_union_is_two_touching_solids_and_the_intersection_refused`, d 1e-7 to 5e-7), where B's corner edge is read as lying on A's face y = 20 and dipping `d` through it with both its faces rising to it: the wedge is a lump of both cubes no thicker than `d`, which an intersection drops whole.
 - Evidence: research 88, "PF2748 as built", "PF2867 as built".
 - Seen: current pin.
+
+### `slanted-rods-hair-overlap-sm-err`
+
+**Two rods crossing at a slant, a hair into each other, fail with `SM_ERR` in solidcore instead of answering.**
+
+- Input: a rod of radius 3 along x and a rod of radius 2 at an angle to it, its axis 3 + 2 - `h` off the first's, `h` 1e-6 or 5e-6; their intersection.
+- Truth: a lens a hair thick, `h` deep at most, thinner than the resolution everywhere: refused `ThinnerThanResolution` (ruling (c), PF2748), or recorded when a second lump keeps the solid.
+- solidcore (ba1011fe0d, probe): at 30 degrees, `Status(1001)` (`SM_ERR`) at 1e-6 and 5e-6; at 60 and 90 degrees, `SM_ERR` at 5e-6. At 0 and 90 degrees with 1e-6 it answers empty.
+- scx: refuses `ThinnerThanResolution` at 10, 30, 45, 60 and 90 degrees, both depths; with a second lump the lens is recorded. Tests: `crates/scx-boolean/tests/touch_lenses.rs`, `a_lens_alone_is_refused_at_any_crossing_or_from_the_hole`, `a_lens_left_out_between_cylinders_crossed_at_a_slant_is_recorded`.
+- Evidence: research 88, "PF2874, PF2875 as built".
+- Seen: current pin.
+
+### `torus-outer-equator-lens-answered-empty`
+
+**A ball dipping past the resolution into a torus's outer equator is answered as meeting it nowhere by solidcore.**
+
+- Input: the torus (10, 3) about z and a ball of radius 2 centred on the x axis outside it, dipping `h` = 2e-5 into the outer equator; their intersection.
+- Truth: a lens 2e-5 deep, past the resolution: a body, not empty. (At the inner equator, from the hole, the pin builds the 2e-5 lens.)
+- solidcore (ba1011fe0d, probe): empty (None).
+- scx: at 1e-6 both equators refuse `ThinnerThanResolution`; the inner and outer lenses are recorded with a second lump. Tests: `crates/scx-boolean/tests/touch_lenses.rs`.
+- Evidence: research 88, "PF2874, PF2875 as built".
+- Seen: current pin.
