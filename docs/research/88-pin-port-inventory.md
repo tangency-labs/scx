@@ -80781,3 +80781,27 @@ tests: none (no pin change). Removed: none.
 
 **Cost.** Unchanged: no kernel code moved (main = branch). sampled: none. retries: none. slow-downs: none (no
 code change). solidcore bugs: none. pin-shape: none.
+## PF2853 as built (12-06, area-bend-exact-1): `bend.rs` has no rounded-zero reading to fix
+
+PF2853 asked whether `analytic::bend` (which the dispatch asks before the general method's
+`tube.rs`) reads PF2817's turned cylinder/torus pairs as exactly touching and certifies
+crossings that have no true intersection. It does not, so no code changed.
+
+- **Why.** `Touch::leg` and `Touch::bends` never test a float for exact zero: they sum the
+  departures (height off the plane, the axes' tilt over the extent's reach, the reach's miss
+  of the centre radius) and accept the pair within the tolerance. The only answer `meridian`
+  builds is the tangent meridian circle (`Contact::Tangent`), never a crossing
+  (`Transversal`), so the analytic side has no crossing to certify; a near pair read within
+  the tolerance is a contact, as PF2817's within-the-gap arm makes it on the general side.
+  Rounding of the readings (about 1e-15 on these frames) only moves the accept line by that
+  much against a tolerance of at least the resolution.
+- **Probe as a test.** `scx-ssi` `analytic::tests::a_turned_leg_on_a_bend_reads_only_the_tangent_meridian`:
+  PF2817's 28 turns (24 small, 0.123456, 0.3, 0.7, 1.1, and 0), either order, tolerance 1e-9.
+  Over the PF2817 test's whole extents `meridian` answers `None` (the extents may hold the
+  crossing curve), so that test's pairs reach `tube.rs`, not `bend.rs`. Over extents that keep
+  the crossing curve out (the torus's inner half with the whole cylinder; the leg on one side
+  of the meridian's plane, the torus's half turn on the other) it answers tangent pieces only,
+  every sampled point within 64 eps x 12 of both surfaces (frames read in floats).
+- Not checked: turned torus/torus pairs (`Touch::bends`); the same tolerance reading applies.
+- Cost: none (test only). sampled: none. retries: none. slow-downs: none. solidcore bugs:
+  none. pin-shape: none. No tests removed.
