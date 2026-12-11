@@ -214,3 +214,90 @@ fn a_join_from_the_operands_as_given_is_the_boolean_itself() {
         assert_eq!(h, d.changes, "{which:?}");
     }
 }
+
+/// The union of `operands` as a merge selects it: changes against operand 0, the others
+/// named as operands `1..`.
+fn united(operands: &[&Brep]) -> Done<NoItems> {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let rule = scx_boolean::Rule {
+        solid: &|m: scx_boolean::Membership| m != scx_boolean::Membership::NONE,
+        faces: scx_boolean::Faces::Boundary,
+    };
+    scx_boolean::merge(operands, &mut cx)
+        .unwrap()
+        .select(&rule, &mut cx)
+        .unwrap()
+}
+
+/// Each face of `body` by the operands `h` traces it to (0 for a kept face of operand 0),
+/// sorted.
+fn named(h: &Changes, body: &Brep) -> Vec<Vec<u32>> {
+    let mut out: Vec<Vec<u32>> = body
+        .faces()
+        .map(|f| {
+            let Some(o) = h.faces.origins(f.id()) else {
+                return vec![0];
+            };
+            let mut k: Vec<u32> = o
+                .iter()
+                .map(|o| match *o {
+                    Origin::Operand(k, Entity::Face(_)) => k.raw(),
+                    Origin::Face(_) => 0,
+                    o => panic!("face from {o:?}"),
+                })
+                .collect();
+            k.sort_unstable();
+            k.dedup();
+            k
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn join_all_with_empty_histories_renumbers_a_merges_operands() {
+    let (a, b) = tens();
+    let c = cuboid([-5.0; 3], [2.0; 3]);
+    let d = united(&[&a, &b, &c]);
+    let empty = Changes::default();
+    let h = Changes::default().join_all(
+        &[(&empty, op(5)), (&empty, op(7))],
+        d.changes.clone(),
+        &d.body,
+    );
+    let renamed = |v: Vec<Vec<u32>>| -> Vec<Vec<u32>> {
+        v.into_iter()
+            .map(|k| k.into_iter().map(|k| [0, 5, 7][k as usize]).collect())
+            .collect()
+    };
+    assert_eq!(named(&h, &d.body), renamed(named(&d.changes, &d.body)));
+    // As given, nothing changes.
+    let same = Changes::default().join_all(
+        &[(&empty, op(1)), (&empty, op(2))],
+        d.changes.clone(),
+        &d.body,
+    );
+    assert_eq!(same, d.changes);
+}
+
+#[test]
+fn a_merge_joined_through_a_group_union_names_the_bodies_it_started_from() {
+    // B and C united first, then merged with A, traces each face to the same operands as
+    // the merge of all three.
+    let (a, b) = tens();
+    let c = cuboid([-5.0; 3], [2.0; 3]);
+    let direct = united(&[&a, &b, &c]);
+    let group = united(&[&b, &c]);
+    let empty = Changes::default();
+    let history = Changes::default().join_all(&[(&empty, op(2))], group.changes, &group.body);
+    let d = united(&[&a, &group.body]);
+    let h = Changes::default().join_all(&[(&history, op(1))], d.changes, &d.body);
+    assert_eq!(named(&h, &d.body), named(&direct.changes, &direct.body));
+    // Six faces of each box: C's three inner faces each keep an L outside A.
+    assert_eq!(named(&h, &d.body).len(), 18);
+}

@@ -749,6 +749,7 @@ dependencies = [
 name = "scx-prismatic"
 version = "0.1.0"
 dependencies = [
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",

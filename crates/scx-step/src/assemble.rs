@@ -1060,10 +1060,11 @@ impl<'a> Assembler<'a> {
         ) -> core::result::Result<(Bracket, Option<Bracket>), GapError>,
     ) -> Result<Option<f64>> {
         let fail = |e: GapError| match e {
-            GapError::Undecided { reached, .. } => BuildError::Undecided {
+            GapError::Undecided { reached, why } => BuildError::Undecided {
                 entity,
                 gap: kind,
                 reached,
+                why,
             },
             cause => BuildError::Gap { entity, cause },
         };
@@ -2577,5 +2578,25 @@ mod gap_tests {
             ended(0.0, 1.65e-3, Short::Stopped),
             Err(BuildError::Undecided { entity: 7, .. })
         ));
+    }
+
+    /// Row PF2871: an undecided gap's kind is its search's, not always a spent budget: a
+    /// stop is the caller's, floating point with no finite bound the method's.
+    #[test]
+    fn an_undecided_gap_keeps_its_searchs_kind() {
+        use scx_num::error::ErrorKind;
+        let kind = |why| ended(0.0, f64::INFINITY, why).unwrap_err().kind();
+        assert_eq!(kind(Short::Stopped), ErrorKind::Cancelled);
+        assert_eq!(kind(Short::Precision), ErrorKind::Unsupported);
+        assert_eq!(kind(Short::DegenerateApex), ErrorKind::Unsupported);
+        assert_eq!(kind(Short::Defect("search")), ErrorKind::Defect);
+        let spent = ended(
+            0.0,
+            1.65e-3,
+            Short::Exhausted(scx_num::budget::Exhausted { limit: 1 }),
+        )
+        .unwrap_err();
+        assert_eq!(spent.kind(), ErrorKind::Exhausted);
+        assert_eq!(spent.name(), "step_gap_undecided");
     }
 }

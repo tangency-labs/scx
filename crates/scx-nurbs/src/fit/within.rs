@@ -730,16 +730,26 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     let mut params = samples(&breaks, p).ok_or(short)?;
     let mut fits = 0_usize;
     let mut memo = Memo::new();
+    // Each round's samples, by parameter: a halving moves only the halved span's samples
+    // (each span's are its own ends' alone), so the rest are the last round's, bit for bit
+    // (the source is a pure function of the parameters). Each sample is still charged.
+    let mut sampled: HashMap<u64, [f64; D], FixedState> = HashMap::with_hasher(FixedState);
     loop {
         stop.check().map_err(FitError::from)?;
         let knots = KnotVector::new(p, knots_of(&breaks, p)).map_err(FitError::from)?;
         budget.charge(params.len() as u64).map_err(FitError::from)?;
         let mut data = Vec::with_capacity(params.len());
         for &t in &params {
-            let q = source.eval(t);
-            if !q.iter().all(|x| x.is_finite()) {
-                return Err(FitError::SourceNotFinite { t }.into());
-            }
+            let q = if let Some(q) = sampled.get(&t.to_bits()) {
+                *q
+            } else {
+                let q = source.eval(t);
+                if !q.iter().all(|x| x.is_finite()) {
+                    return Err(FitError::SourceNotFinite { t }.into());
+                }
+                sampled.insert(t.to_bits(), q);
+                q
+            };
             data.push(q);
         }
         let fit = least_squares_along(&knots, &data, &params, start, end)?;

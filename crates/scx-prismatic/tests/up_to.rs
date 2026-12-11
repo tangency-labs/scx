@@ -11,7 +11,7 @@
     clippy::too_many_lines
 )]
 
-use scx_boolean::{BooleanOp, NoItems, boolean_all};
+use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -25,10 +25,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_prismatic::{Caused, FeatureError, Featured, UpTo, UpToCause, extrude_to_next};
+use scx_prismatic::{Caused, FeatureError, Next, UpTo, UpToCause, extrude_to_next};
 use scx_testkit::bodies::made::{block, cylinder};
 
-type Out = Result<Featured<NoItems>, FeatureError<UpToCause>>;
+type Out = Result<Next, FeatureError<UpToCause>>;
 
 fn doc() -> Document {
     Document::default()
@@ -119,8 +119,12 @@ fn go_with(profile: &Region, reach: f64, stops: &[&Brep]) -> Out {
     }
     match (&a, &b) {
         (Ok(a), Ok(b)) => {
-            assert!(a.body.body().same_content(b.body.body()), "same twice");
-            assert_eq!(a.changes, b.changes);
+            assert!(
+                a.kept.body.body().same_content(b.kept.body.body()),
+                "same twice"
+            );
+            assert_eq!(a.kept.changes, b.kept.changes);
+            assert_eq!((&a.from, &a.hit, a.inside), (&b.from, &b.hit, b.inside));
         }
         (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
         _ => panic!("one run failed and the other did not"),
@@ -140,7 +144,7 @@ fn refused(out: Out) -> UpToCause {
 }
 
 fn vol(out: Out) -> f64 {
-    volume(out.unwrap().body.body())
+    volume(out.unwrap().kept.body.body())
 }
 
 #[test]
@@ -246,7 +250,7 @@ fn the_result_joins_what_it_stops_at() {
     let lid = cuboid([-5.0, -5.0, 30.0], [15.0, 15.0, 40.0]);
     let boss = go(100.0, &[&lid]).unwrap();
     let joined =
-        run(|cx| boolean_all(&base, &[boss.body.body(), &lid], BooleanOp::Union, cx).unwrap());
+        run(|cx| boolean_all(&base, &[boss.kept.body.body(), &lid], BooleanOp::Union, cx).unwrap());
     near(
         volume(&joined.body),
         1000.0 + 20.0 * 20.0 * 10.0 + 4.0 * 4.0 * 20.0,
@@ -259,17 +263,21 @@ fn a_stop_that_covers_only_part_is_refused_by_cause() {
     let flat = || cuboid([-5.0, -5.0, 30.0], [15.0, 15.0, 40.0]);
     // Half the profile has a stop and half has none within reach.
     let half = cuboid([5.0, -5.0, 30.0], [15.0, 15.0, 40.0]);
-    assert_eq!(refused(go(100.0, &[&half])), UpToCause::PartlyClear);
+    let e = refused(go(100.0, &[&half]));
+    assert!(
+        matches!(e, UpToCause::PartlyClear { near } if (near.z - 110.0).abs() < 1e-9),
+        "{e:?}"
+    );
     // A stop beside the profile never meets it.
     let beside = cuboid([20.0, 20.0, 30.0], [30.0, 30.0, 40.0]);
     assert_eq!(refused(go(100.0, &[&beside])), UpToCause::NothingWithin);
     // A stop beyond the reach is not seen.
     assert_eq!(refused(go(15.0, &[&flat()])), UpToCause::NothingWithin);
     // Half the profile stops at the first body and half runs on to the second: the wall
-    // beside the first body would run on past it, which is a partial shadow.
+    // beside the first body would run on past it, over its top face.
     let back = cuboid([-5.0, -5.0, 60.0], [15.0, 15.0, 70.0]);
     let e = refused(go(100.0, &[&half, &back]));
-    assert!(matches!(e, UpToCause::PartialShadow(_)), "{e:?}");
+    assert!(matches!(e, UpToCause::RunsOnPast { body: 0, .. }), "{e:?}");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
 }
 

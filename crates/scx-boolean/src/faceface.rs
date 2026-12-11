@@ -589,6 +589,17 @@ struct Of<'a> {
     face: Face<'a>,
 }
 
+/// Whether every one of `edges` is a seam of `of`'s face (an edge it uses twice, the face on
+/// both sides of it).
+fn seams_only(ops: Operands<'_>, of: Of<'_>, edges: &[(EdgeId, f64)]) -> bool {
+    let id = of.face.id();
+    edges.iter().all(|&(e, _)| {
+        ops.of(of.side)
+            .edge(e)
+            .is_some_and(|edge| edge.fins().filter(|f| f.face == id).count() >= 2)
+    })
+}
+
 /// Where `p` (on an entity of accuracy `acc` of the other side) lies against `of`.
 fn place(
     ops: Operands<'_>,
@@ -3920,19 +3931,30 @@ fn pairs(
                     .clone()
             });
             // Kept when on both faces and inside one: a point on both boundaries is where
-            // their edges meet, a stage-3 point already.
-            let (mut outside, mut boundary) = (false, 0);
+            // their edges meet, a stage-3 point already. Where both are seams the faces run on
+            // across them, and the touch is inside both (row PF2875: a ball dipping into a
+            // torus's inner equator, its seam over the torus's seam meridian, was dropped and
+            // the lens there lost unread).
+            let (mut outside, mut boundary, mut edge) = (false, 0, false);
             for o in &of {
                 match place(ops, &ix, *o, p, worst, Want::First, budget, stop)? {
                     Place::Outside => outside = true,
-                    Place::Boundary(_) => boundary += 1,
+                    Place::Boundary(first) => {
+                        boundary += 1;
+                        // Every edge there is asked only past a seam first found.
+                        edge |= !seams_only(ops, *o, &first)
+                            || match place(ops, &ix, *o, p, worst, Want::All, budget, stop)? {
+                                Place::Boundary(all) => !seams_only(ops, *o, &all),
+                                _ => true,
+                            };
+                    }
                     Place::Inside | Place::Near => {}
                 }
             }
             if let Some(feet) = feet {
                 *ix.feet.lock().unwrap_or_else(PoisonError::into_inner) = feet;
             }
-            if !outside && boundary < of.len() {
+            if !outside && (boundary < of.len() || !edge) {
                 out.touches.push(Touch {
                     faces: [fa, fb],
                     at: p,

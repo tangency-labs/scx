@@ -43,8 +43,8 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_curve::Curve2;
 use scx_curve::arcs::HomeArc;
+use scx_curve::{Curve2, INNER_POLE_ZONE};
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -521,12 +521,16 @@ pub struct JointEnd {
 /// the pieces in `P = (t, x)`; both pieces' rails cross the line in `P`, with the crossed
 /// unknown's rate of one strict sign over `P.t` and over each span next to the joint, so
 /// each crosses once. Before `P.t` the exact rail is the near piece's and after it the
-/// far piece's; inside it, the exact foot is within `width(P.x) + (L_near + L_far)
-/// width(P.t)` of either (`L` each piece's rate over `P.t`), which both spans owe, the far
-/// one also the joint's gap `|x_far(t) - x_near(t)|`.
+/// far piece's. The joint stands at `t` in `T`, which is `P.t` but where a break of the
+/// net beside `P.t` would leave a sliver span ([`Blend::sliver_break`], row PF2746): then
+/// `T` is grown from `P.t` to that break and `t` is the break. Inside `T` the exact foot
+/// is within `width(P.x) + (L_near + L_far) width(T)` of either (`L` each piece's rate
+/// over `T`), which both spans owe, the far one also the joint's gap
+/// `|x_far(t) - x_near(t)|`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RailJoint {
-    /// The joint's spine parameter, the middle of `P.t`.
+    /// The joint's spine parameter: the net's break `P.t` holds or the one `T` is grown to,
+    /// else the middle of `P.t`.
     pub t: f64,
     /// The blend on the piece the march comes from.
     pub near: Blend,
@@ -583,6 +587,43 @@ impl Blend {
         })
     }
 
+    /// The net's break beside a rails' crossing of a support's knot line whose span to the
+    /// crossing would be a sliver (row PF2746): the nearest of the breaks next to `pt` (the
+    /// crossing's proved `P.t`, which holds none) where a foot stands within the curve
+    /// check's inner pole zone ([`INNER_POLE_ZONE`], the pin's `HasInternalPole`) of its place
+    /// at the crossing, the feet read from `at` (P.x's middle). `None` where neither break
+    /// is so near.
+    ///
+    /// On a support fitted to the spine's own parametrisation (a drafted wall's B-spline
+    /// fit, its knot lines at the rim's knots) each foot crosses its line a few `1e-10` from
+    /// the spine's knot. Both are ends of a span of the net (a spine knot ends two
+    /// polynomials, a joint two pieces of the support), so a joint at `P.t` leaves a span
+    /// between them whose rails' control points all lie within the zone of its first: the
+    /// check reads its trims as sharp. The feet are read without a proof: this only chooses
+    /// where the joint stands; [`Blend::rail_joint`] proves the boxes over `P.t` grown to it.
+    fn sliver_break(&self, pt: Ivl, at: [Point2; 2]) -> Option<f64> {
+        let below = breaks::net_breaks(self.spine(), f64::NEG_INFINITY, pt.lo)
+            .last()
+            .copied();
+        let above = breaks::net_breaks(self.spine(), pt.hi, f64::INFINITY)
+            .first()
+            .copied();
+        let crossing = self.feet_from(pt.mid(), at).ok()?.feet;
+        let sliver = |k: f64| {
+            self.feet_from(k, at).is_ok_and(|f| {
+                f.feet
+                    .iter()
+                    .zip(&crossing)
+                    .any(|(p, q)| p.closer_than(INNER_POLE_ZONE, *q))
+            })
+        };
+        [below, above]
+            .into_iter()
+            .flatten()
+            .filter(|&k| sliver(k))
+            .min_by(|a, b| (a - pt.mid()).abs().total_cmp(&(b - pt.mid()).abs()))
+    }
+
     /// The rails' crossing of `line` met by a march along `dir` (`1` or `-1` in `t`) as a
     /// [`RailJoint`]: [`Blend::knot_crossing`]'s box from Newton started at `t` and `seed`,
     /// both pieces' rates over it, and each piece's knot at its middle.
@@ -610,16 +651,33 @@ impl Blend {
         let pt = [p_box.t.lo, p_box.t.hi];
         let index = line.index();
         let mid = p_box.x.map(Ivl::mid);
+        let at = [
+            Point2::new(at4(mid, 0), at4(mid, 1)),
+            Point2::new(at4(mid, 2), at4(mid, 3)),
+        ];
+        // the joint's parameter may be any of `P.t`; at the net's break where it holds one
+        // (the spine's knot, or its domain's end where the round leaves its edge, row
+        // PF1988), so neither span has it inside and no span of the net is a sliver; else at
+        // the break beside `P.t` that would leave a sliver (row PF2746), with `T` grown to it
+        let held = breaks::net_breaks(self.spine(), p_box.t.lo.next_down(), p_box.t.hi.next_up());
+        let tj = match held.as_slice() {
+            [] => self
+                .sliver_break(p_box.t, at)
+                .unwrap_or_else(|| p_box.t.mid()),
+            [k] => *k,
+            _ => return Err(refuse(pt)),
+        };
+        let ts = p_box.t.hull(Ivl::from(tj));
         let radius: [f64; 4] = core::array::from_fn(|i| {
             sweep(
                 0.5 * (at4i(p_box.x, i).hi - at4i(p_box.x, i).lo),
                 at4(mid, i),
             )
         });
-        // each piece's rates over P
-        let rates = |b: &Self| -> Option<([Ivl; 4], [Ivl; 4])> {
-            let ov = station::over_box(b, p_box.t, mid, radius)?;
-            let c = feet_coefficients(b, p_box.t, mid, &ov, Approach::Above, 2).ok()?;
+        // each piece's rates over `ts`, its feet's box searched from `radius` about P.x
+        let rates = |b: &Self, ts: Ivl, radius: [f64; 4]| -> Option<([Ivl; 4], [Ivl; 4])> {
+            let ov = station::over_box(b, ts, mid, radius)?;
+            let c = feet_coefficients(b, ts, mid, &ov, Approach::Above, 2).ok()?;
             let r: [Ivl; 4] = core::array::from_fn(|i| {
                 c.get(i)
                     .and_then(|r| r.get(1))
@@ -632,10 +690,29 @@ impl Blend {
             self.piece(line, true).ok_or_else(|| refuse(pt))?,
             self.piece(line, false).ok_or_else(|| refuse(pt))?,
         );
-        let ((rb, xb), (ra, xa)) = (
-            rates(&below).ok_or_else(|| refuse(pt))?,
-            rates(&above).ok_or_else(|| refuse(pt))?,
+        let ((mut rb, mut xb), (mut ra, mut xa)) = (
+            rates(&below, p_box.t, radius).ok_or_else(|| refuse(pt))?,
+            rates(&above, p_box.t, radius).ok_or_else(|| refuse(pt))?,
         );
+        if ts != p_box.t {
+            // over `T` the feet move from P.x by at most the rates over P.t times the
+            // step past it: the box the search starts from (`over_box` widens it where
+            // Krawczyk's test pokes out, and proves the rates it then reads)
+            let past = (Ivl::from(ts.hi)
+                - Ivl::from(ts.lo)
+                - (Ivl::from(p_box.t.hi) - Ivl::from(p_box.t.lo)))
+            .hi;
+            let grown: [f64; 4] = core::array::from_fn(|i| {
+                (Ivl::from(at4(radius, i))
+                    + (Ivl::from(at4i(rb, i).mag()) + Ivl::from(at4i(ra, i).mag()))
+                        * Ivl::from(past))
+                .hi
+            });
+            ((rb, xb), (ra, xa)) = (
+                rates(&below, ts, grown).ok_or_else(|| refuse(pt))?,
+                rates(&above, ts, grown).ok_or_else(|| refuse(pt))?,
+            );
+        }
         let (cb, ca) = (at4i(rb, index), at4i(ra, index));
         let sign = if cb.lo > 0.0 && ca.lo > 0.0 {
             1.0
@@ -644,22 +721,13 @@ impl Blend {
         } else {
             return Err(refuse(pt));
         };
-        // the joint's parameter may be any of `P.t`; at the net's break where it holds one
-        // (the spine's knot, or its domain's end where the round leaves its edge, row
-        // PF1988), so neither span has it inside and no span of the net is a sliver
-        let held = breaks::net_breaks(self.spine(), p_box.t.lo.next_down(), p_box.t.hi.next_up());
-        let tj = match held.as_slice() {
-            [] => p_box.t.mid(),
-            [k] => *k,
-            _ => return Err(refuse(pt)),
-        };
         // every station across the line, on either piece, has its feet in the hull of the
-        // pieces' proved boxes over P.t
+        // pieces' proved boxes over T
         let net = NetJoint {
             t: tj,
             line,
             low_below: sign > 0.0,
-            ts: p_box.t,
+            ts,
             x: core::array::from_fn(|i| at4i(xb, i).hull(at4i(xa, i))),
         };
         // the march meets the piece the rail leaves first
@@ -668,10 +736,6 @@ impl Blend {
         } else {
             (above, below)
         };
-        let at = [
-            Point2::new(at4(mid, 0), at4(mid, 1)),
-            Point2::new(at4(mid, 2), at4(mid, 3)),
-        ];
         let knot = |b: &Self, side| -> Result<RailKnot, RailError> {
             let st = b.station_from(tj, at).map_err(|_| refuse(pt))?;
             b.rail_knot(&st, side)
@@ -682,7 +746,7 @@ impl Blend {
             [Approach::Above, Approach::Below]
         };
         let (near_knot, far_knot) = (knot(&near, sides[0])?, knot(&far, sides[1])?);
-        let w = Ivl::from(p_box.t.hi) - Ivl::from(p_box.t.lo);
+        let w = Ivl::from(ts.hi) - Ivl::from(ts.lo);
         let owed: [Ivl; 4] = core::array::from_fn(|i| {
             let x = at4i(p_box.x, i);
             let l = Ivl::from(at4i(rb, i).mag()) + Ivl::from(at4i(ra, i).mag());
