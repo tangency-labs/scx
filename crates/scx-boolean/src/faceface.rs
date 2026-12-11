@@ -374,6 +374,10 @@ struct Index {
     /// The boundary edges whose small-angle window was left undecided
     /// ([`FaceFace::undecided`]).
     undecided: Mutex<BTreeSet<(Side, EdgeId)>>,
+    /// The pieces read along a boundary edge by their samples while proved to leave it
+    /// ([`RunProof::Apart`]): the edge's side, the edge, and the other side's face of the
+    /// pair, for [`apart_off_its_faces`] once every pair's coincidence is known.
+    apart: Mutex<BTreeSet<(Side, EdgeId, FaceId)>>,
     /// The operands' capture distance ([`Operands::capture`]), read on first need.
     capture: OnceLock<f64>,
 }
@@ -459,6 +463,7 @@ impl Index {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
+            apart: Mutex::new(BTreeSet::new()),
             capture: OnceLock::new(),
         };
         // The faces each vertex and edge bounds, among the touched.
@@ -903,8 +908,14 @@ fn judge(
             let owing = match proof {
                 RunProof::Proved => None,
                 RunProof::Retried => Some(&ix.retried),
-                RunProof::Unproved => Some(&ix.runs),
+                RunProof::Unproved | RunProof::Apart => Some(&ix.runs),
             };
+            if proof == RunProof::Apart {
+                let mut apart = ix.apart.lock().unwrap_or_else(PoisonError::into_inner);
+                for x in faces.iter().filter(|o| o.side != side) {
+                    apart.insert((side, nearest, x.face.id()));
+                }
+            }
             if let Some(set) = owing {
                 set.lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1174,6 +1185,99 @@ pub(crate) enum RunProof {
     Retried,
     /// Not proved: the samples alone put it there.
     Unproved,
+    /// Not proved, and proved to leave the edge: some point of the piece stands farther than
+    /// the allowance from every point of the edge's stretch (the one-sided gap's lower bound
+    /// is past it, [`proved_apart`]). Owed as [`RunProof::Unproved`] where the other face lies
+    /// on a face of the edge, else refused ([`apart_off_its_faces`], PF2895).
+    Apart,
+}
+
+/// [`RunProof::Apart`] where the piece of `curve` over `t` is proved to stand farther than
+/// `allowance` somewhere from every point of `edge` over `interval`, else
+/// [`RunProof::Unproved`]: the gap's bracket ([`Aim::near`] of the allowance) straddling it,
+/// or the search ending on the budget or the geometry, proves nothing either way.
+// perf: one curve-curve gap search per piece the paired path left unproved, to `Aim::near`
+// of the allowance (measured on the thread ops of PF2895 in docs/88).
+fn proved_apart(
+    curve: &Curve,
+    t: Extent1d,
+    edge: &Curve,
+    interval: &Extent1d,
+    allowance: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<RunProof, BooleanError> {
+    let reached = match scx_surface::curve_curve_gap(
+        curve,
+        &t,
+        edge,
+        interval,
+        Aim::near(allowance),
+        budget,
+        stop,
+    ) {
+        Ok(gap) => Some(gap),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => return Err(BooleanError::Cancelled),
+        Err(GapError::Undecided { reached, .. }) => Some(reached),
+        Err(_) => None,
+    };
+    Ok(
+        if reached.is_some_and(|gap| gap.exceeds(allowance) == Some(true)) {
+            RunProof::Apart
+        } else {
+            RunProof::Unproved
+        },
+    )
+}
+
+/// The first piece of `apart` ([`RunProof::Apart`]: `side`'s edge and the other side's face
+/// it is a piece of) whose edge is a crease of two faces of its operand and whose other face
+/// lies on neither by stage 3's coincidences (`coincident`), refused as
+/// [`BooleanUnsupported::RunApart`] (PF2895).
+///
+/// Where the other face is coincident with a face of the edge, the piece is that face's
+/// crossing with the edge's other face, the edge itself in exact geometry: its gap from the
+/// edge is the section's own error (a cone's coincident wall in `18252-draft-cone#5`, the
+/// coincident cylinders of the fillet1019 defeature cases), and the samples' verdict stands,
+/// owed as before. Where it crosses both faces of the edge, the piece is a section of its
+/// own that leaves the edge's coincidence: read along the edge, two faces of the result
+/// would meet along it while their own crossing stands past their accuracy from it (the
+/// both-hands thread's end plane over a fitted flank-flank edge, a `FacesCross` at `Full`).
+/// Building it needs the piece placed beside the edge; not built yet.
+///
+/// A sheet's open edge (one face) is not decided here: the samples' verdict stands owed as
+/// before. The fillet1019 defeature cases read two such pieces 4.9e-3 off a sheet's open
+/// edge, on a face of the other side 0.7 degrees from the sheet's own; main refuses both
+/// later by name (`GapDoesNotClose`), as the pin refuses them.
+pub(crate) fn apart_off_its_faces(
+    ops: Operands<'_>,
+    apart: &BTreeSet<(Side, EdgeId, FaceId)>,
+    coincident: &[Coincidence],
+) -> Result<(), BooleanError> {
+    let on = |side: Side, f: FaceId, x: FaceId| {
+        let pair = match side {
+            Side::A => [f, x],
+            Side::B => [x, f],
+        };
+        coincident.iter().any(|c| c.faces == pair)
+    };
+    for &(side, e, x) in apart {
+        let Some(ed) = ops.of(side).edge(e) else {
+            continue;
+        };
+        // a crease of two faces of its operand, neither under the other face
+        let crease = ed.fins().len() == 2 && !ed.fins().any(|fin| on(side, fin.face, x));
+        if crease {
+            return Err(BooleanError::Unsupported(BooleanUnsupported::RunApart {
+                operand: side.operand(),
+                edge: e,
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// [`RunProof::Proved`] where `proved`, else [`RunProof::Unproved`].
@@ -1357,13 +1461,10 @@ pub(crate) fn runs_along(
         // perf: a second paired path, only where the first failed and a vertex ball holds an
         // end; no corpus case reaches it (not measured: none to measure).
         let ball = vertex_ball(ops, side, [v, w], [p, q]);
-        return Ok(
-            if ball > reach && proved_within([t0, s0], [t1, s1], ball, budget)? {
-                RunProof::Retried
-            } else {
-                RunProof::Unproved
-            },
-        );
+        if ball > reach && proved_within([t0, s0], [t1, s1], ball, budget)? {
+            return Ok(RunProof::Retried);
+        }
+        return proved_apart(curve, t, edge, interval, reach.max(ball), budget, stop);
     }
     // Through the seam: a foot on the seam is at either end of the edge's interval. A foot
     // within the coincidence of the seam's point is taken as on it (a foot of the seam's
@@ -3999,6 +4100,11 @@ fn pairs(
         .undecided
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
+    let apart = ix
+        .apart
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    apart_off_its_faces(ops, &apart, &out.coincident)?;
     Ok((out, made))
 }
 
@@ -7190,6 +7296,7 @@ mod place_tests {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
+            apart: Mutex::new(BTreeSet::new()),
             capture: std::sync::OnceLock::new(),
         }
     }
