@@ -25,7 +25,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
     Aim, CurveSurfaceHit, Extrusion, Procedural, Surface, intersect_curve, pcurve_edge_gap,
-    reads_exactly,
+    pcurve_of, reads_exactly,
 };
 
 fn range(rng: &mut Rng, lo: f64, hi: f64) -> f64 {
@@ -255,5 +255,36 @@ fn a_ruling_at_the_turns_end_is_on_the_wall() {
         )
         .unwrap();
         assert!(got.upper() < 1e-12, "{u}: {got:?}");
+    }
+}
+
+/// Row PF2974: a ruling of a wall whose turn lies whole turns past `atan2`'s (an ellipse edge
+/// of a body cut on its characteristic, over `[2.5 pi, 3.5 pi]`) has its exact pcurve, the
+/// line of fixed `u` in the wall's range. Before, only the angle's own turn and one either
+/// side were tried, and the ruling needed a fit.
+#[test]
+fn a_ruling_turns_away_from_atan2_has_its_pcurve() {
+    let res = Resolution::default();
+    for k in [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 5.0] {
+        let turn = [0.3 + k * TAU, 1.1 + k * TAU];
+        let (s, se) = wall(turn);
+        for f in [0.0, 0.4, 1.0] {
+            let u = se.min().x + f * (se.max().x - se.min().x);
+            let (a, b) = (s.point(Point2::new(u, V[0])), s.point(Point2::new(u, V[1])));
+            let edge = Curve::Line(Line::new(a, b - a).unwrap());
+            let pc = pcurve_of(&edge, &s, Extent1d::new(0.0, 1.0).unwrap(), res)
+                .unwrap_or_else(|e| panic!("turn {k}, {f}: {e:?}"));
+            let Curve2::Line(l) = pc else {
+                panic!("turn {k}, {f}: {pc:?}");
+            };
+            for t in [0.0, 0.5, 1.0] {
+                let p = l.point(t);
+                assert!((p.x - u).abs() < 1e-9, "turn {k}, {f}: u {} vs {u}", p.x);
+                assert!(
+                    (s.point(p) - edge.point(t)).length() < 1e-9,
+                    "turn {k}, {f}, {t}"
+                );
+            }
+        }
     }
 }
