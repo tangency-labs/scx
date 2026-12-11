@@ -80981,6 +80981,60 @@ load); scx's remaining 3604 op is `intersect_curve_ranged` (62%) and faceface SS
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (the
 same path); under Defer the open falls (above). solidcore bugs: none. pin-shape: none.
 
+## PF2838 slice 1 as built (12-06, area-unroll-ssi-1): an exactly closed NURBS face is asked on its periodic cover
+
+**Cause of PF2838.** The case is a round on an unrolled NURBS cylinder side whose top cut leans
+(blend-track review probes, SLANT s 0.3 R1 seam 90). The spring edge is a closed ring whose
+vertex sits on the side's seam. The side's band along it is a tube, and the tube drops end runs
+of 0.065 mm at both ends. Two things fail there:
+
+- `Tube::piece`'s range `T` cannot grow past the edge's own ends.
+- The seam uses block the end pieces.
+
+The corner at the vertex is Open, because `corner::passage` refuses a seam or a double pass. So
+the dropped runs stay in the asks, and the general intersector cannot settle the tangential
+joint there (`Unresolved`, 9e-6 from the seam). It cannot settle it anywhere along the joint
+either: a mid-face strip asked alone Stalls. On the analytic cylinder the same drops are decided
+through its implicit form. 66 of the 77 bodies left undecided among the 500 review probes have
+only this refusal.
+
+**The route** (approved 12-11) treats a ring edge on a closed surface as a ring on the periodic
+cover, so its tube has no ends. It is three slices: this one; the tube's `T` wrapping across a
+ring edge's ends, with the seam uses cancelling on the cover; and `proved()`'s pair span taken
+on the cover.
+
+**This slice.** The exact-closure test moves from scx-blend's `unroll` to
+`scx_nurbs_surface::closure::{closed_exactly, closed_exactly_axis}`. It is one test, and
+`unroll::closed_axis` re-exports it. The test requires:
+
+- the end rows are one row bit for bit (`ends_within` at 0, after a first-point comparison);
+- the domain's length is an exact difference.
+
+scx-check's `as_asked` reads such a NURBS face, or an exact or shared procedural net that so
+closes and has no period recorded, as its `with_period` clone (`on_cover`). Over the domain the
+points are the face's. Past an end they are the points at the other end, continuous across the
+seam. So the face's domain is periodic, and the tube's "Closed surfaces" lifts apply as on an
+analytic cylinder. No verdict changes on its own: the 500 review probes are identical in verdict
+to main's, and one undecided size moves in the 9th digit.
+
+**Tests.** scx-check `cross::tests::an_exactly_closed_nurbs_face_is_asked_on_its_periodic_cover`
+covers a cylinder's whole-turn NURBS image:
+
+- it is asked on the cover;
+- it has the same points over the domain;
+- past the end it gives the other end's points;
+- half a turn is asked as it is.
+
+scx-blend's unroll tests (a ring open by a bit, a length that rounds) now test the moved
+function. Pin tests: none. Removed: none.
+
+**Cost** (instructions:u, one pinned core, debug-assertions off, whole blend and check): review
+slant_top 867.01G -> 868.84G (+0.21%); old_roof 1634.79G -> 1634.82G (+0.002%). The added work
+is one end-row comparison per asked NURBS face and pair, plus one copy per pair of an exactly
+closed one, whose patch tree and hulls are shared.
+
+sampled: none. retries: none. slow-downs: the copy above (`// perf:` on `on_cover`). solidcore
+bugs: none. pin-shape: none.
 ## PF2823 as built (12-11, area-tess-refine-1): curved::refine keeps the face's triangulation between rounds
 
 A large NURBS face (a lofted drone fuselage, 2 m long) at chord 0.1 mm took 30-95 s: `refine`

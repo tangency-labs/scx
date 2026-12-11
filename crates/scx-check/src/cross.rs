@@ -411,6 +411,7 @@ use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis, closure};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
@@ -1742,17 +1743,46 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
         Surface::Procedural(p) => match (p.exact_shared_net(), p.definition()) {
             // The face's own net, shared (AR-6): no copy, and its hulls built once for the
             // face, not once a pair (SD48).
-            (Some(net), _) => (Cow::Owned(Surface::Nurbs(Arc::clone(net))), 0.0),
+            (Some(net), _) => (Cow::Owned(Surface::Nurbs(on_cover(net))), 0.0),
             // perf: a procedural face's pairs were refused at once; now they are asked (row
             // PF1620: revolutions and extrusions, docs/research/88 "check14 slice 1",
             // "check16 slice 2"; fits and screws, "check-walls-2 slice 1").
             (None, _) if p.bound().is_finite() => (
-                Cow::Owned(Surface::Nurbs(Arc::clone(p.shared_net()))),
+                Cow::Owned(Surface::Nurbs(on_cover(p.shared_net()))),
                 p.bound(),
             ),
             _ => (Cow::Borrowed(s), 0.0),
         },
+        Surface::Nurbs(n) => {
+            let c = on_cover(n);
+            if Arc::ptr_eq(&c, n) {
+                (Cow::Borrowed(s), 0.0)
+            } else {
+                (Cow::Owned(Surface::Nurbs(c)), 0.0)
+            }
+        }
         _ => (Cow::Borrowed(s), 0.0),
+    }
+}
+
+/// `n` read on its periodic cover where it closes exactly across one axis and has no period
+/// recorded (row `PF2838`): [`NurbsSurface::with_period`] along that axis, whose evaluation
+/// past an end is the surface at the other end. Over the domain its points are `n`'s, and
+/// as the end rows are one row bit for bit ([`closure::closed_exactly`]) the cover is
+/// continuous across the seam, so a face on it is read as one on a periodic analytic surface
+/// is (the `band` module's tubes, "Closed surfaces"). `n` itself elsewhere.
+///
+/// perf: one end-row comparison per asked NURBS face and pair; an exactly closed one is also
+/// copied once a pair (its patch tree and hulls shared, not rebuilt).
+fn on_cover(n: &Arc<NurbsSurface<3>>) -> Arc<NurbsSurface<3>> {
+    if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
+        return Arc::clone(n);
+    }
+    match closure::closed_exactly_axis(n)
+        .and_then(|(axis, _)| NurbsSurface::clone(n).with_period(axis).ok())
+    {
+        Some(periodic) => Arc::new(periodic),
+        None => Arc::clone(n),
     }
 }
 
@@ -4408,6 +4438,47 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    /// Row PF2838: a NURBS face that closes exactly across one axis (a cylinder's whole turn
+    /// as a NURBS image, its end rows one row bit for bit) is asked on its periodic cover: the
+    /// same points over its domain, and past an end the points at the other end. Half a turn
+    /// does not close and is asked as it is.
+    #[test]
+    fn an_exactly_closed_nurbs_face_is_asked_on_its_periodic_cover() {
+        use scx_num::frame::Sense;
+        let Ok(cylinder) =
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward)
+        else {
+            panic!("cylinder")
+        };
+        let cylinder = Surface::Cylinder(cylinder);
+        let Some(turn) = cylinder.domain().u.period() else {
+            panic!("period")
+        };
+        let image = |end: f64| {
+            let over = Extent2d::from_bounds(0.0, 0.0, end, 3.0).unwrap_or_else(|| panic!("box"));
+            Surface::Nurbs(Arc::new(
+                cylinder.to_nurbs(&over).unwrap_or_else(|_| panic!("image")),
+            ))
+        };
+        let ring = image(turn);
+        let (asked, pad) = as_asked(&ring);
+        assert!(matches!(asked, Cow::Owned(_)) && pad == 0.0);
+        assert_eq!(asked.domain().u.period(), Some(turn));
+        assert_eq!(ring.domain().u.period(), None);
+        for i in 0..=8 {
+            let u = turn * f64::from(i) / 8.0;
+            let uv = Point2::new(u, 1.5);
+            assert_eq!(asked.point(uv), ring.point(uv), "u {u}");
+        }
+        for u in [0.25, 1.0, 2.0] {
+            let past = asked.point(Point2::new(turn + u, 1.5));
+            let home = ring.point(Point2::new(u, 1.5));
+            assert!((past - home).length() < 1e-12, "u {u}");
+        }
+        let half = image(0.5 * turn);
+        assert!(matches!(as_asked(&half).0, Cow::Borrowed(_)));
+    }
 
     /// Ruling 12-08 PF2329 S2 (c): a point inside a slanted face's axis box but away from its
     /// plane is not within reach of it. A unit block turned 45 degrees about z: for each side

@@ -22,7 +22,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, closure};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::Surface;
 
@@ -34,31 +34,10 @@ fn exact_sum(x: f64, y: f64) -> Option<f64> {
     (s.is_finite() && err == 0.0).then_some(s)
 }
 
-/// The axis along which `n` closes exactly across its domain's ends, with that domain's
-/// length; `None` where neither or both do.
-pub(crate) fn closed_axis(n: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
-    let mut found = None;
-    for axis in [ParamAxis::U, ParamAxis::V] {
-        if let Some(l) = closes(n, axis) {
-            if found.is_some() {
-                return None;
-            }
-            found = Some((axis, l));
-        }
-    }
-    found
-}
-
-/// The domain's length along `axis` where `n` closes exactly across it: the end iso curves
-/// are one curve ([`closure::ends_within`] at `0.0`) and the length is exact.
-fn closes(n: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
-    let d = n.knot_vector(axis).domain();
-    let l = exact_sum(d.max(), -d.min())?;
-    if l.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-        return None;
-    }
-    closure::ends_within(n, axis, 0.0).then_some(l)
-}
+/// The axis along which a NURBS surface closes exactly across its domain's ends, with that
+/// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the
+/// check reads too).
+pub(crate) use scx_nurbs_surface::closure::closed_exactly_axis as closed_axis;
 
 /// Whole lengths moved per axis, with the lengths ([`scx_brep::pcurve::shifted`]'s `m` and
 /// `periods`).
