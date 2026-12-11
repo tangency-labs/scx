@@ -198,6 +198,7 @@ mod rim_chamfer_apex;
 mod rim_full_width;
 mod rim_near_axis;
 mod rim_onto_spline_round;
+mod rim_ring_on_nurbs;
 mod rim_roll_at_plate_corner;
 mod rim_round_off_short_wall;
 mod ring_end;

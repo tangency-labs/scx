@@ -33,8 +33,9 @@
 //!   counted from the boxes, so the check is finite and exact (each moved box widened by the
 //!   rounding of its move); where `H` spans a whole period the piece is not banded.
 //! - **The proof's data**: the partial into the band, `J d`, enclosed over `H` (the mean
-//!   value theorem along the segment); the edge parameters `T`; slack 0. The band module's
-//!   Cramer and sided bounds then hold for the face points as they do for a side band.
+//!   value theorem along the segment); the edge parameters `T`; slack 0 (on a ring, the
+//!   joint's, below). The band module's Cramer and sided bounds then hold for the face
+//!   points as they do for a side band.
 //!
 //! A piece whose box fails either claim is not banded. Pieces may drop only in a run at
 //! each end of the edge (where another edge of the loop comes in at the vertex), each at
@@ -61,14 +62,45 @@
 //! taken wherever it proves (a narrower box fails some claims the wide one passes: an end
 //! piece's `T`, a run the narrow box drops past [`END_RUN`]).
 //!
+//! **Rings** (row `PF2838`). A closed edge whose pcurve runs once round a closed surface (a
+//! cylinder's rim, the face's whole loop on that axis) ends a period from where it starts, and
+//! the loop closes through the seam edge's two uses, which are the same curve moved by that
+//! period with opposite senses. On the cover the loop's moved copies join into one curve:
+//! the seam uses cancel (each is the other moved by a period, run backwards) and the edge
+//! runs on from one lap into the next. So `T` may cross the joint between the edge's end and
+//! its start, read on the lap before, the home lap and the lap after, the pieces moved by
+//! the lap's period. The edge is read so only where all of this is exact: the surface is
+//! closed on the axis, the pcurve's ends lie a period apart (to rounding) at one vertex, the
+//! uses before and after the edge's in its loop are one seam edge's two uses, exact moves of
+//! each other by the period (`exact_shift`), and the gap pieces at the edge's ends lie in the
+//! joint `Z`, the hull of the end's enclosure and the start's moved a lap. Then the seam uses
+//! and those gaps are left out of the boundary the box is read against.
+//!
+//! The pcurve's ends meet only to rounding, so at the joint the curve of the cover is not
+//! known between them: `T` may hold at most one joint, never end on one, and its hull `H`
+//! holds the joint's zone `N`, `Z` grown by the reach `g`'s range over `Z` allows across the
+//! least speed of `g` over `T`. For a level `l(q)` outside `g(Z)` the root on the own curve
+//! is unique as above; for a level inside it the face point lies within `N` of the curve,
+//! which the piece's slack covers (`N`'s extent on each axis times the surface's speed on
+//! it over `H`). The own pieces in `T`, and the joint inside it, lifted to where they lie
+//! in `T` on the cover, are left out of the clear check (`near`'s skip, by each lift);
+//! everything else, the own pieces at other lifts included, is checked as before. The
+//! piece's parameters carry their laps ([`Piece`]'s `laps`), which the pair's stretch reads
+//! (the band module's `stretch`).
+//!
 //! For the asks the pieces' boxes are merged into a few boxes inside their union ([`merged`],
 //! row `PF1617`): the face less them and the band's part against the other face are then
 //! asked in far fewer boxes than one per piece and its fragments.
 
-use scx_brep::{EdgeUse, Face, UseGeom};
+use std::borrow::Cow;
+
+use scx_brep::{EdgeUse, Face, Use, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::Budget;
+use scx_num::eft;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
@@ -154,11 +186,112 @@ fn boxed(axis: usize, along: (f64, f64), cross: (f64, f64)) -> Option<Extent2d> 
     }
 }
 
+/// `[a0, a1]` moved by `s`, widened by the move's rounding so it holds the exact move.
+fn shifted((a0, a1): (f64, f64), s: f64) -> (f64, f64) {
+    let r = 2.0 * f64::EPSILON * (s.abs() + a0.abs().max(a1.abs()));
+    (a0 + s - r, a1 + s + r)
+}
+
+/// `x` moved by `s` along `axis`, widened by the move's rounding ([`shifted`]).
+fn moved_on(x: Extent2d, axis: usize, s: f64) -> Option<Extent2d> {
+    let along = shifted(span(x, axis), s);
+    boxed(axis, along, span(x, 1 - axis))
+}
+
+/// Whether `x` lies inside `y`.
+fn inside(x: Extent2d, y: Extent2d) -> bool {
+    y.x_min() <= x.x_min()
+        && x.x_max() <= y.x_max()
+        && y.y_min() <= x.y_min()
+        && x.y_max() <= y.y_max()
+}
+
+/// A use's two ends in the loop's order, enclosed.
+fn use_ends(u: Use<'_>) -> [Point2<Ivl>; 2] {
+    match u.geom() {
+        UseGeom::Point(p) => {
+            let p = Point2::new(Ivl::from(p.x), Ivl::from(p.y));
+            [p, p]
+        }
+        UseGeom::Pcurve { curve, interval } => {
+            let (a, b) = (interval.min(), interval.max());
+            let (pa, pb) = (curve.enclose_over(a, a), curve.enclose_over(b, b));
+            if u.sense() == Sense::Forward {
+                [pa, pb]
+            } else {
+                [pb, pa]
+            }
+        }
+    }
+}
+
+/// The exact move along `axis` that takes pcurve `a` onto pcurve `b` point for point, the
+/// other axis unchanged: both lines, or both NURBS curves with the same knots and weights,
+/// over the same interval, whose points differ by one shift along `axis` with no rounding
+/// (an exact difference, `eft::two_sum`) and not at all across it. `None` otherwise.
+fn exact_shift(a: (&Curve2, Extent1d), b: (&Curve2, Extent1d), axis: usize) -> Option<f64> {
+    if a.1.min() != b.1.min() || a.1.max() != b.1.max() {
+        return None;
+    }
+    let pick = |[u, v]: [f64; 2]| if axis == 0 { (u, v) } else { (v, u) };
+    let pairs: Vec<([f64; 2], [f64; 2])> = match (a.0, b.0) {
+        (Curve2::Line(x), Curve2::Line(y)) => {
+            let (dx, dy) = (x.direction(), y.direction());
+            if dx.x != dy.x || dx.y != dy.y {
+                return None;
+            }
+            let (ox, oy) = (x.origin(), y.origin());
+            vec![([ox.x, ox.y], [oy.x, oy.y])]
+        }
+        (Curve2::Nurbs(x), Curve2::Nurbs(y)) => {
+            if x.degree() != y.degree() || x.knots() != y.knots() || x.weights() != y.weights() {
+                return None;
+            }
+            if x.points().len() != y.points().len() {
+                return None;
+            }
+            x.points()
+                .iter()
+                .copied()
+                .zip(y.points().iter().copied())
+                .collect()
+        }
+        _ => return None,
+    };
+    let mut shift = None;
+    for (p, q) in pairs {
+        let ((pa, po), (qa, qo)) = (pick(p), pick(q));
+        let (d, err) = eft::two_sum(qa, -pa);
+        if po != qo || err != 0.0 || !d.is_finite() || shift.is_some_and(|s| s != d) {
+            return None;
+        }
+        shift = Some(d);
+    }
+    shift
+}
+
+/// A ring edge on a closed surface (module doc, "Rings"): what the tube reads on the cover.
+#[derive(Clone, Copy, Debug)]
+struct Ring {
+    /// The closed axis the pcurve winds along once.
+    axis: usize,
+    /// One lap's move on `axis`: `+P` or `-P`, the way the pcurve runs from its start to its
+    /// end.
+    lap: f64,
+    /// The joint at the pcurve's end: the hull of its end's enclosure and its start's moved
+    /// one lap, which holds the boundary that joins the laps there.
+    joint: Extent2d,
+    /// The loop and the positions in it of the two seam uses that cancel on the cover, and
+    /// of the two gap pieces at the own use's ends (the gap after use `k` is `k`'s).
+    omit: (usize, [usize; 2], [usize; 2]),
+}
+
 /// The copies of `x` moved by whole periods on the closed axes (`periods`, `u` then `v`), all
-/// but `x` itself, that meet `h` (module doc, "Closed surfaces"); `None` where `h` spans a
-/// period or more on a closed axis (a lift of every piece in it would meet it). Each copy is
-/// widened by the rounding of its move, so it holds the exact lift.
-fn lifts(x: Extent2d, h: Extent2d, periods: [Option<f64>; 2]) -> Option<Vec<Extent2d>> {
+/// but `x` itself, that meet `h` (module doc, "Closed surfaces"), each with its move's whole
+/// periods `[k_u, k_v]`; `None` where `h` spans a period or more on a closed axis (a lift of
+/// every piece in it would meet it). Each copy is widened by the rounding of its move, so it
+/// holds the exact lift.
+fn lifts(x: Extent2d, h: Extent2d, periods: [Option<f64>; 2]) -> Option<Vec<(Extent2d, [i64; 2])>> {
     // The whole periods `k` on one axis whose move of `[a0, a1]` can meet `[h0, h1]`, one more
     // each side for the rounding (the meet is tested exactly below).
     let ks = |(a0, a1): (f64, f64), (h0, h1): (f64, f64), p: Option<f64>| match p {
@@ -175,11 +308,7 @@ fn lifts(x: Extent2d, h: Extent2d, periods: [Option<f64>; 2]) -> Option<Vec<Exte
         ks(span(x, 0), span(h, 0), periods[0])?,
         ks(span(x, 1), span(h, 1), periods[1])?,
     );
-    let moved = |(a0, a1): (f64, f64), k: i64, p: Option<f64>| {
-        let s = p.map_or(0.0, |p| k as f64 * p);
-        let r = 2.0 * f64::EPSILON * (s.abs() + a0.abs().max(a1.abs()));
-        (a0 + s - r, a1 + s + r)
-    };
+    let moved = |a: (f64, f64), k: i64, p: Option<f64>| shifted(a, p.map_or(0.0, |p| k as f64 * p));
     let mut out = Vec::new();
     for i in ku {
         for j in kv.clone() {
@@ -193,7 +322,7 @@ fn lifts(x: Extent2d, h: Extent2d, periods: [Option<f64>; 2]) -> Option<Vec<Exte
             if let Some(b) = Extent2d::from_bounds(u.0, v.0, u.1, v.1)
                 && !b.are_disjoint(&h, 0.0)
             {
-                out.push(b);
+                out.push((b, [i, j]));
             }
         }
     }
@@ -296,6 +425,108 @@ fn narrowed(w: f64, e: Extent2d, d: Vec2, sense: f64, others: &[Extent2d]) -> Op
     })
 }
 
+/// The edge's pieces as a tube piece reads them (module doc, "Rings"): over the edge's own
+/// span, or on a ring over three laps, the one before, its own and the one after, indexed
+/// from the first lap's start.
+struct Lapped<'a, C: Fn(usize) -> f64> {
+    /// The cut's pieces in one lap.
+    n: usize,
+    ring: Option<&'a Ring>,
+    /// The pcurve's enclosure over each piece, moved by its lap.
+    encl: &'a [Extent2d],
+    /// The derivative's enclosure over each piece of one lap (the same on every lap).
+    jets: &'a [Vec2<Ivl>],
+    /// The cut's points over the edge's span.
+    cut: &'a C,
+    pcurve: &'a Curve2,
+}
+
+impl<C: Fn(usize) -> f64> Lapped<'_, C> {
+    /// The index of the own lap's piece `k`.
+    fn home(&self, k: usize) -> usize {
+        if self.ring.is_some() { self.n + k } else { k }
+    }
+
+    /// The edge parameter at the start of piece `e` (the end of the last at `e = len`), and
+    /// its lap.
+    fn param(&self, e: usize) -> (f64, i8) {
+        let n = self.n.max(1);
+        if self.ring.is_none() {
+            return ((self.cut)(e), 0);
+        }
+        if e >= 3 * n {
+            return ((self.cut)(n), 1);
+        }
+        let lap = match e / n {
+            0 => -1,
+            1 => 0,
+            _ => 1,
+        };
+        ((self.cut)(e % n), lap)
+    }
+
+    /// The pcurve's enclosure at the start of piece `e`, moved by its lap.
+    fn at(&self, e: usize) -> Point2<Ivl> {
+        let (t, lap) = self.param(e);
+        let p = self.pcurve.enclose_over(t, t);
+        let Some(r) = self.ring.filter(|_| lap != 0) else {
+            return p;
+        };
+        let s = f64::from(lap) * r.lap;
+        let move_ivl = |x: Ivl| {
+            let (a, b) = shifted((x.lo, x.hi), s);
+            Ivl::new(a, b)
+        };
+        if r.axis == 0 {
+            Point2::new(move_ivl(p.x), p.y)
+        } else {
+            Point2::new(p.x, move_ivl(p.y))
+        }
+    }
+
+    /// Whether `e` is a joint between laps, not counting the ends of the three.
+    fn joint(&self, e: usize) -> bool {
+        self.ring.is_some() && e.is_multiple_of(self.n.max(1)) && e != 0 && e != self.encl.len()
+    }
+
+    /// The derivative's enclosure over piece `e`.
+    fn jet(&self, e: usize) -> Option<&Vec2<Ivl>> {
+        self.jets.get(e % self.n.max(1))
+    }
+
+    /// Whether `near`'s own box `i` moved by `lift` whole periods is left out of the claims
+    /// for a piece whose `T` grown a piece each way is `skip`, with `joint` inside `T`: an own
+    /// piece of a lap whose index lies in `skip`, or on a ring the joint box ([`Ring`], own
+    /// box `n`) at `joint`.
+    fn skipped(
+        &self,
+        i: usize,
+        lift: [i64; 2],
+        skip: core::ops::Range<usize>,
+        joint: Option<usize>,
+    ) -> bool {
+        let Some(r) = self.ring else {
+            return lift == [0, 0] && skip.contains(&i);
+        };
+        if lift.get(1 - r.axis) != Some(&0) {
+            return false;
+        }
+        let k = lift.get(r.axis).copied().unwrap_or(0);
+        let m = if r.lap > 0.0 { k } else { -k };
+        let Ok(m) = usize::try_from(m + 1) else {
+            return false;
+        };
+        if m > 2 {
+            return false;
+        }
+        match i.cmp(&self.n) {
+            core::cmp::Ordering::Less => skip.contains(&(self.n * m + i)),
+            core::cmp::Ordering::Equal => joint == Some(self.n * (m + 1)),
+            core::cmp::Ordering::Greater => false,
+        }
+    }
+}
+
 impl Tube<'_> {
     /// The cross direction at parameter `m` (module doc), scaled so its image is of unit
     /// length; `None` where the surface's first form is singular there. Point evaluation:
@@ -325,6 +556,90 @@ impl Tube<'_> {
         Some(if left < 0.0 { Vec2::new(-d.x, -d.y) } else { d })
     }
 
+    /// The edge read as a ring on the cover (module doc, "Rings"), over `span`; `None` where
+    /// any condition fails, and the tube is laid as on an open edge.
+    fn ring(&self, (t0, t1): (f64, f64)) -> Option<Ring> {
+        let dom = self.surface.domain();
+        let periods = [dom.u.period(), dom.v.period()];
+        let (a, b) = (
+            self.pcurve.enclose_over(t0, t0),
+            self.pcurve.enclose_over(t1, t1),
+        );
+        // The laps the pcurve's end lies from its start on each axis, by its rounded move.
+        let laps = |q: Ivl, p: Option<f64>| match p {
+            Some(p) if p > 0.0 => (q.mid() / p).round(),
+            _ => 0.0,
+        };
+        let (lu, lv) = (laps(b.x - a.x, periods[0]), laps(b.y - a.y, periods[1]));
+        let (axis, lap) = match (lu, lv) {
+            (l, 0.0) if l.abs() == 1.0 => (0, l * dom.u.period()?),
+            (0.0, l) if l.abs() == 1.0 => (1, l * dom.v.period()?),
+            _ => return None,
+        };
+        let (a, b) = (uv_box(a)?, uv_box(b)?);
+        let joint = b.union(moved_on(a, axis, lap)?);
+        // The loop holding the use: its neighbours both uses of one seam edge, which cancel
+        // on the cover, and the gap pieces at its ends inside the joint or its move back one
+        // lap.
+        for (li, l) in self.face.loops().enumerate() {
+            let uses: Vec<Use<'_>> = l.uses().collect();
+            let Some(k) = uses
+                .iter()
+                .position(|u| core::ptr::eq(u.record(), self.own))
+            else {
+                continue;
+            };
+            let own = uses.get(k)?;
+            if own.start().id() != own.end().id() {
+                return None;
+            }
+            let m = uses.len();
+            let (prev, next) = ((k + m - 1) % m, (k + 1) % m);
+            let (pu, nu) = (uses.get(prev)?, uses.get(next)?);
+            if prev == next
+                || prev == k
+                || pu.edge().id() != nu.edge().id()
+                || pu.sense() == nu.sense()
+            {
+                return None;
+            }
+            let (
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval: pi,
+                },
+                UseGeom::Pcurve {
+                    curve: nc,
+                    interval: ni,
+                },
+            ) = (pu.geom(), nu.geom())
+            else {
+                return None;
+            };
+            let shift = exact_shift((pc, *pi), (nc, *ni), axis)?;
+            if shift.abs() != lap.abs() {
+                return None;
+            }
+            let back = moved_on(joint, axis, -lap)?;
+            let gap = |i: usize, j: usize| -> Option<Extent2d> {
+                let [_, end] = use_ends(*uses.get(i)?);
+                let [start, _] = use_ends(*uses.get(j)?);
+                Some(uv_box(end)?.union(uv_box(start)?))
+            };
+            let held = |x: Extent2d| inside(x, joint) || inside(x, back);
+            if !(held(gap(prev, k)?) && held(gap(k, next)?)) {
+                return None;
+            }
+            return Some(Ring {
+                axis,
+                lap,
+                joint,
+                omit: (li, [prev, next], [prev, k]),
+            });
+        }
+        None
+    }
+
     /// The tube's pieces for the edge's cut `cuts` over `span` (module doc) and their uv
     /// boxes, made disjoint for the asks; `Ok(None)` when the tube is not taken at this cut,
     /// `Err` when the budget runs out.
@@ -352,26 +667,16 @@ impl Tube<'_> {
         // The rest of the face's boundary as its tree reads it (scx-brep `boundary`): the
         // other uses' pcurves cut into pieces of their own, collapsed points, and the
         // straight gap pieces joining one use's end to the next one's start.
+        // On a ring ("Rings") the seam uses beside the edge cancel on the cover and the gap
+        // pieces at its ends lie in the joint: none of them is a piece of its own.
+        let ring = self.ring(span);
+        let omitted = |li: usize, k: usize, of: fn(&Ring) -> [usize; 2]| {
+            ring.as_ref()
+                .is_some_and(|r| r.omit.0 == li && of(r).contains(&k))
+        };
         let mut others: Vec<Extent2d> = Vec::new();
-        for l in self.face.loops() {
-            let ends: Vec<[Point2<Ivl>; 2]> = l
-                .uses()
-                .map(|u| match u.geom() {
-                    UseGeom::Point(p) => {
-                        let p = Point2::new(Ivl::from(p.x), Ivl::from(p.y));
-                        [p, p]
-                    }
-                    UseGeom::Pcurve { curve, interval } => {
-                        let (a, b) = (interval.min(), interval.max());
-                        let (pa, pb) = (curve.enclose_over(a, a), curve.enclose_over(b, b));
-                        if u.sense() == scx_num::frame::Sense::Forward {
-                            [pa, pb]
-                        } else {
-                            [pb, pa]
-                        }
-                    }
-                })
-                .collect();
+        for (li, l) in self.face.loops().enumerate() {
+            let ends: Vec<[Point2<Ivl>; 2]> = l.uses().map(use_ends).collect();
             for (k, [_, end]) in ends.iter().enumerate() {
                 let Some(&[start, _]) = ends.get((k + 1) % ends.len()) else {
                     return Ok(None);
@@ -380,10 +685,12 @@ impl Tube<'_> {
                 let Some(gap) = gap else {
                     return Ok(None);
                 };
-                others.push(gap);
+                if !omitted(li, k, |r| r.omit.2) {
+                    others.push(gap);
+                }
             }
-            for u in l.uses() {
-                if core::ptr::eq(u.record(), self.own) {
+            for (k, u) in l.uses().enumerate() {
+                if core::ptr::eq(u.record(), self.own) || omitted(li, k, |r| r.omit.1) {
                     continue;
                 }
                 match u.geom() {
@@ -403,13 +710,41 @@ impl Tube<'_> {
                 }
             }
         }
-        let at = |k: usize| self.pcurve.enclose_over(cut(k), cut(k));
         let dom = self.surface.domain();
-        let near = Near::new(&encl, &others, [dom.u.period(), dom.v.period()]);
+        // On a ring the pcurve's pieces over three laps (the one before, its own, the one
+        // after), each moved by its lap ("Rings"), and the joint read with the own pieces.
+        // perf: on a ring only, three moved boxes a piece and one more own box in the grid
+        // (row PF2838); off a ring the pieces are read as before, borrowed.
+        let (laps, own_boxes): (Cow<'_, [Extent2d]>, Cow<'_, [Extent2d]>) = match &ring {
+            Some(r) => {
+                let mut x = Vec::with_capacity(3 * n);
+                for m in [-1.0, 0.0, 1.0] {
+                    for e in &encl {
+                        let Some(b) = moved_on(*e, r.axis, m * r.lap) else {
+                            return Ok(None);
+                        };
+                        x.push(b);
+                    }
+                }
+                let mut own = encl.clone();
+                own.push(r.joint);
+                (Cow::Owned(x), Cow::Owned(own))
+            }
+            None => (Cow::Borrowed(&encl[..]), Cow::Borrowed(&encl[..])),
+        };
+        let near = Near::new(&own_boxes, &others, [dom.u.period(), dom.v.period()]);
+        let lapped = Lapped {
+            n,
+            ring: ring.as_ref(),
+            encl: &laps,
+            jets: &jets,
+            cut: &cut,
+            pcurve: self.pcurve,
+        };
         let mut kept: Vec<Option<(Piece, Extent2d)>> = Vec::with_capacity(n);
         for k in 0..n {
             budget.charge(1).map_err(|_| Spent)?;
-            kept.push(self.piece(k, n, &cut, &encl, &jets, &others, &near, &at, far));
+            kept.push(self.piece(k, &lapped, &others, &near, far));
         }
         let first = kept.iter().position(Option::is_some);
         let last = kept.iter().rposition(Option::is_some);
@@ -438,19 +773,15 @@ impl Tube<'_> {
     }
 
     /// Piece `k`'s proof data and box (module doc); `None` when a claim fails.
-    #[allow(clippy::too_many_arguments)]
-    fn piece(
+    fn piece<C: Fn(usize) -> f64>(
         &self,
         k: usize,
-        n: usize,
-        cut: &impl Fn(usize) -> f64,
-        encl: &[Extent2d],
-        jets: &[Vec2<Ivl>],
+        own: &Lapped<'_, C>,
         others: &[Extent2d],
         near: &Near,
-        at: &impl Fn(usize) -> Point2<Ivl>,
         far: &mut f64,
     ) -> Option<(Piece, Extent2d)> {
+        let cut = own.cut;
         let d = self.cross_at(0.5 * (cut(k) + cut(k + 1)))?;
         // The band's width along `d`, cut to the widest share of the face's box.
         let mut w = self.reach;
@@ -461,7 +792,8 @@ impl Tube<'_> {
             w = w.min(WIDEST * self.bx.y_length() / d.y.abs());
         }
         let w = w * (1.0 - 8.0 * f64::EPSILON);
-        let e = *encl.get(k)?;
+        let ke = own.home(k);
+        let e = *own.encl.get(ke)?;
         // The box's hull of the oblique strip reaches `2 w |d_u d_v|` further along `l` than
         // the piece: kept within the piece's own reach along it, so `T` stays a few pieces.
         let reach_l = g_of(e, d, self.sense);
@@ -489,15 +821,17 @@ impl Tube<'_> {
         let gb = g_of(b, d, self.sense);
         let g =
             |p: Point2<Ivl>| (p.x * Ivl::from(d.y) - p.y * Ivl::from(d.x)) * Ivl::from(self.sense);
-        // `T` = pieces `lo..hi`, grown a piece at a time on the side that falls short.
-        let (mut lo, mut hi) = (k, k + 1);
+        // `T` = pieces `lo..hi`, grown a piece at a time on the side that falls short, and on
+        // a ring past a joint it would end at ("Rings").
+        let (mut lo, mut hi) = (ke, ke + 1);
+        let len = own.encl.len();
         loop {
-            let low_ok = g(at(lo)).hi < gb.lo;
-            let high_ok = gb.hi < g(at(hi)).lo;
+            let low_ok = !own.joint(lo) && g(own.at(lo)).hi < gb.lo;
+            let high_ok = !own.joint(hi) && gb.hi < g(own.at(hi)).lo;
             if low_ok && high_ok {
                 break;
             }
-            if (!low_ok && lo == 0) || (!high_ok && hi == n) {
+            if (!low_ok && lo == 0) || (!high_ok && hi == len) {
                 return None;
             }
             if !low_ok {
@@ -507,26 +841,66 @@ impl Tube<'_> {
                 hi += 1;
             }
         }
-        // `g` strictly increasing over `T` and a piece past each end.
-        let (lo1, hi1) = (lo.saturating_sub(1), (hi + 1).min(n));
+        // `g` strictly increasing over `T` and a piece past each end: its least rate, and the
+        // pcurve's greatest speed, there.
+        let (lo1, hi1) = (lo.saturating_sub(1), (hi + 1).min(len));
+        let (mut least, mut fastest) = (f64::INFINITY, 0.0_f64);
         for j in lo1..hi1 {
-            let p = jets.get(j)?;
+            let p = own.jet(j)?;
             let c = (p.x * Ivl::from(d.y) - p.y * Ivl::from(d.x)) * Ivl::from(self.sense);
             if c.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
                 return None;
             }
+            least = least.min(c.lo);
+            fastest = fastest.max((p.x * p.x + p.y * p.y).sqrt().hi);
         }
-        // `H`: the box and the pcurve over `T`.
-        let h = encl.get(lo..hi)?.iter().fold(b, |h, x| h.union(*x));
+        // `H`: the box and the pcurve over `T`, and on a ring the zone about a joint inside
+        // `T` (at most one): the joint, grown by how far the pcurve runs from it while `g`
+        // stays within the joint's range ("Rings").
+        let h = own.encl.get(lo..hi)?.iter().fold(b, |h, x| h.union(*x));
+        let mut joints = (lo + 1..hi).filter(|&j| own.joint(j));
+        let joint = joints.next();
+        if joints.next().is_some() {
+            return None;
+        }
+        let zone = match (joint, own.ring) {
+            (Some(j), Some(r)) => {
+                let m = f64::from(i32::try_from(j / own.n).ok()? - 2);
+                let z = moved_on(r.joint, r.axis, m * r.lap)?;
+                let gz = g_of(z, d, self.sense);
+                let rho = (Ivl::from(fastest) * (Ivl::from(gz.hi) - Ivl::from(gz.lo))
+                    / Ivl::from(least))
+                .hi;
+                let (rho, lo_u, lo_v, hi_u, hi_v) = (
+                    Ivl::from(rho),
+                    Ivl::from(z.x_min()),
+                    Ivl::from(z.y_min()),
+                    Ivl::from(z.x_max()),
+                    Ivl::from(z.y_max()),
+                );
+                Some(Extent2d::from_bounds(
+                    (lo_u - rho).lo,
+                    (lo_v - rho).lo,
+                    (hi_u + rho).hi,
+                    (hi_v + rho).hi,
+                )?)
+            }
+            (Some(_), None) => return None,
+            (None, _) => None,
+        };
+        let h = zone.map_or(h, |z| h.union(z));
         // No other piece of the boundary meets a segment (module doc): the edge's own pieces
         // outside `lo1..hi1` and the rest, and on a closed surface the lifts of the whole
         // boundary by whole periods, the pcurve's own pieces in `T` included ("Closed
-        // surfaces"). Read through the grid of `near`: only the boxes that can meet `H`.
+        // surfaces"); on a ring the own pieces of the laps in `lo1..hi1` and the joint inside
+        // `T` left out ("Rings"). Read through the grid of `near`: only the boxes that can
+        // meet `H`.
         let clear = |x: &Extent2d| {
             let gx = g_of(*x, d, self.sense);
             x.are_disjoint(&h, 0.0) || gx.hi < gb.lo || gx.lo > gb.hi
         };
-        if !near.all_clear(h, lo1..hi1, clear) {
+        let skip = |i: usize, lift: [i64; 2]| own.skipped(i, lift, lo1..hi1, joint);
+        if !near.all_clear(h, skip, clear) {
             return None;
         }
         // The face's own point test agrees that the far side holds no face point.
@@ -545,13 +919,28 @@ impl Tube<'_> {
         for c in [bx.min(), bx.max()] {
             *far = far.max(c.x.abs()).max(c.y.abs()).max(c.z.abs());
         }
+        // A face point beside a joint lies within the zone's reach of the joint's image
+        // ("Rings"): that much in space, from the speeds over `H`.
+        // perf: one speed bound over `H` a piece whose `T` holds a joint (row PF2838).
+        let slack = match zone {
+            None => 0.0,
+            Some(z) => {
+                let [su, sv] = super::speeds(self.surface, h)?;
+                let side = |a: f64, b: f64| Ivl::from(b) - Ivl::from(a);
+                (side(z.x_min(), z.x_max()) * Ivl::from(su)
+                    + side(z.y_min(), z.y_max()) * Ivl::from(sv))
+                .hi
+            }
+        };
+        let ((t0, l0), (t1, l1)) = (own.param(lo), own.param(hi));
         Some((
             Piece {
                 bx,
                 across: Some(Vec3::new(across[0], across[1], across[2])),
-                t: (cut(lo), cut(hi)),
+                t: (t0, t1),
+                laps: [l0, l1],
                 own: (cut(k), cut(k + 1)),
-                slack: 0.0,
+                slack,
                 uv: b,
             },
             b,
@@ -585,11 +974,98 @@ mod tests {
         let near = b(0.995, 0.45, 1.005, 0.55);
         let lifted = lifts(near, h, [Some(1.0), None]).unwrap_or_default();
         assert_eq!(lifted.len(), 1, "{lifted:?}");
-        assert!(lifted[0].x_min() <= -0.005 && lifted[0].x_max() >= 0.005);
+        assert!(lifted[0].0.x_min() <= -0.005 && lifted[0].0.x_max() >= 0.005);
+        assert_eq!(lifted[0].1, [-1, 0]);
         let middle = b(0.4, 0.45, 0.6, 0.55);
         assert!(lifts(middle, h, [Some(1.0), None]).is_some_and(|l| l.is_empty()));
         assert!(lifts(near, b(-0.5, 0.4, 0.6, 0.6), [Some(1.0), None]).is_none());
         assert!(lifts(near, h, [None, None]).is_some_and(|l| l.is_empty()));
+    }
+
+    /// Row PF2838: a seam's two uses cancel on the cover only as exact moves of each other
+    /// along the closed axis: lines with one direction whose origins differ by an exact
+    /// difference along it and not at all across it, over one interval.
+    #[test]
+    fn seam_uses_are_exact_moves_of_each_other() {
+        let line = |u: f64, v: f64| {
+            Curve2::Line(
+                scx_curve::Line2::new(Point2::new(u, v), Vec2::new(0.0, 12.0))
+                    .unwrap_or_else(|_| unreachable!()),
+            )
+        };
+        let i = Extent1d::new(0.0, 0.563).unwrap_or_else(|| unreachable!());
+        let p = 31.415_926_535_897_93;
+        let (a, b) = (line(0.0, 0.0), line(p, 0.0));
+        assert_eq!(exact_shift((&a, i), (&b, i), 0), Some(p));
+        assert_eq!(exact_shift((&b, i), (&a, i), 0), Some(-p));
+        // Moved across the axis too, over another interval, or by an inexact difference.
+        assert_eq!(exact_shift((&a, i), (&line(p, 1e-15), i), 0), None);
+        let j = Extent1d::new(0.0, 0.5).unwrap_or_else(|| unreachable!());
+        assert_eq!(exact_shift((&a, i), (&b, j), 0), None);
+        assert_eq!(
+            exact_shift((&line(0.1, 0.0), i), (&line(p, 0.0), i), 0),
+            None
+        );
+    }
+
+    /// Row PF2838: a ring's pieces over three laps. Parameters carry their lap, the joints
+    /// lie between the laps (not at the three laps' ends), and an own box lifted by whole
+    /// periods is left out where its lap's index is in the range given; the joint box only
+    /// at the joint inside `T`. Off a ring only the unmoved own pieces are.
+    #[test]
+    fn a_rings_pieces_are_read_over_three_laps() {
+        let n = 4;
+        let points = [3.0, 4.5, 6.0, 7.5, 9.0];
+        let cut = |k: usize| points.get(k).copied().unwrap_or(9.0);
+        let pcurve = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let encl = vec![b(0.0, 0.0, 1.0, 1.0); 3 * n];
+        let jets = vec![Vec2::new(Ivl::from(1.0), Ivl::from(0.0)); n];
+        let ring = Ring {
+            axis: 0,
+            lap: -6.0,
+            joint: b(0.0, 0.0, 1.0, 1.0),
+            omit: (0, [0, 1], [0, 1]),
+        };
+        let lapped = Lapped {
+            n,
+            ring: Some(&ring),
+            encl: &encl,
+            jets: &jets,
+            cut: &cut,
+            pcurve: &pcurve,
+        };
+        assert_eq!(lapped.home(1), 5);
+        assert_eq!(lapped.param(0), (3.0, -1));
+        assert_eq!(lapped.param(5), (4.5, 0));
+        assert_eq!(lapped.param(8), (3.0, 1));
+        assert_eq!(lapped.param(12), (9.0, 1));
+        // The lap after moves by `lap` (here -6 on u): the start of piece 9 is at 4.5 - 6.
+        let at = lapped.at(9);
+        assert!(at.x.lo <= 4.5 - 6.0 && 4.5 - 6.0 <= at.x.hi, "{at:?}");
+        assert!(lapped.joint(4) && lapped.joint(8));
+        assert!(!lapped.joint(0) && !lapped.joint(12) && !lapped.joint(5));
+        // Own piece 3 lifted by +1 period is the lap before (the lap moves by -P): index 3.
+        assert!(lapped.skipped(3, [1, 0], 2..6, None));
+        assert!(!lapped.skipped(3, [-1, 0], 2..6, None));
+        assert!(lapped.skipped(3, [-1, 0], 10..12, None));
+        assert!(lapped.skipped(1, [0, 0], 4..6, None));
+        assert!(!lapped.skipped(1, [0, 1], 4..6, None));
+        // The joint box: at 8 unmoved, at 4 lifted a period.
+        assert!(lapped.skipped(n, [0, 0], 0..12, Some(8)));
+        assert!(lapped.skipped(n, [1, 0], 0..12, Some(4)));
+        assert!(!lapped.skipped(n, [0, 0], 0..12, None));
+        let open = Lapped {
+            ring: None,
+            encl: encl.get(..n).unwrap_or_default(),
+            ..lapped
+        };
+        assert_eq!(open.param(2), (6.0, 0));
+        assert!(!open.joint(2));
+        assert!(open.skipped(1, [0, 0], 0..2, None));
+        assert!(!open.skipped(1, [1, 0], 0..2, None));
     }
 
     /// A narrow tube's width (row PF2563): cut to half the gap along `d` to a boundary piece
