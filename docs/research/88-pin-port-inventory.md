@@ -87684,3 +87684,61 @@ Ruling 12-11: at a net's rim take (ii), R2 Sampled `NetGap`; drop the rim halvin
   (thread_both_hands crease and flanks, thread_in_bore, thread_tip_ease, rod_into_thread). A certified rim term is PF2997 and
   the field-path term PF2996. retries: none. slow-downs: a second Krawczyk test per span the first proves, on net pairs only
   (`// perf:` at the site); the measured thread cases got no slower (above). pin-shape: none. solidcore bugs: none new.
+## PF3001 as built (12-06, area-partner-cert-1): a net read at a smooth joint is proved on its partner's own surface
+
+Hardening of "PF2832 as built" and "PF2992 as built" (cylnet-review-1 point 1). scx-check reads a
+NURBS face at a smooth joint as the plane or cylinder `C'` that `recognize_kinds` proves it within
+its read bound of (its recorded accuracy, the zone where none). The closed forms then prove `C'`
+one with the partner's surface `C` only within the pair's reach, so the net alone could lie about
+twice the reach off `C`, where the coincident rule skips boundary points and traces no crossing.
+Now, where the closed forms answer one surface, `flat_coincident` also asks `on_partner` for each
+NURBS face: `certificate::on_analytic` over the net restricted to its uv box clipped to its domain
+(`inside_box`), against the other face's reading itself (the exact plane or cylinder where the
+partner is one; the other net's reading where both are nets), at the same read bound, nothing
+owed. Not proved (refuted, undecided, budget, refusal): the pair is asked as before. Only the
+acceptance of a reading narrows; no pair is read that was not read before. No pin route (the
+pin's checks have no certified face-pair read).
+
+**Verdicts.** t_rig (`rig_corpus_progress`, gate) passes: no line worse than `rig_count.txt`.
+`pf2984` tests pass unchanged (the union and cut stay Full clean). PF2832's
+`cross::tests::flat_nurbs_faces_across_a_smooth_joint_are_one_plane` and
+`a_boundary_running_on_past_a_shared_corner_is_no_crossing` pass. cylnet-review-1's probe
+variants, re-run (a scratch test, not committed: one net of the pf2984 union elevated once each
+way, its interior control points moved; Full check, main vs branch):
+
+| variant | main | branch |
+|---|---|---|
+| base | clean | clean |
+| radial dip 5e-6 | clean (read) | 1 SsiRefused (not read: net off C past its bound) |
+| radial dip 1e-5, 3.6e-5 | 1 SsiRefused | 1 SsiRefused |
+| dip 1e-3 | clean | clean |
+| bulge 1e-5, 3.6e-5 | 1 SsiRefused | 1 SsiRefused |
+| bulge 1e-3 | clean | clean |
+| ellipse x(1+1e-5) | clean (read) | 1 SsiRefused (not read) |
+| ellipse 5e-5 | 1 SsiRefused | 1 SsiRefused |
+| ellipse 1e-3 | clean | clean |
+
+Two moves, both clean -> undecided (stricter): nets whose fitted `C'` was within its bound but
+which lie past it off `C` itself are no longer read as `C`. No finding appears or goes; nothing
+gets looser. (The fold variant was not rebuilt; it is not read on main either.)
+
+**Tests.** `cross::tests::a_net_past_its_bound_off_its_partners_surface_is_not_read_as_it`: a flat
+net against the same sheet lifted 0.5 and 1.5 zones (reach two zones, so the closed form answers
+one plane at both): read at 0.5, not at 1.5, each net on its own reading; a cylinder's side as a
+net against coaxial cylinders of radius off by 0, 0.5, 1.5 and -1.5 zones: on, on, not, not.
+
+**Measured** (instructions:u, one pinned core, server-side test profile, base = main 2af3ff192b,
+head = this branch, both binaries built in one tree; best of 2 or 3):
+
+| case | main | branch |
+|---|---|---|
+| t_rig shell/566 (op + rig Full check) | 177.978e9 | 178.045e9 (+0.037%) |
+| pf2984 union test (2 unions, 2 Full checks, volumes) | 6.04881e9 | 6.04969e9 (+0.015%) |
+
+The pin: no equivalent check (the work is scx-check's own), so no pin figure; the pin's shell op on
+566 is not touched.
+
+- retries: none. Checked the diff: the one shape near it is the added condition on PF2832/PF2992's existing gate (a reading not proved on the partner leaves the pair to be asked as it was before PF2832, as an unproved recognition already does); the gate is decided from the geometry before the pair is asked, no ask is repeated, nothing is loosened.
+- slow-downs: one surface certificate per NURBS face of a pair the closed form proves one surface
+  (`// perf:` at the site); +0.037% on 566, +0.015% on the pf2984 union test.
+- sampled: none. solidcore bugs: none. pin-shape: none.
