@@ -641,7 +641,7 @@ fn every_class_makes_a_modelled_groove() {
             made += 1;
         }
     }
-    assert_eq!((made, tapers), (14_662, 87));
+    assert_eq!((made, tapers), (15_280, 87));
 }
 
 /// A tapped hole's drill comes with its table: 1/4-20 UNC the handbook's No. 7, 0.2010 in (5.1054 mm), M8 ISO

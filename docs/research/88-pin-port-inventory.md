@@ -82374,3 +82374,51 @@ retries: none. slow-downs: none in the op (+0.3% at most); the dome inward test 
 retries: none. slow-downs: yes. Dome inward test 4.7x; dome outward op 5.2x (380G to
 1986G), the pole pair proved where it was refused. SD row asked; lever above. pin-shape:
 none. sampled: none. solidcore bugs: none.
+## PF2876-PF2878 as built (12-06, area-groove-chamfer-5): plain Joins run on, creases at one vertex share, recorded Join gaps
+
+From the fourth review of PF2725 (gc-review-4: F1, F2/b, F3; SD332 measured).
+
+- PF2876. Four convex round chains of arc walls (radius 50, walls `5 r` long, every crease 0.6 of the unseen bound: r 1 with 2 walls, r 0.3 with 4, 8, 12) built clean before PF2725 and refused `Crease { SsiPair }` after it. Cause: the plan reads each crease smooth (the bound split with those near, `plan::side_at`) and joins the links there plainly, but the march at a join cleared an exit on the side edge only where `crate::sides` read it smooth, which knows nothing of the rounds' reach. The second link's rail, starting 2.5e-8 past the crease, was read as leaving onto the face before, overflowed (`Leaves`) and the crease trim refused. Now the march follows the plan: at a plain Join of the chain (`Chain::plain_at`: not one the plan joined across a sharp side edge, turned or not), a rail whose foot reaches the one side edge there (the joint's vertex has three edges) runs on across it as across a seam (`Tracer::on_seam_at_join`, the run's `plain` ends from `LinkAsk::plain`). A first build that re-read the crease in the trace with the rail's own reach (twice the larger offset) disagreed with the plan near the bound: on an alternating-chain sweep it built 6 bodies the plan-consistent rule refuses, but it also cleared exits at joins the plan had joined across, so it was dropped. Results: the review's R4 sweep (272 chains) against main before PF2725: clean to clean 123, refused to refused (same causes) 74, refused to clean 73, undecided to clean 1, undecided to undecided 1; none worse, and the four regressions are clean, 1e-12 of the closed form. A 288-case sweep of short-wall chains (r 0.3 and 1, 2 to 5 creases, walls 1e-4 to 3e-2, folds near the split bound, convex/concave, alternating or not) against main's behaviour: 3 refused to clean, none worse.
+- PF2877, the split. `chain::share`'s n creases are each read unseen below `behind(reach, zone) / w`, so each folds by at most `theta / w` with `theta reach <= zone` (first order, as `unseen_at` reads it). A Join's section at one crease is turned by each crease near: its points stand within `reach` of its own crease, and a crease counted near has its box within twice the reach of the point read, so they stand within three reaches of any other. The n turns move the section by at most `(theta / w) (reach + 3 (n - 1) reach) = zone (3n - 2) / w`. With `w = n^2`: `n^2 - (3n - 2) = (n - 1)(n - 2) >= 0` for every whole `n >= 1`, so the section moves by at most the zone, which a Full check holds it to. This is the review's lever bound, and `n^2` is the least whole-number square meeting it at n = 1 and 2 (equality there, no margin); the comment's earlier "the Joins' gaps add along the rail" argument is replaced. The split by `3n - 2` itself (the lever bound with no slack) was tried on the same chain sweep: on three-crease alternating chains (r 0.3, walls 3.3e-4, folds 0.12 and 0.14 of the bound) it left 2 bodies Full undecided that `n^2` builds clean, and refused 16 that `n^2` builds, so the first-order lever model misses a term (the faces' own fit, or the second order at walls shorter than the reach); `n^2` is kept, proved against the lever bound and clean on every sweep case. Open for review: the missing term is not identified.
+- PF2877, creases at one vertex. `share` skipped every edge at the side edge's own vertices, so two creases meeting at one vertex of four edges each got `w = 1`. Now the walk also lists the edges at the side edge's own vertices: one reading unseen is a crease and counted; one that does not (the rounded edges) is not taken for a corner. Test `chain::tests::two_creases_meeting_at_one_vertex_share_the_bound`: a plate whose front wall (arc, then line) and top (plane, then arc, made by intersecting two extrusions) each fold where the front top edge turns, the vertical crease and the crease across the top meeting at that vertex; each reads unseen alone; at 0.2 of the bound both are counted (`w = 4`), at 0.6 the pair is read as before (sharp). On the skip it fails (`Some(1.0)`). End to end the round of the two front top edges there refuses (`Join(Cliff)`, `RollOn`) on main and here alike; a body with planar walls has no unseen creases (flat walls keep the exact mitre).
+- PF2878. `Insert::owe_between` recorded an undecided Join section gap as `undecided(zone)` though the search ran to the intersection tolerance; it now records `undecided(reach)`, the bound the search ran to (as `pcurve::between_bound`). No case in the suites reaches it.
+- Tests: `creased_side_edges::a_convex_chain_of_arc_walls_runs_on_across_its_plain_joins` (the four PF2876 chains, Full-clean, closed form within 1e-5; each within 2e-12), `chain::tests::two_creases_meeting_at_one_vertex_share_the_bound`. The whole scx-blend test program: 1677 passed, 0 failed.
+- SD332 (tangent island chamfer 0.3, op only, instructions:u, one core, release; scx one test call, build-only subtracted; pin `blend_with` on the pin probe, build-only subtracted, one call per process): before PF2725 (673072d888) 6.1792e9, main aef5199d7c 6.6853e9 (+8.2%), this build 6.6851e9 (-0.002% against main), the pin 7.647e9 (8.578e9 less 0.931e9 for the part; the reviewer's 7.65e9). The PF2725 increase is not cut here: it is not in this branch's changes, scx stays 12.6% under the pin, and a release profile without frame pointers did not place it; SD332 stays open with these numbers.
+- retries: none. sampled: none new. slow-downs: per side edge read for sharing, the edges at its own two vertices are read too (one middle reading each, as the face walk's); none in the march (one vertex valence count at a plain Join's exit). solidcore bugs: none. pin-shape: none.
+## PF2872 slice 1 as built (12-06, mesh-count-1)
+
+PF2872: scx meshes the aircraft fuselage with several times the pin's triangles. Measured first (true deviation: each triangle cut 4 to 6 times each way, each point's foot by `Surface::invert`, on the pin's own skin surface for the pin's mesh):
+
+| loft skin, chord | triangles | worst deviation | mean of each triangle's worst |
+|---|---|---|---|
+| pin 0.1 | 24 302 | 0.1094 (17 past the chord) | 0.0343 |
+| scx 0.1 | 143 586 | 0.0838 (proved bound 0.09997) | 0.0086 |
+| pin 0.0625 | 33 184 | 0.0879 (8 past) | 0.0246 |
+| scx 0.0625 | 205 684 | 0.0530 | 0.0061 |
+
+The pin misses its chord and its display angle (`bug:loft-display-mesh-misses-chord-and-angle`).
+
+Where scx's extra points come from, two causes:
+
+- **Narrow cells (this slice).** `Grid::lattice` laid each cell of the grid apart, at least one point each way, and a skin's knot spans (the loft unifies 28 sections' chord parameterisations: about 3300 distinct `u` knots) are far narrower than a lattice step. On SolidCraft's fuselage capture (feature #813, chord 0.1046) the laid lattice was 20 times what the cells' own sides ask: face 94 laid 61 035 points where its cells' area over their sides' triangles is 3 311. The lattice is now laid over blocks of cells (`Grid::blocks`): a row or column of cells a step across or more, or flat, stands alone as before; narrower ones are taken together, with the most of their bends, until the block is `CELL` steps across. Every triangle is still held by `Grid::bound`, which reads the same most over the cells a triangle crosses.
+- **One even lattice over the full second partials (next slices).** On the loft skin the cells are wide, and this slice does not change it (143 418 triangles at 0.1). The proved bound reads the full `|S_ij|`, 4.5 times the normal part over the skin (47 times at the 90th percentile of cells), and the lattice is even in the mesh frame. Simulated from the cells' bounds: a rectangular lattice per cell at the axes bound would lay about 34 000 points, against 70 672 now; with a bound that charges the normal part plus the tangential remainder, about 12 000 to 14 000 (the pin lays 12 383 vertices).
+
+Results (scx-tess probe, test profile, one core; instructions:u of the whole probe run, record read included):
+
+| case | main a7b79c10 | branch | pin |
+|---|---|---|---|
+| capture #813 `display_plan`, triangles | 144 836 | 60 932 | (no pin record) |
+| capture #813, instructions | 459.0G | 175.1G | |
+| capture face 94, triangles | 93 531 | 11 995 | |
+| capture face 94, worst / mean deviation (first cut) | 0.0489 / 0.0106 | 0.0489 / 0.0145 | |
+| capture folded faces 25/62/74/84/105/110/115, lattice points | 1 103 000 | about 116 000 (a first cut closing blocks at one step) | |
+| loft 0.1, triangles | 143 586 | 143 418 | 24 302 |
+| loft 0.1, instructions | 6.92G | 6.93G | 0.64G (`plan` alone) |
+| loft 0.0625, triangles | 205 684 | 205 476 | 33 184 |
+| loft 0.0625, instructions | 8.68G | 8.75G | |
+
+The seven folded faces are still refused `Folded` (PF2880); their lattices are the counts before the refusal. The grid's own bound per face (`Grid::of`) is unchanged: face 25's 166 770 cells take 6.0 s in the test profile, face 74 and 84 3.3 s each, face 105 2.5 s.
+
+Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinder's cells each cut into 400 keep the wide cells' lattice count within a quarter.
+
+retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.
