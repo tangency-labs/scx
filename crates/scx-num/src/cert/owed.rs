@@ -113,4 +113,5 @@ owed_kinds! {
     KnotRayStrand = 184, "knot_ray_strand", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve";
     NetGap = 186, "net_gap", "none";
     FitWithin = 178, "fit_within", "solidcore::nurbs::b_spline_curve::p2::offset_curve_approximation";
+    OffsetFit = 187, "offset_fit", "solidcore::offset::construction::sheets::sampled_offset";
 }

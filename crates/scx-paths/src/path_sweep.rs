@@ -40,7 +40,11 @@
 //!   over `|n . t0|`, proves they do (`Walk::lean`), refused as the exact sweep refuses
 //!   (`LawFault::Crossing`). A plane holding the start's tangent is `Refusal::Placement`. A
 //!   profile drawn square to a helix whose edge is held as spans a hair off it (a coil's seam,
-//!   2.9e-5 rad) so builds as drawn, not moved square.
+//!   2.9e-5 rad) so builds as drawn, not moved square. Its walls crease along the section at
+//!   a joint where the path's curvature jumps (the carrying turn `kappa B` jumps there), so
+//!   its skin is cut at each such joint the zone can see (PF2847, `Walk::creased`), as the
+//!   exact sweep's walls meet there on an edge; the pin skins across and rounds the crease
+//!   (`bug:oblique-skin-rounds-joint-crease`). An open chain's sheet is not cut yet.
 //! - **A closed path** (its end within the zone of its start; the pin's `ends_meet` and
 //!   `sweep_ends_coincide`) closes smoothly or on a corner (below). Its last section must
 //!   come back onto its first: the frame carried round a path that does not lie in a plane
@@ -725,7 +729,7 @@ fn swept(
         _ => profile,
     };
     let loops = profile.loops();
-    let (mut runs, placed, middle) = walk.stations(plane, &laws, zone, reach, &loops)?;
+    let (mut runs, placed, middle, creases) = walk.stations(plane, &laws, zone, reach, &loops)?;
     // an oblique profile keeps clear of itself where the path comes back near itself
     // (PF2805, `scx_make::Stretches`), read through the stations' own frames
     if lean > 1.0 {
@@ -743,7 +747,7 @@ fn swept(
             if let ([run], true) = (runs.as_slice(), shifted) {
                 joined(region, run, &kept, cx, budget)?
             } else if let ([run], false) = (runs.as_slice(), walk.closed) {
-                lofted(region, run, &kept, cx, budget)?
+                lofted(region, run, &kept, &creases, cx, budget)?
             } else {
                 stitched(region, &runs, &loops, &kept, walk.closed, cx, budget)?
             }
@@ -764,12 +768,13 @@ fn swept(
     })
 }
 
-/// An open path with no corner: each loop's tube the loft through the sections, the holes'
-/// subtracted from the outer one's.
+/// An open path with no corner: each loop's tube the loft through the sections, cut at the
+/// sections `creases` ([`creases`]), the holes' subtracted from the outer one's.
 fn lofted(
     region: &Region,
     run: &[Placed],
     kept: &[Option<Vec<bool>>],
+    creases: &[usize],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
@@ -790,7 +795,9 @@ fn lofted(
             })
             .collect::<Result<Vec<_>, PathSweepCause>>()?;
         Ok(cx
-            .metered(budget, |cx| loft(&sections, &Loft::new(), cx))?
+            .metered(budget, |cx| {
+                loft(&sections, &Loft::new().with_corners(creases.to_vec()), cx)
+            })?
             .body)
     };
     let mut body = tube(region.outer().segments(), kept_at(kept, 0), cx)?;
@@ -1316,6 +1323,44 @@ impl<'a> Walk<'a> {
             .sum()
     }
 
+    /// The joints (fractions, of [`Walk::joints`]) where an oblique profile's walls crease
+    /// past the zone (PF2847, [`creases`]): the carrying turn `kappa B` jumps there by `|t x
+    /// dk|`, `dk` the jump in the path's curvature vector, so a point `w` of the profile
+    /// changes its speed by at most `|dk| |w|` across the section there; one skin through the
+    /// stations either side of it, at most `h` apart along the path, then rounds the crease
+    /// off by less than `|dk| reach h`. A joint is cut where that may pass the zone: a jump of
+    /// curvature, not the rounding between two spans of one circle's cubic approximation (of
+    /// one curvature at both ends).
+    fn creased(
+        &self,
+        joints: &[f64],
+        at: &[f64],
+        reach: f64,
+        zone: f64,
+    ) -> Result<Vec<f64>, PathSweepCause> {
+        let mut out = Vec::new();
+        for (j, &u) in joints.iter().enumerate() {
+            let (Some(a), Some(b)) = (self.segs.get(j), self.segs.get(j + 1)) else {
+                return Err(PathCause::Interval.into());
+            };
+            let (Some((_, ka)), Some((kb, _))) = (a.curvatures(), b.curvatures()) else {
+                return Err(PathCause::Interval.into());
+            };
+            // the stations beside the joint, which is one of them
+            let k = at.partition_point(|&x| x < u);
+            let before = k
+                .checked_sub(1)
+                .and_then(|i| at.get(i))
+                .map_or(0.0, |&x| u - x);
+            let after = at.get(k + 1).map_or(0.0, |&x| x - u);
+            let h = before.max(after) * self.total;
+            if (kb - ka).length() * reach * h > zone {
+                out.push(u);
+            }
+        }
+        Ok(out)
+    }
+
     /// The sections at the stations, in runs between the corners (module docs): each run's
     /// last section the mitre its next run starts on, the square stations near a mitre slid
     /// towards it ([`Walk::ramp`]). `reach` is the profile's, unscaled.
@@ -1371,6 +1416,35 @@ impl<'a> Walk<'a> {
             .filter(|&u| !near_joint(u))
             .collect();
         at.extend(joints.iter().copied());
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        // An oblique profile's walls crease at a joint where the path's curvature jumps
+        // (PF2847, [`creases`]), where its skin is cut: each piece between the cuts then needs
+        // sections enough for the skin's degree across them on its own, `ROUND_DEGREE + 1`,
+        // but one too short to hold them clear of its joints
+        let creased = if oblique {
+            self.creased(&joints, &at, reach, zone)?
+        } else {
+            Vec::new()
+        };
+        if !creased.is_empty() {
+            let ends: Vec<f64> = core::iter::once(0.0)
+                .chain(creased.iter().copied())
+                .chain(core::iter::once(1.0))
+                .collect();
+            for w in ends.windows(2) {
+                let [a, b] = *w else { continue };
+                let inside = at.iter().filter(|&&u| u > a && u < b).count();
+                if inside + 1 < ROUND_DEGREE {
+                    at.retain(|&u| !(u > a && u < b));
+                    at.extend(
+                        (1..ROUND_DEGREE)
+                            .map(|k| a + (b - a) * (k as f64 / ROUND_DEGREE as f64))
+                            .filter(|&u| !near_joint(u)),
+                    );
+                }
+            }
+        }
         at.sort_by(f64::total_cmp);
         at.dedup();
 
@@ -1660,7 +1734,11 @@ impl<'a> Walk<'a> {
         for (run, ends) in runs.iter_mut().zip(slides) {
             self.ramp(run, ends)?;
         }
-        Ok((runs, placed, middle))
+        let creases = match runs.as_slice() {
+            [run] if !creased.is_empty() => creases(run, &creased),
+            _ => Vec::new(),
+        };
+        Ok((runs, placed, middle, creases))
     }
 
     /// Slides the square stations of `run` near its mitres onto them (module docs): a station
@@ -1701,7 +1779,10 @@ impl<'a> Walk<'a> {
 
 /// The sections in runs between the corners, and the profile's placements at the start, the
 /// station nearest half way (its fraction) and the end ([`PathSwept::placed`]).
-type Stations = (Vec<Vec<Placed>>, [Placement; 3], f64);
+/// The runs of sections, the profile's placements at the start, half way and the end, the
+/// fraction of the half way one, and the sections of the one run the skin is cut at
+/// ([`creases`]).
+type Stations = (Vec<Vec<Placed>>, [Placement; 3], f64, Vec<usize>);
 
 /// How far a mitre moves the profile along the path from the square section at its corner:
 /// the profile's point `q` by `off + sx q.x + sy q.y` (affine in `q`), at most `most`.
@@ -1803,6 +1884,39 @@ impl Placed {
 /// first started at the joint it lands on, exactly (the pin's `sweep_stations` with
 /// `Ends::Joined`). A loop that lands on itself under no shift is refused, `off` the
 /// unshifted gap.
+/// The sections of `run` (an oblique profile's, along a smooth open path) its skin is cut at,
+/// each at one of the joints `creased` ([`Walk::creased`]; `scx_make::loft::Loft::with_corners`).
+/// The profile is carried by a motion turning at `kappa B`, which jumps where the path's
+/// curvature does: a point `w` of it moves on at `t + kappa B x w`, whose part along the
+/// profile's normal jumps with `kappa` unless the profile is square to the path, so the true
+/// walls crease along the joint's section (the exact sweep's walls meet there on an edge, a
+/// wall per path segment). One skin across the joint, cubic across its sections, rounded that
+/// crease off over the stations beside it: a disc leaning `theta` from square along an S-curve
+/// came out short by about `tan(theta)` times 1.6e-5 of its volume, as the pin's curve sweep
+/// does (`bug:oblique-skin-rounds-joint-crease`). A joint with a piece beside it of fewer
+/// than `ROUND_DEGREE + 1` sections, which the loft cannot cut, is left whole (a segment
+/// shorter than three zones; the stations give every longer one that many).
+fn creases(run: &[Placed], joints: &[f64]) -> Vec<usize> {
+    let piece = ROUND_DEGREE + 1;
+    let at: Vec<usize> = run
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| joints.contains(&p.u))
+        .map(|(i, _)| i)
+        .collect();
+    let last = run.len().saturating_sub(1);
+    let mut out = Vec::with_capacity(at.len());
+    let mut from = 0;
+    for (n, &k) in at.iter().enumerate() {
+        let next = at.get(n + 1).copied().unwrap_or(last);
+        if k + 1 >= from + piece && next + 1 >= k + piece && k + piece <= run.len() {
+            out.push(k);
+            from = k;
+        }
+    }
+    out
+}
+
 fn close(
     runs: &mut [Vec<Placed>],
     loops: &[&[Segment]],

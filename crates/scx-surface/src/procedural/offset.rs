@@ -54,7 +54,9 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::consts::EPS_REL;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
@@ -82,7 +84,8 @@ use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
 use crate::Surface;
 use crate::approximate::{
-    ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate, net_bound,
+    ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate, approximate_deferred,
+    net_bound,
 };
 use crate::error::SurfaceError;
 
@@ -131,6 +134,9 @@ pub struct OffsetWritten {
     /// Why the fit that made the net stopped ([`OffsetProof::Unproven`]'s `ended`, or
     /// [`Ended::Within`] for a certified offset).
     pub ended: Ended,
+    /// Whether the net was fitted under [`Proofs::Defer`] ([`OffsetProof::Deferred`]): its
+    /// bound is then `stated`, an estimate the reader keeps and does not prove.
+    pub deferred: bool,
 }
 
 /// What [`Offset::new`] proved.
@@ -142,6 +148,16 @@ pub enum OffsetProof {
     /// One of the two is not proved (the net's bound still certified, past the aim).
     Unproven {
         /// Why the fit stopped ([`Ended::Within`] where it came within the aim).
+        ended: Ended,
+        /// Whether the box is proved free of folds.
+        fold: Fold,
+    },
+    /// The net was fitted under [`Proofs::Defer`] by the pin's sampled rule
+    /// ([`crate::approximate_deferred`], row PF2827): its bound ([`Offset::bound`]) is the
+    /// fit's estimate, not a bound, owing [`Owed::OffsetFit`]. The fold check is proved as
+    /// under [`Proofs::Prove`].
+    Deferred {
+        /// Why the fit stopped ([`Ended::Within`] where every cell stated within the aim).
         ended: Ended,
         /// Whether the box is proved free of folds.
         fold: Fold,
@@ -209,6 +225,61 @@ impl OffsetProof {
     pub const fn is_certified(&self) -> bool {
         matches!(self, Self::Certified)
     }
+
+    /// Whether the net's bound is a deferred estimate ([`OffsetProof::Deferred`]) that came
+    /// within the aim, and the box is proved free of folds: what a caller under
+    /// [`Proofs::Defer`] takes where one under [`Proofs::Prove`] takes
+    /// [`OffsetProof::Certified`].
+    #[must_use]
+    pub const fn is_deferred_within(&self) -> bool {
+        matches!(
+            self,
+            Self::Deferred {
+                ended: Ended::Within,
+                fold: Fold::Clear
+            }
+        )
+    }
+
+    /// The fold check's answer: [`Fold::Clear`] for a certified offset.
+    #[must_use]
+    pub const fn fold(&self) -> Fold {
+        match *self {
+            Self::Certified => Fold::Clear,
+            Self::Unproven { fold, .. } | Self::Deferred { fold, .. } => fold,
+        }
+    }
+
+    /// Why the fit stopped: [`Ended::Within`] for a certified offset.
+    #[must_use]
+    pub const fn ended(&self) -> Ended {
+        match *self {
+            Self::Certified => Ended::Within,
+            Self::Unproven { ended, .. } | Self::Deferred { ended, .. } => ended,
+        }
+    }
+
+    /// The basis of the net's bound where it was deferred ([`OffsetProof::Deferred`]):
+    /// [`Basis::Deferred`] naming [`Owed::OffsetFit`].
+    #[must_use]
+    pub const fn deferred(&self) -> Option<Basis> {
+        match self {
+            Self::Deferred { .. } => Some(Basis::Deferred {
+                owed: Owed::OffsetFit,
+            }),
+            _ => None,
+        }
+    }
+
+    /// What a fit that stopped as `ended`, under `proofs`, with the fold check's answer
+    /// `fold`, proved.
+    const fn of(ended: Ended, fold: Fold, proofs: Proofs) -> Self {
+        match (proofs, ended, fold) {
+            (Proofs::Defer, ..) => Self::Deferred { ended, fold },
+            (Proofs::Prove, Ended::Within, Fold::Clear) => Self::Certified,
+            (Proofs::Prove, ..) => Self::Unproven { ended, fold },
+        }
+    }
 }
 
 impl Offset {
@@ -242,7 +313,7 @@ impl Offset {
             base,
             distance,
             ([over, over], &WholeBox),
-            aim,
+            (aim, Proofs::Prove),
             MAX_FOLD_PIECES,
             budget,
             stop,
@@ -258,6 +329,12 @@ impl Offset {
     ///
     /// # Errors
     ///
+    /// Under [`Proofs::Defer`] the net is fitted by the pin's sampled rule
+    /// ([`crate::approximate_deferred`], row PF2827) and the offset is
+    /// [`OffsetProof::Deferred`]; the fold check is proved either way.
+    ///
+    /// # Errors
+    ///
     /// As [`Offset::new`]; [`ProceduralError::Fit`] with [`ApproximateError::Domain`] also
     /// where `regular` and `over` do not overlap with width.
     pub fn regular_on(
@@ -265,7 +342,7 @@ impl Offset {
         distance: Length,
         over: Extent2d,
         (regular, region): (Extent2d, &dyn FaceRegion),
-        aim: f64,
+        (aim, proofs): (f64, Proofs),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, ProceduralError> {
@@ -277,7 +354,7 @@ impl Offset {
             base,
             distance,
             ([over, regular], region),
-            aim,
+            (aim, proofs),
             MAX_FOLD_PIECES,
             budget,
             stop,
@@ -332,7 +409,7 @@ impl Offset {
         base: Surface,
         distance: Length,
         ([over, regular], region): ([Extent2d; 2], &dyn FaceRegion),
-        aim: f64,
+        (aim, proofs): (f64, Proofs),
         cap: usize,
         budget: &mut Budget,
         stop: &Stop,
@@ -368,15 +445,14 @@ impl Offset {
             seams,
             ..Source::new(def, over)
         };
-        let fit = approximate(
-            &source,
-            &SurfaceAim {
-                within: aim,
-                degrees: (3, 3),
-            },
-            budget,
-            stop,
-        )
+        let aimed = SurfaceAim {
+            within: aim,
+            degrees: (3, 3),
+        };
+        let fit = match proofs {
+            Proofs::Prove => approximate(&source, &aimed, budget, stop),
+            Proofs::Defer => approximate_deferred(&source, &aimed, budget, stop),
+        }
         .map_err(ProceduralError::Fit)?;
         let bound = fit.bound.value();
         if !bound.is_finite() {
@@ -385,14 +461,7 @@ impl Offset {
                 ended: fit.ended,
             });
         }
-        let proof = if fit.ended == Ended::Within && fold == Fold::Clear {
-            OffsetProof::Certified
-        } else {
-            OffsetProof::Unproven {
-                ended: fit.ended,
-                fold,
-            }
-        };
+        let proof = OffsetProof::of(fit.ended, fold, proofs);
         Ok(Self {
             base,
             distance: d,
@@ -445,6 +514,7 @@ impl Offset {
             aim: stated,
             stated,
             ended: Ended::Within,
+            deferred: false,
         };
         Self::from_written(base, distance, net, written, budget, stop)
     }
@@ -475,6 +545,7 @@ impl Offset {
             aim,
             stated,
             ended,
+            deferred,
         } = written;
         let d = distance.mm();
         if !(d.is_finite() && stated.is_finite() && stated >= 0.0) {
@@ -515,6 +586,24 @@ impl Offset {
             poles: &poles,
         };
         let net = net.opened([true, true]);
+        if deferred {
+            // A deferred net's bound is an estimate the record carries as it was made: it is
+            // kept, owing its proof, and not proved here (research 99 §5, row PF2827).
+            return Ok(Self {
+                base: closed(base, &over),
+                distance: d,
+                place,
+                flip: [false, false],
+                over,
+                regular: over,
+                on_region: false,
+                aim,
+                net: Arc::new(net),
+                bound: stated,
+                proof: OffsetProof::Deferred { ended, fold },
+                poles,
+            });
+        }
         let proved = net_bound(&Source::new(def, over), &net, stated, budget, stop)
             .map_err(ProceduralError::Fit)?;
         let bound = proved.bound;
@@ -530,11 +619,7 @@ impl Offset {
         let within = bound <= stated;
         let bound = if within { stated } else { bound };
         let ended = if within { ended } else { Ended::Floor };
-        let proof = if ended == Ended::Within && fold == Fold::Clear {
-            OffsetProof::Certified
-        } else {
-            OffsetProof::Unproven { ended, fold }
-        };
+        let proof = OffsetProof::of(ended, fold, Proofs::Prove);
         Ok(Self {
             base: closed(base, &over),
             distance: d,
@@ -618,7 +703,8 @@ impl Offset {
     }
 
     /// The bound of the net's gap from the definition at the same `uv`, over the net's box:
-    /// certified, every rounding included (past the aim where [`Offset::proof`] says so).
+    /// certified, every rounding included (past the aim where [`Offset::proof`] says so); for
+    /// a [`OffsetProof::Deferred`] net, the sampled rule's stated estimate, not proved.
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
@@ -696,10 +782,7 @@ impl Offset {
     /// `None` past the box the fold check covers, where that left it undecided, and where the
     /// base's normal is not enclosed.
     pub(crate) fn normal_direction_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
-        let clear = match self.proof {
-            OffsetProof::Certified => true,
-            OffsetProof::Unproven { fold, .. } => fold == Fold::Clear,
-        };
+        let clear = self.proof.fold() == Fold::Clear;
         let (lo, hi) = (uv.min(), uv.max());
         if !clear || !self.over.contains_point(lo, 0.0) || !self.over.contains_point(hi, 0.0) {
             return None;
@@ -1547,7 +1630,7 @@ fn fold(
             return Err(ProceduralError::SelfIntersecting {
                 at: mid,
                 radius: largest_wall(base, poles, d, (&cu, &cv), region, [um, vm]),
-                owed: Some(scx_num::cert::Owed::FoldWall),
+                owed: Some(Owed::FoldWall),
             });
         }
         if !region.is_whole() && place() == Place::Outside {

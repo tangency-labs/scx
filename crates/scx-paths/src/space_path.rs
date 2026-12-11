@@ -173,6 +173,43 @@ impl SpaceBezier {
             .filter(|v| v.is_finite())
     }
 
+    /// The curvature vector at `x` (the unit tangent's rate of turn per unit of length,
+    /// pointing to the centre of curvature): the quotient rule taken twice on the homogeneous
+    /// curve and its first two hodographs. `None` where the span has no direction.
+    #[must_use]
+    pub fn curvature(&self, x: f64) -> Option<Vec3> {
+        let c = self.ctrl();
+        let n = self.degree();
+        let hodograph = |c: &[H], n: usize| -> Vec<H> {
+            c.windows(2)
+                .filter_map(|w| match w {
+                    [a, b] => Some(h_zip(*b, *a, |y, x| (y - x) * n as f64)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let d1 = hodograph(c, n);
+        let d2 = hodograph(&d1, n.saturating_sub(1));
+        let (h, h1) = (h_point(c, x), h_point(&d1, x));
+        let h2 = if d2.is_empty() {
+            [0.0; 4]
+        } else {
+            h_point(&d2, x)
+        };
+        let w = h[3];
+        if w.abs() <= f64::MIN_POSITIVE {
+            return None;
+        }
+        // P = A / w, P' = (A' - P w') / w, P'' = (A'' - 2 P' w' - P w'') / w
+        let p = xyz(h) * (1.0 / w);
+        let p1 = (xyz(h1) - p * h1[3]) * (1.0 / w);
+        let p2 = (xyz(h2) - p1 * (2.0 * h1[3]) - p * h2[3]) * (1.0 / w);
+        let speed2 = p1.dot(p1);
+        let t = p1.normalized()?.as_vec();
+        let k = (p2 - t * p2.dot(t)) * (1.0 / speed2);
+        k.is_finite().then_some(k)
+    }
+
     /// The span the other way round.
     #[must_use]
     pub fn reversed(&self) -> Self {
@@ -418,6 +455,25 @@ impl PathSeg {
                 b.derivative(0.0)?.normalized()?.as_vec(),
                 b.derivative(1.0)?.normalized()?.as_vec(),
             )),
+        }
+    }
+
+    /// The path's curvature vectors where the segment starts and ends (the tangent's rate of
+    /// turn per unit of length, toward the centre of curvature): none along a line, the
+    /// arc's in closed form, a span's [`SpaceBezier::curvature`].
+    #[must_use]
+    pub fn curvatures(&self) -> Option<(Vec3, Vec3)> {
+        match *self {
+            Self::Line { .. } => Some((Vec3::ZERO, Vec3::ZERO)),
+            Self::Arc { a, centre, .. } => {
+                let to = |p: Point3| {
+                    let v = centre - p;
+                    v * (1.0 / v.dot(v))
+                };
+                let k = (to(a), to(self.end()));
+                (k.0.is_finite() && k.1.is_finite()).then_some(k)
+            }
+            Self::Bezier(b) => Some((b.curvature(0.0)?, b.curvature(1.0)?)),
         }
     }
 

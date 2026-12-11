@@ -65,7 +65,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
-use scx_surface::Surface;
+use scx_surface::{Definition, Surface};
 
 use crate::error::{
     OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
@@ -635,6 +635,13 @@ fn replaced_on_nets(
             }
             Meet::Net { net, exact, bound } => {
                 nets = true;
+                // A net fitted under `Proofs::Defer` (row PF2827): its bound is an estimate.
+                if let Surface::Procedural(p) = &exact
+                    && let Definition::Offset(o) = p.definition()
+                    && o.proof().deferred().is_some()
+                {
+                    let _ = cx.defer(Owed::OffsetFit);
+                }
                 with.push((face, net));
                 exacts.insert(face, exact);
                 if let Some(acc) = Accuracy::new(Length::from_mm(bound)) {

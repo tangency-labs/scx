@@ -35,6 +35,7 @@ mod helix_tess;
 mod insert_tangent_floor;
 mod inward_finish;
 mod iso_fill;
+mod joined_spline_wall_mesh;
 mod loft;
 mod loft_back;
 mod loft_bulge_box;

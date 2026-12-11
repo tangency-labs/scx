@@ -80255,6 +80255,69 @@ decision moves. The pin's counterpart (`SurfOfRevolution::create_offset_surface`
 - **Open.** Non-planar paths near the fold limit (a helix, a space S-curve) keep the old
   rules: their frame has no closed form, and a torsion-aware window needs bounds on torsion and
   curvature's rate.
+
+## PF2847 as built (12-06, area-sweep-skin-1): an oblique skin is cut where the path's curvature jumps
+
+- **Case.** cs-review-2 found the skin sweep (`Owed::PathSkin`) of a disc leaning about the
+  binormal along planar S-curves short of `pi r^2 L cos theta` by about `tan(theta)` times
+  1.6e-5 (-1.8e-4 at theta 85, rho 5, 90 degrees), with Full clean; hairpins (line, half
+  turn, line) were 1.9e-6 over, spirals about 1e-6 off. The row's guess was frame drift
+  across the inflection. It is not: in a plane the skin's double reflection keeps the frame
+  exactly rotation-minimising (the exact twins are right to 1e-15).
+- **Cause.** The carrying turn of the rotation-minimising frame is `kappa B`, which jumps
+  where the path's curvature jumps (at an inflection, and where a line meets an arc). A point
+  `w` of the profile moves at `t + kappa B x w`, whose part along the profile's normal `n`
+  jumps with `kappa` unless `n` is along `t`. So the true walls crease along the joint's
+  section, and the exact sweep cuts its walls there (a wall per segment). One skin across
+  the joint, cubic across its sections, rounded the crease off, a local error of about
+  `|dk| h^3` per joint (h the station spacing). The pin's curve sweep does the same (docs/12
+  `oblique-skin-rounds-joint-crease`). A circle's cubic spans meet with one curvature (their
+  end curvatures are equal by symmetry), so rings had no such error.
+- **Decision.** Cut the skin at each joint where the crease could pass the zone, using
+  `scx_make::loft::Loft::with_corners` (a knot of full multiplicity at those sections, so
+  the walls split into faces there, no stitch). A joint is cut where `|dk| reach h > zone`:
+  `dk` the jump in the curvature vector (new `PathSeg::curvatures`, `SpaceBezier::curvature`
+  from the homogeneous hodographs), `reach` the profile's reach, `h` the larger station gap
+  beside the joint. No new constant. Only an oblique profile on one closed-up run (`loft`); each
+  piece between cuts gets at least `ROUND_DEGREE + 1` sections (thirds where fewer), and a joint
+  with a shorter piece beside it is left whole. A first try (cutting at joints and stitching
+  the per-segment skins) was right but about 30x slower (the stitch); dropped.
+- **Results** (cs-review-2's 292 cases, skin route, against its logs): 31 cases go from a
+  volume error to ok (within 1e-9 to 6e-8 of `pi r^2 L cos theta`, from 1e-6 to 1.8e-4):
+  S rho 5 90 theta 85 -1.8e-4 to 1.2e-11; S rho 5 170 theta 70 -2.3e-5 to -2.7e-11; SS rho 5
+  -2.2e-5 to -2.3e-10; hairpins 1.9e-6 to -6e-8; spirals about 1e-6 to 1e-10. No refusal
+  changed, no Full finding added, 187 refused cases unchanged. Full undecided count grows on
+  seven theta 85 cases (lean about Z): the hairpins rho 1.5 q 0.8/0.95/0.99 (0 to 1,
+  `SsiRefused` between the two walls of the cut, near the disc's top where the crease's angle
+  goes to zero along the joint's section), S rho 5 170 r 0.39 (0 to 1), r 0.43 (2 to 3), S and
+  SS rho 3 240 (2 to 3, 0 to 2, 1 to 3). Their volumes are now right; the exact route leaves
+  the same cases undecided (`FacesCross` at allowance), so they join PF2846.
+- **Costs** (instructions:u, op only = run minus inputs-only run, best of 3, release on both
+  sides, one host, one pinned core; main 5f92680d0 vs branch; theta 70, r 0.9 rho cos theta; the
+  pin `sweep_point_path_with` through a pin probe):
+
+  | case (skin, theta 70) | pin | main | branch |
+  |---|---|---|---|
+  | S-curve rho 5, 90 deg each way (cut) | 0.9933G | 2.5200G | 2.5221G (+0.08%) |
+  | two 170 deg turns one way (not cut) | 1.1244G | 4.8845G | 4.8853G (+0.02%) |
+  | line 3 into a quarter arc rho 5 (cut) | 0.4691G | 1.2766G | 1.2778G (+0.09%) |
+  | hairpin: line 10, half turn rho 4, line 10 (cut) | 0.9375G | 2.4974G | 2.5008G (+0.14%) |
+
+  The cut adds under 0.15% (the curvature reads and one more knot row). scx is 2.5x to 4.3x the
+  pin on these on main already (not this change).
+
+- **Tests.** New: `scx-paths` `path_sweep`
+  `an_oblique_profile_is_cut_where_the_path_s_curvature_jumps` (S-curve and line-into-arc at
+  theta 70 to 1e-9, Full clean, a wall per span; square at 1e-6) and
+  `spans_and_arcs_give_their_curvature_vectors`. No tests removed. No pin tests (the pin
+  rounds the crease).
+- **solidcore bugs.** docs/12 `oblique-skin-rounds-joint-crease` (pin probe: S rho 5 90
+  degrees -2.5e-6, -5.8e-6, -2.4e-5 at theta 50, 70, 85; 170 degrees -1.9e-5, -4.3e-5,
+  -1.8e-4).
+- sampled: none new (the skin stays `Owed::PathSkin`; cutting it is exact). retries: none.
+  slow-downs: +0.02% to +0.14% on the four cost cases (above). pin-shape: none.
+- **Open.** An open chain (`loft_sheet`, the oblique open path) has no corners, so its skin
+  still rounds the crease (follow-up row asked). The theta 85 undecided cases are PF2846's.
 ## proofs-outside-1 slice 1 as built (12-10, pf2835-1): PF2835, the calls outside Cx and Proofs
 
 SolidCraft's peer noted that four calls never see `Proofs`: `scx_tess::display_plan`, `scx_bodyq::join`,
@@ -80918,6 +80981,112 @@ load); scx's remaining 3604 op is `intersect_curve_ranged` (62%) and faceface SS
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (the
 same path); under Defer the open falls (above). solidcore bugs: none. pin-shape: none.
 
+## fast-offset-fit-1 slice 1 as built (12-10, area-fast-offset-fit-1): offset nets deferred under Proofs::Defer (PF2827)
+
+Design: research 99 §9.1a option (b) (PF1433 moved up). With "Certify geometry" off the pin fits an
+offset sheet by `sheets::sampled_offset` (#25785): each patch is judged by `sampled_patch_bound`, twice
+the largest gap at the middles of 7 by 7 equal parts. scx does the same only when the caller asks for
+`Proofs::Defer`, and only on the join route (ruling 12-10: thicken, moved rounds, extend and step stay
+Prove).
+- `scx_surface::approximate_deferred` runs approximate's one search driver with a new `Measure`
+  (`Stated`): 7x7 middles per cell (`STATED_SAMPLES`), `STATED_FACTOR` 2 times the worst gap, stated
+  as `Bound::Unproven`, split across the direction the source sags more (the pin splits across the
+  direction the exact offset bends more). No certificate is taken.
+- `OffsetProof::Deferred { ended, fold }`: the net is the stated fit, the fold check is proved as
+  under Prove (a fold still refuses). `Offset::regular_on`, `capped`, `Surface::offset_regular_on`
+  and scx-offset's `offset_with` take `(aim, Proofs)`; every caller but the join passes Prove.
+  `Procedural::proof()` is `NetProof::Deferred { estimate, basis: Deferred { OffsetFit } }`, so no
+  Prove reader takes the net as certified.
+- `meets::meet_surface` accepts a deferred net within the aim under Defer (a certified one under
+  Prove); `join::replaced_on_nets` notes the deferral (`cx.defer(Owed::OffsetFit)`, new Owed 187).
+  The pin's fallback to `certified_offset` where the sampled fit misses is not ported (ruling 12-10):
+  a deferred search that misses stays unproven and refuses as under Prove.
+- scx-record: the offset's `ended` tag gains four deferred values (`deferred`, `deferred_cap`,
+  `deferred_floor`, `deferred_no_room`, tags 4-7); `OffsetWritten::deferred` reads the net back with
+  its stated estimate and does not prove it.
+- Open (F4): the shell's faces are the nets themselves, so nothing in the body records the gap to the
+  exact offset and `op::deferred(body)` is empty for a deferred shell; only the scratch notes it.
+Ledger: `sheets::sampled_offset` not-needed -> partial (no certified fallback; join route only),
+`sheets::sampled_patch_bound` -> ported (`approximate::Stated`), `offset_definition::sampled_sheet_surface`
+-> partial.
+Cost (instructions:u, one pinned core, release build, one call per process, same host; main =
+bb5f7e4d71, branch on ba2e71ffc1, which differs only in scx-boolean split_faces; run-to-run noise
+about +-2.5%, star14 Prove op 39.95-41.76G over four main runs). The shell op, main Defer -> branch
+Defer: rail (T-5172) 373.6G -> 288.4G (-23%), r3669 5.57G -> 4.61G (-17%), r16806 91.2G -> 53.8G
+(-41%), notch 449.2G -> 297.0G (-34%), l3495 112.7G -> 101.5G (-10%), star14 40.3G -> 37.0G (-8%),
+p1212 31.0G -> 31.6G (+2%, noise), p1224 22.6G -> 22.2G. Prove op main -> branch is within noise on
+every case (rail 371.9G -> 378.8G, notch 456.9G -> 438.7G). The Full check of the result (the
+crossing gate included), Defer, main -> branch: rail 539.0G -> 546.6G (+1.4%: the +39% seen with a
+sampled fit in the loft-shell profile does not come back), r3669 -12%, r16806 -29%, notch -36%,
+p1212 53.8G -> 57.3G (+6.5%), others within 1%. 566 swept bar (rig case, op and check, whole
+process): Prove 97.7G -> 95.5G, Defer 91.0G -> 89.4G. Outcomes: every case builds the same face
+count in both modes and the same verdict category; notch's check under Defer warns 40 undecided
+(Prove 16, main Defer 8): the deferred nets' estimated bounds leave more gaps undecided (the
+body records no deferral to say why, the F4 gap above). The rig's 211 shell lines are byte-identical
+to main's under Prove and under Defer (no refusal moves); scx-surface, scx-record, scx-offset and
+scx-num tests pass.
+Tests: scx-surface procedural offset `a_deferred_offset_states_twice_what_it_measures_and_proves_close_to_it`
+(the pin's `sampled_offsets_state_twice_what_they_measure_and_prove_close_to_it`: the pin's parabolas
+and quarter cylinder at aims 1e-7, 1e-5, 1e-3: stated within the aim, certified gap within the pin's
+`UNCERTIFIED_CEILING` 10 times the stated, `NetProof::Deferred` owing OffsetFit),
+`a_deferred_net_reads_back_deferred_and_unproved`; scx-record offset
+`a_deferred_offset_round_trips_deferred` (reversed and moved). Removed: none.
+sampled: none (OffsetFit is a Deferred kind, listed apart). retries: none (the pin's certified
+fallback is not ported). slow-downs: none under Prove. solidcore bugs: none. pin-shape: none.
+## PF2838 slice 1 as built (12-06, area-unroll-ssi-1): an exactly closed NURBS face is asked on its periodic cover
+
+**Cause of PF2838.** The case is a round on an unrolled NURBS cylinder side whose top cut leans
+(blend-track review probes, SLANT s 0.3 R1 seam 90). The spring edge is a closed ring whose
+vertex sits on the side's seam. The side's band along it is a tube, and the tube drops end runs
+of 0.065 mm at both ends. Two things fail there:
+
+- `Tube::piece`'s range `T` cannot grow past the edge's own ends.
+- The seam uses block the end pieces.
+
+The corner at the vertex is Open, because `corner::passage` refuses a seam or a double pass. So
+the dropped runs stay in the asks, and the general intersector cannot settle the tangential
+joint there (`Unresolved`, 9e-6 from the seam). It cannot settle it anywhere along the joint
+either: a mid-face strip asked alone Stalls. On the analytic cylinder the same drops are decided
+through its implicit form. 66 of the 77 bodies left undecided among the 500 review probes have
+only this refusal.
+
+**The route** (approved 12-11) treats a ring edge on a closed surface as a ring on the periodic
+cover, so its tube has no ends. It is three slices: this one; the tube's `T` wrapping across a
+ring edge's ends, with the seam uses cancelling on the cover; and `proved()`'s pair span taken
+on the cover.
+
+**This slice.** The exact-closure test moves from scx-blend's `unroll` to
+`scx_nurbs_surface::closure::{closed_exactly, closed_exactly_axis}`. It is one test, and
+`unroll::closed_axis` re-exports it. The test requires:
+
+- the end rows are one row bit for bit (`ends_within` at 0, after a first-point comparison);
+- the domain's length is an exact difference.
+
+scx-check's `as_asked` reads such a NURBS face, or an exact or shared procedural net that so
+closes and has no period recorded, as its `with_period` clone (`on_cover`). Over the domain the
+points are the face's. Past an end they are the points at the other end, continuous across the
+seam. So the face's domain is periodic, and the tube's "Closed surfaces" lifts apply as on an
+analytic cylinder. No verdict changes on its own: the 500 review probes are identical in verdict
+to main's, and one undecided size moves in the 9th digit.
+
+**Tests.** scx-check `cross::tests::an_exactly_closed_nurbs_face_is_asked_on_its_periodic_cover`
+covers a cylinder's whole-turn NURBS image:
+
+- it is asked on the cover;
+- it has the same points over the domain;
+- past the end it gives the other end's points;
+- half a turn is asked as it is.
+
+scx-blend's unroll tests (a ring open by a bit, a length that rounds) now test the moved
+function. Pin tests: none. Removed: none.
+
+**Cost** (instructions:u, one pinned core, debug-assertions off, whole blend and check): review
+slant_top 867.01G -> 868.84G (+0.21%); old_roof 1634.79G -> 1634.82G (+0.002%). The added work
+is one end-row comparison per asked NURBS face and pair, plus one copy per pair of an exactly
+closed one, whose patch tree and hulls are shared.
+
+sampled: none. retries: none. slow-downs: the copy above (`// perf:` on `on_cover`). solidcore
+bugs: none. pin-shape: none.
 ## PF2823 as built (12-11, area-tess-refine-1): curved::refine keeps the face's triangulation between rounds
 
 A large NURBS face (a lofted drone fuselage, 2 m long) at chord 0.1 mm took 30-95 s: `refine`
@@ -81147,3 +81316,29 @@ intersections refuse where the pin returns empty; the slot is refused where scx 
 
 retries: none. slow-downs: none found beyond layout noise (figures above). sampled: none. solidcore bugs:
 `sub-resolution-lump-refused-where-the-pin-empties` (behaviour difference). pin-shape: none.
+## PF2856 as built (12-06)
+
+SolidCraft's 30-span spline profile (three lines and the spline's 30 cubic spans, joined into one
+wall) extruded 5 mm: the body is right (scx_mass 1136.5346, the closed form `5 A` by Green's
+theorem to 1e-9; SolidCraft's 1136.36 is their expectation's, 1.5e-4 low, not a body error),
+but `display_plan` at chord 1e-3 left both caps out (`RefusedFace` with `Defect(Duplicate)`),
+so the mesh enclosed two thirds of the volume (757.689).
+
+Cause (PF2649, `29b5fb30e` with the finer steps of `d97b736a6`): `edge::stepped` cuts a plan
+piece where the face's parameter steps (`grid::steps`) end inside it. The steps' intervals are
+the pcurve's cut by rounded arithmetic, so one meant to end at the rim's knot 9 ended at
+8.999999999999995 while the plan piece ended at 9.000000000000004; the sliver between got a
+segment, two rim samples 7.8e-15 apart, and the caps' planar boundary refused them as a
+duplicate. Fix: a step's end within `near` (1e-9 of the curve's span, the rule `samples`
+already used for crossing breaks) of the piece's end or of a cut already made is no cut; the
+sliver joins its neighbour, whose step is the least over both, so every step still holds.
+
+- Tests: `scx-make tests/joined_spline_wall_mesh.rs` (the profile re-typed in
+  `tests/data/knots_spline_profile.txt`; joined and unjoined, mass against the closed form,
+  plan whole, mesh volume within chord x area); `scx-tess edge::tests::a_step_ending_a_rounding_inside_the_piece_cuts_no_sliver`.
+- Cost (one host, test profile, instructions:u, one core, best of 3, display_plan alone = run
+  minus run without it): joined 387.0M -> 389.7M (+0.7%: the two caps are meshed now, 5182 ->
+  6904 triangles; rim samples 843 -> 851); unjoined 173.2M -> 173.5M (noise). The pin's op on
+  this case: not measured.
+- retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
+  solidcore bugs: none. pin-shape: none.

@@ -38,30 +38,45 @@ use crate::tags;
 use crate::wire::{Sink, Source};
 
 tags! {
-    /// Why an offset's fit stopped ([`Ended`]).
+    /// Why an offset's fit stopped ([`Ended`]), and whether it was fitted under
+    /// `Proofs::Defer` ([`OffsetProof::Deferred`], row PF2827: its bound an estimate, kept
+    /// on read and not proved). A reader older than the deferred tags refuses them.
     pub(crate) enum EndedTag: "offset_ended" {
         Within = 0, "within";
         Cap = 1, "cap";
         Floor = 2, "floor";
         NoRoom = 3, "no_room";
+        Deferred = 4, "deferred";
+        DeferredCap = 5, "deferred_cap";
+        DeferredFloor = 6, "deferred_floor";
+        DeferredNoRoom = 7, "deferred_no_room";
     }
 }
 
-const fn ended_tag(e: Ended) -> EndedTag {
-    match e {
-        Ended::Within => EndedTag::Within,
-        Ended::Cap => EndedTag::Cap,
-        Ended::Floor => EndedTag::Floor,
-        Ended::NoRoom => EndedTag::NoRoom,
+const fn ended_tag(e: Ended, deferred: bool) -> EndedTag {
+    match (e, deferred) {
+        (Ended::Within, false) => EndedTag::Within,
+        (Ended::Cap, false) => EndedTag::Cap,
+        (Ended::Floor, false) => EndedTag::Floor,
+        (Ended::NoRoom, false) => EndedTag::NoRoom,
+        (Ended::Within, true) => EndedTag::Deferred,
+        (Ended::Cap, true) => EndedTag::DeferredCap,
+        (Ended::Floor, true) => EndedTag::DeferredFloor,
+        (Ended::NoRoom, true) => EndedTag::DeferredNoRoom,
     }
 }
 
-const fn ended_of(t: EndedTag) -> Ended {
+/// Why the fit stopped, and whether it was deferred.
+const fn ended_of(t: EndedTag) -> (Ended, bool) {
     match t {
-        EndedTag::Within => Ended::Within,
-        EndedTag::Cap => Ended::Cap,
-        EndedTag::Floor => Ended::Floor,
-        EndedTag::NoRoom => Ended::NoRoom,
+        EndedTag::Within => (Ended::Within, false),
+        EndedTag::Cap => (Ended::Cap, false),
+        EndedTag::Floor => (Ended::Floor, false),
+        EndedTag::NoRoom => (Ended::NoRoom, false),
+        EndedTag::Deferred => (Ended::Within, true),
+        EndedTag::DeferredCap => (Ended::Cap, true),
+        EndedTag::DeferredFloor => (Ended::Floor, true),
+        EndedTag::DeferredNoRoom => (Ended::NoRoom, true),
     }
 }
 
@@ -105,10 +120,10 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteEr
     o.base().put(w)?;
     w.line();
     put_all(w, &[o.distance().mm(), o.aim(), o.bound()])?;
-    w.tag(ended_tag(match o.proof() {
-        OffsetProof::Certified => Ended::Within,
-        OffsetProof::Unproven { ended, .. } => ended,
-    }));
+    w.tag(ended_tag(
+        o.proof().ended(),
+        matches!(o.proof(), OffsetProof::Deferred { .. }),
+    ));
     put_place(w, o.place())?;
     w.line();
     o.net().put(w)
@@ -123,7 +138,7 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
     let base = Surface::take(r)?;
     r.line();
     let [distance, aim, stated] = take_n::<3, R>(r)?;
-    let ended = ended_of(r.tag()?);
+    let (ended, deferred) = ended_of(r.tag()?);
     let place = take_place(r)?;
     r.line();
     let net = NurbsSurface::take(r)?;
@@ -135,6 +150,7 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
         aim,
         stated,
         ended,
+        deferred,
     };
     let o = Offset::from_written(
         base,
