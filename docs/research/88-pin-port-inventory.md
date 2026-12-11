@@ -84095,3 +84095,27 @@ difference is not found. retries: none. slow-downs: the review fixes cost nothin
 on the x band (+1e-6 %); against main the PF2915 case costs +1.1M (+19 % u, +27 % i and s)
 for the pole test's feet (ball-seeds-1's branch: +2.1M); sampled: none. solidcore bugs: none.
 pin-shape: none.
+
+## PF2882 and PF2915 second review fixes as built (12-06, ball-seeds-3)
+
+ball-review-2: PF2882's second-order bound is sound; one cone fix. PF2915's empty answer at
+1e-11 is not a proved touch.
+- `contact::bend_bound` takes the span it must cover, and `pole_apart` passes `2 * across`.
+  The rise term covers points of `other` up to `across` (the pole's offset plus the arc,
+  about `2.25 * reach`) across the foot's normal, rising at most `0.27 * across` along it
+  while `y` is at most a half: all within `2 * across` of the foot. The old `2 * reach` did
+  not cover them for a cone, whose curvature `cos a / rho` is read at the least axis
+  distance in that span. Plane, cylinder, sphere and torus bounds are global and unchanged,
+  so no ball case moves (cost unchanged by construction: the sphere/sphere path computes the
+  same values; the read moved after the normal, which both return "not apart" on `None`).
+- PF2915: the 1e-11 rest case's empty intersection is the guard's numeric zero, not a proof
+  of touch. `guard::feet_rounding` reads the feet's rounding as `EPS_REL * size` (the pin's
+  `SM_EFF_ZERO`, 1.0e-11 at size 10), kept for pin parity; the closed-form feet are exact to
+  about 3.5e-14, and the lens (9.95e-12 deep, about 1.4e-5 wide) is the same object as the
+  3e-11 lens refused `ThinnerThanResolution` (PF2748). Empty at a depth up to
+  `EPS_REL * size` is that numeric zero. Debt row PF2924 reads the feet's real rounding.
+  `close_balls::a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch` now takes
+  empty or `ThinnerThanResolution` for the 1e-11 intersection (comment names PF2924) and
+  keeps the exact-touch (centres 10 apart) intersection empty; union and difference unchanged.
+- Tests removed: none. sampled: none. retries: none. slow-downs: none (no ball case reaches
+  the changed cone read). solidcore bugs: none. pin-shape: none.

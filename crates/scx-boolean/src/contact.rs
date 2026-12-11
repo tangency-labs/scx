@@ -1770,9 +1770,6 @@ fn pole_apart(
     if p.distance(at) > reach {
         return Ok(false);
     }
-    let Some(bend) = bend_bound(other.surface(), at, reach) else {
-        return Ok(false);
-    };
     let Some(ng) = other.surface().normal(uv, [Approach::Above; 2]) else {
         return Ok(false);
     };
@@ -1797,6 +1794,12 @@ fn pole_apart(
     // How far from the foot, across `other`'s normal, those points stand: the pole's own
     // offset (none for an exact foot) and the arc.
     let across = ((p - at) - *ng * h).length() + arc;
+    // Those points of `other` stand within `across` of the foot across its normal and, while
+    // `y` below is at most a half, rise at most `0.27 * across` along it: all within
+    // `2 * across` of the foot.
+    let Some(bend) = bend_bound(other.surface(), at, 2.0 * across) else {
+        return Ok(false);
+    };
     let y = bend * across;
     if y > 0.5 {
         return Ok(false);
@@ -1819,12 +1822,12 @@ fn pole_apart(
     near_face(other, side.other(), q, reach, budget, stop)
 }
 
-/// PF2882: the greatest curvature of the analytic surface `s` within `2 * reach` of its
-/// point `at`, or `None` where none is read: a plane's 0, a cylinder's or sphere's
+/// PF2882: the greatest curvature of the analytic surface `s` within `span` of its point
+/// `at`, or `None` where none is read: a plane's 0, a cylinder's or sphere's
 /// `1 / radius`, a torus's `max(1 / minor, 1 / (major - minor))` (none for a horn torus), a
 /// cone's `cos a / rho` at the least distance `rho` from its axis there (none where that
 /// reaches the apex), none for a NURBS or procedural surface.
-fn bend_bound(s: &Surface, at: Point3, reach: f64) -> Option<f64> {
+fn bend_bound(s: &Surface, at: Point3, span: f64) -> Option<f64> {
     let k = match s {
         Surface::Plane(_) => 0.0,
         Surface::Cylinder(c) => 1.0 / c.radius().mm(),
@@ -1839,7 +1842,7 @@ fn bend_bound(s: &Surface, at: Point3, reach: f64) -> Option<f64> {
         Surface::Cone(c) => {
             let (o, z) = (c.frame().origin(), *c.frame().z());
             let off = at - o;
-            let rho = (off - z * off.dot(z)).length() - 2.0 * reach;
+            let rho = (off - z * off.dot(z)).length() - span;
             if rho <= 0.0 {
                 return None;
             }

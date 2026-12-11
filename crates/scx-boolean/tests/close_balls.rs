@@ -16,7 +16,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -93,32 +93,55 @@ fn balls_a_little_apart_along_and_aslant_their_axes_are_built() {
 }
 
 /// PF2915 (ball-review-1): B rests on A's north pole, 1e-11 into it and 1e-6 aside (centres
-/// `10 - 1e-11` apart along z). The lens they share is 1e-11 deep: within the feet's
-/// rounding of the guard (`EPS_REL` of the faces' size, the pin's `SM_EFF_ZERO`, 1e-11 at
-/// size 10), so the contact is read as an exact touch, as two balls 10 apart touch. The
-/// intersection is then the empty result (no face, no shell: a correct answer, which
-/// `scx_check::contract` does not take, as it takes no empty body) and no vertex of either
-/// ball refutes it; the union and the difference are built, contract-clean, at the
-/// closed-form volumes (the lens adds nothing at 1e-7). The pin refuses all three
-/// (`triangle_decomposition`: legs shorter than the base). Exactly touching (centres 10 apart
-/// along z) reads the same.
+/// `10 - 1e-11` apart along z), and B exactly touching A (centres 10 apart along z).
+///
+/// Exactly touching, the intersection is the empty result (no face, no shell: a correct
+/// answer, which `scx_check::contract` does not take, as it takes no empty body).
+///
+/// At 1e-11 the lens the balls share is 9.95e-12 deep and about 1.4e-5 wide, the same object
+/// as the 3e-11 lens PF2748 refuses `ThinnerThanResolution`. Empty there is not proved a
+/// touch: it is the guard's numeric zero (the feet's rounding read as `EPS_REL` of the
+/// faces' size, the pin's `SM_EFF_ZERO`, 1e-11 at size 10), kept for pin parity, while the
+/// closed-form feet are exact to about 3.5e-14. Debt PF2924: read the feet's real rounding,
+/// and this intersection refuses `ThinnerThanResolution`. Until then empty or that refusal
+/// is taken.
+///
+/// The union and the difference are built, contract-clean, at the closed-form volumes (the
+/// lens adds nothing at 1e-7). The pin refuses all three (`triangle_decomposition`: legs
+/// shorter than the base).
 #[test]
 fn a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch() {
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
     let c = Point3::new(0.0, 0.0, R);
-    for (at, d) in [
+    for (at, d, exact) in [
         (
             Point3::new(1e-6, 0.0, 15.0 - 1e-11),
             (1e-12_f64 + (10.0 - 1e-11) * (10.0 - 1e-11)).sqrt(),
+            false,
         ),
-        (Point3::new(0.0, 0.0, 15.0), 10.0),
+        (Point3::new(0.0, 0.0, 15.0), 10.0, true),
     ] {
         for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
             let (a, b) = (ball(c, doc), ball(at, doc));
             let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let done = boolean(&a, &b, op, &mut cx)
-                .unwrap_or_else(|e| panic!("{at:?} {op:?}: {}", e.name()));
+            let got = boolean(&a, &b, op, &mut cx);
+            if op == BooleanOp::Intersect && !exact {
+                // PF2924 debt: empty (the guard's numeric zero) or the refusal truth owes.
+                match got {
+                    Ok(done) => assert_eq!(
+                        [done.body.faces().len(), done.body.shells().len()],
+                        [0, 0],
+                        "{at:?} {op:?}"
+                    ),
+                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+                        ..
+                    })) => {}
+                    Err(e) => panic!("{at:?} {op:?}: {}", e.name()),
+                }
+                continue;
+            }
+            let done = got.unwrap_or_else(|e| panic!("{at:?} {op:?}: {}", e.name()));
             let body = &done.body;
             if op == BooleanOp::Intersect {
                 assert_eq!(
