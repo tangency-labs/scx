@@ -85113,6 +85113,54 @@ scx-check tests 1237.7e9 -> 1271.1e9 (+2.7%), scx-offset tests 14561e9 -> 14606e
 retries: none. slow-downs: the probes +4% to +13% (they decide where before they refused);
 main's suites +2.7% / +0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF2939 as built (12-11, side-cut-check-2): a corner edge's directions read piece by piece
+
+Cause: on SolidCraft 20176 r1.9#8 (with seam_at_joint), the Full check left faces 3 (the stem
+foot) and 27 (a round) Unresolved at vertex V49, where they share edge 69. `corner::local`
+reads each face's sector in the ball from the directions its edges leave the vertex, and
+`leaving` took those from one derivative box over the edge's whole run in the ball. Edge 69
+is the round's end section: a NURBS arc rising 33 degrees off the plane of the sectors. Its
+one box, projected onto that plane, held directions 115 degrees apart, though the edge
+projects along one line. So face 3's sector reached past edge 69 into face 27's,
+`shared_edge` saw the sectors meet outside the edge's cone and refused, and the corner came
+back Tangent. The overlap came from the loose box, not from the faces: no height-order wedge
+is needed, and none was built. The brief's height-order proof was offered as an example; it
+would prove a real overlap, and here there is none.
+
+Design (one route, no retry): `leaving` returns the run's derivative as pieces. Each piece is
+halved while its box's half-diagonal is more than the rim angle (`RIM_DEGREES`, the sectors'
+own resolution) times its least speed, down to `CONE_FINEST` (1/64) of the first piece's
+length. The cone `end_arc` uses is the hull (`arc_hull`, the shorter way round, refused at a
+half turn or more) of the pieces' projected cones. This is sound because the chord from the
+vertex to any point of the run is a positive sum of derivatives over the pieces, so it lies in
+the conic hull of the pieces' cones. A straight or planar-in-the-plane edge is one piece, as
+before.
+
+Constant: `CONE_FINEST = 64`, by choice of method. It bounds the halvings per run at six
+levels, so a run whose boxes never narrow (a cusp at the vertex) ends in at most 64 pieces,
+read no wider than its one box was before. It is not a tolerance: a coarser or finer cap changes only
+how tight a cone is, never whether a cone holds the edge.
+
+Results: at V49 the ball is now proved (edge bound 1.00000005e-5 within the allowance; the
+round's sector 377 bins, about 94 degrees, now clear of the foot's). 20176 r1.9#8 goes from 2 undecided to 1 (3-29 Procedural, PF2940). On main the case's
+call #8 does not build, so no verdict moves there. No verdict moves in scx-check's tests (182
+plus the unit tests).
+
+Tests (corner.rs): `arcs_hull_the_shorter_way_round`; `a_rising_section_s_arc_is_read_along_its_line`
+(a circle of radius 1.9 in a vertical plane, leaving at -30 degrees and rising: its piecewise
+arc is under a degree and holds every sampled point within the ball, while one box over the
+run is more than eight times wider). Existing corner tests adapted to the piece lists.
+
+Cost (instructions:u, P-core pinned):
+
+| what | before | after | pin |
+|---|---|---|---|
+| 20176 r1.9 case, seam_at_joint probe base (all 4 calls, 3 bodies checked) | 346.7e9 | 350.9e9 (+1.2%) | 95.5e9 for call #8 alone (blend 91.4e9, CheckLevel::All 4.0e9; valid) |
+| 20176 r1.9 case on main (#8 does not build) | 177.0e9 | 176.9e9 | as above |
+| scx-check tests (182) | 1238.9e9 | 1239.3e9 (+0.03%) | - |
+
+retries: none. slow-downs: the probe case +1.2% (it decides where it refused); scx-check tests
++0.03%. sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2933/PF2625 as built (12-11, railed-shell-1): a continuation that keeps its normal
 
 SolidCraft's `a_shell_of_a_railed_loft_between_rounded_rectangles_builds` shells a railed loft
