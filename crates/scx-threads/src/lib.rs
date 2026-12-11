@@ -20,8 +20,8 @@
 //! - [`camera_filter`]: the screw-in photographic filter threads of ISO 1948 and JIS B 7111 (28 sizes), on the ISO
 //!   metric profile.
 //! - [`custom`]: a thread no standard lists, a standard's profile at the diameter and pitch its designation gives.
-//! - [`catalogue`]: one door to every family: the 2,176 threads of the database's catalogue in 29 items, found by
-//!   designation or by numbers, each with the same view (dimensions, form, classes and limits, tap drills,
+//! - [`catalogue`]: one door to every family: the 2,176 threads of the database's catalogue in 29 items, and the
+//!   camera filter's 28, found by designation or by numbers, each with the same view (dimensions, form, classes and limits, tap drills,
 //!   basic grooves).
 //! - [`types`]: what every family shares: [`Limits`], [`Side`], where a value comes from
 //!   ([`Provenance`]), the typed units [`Inches`] and [`Microns`].

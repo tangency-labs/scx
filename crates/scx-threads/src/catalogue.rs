@@ -7,8 +7,9 @@
 //! dimensions, its form, its tolerance classes with their limits, its tap drills and how well founded it is, the
 //! same way for every family.
 //!
-//! After the database's items comes one of the library's own, [`Item::Custom`], alone in the last group
-//! [`Group::Custom`]: a thread off the standards' lists, a standard's profile at the diameter and pitch its
+//! After the database's items come two of the library's own: [`Item::CameraFilter`], the 28 photographic filter
+//! threads of ISO 1948 and JIS B 7111 ([`crate::camera_filter`]), in the speciality group, and [`Item::Custom`],
+//! alone in the last group [`Group::Custom`]: a thread off the standards' lists, a standard's profile at the diameter and pitch its
 //! designation gives (`Custom 10x1.5x60`, `Custom Tr20x2.5`; [`crate::custom`]). It lists no threads; [`read`]
 //! reads them, and they have the same view as any other thread (no classes, one tap drill:
 //! [`Standing::UserDefined`]).
@@ -228,7 +229,8 @@ impl fmt::Display for Group {
     }
 }
 
-/// The catalogue's 30 items, in its order, and the library's own last, [`Item::Custom`].
+/// The catalogue's 31 items, in its order: the database's 29, then [`Item::CameraFilter`], and the library's own
+/// last, [`Item::Custom`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Item {
     /// `ISO metric coarse (M)`.

@@ -822,7 +822,7 @@ fn every_offered_class_gives_its_limits() {
             }
         }
     }
-    assert_eq!((limits, tapers), (14_662, 87));
+    assert_eq!((limits, tapers), (15_280, 87));
 }
 
 /// The rows of every limits file through the catalogue: `catalogue::find` finds the row's thread, the thread
@@ -1132,7 +1132,7 @@ fn forms_and_their_angles() {
     assert_eq!(
         p,
         vec![
-            ("V", 17),
+            ("V", 18),
             ("buttress", 2),
             ("round", 1),
             ("rounded V", 6),
@@ -1320,7 +1320,7 @@ fn an_items_facts_are_its_threads() {
         .into_iter()
         .filter(|i| i.series_family().is_some())
         .count();
-    assert_eq!(in_a_family, 7);
+    assert_eq!(in_a_family, 8);
     assert_eq!(
         (Item::Unc.unit(), Item::BsptR.unit(), Item::Custom.unit()),
         (Unit::Inch, Unit::Millimetre, Unit::Millimetre)
