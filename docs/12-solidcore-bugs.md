@@ -45,6 +45,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
 - [`boxes-a-hair-apart-difference-empty`](#boxes-a-hair-apart-difference-empty): the difference of two boxes whose faces lie up to 1e-5 apart comes back empty, losing a slab as thick as the resolution.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
+- [`sub-resolution-lump-refused-where-the-pin-empties`](#sub-resolution-lump-refused-where-the-pin-empties): the intersection of two cubes that share only a wedge thinner than the resolution comes back empty (scx refuses it on purpose).
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
@@ -2960,4 +2961,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ba1011fe0d, probe): `Surface::global_curve_intersect_from` runs `simple_coincidence_checker_from` (mid and ends, all on the wall) and answers by `coincident_drop`'s ranges, none: no meeting, the two touches lost. Its union still builds the right volume here, 3.2047369896764115.
 - scx: with no stretch on the surface the curve is searched as any other, and the certified search finds both touches; the union builds Full-clean at the closed form. Test: `crates/scx-make/tests/fusion_arc.rs`, `a_spots_rim_touches_the_half_turns_wall_at_two_corners`.
 - Evidence: research 88, "PF2675 as built".
+- Seen: current pin.
+
+### `sub-resolution-lump-refused-where-the-pin-empties`
+
+**An intersection whose exact answer is a lump thinner than the resolution everywhere is answered empty by solidcore; scx refuses it (a behaviour difference on purpose).**
+
+- Input: the strip cubes of the pin's WR-614 tests (`coincident_strip`): a 4 mm cube A (or 12 wide), and a 4 mm cube B turned atan(0.1) about z whose face crosses A's face y = 20 and stays within `d` of it across a strip, `d` from 1.2e-6 to 1e-5; also the imported-accuracy variant (edges 1e-5, vertices 1.5e-5), and A less a pocket beside the crossing. Their intersection.
+- Truth: the wedge the two cubes share, `0.5 (d / 0.1 + 0.1 d) d h` (h the overlap height, 4 for the plain cubes), a solid thinner than `d` at every point.
+- solidcore (pin tests `wr_614_strip_union_is_one_solid_and_intersection_empty_across_offsets`, `wr_614_wider_box_union_is_one_solid_and_intersection_empty_across_offsets`, `wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, `wr_614_imported_tolerances_union_and_intersection_at_5e6`): empty.
+- scx: refused `ThinnerThanResolution`. Brett's sub-resolution ruling (12-10, clause (c)): no whole lump is removed; a result that would drop one stays refused by name (coordinator 12-10). The strip the build drops is held to the result's connectivity, and an empty result with a wall dropped is a lump removed whole (PF2748). Tests: `crates/scx-boolean/tests/strip_cubes.rs`, `a_strip_union_is_one_solid_and_its_intersection_refused_across_offsets`, `a_wider_box_union_keeps_the_exit_crossing_across_offsets`, `a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing`, `imported_accuracies_union_to_one_solid_and_refuse_the_intersection`. The unions and differences are unchanged.
+- Not yet held: the same cubes with every edge a straight degree-1 NURBS curve (`strip_cubes_with_nurbs_straight_edges_union_to_one_solid`, d 2e-6 to 9.99e-6): the wedge's pieces are read as lone pieces lying on the other cube's faces, not a strip; their film is recorded removed (PF2783) but not held, so the intersection is answered empty (holding a lone piece's film refuses the pin's grooved-target wedge cuts, whose kept groove sliver lies on the wedge's plane). Below the collapse offsets (`below_the_collapse_offsets_the_union_is_two_touching_solids`, d 1e-7 to 5e-7) no contact is read, the wedge's pieces are classified out, and the intersection is answered empty with nothing recorded, as the pin's.
+- Evidence: research 88, "PF2748 as built".
 - Seen: current pin.
