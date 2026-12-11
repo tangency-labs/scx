@@ -170,7 +170,7 @@ fn both_hands_cut_the_closed_form_volume() {
 
 /// `PF2794`: the shaft at `z = 0` (SolidCraft's case: both its ends on a crossing of the roots'
 /// edges), at `z = 0.75` (both ends where the flanks cross) and at `z = 0.3` removes the same
-/// closed form, both grooves along it; at `z = 0` with no defect.
+/// closed form, both grooves along it, with no defect.
 #[test]
 fn both_hands_cut_where_their_edges_cross_the_ends() {
     let both = op(&groove(1.0), &groove(-1.0), BooleanOp::Union);
@@ -182,13 +182,9 @@ fn both_hands_cut_where_their_edges_cross_the_ends() {
             grooved_along(&cut, 1.0) && grooved_along(&cut, -1.0),
             "{foot}: both"
         );
-        // The full check on SolidCraft's case alone (it asserts the body's validity).
-        if foot == 0.0 {
-            let doc = Document::default();
-            let found =
-                scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
-                    .unwrap();
-            assert!(found.list.is_empty(), "{foot}: {:?}", found.list);
-        }
+        let doc = Document::default();
+        let found =
+            scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{foot}: {:?}", found.list);
     }
 }
