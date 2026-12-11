@@ -686,6 +686,9 @@ struct Piece {
     /// The edge parameters every point of its side is the pcurve's image at, or within
     /// `slack` of one.
     t: (f64, f64),
+    /// The laps of `t`'s ends on a ring edge's cover, `-1`, `0` or `1` (`tube` module doc,
+    /// "Rings"; `[0, 0]` elsewhere): the end is `t` that many times round the edge.
+    laps: [i8; 2],
     /// The piece's own stretch of the edge's cut (`t` reaches a neighbour or more past it):
     /// what drops with it at an end (module doc, "Failing ends").
     own: (f64, f64),
@@ -1951,6 +1954,7 @@ fn proved(
                 bx,
                 across,
                 t: (tl, th),
+                laps: [0, 0],
                 own: (cut(k), cut(k + 1)),
                 slack,
                 uv,
@@ -1992,25 +1996,26 @@ fn proved(
             // The edge between the two pieces' parameters: on a closed edge across its start
             // where that way is shorter (a ring's pieces either side of where it starts),
             // `C(t) - C(t')` is then the spread times the hull of `C'` over the two arcs,
-            // plus the ends' gap.
-            let (s0, s1) = (p.t.0.min(q.t.0), p.t.1.max(q.t.1));
-            let (lo, hi) = if p.t.0 <= q.t.0 {
-                (p.t, q.t)
-            } else {
-                (q.t, p.t)
+            // plus the ends' gap. A pair whose stretch runs round the edge more than once
+            // fails ([`stretch`]).
+            let Some((reach, dt)) = stretch(p, q, (t0, t1), closed) else {
+                if ends.drop(p.own, q.own) {
+                    continue;
+                }
+                return Some(Verdict::Not);
             };
-            let round = (t1 - hi.0) + (lo.1 - t0);
             // The tangent the link follows: the edge's, or side `b`'s image's where the
             // images are linked directly (module doc, "Images measured against each other").
             let tangent = |a: f64, b: f64| match via {
                 Some(v) => image_tangent(v.surface, v.pcurve, a, b),
                 None => Some(curve.enclose_jet_over(a, b).d[0]),
             };
-            let (tau, dt, seam) = if closed && round < s1 - s0 {
-                let (x, y) = (tangent(hi.0, t1)?, tangent(t0, lo.1)?);
-                (x.hull(y), round, via.map_or(gap, |v| v.seam))
-            } else {
-                (tangent(s0, s1)?, s1 - s0, 0.0)
+            let (tau, seam) = match reach {
+                Stretch::Within(a, b) => (tangent(a, b)?, 0.0),
+                Stretch::Across(a, b) => (
+                    tangent(a, t1)?.hull(tangent(t0, b)?),
+                    via.map_or(gap, |v| v.seam),
+                ),
             };
             let link = via.map_or_else(
                 || Ivl::from(sides[0].acc) + Ivl::from(sides[1].acc),
@@ -2180,6 +2185,61 @@ fn proved(
     } else {
         Verdict::Proved(tubes, stretches)
     })
+}
+
+/// A pair of pieces' stretch of a closed edge ([`stretch`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stretch {
+    /// From `a` to `b` within the edge's span.
+    Within(f64, f64),
+    /// From `a` to the edge's end, then from its start to `b`, across the ends' joint.
+    Across(f64, f64),
+}
+
+/// The shortest stretch of the edge over `[t0, t1]` holding both pieces' parameters, with its
+/// length: on a closed edge read on its cover, `q` moved by a lap `-1`, `0` or `1` (`0` kept
+/// on a tie), each end at its lap (`Piece::laps`). A stretch round the edge more than once
+/// is not taken; `None` where none is left (on an open edge, a lap other than `0`). For
+/// pieces within one lap this is the direct stretch, or on a closed edge the way across the
+/// joint where that is shorter, bit for bit as those two are written.
+// perf: up to three candidate stretches a pair on a closed edge where the round rule read
+// two, a few comparisons each (row PF2838).
+fn stretch(p: &Piece, q: &Piece, (t0, t1): (f64, f64), closed: bool) -> Option<(Stretch, f64)> {
+    if !closed && (p.laps != [0, 0] || q.laps != [0, 0]) {
+        return None;
+    }
+    // A point of the cover: its lap, then its parameter.
+    let before = |x: (i8, f64), y: (i8, f64)| x.0 < y.0 || (x.0 == y.0 && x.1 <= y.1);
+    let mut best: Option<(Stretch, f64)> = None;
+    for m in [0_i8, -1, 1] {
+        if m != 0 && !closed {
+            continue;
+        }
+        let (pa, pb) = ((p.laps[0], p.t.0), (p.laps[1], p.t.1));
+        let (qa, qb) = ((q.laps[0] + m, q.t.0), (q.laps[1] + m, q.t.1));
+        let a = if before(pa, qa) { pa } else { qa };
+        let b = if before(pb, qb) { qb } else { pb };
+        // An end at a lap's end is the next lap's start: read on the lap the other end shares.
+        let a = if a.1 == t1 && a.0 < b.0 {
+            (a.0 + 1, t0)
+        } else {
+            a
+        };
+        let b = if b.1 == t0 && b.0 > a.0 {
+            (b.0 - 1, t1)
+        } else {
+            b
+        };
+        let found = match i16::from(b.0) - i16::from(a.0) {
+            0 => (Stretch::Within(a.1, b.1), b.1 - a.1),
+            1 => (Stretch::Across(a.1, b.1), (t1 - a.1) + (b.1 - t0)),
+            _ => continue,
+        };
+        if best.is_none_or(|(_, d)| found.1 < d) {
+            best = Some(found);
+        }
+    }
+    best
 }
 
 /// The most box readings [`apart`] takes for one pair of pieces (module doc, "Pieces apart"):
@@ -2370,6 +2430,76 @@ fn sided(tau: Vec3<Ivl>, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64, dt: f64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(t: (f64, f64), laps: [i8; 2]) -> Piece {
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| unreachable!());
+        let bx =
+            Extent3d::from_bounds(0.0, 0.0, 0.0, 1.0, 1.0, 1.0).unwrap_or_else(|| unreachable!());
+        Piece {
+            bx,
+            across: None,
+            t,
+            laps,
+            own: t,
+            slack: 0.0,
+            uv,
+        }
+    }
+
+    /// Row PF2838: a pair's stretch on a closed edge's cover. Within one lap it is the direct
+    /// stretch, or the way across the joint where that is shorter, as the round rule wrote
+    /// them; a ring tube's piece whose `T` crosses the joint (laps `[-1, 0]` or `[0, 1]`) is
+    /// read across it, beside a side band's piece at either end; a stretch round the edge
+    /// more than once, or a lap on an open edge, is not taken.
+    #[test]
+    fn a_pairs_stretch_is_taken_on_the_rings_cover() {
+        let span = (3.0, 9.0);
+        // Within one lap: direct, and across the ends where shorter (tie: direct).
+        let (p, q) = (at((4.0, 4.5), [0, 0]), at((5.0, 5.5), [0, 0]));
+        assert_eq!(
+            stretch(&p, &q, span, true),
+            Some((Stretch::Within(4.0, 5.5), 1.5))
+        );
+        let (p, q) = (at((3.0, 3.5), [0, 0]), at((8.5, 9.0), [0, 0]));
+        let round = (9.0 - 8.5) + (3.5 - 3.0);
+        assert_eq!(
+            stretch(&p, &q, span, true),
+            Some((Stretch::Across(8.5, 3.5), round))
+        );
+        assert_eq!(stretch(&q, &p, span, true), stretch(&p, &q, span, true));
+        assert_eq!(
+            stretch(&p, &q, span, false),
+            Some((Stretch::Within(3.0, 9.0), 6.0))
+        );
+        // A tube piece across the joint at the edge's start (from the lap before), beside a
+        // side piece at the end and one at the start.
+        let tube = at((8.75, 3.25), [-1, 0]);
+        let end = at((8.5, 9.0), [0, 0]);
+        let start = at((3.0, 3.5), [0, 0]);
+        assert_eq!(
+            stretch(&tube, &end, span, true),
+            Some((Stretch::Across(8.5, 3.25), (9.0 - 8.5) + (3.25 - 3.0)))
+        );
+        assert_eq!(
+            stretch(&tube, &start, span, true),
+            Some((Stretch::Across(8.75, 3.5), (9.0 - 8.75) + (3.5 - 3.0)))
+        );
+        // The same piece from the lap after (`[0, 1]`) reads the same.
+        let after = at((8.75, 3.25), [0, 1]);
+        assert_eq!(
+            stretch(&after, &start, span, true),
+            stretch(&tube, &start, span, true)
+        );
+        // A piece ending at the lap's end is the next lap's start.
+        let to_end = at((8.0, 9.0), [0, 0]);
+        let from_start = at((3.0, 3.25), [1, 1]);
+        assert_eq!(
+            stretch(&to_end, &from_start, span, true),
+            Some((Stretch::Across(8.0, 3.25), (9.0 - 8.0) + (3.25 - 3.0)))
+        );
+        // Laps on an open edge are not read.
+        assert_eq!(stretch(&tube, &start, span, false), None);
+    }
 
     /// Two faces of a cylinder of radius 14 about `y`, below and above `y = 0`, meeting
     /// smoothly along its rim there, uv `(arc length, y)`: side `a` below, side `b` above

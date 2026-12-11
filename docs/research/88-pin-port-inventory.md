@@ -81087,6 +81087,67 @@ closed one, whose patch tree and hulls are shared.
 
 sampled: none. retries: none. slow-downs: the copy above (`// perf:` on `on_cover`). solidcore
 bugs: none. pin-shape: none.
+## PF2838 slices 2-3 as built (12-06, area-unroll-ssi-2): a ring edge's tube runs on across its ends on the cover
+
+**Slice 2: the tube on a ring** (scx-check `cross/band/tube.rs`, module doc "Rings"; `near.rs`).
+The handoff's ring condition asked for the pcurve's ends to lie exactly a period apart and the
+gap boxes to be exactly the end point. On the case neither holds: the spring edge's pcurve on
+the NURBS side ends at (31.41592653589793, 6.755969349108944) from (-7.2e-16, 6.7559693491089465),
+and its end enclosures are about 1e-13 wide. So the ring is read to rounding, and the joint
+between the pcurve's end and its start moved a lap is carried as a zone:
+
+- The ring condition: the surface has a period on the axis, the pcurve's rounded move from start
+  to end is one lap on it and none across, the edge closes at one vertex, the uses before and
+  after it in its loop are one seam edge's two uses that are exact moves of each other by the
+  period (`exact_shift`: lines with one direction and an exact origin difference, or NURBS with
+  equal knots and weights and every point so moved, over one interval), and the gap pieces at
+  the edge's ends lie in the joint `Z` (the end's enclosure hulled with the start's moved a lap).
+  Then the seam uses and those two gaps leave the boundary the tube reads.
+- The own pieces are read over three laps, each moved by its lap and widened by the move's
+  rounding (`Lapped`). `T` grows inside them, holds at most one joint and never ends on one.
+- `H` holds the joint's zone `N` (`Z` grown by `g`'s range over `Z` across the least speed of
+  `g` over `T`). A level outside `g(Z)` has its unique root on the curve as before; a face point
+  at a level inside it lies within `N`, which the piece's slack covers (`N`'s extent on each axis
+  times the surface's speed bound on it over `H`).
+- `Near::all_clear` takes a skip `(box, lift) -> bool`: the own pieces in `T` and the joint inside
+  it are skipped only at the lift that puts them in `T`; every other lift is checked as before.
+  `lifts` returns each lift's whole periods.
+- `Piece` carries the laps of its `t` ends (`laps`; side bands `[0, 0]`).
+
+**Slice 3: the pair's stretch on the cover** (scx-check `cross/band.rs`, `stretch`). `proved()`
+takes the shortest stretch of the edge holding both pieces, `q` moved by a lap `-1`, `0` or `1`
+(only on a closed edge; the direct one kept on a tie), each end at its lap, an end at a lap's end
+read as the next lap's start. Within one lap it is the direct stretch; across one joint
+`tangent(a, t1)` hulled with `tangent(t0, b)` over `(t1 - a) + (b - t0)` plus the seam gap; round
+more than once, or a lap on an open edge, the pair fails (dropped where its ends may drop, else
+`Not`). For pieces with laps `[0, 0]` it is the round rule bit for bit.
+
+**Effect** (blend-track review probes, 510; main 78 undecided): 73 undecided, five now
+Full-clean (SLANT s 0.05 / 0.3 seam 90 and -90, SSPLIT s 0.3 R 0.5 / 1 nurbs unsplit seam 90),
+the rest identical in verdict. No verdict lost. The 66 the slice-1 note counted as this cause
+alone are mostly another structure: where the seam is not at the rim's end the round face's own
+seam vertex lies on the spring edge, splitting it in two, and the `Unresolved` point is that
+vertex. There the round passes the vertex twice (its seam), and `corner::passage` refuses it, so
+the wall's tube's end runs there stay in the asks. That is a corner read on the cover, not the
+tube's (proposed as a further slice).
+
+**Tests.** scx-check `band::tests::a_pairs_stretch_is_taken_on_the_rings_cover` (the round rule
+reproduced, the joint crossed from either lap, a lap's end read as the next lap's start, open
+edges); `tube::tests::seam_uses_are_exact_moves_of_each_other`,
+`tube::tests::a_rings_pieces_are_read_over_three_laps`; `near` tests skip by lift (the random
+test also skips one lifted copy). scx-blend `rim_ring_on_nurbs` (SLANT s 0.3 seam 90 and -90,
+s 0.05 seam 90 on the NURBS wall: Full-clean, nothing undecided, the analytic body's volume to
+1e-7). Pin tests: none. Removed: none.
+
+**Cost** (instructions:u, one pinned core, debug-assertions off, whole blend and check; measured
+with the off-ring pieces still copied, since borrowed): review slant_top 876.63G -> 872.34G
+(-0.49%: its five bodies now decided ask less); old_roof 1638.863G -> 1638.873G (+0.0006%).
+The added work is a ring test per tube (its neighbours' pcurves compared), three moved boxes per
+piece on rings, one speed bound per ring piece whose `T` holds a joint, and up to three candidate
+stretches per pair on a closed edge.
+
+sampled: none. retries: none. slow-downs: the ring reads and the stretch candidates above (`// perf:` on the ring boxes, the joint slack and `stretch`). solidcore bugs: none. pin-shape: none.
+
 ## PF2823 as built (12-11, area-tess-refine-1): curved::refine keeps the face's triangulation between rounds
 
 A large NURBS face (a lofted drone fuselage, 2 m long) at chord 0.1 mm took 30-95 s: `refine`
