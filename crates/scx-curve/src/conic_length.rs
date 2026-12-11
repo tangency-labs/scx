@@ -43,9 +43,10 @@
 use core::f64::consts::FRAC_PI_2;
 
 use scx_num::eft::two_sum;
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::trig::Trig;
-use scx_nurbs::length::{PieceBracket, Pieces};
+use scx_nurbs::length::{MAX_PIECES, PieceBracket, Pieces, SUM_EVERY};
 
 /// A conic in its own frame, by its sizes (their signs dropped: a length does not see
 /// them).
@@ -88,6 +89,84 @@ impl Conic {
                 _ => None,
             })
             .collect()
+    }
+}
+
+/// What an ellipse piece costs against a product of the ellipse's series
+/// (`ellipse_length`): a piece's bracket and its share of the halving's queue and sums, in
+/// series products (each with its share of the nodes' speeds).
+// perf: measured 12-11 (instructions:u, release, one core, the ellipse 15 by 8): a piece
+// costs 14,000 to 19,000 instructions (65 pieces 1.25M, 1985 pieces 28.0M) and the series
+// about 95 per product with its nodes (64 nodes, 2048 products, 0.195M); 192 is 18,000 / 95.
+// An estimate for choosing the cheaper route, not a bound (PF2985).
+const PIECE_PRODUCTS: usize = 192;
+
+/// How an ellipse's arc over `range` is bracketed `width` wide (PF2985).
+pub(crate) enum EllipseRoute {
+    /// Its speed's series on these nodes (`ellipse_length::nodes`).
+    Series((usize, f64, Ivl)),
+    /// Its own pieces (`Conic::parts`).
+    Pieces,
+}
+
+/// How an ellipse's arc over `range` is bracketed `width` wide, decided up front (PF2985,
+/// ellipse-review-1 note 2): its own pieces where the series' floor
+/// ([`crate::ellipse_length::floor`], about `eps` times the ellipse's size, and more far
+/// from 0) is past the width asked and past the pieces' own floor (their rounding, about
+/// `eps` times the arc's length) and the pieces reach the width, or that floor, within
+/// [`MAX_PIECES`]; else the cheaper of the two where both reach the width (a piece costing
+/// [`PIECE_PRODUCTS`] of the series' `N K` products); else the series where it is within
+/// its cost, the pieces past it (PF2976). The pieces' count is estimated from one piece per
+/// part: a part's geometric width narrows with the square of the pieces it is cut into, so
+/// `sqrt(k G / w)` pieces of the part take it within `w / k`. A short arc of a large
+/// ellipse is the first case (74514 by 859081 over `3.9e-6` of turn: the series stops near
+/// `3e-9` wide on a length of 3.35, the pieces reach `1e-12`), a short arc of any ellipse
+/// asked a narrow width the second.
+pub(crate) fn ellipse_route(a: f64, b: f64, range: Extent1d, width: f64) -> EllipseRoute {
+    let series = crate::ellipse_length::nodes(a, b, range, width);
+    let (lo, hi) = (range.min(), range.max());
+    let parts = Conic::Ellipse { a, b }.parts(lo, hi);
+    let mut rounding = 0.0_f64;
+    let mut geometric = Vec::with_capacity(parts.len());
+    for (c, x, y) in &parts {
+        let Some(p) = c.piece(*x, *y) else {
+            return series.map_or(EllipseRoute::Pieces, EllipseRoute::Series);
+        };
+        rounding += (p.upper - p.lower - p.geometric).max(0.0);
+        geometric.push(p.geometric);
+    }
+    // the pieces' estimated count to reach `want`
+    #[allow(clippy::cast_precision_loss)] // a handful of parts
+    let k = parts.len() as f64;
+    // the halving sums its pieces every `SUM_EVERY` halvings, so past the first pieces it
+    // makes at least that many
+    #[allow(clippy::cast_precision_loss)] // a constant
+    let every = SUM_EVERY as f64;
+    let count = |want: f64| {
+        let n = geometric
+            .iter()
+            .map(|g| (k * g / want).sqrt().ceil().max(1.0))
+            .sum::<f64>();
+        if n > k { n.max(k + every) } else { n }
+    };
+    #[allow(clippy::cast_precision_loss)] // counts
+    let (most, piece) = (MAX_PIECES as f64, PIECE_PRODUCTS as f64);
+    let floor = crate::ellipse_length::floor(a, b, range);
+    let pieces_reach = |want: f64| count(want) <= most;
+    if floor > 0.5 * width && rounding < floor && pieces_reach(width.max(rounding)) {
+        return EllipseRoute::Pieces;
+    }
+    match series {
+        Some(plan) => {
+            #[allow(clippy::cast_precision_loss)] // counts
+            let products = (plan.0 * (plan.0 / 2)) as f64;
+            if rounding <= 0.5 * width && count(width) * piece < products {
+                EllipseRoute::Pieces
+            } else {
+                EllipseRoute::Series(plan)
+            }
+        }
+        None => EllipseRoute::Pieces,
     }
 }
 

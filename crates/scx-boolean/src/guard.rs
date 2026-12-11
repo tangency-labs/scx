@@ -1088,6 +1088,39 @@ pub(crate) fn sheets(
     sheets.into_iter().map(|(s, _)| s).collect()
 }
 
+/// Whether each weld (PF2785, [`crate::weld`]) leaves one solid: the kept pieces of its two
+/// faces (draft ids, `live` mapping each to the face of `body` it became) bound one solid
+/// region between them. The weld's curve joins them by construction; a build that still
+/// parts them is refused, never returned as two solids where the exact one is one.
+///
+/// # Errors
+///
+/// [`BooleanRefusal::ThinnerThanResolution`] on the weld's faces where the pieces bound more
+/// than one solid region, or none is found.
+pub(crate) fn welds_held(
+    body: &Brep,
+    live: impl Fn(FaceId) -> FaceId,
+    welds: &[(Vec<FaceId>, [FaceId; 2])],
+) -> Result<(), BooleanError> {
+    for (pieces, faces) in welds {
+        let mut regions = BTreeSet::new();
+        for face in pieces.iter().filter_map(|&f| body.face(live(f))) {
+            for s in [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back] {
+                let region = face.shell(s).region();
+                if region.is_solid() {
+                    regions.insert(region.id());
+                }
+            }
+        }
+        if regions.len() != 1 {
+            return Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { faces: *faces },
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether dropping the `sheets` leaves the exact result's connectivity as it was, read on
 /// the built `body` (PF2784, Brett's sub-resolution ruling (c)), `live` mapping a kept face
 /// to the face of `body` it became. A wall's neighbours are the solid regions of the result

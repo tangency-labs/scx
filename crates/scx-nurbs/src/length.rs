@@ -65,7 +65,7 @@ pub const MAX_PIECES: usize = 1 << 16;
 
 /// How often the pieces' total is summed afresh, in halvings (the pin's 64: a running sum of
 /// widths that start infinite cannot be kept).
-const SUM_EVERY: usize = 64;
+pub const SUM_EVERY: usize = 64;
 
 /// A certified bracket of a curve's length ([`NurbsCurve::length_bracket`]).
 #[derive(Debug, Clone, Copy, PartialEq)]

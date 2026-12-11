@@ -111,38 +111,6 @@ pub struct NurbsForm {
     pub map: FormMap,
 }
 
-impl NurbsForm {
-    /// The curve's parameter `length` (negative: backwards) along it from the curve's
-    /// parameter `start`, enclosed to `accuracy` on the form
-    /// ([`NurbsCurve::parameter_at_length`]), both ways through [`NurbsForm::map`]: the pin's
-    /// `Curve::find_parameter_at_arc_length_within` for every kind. The bound is the form's,
-    /// as length along the curve (the form is the curve).
-    ///
-    /// # Errors
-    ///
-    /// As [`NurbsCurve::parameter_at_length`].
-    pub fn parameter_at_length(
-        &self,
-        start: f64,
-        length: f64,
-        accuracy: f64,
-    ) -> Result<AtLength, ArcLengthError> {
-        let at = self
-            .curve
-            .parameter_at_length(self.map.to_form(start), length, accuracy)?;
-        Ok(match at {
-            AtLength::Reached { param, bound } => AtLength::Reached {
-                param: self.map.from_form(param),
-                bound,
-            },
-            AtLength::PastEnd { param, bound } => AtLength::PastEnd {
-                param: self.map.from_form(param),
-                bound,
-            },
-        })
-    }
-}
-
 impl Curve {
     /// The NURBS form of the curve over `over` (module docs): the form is the curve's image
     /// of `over`, and `map` takes the curve's parameter to the form's; the form's domain is
@@ -197,13 +165,16 @@ impl Curve {
     /// `over`, enclosed to `accuracy`: the pin's `Curve::find_parameter_at_arc_length_within`.
     /// A line's and a circle's are closed forms (the pin's line and `arc_bound` brackets: the
     /// parameter is `start` plus the length over the speed, the bound the evaluation's
-    /// rounding); every other kind's is its form's ([`NurbsForm::parameter_at_length`]). A
-    /// length past `over`'s end in the direction asked gives [`AtLength::PastEnd`].
+    /// rounding); every other kind's bisects its own length brackets
+    /// ([`Curve::length_bracket`], through [`scx_nurbs::arc_length::parameter_by_brackets`]),
+    /// in its own parameter (PF2985: the pin, and scx before, bisected its NURBS form's,
+    /// certified for the form's rounded control points and mapped parameter, not the curve).
+    /// A length past `over`'s end in the direction asked gives [`AtLength::PastEnd`].
     ///
     /// # Errors
     ///
-    /// Those of [`Curve::nurbs_form`] for `over`; [`CurveError::ArcLength`] with the causes of
-    /// [`NurbsCurve::parameter_at_length`].
+    /// Those of [`Curve::length_bracket`] for `over`; [`CurveError::ArcLength`] with the
+    /// causes of [`scx_nurbs::arc_length::parameter_by_brackets`].
     pub fn parameter_at_length(
         &self,
         over: Extent1d,
@@ -215,9 +186,17 @@ impl Curve {
             Self::Line(l) => l.direction().length(),
             Self::Circle(c) => c.radius().mm(),
             _ => {
-                return Ok(self
-                    .nurbs_form(over)?
-                    .parameter_at_length(start, length, accuracy)?);
+                return scx_nurbs::arc_length::parameter_by_brackets(
+                    over,
+                    start,
+                    length,
+                    accuracy,
+                    |range, width| {
+                        let b = self.length_bracket(range, width)?;
+                        Ok((b.lower, b.upper))
+                    },
+                    |t| self.rounding_at(t),
+                );
             }
         };
         if !(accuracy.is_finite() && accuracy > 0.0) {
@@ -264,7 +243,8 @@ impl Curve {
     /// the rounding lets it be (the pin's `Curve::length_reached`): a line's and a circle's
     /// are their speed times the parameter's span, an ellipse's its speed's cosine series
     /// (`ellipse_length`; PF2976: the pin takes its B-spline's, which runs out of pieces
-    /// before a narrow width) where that is within its cost, a conic's otherwise its own
+    /// before a narrow width) where that is within its cost and its floor is not past the
+    /// width and the pieces' and it is not the dearer (PF2985), a conic's otherwise its own
     /// pieces' (`conic_length`; PF2982: the pin takes its B-spline twin's, which is certified
     /// for the twin's rounded control points, not the conic), a NURBS curve's its own over
     /// `range` ([`NurbsCurve::length_bracket`]; not a restriction's, whose inserted knots
@@ -279,11 +259,15 @@ impl Curve {
         if !(width.is_finite() && width >= 0.0) {
             return Err(LengthError::Width { width }.into());
         }
-        if let Self::Ellipse(e) = self
-            && let Some(b) =
-                crate::ellipse_length::bracket(e.semi_x().mm(), e.semi_y().mm(), range, width)
-        {
-            return Ok(b);
+        if let Self::Ellipse(e) = self {
+            let (a, b) = (e.semi_x().mm(), e.semi_y().mm());
+            // the series or the pieces, decided up front (PF2985)
+            if let crate::conic_length::EllipseRoute::Series(plan) =
+                crate::conic_length::ellipse_route(a, b, range, width)
+                && let Some(b) = crate::ellipse_length::bracket(a, b, range, width, plan)
+            {
+                return Ok(b);
+            }
         }
         let speed = match self {
             Self::Line(l) => l.direction().length(),
@@ -420,17 +404,33 @@ impl Curve {
     /// evaluated points within the rounding of their form's degree (the pin's
     /// `ends_with_rounding`). `None` where the rounding is not finite.
     fn ends_with_rounding(&self, range: Extent1d) -> Option<(Point3, Point3, f64)> {
-        let degree = match self {
-            Self::Line(_) => 1,
-            Self::Nurbs(n) => n.degree(),
-            _ => 2,
-        };
         let (p, q) = (self.point(range.min()), self.point(range.max()));
         let size = [p.x, p.y, p.z, q.x, q.y, q.z]
             .iter()
             .fold(0.0_f64, |m, v| m.max(v.abs()));
-        let e = point_rounding(degree, size);
+        let e = point_rounding(self.rounding_degree(), size);
         e.is_finite().then_some((p, q, e))
+    }
+
+    /// The degree whose rounding an evaluated point carries (the pin's
+    /// `evaluation_rounding`): a line's 1, a NURBS curve's own, every other kind's 2.
+    fn rounding_degree(&self) -> usize {
+        match self {
+            Self::Line(_) => 1,
+            Self::Nurbs(n) => n.degree(),
+            _ => 2,
+        }
+    }
+
+    /// How far the evaluated point at `t` may be from the exact one ([`point_rounding`] of
+    /// its largest coordinate, as [`Curve::ends_with_rounding`]); `None` where not finite.
+    fn rounding_at(&self, t: f64) -> Option<f64> {
+        let p = self.point(t);
+        let e = point_rounding(
+            self.rounding_degree(),
+            p.x.abs().max(p.y.abs()).max(p.z.abs()),
+        );
+        e.is_finite().then_some(e)
     }
 
     /// Whether the curve over `range` and `other` over `other_range` are proved within

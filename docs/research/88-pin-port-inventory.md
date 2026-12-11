@@ -86767,6 +86767,26 @@ retries: none added. `extend_ruled_past` keeps the first Ruled growth when its s
 slow-downs: see the costs below. `tangent_end_outside` runs only after a section has already failed: it does one `extension_margins` per face and one `convex_at` per end.
 pin-shape: none.
 
+## PF2985 as built (12-06, area-length-param-1): the parameter at a length on the curve itself
+
+`Curve::parameter_at_length` for every kind but the line and the circle went through `NurbsForm::parameter_at_length`: the pin's bisection (`enclose_parameter_at_length`) on the NURBS form's brackets, its parameter mapped back through the form's map. The brackets are certified for the rounded form, not the curve (PF2982), and the map rounds too, so a short arc's answer could miss by far more than its bound: the parabola 2.5 over `[1.2, 1.2000001]` landed 8.2e-9 along from the exact parameter, the hyperbola 3 by 2 over `[0.5, 0.5000001]` 2.0e-8, each with a bound of 2.9e-13; long arcs of the ellipse 15 by 8 and the hyperbola 1 by 5 were refused at 1e-9 (`BelowFloor`, the twin's pieces ran out). docs/12 `parameter-at-length-on-the-twin`.
+
+- `scx_nurbs::arc_length::parameter_by_brackets`: the pin's bisection, unchanged, over any range, generic over the length brackets and the point rounding. `NurbsCurve::parameter_at_length` is one caller (its own brackets over its domain).
+- `Curve::parameter_at_length`: every kind but the line and the circle bisects its own `Curve::length_bracket` (PF2982's pieces, the ellipse's series) in its own parameter, with the pin's `evaluation_rounding` at the curve's form degree (`Curve::rounding_at`, shared with `ends_with_rounding`). `NurbsForm::parameter_at_length` removed (its only caller).
+- The ellipse's route (ellipse-review-1 note 2), `scx_curve::conic_length::ellipse_route`, decided up front: its own pieces where the series' floor (`ellipse_length::floor`: `eps M max(D, 2 pi)` and the ends' sines, about `4 eps M |t| q / (1 - q)`) is past the width and the pieces' rounding and the pieces reach it within `MAX_PIECES`; else the cheaper route where both reach the width (a piece at 192 series products, measured; `// perf:` at `PIECE_PRODUCTS`); else the series within its cost, the pieces past it. The pieces' count is estimated from one piece per part (`sqrt(k G / w)`, at least `SUM_EVERY` past the first pieces, as the halving sums only that often; `SUM_EVERY` made public). `ellipse_length::bracket` split into `nodes` (the plan) and `bracket` (the sum).
+- Tests (`crates/scx-curve/tests/conic_length.rs`): `the_parameter_at_a_length_holds_the_exact_parameter`, 17 cases of `tests/data/conic_params.txt` (50-digit mpmath, `conic_lengths.py params`: Newton on the quadrature, as the doubles below and above, with the speed there), strict: the distance to the exact parameter, as length, within the bound less the point's rounding; on the old route 7 of 17 failed (4 refused, 2 missed, 1 no form). `an_ellipse_arc_past_the_series_floor_takes_its_pieces` (74514 by 859081 over [1, 1.001] and [2 pi, 2 pi + 3.9e-6] at 1e-12 of the length; 15 by 8 over [7.5e8, 7.5e8 + 1] at 1e-9: the series stopped at 3e-9 and 2.5e-6); two cases added to `conic_lengths.txt`. `every_curve_s_length_bracket_holds_its_exact_length` no longer excuses the series' floor (no case needs it). `tests/nurbs_form.rs` `arc_length_parameters_match_closed_forms` and `arc_length_past_the_end_and_refusals` call `Curve::parameter_at_length`; the circle-through-its-form check is dropped with `NurbsForm::parameter_at_length` (the circle's own closed form is still checked there). Pin tests: none for short arcs (`geom/datum/curve/tests.rs` cases are covered by `datum_tests.rs`).
+- t_rig: `rig_corpus_progress` passes unchanged (before the rebase onto main).
+- Costs, op only (one `parameter_at_length` per process, load-only run subtracted), instructions:u on one core, best of 3, release on both sides, the same host:
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| ellipse 15 by 8 from -1.3, 20 along, 1e-6 | 8,250M | 8,173M | 7.00M |
+| same, 1e-8 | 53,811M (bound 1.37e-8, over) | 56,119M (BelowFloor) | 8.65M |
+| ellipse 15 by 8 from 0.1, 4e-7 along, 1e-12 | 0.742M | 0.799M | 0.971M (1.31x pin) |
+| cubic over [0.2, 0.9], 2 along, 1e-6 | 1,154M | 674M | 645M |
+| same, 1e-8 | 18,169M | 12,526M | 11,521M |
+
+retries: none. slow-downs: the short ellipse arc at 1e-12, 1.21x main and 1.31x the pin (the route's one piece per part, and the pieces' bisection steps against the B-spline's); the route estimate adds one piece per part to every ellipse bracket. sampled: none. pin-shape: none. solidcore bugs: `parameter-at-length-on-the-twin`.
 ## PF2984 as built (12-06, abut-overlap-1): a net on the other body's cylinder touching along a curve
 
 **Case.** The truncated cylinder (`z = 3 + y/2` cut, 3 pi) united with its top face's prism
@@ -86900,3 +86920,299 @@ there is no pin figure for this proof.
 
 retries: none. slow-downs: none measured (the side arcs are one bin sweep per end cell of a
 pole read). sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
+
+## W2-1 as built (12-06, subres-weld-1): interior point welds
+
+The problem: a union of two solids that overlap by `o` at a point, `0 < o <` resolution, came back as two solids
+meeting at that point (docs/12 `near-touch-union-two-lumps`). The closed forms' one tangency rule reads a lens that
+shallow as a touch.
+
+How the weld works:
+
+- Where a union's face pair answers one tangent point, `weld::weld` reads the overlap at it. The surfaces may be
+  plane, sphere, cylinder or torus (the outer half only), each convex toward the other. The overlap uses each
+  kind's exact signed distance.
+- The weld is made only when the overlap is past rounding and strictly under the resolution.
+- `weld::weld` moves both surfaces half the reach out of their material and asks the closed form again. They cross
+  along one closed conic, which replaces the touch as the pair's section.
+- `faceface::weld_seams` cuts the conic where it passes a seam. A ball's pole under the touch needs this: without
+  the cut, the loop round the pole winds (`Winds`).
+- `classify::welded` floods the band on each side from the pieces beside the curve that lie in its box. The box is
+  the curve's, widened by the zone plus the overlap. The flood crosses every edge but the weld's own: seams, poles,
+  and stretches of the other operand read along the face. It marks the band in the other operand's solid. It
+  refuses by name where it reaches another face, a coincident piece or an edge out of the box.
+- `guard::welds_held` holds the result to one solid region.
+- The weld edge's `near` is half the reach plus the closed form's rounding (`guard::feet_rounding` at the
+  curve's largest coordinate). It is a bound, not a measure: the moved surfaces are the faces' parallel offsets
+  (plane, ball, rod, ring's outside are the only kinds `weld::outside` admits), so every point of the conic stands
+  exactly half the reach off each face. Nothing is sampled (subres-weld-2; it was 64 samples before). The band's
+  radius is the conic's closed-form farthest reach from the touch, `hypot(h, rho + semi-axis)`.
+- `weld::apart` refuses welds whose bands come within the zone of each other.
+- The public `boolean` reaches the weld through the selection main already hands stage 4 for PF2786's mouths
+  (`mouth::Pinch::of(rule)`, asked only of a two-operand merge): the weld runs where `Pinch::unites` (A, B and
+  both solid: a union whose faces are the boundary alone). `mouth::open` runs first; the weld only where no mouth
+  was opened. A union keeping walls or closures (non-manifold cells) never welds.
+
+What is left as before:
+
+- Gaps and exact touches. The gap side is its own commit behind `weld::WELD_GAPS`, which is false (not approved).
+- Line contacts (cylinders along a line): a later slice.
+- Pairs the moved closed forms do not answer with one conic, such as sphere against cylinder.
+- A lens exactly the resolution deep. This covers #21104's cylinder sunk by the resolution on its seam, and acid-4
+  stage 5's ball sunk 1e-5.
+- Where the band reaches its face's boundary, the weld refuses. Offsetting the body there is W2-2.
+
+Tests:
+
+- `thin_lens.rs` `a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid`:
+  - two r 5 balls, and a ball on a block with its pole at the touch;
+  - `o` = 1e-6, 5e-6 and 9e-6 give one solid at the exact union's volume within 1e-9 relative, under the full
+    contract, in both orders;
+  - 1e-5 keeps the earlier answer (volume checked);
+  - 0 and -1e-6 give two solids;
+  - the balls' differences are checked too.
+- The rest of scx-boolean (987 tests) passes unchanged: no test was re-expected and none removed.
+
+Costs, user instructions per op (perf stat instructions:u, one pinned core, release; 20 ops less a 20-iteration
+baseline):
+
+| Case | main (55c8d100ee) | W2-1 | pin (ba1011fe0d) |
+|---|---|---|---|
+| S2: two r 5 balls overlapping 1e-6, union | 6.88M (two solids) | 104.96M (one solid) | 168.8M (two solids) |
+| acid-4 stage 5: ball sunk 1e-5 into the cylinders' top | 3.374M | 3.376M (+0.06%, not welded) | 88.3M |
+| two overlapping blocks, union | 2.977M | 2.978M (+0.03%) | 11.8M |
+
+Where S2's cost goes: interval arithmetic, `Arcs::direction_series` and `chart::length`. These certify the weld
+edge's pcurves, which lie half the reach off both surfaces. A later perf row can make that certification cheaper.
+The result stays below the pin's cost.
+
+Check lines: sampled: none. retries: none. slow-downs: S2 rises from 6.9M to 105M, but it was wrong before and
+remains under the pin's 169M. pin-shape: none.
+
+### W2-1 rebased (12-06, subres-weld-2)
+
+Rebased from 6eae547ea4 onto d921fd2a03 (PF2911, PF2786/2787, PF2887/2937, PF2938 and CM2 in).
+
+- **Pinch and weld, one ask.** Main's stage 4 now carries the selection's solid cells (`mouth::Pinch`, PF2786)
+  in place of a separate weld flag: the weld runs where `Pinch::unites`. `mouth::open` runs first; a pair whose
+  mouth opened is not welded (a union pinches no wall between two voids, so the two never meet on one pair). A
+  union keeping walls or closures welds nothing, where the flag welded it before. `merge::merge_welding` is gone.
+- **CM2.** The reach is `max(res, acc1, acc2)` plus the rounding of copies (it was this before too; CM2 moved the
+  lens and crevice bars and the check's allowances to the same max). The faces part by the whole reach at the weld,
+  so the kept crevice beyond it is at or above the bar, never collapsed; the welded band is under it. thin_lens and
+  the PF2816 crevice set (interference, boss_over_edge, rim_overhang) pass.
+- **`near` derived, not sampled.** The 64-sample measure of the weld's distance off each surface is gone (see the
+  `near` bullet above). The test samples the circle at 257 points and finds every one half the zone off both
+  operands to 1e-12. Only plane, sphere, cylinder and torus (outer half) reach the weld (`weld::outside`); any other
+  kind keeps its touch as on main, so nothing that welded before refuses.
+- **Two seams at one crossing.** Main's new PF2915 case (`close_balls`
+  `a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty`, a ball 1e-11 into another's pole, 1e-6
+  aside) now welds: both balls' poles lie under the weld, their seams in one half-plane, so both cross the weld at
+  one point. `weld_seams` found it twice, once per seam, and the imprint failed (`Defect(imprint_piece)`). Now the
+  second seam's crossing joins the first point, on both edges. The test also asserts the union there is one solid
+  and Full-clean (touching, two).
+- **Volumes** (`thin_lens`, against the exact union, relative): o = 1e-6, 5e-6, 9e-6, both orders: balls 7.5e-13,
+  ball on block 3.5e-13 for these r 5 cases; one solid each, Full-clean. In general the weld adds about the band's
+  area times the reach (`pi r_weld^2 reach` per weld): relative 1.2e-10 for r 0.3 and r 0.05 balls (weld-review-4).
+- **Cost**, S2 (two r 5 balls overlapping 1e-6, union), instructions:u, one pinned core, best of 3, one op per
+  process less the load-only run; scx test binary with debug assertions off, pin release probe (default options):
+
+  | | main 8a912ed51c | branch | pin ba1011fe0d |
+  |---|---|---|---|
+  | S2 union | 9.84M (two solids) | 109.34M (one solid) | 246.1M (two solids) |
+
+  The branch is 0.44x the pin. The earlier 104.96M / 168.8M figures came from a 20-op loop, not this method.
+
+Check lines: sampled: none (the weld's `near` is derived). `weld_seams` still finds a seam crossing by 64 samples
+and golden sections, then proves the foot within the reach; a missed crossing leaves a winding loop that refuses,
+not a wrong body. retries: none. slow-downs: S2 9.84M -> 109.34M (wrong before; 0.44x the pin). pin-shape: none.
+solidcore bugs: `near-touch-union-two-lumps` (as before).
+
+solidcore bugs: `near-touch-union-two-lumps` (new entry). Found on main, not fixed here: the union of two r 5 balls
+whose centres are 4e-3 or 1e-2 apart fails `Defect(Seeds)`.
+
+### W2-1 review fixes (12-06, subres-weld-3)
+
+Fixes the review of the rebased point weld (PF2785, on 67d7533f7f).
+
+- **Seam crossings in closed form.** `weld_seams` no longer samples the weld circle 64 times and narrows by golden
+  sections. Only a ball and a plane, or two balls, are welded now (`weld::outside`), and a ball's seam is a
+  meridian: the trace of the half-plane through its axis, which the foot of a point keeps. So the circle crosses
+  the seam where it crosses that plane: `a cos t + b sin t = -d` (`weld::seam_crossings`), none or two roots.
+  The half-plane's side is read at the edge's middle; each root is proved on the edge by its foot within the
+  reach, which also drops the root on the axis's other side. `WELD_SEAM_SAMPLES`, `GOLDEN` and `GOLDEN_STEPS`
+  are gone.
+- **Cylinders and tori are not moved.** A ball on a rod, crossed rods and a ring standing on a plate cross in a
+  quartic once moved, so they were offset, asked a second closed form and dropped. They now keep their touch at
+  once, as main. The Ellipse arm is gone: a ball and a plane or two balls cross in a circle or not at all.
+- **Two seams near one crossing** (review §4). Two balls pole to pole, the second's seam turned `alpha`: the
+  circle (radius r) crosses the seams `r alpha` apart. Within the feet's rounding they are one point on both
+  seams, at the circle's middle between them, each seam's foot taken there (not the crossing's own) and proved
+  within the reach. Apart by more than that but within the reach, the piece of circle between them would be an
+  edge shorter than the resolution, and one vertex leaves the circle's piece beside it across the other seam in
+  that face's uv (it was `Defect(Build)`): refused `ShorterThanResolution`. Two crossings of one seam within the
+  reach (a circle grazing the seam's plane) refuse the same way.
+- **A seam grazing the weld** (review §5). Its cause was not a missed crossing. The seam's stretch inside the band
+  lies within the reach of the other face, so stage 3 marks its dip there (2.2e-4 inside a 7.4e-3 weld at frac
+  0.97), and `sections` cut the weld circle obliquely at that dip: the circle's piece across the seam then ended
+  at the dip's vertex, and the loop did not close in uv (`LoopSense`). A weld's circle is now cut at no oblique
+  point: it stands half the reach off both surfaces, and the edges crossing it are its seams, found on it in
+  closed form. 0.97-0.995 now build clean. 0.999 and 1.0 refuse `ThinnerThanResolution`: the circle's piece
+  across the seam stands within the resolution of the seam (sagitta (1 - frac) r under the zone).
+- **Flood.** The A-side flood passes only the other operand's welded face (`theirs`), no longer any face of the
+  other operand.
+- **Not changed, documented.**
+  - A union selected from a shared `merge()` (`Merged::select`, no pinch) does not weld: two solids meeting at
+    the point, as main (the walls decision).
+  - The seeding check skips a band's components: their points lie within the zone of the other surface, where no
+    point test is sure. The weld's classes are put before every section's seed, so a seed that disagrees is
+    already `Defect(Seeds)` through `put`.
+
+Probe (each case a union in both orders at o = 1e-6 and 5e-6, resolution 1e-5):
+
+| case | main | 67d7533f7f | this branch |
+|---|---|---|---|
+| poles, alpha 0 | 2 solids | 1 solid, clean | 1 solid, clean |
+| poles, alpha 1e-4 .. 1e-3 (1.3e-3 at o 1e-6) | 2 solids | Defect(Build) | ShorterThanResolution |
+| poles, alpha 1.3e-3 (o 5e-6), 1.4e-3 .. 3 | 2 solids | 1 solid, clean | 1 solid, clean |
+| graze, frac 0 .. 0.9 | 2 solids | 1 solid, clean | 1 solid, clean |
+| graze, frac 0.97 .. 0.995 | 2 solids | LoopSense (0.97 at o 5e-6 clean) | 1 solid, clean |
+| graze, frac 0.999 | 2 solids | ThinnerThanResolution | ThinnerThanResolution |
+| graze, frac 1.0 | 2 solids | ThinnerThanResolution | 1 solid, clean |
+| graze, frac 1.001 .. 1.05 | 2 solids | 1 solid, clean | 1 solid, clean |
+| ball near block edge, frac 0.5, 0.9 | 2 solids | ThinnerThanResolution | ThinnerThanResolution |
+| ball near block edge, frac 1.1, 2.0 | 2 solids | 1 solid, clean | 1 solid, clean |
+
+Every built case is one solid, contract and Full clean, its volume within about the band's area times the reach of
+the exact union (7.5e-13 relative for these r 5 balls). The new
+refusals (alpha in (0, reach / r)) were two solids on main, as the pin builds (`near-touch-union-two-lumps`).
+
+Tests: `thin_lens.rs` `a_weld_crossing_two_turned_seams_is_built_or_refused_by_name` (alpha 0 .. 0.5, both
+orders, o 1e-6 and 5e-6) and `a_weld_grazing_a_seam_is_built_or_refused_by_name` (frac 0.9 .. 1.01): each case is
+one Full-clean solid at the exact volume within 1e-9, or refused `ThinnerThanResolution`/`ShorterThanResolution`;
+alpha 0 and from 1.4e-3, and frac up to 0.995 and past 1.0, must build. None removed; thin_lens and close_balls
+pass unchanged.
+
+Cost, S2 (two r 5 balls overlapping 1e-6 along x, union; the touch is on the first ball's seam, so it crosses
+that seam twice), instructions:u on one pinned P-core, best of 3, one op per process less the load-only run,
+scx test binary with debug assertions off:
+
+| | main 93caa862a0 | W2-1 before (bcc16d1fc2) | this branch | pin ba1011fe0d |
+|---|---|---|---|---|
+| S2 union | 10.13M (two solids) | 113.03M (one solid) | 109.73M (one solid) | 246.1M (two solids) |
+
+The scx runs are bimodal (the same binary gives about 110M or 119M from run to run), so the table takes the
+least of 10 runs each; main the least of 3. The pin's figure is subres-weld-2's, same pin and method, not
+re-measured. The branch is 0.45x the pin and 2.9% under W2-1 before.
+
+Check lines: sampled: none (the seam search is now closed form). retries: none. slow-downs: none (S2 falls).
+pin-shape: none. solidcore bugs: `near-touch-union-two-lumps` (as before).
+
+## W2-1 review 4 as built (12-06, subres-weld-4): welds decided in any frame, the crevice recorded
+
+weld-review-4 (FIX) found about a third of ball+ball welds in general frames built Ok with the full check's
+`RadialOrder { why: Exhausted }` on the weld's edge, where main is Full clean (two solids), and no record of the
+crevice the weld closes.
+
+- **F1, the cause.** The two faces leave the weld's circle about 3e-3 rad apart (the crevice's angle) while their
+  leavings turn a whole turn round the circle. `scx-check` `radial` certifies a pair over a piece by boxes of the
+  leavings, and the box of a turning vector grows with the piece times the turn; the common turn cancels in the
+  sine `S` but not in its box. So the box form needs pieces of about 1e-3 of the turn, more than `MAX_PIECES`
+  (4096) over a whole circle. Axis-aligned frames (the existing tests) passed just under it; the pole off the
+  band's centre (an `OnChart` pcurve whose speed varies) tipped it over. Not the body: every such body has the
+  right topology and volume (weld-review-4) and the angle is three hundred times the pair's spread.
+- **F1, the fix (check precision, as PF2825/PF2846).** A piece the boxes do not show is read again by its centred
+  form, `S(c) + dS/ds([a, b]) [a - c, b - c]` (mean value theorem; `S(c)` enclosed at the middle, the slope as
+  `Edgewise::slope` encloses it for tie stretches), before it is halved: kept when that clears the piece's margin
+  (two fins: certified nonzero with the middle's sign). Sound, outward-rounded, no tolerance chosen, no retry (a
+  second certificate of the same piece, as `parted` and `within_tie`). The weld edges now take 49 to 1,358 pieces
+  (240 random frames of weld-review-4's probe, all Full clean; before: 76 of 240 Exhausted).
+- **F2.** Each weld names its kept faces with `FeatureRemoved { how: Closed }` and records one removal: area
+  `pi radius^2` (with `gamma(3)`), `Weld::area`, an upper bound on the band (a disc on a plane, a cap of chord at
+  most `radius` on a ball, Archimedes), bound area x resolution (PF2819 plan A, ruling (d)). The added volume is
+  within it in every test case.
+- **NIT, sampling.** `classify::welded` reads the band's box and each edge's containment from certified curve
+  enclosures (`Curve::enclose_tight_over`), not 32 and 5 samples; no Owed tag needed.
+- **NIT, docs.** The volume claim is the band's area times the reach per weld (1.2e-10 relative for r 0.3 and
+  r 0.05 balls), 7.5e-13 only for the r 5 cases; docs/12 says the weld edge records a bound, not a measure.
+
+Tests: `thin_lens.rs` `a_union_welded_in_any_frame_is_one_clean_solid` (48 seeded random frames, radii 0.05 to
+20, touch near the pole, near the seam or anywhere, at 0 and 2e3 out, both orders: one solid, exact volume within
+1e-9, Full clean, none refused; 32 Exhausted without the check fix) and `a_weld_names_and_records_the_crevice_it_closes`
+(balls and ball on block, o 1e-6 and 5e-6 recorded `Closed`, area in [pi r^2, 1.01 pi r^2], bound covers the
+volume added; gap and exact touch record nothing). None removed. `scx-check` radial tests pass; rig booleans
+(491 lines) identical to `rig_count.txt`.
+
+Cost, instructions:u, one pinned core (cpu_core + cpu_atom summed), best of 5, one op per process less the
+load-only run, scx test binary with debug assertions off, pin release probe:
+
+| union | main 84eea15aa7 | branch | pin ba1011fe0d |
+|---|---|---|---|
+| S2 (two r 5 balls, o 1e-6, along x) | 8.74M (two solids) | 110.91M (one solid) | 244.62M (two lumps) |
+| repro rand 0 (random frames, pole 4.9e-3 off the touch) | 11.46M (two solids) | 166.06M (one solid) | 104.55M (two lumps) |
+
+The branch is 0.45x the pin on S2 and **1.59x** the pin on rand 0 (main's are refusal-free two-solid answers, not
+comparable work). Full check of the result on the branch: S2 37.8M, rand 0 336.7M (Exhausted before).
+
+Check lines: sampled: none. retries: none (the centred form is a second certificate of a piece, not a retry after a
+refusal). slow-downs: rand 0 union 1.59x the pin (weld work: second closed form, seams, band flood); the centred
+form costs four more enclosures on every piece the boxes do not show, also where it does not show it either: rig
+Full checks booleans/4879 32.6 s -> 40.5 s, booleans/23062 32.4 s -> 38.7 s, booleans/1140 88 s unchanged (single
+runs, wall time, main box); `// perf:` at `Edgewise::centred`. pin-shape: none. solidcore bugs:
+`near-touch-union-two-lumps` (as before).
+
+## W2-1 review 5 as built (12-06, subres-weld-5): the centred form declines a piece across a C0 knot line; the weld's area bound
+
+weld-review-5 (FIX F1, minor (c)) on subres-weld-4.
+
+- **F1, the cause.** `Edgewise::centred` reads `S` by the mean value theorem, valid only where `S` is continuous
+  over the piece. The runs are cut at the 3-D curve's `C^0` knots, and the pcurves are continuous, but a NURBS face
+  can be only `C^0` in its parameter across a knot line of full multiplicity while still `G^1`: there
+  `N = S_u x S_v` jumps in length and `S` with it, which the slope's hull (both sides' derivatives) does not hold.
+  The reviewer's repro (a bumped block edge, one face reparameterised along the edge with a 5-fold knot): 24 of 252
+  dyadic pieces of a flat 90° edge missed `S`; on the scan, 23 bodies that main leaves Undecided were decided
+  across the knot by the invalid enclosure (none wrongly kept).
+- **F1, the fix.** `centred` is asked only where both legs' normals are continuous over the piece's uv box,
+  `radial::smooth_normal`: analytic kinds always; a NURBS face where the box crosses no inner knot line of
+  multiplicity at least the degree in its direction and, along a periodic direction, no place one period meets the
+  next (`NurbsSurface::knot_lines`, which lists every copy's lines); procedural faces never (a revolution's or
+  extrusion's profile may carry such knots); a box that is not finite never. Declined pieces go back to the box
+  form (which holds both sides) and halving, as on main. Chosen over the review's two options (decline at a pcurve
+  kink, or cut pieces at pcurve kinks): `S` depends on a leg only through `N(pc(s))`, so a pcurve kink over a
+  smooth surface is harmless, while a smooth pcurve can still cross a `C^0` knot line (pcurve and 3-D curve agree
+  only to the edge's accuracy), which a pcurve test misses; and the box test needs no root-finding for where to
+  cut. A knot line counts whether or not the partials really jump: declining costs pieces, never soundness.
+- **(c), the area bound.** `Weld::area` is now `pi (radius + |depth| + rounding)^2` with `gamma(8)`: `at` (the
+  lens's deepest point) lies within `|depth|` of its foot on either face, so every band point is within that sum
+  of the foot (triangle inequality), and a plane's or ball's part within `r` of one of its points is at most
+  `pi r^2`. `rounding` is the closed form's standoff rounding plus `gamma(16) (|d| + semi + radius)` for the
+  arithmetic reading the radius. The doc now says why the old `pi radius^2` could fail (a point `delta` inside a
+  ball sees a cap of chord² `(r² - delta²) R / (R - delta)`).
+
+Tests: `scx-check` `radial::tests::the_centred_form_is_asked_only_where_it_holds_s` (the reviewer's enclosure
+test: 6 bodies, 4 edges, every dyadic piece to depth 5 that `smooth_normal` admits holds `S` at 63 inner points;
+the kinked bodies decline some pieces, the plain ones none; fails as the review's table without the fix, e.g. K 0
+kink 0.1, piece [0, 1]: S 0.2 outside [1.8, 1.8]); `tests/radial_order_kinked.rs`
+`a_swap_across_a_c0_knot_line_is_never_kept` (the reviewer's verdict scan cut to 150 bodies, 0.7 s: never kept,
+every swap found brackets a root of `K |g| = 1`; it passes on subres-weld-4 too, being a guard for wrong Kept).
+The test bodies are `src/radial/kinked.rs` (test-only), shared with the integration test by `#[path]`. None
+removed. weld-review-4's probe on this branch: 348 runs one solid, contract ok, Full clean; 4 holed refused
+ThinnerThanResolution; random bad 0; relv -1.87e-13 to +1.18e-10 (as on subres-weld-4).
+
+Cost, instructions:u, one pinned core, best of 5, one op per process less the load-only run, scx test binary
+with debug assertions off (one host); the pin's figures are subres-weld-4's (same pin, same cases, release probe):
+
+| union | main 95602eb311 | subres-weld-4 (rebased) | branch | pin ba1011fe0d |
+|---|---|---|---|---|
+| S2 op | 9.85M (two solids) | 110.30M | 110.30M | 244.62M (two lumps) |
+| S2 op + Full check | 12.56M | 147.81M | 147.81M | |
+| rand 0 op | 9.33M (two solids) | 162.92M | 162.92M | 104.55M (two lumps) |
+| rand 0 op + Full check | 32.02M | 498.24M | 498.27M | |
+
+Both welds are on balls, where `smooth_normal` answers at once: unchanged within 0.005%. The branch is 0.45x the
+pin on S2 and 1.56x on rand 0 (main's are two-solid answers). A NURBS edge whose boxes cross a `C^0` knot line
+loses the centred form there and costs what main costs.
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (the knot-line test is a scan of the face's
+knots per centred piece, before its four enclosures); rand 0 union 1.56x the pin, as declared for subres-weld-4.
+pin-shape: none. solidcore bugs: none new.
