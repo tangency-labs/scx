@@ -502,11 +502,11 @@ impl fmt::Display for MoveUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NurbsOffset { .. } => {
-                "a procedural face, or a NURBS face with no bounded box, has no offset here"
+                "a NURBS or procedural face with no bounded box has no offset here"
             }
-            Self::OffsetFit { .. } => "a NURBS face's offset could not be fitted",
+            Self::OffsetFit { .. } => "a curved face's offset could not be fitted",
             Self::OffsetUnproven { .. } => {
-                "a NURBS face's offset is not proved within the tolerance"
+                "a curved face's offset is not proved within the tolerance"
             }
             Self::SpindleOffset { .. } => "a face's offset would be a spindle torus",
             Self::TangencyUndecided { .. } => {
