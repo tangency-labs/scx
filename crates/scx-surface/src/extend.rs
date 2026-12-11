@@ -46,7 +46,7 @@ use crate::{Result, Surface, SurfaceError};
 mod mirror;
 mod sides;
 
-pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over};
+pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
 /// the old ones.
@@ -521,6 +521,93 @@ pub fn extend_ruled_by_margin(
     )
     .unwrap_or(fb);
     (made.surface, over, made.owed)
+}
+
+/// A face's surface continued past its box by its side margins, Ruled past the sides `ruled`
+/// holds and Natural past the rest (row PF2409): where an offset face's neighbours' offsets part
+/// from its own at an edge (a join by extension), the continuation past that side is part of
+/// the result, and the pin continues it along the rows' end tangents
+/// (`extended_by_margin`, `Continuity::Ruled`), which is the extension's truth; past a side
+/// where the offsets cross, the continuation only carries the meet and is trimmed away, and it
+/// stays the surface's own (as [`extend_by_side_margins`]).
+///
+/// A side is continued Ruled only where it is the net's own end (a Ruled span grows the net);
+/// one inside the net is Natural, the surface itself going on, as in
+/// [`extend_ruled_by_margin`]. The Ruled sides are grown first ([`extend_sides_over_by`], the
+/// pin's order), each by its margin, asked again by the largest Ruled margin over the shortest
+/// the grown rows may reach across (the pin's `margin^2 / shortest`, as
+/// [`extend_by_side_margins`] scales it); a second ask refused keeps the first. Then the
+/// Natural sides are grown on that ([`extend_by_side_margins`]). With no side Ruled this is
+/// [`extend_by_side_margins`]; a first Ruled ask refused leaves the Ruled sides ungrown.
+///
+/// Returns the grown surface, the box it is continued over, and what the Ruled growth owes
+/// (the closure test's [`Owed::SurfaceClosure`]), for the caller to note.
+#[must_use]
+pub fn extend_ruled_past(
+    s: &Surface,
+    fb: Extent2d,
+    margins: SideMargins,
+    ruled: [bool; 4],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> (Surface, Extent2d, Vec<Owed>) {
+    let Surface::Nurbs(n) = s else {
+        let (grown, to) = extend_by_side_margins(s, fb, margins);
+        return (grown, to, Vec::new());
+    };
+    let net = n.domain();
+    let at_end = [
+        fb.x_min() <= net.x_min(),
+        fb.x_max() >= net.x_max(),
+        fb.y_min() <= net.y_min(),
+        fb.y_max() >= net.y_max(),
+    ];
+    let each = [margins.u_min, margins.u_max, margins.v_min, margins.v_max];
+    let mut asked = [None; 4];
+    for (((a, &r), &end), &m) in asked.iter_mut().zip(&ruled).zip(&at_end).zip(&each) {
+        if r && end && grows(m) > 0.0 {
+            *a = Some(m);
+        }
+    }
+    let natural_rest = |grown: &Surface, from: Extent2d, ruled_now: [Option<f64>; 4]| {
+        let keep = |m: f64, r: Option<f64>| if r.is_some() { 0.0 } else { m };
+        let rest = SideMargins {
+            u_min: keep(margins.u_min, ruled_now[0]),
+            u_max: keep(margins.u_max, ruled_now[1]),
+            v_min: keep(margins.v_min, ruled_now[2]),
+            v_max: keep(margins.v_max, ruled_now[3]),
+        };
+        extend_by_side_margins(grown, from, rest)
+    };
+    let largest = asked.iter().flatten().copied().fold(0.0, f64::max);
+    if largest <= 0.0 {
+        let (grown, to) = extend_by_side_margins(s, fb, margins);
+        return (grown, to, Vec::new());
+    }
+    let Ok(first) = extend_sides_over_by(s, net, ContinueAs::Ruled, asked, budget, stop) else {
+        let (grown, to) = natural_rest(s, fb, asked);
+        return (grown, to, Vec::new());
+    };
+    let made = match shortest_across(&first.surface, net, first.to) {
+        Some(shortest) if shortest < largest * (1.0 - 1.0e-9) => {
+            let k = largest / shortest;
+            let again = asked.map(|a| a.map(|m| m * k));
+            extend_sides_over_by(s, net, ContinueAs::Ruled, again, budget, stop).unwrap_or(first)
+        }
+        _ => first,
+    };
+    // The face's box, out to the grown net past each side grown Ruled.
+    let to = made.to;
+    let pick = |grown: bool, out: f64, own: f64| if grown { out } else { own };
+    let from = Extent2d::from_bounds(
+        pick(asked[0].is_some(), to.x_min(), fb.x_min()),
+        pick(asked[2].is_some(), to.y_min(), fb.y_min()),
+        pick(asked[1].is_some(), to.x_max(), fb.x_max()),
+        pick(asked[3].is_some(), to.y_max(), fb.y_max()),
+    )
+    .unwrap_or(fb);
+    let (grown, over) = natural_rest(&made.surface, from, asked);
+    (grown, over, made.owed)
 }
 
 /// How a face's surface is continued past its box when a caller asks for `asked`: the pin's

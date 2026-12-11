@@ -77,6 +77,7 @@ mod reblend_beside_boss;
 mod relations;
 mod removed_carried;
 mod repin_shells;
+mod ruled_extension;
 mod shell_corner_lobes;
 mod shell_cut_ball;
 mod shell_drilled_tip;

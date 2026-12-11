@@ -30,6 +30,7 @@ use scx_brep::{
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -696,8 +697,9 @@ fn what_cannot_be_dropped_or_picked_is_refused() {
 
 /// Curved faces: a circle about the axis drops (in closed form) to a loop round the wall
 /// across its seam that parts it into two bands, each kept by its own pick (the pin's answer,
-/// 400 pi each); a tilted ring's drop is fitted (PF2963) to a closed loop the imprint does not
-/// take as a cut yet (PF2978); a line in a plane through the axis drops onto a ruling that, a
+/// 400 pi each); a tilted ring's drop is fitted (PF2963) to a closed loop round the wall that
+/// parts it the same way (PF2978; the pin's 400 pi per pick, by the wall's symmetry about the
+/// ring's centre); a line in a plane through the axis drops onto a ruling that, a
 /// slit with both ends inside the wall and clear of its edges, bounds nothing (taken by its
 /// box before the imprint), and a curve at other heights than the wall's is not on it.
 #[test]
@@ -722,10 +724,16 @@ fn a_cylinder_is_read_only_as_far_as_its_drop() {
         )
         .unwrap(),
     ));
-    assert_eq!(
-        refusal(dropped(&b, &[vec![tilted]], &[[10.0, 0.0, 10.0]])),
-        DroppedRefusal::DoesNotCut(0)
-    );
+    for pick in [[10.0, 0.0, 10.0], [10.0, 0.0, 30.0]] {
+        let kept = dropped(&b, &[vec![tilted.clone()]], &[pick]).unwrap();
+        assert_eq!(kept.body.faces().len(), 1);
+        let band = 400.0 * PI;
+        assert!(
+            (area(&kept.body) - band).abs() <= 1e-6 * band,
+            "{}",
+            area(&kept.body)
+        );
+    }
     let ruling = [vec![line([0.0, 20.0, 12.0], [0.0, 20.0, 28.0])]];
     assert_eq!(
         refusal(dropped(&b, &ruling, &[[0.0, 10.0, 20.0]])),
@@ -736,6 +744,33 @@ fn a_cylinder_is_read_only_as_far_as_its_drop() {
         refusal(dropped(&b, &high, &[[10.0, 0.0, 10.0]])),
         DroppedRefusal::LandsNowhere(Source { chain: 0, curve: 0 })
     );
+}
+
+/// Two rulings part the tube's wall (radius 10, height 40) into two strips; the strip across
+/// the wall's seam is one region, its two faces joined along the seam, which is no cut line
+/// (PF2978; before, the seam parted it and a pick kept a quarter, 628.3). Rulings a quarter
+/// turn either side of the seam keep half the wall, `400 pi`, from either strip; rulings at 1
+/// and 2 rad keep `400 (2 pi - 1)` from the strip across the seam. The pin keeps the same.
+#[test]
+fn a_strip_across_a_walls_seam_is_one_region() {
+    let b = tube();
+    let ruling = |a: f64| {
+        let (c, s) = (20.0 * fmath::cos(a), 20.0 * fmath::sin(a));
+        vec![line([c, s, 0.0], [c, s, 40.0])]
+    };
+    let quarters = [ruling(0.5 * PI), ruling(1.5 * PI)];
+    let near_seam = [10.0 * fmath::cos(0.3), 10.0 * fmath::sin(0.3), 20.0];
+    kept(&b, &quarters, &[near_seam], 400.0 * PI, 2);
+    kept(&b, &quarters, &[[-10.0, 0.0, 20.0]], 400.0 * PI, 1);
+    let apart = [ruling(1.0), ruling(2.0)];
+    kept(
+        &b,
+        &apart,
+        &[[-10.0, 0.0, 20.0]],
+        400.0 * (2.0 * PI - 1.0),
+        2,
+    );
+    kept(&b, &apart, &[[0.0, 10.0, 20.0]], 400.0, 1);
 }
 
 /// The same ask gives the same faces and work; the cut lines name the body's face, and the

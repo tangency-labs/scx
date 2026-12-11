@@ -5518,7 +5518,9 @@ mod tests {
                 runs: Vec::new(),
                 trims: Vec::new(),
                 claim: item.claim,
-                locals: OnceCell::new(),
+                // no local ball: the seam vertex is a ring's, which proves its own ball (PF2850);
+                // this reads what the record alone holds
+                locals: OnceCell::from(Vec::new()),
                 flat: [None, None],
             }
         };

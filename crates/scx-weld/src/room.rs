@@ -10,13 +10,16 @@
 //! (`w > 0` somewhere); a trim that starts at or below the joint line gives 0. On a line `s`
 //! and `w` are linear in the parameter, on a circle or an ellipse each is
 //! `k + a cos θ + b sin θ`: the slab's sides cut the trim at closed-form roots and `w`'s least
-//! value on a piece is at a piece's end or where `w' = 0`, so nothing is sampled.
+//! value on a piece is at a piece's end or where `w' = 0`, so nothing is sampled. A free-form
+//! trim (a NURBS curve that is no line) is halved until its control hulls place each piece,
+//! its least `w` taken within the zone below (row PF2968), again with nothing sampled.
 
 use core::f64::consts::{PI, TAU};
 
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::{Curve, Line};
 use scx_num::budget::Budget;
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -125,7 +128,7 @@ fn periodic(t: f64, lo: f64, hi: f64, out: &mut Vec<f64>) {
 ///
 /// # Errors
 ///
-/// [`BeadUnsupported::TrimKind`] for a trim that is not a line, a circle or an ellipse;
+/// [`BeadUnsupported::TrimKind`] for a free-form trim with no hull ([`free_room`]);
 /// [`BeadError::Exhausted`], one unit per trim read.
 pub(crate) fn room(
     faces: &[Face<'_>],
@@ -152,10 +155,14 @@ pub(crate) fn room(
             continue;
         };
         let Some((line, s, w, lo, hi)) = waves(curve, *interval, strip) else {
-            return Err(BeadError::Unsupported(BeadUnsupported::TrimKind {
-                face: face.id(),
-                edge: edge.id(),
-            }));
+            // a free-form trim (a NURBS curve that is no line): by its control hulls
+            room = free_room(curve, *interval, strip, room, budget)?.ok_or_else(|| {
+                BeadError::Unsupported(BeadUnsupported::TrimKind {
+                    face: face.id(),
+                    edge: edge.id(),
+                })
+            })?;
+            continue;
         };
         cuts.clear();
         cuts.push(lo);
@@ -270,8 +277,8 @@ fn waves(
 /// Where the trims of `face` meet the joint line `strip.start + s strip.along` in the face's
 /// plane, as values of `s`, in closed form (the pin's `stretches_on` reads 65 stations for
 /// them, #27265): the roots of each trim's `w`, and each trim end within the zone of the
-/// line (a vertex on it, or a trim along it). `None` where a trim is not a line, a circle or
-/// an ellipse.
+/// line (a vertex on it, or a trim along it); a free-form trim's by its hulls
+/// ([`free_crossings`]). `None` where a free-form trim has no hull.
 ///
 /// # Errors
 ///
@@ -289,7 +296,10 @@ pub(crate) fn crossings(
             continue;
         };
         let Some((_, s, w, lo, hi)) = waves(curve, *interval, strip) else {
-            return Ok(None);
+            if !free_crossings(curve, *interval, strip, budget, &mut out)? {
+                return Ok(None);
+            }
+            continue;
         };
         roots.clear();
         w.roots(0.0, lo, hi, &mut roots);
@@ -301,6 +311,127 @@ pub(crate) fn crossings(
         out.extend(roots.iter().map(|&t| s.at(t)));
     }
     Ok(Some(out))
+}
+
+/// The box of `s` and `w` (the module docs) over the hull of `curve` over `[a, b]`
+/// ([`Curve::hull_points`]), widened by the hull points' rounding and the products' own:
+/// it holds the trim's `s` and `w` over `[a, b]`. `None` where the piece has no hull.
+fn hull_box(curve: &Curve, a: f64, b: f64, strip: &Strip) -> Option<[[f64; 2]; 2]> {
+    let (points, pad) = curve.hull_points(a, b)?;
+    let mut s = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut w = s;
+    let mut far = 0.0_f64;
+    for &p in &points {
+        let rel = p - strip.start;
+        let (x, y) = (rel.dot(strip.along), rel.dot(strip.into));
+        s = [s[0].min(x), s[1].max(x)];
+        w = [w[0].min(y), w[1].max(y)];
+        far = far.max(rel.length());
+    }
+    let l1 = |d: Vec3| d.x.abs() + d.y.abs() + d.z.abs();
+    let rounding = gamma(8) * (far + strip.start.to_vec().length());
+    let (ps, pw) = (
+        pad * l1(strip.along) + rounding,
+        pad * l1(strip.into) + rounding,
+    );
+    let out = [[s[0] - ps, s[1] + ps], [w[0] - pw, w[1] + pw]];
+    out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+}
+
+/// [`room`] of a free-form trim over `interval`, given the room `best` found so far: the
+/// least of `best` and the least `w` the trim reaches inside the slab where it rises, within
+/// the zone below it (never above). Nothing is sampled: the trim is halved until each piece's
+/// hull ([`hull_box`]) lies past the slab, at or below the joint line, no lower than the room
+/// already found, or inside the slab (or across its side within the zone) with its `w` within
+/// the zone, whose least is then taken. A point of a piece inside the slab where the trim
+/// rises bounds the room from above (its piece's least is no more), which prunes the rest.
+/// The pin reads the toes at 33 stations against the face (`toes_on_faces`); this is the
+/// closed-form reading's bound for a trim it has no formula for. `None` where a piece has
+/// no hull (a weight at or below zero).
+///
+/// # Errors
+///
+/// [`BeadError::Exhausted`], one unit per piece read.
+fn free_room(
+    curve: &Curve,
+    interval: Extent1d,
+    strip: &Strip,
+    mut best: f64,
+    budget: &mut Budget,
+) -> Result<Option<f64>, BeadError> {
+    let (near, far) = (strip.zone, strip.len - strip.zone);
+    let mut left = vec![(interval.min(), interval.max())];
+    while let Some((a, b)) = left.pop() {
+        budget.charge(1)?;
+        let Some([s, w]) = hull_box(curve, a, b, strip) else {
+            return Ok(None);
+        };
+        if s[1] <= near || s[0] >= far || w[1] <= 0.0 {
+            continue;
+        }
+        let floor = w[0].max(0.0);
+        if floor >= best {
+            continue;
+        }
+        for t in [a, b] {
+            let rel = curve.point(t) - strip.start;
+            let (x, y) = (rel.dot(strip.along), rel.dot(strip.into));
+            if x > near && x < far && y > 0.0 {
+                best = best.min(y);
+            }
+        }
+        let placed = (s[0] > near && s[1] < far) || s[1] - s[0] <= strip.zone;
+        let mid = 0.5 * (a + b);
+        if (placed && w[1] - w[0] <= strip.zone) || !(mid > a && mid < b) {
+            best = best.min(floor);
+            continue;
+        }
+        left.push((mid, b));
+        left.push((a, mid));
+    }
+    Ok(Some(best))
+}
+
+/// [`crossings`] of a free-form trim over `interval`, pushed onto `out`: each end within the
+/// zone of the joint line, and where a piece's hull ([`hull_box`]) holds `w = 0`, halved
+/// until its `w` lies within the zone of the line, the ends of its `s` (a run along the line
+/// gives its two ends, a crossing a cut within the zone of it). Returns `false` where a piece
+/// has no hull.
+///
+/// # Errors
+///
+/// [`BeadError::Exhausted`], one unit per piece read.
+fn free_crossings(
+    curve: &Curve,
+    interval: Extent1d,
+    strip: &Strip,
+    budget: &mut Budget,
+    out: &mut Vec<f64>,
+) -> Result<bool, BeadError> {
+    for t in [interval.min(), interval.max()] {
+        let rel = curve.point(t) - strip.start;
+        if rel.dot(strip.into).abs() <= strip.zone {
+            out.push(rel.dot(strip.along));
+        }
+    }
+    let mut left = vec![(interval.min(), interval.max())];
+    while let Some((a, b)) = left.pop() {
+        budget.charge(1)?;
+        let Some([s, w]) = hull_box(curve, a, b, strip) else {
+            return Ok(false);
+        };
+        if w[0] > 0.0 || w[1] < 0.0 {
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        if (w[0] >= -strip.zone && w[1] <= strip.zone) || !(mid > a && mid < b) {
+            out.extend(s);
+            continue;
+        }
+        left.push((mid, b));
+        left.push((a, mid));
+    }
+    Ok(true)
 }
 
 /// `s` and `w` of the conic `centre + rx cos t x + ry sin t y` over `frame`.
@@ -387,5 +518,50 @@ mod tests {
         assert!((got - want).abs() < 1e-12, "{got} {want}");
         // One unit per trim read: the three trims besides the joint.
         assert_eq!(budget.used(), 3);
+    }
+
+    /// The Bezier `(0,-2) (1,2) (2,2) (3,-2)` against the line `y = 0`:
+    /// `w(t) = -2 + 12 t - 12 t^2`, crossing 0 at `t = 1/2 -+ sqrt(1/12)`, where
+    /// `s = x = 3t`; both crossings read by the hulls within the zone, the ends (at w = -2)
+    /// not; and its room over the slab `0 < s < 3` is 0 (it rises from below the line).
+    #[test]
+    fn a_free_form_trim_crosses_and_rises_by_its_hulls() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let knots =
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, -2.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [3.0, -2.0, 0.0],
+        ];
+        let curve = Curve::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap(),
+        ));
+        let strip = Strip {
+            start: Point3::new(0.0, 0.0, 0.0),
+            along: Vec3::new(1.0, 0.0, 0.0),
+            into: Vec3::new(0.0, 1.0, 0.0),
+            len: 3.0,
+            zone,
+            slack: 0.0,
+            approx: doc.resolution().approx().mm(),
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let mut budget = Budget::unlimited();
+        let mut out = Vec::new();
+        assert!(free_crossings(&curve, over, &strip, &mut budget, &mut out).unwrap());
+        let h = (1.0_f64 / 12.0).sqrt();
+        for want in [3.0 * (0.5 - h), 3.0 * (0.5 + h)] {
+            assert!(
+                out.iter().any(|s| (s - want).abs() <= zone),
+                "{out:?} {want}"
+            );
+        }
+        assert!(out.iter().all(|s| (s - 3.0 * (0.5 - h)).abs() <= zone
+            || (s - 3.0 * (0.5 + h)).abs() <= zone), "{out:?}");
+        let room = free_room(&curve, over, &strip, f64::INFINITY, &mut budget).unwrap();
+        assert_eq!(room, Some(0.0));
     }
 }

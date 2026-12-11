@@ -30,11 +30,23 @@
 //! other degrees and spans over its own box, kept when a certified bound holds it within
 //! the tolerance, and the body follows as above with every side moved.
 //!
+//! **A face on an analytic surface** (a cylinder, a cone, a sphere, a torus, a revolved or
+//! extruded surface; row PF2961) is edited on its exact NURBS form over its box, as the pin
+//! makes it a sheet with a net first ([`scx_make::editable_sheet`], the pin's kernel
+//! `editable_sheet`): the form is in the analytic surface's own uv (the NURBS-compatible
+//! one), so the face's pcurves lie on the box's sides of the form as they lay on the
+//! surface (an axis line, an angle line at one height, a pole's point), and the face is a
+//! net face of the form. An edit puts the face on the moved form; an edge on a side whose row
+//! moved becomes the moved form's iso curve there, and the face's uses of it take the axis
+//! line of that side as their pcurve (the curve's parameter is the iso's now, not the
+//! angle); an edge on a side that did not move keeps its curve and its pcurve, exact on the
+//! form as on the surface. A face the form does not cover whole ([`NetUnsupported::Editable`]:
+//! trimmed inside its box, or a surface with no exact form) is refused by name.
+//!
 //! An edit is exact: no fit, no sampling, so nothing is owed (a refit's distance is
 //! certified, so nothing is owed for it either). What the pin does and this
-//! does not yet: a face on an analytic surface or a plane (the pin's kernel
-//! `editable_sheet`, an exact NURBS form or a Coons spline), and a neighbour on a curved
-//! surface other than a net face (the pin refuses that too).
+//! does not yet: a face on a plane (the pin's Coons spline of its edges), and a neighbour on
+//! a curved surface other than a net face (the pin refuses that too).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,9 +55,11 @@ use core::fmt;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Absent, Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
-use scx_curve::{Curve, Curve2, Line};
+use scx_curve::{AngleAxis, Curve, Curve2, Line, Line2};
+use scx_make::{EditableError, EditableUnsupported, editable_sheet};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::least_squares_on;
@@ -145,8 +159,18 @@ pub enum NetRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum NetUnsupported {
-    /// The face is not on a NURBS surface.
+    /// The face is not on a NURBS surface: a plane (its Coons spline is not edited yet), or,
+    /// where a NURBS surface is read as it is ([`surface_net`]), any other kind.
     NotNurbs(FaceId),
+    /// The face is on an analytic surface whose exact NURBS form is not the face's net
+    /// ([`scx_make::editable_sheet`]): the face is trimmed inside its box, or the surface
+    /// has no exact form.
+    Editable {
+        /// The face.
+        face: FaceId,
+        /// Why.
+        why: EditableUnsupported,
+    },
     /// The face has holes.
     Holes(FaceId),
     /// A use of `edge` is not an axis line on a side of the face's box: the face is trimmed.
@@ -203,6 +227,7 @@ impl fmt::Display for NetUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotNurbs(face) => write!(f, "{face}: not on a NURBS surface"),
+            Self::Editable { face, why } => write!(f, "{face}: no net of its own: {why}"),
             Self::Holes(face) => write!(f, "{face}: a face with holes"),
             Self::Trimmed { face, edge } => {
                 write!(
@@ -257,15 +282,23 @@ fn zone(body: &Brep) -> f64 {
 /// The side of the box `domain` (`[[u0, u1], [v0, v1]]`) a use's pcurve runs along: an
 /// axis line whose fixed coordinate is a side's. The pin's `side_in`.
 fn side_in(domain: [[f64; 2]; 2], geom: &UseGeom) -> Option<Boundary> {
-    let UseGeom::Pcurve {
-        curve: Curve2::Line(l),
-        ..
-    } = geom
-    else {
-        return None;
-    };
-    let (o, d) = (l.origin(), l.direction());
     let [[u0, u1], [v0, v1]] = domain;
+    let (o, d) = match geom {
+        UseGeom::Pcurve {
+            curve: Curve2::Line(l),
+            ..
+        } => (l.origin(), l.direction()),
+        // An analytic face's iso line in the angle's arc parameter: its other coordinate is
+        // fixed (PF2961; the form shares the surface's uv).
+        UseGeom::Pcurve {
+            curve: Curve2::AngleLine(l),
+            ..
+        } if l.rate() == 0.0 => match l.axis() {
+            AngleAxis::U => (Point2::new(0.0, l.other()), Vec2::new(1.0, 0.0)),
+            AngleAxis::V => (Point2::new(l.other(), 0.0), Vec2::new(0.0, 1.0)),
+        },
+        _ => return None,
+    };
     if d.x == 0.0 {
         if o.x == u0 {
             return Some(Boundary::UMin);
@@ -320,14 +353,45 @@ fn box_sides(
         return Err(NetUnsupported::Holes(face));
     };
     let domain = domain_box(surface);
+    let zone = zone(body);
     lp.uses()
         .map(|u| {
             let edge = u.record().edge;
-            side_in(domain, u.geom())
-                .map(|s| (edge, s))
+            let side = match u.geom() {
+                UseGeom::Point(p) => pole_side(surface, domain, *p, zone),
+                geom @ UseGeom::Pcurve { .. } => side_in(domain, geom),
+            };
+            side.map(|s| (edge, s))
                 .ok_or(NetUnsupported::Trimmed { face, edge })
         })
         .collect()
+}
+
+/// The side of the box `domain` of `surface` a pole's use at the point `p` stands on: a side
+/// `p` lies on whose whole iso line `surface` collapses to a point within `zone`, proved on
+/// its control points ([`NurbsSurface::collapsed`]). An analytic face's pole (a cone's apex,
+/// a sphere's) is a point in uv, not a line along its side (PF2961).
+fn pole_side(
+    surface: &NurbsSurface<3>,
+    domain: [[f64; 2]; 2],
+    p: Point2,
+    zone: f64,
+) -> Option<Boundary> {
+    let [[u0, u1], [v0, v1]] = domain;
+    let sides = [
+        (Boundary::VMin, p.y == v0, ParamAxis::U, [p.x, v0], [u0, u1]),
+        (Boundary::VMax, p.y == v1, ParamAxis::U, [p.x, v1], [u0, u1]),
+        (Boundary::UMin, p.x == u0, ParamAxis::V, [u0, p.y], [v0, v1]),
+        (Boundary::UMax, p.x == u1, ParamAxis::V, [u1, p.y], [v0, v1]),
+    ];
+    sides
+        .into_iter()
+        .find(|&(_, on, axis, at, range)| {
+            on && surface
+                .collapsed(axis, at, zone, Some(range))
+                .unwrap_or(false)
+        })
+        .map(|(side, ..)| side)
 }
 
 /// Why a net edit does not take face `face`'s surface `surface` for its knots: periodic
@@ -346,7 +410,15 @@ fn knot_refusal(face: FaceId, surface: &NurbsSurface<3>) -> Option<NetUnsupporte
 
 /// Face `face` of `body` as a [`FaceNet`] when it is a net face; `Err` saying why not.
 fn read_net(body: &Brep, face: FaceId) -> Result<FaceNet, LocalError> {
-    let surface = nurbs_face(body, face)?;
+    net_on(body, face, nurbs_face(body, face)?)
+}
+
+/// Face `face` of `body` as a [`FaceNet`] on `surface`, the face's own or its exact form.
+fn net_on(
+    body: &Brep,
+    face: FaceId,
+    surface: &Arc<NurbsSurface<3>>,
+) -> Result<FaceNet, LocalError> {
     let sides = box_sides(body, face, surface)?;
     if let Some(why) = knot_refusal(face, surface) {
         return Err(why.into());
@@ -357,6 +429,37 @@ fn read_net(body: &Brep, face: FaceId) -> Result<FaceNet, LocalError> {
         sides,
         ties,
     })
+}
+
+/// Face `face` of `body` as the net an edit moves, and whether it is an analytic face's exact
+/// form (module docs, PF2961): a NURBS face's own net ([`read_net`]); an analytic face's
+/// form over its box as [`scx_make::editable_sheet`] makes it, the face's uses on its sides.
+/// A plane's Coons spline is not taken yet ([`NetUnsupported::NotNurbs`]).
+fn edit_net(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<(FaceNet, bool), LocalError> {
+    let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
+    match f.surface() {
+        Surface::Nurbs(_) => return Ok((read_net(body, face)?, false)),
+        Surface::Plane(_) => return Err(NetUnsupported::NotNurbs(face).into()),
+        _ => {}
+    }
+    let sheet = match editable_sheet(body, face, cx) {
+        Ok(Some(sheet)) => sheet,
+        Ok(None) => return Err(NetUnsupported::NotNurbs(face).into()),
+        Err(EditableError::NoFace(_)) => return Err(LocalRefusal::NoFace(face).into()),
+        Err(EditableError::Unsupported(why)) => {
+            return Err(NetUnsupported::Editable { face, why }.into());
+        }
+        Err(e) => return Err(LocalDefect::Editable(e).into()),
+    };
+    let form = match sheet
+        .body
+        .face(sheet.faces.face)
+        .map(scx_brep::Face::surface)
+    {
+        Some(Surface::Nurbs(n)) => Arc::clone(n),
+        _ => return Err(NetUnsupported::NotNurbs(face).into()),
+    };
+    Ok((net_on(body, face, &form)?, true))
 }
 
 /// A face's control net as it is read for display ([`surface_net`]): the net of the NURBS
@@ -651,13 +754,13 @@ pub fn move_face_cvs(
         return Err(LocalRefusal::OtherDocument.into());
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let net = read_net(body, face)?;
+    let (net, form) = edit_net(body, face, cx)?;
     let moved = net.surface.with_points_moved(moves, zone(body))?;
     let mut picked = Vec::new();
     for &(p, _) in moves {
         picked.extend(tied(&net.ties, p));
     }
-    follow_and_splice(body, face, net, moved, &picked, cx)
+    follow_and_splice(body, face, (net, form), moved, &picked, cx)
 }
 
 /// `body` with face `face`'s picked control points moved by `delta` (and with a `falloff`
@@ -683,7 +786,7 @@ pub fn move_face_net(
         return Err(LocalRefusal::OtherDocument.into());
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let net = read_net(body, face)?;
+    let (net, form) = edit_net(body, face, cx)?;
     let moved = net.surface.displaced(picks, delta, falloff, zone(body))?;
     let (rows, cols) = net.dims();
     let weights = net_weights(rows, cols, picks, falloff)?;
@@ -695,7 +798,7 @@ pub fn move_face_net(
             }
         }
     }
-    follow_and_splice(body, face, net, moved, &picked, cx)
+    follow_and_splice(body, face, (net, form), moved, &picked, cx)
 }
 
 /// The most samples [`rebuild_face`] takes (the pin's `REBUILD_MAX_SAMPLES`).
@@ -748,7 +851,7 @@ pub fn rebuild_face(
         return Err(LocalRefusal::OtherDocument.into());
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let net = read_net(body, face)?;
+    let (net, form) = edit_net(body, face, cx)?;
     let fit = refit(&net.surface, degrees, spans, tol)?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let bound = fit.distance(&net.surface).map_err(NetEditError::Surface)?;
@@ -764,6 +867,7 @@ pub fn rebuild_face(
             moved: fit,
             points: Vec::new(),
             whole: true,
+            form,
         }],
         steps,
         cx,
@@ -846,6 +950,9 @@ struct Edit {
     points: Vec<Index>,
     /// Every side and corner moved (a refit, whose net is not the old one's).
     whole: bool,
+    /// The face is an analytic face's exact form (PF2961): its uses of a moved edge take the
+    /// axis line of their side, as the edge is the moved form's iso curve now.
+    form: bool,
 }
 
 impl Edit {
@@ -884,7 +991,7 @@ impl Edit {
 fn follow_and_splice(
     body: &Brep,
     face: FaceId,
-    net: FaceNet,
+    (net, form): (FaceNet, bool),
     moved: NurbsSurface<3>,
     picked: &[Index],
     cx: &mut Cx<'_>,
@@ -923,6 +1030,7 @@ fn follow_and_splice(
         moved,
         points: mine.into_keys().collect(),
         whole: false,
+        form,
     }];
     for (g, points) in moves {
         let Some(n) = faces.remove(&g) else {
@@ -936,56 +1044,93 @@ fn follow_and_splice(
             moved,
             points: points.into_keys().collect(),
             whole: false,
+            form: false,
         });
     }
     splice(body, &edits, steps, cx)
 }
 
-/// The curve of the moved edge `edge` that `face`'s use runs along `side` of `moved`: the
-/// iso curve there, run as the use's pcurve runs (`C(t) = S(L(t))`, `L` the pcurve).
+/// The curve of the moved edge `edge` that `face`'s use runs along `side` of `moved`, with
+/// its interval: the iso curve there, run as the use runs from the edge's start to its end
+/// (the iso over the along-coordinates `a0` to `a1` of the use's two ends, or reversed, its
+/// parameter negated, over `-a0` to `-a1`). On a net face, whose pcurve is the iso's own
+/// parameter, that is the edge's interval as it was; on an analytic face's form (PF2961),
+/// whose pcurve runs in the edge's own parameter, the iso's.
 fn moved_curve(
     body: &Brep,
     face: FaceId,
     edge: EdgeId,
     side: Boundary,
     moved: &NurbsSurface<3>,
-) -> Result<NurbsCurve<3>, LocalError> {
+    form: bool,
+) -> Result<(NurbsCurve<3>, Extent1d, bool), LocalError> {
     let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
     let trimmed = NetUnsupported::Trimmed { face, edge };
     let u = f.uses().find(|u| u.record().edge == edge).ok_or(trimmed)?;
-    let UseGeom::Pcurve {
-        curve: Curve2::Line(l),
-        ..
-    } = u.geom()
-    else {
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
         return Err(trimmed.into());
     };
-    let (o, d) = (l.origin(), l.direction());
-    let [[u0, u1], [v0, v1]] = domain_box(&body_surface(body, face)?);
-    let (fixed_axis, at, along_origin, along_dir) = match side {
-        Boundary::UMin => (ParamAxis::U, u0, o.y, d.y),
-        Boundary::UMax => (ParamAxis::U, u1, o.y, d.y),
-        Boundary::VMin => (ParamAxis::V, v0, o.x, d.x),
-        Boundary::VMax => (ParamAxis::V, v1, o.x, d.x),
+    // A net face's pcurve is the iso's own parameter or its negation; it is kept, so any
+    // other is refused. An analytic face's form takes the side's line afresh.
+    let identity = match curve {
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            match side {
+                Boundary::UMin | Boundary::UMax => o.y == 0.0 && d.y.abs() == 1.0,
+                Boundary::VMin | Boundary::VMax => o.x == 0.0 && d.x.abs() == 1.0,
+            }
+        }
+        _ => false,
     };
-    let iso = moved.iso(fixed_axis, at).map_err(NetEditError::Surface)?;
-    // the pcurve is the identity of the iso parameter, or its negation (a reversed curve)
-    if along_origin == 0.0 && along_dir == 1.0 {
-        Ok(iso)
-    } else if along_origin == 0.0 && along_dir == -1.0 {
-        Ok(iso.reversed())
-    } else {
-        Err(trimmed.into())
+    if !(form || identity) {
+        return Err(trimmed.into());
     }
+    let [[u0, u1], [v0, v1]] = domain_box(moved);
+    let (fixed_axis, at) = match side {
+        Boundary::UMin => (ParamAxis::U, u0),
+        Boundary::UMax => (ParamAxis::U, u1),
+        Boundary::VMin => (ParamAxis::V, v0),
+        Boundary::VMax => (ParamAxis::V, v1),
+    };
+    let along = |p: Point2| match fixed_axis {
+        ParamAxis::U => p.y,
+        ParamAxis::V => p.x,
+    };
+    let (a0, a1) = (
+        along(curve.point(interval.min())),
+        along(curve.point(interval.max())),
+    );
+    let iso = moved.iso(fixed_axis, at).map_err(NetEditError::Surface)?;
+    let (curve, span, reversed) = if a0 < a1 {
+        (iso, Extent1d::new(a0, a1), false)
+    } else {
+        (iso.reversed(), Extent1d::new(-a0, -a1), true)
+    };
+    Ok((curve, span.ok_or(trimmed)?, reversed))
 }
 
-/// The NURBS surface face `face` of `body` lies on.
-fn body_surface(body: &Brep, face: FaceId) -> Result<NurbsSurface<3>, LocalError> {
-    match body.face(face).map(scx_brep::Face::surface) {
-        Some(Surface::Nurbs(s)) => Ok((**s).clone()),
-        Some(_) => Err(NetUnsupported::NotNurbs(face).into()),
-        None => Err(LocalRefusal::NoFace(face).into()),
-    }
+/// The pcurve of a use along `side` of the box `domain` of an edge [`moved_curve`] made over
+/// `interval`: the side's axis line in the iso's parameter, or its negation for a reversed
+/// iso (a negative interval's).
+fn side_pcurve(
+    domain: [[f64; 2]; 2],
+    side: Boundary,
+    reversed: bool,
+    interval: Extent1d,
+) -> Result<UseGeom, LocalError> {
+    let [[u0, u1], [v0, v1]] = domain;
+    let s = if reversed { -1.0 } else { 1.0 };
+    let (origin, dir) = match side {
+        Boundary::UMin => (Point2::new(u0, 0.0), Vec2::new(0.0, s)),
+        Boundary::UMax => (Point2::new(u1, 0.0), Vec2::new(0.0, s)),
+        Boundary::VMin => (Point2::new(0.0, v0), Vec2::new(s, 0.0)),
+        Boundary::VMax => (Point2::new(0.0, v1), Vec2::new(s, 0.0)),
+    };
+    let line = Line2::new(origin, dir).map_err(LocalDefect::Curve)?;
+    Ok(UseGeom::Pcurve {
+        curve: Curve2::Line(line),
+        interval,
+    })
 }
 
 /// The defect of an edge the body or draft does not hold.
@@ -1021,6 +1166,7 @@ fn splice(
     let edited: Vec<FaceId> = edits.iter().map(|e| e.face).collect();
     // the moved edges and their curves, the first edit that has each giving it
     let mut moved_edges: BTreeMap<EdgeId, Curve> = BTreeMap::new();
+    let mut spans: BTreeMap<EdgeId, (Extent1d, bool)> = BTreeMap::new();
     for edit in edits {
         for &(edge, side) in &edit.net.sides {
             if !edit.changed(side) || moved_edges.contains_key(&edge) {
@@ -1030,9 +1176,11 @@ fn splice(
             if matches!(e.shape(), EdgeShape::Collapsed) {
                 continue;
             }
-            let c = moved_curve(body, edit.face, edge, side, &edit.moved)?;
+            let (c, span, reversed) =
+                moved_curve(body, edit.face, edge, side, &edit.moved, edit.form)?;
             steps += c.points().len() as u64;
             moved_edges.insert(edge, Curve::Nurbs(Arc::new(c)));
+            spans.insert(edge, (span, reversed));
         }
     }
     // the vertices that moved: each corner of an edited face's box whose net point moved
@@ -1110,8 +1258,28 @@ fn splice(
         followed.insert(e.id(), Curve::Line(Line::through(start, end)?));
     }
     for edit in edits {
-        if let Some(f) = draft.face_mut(edit.face) {
-            f.surface = Surface::Nurbs(Arc::new(edit.moved.clone()).with_smooth_periods());
+        let Some(f) = draft.face_mut(edit.face) else {
+            continue;
+        };
+        f.surface = Surface::Nurbs(Arc::new(edit.moved.clone()).with_smooth_periods());
+        if !edit.form {
+            continue;
+        }
+        // An analytic face's uses of a moved edge: the axis line of their side, in the
+        // moved iso's parameter (PF2961). Its other uses stay, exact on the form.
+        let domain = domain_box(&edit.moved);
+        let Some(lp) = f.loops.first_mut() else {
+            continue;
+        };
+        for (u, &(edge, side)) in lp.uses.iter_mut().zip(&edit.net.sides) {
+            let Some(&(span, reversed)) = spans.get(&edge) else {
+                continue;
+            };
+            if u.edge != edge {
+                return Err(absent(edge).into());
+            }
+            u.geom = side_pcurve(domain, side, reversed, span)?;
+            u.bound = None;
         }
     }
     for (edge, curve) in moved_edges.iter().chain(&followed) {
@@ -1120,7 +1288,7 @@ fn splice(
             (_, true) => {
                 Extent1d::new(0.0, 1.0).ok_or(NetUnsupported::EdgeLeftBehind { edge: *edge })?
             }
-            (EdgeShape::Curve { interval, .. }, false) => *interval,
+            (EdgeShape::Curve { .. }, false) => spans.get(edge).ok_or_else(|| absent(*edge))?.0,
             (EdgeShape::Collapsed, false) => continue,
         };
         r.shape = EdgeShape::Curve {
