@@ -1223,6 +1223,7 @@ fn trace_links(
         centred,
         to,
         across,
+        plain: joins.map(|j| j.is_some_and(|v| chain.plain_at(v))),
         stop,
     };
     // per link, its end on the section of the link before across a sharp side edge by the
@@ -1975,6 +1976,9 @@ struct LinkAsk<'a, 'b> {
     /// sharp side edge by the first-order bound (row `PF1613`, [`Chain::behind_at`]): its
     /// march runs on past the vertex as past an open end, to cross that section's plane.
     across: [bool; 2],
+    /// Per end, whether it is a plain Join of the chain, not one across a sharp side edge
+    /// ([`Chain::plain_at`]): the plan read the side edge there smooth (row `PF2876`).
+    plain: [bool; 2],
     /// Per end, whether the link's spine runs on past it along the link across the join,
     /// the two spines joined into one ([`spine_past`]): where the crossing rule moved this
     /// end there on that joined spine (row `PF2333`).
@@ -2036,6 +2040,7 @@ impl LinkAsk<'_, '_> {
             self.rolled,
             [on[0].or(self.to[0]), on[1].or(self.to[1])],
             self.across,
+            self.plain,
             self.spined,
             self.on_beside,
             self.sections,
@@ -2304,6 +2309,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 centred: false,
                 to: [None; 2],
                 across: [false; 2],
+                plain: [false; 2],
                 spined: [false; 2],
                 waits: [false; 2],
                 on_beside: [false; 2],
@@ -3154,6 +3160,7 @@ fn run<R: Reach>(
     rolls: [bool; 2],
     on: [Option<f64>; 2],
     across: [bool; 2],
+    plain: [bool; 2],
     spined: [bool; 2],
     on_beside: [bool; 2],
     sections: [Option<radial::EndPlane>; 2],
@@ -3836,7 +3843,7 @@ fn run<R: Reach>(
                 first,
                 seeds,
                 [lims, [reach, 0.0]],
-                joins,
+                (joins, plain),
                 size,
                 section,
                 budget,
@@ -4806,7 +4813,7 @@ fn march_run<R: Reach>(
     first: Station,
     seeds: [Point2; 2],
     [lims, [reach, _]]: [[f64; 2]; 2],
-    joins: [Option<VertexId>; 2],
+    (joins, plain): ([Option<VertexId>; 2], [bool; 2]),
     size: DefSize,
     section: Section,
     budget: &mut Budget,
@@ -4943,8 +4950,24 @@ fn march_run<R: Reach>(
             let ahead = tracer.on(joint.far, joint.far_end);
             let back = tracer.on(joint.near, joint.near_end);
             (
-                ahead.march(&joint.far_knot, 1.0, lims[1], end_join, budget, stop)?,
-                back.march(&joint.near_knot, -1.0, lims[0], start_join, budget, stop)?,
+                ahead.march(
+                    &joint.far_knot,
+                    1.0,
+                    lims[1],
+                    end_join,
+                    plain[1],
+                    budget,
+                    stop,
+                )?,
+                back.march(
+                    &joint.near_knot,
+                    -1.0,
+                    lims[0],
+                    start_join,
+                    plain[0],
+                    budget,
+                    stop,
+                )?,
             )
         }
         (None, Some(k0)) => {
@@ -4952,8 +4975,8 @@ fn march_run<R: Reach>(
                 return Err(TraceError::Folds { edge: e, t: tm });
             }
             (
-                tracer.march(&k0, 1.0, lims[1], end_join, budget, stop)?,
-                tracer.march(&k0, -1.0, lims[0], start_join, budget, stop)?,
+                tracer.march(&k0, 1.0, lims[1], end_join, plain[1], budget, stop)?,
+                tracer.march(&k0, -1.0, lims[0], start_join, plain[0], budget, stop)?,
             )
         }
         (None, None) => return Err(TraceError::Stopped),
@@ -6434,6 +6457,7 @@ impl<'a> Tracer<'a> {
         &self,
         j: usize,
         v: VertexId,
+        plain: bool,
         end: &Station,
         budget: &mut Budget,
         stop: &Stop,
@@ -6461,6 +6485,13 @@ impl<'a> Tracer<'a> {
                 Err(TraceError::Smooth { .. }) => return Ok(true),
                 Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
                 _ => {}
+            }
+            // a plain Join (not across a sharp side edge) is where the plan read the one side
+            // edge between the links' faces smooth, the rounds' reach and the creases near
+            // taken into account (`plan::side_at`, row PF2725): the rail runs on across it as
+            // across a seam, as the plan joined the links (row PF2876)
+            if plain && self.body.vertex(v).is_some_and(|x| x.edges().count() == 3) {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -6976,6 +7007,7 @@ impl<'a> Tracer<'a> {
         dir: f64,
         limit: f64,
         join: Option<VertexId>,
+        plain: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
@@ -7415,7 +7447,7 @@ impl<'a> Tracer<'a> {
                 for (j, slot) in found.iter_mut().enumerate() {
                     if let Some((bracket, _)) = slot
                         && bracket[1] == limit
-                        && here.on_seam_at_join(j, v, knot.station(), budget, stop)?
+                        && here.on_seam_at_join(j, v, plain, knot.station(), budget, stop)?
                     {
                         *slot = None;
                     }
@@ -9538,7 +9570,7 @@ mod tests {
             let seed = [Point2::new(t0, 0.1), Point2::new(t0, -0.1)];
             let st = t.blend.station_from(t0, seed).unwrap();
             let k0 = t.rail_knot(&st, Approach::Below).unwrap();
-            t.march(&k0, 1.0, 2.0, None, budget, &stop).unwrap()
+            t.march(&k0, 1.0, 2.0, None, false, budget, &stop).unwrap()
         };
         let whole = leg(1.0, &mut budget).spans.len();
         for ulps in [3.0, 10.0] {
