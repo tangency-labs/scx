@@ -237,6 +237,11 @@ pub(crate) fn thin_at_contacts(
                 ));
             }
         }
+        if let Some(faces) = dipped_corner(ops, ff, l, rule, labels, budget, stop)? {
+            return Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { faces },
+            ));
+        }
     }
     Ok(thin)
 }
@@ -421,6 +426,153 @@ fn pinched_corner(
         .max_by(|p, q| p.0.total_cmp(&q.0))
         .map_or(f0, |&(_, f)| f);
     Ok(Some((pair(nearest), Reading::Lost)))
+}
+
+/// Whether a convex edge lying on a planar face of the other side (inside it, or along its
+/// boundary edge) dips through it past rounding, its operand's corner standing on the face's
+/// material side, both planar faces beside it rising from it toward the face (`PF2867`): the
+/// material of both operands between the edge and the face lies in the wedge of the two
+/// faces' planes under the face's, a lump no thicker than the edge's depth, which the zone
+/// bounds, and where
+/// the selection makes it solid with both cells beside it void (the operands' own sides of
+/// it, an intersection's) the build answers empty there, a lump removed whole. Refused as
+/// [`Reading::Lost`], Brett's sub-resolution ruling (c) (the strip cubes below the collapse
+/// offsets, the corner of the turned cube 1e-7 to 5e-7 inside the other's face: the pin
+/// answers empty, docs/12 `sub-resolution-lump-refused-where-the-pin-empties`).
+///
+/// An edge beside a face that is the face's coincident partner, on the face within
+/// rounding, not convex, with a face beside it falling away from the face (its material
+/// reaching deeper than the edge), or with a face that is not a plane is not asked here.
+///
+/// Its work is nothing where the selection keeps the lump's cell or one beside it either
+/// way the face could stand; else a foot on the face, and where the edge dips past rounding,
+/// a foot and a normal on each face beside it and a convexity reading.
+///
+/// # Errors
+///
+/// The feet's errors.
+fn dipped_corner(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    l: &Lying,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[FaceId; 2]>, BooleanError> {
+    let defect = || BooleanError::Defect(BooleanDefect::Build);
+    let (own, other) = (ops.of(l.side), ops.of(l.side.other()));
+    let edge = own.edge(l.edge).ok_or_else(defect)?;
+    let beside: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let [f0, f1] = beside[..] else {
+        return Ok(None);
+    };
+    let plane =
+        |f: Option<scx_brep::Face<'_>>| f.is_some_and(|f| matches!(f.surface(), Surface::Plane(_)));
+    if f0 == f1 || !plane(other.face(l.face)) || !plane(own.face(f0)) || !plane(own.face(f1)) {
+        return Ok(None);
+    }
+    let pair = |f: FaceId| match l.side {
+        Side::A => [f, l.face],
+        Side::B => [l.face, f],
+    };
+    if ff
+        .coincident
+        .iter()
+        .any(|c| c.faces == pair(f0) || c.faces == pair(f1))
+    {
+        return Ok(None);
+    }
+    // The cells: inside both operands (between the edge and the face), inside the face's
+    // operand alone (past the edge's faces) and inside the edge's alone (past the face).
+    let face_back = material_back(other, l.face)?;
+    let (both, face_only, edge_only) = match l.side {
+        Side::B => {
+            let [front, back] = labels.face_cells(other, l.face)?;
+            let (inside, outside) = if face_back {
+                (back, front)
+            } else {
+                (front, back)
+            };
+            (
+                inside.union(labels.tool),
+                inside,
+                outside.union(labels.tool),
+            )
+        }
+        Side::A => {
+            let [front, back] = labels.face_cells(own, f0)?;
+            let (out, inn) = if material_back(own, f0)? {
+                (front, back)
+            } else {
+                (back, front)
+            };
+            (inn.union(labels.tool), out.union(labels.tool), inn)
+        }
+    };
+    let solid = |m: Membership| (rule.solid)(m);
+    if !(solid(both) && !solid(face_only) && !solid(edge_only)) {
+        return Ok(None);
+    }
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return Ok(None);
+    };
+    let t = l.t.mid();
+    let at = curve.point(t);
+    let Some(tangent) = curve.tangent_dir(t, Approach::Above) else {
+        return Ok(None);
+    };
+    let tangent = tangent.as_vec();
+    let face = other.face(l.face).ok_or_else(defect)?;
+    // perf: one foot on the face per lying piece inside it where the selection would lose
+    // the lump (intersections with an edge on a face; PF2867).
+    let (uv, foot, _) = surface_foot(face, l.side.other(), at, budget, stop)?;
+    let Some(n) = face
+        .surface()
+        .normal(uv, [Approach::Above; 2])
+        .map(scx_num::math::UnitVec3::as_vec)
+    else {
+        return Ok(None);
+    };
+    // From the edge toward the face: the face's outside, where the edge stands inside it.
+    let up = if face_back { n } else { -n };
+    let depth = (foot - at).dot(up);
+    if depth <= feet_rounding([face, own.face(f0).ok_or_else(defect)?], at) {
+        return Ok(None);
+    }
+    // Each face beside the edge: its outside normal, and its direction away from the edge
+    // square to it (the side of the other face's outside it lies on, the edge convex).
+    let mut outs = Vec::with_capacity(2);
+    for f in [f0, f1] {
+        let beside = own.face(f).ok_or_else(defect)?;
+        let (uv, _, _) = surface_foot(beside, l.side, at, budget, stop)?;
+        let Some(nf) = beside
+            .surface()
+            .normal(uv, [Approach::Above; 2])
+            .map(scx_num::math::UnitVec3::as_vec)
+        else {
+            return Ok(None);
+        };
+        outs.push(if material_back(own, f)? { nf } else { -nf });
+    }
+    let [o0, o1] = outs[..] else {
+        return Ok(None);
+    };
+    let away = |o: Vec3, other: Vec3| {
+        let w = tangent.cross(o);
+        if w.dot(other) > 0.0 { -w } else { w }
+    };
+    if [away(o0, o1), away(o1, o0)]
+        .iter()
+        .any(|w| w.dot(up) < -NORMAL_ROUNDING)
+    {
+        return Ok(None);
+    }
+    // perf: one convexity reading per lying edge that dips through its face past rounding
+    // with a lump the selection would lose (PF2867).
+    let convex = scx_bodyq::convex_at_param(own, l.edge, t, PARALLEL_ANGLE_RAD)
+        .is_ok_and(|c| c == scx_bodyq::Convexity::Convex);
+    Ok(convex.then(|| pair(f0)))
 }
 
 /// How far the planar face `f` stands from the plane `of` at most, with rounding, where that
@@ -736,12 +888,16 @@ enum Reading {
 /// [`thin_at_contacts`] records ([`Film`]); the pairs with a wall between two voids
 /// (`walls`: those films, and the films [`crate::removed::films`] reads as opened) or a gap
 /// between two solids (`gaps`: read as closed) somewhere. Their dropped pieces are held to
-/// the result's connectivity ([`sheets`], [`sheets_held`], PF2784).
+/// the result's connectivity ([`sheets`], [`sheets_held`], PF2784). Of those, the pairs of
+/// lone pieces alone (`lone`: a piece lying on a face of the other side, no coincident pair
+/// or strip, PF2783's reading) are held only against a lump or shell removed whole
+/// (`PF2867`).
 #[derive(Debug, Default)]
 pub(crate) struct Thin {
     pub(crate) films: Vec<Film>,
     pub(crate) walls: BTreeSet<[FaceId; 2]>,
     pub(crate) gaps: BTreeSet<[FaceId; 2]>,
+    pub(crate) lone: BTreeSet<[FaceId; 2]>,
 }
 
 impl Thin {
@@ -802,11 +958,13 @@ impl Dropped {
 /// (`wall`), or a gap thinner than it between two solids, collapsed onto the pair. `faces` is
 /// one of its pairs, named in a refusal; `beside` the kept faces along its outline, the edges
 /// its pieces use once (an edge between two of its pieces, or a seam, is inside it).
+/// `lone` where every piece of it is on pairs of [`Thin::lone`] alone.
 #[derive(Debug)]
 pub(crate) struct Sheet {
     pub(crate) faces: [FaceId; 2],
     pub(crate) wall: bool,
     pub(crate) beside: BTreeSet<FaceId>,
+    pub(crate) lone: bool,
 }
 
 /// The sheets the build drops: the `dropped` pieces of the pairs `thin` read a wall on with
@@ -846,14 +1004,19 @@ pub(crate) fn sheets(
         let mut uses_of: BTreeMap<EdgeId, usize> = BTreeMap::new();
         let mut todo = vec![first];
         let mut faces = None;
+        let mut lone = true;
         while let Some(i) = todo.pop() {
             let Some(d) = dropped.get(i) else {
                 continue;
             };
+            let pairs = if d.solid { &thin.gaps } else { &thin.walls };
             if faces.is_none() {
-                let pairs = if d.solid { &thin.gaps } else { &thin.walls };
                 faces = pairs.iter().find(|&&p| d.on(p)).copied();
             }
+            lone &= pairs
+                .iter()
+                .filter(|&&p| d.on(p))
+                .all(|p| thin.lone.contains(p));
             for &e in &d.edges {
                 *uses_of.entry(e).or_default() += 1;
                 for &j in at.get(&(wall, e)).into_iter().flatten() {
@@ -874,6 +1037,7 @@ pub(crate) fn sheets(
                     faces,
                     wall,
                     beside: BTreeSet::new(),
+                    lone,
                 },
                 outline,
             ));
@@ -899,7 +1063,9 @@ pub(crate) fn sheets(
 /// solids is closed, as the ruling's (a) has it. An empty result with a wall dropped (the
 /// strip cubes' wedge, intersected: the pin answers empty) is a lump removed whole: refused
 /// as well (`PF2748`, coordinator 12-10; docs/12
-/// `sub-resolution-lump-refused-where-the-pin-empties`).
+/// `sub-resolution-lump-refused-where-the-pin-empties`). A sheet of lone pieces alone
+/// ([`Sheet::lone`]) is refused only where it was a lump or a void shell of its own (the
+/// strip cubes with straight NURBS edges, whose wedge's pieces are read as lone, `PF2867`).
 ///
 /// A face beside a sheet that a later stage collapsed as a lens or a strip is read as the
 /// face across that took its place (`live`), one of its own shell, so with the same regions
@@ -936,7 +1102,12 @@ pub(crate) fn sheets_held(
                 }
             }
         }
-        let held = if sheet.wall {
+        // A lone piece's sheet (`PF2867`) is held against a lump or shell removed whole
+        // only: one beside two solids stays as built (the pin's grooved-target wedge cuts,
+        // #22878/#21931, keep a groove sliver on the wedge's plane, the cut two leftovers).
+        let held = if sheet.lone {
+            !regions.is_empty()
+        } else if sheet.wall {
             regions.len() == 1
         } else {
             !regions.is_empty()
