@@ -85599,9 +85599,12 @@ pin-shape: none.
   apart from the face, its zone (`Floor::zone`: the square, or a sliver's band) is quartered
   up to `FLOOR_CUT_DEPTH` (8) times until every part's certified box is apart from every
   partner box of the field side or past a side of its extent (`past_side`), the screen's own
-  geometric drop tests. Such a floor holds no point within the tolerance of the face and is
-  dropped. A floor on the face fails at its first vertex. Not a retry: it runs on every floor,
-  up front.
+  geometric drop tests. Such a floor holds no point within the tolerance of the face. The
+  trace drops its floors only when every one is proved off (testing stops at the first that is
+  not): dropping one of several left a kept neighbour's end unjoined on their common edge, and
+  CI's first run refused `scx-taper` `drafted_walls_meeting_only_at_a_kinks_vertex_are_decided`
+  (gap 2.5, tangent corner) that way. A floor on the face fails at its first vertex. Not a
+  retry: it runs on every trace's floors, up front.
 - **Tried and dropped.** An angle test for a cylinder field side (`Cylinder::apart_beside`,
   half-planes through the arc's end rulings) in `drops` and in the cut: it decided nothing
   more and cut no part sooner on these cases, so it is not in the slice.

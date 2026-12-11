@@ -813,6 +813,9 @@ impl FieldRules<'_> {
     /// rim against a strip of the face beside that rim, whose box meets the square's but
     /// whose points are not near it). Tried only where every vertex of the floor is apart
     /// alone, so a floor on the face pays one test per vertex. Each part tested is charged.
+    /// The trace drops its floors only when every one is proved off, and stops testing at the
+    /// first that is not: a floor kept beside a dropped one would end unjoined on their
+    /// common edge (the drafted kink's walls, `scx-taper` general tests).
     ///
     /// # Errors
     ///
@@ -4802,6 +4805,10 @@ pub(super) fn traced(
     let mut near = Vec::new();
     let mut spans = Vec::new();
     let mut floors = Vec::new();
+    // Whether every floor is proved off the field side's face (PF2850): they are then
+    // dropped together. One kept beside one dropped would leave its end on their common edge
+    // unjoined.
+    let mut off_face = true;
     // The shoulders the floors answer (row PF2606: a sliver touch holds those meeting it).
     let mut shoulders: Vec<Extent2d> = Vec::new();
     // The squares the cells' traces proved a saddle about them (row PF2415).
@@ -4954,9 +4961,8 @@ pub(super) fn traced(
                 // tight corner's shell inward 177.8G -> 378.0G op (pin 46.4G), the pocket's
                 // outward 89.2G -> 160.5G (pin 17.8G), most of it the pair's other strips.
                 for x in f.floors {
-                    if !piece.floor_apart(&x, budget, stop)? {
-                        floors.push(x);
-                    }
+                    off_face = off_face && piece.floor_apart(&x, budget, stop)?;
+                    floors.push(x);
                 }
                 shoulders.extend(f.shoulders);
                 crossing_squares
@@ -4976,6 +4982,9 @@ pub(super) fn traced(
         abouts.extend(o.abouts);
         joins.extend(o.joins);
         banded |= o.banded;
+    }
+    if off_face {
+        floors.clear();
     }
     // Each crossing square of a valley piece is traced alone (row PF1829): the trace, not the
     // floors, follows a crossing. Its arcs link with the others' by place.
