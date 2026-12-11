@@ -83977,3 +83977,107 @@ retries: none. slow-downs: none (one constraint walk per halved side, replacing 
 
 retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
 sampled: none. solidcore bugs: none.
+
+## offset-ssi-3 slice 3 as built (12-11, area-offset-ssi-3-3): PF2850, the G2 corner fill's corner charts
+
+- **The pairs.** The shell under a G2 corner, 1.25 thick: the offset's gate asks the fill's
+  offset (face 15, a dense bicubic net) against the walls about its corners, faces 3, 4, 6,
+  7 and 8. The intersector refused all five `Unresolved`, 0.03 to 0.3 from the corners at
+  vertices 8, 13, 15 and 19. They pass the gate today only because the gate is not yet
+  strict.
+- **Cause.** The corner balls were open where `local` proves each face a graph over the
+  ball's plane (`general::height_hessian_over`). The net's parametrization is very uneven
+  near its corners: `S_u . e1` runs from 0.67 to 1.88 on a uv box 0.4 by 0.9. Its Jacobian
+  enclosed over the ball's chart box held a singular matrix, though the face is a graph
+  there. Cutting the box finer is not enough either. Past the face's trim, still inside the
+  chart box, the net folds over: below vertex 8 and 0.3 from it, `S_u x S_v` turns over
+  (the projected Jacobian's determinant reaches -0.18). So the coordinates are no chart on
+  the box at all, only on the face's own parameters.
+- **As built (`scx-check` `cross/corner.rs`):**
+  - `graph_over`: the whole box first, as before. Where that fails, `graph_pieces` tries
+    the box in pieces. Where that fails too, it tries the convex hull of `near_cells`: the
+    cells of the box not proved past the ball nor outside the face (`Face::side_of_cell`),
+    halved up to 7 times. Near the trim a cell is kept whole only when proved inside the
+    face.
+  - `one_to_one` proves that the plane's coordinates take no two points of the convex
+    region to one. The chord directions in uv are cut into 16 sectors. For each sector, one
+    direction `c` of the plane is taken, and `c . J(u) w` is proved positive over every
+    piece meeting the region, for the whole sector. By the mean value theorem along the
+    segment, `c . (P(p) - P(q)) > 0`.
+  - One matrix for all directions (the inverse of the middle's Jacobian, needing a positive
+    definite symmetric part of `M J`) failed where the parametrization nearly folds.
+  - The Hessian, gradient and side of the normal are then the hulls of the pieces' own
+    (`graph_whole`).
+
+  Each choice (piece and sector counts, halvings) is a choice of method. Every piece is
+  proved by its own enclosure, and pieces left out are proved to miss the region.
+- **Review fixes (chart-review-1, verdict FIX):**
+  - F1, unsound: a sphere is read about a vertex on a chart turned afresh
+    (`regular_chart`), whose parameters are not the face's, but `near_cells` read its
+    cells against the face's own boundary. So cells holding the face's points in the ball
+    could be proved outside and dropped. Now the face's region is read only on its own
+    chart (`own_region`). New unit test:
+    `a_sphere_charted_afresh_reads_its_cells_without_the_face_s_boundary` (a lune about
+    its pole).
+  - F2: `one_to_one`'s half turn ended at `(cos pi, sin pi) = (-1, 1.2e-16)`, so the
+    directions within 1.2e-16 rad of `-(1, 0)` were in no sector. Its two end edges are now
+    exactly `(1, 0)` and `(-1, 0)`.
+  - F3: over the near hull `H`, the chart held only over `P(H)`. That ends about one cell
+    past the face's trims, so it is not convex, and the segments the inner disc's Taylor
+    bound, the apart cone and a shared edge's band read between points of both faces
+    need not lie over it. Rather than argue about non-convex domains, the path now proves
+    a convex domain (`graph_domain`):
+    - `K` is the convex hull, in the plane, of the cells' image boxes and of the square of
+      half-width `2 allowed + |S(foot) - V|` about `V`. That square holds the inner disc
+      (under the allowance), the apexes and the tangency (within `e < inner`), and the
+      foot.
+    - `U` is the convex hull of the cells grown 2 cells each way (then 4, if that fails),
+      clipped to the surface's domain, together with the foot.
+    - `P` of every piece of `U`'s boundary is proved off `K`.
+    - With `P` proved one to one on `U`, `P(U)` is the region bounded by
+      `P(boundary of U)`. `K` is connected, misses that boundary and holds `P(foot)`, so
+      `K` lies inside `P(U)`. The face is then a graph over the convex `K`, and every
+      segment the later arguments read lies over it.
+    - Growing by 4 cells first failed face 4's ball: one to one was not proved over the
+      wider polygon. Growing by 1 cell failed the boundary proof. Growing by 2 decides
+      all five pairs.
+- **Second review (chart-review-2: F1, F2 and the F3 argument hold):**
+  - G1: a shared edge's band steps from a common point to the trim point beside it, up to
+    twice the allowance away. At the ball's rim that point can lie past the reach, so its
+    cell could be dropped. The cells are now read to `reach + 2 allowed` (with the chart
+    box at that reach).
+  - G2: the tangent path's Taylor at `T` read its Hessian from a box chart about `T`, not
+    from the graph over the face's parameters. A face charted by `graph_domain` now uses
+    that graph's Hessian (`Graph::domain`), the only one proved over `K`.
+  - Cost: the G2 test 989.05G -> 990.35G (+0.13%); pm1_5c unchanged (226.33G).
+- **The pairs now:** (3,15), (4,15), (6,15), (7,15) and (8,15) are decided. (1,15) is still
+  refused near vertex 8: its shared edge 25 (a G2 tangent joint with the top) is not
+  banded. `band::proved` returns `Not` at every count, because the pieces from the edge's
+  t = 0.125 have a flat-ends depth of about 0.5 against an allowance of 5.9e-4 (SD237
+  lists this unproved band). That is the next slice.
+- **Tests.** New: `scx-check` `faces_cross_folded_net::a_net_folded_past_its_trim_is_charted_over_its_own_parameters_at_a_corner`.
+  It reads the gate's body (`data/pf2850_g2_corner_offset.scxr`, 2.4 MB: the dense net,
+  which hardly compresses) and asks (6,15) and (4,15). It fails on the base with both
+  refused. scx-check and scx-offset pass.
+- **Costs** (whole tests, test profile, instructions:u, one core; base 263ab8c152):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | shell under G2 corner 1.25 | 695.60G | 1000.22G (+44%); 990.35G (+42%) with both reviews' fixes | shell op ~174G release (SD237) |
+  | pm1_5c radial holes | 236.12G | 228.00G (-3.4%); 226.34G (-4.1%) with the review fixes | - |
+  | tube flare six / two thick | 136.40G / 56.32G | 136.42G / 56.32G | 116G whole / 50.10G op |
+  | pm1_8c chord pipe | 355.02G | 355.00G | - |
+  | slot loft | 1716.83G | 1716.83G | - |
+  | smooth vertex | 486.46G | 486.34G | - |
+  | tight corner | 542.80G | 542.80G | - |
+
+  The G2 test's added cost: the five pairs, refused at their first unresolved ask before,
+  now run every ask to a decision. (3,15) asks 898 boxes, 0.85 s -> 4.0 s on the probe.
+  The corner work (the charts in pieces, `near_cells`, the holes) is about 1 s of that,
+  once in each of the offset's two gates. pm1_5c is faster: 50 of its balls, open before,
+  are proved over the box in pieces and save asks. `near_cells` is read only where the box
+  in pieces fails (4 balls in the G2 gate, none elsewhere). So is `graph_domain`, the
+  review's F3 fix: one boundary proof per ball, no more than 2 tries.
+
+retries: none. slow-downs: shell under G2 corner +44% (pairs decided rather than refused;
+`// perf:` noted). pin-shape: none. sampled: none. solidcore bugs: none.
