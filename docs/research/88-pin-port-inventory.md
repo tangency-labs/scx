@@ -87095,3 +87095,59 @@ form costs four more enclosures on every piece the boxes do not show, also where
 Full checks booleans/4879 32.6 s -> 40.5 s, booleans/23062 32.4 s -> 38.7 s, booleans/1140 88 s unchanged (single
 runs, wall time, main box); `// perf:` at `Edgewise::centred`. pin-shape: none. solidcore bugs:
 `near-touch-union-two-lumps` (as before).
+
+## W2-1 review 5 as built (12-06, subres-weld-5): the centred form declines a piece across a C0 knot line; the weld's area bound
+
+weld-review-5 (FIX F1, minor (c)) on subres-weld-4.
+
+- **F1, the cause.** `Edgewise::centred` reads `S` by the mean value theorem, valid only where `S` is continuous
+  over the piece. The runs are cut at the 3-D curve's `C^0` knots, and the pcurves are continuous, but a NURBS face
+  can be only `C^0` in its parameter across a knot line of full multiplicity while still `G^1`: there
+  `N = S_u x S_v` jumps in length and `S` with it, which the slope's hull (both sides' derivatives) does not hold.
+  The reviewer's repro (a bumped block edge, one face reparameterised along the edge with a 5-fold knot): 24 of 252
+  dyadic pieces of a flat 90° edge missed `S`; on the scan, 23 bodies that main leaves Undecided were decided
+  across the knot by the invalid enclosure (none wrongly kept).
+- **F1, the fix.** `centred` is asked only where both legs' normals are continuous over the piece's uv box,
+  `radial::smooth_normal`: analytic kinds always; a NURBS face where the box crosses no inner knot line of
+  multiplicity at least the degree in its direction and, along a periodic direction, no place one period meets the
+  next (`NurbsSurface::knot_lines`, which lists every copy's lines); procedural faces never (a revolution's or
+  extrusion's profile may carry such knots); a box that is not finite never. Declined pieces go back to the box
+  form (which holds both sides) and halving, as on main. Chosen over the review's two options (decline at a pcurve
+  kink, or cut pieces at pcurve kinks): `S` depends on a leg only through `N(pc(s))`, so a pcurve kink over a
+  smooth surface is harmless, while a smooth pcurve can still cross a `C^0` knot line (pcurve and 3-D curve agree
+  only to the edge's accuracy), which a pcurve test misses; and the box test needs no root-finding for where to
+  cut. A knot line counts whether or not the partials really jump: declining costs pieces, never soundness.
+- **(c), the area bound.** `Weld::area` is now `pi (radius + |depth| + rounding)^2` with `gamma(8)`: `at` (the
+  lens's deepest point) lies within `|depth|` of its foot on either face, so every band point is within that sum
+  of the foot (triangle inequality), and a plane's or ball's part within `r` of one of its points is at most
+  `pi r^2`. `rounding` is the closed form's standoff rounding plus `gamma(16) (|d| + semi + radius)` for the
+  arithmetic reading the radius. The doc now says why the old `pi radius^2` could fail (a point `delta` inside a
+  ball sees a cap of chord² `(r² - delta²) R / (R - delta)`).
+
+Tests: `scx-check` `radial::tests::the_centred_form_is_asked_only_where_it_holds_s` (the reviewer's enclosure
+test: 6 bodies, 4 edges, every dyadic piece to depth 5 that `smooth_normal` admits holds `S` at 63 inner points;
+the kinked bodies decline some pieces, the plain ones none; fails as the review's table without the fix, e.g. K 0
+kink 0.1, piece [0, 1]: S 0.2 outside [1.8, 1.8]); `tests/radial_order_kinked.rs`
+`a_swap_across_a_c0_knot_line_is_never_kept` (the reviewer's verdict scan cut to 150 bodies, 0.7 s: never kept,
+every swap found brackets a root of `K |g| = 1`; it passes on subres-weld-4 too, being a guard for wrong Kept).
+The test bodies are `src/radial/kinked.rs` (test-only), shared with the integration test by `#[path]`. None
+removed. weld-review-4's probe on this branch: 348 runs one solid, contract ok, Full clean; 4 holed refused
+ThinnerThanResolution; random bad 0; relv -1.87e-13 to +1.18e-10 (as on subres-weld-4).
+
+Cost, instructions:u, one pinned core, best of 5, one op per process less the load-only run, scx test binary
+with debug assertions off (one host); the pin's figures are subres-weld-4's (same pin, same cases, release probe):
+
+| union | main 95602eb311 | subres-weld-4 (rebased) | branch | pin ba1011fe0d |
+|---|---|---|---|---|
+| S2 op | 9.85M (two solids) | 110.30M | 110.30M | 244.62M (two lumps) |
+| S2 op + Full check | 12.56M | 147.81M | 147.81M | |
+| rand 0 op | 9.33M (two solids) | 162.92M | 162.92M | 104.55M (two lumps) |
+| rand 0 op + Full check | 32.02M | 498.24M | 498.27M | |
+
+Both welds are on balls, where `smooth_normal` answers at once: unchanged within 0.005%. The branch is 0.45x the
+pin on S2 and 1.56x on rand 0 (main's are two-solid answers). A NURBS edge whose boxes cross a `C^0` knot line
+loses the centred form there and costs what main costs.
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (the knot-line test is a scan of the face's
+knots per centred piece, before its four enclosures); rand 0 union 1.56x the pin, as declared for subres-weld-4.
+pin-shape: none. solidcore bugs: none new.

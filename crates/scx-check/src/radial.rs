@@ -90,6 +90,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, one_period};
 
 use crate::TIED;
@@ -97,6 +98,8 @@ use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, reach_mm};
 
+#[cfg(test)]
+mod kinked;
 mod sections;
 
 /// The most pieces one edge's certificate is cut into; past it the edge is
@@ -409,6 +412,15 @@ impl<'a> Edgewise<'a> {
     /// of the margin at every parameter of the piece), or, for two fins, is certified nonzero
     /// with its sign at the middle ([`Edgewise::parted`]'s reading). A sound enclosure, no
     /// tolerance chosen; four units of `budget` (the middle's two enclosures and the slope).
+    ///
+    /// The mean value form needs `S` continuous over the piece. `T` is (the runs are cut at
+    /// the curve's kinks, [`kinks`]) and so are the pcurves, so `S` is wherever each leg's
+    /// `N = S_u x S_v` is continuous over its use's uv box ([`smooth_normal`]). Across a
+    /// knot line where a NURBS face is only `C^0` (a full-multiplicity knot, the face perhaps
+    /// still `G^1`) `N` jumps in length and `S` with it (weld-review-5 F1: 24 of 252 pieces of
+    /// a 90° edge missed `S` across one), and the slope's hull holds the two sides'
+    /// derivatives but not the jump; such a piece is declined here and left to the box form,
+    /// which holds both sides, and to halving.
     // perf: four more enclosures on each piece the boxes do not show, also where the centred
     // form does not show it either; rig checks of booleans/4879 and 23062 took 32.6 s -> 40.5 s
     // and 32.4 s -> 38.7 s (1140: 88 s, unchanged). Slow-down declared with PF2785's weld fix.
@@ -419,6 +431,10 @@ impl<'a> Edgewise<'a> {
         let (Some(&pa), Some(&pb)) = (at.p.get(p.a), at.p.get(p.b)) else {
             return false;
         };
+        let smooth = |i: usize| self.legs.get(i).is_some_and(|leg| smooth_normal(leg, a, b));
+        if !(smooth(p.a) && smooth(p.b)) {
+            return false;
+        }
         let (_, _, m) = at.parts(pa, pb, p.spread);
         let c = 0.5 * (a + b);
         let Ok(mid) = self.enclose(c, c, &[k], budget) else {
@@ -971,6 +987,47 @@ fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Vec3<Ivl>> {
     leg.surface.normal_over(one_period(leg.surface, bx))
 }
 
+/// Whether `leg`'s face normal `N = S_u x S_v` is continuous over its use's uv box over
+/// `[a, b]` ([`Edgewise::centred`]): an analytic kind's partials are smooth everywhere (a
+/// periodic seam included; a pole gives `N = 0`, which fails closed); a NURBS face's are
+/// where the box crosses no inner knot line of multiplicity at least the degree in its
+/// direction and no place one period meets the next (a closed net need not cross its seam smoothly),
+/// [`NurbsSurface::knot_lines`](scx_nurbs_surface::NurbsSurface::knot_lines). Such a knot
+/// line counts whether or not the partials jump there: declining costs pieces, never
+/// soundness. A procedural face (its definition's profile may have such knots) and a box
+/// that is not finite are not shown smooth.
+fn smooth_normal(leg: &Leg<'_>, a: f64, b: f64) -> bool {
+    match leg.surface {
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::Sphere(_)
+        | Surface::Torus(_) => true,
+        Surface::Nurbs(n) => {
+            let uv = leg.pc.enclose_over(a, b);
+            [(ParamAxis::U, uv.x), (ParamAxis::V, uv.y)]
+                .into_iter()
+                .all(|(axis, r)| {
+                    let (lo, hi) = n.knot_vector(axis).ends();
+                    let (p, seam) = (n.degree(axis), n.period(axis).is_some());
+                    // A bounded direction's ends are no crossing: the box past one is its
+                    // rounding, cut off where the normal is read ([`leg_normal`]).
+                    r.lo.is_finite()
+                        && r.hi.is_finite()
+                        && n.knot_lines(axis, r.lo, r.hi).all(|l| {
+                            if l.own == lo || l.own == hi {
+                                !seam
+                            } else {
+                                l.times < p
+                            }
+                        })
+                })
+        }
+        // A procedural face, and any kind to come.
+        _ => false,
+    }
+}
+
 /// Whether every component's interval holds zero.
 fn holds_zero(n: Vec3<Ivl>) -> bool {
     [n.x, n.y, n.z].iter().all(|c| c.lo <= 0.0 && 0.0 <= c.hi)
@@ -1166,7 +1223,8 @@ mod tests {
     use scx_num::interval::Ivl;
     use scx_testkit::bodies::{Kind, generate};
 
-    use super::{Edgewise, bends, kinks};
+    use super::kinked::{self, Cfg};
+    use super::{Edgewise, bends, kinks, smooth_normal};
 
     /// `S` of pair `k` at the one parameter `s`.
     fn sine_at(w: &Edgewise<'_>, k: usize, s: f64) -> Ivl {
@@ -1392,5 +1450,78 @@ mod tests {
             (0..4).map(|i| [f64::from(i), 0.0, 0.0]).collect(),
         );
         assert!(bends(&line, 0.0, 1.0).is_empty());
+    }
+
+    /// weld-review-5 F1: the centred form ([`Edgewise::centred`]) reads `S` by the mean value
+    /// theorem, so it holds `S` only where `S` is continuous over the piece. On a block edge
+    /// whose bumped faces cross along it ([`kinked`]), one face reparameterised along the edge
+    /// with a knot of full multiplicity (`G^1`, its partial along the edge jumping, so its
+    /// normal's length and `S` jump there; 24 of 252 pieces of a flat 90° edge missed `S`
+    /// before the fix), every dyadic piece the form is asked on ([`smooth_normal`] for both
+    /// fins) holds `S` at 63 points inside it, and the pieces across the knot line are
+    /// declined. Without the knot nothing is declined.
+    #[test]
+    fn the_centred_form_is_asked_only_where_it_holds_s() {
+        let b = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
+        let edges: Vec<_> = b
+            .edges()
+            .filter(|e| {
+                matches!(e.shape(), scx_brep::EdgeShape::Curve { .. }) && e.fins().len() == 2
+            })
+            .map(scx_brep::Edge::id)
+            .take(4)
+            .collect();
+        let configs = [
+            (0.0, None),
+            (0.0, Some((0.1, 0.5))),
+            (110.0, None),
+            (110.0, Some((0.1, 0.5))),
+            (110.0, Some((0.3, 0.7))),
+            (110.0, Some((0.5, 0.02))),
+        ];
+        for (k, kink) in configs {
+            let (mut asked, mut declined) = (0, 0);
+            for &edge in &edges {
+                let body = kinked::swapped(&b, edge, Cfg { k, a: 0.6, kink });
+                let e = body.edge(edge).unwrap();
+                let w = Edgewise::new(e, body.resolution().zone().mm()).unwrap();
+                for (kk, p) in w.pairs.iter().enumerate() {
+                    for depth in 0..6 {
+                        let n = 1u32 << depth;
+                        for i in 0..n {
+                            let at = |j: u32| w.lo + (w.hi - w.lo) * f64::from(j) / f64::from(n);
+                            let (a, bb) = (at(i), at(i + 1));
+                            if !(smooth_normal(&w.legs[p.a], a, bb)
+                                && smooth_normal(&w.legs[p.b], a, bb))
+                            {
+                                declined += 1;
+                                continue;
+                            }
+                            let c = 0.5 * (a + bb);
+                            let s0 = sine_at(&w, kk, c);
+                            let (slope, _) = w.slope(*p, a, bb, &mut Budget::unlimited()).unwrap();
+                            let bound = s0 + slope * (Ivl::new(a, bb) - Ivl::from(c));
+                            asked += 1;
+                            // Inside the piece: an end on the knot line reads the side past it.
+                            for j in 1..64 {
+                                let x = a + (bb - a) * f64::from(j) / 64.0;
+                                let sx = sine_at(&w, kk, x);
+                                assert!(
+                                    sx.hi >= bound.lo && sx.lo <= bound.hi,
+                                    "K {k} kink {kink:?} edge {edge:?} [{a}, {bb}] x {x}: \
+                                     S {sx:?} outside {bound:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(asked > 200, "K {k} kink {kink:?}: {asked} asked");
+            if kink.is_some() {
+                assert!(declined > 0, "K {k} kink {kink:?}: none declined");
+            } else {
+                assert_eq!(declined, 0, "K {k}");
+            }
+        }
     }
 }

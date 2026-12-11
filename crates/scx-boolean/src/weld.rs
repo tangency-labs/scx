@@ -73,18 +73,30 @@ pub(crate) struct Weld {
     pub(crate) off: [f64; 2],
     /// How far the weld's curve reaches from `at`: the band's radius.
     pub(crate) radius: f64,
+    /// A bound on the rounding of [`Weld::radius`]: the closed form's and the frames' (the
+    /// curve's standoff rounding) and that of the arithmetic reading the radius from them.
+    pub(crate) rounding: f64,
 }
 
 impl Weld {
     /// An upper bound on the area of the crevice the weld closes (PF2819 plan A, the 12-10
-    /// sub-resolution ruling (d)), in mm²: every point of the band lies within [`Weld::radius`]
-    /// of `at` on a plane or a ball, and the part of either within a distance `r` of one of
-    /// its points is at most `pi r^2` in area (a disc on a plane; on a ball a cap, whose area
-    /// is `pi` times the square of its chord from the pole to the rim, Archimedes), with the
-    /// product's rounding. The gap the weld closes there is under the reach, so this times
-    /// the resolution bounds the volume it adds.
+    /// sub-resolution ruling (d)), in mm²: `pi (radius + |depth| + rounding)^2`, with the
+    /// product's rounding. `at` is the lens's deepest point, inside each solid by up to
+    /// `|depth|`, so its foot on either face's plane or ball lies within `|depth|` of it, and
+    /// every point of the band within [`Weld::radius`] (its rounding [`Weld::rounding`]
+    /// added) of `at`: within `radius + |depth| + rounding` of the foot, by the triangle
+    /// inequality. The part of a plane or a ball within a distance `r` of one of its points
+    /// is at most `pi r^2` in area (a disc on a plane; on a ball a cap, whose area is `pi`
+    /// times the square of its chord from the pole to the rim, Archimedes). Measured from
+    /// `at` itself the cap can be larger than `pi radius^2` (weld-review-5 (c)): a point
+    /// `delta` inside a ball of radius `R` sees a cap of chord² `(r² - delta²) R / (R -
+    /// delta)`. The gap the weld closes there is under the reach, so this times the
+    /// resolution bounds the volume it adds.
     pub(crate) fn area(&self) -> f64 {
-        core::f64::consts::PI * self.radius * self.radius * (1.0 + scx_num::certified::gamma(3))
+        let r = self.radius + self.depth.abs() + self.rounding;
+        // Eight roundings: the sum's two (twice, squared), the product's three and `PI`'s own
+        // (the f64 below pi).
+        core::f64::consts::PI * r * r * (1.0 + scx_num::certified::gamma(8))
     }
 }
 
@@ -236,6 +248,10 @@ pub(crate) fn weld(
     let inf = at.x.abs().max(at.y.abs()).max(at.z.abs()) + radius;
     let rounding = crate::guard::feet_rounding(faces, Point3::new(inf, inf, inf));
     let off = [gap + rounding; 2];
+    // The radius's rounding: the circle's placement (its frame and radius, within the
+    // closed form's `rounding`) and the 16 or so roundings reading `h`, `rho` and their
+    // hypot from them, each relative to a length under `|d| + semi + radius`.
+    let radius_rounding = rounding + scx_num::certified::gamma(16) * (d.length() + semi + radius);
     c.near = Length::from_mm(gap + rounding);
     c.pcurves = [None, None];
     Ok((
@@ -249,6 +265,7 @@ pub(crate) fn weld(
             depth,
             off,
             radius,
+            rounding: radius_rounding,
         }),
     ))
 }
