@@ -81788,6 +81788,50 @@ bands that the unmeasured records skipped); `compact` pays two enclosed tangents
 of a branch; spline uses take a second gap search wherever the first bracket is wider than
 `zone / 64`. pin-shape: none. sampled: none. solidcore bugs: none.
 
+## PF2824 as built (12-11, nurbs-union-1): the survey keeps each piece's jet and each made piece
+
+SolidCraft's FinRootFairingJoin (two lofted fairings unioned onto a lofted fuselage, each
+section a periodic cubic through 120 or 144 points) spent 62-74% in `Survey::planned` /
+`examined`. Counted on the first union: 680,595 candidate pairs; `Patch::jet` was called
+9.64M times over 2.0M distinct boxes (each piece's whole-box jet asked again by `cones`,
+`loops`, `halves_across`, the valley test and the critical solve's first box), and
+`Candidates::piece_of_a/b` was asked 4.33M times for 51.8k distinct pieces (a half is made
+again in every pair its parent is in).
+
+- **Change.** `general::patch::ByBox<T>`: values of a piece kept by surface (0 or 1) and the
+  bits of its uv box's corners, behind an uncontended lock (a held lock makes the value
+  afresh). `Survey::whole_jet` keeps the whole-box jets; `Crit::of_pair` gives the solve and
+  the valley test those jets when they ask the pair's whole box (bit-equal box only);
+  `Candidates::piece_of_a/b` keep the pieces they make. Each kept value is a function of the
+  surface and the box alone, so it is the same bits made again: no answer moves, no tolerance
+  changed. `Patch::jet` calls drop 9.64M -> 5.21M.
+- **Memory.** Both maps live as long as one survey (one face pair's intersection) and hold
+  one entry per distinct piece box asked: about 0.3 KB a jet, a piece about the same. Peak
+  RSS on the first union 1125 -> 1211 MB; on the captured steps 1152 -> 1211 and 1173 ->
+  1220 MB.
+- **Cost** (instructions:u, release, one core; same answer digests base and head):
+
+  | case | main | head | pin |
+  |---|---:|---:|---:|
+  | rebuilt union 1 (op only) | 3,464G | 2,183G (-37%) | 66G |
+  | rebuilt union 2 (op only) | 3,414G | 2,133G (-38%) | 70G |
+  | captured step 1 (whole run) | 3,448G | 2,167G (-37%) | - |
+  | captured step 2 (whole run) | 3,431G | 2,149G (-37%) | - |
+
+  The pin lofts the same sections (scx's periodic fits, passed as clamped cubics) to its own
+  surfaces: its fuselage has 709 knots along the sections where SolidCraft's captured
+  fuselage has 4029, so its unions survey far fewer pieces; the two are not the same
+  surfaces. The captured operands and the rebuilt ones survey the same pairs (680,595) at
+  about the same cost; the capture's result has 26 faces to the rebuild's 6.
+- **Left.** After the change the survey is 45% of step 1 and the pcurve fit
+  (`fit_pcurve::InverseSource`, its `nurbs_invert` feet) 30%, unchanged in work. Edge side
+  solves repeat 25% (943,592 for 706,784 distinct), but their touch closure reads the pair's
+  size, so a memo needs that in its key: not done.
+- Test: `general::loops::tests::kept_jets_and_pieces_are_the_ones_made_again` (kept jets
+  and pieces equal freshly made ones, asked twice; `Crit::of_pair` gives the bits
+  `Crit::new` does at the whole box and inside it). No tests removed.
+- sampled: none. retries: none. slow-downs: none (peak memory +4-8%). solidcore bugs: none.
+  pin-shape: none.
 ## PF2832 as built (12-06, area-offset-gate-crease-3-1): flat NURBS faces across a smooth joint are read as their planes
 
 scx-check's own routing (no pin route: the pin's offset checks have no certified face-pair test
