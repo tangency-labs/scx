@@ -2505,6 +2505,21 @@ impl Grid {
                 }
             }
             index.build(&s.uv, &near, v0, v1);
+            // A band of several rows lays one row spacing across all its runs, the least any
+            // of them asks for, so neighbouring runs meet on the same rows (PF2907). Laid at
+            // their own spacings, runs of one deep band meet with rows apart, and the
+            // triangles joining them reach across most of a row each way: where the surface's
+            // `u` speed is far below the frame's they stand on edge (folded), and a centroid
+            // put in one only moves the fold to its neighbour, a column a round, past the
+            // rounds a face has. A band of one row keeps each run's own (its runs are cells).
+            let band = if rows.1 - rows.0 > 1 {
+                columns
+                    .iter()
+                    .map(|&(_, _, bend)| self.side(bend))
+                    .fold(f64::INFINITY, f64::min)
+            } else {
+                f64::INFINITY
+            };
             for (i0, i1, bend) in columns {
                 let (Some(&u0), Some(&u1)) = (self.us.get(i0), self.us.get(i1)) else {
                     continue;
@@ -2513,7 +2528,7 @@ impl Grid {
                 if !side.is_finite() {
                     continue;
                 }
-                let (du, dv) = (side / su, ROW * side / sv);
+                let (du, dv) = (side / su, ROW * side.min(band) / sv);
                 let (nu, nv) = (((u1 - u0) / du).ceil(), ((v1 - v0) / dv).ceil());
                 count += nu * nv;
                 if count.is_nan() || count > most {
@@ -3628,6 +3643,83 @@ mod tests {
         );
         assert!(b * 2 >= a, "{b} points over narrow cells, {a} over wide");
         assert!(b < nu * parts * nv, "{b} points, one a cell at least");
+    }
+
+    /// PF2907: a band of narrow rows whose runs of columns bend apart lays one row spacing
+    /// across all of them, so neighbouring runs meet on the same rows. Each run laid at its own
+    /// spacing left rows apart where runs met, and the triangles joining them reached across
+    /// most of a row: on SolidCraft's fuselage loft, where the skin's `u` speed is far below the
+    /// frame's, they stood on edge, and refining them walked a column a round until the face was
+    /// refused (`Defect(Refinement)`).
+    #[test]
+    fn a_bands_runs_share_its_rows() {
+        let (surface, mut grid) = finer_cylinder(0.01, 100.0);
+        // Each row of cells cut into 50, and every other column bent four times as much.
+        let (nu, nv) = (grid.us.len() - 1, grid.vs.len() - 1);
+        let parts = 50;
+        let vs = grid.vs.clone();
+        grid.vs = (0..nv)
+            .flat_map(|j| {
+                let (a, b) = (vs[j], vs[j + 1]);
+                (0..parts).map(move |k| a + (b - a) * k as f64 / parts as f64)
+            })
+            .chain([vs[nv]])
+            .collect();
+        let more = |b: Bend| Bend {
+            m: 4.0 * b.m,
+            turn: 4.0 * b.turn,
+            q: b.q.map(|x| 4.0 * x),
+            r: b.r.map(|x| 4.0 * x),
+            ..b
+        };
+        let m = grid.m.clone();
+        grid.m = (0..nv * parts)
+            .flat_map(|j| (0..nu).map(move |i| (i, j / parts)))
+            .map(|(i, j)| {
+                let b = m[j * nu + i];
+                if i % 2 == 1 { more(b) } else { b }
+            })
+            .collect();
+        let mut s = polygon(&surface, &RING);
+        let before = s.uv.len();
+        grid.lattice(&surface, &mut s, &Budget::unlimited())
+            .unwrap();
+        let laid = &s.uv[before..];
+        let mut deep = 0;
+        for ((j0, j1), columns) in grid.blocks() {
+            if j1 - j0 < 2 {
+                continue;
+            }
+            let (v0, v1) = (grid.vs[j0], grid.vs[j1]);
+            let sides: Vec<f64> = columns.iter().map(|c| grid.side(c.2)).collect();
+            if sides.iter().all(|x| *x == sides[0]) {
+                continue;
+            }
+            deep += 1;
+            let rows = |(i0, i1): (usize, usize)| {
+                let (u0, u1) = (grid.us[i0], grid.us[i1]);
+                let mut ys: Vec<u64> = laid
+                    .iter()
+                    .filter(|p| p.x >= u0 && p.x < u1 && p.y >= v0 && p.y < v1)
+                    .map(|p| p.y.to_bits())
+                    .collect();
+                ys.sort_unstable();
+                ys.dedup();
+                ys
+            };
+            let first = rows((columns[0].0, columns[0].1));
+            assert!(!first.is_empty(), "rows {j0}..{j1}: no points");
+            for c in &columns[1..] {
+                assert_eq!(
+                    rows((c.0, c.1)),
+                    first,
+                    "rows {j0}..{j1}, columns {}..{}",
+                    c.0,
+                    c.1
+                );
+            }
+        }
+        assert!(deep > 0, "no band of several rows whose runs bend apart");
     }
 
     /// The unit square in space and `uv`, and its grid with the one crease `u = 0.5`.

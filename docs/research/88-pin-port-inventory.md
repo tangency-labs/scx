@@ -83309,6 +83309,27 @@ link measured on every side band whose least bound takes half the allowance or m
 perf:` at the site); a larger pole ball where both faces are collapsed at a vertex and a side
 band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.
 
+## PF2907 as built (12-06, prove-skin-1): a band's runs share its rows
+
+PF2907: on SolidCraft's fuselage loft (the PF2872 skin, chord 0.1, `DISPLAY_ANGLE`), `display_plan` under `Proofs::Prove` returned `Ok` with the skin in `unmeshed` (`Defect(Refinement)`), drawing only the caps (1494 triangles). Bisected to PF2872 slice 1 (`Grid::blocks`): its parent built the skin (1 742 872 triangles). Not PF2880's crease halving and not MA2's shaping: the face ran out of `ROUNDS` in the centroid refinement held to the chord, before shaping.
+
+Cause: a band of several narrow rows laid each run of columns at that run's own row spacing, so neighbouring runs met with rows apart, and the triangles joining them reached across most of a row. Near `u` 0.116 and 0.883 the skin's `u` speed is 18 mm a unit against the frame's 704 (the lattice there is 0.01 mm by 8 mm in space): those triangles stood on edge (`bound_in` "fold", the facet normal across the surface's), and a centroid put in one only moved the fold to its neighbour, a column a round (4 a round at the end), past the 32 rounds. Splitting the long side instead (the pin's `flat_long_side`, tried) walks the same way; the triangulation's frame re-forms the slivers. Fix: `Grid::lattice` lays a band of several rows at one row spacing across its runs, the least any of them asks; a band of one row keeps each run's own (its runs are cells, as before PF2872).
+
+Op-only instructions:u (test profile with debug assertions off, one P-core, record read subtracted; pin release probe, loft built from the same sections, build-only subtracted):
+
+| case | main e7e5cb4fdc | branch | before PF2872 s1 (2a00befe86) | pin |
+|---|---|---|---|---|
+| loft 0.1 Prove + angle, triangles | 1 494 (skin refused) | 341 296 | 1 742 872 | 24 800 |
+| loft 0.1 Prove + angle, instructions | 169.25G | 170.01G | 202.16G | 0.648G |
+| loft 0.1 Prove no angle, triangles / instructions | 143 418 / 6.648G | 143 418 / 6.648G | 143 586 / 6.634G | 24 302 / 0.636G |
+| loft 0.1 Defer + angle, triangles / instructions | 404 834 / 13.529G | 404 834 / 13.529G | 404 834 / 14.067G | |
+| capture #813 no angle (chord 0.1046), triangles / instructions | 345 804 / 185.25G | 345 804 / 185.25G | | (no pin record) |
+
+The built skin costs 262 times the pin's op and has 14 times its triangles: PF2872/PF2903's (the grid's bounds and the even lattice), not this row's.
+
+Tests: `a_bands_runs_share_its_rows` (scx-tess `grid.rs`, fails on main): a cylinder's rows cut into 50 with every other column bent four times as much; in every band of several rows whose runs bend apart, every run lays the same rows. `tests/display_plan.rs`'s `display` asks `is_whole()`: a face left out is `Ok` with `unmeshed` named, so the helper says so. `t_tess_bodies` meshes with `tessellate` (an unmeshed face is an error there) and `t_rig` does not mesh. The capture is SolidCraft's and stays out of the repository; no other body reproduces the fold (the 14 and 61 section lofts mesh on main).
+
+retries: none. slow-downs: loft Prove + angle 169.25G (refused) -> 170.01G (built, +0.45%); no other case measured moves. sampled: none. solidcore bugs: none. pin-shape: none.
 ## offset-ssi-3 slice 2 as built (12-11, area-offset-ssi-3-2): PF2850, the tube flare's split corner
 
 - **The pairs.** In the tube flare shelled 6 thick, the offset gate asks two pairs at the
