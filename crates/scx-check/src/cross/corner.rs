@@ -2011,6 +2011,11 @@ fn meet_reach(
 /// The least distance from `v` to the far end of an edge of either face's pass through
 /// `vertex` ([`pass_uses`]), a ring's middle for a ring ([`ring`], row `PF2850`); `None`
 /// where a face passes it otherwise.
+// perf: one point per ring edge (its middle). A ring's corner, open before, is now proved and
+// its hole taken out of the asks, which then decide the pair where they refused it at the
+// vertex: the chord pipe's moves -7 op 38.78G -> 48.38G instructions, shell -2 op 33.19G ->
+// 52.10G, the shell's Full check 57.95G -> 75.85G (row PF2850, docs/research/88
+// "offset-strict-5 slice 1").
 fn far_end(faces: [Face<'_>; 2], vertex: VertexId, v: Point3) -> Option<f64> {
     let mut far = f64::INFINITY;
     for f in faces {
