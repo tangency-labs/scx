@@ -84453,6 +84453,17 @@ Cost: none measurable. Triangles are unchanged on the loft (143 418, `tessellate
 
 Not this row: `turns` still holds the angle with `SLACK`, and the sampled (Defer) arm still holds its measured reading with it. That reading is not a bound in the first place.
 
+## trace-refusals-4 slice 1 as built (12-11, area-trace-refusals-4-1): PF2590, the three refusals checked on main
+
+The three plan_trace refusals of PF2590 (SolidCraft gaps list, 12-09) were re-run on main 31de8b580b, test profile:
+
+| Case (SolidCraft test) | scx on main | Pin | Fixed by |
+|---|---|---|---|
+| (a) `a_sliver_rim_along_a_round_on_an_extended_spline_wall_is_certified` (`sliver_rim_spline_wall::the_sliver_rim_round_builds`) | builds, Solid, Full check list empty, 395 removed; 25 s | builds (its test asserts an empty validity list) | PF2631, PF2639, PF2730; time from PF2589 (Taylor feet) |
+| (b) `a_huge_round_whose_corner_fails_is_reduced_to_one_that_builds` (`end_rail_rollover::a_huge_round_at_the_arc_corner_is_refused_as_too_large`) | r 50 and r 1000 refuse `TooLarge { fits 9.99 }`; r 2, 5 build; 0.26 s | refuses from r 10 (PF2602) | PF2630, PF2602 |
+| (c) `a_round_whose_contact_line_misses_the_seam_it_joins_across_names_the_radius_that_fits` (`knife_tip_loop::the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`) | r 6 builds to the opening's volume, seam at +X or -X; 1.6 s | refuses r 6, naming about 3.724 (docs/12 `round-refused-on-a-seam`) | TR3 (PF2590 c), PF2644, PF2688 |
+
+No refusal kind is left, so no kernel change. The slice is test-only: `the_sliver_rim_round_builds` was `#[ignore]`d as about 220 s in release; it now runs in about 25 s, so it runs in CI again. Two stale `perf:` notes (40 s and 290 s from before PF2589) are removed.
 ## offset-ssi-3 slice 5 as built (12-11, area-offset-ssi-3-5): PF2850, the G2 joint's slanted side beside a tube
 
 - **The pair.** (1,15) in the shell under a G2 corner: the shell's top against the fill's
