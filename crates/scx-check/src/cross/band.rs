@@ -274,6 +274,21 @@
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
 //! the edge's ends (their rounding).
 //!
+//! **Narrow bands on a closed edge** (row `PF2986`). A band's reach (`APART` allowances over
+//! `sin theta`) does not shrink with the count: every piece of either side is that wide in
+//! space, so the pairs whose boxes meet span the same arc of the edge at every count, and
+//! the edge's tangent turns over that arc as much at 512 pieces as at 8. Where the edge's
+//! curvature is large against the reach, the enclosure of the tangent over a pair (`g / c` in
+//! [`sided`]) and the partials across over a tube's hull then stay loose at every count,
+//! and no count proves the band (the `pm1_8c` tee's chord round moved in by 7 against its
+//! branch moved to radius 1: their rail, a ring 12.7 mm long, against a reach of 0.41 mm;
+//! the bound stays 1.29e-5 at an allowance of 1e-5). So on a closed edge whose band no count
+//! proves at the full reach, the counts are searched once more with both sides' reach cut
+//! to [`RING_NARROW`] of it: a proof search over a stated sizing, as the counts and the
+//! narrow tubes' are (the proof holds at any width). Where the full reach proves it is
+//! taken, so no band proved before changes; where neither does the pair is asked whole as
+//! before.
+//!
 //! **Procedural nets** (row `PF1620`). A procedural face other than a blend's is read as its
 //! net, within the net's bound (its pad) of the face's points at the same parameters (the
 //! `cross` module doc, "Procedural faces as their nets"). Every image the proof reads is the
@@ -486,6 +501,12 @@ fn even_at((t0, t1): (f64, f64), n: usize, k: usize) -> f64 {
 
 /// The widest band, as a share of the box across it.
 const WIDEST: f64 = 0.25;
+
+/// The share of the full reach a closed edge's bands are searched again at, where none
+/// proves at the full reach (module doc, "Narrow bands on a closed edge"). A choice of
+/// method like [`WIDEST`], not a tolerance: measured on row `PF2986`'s ring, a quarter and a
+/// sixteenth both prove (at 128 and 64 pieces), the full reach at no count.
+const RING_NARROW: f64 = 0.25;
 
 /// A face's band along the shared edge: the strip of its uv box from the edge's side inward.
 #[derive(Clone, Copy, Debug)]
@@ -854,7 +875,7 @@ pub(super) fn banded(
         .iter()
         .filter_map(|&e| {
             laid_along(
-                body, faces, surfaces, boxes, ends, e, speeds, pads, allowed, budget,
+                body, faces, surfaces, boxes, ends, e, speeds, pads, allowed, 1.0, budget,
             )
             .map(|l| (e, Laid { defined, ..l }))
         })
@@ -879,7 +900,41 @@ pub(super) fn banded(
         // proof reads (module doc, "Measured edges"), and a corner ball at the edge's end
         // reads it (`corner` module doc, "A shared edge decides its own band"; row PF2541).
         out.trims.push((e, [l.sides[0].acc, l.sides[1].acc]));
+        let closed = l.edge.ends()[0] == l.edge.ends()[1];
         if let Some(b) = band_of(body, faces, surfaces, bounds, l, allowed, budget) {
+            out.bands.push((e, b));
+            continue;
+        }
+        // A closed edge no count proves at the full reach: searched again with both sides
+        // narrowed (module doc, "Narrow bands on a closed edge"); the same proof, a stated
+        // sizing.
+        // perf: row PF2986: a closed edge whose band no count proves is laid and searched
+        // over every count again, at a quarter of the reach.
+        if closed
+            && refused.is_none()
+            && let Some(l) = laid_along(
+                body,
+                faces,
+                surfaces,
+                boxes,
+                ends,
+                e,
+                speeds,
+                pads,
+                allowed,
+                RING_NARROW,
+                budget,
+            )
+            && let Some(b) = band_of(
+                body,
+                faces,
+                surfaces,
+                bounds,
+                Laid { defined, ..l },
+                allowed,
+                budget,
+            )
+        {
             out.bands.push((e, b));
         }
     }
@@ -936,6 +991,7 @@ fn laid_along<'a>(
     speeds: [Option<AxisSpeeds>; 2],
     pads: [f64; 2],
     allowed: f64,
+    share: f64,
     budget: &mut Budget,
 ) -> Option<Laid<'a>> {
     let edge = body.edge(e)?;
@@ -946,7 +1002,10 @@ fn laid_along<'a>(
     // smoothest crease, a choice of method like `APART` (the proof holds at any width).
     let zone = body.resolution().zone().mm();
     let theta = crate::parting(edge, faces.map(Face::id), zone)?;
-    let reach = APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
+    // `share` cuts it on a closed edge's second search (module doc, "Narrow bands on a closed
+    // edge"); 1 otherwise.
+    let reach =
+        share * APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
     let mut sides = Vec::with_capacity(2);
     // Each side band's tube, kept where its side is floored (`floored` below).

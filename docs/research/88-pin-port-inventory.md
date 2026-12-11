@@ -86876,6 +86876,150 @@ Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `
 sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
 error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
 
+## offset-strict-6 slice 1 as built (12-11, area-offset-strict-6): PF2986, narrow bands on a closed edge
+
+- **Cause.** The moves -7 pair `(5,8)` (the branch cylinder moved to radius 1 against the chord
+  round moved in by 7) meets along rail `e9`, a ring 12.7 long. Its band (a tube on the branch,
+  a side band on the round) is laid at the reach `APART` allowances over `sin theta`, 0.41 mm,
+  at every count. Each piece is that wide in space, so the pairs of pieces whose boxes meet span
+  the same arc of the ring at every count, and the ring's tangent turns over that arc as much
+  at 512 pieces as at 8. At 128 every tube piece holds; the first failing pair (tube piece
+  4 pieces away from the side piece) has Cramer's determinant enclosing 0 (a tangent joint) and
+  the sided bound `k = e (|w| + g / c) / c_a` with `g / c` from the tangent's hull over the pair's
+  stretch: depth 1.29e-5 at an allowance of 1.0e-5. At 8-64 and 256-512 tube pieces fail their
+  own claims (most `sigma (p' x d) > 0` over `T`, which grows to many pieces because the box's
+  `l`-range is the reach, not the piece). Narrow tubes (PF2563) did not change it: their width
+  cap (`NARROW` times the piece) is above the reach at these counts, and the side band on the
+  round, which they do not narrow, is the fixed-width party of the failing pair.
+- **Fix (scx-check `cross/band.rs`).** `banded`: on a closed edge whose band no count proves at
+  the full reach, the edge is laid again with both sides' reach cut to `RING_NARROW` (a quarter)
+  and searched over every count again (`laid_along` takes the share; 1 everywhere else). The
+  proof is unchanged and holds at any width (module doc, "Narrow bands on a closed edge"); a
+  band proved at the full reach is taken as before, so no proved band changes; a pair refused
+  at its first ask (`refused`) is not searched again. Moves -7: proved at 128 pieces; the
+  pair is decided (Full check: nothing found, nothing undecided). Tried and dropped: a quarter
+  of the reach on every closed edge up front proved `e9` but left `(0,8)` (edge 8 against the
+  pipe, proved at the full reach before) refused at the joint, so the narrowed search runs only
+  where the full reach proves at no count. `RING_NARROW` is a choice of method like `WIDEST`:
+  a quarter and a sixteenth both prove here (128 and 64 pieces). No tolerance changed.
+- **Tests.** scx-offset `pin_move_pm1_8c::a_pipe_with_a_chord_rounded_branch_shells_inward`:
+  `moves_far_in` now asserts nothing undecided (was: only `(5,8)` SsiRefused). Removed: none.
+  No scx-check unit test with a small tangent ring (no maker for one in scx-check's
+  dev-dependencies); a test-gaps line is added.
+- **Costs** (instructions:u, taskset one core, best of 3, scx-offset test program with debug
+  assertions off; op = the case less making the rounded tee, 16.47G; base = main with PF2850
+  step 2b):
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | moves -7 (offset_faces + Full check), op | 80.77G, `(5,8)` refused | 93.15G (+15.3%), decided | no op-only probe; whole test 136.1G (release, offset-strict-4) |
+
+  The narrowed search is the added work (a second lay and count search, 8 to 128 pieces, on
+  the one closed edge that failed). Declared at the site (`// perf:` in `banded`).
+
+retries: none (the narrowed search is a proof search over a stated sizing, as the counts and
+PF2563's narrow tubes are; declared: band.rs `banded`, after `band_of` fails on a closed edge).
+slow-downs: moves -7 op +15.3% (above). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2940 as built (12-11, area-blend-track-gap-6-2): a rail's pcurve on its net's stations
+- **The gap.** On a support with no closed-form pcurve, the rail's pcurve was the traced rail. Its
+  knots are the trace's stations, and the net's row (the edge's curve) is built on the net's own
+  knots. So between them the two were parametrised apart: at the net's knots, the pcurve lifted onto
+  the support stood off the row by the trace's accuracy (1.08e-6 on the NURBS drum's rim round).
+  The pin builds these uv curves on the net's stations (`FilletSection::build` with
+  `replace_rails`, solidcore-kernel `blend/fillet_section/section.rs`): the cubic Hermite of the
+  feet with their sided derivatives on the net's `u` knots.
+- **As built (`scx-blend` `geom.rs`, `scx-surface` `blend/rail.rs`).**
+  - `NetFeet` holds the net's `u` knots inside the rails' runs, for a net led by the spine only (a
+    revolution net's `u` is not the spine's: no change there).
+  - `NetFeet::rail` lays rail `j`'s pcurve on nodes: `over`'s ends and the traced rail's knots,
+    each with the trace's own sided derivatives (`C0` where the trace joined across a support's
+    knot line or seam), and each net knot, with the feet there and their derivative. Then the
+    cubic Hermite through them (each interior knot triple). The pin's stations are the rails'
+    knots and the centre line's together, so keeping every trace knot is its shape. (A cut that
+    kept only the trace's corners, a derivative jump past a rounding bound, left long Hermite
+    spans between net knots: on `1213-round-end-circle-of-bent-tube#3` the pcurve's end stood
+    3.35e-5 off its vertex, past the 3e-5 allowed, `blend_finish` failed. Dropped.)
+  - A net knot whose foot is within the resolution's zone of a trace node's foot is that node (a
+    seam's or knot line's crossing solved by the trace and reached again by the net's bisection
+    lands a hair apart; a span between them is a hairpin). This replaced a 4-ulp merge in `t`,
+    which missed 14755's and `pt-416c88890bc0b66b`'s pairs (`TrimShape:Sharp`).
+  - The traced rail's own nodes follow the same rule (`rail_breaks`): a knot within the zone of
+    an end of `over`, or of the knot kept before it, is that node. The edge's interval ends a
+    rounding (6.5e-12) away from the trace's own knot on each turn of `pt-859a93d35e74df8c`'s
+    rail, and the Hermite span between the two, its chord rounding-sized, turned sharply there:
+    radius 4.2e-6 to 8.7e-6 against 2.1e-3 allowed, `TrimShape:Sharp` on 29 uses. With the
+    rule the case is warned, as on main. Keeping only the trace's corners also avoided it, but
+    left `1213-round-end-circle-of-bent-tube#3`'s pcurve end 3.35e-5 off its vertex (above).
+  - A tangent close's knots are no stations: the net there is the close's own piece
+    (`BlendNet::closed`), and the traced rail's piece there is the close's straight feet, which
+    the pcurve keeps. Feet solved at the close's net knots stood 9e-5 off the row near the
+    vanishing end of the peg rounds (`PcurveOffEdge` on both `report-peg-concave` rounds).
+  - The feet at a net knot come from the new `Blend::feet_jet`: Newton from the traced rails
+    (`feet_from`), and the derivative is the middle of the station's series where its box test
+    holds there, else central differences either side, as `rail_knot_sampled` reads them. There is
+    no proof: the pcurve's gap to the row is measured after, by the same `within`/`sampled_gap`
+    asks as before, so nothing new is claimed. They are solved once per net and shared by both
+    rails.
+  - `on_support` lays the rail this way after the closed form fails. It keeps the traced rail
+    where `NetFeet::rail` gives none (a non-NURBS trace, or no net knot inside `over`).
+  - An earlier cut that used the net's knots alone, with no trace corners, gave 58 OK->ERR on the
+    LEAN/SLANT/SSPLIT probes: `PcurveOffEdge` about 2e-4 and `AtSeam` refusals, because a rational
+    cylinder's knot lines are not on the net's knots. Keeping the corners is what the pin's
+    stations amount to there.
+- **Who it reaches.** The fillets, blend_replay and booleans corpora (986 cases) keep every verdict.
+  The btg probe families (LEAN, SLANT, SSPLIT, NURBS-drum seams, 513 rows) keep every verdict too,
+  with 9 volumes moving by at most 1e-12.
+- **Test (new).**
+  `nurbs_support::a_rails_pcurve_on_a_nurbs_support_meets_the_nets_row_at_the_nets_knots`: a rim
+  round r 1 on a drum (r 5, h 4) whose side is a NURBS image. At each interior knot of the new
+  edges' NURBS curves on the side, the pcurve lifted onto the side meets the curve within 1e-12.
+  Main gives 1.08e-6 and fails it.
+  `geom::tests::a_rails_nodes_a_hair_apart_are_one` (unit, `rail_breaks`): a knot 6.5e-12 past
+  an end, one within 1e-9 of the knot before it and one 1e-11 short of the far end are folded
+  into those nodes; knots apart past the zone all stay.
+- **Costs.** Instructions:u, best of 3. The scx figures are whole tests on one core. The pin figure
+  is the op alone. G = 1e9.
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | drum rim round r 1 (new test) | 1.1828G | 1.2247G (+3.5%) | 0.297G |
+  | drum rim rounds r 1 and r 0.5 (`a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam`) | 4.5397G | 4.6774G (+3.0%) | not run |
+  | corpus total (986 cases, op plus check) | 21602.6G | 21628.4G (+0.12%) | |
+  | fillets `14755-round-between-cone-and-plane-chamfers` | 20.72G | 40.69G (1.96x) | |
+  | fillets `12034-round-loft-square-to-circle-circular-rim` | 28.01G | 29.69G (+6.0%) | |
+
+  14755 is the one case past the 1.2 threshold. Its op stays about 0.5% of the run, and the rise
+  is all in `scx_check`'s cross band (`image_tangent`, `image_gap`, about 34% of the run on the
+  branch), proving the new pcurve on the chamfer's sampled face 1. Both sides record the same use
+  bound (5.08e-6, the net's), and the new rail is nearer the row (sampled gap 1.51e-6 against
+  1.89e-6) with fewer knots (44 against 47). So the check is slower on a pcurve that is no worse.
+  Why is not found yet (SD row asked for).
+
+  On the final tip (12-11, with the one-place rule for trace nodes), main 442dc4dfad vs branch, scx
+  in the test profile (debug assertions on), whole case (op, truth and check), the pin's
+  `kernel_cases` whole case in release (case minus a no-case run); instructions:u, best of 3, one core:
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | rig `14755-round-between-cone-and-plane-chamfers` | 22.621G | 22.616G (-0.02%) | 2.405G |
+  | rig `report-peg-concave-round-then-front-round-r2` | 39.333G | 39.403G (+0.18%) | 4.395G |
+  | rig `report-peg-concave-round-r3-then-front-round-r1-5` | 31.644G | 31.744G (+0.31%) | 6.958G |
+  | rig `1213-round-end-circle-of-bent-tube` | 33.719G | 34.129G (+1.22%) | 22.984G |
+  | fillets pin_tests `pt-859a93d35e74df8c` (op and check) | 2043.5G | 2089.8G (+2.27%) | refused |
+  | `a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam` | 4.554G | 4.730G (+3.9%) | not run |
+  | drum rim round r 1 (new test) | (no test) | 1.232G | 0.297G (op) |
+
+  The scx-to-pin ratios are whole runs (scx's include its truth comparison and check, in the test
+  profile) and are about the same on main; the op-alone ratio was not measured on these cases.
+
+retries: none new. A net knot's derivative is the series where its box holds, else central
+differences: the rule the net's own knots and `rail_knot_sampled` already follow, chosen per knot up
+front, not retried on failure. The 4-ulp merge is a rounding bound, not a retry.
+slow-downs: per net, the feet and their derivative at each net knot (`// perf:` at `NetFeet::rail`).
+The drum test is +3.5% (42M; its whole test includes the check), and 14755's check is 1.96x (SD row asked for). pin-shape: none (the pin's
+`replace_rails` laid in scx's net and trace types). sampled: none new (the gap asks are unchanged;
+`TraceAtSeam` stays where it was). solidcore bugs: none.
 ## PF2671 and PF2994 as built (12-06): a procedural pair that meets on nothing is asked; a path sweep's walls have no `TooFine`
 
 **PF2671 (ruling 12-11, option (b) only).** `tw` is the square of half-width 5 twisted a quarter turn round the
@@ -87429,3 +87573,53 @@ pin-shape: none. solidcore bugs: none new.
 - **Pin.** The pin cannot build this input: its `local_operation` refuses a box side replaced by a B-spline net, even a flat one (x = 10.5 as a bilinear-by-quadratic net: `Unsound` check failures; curved: `LoopGapUncertified`), where the plane x = 10.5 builds (1050). So no pin volume on the case; the truth is the closed form of the pin's own construction. (A local pin probe.)
 - **Cost** (op alone, instructions:u, one pinned core, best of 3, test profile with debug assertions off; op = run with the op minus run with its setup only): leaning wall all neighbours moved, h = 3: main 507.5M -> branch 438.1M (-13.7%); `block_with_a_nurbs_side` top to 13 (a flat net, recognized a plane, stays Natural): main 9.12M -> branch 9.37M (+2.8%, the `recognize` certificate). Pin: cannot build either input (above).
 - retries: none (the existing `no_wide` re-plan on `Uncertified` is unchanged; it now also drops `Work::owed`). slow-downs: one `recognize` per widened kept NURBS face (+2.8% on the flat-net case); corpus not measured (batch case-cost). sampled: none new (margin sizing stays `ReachSampled`; `SurfaceClosure` from the Ruled growth is noted as before for the offset). solidcore bugs: none (the pin's refusal to take a B-spline replacement of a box side is a refusal, not a wrong answer; reported to the coordinator). pin-shape: none.
+## bore-seam-check-1 slice 1 as built (12-06, area-bore-seam-1): PF2652, a crest wall of several turns against a bore
+
+**Gap.** On SolidCraft's PF2614 case 3 (an M3 thread in a side hole that runs into a bore),
+`scx_check` left the bore (face 12) and the hole's far wall (face 21) `SsiRefused { Unresolved }`
+of size 0 beside the wall's seam vertex on the far mouth. On current main neither the capture's
+old result body nor a fresh Boolean of its operands shows it any more: the old body is decided
+since PF2838 slice 4 (a dropped run read beside the foot across a seam), and the Boolean has
+built a different far wall since PF2691 (a seamless merged cylinder group gets its own seam
+ruling, TL1-1). The check gap itself remained: the body the Boolean built just before PF2691
+(rebuilt in scx from a block, a bore and a hole with the app's frames, and an M3 thread cut out
+through the far side) is still refused on main.
+
+**Cause.** That far wall carries the crest pieces merged in, each charted in its own turn, so
+its uv box is two and a half turns long. Its rim on the block's side is an `OnChart` pcurve over
+a closed run, whose one-shot enclosure is not finite. `cross::inner` then returned the face's
+whole box, skipping the cut to one period that every other face gets, and the pair was asked
+over all of it. The field path takes the field side's NURBS form over its box
+(`field::branch`, `to_nurbs`), which a box past a period has not, and refused `Unresolved` of
+size 0.
+
+**Fix (scx-check cross.rs `inner`).** A pcurve whose enclosure is not finite still places no
+strip (every side kept whole, as before), but the box goes on to the period cut: one period of
+it, between seam copies where there are any (PF2606), holds every point of the surface. Decided
+from the pcurves before anything is asked; no retry.
+
+No pin function maps here (scx's own check); no ledger rows moved.
+
+Truth: the body is the block less the holes (the thread lies in the hole and the bore), so its
+faces do not cross. Test `scx-check` `faces_cross_turned_wall::a_crest_wall_of_several_turns_against_a_bore_is_decided`
+(record `tests/data/pf2652_thread_through_bore.scxr`, 405 kB): the pair is decided and the body
+is Full clean. On main it fails with the size-0 `Unresolved` at (38.93, 30.90, 5.05). The whole
+scx-check test program passes (363).
+
+Cost (instructions:u, test profile, one P-core, best of 3, check op = load and check less load):
+
+| case | main | branch |
+|---|---|---|
+| pre-PF2691 replica body, check op | 1,197.8M (refused) | 1,790.0M (decided, +49%: the pair is now traced and scored) |
+| fresh replica (Boolean + check), check op | 1,632.9M | 1,636.9M (+0.25%) |
+| SolidCraft capture, fresh Boolean, check op | 90,453.6M | 90,407.0M (-0.05%) |
+| SolidCraft capture, old result body, check op | 91,179.3M | 89,821.5M (-1.5%) |
+
+The pin cannot run these: they are scx bodies checked by scx's check, which the pin has no
+counterpart of on an scx record.
+
+Tests added: `faces_cross_turned_wall::a_crest_wall_of_several_turns_against_a_bore_is_decided`.
+Removed: none.
+
+sampled: none. retries: none. slow-downs: the pre-PF2691 replica's check op +49% (it was
+refused; now decided); others within noise. solidcore bugs: none. pin-shape: none.

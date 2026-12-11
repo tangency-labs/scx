@@ -997,6 +997,57 @@ impl Blend {
         station::feet_from(self, t, [p.x, p.y, q.x, q.y])
     }
 
+    /// The feet at `t` (Newton from `seed`, [`Blend::feet_from`]) and their derivative along
+    /// `t`, the spine read from `side`, in `f64` with no proof: the middle of the station's
+    /// series at the point where its box test holds there ([`Blend::rail_knot`]'s derivative,
+    /// without the knot's contraction probe), else central differences of two more feet solved
+    /// [`SAMPLED_STEP`] either side, as [`Blend::rail_knot_sampled`] reads them. What a rail's
+    /// pcurve laid on a net's knots reads at each (the pin's uv curves on the net's stations,
+    /// row PF2940); the pcurve's gap is measured after, so nothing here is claimed.
+    ///
+    /// # Errors
+    ///
+    /// [`Blend::feet_from`]'s where the feet or a neighbour's are not found.
+    pub fn feet_jet(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+        side: Approach,
+    ) -> Result<([f64; 4], [f64; 4]), StationError> {
+        let near = |u: f64, seed: [Point2; 2]| -> Result<[f64; 4], StationError> {
+            let f = self.feet_from(u, seed)?;
+            let [p, q] = f.uv;
+            Ok([p.x, p.y, q.x, q.y])
+        };
+        let x = near(t, seed)?;
+        let series = station::over_met(self, Ivl::from(t), side, x)
+            .ok()
+            .and_then(|ov| feet_coefficients(self, Ivl::from(t), x, &ov, side, 2).ok())
+            .map(|c| -> [f64; 4] {
+                core::array::from_fn(|i| {
+                    c.get(i)
+                        .and_then(|r| r.get(1))
+                        .map_or(f64::NAN, |v| v.mid())
+                })
+            })
+            .filter(|d| d.iter().all(|v| v.is_finite()));
+        if let Some(dx) = series {
+            return Ok((x, dx));
+        }
+        let at = |v: [f64; 4]| {
+            [
+                Point2::new(at4(v, 0), at4(v, 1)),
+                Point2::new(at4(v, 2), at4(v, 3)),
+            ]
+        };
+        let d = SAMPLED_STEP * (1.0 + t.abs());
+        let (lo, hi) = (near(t - d, at(x))?, near(t + d, at(x))?);
+        Ok((
+            x,
+            core::array::from_fn(|i| (at4(hi, i) - at4(lo, i)) / (2.0 * d)),
+        ))
+    }
+
     /// The rail's end at the station `s`: the feet's parameters and their derivative along
     /// `t`, enclosed from the station's series at the point (module docs, step 1), the spine
     /// read from `side`: from below for the end of a span, from above for the start of one

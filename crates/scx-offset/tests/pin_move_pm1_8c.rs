@@ -22,7 +22,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId, FaceSide, VertexId};
-use scx_check::{Class, Scope, Undecided};
+use scx_check::{Class, Scope};
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, Motion, ReplaceRefusal, ReplaceUnsupported, move_faces,
 };
@@ -674,9 +674,9 @@ fn moves_with_both_its_cylinders(b: &Brep) {
 
 /// The whole tee's chord round moves in by 7, to a net whose radius is more than three times the
 /// round's: the offset has the `volume` Steiner's formula gives, and the whole check finds
-/// nothing wrong with it. It leaves the round against each moved cylinder
-/// undecided, as at -2: they touch along a rail. They can't cross, since each point of the moved
-/// round is on a ball that touches both moved cylinders from outside.
+/// nothing wrong with it and leaves nothing undecided. The round touches each moved cylinder
+/// along a rail; they can't cross, since each point of the moved round is on a ball that
+/// touches both moved cylinders from outside.
 fn moves_far_in(b: &Brep, volume: f64) {
     let asks: Vec<_> = b
         .faces()
@@ -690,16 +690,10 @@ fn moves_far_in(b: &Brep, volume: f64) {
     assert_eq!(found.class, Class::Solid);
     assert!(found.list.is_empty(), "{:?}", found.list);
     // The round against the pipe, along the rail ring through the round's seam vertex, is
-    // decided by the corner ball there (PF2850). Only the round against the branch, moved to
-    // radius 1, is left: its rail's tube band proves at no count (PF2850 follow-up).
-    assert!(
-        found.undecided.iter().all(|u| matches!(
-            u,
-            Undecided::SsiRefused { a, b, .. } if (a.raw(), b.raw()) == (5, 8)
-        )),
-        "{:?}",
-        found.undecided
-    );
+    // decided by the corner ball there (PF2850). The round against the branch, moved to
+    // radius 1, along their rail, a ring 12.7 long, is decided by its band at a quarter of the
+    // reach, which proves where the full reach does at no count (PF2986).
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
     let got = vol(&moved);
     assert!(rel(got, volume) < 1e-7, "{got} vs {volume}");
 }
