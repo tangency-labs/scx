@@ -82310,3 +82310,63 @@ only proved fits enter the map.
 
 retries: none. slow-downs: none in the op (+0.3% at most); the dome inward test is 29G to
 53G for its new crossing search. pin-shape: none. sampled: none. solidcore bugs: none.
+
+## offset-ssi-2 pole slice as built (12-11, area-offset-ssi-2-1): PF2850 slice 2
+
+- **The pair.** The pf87 dome's two NURBS halves, f3 and f5, both collapse to the pole and
+  meet along two meridians there. Both shells now decide the pair (found none, undecided
+  none). Before, inward refused it at the `at_vertex` gate and outward never tried a ball.
+- **As built (`scx-check` `cross/corner.rs`, `cross.rs`; `scx-nurbs-surface` `pole_factor`):**
+  - `pole_foot`: the foot is put on the collapsed side that the face's own loop passes the
+    vertex across, as its collapsed use's uv says. The side must be strictly nearest that uv;
+    on a tie, nothing is read. f3's pcurve ends at `v = 0.9999999999999999`. The factor is
+    still the surface's whole side, read exactly.
+  - `PoleFactor::moved_to` and `second_pole`: the halves' apexes round about 6e-15 apart.
+    The second pole is read about the first's apex. Its box readings are of `M - A` and do
+    not move, and `face_gap` grows by the move's length, rounded up. Frames must still be
+    equal bit for bit.
+  - `shared_edge` and `edge_ball`: the faces share both edges at the vertex, and their
+    sectors share bins at each. Where neither edge decides alone and both edges' cones are
+    apart, both are taken together. Every reaching gap piece must reach one of them, and the
+    band bound is the larger of the two edges' (`edge_bound`).
+  - `pole_holes`: every point of the side is the vertex, so a square about one foot left the
+    asks meeting at the pole. Each face also gets the square about its in edge's foot, plus a
+    strip along the whole side, grown as `hole` grows its sides. Every box is proved in the
+    ball.
+  - `cross::pair`: a ball is tried where both faces are collapsed to the vertex, even when
+    the bands run to it (outward: least 0, not cut short).
+- **Tests.**
+  - New unit tests: `two_shared_edges_decide_together_where_their_cones_are_apart`, and
+    `a_factor_moved_to_another_pole_carries_the_move_in_its_gap` (the readings still hold
+    about the moved apex).
+  - Changed on purpose: the PF2624 test `pole_faces_with_other_apexes_or_turned_frames_are_
+    not_read_together` is now `..._with_turned_frames_are_not_read_together_and_other_
+    apexes_are_moved`. The lifted wall (apex +1e-9) is now read, with its gap at least 1e-9
+    larger. The turned frame is still open.
+  - `pf87_shells` dome inward now asserts that the crossing search leaves nothing undecided
+    and finds nothing. Before, it allowed the pole pair's `SsiRefused`.
+  - Outward stays unsearched: about 75 s, see below.
+- **Costs** (test profile, instructions:u, one test at a time; base 735e25ddb3, slice 1 on
+  main):
+
+  | Test | base | branch |
+  |---|---|---|
+  | dome inward, with the shell's crossing search | 52.86G (2.2 s) | 247.42G (9.4 s) |
+  | dome outward, op only | 380.84G (17.7 s) | 1986.39G (91.3 s) |
+
+  The pin was not measured on these cases this slice.
+
+  The cost is the pole pair, now proved where it was refused at once. The offset op's own
+  gate asks it too, so the outward op pays it as well; the gate passed the refusal before.
+  The lever is the bands along the meridians:
+  - Inward, they are 2.3e-3 wide. The only slow asks are the two pieces next to the pole
+    where the band stops, about 3 s each.
+  - Outward, they are 3e-8 wide, so the halves are asked whole, 6e-8 apart along both
+    meridians. That is one ask of about 73 s, spent in interval Taylor enclosures.
+
+  Why the outward bands are so narrow (the band module's accuracy margins on a smooth
+  joint) is the next thing to read.
+
+retries: none. slow-downs: yes. Dome inward test 4.7x; dome outward op 5.2x (380G to
+1986G), the pole pair proved where it was refused. SD row asked; lever above. pin-shape:
+none. sampled: none. solidcore bugs: none.
