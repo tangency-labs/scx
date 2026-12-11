@@ -83977,3 +83977,47 @@ retries: none. slow-downs: none (one constraint walk per halved side, replacing 
 
 retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
 sampled: none. solidcore bugs: none.
+
+
+## PF2912 design (12-11, mesh-refine-1): a deferred lattice twice the side its bend asks, read to 15/16 of the chord
+
+Measured on the lofted fuselage at chord 0.1 under `Proofs::Defer`: 112 338 triangles, all lattice (55 250 points, no refine point, no failing triangle). The pin's display plan of the same body lays 24 302. The sampled grid sizes its lattice twice over. `Grid::side` holds an even lattice triangle to the chord at the sampled bend (with the `SIDE` margin). On top of that, `side_cap` applies the pin's own rule: `ASPECT` (2) times the side that sags the chord at radius `1 / k_max`. The pin uses only the second. Its lattice is twice the side its bend asks, and it then refines by the measured sag.
+
+Following the pin alone falls short on two counts.
+
+- **The cap alone (bend sizing off) does not finish.** On #813, six faces run past `ROUNDS` (faces 25, 62, 74, 84, 110, 115). Their lattice is the cap, a fifth of the body. Refinement then reaches the C0 knot lines that are no creases (`creases_of` drops a hinge under `MERGE` chords). There, triangles a few 1e-10 wide in `u` fail the fold test: their 3D normal is meaningless at that width. Each one's centroid lies on the same line and makes more of them, about 1.2 times as many each round, from round 21 on face 25.
+- **A coarse lattice read at four points misses sag.** The true deviation (the probe's six-way subdivision, feet on the surface) reaches 0.145 of a 0.1 chord with the cap alone, and 0.104 at a lattice twice the bend's side. The four points (the middle and the inner sides' middles) see at least 15/16 of a triangle's greatest sag on a surface whose second form is definite over it. Let `o` be the triangle's circumcentre in that form's metric, so the sag is `R² - |x - o|²`. Where `o` lies outside, the greatest sag is at the long side's middle. Where `o` lies inside, the share is the least over the four points of `1 - |x - o|² / R²`. A random search over 20 000 triangles with local descent finds the least share 0.93750, so 15/16 is the bound (found numerically, not proved here).
+
+Design:
+
+1. A sampled grid's lattice side is `ASPECT` times the side its bend asks: both the chord side and the angle side. This is the pin's `face_size` rule, and the edge and cap limits still apply. The proved grid is unchanged.
+2. A sampled grid's triangle holds when its measured sag is at most 15/16 of the chord (`sampled::SEEN`). Its reported sag is the measured one over 15/16.
+
+Probe results, loft at chord 0.1 under Defer (record read included, 0.08G):
+
+| lattice side / reading | triangles | instructions | worst true deviation / chord |
+|---|---|---|---|
+| main (bend side, chord) | 112 338 | 4.46G | 0.78 |
+| cap alone, chord | 21 498 | 1.68G | 1.45 |
+| twice the bend side, chord | 33 724 | 1.92G | 1.006 |
+| twice the bend side, 0.95 chord | 34 488 | | 0.956 |
+| pin's display plan | 24 302 | 0.64G | not measured |
+
+As built: twice the bend side, read to 15/16 of the chord.
+
+| case | before | after | pin |
+|---|---|---|---|
+| loft, Defer | 4.46G / 113 018 | 1.99G / 34 718 (worst true deviation 0.956 chord) | 0.64G / 24 302 |
+| loft, Defer with the angle bound | | 2.12G / 34 742 | |
+| #813 capture, Defer | 66.0G / 491 212 | 41.3G / 215 494 | no record |
+| #813 capture, Prove | 175.7G / 345 836 | 175.7G / 345 836 (unchanged) | |
+| loft, `tessellate` | 6.97G / 143 418 | 6.97G / 143 418 (unchanged) | |
+
+The bumped block's sampled test (`tests/nurbs.rs`) measured a triangle's offset across the top's plane. That is at least the distance, but on the bump's slopes it reads up to a fifth more: 0.0059 where the nearest surface point is 0.0043 away, at chord 0.005. The test now takes the lesser of that offset and the length to the foot Newton finds. Both are at least the distance, so the bound is still one-sided.
+
+What remains of the loft gap (34 718 against 24 302 triangles, 1.99G against 0.64G):
+
+- About 1.4 times the pin's triangles. Reading to 15/16 of the chord asks about 1.07 times the points. The rest comes from the refinement the reading asks for and from the lattice's rim, not yet split between the two.
+- About 55k instructions per triangle, against the pin's 26k (record read taken out: 1.91G against 0.64G). Not yet profiled. The likely candidates are the CDT, where the pin advances a front, and the reads that refinement makes.
+
+Owed: the 15/16 holds where the surface is near its second-order form over the triangle and that form is definite. On a saddle, four points bound nothing, and the reading stays sampled (the Defer tier) as before.

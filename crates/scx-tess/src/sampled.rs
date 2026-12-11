@@ -239,8 +239,18 @@ const MAX_LEN_FRACTION: f64 = 1.0 / 5.0;
 
 /// How many times longer than the side its bend asks across a sampled face's lattice side may
 /// be along a direction the face hardly bends (the pin's `mesher::size::ASPECT`): cells close
-/// to square without doubling the rows along every straight direction.
-const ASPECT: f64 = 2.0;
+/// to square without doubling the rows along every straight direction. A sampled lattice's side
+/// is this many times the side its bend asks across, the measured sag refining it, as the pin's
+/// (`face_size`; PF2912).
+pub(crate) const ASPECT: f64 = 2.0;
+
+/// The least share of a triangle's greatest sag that [`sag`]'s points read, on a surface whose
+/// second form over the triangle is definite: with `o` the triangle's circumcentre in that
+/// form's metric the sag is `R² - |x - o|²`, the most at `o` or, for `o` outside, at the long
+/// side's middle, read there; for `o` inside, the least share the four points read is 15/16,
+/// found by search over triangles (0.93750; PF2912), not proved. A saddle has no such share:
+/// the reading stays sampled.
+pub(crate) const SEEN: f64 = 15.0 / 16.0;
 
 /// The least [`ASPECT`] may cut the longest side to, as a part of the body's ([`longest`]),
 /// so a tiny bend (a hem) does not tie the whole length of its straight sides to its radius
@@ -582,5 +592,52 @@ mod tests {
         let got = sag(&s, &rim).unwrap();
         assert!((got - centre).abs() <= 1e-14, "{got} {centre}");
         assert!(centre < diag);
+    }
+
+    /// PF2912: on a paraboloid (a definite second form) the points [`sag`] reads see at least
+    /// [`SEEN`] of each triangle's greatest sag, here read finely, over random triangles.
+    #[test]
+    fn the_points_read_see_fifteen_sixteenths_of_the_sag_on_a_bowl() {
+        // `z = h (u² + v²)` over the unit square, `x = u`, `y = v`: the degree-2 net.
+        let h = 0.01;
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let a = [0.0, 0.0, 1.0];
+        let mut pts = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                pts.push([0.5 * i as f64, 0.5 * j as f64, h * (a[i] + a[j])]);
+            }
+        }
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+        ));
+        let mut rng = scx_num::hash::Rng::new(2912);
+        let mut least = f64::INFINITY;
+        for _ in 0..400 {
+            let uv = [(); 3].map(|()| Point2::new(rng.next_f64(), rng.next_f64()));
+            let at = uv.map(|q| s.point(q));
+            let t = Corners {
+                uv,
+                at,
+                pole: [false; 3],
+                rim: [false; 3],
+            };
+            let read = sag(&s, &t).unwrap();
+            let n = 48;
+            let mut most: f64 = 0.0;
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (wb, wc) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                    let q = uv[0] + (uv[1] - uv[0]) * wb + (uv[2] - uv[0]) * wc;
+                    let x = at[0] + (at[1] - at[0]) * wb + (at[2] - at[0]) * wc;
+                    most = most.max(off(&s, q, x).unwrap());
+                }
+            }
+            if most > 1e-9 {
+                least = least.min(read / most);
+            }
+        }
+        assert!(least >= SEEN * (1.0 - 1e-3), "{least}");
+        assert!(least < 0.99, "{least}");
     }
 }
