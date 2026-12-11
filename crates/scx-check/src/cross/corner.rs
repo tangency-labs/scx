@@ -230,9 +230,16 @@
 //! end within the ball over a parameter run whose derivative is enclosed
 //! ([`Curve::enclose_derivs_over`]); by the mean value theorem every point of that run lies
 //! along a direction of the enclosure's projection from the edge's end (a cone), and the
-//! rest of the edge is past `r`. The loop has the face on its left about the surface's own
-//! normal `S_u x S_v` (record orientation), so in the plane the face
-//! within the ball lies in the sector swept from the out edge's cone to the in edge's,
+//! rest of the edge is past `r`. The derivative is enclosed piece by piece along the run, each
+//! piece halved while its box is wider than the rim angle about its least speed, and the cone
+//! is the hull of the pieces' projections (row `PF2939`): every point is the end plus a sum of
+//! positive multiples of directions in them. One box over a run along which the edge turns
+//! held the directions of its box's corners too: on SolidCraft 20176 r1.9#8 a round's end
+//! section, rising 33 degrees in a ball of radius 1.05 and running along one line in the
+//! plane, was read over 115 degrees, its sector overlapped the stem foot's beyond their shared
+//! rail, and the corner came back tangent. The loop has the face on its left about the
+//! surface's own normal `S_u x S_v` (record orientation), so in the plane the face within the
+//! ball lies in the sector swept from the out edge's cone to the in edge's,
 //! counter-clockwise about `n` where `S_u x S_v` points along `n` and clockwise otherwise,
 //! the two cones included.
 //!
@@ -531,7 +538,7 @@ fn cos_sin(t0: f64, t1: f64) -> (Ivl, Ivl) {
 /// reversed: both as directions leaving the vertex) and their ends' distance from it.
 struct Passage {
     foot: Point2,
-    edges: [(Vec3<Ivl>, f64); 2],
+    edges: [(Vec<Vec3<Ivl>>, f64); 2],
     /// The out edge's id, then the in edge's.
     ids: [EdgeId; 2],
     /// The two edges' ends at the vertex (out, then in): each edge's cone is read from its
@@ -540,9 +547,9 @@ struct Passage {
 }
 
 /// The parameter run of `curve` over `over` from its end at the vertex (its start when
-/// `at_start`) that lies within `r` of `v`, and the derivative's enclosure over it as a
-/// direction leaving `v`; `None` when the edge comes back within `r`, lies in it whole, or
-/// its speed is not bounded.
+/// `at_start`) that lies within `r` of `v`, and the derivative's enclosures over pieces of
+/// it as directions leaving `v` (every direction of the run lies in one of them); `None` when
+/// the edge comes back within `r`, lies in it whole, or its speed is not bounded.
 ///
 /// The edge is cut into pieces from that end: the first of parameter length `r / (2 s)`,
 /// `s` a bound on the edge's speed over `over`, so that its image lies within `r / 2` of the
@@ -555,7 +562,13 @@ struct Passage {
 /// G2 patches, whose edge runs 2 r from the vertex, its last piece from 0.97 r out, row
 /// `PF2380`), that piece is halved, its first half kept, while it is longer than the first:
 /// a finer cut of the same edge, each piece still proved by its own box.
-fn leaving(curve: &Curve, over: Extent1d, at_start: bool, v: Point3, r: f64) -> Option<Vec3<Ivl>> {
+fn leaving(
+    curve: &Curve,
+    over: Extent1d,
+    at_start: bool,
+    v: Point3,
+    r: f64,
+) -> Option<Vec<Vec3<Ivl>>> {
     let (t0, t1) = (over.min(), over.max());
     let span = t1 - t0;
     let d = curve.enclose_derivs_over::<1>(Ivl::new(t0, t1)).d[0];
@@ -633,17 +646,44 @@ fn leaving(curve: &Curve, over: Extent1d, at_start: bool, v: Point3, r: f64) -> 
     } else {
         (t1 - reach, t1)
     };
-    let d = curve.enclose_derivs_over::<1>(Ivl::new(a, b)).d[0];
-    Some(if at_start {
-        d
-    } else {
-        Vec3::new(
-            Ivl::from(0.0) - d.x,
-            Ivl::from(0.0) - d.y,
-            Ivl::from(0.0) - d.z,
-        )
-    })
+    // The run's directions, piece by piece (row `PF2939`): one box of the derivative over a
+    // run along which the edge turns holds every direction between its turned ends and far
+    // more, the box's corners (a round's end section rising 33 degrees in the ball, which
+    // projects along one line, read over 115 degrees). A piece is halved while its box is
+    // wider than the rim angle about its least speed, down to `first / CONE_FINEST`: an
+    // adaptive cover, each piece proved by its own enclosure.
+    // perf: one derivative enclosure per piece; a straight edge's first box is narrow.
+    #[allow(clippy::cast_precision_loss)]
+    let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
+    let finest_cone = first / CONE_FINEST;
+    let mut pieces = Vec::new();
+    let mut stack = vec![(a, b)];
+    while let Some((x0, x1)) = stack.pop() {
+        let d = curve.enclose_derivs_over::<1>(Ivl::new(x0, x1)).d[0];
+        let (wx, wy, wz) = (d.x.hi - d.x.lo, d.y.hi - d.y.lo, d.z.hi - d.z.lo);
+        let half = 0.5 * (wx * wx + wy * wy + wz * wz).sqrt();
+        let m = 0.5 * (x0 + x1);
+        if half <= rim * d.norm().mig() || x1 - x0 <= finest_cone || !(x0 < m && m < x1) {
+            pieces.push(if at_start {
+                d
+            } else {
+                Vec3::new(
+                    Ivl::from(0.0) - d.x,
+                    Ivl::from(0.0) - d.y,
+                    Ivl::from(0.0) - d.z,
+                )
+            });
+            continue;
+        }
+        stack.push((m, x1));
+        stack.push((x0, m));
+    }
+    Some(pieces)
 }
+
+/// How much finer than [`leaving`]'s first piece the run's derivative is cut at most for its
+/// directions (row `PF2939`): a choice of method, each piece read by its own enclosure.
+const CONE_FINEST: f64 = 64.0;
 
 /// How much finer than the first piece [`leaving`] cuts the pieces near the ball's rim: a
 /// choice of method, each piece proved by its own box (row `PF2850`: the tube flare's short
@@ -1571,7 +1611,7 @@ const FAR_SHARE: f64 = 0.9;
 /// (module doc).
 fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> {
     let (w, u) = pass_uses(f, vertex)?;
-    let mut edges = [(iv(Vec3::new(0.0, 0.0, 0.0)), 0.0); 2];
+    let mut edges = [(Vec::new(), 0.0), (Vec::new(), 0.0)];
     let mut ends = [v; 2];
     let ids = [w.edge().id(), u.edge().id()];
     for (k, x) in [w, u].into_iter().enumerate() {
@@ -2121,29 +2161,35 @@ fn jump(f: Face<'_>, s: &Surface, vertex: VertexId, v: Point3) -> Result<Option<
 /// `inner` from `v` whose points are `end + w` with `w` along `d`'s directions (module doc,
 /// "Each edge from its own end"): `d`'s arc widened by `asin(off / inner)`, `off` the end's
 /// distance from `v`, or the arc of `d` together with the end's own direction from `v`
-/// (every such point is a positive sum of the two), whichever is narrower.
+/// (every such point is a positive sum of the two), whichever is narrower. `d` is the
+/// derivative's enclosures over pieces of the run ([`leaving`]), its arc the hull of theirs
+/// ([`arc_hull`], row `PF2939`).
 fn end_arc(
-    d: Vec3<Ivl>,
+    d: &[Vec3<Ivl>],
     end: Point3,
     v: Point3,
     inner: f64,
     [e1, e2]: [Vec3<Ivl>; 2],
 ) -> Option<(f64, f64)> {
     let off = (end - v).length() * (1.0 + 4.0 * f64::EPSILON);
-    let widened = (off < inner)
-        .then(|| cone(d.dot(e1), d.dot(e2)))
-        .flatten()
-        .map(|(from, len)| {
-            let w = fmath::asin(off / inner) + 1e-9;
-            (from - w, len + 2.0 * w)
-        });
+    // The pieces' directions (row `PF2939`): every point of the edge is its end plus a positive
+    // sum of directions from the pieces' cones, so it lies in their hull.
+    let own = d.iter().try_fold(None, |h: Option<(f64, f64)>, x| {
+        let c = cone(x.dot(e1), x.dot(e2))?;
+        Some(Some(match h {
+            None => c,
+            Some(h) => arc_hull(h, c)?,
+        }))
+    });
+    let own = own.flatten();
+    let widened = (off < inner).then_some(own).flatten().map(|(from, len)| {
+        let w = fmath::asin(off / inner) + 1e-9;
+        (from - w, len + 2.0 * w)
+    });
     let joined = (off > 0.0)
         .then(|| {
             let a = ivp(end) - ivp(v);
-            let len = d.norm().mid();
-            let scaled = a * Ivl::from(len / off);
-            let h = d.hull(scaled);
-            cone(h.dot(e1), h.dot(e2))
+            arc_hull(own?, cone(a.dot(e1), a.dot(e2))?)
         })
         .flatten();
     match (widened, joined) {
@@ -2169,6 +2215,18 @@ fn arc_union((a0, al): (f64, f64), (b0, bl): (f64, f64)) -> Option<(f64, f64)> {
     (out.1 < core::f64::consts::PI).then_some(out)
 }
 
+/// The smallest arc holding arcs `a` and `b` (each less than a half turn), met or apart: the
+/// directions of every positive sum of a direction in each (row `PF2939`); `None` where it is
+/// a half turn or more.
+fn arc_hull((a0, al): (f64, f64), (b0, bl): (f64, f64)) -> Option<(f64, f64)> {
+    let tau = core::f64::consts::TAU;
+    // From `a`'s start round to `b`'s end, or from `b`'s start round to `a`'s end.
+    let up = (a0, al.max((b0 - a0).rem_euclid(tau) + bl));
+    let down = (b0, bl.max((a0 - b0).rem_euclid(tau) + al));
+    let out = if up.1 <= down.1 { up } else { down };
+    (out.1 < core::f64::consts::PI).then_some(out)
+}
+
 /// Face passage `p`'s two edges' arcs from `v` (out, then in) for points at least `inner`
 /// from `v` ([`end_arc`]), the gap piece `j` joined to the edge whose end it reaches where it
 /// leaves the inner disc.
@@ -2179,7 +2237,7 @@ fn passage_arcs(
     inner: f64,
     axes: [Vec3<Ivl>; 2],
 ) -> Option<[(f64, f64); 2]> {
-    let [(od, _), (id, _)] = p.edges;
+    let [(od, _), (id, _)] = &p.edges;
     let [oe, ie] = p.ends;
     let mut arcs = [
         end_arc(od, oe, v, inner, axes)?,
@@ -4981,7 +5039,7 @@ mod tests {
         let d = Vec3::new(Ivl::new(0.99, 1.0), Ivl::new(-0.01, 0.01), Ivl::from(0.0));
         let axes = [iv(Vec3::new(1.0, 0.0, 0.0)), iv(Vec3::new(0.0, 1.0, 0.0))];
         let inner = 1.95e-3;
-        let (from, len) = end_arc(d, end, v, inner, axes).expect("an arc");
+        let (from, len) = end_arc(&[d], end, v, inner, axes).expect("an arc");
         assert!(len < 0.05, "{len}");
         let tau = core::f64::consts::TAU;
         for k in 0..=200 {
@@ -4996,7 +5054,7 @@ mod tests {
             }
         }
         // An end at the vertex keeps the edge's own cone.
-        let (_, at_v) = end_arc(d, v, v, inner, axes).expect("an arc");
+        let (_, at_v) = end_arc(&[d], v, v, inner, axes).expect("an arc");
         assert!(at_v < 0.03, "{at_v}");
     }
 
@@ -5018,6 +5076,94 @@ mod tests {
         assert!(
             arc_union((0.0, 3.0), (2.9, 0.5)).is_none(),
             "a half turn or more"
+        );
+    }
+
+    /// Row PF2939: the hull of two arcs holds both, met or apart, the shorter way round; a
+    /// half turn or more is none.
+    #[test]
+    fn arcs_hull_the_shorter_way_round() {
+        let tau = core::f64::consts::TAU;
+        let (f, l) = arc_hull((0.1, 0.1), (0.5, 0.1)).expect("apart, within a half turn");
+        assert!(
+            (f - 0.1).abs() < 1e-15 && (l - 0.5).abs() < 1e-15,
+            "{f} {l}"
+        );
+        let (f, l) = arc_hull((0.5, 0.1), (0.1, 0.1)).expect("either order");
+        assert!(
+            (f - 0.1).abs() < 1e-15 && (l - 0.5).abs() < 1e-15,
+            "{f} {l}"
+        );
+        let (f, l) = arc_hull((tau - 0.05, 0.1), (0.2, 0.1)).expect("across zero");
+        assert!(
+            (f - (tau - 0.05)).abs() < 1e-12 && (l - 0.35).abs() < 1e-12,
+            "{f} {l}"
+        );
+        let (f, l) = arc_hull((0.1, 0.4), (0.2, 0.1)).expect("one inside the other");
+        assert!(
+            (f - 0.1).abs() < 1e-15 && (l - 0.4).abs() < 1e-15,
+            "{f} {l}"
+        );
+        assert!(
+            arc_hull((0.0, 0.1), (3.0, 0.2)).is_none(),
+            "a half turn or more"
+        );
+    }
+
+    /// Row PF2939 (SolidCraft 20176 r1.9#8, a round's end section at the stem foot): an arc of
+    /// radius 1.9 standing in a vertical plane, leaving the vertex along the plane z = 0 at
+    /// -30 degrees and rising, projects along one line. Its run in a ball of radius 1.05 is
+    /// read piece by piece, so its arc in the plane is under a degree wide (0.6) and holds
+    /// every point of the run, where one box over the run holds 8 degrees (the case's NURBS
+    /// section, read by its control hull, held 115).
+    #[test]
+    fn a_rising_section_s_arc_is_read_along_its_line() {
+        use scx_curve::Circle;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let (rad, r) = (1.9, 1.051);
+        let h = -30.0 * DEG;
+        let along = Vec3::new(fmath::cos(h), fmath::sin(h), 0.0);
+        let v = Point3::new(-13.7, 14.0, 19.3);
+        // The circle's plane holds `along` and z; it starts at `v`, below its centre.
+        let normal = Vec3::new(0.0, 0.0, 1.0).cross(along);
+        let f = Frame::new(
+            v + Vec3::new(0.0, 0.0, rad),
+            normal,
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap();
+        let c = Curve::Circle(Circle::new(f, Length::from_mm(rad), Sense::Forward).unwrap());
+        assert!((c.point(0.0) - v).length() < 1e-12);
+        let over = Extent1d::new(0.0, 1.5).unwrap();
+        let Some(pieces) = leaving(&c, over, true, v, r) else {
+            panic!("the section leaves the ball once")
+        };
+        let axes = [iv(Vec3::new(1.0, 0.0, 0.0)), iv(Vec3::new(0.0, 1.0, 0.0))];
+        let (from, len) = end_arc(&pieces, v, v, 1e-5, axes).expect("an arc");
+        assert!(len < DEG, "{} degrees", len / DEG);
+        let tau = core::f64::consts::TAU;
+        let mut seen = 0;
+        for k in 1..=1000 {
+            let p = c.point(1.5 * f64::from(k) / 1000.0) - v;
+            if p.length() > r {
+                break;
+            }
+            let a = fmath::atan2(p.y, p.x);
+            assert!((a - from).rem_euclid(tau) <= len, "{a} {from} {len}");
+            seen += 1;
+        }
+        assert!(seen > 100, "{seen}");
+        // The one box over the run, as read before.
+        let reach = 2.0 * fmath::asin(r / (2.0 * rad));
+        let whole = c.enclose_derivs_over::<1>(Ivl::new(0.0, reach)).d[0];
+        let (_, wide) = end_arc(&[whole], v, v, 1e-5, axes).expect("an arc");
+        assert!(
+            wide > 8.0 * len,
+            "{} against {} degrees",
+            wide / DEG,
+            len / DEG
         );
     }
 
@@ -5277,16 +5423,19 @@ mod tests {
         let (t0, r) = (0.009_165_103_672_965_842, 0.049_428_304_547_603_22);
         let v = c.point(t0);
         let over = Extent1d::new(t0, 5.585_053_606_381_854).unwrap();
-        let Some(d) = leaving(&c, over, true, v, r) else {
+        let Some(pieces) = leaving(&c, over, true, v, r) else {
             panic!("the arc leaves its start once")
         };
         // The run's directions hold the tangent at the start and stay within a turn of it.
         let t = c.enclose_derivs_over::<1>(Ivl::new(t0, t0)).d[0];
-        for (x, y) in [(d.x, t.x), (d.y, t.y), (d.z, t.z)] {
-            assert!(
-                x.lo <= y.hi && y.lo <= x.hi && x.hi - x.lo < 1.0,
-                "{d:?} {t:?}"
-            );
+        assert!(
+            pieces.iter().any(|d| [(d.x, t.x), (d.y, t.y), (d.z, t.z)]
+                .iter()
+                .all(|(x, y)| x.lo <= y.hi && y.lo <= x.hi)),
+            "{pieces:?} {t:?}"
+        );
+        for d in &pieces {
+            assert!([d.x, d.y, d.z].iter().all(|x| x.hi - x.lo < 1.0), "{d:?}");
         }
         let back = Extent1d::new(t0, t0 + core::f64::consts::TAU - 0.001).unwrap();
         assert!(leaving(&c, back, true, v, r).is_none());
@@ -5311,7 +5460,7 @@ mod tests {
         let y = iv(Vec3::new(0.0, 1.0, 0.0));
         let p = Passage {
             foot: Point2::new(0.0, 0.0),
-            edges: [(x, 0.0), (y, 0.0)],
+            edges: [(vec![x], 0.0), (vec![y], 0.0)],
             ids: [EdgeId::from_raw(0), EdgeId::from_raw(1)],
             ends: [Point3::new(0.0, 0.0, 0.0); 2],
         };
@@ -5937,7 +6086,7 @@ mod tests {
         let e = EdgeId::from_raw(7);
         let pass = |out: (Vec3<Ivl>, EdgeId), inn: (Vec3<Ivl>, EdgeId)| Passage {
             foot: Point2::new(0.0, 0.0),
-            edges: [(out.0, 0.0), (inn.0, 0.0)],
+            edges: [(vec![out.0], 0.0), (vec![inn.0], 0.0)],
             ids: [out.1, inn.1],
             ends: [Point3::new(0.0, 0.0, 0.0); 2],
         };
@@ -6046,7 +6195,7 @@ mod tests {
         let (e1, e2) = (EdgeId::from_raw(7), EdgeId::from_raw(8));
         let pass = |out: (Vec3<Ivl>, EdgeId), inn: (Vec3<Ivl>, EdgeId)| Passage {
             foot: Point2::new(0.0, 0.0),
-            edges: [(out.0, 0.0), (inn.0, 0.0)],
+            edges: [(vec![out.0], 0.0), (vec![inn.0], 0.0)],
             ids: [out.1, inn.1],
             ends: [Point3::new(0.0, 0.0, 0.0); 2],
         };
