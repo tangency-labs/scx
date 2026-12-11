@@ -477,3 +477,52 @@ fn a_removal_at_any_bound_reports_the_bound_a_tolerance_is_held_to() {
     assert_eq!(below.curve, c);
     assert_eq!(deviation::distance(&c, &any.curve).unwrap(), any.bound);
 }
+
+/// PF2922: a polynomial curve's removal is bounded over the spans the removals change, not the
+/// whole curve. Outside them the curves agree bit for bit, so the bound must be the whole
+/// curve's [`deviation::distance`] to the bit: on a long cubic with simple, double and triple
+/// knots, clamped and unclamped, for every inner knot and every count of its copies.
+#[test]
+fn a_removal_is_bounded_on_the_spans_it_changes_as_on_the_whole_curve() {
+    let point = |i: usize| {
+        let t = i as f64;
+        [t, (1.3 * t).sin() * 2.0 + 0.1 * t, (0.7 * t).cos() * 3.0]
+    };
+    let clamped = NurbsCurve::new(
+        kv(
+            3,
+            &[
+                0.0, 0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.3, 0.3, 0.45, 0.5, 0.6, 0.6, 0.7, 0.8, 0.9,
+                1.0, 1.0, 1.0, 1.0,
+            ],
+        ),
+        (0..16).map(point).collect(),
+        None,
+    )
+    .unwrap();
+    let unclamped = NurbsCurve::new(
+        kv(3, &(0..15).map(|i| i as f64).collect::<Vec<_>>()),
+        (0..11).map(point).collect(),
+        None,
+    )
+    .unwrap();
+    let mut checked = 0;
+    for c in [clamped, unclamped] {
+        let (lo, hi) = c.knot_vector().ends();
+        let mut inner: Vec<f64> = c.knots().iter().copied().filter(|&u| lo < u && u < hi).collect();
+        inner.dedup();
+        for u in inner {
+            for times in 1..=c.knot_vector().multiplicity(u) {
+                let r = c.remove_knot(u, times, f64::MAX).unwrap();
+                assert_eq!(r.removed, times, "{u} x{times}");
+                let whole = deviation::distance(&c, &r.curve).unwrap();
+                assert_eq!(r.bound, whole, "{u} x{times}");
+                // The tolerance is held to that bound: at it every copy goes, below it not all.
+                assert_eq!(c.remove_knot(u, times, whole).unwrap().removed, times);
+                assert!(c.remove_knot(u, times, whole.next_down()).unwrap().removed < times);
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 19);
+}
