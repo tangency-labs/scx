@@ -16,8 +16,13 @@ pub(crate) fn real(x: f64) -> String {
     }
 }
 
-/// A Hollerith string (`nH...`), any character outside printable ASCII as `_`.
+/// A Hollerith string (`nH...`), any character outside printable ASCII as `_`. An empty string
+/// is written as a null field, which IGES reads as the field's default (author and organization:
+/// none): a Hollerith count is at least one, so `0H` is not a valid string.
 pub(crate) fn holl(s: &str) -> String {
+    if s.is_empty() {
+        return String::new();
+    }
     let clean: String = s
         .chars()
         .map(|c| {
@@ -79,6 +84,7 @@ mod tests {
     fn hollerith_counts_its_characters() {
         assert_eq!(holl("MM"), "2HMM");
         assert_eq!(holl("a\u{e9}"), "2Ha_");
+        assert_eq!(holl(""), "");
     }
 
     #[test]

@@ -86066,3 +86066,12 @@ The round itself is unchanged: `band` is read only under `Scope::Full`.
 retries: none. The grading bar is chosen from the run's reach and the widest ball, before anything is asked.
 slow-downs: the Full check of this result is +2.7% (9.15G: one more band proof, on the graded cut, at vertex 41's end). Elsewhere, any smooth joint whose dropped run lies between half and all of its widest ball now pays one more band proof on a graded cut. That is not measured on the corpora (the coordinator's case-cost runs per gate batch). A `// perf: row PF2945` comment marks it at the site.
 pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2975 as built (12-06, area-iges-null-1): an empty IGES header string is a null field
+
+SolidCraft's merge triage (gate 729) found `scx_iges::write_bodies` writing an empty author or organization as `0H`. IGES 5.3's string form has a Hollerith count of at least one, so `0H` is not a string; a field with no value is null (two delimiters together) and reads as its default. The pin's writer (`iges_out.rs` `holl`) has the same fault (docs/12 `bug:iges-empty-header-string-0h`); its colour writer already leaves an empty name out.
+
+- `text::holl` now writes an empty string as a null field, so every empty string the writer emits (global author, organization, file name; a 406 name property of an unnamed body) is null rather than `0H`. The reader's tokens already read a null field as empty, so field positions after it are unchanged.
+- `file::Global` gains `author` and `organization` (fields 21, 22), so the header round-trips through `scx_iges::read`.
+- Tests: `hollerith_counts_its_characters` (empty string is null); `an_empty_author_or_organization_is_a_null_global_field` (no `0H` field in the global section; empty author/organization read back empty; native system, units and resolution after them read right; given ones read back joined; the body imports).
+- Pin tests: none (the pin has no test of an empty header). Costs: writer text only, no geometry; not measured. sampled: none. retries: none. slow-downs: none. pin-shape: none.
