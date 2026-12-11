@@ -81564,3 +81564,20 @@ PF2864: `scx_tess::tessellate` of an aircraft fuselage loft (28 periodic 120-spa
 Test added: `loft_periodic_cap_mesh` (scx-make, `tests/loft_periodic_cap_mesh.rs`, data `tests/data/loft_periodic_pair.txt`): the two fuselage sections at x = 360 and 380 (120 joined cubic spans each) lofted and tessellated at chord 0.0625; the mesh must come out and hold the body's volume within its chord bound. Fails with `Duplicate` on the pre-PF2856 `edge.rs`; passes on main. 0.2 s.
 
 retries: none. slow-downs: none (tests only).
+
+## PF2857 as built (12-06, subres-pf2857-1): a sheet's beside face collapsed as a lens
+
+`guard::sheets_held` (PF2784) reads the regions on each side of every face beside a dropped sheet. It reads them on
+the built body, through `live`, which maps a kept face to the face it became. `lens::lenses` runs after `sheets` is
+read, and it deletes the faces it collapses. `sheets_held` skipped such a face, so it could read a wall as having
+fewer neighbours than it has. `lenses` now returns each collapsed face together with the face across that took its
+place (`Lenses::across`). That face is in the same shell, so it has the same regions on each side. `live` follows
+the map. A beside face that still leads to no face of the body now refuses `ThinnerThanResolution` instead of being
+skipped. No other stage deletes a face after `sheets`: the two earlier `remove_face` calls in `build::selected` run
+before it, and `one_loop` only adds faces.
+
+What reaches this: the screw interference cases (`a_screw_off_its_hole_within_its_bands_*`,
+`a_screw_whose_seam_runs_up_its_crevice_*`). The lens over the screw's crevice collapses beside the hole's film. With
+the refusal alone, these cases were refused; with the map they build as before. That pair of runs is this change's
+test. No tests re-expected or removed. Cost: one map lookup per beside face. sampled: none. retries: none.
+slow-downs: none. pin-shape: none. solidcore bugs: none.
