@@ -960,3 +960,54 @@ fn a_screw_cut_across_its_crevice_is_refused_whatever_its_seam() {
         }
     }
 }
+
+/// A screw off its hole by 1.5 zones, drilled radially across the end of its crevice (lsr3,
+/// PF2920): a 0.02 drill 3e-5 past the end on the plate's bottom, and a 0.05 drill at the end
+/// under the head. The crevice's end ruling (the walls one zone apart) then ends inside the
+/// drill's hole. Brought back onto the drill's rim (PF2858's `back_on`, meant for an end a
+/// face's uv box clipped loose), it let the union through to the drill mouth's imprint
+/// (PF2894), which built bodies whose faces cross by 1.2-2.3 mm. The pin refuses the first
+/// union (and builds the second only with a seam fault its own check reports). Each union, in
+/// both orders, is refused or built Full-clean, never a body that crosses itself.
+#[test]
+fn a_screw_drilled_across_its_crevice_end_builds_no_crossing_body() {
+    let doc = Document::default();
+    let d = 1.5e-5;
+    let (plate, [_, screw]) = seated(d);
+    let end = fmath::asin(1e-5 / d);
+    let drill = |phi: f64, z: f64, r: f64| {
+        let f = Frame::new(
+            Point3::new(0.0, -d, z),
+            Vec3::new(fmath::cos(phi), fmath::sin(phi), 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        cylinder(&f, mm(r), mm(3.0), &doc).unwrap().body
+    };
+    for (cut, tool) in [
+        (
+            "drill past the end, on the bottom",
+            drill(end + 3e-5 / SHANK, -3.0, 0.02),
+        ),
+        ("drill at the end, under the head", drill(end, 0.0, 0.05)),
+    ] {
+        let cut_screw = built(&screw, &tool, BooleanOp::Subtract);
+        for (k, (a, b)) in [(&plate, &cut_screw), (&cut_screw, &plate)]
+            .into_iter()
+            .enumerate()
+        {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let Ok(done) = boolean(a, b, BooleanOp::Union, &mut cx) else {
+                continue;
+            };
+            let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(
+                found.list.is_empty() && found.undecided.is_empty(),
+                "{cut} order {k}: {:?} {:?}",
+                found.list,
+                found.undecided
+            );
+        }
+    }
+}
