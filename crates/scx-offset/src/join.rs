@@ -71,7 +71,7 @@ use crate::error::{
     OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
 };
 use crate::faces::offsets_by;
-use crate::meets::{Meet, keeps_normal, meet_surface};
+use crate::meets::{Meet, continued_ruled, meet_revolved, meet_surface};
 use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
@@ -608,23 +608,30 @@ fn replaced_on_nets(
     let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let zone = body.resolution().zone().mm();
     let proofs = cx.settings.proofs;
-    // One continuation for every NURBS face: Ruled where any face's own does not keep its
-    // normal (`meets` module docs, "Room to grow"; row PF2933).
-    let keeps = offsets_by(body, asks, stop, |face, along| {
-        keeps_normal(face, along, &distances, zone, budget, stop)
+    // Revolutions first: offset on their own domain, their base is not continued (`meets`
+    // module docs, "A revolution").
+    let mut revolved = offsets_by(body, asks, stop, |face, along| {
+        meet_revolved(face, along, &distances, (aim, proofs), zone, budget, stop)
     })
-    .map_err(OffsetError::Faces)?;
-    let ruled = keeps.iter().any(|(_, _, _, keeps)| !keeps);
+    .map_err(OffsetError::Faces)?
+    .into_iter()
+    .filter_map(|(face, _, _, meet)| Some((face, meet?)))
+    .collect::<BTreeMap<FaceId, Meet>>();
+    let ruled = continued_ruled(body, asks, &revolved, &distances, zone, budget, stop)
+        .map_err(OffsetError::Faces)?;
     let made = offsets_by(body, asks, stop, |face, along| {
-        meet_surface(
-            face,
-            along,
-            &distances,
-            (aim, proofs),
-            (zone, ruled),
-            budget,
-            stop,
-        )
+        match revolved.remove(&face.id()) {
+            Some(meet) => Ok(meet),
+            None => meet_surface(
+                face,
+                along,
+                &distances,
+                (aim, proofs),
+                (zone, ruled),
+                budget,
+                stop,
+            ),
+        }
     })
     .map_err(OffsetError::Faces)?;
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());

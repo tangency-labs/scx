@@ -62,7 +62,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::{Face, FaceId, UvSide};
+use scx_brep::{Brep, Face, FaceId, UvSide};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -75,7 +75,8 @@ use scx_surface::{
     ProceduralError, SideMargins, Surface, SurfaceError,
 };
 
-use crate::error::{NetWhy, OffsetSurfaceError};
+use crate::error::{NetWhy, OffsetFacesError, OffsetSurfaceError};
+use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
 use crate::surface::{Apex, Regular, Route, clamped, offset_with, revolved};
@@ -172,7 +173,8 @@ fn natural(
 /// ([`Surface::normal_proved_over`]; the face's own box left out, where the fold check
 /// speaks). `true` for any other face and for a face not moved. Where one face's does not,
 /// the join continues every NURBS face Ruled ([`meet_surface`]'s `ruled`; module docs, "Room
-/// to grow"; row PF2933).
+/// to grow"; row PF2933). The join asks it only of a face [`meet_revolved`] does not offset:
+/// a revolution's base is not continued (row PF2946).
 ///
 /// # Errors
 ///
@@ -207,11 +209,82 @@ pub(crate) fn keeps_normal(
         })
 }
 
-/// The surface `face` goes on when offset by `along` (along its natural normal): the closed
-/// form where its kind has one, else the certified net of its offset (module docs) within
-/// `aim`, fitted over the face's box grown by its extension margin, `distances` being every
-/// moved face's offset along its outward normal; a NURBS face's base continued Ruled where
-/// `ruled` (some asked face does not [`keeps_normal`]), else by [`natural`].
+/// Whether the join continues its NURBS faces Ruled: some asked face offset through a
+/// continuation of its base (one not in `revolved`, [`meet_revolved`]) does not
+/// [`keeps_normal`] (`meets` module docs, "Room to grow"; row PF2933). One continuation for
+/// every such face. A revolution's offset is not continued from its base, so its own
+/// continuation's normal does not decide the others' (row PF2946).
+///
+/// # Errors
+///
+/// [`offsets_by`]'s, with [`keeps_normal`]'s refusals (a missing box, the budget, the stop).
+pub(crate) fn continued_ruled(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    revolved: &BTreeMap<FaceId, Meet>,
+    distances: &BTreeMap<FaceId, f64>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetFacesError> {
+    let keeps = offsets_by(body, asks, stop, |face, along| {
+        if revolved.contains_key(&face.id()) {
+            return Ok(true);
+        }
+        keeps_normal(face, along, distances, zone, budget, stop)
+    })?;
+    Ok(keeps.iter().any(|(_, _, _, keeps)| !keeps))
+}
+
+/// A NURBS face read as a revolution, offset by `along` as one on its own domain, then
+/// continued by its margins (module docs, "A revolution"), decided by the net before
+/// anything is fitted; `None` for any other face, a face not moved, and a revolution whose
+/// offset [`revolved`] does not give (those go to [`meet_surface`]). The join asks this
+/// first, of every face, so it knows which faces go through a continuation of their base
+/// before it decides how to continue them ([`keeps_normal`], row PF2946).
+///
+/// # Errors
+///
+/// [`revolved`]'s refusals (a fold, a collapse, the stop) and a missing box.
+pub(crate) fn meet_revolved(
+    face: Face<'_>,
+    along: Length,
+    distances: &BTreeMap<FaceId, f64>,
+    (aim, proofs): (f64, Proofs),
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Meet>, OffsetSurfaceError> {
+    let s = face.surface();
+    // perf: the certified meridian fit (`offset_revolved`) is most of the spheroid ring's
+    // 30-40G op against the pin's 2.3-4.2G (docs/13, PF1737; SD row asked). Under
+    // `Proofs::Defer` the fit is the pin's sampled one (row PF2826), noted by the caller.
+    let Surface::Nurbs(_) = s else {
+        return Ok(None);
+    };
+    if along.mm() == 0.0 {
+        return Ok(None);
+    }
+    let Some((made, bound)) = revolved(s, along, (aim, proofs), budget, stop)? else {
+        return Ok(None);
+    };
+    let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
+    let margins =
+        extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
+    let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
+    Ok(Some(Meet::Revolved {
+        net,
+        bound,
+        deferred: made.deferred.is_some(),
+    }))
+}
+
+/// The surface `face` goes on when offset by `along` (along its natural normal), for a face
+/// [`meet_revolved`] does not offset: the closed form where its kind has one, else the
+/// certified net of its offset (module docs) within `aim`, fitted over the face's box grown
+/// by its extension margin, `distances` being every moved face's offset along its outward
+/// normal; a NURBS face's base continued Ruled where `ruled` (some face offset here does not
+/// [`keeps_normal`]), else by [`natural`].
 ///
 /// # Errors
 ///
@@ -231,25 +304,6 @@ pub(crate) fn meet_surface(
     if matches!(s, Surface::Procedural(_)) {
         let made = moved_round(face, along, distances, aim, budget, stop)?;
         return Ok(made.map_or_else(Meet::No, Meet::Round));
-    }
-    // A net read as a revolution is offset as one on its own domain, then continued by its
-    // margins (module docs, "A revolution"), decided by the net before anything is fitted.
-    // perf: the certified meridian fit (`offset_revolved`) is most of the spheroid ring's
-    // 30-40G op against the pin's 2.3-4.2G (docs/13, PF1737; SD row asked). Under
-    // `Proofs::Defer` the fit is the pin's sampled one (row PF2826), noted by the caller.
-    if let Surface::Nurbs(_) = s
-        && along.mm() != 0.0
-        && let Some((made, bound)) = revolved(s, along, (aim, proofs), budget, stop)?
-    {
-        let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-        let margins =
-            extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
-        let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
-        return Ok(Meet::Revolved {
-            net,
-            bound,
-            deferred: made.deferred.is_some(),
-        });
     }
     let (base, over, regular, owed) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {
@@ -439,15 +493,16 @@ mod tests {
         let distances = BTreeMap::from([(face.id(), d)]);
         let fb = face.uv_box().unwrap();
         for proofs in [Proofs::Prove, Proofs::Defer] {
-            let meet = meet_surface(
+            let meet = meet_revolved(
                 face,
                 Length::from_mm(d),
                 &distances,
                 (aim, proofs),
-                (zone, false),
+                zone,
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
+            .unwrap()
             .unwrap();
             let Meet::Revolved {
                 net,
@@ -569,5 +624,82 @@ mod tests {
                 Proofs::Defer => assert!(meet.fit().is_none(), "a deferred fit is recorded"),
             }
         }
+    }
+
+    /// Row PF2946: a NURBS face [`meet_revolved`] offsets as a revolution does not decide how
+    /// the join continues the other faces. A frustum lofted from the circle of radius 5 at
+    /// `z = 0` to the one of radius 0.5 at `z = 4.5`: its wall, continued past the top by the
+    /// margin its meet with the cap needs (1.1 along a meridian that loses 0.71 of radius per
+    /// unit), runs over the axis, where it has no normal, so it does not [`keeps_normal`]; but
+    /// it is offset as the revolution of its offset meridian and never continued from its base,
+    /// so the join stays Natural (on the base the join went Ruled).
+    #[test]
+    fn a_revolution_offset_face_whose_continuation_has_no_normal_keeps_the_join_natural() {
+        use scx_make::loft::{Loft, Section, loft};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector3d::Vec3;
+        use scx_planar::Segment;
+        let doc = Document::default();
+        let sections: Vec<Section> = [(0.0, 5.0), (4.5, 0.5)]
+            .into_iter()
+            .map(|(z, r)| {
+                Section::new(
+                    Frame::new(
+                        Point3::new(0.0, 0.0, z),
+                        Vec3::new(0.0, 0.0, 1.0),
+                        Vec3::new(1.0, 0.0, 0.0),
+                    )
+                    .unwrap(),
+                    vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
+                )
+            })
+            .collect();
+        let cut = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let d = 1.0;
+        let asks: Vec<(FaceId, Length)> =
+            cut.faces().map(|f| (f.id(), Length::from_mm(d))).collect();
+        let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+        let (aim, zone) = (cut.resolution().approx().mm(), cut.resolution().zone().mm());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let face = cut
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let along = offsets_by(&cut, &asks, &stop, |_, along| Ok(along))
+            .unwrap()
+            .into_iter()
+            .find(|&(f, ..)| f == face.id())
+            .unwrap()
+            .2;
+        assert!(
+            !keeps_normal(face, along, &distances, zone, &mut budget, &stop).unwrap(),
+            "the wall's own continuation keeps its normal"
+        );
+        let revolved = offsets_by(&cut, &asks, &stop, |face, along| {
+            meet_revolved(
+                face,
+                along,
+                &distances,
+                (aim, Proofs::Prove),
+                zone,
+                &mut budget,
+                &stop,
+            )
+        })
+        .unwrap()
+        .into_iter()
+        .filter_map(|(face, _, _, meet)| Some((face, meet?)))
+        .collect::<BTreeMap<FaceId, Meet>>();
+        assert!(
+            revolved.contains_key(&face.id()),
+            "the wall is offset as a revolution"
+        );
+        let mut ruled = |rev: &BTreeMap<FaceId, Meet>| {
+            continued_ruled(&cut, &asks, rev, &distances, zone, &mut budget, &stop).unwrap()
+        };
+        assert!(!ruled(&revolved));
+        assert!(ruled(&BTreeMap::new()), "the base's decision");
     }
 }
