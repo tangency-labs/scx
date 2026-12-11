@@ -355,8 +355,10 @@ fn a_round_that_is_no_circle_moves_in_place_with_both_its_supports() {
         assert!((vol(&out) - vol(&by_name)).abs() < 1e-9);
         let moved = out.face(rf).unwrap();
         assert!(matches!(moved.surface(), Surface::Nurbs(_)));
+        let zone = out.resolution().zone().mm();
         for u in moved.uses() {
-            let r = u.edge().accuracy().unwrap();
+            let e = u.edge();
+            let r = e.accuracy().unwrap();
             assert!(
                 matches!(
                     r.basis,
@@ -366,7 +368,20 @@ fn a_round_that_is_no_circle_moves_in_place_with_both_its_supports() {
                 ),
                 "{r:?}"
             );
+            // a rail (along a moved support) stands at what the fit achieved there, never
+            // under its aim (a tenth of the zone); the round's ends within the zone (PF2850)
+            let rail = e.fins().any(|n| n.face == t || n.face == f);
+            let acc = r.acc.length().mm();
+            if rail {
+                assert!(acc >= 0.1 * zone && acc < zone, "{:?}: {acc}", e.id());
+            } else {
+                assert!(acc >= zone, "{:?}: {acc}", e.id());
+            }
         }
+        // the whole check finds nothing wrong with the body and its records
+        let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+        assert!(found.list.is_empty(), "{d}: {:?}", found.list);
+        assert!(found.undecided.is_empty(), "{d}: {:?}", found.undecided);
     }
 }
 

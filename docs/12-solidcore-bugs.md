@@ -116,6 +116,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
+- [`iges-empty-header-string-0h`](#iges-empty-header-string-0h): the IGES writer writes an empty author or organization as `0H`, which is not an IGES string.
 - [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
 - [`record-round-trip-drifts`](#record-round-trip-drifts): saving and reading a body again and again keeps changing the record.
 - [`inside-out-void-shells-counted-as-material`](#inside-out-void-shells-counted-as-material): a record whose void shells are turned inside out has its voids counted as material.
@@ -1240,6 +1241,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: keeps the surface, or refuses.
 - Evidence: `pin_defects::iges_128_surface`; research 63 §2.7 (NS5).
 - Seen: current pin.
+
+### `iges-empty-header-string-0h`
+
+**The IGES writer writes an empty author or organization as `0H`, which is not an IGES string.**
+
+- Input: an IGES export whose header has no author or no organization (global fields 21 and 22).
+- Truth: IGES 5.3's string form is a Hollerith count of at least one; a field with no value is left null (two delimiters together), which a reader takes as the field's default (none).
+- solidcore: the export's `holl` (crates/kernel-solidcore `iges_out.rs`) writes `0H` for an empty string, though its own colour writer leaves an empty name out for this reason.
+- scx: writes a null field for every empty string (`scx_iges` `text::holl`); the author and organization read back empty and the fields after them keep their places. Test: `crates/scx-iges/tests/iges.rs`, `an_empty_author_or_organization_is_a_null_global_field`.
+- Evidence: research 88, "PF2975 as built".
+- Seen: current pin (source read).
 
 ### `faceted-import-short-vectors`
 

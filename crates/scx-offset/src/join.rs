@@ -729,6 +729,8 @@ fn replaced_on_nets(
             cx,
         ));
     }
+    // the rails' records are measured once the body is made (`moved_round::recorded`)
+    let rail_edges: BTreeSet<EdgeId> = rails.keys().copied().collect();
     given.extend(rails);
     // A crease between two faces on nets that turns tangent at an end is met on their exact
     // offsets, station by station, decided up front (row `PF1511`): near that end their nets
@@ -776,7 +778,7 @@ fn replaced_on_nets(
     );
     if let Ok(done) = &mut made {
         if !rounds.is_empty() {
-            done.body = moved_round::recorded(&done.body, &rounds, cx)?;
+            done.body = moved_round::recorded(&done.body, &rounds, &rail_edges, aim, cx)?;
         }
         // the creases met at stations keep their ids, written with their records
         for e in owed {
