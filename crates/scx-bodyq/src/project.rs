@@ -568,7 +568,8 @@ fn nurbs_of(curve: &Curve, extent: Extent1d) -> Option<(NurbsCurve<3>, Back)> {
     match curve {
         Curve::Circle(_) | Curve::Ellipse(_) => conic(),
         Curve::Nurbs(n) => Some(((**n).clone(), Back::Form(FormMap::Same))),
-        // a line, a parabola, a hyperbola
+        // a line, a parabola, a hyperbola; a parabola onto its own cylinder fits at about 2.3
+        // times the pin's work (row SD352)
         _ => {
             let form = curve.nurbs_form(extent).ok()?;
             Some((Arc::unwrap_or_clone(form.curve), Back::Form(form.map)))
