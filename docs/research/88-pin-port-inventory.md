@@ -81148,6 +81148,52 @@ stretches per pair on a closed edge.
 
 sampled: none. retries: none. slow-downs: the ring reads and the stretch candidates above (`// perf:` on the ring boxes, the joint slack and `stretch`). solidcore bugs: none. pin-shape: none.
 
+## PF2838 slice 4 as built (12-06, area-unroll-ssi-2): a dropped run at a seam vertex is read beside the foot
+
+PF2850 reads a corner ball across a face's own seam: the loop passes the vertex twice, the box
+runs on a period past each end (`across_seam`), and holes are copied a period over
+(`seam_copies`). On the blend-track roofs, three bodies were still undecided there. A rim tube's
+dropped end run at the wall's seam vertex lay at one end of the wall's box while the foot lay at
+the other. `toward_hull` then took the hull of the foot and the run across the whole period
+(least reach 11.19 on the e2e body). The ball was capped at the next edge, and the round's
+passage did not leave it.
+
+Each dropped run of a face whose seam runs into the vertex is now read beside the foot (scx-check
+`cross/corner.rs`, `runs_about`). It is moved a period either way along each closed direction,
+or not at all, whichever puts its middle nearest the foot. Its moved sides are rounded outward
+(`period_moved`); the surface repeats over the period, so these are the same points. This applies
+in `reach_toward`, `hole` and `run_hole`, each on the box run on past its ends (`seam_box`). A
+run hull reaching past the face's box is cut out of the asks only where it lies in the box. Faces
+without a seam at the vertex are read as before.
+
+This replaces the first version of this slice, which read such a corner on the face's cover with
+its own pass, seam and hole parts. PF2850 landed the same corner first; this slice keeps its
+design and adds only the runs.
+
+**Effect** (blend-track review probes, 510; main at 73 undecided): 70 undecided. LEAN flat r1 seam
+-90, roof-y0.05 r1 seam 90 nurbs and roof-asym-slope r1 seam 90 nurbs are now Full-clean; LEAN
+asym r1 seam -90 and roof-unequal r0.5/r2 and r1/r1.5 seam 90 changed only their undecided
+cause. No verdict lost. The rest (SLANT at every seam but ±90, SSPLIT) is the round's own seam
+vertex on a spring circle of two edges, whose far end (the wall's seam vertex) lies inside the
+ball (row PF2890).
+
+**Tests.** scx-check `corner::tests::a_run_moved_a_period_holds_its_points_moved` (the moved
+box holds every moved point, rounded outward, along its own axis only). scx-blend
+`rim_ring_on_nurbs::a_roof_rim_round_across_the_walls_seam_checks_clean` (the flat roof's rims
+rounded on the NURBS wall with its seam at -90: Full-clean, nothing undecided; on main one corner
+pair stays Unresolved). Pin tests: none. Removed: none.
+
+**Cost** (instructions:u, one pinned core, debug-assertions off, whole blend and check, against
+main): review slant_top 905.060G -> 905.776G (+0.08%); old_roof 1563.433G -> 1558.248G (-0.33%:
+the bodies now decided ask less). The slant_top rise is the balls now sized at its seam corners
+and the work inside them. The pin cannot run these bodies: they are built by scx-blend's review probes,
+with no pin harness. The added work is one seam test per face at each sized corner, and at a
+seam vertex one move per run and closed direction.
+
+sampled: none. retries: none. slow-downs: one seam test per face at each corner with dropped runs
+(`seamed_at`), and at a seam vertex up to three candidate boxes per run and closed direction.
+solidcore bugs: none. pin-shape: none.
+
 ## PF2823 as built (12-11, area-tess-refine-1): curved::refine keeps the face's triangulation between rounds
 
 A large NURBS face (a lofted drone fuselage, 2 m long) at chord 0.1 mm took 30-95 s: `refine`

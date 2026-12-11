@@ -213,7 +213,10 @@
 //! `V` are the one sector from the second pass's out edge to the first pass's in edge. There
 //! the face's box is read a period past each end across the seam ([`across_seam`]: the same
 //! points), each hole about its foot is carried a period over to the box's other end
-//! ([`seam_copies`]), and a band is cut short at either foot. Each of the two edges leaves `V`'s
+//! ([`seam_copies`]), and a band is cut short at either foot. A tube's dropped run there is
+//! read beside the foot, a period across the seam where that is nearer ([`runs_about`], row
+//! `PF2838`): read at the box's other end, its hull with the foot spanned the whole period and
+//! sized the ball past the face's next edge. Each of the two edges leaves `V`'s
 //! end within the ball over a parameter run whose derivative is enclosed
 //! ([`Curve::enclose_derivs_over`]); by the mean value theorem every point of that run lies
 //! along a direction of the enclosure's projection from the edge's end (a cone), and the
@@ -2303,11 +2306,7 @@ fn across_seam(
     own: Option<Extent2d>,
 ) -> Option<Extent2d> {
     let own = own?;
-    let seamed = f.loops().flat_map(scx_brep::Loop::uses).any(|u| {
-        super::seam(u.edge(), f)
-            && (u.edge().start().id() == vertex || u.edge().end().id() == vertex)
-    });
-    if !seamed {
+    if !seamed_at(f, vertex) {
         return Some(own);
     }
     let d = s.domain();
@@ -2318,6 +2317,76 @@ fn across_seam(
         own.x_max() + pu,
         own.y_max() + pv,
     )
+}
+
+/// Whether face `f`'s seam runs into `vertex` ([`across_seam`], row `PF2850`).
+fn seamed_at(f: Face<'_>, vertex: VertexId) -> bool {
+    f.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+        super::seam(u.edge(), f)
+            && (u.edge().start().id() == vertex || u.edge().end().id() == vertex)
+    })
+}
+
+/// The dropped end runs `toward` of face `f` (surface `s`) read about `foot` (row `PF2838`):
+/// where the face's seam runs into `vertex` ([`across_seam`]), each run moved a period either
+/// way along each closed direction, or not at all, whichever puts its middle nearest the
+/// foot, its moved sides rounded outward (the same points: the surface repeats over the
+/// period). A run beside the foot across the seam is then read there, not a period away at
+/// the box's other end, where its hull with the foot would span the whole period. `toward`
+/// as given otherwise.
+// perf: one walk of the face's loops per call (`seamed_at`), and at a seam vertex three
+// candidate boxes per run and closed direction (row PF2838).
+fn runs_about(
+    f: Face<'_>,
+    s: &Surface,
+    vertex: VertexId,
+    foot: Point2,
+    toward: &[Extent2d],
+) -> Vec<Extent2d> {
+    if !seamed_at(f, vertex) {
+        return toward.to_vec();
+    }
+    let d = s.domain();
+    let periods = [d.u.period(), d.v.period()];
+    toward
+        .iter()
+        .filter_map(|&b| {
+            let mut b = b;
+            for (k, p) in periods.into_iter().enumerate() {
+                let Some(p) = p else {
+                    continue;
+                };
+                let off = |x: Extent2d| {
+                    let m = x.mid();
+                    if k == 0 {
+                        (m.x - foot.x).abs()
+                    } else {
+                        (m.y - foot.y).abs()
+                    }
+                };
+                b = [Some(b), period_moved(b, k, p), period_moved(b, k, -p)]
+                    .into_iter()
+                    .flatten()
+                    .min_by(|x, y| off(*x).total_cmp(&off(*y)))?;
+            }
+            Some(b)
+        })
+        .collect()
+}
+
+/// `b` moved by `d` along axis `k`, its sides rounded outward by the move's rounding.
+fn period_moved(b: Extent2d, k: usize, d: f64) -> Option<Extent2d> {
+    let side = |lo: f64, hi: f64| {
+        let r = 4.0 * f64::EPSILON * (d.abs() + lo.abs().max(hi.abs()));
+        (lo + d - r, hi + d + r)
+    };
+    if k == 0 {
+        let (lo, hi) = side(b.x_min(), b.x_max());
+        Extent2d::from_bounds(lo, b.y_min(), hi, b.y_max())
+    } else {
+        let (lo, hi) = side(b.y_min(), b.y_max());
+        Extent2d::from_bounds(b.x_min(), lo, b.x_max(), hi)
+    }
 }
 
 /// Face `f`'s uv box `uv` run on a period past each end across a seam that runs into `vertex`
@@ -3495,7 +3564,9 @@ pub(super) fn hole(
     let p = passage(f, vertex, at, r)?;
     // Where the face's seam runs into the vertex, the hole runs on past the box's end across
     // it ([`across_seam`]); [`seam_copies`] carries it to the other end.
-    hole_at(s, seam_box(f, s, vertex, uv), p.foot, at, r, toward)
+    // The runs are read beside the foot ([`runs_about`], row `PF2838`).
+    let runs = runs_about(f, s, vertex, p.foot, toward);
+    hole_at(s, seam_box(f, s, vertex, uv), p.foot, at, r, &runs)
 }
 
 /// [`hole`] about the uv point `foot` of the face's box `uv`.
@@ -3770,7 +3841,9 @@ pub(super) fn run_hole(
     r: f64,
     toward: &[Extent2d],
 ) -> Option<Extent2d> {
-    let hull = toward_hull(foot(f, vertex)?, toward, uv)?;
+    let ft = foot(f, vertex)?;
+    let runs = runs_about(f, s, vertex, ft, toward);
+    let hull = toward_hull(ft, &runs, seam_box(f, s, vertex, uv))?;
     if encloses_no_area(hull, uv) {
         return None;
     }
@@ -3969,7 +4042,11 @@ pub(super) fn reach_toward(
     at: Point3,
     toward: &[Extent2d],
 ) -> Option<f64> {
-    let hull = toward_hull(foot(f, vertex)?, toward, uv)?;
+    // Across a face's seam at the vertex the runs are read beside the foot ([`runs_about`]),
+    // on the box run on past its ends ([`seam_box`]).
+    let ft = foot(f, vertex)?;
+    let runs = runs_about(f, s, vertex, ft, toward);
+    let hull = toward_hull(ft, &runs, seam_box(f, s, vertex, uv))?;
     let d = s.box_over(hull)?.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON);
     d.is_finite().then_some(d)
 }
@@ -4135,6 +4212,28 @@ fn swept(bx: Extent2d, boxes: &[Extent2d], axis: usize, covered: bool) -> Vec<Ex
 
 #[cfg(test)]
 mod tests {
+
+    /// Row PF2838: a run moved a period across a seam keeps every point it held, its moved
+    /// sides rounded outward, and moves along its own axis only.
+    #[test]
+    fn a_run_moved_a_period_holds_its_points_moved() {
+        let p = 31.415_926_535_897_93;
+        let b = Extent2d::from_bounds(31.3, 6.5, 31.415_926_535_897_935, 6.9)
+            .unwrap_or_else(|| unreachable!());
+        let m = period_moved(b, 0, -p).unwrap_or_else(|| unreachable!());
+        assert!(
+            m.x_min() <= b.x_min() - p && m.x_max() >= b.x_max() - p,
+            "{m:?}"
+        );
+        assert!(m.x_max() < 1e-12 && m.x_min() > -0.2, "{m:?}");
+        assert_eq!((m.y_min(), m.y_max()), (b.y_min(), b.y_max()));
+        let v = period_moved(b, 1, p).unwrap_or_else(|| unreachable!());
+        assert_eq!((v.x_min(), v.x_max()), (b.x_min(), b.x_max()));
+        assert!(
+            v.y_min() <= b.y_min() + p && v.y_max() >= b.y_max() + p,
+            "{v:?}"
+        );
+    }
     use super::*;
 
     /// A passage's arcs, its edges ending at the vertex.
