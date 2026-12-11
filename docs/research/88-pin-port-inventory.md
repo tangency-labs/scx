@@ -82787,6 +82787,14 @@ body's size is the nearer reading of PF2029's rule.
   (the pin has no size rule here).
 - retries: none. slow-downs: one read of the body's edge curves and vertex points, one foot
   per vertex, per `as_surfaces` call (measured above). sampled: none. solidcore bugs: none. pin-shape: none.
+- Known strict sides (re-review 12-11, P row filed by the coordinator; no code change): (a)
+  under a refusal of the shells or the body (`faces_made`) no vertex box is taken, so a later
+  left-out round judges the remaining faces on their own edges; (b) the vertex box misses the
+  body's extent where it comes from curve bulges between vertices (a can 1 mm tall and 100
+  across whose circles' vertices sit on one seam: 1 mm taken against about 141 mm). Both
+  judge a face by a smaller size than the body's, so they leave out faces, never keep one
+  past the body's rule.
+
 ## PF2871 as built (12-06, area-fish-step-3): the fish sheet's PastPatch faces after PF2868, and the undecided gap's kind
 
 Tracking row. After PF2868 (FS1) and PF2870 the three fish cuts were re-run (`face16727`,
