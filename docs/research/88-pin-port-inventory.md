@@ -86404,3 +86404,139 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 retries: none. slow-downs: none on paths that built before (lines, circles and ellipses keep
 their closed forms; only trims main refused now do work). sampled: none. solidcore bugs:
 none. pin-shape: none.
+## PF2961 as built (12-06, area-q7-cvs-1): control-net edits of analytic faces on their exact form
+
+`move_face_cvs`, `move_face_net` and `rebuild_face` refused `NotNurbs` for any face not on a NURBS surface. The pin's `move_face_cvs` first makes the face a sheet with a net (`face_sheet`, the kernel's `editable_sheet`): an analytic face gets its exact NURBS form, and a plane face gets a Coons spline of its edges.
+
+- `cvs.rs` `edit_net`: a NURBS face is read as before. An analytic face is read on `scx_make::editable_sheet`'s form, which is in the surface's own (NURBS-compatible) uv, so the face's pcurves already lie on the form's box sides. The read takes an angle line at one height (`Curve2::AngleLine`, rate 0) as an axis line, and a pole's point use as the side whose iso line the form collapses (`NurbsSurface::collapsed`, proved on control points; a cone's apex).
+- Each moved edge takes its interval from the use's pcurve end points (on a net face, the edge's own interval as before). On the form, the face's uses of a moved edge take that side's axis line in the iso's parameter. An unmoved edge keeps its curve and pcurve, which are exact on the form.
+- Refusals: `NetUnsupported::Editable { face, why }` for a face the form does not cover whole (`EditableUnsupported`), and `LocalDefect::Editable` for a defect. A plane face stays `NotNurbs` (the Coons spline is not taken yet). `face_net` and `surface_net` read NURBS faces only, as the pin's `face_net` and `face_surface_net` do.
+- Tests (`net_edit.rs`):
+  - `a_cylinders_side_takes_moved_control_points`: three bottom-rim points (45, 90, 135 degrees) moved 1 along y, which keeps the rim tangent-continuous. The body is Full-clean, with the same face and edge counts. The volume matches the ruled solid's (Simpson's rule in t over shoelace areas, exact for this quadratic) and the pin's 824.668071567320908 to 1e-9.
+  - `a_cones_side_takes_moved_rim_points_and_keeps_its_apex`: the same move on a cone to its apex. The body is Full-clean, the apex stays one collapsed edge at z = 10, and the volume equals a third of the height times the moved rim's area and the pin's 287.979326579064491 to 1e-9.
+  - A single rim point moved off the tangent lines creases the face at the circle's double knot, in the pin as here. The full check flags it, so it is not a test case.
+- Pin tests: the pin has none for analytic faces (not portable: none exist); its NURBS-face tests were already covered (PT22).
+- Cost (cylinder, three points; release build with debug-assertions off, instructions:u per call after the first): main 0.3k (refused `NotNurbs`), branch 2.42M, pin 62.7M (main box, atom + core). A NURBS face's edit adds two pcurve evaluations per moved edge (not measured separately).
+
+retries: none. slow-downs: none (main refused these cases; NURBS faces gain two point evaluations per moved edge). sampled: none (the form is exact, the pole proof certified). solidcore bugs: none. pin-shape: none. Remaining: plane faces (the pin's Coons spline), to be a follow-up row.
+## PF2960 as built (12-06, area-q7-meet-1): ruled sides that meet at an end are a pole
+
+`scx_make::ruled` refused `RuledUnsupported::MeetingSides` when the two curves shared an end point within the zone, so a NURBS ruling between, say, a curve and a line from its start was not made. The pin (`solidcore_ops::surface::ruled`: `create_ruled_surface`, then `sheet` over the whole box) builds it: its face drops the degenerate side and has 3 edges, or 2 when the sides meet at both ends.
+
+- `ruled/nurbs.rs`: the hand-written four-sided `square_sheet` (and its refusal) is gone; the ruled surface goes to `face_nurbs::nurbs_sheet`, which already writes a side that is one point as a pole (a collapsed edge on the box side, proved on the control points). Two sides that are one curve within the zone (`closure::ends_within` along the ruling) have no area and are refused `NoArea`, as the pin's `Status(1001)`. `RuledUnsupported` and `RuledError::Unsupported` are removed (no other variant).
+- Reach: a two-section `surface.loft` does not come here (the pin's loft goes through `solidcore_ops::sweep`, and scx's through `scx_make::loft`, whose grid already writes collapsed edges). `ruled` is reached by the ruled strip (`scx-surfacing`), `project_trim` and the mixed-split test. So the row stays P.
+- Tests: `sides_meeting_at_an_end_are_a_pole`: a cubic bulge and a line from its start (and the reversed join from its end): 1 pole and 3 curves, the sides being the two curves. The area matches Simpson's rule on the ruled surface's closed form and the pin's 27.105013975040364 to 1e-9. The body is Full-clean, and the area survives `reverse_sheet`. `sides_meeting_at_both_ends_are_a_lens_and_one_curve_is_no_area`: the bulge and a cubic in the xy plane through the same ends give 2 poles and 2 curves, with area against Simpson and the pin's 22.9862253469473; the body is Full-clean. A curve ruled to itself is `NoArea`.
+- Pin tests: none of the pin's tests cover meeting sides (not portable: none exist).
+- Cost (release build with debug-assertions off, instructions:u per call, averaged over 100 calls after the first, one pinned core):
+
+| case | main | branch | pin (one call, less the empty run) |
+|---|---|---|---|
+| meeting at an end | 19.6k (refused) | 167.5k | 4.17M |
+| four sides (no meeting) | 152.1k | 171.9k (+13%) | 2.39M |
+
+retries: none. slow-downs: four-sided NURBS ruling +13% (+20k instructions a call): `nurbs_sheet` checks each side for a pole and the surface for closure, which `square_sheet` skipped. sampled: none (the pole proof is certified on control points). solidcore bugs: none. pin-shape: none.
+## PF2973 as built (12-06, slide-defect-1): an ellipse slid along its cylinder walls on that cylinder
+
+**Case.** PF2966's truncated cylinder (`z = 3 + y/2` cut) slid 2 along z, its axis. The pin
+builds 5 pi (the cylinder filled up to the moved top). scx took the quadric route: the top
+face's prism, extruded along its normal and sheared to z, laid a NURBS wall exactly on the
+body's cylinder, abutting the body's wall along the ellipse. The union read the net as the
+cylinder but found no point inside both faces (they share only the ellipse) and refused
+`Unsupported(Nurbs { RoundOverlap })` (`reading::points_in_both`).
+
+**Fix (sweep side, exact).** `sweep_selected::shadow_cylinder`: an ellipse whose shadow along
+the slide is a circle (its semi-axes' shadows equal and square, within the zone) lies on the
+circular cylinder along the slide; `slid_surface` gives that `Cylinder` as its wall, ahead of
+the procedural extrusion. `sweep_solid`'s `circle_edge` counts such an ellipse with the
+circles: a planar face whose prism would be oblique sends the slide to the pin's swept volume
+(`sweep_envelope::slide`), as an oblique circle already does. There the body is not certified
+convex, so it takes the pin's prism route: the body united with the top's slid piece, whose
+wall is now the body's own cylinder, met by the closed forms. Decided up front from the
+geometry; no retry. The slide along y (PF2966) keeps the quadric route (the ellipse's shadow
+along y is no circle), and so does the slide along the cut normal (shadow along `n` is the
+ellipse itself).
+
+**Not the pin's shape.** The pin's wall is the rational extrusion net, and its union settles
+the coincidence. scx's union still refuses an abutting NURBS-on-cylinder pair with no shared
+interior (`points_in_both`); the exact wall avoids making one here. A general boolean answer
+for that pair is not built (a possible row for the coordinator).
+
+**Test (new).** `scx-make sweep_solid::a_face_bounded_by_an_ellipse_slides_along_its_cylinder`
+(route `SlideFaces`, solid, volume 5 pi, every curved face on the r 1 cylinder). Fails on main
+(`RoundOverlap`). No pin test applies. No tests removed.
+
+**Costs** (instructions:u of the op alone, best of 3, one core, test profile with
+debug-assertions off; pin figure from PF2966's measurement, release probe):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| slid 2 along z | 58,141,698 (refused `RoundOverlap`) | 56,392,420 (built) | 3,984M |
+| slid 2 along `n` (unchanged route) | 4,647,402 | 4,647,804 | 21,979M |
+
+The built case is 0.014x the pin's op.
+
+retries: none. slow-downs: none (`shadow_cylinder` is O(1) per planar face's edge on the
+route choice). sampled: none. pin-shape: none (the wall is exact, not the pin's net).
+solidcore bugs: none.
+## PF2964 as built (12-06, scan-gaps-1): a procedural face offset by move_faces
+
+- **Row.** umbrella-scan-1 (PF2959) found `move_faces` refusing `MoveUnsupported::NurbsOffset`
+  for any procedural face at once (scx-local `motion.rs`). The case: the quadratic Bezier
+  (2,0) (4,2) (2,4) closed by lines at x = 1, revolved a full turn about y; the pin's wall is a
+  rational NURBS net, scx's a procedural revolution. Offset +0.25: the pin builds 97.737589012;
+  -0.25: the pin answers `NoEffect` (bug:offset-in-past-profile-no-effect).
+- **Built.** A procedural revolution is first continued along its generator by a quarter of its
+  span each side (the margin NURBS faces already take, now one helper `continued`), then offset
+  by `Surface::offset`'s revolution route (the revolution of its offset meridian, fitted and
+  proved within `approx`, the route scx-offset takes); the face takes that revolution's net
+  (exact rational image, its bound within `approx`), since the replacement traces NURBS faces.
+  Every other procedural kind takes the NURBS route (PK2's `Definition::Offset`, its net).
+  `NurbsOffset` stays for a surface with no bounded box.
+- **Truth.** pi times the integral of `x^2 - 1` dy under the parabola offset along its normal,
+  continued past its ends (Gauss-Legendre, 500 and 2000 panels agree): +0.25 97.737589613253,
+  scx 97.7375894355 (1.8e-9 low), pin 6.2e-9 low; -0.25 59.769971152334, scx within 1e-8
+  (the continuation is what lets the inward wall reach both end planes); pin NoEffect.
+- **Tests.** `move_faces.rs`: `a_revolved_parabola_wall_offsets_out_to_pappus`,
+  `a_revolved_parabola_wall_offset_in_runs_on_past_its_ends`,
+  `a_procedural_extrusion_offsets_by_its_definition` (the cube's top as an extruded line, offset
+  1: 1100). Removed on purpose: `a_procedural_offset_is_unsupported_by_name`; it proved that
+  same procedural top refused `NurbsOffset`, which is now built (the extrusion test). No pin test
+  for this route (the pin's faces are NURBS).
+- **Costs** (instructions:u, one P-core, best of 3, release; op = offset less the load run):
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | revolved wall +0.25 | 5.0k (refused NurbsOffset) | 4.05G built | 8.18G built |
+  | revolved wall -0.25 | 5.6k (refused NurbsOffset) | 4.00G built | 4.00G (NoEffect, wrong) |
+
+retries: none. slow-downs: none on paths that built before (only the refused procedural case
+now does work). sampled: none. solidcore bugs: offset-in-past-profile-no-effect. pin-shape:
+none.
+
+## offset-extend-tangent-3 slice A as built (12-06): PF2409's parted-side rule lands; the slot loft refuses by name
+
+**What.** Row PF2409's parted-side rule, from offset-extend-tangent-1 and -2 (ruled 12-11). An offset NURBS face goes on Ruled (the pin's `Continuity::Ruled`, end tangents) past each side holding a met edge where the neighbour's offset parts from its own. A station's signed reach lies past the edge, off the face, by more than the zone, and the neighbour is offset too (`e != 0`). The face goes on Natural past every other side (`scx_offset::margin::Margins::parted`, `scx_surface::extend_ruled_past`, `extend_sides_over_by`). An open or kept neighbour keeps its own surface, so it does not part (the joined slot loft's open top, ruling 12-11).
+
+**Sampled.** The parted read is made at the margin's stations (`EDGE_SAMPLES`), not proved. A parting that peaks between stations within the zone at each one is missed, and its side goes on Natural. The read owes `Owed::PartedSampled` (188, `parted_sampled`, `crates/scx-num/src/cert/owed/PartedSampled.md`) on the face wherever it was made (`Margins::parted_read`: a met edge whose neighbour is offset too; `crate::meets::meet_surface`). Proof owed: a certified enclosure of the signed reach along each met edge (both faces' normals over the edge's pcurve boxes, and the edge's tangent), row PF2977. Not attempted in this slice: scx has normal cones over uv boxes (`Surface::normal_cone_over`), but no enclosure of the reach's form along an edge. The pin makes no such read; it continues every side Ruled.
+
+**The slot loft (shell_slot_loft, open at its bottom, 1 and 0.5).** Main built these with the walls continued Natural past the corner rulings. The volumes were within 5e-7, but the cavity's corner edges were 0.9e-3 to 3.6e-3 off the walls' Ruled meet at 1 (the pin is within 3.3e-5). With the rule, both refuse. The slot's lines meet its arcs tangentially, so at each corner ruling's bottom end the walls' normals agree (|dot| = 1). Their inward offsets therefore meet tangentially at that end's offset: (-20, -9.524, -0.153) at 0.5, (-20, -9.048, -0.306) at 1, (-20, -8.096, -0.611) at 2. That point is below the open bottom, off both walls, in their continuations. scx-ssi does not make edge 2's section through that tangent contact. At 0.5 it is Unresolved at (-20.015, -9.531, -0.176), size 9.8e-6. At 1 the march (`march.rs` `walk`) meets a seed already used, a second arc along the same branch, at (-20.48, -9.28, -1.03), after a step of 1.40 that passed the contact.
+
+Ruling (a') (coordinator 12-11): when an edge's section is Stalled or Unresolved, scx-offset maps the failure to `OffsetError::TangentEndOutside { edge, at, cause }` (`crate::join::tangent_end_outside`), with the section's error as its source, if all of these are proved:
+- the edge's two faces are offset by the same distance d;
+- both faces have a parted side;
+- at an end of the edge the faces are tangent: `scx_bodyq::convex_at` gives `Convexity::Tangent` within zone / |d|, the angle at which offsets d away part by the zone;
+- that end lies on a plane face that is not offset;
+- the failure point lies past that plane, off the material's side, by more than the zone.
+Without that proof the generic error passes through. Nothing is predicted and nothing is refused up front. Once scx-ssi makes these sections (PF2941), the cases build with no change here. At 2 the march stalls at the top tangency (-5.70, -2.85, 18.83), on the faces' side of the open plane, so the refusal stays the generic one (PF2487, PF2533); the test now accepts Stalled as well as Uncertified.
+
+**Tests.**
+- Added: `shell_slot_loft::a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends` (1 and 0.5 refuse TangentEndOutside at a tangent corner end (±20, ±10, 0), with a Stalled or Unresolved source).
+- Added: `the_joined_loft_s_cavity_corners_lie_on_the_ruled_meet` (joined loft open at its bottom, 1 and 0.5: 4 cavity corners within the zone of the walls' Ruled meet). Its truth (`corner_rulings`, `off`, `ruled`, `ruled_meet`, `cavity_corners_off_the_ruled_meet`) is offset-extend-tangent-2's probe, moved into the file.
+- PF2409's cavity volumes: `ruled_extension.rs` (offset-extend-1's closed-form tests, on this branch).
+- Ignored on purpose with `PF2941` (main built them; they come back when PF2941 lands): `a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes` (proved the volume at 1 and 0.5 against the integration plus corner wedges; it cannot see the corner error) and `the_shell_one_thick_keeps_no_v_in_its_corner_edges` (proved no V in the corner edges at 1, PF2571).
+- No test was removed.
+- tube_flare (`offset_tube_flare::`, 3 tests) passes with the e != 0 fix. 26766 (`t_rig` shell/, 71 cases) matches the count file: 26766 #2 built, pin=built.
+
+retries: none added. `extend_ruled_past` keeps the first Ruled growth when its second ask is refused, and leaves the Ruled sides ungrown when the first ask is refused. That is the pin's own two-step sizing, as `extend_ruled_by_margin` on main does (not failure-triggered method switching). The TangentEndOutside mapping renames a refusal; it is not a retry.
+slow-downs: see the costs below. `tangent_end_outside` runs only after a section has already failed: it does one `extension_margins` per face and one `convex_at` per end.
+pin-shape: none.

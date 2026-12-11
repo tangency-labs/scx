@@ -14,7 +14,7 @@ use scx_brep::{
     Absent, EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull,
 };
 use scx_curve::CurveError;
-use scx_make::MakeError;
+use scx_make::{EditableError, MakeError};
 use scx_num::error::ErrorKind;
 use scx_nurbs_surface::net_edit::NetEditError;
 use scx_surface::{OffsetError, SurfaceError};
@@ -173,6 +173,8 @@ pub enum LocalDefect {
     NetEdit(NetEditError),
     /// A region closed inside out could not be turned the right way out.
     Reverse(ReverseError),
+    /// An analytic face's exact form was not made for a face it takes (PF2961).
+    Editable(EditableError),
 }
 
 impl LocalError {
@@ -442,6 +444,7 @@ impl fmt::Display for LocalDefect {
             Self::Tangency(e) => write!(f, "a tangency proof failed on a valid body: {e}"),
             Self::Offset(e) => write!(f, "an offset of an analytic surface failed: {e}"),
             Self::NetEdit(e) => write!(f, "a control-net edit was refused: {e}"),
+            Self::Editable(e) => write!(f, "the face's exact form: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
         }
     }
@@ -502,11 +505,11 @@ impl fmt::Display for MoveUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NurbsOffset { .. } => {
-                "a procedural face, or a NURBS face with no bounded box, has no offset here"
+                "a NURBS or procedural face with no bounded box has no offset here"
             }
-            Self::OffsetFit { .. } => "a NURBS face's offset could not be fitted",
+            Self::OffsetFit { .. } => "a curved face's offset could not be fitted",
             Self::OffsetUnproven { .. } => {
-                "a NURBS face's offset is not proved within the tolerance"
+                "a curved face's offset is not proved within the tolerance"
             }
             Self::SpindleOffset { .. } => "a face's offset would be a spindle torus",
             Self::TangencyUndecided { .. } => {
