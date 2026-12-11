@@ -56,6 +56,7 @@
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Inversion;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -340,6 +341,7 @@ enum Gauge<'f> {
 
 /// One candidate's certified crossing: its window, and the rail's point there with a bound
 /// on its distance to the exact foot at every `t` of the window ([`Leaver::reach`]).
+#[derive(Clone, Copy)]
 struct Root {
     t: Ivl,
     point: Point3,
@@ -348,6 +350,7 @@ struct Root {
 
 /// The first certified crossing so far: its candidate, root, point and bound, and its
 /// foot on the edge.
+#[derive(Clone, Copy)]
 struct Best {
     k: usize,
     onto: FaceId,
@@ -713,11 +716,31 @@ fn leave_fenced(
             stop.check()?;
             let scale = lv.station(bracket[0], budget)?.offsets();
             let scale = scale[0].abs().max(scale[1].abs());
-            match crate::chain::tangent(body, c.edge, scale, budget, stop) {
-                Ok(true) => {}
+            // a crease the round does not resolve reads as a seam too (row PF2725): the ball
+            // at the crossing stands its offset off the crease, so the reach is twice the
+            // larger offset (the centre turned about the crease, and the contact with the
+            // normal): read first at the edge's middle with the offsets at the bracket's start
+            // (a gate only), then where the rail crosses it with the larger of those and the
+            // offsets there
+            let reach = 2.0 * scale * (1.0 + gamma(2));
+            let unseen = match crate::chain::tangent(body, c.edge, scale, budget, stop) {
+                Ok(true) => false,
                 Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                _ => continue,
-            }
+                _ => {
+                    let Ok((_, [lo, hi])) = curve_of(body, c.edge) else {
+                        continue;
+                    };
+                    let middle = [0.5 * (lo + hi)];
+                    match crate::chain::unseen_at(body, c.edge, &middle, reach, 1.0, budget, stop) {
+                        Ok(true) => true,
+                        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
+                            return Err(e);
+                        }
+                        _ => continue,
+                    }
+                }
+            };
+            let prior = best;
             fenced.push(k);
             match lv.by_forms(
                 &candidates,
@@ -730,6 +753,43 @@ fn leave_fenced(
             ) {
                 Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
                 Err(e) => return Err(e),
+            }
+            if unseen && let Some(found) = best.filter(|b| b.k == k) {
+                // the reach where the rail crosses, which a law's growing size can take past
+                // the bracket's start
+                let there = lv.station(found.root.t.mid(), budget)?.offsets();
+                let there = there[0].abs().max(there[1].abs());
+                let reach = 2.0 * scale.max(there) * (1.0 + gamma(2));
+                let read = if lv.at_joint(c.edge, end, &found, budget)? {
+                    // crossed at the run's own joint: how the two rounds meet across the side
+                    // edge there is the plan's (its link or Join), so the crease is read there
+                    // as before (a plane wall into a cylinder of radius 1e6 kinked within the
+                    // bound: read as a seam, the rail's roll-on piece past the joint was empty)
+                    Ok(false)
+                } else {
+                    // the bound split with the other creases of its faces near the crossing
+                    match crate::chain::share(body, c.edge, found.point, reach, budget, stop)? {
+                        Some(ways) => crate::chain::unseen_at(
+                            body,
+                            c.edge,
+                            &[found.at],
+                            reach,
+                            ways,
+                            budget,
+                            stop,
+                        ),
+                        None => Ok(false),
+                    }
+                };
+                match read {
+                    Ok(true) => {}
+                    Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                    // the crease is resolved where the rail crosses it: not a seam there
+                    _ => {
+                        best = prior;
+                        fenced.retain(|&f| f != k);
+                    }
+                }
             }
         }
     }
@@ -1142,6 +1202,47 @@ impl Leaver<'_> {
             edge: self.run.edge(),
             face: self.face,
         }
+    }
+
+    /// Row `PF2725`: whether the crossing `found` of side edge `side` is at the run's own
+    /// joint at its end `end`: `side` ends at the run's end vertex there, and the rail's
+    /// point at the crossing stands within the zone of the rail's foot at the edge's end,
+    /// one place, the bounds of both counted. `false` where that station is not read.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget.
+    fn at_joint(
+        &self,
+        side: EdgeId,
+        end: usize,
+        found: &Best,
+        budget: &mut Budget,
+    ) -> Result<bool, TraceError> {
+        let Some(v) = self.end_vertex else {
+            return Ok(false);
+        };
+        let touches = self
+            .body
+            .edge(side)
+            .is_some_and(|x| x.start().id() == v || x.end().id() == v);
+        let Ok((_, ends)) = curve_of(self.body, self.run.edge()) else {
+            return Ok(false);
+        };
+        let Some(&te) = ends.get(end).filter(|_| touches) else {
+            return Ok(false);
+        };
+        let at = match self.station(te, budget) {
+            Ok(at) => at,
+            Err(e @ TraceError::Exhausted(_)) => return Err(e),
+            Err(_) => return Ok(false),
+        };
+        let Some(&foot) = at.feet().get(self.j) else {
+            return Ok(false);
+        };
+        let zone = self.body.resolution().zone().mm();
+        let near = (found.point - foot).length() * (1.0 + gamma(3)) + found.bound + at.bound();
+        Ok(near <= zone)
     }
 
     /// The certified station at `t`, seeded from the run's spans.

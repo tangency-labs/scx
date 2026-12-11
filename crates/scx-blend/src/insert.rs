@@ -79,7 +79,7 @@ use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
     FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
-    VertexRecord, between_samples, undecided, within_reach,
+    VertexRecord, between_samples, between_sections, undecided, within_reach,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -12689,7 +12689,9 @@ impl Insert<'_> {
     /// `blend_corner::join_within_xsect_tolerance_deg`, as [`crate::join_gap`] reads it), so
     /// there the gap is searched to that reach and, where proved, recorded on the use: walls
     /// tangent at the vertex but kinked below it (a drafted wall's fit, G0 across its knots)
-    /// put the two balls' wall feet apart by the radius times the kink.
+    /// put the two balls' wall feet apart by the radius times the kink. A line or conic
+    /// section is searched so too where its use on the second face shows a gap
+    /// ([`stands_apart`]): unrecorded, its gap leaked the volume (row `PF2725`, fourth review).
     fn owe_between(&mut self, new: &[EdgeId]) -> Result<(), InsertError> {
         let zone = self.res.zone();
         let mut owed = Vec::new();
@@ -12702,7 +12704,9 @@ impl Insert<'_> {
             let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
                 continue;
             };
-            if e.accuracy().is_some() || !matches!(curve, Curve::Nurbs(_)) {
+            let spline = matches!(curve, Curve::Nurbs(_));
+            let joined = self.joined.contains(&edge);
+            if e.accuracy().is_some() || !(spline || joined) {
                 continue;
             }
             for u in e.uses().flatten() {
@@ -12710,24 +12714,36 @@ impl Insert<'_> {
                     continue;
                 };
                 let face = u.face();
+                // a Join's line or conic section on a plane need not be the plane's projection
+                // of it: the second face's own section line is not
                 let own = match (face.surface(), pc) {
-                    (Surface::Plane(p), _) => is_projection(curve, pc, p),
+                    (Surface::Plane(p), _) if spline => is_projection(curve, pc, p),
                     (_, pc) => !matches!(pc, Curve2::Nurbs(_)),
                 };
                 if !own {
                     continue;
                 }
-                let joined = self.joined.contains(&edge);
                 let reach = if joined { self.res.xsect() } else { zone };
                 // an edge that is not joined reads only whether it is within the reach
-                let between = if joined {
+                let between = if !spline {
+                    // a Join's line or conic section, the first face's: on that face it is
+                    // its own form, exact where made, but the second face ends on its own
+                    // section, which meets it only within the reach where the two rounds'
+                    // sections differ (row PF2725: a round run on over a crease it does not
+                    // resolve). Its gap is searched where the ends or the middle show one
+                    // past the fine width of an exact use (a thousandth of the zone)
+                    if !stands_apart(face.surface(), pc, curve, *interval, zone) {
+                        continue;
+                    }
+                    between_sections(face.surface(), pc, curve, *interval, zone, reach)
+                } else if joined {
                     between_samples(face.surface(), pc, curve, *interval, zone, reach)
                 } else {
                     within_reach(face.surface(), pc, curve, *interval, zone, reach)
                 };
                 match between {
                     Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
-                    // only splines come here
+                    // an edge not joined, read only against the zone
                     Between::Exact | Between::Within(_) | Between::NotHere => {}
                     Between::Off(_) => {
                         let face = face.id();
@@ -16050,6 +16066,25 @@ fn backward_bound(forward: Option<f64>, back: f64) -> Result<Option<Arc<Recorded
             reads: Reads::NONE,
         }),
     })))
+}
+
+/// Whether the image of pcurve `pc` on `surface` stands farther from `curve` than the fine
+/// width of an exact use (a thousandth of the zone, [`Between::Exact`]'s) at either end of
+/// `over` or its middle: a Join's line or conic section the second face ends on its own
+/// section of ([`Insert::owe_between`]). Where none does, the use is the section's own form,
+/// as before row `PF2725`.
+fn stands_apart(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    zone: Length,
+) -> bool {
+    let fine = zone.mm() / 1024.0;
+    let mid = 0.5 * (over.min() + over.max());
+    [over.min(), mid, over.max()]
+        .iter()
+        .any(|&t| !((surface.point(pc.point(t)) - curve.point(t)).length() <= fine))
 }
 
 /// A use's image and its recorded bound (`None` within the tolerance).
