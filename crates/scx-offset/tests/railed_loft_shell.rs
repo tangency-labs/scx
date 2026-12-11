@@ -20,7 +20,7 @@
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::Scope;
-use scx_mass::{RelAccuracy, area, volume};
+use scx_mass::{Estimate, RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_offset::{Join, shell};
@@ -34,7 +34,7 @@ fn loft(doc: Document) -> Brep {
     .unwrap()
 }
 
-fn vol(b: &Brep) -> f64 {
+fn vol(b: &Brep) -> Estimate {
     volume(
         b,
         RelAccuracy::new(1e-4).unwrap(),
@@ -43,13 +43,21 @@ fn vol(b: &Brep) -> f64 {
         &Stop::new(),
     )
     .unwrap()
-    .value
 }
 
+/// The shell's volume found independently of scx (row PF2947): the loft's volume less the
+/// cavity's, each by the divergence theorem with the field `(x, y, 0) / 2`, which is zero on
+/// the flat bottom, top and cavity floor. So only the walls count: the loft's eight wall
+/// patches and their exact 2 mm inward offsets `S - 2 n` (normals from the patches' own first
+/// and second derivatives), each offset trimmed to `2 <= z <= 100`. No offset needs its patch
+/// continued past its domain. Integrated by Gauss-Legendre on every knot span, the same to
+/// 1e-9 at 10 and 20 points: loft 444254.7417671, cavity 380542.5979541.
+const TRUTH: f64 = 444_254.741_767_1 - 380_542.597_954_1;
+
 /// The shell builds as SolidCraft asks: 19 faces, clean to `Scope::Import` (Full by hand, see
-/// the file's perf note), its volume under the loft's
-/// and under 2 mm times the outside it lines (the loft's area less its open top, 120 x 70
-/// less its corners' `(4 - pi) 5^2`), and over 0.9 of that.
+/// the file's perf note), its volume the independent [`TRUTH`] to the integration's error
+/// plus the resolution's zone over the shell's area (each offset face may stand off its exact
+/// offset by the zone).
 #[test]
 fn a_railed_loft_shells_two_millimetres_with_its_top_open() {
     let doc = Document::default();
@@ -68,8 +76,8 @@ fn a_railed_loft_shells_two_millimetres_with_its_top_open() {
     assert_eq!(made.faces().count(), 19);
     let found = scx_check::check(&made, &mut PlainCx::new().cx(&doc), Scope::Import).unwrap();
     assert!(found.is_clean(), "{found:?}");
-    let outside = area(
-        &body,
+    let shell_area = area(
+        &made,
         RelAccuracy::new(1e-4).unwrap(),
         &mut Scratch::new(),
         &mut Budget::unlimited(),
@@ -77,10 +85,11 @@ fn a_railed_loft_shells_two_millimetres_with_its_top_open() {
     )
     .unwrap()
     .value;
-    let top = 120.0 * 70.0 - (4.0 - core::f64::consts::PI) * 25.0;
-    let (got, solid, most) = (vol(&made), vol(&body), 2.0 * (outside - top));
+    let got = vol(&made);
+    let allowed = got.error + doc.resolution().zone().mm() * shell_area;
     assert!(
-        got < solid && got < most && got > 0.9 * most,
-        "shell volume {got}: at most {most}, the loft {solid}"
+        (got.value - TRUTH).abs() <= allowed,
+        "shell volume {} against {TRUTH}: off by more than {allowed}",
+        got.value
     );
 }
