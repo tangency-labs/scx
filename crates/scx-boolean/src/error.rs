@@ -399,6 +399,20 @@ pub enum BooleanUnsupported {
         /// The edge.
         edge: EdgeId,
     },
+    /// A section placed beside a crease edge of an operand that it was proved to leave
+    /// (PF2911), whose other face the crease lies on within coincidence over a stretch the
+    /// section stands beside, where that lying cut runs on to a point the section does not
+    /// hold (dropped, the face would lose a cut) or joins the section's own two ends (the two
+    /// would be edges joining the same vertices, within the check's allowance of each other
+    /// for all the gap proves); kept, it and the section bound a slit thinner than the
+    /// resolution. Building it needs the section split where it leaves the crease's reach
+    /// (PF2929). The operand and its crease.
+    BesideCut {
+        /// The operand.
+        operand: Operand,
+        /// The edge.
+        edge: EdgeId,
+    },
     /// A mass query the build needs of the result that scx-mass does not answer yet: a
     /// shell's volume sign, which places it among the regions, beside a traced edge say
     /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
@@ -573,6 +587,7 @@ impl BooleanError {
                 | BooleanUnsupported::HornPole { operand, .. }
                 | BooleanUnsupported::WireInFaceShell { operand, .. }
                 | BooleanUnsupported::PoleEdgeAlong { operand, .. }
+                | BooleanUnsupported::BesideCut { operand, .. }
                 | BooleanUnsupported::LoopSense { operand, .. }
                 | BooleanUnsupported::PlanarEdge { operand, .. },
             )
@@ -658,6 +673,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
             Self::Unsupported(BooleanUnsupported::WireInFaceShell { .. }) => "wire_in_face_shell",
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { .. }) => "pole_edge_along",
+            Self::Unsupported(BooleanUnsupported::BesideCut { .. }) => "beside_cut",
             Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -969,6 +985,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { operand, edge }) => write!(
                 f,
                 "{operand}: {edge}: an edge running from a pole along the other face within coincidence is not built yet"
+            ),
+            Self::Unsupported(BooleanUnsupported::BesideCut { operand, edge }) => write!(
+                f,
+                "{operand}: {edge}: a section placed beside the crease stands for only part of its lying cut, and is not built yet"
             ),
             Self::Unsupported(BooleanUnsupported::LoopSense { operand, face }) => write!(
                 f,

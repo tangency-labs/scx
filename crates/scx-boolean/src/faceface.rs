@@ -1254,7 +1254,9 @@ fn proved_apart(
 /// to leave it ([`Verdict::Beside`]), the other side's `face` of its pair: the section it is,
 /// as stage 4 keeps one inside both faces, and the stretches of the edge it would stand on
 /// read along it ([`stretch`]). Which it is waits for every pair's coincidence
-/// ([`beside_its_edge`]).
+/// ([`beside_its_edge`]). The stretches are taken for every piece, though a placed piece
+/// leaves them unused: [`stretch`] only reads the index and charges the budget, so a placed
+/// piece records nothing it does not owe (no foot, run or retry).
 #[derive(Debug, Clone)]
 pub(crate) struct OffEdge {
     side: Side,
@@ -1283,6 +1285,11 @@ pub(crate) struct OffEdge {
 /// such pieces 4.9e-3 off a sheet's open edge, on a face of the other side 0.7 degrees from
 /// the sheet's own; main refuses both later by name (`GapDoesNotClose`), as the pin refuses
 /// them.
+///
+/// A seam (both fins on one face) counts as a crease here on purpose: the piece is `x`'s own
+/// crossing with that face, which runs on across the seam, so beside the seam is where it
+/// is. Only the seam's lying cut on `x` is in question, and [`beside_cut`] drops it only
+/// where the piece stands for it, refusing otherwise.
 pub(crate) fn beside_its_edge(
     ops: Operands<'_>,
     side: Side,
@@ -1300,6 +1307,152 @@ pub(crate) fn beside_its_edge(
     ops.of(side)
         .edge(e)
         .is_some_and(|ed| ed.fins().len() == 2 && !ed.fins().any(|fin| on(fin.face)))
+}
+
+/// A section placed beside a crease ([`beside_its_edge`]): the crease (`side`'s `edge`), the
+/// other side's `face` it lies on, the section's merged points `ends`, the crease's
+/// parameters it stands beside (`extent`: each end's cut on the crease, or its foot there),
+/// and which ends are cuts of the crease (`on`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Placed {
+    pub(crate) side: Side,
+    pub(crate) edge: EdgeId,
+    pub(crate) face: FaceId,
+    pub(crate) ends: [usize; 2],
+    pub(crate) extent: Extent1d,
+    pub(crate) on: [bool; 2],
+}
+
+/// What becomes of a lying cut of a crease on a face a section was placed beside
+/// ([`beside_cut`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Beside {
+    /// Kept: it shares no stretch of the crease with the section.
+    Keep,
+    /// Left out: the section stands for it.
+    Drop,
+    /// Neither: it shares a stretch with the section but runs to a point the section does
+    /// not hold, or joins the section's own two ends.
+    Refuse,
+}
+
+/// Whether the section `placed` stands for the crease's lying cut over `t` between the
+/// merged points `ends` on the face it was placed on (PF2911).
+///
+/// Within coincidence of the face though the crease lies, the section is where the face
+/// meets the crease's faces: kept too, the crease's cut and the section would bound a loop
+/// thinner than the resolution on the face, a slit the build refuses (`NonManifold`). So the
+/// cut is left out where the section stands for it: over a stretch of the crease within
+/// the section's `extent` (more than a point of it), one end an end of the section and the
+/// other the crease's own end vertex that `bridged` joins to the section's other end, off
+/// the crease (the thread's root helix, from the crease's end vertex to the section's end
+/// 5e-5 along it). A cut sharing only a point with the extent is another stretch of the
+/// crease (a piece of the same section read along it, say) and stays.
+///
+/// Refused, neither kept nor dropped:
+/// - a cut over the extent that runs on to a point the section does not hold: dropped, the
+///   face would lose a cut;
+/// - a cut between the section's own two ends: the crease and the section would be two
+///   edges joining the same two vertices, which the full check reads as one where they
+///   stand within its allowance, and a gap proved just past the reach does not rule that
+///   out (the thread through a bore of radius 4.3: the two stand at most 1.0066e-5 apart,
+///   and the check finds `EdgesWithinCoincidence` at its 2e-5).
+pub(crate) fn beside_cut(
+    t: Extent1d,
+    ends: [usize; 2],
+    placed: &Placed,
+    bridged: impl Fn(usize) -> bool,
+) -> Beside {
+    let shared = t.max().min(placed.extent.max()) - t.min().max(placed.extent.min());
+    if shared <= 0.0 {
+        return Beside::Keep;
+    }
+    let own = ends.map(|m| placed.ends.contains(&m));
+    let held = own[0] != own[1] && ends.iter().zip(own).all(|(&m, own)| own || bridged(m));
+    if held { Beside::Drop } else { Beside::Refuse }
+}
+
+/// The crease parameters the section `o` placed beside `o.edge` stands beside: each end's
+/// cut on the crease where it is one, else its foot on the crease ([`Placed`]).
+fn placed_beside(
+    ops: Operands<'_>,
+    ix: &Index,
+    points: [&[Point]; 2],
+    o: &OffEdge,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Placed>, BooleanError> {
+    let (Some(ends), Some(ed)) = (o.section.ends, ops.of(o.side).edge(o.edge)) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return Ok(None);
+    };
+    let cuts = ix.along(o.side, ed, interval);
+    let mut at = [0.0; 2];
+    let mut on = [false; 2];
+    for ((at, on), &i) in at.iter_mut().zip(on.iter_mut()).zip(&ends) {
+        if let Some(&(t, _)) = cuts.iter().find(|c| c.1 == i) {
+            *at = t;
+            *on = true;
+            continue;
+        }
+        let Some(p) = merged(points, i) else {
+            return Ok(None);
+        };
+        let inv = curve
+            .invert_within(p.at, Some(interval), budget, stop)
+            .map_err(|e| match e {
+                scx_curve::CurveError::Exhausted(x) => BooleanError::of_budget(x),
+                scx_curve::CurveError::Stopped => BooleanError::Cancelled,
+                _ => crate::geom::nurbs_at(o.edge, o.side, crate::error::NurbsSite::CurveSearch),
+            })?;
+        *at = curve.foot_within(interval, p.at, inv).at;
+    }
+    let [a, b] = at;
+    Ok(Extent1d::new(a.min(b), a.max(b)).map(|extent| Placed {
+        side: o.side,
+        edge: o.edge,
+        face: o.face,
+        ends,
+        extent,
+        on,
+    }))
+}
+
+/// Whether the merged point `m` is an end vertex of `p`'s crease joined to an end of `p` off
+/// the crease by another edge of the crease's operand from that vertex, the end a cut of
+/// that edge ([`beside_cut`]'s `bridged`).
+fn crease_end_bridged(ops: Operands<'_>, ix: &Index, p: &Placed, m: usize) -> bool {
+    let k = usize::from(p.side == Side::B);
+    let Some(ed) = ops.of(p.side).edge(p.edge) else {
+        return false;
+    };
+    let Some(v) = ed
+        .ends()
+        .into_iter()
+        .find(|v| ix.vertices.get(k).and_then(|vs| vs.get(v)) == Some(&m))
+    else {
+        return false;
+    };
+    let Some(vertex) = ops.of(p.side).vertex(v) else {
+        return false;
+    };
+    let off: Vec<usize> = p
+        .ends
+        .iter()
+        .zip(p.on)
+        .filter(|&(_, on)| !on)
+        .map(|(&i, _)| i)
+        .collect();
+    vertex.edges().filter(|g| g.id() != p.edge).any(|g| {
+        let EdgeShape::Curve { interval, .. } = g.shape() else {
+            return false;
+        };
+        ix.along(p.side, g, interval)
+            .iter()
+            .any(|c| off.contains(&c.1))
+    })
 }
 
 /// [`RunProof::Proved`] where `proved`, else [`RunProof::Unproved`].
@@ -4116,9 +4269,14 @@ fn pairs(
     let mut placed = Vec::new();
     for o in off {
         if beside_its_edge(ops, o.side, o.edge, o.face, &out.coincident) {
-            if let Some(ends) = o.section.ends {
-                placed.push(((o.side, o.edge, o.face), ends));
-            }
+            placed.extend(placed_beside(
+                ops,
+                &ix,
+                [&found.points, added],
+                &o,
+                budget,
+                stop,
+            )?);
             out.sections.push(o.section);
         } else {
             ix.owe_run(o.side, o.edge);
@@ -4151,17 +4309,36 @@ fn pairs(
             .then(p.t.min().total_cmp(&q.t.min()))
     });
     out.lying.dedup();
-    // A crease a section was placed beside is not a cut of that face too where the two meet at
-    // a point (PF2911): within coincidence of the face though it lies, the section is where the
-    // face meets the crease's faces, and the two would bound a loop thinner than the resolution
-    // whose far end the face's trace leaves dangling. Its stretches along the face's own edges
-    // stay.
-    out.lying.retain(|l| {
-        l.along.is_some()
-            || !placed.iter().any(|&(key, ends)| {
-                key == (l.side, l.edge, l.face) && l.ends.iter().any(|k| ends.contains(k))
-            })
-    });
+    // A crease a section was placed beside is not a cut of that face too where the section
+    // stands for it ([`beside_cut`], PF2911); a cut it shares a stretch with but does not hold
+    // is refused. Its stretches along the face's own edges stay.
+    let mut kept = Vec::with_capacity(out.lying.len());
+    for l in core::mem::take(&mut out.lying) {
+        let mut stand = Beside::Keep;
+        if l.along.is_none() {
+            for p in placed
+                .iter()
+                .filter(|p| (p.side, p.edge, p.face) == (l.side, l.edge, l.face))
+            {
+                match beside_cut(l.t, l.ends, p, |m| crease_end_bridged(ops, &ix, p, m)) {
+                    Beside::Drop => stand = Beside::Drop,
+                    Beside::Refuse if stand == Beside::Keep => stand = Beside::Refuse,
+                    _ => {}
+                }
+            }
+        }
+        match stand {
+            Beside::Keep => kept.push(l),
+            Beside::Drop => {}
+            Beside::Refuse => {
+                return Err(BooleanError::Unsupported(BooleanUnsupported::BesideCut {
+                    operand: l.side.operand(),
+                    edge: l.edge,
+                }));
+            }
+        }
+    }
+    out.lying = kept;
     out.feet = ix.feet.into_inner().unwrap_or_else(PoisonError::into_inner);
     out.runs = ix.runs.into_inner().unwrap_or_else(PoisonError::into_inner);
     out.retried = ix
@@ -4731,8 +4908,9 @@ fn sections(
                 .into_iter()
                 .collect();
                 // Kept beside the edge only as stage 4 keeps a section between two merged
-                // points as it is: no tangent end to cut short of (`hook_cut`), no pole beside
-                // it. Else it is read along the edge, as its samples read it.
+                // points as it is: no tangent end to cut short of (`hook_cut`, which cuts only
+                // at a tangent end, so it would keep the piece whole), no pole beside it. Else
+                // it is read along the edge, as its samples read it.
                 let tangent = [i, j]
                     .into_iter()
                     .any(|k| merged(points, k).is_some_and(|q| q.tangent));

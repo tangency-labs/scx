@@ -38,6 +38,7 @@ use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, RegionId};
+use scx_check::Undecided;
 use scx_make::{Screw, ScrewAxis, cylinder, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -203,6 +204,13 @@ fn both_hands_cut_where_their_edges_cross_the_ends() {
 /// (a `FacesCross` at the full check). Placed beside the edge as a section of its own, the
 /// cut removes the closed form and the union adds the same as at `z = 0.3`, both with no
 /// defect.
+///
+/// The check leaves the flank's strip between the crease and the placed section undecided
+/// (PF2911 review F2): in each op, on the end plane where the strips are, each hand's crease
+/// along the chain of the section and a piece of root helix (`EdgeAlongChain`, the enclosure
+/// unbounded) and the strip's loops crossing at its root end (`LoopsCross`, at precision).
+/// Nothing else is undecided but screw-wall pairs the intersector refuses (`SsiRefused`), as
+/// at feet `1e-6` and `0.3`.
 #[test]
 fn both_hands_place_a_section_proved_off_the_edge_it_follows_beside_it() {
     let both = op(&screwed(1.0, 9.0), &screwed(-1.0, 9.0), BooleanOp::Union);
@@ -219,5 +227,23 @@ fn both_hands_place_a_section_proved_off_the_edge_it_follows_beside_it() {
         let found =
             scx_check::check(&got, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
         assert!(found.list.is_empty(), "{how:?}: {:?}", found.list);
+        let strip: Vec<_> = found
+            .undecided
+            .iter()
+            .filter(|u| !matches!(u, Undecided::SsiRefused { .. }))
+            .collect();
+        let chains = strip
+            .iter()
+            .filter(|u| matches!(u, Undecided::EdgeAlongChain { .. }))
+            .count();
+        let crossing = strip
+            .iter()
+            .filter(|u| matches!(u, Undecided::LoopsCross { .. }))
+            .count();
+        assert_eq!(
+            (chains, crossing, strip.len()),
+            (2, 2, 4),
+            "{how:?}: {strip:?}"
+        );
     }
 }
