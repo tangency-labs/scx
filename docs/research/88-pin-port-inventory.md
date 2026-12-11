@@ -86475,3 +86475,39 @@ Without that proof the generic error passes through. Nothing is predicted and no
 retries: none added. `extend_ruled_past` keeps the first Ruled growth when its second ask is refused, and leaves the Ruled sides ungrown when the first ask is refused. That is the pin's own two-step sizing, as `extend_ruled_by_margin` on main does (not failure-triggered method switching). The TangentEndOutside mapping renames a refusal; it is not a retry.
 slow-downs: see the costs below. `tangent_end_outside` runs only after a section has already failed: it does one `extension_margins` per face and one `convex_at` per end.
 pin-shape: none.
+
+## PF2645 as built (12-06): a drafted wall's shape refusal stays a refusal
+
+`scx_offset::draft_faces` (and `scx_local::draft_faces` under it) surfaced a drafted wall whose row has no proved
+fit as `Local(Defect(Surface(Procedural(DraftRow(..)))))`: `draft/wall.rs` wrapped every procedural error of the
+wall but its fold as a defect. The cause has its own kind (`DraftRow`'s is its Hermite offset's, `Refused`), and the
+input decides it, so it is not a bug.
+
+- `scx-local` `draft/wall.rs` `wall_error`: the fold stays `DraftRefusal::WallFolds`; what the wall's shape refuses
+  (`DraftRow`, `NoNormal`, `TooFine`, `NotWithin`, `Fit`) keeps its kind: `Refused` as the new
+  `DraftRefusal::WallNet { face, cause }`, `Unsupported` or `Exhausted` as the new `DraftUnsupported::WallNet { face,
+  cause }`, `Cancelled` as `LocalError::Stopped`, `Defect` as before. The wall's arguments this module built and
+  checked (range, direction, net overflow) stay defects.
+- `scx-make` `sweep_screw.rs`: the screw sweep's `Screw::new`, `Sweep::new` and `Procedural::new` errors went through
+  the blanket `From<SurfaceError> for MakeError` (a defect); they now take `screw::procedural`, the screw's own
+  mapping (now `pub(crate)`), so the spans' limit (`TooFine`) and the meridian section stay
+  `Refusal::Screw(ScrewFault::..)`, as on `screw`.
+
+Other `Defect(..)` wrappers of procedural errors in the op layer, read and left (each wraps an error that only a
+bug reaches, from arguments the op built and checked):
+- `scx-local` `replace/step.rs` `Extrusion::new(..).and_then(Procedural::new)`: an extrusion's net is exact; its
+  refusals are of its range and direction, which the step builds.
+- `scx-make` `revolve.rs` `ellipse_surface`, `sweep/walls.rs` `revolution`: exact revolutions of a checked generator.
+- `scx-make` `screw.rs` `procedural`: already maps `TooFine` and `Section` to refusals.
+- `scx-make` `sweep_selected.rs` (an extrusion of a circle or ellipse): exact, arguments built.
+- `scx-make` `sweep/along.rs` `procedural`: `PathMotion::new`/`carried` and `Sweep::new` + `Procedural::new` of a
+  path sweep. `Sweep::new`'s `TooFine` (a net past 4 000 000 control points) is a limit, not a bug, and is still
+  wrapped as a defect: no `MakeError` cause carries it yet; left for a row (named in the report).
+
+Tests: `scx-offset` `pin_move_pm1_4c::a_wall_row_with_no_proved_fit_is_refused_not_a_defect` (#22809's outline
+drafted `atan 0.47`: the wall's top row at 10.575 from the tips' least radius 11.25 does not fold but is under the
+Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `DraftRow`). The screw sweep's
+`TooFine` has no test (a test-gaps line). No pin test: the pin's taper refuses the same row by name.
+
+sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
+error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
