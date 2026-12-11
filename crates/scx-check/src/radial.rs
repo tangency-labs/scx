@@ -409,6 +409,9 @@ impl<'a> Edgewise<'a> {
     /// of the margin at every parameter of the piece), or, for two fins, is certified nonzero
     /// with its sign at the middle ([`Edgewise::parted`]'s reading). A sound enclosure, no
     /// tolerance chosen; four units of `budget` (the middle's two enclosures and the slope).
+    // perf: four more enclosures on each piece the boxes do not show, also where the centred
+    // form does not show it either; rig checks of booleans/4879 and 23062 took 32.6 s -> 40.5 s
+    // and 32.4 s -> 38.7 s (1140: 88 s, unchanged). Slow-down declared with PF2785's weld fix.
     fn centred(&self, k: usize, at: &Leaves, a: f64, b: f64, budget: &mut Budget) -> bool {
         let Some(&p) = self.pairs.get(k) else {
             return false;
