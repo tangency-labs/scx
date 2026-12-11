@@ -86447,3 +86447,74 @@ solidcore bugs: none.
 retries: none. slow-downs: none on paths that built before (only the refused procedural case
 now does work). sampled: none. solidcore bugs: offset-in-past-profile-no-effect. pin-shape:
 none.
+
+## PF2981 rim-share slice 1 as built (12-06): a branch point on a face's rim is the rim's
+
+Branch `area-rim-share-1`. The round thread and the rod whose end circle is its start rim
+(`scx-make` `rod_into_thread`, boolean54): the march between the rod's wall and the screw wall
+starts at their touch on the shared rim, `(5.1, 0.5, 0)`. The general intersector gives that
+node as a branch point of the pair, placed by the root search within its last bits on either
+side of the rim. Stage 4's `branches` made a branch point a merged point when its foot read
+`Inside` both faces, with the faces alone (`On::Face`): read a hair inside the screw wall
+(PF2708's image split moves the start `1.2e-14`, and so does moving the rod `5e-14` or
+`-1e-13` along `y` on main), the point was on no other pair through the rim, so the rims'
+sections (the thread's start rim, side A edge 2; the rod's end rim, side B edge 0) ran past
+it, the trace was left with no fins, classify raised `Seeds`, and the union refused
+`Nurbs { AfterFoot }` at edge 2. Read a hair outside (main as it stands), `branches` dropped
+it and the trace's open end made it in `edge_end`, on both rims, a seed of the second pass
+that every pair sees.
+
+**Fix.** A branch point within coincidence of a boundary edge of either face (a certified
+edge foot within the edge's coincidence, `rim_edges`) is the rim's: `branches` leaves it,
+whichever side of the rim its foot reads, and `edge_end` makes it on both rims, as main
+already did when the foot read outside. `rim_edges` is the boundary-edge reading `edge_end`
+already did for the other face (one implementation; `edge_end` now calls it). Making the
+branch point on the rims in `branches` and seeding the next pass with it was tried first:
+it builds the WIP's case but leaves `UvGap` at `SEAMS[3]`, where a node `1.1e-6` along the
+rim from the walls' touch (a tangent node, the march's exit placed by `stretch_touch`) was
+then made a vertex that main drops; the route taken leaves that case as main has it.
+
+No pin function mapped (no ledger keys move): scx's stage-4 point bookkeeping; the pin cuts
+its sections at the boundary in its imprint.
+
+**Tests** (`scx-make/tests/rod_into_thread.rs`): `a_rod_moved_by_ulps_meets_the_rim_alike`
+(new; the rod moved `5e-14` and `-1e-13` along `y`, rod seam aslant, union and both
+differences contract-clean at the quadrature's volumes; on main it refuses
+`Nurbs { AfterFoot }` at edge 2). The rod helpers take the move (`bodies`, `run_nudged`).
+Removed: none. Found while scanning moves, unchanged by this slice (main and branch alike):
+the rod moved `-1e-14` along `x` with the thread seamed at `(5.5, 0.9)` or `(5.1, 0.5)` builds
+with `UvGap` (all three ops) — filed as a row, not fixed here.
+
+**Costs** (instructions:u, one core, best of 3; op = one boolean per process less the
+run that only makes the bodies; scx: the scx-make test program, test profile with debug
+assertions on, main 4fa50f8ad6 vs the branch; pin: its release probe of the same thread and rod,
+op less load-only, one call per process; the pin's rod is seamed on its own frame, not at
+scx's `rod_x`):
+
+  | Case | main | branch | pin (release) |
+  |---|---|---|---|
+  | SEAMS[0] union, thread first | 16.00G | 16.01G (+0.02%) | 3.81G |
+  | SEAMS[0] rod less thread | 15.98G | 15.40G (-3.60%) | 2.34G |
+  | SEAMS[0] thread less rod | 16.52G | 16.00G (-3.13%) | 3.85G |
+  | SEAMS[1] union, thread first | 16.52G | 16.53G (+0.07%) | no probe (rod seam aslant) |
+  | SEAMS[1] rod less thread | 16.53G | 15.94G (-3.56%) | no probe (rod seam aslant) |
+  | SEAMS[1] thread less rod | 17.14G | 17.15G (+0.05%) | no probe (rod seam aslant) |
+  | SEAMS[1], rod y+5e-14, union | 9.29G (refuses) | 16.75G (builds) | not run |
+  | SEAMS[1], rod y+5e-14, rod less thread | 9.03G (refuses) | 16.54G (builds) | not run |
+  | SEAMS[1], rod y+5e-14, thread less rod | 8.96G (refuses) | 16.75G (builds) | not run |
+  | SEAMS[2] union, thread first | 16.11G | 16.17G (+0.39%) | 3.48G |
+  | SEAMS[2] rod less thread | 15.54G | 14.99G (-3.56%) | 1.98G |
+  | SEAMS[2] thread less rod | 16.17G | 16.16G (-0.11%) | 3.50G |
+  | SEAMS[3] union, thread first | 16.70G | 16.71G (+0.06%) | 3.73G |
+  | SEAMS[3] rod less thread | 16.19G | 15.58G (-3.75%) | 2.40G |
+  | SEAMS[3] thread less rod | 16.08G | 16.07G (-0.03%) | 3.75G |
+
+  The added work is one rim query and at most a few edge feet per branch point not already at a
+  merged point; where `branches` used to make a rim point inside and `edge_end` then remade
+  the cut, it is cheaper. scx stands 4.2x to 7.9x the pin on every case on main and the branch
+  alike (test profile, debug assertions on, against the pin's release): not changed by this
+  slice. The boolean corpus cases are left to the coordinator's per-batch case-cost.
+
+retries: none. slow-downs: SEAMS[2] union +0.39% (16.11G -> 16.17G), else within +0.07% or
+cheaper; no corpus run (per-batch, coordinator). sampled: none. solidcore bugs: none.
+pin-shape: none.

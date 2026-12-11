@@ -44,8 +44,9 @@ fn volume(body: &Brep) -> f64 {
 
 /// The thread (a circle of radius `0.4` about `(5.5, 0.5)`, half a turn at pitch 2) and the
 /// rod (radius `0.4`, length 1) whose end circle is the thread's start rim: the thread's
-/// profile seamed at `seam`, the rod's wall at its frame's `rod_x`.
-fn bodies(doc: Document, seam: [f64; 2], rod_x: [f64; 3]) -> (Brep, Brep) {
+/// profile seamed at `seam`, the rod's wall at its frame's `rod_x`, the rod moved `dy` along
+/// `y`.
+fn bodies(doc: Document, seam: [f64; 2], rod_x: [f64; 3], dy: f64) -> (Brep, Brep) {
     let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let seg = Segment::circle_seamed_at(
         Point2::new(5.5, 0.5),
@@ -70,7 +71,7 @@ fn bodies(doc: Document, seam: [f64; 2], rod_x: [f64; 3]) -> (Brep, Brep) {
     .unwrap()
     .body;
     let rod = cylinder(
-        &frame([5.5, 0.5, 0.0], [0.0, 0.0, -1.0], rod_x),
+        &frame([5.5, 0.5 + dy, 0.0], [0.0, 0.0, -1.0], rod_x),
         Length::from_mm(0.4),
         Length::from_mm(1.0),
         &mut PlainCx::new().cx(&doc),
@@ -93,9 +94,19 @@ const SEAMS: [([f64; 2], [f64; 3]); 4] = [
     ([5.1, 0.5], [0.0, -1.0, 0.0]),
 ];
 
-fn run_seamed(op: BooleanOp, a_is_thread: bool, (seam, rod_x): ([f64; 2], [f64; 3])) -> Brep {
+fn run_seamed(op: BooleanOp, a_is_thread: bool, seams: ([f64; 2], [f64; 3])) -> Brep {
+    run_nudged(op, a_is_thread, seams, 0.0)
+}
+
+/// [`run_seamed`] with the rod moved `dy` along `y`.
+fn run_nudged(
+    op: BooleanOp,
+    a_is_thread: bool,
+    (seam, rod_x): ([f64; 2], [f64; 3]),
+    dy: f64,
+) -> Brep {
     let doc = Document::default();
-    let (wound, rod) = bodies(doc, seam, rod_x);
+    let (wound, rod) = bodies(doc, seam, rod_x, dy);
     let (a, b) = if a_is_thread {
         (&wound, &rod)
     } else {
@@ -198,6 +209,33 @@ fn the_seams_anywhere_give_the_same_answers() {
                 (v - truth).abs() <= 1e-8,
                 "seams {k} {op:?}: {v} vs {truth}"
             );
+        }
+    }
+}
+
+/// The rod moved along `y` by a few hundred ulps either way (`5e-14`, `-1e-13`), its seam
+/// aslant as in [`SEAMS`]' second: the answers are the unmoved ones'. The march between the
+/// rod's wall and the screw wall starts at their touch on the shared rim, `(5.1, 0.5, 0)`,
+/// a node the root search places within the last bits either side of the rim: read inside
+/// the screw wall it was made a point of that face alone, on no pair through the rim, whose
+/// sections then ran past it; the trace was left with no fins and the union refused
+/// `Nurbs { AfterFoot }` at the thread's rim (PF2981). A node on a rim is left to the open
+/// end's point ([`scx_boolean`] stage 4's `edge_end`), made on both rims and seen by every
+/// pair, whichever side it fell.
+#[test]
+fn a_rod_moved_by_ulps_meets_the_rim_alike() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let common = overlap();
+    for dy in [5e-14, -1e-13] {
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let got = run_nudged(op, a_is_thread, SEAMS[1], dy);
+            clean(&got);
+            let v = volume(&got);
+            assert!((v - truth).abs() <= 1e-8, "dy {dy} {op:?}: {v} vs {truth}");
         }
     }
 }
