@@ -7,3 +7,6 @@ against its own fitted round). Tried: the certified offset of a light net of the
 so that only that net's distance from the round was owed. On the pipe's branch of #25171
 it took 7.0 s where the samples take 0.2 s, and its net stood 3.7e-5 from the moved round
 where the sampled one stands 4.2e-7 (the table is in research 88, "PF742 as built").
+The rails (the net's rows given as the moved edges) are recorded at their gap from both
+faces read at five points of every piece, never below the fit's aim (row PF2850); owed: that
+gap enclosed (`pcurve_edge_gap`). The round's other edges stand within the zone.

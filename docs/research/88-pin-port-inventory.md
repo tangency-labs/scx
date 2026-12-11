@@ -85979,6 +85979,82 @@ The other plane's rim is read at -90 degrees in both (120.963757). scx's rim is 
 
 retries: none (no code). slow-downs: none (no code). sampled: none. pin-shape: none.
 
+
+
+## PF2951 as built (12-11, railed-join-1): an exact offset's rounding from its own enclosure
+
+scx-mass gave up (`Defect(StepControl)`) on the pin's own shell of its railed loft (88
+PF2950: the pin's body, 2 mm in, top open), on its faces 11, 13, 14, 15 and 17. Each is a
+Procedural exact offset of a NURBS base.
+
+Cause, on face 11:
+- The base is a degree-4 corner net continued past its C0 knot `v = 7` by a Ruled span
+  `8e-5` wide (the pin's continuation). The face's trims reach up to `3.1e-10` past that knot
+  (the pin's pcurves end at `v = 7.00000000031` and `7.00000000004`).
+- So an inner integral reads a sliver `[7, 7 + 1.55e-10]` inside that short span. There the
+  offset's readings round at the base polygon's size over the span's gap, far above their
+  own size: `S_u` read `1e-11` apart differs by up to `2.6e-9`, `|S_u x S_v|` by `3e-6`
+  relative. No Kronrod piece met its floor, and every attempt ended at `MAX_PIECES`.
+- scx-mass read a Procedural surface's rounding as `Terms::Unknown`, gamma of the
+  readings' own size. The stuck face's last attempt (`InnerError::Noise`) used the
+  procedural's fitted net's polygon instead, which is not the surface evaluated.
+
+As built (the certified route):
+- `Offset::partials_enclosed` (scx-surface, new, public) gives the offset's point and first
+  partials at a point, enclosed: the definition's box jet (`Def::jet::<3, 3, 2>`, the
+  enclosure the fits are certified by) over the one-unit box on the read side of each
+  direction. A box ending on a knot line holds its own side's partials there
+  (`NurbsSurface::partials_over`), so a sample at a break reads one piece.
+- The stuck face's last attempt, for any exact offset (placed too: the placement is in the
+  enclosure), takes `Terms::Enclosed` at each sample: per axis, the distance from the value
+  read to the far end of its interval. The interval holds the exact value, so that distance
+  bounds the reading's whole error, its own rounding included. It is proved, not estimated,
+  and it needs no model of the base. No first-order step, no weights, no max of terms.
+- Not built: the polygon form first sent for review (held by mass-review-1:
+  first order only, understated past `e(N)/|N|` about 0.4, rational spread not derived).
+  `Polygon` is as on main.
+- How tight it is: at face 11's sliver the stated error of `S_u` is about `6e-7` (u 0.3)
+  and `1.06e-6` (u 0.6), half the enclosure's width. The readings' noise is up to `2.6e-9`,
+  so the bound is sound and about 300 times the noise. The faces converge regardless.
+- Census (a one-off print over the scx-mass and scx-offset suites, the same gate as before):
+  only the new tests' faces reach the path. The 8 other last-attempt reads (knot_spans,
+  thin) are not offsets and keep the fitted-net path. scx-offset's tests never reach it.
+
+Results (pin's shell as read by `scx_import_sc`, record
+`crates/scx-mass/tests/data/pf2951/pin-railed-loft-shell.txt`):
+- Volume 63697.6192478 at 1e-10, stated error 1.28e-5 (1e-8: same value, 2.5e-4), against
+  the independent truth 63697.61925 (88 PF2947): -2.2e-6. The pin measures its own shell at
+  63697.6124994 (-6.8e-3).
+- Faces 11 and 15 (346.703114085) agree to 3e-12 and 13 and 17 (346.703110854) to 1e-11, by
+  the loft's symmetry; stated errors 4e-8 to 8e-8. Face 14 is 8153.861659.
+- `owed` is `ScxRetry`, the stuck-face record as ever.
+- Tests: `pin_railed_shell::the_pins_railed_loft_shell_measures_its_truth` (volume within its
+  stated error plus half the truth's last place, 5e-6). And
+  `pin_railed_shell::the_offsets_stated_rounding_covers_its_readings_noise_past_the_knot`:
+  64 samples `1e-11` apart in the sliver; each neighbouring pair's `S_u` and `S_v`
+  readings differ by no more than their two stated errors (the exact partials move by far
+  less), and the noise is there to catch.
+
+Costs (instructions:u, one pinned core, best of 2, the scx-mass test binary; each face's
+area at 1e-8 less that binary's load-only run of 34.5G, 36.4G and 35.7G; pin: release
+`measure` less its decode-only run; all on one host):
+
+| Case | main | branch (enclosure) | polygon form (held) | pin |
+|---|---|---|---|---|
+| face 11 | 56.4G (StepControl) | 42.1G | 35.4G | |
+| face 13 | 0.05G (StepControl) | 13.9G | 7.5G | |
+| face 14 | 54.7G (StepControl) | 27.3G | 27.2G | |
+| face 15 | 61.6G (StepControl) | 38.9G | 35.4G | |
+| face 17 | 54.9G (StepControl) | 38.4G | 37.4G | |
+| five faces | 227.6G (refused) | 160.6G | 142.9G | |
+| whole shell, volume at 1e-10 | refused | 16 s | | 19.98G (`measure`, all faces) |
+
+The enclosure costs 12% over the polygon form here: one box jet per sample, in the stuck
+face's last attempt only.
+
+retries: none new (the existing stuck-face last attempt, `Owed::ScxRetry` as before).
+slow-downs: none; no other test reaches the path. sampled: none. solidcore bugs: none.
+pin-shape: none.
 ## PF2886 tess-edge slice 1 as built (12-06): an edge's curve alone, `sample_edge_curve`
 
 **Cause of the slow save.** SolidCraft's save stamp names edges by digests of their sampled points. It calls the free `scx_tess::sample_edge` once per edge. Each call builds the proved grid of every NURBS face of the edge, over the whole face (`Grid::of`), and a seam edge builds it once for each of its two uses. The test case is the 28-section fuselage loft (SolidCraft's sections, scx loft: 3 faces, skin 3306 x 25 spans), sampled at SolidCraft's save spec, `MeshTolerance::display_of(1045.79)` (chord 1.0458 at `DISPLAY_ANGLE`). Build: test profile (debug assertions on). Counts are instructions:u with the loft-only run subtracted; wall times are from one server.
@@ -86075,3 +86151,72 @@ SolidCraft's merge triage (gate 729) found `scx_iges::write_bodies` writing an e
 - `file::Global` gains `author` and `organization` (fields 21, 22), so the header round-trips through `scx_iges::read`.
 - Tests: `hollerith_counts_its_characters` (empty string is null); `an_empty_author_or_organization_is_a_null_global_field` (no `0H` field in the global section; empty author/organization read back empty; native system, units and resolution after them read right; given ones read back joined; the body imports).
 - Pin tests: none (the pin has no test of an empty header). Costs: writer text only, no geometry; not measured. sampled: none. retries: none. slow-downs: none. pin-shape: none.
+## PF2886 tess-edge slice 2 as built (12-06): a proved grid's cells bounded when read
+
+**Cause.** An edge's steps read only the grid cells along its pcurve (one cell grown each way), but `Grid::of` bounded every cell of the face as it built the grid: 3306 x 126 cells on the fuselage skin, 40k of them quartered, 3.36 s of the 4.35 s a grid took. Building the grid once per sampler (`EdgeSampler`) left that pass on every save.
+
+**Built.** `grid::Cells { Eager, OnAsk }`. `Grid::of` still finds the spans, their bounds, the aspect and the cell cuts over the whole face, so every cell's place and its span's bound are what they were. With `OnAsk` each cell's bound (its boxes met with its span's, then its quarters where the lattice puts more than one point in it) is set when first read (`Grid::cell`, a `OnceCell`), by the code the eager pass ran. `Eager` runs the same per-cell code over every cell in order (`Grid::bounded_whole`), so a face's mesh reads what it read. `EdgeSampler`, `wireframe` and the free `sample_edge` take `OnAsk`; `tessellate` and the boundary checks keep `Eager`. A cell with no bound gives `steps` `None`. The edge then takes the grid bounded whole, as before: on a merged net that falls back to the face's own net, or there is no grid and the face is refused. A face whose unread cells have no bound now gives its other edges their samples, where the eager grid refused the face; its mesh still refuses.
+
+**Bits.** Unchanged wherever the eager grid exists. On the fuselage, all 3 edges' points hash the same before and after, free and cached, and so does the whole mesh at two sizes (39724 points). Unit tests: `cells_bounded_when_read_give_the_eager_grids_steps_and_bounds`: steps along eight lines across the box and every cell's and quarter's bound match the eager grid's bit for bit, on the round band (rational, 64 spans, display angle) and an unevenly run quarter cylinder. One side alone bounds fewer than all cells. `a_cell_with_no_bound_refuses_only_the_pcurves_that_read_it`: one cell given no bound makes the steps across it `None`, leaves the far side's steps as the eager grid's, and makes the grid bounded whole none (the mesh's refusal). The cell is given no bound by hand: no test surface was found whose span encloses while a cell inside it does not.
+
+**Cost** (fuselage, SolidCraft's save spec, test-profile build, instructions:u with the loft-only run subtracted, one pinned core):
+
+| route | before (slice 1) | after | wall before / after |
+|---|---|---|---|
+| free `sample_edge`, all 3 edges | 433.0G | 99.8G | 18.6 s / 4.4 s |
+| one `EdgeSampler`, all 3 edges | 115.9G | 36.1G | 4.8 s / 1.5 s |
+| one `EdgeSampler`, first edge (one skin grid) | 110.9G | 28.5G | 4.5 s / 1.2 s |
+| `tessellate`, whole body (`Eager`) | 144.141G | 144.187G (+0.03%) | noisy, same counts |
+| pin `curve_points` (its own loft, 156 edges) | 12M | | 2.8 ms |
+
+What is left per skin grid is the span bounds (0.77 s, 82k spans) and the cells along the edges. `sample_edge_curve` (slice 1, 4.6G) stays the cheapest route for points that need not meet a mesh. The pin has no proved grid, so it has no row to match the grid routes.
+
+**Memory.** An `OnAsk` grid keeps the span bounds, the cell owners and the build's pole memo, and, on a face's own net, a copy of the net, until it is dropped (an `EdgeSampler`'s life).
+
+retries: none. slow-downs: none (`tessellate` +0.03% instructions, bits unchanged; likely the per-cell slot and the net copy taken before the pass). sampled: none. solidcore bugs: none. pin-shape: none.
+## offset-strict-4 slice 1 as built (12-11, area-offset-strict-4-1): PF2850 step 2a, the moved round's rails recorded as measured
+
+- **Ruling.** 12-11 "PF2850 strict-gate leftovers": a moved round's edge record may drop from the
+  zone to what the fit achieved, measured (Sampled, owed `MovedRound` as before), never its aim
+  alone; a measured gap past the aim is recorded as it is.
+- **Change.** `scx-offset` `moved_round::recorded` takes the rails (`MovedRound::rails`, the net's
+  rows given to the replacement as the moved edges) and records each at
+  `max(rail_gap, AIM * approx)`, with `AIM * approx` a tenth of the zone (the fit's own aim).
+  `rail_gap` reads `|S(p(t)) - C(t)|` on both of the rail's faces (a pcurve shares its edge's
+  parameter, as `scx_surface::pcurve_edge_gap` reads it) at the ends, the middle and the two
+  Gauss places of every piece between the curve's and the pcurves' knots inside the edge. A gap
+  that is not finite refuses `NetWhy::Apart` (no record can hold it). A larger record the edge
+  already has is kept. The round's other edges (its own seam, its ends) stay at the zone.
+  `Owed::MovedRound`'s doc names the new owed proof: that gap enclosed (`pcurve_edge_gap`).
+- **Measured gaps.** Conic round on the block (`offset_blends`): 4e-16 to 5e-15, recorded at the
+  aim (1e-6). Chord pipe shell: 2.6e-8 to 4.6e-7, recorded at the aim. No rail reached the aim.
+- **Full check.** Every scx-offset test that reaches `moved_round::recorded` (found by a temporary
+  panic there: 6 tests, 15 recorded bodies) passed with a temporary `scx_check::edge_gaps`
+  (Scope::Full on all the round faces' edges) after each record: no finding, nothing undecided.
+  The six pass as committed.
+- **Not moved by this step.** The chord pipe's gate pairs (0,8) and (5,8) and the shell's (9,11)
+  stay `SsiRefused Unresolved` on main and on the branch, identically: (0,8) at (10.12, 0.04,
+  13.0) size 6.2e-6, (5,8) at (1, 0, 22.12) and (0,8)/(9,11) at (10.12, 0, 18) size 1e-5, the last
+  where the round's seam meets its rail (the ring-edge vertex). Dropping the round's own seam
+  record to its measured gap (0) as well was tried and moved nothing either, so it is not in the
+  slice. The record was not what held them: the ring-edge corner ball (scx-check `cross/corner.rs`,
+  next slice) is.
+- **Tests.** `offset_blends::a_round_that_is_no_circle_moves_in_place_with_both_its_supports`
+  now asserts the rails' records in [zone/10, zone), the ends at the zone, and a Full check with
+  nothing found or undecided. `pin_move_pm1_8c::a_pipe_with_a_chord_rounded_branch_shells_inward`
+  asserts the two rails recorded under the zone (`rails_recorded_under_the_zone`) and a Full check
+  of the shell with nothing found and only `SsiRefused` undecided. Removed: none.
+- **Costs** (instructions:u, one P-core, best of 3; scx test program built with debug assertions
+  off; op = the chord pipe's shell less making the rounded tee; base d921fd2a03):
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | chord pipe shelled 2 in, op | 144.05G | 35.50G (-75%) | whole test 136.1G (release; tee, chord round, shell, check All, volumes): no op-only probe |
+
+  The op is cheaper, most likely because the gate's crossing search now gets a band along each
+  rail (the band's least bound `2 acc + acc'` drops from 3e-5 to a few 1e-6, under the 1e-5
+  allowance) and no longer searches the rails' strips whole; not traced further. The rail read itself is 5 points per piece per face.
+
+retries: none. slow-downs: none (op -75%). sampled: `moved_round.rs` `recorded`, existing tag
+`Owed::MovedRound` (103), now on a measured rail gap; proof owed: the gap enclosed by
+`pcurve_edge_gap`; pin method `certified_offset_surface`. solidcore bugs: none. pin-shape: none.

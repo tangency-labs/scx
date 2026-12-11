@@ -645,6 +645,10 @@ struct Inner<'n> {
     /// `u` range, so one short span (a blend's net ending a station gap short of its run)
     /// states its own noise and no other's (88 `PF99`).
     polygon: Option<(&'n NurbsSurface<3>, Polygon)>,
+    /// An exact offset read by a stuck face's last attempt (row `PF2951`): its rounding at
+    /// each sample bounded by the offset's own enclosure there ([`Terms::Enclosed`]), in
+    /// place of its fitted net's polygon, which is not what is evaluated.
+    offset: Option<&'n scx_surface::Offset>,
 }
 
 /// A plane's origin and its `x` and `y` axes.
@@ -1042,6 +1046,40 @@ impl Polygon {
     }
 }
 
+impl Terms {
+    /// An exact offset's errors at `(u, v)`, `u` read from `side`, of the readings `s`,
+    /// `su`, `sv` (row `PF2951`): [`Terms::Enclosed`] from the offset's enclosure there
+    /// ([`scx_surface::Offset::partials_enclosed`], the piece `side` picks at a break).
+    /// [`Terms::Unknown`] where an enclosure is not finite: no bound.
+    ///
+    /// An offset of a net continued by a short span past a knot (the pin's Ruled
+    /// continuation, `8e-5`) has derivatives that round at its polygon's size over that span,
+    /// far above their own: the plain model missed it, and no piece of a sliver read there
+    /// met its floor (the pin's railed-loft shell, 88 `PF2951`).
+    fn enclosed(
+        offset: &scx_surface::Offset,
+        (u, side): (f64, Approach),
+        v: f64,
+        (s, su, sv): (Vec3, Vec3, Vec3),
+    ) -> Self {
+        let j = offset.partials_enclosed(Point2::new(u, v), [side, Approach::Above]);
+        let far = |at: Option<[scx_num::interval::Ivl; 3]>, x: Vec3| -> Option<Vec3> {
+            let [a, b, c] = at?;
+            let e = |i: scx_num::interval::Ivl, x: f64| (x - i.lo).abs().max((i.hi - x).abs());
+            let d = Vec3::new(e(a, x.x), e(b, x.y), e(c, x.z));
+            (d.x.is_finite() && d.y.is_finite() && d.z.is_finite()).then_some(d)
+        };
+        match (
+            far(j.get(0, 0), s),
+            far(j.get(1, 0), su),
+            far(j.get(0, 1), sv),
+        ) {
+            (Some(point), Some(du), Some(dv)) => Self::Enclosed { point, du, dv },
+            _ => Self::Unknown,
+        }
+    }
+}
+
 fn max_abs(v: Vec3) -> f64 {
     v.x.abs().max(v.y.abs()).max(v.z.abs())
 }
@@ -1080,6 +1118,11 @@ pub(crate) enum Terms {
     },
     /// A kind this crate does not know: the point's largest axis, on every axis.
     Unknown,
+    /// The point's and first derivatives' errors per axis, proved at the sample: each the
+    /// distance from the value read to the far end of the surface's own enclosure of it
+    /// there, which holds the exact value, so the reading's rounding is in it
+    /// ([`Terms::enclosed`]).
+    Enclosed { point: Vec3, du: Vec3, dv: Vec3 },
 }
 
 impl Terms {
@@ -1194,6 +1237,7 @@ impl Terms {
                 let (a, b) = ((max_abs(su) * g).max(du), (max_abs(sv) * g).max(dv));
                 (point, Some((Vec3::new(a, a, a), Vec3::new(b, b, b))))
             }
+            Self::Enclosed { point, du, dv } => (point, Some((du, dv))),
             Self::Unknown => {
                 let g = gamma(POINT_ROUNDINGS);
                 let (p, a, b) = (max_abs(s) * g, max_abs(su) * g, max_abs(sv) * g);
@@ -1338,6 +1382,10 @@ impl Inner<'_> {
                         let mut along = [0.0; MAX_COMPONENTS];
                         let along = along.get_mut(..out.rounding.len()).unwrap_or_default();
                         let at = (point, p);
+                        let terms = match self.offset {
+                            Some(o) => Terms::enclosed(o, (u, side), s, (point, su, sv)),
+                            None => terms,
+                        };
                         self.sample_rounding(terms, at, (su, sv), nrm, out.rounding, along);
                         for (d, a) in peak.du.iter_mut().zip(along.iter()) {
                             *d = larger(*a, *d);
@@ -1553,8 +1601,15 @@ fn attempt(
     // bound (74 `MR2a` as built). A net in place does so only in a stuck face's last
     // attempt, its `u` bound taken per inner integral (88 `PF99`); every other face in place
     // integrates as before, to the bit.
+    let offset = match (local, inner_error, surface) {
+        (None, InnerError::Noise, Surface::Procedural(p)) => match p.definition() {
+            Definition::Offset(o) => Some(o),
+            _ => None,
+        },
+        _ => None,
+    };
     let in_place = match (local, inner_error) {
-        (None, InnerError::Noise) => net_of(surface),
+        (None, InnerError::Noise) if offset.is_none() => net_of(surface),
         _ => None,
     };
     let terms = match (local, in_place) {
@@ -1569,8 +1624,9 @@ fn attempt(
         set,
         reference: reference - origin,
         terms,
-        counted: local.is_some() || in_place.is_some(),
+        counted: local.is_some() || in_place.is_some() || offset.is_some(),
         polygon: in_place.and_then(|n| Some((n, Polygon::of(n)?))),
+        offset,
         plane: PlaneAxes::of(evaluated),
         low: matches!(
             evaluated,

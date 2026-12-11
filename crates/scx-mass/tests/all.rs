@@ -15,6 +15,7 @@ mod far;
 mod knot_spans;
 mod length_tp;
 mod memo;
+mod pin_railed_shell;
 mod rounding;
 mod spans;
 mod thin;

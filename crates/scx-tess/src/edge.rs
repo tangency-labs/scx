@@ -58,7 +58,7 @@ use scx_surface::{CurveKind, Surface, SurfaceKind};
 
 use crate::curved::Rules;
 use crate::error::{GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
-use crate::grid::{self, Grid, Grids, Step};
+use crate::grid::{self, Cells, Grid, Grids, Step};
 use crate::ids::{edge_index, face_index};
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 
@@ -210,7 +210,7 @@ impl<'b> EdgeSampler<'b> {
         Ok(Self {
             body,
             spec: spec.clone(),
-            grids: Grids::new(body),
+            grids: Grids::proved(body, Cells::OnAsk),
         })
     }
 
@@ -286,7 +286,7 @@ pub(crate) fn sample_edge_for(
                 let grid = if let Some(g) = grids {
                     g.of(u.face(), spec)
                 } else {
-                    own = Grid::of(u.face(), spec);
+                    own = Grid::of(u.face(), spec, Cells::OnAsk);
                     own.as_ref()
                 };
                 let grid = grid.ok_or_else(|| {
@@ -297,16 +297,28 @@ pub(crate) fn sample_edge_for(
                 })?;
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (lo, hi) = (interval.min(), interval.max());
-                    param_steps.extend(grid::steps(grid, curve, lo, hi));
-                    // A crossing not proved found could leave a triangle across the
-                    // crease, where neither bound is proved: the face is refused here,
-                    // before any of it is meshed.
-                    let found = grid.crease_params(curve, lo, hi).ok_or_else(|| {
+                    let refused = || {
                         TessError::Unsupported(TessUnsupported::FaceKind {
                             face: face_index(u.face().id()),
                             kind,
                         })
-                    })?;
+                    };
+                    // A cell along the pcurve with no bound (a grid whose cells are bounded
+                    // when read, [`Cells::OnAsk`]): the grid bounded whole, as before, which
+                    // falls back from a merged net to the face's own or is none.
+                    let whole;
+                    let (grid, steps) = if let Some(steps) = grid::steps(grid, curve, lo, hi) {
+                        (grid, steps)
+                    } else {
+                        whole = Grid::of(u.face(), spec, Cells::Eager).ok_or_else(refused)?;
+                        let steps = grid::steps(&whole, curve, lo, hi).ok_or_else(refused)?;
+                        (&whole, steps)
+                    };
+                    param_steps.extend(steps);
+                    // A crossing not proved found could leave a triangle across the
+                    // crease, where neither bound is proved: the face is refused here,
+                    // before any of it is meshed.
+                    let found = grid.crease_params(curve, lo, hi).ok_or_else(refused)?;
                     breaks.extend(found);
                 }
             }
