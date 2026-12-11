@@ -3,8 +3,16 @@
 //! 4 mm cube A and a 4 mm cube B turned atan(0.1) about z, B's face crossing A's face y = 20 at
 //! a small angle and staying within `d` of it across a strip. The crossing is fixed only to
 //! the tolerance over the sine, so it is no feature: the union is one valid solid of both
-//! volumes less their wedge of overlap, the intersection is empty (its faces lie within `d` of
-//! each other) and A less B is box A. Every volume is a closed form.
+//! volumes less their wedge of overlap and A less B is box A. Every volume is a closed form.
+//!
+//! The intersection is the wedge alone, a lump thinner than the resolution everywhere. The
+//! pin returns it empty; under Brett's sub-resolution ruling (c) no whole lump is removed, so
+//! where the wedge's faces are read as one strip the dropped film leaves no solid beside it
+//! and is refused `ThinnerThanResolution` (`PF2748`; docs/12
+//! `sub-resolution-lump-refused-where-the-pin-empties`). With straight NURBS edges (the
+//! wedge's pieces read as lone pieces, whose film is not held) and below the collapse offsets
+//! (d 1e-7 to 5e-7, no contact read at all) it is still returned empty (`PF2748`'s left-over
+//! row).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -103,9 +111,16 @@ fn counts(b: &Brep) -> [usize; 3] {
     [b.faces().count(), b.edges().count(), b.vertices().count()]
 }
 
-/// The union is `regions` valid solids of `|A| + 64 - overlap`, the intersection empty, and A
-/// less B box A of `|A| - overlap`, each to 1e-6 (the pin's accuracy). What failed.
-fn strip_cases(width: f64, d: f64, regions: usize) -> Vec<String> {
+/// Whether an intersection is refused as a lump thinner than the resolution (`PF2748`).
+fn refused_thin(got: &Result<Brep, String>) -> bool {
+    got.as_ref()
+        .is_err_and(|e| e.contains("Intersect refused: Refused(ThinnerThanResolution"))
+}
+
+/// The union is `regions` valid solids of `|A| + 64 - overlap`, the intersection refused as a
+/// lump thinner than the resolution where `lump` (else empty), and A less B box A of
+/// `|A| - overlap`, each to 1e-6 (the pin's accuracy). What failed.
+fn strip_cases(width: f64, d: f64, regions: usize, lump: bool) -> Vec<String> {
     let mut failed = Vec::new();
     let (a, b) = (a_box(width), b_box(d));
     let at = format!("A {width}, d {d}");
@@ -124,6 +139,11 @@ fn strip_cases(width: f64, d: f64, regions: usize) -> Vec<String> {
         }
     }
     match run(&a, &b, BooleanOp::Intersect) {
+        got if lump => {
+            if !refused_thin(&got) {
+                failed.push(format!("{at}: intersection {:?}", got.map(|i| counts(&i))));
+            }
+        }
         Err(e) => failed.push(format!("{at}: {e}")),
         Ok(i) if i.faces().len() != 0 || solids(&i) != 0 => {
             failed.push(format!("{at}: intersection {:?}", counts(&i)));
@@ -146,8 +166,9 @@ fn strip_cases(width: f64, d: f64, regions: usize) -> Vec<String> {
     failed
 }
 
-/// The narrow A ([-2, 2]) at the pin's offsets from 1e-5 down to 1.2e-6: one solid, empty
-/// intersection, A less B box A (the pin's
+/// The narrow A ([-2, 2]) at the pin's offsets from 1e-5 down to 1.2e-6: one solid, the
+/// intersection refused as a lump thinner than the resolution (the pin: empty), A less B box A
+/// (the pin's
 /// `wr_614_strip_union_is_one_solid_and_intersection_empty_across_offsets`, which takes in
 /// its `wr_614_all_booleans_at_1e5_and_5e6`). The crossing is inside the coincident pair, so
 /// no section. At 9.99e-6 and 1e-5 (the reach itself) the line where B's side face crosses
@@ -155,12 +176,12 @@ fn strip_cases(width: f64, d: f64, regions: usize) -> Vec<String> {
 /// reads it past the reach of that edge; its two ends are that edge's vertices, so it is that
 /// edge (`faceface::line_on_line`, PF1159; was `Defect(Trace)` on A's face y = 20).
 #[test]
-fn a_strip_union_is_one_solid_and_its_intersection_empty_across_offsets() {
+fn a_strip_union_is_one_solid_and_its_intersection_refused_across_offsets() {
     let failed: Vec<String> = [
         1e-5, 9.99e-6, 9e-6, 7.4e-6, 5e-6, 3e-6, 2e-6, 1.5e-6, 1.2e-6,
     ]
     .into_iter()
-    .flat_map(|d| strip_cases(SIDE, d, 1))
+    .flat_map(|d| strip_cases(SIDE, d, 1, true))
     .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -174,7 +195,7 @@ fn a_strip_union_is_one_solid_and_its_intersection_empty_across_offsets() {
 fn below_the_collapse_offsets_the_union_is_two_touching_solids() {
     let failed: Vec<String> = [(12.0, 5e-7), (SIDE, 3e-7), (SIDE, 1e-7)]
         .into_iter()
-        .flat_map(|(width, d)| strip_cases(width, d, 2))
+        .flat_map(|(width, d)| strip_cases(width, d, 2, false))
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -184,7 +205,8 @@ fn below_the_collapse_offsets_the_union_is_two_touching_solids() {
 /// are one place, and the crossing ends where it meets A's edge. Between the crossing and B's
 /// corner edge, A's and B's faces are one strip, each corner within the reach of the other's
 /// plane. So the union is one valid solid of 11 faces, 27 edges and 18 vertices, the
-/// intersection is empty and A less B is box A, at the pin's offsets from 9e-6 down to 2.5e-6
+/// intersection is refused as a lump thinner than the resolution (`PF2748`; the pin: empty)
+/// and A less B is box A, at the pin's offsets from 9e-6 down to 2.5e-6
 /// and at 1.5e-6 (the pin's `wr_614_wider_protruding_box_keeps_exit_crossing` and
 /// `wr_614_wider_box_union_is_one_solid_and_intersection_empty_across_offsets`), and at
 /// 9.99e-6 and the reach 1e-5 (PF1159, as the narrow A).
@@ -194,7 +216,7 @@ fn a_wider_box_union_keeps_the_exit_crossing_across_offsets() {
     for d in [
         1e-5, 9.99e-6, 9e-6, 7.45e-6, 7.4e-6, 5e-6, 3e-6, 2.5e-6, 1.5e-6,
     ] {
-        failed.extend(strip_cases(12.0, d, 1));
+        failed.extend(strip_cases(12.0, d, 1, true));
         match run(&a_box(12.0), &b_box(d), BooleanOp::Union) {
             Ok(u) if counts(&u) != [11, 27, 18] => {
                 failed.push(format!("d {d}: union {:?}", counts(&u)));
@@ -207,8 +229,8 @@ fn a_wider_box_union_keeps_the_exit_crossing_across_offsets() {
 
 /// The wider A less a pocket [2, 3] x [19, 21] x `cut` beside the crossing, and B cut to z in
 /// [`z0`, `z0` + `h`]: what failed of `ops` among the union (one solid of
-/// `|A| + 16 h - overlap`), the intersection (empty) and A less B (one solid of
-/// `|A| - overlap`), each volume to 1e-6.
+/// `|A| + 16 h - overlap`), the intersection (refused as a lump thinner than the resolution,
+/// `PF2748`; the pin: empty) and A less B (one solid of `|A| - overlap`), each volume to 1e-6.
 fn pocketed_cases(d: f64, cut: (f64, f64), z0: f64, h: f64, ops: &[BooleanOp]) -> Vec<String> {
     let mut failed = Vec::new();
     let at = format!("pocket z {cut:?}, d {d}");
@@ -244,10 +266,11 @@ fn pocketed_cases(d: f64, cut: (f64, f64), z0: f64, h: f64, ops: &[BooleanOp]) -
             continue;
         }
         match (run(&a, &b, op), want) {
-            (Err(e), _) => failed.push(format!("{at}: {e}")),
-            (Ok(r), None) if r.faces().len() != 0 => {
-                failed.push(format!("{at}: intersection {:?}", counts(&r)));
+            (got, None) if !refused_thin(&got) => {
+                failed.push(format!("{at}: intersection {:?}", got.map(|r| counts(&r))));
             }
+            (_, None) => {}
+            (Err(e), _) => failed.push(format!("{at}: {e}")),
             (Ok(r), Some(want)) => {
                 let v = volume(&r);
                 if solids(&r) != 1 || (v - want).abs() > 1e-6 * want {
@@ -258,7 +281,6 @@ fn pocketed_cases(d: f64, cut: (f64, f64), z0: f64, h: f64, ops: &[BooleanOp]) -
                     ));
                 }
             }
-            _ => {}
         }
     }
     failed
@@ -269,7 +291,8 @@ fn pocketed_cases(d: f64, cut: (f64, f64), z0: f64, h: f64, ops: &[BooleanOp]) -
 /// B's face's plane, spanning B's height and facing the crossing, while A's face goes on
 /// past it: the crossing stays (the pin's
 /// `wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, at 5e-6 and at the pin's
-/// 1e-5, scx's reach itself, PF1159). The intersection is empty and A less B is one solid
+/// 1e-5, scx's reach itself, PF1159). The intersection is refused as a lump thinner than the
+/// resolution (`PF2748`; the pin: empty) and A less B is one solid
 /// (PF1074: the edge's end beside the crossing on the line where the planes cross is that
 /// crossing, `faceface::on_edge_of`); all three were `Defect(Trace)`.
 #[test]
@@ -324,9 +347,10 @@ fn imported(body: &Brep, edge: f64, vertex: f64) -> Brep {
 }
 
 /// The pin's `wr_614_imported_tolerances_union_and_intersection_at_5e6` (#1794's imported
-/// tolerances): every edge of both cubes at the accuracy 1e-5 and every vertex at 1.5e-5.
+/// tolerances): every edge of both cubes at the accuracy 1e-5 and every vertex at 1.5e-5. The
+/// intersection is refused as a lump thinner than the resolution (`PF2748`; the pin: empty).
 #[test]
-fn imported_accuracies_union_to_one_solid_and_intersect_empty() {
+fn imported_accuracies_union_to_one_solid_and_refuse_the_intersection() {
     let mut failed = Vec::new();
     for d in [4.95e-6, 5e-6, 1e-5] {
         let (a, b) = (
@@ -347,12 +371,9 @@ fn imported_accuracies_union_to_one_solid_and_intersect_empty() {
                 }
             }
         }
-        match run(&a, &b, BooleanOp::Intersect) {
-            Err(e) => failed.push(format!("d {d}: {e}")),
-            Ok(i) if i.faces().len() != 0 => {
-                failed.push(format!("d {d}: intersection {:?}", counts(&i)));
-            }
-            Ok(_) => {}
+        let got = run(&a, &b, BooleanOp::Intersect);
+        if !refused_thin(&got) {
+            failed.push(format!("d {d}: intersection {:?}", got.map(|i| counts(&i))));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
@@ -394,7 +415,10 @@ fn nurbs_lines(body: &Brep) -> Brep {
 /// face is B's corner edge, a straight NURBS curve too (PF1159). Not at 1e-5: B's corner
 /// stands at the reach itself, and a NURBS curve's hull points carry their enclosure's
 /// rounding, so the strip test cannot prove the corner within the reach (the pin's strict
-/// bound alike); the line's ends are exact and it passes.
+/// bound alike); the line's ends are exact and it passes. The intersection, the wedge alone,
+/// is still answered empty, as the pin's: the wedge's pieces are read as lone pieces lying on
+/// the other cube's faces, not a strip, and a lone piece's film is not held to the result's
+/// connectivity (`PF2748`'s left-over row).
 #[test]
 fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid() {
     let mut failed = Vec::new();

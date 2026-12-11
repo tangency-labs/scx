@@ -81321,3 +81321,230 @@ crossings that have no true intersection. It does not, so no code changed.
   work counts rose by two feet per touch (tangent-sphere-box 17 -> 19, seam-box-minus-sphere
   86 -> 98, four seam recipes 12 -> 14 or 9 -> 11); with it `t_slice` passes at the baseline. sampled: none.
   solidcore bugs: none. pin-shape: none (scx-only record; the pin drops these lenses silently).
+## PF2858 as built (12-06, area-tilt-bore-1): an open section end outside its face is brought back onto it
+
+**Case.** sg-review-1's tilted counterbore: a 2.5 thick plate with a radius 1.5 pilot hole, less a ring (radius 3, 1 deep) whose bore, radius `1.5 + w`, leans `a` from `(w, 0, 1)` on the hole's axis. On main `Defect(LooseSection{[9, 6]})` at `a` = 8e-6 and 1.5e-5 (`w` = 0 and `a / 4`), and at 3e-5 with `w = a / 4`.
+
+**Cause.** The closed form (two cylinders parallel within the tolerance, `quadric::parallel`) gives the walls' crossings as two lines along the walls and clips them to the bore's uv box. The floor's rim is a level cut of the leaning wall, no iso line of it, so the box runs `1.5 a` past the rim and so did the lines (1.2e-5 under the floor at 8e-6). Stage 2 cuts a section where it crosses a rim at the rim's contact with the other face; here the rim lies within the zone of the hole's wall all round (stage 2's span, edge 8 on face 9, 0 to 2 pi), so no contact is made, the kept piece's end stays open 1.2e-5 past the rim, and `edge_end` finds no rim within the coincidence of it: the open-end branch of `sections` returned `LooseSection`.
+
+**Fix.** `faceface::back_on`: before an open end is read by `edge_end`, an end lying outside either face (`Place::Outside`) is brought back, by bisection from `judge`'s last sample before it (as `ends_beside` reads it), to the last place not outside the face, and the piece is cut there. What is cut off lies outside the face, no section of the pair. The route is chosen from the end's place up front; it is no retry: `edge_end` reads the end once. `edge_end` then makes the point on the rim and the stage goes on.
+
+**Results** (`crates/scx-boolean/tests/tilted_bore.rs`, three tests):
+- `a` = 8e-6 (`w` 0, 2e-6), 1.5e-5 (`w` 0): `ThinnerThanResolution` from `guard::thin_at_contacts` (`lost_sliver`): the crescent at the floor is a wall thinner than the resolution between the hole and the counterbore, pinched to the rim. Opening it would cut the crescent part past the resolution off (Brett's sub-resolution ruling (b), (c)). The pin builds them (docs/12 `sub-resolution-wall-pinched-to-four-fins`, fourth input).
+- `a` = 1.5e-5 with `w` = 3.75e-6: newly built, contract held (radial), the crescent kept 7.392e-5 (the pin's volume to four digits). The exact crescent is 7.512e-5: the band within the tolerance about each crossing is one place (PF670), and its tip, whose angle drifts with height on a leaning bore, is not kept; the test holds the kept volume between the exact crescent and its part more than the zone thick (6.64e-5). The same volume comes from the crescent alone (bore ∩ slab less the hole) on main. The full check leaves face 9 and the floor (18) undecided, `FacesCross` exhausted, as for the counterbore off axis and the `a` = 3e-5 case on main.
+- `a` = 3e-5 (`w` 0): as on main (built, crescent 9.000e-5 exact).
+- `a` = 3e-5 with `w` = 7.5e-6: `ThinnerThanResolution` from `guard::pinched_corner` (PF2740): the rim runs within the zone of the hole's wall about the crossing. The pin fails it too (`Status(1001)`).
+- `a` = 3e-6: `ThinWall` as on main (not reached by the change).
+
+**Checks.** scx-boolean's whole test program: 981 passed. t_rig `SCX_RIG_ONLY=booleans/` (538 lines, booleans and ladder 02-booleans): every line as blessed. clippy -D warnings on scx-boolean.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, release; op alone = the run with the Boolean less the run building the operands only). Main's Defects were cheap; the refusals now run through stage 4 and the build to the guard: 8e-6 10.15M -> 448.4M, 8e-6 `w` 2e-6 10.35M -> 317.6M, 1.5e-5 10.04M -> 171.0M, 3e-5 `w` 7.5e-6 1.52M -> 34.2M (refused later than main's defect; an early test before the build would be a new reading of the pinch, not tried). Built 1.5e-5 `w` 3.75e-6: 1.48M (main's Defect) -> 112.8M; the pin's op 6.46G (`solidcore_ops::boolean`, one call per process, op run less load run), scx 0.017x. Unchanged 3e-5: 16.63M both. slow-downs: the refusals above, over main's defect cost by 3.4x to 44x (declared; SD row asked of the coordinator).
+
+Pin tests: none (no pin change ported; the pin's route here is its own SSI and trim). Removed tests: none. sampled: none. retries: none (the bisection places the end, chosen from the end's place before `edge_end` reads it). solidcore bugs: docs/12 `sub-resolution-wall-pinched-to-four-fins`, fourth input (the pin keeps a crescent thinner than the resolution at the floor). pin-shape: none.
+## PF2707 re-check as built (12-06, stealth-regress-1): both regressions build on main; a test from #27111's numbers
+
+- **Re-check.** The two SolidCraft stealth census solids that built at eef7f0719 and refused at
+  gate 720 (#27111 `gap_past_body`, #27114 `step_degenerate_edge`) both build on main
+  4de6bb0fd9, read with `ProvedTo::Source` + healing and with `ProvedTo::Document`: #27111 12
+  faces, #27114 98 faces, Solid, no findings (the face counts they had at eef7f0719). No bisect
+  was needed again: stealth-census-1 bisected the regression to PF2065 (d35701677f), and
+  stealth-census-2 slice 1 (PF2707, `feature_reach` recognition accuracy) moved both.
+- **Cause, confirmed on main.** With `build::run`'s recognition accuracy put back to the body's
+  whole allowance, both refuse on main as `gap_past_body`: #27111 edge 9.0916e-3 mm off its face
+  in a body 1.9499 mm across (the census figure exactly), #27114 7.37e-3 mm in 6.11 mm. Both are
+  plates a few um thick (1 um, 5 um) in files stating 0.01 mm whose walls are ruled cubic
+  B-splines of 19 poles; read as a quadric within 0.01 mm, the wall stands its rim edges up to
+  9 um off. #27114's `step_degenerate_edge` at gate 720 was the same misreading collapsing a
+  5 um edge (PF2030). The read mode does not explain the refusal: it happens under both.
+- **Test.** scx-step `a_thin_plates_spline_wall_is_not_read_as_a_quadric_off_by_more_than_its_edges`
+  rebuilds #27111's wall from its numbers (the 19 poles and knots of the B-spline surface, the
+  plate 7.7 to 7.701 mm, its straight outline E D C B) and asserts a Solid of 7 faces, every
+  recognition within a quarter of the plate's thickness, and the volume, the outline's area with
+  the spline's part integrated exactly (Gauss on each span), times 1 um, to 1e-3. It fails on the
+  old accuracy with #27111's own refusal (edge 0.0090916 mm off, body 1.9499 mm) and passes on
+  main. It complements `a_wall_off_a_plane_by_more_than_its_edges_are_long_is_not_taken_for_one`
+  (the `sign_undecided` form, a rational arc read as a plane). No kernel code changed.
+- Cost: no code changed, so main equals head. Whole read+build, instructions:u, one pinned core,
+  best of 3, release probe: #27111 455.8 M, #27114 4156.2 M.
+## PF2748 as built (12-06): sub-resolution strips held, the within_plane film held, the strip cubes' empty intersection refused
+
+Rebuilt on PF2784's final tip (`a dropped sheet must leave the result's connectivity as it was`); merges after it.
+pinch-excuse-1's first version (on PF2784's older tip) is replaced: on this base strips already go through PF2783's
+`removed::films` as lone pairs (FeatureRemoved warning, area x zone bound), so its strip film map, `Thin::strip`, the
+two-plane film reading in `flat_gap`, the accuracy raise for strips and the Film record for coincident walls/gaps
+(a duplicate of PF2783's record; SR1-1: films within the zone get no raise) are dropped.
+
+**What the row named, and what was found.** The row named two excuses that drop a film with nothing checked:
+`pinched_corner`'s `within_plane` (PF2740) and PF1647's flat top a hair under. On PF2784's tip the flat top is a
+coincident pair, recorded by PF2783 and held by PF2784; the tilted top within the zone (`tilted_film`) is read by
+`classify::strips` (PF2751) as one strip with the plate's top, recorded by PF2783 but not held: `build::selected`
+put only coincident pairs' films into the sheets. Wrong body on PF2784: the plate `[0,10]^2 x [0,5]` less a slot
+`x [3,7]` through the bottom and across all of y, its top 2e-6 / 8e-6 under the plate's top at x = 3 / 7: exact one
+solid (the film joins the halves), built as two.
+
+**Changes (scx-boolean).**
+- `build::selected`: the walls opened and gaps closed PF2783 reads on strips (each strip's operand faces) join the
+  coincident pairs' in `Thin`, so their dropped pieces are held to the result's connectivity (`sheets_held`).
+  Lone pieces (a piece lying on a face of the other side, no strip, no coincident pair) are not held: doing so
+  refuses all ten of the pin's grooved-target wedge cuts (`t_booleans`, #22878/#21931), whose kept groove sliver
+  lies on the wedge's plane.
+- `guard::pinched_corner`'s `within_plane` excuse now returns the film (bound = the farthest corner from the plane,
+  with rounding, strictly under the zone, ruling (e)) as a `Reading::Film`: a wall of the sheets (held) and a `Film`
+  record, as a coincident pair's PF2684 film. No test reaches this excuse now that tilted tops are strips; it is kept
+  consistent, not exercised.
+- `guard::sheets_held`: an empty result with a wall dropped is a lump removed whole: refused `ThinnerThanResolution`
+  (ruling (c), coordinator 12-10 for the strip cubes). PF2784 left empty results as built, open for review.
+
+**Results.** Tilted slot across the plate (2e-6/8e-6, 8e-6/2e-6, 5e-6/5.5e-6): refused (was 2 solids). Open at one
+end: 1 solid, volume within PF2783's recorded bound of the exact. Tilted pocket, flat top, PF2784's tests: unchanged.
+Strip cubes intersections (narrow A at 9 offsets, wider A at 9, imported accuracies at 3, pocketed at 4): refused where
+the pin returns empty (docs/12 `sub-resolution-lump-refused-where-the-pin-empties`); unions and differences unchanged.
+Not yet held (row asked): the NURBS-edge strip cubes (d 2e-6 to 9.99e-6) are read as lone pieces, their film
+recorded but not held, intersection empty; below the collapse offsets (d 1e-7 to 5e-7) nothing is read, intersection
+empty, nothing recorded. Both remove a sub-resolution lump whole.
+
+**Tests.** Added in `tilted_film.rs`: `a_tilted_film_that_alone_joins_two_halves_is_refused`,
+`a_tilted_top_past_the_resolution_is_not_dropped`. Already covered: the tilted pocket's record
+(`removed_features::a_tilted_top_within_the_zone_opens_the_film_and_records_it`), the flat top's
+(`removed_features::a_tool_top_a_hair_under_the_blocks_opens_the_film_and_records_it`). Re-expected in
+`strip_cubes.rs`: the intersections above refused; `a_strip_union_is_one_solid_and_its_intersection_empty_across_offsets`
+renamed `..._refused_across_offsets`, `imported_accuracies_union_to_one_solid_and_intersect_empty` renamed
+`..._and_refuse_the_intersection` (same cases, the intersection's expectation changed on purpose). No test removed.
+scx-boolean's whole test program: 980 passed; scx-difftest t_rig, t_booleans, t_boolean_inputs, t_slice*,
+t_split_cases: 29 passed.
+
+**Cost** (whole test, instructions:u, best of 3, one pinned core, test profile with debug assertions, PF2784 tip
+c807caa1c0 vs head, same host): tilted pocket opened (4 builds) 41.99M -> 41.56M (-1.0%); film/pinched-corner
+agreement 39.10M -> 36.67M (-6.2%); refused tilted tops 17.18M -> 15.91M (-7.4%); ridge 52.41M -> 52.49M (+0.2%);
+PF2783 tilted top record 23.56M -> 23.63M (+0.3%); flat top record 36.14M -> 38.82M (+7.4%); below-collapse cubes
+84.99M -> 93.09M (+9.5%); wider box with hole/notch unions 100.05M -> 103.41M (+3.4%), crossings 92.67M -> 92.89M
+(+0.2%); wider box across offsets 350.20M -> 350.67M (+0.1%); NURBS-edge cubes 317.71M -> 318.66M (+0.3%);
+`films_that_change_no_connectivity_are_dropped` 3740.6M -> 3630.9M (-2.9%); strip cubes with the intersection now
+refused 242.49M -> 256.50M (+5.8%), imported accuracies 78.67M -> 81.41M (+3.5%). The below-collapse case reads no
+contact, film or strip and runs none of the changed code, so moves of up to about 10% either way here are the build's
+code layout, not added work. The added work: per strip one set insert and its sheet's region lookups on the built
+body; per `within_plane` film one record; per empty result nothing. Not measured against the pin (the strip-cube
+intersections refuse where the pin returns empty; the slot is refused where scx built a wrong body).
+
+retries: none. slow-downs: none found beyond layout noise (figures above). sampled: none. solidcore bugs:
+`sub-resolution-lump-refused-where-the-pin-empties` (behaviour difference). pin-shape: none.
+## PF2856 as built (12-06)
+
+SolidCraft's 30-span spline profile (three lines and the spline's 30 cubic spans, joined into one
+wall) extruded 5 mm: the body is right (scx_mass 1136.5346, the closed form `5 A` by Green's
+theorem to 1e-9; SolidCraft's 1136.36 is their expectation's, 1.5e-4 low, not a body error),
+but `display_plan` at chord 1e-3 left both caps out (`RefusedFace` with `Defect(Duplicate)`),
+so the mesh enclosed two thirds of the volume (757.689).
+
+Cause (PF2649, `29b5fb30e` with the finer steps of `d97b736a6`): `edge::stepped` cuts a plan
+piece where the face's parameter steps (`grid::steps`) end inside it. The steps' intervals are
+the pcurve's cut by rounded arithmetic, so one meant to end at the rim's knot 9 ended at
+8.999999999999995 while the plan piece ended at 9.000000000000004; the sliver between got a
+segment, two rim samples 7.8e-15 apart, and the caps' planar boundary refused them as a
+duplicate. Fix: a step's end within `near` (1e-9 of the curve's span, the rule `samples`
+already used for crossing breaks) of the piece's end or of a cut already made is no cut; the
+sliver joins its neighbour, whose step is the least over both, so every step still holds.
+
+- Tests: `scx-make tests/joined_spline_wall_mesh.rs` (the profile re-typed in
+  `tests/data/knots_spline_profile.txt`; joined and unjoined, mass against the closed form,
+  plan whole, mesh volume within chord x area); `scx-tess edge::tests::a_step_ending_a_rounding_inside_the_piece_cuts_no_sliver`.
+- Cost (one host, test profile, instructions:u, one core, best of 3, display_plan alone = run
+  minus run without it): joined 387.0M -> 389.7M (+0.7%: the two caps are meshed now, 5182 ->
+  6904 triangles; rim samples 843 -> 851); unjoined 173.2M -> 173.5M (noise). The pin's op on
+  this case: not measured.
+- retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
+  solidcore bugs: none. pin-shape: none.
+
+## revolved-fit-1 port slice 1 as built (PF2849, 12-06)
+
+The revolved offset's distance from the exact offset (`RevolvedOffset.bound`: the meridian's
+fit within aim/10, its cut gap, and a NURBS net's off-plane and slack) was dropped by every
+caller (fast-meridian-1 slice 1, "Gap found"). The join now records it.
+
+- `scx_offset::surface::revolved` returns the bound with the offset. `scx_offset::meets::Meet`
+  has `Revolved { net, bound, deferred }` in place of `Deferred(Surface)` (a revolved face was
+  `Meet::Exact` under Prove, so no record either way). `Meet::fit` gives a stand-in's fit
+  accuracy: a `Net`'s certified bound or a `Revolved`'s bound. `scx_offset::join` puts it in
+  the fits map for a `Net` and for a `Revolved` whose fit is proved; revolved-fit-2 (below)
+  withholds a deferred one.
+- **The defer_at note stays.** The fits map is read only by the replacement
+  (`scx_local::replace::saddle_end::reach`, the allowance a traced section may miss a saddle
+  vertex by, PF2256, `max(fit, tol)`, so a bound under the point tolerance changes nothing);
+  it writes no record on the body. So it cannot be the Deferred home that
+  `op::deferred` lists, and `Cx::defer_at(Owed::FitWithin, face)` remains the only one.
+- **Under Defer the fit is not recorded (revolved-fit-2, 12-11, ruling PF2849).** A deferred
+  fit is a sampled estimate, and `saddle_end::reach` takes the fits map as its allowance, a
+  branch input (whether a saddle end is taken); a proof that picks a branch runs under both
+  modes (`Proofs`, scx-num cert.rs). So `Meet::fit` is `None` for `Revolved { deferred: true }`
+  and the join gives that face no entry: `reach` keeps the point tolerance, as before PF2849
+  (it can only refuse more, never differ toward a different build). The `defer_at` note and
+  `deferred` flag are unchanged.
+- Not changed: the other two callers have no record to write it in. `Surface::offset`
+  (procedural revolution) and `scx_offset::surface::defined` (the public `offset_surface`)
+  return a surface; `scx_offset::revolved::offset_group` (closed groups carried whole) writes
+  faces directly with no replacement. All three run under Prove.
+- Test: `meets::tests::a_revolved_offset_records_its_fit_under_prove_and_defer`: the NURBS
+  ball (r 5, d 2) under Prove and Defer gives `Meet::Revolved`, `deferred` only under Defer,
+  `Meet::fit` equal to the bound under Prove and `None` under Defer, bound in (0, aim]; on a 33 x 33 grid over the face's box the
+  net's radial gap from the ball of r + d is within the bound.
+- Costs (revolved-fit-2, 12-11): instructions:u, release with debug-assertions off, one pinned
+  core, the whole `t_rig::rig_corpus_progress` run of the case (`SCX_RIG_ONLY`, op + check +
+  harness), `SCX_DIFFTEST_PROOFS` prove / defer; base main 4d324b661f, head the branch tip. The
+  rig passes on both sides in both modes. These replace the first slice's figures, taken
+  before the Defer withholding.
+
+  | case | Prove base | Prove head | Defer base | Defer head |
+  |---|---:|---:|---:|---:|
+  | 4567-shell-spline-revolved-vase | 76.8384G | 76.8391G (+0.001%) | 57.4039G | 57.4028G (-0.002%) |
+  | 1525-shell-box-with-rounds | 39.9404G | 39.9408G (+0.001%) | 33.5565G | 33.5571G (+0.002%) |
+
+- retries: none. slow-downs: none (within 0.002%). sampled: none (the deferred site is
+  PF2826's, unchanged). solidcore bugs: none. pin-shape: none.
+## PF2851 as built (12-06)
+
+A lofted fuselage (14 or 61 circular sections, one NURBS wall between two planar caps) shaped
+to `MESH_MIN_ANGLE` left the wall unmeshed with `Defect(Refinement)` at chords 0.5 and 0.1
+(meshed at 2). Unshaped, the wall's lattice holds the chord with no added point.
+
+Cause: `curved::refine` flipped every round's triangles to the surface's Delaunay rule
+(`shape::flip_in_space`) from the first round. The lattice's cells are longer along the body
+than round it, so the flips lay triangles across several cells round the body, which truly fail
+the chord (box sag); each round's centroids re-flip the next columns, so the failures run across
+the wall as a front a column or two a round: 26 rounds at chord 2, 58 at 0.5, 111 at 0.1, against
+`ROUNDS` 32, with no chord-held triangulation kept to end at (that was saved only before a
+shaping round). The pin (`mesher/shape.rs::shape`) starts its shaping from the face's
+triangulation already held to the sag, flips once, and runs one queue of sharp, long and
+sag-failing triangles with in-place circumcentre inserts and a point budget.
+
+Fix (the pin's order): a shaped face first holds the chord in `uv` unflipped, keeps that
+triangulation as the one it ends at, and is then read again flipped, as every round after. If
+the chord's rounds run out on the flips, the face ends at the chord-held triangulation, named
+unshaped (`ShapeLimit::Points`) instead of a defect. Faces that hold the chord at once flipped
+read one more triangulation round (the unflipped pass) and otherwise mesh as before.
+
+- Tests: `scx-tess tests/nurbs.rs a_lofted_fuselage_under_the_min_angle_meshes_or_names_its_unshaped_face`
+  (14 and 61 sections, the latter in `tests/data/lofted_fuselage_61.txt`, chords 2, 0.5, 0.1:
+  no unmeshed face, closed, within the chord, every triangle sharper than the angle on a face
+  named unshaped). scx-tess all 244 pass; difftest `t_fillets::deviation` (the shaped fillet
+  cases) 5/5 pass unchanged.
+- Results: 14 sections 11512 / 13176 / 56638 triangles at chords 2 / 0.5 / 0.1 (main: 11512 /
+  wall unmeshed / wall unmeshed), 61 sections 8530 / 10512 / 40960; the wall is named unshaped
+  at each chord (sharpest 0.12 / 0.027 / 0.024 rad on 14 sections). The pin shapes the wall to
+  the angle (14 sections: 3434 / 13026 / 57430 triangles, sharpest 0.436 rad); that is PF1101.
+- Cost (one host, test profile, instructions:u, one core, best of 3, `plan` alone = run minus
+  load): 14 sections chord 2 34.77G -> 34.81G (+0.1%), 0.5 3.78G (refused) -> 3.86G (+2%, now
+  meshed), 0.1 14.27G -> 14.21G; 61 sections chord 2 26.05G -> 26.20G (+0.6%), 0.5 2.26G ->
+  2.34G (+3%), 0.1 9.96G -> 10.21G (+2.5%). The pin's op (release): 14 sections 0.88G / 3.20G /
+  25.67G, 61 sections 1.06G / 3.27G / 23.32G. scx at chord 2 is 33x / 25x the pin (main's own
+  shaping rounds, unchanged here; PF1101); at 0.5 and 0.1 within 1.2x / 0.6x.
+- retries: none (the chord-held end is the pin's own starting triangulation, not a retry).
+  slow-downs: one copy of a shaped face's triangles (`// perf:`), and one unflipped
+  triangulation pass per shaped face. sampled: none. solidcore bugs: none. pin-shape: none (the
+  round-based shaping itself stays catalogued under PF1101).
+## PF2864 as built (12-11)
+
+PF2864: `scx_tess::tessellate` of an aircraft fuselage loft (28 periodic 120-span sections) refused `Defect(Duplicate { face: 1 })` on a planar cap at chord 0.0625. Re-run on main f8d9ad41d9 (after PF2856's sliver cut in `edge::stepped`): gone. Chord 0.0625: 205684 triangles, max chord bound 0.06249 (0.1: 143586 triangles, unchanged); `display_plan` Prove/Defer meshes at 0.0625 and 0.1 build as before (release build, one call each). With `edge.rs` put back to its pre-PF2856 text the same loft, and its first two sections alone, refuse `Duplicate` again, so PF2856 is the fix and no further change was needed.
+
+Test added: `loft_periodic_cap_mesh` (scx-make, `tests/loft_periodic_cap_mesh.rs`, data `tests/data/loft_periodic_pair.txt`): the two fuselage sections at x = 360 and 380 (120 joined cubic spans each) lofted and tessellated at chord 0.0625; the mesh must come out and hold the body's volume within its chord bound. Fails with `Duplicate` on the pre-PF2856 `edge.rs`; passes on main. 0.2 s.
+
+retries: none. slow-downs: none (tests only).
