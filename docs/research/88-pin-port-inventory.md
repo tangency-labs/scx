@@ -81532,6 +81532,74 @@ sliver joins its neighbour, whose step is the least over both, so every step sti
 - retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
   solidcore bugs: none. pin-shape: none.
 
+## PF2841 as built (12-06, area-round-wrong-1): three Ok rounds of Boolean parts that failed Full or looked wrong
+
+The sct-review-1 probes found three rounds that were `Ok` on main with Full findings or a
+surprising count. Each was traced to its cause:
+
+1. **Sphere `R 10` less a coaxial hole `r 3`, the sphere's axis turned square to the hole, seam
+   at 200 degrees, both rims rounded `r 3.3`** (`LoopsCross` x2 on the sphere face, volume exact).
+   The sphere's seam meridian dips to `|z| = 3.420` while the round's rail leaves the sphere at
+   `|z| = 3.4035`: the rail crosses the seam twice, 0.036 rad off square to the seam's plane.
+   `scx_brep::seam::cut_across_holes` (PF2138) is the step that cuts such a seam across the
+   hole the band leaves, but its crossing count, `Curve::plane_crossings`, asked the tangent cone
+   to clear square by `PART` (0.05 rad), the parting angle of two curves with reaches. A plane
+   has no reach: a certified cone clear of square proves the stretch runs one way. The margin is
+   now the angle's own rounding (`gamma(8) pi`); the crossings are proved, the seam is cut, and
+   the face is Full-clean. The pin builds the same part (counts 4/11/8 faces/edges/vertices, the
+   seam split, volume 2639.5728111906 equal to the closed form).
+2. **Cone to its apex less a cylinder, `h 5`, tilt 20, seam 90, `r 0.5-3`** (`SurfaceFlaw Crease`
+   on the round, `TrimShape Sharp`, `CurveShape`, all at `t = 78.30452802214067`). The Boolean's
+   body is Full-clean: it splits one intersection curve into two edges at `78.30452802214069`,
+   two units in the last place past the curve's knot of full multiplicity at `...067`. The
+   trace's `own_piece` (PF1703) trims an edge's curve at an end that is such a knot, but read the
+   end exactly, so the spine broke at the knot and at the joint, and the round's net and rails
+   got a span `2e-14` long. An end within two units in the last place of such a knot is now
+   that knot (the rounding of `middle_on_knot`, PF2536); the piece ends there and the rounding
+   past it is its end span run on. All four radii are Full-clean, volumes unchanged to 1e-6.
+3. **Same family, upright, `h 8`, seam 90, `r 2`: 2 solids.** Correct: the cylinder cuts the
+   apex off. In the plane `y = 0` the cone's radius `2 (25 - z) / 3` and the cylinder's half
+   width `sqrt(100 - (z - 8)^2)` satisfy `R^2 + (z - 8)^2 < 100` for `z` in `(10.46, 18)`
+   (minimum 88.9 at `z = 13.2`), so no material joins the tip to the base. The Boolean's body
+   is already 2 solids, Full-clean, volume 36200.082230 against 36200.0827 by quadrature (to
+   about 1e-3); the round keeps both, Full-clean. No change.
+
+**Tests.** scx-blend `rounds_off_a_seam_or_knot::` (new):
+`a_round_whose_rail_crosses_a_spheres_seam_twice_cuts_the_seam` (seams 200, 160, 20, 340, r 3.3
+and 3.45, Full-clean, volume to 1e-8 relative of the axisymmetric closed form; LoopsCross on
+main), `a_round_along_an_edge_split_a_rounding_off_its_curves_knot_has_no_crease` (the part
+Full-clean, r 1 round Full-clean, one solid; Crease on main),
+`a_cylinder_that_cuts_a_cones_apex_off_leaves_two_solids_and_their_round_too` (two solids before
+and after, the part's volume against the quadrature). scx-curve `places::an_arc_crossing_a_plane_near_square_is_one_crossing`
+(0.03 rad off square: one crossing each side, none decided over both; None on main).
+
+Two tests change with the proved count, each now asserting the better-decided result:
+scx-make `seam_turn::a_split_seam_is_carried_whole_and_the_hole_joined` turns the seam back at
+all four angles (60.001, 60.0001 and 99.5938 kept the turned seam on main, their shallow
+crossings of the hole's top unproved; each is valid with the input's measures and its seam
+pieces on the input ruling, 60.0001 with two edges more than the input, the top cut where the
+ruling crosses it). scx-offset `shell_seam::a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form`
+1e-5 across the seam line: the outside's seam is now cut across the mouth's sliver past the line
+(9/15/10 against the twin's 9/12/8), as the pin keeps it; every shell is now also asserted
+Full-clean. Pin tests: none (no pin PR; the pin's own route imprints the rail). Removed: none.
+
+**Cost** (instructions:u, op only = blend run minus the Boolean-only run, best of 3, one pinned
+core, test profile build):
+
+| case | main | branch | change |
+|---|---:|---:|---:|
+| sphere hole, seam 200, r 3.3 | 98.38M | 99.00M | +0.63% (the seam cut, case 1's fix) |
+| cone h 5 tilt 20, r 1 | 48.99G | 35.71G | -27.1% |
+| cone h 5 tilt 20, r 3 | 82.72G | 65.15G | -21.2% |
+| cone h 8, r 2 (2 solids) | 65.63G | 65.56G | -0.1% |
+| sphere hole upright, r 2.5 (control) | 64.38M | 64.38M | 0.0% |
+
+The sphere case's +0.63% is `cut_across_holes`' write, newly reached because its crossings are
+now proved: the work that makes the face valid, not a slower route. The pin's op on the sphere
+case (its release build, same method) is 10.79G: scx's 99.0M is about 1% of it.
+
+sampled: none. retries: none. slow-downs: +0.63% on the sphere case (the seam cut, above).
+solidcore bugs: none. pin-shape: none.
 ## revolved-fit-1 port slice 1 as built (PF2849, 12-06)
 
 The revolved offset's distance from the exact offset (`RevolvedOffset.bound`: the meridian's
@@ -82050,3 +82118,63 @@ intersections refuse where the pin returns empty).
 
 retries: none. slow-downs: up to +4.1% on whole tests (removed_features, tilted_film, the wedge volume test), not separated from layout; listed above. sampled: none. solidcore bugs:
 `sub-resolution-lump-refused-where-the-pin-empties` (behaviour difference, extended). pin-shape: none.
+
+## PF2852 as built (12-06, area-shell-deferred-1): deferred offset nets listed by op::deferred
+
+Fast mode, after PF2827 (fast-offset-fit-1 F4). A shell's or offset's face fitted under
+`Proofs::Defer` by the pin's sampled rule is its own net, so no record of the body carried the
+fit's distance from the exact offset and `op::deferred(body)` listed nothing for it.
+- `scx_offset::join::replaced_on_nets` notes the deferral on the face it builds
+  (`Cx::defer_at(Owed::OffsetFit, Some(face))`, as PF2826 does for a revolved meridian fit)
+  instead of `cx.defer`, which only counted it for the memo.
+- `Brep::owe` (scx-brep) placed a face's note on the first edge whose own record owed nothing.
+  `op::deferred` lists one skipped proof per entity, the least of the edge's own and its uses'
+  bounds, so a face on deferred pcurves (every use bound `PcurveEdgeGap`, 179) hid the note
+  (`OffsetFit` is 187), and where every edge's own record owed one the note was dropped without
+  a word. A deferral now goes only where `op::deferred` lists it: on an edge none of whose
+  records owes a proof, else on an end of those edges that owes none; where every one is taken
+  `owe` returns `false`, so `settle` warns `WarningKind::Deferred` on the outside instead of
+  dropping it. Sampled (retry) notes are placed as before.
+- notch (lsp scratch case, 40 offset nets): on current main the shell under Defer lists 40
+  `OffsetFit` entities (none before) and its Full check is Clean, with or without this change.
+  The 40 undecided pairs fast-offset-fit-1 saw were on its older base (ba2e71ffc1); main has
+  decided them since. Main before PF2827 under Defer: 8 undecided (FacesCross, Exhausted, on
+  the inner walls' adjacent pairs 44/45 ... 79/80); Prove: 16 undecided, the same kind, not
+  touched by this row.
+- Cost (instructions:u, release, one pinned core, op only, main 9980064b6c -> branch): notch
+  Defer 130.816G -> 130.818G, Prove 282.094G -> 282.037G; rail Defer 250.594G -> 250.556G,
+  Prove 267.522G -> 267.499G; r16806 Defer 47.495G -> 47.510G (+0.03%), Prove 85.772G ->
+  85.749G; r3669 Defer 5.533G -> 5.532G, Prove 6.623G -> 6.623G. The added work is one pass
+  over the loops' uses per deferral noted, only under Defer (`// perf:` at
+  `Brep::owe_deferred`).
+- Tests: scx-offset `a_deferred_offset_net_is_listed_by_op_deferred` (the #25306 bump wall
+  offset 0.5 under Defer lists `OffsetFit`, under Prove nothing; solid, volume within the
+  slack of Prove's); scx-brep `a_face_deferral_goes_where_op_deferred_lists_it` (a face whose
+  use bounds are all deferred takes the note on a vertex; once every edge and end is taken the
+  note is warned of). Removed: none.
+- sampled: none (OffsetFit is a Deferred kind). retries: none. slow-downs: none measured
+  (above, within noise); one pass over the uses per deferral, Defer only. solidcore bugs:
+  none. pin-shape: none.
+
+## PF2873 as built (12-11, area-shell-deferred-1): a Defer-fitted offset net enters no fits map
+
+After PF2849 (revolved fits). Under `Proofs::Defer` the join's `Meet::Net` arm still put the
+sampled net's stated estimate (PF2827, `Owed::OffsetFit`) in the fits map, which the replacement
+and `saddle_end::reach` read as a proved distance from the exact offset. Same rule as PF2849:
+only proved fits enter the map.
+- `Meet::Net` carries `deferred` (the offset's proof is deferred); `Meet::fit` is `None` for a
+  deferred net as for a deferred revolution, and the join notes the deferral on the face
+  (PF2852) from that flag instead of re-reading the offset's proof.
+- Shell rig (`SCX_RIG_ONLY=shell`, 211 lines, main aef5199d7c -> branch): every line identical
+  under Prove and under Defer; checks 87 results, 78 clean, 9 warned, 0 fail in all four runs;
+  152 pin=built lines unchanged (outcome parity with the pin; the pin's op cost is not
+  measured, `pin-cost.sh` covers fillets and booleans only). notch under Defer: 40 `OffsetFit`
+  listed, Full check Clean.
+- Cost (instructions:u, release, one pinned core, op only, main -> branch): notch Defer
+  130.807G -> 130.827G, Prove 282.120G -> 282.074G; rail Defer 250.599G -> 250.616G, Prove
+  267.494G -> 267.534G; r16806 Defer 47.498G -> 47.501G, Prove 85.771G -> 85.772G; r3669 Defer
+  5.533G -> 5.532G, Prove 6.621G -> 6.624G (all within 0.02%).
+- Tests: scx-offset `meets::a_deferred_offset_net_enters_no_fits_map` (the #25306 bump wall's
+  net under Prove enters with its bound; under Defer it is marked deferred and enters none).
+  Removed: none.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.

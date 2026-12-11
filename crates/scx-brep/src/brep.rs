@@ -5,6 +5,7 @@
 //! resolves, so its views answer records where a draft's answer options. Cloning one bumps
 //! reference counts; editing one starts a [`Draft`] that shares every table until it writes.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_num::cert::{Basis, Recorded};
@@ -371,7 +372,7 @@ impl Brep {
     /// asks ([`MergeFaces`](crate::op::MergeFaces)), as it is a split the body was given
     /// (drawn by the user, or imported).
     #[must_use]
-    pub fn splits(&self) -> std::collections::BTreeSet<EdgeId> {
+    pub fn splits(&self) -> BTreeSet<EdgeId> {
         self.edges()
             .filter(|e| {
                 let mut fins = e.fins();
@@ -445,7 +446,11 @@ impl Brep {
     /// `None`, the note is the whole body's: it goes on the body's first edge that owes none
     /// (as the boolean's imprint records a face pair it cannot place). Only the basis changes,
     /// never an accuracy, a shape or a reference, so no cell is reset and the changes stand.
-    /// `false` only for a body with no edge.
+    /// A deferral goes only where [`crate::op::deferred`] will list it (row PF2852): on an
+    /// edge none of whose records owes a proof (its own nor its uses' bounds), else on an end
+    /// of one of those edges that owes none; where every one is taken it is not recorded and
+    /// `false` is returned, so the caller warns of it rather than drop it. Otherwise `false`
+    /// only for a body with no edge.
     pub(crate) fn owe(&mut self, at: Option<Entity>, note: Basis) -> bool {
         // A retry's note goes where no Sampled debt is; a deferral's where nothing is owed
         // (by the join order a Sampled record absorbs it).
@@ -479,6 +484,9 @@ impl Brep {
         let Some(&first) = edges.first() else {
             return false;
         };
+        if let Basis::Deferred { .. } = note {
+            return self.owe_deferred(&edges, note);
+        }
         // one owed proof per entity: an edge already owing one keeps it
         let edge = edges
             .iter()
@@ -496,6 +504,47 @@ impl Brep {
             e.accuracy = Some(owing(note, e.accuracy.as_deref()));
         }
         true
+    }
+
+    /// [`Brep::owe`] for a deferral among `edges`: on the first edge none of whose records
+    /// owes a proof, else on the first end of them whose record owes none, so that
+    /// [`crate::op::deferred`], which lists one skipped proof per entity, lists this one;
+    /// `false` where every such entity already owes one.
+    fn owe_deferred(&mut self, edges: &[EdgeId], note: Basis) -> bool {
+        let owes = |r: Option<&Arc<Recorded>>| r.is_some_and(|r| r.basis.owes().is_some());
+        // perf: one pass over the loops' uses per deferral noted (only under Proofs::Defer).
+        let mut taken: BTreeSet<EdgeId> = BTreeSet::new();
+        for (_, f) in self.t.faces.iter() {
+            for u in f.loops.iter().flat_map(|l| l.uses.iter()) {
+                if owes(u.bound.as_ref()) {
+                    taken.insert(u.edge);
+                }
+            }
+        }
+        let open = |e: EdgeId, g: &EdgeGeom| !taken.contains(&e) && !owes(g.accuracy.as_ref());
+        if let Some(e) = edges
+            .iter()
+            .copied()
+            .find(|&e| self.t.edges.get(e).is_some_and(|g| open(e, g)))
+            && let Some(g) = self.t.edges.get_mut(e)
+        {
+            g.accuracy = Some(owing(note, g.accuracy.as_deref()));
+            return true;
+        }
+        let ends: Vec<VertexId> = edges
+            .iter()
+            .filter_map(|&e| self.t.edges.get(e).map(|g| g.ends))
+            .flatten()
+            .collect();
+        for v in ends {
+            if let Some(r) = self.t.vertices.get_mut(v)
+                && !owes(r.accuracy.as_ref())
+            {
+                r.accuracy = Some(owing(note, r.accuracy.as_deref()));
+                return true;
+            }
+        }
+        false
     }
 
     #[cfg(test)]

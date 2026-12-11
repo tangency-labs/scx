@@ -23,19 +23,20 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{Motion, move_faces};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath::{acos, asin, atan2, cos, hypot, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, shell};
+use scx_offset::{Join, offset_faces, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -277,6 +278,45 @@ fn bump(b: &Brep) -> Vec<FaceId> {
         .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
         .map(scx_brep::Face::id)
         .collect()
+}
+
+/// PF2852: the bump's wall offset under `Proofs::Defer` goes on the pin's sampled fit of its
+/// offset (row PF2827, `Owed::OffsetFit`), and the net is the face itself, so no record of
+/// its surface carries the fit's distance; the deferral is noted on the face and settled on
+/// one of its edges, where `op::deferred` lists it. Under Prove the same offset lists
+/// nothing, and the deferred body's volume is within the same slack of the parallel's.
+#[test]
+fn a_deferred_offset_net_is_listed_by_op_deferred() {
+    let h = 5.0;
+    let b = plate_with_a_bezier_bump();
+    let wall = bump(&b);
+    let run = |proofs: Proofs| {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks: Vec<(FaceId, Length)> = wall.iter().map(|&f| (f, mm(0.5))).collect();
+        offset_faces(&b, &asks, Join::Extend, &mut cx).unwrap().body
+    };
+    let proved = run(Proofs::Prove);
+    assert!(scx_brep::op::deferred(&proved).is_empty());
+    let deferred = run(Proofs::Defer);
+    let owed: Vec<Owed> = scx_brep::op::deferred(&deferred)
+        .into_iter()
+        .map(|(_, o)| o)
+        .collect();
+    assert!(owed.contains(&Owed::OffsetFit), "{owed:?}");
+    assert_eq!(class(&deferred), Class::Solid);
+    let slack = Document::default().resolution().approx().mm() * 60.0 * h;
+    assert!(
+        (vol(&deferred) - vol(&proved)).abs() <= 2.0 * slack,
+        "{} vs {}",
+        vol(&deferred),
+        vol(&proved)
+    );
 }
 
 // ------------------------------------------------------------------- #25417

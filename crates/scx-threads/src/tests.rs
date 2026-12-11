@@ -13,6 +13,7 @@
 
 mod acme;
 mod buttress;
+mod camera_filter;
 mod catalogue;
 mod catalogue_groove;
 mod catalogue_read;

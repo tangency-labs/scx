@@ -298,6 +298,10 @@ pub enum Sought {
     MillimetreThreadsPerInch,
     /// Rule for off list size.
     RuleForOffListSize,
+    /// A camera filter thread (ISO 1948, JIS B 7111) with that diameter and pitch.
+    CameraFilterThread,
+    /// A camera filter thread of a designation.
+    CameraFilterDesignation,
     /// A Pg thread.
     PgThread,
     /// A Pg thread of a designation.
@@ -326,6 +330,8 @@ impl Sought {
     pub const fn words(self) -> &'static str {
         match self {
             Self::MetricThread => "metric thread",
+            Self::CameraFilterThread => "camera filter thread of that size",
+            Self::CameraFilterDesignation => "camera filter thread of that designation",
             Self::PgThread => "Pg thread",
             Self::PgDesignation => "Pg thread of that designation",
             Self::SquareThread => "square thread of the table",
