@@ -85967,3 +85967,80 @@ The other plane's rim is read at -90 degrees in both (120.963757). scx's rim is 
 - the narrowest along the open chain (90, at the ridge ends; the pin's #25530 rule widened to open chains): 22 build at 519.7459, seam-free but 3.6% off the pin at every seam, since each chamfer is far smaller than asked off the ridge ends.
 
 retries: none (no code). slow-downs: none (no code). sampled: none. pin-shape: none.
+
+
+
+## PF2951 as built (12-11, railed-join-1): an exact offset's rounding from its own enclosure
+
+scx-mass gave up (`Defect(StepControl)`) on the pin's own shell of its railed loft (88
+PF2950: the pin's body, 2 mm in, top open), on its faces 11, 13, 14, 15 and 17. Each is a
+Procedural exact offset of a NURBS base.
+
+Cause, on face 11:
+- The base is a degree-4 corner net continued past its C0 knot `v = 7` by a Ruled span
+  `8e-5` wide (the pin's continuation). The face's trims reach up to `3.1e-10` past that knot
+  (the pin's pcurves end at `v = 7.00000000031` and `7.00000000004`).
+- So an inner integral reads a sliver `[7, 7 + 1.55e-10]` inside that short span. There the
+  offset's readings round at the base polygon's size over the span's gap, far above their
+  own size: `S_u` read `1e-11` apart differs by up to `2.6e-9`, `|S_u x S_v|` by `3e-6`
+  relative. No Kronrod piece met its floor, and every attempt ended at `MAX_PIECES`.
+- scx-mass read a Procedural surface's rounding as `Terms::Unknown`, gamma of the
+  readings' own size. The stuck face's last attempt (`InnerError::Noise`) used the
+  procedural's fitted net's polygon instead, which is not the surface evaluated.
+
+As built (the certified route):
+- `Offset::partials_enclosed` (scx-surface, new, public) gives the offset's point and first
+  partials at a point, enclosed: the definition's box jet (`Def::jet::<3, 3, 2>`, the
+  enclosure the fits are certified by) over the one-unit box on the read side of each
+  direction. A box ending on a knot line holds its own side's partials there
+  (`NurbsSurface::partials_over`), so a sample at a break reads one piece.
+- The stuck face's last attempt, for any exact offset (placed too: the placement is in the
+  enclosure), takes `Terms::Enclosed` at each sample: per axis, the distance from the value
+  read to the far end of its interval. The interval holds the exact value, so that distance
+  bounds the reading's whole error, its own rounding included. It is proved, not estimated,
+  and it needs no model of the base. No first-order step, no weights, no max of terms.
+- Not built: the polygon form first sent for review (held by mass-review-1:
+  first order only, understated past `e(N)/|N|` about 0.4, rational spread not derived).
+  `Polygon` is as on main.
+- How tight it is: at face 11's sliver the stated error of `S_u` is about `6e-7` (u 0.3)
+  and `1.06e-6` (u 0.6), half the enclosure's width. The readings' noise is up to `2.6e-9`,
+  so the bound is sound and about 300 times the noise. The faces converge regardless.
+- Census (a one-off print over the scx-mass and scx-offset suites, the same gate as before):
+  only the new tests' faces reach the path. The 8 other last-attempt reads (knot_spans,
+  thin) are not offsets and keep the fitted-net path. scx-offset's tests never reach it.
+
+Results (pin's shell as read by `scx_import_sc`, record
+`crates/scx-mass/tests/data/pf2951/pin-railed-loft-shell.txt`):
+- Volume 63697.6192478 at 1e-10, stated error 1.28e-5 (1e-8: same value, 2.5e-4), against
+  the independent truth 63697.61925 (88 PF2947): -2.2e-6. The pin measures its own shell at
+  63697.6124994 (-6.8e-3).
+- Faces 11 and 15 (346.703114085) agree to 3e-12 and 13 and 17 (346.703110854) to 1e-11, by
+  the loft's symmetry; stated errors 4e-8 to 8e-8. Face 14 is 8153.861659.
+- `owed` is `ScxRetry`, the stuck-face record as ever.
+- Tests: `pin_railed_shell::the_pins_railed_loft_shell_measures_its_truth` (volume within its
+  stated error plus half the truth's last place, 5e-6). And
+  `pin_railed_shell::the_offsets_stated_rounding_covers_its_readings_noise_past_the_knot`:
+  64 samples `1e-11` apart in the sliver; each neighbouring pair's `S_u` and `S_v`
+  readings differ by no more than their two stated errors (the exact partials move by far
+  less), and the noise is there to catch.
+
+Costs (instructions:u, one pinned core, best of 2, the scx-mass test binary; each face's
+area at 1e-8 less that binary's load-only run of 34.5G, 36.4G and 35.7G; pin: release
+`measure` less its decode-only run; all on one host):
+
+| Case | main | branch (enclosure) | polygon form (held) | pin |
+|---|---|---|---|---|
+| face 11 | 56.4G (StepControl) | 42.1G | 35.4G | |
+| face 13 | 0.05G (StepControl) | 13.9G | 7.5G | |
+| face 14 | 54.7G (StepControl) | 27.3G | 27.2G | |
+| face 15 | 61.6G (StepControl) | 38.9G | 35.4G | |
+| face 17 | 54.9G (StepControl) | 38.4G | 37.4G | |
+| five faces | 227.6G (refused) | 160.6G | 142.9G | |
+| whole shell, volume at 1e-10 | refused | 16 s | | 19.98G (`measure`, all faces) |
+
+The enclosure costs 12% over the polygon form here: one box jet per sample, in the stuck
+face's last attempt only.
+
+retries: none new (the existing stuck-face last attempt, `Owed::ScxRetry` as before).
+slow-downs: none; no other test reaches the path. sampled: none. solidcore bugs: none.
+pin-shape: none.
