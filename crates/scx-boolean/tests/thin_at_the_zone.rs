@@ -37,9 +37,11 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface};
-use scx_testkit::bodies::made::{block, cylinder, sphere};
+use scx_testkit::bodies::made::{self, Span, block, cylinder, sphere};
 
 const ZONE: f64 = 1e-5;
 
@@ -661,4 +663,42 @@ fn a_gap_closed_is_refused_where_it_was_a_void_shell_of_its_own() {
     let lid = boxed([2.0, 2.0, 2.0], [6.0, 6.0, 6.0 - 2e-5]);
     let got = run(&hollow, &lid, BooleanOp::Union).unwrap();
     assert_eq!(got.regions().filter(|r| !r.is_solid()).count(), 2);
+}
+
+#[test]
+fn a_hole_tangent_to_a_trench_wall_above_its_floor_keeps_the_tangent_line() {
+    // The pin's `chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit`
+    // stock (pt-63eaab8c34c4ccd9): a slab less a slot and a trench, then less an r 0.5 rod
+    // filling the 1 wide land between them, tangent to the trench's wall x = 54. The tangent
+    // line runs from the trench's floor to the top, but the floor stands on the trench's side
+    // of the wall: the line's end lies the zone past the floor's edge, where the rod only
+    // touches it, so a mouth there would leave the rod's piece between its lines uncut. Not
+    // opened (the gap row PF2887's kind); built as before, as the pin builds it.
+    let doc = Document::default();
+    let prism = |p: &[[f64; 2]], z0: f64, z1: f64| {
+        let q = |i: usize| Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+        let sides = (0..p.len())
+            .map(|i| Segment::line(q(i), q(i + 1)))
+            .collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(z0), Length::from_mm(z1));
+        made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body
+    };
+    let slab = boxed([0.0; 3], [230.0, 96.0, 18.0]);
+    let slot = [[55.0, 2.0], [225.0, 2.0], [225.0, 11.0], [56.0, 11.0]];
+    let trench = [[34.0, 0.75], [54.0, 0.75], [54.0, 12.25], [34.0, 12.25]];
+    let b = done(&slab, &prism(&slot, 5.0, 19.0), BooleanOp::Subtract).body;
+    let b = done(&b, &prism(&trench, 11.25, 19.0), BooleanOp::Subtract).body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = boolean(
+        &b,
+        &cyl([54.5, 2.0, 5.0], 0.5, 14.0),
+        BooleanOp::Subtract,
+        &mut cx,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(got.body.removed().is_empty(), "{:?}", got.body.removed());
 }

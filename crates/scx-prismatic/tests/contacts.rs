@@ -3,7 +3,8 @@
 //! line meets there, so the body has one edge of four fins (BO31, brep slice 20) and is a
 //! solid under `Contacts::Radial`. The pin builds each (its two coincident edges on the line,
 //! the contact unrecorded). Truths: the closed-form volume, the four-fin edge on the touch
-//! line, and the contract's verdict.
+//! line, and the contract's verdict. A hole tangent to a side from inside is a wall pinched
+//! between two voids, and is opened instead (PF2786).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -161,18 +162,31 @@ fn a_cut_through_of_a_pinched_profile_leaves_its_pillar_touching_the_wall() {
 #[test]
 fn a_hole_tangent_to_a_side_from_inside_opens_the_side_along_a_line() {
     // The pin's `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`, as a
-    // feature: an r 5 hole whose circle touches the side x = 40.
+    // feature: an r 5 hole whose circle touches the side x = 40. The wall between the hole
+    // and the outside is thinner than the resolution along the line, so it is opened there
+    // (PF2786, Brett's sub-resolution ruling 12-10 (a), (b)): a manifold solid, no edge of
+    // more than two fins, the mouth recorded with a bound covering the volume change. (Before
+    // PF2786 the line was one edge of four fins, `BO31b`.)
     let h = Hole {
         at: down(35.0, 15.0),
         shape: Shape::Simple { diameter: 10.0 },
         depth: Depth::Through,
     };
-    let out = run(|cx| hole(&slab(), &h, cx));
-    touches_along(
-        out,
-        SLAB - PI * 25.0 * 20.0,
-        [40.0, 15.0],
-        [0.0, 20.0],
-        "hole",
+    let out = run(|cx| hole(&slab(), &h, cx)).unwrap_or_else(|e| panic!("hole: {e}"));
+    let body = out.body.body();
+    assert!(
+        body.edges().all(|e| e.fins().len() == 2),
+        "hole: a manifold"
+    );
+    let [r] = body.removed() else {
+        panic!("hole: removed {:?}", body.removed());
+    };
+    assert_eq!(r.how, scx_brep::op::Removal::Opened, "hole");
+    let want = SLAB - PI * 25.0 * 20.0;
+    let v = volume(body);
+    assert!(
+        (v - want).abs() <= r.bound + 1e-9 * want,
+        "hole: volume {v}, want {want} within {}",
+        r.bound
     );
 }

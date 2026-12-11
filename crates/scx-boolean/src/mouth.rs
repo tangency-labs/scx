@@ -94,7 +94,9 @@ fn plane_and_quadric(a: &Surface, b: &Surface) -> bool {
 /// Whether the contact of `faces` (`a`'s, then `b`'s) at `at`, a plane and a cylinder or
 /// sphere tangent there, pinches a wall between two voids under `pinch` (module docs).
 ///
-/// Its work is nothing for a pair of other kinds; else a foot on each surface.
+/// Its work is nothing for a pair of other kinds, and only the cell labels where no way the
+/// surfaces could lie makes a wall (a union, an intersection, a ball on a box's outside);
+/// else a foot on each surface, and one edge foot per edge of the two faces.
 ///
 /// # Errors
 ///
@@ -110,16 +112,23 @@ fn pinched_at(
     if !plane_and_quadric(fa.surface(), fb.surface()) {
         return Ok(false);
     }
-    // At a face's edge the cells there are other faces' too: a round's tangent line on the
-    // edge to the flat it rounds into is no wall (a seam, one face either side, is no edge).
-    let zone = ops.a.resolution().zone().mm();
-    for (face, side) in [(fa, Side::A), (fb, Side::B)] {
-        if at_edge(ops, face, side, at, zone, budget, stop)? {
-            return Ok(false);
-        }
-    }
     let cells = Labels::PLAIN.face_cells(ops.a, fa.id())?;
     let b_back = material_back(ops.b, fb.id())?;
+    let walled = |s: f64, toward: bool| {
+        let [below, between, above] = slab(Labels::PLAIN, cells, b_back, s, toward);
+        pinch.solid(between)
+            && between.bits().is_power_of_two()
+            && !pinch.solid(below)
+            && !pinch.solid(above)
+    };
+    // The cells first, for each way the surfaces could lie: where none is a wall (a union,
+    // an intersection, most subtractions) no foot is taken, as the guard's `lost_sliver`.
+    if ![(1.0, true), (1.0, false), (-1.0, true), (-1.0, false)]
+        .into_iter()
+        .any(|(s, t)| walled(s, t))
+    {
+        return Ok(false);
+    }
     let normal = |face: Face<'_>, side: Side, budget: &mut Budget| {
         let (uv, _, _) = surface_foot(face, side, at, budget, stop)?;
         Ok::<_, BooleanError>(
@@ -140,15 +149,18 @@ fn pinched_at(
         (_, Some(out)) => s * na.dot(out) < 0.0,
         _ => false,
     };
-    let wall = |s: f64| {
-        let [below, between, above] = slab(Labels::PLAIN, cells, b_back, s, toward);
-        outside(s)
-            && pinch.solid(between)
-            && between.bits().is_power_of_two()
-            && !pinch.solid(below)
-            && !pinch.solid(above)
-    };
-    Ok(wall(1.0) || wall(-1.0))
+    if !((outside(1.0) && walled(1.0, toward)) || (outside(-1.0) && walled(-1.0, toward))) {
+        return Ok(false);
+    }
+    // At a face's edge the cells there are other faces' too: a round's tangent line on the
+    // edge to the flat it rounds into is no wall (a seam, one face either side, is no edge).
+    let zone = ops.a.resolution().zone().mm();
+    for (face, side) in [(fa, Side::A), (fb, Side::B)] {
+        if at_edge(ops, face, side, at, zone, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The direction away from a cylinder's axis or a sphere's centre at `at`; `None` for any
@@ -197,7 +209,10 @@ fn at_edge(
 }
 
 /// Whether each line of the mouth `mouth` ends where it leaves the plane's face of `faces`:
-/// on the surface of a face beside the plane's face across one of its edges, within `reach`.
+/// on a face beside the plane's face across one of its edges, within `reach` of it and inside
+/// it, not only on its surface (a trench's floor beside its wall across a concave corner
+/// stands on the void's side of the wall's plane, so a line ending there lies the zone past
+/// the floor's edge, where the quadric only touches it and nothing would cut its piece).
 /// The wall the mouth opens then runs across the plane's face, and its two lines alone bound
 /// it (a hole through a wall's end: the lines end on the wall's top and bottom). A line that
 /// ends elsewhere leaves the wall's end against a face the mouth does not open: a rod lying in
@@ -243,7 +258,12 @@ fn mouth_ends_on_rim(
                 let Some(face) = body.face(f) else {
                     continue;
                 };
-                if surface_foot(face, side, p, budget, stop)?.2 <= reach {
+                // On the face, not only its surface: a face beside the plane's across a
+                // concave corner (a trench's floor at its wall) stands on the void's side of
+                // the plane, so the line's end lies the zone past its edge, where the
+                // quadric only touches it and nothing cuts the quadric's piece there.
+                let foot = crate::geom::face_foot(face, side, p, budget, stop)?;
+                if foot.distance <= reach && foot.side == Some(scx_brep::UvSide::Inside) {
                     on = true;
                     break;
                 }
@@ -342,6 +362,9 @@ pub(crate) fn open(
     if !pinched_at(ops, pinch, faces, at, budget, stop)? {
         return Ok((answer, false));
     }
+    // perf: only a pinched pair pays: the mouth's curves are cut, imprinted and proved as
+    // any crossing's (a ball in a box less a hair, 7.0M to 14.5M instructions; the box less
+    // its inscribed ball, six mouths, 11.8M to 42.3M; the pin 70.8M and 118.9M).
     match analytic::opened(
         fa.surface(),
         uv[0],

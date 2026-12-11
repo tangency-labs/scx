@@ -82904,3 +82904,76 @@ Tests (old answer -> new):
 - `merge::the_boolean_is_the_selection_over_the_merge_of_its_operands`: equal work -> the Boolean's
   work at most the selection's.
 - PF2232, `revolve_sheet_tp`, `tilted_film`, `drum`, `pf2716`, `thin_lens`: unchanged.
+
+
+## PF2786, PF2787 finished (12-11, area-pinch-open-2): regressions, costs, re-expected tests
+
+The first slice's CI run failed nine tests; this slice fixes the two real regressions, takes the
+non-pinch cost back to main's, and re-expects the rest to the opened result (coordinator ruling
+12-11).
+
+- **Pinch read last where it costs** (`mouth::pinched_at`). The cells either side are read first
+  for all four ways the surfaces could lie (labels only); where none is a wall (a union, an
+  intersection, a ball on a box's outside) no foot is taken. The surface feet and the edge feet
+  follow only for a pair that could pinch. This takes `tangent-sphere-box` and the seam recipes'
+  rise away (t_slice work equal to main's on all but `seam-box-minus-sphere`).
+- **A mouth's line ends on a face, not its surface** (`mouth::mouth_ends_on_rim`). The trench
+  stock of the pin's `chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit`
+  (pt-63eaab8c34c4ccd9, scx-blend `bands_cross`): an r 0.5 rod tangent to the trench's wall
+  x = 54 whose line ends at the trench's floor. The floor stands on the void's side of the wall's
+  plane, across a concave corner, so the line's end lies the zone past the floor's edge, where the
+  rod only touches it; the rod's piece between the lines was left uncut and classify refused it
+  (`Defect(Seeds)`). The end must now lie inside the beside face (`face_foot`, `UvSide::Inside`);
+  the trench keeps its tangent line, as on main and in the pin. Test:
+  `thin_at_the_zone::a_hole_tangent_to_a_trench_wall_above_its_floor_keeps_the_tangent_line`.
+- **Seam cut by a mouth, then rounded** (scx-blend `pin_move_pm1_3a`, socket turns `t` = 1e-2,
+  0.1): the ball touches the plate's top, the mouth opens there and the sphere's seam runs through
+  it. Before PF2896 the rim round's fit read the seam's piece from the mouth to the pole as a side
+  edge (TooLarge), and past that the sphere's loop did not close in uv; reproduced without a pinch
+  (a ball with a hole drilled across its seam), so a blend gap, row PF2896, merged as SH1.
+
+**Cost** (instructions:u, Boolean only (op run less operand-only run), release, one pinned core,
+best of 3, main 6870a092ff -> branch; pin `ba1011fe0d` op-only on the same bodies):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| S1 ball in a box less 1e-6 (opens a pocket) | 7.00M | 14.53M | 70.80M |
+| S1 at 0 | 7.00M | 12.44M | 70.80M |
+| S1 at 1e-3 | 3.61M | 3.60M | 64.75M |
+| s3 hole at a wall's end d = 0 (opens) | 3.55M | 6.21M | 50.94M |
+| s3 d = 2e-5 | 4.51M | 4.51M | 114.99M |
+| `seam-box-minus-sphere` (six mouths) | 11.76M | 42.29M | 118.86M |
+| `tangent-sphere-box` | 3.74M | 3.74M | 62.13M |
+| two blocks / a bore through a block | 3.25M / 2.52M | 3.25M / 2.52M | - |
+
+Only pinched pairs pay (the mouth's curves cut, imprinted and proved as a crossing's); t_slice's
+`seam-box-minus-sphere` work 86 -> 452, re-blessed. The pin keeps that recipe's touches as point
+contacts (two shells, the mouths' area kept): recorded in `pin_defects::slice`
+(`bug:sub-resolution-wall-pinched-to-four-fins`, whose entry now says what scx opens).
+
+Tests re-expected on purpose (old answer -> new; what each proved):
+- scx-prismatic `contacts::a_hole_tangent_to_a_side_from_inside_opens_the_side_along_a_line`: an
+  edge of four fins with the closed-form volume -> every edge two fins, one `Removed { Opened }`,
+  volume within its bound.
+- scx-step `write::a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary`: four-use
+  edges written and read back -> two-use edges; the reader fits the mouth's Measured pcurves,
+  proved within the zone (`Note::Fitted`), volume within the record's bound.
+- scx-step `write::a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid`: the
+  tangent line of five uses -> the sheet's edge alone in the mouth, three uses at the far wall;
+  `a_sheet_on_an_edge_of_two_solids_is_written_beside_them_and_each_solid_whole` keeps the
+  five-use write.
+- scx-make `pinched_prism_truth::a_pinched_prism_is_the_rectangles_prism_less_the_discs_prisms`:
+  the Boolean cut's radial touch lines -> two opened mouths, none radial, all edges two fins,
+  volume within the bounds; the extruded prism keeps its touch lines (a pinched profile, not a
+  Boolean; suggested consistency row).
+- scx-blend `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds`: the
+  socket now opened at the touch; with PF2896 (SH1) merged the round builds Full-clean as
+  before (doc comment updated).
+- scx-testkit recipe `seam-box-minus-sphere` truth: 2 shells, point loops, cube + sphere area ->
+  1 shell of genus 5, area less the six mouths' bands.
+- t_booleans: `ladder/02-booleans/018-hole-tangent-to-side-face#6` and
+  `ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6` re-blessed (opened, the volume within
+  the record's bound instead of the touching body's exact one).
+
+Not in this merge: PF2887 (cap-ended tangent lines: a rod lying in a block, the drum's flat end on
+a bore still give four fins). retries: none. sampled: none. pin-shape: none.
