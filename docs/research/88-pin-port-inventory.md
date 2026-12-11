@@ -82301,3 +82301,32 @@ The seven folded faces are still refused `Folded` (PF2880); their lattices are t
 Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinder's cells each cut into 400 keep the wide cells' lattice count within a quarter.
 
 retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.
+
+## PF2896 as built (12-11, area-seam-hole-1): a round on a sphere's rim whose seam a hole cuts
+
+A plate less a ball (r 0.974, its pole tipped off the plate's top), drilled (r 0.05) through
+the top across the sphere's seam, the rim rounded 0.3. Main refused it: the rail crossed the
+seam piece from the hole to the pole, so Finish met the sphere face's loop open by a period
+(`LoopOpenInUv`), which the fit pass then read as `TooLarge` (fits 0.108 at the pole). The pin
+builds all nine variants (tip 0.01, 0.1, 0.2 rad x drill at z 0, -0.3, 0.3): manifold, volume
+change `-ring(r, f)`, keeping the seam as a side edge.
+- `short_seam::short_of_rails` follows the seam through a hole: at a seam piece's far vertex
+  where a curve edge of the face (not the seam) leaves, it walks the face's loop round the
+  hole to the next seam piece and records the hole's mouth; the band drops the whole seam as
+  for PF1100 touches. `insert::drop_short_seams` then splits the remaining uses into closed
+  runs (each through a mouth becomes its own loop, chained by whole periods), and
+  `place_short_seam_holes` moves each hole loop by whole periods to sit nearest the outer
+  loop's centre (the scx-brep pcurve rule).
+- `fit::largest_size_on_its_faces` skips the face's own seam (both fins on the face): a seam
+  bounds nothing. The pin sizes seams too, but only on its failure paths.
+- Cost (instructions:u, one pinned core, debug-assertions off, tip 0.1, drill at z 0, op only):
+  main 6.873G refused -> branch 6.875G built; pin 5.200G built. The added work is one loop walk
+  per mouth and a loop split and placement, only on faces with such a seam.
+- Rig (all lines): no line worse than `rig_count.txt`.
+- Tests: scx-blend `pin_move_pm1_3a::a_round_on_a_spheres_rim_whose_seam_a_hole_cuts_builds`
+  (the nine variants: solid, Full check clean, volume change `-ring(r, f)` within 1e-9);
+  `fit::tests::a_seam_cut_by_a_hole_bounds_nothing` (the seam no longer sizes the round).
+  The pin has no test of this case (none ported). Removed: none.
+- sampled: none. retries: none. slow-downs: none measured (+0.03% on the case, which main
+  refused). solidcore bugs: none. pin-shape: the seam is dropped with the band where the pin
+  keeps it as a side edge (scx idiom, as PF1100).

@@ -343,6 +343,12 @@ pub(crate) struct Rolled {
 /// With `only` (the pin's `pOnly`), only the rail on that face is sized: the rails stay on
 /// that face (the pin's `NoteFitOnFace`, a crease across a tangent edge off that face).
 ///
+/// A seam of the face (both its fins on the face) bounds nothing: the face runs on across it
+/// and so does the rail (row `PF2896`). The pin sizes its seams as boundary points too, which
+/// it never meets where a seam is whole (it ends at the rail's vertex or at a pole the band
+/// takes); a sphere's seam cut by a hole, its piece from the hole to a pole inside the band,
+/// read as a boundary, gave a size of 0 at the pole.
+///
 /// # Errors
 ///
 /// A stop or a spent budget.
@@ -406,6 +412,10 @@ pub(crate) fn largest_size_on_its_faces(
                 continue;
             }
             seen.push(e.id());
+            // the face's own seam: no boundary (PF2896)
+            if e.fins().all(|fin| fin.face == face) {
+                continue;
+            }
             // a side edge at an end of the rail, or one continuing it across a seam's
             // vertex: the rail ends on it
             if rail_ends.contains(&e.start().id())

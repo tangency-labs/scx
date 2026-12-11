@@ -287,6 +287,60 @@ fn a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds() {
     }
 }
 
+/// Row PF2896: the socket of [`a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds`]
+/// in a plate a hair thicker than the ball (0.975 on 0.974, so no touch), drilled through
+/// its top by a hole of radius 0.05 along y, at x = 0 and z = `dz`. The ball's seam runs over
+/// the top in the plane x = 0, so the hole cuts it in two: one piece from the rim to the
+/// hole, the other from the hole to the pole inside the round's band. The rim's round still
+/// takes off the ring: the hole is far from the band. The pin (ba1011fe0d, its `ops::blend`,
+/// the sphere turned so its pole is the same) builds each, a manifold solid taking off the
+/// ring's volume.
+#[test]
+fn a_round_on_a_spheres_rim_whose_seam_a_hole_cuts_builds() {
+    let (h, r, f) = (0.975, 0.974, 0.3);
+    for (t, dz) in [1e-2, 0.1, 0.2]
+        .into_iter()
+        .flat_map(|t| [0.0, -0.3, 0.3].map(|dz| (t, dz)))
+    {
+        let (s, c) = fmath::sin_cos(t);
+        let case = format!("a quarter about z, then {t} rad about x, socket, drilled at z {dz}");
+        let w = 5.0 * h;
+        let plate = block([-w / 2.0, 0.0, -w / 2.0], [w, h, w]);
+        let ball = scx_make::sphere(
+            &frame([0.0; 3], [0.0, s, c], [0.0, c, -s]),
+            mm(r),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let drill = scx_make::cylinder(
+            &frame([0.0, 0.5, dz], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            mm(0.05),
+            mm(1.0),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let b = op(
+            &op(&plate, &ball, BooleanOp::Subtract),
+            &drill,
+            BooleanOp::Subtract,
+        );
+        let (edges, total) = rim(&b, r, 1e-9);
+        assert!((total - 1.0).abs() < 1e-9, "{case}: the rim covers {total}");
+        let before = vol(&b);
+        let got = blended(&case, &b, edges, &Size::Radius(mm(f)), Section::Circle);
+        assert_eq!(class(&got), Class::Solid, "{case}");
+        let full = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+        assert!(full.list.is_empty(), "{case}: {:?}", full.list);
+        let (changed, want) = (vol(&got) - before, -ring(r, f));
+        assert!(
+            (changed - want).abs() <= 1e-9 * before + 1e-12,
+            "{case}: the volume changed by {changed}, not {want}"
+        );
+    }
+}
+
 // ------------------------------------------------------------------- #19092
 
 /// #19092: the stock `[-10, 10]² x [0, 20]` less the notch `[0, 10]³`, the bottom edge at
