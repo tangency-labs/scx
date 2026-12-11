@@ -281,6 +281,8 @@ fn march_joined(
         // the group's face is its net: no closed form is read off the joined spine
         exact: None,
         sampled: tracer.sampled,
+        // row PF2811: a run's stations are on its own spine, not the joined one
+        stations: Vec::new(),
         ..run.clone()
     };
     Ok(Some(out))

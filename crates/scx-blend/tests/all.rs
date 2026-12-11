@@ -215,6 +215,7 @@ mod rounded_foot_volume;
 mod rounds_off_a_seam_or_knot;
 mod run_on;
 mod run_out;
+mod seam_at_joint;
 mod seam_band;
 mod seam_neighbour;
 mod seam_run_on_fans;

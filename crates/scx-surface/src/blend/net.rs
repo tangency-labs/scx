@@ -2693,7 +2693,7 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
-        self.nurbs(along, tolerance, fit, budget, stop, How::Certified)
+        self.nurbs(along, &[], tolerance, fit, budget, stop, How::Certified)
     }
 
     /// [`Blend::to_nurbs_across`] by the pin's sampled fit (`blend::fillet_solver`, its
@@ -2713,12 +2713,22 @@ impl Blend {
         &self,
         along: Extent1d,
         joints: &[NetJoint],
+        stations: &[f64],
         tolerance: f64,
         fit: NetFit,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
-        self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Sampled)
+        self.nurbs_across(
+            along,
+            joints,
+            stations,
+            tolerance,
+            fit,
+            budget,
+            stop,
+            How::Sampled,
+        )
     }
 
     /// [`Blend::to_nurbs_across`] under [`Proofs::Defer`] (research 99 §9.1a option (b),
@@ -2741,17 +2751,29 @@ impl Blend {
         &self,
         along: Extent1d,
         joints: &[NetJoint],
+        stations: &[f64],
         tolerance: f64,
         fit: NetFit,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
-        self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Deferred)
+        self.nurbs_across(
+            along,
+            joints,
+            stations,
+            tolerance,
+            fit,
+            budget,
+            stop,
+            How::Deferred,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn nurbs(
         &self,
         along: Extent1d,
+        stations: &[f64],
         tolerance: f64,
         fit: NetFit,
         budget: &mut Budget,
@@ -2782,7 +2804,7 @@ impl Blend {
             return Err(NetError::ContactNeedsExact { fit, order });
         }
         let mut memo = SectionMemo::new();
-        let cuts = cuts(self.spine(), along);
+        let cuts = stationed(cuts(self.spine(), along), stations);
         let mut layout = self.layout();
         if layout == Layout::Arc && wide_angle(self, &cuts) {
             layout = Layout::TwoArcs;
@@ -2844,12 +2866,22 @@ impl Blend {
         &self,
         along: Extent1d,
         joints: &[NetJoint],
+        stations: &[f64],
         tolerance: f64,
         fit: NetFit,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
-        self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Certified)
+        self.nurbs_across(
+            along,
+            joints,
+            stations,
+            tolerance,
+            fit,
+            budget,
+            stop,
+            How::Certified,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2857,6 +2889,7 @@ impl Blend {
         &self,
         along: Extent1d,
         joints: &[NetJoint],
+        stations: &[f64],
         tolerance: f64,
         fit: NetFit,
         budget: &mut Budget,
@@ -2864,7 +2897,7 @@ impl Blend {
         how: How,
     ) -> Result<BlendNet, NetError> {
         let Some(at) = JointsAt::of(along, joints)? else {
-            return self.nurbs(along, tolerance, fit, budget, stop, how);
+            return self.nurbs(along, stations, tolerance, fit, budget, stop, how);
         };
         check(along, tolerance, fit)?;
         if let Section::Smooth { order, .. } = self.section()
@@ -2890,7 +2923,7 @@ impl Blend {
         let mut laid: Vec<Vec<Knot>> = regions
             .iter()
             .map(|(b, run)| {
-                cuts(b.spine(), *run)
+                stationed(cuts(b.spine(), *run), stations)
                     .iter()
                     .map(|&t| knot(b, layout, t, &mut memo, how))
                     .collect::<Result<Vec<_>, _>>()
@@ -3214,6 +3247,27 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
     out.extend(breaks::net_breaks(spine, t0, t1));
     out.push(t1);
     out
+}
+
+/// The first span ends `cuts` (in order, the run's ends first and last) with each of
+/// `stations` strictly inside the run that is not one already: there the net's row is the
+/// exact station's, its feet and its derivatives, as at the run's own ends. A caller asks
+/// for one where another face meets this one at a point it must hold exactly, as the pin's
+/// net holds its stations at a fillet's ends (row PF2811: two rounds whose rails cross on the
+/// shared support at a turned joint, the vertex of their mitre on both nets; between knots
+/// a sampled net's row stands up to its allowance off the rail, and the mitre meeting the
+/// support tangentially there moves by about `sqrt(2 r delta)`).
+fn stationed(mut cuts: Vec<f64>, stations: &[f64]) -> Vec<f64> {
+    let (Some(&t0), Some(&t1)) = (cuts.first(), cuts.last()) else {
+        return cuts;
+    };
+    for &t in stations {
+        if t > t0 && t < t1 && !cuts.contains(&t) {
+            let at = cuts.partition_point(|&c| c < t);
+            cuts.insert(at, t);
+        }
+    }
+    cuts
 }
 
 /// Whether a circle's arc passes 120° at a first span end or middle. A rolling ball of
@@ -4630,13 +4684,14 @@ impl BlendNet {
             // there, or the Hermite net where the run leaves the spine's domain)
             return self
                 .blend
-                .nurbs(along, self.tolerance, self.fit, budget, stop, self.how);
+                .nurbs(along, &[], self.tolerance, self.fit, budget, stop, self.how);
         }
         if !self.joints.is_empty() {
             // a joined net's runs are each a cut blend: built afresh over the new run
             return self.blend.nurbs_across(
                 along,
                 &self.joints,
+                &[],
                 self.tolerance,
                 self.fit,
                 budget,

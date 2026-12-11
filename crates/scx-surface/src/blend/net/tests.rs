@@ -443,6 +443,7 @@ fn a_bound_holds_on_both_sides_of_a_supports_knot_line() {
             .to_nurbs_across(
                 run(0.2, 0.8),
                 &[j.net],
+                &[],
                 tol,
                 NetFit::Exact,
                 &mut budget,
@@ -996,7 +997,7 @@ fn a_stored_net_reads_back_the_same() {
     let all = Budget::unlimited;
     let exact = net(&b, along, 1e-7);
     let sampled = b
-        .to_nurbs_sampled(along, &[], 1e-7, NetFit::Exact, &mut all(), &stop)
+        .to_nurbs_sampled(along, &[], &[], 1e-7, NetFit::Exact, &mut all(), &stop)
         .unwrap();
     assert_ne!(exact.spans().len(), sampled.spans().len());
     let spent = b
@@ -1123,6 +1124,7 @@ fn a_claim_of_a_certificate_is_proved() {
     let coarse = b
         .to_nurbs_sampled(
             along,
+            &[],
             &[],
             1e-7,
             NetFit::Exact,
@@ -1589,6 +1591,7 @@ fn the_class_takes_its_revolution_net_and_reads_back() {
         .to_nurbs_sampled(
             run(0.0, 0.1),
             &[],
+            &[],
             1e-6,
             NetFit::Exact,
             &mut budget,
@@ -1887,6 +1890,7 @@ fn the_coarse_net_keeps_its_breaks_and_leaves_other_nets() {
         .to_nurbs_sampled(
             run(1.2, 1.8),
             &[],
+            &[],
             1e-7,
             NetFit::Exact,
             &mut Budget::unlimited(),
@@ -1921,6 +1925,45 @@ fn a_coarse_net_reads_back_and_edits_coarse() {
     }
 }
 
+/// Row PF2811: a station asked for strictly inside the run is a span end of the sampled net,
+/// its row there the exact station's feet (to rounding), where without it the fit's row
+/// between its own knots stands off them; one at the run's end or outside it adds nothing.
+#[test]
+fn a_station_inside_the_run_holds_the_exact_feet() {
+    let (b, stop) = (square(1.0, Section::Circle, bent(1.0)), Stop::new());
+    let along = run(1.2, 1.8);
+    let all = Budget::unlimited;
+    let plain = b
+        .to_nurbs_sampled(along, &[], &[], 1e-7, NetFit::Exact, &mut all(), &stop)
+        .unwrap();
+    let t = plain
+        .spans()
+        .iter()
+        .find_map(|s| {
+            let a = s.along();
+            (a.length() > 0.0).then(|| a.min() + 0.37 * a.length())
+        })
+        .unwrap();
+    let held = b
+        .to_nurbs_sampled(
+            along,
+            &[],
+            &[t, 1.2, 2.5],
+            1e-7,
+            NetFit::Exact,
+            &mut all(),
+            &stop,
+        )
+        .unwrap();
+    assert_eq!(held.spans().len(), plain.spans().len() + 1);
+    assert!(held.spans().iter().any(|s| s.along().min() == t));
+    let st = super::station::solve(&b, t).unwrap();
+    for (tau, foot) in [(0.0, st.feet()[0]), (1.0, st.feet()[1])] {
+        let gap = (led_point(&held, t, tau) - foot).length();
+        assert!(gap <= 1e-14, "tau {tau}: {gap}");
+    }
+}
+
 /// Row PF2482 (research 99 §9.1a option (b), §9.2): under `Proofs::Defer` a net is the pin's
 /// sampled fit, the same net as [`Blend::to_nurbs_sampled`] builds, but every span says it is
 /// [`Undecided::Deferred`], not parity debt: [`BlendNet::sampled`] gives nothing and
@@ -1933,10 +1976,10 @@ fn a_deferred_net_is_the_sampled_fit_marked_deferred() {
     let along = run(1.2, 1.8);
     let all = Budget::unlimited;
     let deferred = b
-        .to_nurbs_deferred(along, &[], 1e-7, NetFit::Exact, &mut all(), &stop)
+        .to_nurbs_deferred(along, &[], &[], 1e-7, NetFit::Exact, &mut all(), &stop)
         .unwrap();
     let sampled = b
-        .to_nurbs_sampled(along, &[], 1e-7, NetFit::Exact, &mut all(), &stop)
+        .to_nurbs_sampled(along, &[], &[], 1e-7, NetFit::Exact, &mut all(), &stop)
         .unwrap();
     assert_eq!(deferred.net(), sampled.net());
     assert_eq!(deferred.spans().len(), sampled.spans().len());
@@ -1984,7 +2027,15 @@ fn a_deferred_round_of_the_revolution_class_keeps_its_exact_net() {
         .to_nurbs(along, 1e-9, NetFit::Exact, &mut all(), &Stop::new())
         .unwrap();
     let deferred = b
-        .to_nurbs_deferred(along, &[], 1e-9, NetFit::Exact, &mut all(), &Stop::new())
+        .to_nurbs_deferred(
+            along,
+            &[],
+            &[],
+            1e-9,
+            NetFit::Exact,
+            &mut all(),
+            &Stop::new(),
+        )
         .unwrap();
     assert_eq!(deferred, proved);
     assert_eq!(deferred.deferred(), None);
@@ -2003,6 +2054,7 @@ fn a_face_on_a_deferred_net_is_deferred_not_certified() {
     let n = b
         .to_nurbs_deferred(
             along,
+            &[],
             &[],
             1e-7,
             NetFit::Exact,
