@@ -1941,3 +1941,122 @@ fn a_sector_groove_less_its_screwed_disc_at_its_bottom_wall_is_decided_at_the_ri
     let body = sector_groove_less_its_screwed_disc(-0.694_444_444_444_444_4);
     close(volume(&body), 479.0 * PI / 24.0);
 }
+
+/// The natural cubic through `p` as one B-spline on `[0, 1]`, chord-length knots, each inner
+/// one three times (as SolidCraft's fit point spline; scx-make's `loft_rails` tests' `natural`).
+fn natural(p: &[scx_num::vector3d::Point3]) -> scx_nurbs::NurbsCurve<3> {
+    use scx_num::vector3d::Vec3;
+    let n = p.len() - 1;
+    let h: Vec<f64> = p.windows(2).map(|w| w[0].distance(w[1])).collect();
+    let mut m = vec![Vec3::ZERO; n + 1];
+    let size = n - 1;
+    let mut diag: Vec<f64> = (1..n).map(|i| 2.0 * (h[i - 1] + h[i])).collect();
+    let mut rhs: Vec<Vec3> = (1..n)
+        .map(|i| ((p[i + 1] - p[i]) * (1.0 / h[i]) - (p[i] - p[i - 1]) * (1.0 / h[i - 1])) * 6.0)
+        .collect();
+    for i in 1..size {
+        let w = h[i] / diag[i - 1];
+        diag[i] -= w * h[i];
+        rhs[i] = rhs[i] - rhs[i - 1] * w;
+    }
+    m[size] = rhs[size - 1] * (1.0 / diag[size - 1]);
+    for i in (0..size - 1).rev() {
+        m[i + 1] = (rhs[i] - m[i + 2] * h[i + 1]) * (1.0 / diag[i]);
+    }
+    let total: f64 = h.iter().sum();
+    let (mut controls, mut knots, mut t) = (vec![p[0].to_array()], vec![0.0; 4], 0.0);
+    for i in 0..n {
+        let (p0, p3, hi) = (p[i], p[i + 1], h[i]);
+        let chord = (p3 - p0) * (1.0 / hi);
+        let d0 = chord - (m[i] * 2.0 + m[i + 1]) * (hi / 6.0);
+        let d1 = chord + (m[i] + m[i + 1] * 2.0) * (hi / 6.0);
+        controls.extend([
+            (p0 + d0 * (hi / 3.0)).to_array(),
+            (p3 - d1 * (hi / 3.0)).to_array(),
+            p3.to_array(),
+        ]);
+        t += hi;
+        knots.extend([if i + 1 == n { 1.0 } else { t / total }; 3]);
+    }
+    knots.push(1.0);
+    let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
+    scx_nurbs::NurbsCurve::new(knots, controls, None).unwrap()
+}
+
+/// SolidCraft's half nose (their engine test
+/// `a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0`, PR #29456 after the pin):
+/// six sections on y = 0 ... 128, each a line along the flat bottom (z = 10), a cubic over the
+/// top and a line down the inner side on x = 0, lofted along a rail over the tops (in x = 0)
+/// and one along the bottom corners (in z = 10). The inner side stays on x = 0 (before, the
+/// stations turned and it reached x = -0.0368), so the mirror image about x = 0 joined by the
+/// traced `transform` and `boolean` union is one body, Full-clean, twice the half's volume,
+/// with the half's 5 faces, 9 edges and 6 vertices.
+#[test]
+fn a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0() {
+    use scx_make::RailFit;
+    use scx_make::loft::{Loft, Section, loft_rails};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::Segment;
+    let at = [
+        (0.0, 21.0, 40.0),
+        (30.0, 19.5, 39.0),
+        (60.0, 16.5, 36.0),
+        (90.0, 12.5, 31.0),
+        (115.0, 8.5, 23.0),
+        (128.0, 5.5, 18.0),
+    ];
+    let p = Point2::new;
+    let sections: Vec<Section> = at
+        .iter()
+        .map(|&(y, w, h)| {
+            let frame = Frame::new(Point3::new(0.0, y, 0.0), Vec3::Y, Vec3::X).unwrap();
+            let over = Segment::cubic(
+                p(w, -10.0),
+                p(w, -10.0 - 0.55 * (h - 10.0)),
+                p(0.55 * w, -h),
+                p(0.0, -h),
+            );
+            Section::new(
+                frame,
+                vec![
+                    Segment::line(p(0.0, -10.0), p(w, -10.0)),
+                    over,
+                    Segment::line(p(0.0, -h), p(0.0, -10.0)),
+                ],
+            )
+        })
+        .collect();
+    let top: Vec<Point3> = at.iter().map(|&(y, _, h)| Point3::new(0.0, y, h)).collect();
+    let side: Vec<Point3> = at
+        .iter()
+        .map(|&(y, w, _)| Point3::new(w, y, 10.0))
+        .collect();
+    let doc = Document::default();
+    let half = loft_rails(
+        &sections,
+        &Loft::new(),
+        &[natural(&top), natural(&side)],
+        RailFit::Scale,
+        Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let counts = |b: &Brep| [b.faces().count(), b.edges().count(), b.vertices().count()];
+    assert_eq!(counts(&half), [5, 9, 6]);
+    let mirrored = go(
+        "transform",
+        r#"{"matrix": [[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}"#,
+        &[&half],
+    )
+    .unwrap();
+    let whole = go("boolean", r#"{"op": "union"}"#, &[&half, &mirrored]).unwrap();
+    // one body: the half's faces, each half's wall and ends joined across x = 0
+    assert_eq!(counts(&whole), [5, 9, 6], "the halves did not join");
+    let v = scx_rig::check::verdict(&whole, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(v, scx_rig::check::Verdict::Clean);
+    close(volume(&whole), 2.0 * volume(&half));
+}

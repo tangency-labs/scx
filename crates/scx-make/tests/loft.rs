@@ -505,18 +505,17 @@ fn similar_sections_on_a_straight_rail_are_the_frustum() {
         1e-9,
         "frustum volume",
     );
+    // The wall is flat, so it is written as its plane (the pin's railed skin runs
+    // `flat_walls_as_planes`, WR-782; changed on purpose with PF3014): the rail lies in it.
     let wall = m.body.face(m.faces.walls[0]).unwrap();
-    let Surface::Nurbs(s) = wall.surface() else {
-        panic!("not a NURBS wall");
+    let Surface::Plane(pl) = wall.surface() else {
+        panic!("the flat wall is not its plane");
     };
+    let (n, o): (Vec3, _) = (*pl.frame().z(), pl.frame().origin());
     for i in 0..=20 {
         let t = f64::from(i) / 20.0;
         let r = line.point(t, Approach::Above).unwrap();
-        let p = s.point([0.0, t], [Approach::Above; 2]).unwrap();
-        let d = (0..3)
-            .map(|k| (r[k] - p[k]) * (r[k] - p[k]))
-            .sum::<f64>()
-            .sqrt();
+        let d = n.dot(Point3::from_array(r) - o).abs();
         assert!(d <= 1e-9, "rail off the skin by {d} at {t}");
     }
 }

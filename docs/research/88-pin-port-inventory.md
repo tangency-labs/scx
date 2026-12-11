@@ -88193,3 +88193,19 @@ no feature removed (blocks 2e-5 apart, and a plain block): removed == 0.
 
 - retries: none. slow-downs: none (one sum over the body's removed list). sampled: none.
   solidcore bugs: none. pin-shape: none (the pin has no removed-feature record to report).
+## PF3014 as built (12-06, area-loft-rails-1): a side a rail runs in keeps its plane (SolidCraft #29456, after the pin)
+
+SolidCraft's report (gate 748 triage item 9): a half nose lofted along two rails overshoots its
+symmetry plane (x = -0.0368), so its mirror image does not join it. The fix is post-pin
+SolidCraft PR #29456; the pin (ba1011fe0d) has the overshoot too.
+
+- pin path::fn -> scx path::fn:
+  - #29456 `side_planes.rs::side_planes` -> `scx_make::loft::rails::side_planes::side_planes` (whole; columns are the sections' control points between full-multiplicity knots, `rails::columns`, the scx form of the PR's paired section curves)
+  - #29456 `kept_map`, `keeps_plane`, `crosses_well`, `directions`, `plane_through`, `other` -> same names in `rails/side_planes.rs` (whole)
+  - #29456 `loft_rails.rs::station_map` -> `rails::station_map` (whole: turn first for its refusals, then the kept move if the geometry keeps every plane); the old `station_map` is `rails::turn_map`
+  - #29456 `loft_side_planes`, `move_rail_station` (solidcore-ops API for an application building its own stations) -> not needed: SolidCraft calls `scx_make::loft::loft_rails`, which finds and keeps the planes itself
+- Also: a railed (guided) loft's flat walls are now written as planes (`guide::guided`, `Flat::Solid(zone)`), as the pin's railed skin is (`create_skin_primitive` runs `flat_walls_as_planes`, WR-782); scx kept them as B-spline walls. SolidCraft's test asserts the plane faces. Changed on purpose: `loft::similar_sections_on_a_straight_rail_are_the_frustum` now reads its flat wall as a plane and checks the rail lies in it (it read a NURBS wall; nothing removed).
+- Truth: half nose (natural-cubic rails, as the PR's solidcore test): least x of every wall's control points is exactly 0 (main -0.0546, a hull bound of the -0.0368 surface overshoot), plane walls on x = 0 and z = 10, Scale and Stretch. Half frustum between half discs on two straight rails: 875 pi within 1e-9 relative, plane wall on x = 0. Mirror about x = 0 + union through the rig's `transform` and `boolean`: 5 F / 9 E / 6 V (SolidCraft's count), `verdict` Clean, volume twice the half's (77235.4819 = 2 x 38617.7410). SolidCraft's half volume 38589.6075 uses their fit-point spline rails, not the natural cubic, so the numbers are not comparable.
+- Tests: PR's 10 `side_planes.rs` unit tests ported (`loft::rails::side_planes::tests`; `a_callers_planes_are_checked` not portable: `move_rail_station` not ported); PR's `tests/loft_rails.rs` half nose and half frustum ported (scx-make `loft_rails::a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom`, `a_half_frustum_along_two_straight_rails_is_exact`); `a_rail_with_no_nurbs_form_is_refused_as_a_rail_not_a_section_curve` not portable (scx rails are NURBS by type); engine test as scx-rig `ops::a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0`.
+- Cost (scx-make test profile, debug assertions on, instructions:u on one core, best of 3, op = probe minus empty probe 1.52M): half nose loft (Scale) main 361.5M, side planes only 397.6M (+10.0%), branch (with flat-wall planes) 402.7M (+11.4%). The kept stations differ from the turned ones, so the guided loop's certificate work differs; not split further. Pin not measured (the pin builds the overshooting body; #29456 is not in it).
+- retries: none (station_map chooses the kept or turned move up front from the geometry, the PR's own decision; nothing re-runs on failure). slow-downs: +11.4% on the half nose loft (above), `// perf:` at `station_map`. sampled: none. solidcore bugs: the pin's overshoot (fixed upstream by #29456). pin-shape: none.
