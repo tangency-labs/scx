@@ -14277,11 +14277,7 @@ impl Insert<'_> {
 
     /// Orders `face`'s loops once the seams are re-ended, where `pieces` (the rails split
     /// at the seams that cross them: one closed rail, or a closed chain's rails, row BL33)
-    /// run as one cycle. The loop's other uses come in blocks, each from a vertex on the
-    /// cycle back to one (a seam down to an end of the face and back): from the end of each
-    /// block the cycle's uses are walked until a vertex where the next block starts. The
-    /// first block keeps its place in the loop, so a loop with one block only turns its run
-    /// of pieces, as before the row.
+    /// run as one cycle ([`loop_order`]).
     fn connect(&mut self, face: FaceId, pieces: &[EdgeId]) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self
@@ -14293,71 +14289,16 @@ impl Insert<'_> {
         let ends = self.use_ends(&rec);
         let mut loops = rec.loops.clone();
         for (l, l_ends) in loops.iter_mut().zip(&ends) {
-            let n = l.uses.len();
             let on = |k: usize| l.uses.get(k).is_some_and(|u| pieces.contains(&u.edge));
-            let Some(first) = (0..n).find(|&k| !on(k) && on((k + n - 1) % n)) else {
+            let span = |k: usize| l_ends.get(k).copied().flatten();
+            let Some(order) = loop_order(l.uses.len(), on, span).map_err(|()| bad.clone())? else {
                 continue;
             };
-            let span = |k: usize| l_ends.get(k).copied().flatten();
-            // the blocks of other uses, each `(first use, its length, start, end)`
-            let mut blocks = Vec::new();
-            let mut cycle = Vec::new();
-            let mut k = first;
-            while k < first + n {
-                let i = k % n;
-                if on(i) {
-                    cycle.push(i);
-                    k += 1;
-                    continue;
-                }
-                let mut len = 0;
-                while len < n && !on((i + len) % n) {
-                    len += 1;
-                }
-                let [start, _] = span(i).ok_or_else(|| bad.clone())?;
-                let [_, end] = span((i + len - 1) % n).ok_or_else(|| bad.clone())?;
-                blocks.push((i, len, start, end, false));
-                k += len;
-            }
-            let mut order = Vec::with_capacity(n);
-            let mut used = vec![false; n];
-            let mut b = 0;
-            loop {
-                let (i, len, _, end, placed) = blocks.get_mut(b).ok_or_else(|| bad.clone())?;
-                if *placed {
-                    return Err(bad);
-                }
-                *placed = true;
-                order.extend((0..*len).map(|j| (*i + j) % n));
-                let mut at = *end;
-                let next = loop {
-                    if let Some(nb) = blocks.iter().position(|x| !x.4 && x.2 == at) {
-                        break Some(nb);
-                    }
-                    let Some(&c) = cycle.iter().find(|&&c| {
-                        used.get(c) == Some(&false) && span(c).is_some_and(|[s, _]| s == at)
-                    }) else {
-                        break None;
-                    };
-                    *used.get_mut(c).ok_or_else(|| bad.clone())? = true;
-                    order.push(c);
-                    at = span(c).ok_or_else(|| bad.clone())?[1];
-                };
-                match next {
-                    Some(nb) => b = nb,
-                    None if blocks.first().is_some_and(|x| x.2 == at) => break,
-                    None => return Err(bad),
-                }
-            }
-            if order.len() != n || blocks.iter().any(|x| !x.4) {
-                return Err(bad);
-            }
             let old = l.uses.clone();
             l.uses = order
                 .iter()
                 .map(|&i| old.get(i).cloned().ok_or_else(|| bad.clone()))
                 .collect::<Result<_, _>>()?;
-            l.uses.rotate_right(first);
         }
         self.draft
             .edit_face(face, |rec| {
@@ -16857,6 +16798,105 @@ pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
     }
 }
 
+/// The order of one loop's `n` uses once a split closed rail's pieces run as one cycle
+/// ([`Insert::connect`]): `on(k)` says whether use `k` is a piece, `span(k)` gives its start
+/// and end vertex as the draft holds them. `Ok(None)` where the loop holds no run of pieces;
+/// `Err(())` where the uses cannot be ordered.
+///
+/// The loop's other uses come in blocks, each from a vertex on the cycle back to one (a seam
+/// down to an end of the face and back): from the end of each block the cycle's pieces are
+/// walked until a vertex where the next block starts. The first block keeps its place in the
+/// loop, so a loop with one block only turns its run of pieces.
+///
+/// A piece that runs out at a vertex no other use starts at, or in from one no other use ends
+/// at, is a tail (a rail's piece past its crossing with another, split there by the touch
+/// knots, row PF2742): it is not walked, but put back right after the use before it in the
+/// loop. Without the tails the order is the walk, which closes: it ends where the first block
+/// starts, with every block placed, and each step joins a use's end to the next one's start
+/// (inside a block the uses keep their order, so a gap the loop held there for a rib stays).
+/// So a tail trimmed away later leaves the walk as it was, with no gap the walk did not
+/// have. A tail left in place dangles beside a use that does not meet it (that is what makes
+/// it a tail), and the draft's finish refuses that loop (`LoopNotConnected`): no body is made
+/// with such a gap.
+fn loop_order(
+    n: usize,
+    on: impl Fn(usize) -> bool,
+    span: impl Fn(usize) -> Option<[VertexId; 2]>,
+) -> Result<Option<Vec<usize>>, ()> {
+    let Some(first) = (0..n).find(|&k| !on(k) && on((k + n - 1) % n)) else {
+        return Ok(None);
+    };
+    // the blocks of other uses, each `(first use, its length, start, end, placed)`
+    let mut blocks = Vec::new();
+    let mut cycle = Vec::new();
+    let mut k = first;
+    while k < first + n {
+        let i = k % n;
+        if on(i) {
+            cycle.push(i);
+            k += 1;
+            continue;
+        }
+        let mut len = 0;
+        while len < n && !on((i + len) % n) {
+            len += 1;
+        }
+        let [start, _] = span(i).ok_or(())?;
+        let [_, end] = span((i + len - 1) % n).ok_or(())?;
+        blocks.push((i, len, start, end, false));
+        k += len;
+    }
+    let dangles = |c: usize| {
+        span(c).is_some_and(|[s, e]| {
+            let others = || (0..n).filter(|&j| j != c).filter_map(&span);
+            !others().any(|[_, x]| x == s) || !others().any(|[x, _]| x == e)
+        })
+    };
+    let tails: Vec<usize> = cycle.iter().copied().filter(|&c| dangles(c)).collect();
+    cycle.retain(|c| !tails.contains(c));
+    let mut order = Vec::with_capacity(n);
+    let mut used = vec![false; n];
+    let mut b = 0;
+    loop {
+        let (i, len, _, end, placed) = blocks.get_mut(b).ok_or(())?;
+        if *placed {
+            return Err(());
+        }
+        *placed = true;
+        order.extend((0..*len).map(|j| (*i + j) % n));
+        let mut at = *end;
+        let next = loop {
+            if let Some(nb) = blocks.iter().position(|x| !x.4 && x.2 == at) {
+                break Some(nb);
+            }
+            let Some(&c) = cycle
+                .iter()
+                .find(|&&c| used.get(c) == Some(&false) && span(c).is_some_and(|[s, _]| s == at))
+            else {
+                break None;
+            };
+            *used.get_mut(c).ok_or(())? = true;
+            order.push(c);
+            at = span(c).ok_or(())?[1];
+        };
+        match next {
+            Some(nb) => b = nb,
+            None if blocks.first().is_some_and(|x| x.2 == at) => break,
+            None => return Err(()),
+        }
+    }
+    for &c in &tails {
+        let before = (c + n - 1) % n;
+        let at = order.iter().position(|&j| j == before).ok_or(())?;
+        order.insert(at + 1, c);
+    }
+    if order.len() != n || blocks.iter().any(|x| !x.4) {
+        return Err(());
+    }
+    order.rotate_right(first);
+    Ok(Some(order))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -16878,6 +16918,57 @@ mod tests {
         assert!(Reach::Wide(whole).holds(d, Some(near(1e-11)), whole));
         // the larger of the two local reaches holds between them
         assert!(Reach::Local(near(1e-11)).holds(0.5 * near(1.0), Some(near(1.0)), whole));
+    }
+
+    /// Row PF2742: a split closed rail's piece past its crossing with another (a tail: no
+    /// other use starts at its end) is left out of [`super::loop_order`]'s walk and put back
+    /// right after the use before it in the loop. The walk alone would take it from the
+    /// vertex it shares with the rail's next piece and stop at its dangling end. Without the
+    /// tail the order closes, every use ending where the next starts, so trimming the tail
+    /// away later leaves no gap; with it in place the loop is open beside the tail, which
+    /// the draft's finish refuses.
+    #[test]
+    fn a_rail_tail_past_its_crossing_is_put_back_beside_its_loop_predecessor() {
+        use scx_brep::VertexId;
+        let [a, b, c, d, x] = [0, 1, 2, 3, 4].map(VertexId::from_raw);
+        // the loop as stored: blocks d -> a and c -> d, the rail's pieces a -> b and b -> c
+        // out of order, and the tail a -> x where the rail runs on past its crossing
+        let uses = [[d, a], [b, c], [a, x], [a, b], [c, d]];
+        let piece = [false, true, true, true, false];
+        let n = uses.len();
+        let order = super::loop_order(n, |k| piece[k], |k| uses.get(k).copied())
+            .unwrap()
+            .unwrap();
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..n).collect::<Vec<_>>());
+        // the tail follows the use before it in the stored loop
+        let t = order.iter().position(|&k| k == 2).unwrap();
+        assert_eq!(order[(t + n - 1) % n], 1);
+        // trimmed away, the rest closes
+        let rest: Vec<usize> = order.iter().copied().filter(|&k| k != 2).collect();
+        for (i, &k) in rest.iter().enumerate() {
+            let next = rest[(i + 1) % rest.len()];
+            assert_eq!(uses[k][1], uses[next][0], "{rest:?}");
+        }
+        // left in place, the loop is open only beside the tail
+        let open: Vec<usize> = (0..n)
+            .filter(|&i| uses[order[i]][1] != uses[order[(i + 1) % n]][0])
+            .map(|i| order[i])
+            .collect();
+        assert!(open.contains(&2), "{open:?}");
+        assert!(open.iter().all(|&k| k == 2 || k == 1), "{open:?}");
+        // a loop with no tail orders as one closed walk, and one that cannot close refuses
+        let whole = [[d, a], [b, c], [a, b], [c, d]];
+        let on = [false, true, true, false];
+        let order = super::loop_order(4, |k| on[k], |k| whole.get(k).copied())
+            .unwrap()
+            .unwrap();
+        for i in 0..4 {
+            assert_eq!(whole[order[i]][1], whole[order[(i + 1) % 4]][0]);
+        }
+        let broken = [[d, a], [b, c], [a, b], [x, d]];
+        assert!(super::loop_order(4, |k| on[k], |k| broken.get(k).copied()).is_err());
     }
 
     use super::{Budget, Curve, Extent1d, PieceRun, Point3, Stop, Vec3, carried, continued};

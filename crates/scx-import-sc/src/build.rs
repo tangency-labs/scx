@@ -57,7 +57,7 @@ mod geom;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::op::Raise;
+use scx_brep::op::{Proofs, Raise};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FittedUse,
     Given, LoopRecord, PcurveWriteError, RegionId, ReverseError, ShellId, ShellRecord,
@@ -276,7 +276,15 @@ pub fn build(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Built, BuildError> {
-    build_as(body, Layout::Record, Trust::Exact, doc, budget, stop)
+    build_as(
+        body,
+        Layout::Record,
+        Trust::Exact,
+        Proofs::Prove,
+        doc,
+        budget,
+        stop,
+    )
 }
 
 /// The body as a draft, its regions and shells laid out as `layout` says.
@@ -297,6 +305,11 @@ pub fn build(
 /// trim's edge has its accuracy restated from its curve's certified distance from the surface
 /// as the pin's healer restates it, so its trim is then held to that reach (PF2240).
 ///
+/// `proofs` is the fitting writer's ([`Draft::fitted_loops`]): under [`Proofs::Defer`] a kept
+/// trim seen well inside its tube, and a fit's span seen well inside its aim, state twice the
+/// distance seen, recorded `Deferred { PcurveEdgeGap }`, and skip the search (PF2481); a trim
+/// seen nearer its tube is searched as under Prove, so a `PastReach` refusal is always proved.
+///
 /// # Errors
 ///
 /// [`BuildError`]: the record is not well formed ([`BuildCause::Structure`]), a curve or
@@ -307,6 +320,7 @@ pub fn build_as(
     body: &Brep,
     layout: Layout,
     trust: Trust,
+    proofs: Proofs,
     doc: &Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -534,6 +548,7 @@ pub fn build_as(
             &surf,
             &mut edge_loops,
             (&mut given, face_tol, trust, &mut heals),
+            proofs,
             &mut raised,
             *doc,
             budget,
@@ -1116,6 +1131,7 @@ fn write_loops(
     surface: &Surface,
     loops: &mut [Vec<(EdgeId, Sense)>],
     (given, face, trust, heals): (&mut [Given], Option<Length>, Trust, &mut Vec<Accuracy>),
+    proofs: Proofs,
     raised: &mut Vec<Raise>,
     doc: Document,
     budget: &mut Budget,
@@ -1143,25 +1159,9 @@ fn write_loops(
     loop {
         let written = if fitting {
             match face {
-                Some(face) => draft.fitted_loops_in_face(
-                    surface,
-                    loops,
-                    given,
-                    face,
-                    &doc,
-                    scx_brep::op::Proofs::Prove,
-                    budget,
-                    stop,
-                ),
-                None => draft.fitted_loops(
-                    surface,
-                    loops,
-                    given,
-                    &doc,
-                    scx_brep::op::Proofs::Prove,
-                    budget,
-                    stop,
-                ),
+                Some(face) => draft
+                    .fitted_loops_in_face(surface, loops, given, face, &doc, proofs, budget, stop),
+                None => draft.fitted_loops(surface, loops, given, &doc, proofs, budget, stop),
             }
         } else {
             draft

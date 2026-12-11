@@ -2112,6 +2112,13 @@ impl Work<'_, '_> {
                 let at = edge.geometry().ends[0];
                 // A pole a step's end places (a mitre of meridian steps) stays a pole there.
                 if !fixed.contains(&at) && matches!(placing.get(&at), Some(Placing::Hit) | None) {
+                    // A pole whose faces all take planes is no pole of theirs: its edge goes
+                    // and the vertex is met as any other (PF2813).
+                    if self.pole_flattens(e)? {
+                        dropped.insert(e);
+                        collapsed.insert(e);
+                        continue;
+                    }
                     let Some(g) = self.pole_leaves(at, e)? else {
                         return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
                     };
@@ -2411,6 +2418,19 @@ impl Work<'_, '_> {
             }
         }
         Ok(Some(g))
+    }
+
+    /// Whether every face of collapsed edge `pole` takes a plane among the new surfaces: a
+    /// net's pole on a kept face that continues as its plane ([`continued`], the pin's
+    /// `continued_planes`, whose nets record no pole edge), or a replaced face given a plane.
+    /// A plane has no pole, so the edge goes with the net (PF2813: a net's pole is a
+    /// collapsed edge in scx, as a loop is closed in uv).
+    pub(super) fn pole_flattens(&mut self, pole: EdgeId) -> Result<bool, LocalError> {
+        let faces = self.around(pole)?;
+        Ok(!faces.is_empty()
+            && faces
+                .iter()
+                .all(|f| matches!(self.new.get(f), Some(Surface::Plane(_)))))
     }
 
     /// The cone face whose pole `v` is (the end of collapsed edge `pole`), when the new

@@ -864,7 +864,7 @@ fn mm(x: f64) -> Length {
 fn open(record: &Json) -> Result<Opened, String> {
     let doc = Document::default();
     let tree = tree(record)?;
-    scx_rig::record::open(&tree, &mut PlainCx::new().cx(&doc)).map_err(|l| l.why().to_owned())
+    crate::proofs::open_record(&tree, &doc)
 }
 
 /// The asks and options of `c` on `o` (`scx_rig::blend::asks`, the one mapping of SolidCraft's

@@ -907,3 +907,149 @@ fn a_pair_touching_within_its_gap_certifies_no_crossing_it_does_not_have() {
         }
     }
 }
+
+/// [`turned_pair`]'s frames: the torus (`R = 10`, `r = 2`) and the cylinder of
+/// [`near_pair`] with `h = 0`, both turned `th` about `x` (the cylinder's axis), its origin
+/// the turned `(-12, 10, 0)`. Rounded, the turned numbers are a hair off the touching pair.
+fn turned_frames(th: f64) -> (Frame, Frame) {
+    let (s, c) = (scx_num::fmath::sin(th), scx_num::fmath::cos(th));
+    let ft = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -s, c), Vec3::X).unwrap();
+    let fk = Frame::new(
+        Point3::new(-12.0, 10.0 * c, 10.0 * s),
+        Vec3::X,
+        Vec3::new(0.0, c, s),
+    )
+    .unwrap();
+    (ft, fk)
+}
+
+/// `a . b` to within a unit of `2^-100` of its size (each product split exactly, the sum
+/// of the six parts read once from an exact expansion).
+fn dot_exact(a: [f64; 3], b: [f64; 3]) -> f64 {
+    use scx_num::expansion::Expansion as X;
+    let s = (0..3).fold(X::default(), |s, i| s.add(&X::of(a[i]).mul(&X::of(b[i]))));
+    s.quotient(&X::of(1.0))
+}
+
+/// Whether no point of the turned pair's cylinder within `d` of `p` lies on its torus: the
+/// exclusion of [`no_intersection_near`] in the torus's own axes (the cylinder along `x`,
+/// at `y = c`, `z = h`, `c` and `h` the frames' true values to a few roundings), each
+/// coordinate and `| |c| - R |` widened by `slack`, the reading's rounding.
+fn no_intersection_near_turned(p: [f64; 3], d: f64, ft: &Frame, fk: &Frame) -> bool {
+    let v = |w: Vec3| [w.x, w.y, w.z];
+    let unit = |w: [f64; 3]| {
+        let l = dot_exact(w, w).sqrt();
+        [w[0] / l, w[1] / l, w[2] / l]
+    };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let (zt, zk) = (v(*ft.z()), v(*fk.z()));
+    assert_eq!(dot_exact(zt, zk), 0.0, "the turn keeps the axes square");
+    let ot = v(ft.origin() - Point3::ORIGIN);
+    let (zh, uh) = (unit(zt), unit(cross(zt, zk)));
+    let xh = unit(cross(uh, zh));
+    let to = |q: [f64; 3], e: [f64; 3]| dot_exact(q, e) - dot_exact(ot, e);
+    let ok = v(fk.origin() - Point3::ORIGIN);
+    let (c, h) = (to(ok, uh), to(ok, zh));
+    let slack = 64.0 * f64::EPSILON * 12.0;
+    let (x, y, z) = (to(p, xh), to(p, uh) * c.signum(), to(p, zh));
+    let d = d + slack;
+    let (xm, ym) = (x.abs() + d, (y - 10.0).abs() + d);
+    if y - d < 5.0 {
+        return false;
+    }
+    let q = xm * xm / 10.0;
+    let dc = (c.abs() - 10.0).abs() + slack;
+    let lhs = (q + dc) * (q + 2.0 * ym + dc);
+    let f = |z: f64| -h * (2.0 * z - h);
+    let (f0, f1) = (f(z - d), f(z + d));
+    let rhs = if f0 * f1 <= 0.0 {
+        0.0
+    } else {
+        f0.abs().min(f1.abs())
+    };
+    lhs * (1.0 + 1e-12) < rhs * (1.0 - 1e-12)
+}
+
+/// PF2817 (wt-review-2): a touching pair turned about the cylinder's axis reads, rounded,
+/// as the exact pair at 12 of 24 small turns and at 0.7 rad, its rounded height and tilt
+/// zero while the true height is up to `1.4e-16` off: on main 4 branches were certified
+/// `ToIntersection` with 50 points that have no intersection within their bound. The exact
+/// form is now taken only where exact arithmetic proves the equalities; every branch a
+/// turned pair certifies as a crossing has a true intersection within its bound at each
+/// knot and span middle, and the unturned pair keeps its circle and loop (3 contacts, 4
+/// crossings).
+#[test]
+fn a_turned_touching_pair_certifies_no_crossing_its_roundings_do_not_have() {
+    let angles = (0..24)
+        .map(|k| 0.001 + f64::from(k) * 0.000_731)
+        .chain([0.123_456, 0.3, 0.7, 1.1, 0.0]);
+    let (mut crossed, mut refused) = (0, 0);
+    for th in angles {
+        let (ft, fk) = turned_frames(th);
+        let t = Torus::new(
+            ft,
+            Length::from_mm(10.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let c = Cylinder::new(fk, Length::from_mm(2.0), Sense::Forward).unwrap();
+        let (a, b) = (Surface::Torus(t), Surface::Cylinder(c));
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let within = Length::from_mm(1e-5);
+        let acc = Accuracy::new(Length::from_mm(0.0)).unwrap();
+        let got = intersect(
+            &a,
+            &ex(0.0, 0.0, 1.0, 1.0),
+            &b,
+            &ex(0.0, 0.0, core::f64::consts::TAU * 2.0, 24.0),
+            [acc, acc],
+            res,
+            within,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let t = match got {
+            Ok(t) => t,
+            Err(e) => {
+                assert!(th != 0.0, "unturned: {e:?}");
+                refused += 1;
+                continue;
+            }
+        };
+        let (mut contact, mut crossing) = (0, 0);
+        for br in &t.branches {
+            let c = &br.curve;
+            let at = |s: f64| c.point(s, scx_nurbs::Approach::Above).unwrap();
+            let pts: Vec<[f64; 3]> = c
+                .knots()
+                .windows(2)
+                .flat_map(|w| [at(w[0]), at(0.5 * (w[0] + w[1]))])
+                .collect();
+            match br.certificate.curve {
+                CurveBound::ToIntersection(d) => {
+                    crossing += 1;
+                    for p in &pts {
+                        assert!(
+                            !no_intersection_near_turned(*p, d.mm(), &ft, &fk),
+                            "turned {th}: {p:?} has no intersection within {d:?}"
+                        );
+                    }
+                }
+                CurveBound::ToSurfaces(_) => contact += 1,
+            }
+        }
+        if th == 0.0 {
+            assert_eq!((contact, crossing), (3, 4), "unturned");
+        } else if crossing > 0 {
+            crossed += 1;
+        }
+    }
+    println!("turned pairs with crossings: {crossed}, refused: {refused}");
+}

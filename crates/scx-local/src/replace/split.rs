@@ -148,6 +148,10 @@ impl Work<'_, '_> {
         // The edges with their two faces and far points.
         let mut round: Vec<(EdgeId, [FaceId; 2], Point3)> = Vec::new();
         for e in vx.edges() {
+            // A net's pole whose faces all take planes goes with the net (PF2813).
+            if matches!(e.geometry().shape, EdgeShape::Collapsed) && self.pole_flattens(e.id())? {
+                continue;
+            }
             let [a, b] = e.geometry().ends;
             let [f, g] = self.fins(e.id())?;
             if a == b || f == g {

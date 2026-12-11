@@ -35,7 +35,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::Collapse;
+use scx_nurbs_surface::{Collapse, CollapseCause, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Definition, Pole, Surface};
 
 use super::{Sel, each};
@@ -105,12 +105,18 @@ fn speeds(surface: &Surface, uv: Point2) -> (f64, f64) {
 /// along both directions where the partials are not parallel: a B-spline face's joint of
 /// 4.77e-3 in 3-D (the displacement, to its enclosure) against a budget of 4.89e-3 summed to
 /// 6.3e-3 and was refused, a solid the pin builds (PF2070).
+///
+/// A joint that moves along a net's line proved collapsed within `budget` on its control
+/// points ([`along_collapsed`]) is at a pole, never off one: its two ends lift to one point,
+/// but the loop jumps along the pole's line, which a collapsed edge's pcurve must run
+/// (PF2813, the pole of an open Duffy triangle written as a point, PF2699).
 pub(crate) fn joint_off_pole(surface: &Surface, end: Point2, start: Point2, budget: f64) -> bool {
-    joint_by(surface, end, start, budget, true)
+    joint_by(surface, end, start, budget, true) && !along_collapsed(surface, end, start, budget)
 }
 
-/// [`joint_off_pole`], the enclosed displacement looked at only when `enclose`: the speeds'
-/// sum alone where the caller decides first whether the displacement is wanted.
+/// [`joint_off_pole`] without its net's-line test ([`near_domain`] makes its own), the
+/// enclosed displacement looked at only when `enclose`: the speeds' sum alone where the
+/// caller decides first whether the displacement is wanted.
 fn joint_by(surface: &Surface, end: Point2, start: Point2, budget: f64, enclose: bool) -> bool {
     let p = surface.point(end);
     if at_pole(surface, p, budget) || dist(surface.point(start), p) > budget {
@@ -119,6 +125,42 @@ fn joint_by(surface: &Surface, end: Point2, start: Point2, budget: f64, enclose:
     let (su, sv) = speeds(surface, end);
     (end.x - start.x).abs() * su + (end.y - start.y).abs() * sv <= budget
         || enclose && displacement(surface, end, start).is_some_and(|d| d <= budget)
+}
+
+/// Whether the joint from `end` to `start` moves along a NURBS net's iso line that is one
+/// point within `budget` over the whole of the net's range: certified on the control points
+/// ([`NurbsSurface::collapsed`](scx_nurbs_surface::NurbsSurface::collapsed)), no sampling.
+/// The whole line, not the part the joint crosses: any short enough part of a line is
+/// within `budget`, and a short joint along a slow direction holds by that direction's own
+/// speed (`QK3c`). The parameter across the line is `end`'s, held to the domain. A line not
+/// decided (a rounding not bounded) is taken as collapsed, as [`near_domain`] takes it: the
+/// joint is then held to the larger speed, the rule at a pole. [`poles`] does not list a net's
+/// collapsed lines; this is how a joint finds one.
+///
+/// perf: one control-row reduction per axis the joint moves along, on a net only, and only
+/// for a joint already past the larger speed's reach (rare: a loop's uses meet in uv to
+/// rounding almost everywhere).
+pub(crate) fn along_collapsed(surface: &Surface, end: Point2, start: Point2, budget: f64) -> bool {
+    let Surface::Nurbs(n) = surface else {
+        return false;
+    };
+    let dom = surface.domain();
+    let at = [nearest_in(&dom.u, end.x), nearest_in(&dom.v, end.y)];
+    [
+        (ParamAxis::U, end.x, start.x),
+        (ParamAxis::V, end.y, start.y),
+    ]
+    .into_iter()
+    .any(|(axis, a, b)| {
+        a != b
+            && matches!(
+                n.collapsed(axis, at, budget, None),
+                Ok(true)
+                    | Err(NurbsSurfaceError::Collapse(
+                        CollapseCause::NotCertified { .. }
+                    ))
+            )
+    })
 }
 
 /// Whether `p` stands within `budget` of one of the surface's [`poles`].
@@ -131,7 +173,7 @@ fn at_pole(surface: &Surface, p: Point3, budget: f64) -> bool {
 
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's one, a revolution's
 /// generator ends on its axis. A NURBS surface's collapsed boundary rows are not found here
-/// (an open question in 63 §6.7).
+/// (an open question in 63 §6.7); a joint along one is found by [`along_collapsed`].
 fn poles(surface: &Surface) -> [Option<Pole>; 2] {
     match surface {
         Surface::Sphere(s) => s.poles().map(Some),
@@ -204,7 +246,7 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
     if collapsed {
         return by_larger;
     }
-    by_own || joint_off_pole(surface, uv, nearest, budget)
+    by_own || joint_by(surface, uv, nearest, budget, true)
 }
 
 /// At least the distance between the surface's points at `from` and `to`: the length of
@@ -1311,6 +1353,62 @@ mod tests {
             joint(1.5e-4, 1e-4, 1e-6, 1e-4),
             Err(GeometryCause::LoopOpenInUv { at: 0, .. })
         ));
+    }
+
+    /// PF2813: a loop that jumps along a net's collapsed side is open in uv. The degree one
+    /// patch whose side `v = 0` is one point (a Duffy triangle's pole) has no speed along
+    /// `u` there, so the joint from `(0.1, 0)` to `(0.9, 0)` moves nothing in 3-D, and each
+    /// direction's own speed passed it: the pole's line must be a collapsed edge's pcurve.
+    /// A short joint along the side within the budget by the larger speed still holds, as
+    /// it does at a sphere's pole, and a joint along an uncollapsed side is not affected.
+    #[test]
+    fn a_jump_along_a_nets_collapsed_side_is_open() {
+        let o = [0.0; 3];
+        let s = patch([o, [0.0, 1.0, 0.0], o, [1.0, 1.0, 0.0]]);
+        let (a, b) = (Point2::new(0.1, 0.0), Point2::new(0.9, 0.0));
+        assert_eq!(dist(s.point(a), s.point(b)), 0.0);
+        assert!(along_collapsed(&s, a, b, 1e-5));
+        assert!(!joint_off_pole(&s, a, b, 1e-5));
+        let joints = [
+            Joint {
+                start: Point2::new(0.9, 1.0),
+                end: a,
+                start_budget: 1e-5,
+                end_budget: 1e-5,
+            },
+            Joint {
+                start: b,
+                end: Point2::new(0.9, 1.0),
+                start_budget: 1e-5,
+                end_budget: 1e-5,
+            },
+        ];
+        assert!(matches!(
+            closure(&s, FaceId::from_raw(0), 0, &joints),
+            Err(GeometryCause::LoopOpenInUv { at: 0, .. })
+        ));
+        // within the budget by the larger speed (1 along v): no finding
+        let near = Point2::new(0.1 + 1e-6, 0.0);
+        let joints = [
+            Joint {
+                start: Point2::new(0.9, 1.0),
+                end: a,
+                start_budget: 1e-5,
+                end_budget: 1e-5,
+            },
+            Joint {
+                start: near,
+                end: Point2::new(0.9, 1.0),
+                start_budget: 1e-5,
+                end_budget: 1e-5,
+            },
+        ];
+        assert_eq!(closure(&s, FaceId::from_raw(0), 0, &joints), Ok(()));
+        // the side v = 1 is not collapsed: its own rule
+        let top = patch([o, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
+        let (c, d) = (Point2::new(0.5, 1.0), Point2::new(0.5 + 4e-6, 1.0));
+        assert!(!along_collapsed(&top, c, d, 1e-5));
+        assert!(joint_off_pole(&top, c, d, 1e-5));
     }
 
     #[test]

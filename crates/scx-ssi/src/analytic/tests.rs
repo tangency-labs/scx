@@ -1292,3 +1292,92 @@ fn a_screw_wall_and_coaxial_cylinder_give_the_helix_its_row_on_the_wall() {
         }
     }
 }
+
+/// PF2853: `bend.rs` reads its pair within the tolerance, never as exactly touching, and
+/// answers only the tangent meridian, so the rounded frames of a touching pair turned about
+/// the cylinder's axis (PF2817's 28 turns, `scx-ssi` `cyl_torus.rs` `turned_frames`) cannot
+/// make it certify a crossing. Over the test's whole extents it does not answer (the extents
+/// may hold the crossing curve; the general method's `tube.rs` does). Over extents that keep
+/// that curve out (the torus's inner half; the leg on one side of the meridian's plane and
+/// the torus on the other) it answers a tangent meridian alone, every point of which lies on
+/// both surfaces within a few roundings, far inside the tolerance.
+#[test]
+fn a_turned_leg_on_a_bend_reads_only_the_tangent_meridian() {
+    use scx_surface::Torus;
+    let turned = |th: f64| {
+        let (s, c) = (fmath::sin(th), fmath::cos(th));
+        let ft = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -s, c), Vec3::X).unwrap();
+        let fk = Frame::new(
+            Point3::new(-12.0, 10.0 * c, 10.0 * s),
+            Vec3::X,
+            Vec3::new(0.0, c, s),
+        )
+        .unwrap();
+        (ft, fk)
+    };
+    let ext = |u: [f64; 2], v: [f64; 2]| Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap();
+    let (cyl_whole, cyl_ahead) = (
+        ext([0.0, TAU * 2.0], [0.0, 24.0]),
+        ext([0.0, TAU * 2.0], [12.0, 24.0]),
+    );
+    let (tor_whole, tor_inner, tor_behind) = (
+        ext([0.0, 1.0], [0.0, 1.0]),
+        ext([0.0, 1.0], [0.25, 0.75]),
+        ext([0.25, 0.75], [0.0, 1.0]),
+    );
+    let tol = 1e-9;
+    let angles = (0..24)
+        .map(|k| 0.001 + f64::from(k) * 0.000_731)
+        .chain([0.123_456, 0.3, 0.7, 1.1, 0.0]);
+    let mut worst: f64 = 0.0;
+    for th in angles {
+        let (ft, fk) = turned(th);
+        let t = Torus::new(
+            ft,
+            Length::from_mm(10.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let c = Cylinder::new(fk, Length::from_mm(2.0), Sense::Forward).unwrap();
+        let (a, b) = (Surface::Torus(t), Surface::Cylinder(c));
+        // the distances of `p` from the torus and the cylinder, in their frames
+        let off = |p: Point3| {
+            let q = ft.to_local(p);
+            let to_torus = (fmath::hypot(fmath::hypot(q.x, q.y) - 10.0, q.z) - 2.0).abs();
+            let k = fk.to_local(p);
+            let to_cyl = (fmath::hypot(k.x, k.y) - 2.0).abs();
+            to_torus.max(to_cyl)
+        };
+        for first in [true, false] {
+            let ask = |te: &Extent2d, ce: &Extent2d| {
+                if first {
+                    super::bend::meridian(&a, te, &b, ce, tol)
+                } else {
+                    super::bend::meridian(&b, ce, &a, te, tol)
+                }
+            };
+            assert!(ask(&tor_whole, &cyl_whole).is_none(), "{th}: whole extents");
+            for (te, ce) in [(&tor_inner, &cyl_whole), (&tor_behind, &cyl_ahead)] {
+                let got = ask(te, ce).unwrap_or_else(|| panic!("{th} {te:?} {ce:?}"));
+                let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                    panic!("{th}: {got:?}");
+                };
+                assert!(!curves.is_empty(), "{th}");
+                for p in &points {
+                    assert_eq!(p.contact, super::Contact::Tangent, "{th}");
+                    worst = worst.max(off(p.point));
+                }
+                for cv in &curves {
+                    assert_eq!(cv.contact, super::Contact::Tangent, "{th}");
+                    for k in 0..=16 {
+                        let s =
+                            cv.span.min() + (cv.span.max() - cv.span.min()) * f64::from(k) / 16.0;
+                        worst = worst.max(off(cv.curve.point(s)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(worst <= 64.0 * f64::EPSILON * 12.0, "{worst}");
+}

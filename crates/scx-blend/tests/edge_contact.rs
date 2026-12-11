@@ -902,3 +902,44 @@ fn an_edge_contact_round_over_a_hole_across_its_contact_line_runs_through_its_fi
     let want = 20.0 * edge_contact_section(r, h) - fill_over_floor_disc(r, h, (1.0, 0.8));
     close(vol(out) - vol(&body), want, 1e-11);
 }
+
+/// The same two passes under SolidCraft's options (row `PF2642`, its capture of
+/// `edge_contact_round_is_cut_by_a_hole_in_the_floor`): `blend_with` with the turn
+/// [`TurnChoice::MitreFirst`](scx_blend::TurnChoice::MitreFirst) and the exact fit, as SolidCraft
+/// calls it. The R 1.25 pass once refused `Unrolled` `OffFace` there; both build the closed
+/// forms above, Full-clean, by the mitre's own pass (no edge of the round turns), so neither
+/// owes the pin's retry.
+#[test]
+fn edge_contact_rounds_over_a_floor_hole_build_under_mitre_first() {
+    let h = 1.0;
+    let (body, e) = rib_with_floor_hole(h);
+    let opts = scx_blend::BlendOptions {
+        turn: scx_blend::TurnChoice::MitreFirst,
+        fit: scx_surface::blend::NetFit::Exact,
+        ..scx_blend::BlendOptions::default()
+    };
+    for r in [1.25, 3.0] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let got = scx_blend::blend_with(&body, &asks, &opts, &mut cx)
+            .unwrap_or_else(|x| panic!("R {r}: {x:?}"));
+        let out = &got.done.body;
+        sound(out);
+        let full = scx_check::check(out, &mut cx, Scope::Full).unwrap();
+        assert_eq!(full.class, Class::Solid, "R {r}: {full:?}");
+        assert!(full.is_clean(), "R {r}: {full:?}");
+        let want = 20.0 * edge_contact_section(r, h) - fill_over_floor_disc(r, h, (1.0, 0.8));
+        close(vol(out) - vol(&body), want, 1e-11);
+        assert!(
+            got.done.report.warnings.is_empty(),
+            "R {r}: {:?}",
+            got.done.report.warnings
+        );
+    }
+}

@@ -33,7 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{MergeFaces, Removed, Warning, WarningKind};
+use scx_brep::op::{MergeFaces, Raise, Removal, Removed, Warning, WarningKind};
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -43,11 +43,12 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
@@ -104,7 +105,7 @@ pub(crate) struct Built {
     /// left out (PF2783).
     pub(crate) warnings: Vec<Warning>,
     /// The edges whose accuracy a collapsed lens raised.
-    pub(crate) raised: Vec<scx_brep::op::Raise>,
+    pub(crate) raised: Vec<Raise>,
     /// Each face of `body` that is a piece of one operand face alone, with that face: every
     /// kept face but a merge's survivor (research 101).
     pub(crate) origins: BTreeMap<FaceId, (Side, FaceId)>,
@@ -443,6 +444,19 @@ fn selected(
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
+    // PF2784: each piece on a face of the other side (a coincident pair's) the selection
+    // drops, read before it goes.
+    let mut dropped: Vec<crate::guard::Dropped> = Vec::new();
+    // Each draft edge's faces, by operand face: a piece on the other side's face shares its
+    // edges with that face's pieces (its partner among the pair it is a copy of).
+    let mut edge_faces: BTreeMap<EdgeId, Vec<(Side, FaceId)>> = BTreeMap::new();
+    for fc in m.draft.faces() {
+        if let Some(&owner) = cls.owner.get(&fc.id()) {
+            for u in fc.uses() {
+                edge_faces.entry(u.record().edge).or_default().push(owner);
+            }
+        }
+    }
     for (&f, &(side, of)) in order.chain(lone_last) {
         let c = cls.class.get(&f).copied().ok_or_else(defect)?;
         // A sheet's piece (PF2252): no material side to add the tool on; kept by the cell
@@ -493,22 +507,38 @@ fn selected(
             _ => labels.sides(ops, side, of, c, back)?,
         };
         let picked = sides.and_then(|sides| Some((sides, pick(rule, sides, back)?)));
-        match picked {
-            Some((sides, p)) => {
-                kept.insert(
-                    f,
-                    Kept {
-                        side,
-                        of,
-                        back: p.back,
-                        both: p.both,
-                        cells: sides,
-                    },
-                );
+        if let Some((sides, p)) = picked {
+            kept.insert(
+                f,
+                Kept {
+                    side,
+                    of,
+                    back: p.back,
+                    both: p.both,
+                    cells: sides,
+                },
+            );
+        } else {
+            if let (Class::On { .. }, Some(sides)) = (c, sides) {
+                let edges: Vec<EdgeId> = m
+                    .draft
+                    .face(f)
+                    .map_or_default(|fc| fc.uses().map(|u| u.record().edge).collect());
+                let across: BTreeSet<FaceId> = edges
+                    .iter()
+                    .flat_map(|e| edge_faces.get(e).into_iter().flatten())
+                    .filter(|&&(s, _)| s != side)
+                    .map(|&(_, g)| g)
+                    .collect();
+                dropped.push(crate::guard::Dropped {
+                    side,
+                    of,
+                    across,
+                    solid: (rule.solid)(sides[0]),
+                    edges,
+                });
             }
-            None => {
-                m.draft.remove_face(f);
-            }
+            m.draft.remove_face(f);
         }
     }
     // PF2783: a coincident pair's film that the selection leaves out (a wall between two
@@ -516,7 +546,8 @@ fn selected(
     // face is kept: each piece left out is named, and the result records the film's area
     // and its bound on the volume.
     let mut warnings: Vec<Warning> = Vec::new();
-    for film in crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)? {
+    let left_out = crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
+    for film in &left_out {
         let on: Vec<FaceId> = [(Side::A, film.faces[0]), (Side::B, film.faces[1])]
             .iter()
             .flat_map(|key| m.pieces.get(key).into_iter().flatten().copied())
@@ -547,7 +578,7 @@ fn selected(
                 (front && k.cells[0] == m) || (back && k.cells[1] == m)
             })
     };
-    crate::guard::thin_at_contacts(
+    let mut thin = crate::guard::thin_at_contacts(
         ops,
         ff,
         rule,
@@ -557,6 +588,26 @@ fn selected(
         budget,
         stop,
     )?;
+    // What the build drops between coincident pairs, with the kept faces along each sheet's
+    // outline, held to the result's connectivity once it is built (PF2784): the films read
+    // above, and the walls opened and gaps closed PF2783 read on coincident pairs (a lone
+    // piece's own reading is `thin_at_contacts`').
+    let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
+    for film in left_out.iter().filter(|f| paired.contains(&f.faces)) {
+        match film.how {
+            Removal::Opened => thin.walls.insert(film.faces),
+            Removal::Closed => thin.gaps.insert(film.faces),
+            _ => false,
+        };
+    }
+    let sheets = crate::guard::sheets(
+        &dropped,
+        &thin,
+        m.draft
+            .faces()
+            .map(|fc| (fc.id(), fc.uses().map(|u| u.record().edge).collect())),
+    );
+    let films = thin.films;
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()
@@ -694,7 +745,7 @@ fn selected(
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, budget, stop)?;
     // PF2204: a lens under the coincidence is one edge; a cellular build keeps its walls.
-    let raised = if cellular {
+    let mut raised = if cellular {
         Vec::new()
     } else {
         let (w, r) = lens::lenses(&mut m, doc, budget, stop)?;
@@ -735,6 +786,9 @@ fn selected(
     for f in faces {
         m.draft.end_at_one_uv(f, &doc).map_err(|_| defect())?;
     }
+    for film in &films {
+        record_film(&mut m, &kept, film, &mut warnings, &mut raised)?;
+    }
     m.record_sampled();
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this
@@ -754,6 +808,11 @@ fn selected(
     let cells = cells
         .then(|| region_cells(&body, &kept, rule))
         .transpose()?;
+    crate::guard::sheets_held(
+        &body,
+        |f| absorbed.get(&f).map_or(f, |&(s, _, _)| s),
+        &sheets,
+    )?;
     for &(survivor, _, _) in absorbed.values() {
         kept.remove(&survivor);
     }
@@ -770,6 +829,54 @@ fn selected(
         raised,
         origins,
     })
+}
+
+/// What dropping `film` moved the result by (PF2684): each edge of a kept piece of either
+/// face of the pair stands off the exact result's by up to the film's `bound`, its recorded
+/// accuracy raised to that where it was less ([`scx_brep::op::Report::raised`], with an
+/// [`WarningKind::AccuracyRaised`] warning).
+fn record_film(
+    m: &mut Imprint,
+    kept: &BTreeMap<FaceId, Kept>,
+    film: &crate::guard::Film,
+    warnings: &mut Vec<Warning>,
+    raised: &mut Vec<Raise>,
+) -> Result<(), BooleanError> {
+    let after = Accuracy::new(Length::from_mm(film.bound)).ok_or_else(defect)?;
+    let pieces: Vec<FaceId> = kept
+        .iter()
+        .filter(|(f, k)| {
+            [(Side::A, film.faces[0]), (Side::B, film.faces[1])].contains(&(k.side, k.of))
+                && m.draft.face(**f).is_some()
+        })
+        .map(|(&f, _)| f)
+        .collect();
+    let mut edges = BTreeSet::new();
+    for f in pieces {
+        let face = m.draft.face(f).ok_or_else(defect)?;
+        edges.extend(face.uses().map(|u| u.record().edge));
+    }
+    for e in edges {
+        let g = m.draft.edge_mut(e).ok_or_else(defect)?;
+        let before = g.accuracy.as_ref().map_or(Accuracy::ZERO, |r| r.acc);
+        if after <= before {
+            continue;
+        }
+        g.accuracy = Some(Arc::new(Recorded {
+            acc: after,
+            basis: Basis::Measured,
+        }));
+        raised.push(Raise {
+            entity: Entity::Edge(e),
+            before,
+            after,
+        });
+        warnings.push(Warning {
+            entity: Entity::Edge(e),
+            kind: WarningKind::AccuracyRaised,
+        });
+    }
+    Ok(())
 }
 
 /// The cell of each of `body`'s regions, read from the kept faces bounding it: every face
