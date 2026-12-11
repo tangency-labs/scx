@@ -84076,3 +84076,22 @@ The pin refuses all three ops (`triangle_decomposition`: legs shorter than the b
 - Open for review: the 1e-11 depth is the guard's stated numeric zero, not the true rounding
   of these coordinates (about 1e-14); reading it as a lump would refuse the intersection
   `ThinnerThanResolution` as at 3e-11.
+
+PF2882 review fixes, cost (instructions:u, release, one pinned core, op only (run minus
+load-only run), no check, best of 3; main ddb1aa95d7 / ball-seeds-1 rebased ede5782fa5 /
+review fixes 7a7254a281; pin ba1011fe0d, same cases, release probe with SolidCraft's fixes,
+`boolean` under `Contract::Closed`):
+x u 4e-3 refused 2.820G / 5.610G / 5.610G (pin 31.50G); x u 1e-2 refused 2.812G / 5.569G /
+5.569G (pin 24.62G); x i 1e-2 refused 2.812G / 9.732G / 9.732G (pin 16.60G); x s 1e-2
+refused 2.812G / 5.573G / 5.573G (pin 20.56G); x u 1e-4 refused 0.206G / 5.754G / 5.754G
+(pin 27.47G); built on main: x u 0.1 47.238M / 47.241M / 47.241M (pin 23.03G), z u 1e-2
+15.235M / 15.236M / 15.237M (pin 4.885G), o u 1e-2 2.7777G / 2.7776G / 2.7776G (pin
+8.534G); the PF2915 case (rest): u 5.79M / 7.91M / 6.88M, i 4.06M / 6.18M / 5.15M, s 4.06M /
+6.18M / 5.15M (pin refuses at 0.6-0.9M). Every case builds the same topology on both
+branches, and close_balls' volumes hold. The pin figures are about 5-20x ball-seeds-1's
+(1.2-5.2G) on the same cases; this probe calls `make_sphere` and `boolean` once per process,
+with or without SolidCraft's fixes (x u 1e-2: 24.83G without), and the cause of the
+difference is not found. retries: none. slow-downs: the review fixes cost nothing measurable
+on the x band (+1e-6 %); against main the PF2915 case costs +1.1M (+19 % u, +27 % i and s)
+for the pole test's feet (ball-seeds-1's branch: +2.1M); sampled: none. solidcore bugs: none.
+pin-shape: none.
