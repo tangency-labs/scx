@@ -441,6 +441,88 @@ pub fn extend_by_side_margins(
     }
 }
 
+/// A face's surface continued for its offset as the pin's `extended_by_margin`
+/// (`offset_executive/reach.rs`) continues it: a NURBS surface's net is grown `margin` past
+/// each of its own sides, Ruled ([`extend_sides_over`], the pin's
+/// `extended_sides_keeping_parameters(.., Continuity::Ruled, ..)`), and where the grown rows
+/// may reach less than `margin` across a side (`shortest`, a lower bound from the control
+/// rows), grown again by `margin^2 / shortest`, the pin's second ask. A second ask refused
+/// keeps the first, as the pin keeps it on `ExtendRefused` (not a retry after a failure: the
+/// pin's two-step sizing, decided by the first extension's geometry).
+///
+/// The box returned is where the offset is wanted: past a side of `fb` on its net's end, the
+/// grown side; past a side inside the net, `fb` grown by `margin` ([`grown_by`]) within the
+/// net, where the surface itself goes on. The pin offsets its whole grown surface; the box
+/// here is the face's part of it.
+///
+/// Every other surface is grown as [`extend_by_margin`] grows it (an analytic kind is its own
+/// continuation either way). A first ask refused leaves the surface as it is and the box `fb`,
+/// as [`extend_by_side_margins`] does.
+///
+/// The offset's meets take it where the Natural continuation is not proved to keep its normal
+/// (row PF2933, ruled 12-11): a NURBS end piece's own
+/// polynomial continued far past its span may lose its normal (a degree-4 quarter round
+/// grown 0.96 of its domain past its end, SolidCraft's railed-loft shell, PF2625), where the
+/// offset has no definition; a row continued along its end tangent keeps it.
+///
+/// Returns the grown surface, the box, and what the growth owes (the closure test's
+/// [`Owed::SurfaceClosure`], sampled as the pin's `base_is_closed`), for the caller to note.
+#[must_use]
+pub fn extend_ruled_by_margin(
+    s: &Surface,
+    fb: Extent2d,
+    margin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> (Surface, Extent2d, Vec<Owed>) {
+    let margin = grows(margin);
+    let Surface::Nurbs(n) = s else {
+        let (grown, to) = extend_by_margin(s, fb, margin);
+        return (grown, to, Vec::new());
+    };
+    if margin == 0.0 {
+        return (s.clone(), fb, Vec::new());
+    }
+    let net = n.domain();
+    let Ok(first) = extend_sides_over(s, net, ContinueAs::Ruled, margin, budget, stop) else {
+        return (s.clone(), fb, Vec::new());
+    };
+    let made = match shortest_across(&first.surface, net, first.to) {
+        Some(shortest) if shortest < margin * (1.0 - 1.0e-9) => {
+            let again = margin * (margin / shortest);
+            extend_sides_over(s, net, ContinueAs::Ruled, again, budget, stop).unwrap_or(first)
+        }
+        _ => first,
+    };
+    let inside = grown_by(s, fb, margin);
+    let to = made.to;
+    let side = |at_end: bool, grown: f64, within: f64| if at_end { grown } else { within };
+    let over = Extent2d::from_bounds(
+        side(
+            fb.x_min() <= net.x_min(),
+            to.x_min(),
+            inside.x_min().max(net.x_min()),
+        ),
+        side(
+            fb.y_min() <= net.y_min(),
+            to.y_min(),
+            inside.y_min().max(net.y_min()),
+        ),
+        side(
+            fb.x_max() >= net.x_max(),
+            to.x_max(),
+            inside.x_max().min(net.x_max()),
+        ),
+        side(
+            fb.y_max() >= net.y_max(),
+            to.y_max(),
+            inside.y_max().min(net.y_max()),
+        ),
+    )
+    .unwrap_or(fb);
+    (made.surface, over, made.owed)
+}
+
 /// How a face's surface is continued past its box when a caller asks for `asked`: the pin's
 /// rule "analytic kinds as themselves" (`Surface::extended_sides_with` ->
 /// `analytic_extended_sides`, `surface/extend/sides.rs` and `analytic.rs`, row PF1512). A

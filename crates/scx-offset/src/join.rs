@@ -71,7 +71,7 @@ use crate::error::{
     OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
 };
 use crate::faces::offsets_by;
-use crate::meets::{Meet, meet_surface};
+use crate::meets::{Meet, keeps_normal, meet_surface};
 use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
@@ -608,8 +608,23 @@ fn replaced_on_nets(
     let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let zone = body.resolution().zone().mm();
     let proofs = cx.settings.proofs;
+    // One continuation for every NURBS face: Ruled where any face's own does not keep its
+    // normal (`meets` module docs, "Room to grow"; row PF2933).
+    let keeps = offsets_by(body, asks, stop, |face, along| {
+        keeps_normal(face, along, &distances, zone, budget, stop)
+    })
+    .map_err(OffsetError::Faces)?;
+    let ruled = keeps.iter().any(|(_, _, _, keeps)| !keeps);
     let made = offsets_by(body, asks, stop, |face, along| {
-        meet_surface(face, along, &distances, (aim, proofs), zone, budget, stop)
+        meet_surface(
+            face,
+            along,
+            &distances,
+            (aim, proofs),
+            (zone, ruled),
+            budget,
+            stop,
+        )
     })
     .map_err(OffsetError::Faces)?;
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());
@@ -644,9 +659,13 @@ fn replaced_on_nets(
                 net,
                 exact,
                 deferred,
+                owed,
                 ..
             } => {
                 nets = true;
+                for o in owed {
+                    cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
+                }
                 // A net fitted under `Proofs::Defer` (row PF2827): its bound is an estimate,
                 // kept out of `fits` (row PF2873), and the net is the face, so no record of
                 // the body carries its distance from the exact offset. The face carries the
