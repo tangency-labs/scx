@@ -528,7 +528,13 @@ impl Curve {
             };
             let one_way = self
                 .tangent_cone(first.over.0, last.over.1)
-                .is_some_and(|c| (angle(c.axis, n) - 0.5 * PI).abs() >= c.half_angle + PART);
+                .is_some_and(|c| {
+                    // the cone holds every tangent (rounding included), so one clear of square
+                    // by the angle's own rounding runs one way: the curve parting from another
+                    // curve's cone by `PART` is not asked of a plane (row PF2841: a round's
+                    // rail circle meets a sphere's seam plane 0.036 rad off square)
+                    (angle(c.axis, n) - 0.5 * PI).abs() > c.half_angle + gamma(8) * PI
+                });
             if one_way {
                 return Some(1);
             }

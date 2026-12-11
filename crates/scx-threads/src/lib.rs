@@ -17,6 +17,8 @@
 //! - [`pipe`]: the ISO pipe threads G, R, Rc and Rp and the American NPT, NPTF, NPSM, NPSL, NPSC, NPSF and NPSI.
 //! - [`pg`], [`square`], [`knuckle`]: the Pg conduit thread (DIN 40430), the square thread and the knuckle thread
 //!   (DIN 405), sizes and basic dimensions from publishers' tables, with no classes.
+//! - [`camera_filter`]: the screw-in photographic filter threads of ISO 1948 and JIS B 7111 (28 sizes), on the ISO
+//!   metric profile.
 //! - [`custom`]: a thread no standard lists, a standard's profile at the diameter and pitch its designation gives.
 //! - [`catalogue`]: one door to every family: the 2,176 threads of the database's catalogue in 29 items, found by
 //!   designation or by numbers, each with the same view (dimensions, form, classes and limits, tap drills,
@@ -32,6 +34,7 @@
 
 pub mod acme;
 pub mod buttress;
+pub mod camera_filter;
 pub mod catalogue;
 pub mod custom;
 mod error;

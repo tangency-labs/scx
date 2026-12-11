@@ -306,3 +306,47 @@ fn a_deferral_noted_on_a_face_is_settled_on_its_edge_as_deferred() {
         }]
     );
 }
+
+/// Row PF2852 (fast mode): `op::deferred` lists one skipped proof per entity, so a deferral
+/// noted on a face whose edges are listed already (here every use bound of the face owes a
+/// deferred proof, as a face on deferred pcurves does) goes on an end of its edges, where it
+/// is listed; once every edge and end of the face owes one it is not dropped but warned of.
+#[test]
+fn a_face_deferral_goes_where_op_deferred_lists_it() {
+    use scx_brep::op::{PlainCx, deferred, settle};
+    let d = doc();
+    let (b, _) = produced(&built(), DEFERRED);
+    let f = b.faces().next().unwrap().id();
+    let note = |body: &mut Brep| {
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&d);
+        let mark = cx.scratch.owed_mark();
+        let _ = cx.defer_at(Owed::OffsetFit, Some(Entity::Face(f)));
+        settle(body, cx.scratch, mark)
+    };
+    let mut body = b.clone();
+    let w = note(&mut body);
+    assert!(w.is_empty(), "{w:?}");
+    let fit: Vec<Entity> = deferred(&body)
+        .into_iter()
+        .filter(|&(_, o)| o == Owed::OffsetFit)
+        .map(|(e, _)| e)
+        .collect();
+    assert!(matches!(fit[..], [Entity::Vertex(_)]), "{fit:?}");
+    // Note it again until the face's edges and ends are all taken: each note is listed
+    // once, and the next one is warned of.
+    let ends = b.vertices().count();
+    let mut warned = Vec::new();
+    for _ in 0..ends {
+        warned = note(&mut body);
+        if !warned.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        warned.iter().map(|w| w.kind).collect::<Vec<_>>(),
+        vec![WarningKind::Deferred {
+            owed: Owed::OffsetFit
+        }]
+    );
+}

@@ -65,7 +65,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
-use scx_surface::{Definition, Surface};
+use scx_surface::Surface;
 
 use crate::error::{
     OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
@@ -640,14 +640,19 @@ fn replaced_on_nets(
                     let _ = cx.defer_at(Owed::FitWithin, Some(scx_brep::Entity::Face(face)));
                 }
             }
-            Meet::Net { net, exact, .. } => {
+            Meet::Net {
+                net,
+                exact,
+                deferred,
+                ..
+            } => {
                 nets = true;
-                // A net fitted under `Proofs::Defer` (row PF2827): its bound is an estimate.
-                if let Surface::Procedural(p) = &exact
-                    && let Definition::Offset(o) = p.definition()
-                    && o.proof().deferred().is_some()
-                {
-                    let _ = cx.defer(Owed::OffsetFit);
+                // A net fitted under `Proofs::Defer` (row PF2827): its bound is an estimate,
+                // kept out of `fits` (row PF2873), and the net is the face, so no record of
+                // the body carries its distance from the exact offset. The face carries the
+                // note (row PF2852), settled where `op::deferred` lists it.
+                if deferred {
+                    let _ = cx.defer_at(Owed::OffsetFit, Some(scx_brep::Entity::Face(face)));
                 }
                 with.push((face, net));
                 exacts.insert(face, exact);
