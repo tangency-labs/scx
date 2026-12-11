@@ -933,6 +933,11 @@ fn can_with_its_lid_at(lid_z: f64) -> Exchange {
 
 /// [`can_with_its_lid_at`] in a context that states `uncertainty` mm.
 fn can_within(lid_z: f64, uncertainty: f64) -> Exchange {
+    exchange(&can_data(lid_z, uncertainty))
+}
+
+/// The data section of [`can_within`].
+fn can_data(lid_z: f64, uncertainty: f64) -> String {
     let mut w = W {
         s: format!(
             "#1=CARTESIAN_POINT('',(0.,0.,0.));
@@ -976,7 +981,7 @@ fn can_within(lid_z: f64, uncertainty: f64) -> Exchange {
         n: 100,
     };
     w.rep(&[22], uncertainty, false);
-    exchange(&w.s)
+    w.s
 }
 
 /// The can of [`can_with_its_lid_at`] with a cavity, a 1 mm ball at its middle (a sphere of
@@ -1081,6 +1086,167 @@ fn a_gap_within_the_files_uncertainty_is_not_held_to_the_bodys_size() {
     assert!(
         (250.0 * PI - 1e-6..=251.25 * PI + 1e-6).contains(&v),
         "volume {v}"
+    );
+}
+
+/// Row PF2870: a face built alone for a refused body's sheet is held to the body's size,
+/// not its own. The tall can's bottom is on a surface the build does not take yet, so the
+/// solid is refused and its faces are built alone; its lid lies 0.009 mm above its rim, past
+/// what the lid alone (a disk 8.5 mm across its box) carries as accuracy (0.009 x 1000 > 8.5)
+/// but within what the can (13.1 mm across) carries. The lid is kept, its rim's gap a raise,
+/// as the solid's own build would have kept it; only the bottom is left out.
+#[test]
+fn a_face_built_alone_is_held_to_its_bodys_size() {
+    let imp = imported_as_surfaces(&exchange(&tall_can_data(LIFT, false)));
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let b = &imp.built[0];
+    let s = b.surfaces.as_ref().unwrap();
+    let out: Vec<u64> = s.left_out.iter().map(|u| u.entity).collect();
+    assert_eq!(out, [15], "{:?}", s.left_out);
+    let mut kept: Vec<u64> = b.faces.iter().map(|(e, _)| *e).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [20, 45, 72]);
+    assert!(b.raised.iter().any(|r| r.entity == 55), "{:?}", b.raised);
+    full_clean(b);
+}
+
+/// Each finding of the Full check on `b`'s body; asserts there is none.
+fn full_clean(b: &Built) {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let full = scx_check::check(&b.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(full.list.is_empty(), "{:?}", full.list);
+}
+
+/// The lid's height over the tall can's rim: past what the lid alone (8.5 mm across) or with
+/// the upper wall (8.54 mm) carries, within the can's 13.1 mm, and short of the Full check's
+/// 1000 zones (0.01 mm) at the default resolution.
+const LIFT: f64 = 0.009;
+
+/// A can 10 mm tall and 6 across, its wall split at z = 9 (`#20` below, `#72` above), its
+/// bottom on a surface the build does not take yet (and its lower wall too with `lower`), its
+/// lid `lift` above its rim.
+fn tall_can_data(lift: f64, lower: bool) -> String {
+    let lid_z = 10.0 + lift;
+    let wall = if lower {
+        "#19=CURVE_BOUNDED_SURFACE('',#47,(),.F.);"
+    } else {
+        "#19=CYLINDRICAL_SURFACE('',#5,3.);"
+    };
+    let mut w = W {
+        s: format!(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#7=CARTESIAN_POINT('',(3.,0.,0.));
+#8=VERTEX_POINT('',#7);
+#9=CIRCLE('',#5,3.);
+#10=EDGE_CURVE('',#8,#8,#9,.T.);
+#11=ORIENTED_EDGE('',*,*,#10,.F.);
+#12=EDGE_LOOP('',(#11));
+#13=FACE_OUTER_BOUND('',#12,.T.);
+#14=CURVE_BOUNDED_SURFACE('',#46,(),.F.);
+#46=PLANE('',#5);
+#15=ADVANCED_FACE('Bottom',(#13),#14,.F.);
+#16=ORIENTED_EDGE('',*,*,#10,.T.);
+#17=EDGE_LOOP('',(#16));
+#18=FACE_BOUND('',#17,.T.);
+{wall}
+#47=CYLINDRICAL_SURFACE('',#5,3.);
+#20=ADVANCED_FACE('Lower',(#18,#37),#19,.T.);
+#30=CARTESIAN_POINT('',(0.,0.,9.));
+#31=AXIS2_PLACEMENT_3D('',#30,#2,#3);
+#32=CARTESIAN_POINT('',(3.,0.,9.));
+#33=VERTEX_POINT('',#32);
+#34=CIRCLE('',#31,3.);
+#35=EDGE_CURVE('',#33,#33,#34,.T.);
+#36=ORIENTED_EDGE('',*,*,#35,.F.);
+#37=FACE_BOUND('',#38,.T.);
+#38=EDGE_LOOP('',(#36));
+#60=ORIENTED_EDGE('',*,*,#35,.T.);
+#61=EDGE_LOOP('',(#60));
+#62=FACE_BOUND('',#61,.T.);
+#50=CARTESIAN_POINT('',(0.,0.,10.));
+#51=AXIS2_PLACEMENT_3D('',#50,#2,#3);
+#52=CARTESIAN_POINT('',(3.,0.,10.));
+#53=VERTEX_POINT('',#52);
+#54=CIRCLE('',#51,3.);
+#55=EDGE_CURVE('',#53,#53,#54,.T.);
+#56=ORIENTED_EDGE('',*,*,#55,.F.);
+#57=EDGE_LOOP('',(#56));
+#58=FACE_BOUND('',#57,.T.);
+#71=CYLINDRICAL_SURFACE('',#5,3.);
+#72=ADVANCED_FACE('Upper',(#62,#58),#71,.T.);
+#39=ORIENTED_EDGE('',*,*,#55,.T.);
+#40=EDGE_LOOP('',(#39));
+#41=FACE_OUTER_BOUND('',#40,.T.);
+#42=CARTESIAN_POINT('',(0.,0.,{lid_z:?}));
+#43=AXIS2_PLACEMENT_3D('',#42,#2,#3);
+#44=PLANE('',#43);
+#45=ADVANCED_FACE('Lid',(#41),#44,.T.);
+#21=CLOSED_SHELL('',(#15,#20,#72,#45));
+#22=MANIFOLD_SOLID_BREP('Can',#21);
+"
+        ),
+        n: 100,
+    };
+    w.rep(&[22], 1e-7, false);
+    w.s
+}
+
+/// Row PF2870: the kept faces of a refused body are built together, and sewn, held to the
+/// body's size as each was alone. The tall can's bottom and lower wall are on a surface the
+/// build does not take yet, and its lid lies 0.009 mm above its rim: past what the lid alone
+/// (8.5 mm across its box) or with the upper wall (8.54 mm) carries as accuracy (0.009 x
+/// 1000 = 9), within what the can (13.1 mm) carries. The bottom and lower wall are left
+/// out; the upper wall and the lid are kept, the rim's gap a raise. Before the sheet was
+/// held to the body's size too, the lid kept alone made the sheet refuse `GapPastBody` on
+/// the rim and the whole body came in as nothing.
+#[test]
+fn the_kept_faces_together_are_held_to_their_bodys_size() {
+    let imp = imported_as_surfaces(&exchange(&tall_can_data(LIFT, true)));
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let b = &imp.built[0];
+    let s = b.surfaces.as_ref().unwrap();
+    let mut out: Vec<u64> = s.left_out.iter().map(|u| u.entity).collect();
+    out.sort_unstable();
+    assert_eq!(out, [15, 20], "{:?}", s.left_out);
+    let mut kept: Vec<u64> = b.faces.iter().map(|(e, _)| *e).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [45, 72]);
+    assert!(b.raised.iter().any(|r| r.entity == 55), "{:?}", b.raised);
+    full_clean(b);
+}
+
+/// Row PF2870: a vertex written off its curves never makes the body larger than its edges.
+/// The can's lid lies 0.03 mm above its rim, past what the can (17.3 mm across) carries; its
+/// bottom's vertex is written 50 mm below its circle, which would make a box of the vertices
+/// 60 mm across. The lid is still left out for its rim's gap.
+#[test]
+fn a_vertex_off_its_curves_does_not_widen_the_body() {
+    let mut text = can_data(10.03, 1e-7);
+    let plane = "#14=PLANE('',#5);";
+    text = text.replace(
+        plane,
+        "#14=CURVE_BOUNDED_SURFACE('',#46,(),.F.);\n#46=PLANE('',#5);",
+    );
+    let vertex = "#7=CARTESIAN_POINT('',(5.,0.,0.));";
+    assert_eq!(text.matches(vertex).count(), 1);
+    text = text.replace(vertex, "#7=CARTESIAN_POINT('',(5.,0.,-50.));");
+    let imp = imported_as_surfaces(&exchange(&text));
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let s = imp.built[0].surfaces.as_ref().unwrap();
+    let lid = s.left_out.iter().find(|u| u.entity == 45);
+    assert!(
+        matches!(
+            lid.map(|u| &u.why),
+            Some(BuildError::GapPastBody { entity: 35, .. })
+        ),
+        "{:?}",
+        s.left_out
     );
 }
 

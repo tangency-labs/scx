@@ -41,7 +41,6 @@ use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::extent1d::Extent1d;
-use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -49,7 +48,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Cylinder, Plane, Surface};
 
-use super::{Assembler, EdgeIn, FaceIn, Result, edge_in_box};
+use super::{Assembler, EdgeIn, FaceIn, Result};
 use crate::import::{BuildError, GeomCause, Note};
 
 /// The highest wall (mm) built again between a floor and the edges it was given: a step a few
@@ -105,13 +104,7 @@ impl Assembler<'_> {
             }
         }
         // The body's size as the gaps step takes it: the diagonal of its edges' box.
-        let Some(size) = self
-            .edges
-            .iter()
-            .filter_map(edge_in_box)
-            .reduce(Extent3d::union)
-            .map(|b| b.size().length())
-        else {
+        let Some(size) = self.size() else {
             return Ok(());
         };
         // Every floor's walls are chosen against the topology as read: competing floors that

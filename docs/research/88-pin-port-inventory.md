@@ -82744,6 +82744,49 @@ Test added: `narrow_cells_are_laid_as_wide_ones` (scx-tess `grid.rs`): a cylinde
 
 retries: none. slow-downs: `Grid::blocks` reads each cell's side twice more (loft 0.0625 +0.9% instructions). sampled: none. solidcore bugs: `loft-display-mesh-misses-chord-and-angle`. pin-shape: none.
 
+## PF2870 as built (12-06, area-fish-step-2): a face built alone is held to its body's size
+
+When a solid is refused and its faces come in as surfaces (`build::as_surfaces`), each face is
+first built alone to find the ones to leave out. Each of those builds judged the gap rule
+(`BuildError::GapPastBody`, row PF2029: a gap raised past a thousandth of the body's size, Test
+82's ratio) and the walls step against the box of that one face's edges, not the body's. On
+SolidCraft's fish sheet (body about 31.3 mm) faces whose edges stand 7e-3 to 2.8e-2 mm off were
+left out against their own size (on the `around16727` cut, #20614: gap 0.0281 mm against 9.97 mm).
+
+Fix (`scx-step` `build.rs`, `assemble.rs`, `assemble/walls.rs`): `as_surfaces` takes the box of
+the body's vertices once (`corners`: each `EDGE_CURVE`'s `VERTEX_POINT`s that lie on its curve
+within the allowance, one foot each), and each face built alone, and the kept faces built
+together for the sheet, are assembled `within_body` of it: `Assembler::size` is the diagonal of
+the faces' edge box joined with that vertex box. A vertex on its curve is at an end of that
+edge, so the body's edge box holds the vertex box and the size taken is never more than the
+body's own: no face is kept that the whole body's rule would leave out. A vertex written off
+its curves (a mistyped point) is left out of the box. (Review 12-11: the first version judged
+the sheet on its own edges, so a lid kept alone made the sheet refuse `GapPastBody` and the
+whole body came in as nothing; and it took every vertex as written.) The pin builds these faces alone through SMLib and raises the body tolerance to cover
+the widest edge (`cover_widest_tolerance`, `topology/brep/p2.rs`), so it keeps them all; the
+body's size is the nearer reading of PF2029's rule.
+
+- Result (SURF, `around16727`): main keeps 1 face (#20614 left out, `step_gap_past_body`), the
+  branch keeps 2 (#20614 kept with its gap recorded); #16727, #17292, #18030 stay left out
+  `step_edge_past_patch` (PF2871). The pin keeps all 5 as an open body. `face16727` and
+  `rational9` unchanged.
+- Costs (instructions:u, one pinned core, dev profile with debug assertions, whole import incl.
+  parse, best of 3): `around16727` SURF main 9.833G -> branch 9.887G (+0.55%, the kept face
+  built in the joint sheet, and the vertex feet); `face16727` (refused) 6.192G -> 6.196G
+  (+0.05%). Pin (release,
+  `step_import`, whole run) on `around16727`: 368.4G.
+- Tests (`scx-step tp_kernel`, a can 10 mm tall and 6 across, wall split at z = 9, lid 0.009 mm
+  above its rim: the lid alone is 8.5 mm across, with the upper wall 8.54 mm, the can 13.1 mm;
+  each kept body Full-clean): `a_face_built_alone_is_held_to_its_bodys_size` (bottom
+  unsupported; fails on main with the lid left out),
+  `the_kept_faces_together_are_held_to_their_bodys_size` (bottom and lower wall unsupported;
+  fails on the first version, nothing imported), `a_vertex_off_its_curves_does_not_widen_the_body`
+  (the r 5 can, lid 0.03 mm up, bottom vertex written 50 mm off its circle: the lid stays left
+  out). A raise at or past 0.01 mm is the Full check's `WideEdge` at the default resolution,
+  which PF2029's rule allows on a body past 10 mm: the cans are sized under it. Removed: none. Pin tests: none for this
+  (the pin has no size rule here).
+- retries: none. slow-downs: one read of the body's edge curves and vertex points, one foot
+  per vertex, per `as_surfaces` call (measured above). sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2871 as built (12-06, area-fish-step-3): the fish sheet's PastPatch faces after PF2868, and the undecided gap's kind
 
 Tracking row. After PF2868 (FS1) and PF2870 the three fish cuts were re-run (`face16727`,
