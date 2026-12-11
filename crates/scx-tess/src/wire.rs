@@ -7,7 +7,7 @@ use scx_num::budget::{Budget, Stop};
 
 use crate::edge::{insert_parameters, sample_edge_for};
 use crate::error::{TessDefect, TessError, TessRefusal};
-use crate::grid::Grids;
+use crate::grid::{Cells, Grids};
 use crate::ids::edge_index;
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::TessSpec;
@@ -31,7 +31,7 @@ pub fn wireframe(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Mesh, TessError> {
-    wire(body, spec, &Grids::new(body), budget, stop).map(|(mesh, _)| mesh)
+    wire(body, spec, &Grids::proved(body, Cells::OnAsk), budget, stop).map(|(mesh, _)| mesh)
 }
 
 /// [`wireframe`], with each polyline's sample parameters beside it (`params[i]` for

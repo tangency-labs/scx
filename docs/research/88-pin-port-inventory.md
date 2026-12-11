@@ -86142,6 +86142,30 @@ The round itself is unchanged: `band` is read only under `Scope::Full`.
 retries: none. The grading bar is chosen from the run's reach and the widest ball, before anything is asked.
 slow-downs: the Full check of this result is +2.7% (9.15G: one more band proof, on the graded cut, at vertex 41's end). Elsewhere, any smooth joint whose dropped run lies between half and all of its widest ball now pays one more band proof on a graded cut. That is not measured on the corpora (the coordinator's case-cost runs per gate batch). A `// perf: row PF2945` comment marks it at the site.
 pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2886 tess-edge slice 2 as built (12-06): a proved grid's cells bounded when read
+
+**Cause.** An edge's steps read only the grid cells along its pcurve (one cell grown each way), but `Grid::of` bounded every cell of the face as it built the grid: 3306 x 126 cells on the fuselage skin, 40k of them quartered, 3.36 s of the 4.35 s a grid took. Building the grid once per sampler (`EdgeSampler`) left that pass on every save.
+
+**Built.** `grid::Cells { Eager, OnAsk }`. `Grid::of` still finds the spans, their bounds, the aspect and the cell cuts over the whole face, so every cell's place and its span's bound are what they were. With `OnAsk` each cell's bound (its boxes met with its span's, then its quarters where the lattice puts more than one point in it) is set when first read (`Grid::cell`, a `OnceCell`), by the code the eager pass ran. `Eager` runs the same per-cell code over every cell in order (`Grid::bounded_whole`), so a face's mesh reads what it read. `EdgeSampler`, `wireframe` and the free `sample_edge` take `OnAsk`; `tessellate` and the boundary checks keep `Eager`. A cell with no bound gives `steps` `None`. The edge then takes the grid bounded whole, as before: on a merged net that falls back to the face's own net, or there is no grid and the face is refused. A face whose unread cells have no bound now gives its other edges their samples, where the eager grid refused the face; its mesh still refuses.
+
+**Bits.** Unchanged wherever the eager grid exists. On the fuselage, all 3 edges' points hash the same before and after, free and cached, and so does the whole mesh at two sizes (39724 points). Unit tests: `cells_bounded_when_read_give_the_eager_grids_steps_and_bounds`: steps along eight lines across the box and every cell's and quarter's bound match the eager grid's bit for bit, on the round band (rational, 64 spans, display angle) and an unevenly run quarter cylinder. One side alone bounds fewer than all cells. `a_cell_with_no_bound_refuses_only_the_pcurves_that_read_it`: one cell given no bound makes the steps across it `None`, leaves the far side's steps as the eager grid's, and makes the grid bounded whole none (the mesh's refusal). The cell is given no bound by hand: no test surface was found whose span encloses while a cell inside it does not.
+
+**Cost** (fuselage, SolidCraft's save spec, test-profile build, instructions:u with the loft-only run subtracted, one pinned core):
+
+| route | before (slice 1) | after | wall before / after |
+|---|---|---|---|
+| free `sample_edge`, all 3 edges | 433.0G | 99.8G | 18.6 s / 4.4 s |
+| one `EdgeSampler`, all 3 edges | 115.9G | 36.1G | 4.8 s / 1.5 s |
+| one `EdgeSampler`, first edge (one skin grid) | 110.9G | 28.5G | 4.5 s / 1.2 s |
+| `tessellate`, whole body (`Eager`) | 144.141G | 144.187G (+0.03%) | noisy, same counts |
+| pin `curve_points` (its own loft, 156 edges) | 12M | | 2.8 ms |
+
+What is left per skin grid is the span bounds (0.77 s, 82k spans) and the cells along the edges. `sample_edge_curve` (slice 1, 4.6G) stays the cheapest route for points that need not meet a mesh. The pin has no proved grid, so it has no row to match the grid routes.
+
+**Memory.** An `OnAsk` grid keeps the span bounds, the cell owners and the build's pole memo, and, on a face's own net, a copy of the net, until it is dropped (an `EdgeSampler`'s life).
+
+retries: none. slow-downs: none (`tessellate` +0.03% instructions, bits unchanged; likely the per-cell slot and the net copy taken before the pass). sampled: none. solidcore bugs: none. pin-shape: none.
 ## offset-strict-4 slice 1 as built (12-11, area-offset-strict-4-1): PF2850 step 2a, the moved round's rails recorded as measured
 
 - **Ruling.** 12-11 "PF2850 strict-gate leftovers": a moved round's edge record may drop from the
