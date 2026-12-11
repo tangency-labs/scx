@@ -475,6 +475,29 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// The same surface as a polynomial net where every weight is one number: the weights
+    /// then cancel (the basis sums to one), so the points are the surface's exactly, on the same
+    /// knots and periods. `None` where the weights differ; a polynomial surface is itself.
+    #[must_use]
+    pub fn as_polynomial(&self) -> Option<Cow<'_, Self>> {
+        let Some(weights) = self.weights() else {
+            return Some(Cow::Borrowed(self));
+        };
+        let w = weights.points();
+        let first = w.first()?;
+        w.iter().all(|x| x == first).then(|| {
+            Cow::Owned(Self {
+                u: self.u.clone(),
+                v: self.v.clone(),
+                points: self.points.clone(),
+                rational: None,
+                period: self.period,
+                patch_tree: OnceLock::new(),
+                hulls: OnceLock::new(),
+            })
+        })
+    }
+
     /// The same surface with the control points `points` (a net of the same shape), on the
     /// same knots and, for a rational surface, the same weights: a control-point edit. Every
     /// check of [`Self::new`] runs on the new points.

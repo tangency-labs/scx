@@ -1754,9 +1754,18 @@ fn certified_gap(
 
 /// How far a pcurve's edge curve stands off it over the whole use, certified, where that is
 /// more than rounding ([`Standing::Near`]). A line or conic on an analytic surface is
-/// searched to a thousandth of the zone; with a spline in it the gap is only proved within
-/// the zone, which costs a fraction of that and is all the check asks; one not proved there
-/// is searched to a sixty-fourth of the zone. The answer is the bracket's upper end.
+/// searched to a thousandth of the zone. One with a spline in it is first proved within the
+/// zone, which is all the writer's test asks; where that bracket is wider than a sixty-fourth
+/// of the zone it is then searched to that width, and the two brackets' common part is the
+/// answer (each holds the gap). The answer is the bracket's upper end, so what is recorded is
+/// the gap measured as far as the searches reach. A search stopped as soon as the gap is
+/// proved within the zone left its bracket's upper end anywhere up to the zone, and that was
+/// recorded: the check takes a use's record as a floor on its trim's reach (`scx_check`
+/// `gaps::trim_bound`, row PF2744), so an unmeasured record held a band at a width the gap
+/// never had (26766's shell, E18 on F10: recorded 9.78e-6, the gap 2.2e-6; row PF2795). The
+/// narrow search alone, in place of the first, ran out of work on a use the first proves
+/// (`cov-shell-plate-with-a-hole-through-its-arc-side`'s edge e4 on face 7, its bracket left
+/// at [4.2e-6, 1.95e-5] against a zone of 1e-5), so it only narrows a proved answer.
 ///
 /// # Errors
 ///
@@ -1817,8 +1826,16 @@ fn standing_off(
     } else {
         Aim::Width(zone / 1024.0)
     })?;
-    if spline && gap.upper() > zone && gap.lower() <= re {
-        gap = search(Aim::Width(fine))?;
+    if spline && gap.width() > fine {
+        // perf: a second search of a spline's gap, to `fine`, wherever the first left a bracket
+        // wider than that (PF2795; it was run only where the first straddled the reach).
+        let narrow = search(Aim::Width(fine))?;
+        if let Some(both) = Bracket::new(
+            gap.lower().max(narrow.lower()),
+            gap.upper().min(narrow.upper()),
+        ) {
+            gap = both;
+        }
     }
     if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
         Ok(Length::from_mm(gap.upper()))

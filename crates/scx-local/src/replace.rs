@@ -3845,8 +3845,13 @@ impl Work<'_, '_> {
                     reach.insert(k, r);
                     r
                 };
+                // The miss becomes the vertex's accuracy: never past the validity limit,
+                // where the second-order reach no longer describes the surfaces (PF2726: a
+                // near-flat saddle's reach of metres let a piece of another branch, 2.6 off
+                // the vertex, end on it).
                 if let Some(r) = r
                     && miss <= r
+                    && miss <= self.res.zone().mm() * MAX_ACCURACY_RATIO
                     && let Some(acc) = Accuracy::new(Length::from_mm(miss))
                 {
                     return Ok(Some((pc, k, acc)));

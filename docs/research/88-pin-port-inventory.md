@@ -81581,3 +81581,148 @@ What reaches this: the screw interference cases (`a_screw_off_its_hole_within_it
 the refusal alone, these cases were refused; with the map they build as before. That pair of runs is this change's
 test. No tests re-expected or removed. Cost: one map lookup per beside face. sampled: none. retries: none.
 slow-downs: none. pin-shape: none. solidcore bugs: none.
+## offset-errorform-1 slice 1: design (12-10, area-offset-errorform-1-1): the pin's error forms as approximate's measure for offsets of nets (PF2628, SD22, PF2625)
+
+Design note, for adversarial review before any code. Ledger rows corrected in the same commit (below).
+
+**Why.** On SD22's flare2 (#21215, `offset_tube_flare` at thickness 2) scx's shell op is 136.56G against the pin's 50.10G (shell-cost-1). 57% of scx's op (about 78G) is the offset fit, `approximate`'s interval branch and bound (`Certified<offset::Source, 3>::over_box`); the pin's whole certified offset is 0.73% of its op. SolidCraft's slow railed-loft shell (PF2625) is 99% in the same call. The pin bounds each Bezier patch of its offset net by closed polynomial forms (Elber and Cohen), one product chain per patch. scx bounds each cell by an interval Taylor model, whose first boxes are 40 to 1100 times the error on a net's offset (88 "PF655 as built"), so it halves boxes, and over-halves spans: the flare's round corner faces, whose offset is exactly linear along the rulings (below), are fitted with 8 `v` spans.
+
+**The pin** (`offset/construction/sheets.rs`, `ErrorForms` and `patch_proof`). For an offset patch `G` (bicubic, polynomial) over a sub-range of one base patch `P/w` (homogeneous, rational or not), with `D' = G w - P = w (G - S)`, `A_u = w P_u - w_u P`, `A_v` likewise (`A_u x A_v = w^4 S_u x S_v` up to a positive factor), the forms are
+- `e = D'.D' - d^2 w^2`,
+- `T = |A_v|^2 r_u^2 - 2 (A_u.A_v) r_u r_v + |A_u|^2 r_v^2`, `r_u = D'.A_u`, `r_v = D'.A_v`,
+- `x2 = |A_u x A_v|^2`, `side = sign(d) D'.(A_u x A_v)`, and `w`.
+
+`bound` is infinite unless the least coefficients of `w`, `x2` and `side` are positive; else, with `tau^2 = max T / (min x2 min w^2)`, it is `tau + (max |e| / min w^2 + tau^2) / |d|`. A patch above the tolerance also takes its four quarters' bound (one de Casteljau split at 1/2 each way of each form) and keeps the smaller; one still above it asks for a split at its middle in the direction whose two halves bound smaller (both, where both halves are infinite). A patch touching a smooth order-1 pole takes `new_pole`'s factored forms, the vanishing `(1 - v)` divided out.
+
+**What it bounds.** Write `G - S = a n + t`, `t` tangent. Then `G - (S + d n) = (a - d) n + t`, so `|G - O| <= |t| + |a - d|`. `T = w^2 |t|^2 x2` (the tangential part's Lagrange identity), so `|t| <= tau`. `side > 0` says `a` has the sign of `d`, so `|a + d| >= |d|` and `|a - d| = |a^2 - d^2| / |a + d| <= |e / w^2 - |t|^2| / |d| <= (|e| / w^2 + tau^2) / |d|`. That is `sup |G(u, v) - O(u, v)|` over the patch at the same parameters: the very quantity approximate's `Bound` states, so a cell's bound can come from either.
+
+**Why it is certified in scx's sense.** The pin computes the forms in plain `f64`, so its bound leaves out its own rounding. scx builds them on `scx_algo::bernstein::Bounded` (already ported from the pin, a running error bound per form, Higham 3.3, which the fold certificate `scx_nurbs_surface::fold` already uses), from Bezier patches read off by `scx_nurbs_surface::bezier::patch_at` (blossoming with every coefficient's own error bound) for both the base and the fit. The bound then reads `min w - err`, `min x2 - err`, `min side - err` (each must be above zero), `max T + err`, `max |e| + err`, and the formula is evaluated in `Ivl` with the upper end taken. The quarter and half forms go through `Bounded::quarter` (its rounding counted). Every coefficient bound is the convex-hull property of the Bernstein basis (Farouki and Rajan), so the bound holds at every point of the cell. `Bound::Certified { method: Method::Bernstein }`.
+
+**How it plugs into the one driver (LO9-1).** `approximate`'s search already runs over a private `trait Measure` (the interval `Certified` and the `Sampled` measures). This adds a third measure, not a second driver:
+- In `approximate.rs`: `pub(crate) trait PieceBound: SurfaceFn<3>`, one method that bounds the fit's polynomial piece over a uv box (the piece given as its certified Bezier patch), returning the bound, the two halving bounds and the share of the bound that is rounding; a measure `ByPieces<'a, S: PieceBound>` implementing `Measure<3>`, and `pub(crate) fn approximate_by_pieces` / `net_bound_by_pieces` beside `approximate` / `net_bound`, calling the same `search`.
+- `ByPieces::cell` cuts the cell at the source's breaks (as `Certified::cell` does; a cell meets a base knot line where the base is three times differentiable, which is no joint), bounds each piece and takes the largest: bound = rank = lead = `min(whole, quarters)` (quarters always taken, so the rank does not depend on the aim, as the module docs require); the split shares `eu = by_v`, `ev = by_u`, so `shares` gives the larger share to the direction whose halves bound smaller (the pin's choice; both infinite gives both); `width` = the rounding share (so `Ended::Floor` and `NEAR_FLOOR` read the bound's own rounding); `past = false` (an upper bound only); `open = None` (the bound is final, `tighten` is the default no-op). `sample`, `joints`, `kinks`, `seams` are the source's; `floor` the same as `Certified`'s.
+- The forms themselves (`ErrorForms::new`, `bound`, `halves`, `quarter_bound`, `half_bounds`, `error_forms_for_patch`, `restrict_patch`) go in a new `scx_surface::procedural::offset::forms`, on `Poly3<Bounded>`; `offset::Source` implements `PieceBound` with the base's patch under the box (through the flips: a negated direction reverses the patch's coefficients, exactly).
+- Which measure is chosen up front from the geometry, never after a failure (so no retry in the honesty note's sense): `ByPieces` where the base is a net (`net_of`: a NURBS base or a blend's exact net), the place is the identity, the box lies in the base's domain, no smooth pole of the base touches the box, and the forms' degrees stay within `MAX_DEGREE` (a bicubic rational base gives `T` of degree about 34; a septic G2 round about 76); `Certified` otherwise, as today. `Offset::capped` (the shell's path), `Offset::fit_over` and `Offset::from_written`'s `net_bound` all take the choice.
+- Later slices, same driver: `new_pole` (the pole's factored forms) and a rigid place (the fit's patch mapped back by the place's inverse, the bound times a Gershgorin bound of `||L||_2` from `L^T L` in intervals, 1 to rounding for a rigid motion). Once those land no net base reads `Source::partials_over_deep`, and that path is removed (one implementation per behaviour); until then it stays for the routes that keep `Certified`.
+
+**Knots on flare2.** Every flare face is a ruled loft between two parallel sections of the same rounded rectangle's pieces. The flat ones are planes. Each round corner face is ruled between two congruent arcs, the second a translate of the first (`C(u) + v T`), so its normal does not change along a ruling and its offset `C(u) + v T + d n(u)` is exactly linear in `v`. A bicubic fit that interpolates it reproduces it in `v` (rounding aside), and the forms see that: their `v` halves bound no smaller than the whole, so every split goes along `u`, and the net should keep the base's one `v` span (today 8). Along `u` the count is set by the offset arc against a cubic, as in the pin, whose net covers each quarter arc in a few spans. The pin's and scx's span counts per face are measured in slice 2 (the pin's from its shelled body's record).
+
+**Knots on the corpus.** The forms are tight within a small factor of the error (every form is a product of polynomials that are small where the fit is close, so its Bernstein coefficients follow its values), where the interval model's first boxes are 40 to 1100 times it. So nets of net-base offsets get fewer spans, never a worse bound (every bound certified). Results move wherever an offset net feeds later geometry (a shell's walls, their intersections, recorded nets): each moved difftest row and corpus case is judged against truth (volumes against closed forms or the pin's, `Full` clean), as "equally correct". The search's own rule (halve every span whose rank is at least half the largest) stays, so nets will not match the pin's bit for bit (they did not before).
+
+**Risks the review should push on.**
+1. A form's hull far above its values on a large first cell, so the forms bound looser than the interval model there: the quarters halve that excess, and the search halves the cell; the first round costs a little more, never a wrong bound. Measured on flare2 and the shell corpus in slice 2.
+2. `side`, `x2` or `w` not proved positive on a cell (near a fold, a degenerate normal, a tiny weight): the bound is infinite, the cell's spans are halved, as in the pin. The fold check runs before the fit, so a folding offset is refused before this.
+3. A degree past `MAX_DEGREE`: routed to `Certified` up front (the pin refuses there).
+4. Cost: `ErrorForms::new` on a bicubic rational patch is a few products of degree up to about 34, plus 4 de Casteljau splits of 5 forms for the quarters and halves. Measured per cell and on flare2 in slice 2; if the always-taken quarters show up, they move to `tighten` with the rank kept as the whole bound.
+
+**Truth for slice 2.** flare2 builds with the pin's volume (124206.875) and `Full` clean; every bound certified; the shell corpus (scx-offset tests) unchanged or equally correct; flare2's op cost before and after against the pin's, debug assertions off.
+
+**Ledger** (corrected in this commit). `ErrorForms::new`, `bound`, `restrict`, `split_bounds`, `new_pole`, `halves`, `worst`, `quarter_bound`, `half_bounds` said ported to `scx_offset::net::certified_offset_net` (or `pole::shape`, the fold check's own factoring). That function only calls `Offset::new`, and the forms are in no scx code: each now reads `replaced` by `scx_surface::approximate` (the interval certificate, LO9-1), noting the forms are ported as its measure for net bases under PF2628 once built.
+
+## offset-errorform-1 slice 1 build status (12-10, area-offset-errorform-1-1): built and unit-tested, NOT mergeable: flare2's shell refuses with it
+
+What is built (commit on the branch, not on main):
+- `approximate::by_pieces`: `PieceBound` (a source's closed bound of one polynomial piece of the fit), `PieceProof`, the measure `ByPieces` (each cell cut at the source's breaks, one budget unit a piece, the largest piece bound; rank = lead = bound; `eu`/`ev` the piece's bends; width the rounding share), and `approximate_by_pieces` / `net_bound_by_pieces` running the same `search` (net_bound's loop now `bound_net` over any measure, with `next_column`/`cell_done` hooks so the interval measure keeps its own caching).
+- `procedural::offset::forms`: the pin's forms (`e`, `T`, `x2`, `side`, `w`) as `scx_algo::Bounded`, the bound evaluated in `Ivl`, quarters always taken. Two changes against the pin, both still certified: `|a - d| <= E / (|d| + sqrt(d^2 - E))` (the pin divides by `|d|`, twice the bound near the aim); the base's partials come from the net's hodograph (`scx_nurbs_surface::bezier::patch_deriv_on`, new), not Bernstein derivatives of the piece: on a piece far narrower than its span those derivatives lost to the points' rounding (`tau`'s rounding grew as 1/width; the uneven ring's closed fit at aim 1e-8 ended Floor).
+- Routing up front (`Source::by_forms`): a net base (NURBS or a blend's net), unplaced, no smooth pole, the box inside the knots, `10 m + 4 <= MAX_DEGREE`, nonzero distance, no base break within `1e-6` of the box's width of its ends (a sliver piece is all rounding, no halving narrows it: `a_joint_at_an_end_of_the_box_is_not_cut_at`). A written net is proved by the forms only where it is polynomial.
+- The knots follow the bends of `e` (`max |e_ss| / (16 |d| min w^2)`), the interval measure's chord term; the halves' bounds (the pin's split choice) steer nothing: they measure the hull, not what a knot takes off (with them `halving_follows_the_error_where_the_enclosures_are_loose` took 39 x 39 spans against 18 x 18).
+
+Tests: `forms::tests` (a plane's exact offset bounds to rounding; normal and tangential moves bound at least the move; the wrong side is infinite; the routing; the hodograph partials are the piece's derivatives; condition (a): wavy rational nets with weights 1..1e3, 1e-3..1, 1e-2..1e2, every piece's bound at least a 13 x 13 interval sample of `|F - S|`, and the interval measure never proves a point past the aim on any of them; it proves the fit within the aim only for unit weights, on the heavy ones its enclosures stay wide inside its piece cap). The offset tests in `procedural::offset::tests` pass with the routing (the 4 that failed on the first cut are fixed by the hodograph, the bends and the sliver rule). Not yet run: scx-offset's and the shell corpus suites.
+
+Accuracy against the interval measure: on the biquadratic (d 0.3, aim 1e-6) the forms bound the interval measure's own 18 x 18 fit at 1.07e-6 against its 0.97e-6 and a sample's 0.88e-6; each piece at most 1.93 times its sample.
+
+flare2 (scx test `sdr3_sd22`, t 2, debug-assertions off): the three net offsets of the shell went from 43 x 8, 43 x 8 and 182 x 8 spans (interval) to 36 x 1, 36 x 1 and 38 x 1 (forms), each certified within the 5e-6 aim (2.5e-6, 2.5e-6, 3.1e-6). But the shell then refuses: `LoopCrossesItself` on face 13 (`scx_local::replace`, the `Finish::Crossing` check), a crossing of the face's intersection edge 10 with the line edge 31 at 3.4e-4 from their shared vertex (98, -80, 92), edge 10 starting 6e-6 off it. The fits differ from the interval ones by less than the aim, so the crossing check is deciding within the fits' tolerance near a vertex; until that is understood (the check's or the edge's fault) the slice holds. No instruction counts were taken: the head run stops at the refusal, so they would not compare.
+
+## offset-errorform-2-r: PF2637 found and fixed; PF2628 slice 1 still held (12-10, area-offset-errorform-2-1)
+
+PF2637 (flare2 t 2 refusing `LoopCrossesItself` on face 13): the check was deciding inside an end vertex's recorded accuracy. Edge 10 is the traced section of faces 3 and 13, which are tangent at vertex 7 (98, -80, 92): the sine of their angle is 2e-6 at the vertex, 5e-5 at 0.8 mm and 1.8e-4 at 2.7 mm. Beside the vertex the section moves by the surfaces' error over that sine. With the error-forms fits it hooks 6e-4 off line edge 31 and crosses it 3.6e-4 and 3.2e-3 from the vertex. Edge 10 lies within 1e-7 of both its surfaces, so the edge is not wrong. Its recorded accuracy is 0, and the vertex's is 7.5e-3 (the node run of PF2491). `crossing::self_crossings` now also skips a meeting within the recorded accuracy of the vertex at an end. The pin reads only edge tolerances there, but the vertex's is the bound the pin grows at such a node. With that, t 2 passes the check.
+
+Still holding PF2628 (found with the fix in, debug-assertions off):
+- `the_rounds_section_marches_through_its_tangent_crossing` and the 6 thick shell refuse SSI `Unresolved` at (9.416, -79.997, 93.412), size 0.0104. This is the tangent crossing of the tube round's and the flare round's offsets (PF1894) on the forms-fit net.
+- The 2 thick shell does not finish in 1200 s. It sits in SSI's loop survey (`loops::Crit` halving, `NurbsSurface::taylor` interval enclosures) on the flare round's 38 x 1 forms-fit offset net against a small plane (extent u -0.74..0.88, v 79.65..81.12) near y = -80.
+- Main's interval fits (182 x 8 spans) pass both.
+
+All three sit where offsets are tangent, and the forms fits spend up to half the 5e-6 aim (2.5e-6 to 3.1e-6). Within the aim, but tangency turns that error into topology: a hooked section, a crossing node that does not resolve, a near-touch the survey cannot part. Not yet measured: what the interval fits actually deviate there.
+
+## offset-errorform-4: PF2726 part 2, the residual's fourth-derivative weights (12-10, area-offset-errorform-3-1)
+
+The 6 thick tube-flare shell failed `Uncertified` on edge 16 at (8, -81.259, 94), on the forms-fit net of the flare round's offset (60 x 1 spans, sine 0.018 between its first partials near the touch). The last spans into the crossing node conceded 6.56e-6 against `within` 5e-6 at depths 7 to 16, never lower. Their uv Hermite runs along the net's near-null direction: on the probed span (length 1.22e-4) `p'`'s Bernstein coefficients are 0.27, 47.6 and 1.7, and the order-4 bound `delta^4/384 |(S o p)''''|` grows as `delta^-4` with the hulls of `p'`, `p''` multiplied apart. The span's true deviation `|S(p(t)) - c(t)|` is 1.3e-6 (sampled), `c` lies 6.2e-8 from the net.
+
+As built (`march/certify.rs`, `fourth_weights`): each of the twelve weights that multiply a partial `S^(i,m)` (the products of `p'`, `p''`, `p'''`) is one Bernstein polynomial in the span's parameter with its rounding counted (`scx_algo::bernstein::Bounded`), enclosed by the coefficients of its two halves. Each weight lies inside the old product of hulls, but for rounding. Grouping alone gave 6.558e-6; the halves give 2.87e-6, and 2 to 4 levels of splits move it by under 0.1%. No aim or tolerance changed.
+
+Test: `the_fourth_derivative_s_weights_hold_the_span_and_are_narrower_than_the_hulls` (the probed span: every weight holds 65 samples of its exact polynomial; the `S^(2,0)` weight inside the old enclosure at 0.43 of its size). Cost: SD237 (the PF2628 measure's probe) 281.56G / 281.59G instructions:u before, 281.56G / 281.60G after (noise).
+
+## offset-errorform-4: PF2727, a saddle end's miss capped at the validity limit (12-10, area-offset-errorform-3-1)
+
+With PF2726 part 2 in, the 6 thick shell refused `LoopOpen` (gap 1.19 in uv) on a NURBS face: edge 10's end vertex 9 (92, -81.155, 94) carried accuracy 2.59. `saddle_end::reach` had accepted a piece of another branch, 2.59 off the vertex, because a near-flat saddle's second-order reach `(sin + sqrt(sin^2 + 2 lambda eps)) / lambda` ran past it. The 2 thick shell (PF2727), which did not finish in 600 s at the head, finishes in 2.2 s with the same cap (with PF2726 part 2 alone it still does not finish in 300 s).
+
+As built (`replace.rs`, `saddle_ended`): the miss, which becomes the vertex's accuracy, must also be at most `MAX_ACCURACY_RATIO` times the zone, the validity limit the node runs (PF2491) already refuse past. A larger miss takes no saddle end; the edge goes on to the other routes. Both shells now build Solid at the pin's volumes (`offset_tube_flare::..._two_thick_...` and `..._six_thick_...`).
+
+Ledger: `p4::end_on_previous_tangent` notes the cap.
+
+## offset-errorform-5 as built (12-10, area-offset-errorform-5-1): PF2628 slice 1 fallout, WIP (26766 open)
+
+- **Read check restored.** The forms bound from above only; ByPieces now keeps the first boxes' `past` (their point enclosures prove a point surely past the aim from below), so `net_bound_by_pieces` refuses a net off its definition as `net_bound` does. A written net whose weights are all one number is read as its polynomial net (`NurbsSurface::as_polynomial`, exact: the weights cancel). The scx-record offset and scx-import-sc refusal tests pass again.
+- **Band rule constants derived** (PF2726 part 1): `band_splits` splits a band square while `det.hi - det.lo < 2 (diag / node) |mid|`, node the node square's size (`tol / 2`). The spread narrows about linearly per halving, so `log2(diag / node)` levels remain; at the node size the test is `det.hi < 0`. `BAND_LEVELS` and `BAND_SPREAD` are gone.
+- **Cascade** (`by_pieces::forms_settle`, ruled 12-10 as a proof cascade like PF2643's pole_read): a cell whose forms leave it past the aim while `FLOOR_UNITS * rounding > within` keeps the first boxes' interval branch and bound. The dip (`shell_open_nurbs_face`): the continued base runs to z ~ 975 with z-partials ~ 235, `G - S` is known to ~1.5e-11, `T`'s error ~ 6.6e-7, and `sqrt(T / x2)` lifts that to a rounding share of 2.3e-6 to 3e-6 against the aim 5e-6 at every piece size (probed 1/2 to 1/32). The second clause keeps a forms bound past the aim only as the cell's measure: the search halves the cell and never reads it as within (`Ended::Within` needs every cell's bound at most the aim).
+- **slot_loft t 2 re-expected refused** (PF2779): on the forms nets (bounds 3.9e-6, 4.6e-6; the interval fits had 4.93e-6, 5.0e-6) the walls' section traces a loose branch near the extended tangency, 6.72e-6 off a wall, that edge 2 takes. The pin kernel refuses at 2 too.
+- **Open: 26766#2** (`rig_26766_shell_corner_ball_reads_measured_trims`, rig_corpus_progress). The offset gate leaves faces 3 x 5 `TangentCorner` at V2, the saddle-end vertex. The pair's allowance is that vertex's recorded miss (1.96e-3 on the forms net, 8.68e-3 on the interval net). The corner ball's apexes' offset `e` is the passage edges' end distance from V, the same miss, so `inner_for` has no room (`allowed - e - gap` ~ 0) on both nets. The deciding piece is a traced branch of claim 1.84e-2 beside V2, held at its certificate, top 8.1e-3: under main's 8.68e-3, over 1.96e-3. Main builds it only because the looser miss gives a larger allowance.
+
+retries: none (the cascade is a proof cascade, ruled 12-10). slow-downs: the cascade's cells run the interval branch and bound where the forms cannot prove (see the hand-back's counts). pin-shape: none. sampled: none. solidcore bugs: none.
+
+## offset-errorform-9 as built (12-10, area-offset-errorform-9-1): PF2795 finished, PF2836 fixed
+
+- **PF2836 (26766#2, E22 `CurveShape:Kink`).** E22 came from the field path's chord branch
+  (26321 knots, triple knots, claim 1.02e-6 against the bar 1.25e-6). Its first joint turned
+  5.36 degrees beside the SaddleReach node, past the shape check's kink test (1 degree), and
+  `compact` never looked at it: its trigger was short knot runs only. As built:
+  `scx_curve::unsmooth_corners` lists the knots of multiplicity at least the degree whose
+  corner the check's test 8 or test 6 would fail. `compact` also runs on a branch with such
+  corners, and `smooth_trace` takes them as windows: each corner's window runs from the break
+  before it to the break after. The refit is re-proved by the same certified gap search
+  against the same bar, with no tolerance raised. On 26766#2 the branch is now compacted, its
+  worst turn is 0.907 degrees, and the shell builds truth. Test:
+  `chords_turning_past_the_check_s_degree_are_refitted_smooth` (compact.rs). The shape-check
+  test also covers `unsmooth_corners`.
+- **PF2795 standing_off, second form.** Searching a spline use's gap to `zone / 64` in one
+  search ran out of work on `cov-shell-plate-with-a-hole-through-its-arc-side`'s shell (edge
+  e4 on face 7, bracket [4.2e-6, 1.95e-5], zone 1e-5): main builds that body, f631666723
+  refused it on open. The search against the zone runs first again, as on main. Where its
+  bracket is wider than `zone / 64`, a second search to that width narrows it, and the common
+  part of the two brackets is recorded. On 26766#2, eight uses take the second search (2.15 s
+  in all, 2.02 s on one traced edge of 26294 knots).
+- **FacesRefused withdrawn (PF2850).** f631666723 also refused a pair the general
+  intersector refused (`Undecided::SsiRefused`) in the offset gate, as
+  `OffsetError::FacesRefused`. The offset rig rows (263, check skipped) are unchanged. But
+  seven scx-offset tests that build on main refuse with it:
+  - `pf87_shells` dome inward and outward;
+  - `offset_tube_flare` six thick;
+  - `pin_move_pm1_5c` spheroid bore;
+  - `pin_move_pm1_8c` chord-rounded pipe;
+  - `shell_tight_corner`;
+  - `shell_under_g2_corner`.
+
+  Those tests assert the Full check's findings empty, not its undecided list, so main passes
+  bodies with a pair the intersector refused. 26766#2 does not need the refusal: the
+  standing_off fix alone passes it. The gate change is withdrawn here, and the gate passes
+  such a pair as on main. Row PF2850 (tier S): make the intersector decide those pairs, then
+  make the gate strict and have the seven tests assert nothing is left undecided.
+- **Costs** (test profile with debug assertions, op only with the rig check skipped,
+  instructions:u, one core, best of 3):
+
+  | Case | before PF2795 | standing_off narrowed | + PF2836 | tip |
+  |---|---|---|---|---|
+  | 26766#2 | 58.22G | 144.28G | 145.47G | 145.69G |
+  | after-boss-arc-round-r0-5 fillet | 11.771G | 11.775G | 11.775G | 11.782G |
+
+  PF2836 adds 0.8% on 26766#2 and nothing on the fillet. The narrowed records cost 26766#2
+  2.5x. Of the tip's samples, `standing_off` itself is 7%. The rest is gate work the
+  unmeasured records used to skip: `scx_check` cross pairs (about 8G before, 20G now),
+  `replace_core`, and `write_pcurves_fitting`. Before, the over-wide record held E18's band
+  at no count. Now the band is proved, which is the PF2795 fix itself.
+
+retries: none (the corner windows are a trigger chosen up front, and the second gap search
+narrows a proved answer). slow-downs: 26766#2's op is 2.5x (58G to 146G, the gate now proving
+bands that the unmeasured records skipped); `compact` pays two enclosed tangents per C0 joint
+of a branch; spline uses take a second gap search wherever the first bracket is wider than
+`zone / 64`. pin-shape: none. sampled: none. solidcore bugs: none.

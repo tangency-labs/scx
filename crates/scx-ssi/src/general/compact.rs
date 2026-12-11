@@ -11,7 +11,11 @@
 //! the floor (`CurveShape::Radius`, `TrimShape::Sharp`, PF2251). A collapse turns a run into
 //! one C0 joint and keeps its turn; here each run and its neighbourhood becomes one smooth
 //! piece, once, where a branch is finished, before any consumer writes it, on a structural
-//! trigger: a span under [`SHORT_SHARE`] of the domain and shorter in space than the bar.
+//! trigger: a span under [`SHORT_SHARE`] of the domain and shorter in space than the bar, or a
+//! C0 joint the body check's kink test does not pass ([`scx_curve::unsmooth_corners`], row
+//! PF2836: 26766#2's E22, the field path's chords about the tight bend of a hyperbola beside a
+//! saddle junction, spans of 3.4e-5 mm on a radius of about 5.7e-4 mm, each joint turning 2.7
+//! to 5.4 degrees; the two spans about each such joint are one window, not widened).
 //!
 //! **What moves.** The 3D curve and both pcurves together
 //! ([`scx_surface::trace_refit::smooth_trace`]), each window one Bezier piece: `C^1` to the
@@ -34,7 +38,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, unsmooth_corners};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
@@ -124,8 +128,18 @@ fn compact(
     // A span is short under the pin's share of the domain and only where it is shorter in
     // space than the bar (12-09 ruling): its parameter length under `floor_for`.
     let min_span = (SHORT_SHARE * (dom.max() - dom.min())).min(floor_for(&br.curve, bar)?);
-    // (the structural trigger, before any copy: most branches have no short span)
-    short_run(br.curve.knot_vector(), min_span, f64::NEG_INFINITY)?;
+    // A joint the body check's test 8 (or 6) does not pass where the trace's chords turn about
+    // a bend tighter than their spacing (PF2836): the smooth piece follows the bend. A joint
+    // that is a corner of the curve (a knot line of a surface only continuous there) is
+    // refitted only where every member stays within the bar and is proved again, as a run.
+    // perf: two enclosed tangents per C0 joint of the branch (a march branch has none but at
+    // creases; a field branch written as chords has one per vertex), PF2836.
+    let corners = unsmooth_corners(&Curve::Nurbs(Arc::clone(&br.curve)));
+    // (the structural trigger, before any copy: most branches have no short span and no
+    // joint the check fails)
+    if corners.is_empty() {
+        short_run(br.curve.knot_vector(), min_span, f64::NEG_INFINITY)?;
+    }
     let [Curve2::Nurbs(pa), Curve2::Nurbs(pb)] = &br.pcurves else {
         return None;
     };
@@ -148,7 +162,7 @@ fn compact(
     // Each run and its neighbourhood refitted smooth (12-09 ruling: a collapse keeps the run's
     // turn as one C0 joint), every member moved at most the bar; the bounds that matter are
     // proved again below on the smoothed curves, whatever the move.
-    let out = smooth_trace(&members, bar, min_span).ok()??;
+    let out = smooth_trace(&members, bar, min_span, &corners).ok()??;
     let [
         Member::Space(c),
         Member::OnSurface(ua),
@@ -344,6 +358,7 @@ mod tests {
     use super::super::traced::Traced;
     use super::super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim};
     use super::{SHORT_SHARE, compact, compacted, merged, reproved};
+    use scx_curve::{Curve, unsmooth_corners};
 
     /// A cubic on `[0, 1]` along `ends` (a straight line), with double knots at `at` as the
     /// march writes them between its Hermite steps.
@@ -458,6 +473,113 @@ mod tests {
             compact(&br, [&a, &b], 1e-6, &mut Budget::unlimited(), &Stop::new()),
             None
         );
+    }
+
+    /// A polyline as a cubic writes its chords (every inner vertex a triple knot) through
+    /// `pts`, on the chord-length parameter.
+    fn chords<const D: usize>(pts: &[[f64; D]]) -> NurbsCurve<D> {
+        let mut t = 0.0;
+        let mut knots = vec![0.0; 4];
+        let mut cps = vec![pts[0]];
+        for (i, w) in pts.windows(2).enumerate() {
+            let (a, b) = (w[0], w[1]);
+            let len = (0..D)
+                .map(|k| (b[k] - a[k]) * (b[k] - a[k]))
+                .sum::<f64>()
+                .sqrt();
+            if i > 0 {
+                knots.extend([t; 3]);
+            }
+            t += len;
+            for s in [1.0 / 3.0, 2.0 / 3.0] {
+                cps.push(core::array::from_fn(|k| a[k] + (b[k] - a[k]) * s));
+            }
+            cps.push(b);
+        }
+        knots.extend([t; 4]);
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), cps, None).unwrap()
+    }
+
+    /// The x axis's chords with one vertex `lift` off it in z, at 3.001 between vertices a
+    /// thousandth apart, the rest a millimetre (the field path's chords about a bend tighter
+    /// than their spacing, 26766's E22); each pcurve the axis's own chords, `(x, 0)` on both
+    /// planes, each claim the lift.
+    fn bent(lift: f64) -> Branch {
+        let xs = [0.0, 1.0, 2.0, 3.0, 3.001, 3.002, 4.0, 5.0, 6.0];
+        let p3: Vec<[f64; 3]> = xs
+            .iter()
+            .map(|&x| [x, 0.0, if x == 3.001 { lift } else { 0.0 }])
+            .collect();
+        let c = chords(&p3);
+        // the pcurves on the curve's knots: the axis's points at the same parameters
+        let p2: Vec<[f64; 2]> = c.points().iter().map(|q| [q[0], 0.0]).collect();
+        let uv = NurbsCurve::new(c.knot_vector().clone(), p2, None).unwrap();
+        let claim = Length::from_mm(lift.max(1e-9));
+        Branch {
+            curve: Arc::new(c),
+            pcurves: [0, 1].map(|_| Curve2::Nurbs(Arc::new(uv.clone()))),
+            ends: Ends::Open {
+                start: End::Rim(Rim::A),
+                end: End::Rim(Rim::B),
+            },
+            certificate: Certificate {
+                curve: CurveBound::ToIntersection(claim),
+                on_surface: [OnSurface::Within(claim); 2],
+                away: None,
+            },
+        }
+    }
+
+    /// Row PF2836: a branch's chords that turn past the body check's one degree at joints
+    /// where no span is short (a lift of 2e-5 over spans of 1e-3 turns each of three joints
+    /// by 1.1 to 2.3 degrees) are refitted smooth through the two spans about each such joint:
+    /// no joint the check fails is left, both ends are kept to the bit, the curve moved within
+    /// its grown claim, every bound within the bar. Chords that turn less (a lift of 5e-6,
+    /// under 0.6 degrees) are left as they are, as is a branch whose claims are past the bar.
+    #[test]
+    fn chords_turning_past_the_check_s_degree_are_refitted_smooth() {
+        let [a, b] = planes();
+        let bar = 1e-4;
+        let br = bent(2e-5);
+        let turned = Curve::Nurbs(Arc::clone(&br.curve));
+        assert_eq!(unsmooth_corners(&turned).len(), 3);
+        let n = compact(&br, [&a, &b], bar, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(unsmooth_corners(&Curve::Nurbs(Arc::clone(&n.curve))).is_empty());
+        assert_eq!(n.curve.points().first(), br.curve.points().first());
+        assert_eq!(n.curve.points().last(), br.curve.points().last());
+        assert_eq!(n.ends, br.ends);
+        let grown = n.certificate.curve.to_surfaces().mm();
+        assert!(grown >= 2e-5 && grown <= bar, "{grown}");
+        for o in n.certificate.on_surface {
+            let OnSurface::Within(w) = o else {
+                panic!("{o:?}")
+            };
+            assert!(w.mm() <= bar, "{w:?}");
+        }
+        let e = grown - 2e-5;
+        let dom = br.curve.domain();
+        for i in 0..=600 {
+            let t = dom.min() + (dom.max() - dom.min()) * f64::from(i) / 600.0;
+            let side = if i == 600 {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let p = n.curve.point(t, side).unwrap();
+            let q = br.curve.point(t, side).unwrap();
+            let d = (0..3)
+                .map(|k| (p[k] - q[k]) * (p[k] - q[k]))
+                .sum::<f64>()
+                .sqrt();
+            assert!(d <= e, "t {t}: {d} > {e}");
+        }
+        let gentle = bent(5e-6);
+        assert!(unsmooth_corners(&Curve::Nurbs(Arc::clone(&gentle.curve))).is_empty());
+        let none = |br: &Branch, bar: f64| {
+            compact(br, [&a, &b], bar, &mut Budget::unlimited(), &Stop::new())
+        };
+        assert_eq!(none(&gentle, bar), None);
+        assert_eq!(none(&br, 1e-5), None);
     }
 
     /// The re-proof searches only the refitted windows (SD284), overlapping or meeting windows

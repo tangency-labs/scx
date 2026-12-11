@@ -871,6 +871,28 @@ fn distinct_inner(knots: &[f64]) -> impl Iterator<Item = &f64> {
     })
 }
 
+/// The inner knots of `curve` held at least its degree times (where it may turn a corner) at
+/// which tests 6 and 8 do not pass: the tangents either side are proved more than
+/// [`COSINE_TOL`]'s angle apart or not proved within it, or one is not proved longer than
+/// `EFF_ZERO`. The body check reads each as a finding or an undecided test; a writer that may
+/// leave such a joint where its curve is smooth (a trace's chords about a tight bend) reads
+/// it to refit the joint away (`scx_ssi`'s compaction, row PF2836). In order; empty for a
+/// curve that is not a NURBS curve. Each knot costs the two one-sided enclosed tangents the
+/// check reads there.
+#[must_use]
+pub fn unsmooth_corners(curve: &Curve) -> Vec<f64> {
+    let Curve::Nurbs(c) = curve else {
+        return Vec::new();
+    };
+    let p = c.degree();
+    distinct_inner(c.knots())
+        .copied()
+        .filter(|&k| {
+            c.knot_vector().multiplicity(k) >= p && !matches!(corner(curve, k), Corner::Smooth)
+        })
+        .collect()
+}
+
 /// A test's answer when it does not pass.
 enum Verdict {
     /// Proved to fail near this parameter.
