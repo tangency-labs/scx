@@ -82251,6 +82251,54 @@ only proved fits enter the map.
 - Tests: scx-offset `meets::a_deferred_offset_net_enters_no_fits_map` (the #25306 bump wall's
   net under Prove enters with its bound; under Defer it is marked deferred and enters none).
   Removed: none.
+
+
+## PF2888 as built (12-11, nurbs-union-2): the fit search samples each parameter once
+
+Continuing PF2824 on SolidCraft's fuselage-fairing union (captured operands: two lofted
+fairings unioned onto a lofted fuselage, 4029 knots along the sections).
+
+- **Edge side-solve memo: not done.** Counted on captured step 1: 943,592 edge side solves.
+  Keyed by every bit the solve reads (both patches' knot spans, the edge, the range, the other
+  box, size, floor, tolerance), 939,077 are distinct. Only 4,515 repeat, under 0.5% of the
+  run (measured: no gain). The 706,784 distinct counted before left out each patch's knot span.
+  The repeats are neighbouring pieces sharing an edge across a knot line, and each side is a
+  different polynomial there: reusing one side's roots for the other would move answer bits.
+  The pair's size never mattered: the floor-box closure was called 0 times.
+- **Change.** `scx_nurbs::fit::within::search_by` keeps each round's samples by parameter
+  bits. A round halves one span; every other span's samples are functions of that span's
+  ends alone, so they are the last round's to the bit, and only the halved span's new
+  samples are evaluated. Each sample is still charged to the budget as before. The pcurve fit
+  over a NURBS face (`fit_pcurve::InverseSource`, a Newton foot then a certified global
+  inversion per sample) took all its evaluations from this loop: 23% of step 1. The
+  inversions it skips no longer charge their work to the caller's budget, so a fit
+  charges at most what it did before.
+- **Memory.** One `[f64; 2]` (or `[f64; 3]`) per distinct sample of one fit, freed with it.
+- **Cost** (instructions:u, release, one core; same answer digests base and head):
+
+  | case | main | head | pin |
+  |---|---:|---:|---:|
+  | captured step 1 (whole run) | 2,174G | 1,751G (-19.5%) | - |
+  | captured step 2 (whole run) | 2,156G | 1,740G (-19.3%) | - |
+
+  The pin cannot read the captured skins. On its own lofts of the same sections (709 knots
+  along the sections, not the same surfaces) the two unions took 66G and 70G (PF2824's
+  measure).
+- **Left** (frame-pointer profile of step 1 before the change): survey 47% (edge solves
+  29%), edge-face interference 15% (`nurbs_hits` foot proofs), pcurve fit 27% before the change.
+- **Knot spans (item 3).** The 3281 distinct u spans come from the loft's union of the 28
+  sections' chord-length knots. The near-coincident triples come from its `share` step (filed
+  as PF2889). The survey's pieces are knot-span rectangles because each patch is one polynomial: jets,
+  critical solves and edge solves are all bit-determined by (span, box). A survey over
+  merged spans is sound in principle where the surface is C1 across the merged knots. The
+  piece's value and first partials enclosed as the hull over its member spans keep Krawczyk's
+  existence (continuous map) and uniqueness (the interval Jacobian holds every slope of a
+  Lipschitz, piecewise-C1 map). Second partials (valleys, critical kinds) are not continuous
+  across a C1 knot, so those tests would need the hull of one-sided values plus a crease rule.
+  It changes every piece box and so the answers' bits: it needs truth validation, not equal
+  digests. Not built here; suggested as its own row.
+- Test: `fit::within_tests::each_sample_is_taken_once_across_rounds` (a many-round fit of a
+  helix samples no parameter twice). No tests removed.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
 ## min-angle port slice 1 as built (12-06, area-min-angle-2-1, PF1101): shaping as one queue in place
