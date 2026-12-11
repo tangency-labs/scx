@@ -84809,3 +84809,59 @@ slow-downs: none; bent between two arcs is 1.05x the pin (from 404x), every othe
 sampled: none new.
 solidcore bugs: none.
 pin-shape: none.
+
+## PF2931 as built (12-11, side-cut-check-1): a side face against its rounds at a seam on the joint
+
+Cause: with seam_at_joint (PF2742 part 1) a LEAN roof's closed NURBS side face is unrolled
+across its own seam, and the rail crossing the seam leaves a short rail piece (7.4e-4 mm at a
+seam 0.1 degrees off the joint, 7.4e-5 at 0.01) between the seam vertex and the blend's cut.
+The bodies match truth to about 1e-8 (relative volume), and the pin builds and checks them
+valid (CheckLevel::All). But scx's Full check left the side face against its rounds undecided
+in 40 places over the 33 ERR->UND probes of btg-review-3's set (family (b)), for three
+reasons:
+- Unresolved at the seam and cut vertices: the corner ball was capped at the short piece's
+  far end, rounding 5e-15 under it, so the FAR_SHARE cut (PF2850) did not apply. The ball
+  reached the far vertex and was open at `passage`.
+- Procedural: a rail's mitre-net pcurve recorded at 8.6e-6 against the 1e-5 allowance left
+  no count to prove the tube band, so the round was asked as itself. Its certified image gap
+  is 3.3e-6.
+- Unresolved along the rail near those vertices: the tube's dropped end run (0.5 to 1 mm)
+  was too long for a ball capped at the short piece. Grading (PF1983) stopped at MAX_FINER,
+  and `corner::widest` read the cap with `want = 0`, so a rail's whole box held the seam
+  vertex 7e-9 away.
+
+Fix (scx-check, `cross/corner.rs`, `cross/band.rs`):
+- `local`: cut the ball to `FAR_SHARE` of the far end wherever it reaches past that share.
+- `laid_along`: the images are fitted (`fitted`, certified by `image_gap_under`'s
+  mean-value-theorem enclosures; the samples only choose the caps) where the least bound is
+  `hair_under` the allowance, not only at or past it. A side already within its cap keeps its
+  record, unmeasured.
+- `Widest::capped` (new): the ball is cut by a near edge. A run dropped there is graded to half
+  the ball, so the one hole about the foot holds both runs leaving a seam vertex. It may go
+  `CAPPED_LEVELS` = 16 levels past MAX_FINER (about two pieces a level). `widest` takes the
+  run's reach as the cap's `want`.
+
+No tolerance raised, no retry, no topology filter. sampled: none (every new bound is
+certified). Tests: unit tests in band.rs (`fitted` keeps a side within its cap;
+`levels` at a capped end). The body-level LEAN probes come with seam_at_joint
+(blend-track-gap-5).
+
+Results: on the 33 probes (seam_at_joint branch plus this change), the side face's undecided
+pairs go from 40 to 0. All 41 left are family (a): rounds against each other at the ridge, 39
+Stalled and 2 FacesCross at the allowance (depth bracket [0, 1.2e-5]). On SolidCraft 20176
+r1.9#8, 6 undecided go to 2 (PF2939: corner tangent along a rail at a run end; PF2940: face
+3's pcurve on edge 73 is 7e-6 off its edge, blend side). The pin checks the probes valid.
+
+Cost (instructions:u, whole probe: blend plus Full check; seam_at_joint branch before ->
+after; the pin's whole build and CheckLevel::All on the same roof):
+
+| case | before | after | pin |
+|---|---|---|---|
+| sym r1 seam 90.1 | 32.8e9 (4 undecided) | 34.2e9 (1, family (a)) | 5.7e9 |
+| sym r1 seam 90.01 | 28.7e9 (3) | 32.4e9 (1, family (a)) | 6.8e9 |
+| asym r1 seam -60 | 50.6e9 (3) | 56.2e9 (2, family (a)) | 9.8e9 |
+
+On main, no verdict moves in scx-check's tests (182 + 174 unit) or scx-offset's (713). Cost:
+scx-check tests 1237.7e9 -> 1271.1e9 (+2.7%), scx-offset tests 14561e9 -> 14606e9 (+0.3%).
+retries: none. slow-downs: the probes +4% to +13% (they decide where before they refused);
+main's suites +2.7% / +0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
