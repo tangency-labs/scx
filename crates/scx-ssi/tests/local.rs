@@ -225,6 +225,8 @@ fn planes_a_hair_apart_are_apart_or_coincident_by_the_tolerance() {
         for (gap, coincident_) in [
             (0.4 * zone, true),
             (0.9 * zone, true),
+            // Exactly the zone apart: not the same place (PF2788, clause (e)).
+            (zone, false),
             (1.5 * zone, false),
             (50.0 * zone, false),
         ] {

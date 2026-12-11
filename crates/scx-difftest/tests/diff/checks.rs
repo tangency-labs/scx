@@ -48,16 +48,6 @@ struct Known {
 
 /// The bodies known to fail the check.
 const KNOWN: &[Known] = &[
-    // The pin's #18274 boss overhanging the half torus's rim at its seam (scx-boolean
-    // `rim_overhang`): the rim's seam vertex splits the arc the overhang's sliver runs along,
-    // read as an edge along that chain at the summed reaches (PF2767). The sliver is above the
-    // resolution and stays (12-10 sub-resolution ruling); PF2816 moves the check's bar to
-    // max(res, acc1, acc2) with PF2788.
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-5ac8e23fc6a594b6#0",
-        kinds: "EdgeAlongChain",
-        row: "PF2816",
-    },
     // Inherited from the operand (the pin test's input): b0 holds the same findings (two
     // cubes written with two vertices at the corner they touch); the union leaves it as the
     // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).

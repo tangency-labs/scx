@@ -101,13 +101,16 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
 
 /// Every pair of edges of `body` with the same two vertices (the same one, for closed edges)
 /// that lie within coincidence of each other, the lower id first (row `PF1801`, the edge
-/// half of the clearance): each within the two edges' reaches summed, `allowed`, of the
-/// other along its whole length. The true edges lie anywhere within their reaches, so no
-/// point of one is told from the other: they are one edge held twice (`PF1770`: each copy
-/// with its own two faces, their ends at a corner the merge moved 0.0098 off one copy's
-/// line, at an edge reach of 0.0098). The sum, not the wider reach as for two vertices:
-/// two copies of one edge that end at one vertex lie within their two reaches of each
-/// other there, and no closer.
+/// half of the clearance): each within the wider of the two edges' reaches, `allowed`, of
+/// the other along its whole length. Two entities within the larger of the resolution and
+/// their accuracies are one place (docs/09; Brett's 12-10 sub-resolution ruling, clause
+/// (a)), as two vertices are: they are one edge held twice (`PF1770`: each copy with its
+/// own two faces, their ends at a corner the merge moved 0.0098 off one copy's line, at an
+/// edge reach of 0.0098). Edges further apart than that are two edges, however near: a lens
+/// or sliver at or above the resolution is a face of the result and stays (clause (e),
+/// row `PF2816`; the Boolean's lens collapse proves at the same bar, `PF2788`). Until
+/// `PF2816` this was the reaches summed, which read a lens up to twice the resolution wide
+/// as one edge.
 ///
 /// **Method.** Edges with a curve are grouped by their sorted vertex pair: only edges in
 /// one group are paired, so a body with none sharing both ends pays one sort. For each pair,
@@ -136,7 +139,7 @@ pub(crate) fn edges(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Fou
         for (i, &a) in group.iter().enumerate() {
             for &b in group.iter().skip(i + 1) {
                 let (a, b) = if a.id() < b.id() { (a, b) } else { (b, a) };
-                let allowed = reach(a.accuracy(), res) + reach(b.accuracy(), res);
+                let allowed = reach(a.accuracy(), res).max(reach(b.accuracy(), res));
                 let mm = Length::from_mm(allowed);
                 let undecided = |gap, why| Undecided::EdgesWithinCoincidence {
                     a: a.id(),
@@ -203,12 +206,21 @@ fn twins(
         width: NEAR * allowed,
     };
     let read = |r| read_gap(r, allowed);
-    // The middles first: the cheap way two edges of one pair part.
+    // The middles first: the cheap way two edges of one pair part. One middle undecided
+    // does not stop the other's: an arc's middle 1e-10 past the allowance from a line is
+    // decided by the line's closed form where the line's middle against the arc is a search
+    // that closes only to its width (PF2788's 1.00001e-5 sliver).
+    let mut open = None;
     for (c, i, other, j) in [(ca, ia, cb, ib), (cb, ib, ca, ia)] {
         let mid = c.point(i.mid());
-        if let Err(t) = read(point_curve_gap(mid, other, j, aim, budget, stop))? {
-            return Ok(t);
+        match read(point_curve_gap(mid, other, j, aim, budget, stop))? {
+            Err(Twins::Open(g, why)) => open = open.or(Some(Twins::Open(g, why))),
+            Err(t) => return Ok(t),
+            Ok(_) => {}
         }
+    }
+    if let Some(t) = open {
+        return Ok(t);
     }
     let mut most: Option<Bracket> = None;
     for (c, i, other, j) in [(ca, ia, cb, ib), (cb, ib, ca, ia)] {
@@ -263,10 +275,13 @@ fn read_gap(
 /// twice, its second copy split at the joint: PF2763's open lens, an edge of the head's rim
 /// along the shank's rim split by the shank's seam end, which [`edges`] (one edge against
 /// one) cannot see. Only an open edge is paired, and a chain's two edges are open and
-/// distinct. The joint must be proved further than the allowance (past the `AtAllowance`
-/// width, [`NEAR`]) from both of the edge's vertices: a copy split away from its ends. A chain one of whose edges is shorter than
-/// that is the edge and a face narrowing to a vertex (a sliver's short end, a thin
-/// triangle), which the vertex and degenerate edge findings read; it is not asked.
+/// distinct. The allowance is the wider of the edge's reach and the narrower of the
+/// chain's two, as [`edges`] reads one edge against one (row `PF2816`): each point of the
+/// edge is matched against one chain edge, and the narrower of the two keeps the reading
+/// conservative over the chain. The joint must be proved further than the allowance (past
+/// the `AtAllowance` width, [`NEAR`]) from both of the edge's vertices: a copy split away
+/// from its ends. A chain one of whose edges is shorter than that is the edge and a face
+/// narrowing to a vertex (a sliver's short end, a thin triangle), which the vertex and degenerate edge findings read; it is not asked.
 ///
 /// **Method.** The open edges with a curve, grouped by their sorted vertex pair and listed
 /// at each of their two vertices. For each vertex `v` and each two of its edges whose far
@@ -314,7 +329,7 @@ pub(crate) fn chains(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Fo
                     // The chain from the edge's start: `x` runs from `p`.
                     let chain = if e.ends()[0] == p { [x, y] } else { [y, x] };
                     let allowed = reach(e.accuracy(), res)
-                        + reach(x.accuracy(), res).min(reach(y.accuracy(), res));
+                        .max(reach(x.accuracy(), res).min(reach(y.accuracy(), res)));
                     // A copy split away from its ends: the joint proved further than the
                     // allowance, past its `AtAllowance` width, from both of the edge's
                     // vertices. A chain one of whose edges closes within that is the edge

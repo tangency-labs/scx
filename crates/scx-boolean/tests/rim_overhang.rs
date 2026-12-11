@@ -84,36 +84,12 @@ fn one_clean_solid(body: &Brep, want: f64, rel: f64, what: &str) {
     assert!((v - want).abs() <= rel * want, "{what}: {v} vs {want}");
 }
 
-/// As [`one_clean_solid`], but the full check finds only the sliver's boss arc along the rim
-/// arc the seam vertex splits (`EdgeAlongChain`, PF2767; PF2816).
-fn sliver_along_the_rim(body: &Brep, want: f64, what: &str) {
-    let doc = Document::default();
-    scx_check::contract(
-        body,
-        &mut PlainCx::new().cx(&doc),
-        scx_check::Contacts::Refused,
-    )
-    .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
-    let found = scx_check::check(body, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
-        .unwrap_or_else(|e| panic!("{what}: check {e:?}"));
-    assert!(
-        matches!(
-            found.list.as_slice(),
-            [scx_check::Finding::EdgeAlongChain { .. }]
-        ),
-        "{what}: {:?}",
-        found.list
-    );
-    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
-    let v = volume(body);
-    assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} vs {want}");
-}
-
-/// The torus of radii 1.8 and 0.6 about z, its seam meridian on +X, less everything below
-/// z = 0: the half torus whose flat face's outer rim is the circle of radius 2.4.
-fn half_torus(doc: Document) -> Brep {
+/// The torus of radii 1.8 and 0.6 about z, its seam meridian turned `seam` rad from +X, less
+/// everything below z = 0: the half torus whose flat face's outer rim is the circle of
+/// radius 2.4.
+fn half_torus(seam: f64, doc: Document) -> Brep {
     let ring = torus(
-        &turned([0.0; 3], 0.0),
+        &turned([0.0; 3], seam),
         Length::from_mm(1.8),
         Length::from_mm(0.6),
         &doc,
@@ -141,23 +117,40 @@ fn half_torus(doc: Document) -> Brep {
 #[test]
 fn a_boss_overhanging_a_half_torus_flat_face_by_a_tolerance_joins() {
     let doc = Document::default();
-    let half = half_torus(doc);
+    let half = half_torus(0.0, doc);
     let want = PI * PI * 1.8 * 0.36 + PI * 0.07 * 0.07 * 0.14;
     for d in [1e-7, 1e-6, 3e-6, 5e-6, 7e-6, 9e-6, 1e-5, 1.5e-5, 2e-5] {
         let boss = rod([2.33 + d, 0.0, -0.14], 0.07, 0.14, doc);
         let joined = op(&half, &boss, BooleanOp::Union, doc);
-        if d == 1.5e-5 {
-            // The rim's seam vertex (+X) lies inside the overhang and splits the rim arc the
-            // sliver's boss arc runs along: the full check finds the arc along that chain of
-            // two (PF2767), at a gap of 1.5e-5 under the summed reaches' 2e-5. The sliver is
-            // above the resolution, so it is the right body (12-10 sub-resolution ruling);
-            // the summed allowance is what PF2788 replaces and PF2816 moves the check to
-            // max(res, acc1, acc2), after which this case checks clean again.
-            sliver_along_the_rim(&joined, want, &format!("d {d:e}"));
-        } else {
-            one_clean_solid(&joined, want, 1e-8, &format!("d {d:e}"));
-        }
+        // At 1.5e-5 the rim's seam vertex (+X) lies inside the overhang and splits the rim
+        // arc the sliver's boss arc runs along, 1.5e-5 from it: above the resolution, so two
+        // edges and a face of the result (Brett's 12-10 sub-resolution ruling, clause (e)),
+        // which the full check reads at the wider reach, 1e-5 (PF2816; at the reaches
+        // summed, 2e-5, it found the arc along the chain, PF2767).
+        one_clean_solid(&joined, want, 1e-8, &format!("d {d:e}"));
         let faces = if d <= 1e-5 { 4 } else { 5 };
         assert_eq!(joined.faces().count(), faces, "d {d:e}");
+    }
+}
+
+/// PF2816 (2): the sliver past the rim is kept wherever the torus's seam lies. With the seam
+/// turned off +X (pi, 0.5 rad) the boss's arc no longer runs along a rim split at a seam
+/// vertex, and before PF2788 the Boolean collapsed the sliver there (four faces at d 1.2e-5
+/// to 1.8e-5, its lens proved within the reaches summed, 2e-5), while at seam 0 it kept it:
+/// the body hung on where the torus's parameterisation starts. Above the resolution (1e-5)
+/// the sliver is a face of the exact geometry (clause (e)), at every seam.
+#[test]
+fn a_boss_overhanging_a_half_torus_flat_face_keeps_its_sliver_at_every_seam() {
+    let doc = Document::default();
+    let want = PI * PI * 1.8 * 0.36 + PI * 0.07 * 0.07 * 0.14;
+    for seam in [0.0, 0.5, PI] {
+        let half = half_torus(seam, doc);
+        for d in [1.2e-5, 1.5e-5, 1.8e-5] {
+            let boss = rod([2.33 + d, 0.0, -0.14], 0.07, 0.14, doc);
+            let joined = op(&half, &boss, BooleanOp::Union, doc);
+            let what = format!("seam {seam} d {d:e}");
+            one_clean_solid(&joined, want, 1e-8, &what);
+            assert_eq!(joined.faces().count(), 5, "{what}");
+        }
     }
 }

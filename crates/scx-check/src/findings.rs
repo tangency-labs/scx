@@ -33,7 +33,7 @@
 //!
 //! - [`Finding::VerticesWithinCoincidence`]: two vertices within the larger of their reaches;
 //! - [`Finding::EdgesWithinCoincidence`]: two edges of the same two vertices, each within the
-//!   sum of their reaches of the other (`PF1801`);
+//!   wider of their reaches of the other (`PF1801`, `PF2816`);
 //! - [`Finding::EdgeAlongChain`]: an edge and a chain of two edges joined at a vertex, from
 //!   its one vertex to its other, each within coincidence of the other (`PF2767`);
 //!
@@ -304,10 +304,11 @@ pub enum Finding {
         allowed: Length,
     },
     /// Two edges with the same two vertices lie within coincidence of each other (row
-    /// `PF1801`, the edge half of 74 §3.3's clearance): each is within the two reaches
-    /// summed of the other along its whole length (the certified one-sided Hausdorff
+    /// `PF1801`, the edge half of 74 §3.3's clearance): each is within the wider of the two
+    /// reaches of the other along its whole length (the certified one-sided Hausdorff
     /// distance both ways), so they are one edge that the body holds twice, as two
-    /// vertices within coincidence are one point. Every scope asks it.
+    /// vertices within coincidence are one point (the wider reach since `PF2816`; the sum
+    /// before). Every scope asks it.
     EdgesWithinCoincidence {
         /// The lower edge.
         a: EdgeId,
@@ -315,7 +316,7 @@ pub enum Finding {
         b: EdgeId,
         /// The larger of the two one-sided distances; its upper bound is within `allowed`.
         gap: Bracket,
-        /// The two reaches, summed.
+        /// The wider of the two reaches.
         allowed: Length,
     },
     /// An edge and a chain of two other edges joined at a vertex,
@@ -332,7 +333,7 @@ pub enum Finding {
         chain: [EdgeId; 2],
         /// The largest of the one-sided distances; its upper bound is within `allowed`.
         gap: Bracket,
-        /// The edge's reach plus the narrower of the chain's two.
+        /// The wider of the edge's reach and the narrower of the chain's two.
         allowed: Length,
     },
     /// The closed surface through `face` has an odd Euler count (row `PF1801`): no closed

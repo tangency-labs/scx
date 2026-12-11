@@ -273,13 +273,16 @@ fn plane_plane(
     let c = n.dot(fs.origin() - p0);
     let f = |u: f64, v: f64| a * u + b * v + c;
     let fc = corners_of(se).map(|(u, v)| f(u, v));
-    if fc.iter().all(|x| x.abs() <= tol) {
+    // Within `tol` is the same place; at it, not (Brett's 12-10 sub-resolution ruling,
+    // clause (e): nothing at or above the resolution is removed, PF2788). Two planes exactly
+    // `tol` apart are two planes, apart.
+    if fc.iter().all(|x| x.abs() < tol) {
         return Some(match super::overlap::planes(k, se, plane, pe, tol) {
             Some(o) => PlanePlane::Coincident(o),
             None => PlanePlane::Other,
         });
     }
-    if fc.iter().all(|&x| x > tol) || fc.iter().all(|&x| x < -tol) {
+    if fc.iter().all(|&x| x >= tol) || fc.iter().all(|&x| x <= -tol) {
         return Some(PlanePlane::Other);
     }
     let m = se.mid();

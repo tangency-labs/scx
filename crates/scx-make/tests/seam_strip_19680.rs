@@ -193,26 +193,16 @@ fn sub(a: &Brep, b: &Brep, doc: Document) -> Result<Brep, String> {
 fn holds(tag: &str, cut: Result<Brep, String>, want: f64, wall: f64, doc: Document) -> f64 {
     let b = cut.unwrap_or_else(|e| panic!("{tag}: {e}"));
     let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Import).unwrap();
-    // At w = 2e-5 the wall left inside the seam is the summed reaches (2e-5) wide: its edge
-    // along the rim, split at the seam, reads at the allowance, undecided (PF2767). That wall
-    // is above the resolution and stays (12-10 sub-resolution ruling); PF2816 moves the
-    // check's bar to max(res, acc1, acc2) (with PF2788), after which it reads clean.
-    if tag == "w=0.00002" {
-        assert!(found.list.is_empty(), "{tag}: {:?}", found.list);
-        assert!(
-            matches!(
-                found.undecided.as_slice(),
-                [scx_check::Undecided::EdgeAlongChain {
-                    why: scx_check::Why::AtAllowance,
-                    ..
-                }]
-            ),
-            "{tag}: {:?}",
-            found.undecided
-        );
-    } else {
-        assert!(found.is_clean(), "{tag}: {:?}", found.list);
-    }
+    // At w = 2e-5 the wall left inside the seam is 2e-5 wide, above the resolution: it
+    // stays (Brett's 12-10 sub-resolution ruling, clause (e)), and its edge along the rim,
+    // split at the seam, reads clear of the chain at the wider reach, 1e-5 (PF2816; at the
+    // reaches summed, 2e-5, it read at the allowance, undecided, PF2767).
+    assert!(
+        found.is_clean(),
+        "{tag}: {:?} {:?}",
+        found.list,
+        found.undecided
+    );
     assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 1, "{tag}");
     let v = volume(&b);
     assert!(

@@ -516,14 +516,20 @@ fn a_boss_overhanging_the_outer_edge_between_the_steps_shells() {
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
-/// PF2667: just past the resolution the union's lens collapse leaves the chord on the side
-/// plane at z = 25, off the boss's cylinder by up to the overhang. Shelled, the chord moves
-/// with the side to x = 29.5 and each moved vertex is linked to it by the side's and the
-/// cylinder's own section, the line x = 29.5, y = +-sqrt(r'^2 - (r' - over)^2) from z = 24.5 to
-/// 25: the pin's 16 faces, 38 edges and 26 vertices (its links are fitted, these exact), and
-/// the result is a solid that passes the full check.
+/// PF2667, re-expected by PF2788: just past the resolution (1.00001e-5 to 1.4e-5) the
+/// union keeps the boss's underside past the side, a sliver up to the overhang wide (the
+/// 12-10 sub-resolution ruling, clause (e): nothing at or above the resolution is removed),
+/// so the shell keeps it too: the sliver moved in with the top and the side, 18 faces, 39
+/// edges and 25 vertices, a solid clean under the full check (the union too), its volume
+/// the closed form (`a_boss_overhanging_the_outer_edge_between_the_steps_shells`). At
+/// 1.00001e-5 the sliver's two long edges stand 1e-10 past the reach: the check reads that
+/// by a point's closed-form gap from a line. Before PF2788 the union
+/// collapsed the sliver as a lens, leaving the chord on the side plane off the boss's
+/// cylinder by up to the overhang, and this test proved the shell linked each moved
+/// vertex to that chord by the side's and the cylinder's section (the pin's 16 faces, 38
+/// edges and 26 vertices; the pin drops the sliver, `boss-over-edge-sliver-dropped`).
 #[test]
-fn a_boss_overhanging_the_outer_edge_shells_with_its_chord_linked_on_the_side() {
+fn a_boss_overhanging_the_outer_edge_just_past_the_resolution_shells_its_sliver() {
     for over in [1.00001e-5, 1.001e-5, 1.4e-5] {
         let b = op(
             &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
@@ -531,6 +537,7 @@ fn a_boss_overhanging_the_outer_edge_shells_with_its_chord_linked_on_the_side() 
             BooleanOp::Union,
         )
         .unwrap();
+        assert_eq!(b.faces().count(), 9, "{over}");
         let made = with_cx(|cx| shell(&b, &[], mm(-0.5), Join::Extend, cx))
             .unwrap()
             .body;
@@ -540,28 +547,16 @@ fn a_boss_overhanging_the_outer_edge_shells_with_its_chord_linked_on_the_side() 
                 made.edges().count(),
                 made.vertices().count()
             ),
-            (16, 38, 26),
+            (18, 39, 25),
             "{over}"
         );
-        assert_eq!(class(&made), Class::Solid, "{over}");
-        let r: f64 = 1.9;
-        let y = (r * r - (r - over) * (r - over)).sqrt();
-        for s in [-1.0, 1.0] {
-            let (lo, hi) = (
-                Point3::new(29.5, s * y, 24.5),
-                Point3::new(29.5, s * y, 25.0),
-            );
-            let linked = made.edges().any(|e| {
-                let [a, b] = e.geometry().ends;
-                let (Some(a), Some(b)) = (made.vertex(a), made.vertex(b)) else {
-                    return false;
-                };
-                let (a, b) = (a.point(), b.point());
-                (a.distance(lo) < 1e-9 && b.distance(hi) < 1e-9)
-                    || (a.distance(hi) < 1e-9 && b.distance(lo) < 1e-9)
-            });
-            assert!(linked, "{over} {s}");
-        }
+        let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+        assert_eq!(found.class, Class::Solid, "{over}");
+        assert!(found.list.is_empty(), "{over}: {:?}", found.list);
+        assert!(found.undecided.is_empty(), "{over}: {:?}", found.undecided);
+        let union = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        assert!(union.list.is_empty(), "{over}: {:?}", union.list);
+        assert!(union.undecided.is_empty(), "{over}: {:?}", union.undecided);
     }
 }
 
