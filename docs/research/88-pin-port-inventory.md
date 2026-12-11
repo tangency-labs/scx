@@ -82624,12 +82624,15 @@ SolidCraft's fish sheet (body about 31.3 mm) faces whose edges stand 7e-3 to 2.8
 left out against their own size (on the `around16727` cut, #20614: gap 0.0281 mm against 9.97 mm).
 
 Fix (`scx-step` `build.rs`, `assemble.rs`, `assemble/walls.rs`): `as_surfaces` takes the box of
-the body's vertices (`corners`: each `EDGE_CURVE`'s two `VERTEX_POINT`s as written) once, and
-each face built alone is assembled `within_body` of it: `Assembler::size` is the diagonal of
-the face's edge box joined with that vertex box. The body's edge box holds its vertex box, so
-the size taken is never more than the body's own: no face is kept that the whole body's rule
-would leave out. The final sheet (the kept faces built together) is judged on its own edges as
-before. The pin builds these faces alone through SMLib and raises the body tolerance to cover
+the body's vertices once (`corners`: each `EDGE_CURVE`'s `VERTEX_POINT`s that lie on its curve
+within the allowance, one foot each), and each face built alone, and the kept faces built
+together for the sheet, are assembled `within_body` of it: `Assembler::size` is the diagonal of
+the faces' edge box joined with that vertex box. A vertex on its curve is at an end of that
+edge, so the body's edge box holds the vertex box and the size taken is never more than the
+body's own: no face is kept that the whole body's rule would leave out. A vertex written off
+its curves (a mistyped point) is left out of the box. (Review 12-11: the first version judged
+the sheet on its own edges, so a lid kept alone made the sheet refuse `GapPastBody` and the
+whole body came in as nothing; and it took every vertex as written.) The pin builds these faces alone through SMLib and raises the body tolerance to cover
 the widest edge (`cover_widest_tolerance`, `topology/brep/p2.rs`), so it keeps them all; the
 body's size is the nearer reading of PF2029's rule.
 
@@ -82638,12 +82641,19 @@ body's size is the nearer reading of PF2029's rule.
   `step_edge_past_patch` (PF2871). The pin keeps all 5 as an open body. `face16727` and
   `rational9` unchanged.
 - Costs (instructions:u, one pinned core, dev profile with debug assertions, whole import incl.
-  parse, best of 3): `around16727` SURF main 9.818G -> branch 9.893G (+0.76%, the kept face
-  built in the joint sheet); `face16727` (refused) 6.187G -> 6.196G (+0.14%). Pin (release,
+  parse, best of 3): `around16727` SURF main 9.833G -> branch 9.887G (+0.55%, the kept face
+  built in the joint sheet, and the vertex feet); `face16727` (refused) 6.192G -> 6.196G
+  (+0.05%). Pin (release,
   `step_import`, whole run) on `around16727`: 368.4G.
-- Tests: `scx-step tp_kernel::a_face_built_alone_is_held_to_its_bodys_size` (a can whose bottom
-  is on an unsupported surface, lid 0.016 mm above its rim: the lid alone is 14.1 mm across, the
-  can 17.3 mm; fails on main with the lid left out). Removed: none. Pin tests: none for this
+- Tests (`scx-step tp_kernel`, a can 10 mm tall and 6 across, wall split at z = 9, lid 0.009 mm
+  above its rim: the lid alone is 8.5 mm across, with the upper wall 8.54 mm, the can 13.1 mm;
+  each kept body Full-clean): `a_face_built_alone_is_held_to_its_bodys_size` (bottom
+  unsupported; fails on main with the lid left out),
+  `the_kept_faces_together_are_held_to_their_bodys_size` (bottom and lower wall unsupported;
+  fails on the first version, nothing imported), `a_vertex_off_its_curves_does_not_widen_the_body`
+  (the r 5 can, lid 0.03 mm up, bottom vertex written 50 mm off its circle: the lid stays left
+  out). A raise at or past 0.01 mm is the Full check's `WideEdge` at the default resolution,
+  which PF2029's rule allows on a body past 10 mm: the cans are sized under it. Removed: none. Pin tests: none for this
   (the pin has no size rule here).
-- retries: none. slow-downs: one read of the body's vertex points per `as_surfaces` call
-  (measured above). sampled: none. solidcore bugs: none. pin-shape: none.
+- retries: none. slow-downs: one read of the body's edge curves and vertex points, one foot
+  per vertex, per `as_surfaces` call (measured above). sampled: none. solidcore bugs: none. pin-shape: none.

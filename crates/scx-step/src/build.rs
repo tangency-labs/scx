@@ -357,7 +357,11 @@ fn as_surfaces(
             | BuildError::Stitch(_)
     );
     // Each face built alone is judged by the body's size, not its own (row PF2870).
-    let outer = (!faces_made).then(|| corners(ex, body)).flatten();
+    let outer = if faces_made {
+        None
+    } else {
+        corners(ex, body, join, work, cx.stop)
+    };
     for plan in body.shells.iter().flat_map(|s| &s.faces) {
         if !seen.insert(plan.entity) || faces_made {
             continue;
@@ -386,7 +390,7 @@ fn as_surfaces(
     let together = |out: &BTreeSet<u64>, cx: &mut Cx<'_>| {
         let mut once = BTreeSet::new();
         let sheets = exploded(body, |f| !out.contains(&f.entity) && once.insert(f.entity));
-        let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, &mut *work)?;
+        let (exploded, parts) = run(ex, &sheets, cx, Some(join), outer, &mut *work)?;
         let (sewn, parts, report) =
             sew_on(&exploded, parts, SolidOrSheet::Sheet, join, cx, &mut *work)?;
         Ok((sheets, sewn, parts, report))
@@ -633,21 +637,57 @@ fn linked(body: &Brep, parts: &Assembled) -> Result<()> {
     Ok(())
 }
 
-/// The box of the points of `body`'s vertices (each `EDGE_CURVE`'s two), as written;
-/// `None` where none can be read. The box of the body's edges holds it.
-fn corners(ex: &Exchange, body: &ImportedBody) -> Option<Extent3d> {
-    let reader = Reader::new(ex, body.context.units);
-    let at = |v: u64| -> Option<Point3> {
+/// The box of the vertices of `body` that lie on the curve of an edge they bound, within
+/// `join` (row PF2870): the body's size as its faces built alone are judged by
+/// ([`Assembler::within_body`]). A vertex lies at an end of each edge it is on, so the box is
+/// within that of the body's edges (to `join`); a vertex written off its curves (a mistyped
+/// point) is left out and never makes the body larger than its edges. A curve the file leaves
+/// unset, or one not read here, places no vertex; a foot not found leaves its vertex out. The
+/// feet are charged to `budget`. `None` where no vertex is placed.
+fn corners(
+    ex: &Exchange,
+    body: &ImportedBody,
+    join: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Extent3d> {
+    let mut reader = Reader::new(ex, body.context.units);
+    let at = |reader: &mut Reader<'_>, v: u64| -> Option<Point3> {
         let p = ex.get(v)?.record("VERTEX_POINT")?.get(1)?.as_ref_id()?;
         let q = reader.point(p).ok()?;
         Some(Point3::new(q[0], q[1], q[2]))
     };
-    body_edges(ex, body)
-        .into_iter()
-        .flat_map(|(_, ends, _)| ends)
-        .filter_map(at)
-        .filter_map(Extent3d::from_point)
-        .reduce(Extent3d::union)
+    let curve = |reader: &mut Reader<'_>, edge: u64| -> Option<Curve> {
+        let g = ex.get(edge)?.record("EDGE_CURVE")?.get(3)?.as_ref_id()?;
+        let read = reader.curve(g).ok()?;
+        geom::edge_curve(&read).ok().map(|(c, _)| c)
+    };
+    let mut placed = BTreeSet::new();
+    let mut out: Option<Extent3d> = None;
+    for (edge, ends, _) in body_edges(ex, body) {
+        if ends.iter().all(|v| placed.contains(v)) {
+            continue;
+        }
+        let Some(c) = curve(&mut reader, edge) else {
+            continue;
+        };
+        for v in ends {
+            if placed.contains(&v) {
+                continue;
+            }
+            let Some(p) = at(&mut reader, v) else {
+                continue;
+            };
+            let on = c
+                .invert_within(p, None, budget, stop)
+                .is_ok_and(|i| (c.point(i.foot().at) - p).length() <= join);
+            if let (true, Some(b)) = (on, Extent3d::from_point(p)) {
+                placed.insert(v);
+                out = Some(out.map_or(b, |o| o.union(b)));
+            }
+        }
+    }
+    out
 }
 
 /// The body's allowance as [`Assembler::allowance`].

@@ -336,7 +336,8 @@ pub struct Assembler<'a> {
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
-    /// The box of the whole body's vertices, where its faces are built apart from it
+    /// The box of the whole body's vertices on their curves, where its faces are built apart
+    /// from it
     /// ([`Assembler::within_body`]).
     body: Option<Extent3d>,
 }
@@ -415,8 +416,9 @@ impl<'a> Assembler<'a> {
     /// body's faces built alone, [`build_as_surfaces`](crate::build_as_surfaces)), whose
     /// vertices span `outer`: the body's size ([`BuildError::GapPastBody`]'s rule, and the
     /// walls step's) is taken over `outer` as well as these faces' edges, the body's, not
-    /// one face's (row PF2870). `outer` is the box of the body's vertices, which its edges'
-    /// box holds: the size taken is at most the body's own.
+    /// one face's (row PF2870). `outer` is the box of the body's vertices that lie on their
+    /// edges' curves (within the allowance), which the box of its edges holds: the size taken
+    /// is at most the body's own.
     #[must_use]
     pub(crate) fn within_body(mut self, outer: Extent3d) -> Self {
         self.body = Some(outer);
