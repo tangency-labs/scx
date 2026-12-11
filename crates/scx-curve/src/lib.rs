@@ -52,6 +52,7 @@ pub mod chart_invert;
 pub mod circle_gap;
 mod close_gap;
 mod conic;
+mod conic_length;
 pub mod cubic;
 mod curve;
 pub mod datum;

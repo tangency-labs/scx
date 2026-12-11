@@ -3997,9 +3997,11 @@ fn pairs(
         }
         let mut near = ix.through(fa, fb);
         branches(
+            ops,
+            &ix,
             &of,
             (&found_here.curves, &found_here.branches),
-            reach,
+            (reach, worst),
             (&found.points, added),
             &mut near,
             budget,
@@ -4351,18 +4353,21 @@ fn pole_edge_along(
 /// node, and without the point there the two lobes met at no vertex, so the cells read the
 /// node as a contact of two pieces and refused it `non_manifold` (research 74 §85.1); with
 /// it the sections cut each lobe at the node like any other. One on a face's boundary is a
-/// stage-3 point already (an edge touching the other face there); one outside a face ends
-/// no kept piece.
+/// stage-3 point already (an edge touching the other face there) or is made where a section
+/// ends open there ([`edge_end`], PF2981); one outside a face ends no kept piece.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn branches(
+    ops: Operands<'_>,
+    ix: &Index,
     of: &[Of<'_>; 2],
     (curves, points): (&[(IntersectionCurve, bool)], &[Point3]),
-    reach: f64,
+    (reach, acc): (f64, Option<Accuracy>),
     (found, added): (&[Point], &mut Vec<Point>),
     near: &mut Vec<usize>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    for &p in points {
+    'points: for &p in points {
         let ends = |(c, _): &(IntersectionCurve, bool)| {
             [c.span.min(), c.span.max()]
                 .into_iter()
@@ -4376,6 +4381,18 @@ fn branches(
         });
         if at_merged {
             continue;
+        }
+        // On a face's rim (within coincidence of a boundary edge) the point is the rim's, not
+        // the face's inside, whichever side of the rim its foot reads by rounding (PF2981): a
+        // node a march starts at a rim touch from stood inside the face or 1e-14 past it as
+        // the root search's last bit fell. Made here with the face alone, it was on no pair
+        // through the rim, whose sections then ran past it; left, it is made where a section
+        // ends open on the rim ([`edge_end`]), on the rims of both faces and a seed of the
+        // next pass, so every pair through them is cut there.
+        for o in of {
+            if !rim_edges(ops, ix, *o, p, acc, budget, stop)?.0.is_empty() {
+                continue 'points;
+            }
         }
         let mut on: [Vec<On>; 2] = Default::default();
         let mut gap = 0.0_f64;
@@ -6066,6 +6083,42 @@ fn back_on(
     Ok(at)
 }
 
+/// The boundary edges of `o`'s face that `p` is on, each within its coincidence by a certified
+/// foot ([`edge_foot`]), as stage 3 merges an edge's contact: an [`On::Edge`] at the foot for
+/// each, with the farthest foot's distance, and the edges whose foot owes `NurbsEdgeFoot` (a
+/// curved NURBS edge), for a caller that builds on the point to record with the stage's other
+/// feet.
+fn rim_edges(
+    ops: Operands<'_>,
+    ix: &Index,
+    o: Of<'_>,
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<On>, f64, Vec<EdgeId>), BooleanError> {
+    let k = usize::from(o.side == Side::B);
+    let rim = ix.rims.get(k).and_then(|r| r.get(&o.face.id()));
+    let near = rim.map_or_else(Vec::new, |r| r.near(ops, p, acc));
+    let (mut on, mut gap, mut owed) = (Vec::new(), 0.0_f64, Vec::new());
+    for (e, reach) in near {
+        let Some(ed) = ops.of(o.side).edge(e) else {
+            continue;
+        };
+        let Some(f) =
+            edge_foot(ed, o.side, p, reach, budget, stop)?.filter(|f| f.distance <= reach)
+        else {
+            continue;
+        };
+        if f.owed.is_some() {
+            owed.push(e);
+        }
+        gap = gap.max(f.distance);
+        on.push(On::Edge { edge: e, t: f.t });
+    }
+    Ok((on, gap, owed))
+}
+
 /// Whether a kept piece of a section ends open on a boundary edge `E` of one face, where `E`
 /// runs within the coincidence of the other face's surface from the merged point next to the
 /// end on `E` to the end (`PF1124`, WR-580).
@@ -6252,25 +6305,12 @@ fn edge_end(
                     // the screw wall). The point is on each within its coincidence, a
                     // certified foot, as stage 3 merges an edge-edge contact; one on a curved
                     // NURBS edge owes `NurbsEdgeFoot`, as `E`'s does.
-                    let rim = ix.rims.get(1 - k).and_then(|r| r.get(&other.face.id()));
-                    let near = rim.map_or_else(Vec::new, |r| r.near(ops, p, acc));
-                    for (oe, oreach) in near {
-                        let Some(oed) = ops.of(other.side).edge(oe) else {
-                            continue;
-                        };
-                        let foot = edge_foot(oed, other.side, p, oreach, budget, stop)?
-                            .filter(|f| f.distance <= oreach);
-                        if let Some(f) = foot {
-                            if f.owed.is_some() {
-                                ix.feet
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .insert((other.side, oe));
-                            }
-                            gap = gap.max(f.distance);
-                            slot.push(On::Edge { edge: oe, t: f.t });
-                        }
-                    }
+                    let (rim, by, owed) = rim_edges(ops, ix, other, p, acc, budget, stop)?;
+                    let mut feet = ix.feet.lock().unwrap_or_else(PoisonError::into_inner);
+                    feet.extend(owed.into_iter().map(|oe| (other.side, oe)));
+                    drop(feet);
+                    gap = gap.max(by);
+                    slot.extend(rim);
                     slot.push(On::Face {
                         face: other.face.id(),
                         uv: at.uv,

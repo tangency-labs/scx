@@ -299,7 +299,12 @@ impl Trig for Ivl {
             return (unit, unit);
         }
         let (sl, cl) = crate::fmath::sin_cos(self.lo);
-        let (sh, ch) = crate::fmath::sin_cos(self.hi);
+        // a point's ends are one value: evaluated once (PF2982)
+        let (sh, ch) = if self.hi == self.lo {
+            (sl, cl)
+        } else {
+            crate::fmath::sin_cos(self.hi)
+        };
         let mut s = wide(cmin(sl, sh), cmax(sl, sh));
         let mut c = wide(cmin(cl, ch), cmax(cl, ch));
         // At most four values of n: each as an integer, its residue mod 4 the extremum.
@@ -323,7 +328,11 @@ impl Trig for Ivl {
             return (Ivl::whole(), Ivl::whole());
         }
         let (sl, cl) = crate::fmath::sinh_cosh(self.lo);
-        let (sh, ch) = crate::fmath::sinh_cosh(self.hi);
+        let (sh, ch) = if self.hi == self.lo {
+            (sl, cl)
+        } else {
+            crate::fmath::sinh_cosh(self.hi)
+        };
         let s = wide(sl, sh);
         let c = if self.lo >= 0.0 {
             wide(cl, ch)

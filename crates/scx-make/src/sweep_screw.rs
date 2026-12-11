@@ -286,7 +286,7 @@ pub(crate) fn screw_of(
         None,
         doc.resolution(),
     )
-    .map_err(|e| SweepSolidError::Make(MakeError::from(scx_surface::SurfaceError::Procedural(e))))
+    .map_err(|e| SweepSolidError::Make(crate::screw::procedural(e)))
 }
 
 /// Points whose hull holds `edge`, and how far each may lie from its exact place (the pin's
@@ -405,8 +405,8 @@ pub(crate) fn prism(
         }
     };
     let turn = Extent1d::new(0.0, h.angle).ok_or_else(|| defect("a checked screw has no turn"))?;
-    let procedural =
-        |e: scx_surface::ProceduralError| MakeError::from(scx_surface::SurfaceError::Procedural(e));
+    // The spans' limit and the meridian section are refusals, as the screw's (row PF2645).
+    let procedural = crate::screw::procedural;
     // each vertex's near and far copies, made once, and its path once a wall needs it
     let mut made: Vec<(VertexId, VertexId, VertexId, Option<scx_brep::EdgeId>)> = Vec::new();
     let mut vertex = |draft: &mut Draft, v: VertexId, p: Point3, walled: bool| {

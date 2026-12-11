@@ -407,19 +407,12 @@ fn a_pipe_with_a_chord_rounded_branch_shells_inward() {
         .body;
     assert_eq!(class(&made), Class::Solid);
     rails_recorded_under_the_zone(&made);
-    // The whole check finds nothing wrong. It leaves undecided only pairs the intersector
-    // refuses, the round against a moved cylinder where the round's seam meets its rail
-    // (PF2850's ring-edge corner, a later slice).
+    // The whole check finds nothing wrong and decides every pair: the round against a moved
+    // cylinder where the round's seam meets its rail, a ring edge from that vertex back to
+    // it, is decided by the corner ball there (PF2850).
     let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
     assert!(found.list.is_empty(), "{:?}", found.list);
-    assert!(
-        found
-            .undecided
-            .iter()
-            .all(|u| matches!(u, Undecided::SsiRefused { .. })),
-        "{:?}",
-        found.undecided
-    );
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
     // bug:chord-round-low-volume
     let (got, want) = (
         vol(rounded),
@@ -696,6 +689,17 @@ fn moves_far_in(b: &Brep, volume: f64) {
     let found = with_cx(|cx| scx_check::check(&moved, cx, Scope::Full).unwrap());
     assert_eq!(found.class, Class::Solid);
     assert!(found.list.is_empty(), "{:?}", found.list);
+    // The round against the pipe, along the rail ring through the round's seam vertex, is
+    // decided by the corner ball there (PF2850). Only the round against the branch, moved to
+    // radius 1, is left: its rail's tube band proves at no count (PF2850 follow-up).
+    assert!(
+        found.undecided.iter().all(|u| matches!(
+            u,
+            Undecided::SsiRefused { a, b, .. } if (a.raw(), b.raw()) == (5, 8)
+        )),
+        "{:?}",
+        found.undecided
+    );
     let got = vol(&moved);
     assert!(rel(got, volume) < 1e-7, "{got} vs {volume}");
 }
