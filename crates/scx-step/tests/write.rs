@@ -995,21 +995,47 @@ fn block_less_cylinder(size: V, o: V, radius: f64, height: f64) -> Brep {
 
 #[test]
 fn a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary() {
-    // The pin's `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`: the
-    // material touches itself along the tangent line, where the body's one shell uses the edge
-    // four times; the file has two edges there, each bounding one wedge of material, so every
-    // `EDGE_CURVE` has two uses. Truth: the block less the hole's cylinder, from the closed
-    // form, and the body's own faces.
+    // The pin's `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`. The wall
+    // between the hole and the outside is thinner than the resolution along the tangent line,
+    // and the Boolean opens it there (PF2786, Brett's sub-resolution ruling 12-10 (a), (b)):
+    // the body is a manifold, so the file is too, every `EDGE_CURVE` of two uses, and reads
+    // back to the same faces and edges. (Before PF2786 the line was one edge of four uses,
+    // written as two; `a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary` and
+    // `a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges` still write those.)
+    // The mouth's edges are Measured (the zone off the plane), so the reader fits their
+    // pcurves, proved within the zone. Truth: the block less the hole's cylinder, from the
+    // closed form, within the mouth's recorded bound.
     let body = block_less_cylinder([31.0, 29.0, 10.0], [5.0, 14.5, -1.0], 5.0, 12.0);
-    four_uses_written(&body, "tangent");
-    // The reader joins the two into the edge of four uses (PF1070).
-    let (_, built) = round_trip(&body, "tangent");
+    assert!(body.edges().all(|e| e.fins().len() == 2));
+    let [r] = body.removed() else {
+        panic!("removed {:?}", body.removed());
+    };
+    let w = written(&body, "tangent");
+    edges_have_two_uses(&w.exchange);
+    let (_, imp) = read_back(&w.text);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let [read] = &imp.built[..] else {
+        panic!("{} bodies", imp.built.len());
+    };
+    // The mouth's edges stand where the surfaces part by the zone, Measured, so the reader
+    // fits their pcurves on the plane, proved within the zone; nothing else is turned.
+    let zone = doc().resolution().zone().mm();
+    for n in &read.notes {
+        match n {
+            Note::PastRatio { .. } => {}
+            Note::Fitted { bound, proved, .. } => assert!(*proved && *bound <= zone, "{n:?}"),
+            other => panic!("the reader had to turn or recognise: {other:?}"),
+        }
+    }
+    let built = &read.body;
     assert_eq!(built.faces().len(), body.faces().len());
     assert_eq!(built.edges().count(), body.edges().count());
-    close(
-        measure(&built).0,
-        31.0 * 29.0 * 10.0 - PI * 25.0 * 10.0,
-        1e-7,
+    let want = 31.0 * 29.0 * 10.0 - PI * 25.0 * 10.0;
+    let got = measure(built).0;
+    assert!(
+        (got - want).abs() <= r.bound + 1e-7 * want,
+        "{got} vs {want} within {}",
+        r.bound
     );
 }
 
@@ -1596,9 +1622,14 @@ fn a_sheet_on_an_edge_of_two_solids_is_written_beside_them_and_each_solid_whole(
 fn a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid() {
     // PT1002: a 31 x 29 x 10 block less the r 5 bore tangent to its x = 0 side (the pin's
     // `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`), united with a 10 x
-    // 10 sheet on the plane y = 14.5 across the bore, from the tangent line. The tangent line
-    // has five uses (four solid, one sheet) and the sheet's other edges lie in the void. Truth:
-    // the closed form 31 x 29 x 10 - 10 pi 25 for the solid; the sheet is one face.
+    // 10 sheet on the plane y = 14.5 across the bore, from the tangent line to the bore's far
+    // wall. The wall between the bore and the outside is thinner than the resolution along
+    // the tangent line, and is opened there (PF2786): the sheet's edge at x = 0 lies in the
+    // mouth, no edge of the solid, and its edge at x = 10 lies on the bore's far wall, three
+    // uses (two solid, one sheet). (Before PF2786 the tangent line had five uses: four solid,
+    // one sheet; `a_sheet_on_an_edge_of_two_solids_is_written_beside_them_and_each_solid_whole`
+    // still writes such a line.) Truth: the closed form 31 x 29 x 10 - 10 pi 25 for the solid
+    // within the mouth's recorded bound; the sheet is one face.
     let solid = block_less_cylinder([31.0, 29.0, 10.0], [5.0, 14.5, -1.0], 5.0, 12.0);
     let f = frame([0.0, 14.5, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
     let sheet = scx_make::sheet(
@@ -1610,24 +1641,39 @@ fn a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid() {
     .body;
     for (x, y) in [(&solid, &sheet), (&sheet, &solid)] {
         let body = run(|cx| boolean(x, y, BooleanOp::Union, cx)).unwrap().body;
-        assert!(body.edges().any(|e| e.fins().len() == 5));
+        let [r] = body.removed() else {
+            panic!("removed {:?}", body.removed());
+        };
+        assert_eq!(r.how, scx_brep::op::Removal::Opened);
+        assert!(body.edges().all(|e| e.fins().len() <= 3));
         let (ex, shell) = solids_and_a_sheet(&body, "tangent", None);
         // The bore is curved: the volume is read back, the solid whole beside its sheet.
         let (_, imp) = read_back(&written(&body, "tangent").text);
         assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
         let volume: f64 = imp.built.iter().map(|b| measure(&b.body).0).sum();
-        close(volume, 31.0 * 29.0 * 10.0 - PI * 25.0 * 10.0, 1e-7);
-        // The line x = 0, y = 14.5 is the sheet's edge and two edges of the solid.
-        let line = [[0.0, 14.5, 0.0], [0.0, 14.5, 10.0]];
-        let sheet_edge = shell_edge_uses(&ex, shell)
-            .into_keys()
-            .filter(|&e| edge_ends(&ex, e) == line)
-            .count();
-        assert_eq!(sheet_edge, 1);
-        let solid_edges = shell_edge_uses(&ex, rid(&get(&ex, solids(&ex)[0]).params()[1]))
-            .into_keys()
-            .filter(|&e| edge_ends(&ex, e) == line)
-            .count();
-        assert_eq!(solid_edges, 2);
+        let want = 31.0 * 29.0 * 10.0 - PI * 25.0 * 10.0;
+        assert!(
+            (volume - want).abs() <= r.bound + 1e-7 * want,
+            "{volume} vs {want} within {}",
+            r.bound
+        );
+        let solid_edges_on = |line: [[f64; 3]; 2]| {
+            shell_edge_uses(&ex, rid(&get(&ex, solids(&ex)[0]).params()[1]))
+                .into_keys()
+                .filter(|&e| edge_ends(&ex, e) == line)
+                .count()
+        };
+        let sheet_edges_on = |line: [[f64; 3]; 2]| {
+            shell_edge_uses(&ex, shell)
+                .into_keys()
+                .filter(|&e| edge_ends(&ex, e) == line)
+                .count()
+        };
+        // The tangent line, in the mouth: the sheet's edge alone.
+        let mouth = [[0.0, 14.5, 0.0], [0.0, 14.5, 10.0]];
+        assert_eq!((sheet_edges_on(mouth), solid_edges_on(mouth)), (1, 0));
+        // The far wall's line: the sheet's edge and one edge of the solid.
+        let far = [[10.0, 14.5, 0.0], [10.0, 14.5, 10.0]];
+        assert_eq!((sheet_edges_on(far), solid_edges_on(far)), (1, 1));
     }
 }

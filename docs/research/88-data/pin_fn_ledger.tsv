@@ -13360,11 +13360,11 @@ solidcore::eval::plan::uv::same_point	solidcore-kernel	eval/plan/uv.rs	135	9	cur
 solidcore::eval::plan::uv::clamped	solidcore-kernel	eval/plan/uv.rs	150	7	curve	replaced	scx_tess::edge::sample_edge	JUDGED	PI-curve	display tessellation plans: scx-tess
 solidcore::eval::plan::uv::wrap_into	solidcore-kernel	eval/plan/uv.rs	165	16	curve	replaced	scx_tess::form::PlanSurface::derivs	JUDGED	PI-curve	WGJ-2 (12-06): the form wraps a closed direction
 solidcore::eval::plan::uv::Domain::clamp	solidcore-kernel	eval/plan/uv.rs	183	9	curve	replaced	scx_tess::form::PlanSurface::derivs	JUDGED	PI-curve	WGJ-3 (12-06): the net's domain, wrapped there
-solidcore::eval::plan::uv::newton	solidcore-kernel	eval/plan/uv.rs	196	40	curve	replaced	scx_tess::edge::sample_edge	JUDGED	PI-curve	display tessellation plans: scx-tess
+solidcore::eval::plan::uv::newton	solidcore-kernel	eval/plan/uv.rs	196	40	curve	ported	scx_tess::shape::foot	JUDGED	PI-curve	min-angle-3 (12-11, PF1101): the damped Gauss-Newton for the closest point, from the affine guess, ends at a step within the resolution zone (the pin: 1e-15 in uv)
 solidcore::eval::plan::uv::<Starts as PartialEq>::eq	solidcore-kernel	eval/plan/uv.rs	246	3	curve	replaced	scx types' own derives and impls (std trait `PartialEq`)	JUDGED	R2	
 solidcore::eval::plan::uv::Starts::of	solidcore-kernel	eval/plan/uv.rs	254	28	curve	replaced	scx_tess::edge::sample_edge	JUDGED	PI-curve	display tessellation plans: scx-tess
-solidcore::eval::plan::uv::project	solidcore-kernel	eval/plan/uv.rs	287	9	curve	replaced	scx_tess::edge::sample_edge	JUDGED	PI-curve	display tessellation plans: scx-tess
-solidcore::eval::plan::uv::project_with	solidcore-kernel	eval/plan/uv.rs	299	59	curve	replaced	scx_tess::edge::sample_edge	JUDGED	PI-curve	display tessellation plans: scx-tess
+solidcore::eval::plan::uv::project	solidcore-kernel	eval/plan/uv.rs	287	9	curve	partial	scx_tess::shape::foot	JUDGED	PI-curve	min-angle-3 (12-11, PF1101): hint Newton only, as the shaping circumcentre is projected; the whole-surface grid search is not ported (a miss gives the triangle up, as the pin's None)
+solidcore::eval::plan::uv::project_with	solidcore-kernel	eval/plan/uv.rs	299	59	curve	partial	scx_tess::shape::foot	JUDGED	PI-curve	min-angle-3 (12-11, PF1101): hint Newton only; the grid search (Starts) is not ported
 solidcore::eval::plan::uv::starts_along	solidcore-kernel	eval/plan/uv.rs	373	34	curve	replaced	scx_tess::edge::sample_edge	JUDGED	PI-curve	display tessellation plans: scx-tess
 solidcore::eval::plan::uv::unwrap	solidcore-kernel	eval/plan/uv.rs	409	6	curve	not-needed	-	JUDGED	PI-curve	WGJ-3 (12-06): nodes keep the face's own uv; no unwrap
 solidcore::eval::plan::uv::collapsed	solidcore-kernel	eval/plan/uv.rs	419	14	curve	ported	scx_tess::form::PlanSurface::shader_normal	JUDGED	PI-curve	WGJ-3 (12-06): the shader's collapsed_boundary, in the twin

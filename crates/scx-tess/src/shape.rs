@@ -51,9 +51,11 @@ use std::collections::{BTreeSet, VecDeque};
 use std::hash::BuildHasherDefault;
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::domain::ParamDomain;
 use scx_num::fmath::{atan2, tan};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, sqrt};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::cdt::CdtError;
@@ -101,6 +103,9 @@ pub(crate) const CROWDED: f64 = 0.25;
 /// The least area of a triangle shaping refines, as the side of a square in shares of the
 /// chord (the pin's `floor` in `shape`: `(1e-3 tol)^2`).
 const FLOOR: f64 = 1e-3;
+
+/// The most steps the circumcentre's projection onto the surface takes (the pin's `newton`).
+const PROJECT_STEPS: usize = 60;
 
 /// A boundary segment no longer than this many resolution zones in space is not cut: its
 /// halves would be too short to tell apart.
@@ -278,7 +283,8 @@ pub(crate) fn shape(
         // The circumcentre in space, carried to `uv` by the triangle's own map (the pin's): the
         // triangles are Delaunay in space, so it is the point that removes the triangle. The
         // circle's centre in `uv` only for a triangle with none in space.
-        let mut cc = circumcentre([pa, pb, pc]).map_or(plain, |[wa, wb, wc]| {
+        let weights = circumcentre([pa, pb, pc]);
+        let mut cc = weights.map_or(plain, |[wa, wb, wc]| {
             Point2::new(
                 wa * a.x + wb * b.x + wc * c.x,
                 wa * a.y + wb * b.y + wc * c.y,
@@ -289,6 +295,23 @@ pub(crate) fn shape(
             .max((pc - pb).length())
             .max((pa - pc).length());
         let unscaled = |q: Point2| Point2::new(q.x / sh.scale.0, q.y / sh.scale.1);
+        // The circumcentre is in the triangle's plane, off the surface, and the affine guess in
+        // `uv` carries it a long way past the triangle where the triangle is thin: its closest
+        // point on the surface is the point to add (the pin's `project`, from the affine guess,
+        // accepted within the circumradius and the chord). A plane is its own plane.
+        // perf: a Newton projection per point added on every face but a plane, up to PROJECT_STEPS
+        // steps of a jet each (PF1101 min-angle-3: fuselage +17% op, bar-top fillet +37%).
+        if let Some([_, wb, wc]) = weights
+            && !matches!(sh.surface, Surface::Plane(_))
+        {
+            let centre = pa + (pb - pa) * wb + (pc - pa) * wc;
+            let reach = (centre - pa).length() + sh.chord;
+            let Some(q) = foot(sh, centre, unscaled(cc), reach, budget)? else {
+                m.give_up(ti);
+                continue;
+            };
+            cc = Point2::new(q.x * sh.scale.0, q.y * sh.scale.1);
+        }
         let mut located = m.locate(s, ti, cc, budget)?;
         let mut at = match located {
             Located::Inside(_) | Located::OnSide(..) => Some(sh.surface.point(unscaled(cc))),
@@ -1382,6 +1405,74 @@ fn circumcentre(p: [Point3; 3]) -> Option<[f64; 3]> {
     (sum.is_finite() && sum > 0.0).then(|| w.map(|v| v / sum))
 }
 
+/// The parameters of the point of `sh.surface` closest to `centre`, by damped Gauss-Newton
+/// (Levenberg-Marquardt) from the guess `from`, as the pin's `project` runs it first: `None`
+/// where the surface does not evaluate on the way or the point it ends on is farther than
+/// `reach`. It ends where a step moves the point by no more than the resolution zone, or
+/// after [`PROJECT_STEPS`]; each step is a unit of the budget.
+fn foot(
+    sh: &Shaping<'_>,
+    centre: Point3,
+    from: Point2,
+    reach: f64,
+    budget: &mut Budget,
+) -> Result<Option<Point2>, Halt> {
+    let domain = sh.surface.domain();
+    let clamp = |d: ParamDomain, x: f64| match d {
+        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+        ParamDomain::AtLeast { from, .. } => x.max(from),
+        ParamDomain::AtMost { to, .. } => x.min(to),
+        _ => x,
+    };
+    let confine = |q: Point2| Point2::new(clamp(domain.u, q.x), clamp(domain.v, q.y));
+    let aim = centre - Point3::ORIGIN;
+    let read = |q: Point2| {
+        let j = sh.surface.jet::<1>(q, [Approach::Above; 2]);
+        Some((j.point(), j.get(1, 0)?, j.get(0, 1)?))
+    };
+    let mut uv = confine(from);
+    let Some((mut q, mut su, mut sv)) = read(uv) else {
+        return Ok(None);
+    };
+    let mut dist = (aim - q).length();
+    let mut lambda = 1e-6;
+    for _ in 0..PROJECT_STEPS {
+        budget.charge(1)?;
+        let r = aim - q;
+        let (a, b, c) = (su.length_squared(), su.dot(sv), sv.length_squared());
+        let (g0, g1) = (su.dot(r), sv.dot(r));
+        let scale = a + c;
+        if scale.is_nan() || scale <= 0.0 || !scale.is_finite() {
+            break;
+        }
+        let (a2, c2) = (a + lambda * scale, c + lambda * scale);
+        let det = a2 * c2 - b * b;
+        if det.is_nan() || det.abs() <= 0.0 {
+            break;
+        }
+        let step = Point2::new((c2 * g0 - b * g1) / det, (a2 * g1 - b * g0) / det);
+        let next = confine(Point2::new(uv.x + step.x, uv.y + step.y));
+        let Some((nq, nsu, nsv)) = read(next) else {
+            break;
+        };
+        let nd = (aim - nq).length();
+        if nd <= dist {
+            let moved = (nq - q).length();
+            (uv, q, su, sv, dist) = (next, nq, nsu, nsv, nd);
+            lambda = (lambda * 0.1).max(1e-12);
+            if moved <= sh.zone {
+                break;
+            }
+        } else {
+            lambda *= 10.0;
+            if lambda > 1e8 {
+                break;
+            }
+        }
+    }
+    Ok((dist <= reach).then_some(uv))
+}
+
 /// Twice the signed area of the triangle `a b c`.
 fn orient(a: Point2, b: Point2, c: Point2) -> f64 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
@@ -1390,14 +1481,15 @@ fn orient(a: Point2, b: Point2, c: Point2) -> f64 {
 #[cfg(test)]
 mod tests {
     use scx_num::budget::{Budget, Stop};
-    use scx_num::frame::Frame;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, sqrt};
-    use scx_surface::{Plane, Surface};
+    use scx_surface::{Cylinder, Plane, Surface};
 
     use super::{
-        FLIP_MARGIN, FLOOR, Halt, Located, Mesh, Shaped, Shaping, corner_angle, key,
-        past_half_turn, shape,
+        EdgeSides, FLIP_MARGIN, FLOOR, Halt, Located, MOST_POINTS, Mesh, Shaped, Shaping,
+        WALK_STEPS, corner_angle, foot, key, past_half_turn, shape,
     };
     use crate::ShapeLimit;
     use crate::cdt::CdtError;
@@ -1857,5 +1949,211 @@ mod tests {
             &mut Budget::new(used - 1),
         );
         assert!(matches!(r, Err(Halt::Cdt(CdtError::Exhausted(_)))), "{r:?}");
+    }
+
+    /// The point shaping adds for a thin triangle is the closest point of the surface to its
+    /// circumcentre (the pin's `project`): on a cylinder of radius 10 (its `u` the arc length)
+    /// the circumcentre `(14, 0, 5)` is 4 off it, and its closest point is `u = 0`, `v = 5`
+    /// from any guess near it, on the same turn the guess is (a turn on stays a turn on), and
+    /// none where the point found is farther than the reach. Each step is a unit of the budget.
+    #[test]
+    fn the_circumcentre_is_projected_onto_the_surface() {
+        let frame = Frame::WORLD;
+        let cylinder = Cylinder::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let on = Surface::Cylinder(cylinder);
+        let sh = Shaping {
+            min: 0.4,
+            scale: (1.0, 1.0),
+            zone: 1e-9,
+            chord: 0.1,
+            surface: &on,
+        };
+        let centre = Point3::new(14.0, 0.0, 5.0);
+        let tau = 10.0 * core::f64::consts::TAU;
+        for turn in [0.0, tau, -tau] {
+            let budget = &mut Budget::unlimited();
+            let q = foot(&sh, centre, Point2::new(turn + 4.0, 4.0), 6.0, budget)
+                .unwrap()
+                .unwrap();
+            assert!(
+                (q.x - turn).abs() < 1e-7 && (q.y - 5.0).abs() < 1e-7,
+                "{turn}: {q:?}"
+            );
+            assert!(budget.used() > 0);
+        }
+        let none = foot(
+            &sh,
+            centre,
+            Point2::new(4.0, 4.0),
+            3.9,
+            &mut Budget::unlimited(),
+        );
+        assert_eq!(none, Ok(None));
+        let spent = foot(&sh, centre, Point2::new(4.0, 4.0), 6.0, &mut Budget::new(0));
+        assert!(
+            matches!(spent, Err(Halt::Cdt(CdtError::Exhausted(_)))),
+            "{spent:?}"
+        );
+    }
+
+    /// Two sides on two edges meeting at a vertex make a sliver (left as it is, not cut toward
+    /// its width) only where one of them is a whole edge, vertex to vertex, shorter than the
+    /// chord; an ear of one curve (its corner no vertex), a short piece of a longer edge, an edge
+    /// as long as the chord and a triangle with a point off the loops are cut. A triangle with
+    /// one side on an edge is a sliver whatever its sides.
+    #[test]
+    fn two_edge_sides_at_a_vertex_are_a_sliver_only_across_a_whole_short_edge() {
+        let at = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.5, 0.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        ];
+        let sides = |vertex: [bool; 4], looped: [bool; 4], edges: &[(u32, u32)]| EdgeSides {
+            sides: edges.to_vec(),
+            on_loop: looped.to_vec(),
+            vertex: vertex.to_vec(),
+        };
+        let both = [(0, 1), (0, 2)];
+        let all = [true; 4];
+        // corner 0 a vertex, 0 1 a whole edge of 0.5, under the chord 1: a sliver
+        let whole = sides([true, true, false, false], all, &both);
+        assert!(whole.sliver([0, 1, 2], &at, 1.0));
+        // the same edge a piece of a longer one (its end no vertex): cut
+        let piece = sides([true, false, false, false], all, &both);
+        assert!(!piece.sliver([0, 1, 2], &at, 1.0));
+        // the corner no vertex: an ear of one curve, cut
+        let ear = sides([false, true, false, false], all, &both);
+        assert!(!ear.sliver([0, 1, 2], &at, 1.0));
+        // a whole edge as long as the chord: cut (0 3 is 1 long, the chord 1)
+        let long = sides([true, false, false, true], all, &[(0, 2), (0, 3)]);
+        assert!(!long.sliver([0, 3, 2], &at, 1.0));
+        // only the far side short and whole: the rule reads either side of the corner
+        let far = sides([true, false, true, false], all, &[(0, 1), (0, 2)]);
+        assert!(!far.sliver([0, 1, 2], &at, 0.4));
+        // one side on an edge, or none: a sliver; a point off the loops: not
+        let one = sides([true; 4], all, &[(0, 1)]);
+        assert!(one.sliver([0, 1, 2], &at, 1.0));
+        let off = sides([true; 4], [true, true, false, true], &[(0, 1)]);
+        assert!(!off.sliver([0, 1, 2], &at, 1.0));
+    }
+
+    /// The walk gives up after [`WALK_STEPS`] triangles, with the budget charged for each: a
+    /// point 4,091 triangles along a strip is found, one past the limit is lost.
+    #[test]
+    fn a_walk_past_the_step_limit_is_lost() {
+        let n = WALK_STEPS + 110;
+        let xy: Vec<_> = (0..n)
+            .map(|i| {
+                (
+                    f64::from(u32::try_from(i / 2).unwrap()),
+                    f64::from(u32::try_from(i % 2).unwrap()),
+                )
+            })
+            .collect();
+        let tris: Vec<[u32; 3]> = (0..n - 2)
+            .map(|i| {
+                let i = u32::try_from(i).unwrap();
+                if i % 2 == 0 {
+                    [i, i + 2, i + 1]
+                } else {
+                    [i, i + 1, i + 2]
+                }
+            })
+            .collect();
+        let (s, _) = flat(&xy);
+        let m = Mesh::new(&s, &tris, |_| false).unwrap();
+        // triangle `i` (even) holds `(i / 2 + 0.2, 0.3)`: the walk reaches it in `i + 1` steps
+        let at = |i: usize| Point2::new(f64::from(u32::try_from(i / 2).unwrap()) + 0.2, 0.3);
+        let last = WALK_STEPS - 1 - (WALK_STEPS - 1) % 2;
+        let budget = &mut Budget::unlimited();
+        let got = m.locate(&s, 0, at(last - 2), budget).unwrap();
+        assert_eq!(got, Located::Inside(u32::try_from(last - 2).unwrap()));
+        assert_eq!(budget.used(), (last - 1) as u64);
+        let budget = &mut Budget::unlimited();
+        let got = m.locate(&s, 0, at(last + 12), budget).unwrap();
+        assert_eq!(got, Located::Lost);
+        assert_eq!(budget.used(), WALK_STEPS as u64);
+    }
+
+    /// A flip pass makes no more flips than it is given: two rhombi both need their long
+    /// diagonal flipped, and with one flip left only the one popped first is.
+    #[test]
+    fn a_flip_pass_stops_at_its_limit() {
+        let rhombus = |dx: f64| {
+            [
+                (0.0 + dx, 0.0, 0.0),
+                (2.0 + dx, -1.0, 0.0),
+                (4.0 + dx, 0.0, 0.0),
+                (2.0 + dx, 1.0, 0.0),
+            ]
+        };
+        let uv = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let mut xy = uv.to_vec();
+        xy.extend(uv.iter().map(|&(x, y)| (x + 5.0, y)));
+        let (mut s, _) = flat(&xy);
+        s.at = rhombus(0.0)
+            .into_iter()
+            .chain(rhombus(10.0))
+            .map(|(x, y, z)| Point3::new(x, y, z))
+            .collect();
+        let tris = [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
+        for (left, flipped) in [(0, 0), (1, 2), (2, 4), (8, 4)] {
+            let mut m = Mesh::new(&s, &tris, |_| false).unwrap();
+            let changed = m
+                .flip(
+                    &s,
+                    vec![key(0, 2), key(4, 6)],
+                    left,
+                    &mut Budget::unlimited(),
+                )
+                .unwrap();
+            assert_eq!(changed.len(), flipped, "{left}");
+            // the side popped first (4 6) goes first
+            assert_eq!(m.tris[..2] == tris[..2], left < 2, "{left}");
+            assert_eq!(m.tris[2..] == tris[2..], left == 0, "{left}");
+        }
+    }
+
+    /// With the face's points already at the most a face may have, shaping adds none: the
+    /// first sharp triangle ends it ([`ShapeLimit::Points`]) and the triangles stay as they
+    /// were; with room for a few it adds points and names no such limit.
+    #[test]
+    fn shaping_stops_at_the_most_points() {
+        let min = 25f64.to_radians();
+        for (room, full) in [(0, true), (1000, false)] {
+            let (mut s, on) = flat(&SHARP);
+            for _ in SHARP.len()..MOST_POINTS - room {
+                s.push(
+                    Point2::new(100.0, 100.0),
+                    Point3::new(100.0, 100.0, 0.0),
+                    None,
+                    false,
+                );
+                s.xy.push(Point2::new(100.0, 100.0));
+            }
+            let before = s.uv.len();
+            let r = run(
+                &mut s,
+                &TRIS,
+                &on,
+                min,
+                CHORD,
+                &holds,
+                &mut Budget::unlimited(),
+            );
+            let out = done(r);
+            assert_eq!(s.limits.contains(&ShapeLimit::Points), full, "{room}");
+            if full {
+                assert_eq!((s.uv.len(), out.len()), (before, TRIS.len()));
+            } else {
+                assert!(
+                    s.uv.len() > before && out.len() > TRIS.len(),
+                    "{} {}",
+                    s.uv.len(),
+                    out.len()
+                );
+            }
+        }
     }
 }

@@ -21,7 +21,7 @@
 
 use scx_bodyq::{PointClass, betti, classify_point};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -37,14 +37,17 @@ const BENCH: [&str; 4] = ["box-cyl-hole", "plate-4", "plate-12", "gear-60"];
 /// pinched at a vertex or an edge); the rest touch inside a face, built since BO25 as a
 /// vertex of a point loop in each face (D5 had them `Unsupported(NonManifold)`).
 const CONTACT_BUILT: [&str; 2] = ["corner-contact-union", "edge-contact-union"];
-const CONTACT_IN_FACE: [&str; 6] = [
+const CONTACT_IN_FACE: [&str; 5] = [
     "tangent-sphere-box",
     "seam-sphere-box",
     "seam-box-sphere",
     "off-seam-sphere-box",
     "seam-sphere-sphere",
-    "seam-box-minus-sphere",
 ];
+/// A touch inside a face that thins a wall of the result under the resolution, between two
+/// voids: opened since PF2787 (a mouth where the surfaces part by the zone, recorded as
+/// removed), where the recipe states the exact body's point loops.
+const OPENED: [&str; 1] = ["seam-box-minus-sphere"];
 /// Pairs with no closed form, built since SM9 from the general intersector's curves.
 const GENERAL: [&str; 1] = ["tpipe"];
 /// Coincident and near-coincident faces.
@@ -118,6 +121,7 @@ fn all_names() -> impl Iterator<Item = &'static str> {
         .into_iter()
         .chain(CONTACT_BUILT)
         .chain(CONTACT_IN_FACE)
+        .chain(OPENED)
         .chain(COINCIDENT)
         .chain(GENERAL)
 }
@@ -374,6 +378,35 @@ fn blocks_touching_at_a_vertex_or_along_an_edge_are_built() {
 fn touches_inside_a_face_are_built() {
     for n in CONTACT_IN_FACE {
         check(n);
+    }
+}
+
+#[test]
+fn a_box_less_its_inscribed_ball_opens_a_mouth_at_each_touch() {
+    // The ball touches each of the six faces at its centre, where the box's wall is thinner
+    // than the resolution between the ball's void and the outside: each touch is opened, six
+    // removal records, and the ball's inside is open to the outside (one region of one
+    // shell, where the recipe's exact body has a void of its own). The volume is the truth's
+    // within the records' bounds.
+    for name in OPENED {
+        let r = case(name);
+        let body = run(&r).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let truth = r.truth.expect("a built recipe states its truth");
+        let removed = body.removed();
+        assert_eq!(removed.len(), 6, "{name}: records");
+        assert!(removed.iter().all(|x| x.how == Removal::Opened), "{name}");
+        let bound: f64 = removed.iter().map(|x| x.bound).sum();
+        let acc = 1e-9;
+        let v = measure(&body, scx_mass::volume, acc);
+        assert!(
+            (v - truth.volume).abs() <= acc * truth.volume + bound,
+            "{name}: volume {v}, truth {}",
+            truth.volume
+        );
+        let solid: Vec<_> = body.regions().filter(|r| r.is_solid()).collect();
+        assert_eq!(solid.len(), 1, "{name}: regions");
+        let shells: usize = solid.iter().map(|r| r.shells().count()).sum();
+        assert_eq!(shells, 1, "{name}: shells");
     }
 }
 

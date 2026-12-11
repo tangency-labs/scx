@@ -298,6 +298,36 @@ pub fn near_coplanar(r: &Recipe) -> bool {
     })
 }
 
+/// Whether a ball subtracted from the base touches one of the base's planes from inside
+/// within the resolution: the wall between the ball's void and the outside is thinner than
+/// the resolution at the touch, a pinch scx opens into a mouth (PF2787) and the pin keeps as
+/// a point contact.
+pub fn ball_pinched_on_a_plane(r: &Recipe) -> bool {
+    use scx_testkit::recipe::Op;
+    let all = sheets(r);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    r.steps.iter().enumerate().any(|(i, step)| {
+        step.op == Op::Difference
+            && all.iter().any(|ball| match ball.geom {
+                SheetGeom::Sphere { r: radius } if ball.part == i + 1 => {
+                    let c = ball.frame.origin;
+                    all.iter().any(|s| match s.geom {
+                        SheetGeom::Plane { n, d } if s.part == 0 => {
+                            let f = &s.frame;
+                            let w = |k: usize| n[0] * f.x[k] + n[1] * f.y[k] + n[2] * f.z[k];
+                            let nw = [w(0), w(1), w(2)];
+                            let at = [0, 1, 2].map(|k| f.origin[k] + d * nw[k]);
+                            let gap = dot(nw, [c[0] - at[0], c[1] - at[1], c[2] - at[2]]).abs();
+                            (gap - radius).abs() <= RES
+                        }
+                        _ => false,
+                    })
+                }
+                _ => false,
+            })
+    })
+}
+
 /// Every operand's sheets, base first, a block's in [`BoxFace`] order.
 fn sheets(r: &Recipe) -> Vec<Sheet> {
     let mut v = Vec::new();

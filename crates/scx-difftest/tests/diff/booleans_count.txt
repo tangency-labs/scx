@@ -199,7 +199,7 @@ ladder/02-booleans/012-tangent-along-circle-bowl#6 built truth+pin pin=built
 ladder/02-booleans/013-cut-across-cylinder-seam#6 built truth+pin pin=built
 ladder/02-booleans/014-cut-through-sphere-pole#6 built truth+pin pin=built
 ladder/02-booleans/015-knife-edge-wedge-cut#6 built truth+pin pin=built
-ladder/02-booleans/018-hole-tangent-to-side-face#6 built truth+pin pin=built
+ladder/02-booleans/018-hole-tangent-to-side-face#6 built truth pin=built
 ladder/02-booleans/019-notch-flush-with-end-face#6 built truth+pin pin=built
 ladder/02-booleans/020-part-back-wall#6 built truth+pin pin=built
 ladder/02-booleans/021-holes-touching-at-a-point#6 built truth+pin pin=built
@@ -220,7 +220,7 @@ ladder/05-holes-and-taps/006-tapped-m6-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/007-tapped-m8-blind#6 built truth+pin pin=built
 ladder/05-holes-and-taps/008-tapped-m5-into-curved-face#6 built truth+pin pin=built
 ladder/05-holes-and-taps/009-hole-0.5-from-edge#6 built truth+pin pin=built
-ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6 built truth+pin pin=built
+ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6 built truth pin=built
 ladder/05-holes-and-taps/011-crossing-holes-steinmetz#6 built truth+pin pin=built
 ladder/05-holes-and-taps/012-crossing-tapped-holes-offset#6 built truth+pin pin=built
 ladder/05-holes-and-taps/013-part-holes#6 built truth+pin pin=built
@@ -313,7 +313,7 @@ sweeps/3528-revolved-dome-cut-by-a-ball-on-its-seam#6 built truth+pin pin=built
 sweeps/3832-coil-cut-with-negative-pitch-inside-a-cylinder#6 built truth+pin pin=built
 sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6 built truth+pin pin=built
 sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 built sampled owed=NurbsEdgeFoot pin=built
-sweeps/396-loft-join-standing-on-a-box-face#6 built sampled owed=NurbsEdgeFoot pin=built
+sweeps/396-loft-join-standing-on-a-box-face#6 built truth+pin pin=built
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built
 sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built truth+pin pin=built
 sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 built sampled owed=NurbsEdgeFoot pin=built
