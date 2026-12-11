@@ -81084,3 +81084,30 @@ crossings that have no true intersection. It does not, so no code changed.
 - Not checked: turned torus/torus pairs (`Touch::bends`); the same tolerance reading applies.
 - Cost: none (test only). sampled: none. retries: none. slow-downs: none. solidcore bugs:
   none. pin-shape: none. No tests removed.
+
+## PF2856 as built (12-06)
+
+SolidCraft's 30-span spline profile (three lines and the spline's 30 cubic spans, joined into one
+wall) extruded 5 mm: the body is right (scx_mass 1136.5346, the closed form `5 A` by Green's
+theorem to 1e-9; SolidCraft's 1136.36 is their expectation's, 1.5e-4 low, not a body error),
+but `display_plan` at chord 1e-3 left both caps out (`RefusedFace` with `Defect(Duplicate)`),
+so the mesh enclosed two thirds of the volume (757.689).
+
+Cause (PF2649, `29b5fb30e` with the finer steps of `d97b736a6`): `edge::stepped` cuts a plan
+piece where the face's parameter steps (`grid::steps`) end inside it. The steps' intervals are
+the pcurve's cut by rounded arithmetic, so one meant to end at the rim's knot 9 ended at
+8.999999999999995 while the plan piece ended at 9.000000000000004; the sliver between got a
+segment, two rim samples 7.8e-15 apart, and the caps' planar boundary refused them as a
+duplicate. Fix: a step's end within `near` (1e-9 of the curve's span, the rule `samples`
+already used for crossing breaks) of the piece's end or of a cut already made is no cut; the
+sliver joins its neighbour, whose step is the least over both, so every step still holds.
+
+- Tests: `scx-make tests/joined_spline_wall_mesh.rs` (the profile re-typed in
+  `tests/data/knots_spline_profile.txt`; joined and unjoined, mass against the closed form,
+  plan whole, mesh volume within chord x area); `scx-tess edge::tests::a_step_ending_a_rounding_inside_the_piece_cuts_no_sliver`.
+- Cost (one host, test profile, instructions:u, one core, best of 3, display_plan alone = run
+  minus run without it): joined 387.0M -> 389.7M (+0.7%: the two caps are meshed now, 5182 ->
+  6904 triangles; rim samples 843 -> 851); unjoined 173.2M -> 173.5M (noise). The pin's op on
+  this case: not measured.
+- retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
+  solidcore bugs: none. pin-shape: none.
