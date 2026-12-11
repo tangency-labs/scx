@@ -689,6 +689,23 @@ fn selected(
             (pieces, w.faces)
         })
         .collect();
+    // PF2785 with PF2819 plan A (the 12-10 sub-resolution ruling (d)): each weld closes the
+    // crevice round its neck, a void between the two solids under the resolution. Its kept
+    // pieces are named and the result records the band's area with the bound area x zone,
+    // as a lens left out at a touch. A weld that does not hold refuses below.
+    for (w, (pieces, _)) in ff.welds.iter().zip(&welds) {
+        warnings.extend(pieces.iter().map(|&p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Closed,
+            },
+        }));
+        m.draft.note_removed(Removed {
+            how: Removal::Closed,
+            area: w.area(),
+            bound: w.area() * ops.a.resolution().zone().mm(),
+        });
+    }
     let sheets = crate::guard::sheets(
         &dropped,
         &thin,

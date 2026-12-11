@@ -39,6 +39,14 @@
 //! `S` is certified nonzero there with its sign at the middle (PF2846, `Edgewise::parted`);
 //! how near the faces come is the contact classifier's, as for a pair tied at the middle.
 //!
+//! **The centred form** (PF2785). A piece whose boxes do not show a pair is read again by
+//! the mean value theorem, `S(c) + dS/ds [a - c, b - c]` (`c` its middle, the slope as the
+//! tie stretches enclose it), before it is halved ([`Edgewise::centred`]). The boxes' width
+//! grows with how fast the leavings turn about the edge, which cancels in `S`; the centred
+//! form's with how fast `S` changes. Two faces leaving a weld's circle a thousandth of a
+//! radian apart, their leavings turning a whole turn round it, needed more than
+//! [`MAX_PIECES`] boxes and take 50 to 1,400 pieces this way (240 random frames, PF2785).
+//!
 //! **Excused and undecided.** A piece at an end of the interval that cannot be halved
 //! further, where some fin's normal box at the end holds the zero vector (a cone's apex, a
 //! sphere's pole: the surface is degenerate there and the order is the limit's), is
@@ -334,7 +342,10 @@ impl<'a> Edgewise<'a> {
                 match at.test(p) {
                     Test::Clear => {}
                     Test::Near { cos_positive } => {
-                        if self.parted(p, &at) || self.within_tie(k, a, b, &mut ties, budget) {
+                        if self.parted(p, &at)
+                            || self.within_tie(k, a, b, &mut ties, budget)
+                            || self.centred(k, &at, a, b, budget)
+                        {
                             continue;
                         }
                         if cos_positive && let Some(v) = self.swap(p, a, b, budget) {
@@ -382,6 +393,51 @@ impl<'a> Edgewise<'a> {
             sine.lo > 0.0
         } else {
             sine.hi < 0.0
+        }
+    }
+
+    /// **The centred form** (PF2785): pair `k` over `[a, b]`, whose box `at` did not show it,
+    /// read by the mean value theorem, `S([a, b])` within `S(c) + dS/ds([a, b]) [a - c, b - c]`
+    /// with `c` the middle, `S(c)` enclosed at that one parameter and `dS/ds` over the piece
+    /// ([`Edgewise::slope`]). The box form's width grows with the piece times how fast the
+    /// leavings turn (their common turn about the edge cancels in `S` but not in its box);
+    /// this one's with the piece times how fast `S` itself changes, and with the square of the
+    /// piece. So two faces leaving a curved edge a small angle apart all along it (a weld's
+    /// crevice, about a thousandth of a radian, its leavings turning a whole turn round the
+    /// weld's circle) are shown in hundreds of pieces where boxes need more than [`MAX_PIECES`]. Kept when the
+    /// enclosed `S` clears the piece's margin `m` ([`Leaves::parts`] over `at`, an upper bound
+    /// of the margin at every parameter of the piece), or, for two fins, is certified nonzero
+    /// with its sign at the middle ([`Edgewise::parted`]'s reading). A sound enclosure, no
+    /// tolerance chosen; four units of `budget` (the middle's two enclosures and the slope).
+    fn centred(&self, k: usize, at: &Leaves, a: f64, b: f64, budget: &mut Budget) -> bool {
+        let Some(&p) = self.pairs.get(k) else {
+            return false;
+        };
+        let (Some(&pa), Some(&pb)) = (at.p.get(p.a), at.p.get(p.b)) else {
+            return false;
+        };
+        let (_, _, m) = at.parts(pa, pb, p.spread);
+        let c = 0.5 * (a + b);
+        let Ok(mid) = self.enclose(c, c, &[k], budget) else {
+            return false;
+        };
+        let (Some(&qa), Some(&qb)) = (mid.p.get(p.a), mid.p.get(p.b)) else {
+            return false;
+        };
+        let (s0, _, _) = mid.parts(qa, qb, p.spread);
+        let Some((slope, _)) = self.slope(p, a, b, budget) else {
+            return false;
+        };
+        let sine = s0 + slope * (Ivl::new(a, b) - Ivl::from(c));
+        if !sine.is_finite() {
+            return false;
+        }
+        if self.legs.len() == 2 && p.theta > 0.0 {
+            sine.lo > 0.0
+        } else if self.legs.len() == 2 {
+            sine.hi < 0.0
+        } else {
+            sine.lo > m || sine.hi < -m
         }
     }
 

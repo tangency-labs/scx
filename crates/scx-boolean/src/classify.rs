@@ -391,25 +391,36 @@ fn welded(
             .map(|(_, &e)| e)
             .collect();
         let zone = ops.a.resolution().zone().mm();
-        // Points along an edge of the draft (none for a pole).
-        let along = |e: EdgeId, n: u32| -> Vec<Point3> {
+        // An edge's certified box (`Curve::enclose_tight_over`: a circle's arc to rounding,
+        // any other curve's enclosure); `None` for a pole, which lies within any box its
+        // edges' do. Nothing is sampled: the band's box holds every point of the weld's
+        // curve, and an edge is within it only where its whole enclosure is.
+        let boxed = |e: EdgeId| -> Result<Option<Extent3d>, BooleanError> {
             match m.draft.edge(e).and_then(scx_brep::Edge::shape) {
-                Some(EdgeShape::Curve { curve, interval }) => (0..=n)
-                    .map(|i| {
-                        let t = interval.min() + interval.length() * f64::from(i) / f64::from(n);
-                        curve.point(t)
-                    })
-                    .collect(),
-                _ => Vec::new(),
+                Some(EdgeShape::Curve { curve, interval }) => {
+                    let p = curve.enclose_tight_over(interval.min(), interval.max());
+                    Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
+                        .map(Some)
+                        .ok_or_else(refused)
+                }
+                _ => Ok(None),
             }
         };
-        let reach = Extent3d::hull(edges.iter().flat_map(|&e| along(e, 32)))
+        let mut hull: Option<Extent3d> = None;
+        for &e in &edges {
+            if let Some(b) = boxed(e)? {
+                hull = Some(hull.map_or(b, |h| h.union(b)));
+            }
+        }
+        let reach = hull
             .and_then(|r| r.expanded(zone + w.depth.abs()))
             .ok_or_else(refused)?;
         let within = |e: EdgeId| {
-            along(e, 4)
-                .into_iter()
-                .all(|p| reach.contains_point(p, 0.0))
+            boxed(e).is_ok_and(|b| {
+                b.is_none_or(|b| {
+                    reach.contains_point(b.min(), 0.0) && reach.contains_point(b.max(), 0.0)
+                })
+            })
         };
         let uses = |f: FaceId| -> Vec<EdgeId> {
             m.draft.face(f).map_or_else(Vec::new, |v| {

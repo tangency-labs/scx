@@ -75,6 +75,19 @@ pub(crate) struct Weld {
     pub(crate) radius: f64,
 }
 
+impl Weld {
+    /// An upper bound on the area of the crevice the weld closes (PF2819 plan A, the 12-10
+    /// sub-resolution ruling (d)), in mm²: every point of the band lies within [`Weld::radius`]
+    /// of `at` on a plane or a ball, and the part of either within a distance `r` of one of
+    /// its points is at most `pi r^2` in area (a disc on a plane; on a ball a cap, whose area
+    /// is `pi` times the square of its chord from the pole to the rim, Archimedes), with the
+    /// product's rounding. The gap the weld closes there is under the reach, so this times
+    /// the resolution bounds the volume it adds.
+    pub(crate) fn area(&self) -> f64 {
+        core::f64::consts::PI * self.radius * self.radius * (1.0 + scx_num::certified::gamma(3))
+    }
+}
+
 /// The exact distance from `p` to `s`, positive out of `face`'s material, and whether `s`
 /// curves away from the outside there (convex toward it). `None` for any kind but a plane and
 /// a sphere: only those pairs cross in a conic about a point touch once moved (a plane and a

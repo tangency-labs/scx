@@ -20,7 +20,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_num::budget::{Budget, Stop};
@@ -705,6 +705,208 @@ fn a_weld_grazing_a_seam_is_built_or_refused_by_name() {
                 let built = weld_or_named(x, y, want, doc, &mut wrong, &at);
                 if !built && (frac <= 0.995 || frac > 1.0) {
                     wrong.push(format!("{at}: refused"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A seeded generator for the frames below (a linear congruential step; fixed, so each run
+/// asks the same cases).
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+    }
+
+    /// A direction, uniform over the ball's surface by rejection.
+    fn unit(&mut self) -> Vec3 {
+        loop {
+            let v = Vec3::new(
+                2.0 * self.next() - 1.0,
+                2.0 * self.next() - 1.0,
+                2.0 * self.next() - 1.0,
+            );
+            let n = v.length();
+            if n > 0.2 && n < 1.0 {
+                return v * (1.0 / n);
+            }
+        }
+    }
+
+    /// A direction square to the unit `z`.
+    fn square_to(&mut self, z: Vec3) -> Vec3 {
+        let v = self.unit();
+        let p = v - z * v.dot(z);
+        p * (1.0 / p.length())
+    }
+}
+
+/// A ball of radius `r` about `c`, its frame's axis `z` and seam's half-plane toward `x`.
+fn framed_ball(c: Point3, r: f64, z: Vec3, x: Vec3, doc: Document) -> Brep {
+    sphere(&Frame::new(c, z, x).unwrap(), Length::from_mm(r), &doc)
+        .unwrap()
+        .body
+}
+
+/// The volume common to balls of radii `r1`, `r2` whose centres are `d` apart.
+fn common(d: f64, r1: f64, r2: f64) -> f64 {
+    PI * (r1 + r2 - d).powi(2)
+        * (d * d + 2.0 * d * r2 - 3.0 * r2 * r2 + 2.0 * d * r1 + 6.0 * r1 * r2 - 3.0 * r1 * r1)
+        / (12.0 * d)
+}
+
+/// PF2785 (weld-review-4 F1): two balls in general frames welded where they overlap under
+/// the resolution. Both frames are turned at random, the radii run 0.05 to 20, the touch
+/// lies near the first ball's pole (inside the weld's band, off its centre), near its seam
+/// or anywhere, `o` from 1e-6 to 8e-6, at the origin and 2e3 out, in both orders. Each union
+/// is one solid at the exact union's volume within 1e-9 that the full check decides clean.
+/// About a third of these were undecided (`RadialOrder`, `Exhausted` on the weld's edge):
+/// the faces leave the weld's circle about a thousandth of a radian apart while their
+/// leavings turn a whole turn round it, and the check's boxes over a piece grow with that
+/// turn, so it needed more pieces than it may cut. It now reads such a piece by its centred
+/// form (`scx-check` `radial`), which grows with how fast the angle itself changes.
+#[test]
+fn a_union_welded_in_any_frame_is_one_clean_solid() {
+    let doc = doc(1e-5);
+    let mut rng = Seeded(0x5eed_1234);
+    let mut wrong = Vec::new();
+    for i in 0..48usize {
+        let r1 = [5.0, 1.0, 0.3, 20.0][i % 4];
+        let r2 = [5.0, 2.0, 0.5, 5.0, 0.05][i % 5];
+        let za = rng.unit();
+        let xa = rng.square_to(za);
+        let zb = rng.unit();
+        let xb = rng.square_to(zb);
+        let dir = match i % 3 {
+            // Near the first ball's pole, a thousandth of a radian off at most.
+            0 => {
+                let e = 1e-3 * rng.next();
+                let p = rng.square_to(za);
+                let s = if rng.next() < 0.5 { 1.0 } else { -1.0 };
+                let v = za * s + p * e;
+                v * (1.0 / v.length())
+            }
+            // Near its seam's half-plane.
+            1 => {
+                let th = 2.0 * rng.next() - 1.0;
+                let eps = 3e-3 * (2.0 * rng.next() - 1.0);
+                let v = xa * th.cos() + za * th.sin() + za.cross(xa) * eps;
+                v * (1.0 / v.length())
+            }
+            _ => rng.unit(),
+        };
+        let o = [1e-6, 3e-6, 5e-6, 8e-6][i % 4];
+        let base = [Point3::new(0.0, 0.0, 0.0), Point3::new(1e3, -2e3, 5e2)][(i / 7) % 2];
+        let d = r1 + r2 - o;
+        let a = framed_ball(base, r1, za, xa, doc);
+        let b = framed_ball(base + dir * d, r2, zb, xb, doc);
+        let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+        let want = ball(r1) + ball(r2) - common(d, r1, r2);
+        for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+            let at = format!("case {i} r {r1}/{r2} o {o} order {order}");
+            if !weld_or_named(x, y, want, doc, &mut wrong, &at) {
+                wrong.push(format!("{at}: refused"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF2785 with PF2819 plan A (the 12-10 sub-resolution ruling (d)): a weld closes the
+/// crevice round its neck, a void between the two solids under the resolution, and says so.
+/// The welded faces carry a `FeatureRemoved` (closed) warning and the result records one
+/// removal: its area at least the weld circle's disc `pi r^2` (the band's, as `weld` bounds
+/// it: within 1% here, the circle centred on the touch) and its bound that area times the
+/// resolution, which holds what the weld adds to the exact union's volume. Two balls, and a
+/// ball on a block, in both orders; a gap and an exact touch (not welded) record nothing.
+#[test]
+fn a_weld_names_and_records_the_crevice_it_closes() {
+    let doc = doc(1e-5);
+    let zone = doc.resolution().zone().mm();
+    let ball_v = 4.0 / 3.0 * PI * R * R * R;
+    let block_v = 20.0 * 20.0 * 10.0;
+    let mut wrong = Vec::new();
+    for o in [1e-6, 5e-6, 0.0, -1e-6] {
+        let pairs = [
+            (
+                "balls",
+                ball([0.0; 3], doc),
+                ball([2.0 * R - o, 0.0, 0.0], doc),
+                2.0 * ball_v - 2.0 * cap(R, o / 2.0).max(0.0),
+            ),
+            (
+                "ball on block",
+                block(
+                    &at([-10.0, -10.0, -10.0]),
+                    [20.0, 20.0, 10.0].map(Length::from_mm),
+                    &doc,
+                )
+                .unwrap()
+                .body,
+                ball([0.0, 0.0, R - o], doc),
+                block_v + ball_v - cap(R, o).max(0.0),
+            ),
+        ];
+        for (what, a, b, want) in pairs {
+            for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let tag = format!("{what} o {o} order {order}");
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = boolean(x, y, BooleanOp::Union, &mut cx).unwrap();
+                let named: Vec<Removal> = done
+                    .report
+                    .warnings
+                    .iter()
+                    .filter_map(|w| match w.kind {
+                        WarningKind::FeatureRemoved { how } => Some(how),
+                        _ => None,
+                    })
+                    .collect();
+                let removed = done.body.removed();
+                if o <= 0.0 {
+                    if !named.is_empty() || !removed.is_empty() {
+                        wrong.push(format!("{tag}: {named:?} {removed:?}"));
+                    }
+                    continue;
+                }
+                if named.is_empty() || named.iter().any(|&h| h != Removal::Closed) {
+                    wrong.push(format!("{tag}: warnings {named:?}"));
+                }
+                let [r] = removed else {
+                    wrong.push(format!("{tag}: removed {removed:?}"));
+                    continue;
+                };
+                // The weld's circle: the one arc of radius under 0.1.
+                let semi = done
+                    .body
+                    .edges()
+                    .find_map(|e| match e.shape() {
+                        scx_brep::EdgeShape::Curve {
+                            curve: scx_curve::Curve::Circle(k),
+                            ..
+                        } if k.radius().mm() < 0.1 => Some(k.radius().mm()),
+                        _ => None,
+                    })
+                    .unwrap();
+                let disc = PI * semi * semi;
+                let (v, _) = measure(&done.body);
+                if r.how != Removal::Closed
+                    || r.area < disc
+                    || r.area > 1.01 * disc
+                    || (r.bound - r.area * zone).abs() > 1e-15 * r.bound
+                    || (v - want).abs() > r.bound
+                {
+                    wrong.push(format!(
+                        "{tag}: {r:?} against disc {disc:e}, volume off {:e}",
+                        v - want
+                    ));
                 }
             }
         }

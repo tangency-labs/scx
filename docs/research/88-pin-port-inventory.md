@@ -86947,7 +86947,8 @@ Rebased from 6eae547ea4 onto d921fd2a03 (PF2911, PF2786/2787, PF2887/2937, PF293
   second seam's crossing joins the first point, on both edges. The test also asserts the union there is one solid
   and Full-clean (touching, two).
 - **Volumes** (`thin_lens`, against the exact union, relative): o = 1e-6, 5e-6, 9e-6, both orders: balls 7.5e-13,
-  ball on block 3.5e-13; one solid each, Full-clean.
+  ball on block 3.5e-13 for these r 5 cases; one solid each, Full-clean. In general the weld adds about the band's
+  area times the reach (`pi r_weld^2 reach` per weld): relative 1.2e-10 for r 0.3 and r 0.05 balls (weld-review-4).
 - **Cost**, S2 (two r 5 balls overlapping 1e-6, union), instructions:u, one pinned core, best of 3, one op per
   process less the load-only run; scx test binary with debug assertions off, pin release probe (default options):
 
@@ -87017,7 +87018,8 @@ Probe (each case a union in both orders at o = 1e-6 and 5e-6, resolution 1e-5):
 | ball near block edge, frac 0.5, 0.9 | 2 solids | ThinnerThanResolution | ThinnerThanResolution |
 | ball near block edge, frac 1.1, 2.0 | 2 solids | 1 solid, clean | 1 solid, clean |
 
-Every built case is one solid, contract and Full clean, its volume within 7.5e-13 of the exact union. The new
+Every built case is one solid, contract and Full clean, its volume within about the band's area times the reach of
+the exact union (7.5e-13 relative for these r 5 balls). The new
 refusals (alpha in (0, reach / r)) were two solids on main, as the pin builds (`near-touch-union-two-lumps`).
 
 Tests: `thin_lens.rs` `a_weld_crossing_two_turned_seams_is_built_or_refused_by_name` (alpha 0 .. 0.5, both
