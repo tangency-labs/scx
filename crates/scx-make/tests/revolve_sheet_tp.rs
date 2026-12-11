@@ -494,9 +494,15 @@ fn a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume() {
         } else {
             ([corner_r * s, corner_r * s], [s, s])
         };
-        let sliver =
-            [4.0 + 1e-12, 4.0 + 1e-10, 4.0 + 1e-9, 4.0 + 1e-7, 4.0 + 3e-7, 4.0 + 1e-6]
-                .contains(&corner_r);
+        let sliver = [
+            4.0 + 1e-12,
+            4.0 + 1e-10,
+            4.0 + 1e-9,
+            4.0 + 1e-7,
+            4.0 + 3e-7,
+            4.0 + 1e-6,
+        ]
+        .contains(&corner_r);
         match cut_at_a_rim(&wall, corner, along, [-5.0, 15.0]) {
             Ok(Err(e)) if sliver && thinner(&e) => {}
             Ok(Ok(v)) if !sliver && (v - want).abs() <= 1e-6 => {}

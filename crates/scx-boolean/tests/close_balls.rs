@@ -133,7 +133,7 @@ fn a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty() {
                         ))
                     ),
                     "{at:?} {op:?}: {:?}",
-                    got.as_ref().map(|d| d.body.faces().len()).map_err(|e| e.name())
+                    got.as_ref().err().map(BooleanError::name)
                 );
                 continue;
             }
