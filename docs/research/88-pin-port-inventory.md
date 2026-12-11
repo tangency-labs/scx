@@ -84053,3 +84053,26 @@ root or turn left, the empty event list read as all near and the whole curve wen
 - Counter-case (A r5 at (0,0,5), B r5 at (1e-6, 0, 15 - 1e-11)): height 1e-11, sin 2e-7, so
   the first-order step is 5e-5 past a reach of 1e-5 and the old test called it apart; the
   bend terms (2e-11) exceed the height, so it is not apart now.
+
+## PF2915 as built (12-06, ball-seeds-2): a ball resting on a pole within the rounding
+
+ball-review-1 item 5: A r5 at (0,0,5), B r5 at (1e-6, 0, 15 - 1e-11). The intersection
+returned a body with no face, which `scx_check::contract` refuses (`Breach::Empty`); the same
+on main and after PF2882. That body is scx's empty result (guard.rs: an empty result, no
+faces, is a correct answer), the one two disjoint balls and two balls exactly 10 apart give.
+It is reached honestly here: the lens is 1e-11 deep, within `guard::feet_rounding`
+(`EPS_REL` of the faces' size, the pin's `SM_EFF_ZERO`, 1.0e-11 at size 10, plus 16 ulps of
+the coordinates), so `lost_sliver` reads the touch point as an exact touch, and
+`witness::refute_empty` finds no vertex of either ball strictly inside the other. Past that
+rounding (depth 3e-11 and deeper, along z) the intersection is refused
+`ThinnerThanResolution`, a sub-resolution lump (PF2748). The union (two balls joined at the
+touch, four shells) and the difference are built, contract-clean, at the closed-form volumes.
+The pin refuses all three ops (`triangle_decomposition`: legs shorter than the base), at depth
+1e-11 as at deeper ones.
+- No code change. Test: scx-boolean
+  `close_balls::a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch` (the
+  review's case and the exact touch along z: intersection empty, no face and no shell;
+  union and difference contract-clean at the closed-form volumes).
+- Open for review: the 1e-11 depth is the guard's stated numeric zero, not the true rounding
+  of these coordinates (about 1e-14); reading it as a lump would refuse the intersection
+  `ThinnerThanResolution` as at 3e-11.
