@@ -206,9 +206,12 @@
 //! is a smooth joint's alone: there the faces part at second order and stay within the
 //! allowance of each other on into the ball, while at a crease they part at first order and
 //! the run's asks are apart (grading a notched draft rim's creases only spent its budget). So
-//! at a smooth joint, where a proved band's run reaches past the farthest a ball at that end can be read
-//! (`corner::widest`: the nearest other edge, and the radius past which a face may stop being
-//! a graph over the ball's plane), the band is proved once more on a graded cut ([`Cut`]):
+//! at a smooth joint, where a proved band's run reaches past half the farthest a ball at that
+//! end can be read (`corner::widest`: the nearest other edge, and the radius past which a face
+//! may stop being a graph over the ball's plane; half, row `PF2945`, because the ball is sized
+//! to hold the certified image of the run's hull with the foot, about twice the run: a 0.404
+//! run on SolidCraft's sliver rim round wanted a 0.82 ball where 0.59 reads), the band is
+//! proved once more on a graded cut ([`Cut`]):
 //! the same pieces, with the dropped run's pieces alone cut finer toward the end, the finest
 //! by the power of two that brings the run's reach within half the ball's (a run of the
 //! finest pieces holding up to two of them, as the even cuts drop), so a few pieces are
@@ -1434,7 +1437,15 @@ fn band_of(
                 } else {
                     widest.r
                 };
-                if d <= w {
+                // A run is graded once it reaches past half the widest ball (row `PF2945`), the
+                // bar [`levels`] brings it under: the ball is sized to the certified image of the
+                // hull of the foot and the run's pcurve (`corner::reach_toward`), which reaches
+                // about twice the run (SolidCraft's sliver rim round: a 0.404 run wanted a 0.82
+                // ball where 0.59 is the widest that reads, and the round's pair with its wall
+                // was left refused at the joint beside the vertex).
+                // perf: row PF2945: one more proof of the band, on the graded cut, at an end
+                // whose run lies between half the widest ball and the whole of it.
+                if d <= 0.5 * widest.r {
                     return None;
                 }
                 // perf: row PF2295: at an end where a round vanishes the run is graded up to
