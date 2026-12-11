@@ -88006,3 +88006,20 @@ Brett's 12-10 sub-resolution ruling, clause (f): merge components are computed o
 - **Chained collapses** (`build/lens.rs`, `Moves`): each collapse's kept edge records how far geometry has been carried onto it: what its gone edges carried plus the collapse's width, or what the kept edge already carried if more. A collapse that would carry past twice the largest pre-op reach of the edges it joins (at least the zone) refuses `BooleanRefusal::CollapsedPastResolution { faces }` (the operand faces, as `ThinnerThanResolution` names them). One collapse alone never reaches it (its width is under its reach).
 - Open: an edge turned by `unseam` (PF2763) gets a new id and starts from 0 carried; a chain through a seam turn is under-counted. No test builds a chained collapse past the cap (test-gaps line).
 - Cost (instructions:u, op alone = op run minus operands-only run, best of 3, one pinned core, release; base 7018aa75c1): c1 two 10 mm boxes stacked, the upper slid 3e-6 in x and y (eight corner pairs merged with a gap): main 8,181,657, branch 8,193,751 (+0.15%), pin 369,466,444. c2 two boxes side by side 4e-6 apart, the second 2e-6 up: main 6,188,507, branch 6,197,520 (+0.15%), pin 37,319,316. t_rig: rig_count.txt unchanged on bless (no verdict moves). scx-boolean: 1026/1026 pass.
+## PF2791 as built (12-06): the mass report carries the removed-feature volume bound
+
+`scx_mass::Mass` has a new field `removed` (mm^3): the sum of `Removed::bound` over `Brep::removed()`
+(PF2783), summed with a compensated sum. Zero for a body nothing was left out of. It is a separate
+field, not added to `error.volume`: `error` is the integration's own error estimate and `removed` is a
+different kind of bound (a modelling bound from the 12-10 sub-resolution ruling (d)), so a caller reads
+`|volume - exact| <= error.volume + removed`. The moments and area are not widened (the ruling's bound is
+on volume). Only `mass` carries it; `volume`/`area` return an `Estimate` and are unchanged. No other
+construction of `Mass` exists in the workspace.
+
+Tests (`scx-boolean/tests/removed_features.rs::the_mass_report_carries_the_removed_volume_bound`):
+blocks 1e-6 and 5e-6 apart united (removed == area x zone == 25 x zone, covers the closed form 25 g,
+volume within `error + removed` of the exact), a tool top 1e-9 under the block's top (removed <= 16 x zone),
+no feature removed (blocks 2e-5 apart, and a plain block): removed == 0.
+
+- retries: none. slow-downs: none (one sum over the body's removed list). sampled: none.
+  solidcore bugs: none. pin-shape: none (the pin has no removed-feature record to report).
