@@ -87564,6 +87564,53 @@ Check lines: sampled: none. retries: none. slow-downs: none measured (the knot-l
 knots per centred piece, before its four enclosures); rand 0 union 1.56x the pin, as declared for subres-weld-4.
 pin-shape: none. solidcore bugs: none new.
 
+## PF2999 as built (12-06, area-contact-tangent-1): a rod lying on a plate
+
+SolidCraft's tangent repro (it replaces its own distance settle with `contact` / `faces_contact`): a cylinder of radius r
+lying on a plate, axis parallel to the plate at height r, as tests in `scx-bodyq` `tests/contact_tangent.rs`, each
+asked both ways round: `Against(1e-9)` meets with interiors `Disjoint`, `Width(1e-9)` brackets 0 with a witness no
+farther apart than its upper end; the same with the wall stored as its rational NURBS image, at r 1e-3 and 1e3, and with
+the rod 1e-6 above (the bracket holds the lift, interiors `Disjoint`, `Against(1e-9)` says they do not meet). Every
+query stays under 10,000 units.
+
+The analytic rod passed on main. The NURBS rod did not:
+- **Interiors `Undecided`.** The plate's plane is the separating plane, but `support` read the NURBS wall's reach along
+  -z from `Surface::range_along` over the whole uv box, whose quarter-arc parts range a whole radius past the circle
+  (-2.707 to 0.707 for r = 1). `support` now meets a NURBS face's range with its Bézier patches' control hulls
+  (`hull_reach`: `NurbsSurface::hulls_over`, positive weights proved by `Hull::of`), certified, as it already met a
+  sphere's with its sphere. A face whose uv box leaves the net's domain keeps the range alone.
+- **Interiors `Undecided` at r 1e3 asked rod first.** `separated` skipped the plate's own normal as a repeat of the
+  witness's normal, which was a few ulps off it (dot within 1e-12), and the tilted plane does not separate over a
+  plate 2e4 wide. A direction now repeats one tried only when no point of either body reaches along the two more than
+  the coincidence apart (`|n - t| * reach <= tol`), which replaces the 1e-12 constant.
+- **About 100,000 units asked plate first.** The witness from a plate cell's centre crawls toward the contact line
+  (y -> y / sqrt(1 + y^2) for r = 1: moves shrink as y^3), and its move ratio stays under `SLOW` (0.9) until y < 0.27,
+  so the line search never ran: 414 witness searches, 97,000 units. The line search now also runs when the move ratio
+  grows over the last three moves (slower than linear), decided from the moves, one route.
+
+Cost, instructions:u, one pinned core, best of 3, one query per process less the bodies-only run, scx test binary with
+debug assertions off, one host; pin `query::contact` release probe (`meets` / `boundary_distance`, analytic rod
+only: the probe makes no NURBS rod):
+
+| case (r 1) | main | branch | pin |
+|---|---|---|---|
+| analytic, lying, plate first | 31.57M (170 u) | 14.48M (178 u) | 2.08M |
+| analytic, lying, rod first | 29.44M (128 u) | 14.48M (180 u) | |
+| NURBS, lying, plate first | 1761.47M (99,460 u, Undecided) | 49.11M (2,752 u) | not run |
+| NURBS, lying, rod first | 26.41M (1,518 u, Undecided) | 44.53M (3,369 u) | not run |
+| NURBS r 1e3, lying, rod first | 26.23M (Undecided) | 45.50M (3,526 u) | not run |
+| analytic, 1e-6 over, width | 10.17M | 10.17M | 14,530.84M (Undecided, lower 0) |
+| NURBS, 1e-6 over, width | 3.87M | 3.87M | not run |
+
+The pin answers the micron gap `Undecided` with lower bound 0 (it cannot prove the gap) after 14.5G instructions;
+scx proves it at 10.2M. The analytic touching case is 7x the pin (15x on main).
+
+Check lines: sampled: none (control hulls are certified). retries: none (the line search is decided from the
+projections' moves, not from a failure). slow-downs: NURBS rod first 26.41M -> 44.53M (1.69x; main ends Undecided,
+the extra work decides it); analytic touch 170 -> 178 and 128 -> 180 units (more line searches) though fewer
+instructions; other `contact` callers may take the line search more often (not measured beyond `scx-bodyq`'s tests,
+which all pass, every unit cap included). pin-shape: none. solidcore bugs: none (the pin's `Undecided` at 1e-6 is a
+gap in what it decides, not a wrong answer).
 ## PF2416 as built (12-06, replace-ruled-1): replace widens a kept NURBS face Ruled, as the pin
 
 - **The rule (pin).** The pin's local operation runs through its offset executive, which continues every face's surface by one construction: `get_create_extended_surface` -> `reach::extended_by_margin` -> `extended_sides_keeping_parameters(ALL, Continuity::Ruled, margin)`, asked again by `margin^2 / shortest`; analytic kinds continue as themselves (`analytic_extended_sides`). scx's `Work::widen` (`scx_local::replace`) continued a kept NURBS face by its end span's polynomial (`extend_by_margin`, Natural). It now asks `scx_surface::continuation_for` (OA1-3, PF1512) with Ruled first: a net `recognize` proves a plane, cylinder, cone, sphere or torus over its box continues Natural (as itself); every other net goes on `scx_surface::extend_ruled_by_margin` (PF2409/PF2933's function: Ruled at the net's own ends, the surface itself inside the net, one margin, the second ask). What the Ruled growth owes (`Owed::SurfaceClosure`, the closure test) is noted on the operation (`Work::owed`, cleared with `wide` when the plan runs again without continuations).

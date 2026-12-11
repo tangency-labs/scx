@@ -10,6 +10,7 @@ mod classify_walls;
 mod comb_pick;
 mod common;
 mod contact;
+mod contact_tangent;
 mod continuity;
 mod convex_along;
 mod curvature;
