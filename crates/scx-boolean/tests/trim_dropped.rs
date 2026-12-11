@@ -4,22 +4,23 @@
 //! from the pin's `tests/trim.rs` (`trim_by_dropped_curves`): the square cut out of a sheet,
 //! a line across it, crossing lines and a chain that ends on another's line in either order,
 //! a triangle with a line past its edge and the chains that bound nothing beside it, a floor
-//! and wall where the wall stays whole, and a cut that splits a shared edge. The pin's slot
-//! on a cylinder needs the drop of an arc onto a cylinder, which waits for the fitter; its
-//! refusals are tested here.
+//! and wall where the wall stays whole, a cut that splits a shared edge, and the slot dropped
+//! onto a half cylinder at two distances (its arcs' drops fitted, PF2963); refusals are
+//! tested here too.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::disallowed_methods
 )]
 
 use core::f64::consts::PI;
 use std::collections::BTreeMap;
 
 use scx_boolean::{
-    BooleanError, BooleanRefusal, BooleanUnsupported, Cut, DroppedRefusal, DroppedUnsupported,
-    NoItems, Source, TrimRefusal, trim_by_dropped_curves,
+    BooleanError, BooleanRefusal, Cut, DroppedRefusal, NoItems, Source, TrimRefusal,
+    trim_by_dropped_curves,
 };
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{
@@ -320,6 +321,139 @@ fn tube() -> Brep {
     s.finish()
 }
 
+/// The half cylinder of radius 10 about z over y >= 0, from z = 0 to 40: a sheet of one face,
+/// area 10 pi * 40 (the pin's `half_cylinder`, `solidcore-ops/tests/trim.rs`).
+fn half_cylinder() -> Brep {
+    let r = 10.0;
+    let mut s = SheetDraft::new();
+    let arc = |s: &mut SheetDraft, z: f64| {
+        let (a, b) = (s.vertex([r, 0.0, z]), s.vertex([-r, 0.0, z]));
+        let c = Circle::new(
+            frame([0.0, 0.0, z], [0.0, 0.0, 1.0]),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval: Extent1d::new(0.0, PI).unwrap(),
+        };
+        s.draft.add_edge(EdgeGeom::new(shape, [a, b])).unwrap()
+    };
+    let low = arc(&mut s, 0.0);
+    let high = arc(&mut s, 40.0);
+    let left = s.line([-r, 0.0, 0.0], [-r, 0.0, 40.0]);
+    let right = s.line([r, 0.0, 40.0], [r, 0.0, 0.0]);
+    let cyl = Cylinder::new(
+        frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let surface = Surface::Cylinder(cyl);
+    let uses = vec![(low, Sense::Forward), left, (high, Sense::Reversed), right];
+    let loops = s.draft.exact_loops(&surface, &[uses], &s.doc).unwrap();
+    s.draft
+        .add_face(FaceRecord::new(surface, [s.outside, s.outside], loops))
+        .unwrap();
+    s.finish()
+}
+
+/// The slot of half width `a` drawn in the plane y = `d`, about the line x = 0: straight sides
+/// from z = 12 to 28 and round ends about (0, d, 12) and (0, d, 28). One closed loop (the
+/// pin's `slot`).
+fn slot(a: f64, d: f64) -> Vec<Cut> {
+    // counter-clockwise seen from +y towards the axis: angle 0 along +x
+    let end = |z: f64, start: f64| {
+        let f = Frame::new(pt([0.0, d, z]), Vec3::new(0.0, -1.0, 0.0), Vec3::X).unwrap();
+        Cut::over(
+            Curve::Circle(Circle::new(f, Length::from_mm(a), Sense::Forward).unwrap()),
+            Extent1d::new(start, start + PI).unwrap(),
+        )
+    };
+    vec![
+        line([a, d, 12.0], [a, d, 28.0]),
+        end(28.0, 0.0),
+        line([-a, d, 28.0], [-a, d, 12.0]),
+        end(12.0, PI),
+    ]
+}
+
+/// The area the slot of [`slot`] (half width `a`, drawn at the distance `d` from the axis)
+/// covers on a cylinder of radius `r` about z once dropped square onto it, in closed form (the
+/// pin's `slot_area_on_cylinder`). A point (x, d, z) of the slot's plane has its foot at the
+/// angle atan2(d, x), at the same height, so a width 2 w at one height lands on the arc
+/// 2 r atan(w / d): the straight run, 16 * 2 r atan(a / d); the two round ends, whose integral
+/// of atan(sqrt(a^2 - t^2) / d) over t from 0 to a is (pi / 2) (sqrt(a^2 + d^2) - d),
+/// 2 pi r (sqrt(a^2 + d^2) - d) together.
+fn slot_area_on_cylinder(r: f64, a: f64, d: f64) -> f64 {
+    32.0 * r * (a / d).atan() + 2.0 * PI * r * (a.hypot(d) - d)
+}
+
+/// How far the kept area may stand from the closed form: the round ends' drops are fitted
+/// within the approximation tolerance, and their pcurves within the zone of that, over a
+/// length of no more than the ends' own 2 pi a (the drop scales widths by at most r / d < 1
+/// and keeps heights). The pin's bound is its TOL * 2 pi a.
+fn slot_bound(a: f64) -> f64 {
+    let res = Document::default().resolution();
+    (res.approx().mm() + res.zone().mm()) * 2.0 * PI * a
+}
+
+/// The pin's `a_slot_dropped_onto_a_half_cylinder_cuts_out_its_closed_form_area` (PF2963): a
+/// slot of half width a = 3 drawn in the plane y = d = 20 and dropped square onto the half
+/// cylinder of radius 10 about z. The straight sides drop onto rulings exactly; the round ends
+/// are fitted. The piece inside is [`slot_area_on_cylinder`], 61.7033..., the piece outside the
+/// rest of 10 pi * 40, each one face within [`slot_bound`]; both picked keep the whole wall in
+/// two faces.
+#[test]
+fn a_slot_dropped_onto_a_half_cylinder_cuts_out_its_closed_form_area() {
+    let (r, a, d) = (10.0_f64, 3.0_f64, 20.0_f64);
+    let b = half_cylinder();
+    let inside = slot_area_on_cylinder(r, a, d);
+    let all = PI * r * 40.0;
+    assert!((area(&b) - all).abs() <= 1e-9 * all, "{}", area(&b));
+    let bound = slot_bound(a);
+    // the foot of the slot's middle, and a point of the wall well outside the slot
+    let (middle, beside) = ([0.0, r, 20.0], [r, 0.0, 20.0]);
+    let chains = [slot(a, d)];
+    let kept = dropped(&b, &chains, &[middle]).unwrap();
+    assert_eq!(kept.body.faces().len(), 1, "inside: one face");
+    let got = area(&kept.body);
+    assert!(
+        (got - inside).abs() < bound,
+        "inside {got} against {inside}"
+    );
+    let rest = dropped(&b, &chains, &[beside]).unwrap();
+    assert_eq!(rest.body.faces().len(), 1, "outside: one face");
+    let got = area(&rest.body);
+    assert!(
+        (got - (all - inside)).abs() < bound,
+        "outside {got} against {}",
+        all - inside
+    );
+    let both = dropped(&b, &chains, &[middle, beside]).unwrap();
+    assert_eq!(both.body.faces().len(), 2, "both: two faces");
+    let got = area(&both.body);
+    assert!((got - all).abs() <= 1e-9 * all, "both {got}");
+    assert_eq!(b.faces().len(), 1, "the half cylinder stays as it was");
+}
+
+/// The pin's `a_slot_drawn_farther_away_drops_onto_a_narrower_piece`: the drop is square to
+/// the surface, not along the sketch's normal, so the same slot drawn at d = 40 lands on the
+/// narrower [`slot_area_on_cylinder`], 31.0138..., where a projection along y would land on
+/// the same piece as at d = 20.
+#[test]
+fn a_slot_drawn_farther_away_drops_onto_a_narrower_piece() {
+    let (r, a, d) = (10.0_f64, 3.0_f64, 40.0_f64);
+    let inside = slot_area_on_cylinder(r, a, d);
+    let kept = dropped(&half_cylinder(), &[slot(a, d)], &[[0.0, r, 20.0]]).unwrap();
+    let got = area(&kept.body);
+    assert!(
+        (got - inside).abs() < slot_bound(a),
+        "inside {got} against {inside}"
+    );
+}
+
 /// A closed curve cuts a sheet in two: inside 100 and outside 300; both picked keep 400 in two
 /// faces.
 #[test]
@@ -560,21 +694,38 @@ fn what_cannot_be_dropped_or_picked_is_refused() {
     assert_eq!(b.faces().len(), 1, "the sheet is as it was");
 }
 
-/// Curved faces: a circle dropped onto a cylinder has no closed drop here (the fitter's), a
-/// line in a plane through the axis drops onto a ruling that, a slit with both ends inside
-/// the wall and clear of its edges, bounds nothing (taken by its box before the imprint), and
-/// a curve at other heights than the
-/// wall's is not on it.
+/// Curved faces: a circle about the axis drops (in closed form) to a loop round the wall
+/// across its seam that parts it into two bands, each kept by its own pick (the pin's answer,
+/// 400 pi each); a tilted ring's drop is fitted (PF2963) to a closed loop the imprint does not
+/// take as a cut yet (PF2978); a line in a plane through the axis drops onto a ruling that, a
+/// slit with both ends inside the wall and clear of its edges, bounds nothing (taken by its
+/// box before the imprint), and a curve at other heights than the wall's is not on it.
 #[test]
 fn a_cylinder_is_read_only_as_far_as_its_drop() {
     let b = tube();
     let ring = [vec![circle([0.0, 0.0, 20.0], 12.0)]];
-    match dropped(&b, &ring, &[[10.0, 0.0, 10.0]]) {
-        Err(BooleanError::Unsupported(BooleanUnsupported::Dropped(
-            DroppedUnsupported::NeedsFitter { source, .. },
-        ))) => assert_eq!(source, Source { chain: 0, curve: 0 }),
-        other => panic!("{:?}", other.map(|d| d.body.faces().len())),
+    for pick in [[10.0, 0.0, 10.0], [10.0, 0.0, 30.0]] {
+        let kept = dropped(&b, &ring, &[pick]).unwrap();
+        assert_eq!(kept.body.faces().len(), 1);
+        let band = 400.0 * PI;
+        assert!(
+            (area(&kept.body) - band).abs() <= 1e-9 * band,
+            "{}",
+            area(&kept.body)
+        );
     }
+    let tilted = Cut::whole(Curve::Circle(
+        Circle::new(
+            frame([0.0, 0.0, 20.0], [0.1, 0.0, 1.0]),
+            Length::from_mm(12.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    ));
+    assert_eq!(
+        refusal(dropped(&b, &[vec![tilted]], &[[10.0, 0.0, 10.0]])),
+        DroppedRefusal::DoesNotCut(0)
+    );
     let ruling = [vec![line([0.0, 20.0, 12.0], [0.0, 20.0, 28.0])]];
     assert_eq!(
         refusal(dropped(&b, &ruling, &[[0.0, 10.0, 20.0]])),

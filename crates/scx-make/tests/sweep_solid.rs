@@ -670,3 +670,46 @@ fn a_face_bounded_by_an_ellipse_sweeps_exactly() {
         }
     }
 }
+
+/// Row PF2974: the truncated cylinder slid 2 along its cut plane's normal `n`. The body is
+/// not certified convex (its ellipse edge turns by a varying angle), so it takes the pin's
+/// prism route: each leading face's slid piece. The ellipse top's piece stands a wall on
+/// the ellipse (an extrusion of the conic, over a turn past `2 pi`) whose rulings at the
+/// arc's ends had no exact pcurve, a `Defect(Pcurve(NeedsFit))` (the ruling's turn was
+/// sought only within one turn of `atan2`'s). It builds `3 pi + 2 (pi sqrt(5 / 4) +
+/// s (6 - pi / 4))`, `s = 1 / sqrt 5` (its volume plus 2 times its shadow along `n`), the
+/// pin's 21.113674365.
+#[test]
+fn a_face_bounded_by_an_ellipse_slides_along_its_normal() {
+    let (body, n) = truncated_cylinder();
+    let s = 1.0 / 5.0_f64.sqrt();
+    let want = 3.0 * PI + 2.0 * (PI * 1.25_f64.sqrt() + s * (6.0 - PI / 4.0));
+    let pin = 21.113_674_365;
+    assert!((want - pin).abs() < 1e-8, "{want} vs the pin's {pin}");
+    let swept = sweep(&body, n * 2.0).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(swept.route, Route::SlideFaces);
+    is_solid(&swept.body);
+    close(volume(&swept.body), want);
+}
+
+/// Row PF2973: the truncated cylinder slid 2 along its axis fills the cylinder up to the
+/// moved top, `3 pi + 2 pi` = 5 pi (the pin's). The top's ellipse slides along the body's
+/// own cylinder, so its wall is that cylinder (`shadow_cylinder`), and the slide takes the
+/// pin's prism route (the body and the top's slid piece). Before, the quadric route's
+/// sheared prism laid a NURBS wall on the cylinder, whose abutting overlap the union refused
+/// (`RoundOverlap`). The slide along y (PF2966) keeps the quadric route: the ellipse's
+/// shadow along y is no circle.
+#[test]
+fn a_face_bounded_by_an_ellipse_slides_along_its_cylinder() {
+    let (body, _) = truncated_cylinder();
+    let swept = sweep(&body, Vec3::new(0.0, 0.0, 2.0)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(swept.route, Route::SlideFaces);
+    is_solid(&swept.body);
+    close(volume(&swept.body), 5.0 * PI);
+    // the wall is the cylinder: the result's curved faces are all on it
+    assert!(swept.body.faces().all(|f| match f.surface() {
+        scx_surface::Surface::Plane(_) => true,
+        scx_surface::Surface::Cylinder(c) => (c.radius().mm() - 1.0).abs() < 1e-12,
+        _ => false,
+    }));
+}
