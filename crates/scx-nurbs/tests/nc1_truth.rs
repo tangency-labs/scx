@@ -509,17 +509,26 @@ fn a_removal_is_bounded_on_the_spans_it_changes_as_on_the_whole_curve() {
     let mut checked = 0;
     for c in [clamped, unclamped] {
         let (lo, hi) = c.knot_vector().ends();
-        let mut inner: Vec<f64> = c.knots().iter().copied().filter(|&u| lo < u && u < hi).collect();
+        let mut inner: Vec<f64> = c
+            .knots()
+            .iter()
+            .copied()
+            .filter(|&u| lo < u && u < hi)
+            .collect();
         inner.dedup();
         for u in inner {
+            // The largest bound of the removals so far: the tolerance that lets them all go.
+            let mut most = 0.0_f64;
             for times in 1..=c.knot_vector().multiplicity(u) {
                 let r = c.remove_knot(u, times, f64::MAX).unwrap();
                 assert_eq!(r.removed, times, "{u} x{times}");
                 let whole = deviation::distance(&c, &r.curve).unwrap();
                 assert_eq!(r.bound, whole, "{u} x{times}");
-                // The tolerance is held to that bound: at it every copy goes, below it not all.
-                assert_eq!(c.remove_knot(u, times, whole).unwrap().removed, times);
-                assert!(c.remove_knot(u, times, whole.next_down()).unwrap().removed < times);
+                // The tolerance is held to those bounds: at the largest every copy goes, below
+                // it not all.
+                most = most.max(whole);
+                assert_eq!(c.remove_knot(u, times, most).unwrap().removed, times);
+                assert!(c.remove_knot(u, times, most.next_down()).unwrap().removed < times);
                 checked += 1;
             }
         }
