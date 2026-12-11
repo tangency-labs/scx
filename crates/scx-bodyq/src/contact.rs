@@ -35,8 +35,9 @@
 //! foot outside its face is replaced by the nearest point of the face's edges and
 //! vertices, so every point kept is a point of the boundary; the distance between the two
 //! is rounded up. Alternating projections crawl where the boundaries are tangent, so when
-//! a move is nearly as long as the one before it, a line search along it (doubling, then a
-//! golden section) takes the step instead.
+//! a move is nearly as long as the one before it, or the moves shrink by a growing ratio
+//! (slower than linear), a line search along it (doubling, then a golden section) takes
+//! the step instead.
 //!
 //! **Interiors.** With the boundaries apart, a point of each solid shell of either body
 //! classified in the other decides (inside the other's material is an overlap; no shell
@@ -67,6 +68,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{Aim, Bracket, Short, Surface};
 
 use crate::classify::{PointClass, classify_point};
@@ -1093,12 +1095,21 @@ fn witness(
         starts.push(back);
         s = back;
     }
-    // the last two moves of the start
-    let [.., s1, s2, s3] = starts[..] else {
+    // the last three moves of the start
+    let [.., s0, s1, s2, s3] = starts[..] else {
         return Ok(());
     };
-    let (m0, m1) = (s2.point - s1.point, s3.point - s2.point);
-    if m1.length() <= SLOW * m0.length() || m1.length().is_nan() {
+    let (mp, m0, m1) = (
+        (s1.point - s0.point).length(),
+        s2.point - s1.point,
+        s3.point - s2.point,
+    );
+    // Slow: each move nearly as long as the one before, or the moves shrinking by a ratio
+    // that grows (slower than linear: the crawl where the boundaries are tangent, whose
+    // moves shrink as the cube of the distance left, PF2999's rod on a plate).
+    let (l0, l1) = (m0.length(), m1.length());
+    let slow = l1 > SLOW * l0 || l1 * mp > l0 * l0;
+    if !slow || l1.is_nan() || l1 == 0.0 {
         return Ok(());
     }
     // f(k) is the gap from the start stepped k moves on, put back on its part
@@ -1608,12 +1619,23 @@ fn separated(
             }
         }
     }
+    // A direction repeats one tried when no point of either body reaches along the two
+    // more than `tol` apart: a witness's normal a few ulps off a plate's own (PF2999's rod
+    // lying on the plate) is not the plate's normal, whose plane alone separates.
+    let reach = [a, b]
+        .iter()
+        .filter_map(|x| x.bounding_box())
+        .map(|bx| scale(&bx))
+        .fold(0.0, f64::max);
     let mut tried: Vec<Vec3> = Vec::new();
     for n in dirs {
         let Some(n) = n.normalized().map(UnitVec3::as_vec) else {
             continue;
         };
-        if tried.iter().any(|t| t.dot(n).abs() >= 1.0 - 1e-12) {
+        if tried
+            .iter()
+            .any(|t| (n - *t).length().min((n + *t).length()) * reach <= tol)
+        {
             continue;
         }
         tried.push(n);
@@ -1639,14 +1661,20 @@ fn support(body: &Brep, n: Vec3, budget: &mut Budget) -> Result<f64, BodyqError>
             .uv_box()
             .and_then(|uv| face.surface().range_along(n, uv))
             .map_or(f64::INFINITY, |r| r.hi);
-        // a sphere's face reaches no further along `n` than its sphere: tighter than the
-        // range over the whole uv box, which is first order
+        // a sphere's face reaches no further along `n` than its sphere, and a NURBS face no
+        // further than its patches' control hulls: tighter than the range over the whole
+        // uv box, which is first order (a rational NURBS cylinder's quarter arcs range a
+        // whole radius past the circle: PF2999's rod lying on a plate)
         let round = match face.surface() {
             Surface::Sphere(s) => {
                 let o = n.dot(s.frame().origin().to_vec());
                 let r = s.radius().mm() * n.length();
                 o + r + ROUND * (o.abs() + r)
             }
+            Surface::Nurbs(s) => face
+                .uv_box()
+                .and_then(|uv| hull_reach(s, uv, n))
+                .unwrap_or(f64::INFINITY),
             _ => f64::INFINITY,
         };
         Ok(hi.min(round))
@@ -1677,4 +1705,28 @@ fn support(body: &Brep, n: Vec3, budget: &mut Budget) -> Result<f64, BodyqError>
         }
     }
     Ok(best)
+}
+
+/// A certified upper bound on `n . p` over NURBS surface `s` on `uv`: the greatest of the
+/// control points' reach along `n` over the Bézier patches that meet `uv` (a rational patch
+/// with positive weights lies in its control points' convex hull, [`Hull::of`] proving the
+/// weights positive and carrying the extraction's error). `None` when `uv` is not inside
+/// the net's domain (a face past it reads the surface's continuation, which no patch
+/// holds) or a patch meeting it has no hull.
+///
+/// [`Hull::of`]: scx_nurbs_surface::hull::Hull::of
+fn hull_reach(s: &NurbsSurface<3>, uv: Extent2d, n: Vec3) -> Option<f64> {
+    let d = s.domain();
+    let inside = d.min().x <= uv.min().x
+        && uv.max().x <= d.max().x
+        && d.min().y <= uv.min().y
+        && uv.max().y <= d.max().y;
+    if !inside {
+        return None;
+    }
+    let hulls = s.hulls_over(&uv)?;
+    (0..)
+        .map_while(|k| hulls.get(k))
+        .map(|h| h.range_along(n).hi)
+        .reduce(f64::max)
 }

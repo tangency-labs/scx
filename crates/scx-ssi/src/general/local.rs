@@ -36,7 +36,7 @@ use scx_nurbs::NurbsCurve;
 use scx_surface::{Surface, UvMap};
 
 use super::net::up;
-use super::traced::{Away, OnSurface, Traced};
+use super::traced::{Away, Definitions, OnSurface, Traced};
 use crate::error::SsiError;
 
 /// The move from the world into the pair's local frame: `-c` in, `+c` out.
@@ -112,6 +112,13 @@ impl Local {
             b.curve = Arc::new(curve);
             let grow = |l: Length| Length::from_mm(up(l.mm() + moved));
             b.certificate.curve = b.certificate.curve.map(grow);
+            // The pieces' boxes move with the curve too: by `+c`, the rounding of the move and
+            // the curve's own move added (row PF2656).
+            b.certificate.definitions = b
+                .certificate
+                .definitions
+                .as_ref()
+                .map(|d| self.definitions(d, moved));
             // A ball about a node moves with the curve: its centre by `+c` (rounded, the
             // rounding added to its radius) and its radius grown by the curve's own move, so a
             // moved point outside it stands for a point outside the ball before (row PF2451).
@@ -140,6 +147,37 @@ impl Local {
             p.point = self.point(p.point);
         }
         Ok(t)
+    }
+
+    /// `d`'s claims back in the world (row PF2656): each box's corners moved by `+c`, grown
+    /// by the larger corner's rounding and by `moved` (the curve's own move), each bound
+    /// grown by `moved`.
+    fn definitions(&self, d: &Definitions, moved: f64) -> Definitions {
+        let pieces = d
+            .pieces
+            .iter()
+            .map(|&(lo, hi, l)| {
+                let ((a, ea), (b, eb)) = (self.moved_point(lo), self.moved_point(hi));
+                let g = up(up(ea.max(eb)) + moved);
+                (
+                    Point3::new(
+                        (a.x - g).next_down(),
+                        (a.y - g).next_down(),
+                        (a.z - g).next_down(),
+                    ),
+                    Point3::new(
+                        (b.x + g).next_up(),
+                        (b.y + g).next_up(),
+                        (b.z + g).next_up(),
+                    ),
+                    Length::from_mm(up(l.mm() + moved)),
+                )
+            })
+            .collect();
+        Definitions {
+            within: Length::from_mm(up(d.within.mm() + moved)),
+            pieces,
+        }
     }
 
     /// `p` moved by `+c`, with its distance from its exact image (rounded up).

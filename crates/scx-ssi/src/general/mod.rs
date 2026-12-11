@@ -75,10 +75,10 @@ mod zeros;
 pub use implicit::Implicit;
 pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
-pub use sampled::{Taken, refit, sampled_deviation};
+pub use sampled::{SPAN_SAMPLES, Taken, refit, sampled_deviation};
 pub use traced::{
-    Away, Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
-    Touch, Traced,
+    Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface, Rim,
+    SharedRegion, Touch, Traced,
 };
 pub use zeros::{
     Interrupted, RimSide, Stall, StallWhy, ZeroChain, ZeroRim, ZeroTrace, trace_zeros,
@@ -146,7 +146,10 @@ pub fn intersect(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
-    moved(a, ae, b, be, acc, res, within, false, false, budget, stop).map(|(t, _)| t)
+    moved(
+        a, ae, b, be, acc, None, res, within, false, false, budget, stop,
+    )
+    .map(|(t, _)| t)
 }
 
 /// [`intersect`] for a caller that refuses every branch whose [`Certificate`] is past
@@ -170,7 +173,10 @@ pub fn intersect_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
-    moved(a, ae, b, be, acc, res, within, false, true, budget, stop).map(|(t, _)| t)
+    moved(
+        a, ae, b, be, acc, None, res, within, false, true, budget, stop,
+    )
+    .map(|(t, _)| t)
 }
 
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
@@ -216,7 +222,41 @@ pub fn intersect_sampled(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
-    moved(a, ae, b, be, acc, res, within, true, false, budget, stop)
+    moved(
+        a, ae, b, be, acc, None, res, within, true, false, budget, stop,
+    )
+}
+
+/// [`intersect`], or [`intersect_sampled`] when `sampled`, for sides read through nets that
+/// stand for other surfaces (a procedural face's net, row PF2656): `gaps` holds each side's
+/// bound on its distance from the surface it stands for at the same uv, over its extent
+/// (0 for a side that is its surface). The answer is the same as without them; each branch
+/// the march proves span by span with the Krawczyk test also states
+/// [`Certificate::definitions`], its distance from a crossing of the surfaces stood for.
+/// A gap that is no bound (an estimate) must not be given: such a side's caller calls
+/// [`intersect`] or [`intersect_sampled`].
+///
+/// # Errors
+///
+/// As [`intersect`] (or [`intersect_sampled`]).
+pub fn intersect_read(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: [Length; 2],
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, Option<Owed>), SsiError> {
+    let gaps = gaps.map(Length::mm);
+    let gaps = gaps.iter().any(|g| *g != 0.0).then_some(gaps);
+    moved(
+        a, ae, b, be, acc, gaps, res, within, sampled, false, budget, stop,
+    )
 }
 
 /// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
@@ -226,6 +266,7 @@ fn moved(
     b: &Surface,
     be: &Extent2d,
     acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
     res: Resolution,
     within: Length,
     sampled: bool,
@@ -240,7 +281,7 @@ fn moved(
     let local =
         local::Local::of(a, ae, b, be).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
     let mut here = |a: &Surface, b: &Surface| match intersect_here(
-        a, ae, b, be, acc, res, within, budget, stop,
+        a, ae, b, be, acc, gaps, res, within, budget, stop,
     ) {
         Ok(t) => Ok((t, None)),
         Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
@@ -298,6 +339,7 @@ fn intersect_here(
     b: &Surface,
     be: &Extent2d,
     acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
     res: Resolution,
     within: Length,
     budget: &mut Budget,
@@ -327,13 +369,13 @@ fn intersect_here(
     match tube::tangent(a, b, res.approx().mm(), bar) {
         Some(true) => match closed()? {
             Some(t) => Ok(t),
-            None => traced_here(a, ae, b, be, acc, res, within, budget, stop),
+            None => traced_here(a, ae, b, be, acc, gaps, res, within, budget, stop),
         },
-        Some(false) => match traced_here(a, ae, b, be, acc, res, within, budget, stop) {
+        Some(false) => match traced_here(a, ae, b, be, acc, gaps, res, within, budget, stop) {
             Err(e) if !matches!(e, SsiError::Stopped) => closed()?.ok_or(e),
             other => other,
         },
-        None => traced_here(a, ae, b, be, acc, res, within, budget, stop),
+        None => traced_here(a, ae, b, be, acc, gaps, res, within, budget, stop),
     }
 }
 
@@ -345,6 +387,7 @@ fn traced_here(
     b: &Surface,
     be: &Extent2d,
     acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
     res: Resolution,
     within: Length,
     budget: &mut Budget,
@@ -365,6 +408,7 @@ fn traced_here(
     } else {
         (a, ae, b, be, acc)
     };
+    let gaps = gaps.map(|[ga, gb]| if swap { [gb, ga] } else { [ga, gb] });
     // Two NURBS patches on opposite sides of the plane of a rim each has in it meet only along
     // those rims, when the proof of the pin's boundary plane test closes (row PF693): the
     // route is taken from the nets, before the survey, as the pin asks it first.
@@ -426,7 +470,20 @@ fn traced_here(
                 let [acc_a, acc_b] = acc;
                 let back: Vec<TouchEnd> = ends.iter().map(|t| t.swapped()).collect();
                 Survey::new(b, be, a, ae, [acc_b, acc_a], res, budget, stop).and_then(|s| {
-                    marched(b, be, a, ae, &s, true, &back, Some(within), budget, stop)
+                    let gaps = gaps.map(|[ga, gb]| [gb, ga]);
+                    marched(
+                        b,
+                        be,
+                        a,
+                        ae,
+                        &s,
+                        true,
+                        &back,
+                        Some(within),
+                        gaps,
+                        budget,
+                        stop,
+                    )
                 })
             } else {
                 marched(
@@ -438,6 +495,7 @@ fn traced_here(
                     swap,
                     &ends,
                     Some(within),
+                    gaps,
                     budget,
                     stop,
                 )
@@ -446,7 +504,19 @@ fn traced_here(
         }
         Err(e) => return Err(e),
     }
-    marched(a, ae, b, be, &survey, swap, &[], Some(within), budget, stop)
+    marched(
+        a,
+        ae,
+        b,
+        be,
+        &survey,
+        swap,
+        &[],
+        Some(within),
+        gaps,
+        budget,
+        stop,
+    )
 }
 
 /// The answer of the march run where the field path refused with `e`: a cut (stop or
@@ -503,6 +573,7 @@ fn marched(
     swap: bool,
     touch: &[TouchEnd],
     aim: Option<Length>,
+    gaps: Option<[f64; 2]>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -512,7 +583,7 @@ fn marched(
     if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
         return Ok(t);
     }
-    surveyed(a, ae, b, be, survey, swap, touch, aim, budget, stop)
+    surveyed(a, ae, b, be, survey, swap, touch, aim, gaps, budget, stop)
 }
 
 /// The survey's pairs settled, and the curves through its seeds and nodes marched.
@@ -525,6 +596,7 @@ fn surveyed(
     swap: bool,
     touch: &[TouchEnd],
     aim: Option<Length>,
+    gaps: Option<[f64; 2]>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -536,6 +608,7 @@ fn surveyed(
         false,
         touch,
         aim,
+        gaps,
         budget,
         stop,
     )
@@ -554,6 +627,7 @@ fn settled(
     search: bool,
     touch: &[TouchEnd],
     aim: Option<Length>,
+    gaps: Option<[f64; 2]>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, bool), SsiError> {
@@ -726,6 +800,7 @@ fn settled(
             tol,
             floor,
             aim,
+            gaps,
             swap,
             budget,
             stop,

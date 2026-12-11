@@ -68,8 +68,8 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
 use scx_ssi::general::{
-    self, Certificate, CurveBound, End, Ends, NodeKind, OnSurface, SharedRegion, Taken, Traced,
-    refit,
+    self, Certificate, CurveBound, Definitions, End, Ends, NodeKind, OnSurface, SharedRegion,
+    Taken, Traced, refit,
 };
 use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_gap, one_period, read_as,
@@ -191,6 +191,9 @@ pub(crate) struct Stated {
     /// Each traced pcurve's residual on its surface, at most: the first surface's, then
     /// the second's.
     pub(crate) on_surface: [f64; 2],
+    /// A crossing's distance from the faces' own surfaces' crossing, where the sides were
+    /// read through nets ([`Certificate::definitions`], row PF2656).
+    pub(crate) definitions: Option<f64>,
 }
 
 impl Stated {
@@ -202,6 +205,7 @@ impl Stated {
                 OnSurface::Within(w) => w.mm(),
                 OnSurface::Exact => 0.0,
             }),
+            definitions: c.definitions.as_ref().map(|d| d.within.mm()),
         }
     }
 
@@ -212,6 +216,7 @@ impl Stated {
         Self {
             curve: self.curve.join(o.curve),
             on_surface: [a0.max(b0), a1.max(b1)],
+            definitions: self.definitions.zip(o.definitions).map(|(x, y)| x.max(y)),
         }
     }
 
@@ -225,6 +230,7 @@ impl Stated {
                 CurveBound::ToSurfaces(l) => CurveBound::ToSurfaces(l + d),
             },
             on_surface: self.on_surface.map(|o| o + d.mm()),
+            definitions: self.definitions.map(|x| x + d.mm()),
         }
     }
 }
@@ -317,11 +323,15 @@ pub(crate) struct FaceFace {
     /// of it is left (PF693).
     pub(crate) sampled: Vec<([FaceId; 2], Owed)>,
     /// The face pairs the general intersector traced with a procedural side read through its
-    /// net ([`read_as`](scx_surface::read_as)): their sections' records state their bounds
-    /// against the net, not the face's definition, so stage 5 records each section's edge
-    /// [`Basis::Sampled`](scx_num::cert::Basis::Sampled) owing
-    /// [`Owed::NetGap`](scx_num::cert::Owed::NetGap) (row PF2656).
-    pub(crate) nets: BTreeSet<[FaceId; 2]>,
+    /// net ([`read_as`](scx_surface::read_as)), with each side's gap from its face's surface
+    /// at the same uv ([`NetGap`]; 0 for a side read as itself). Stage 5 records a section
+    /// against the faces' surfaces: where both gaps are certified bounds, a crossing by the
+    /// certificate's [`definitions`](scx_ssi::general::Certificate::definitions) where every
+    /// piece it meets has one, a contact and each pcurve with its side's gap added; any other
+    /// section's edge is [`Basis::Sampled`](scx_num::cert::Basis::Sampled) owing
+    /// [`Owed::NetGap`](scx_num::cert::Owed::NetGap), widened by the gaps' sampled shift of
+    /// the crossing (row PF2656).
+    pub(crate) nets: BTreeMap<[FaceId; 2], [NetGap; 2]>,
     /// The face pairs whose tangent contact pinched a wall between two voids, answered by
     /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
     /// other there lies inside the mouth and is no contact.
@@ -2888,6 +2898,11 @@ struct Found {
     sampled: Vec<Option<Measured>>,
     /// Each curve's [`Stated`] bounds, in `curves`' order; `None` for a closed form.
     stated: Vec<Option<Stated>>,
+    /// Each curve's bounds on its distance from the faces' own surfaces' crossing piece by
+    /// piece, where its sides were read through nets ([`Certificate::definitions`], row
+    /// PF2656), in `curves`' order: [`sections`] takes each section's from the pieces it
+    /// meets. `None` elsewhere.
+    defs: Vec<Option<Definitions>>,
     points: Vec<Point3>,
     /// Where curves cross, the surfaces tangent there (two equal cylinders whose axes
     /// meet): the curves are cut there, and the point is a vertex of each piece.
@@ -2969,6 +2984,7 @@ impl Found {
                 .collect(),
             sampled: vec![None; curves.len()],
             stated: vec![None; curves.len()],
+            defs: vec![None; curves.len()],
             curves,
             points,
             branches,
@@ -2983,6 +2999,7 @@ impl Found {
             given: Vec::new(),
             sampled: Vec::new(),
             stated: Vec::new(),
+            defs: Vec::new(),
             points: Vec::new(),
             branches: Vec::new(),
             coincident: vec![region],
@@ -3004,6 +3021,7 @@ impl Found {
         let stated = answer.bound().map(|curve| Stated {
             curve,
             on_surface: [0.0; 2],
+            definitions: None,
         });
         found.stated.fill(stated);
         Some(found)
@@ -3073,7 +3091,9 @@ impl Found {
                 Some(dev)
             } else {
                 owed.map(|owed| {
-                    let Stated { curve, on_surface } = Stated::of(c);
+                    let Stated {
+                        curve, on_surface, ..
+                    } = Stated::of(c);
                     let [p, q] = on_surface;
                     // A NaN side is kept as NaN (refused below), never dropped by `max`.
                     let dev = [p, q].into_iter().fold(curve.to_surfaces().mm(), |m, d| {
@@ -3115,6 +3135,11 @@ impl Found {
                 Ends::Closed => ([None, None], true),
             };
             let [pa, pb] = b.pcurves;
+            let defs = if sampled.is_some() {
+                None
+            } else {
+                b.certificate.definitions.clone()
+            };
             arcs.push(Arc3 {
                 curve: Arc::unwrap_or_clone(b.curve),
                 pcurves: [pa, pb].map(|p| nurbs2(p).filter(|n| n.domain() == d)),
@@ -3125,8 +3150,10 @@ impl Found {
                     |m| Stated {
                         curve: CurveBound::ToSurfaces(m.acc.length()),
                         on_surface: [m.mm(), m.mm()],
+                        definitions: None,
                     },
                 ),
+                defs,
                 contact,
                 ends,
                 rims,
@@ -3189,6 +3216,7 @@ impl Found {
                 curve,
                 pcurves,
                 stated: a.stated.max(b.stated),
+                defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()),
                 contact: a.contact,
                 ends: if closed {
                     [None, None]
@@ -3247,6 +3275,7 @@ impl Found {
                 curve,
                 pcurves,
                 stated: a.stated.max(b.stated),
+                defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()),
                 contact: a.contact,
                 ends: if closed {
                     [None, None]
@@ -3301,6 +3330,7 @@ impl Found {
         let given = arcs.iter().map(|a| a.pcurves.clone()).collect();
         let sampled = arcs.iter().map(|a| a.sampled).collect();
         let stated = arcs.iter().map(|a| Some(a.stated)).collect();
+        let defs = arcs.iter().map(|a| a.defs.clone()).collect();
         let curves = arcs
             .into_iter()
             .map(|a| {
@@ -3314,6 +3344,7 @@ impl Found {
             given,
             sampled,
             stated,
+            defs,
             points: t.touches.into_iter().map(|p| p.point).collect(),
             branches: t
                 .nodes
@@ -3331,6 +3362,12 @@ fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
     Point3::new(p[0], p[1], p[2]).distance(Point3::new(q[0], q[1], q[2]))
 }
 
+/// The [`Definitions`] of an arc joined from two (row PF2656): both arcs' pieces where both
+/// have them, else none.
+fn joined_defs(a: Option<&Definitions>, b: Option<&Definitions>) -> Option<Definitions> {
+    a.zip(b).map(|(a, b)| a.joined(b))
+}
+
 /// A traced arc while seam and pole splits are joined: its curve, contact, the seam or
 /// pole node at each end (`None` for a rim, a crossing or a closed loop) and whether it
 /// is a closed loop.
@@ -3341,6 +3378,8 @@ struct Arc3 {
     pcurves: [Option<NurbsCurve<2>>; 2],
     /// What its certificate states.
     stated: Stated,
+    /// Its certificate's [`Definitions`] (row PF2656): `None` for a refitted arc.
+    defs: Option<Definitions>,
     contact: Contact,
     ends: [Option<usize>; 2],
     /// Whether it starts, and ends, across a rim.
@@ -3405,6 +3444,7 @@ fn past_speck(arcs: &mut Vec<Arc3>, i: usize, j: usize, a_is: bool) -> Result<()
     let (a, b) = if i == hi { (x, y) } else { (y, x) };
     let (ends, rims) = ([a.ends[0], b.ends[1]], [a.rims[0], b.rims[1]]);
     let (stated, sampled) = (a.stated.max(b.stated), worse(a.sampled, b.sampled));
+    let defs = joined_defs(a.defs.as_ref(), b.defs.as_ref());
     let (kept, far, last) = if a_is {
         (b, a.curve.points().first().copied(), false)
     } else {
@@ -3435,6 +3475,7 @@ fn past_speck(arcs: &mut Vec<Arc3>, i: usize, j: usize, a_is: bool) -> Result<()
     let kept = Arc3 {
         curve,
         stated: stated.moved(d),
+        defs: defs.map(|x| x.moved(d)),
         ends,
         rims,
         sampled,
@@ -3712,6 +3753,35 @@ fn traced_as<'s>(
     Ok(read)
 }
 
+/// A side's gap from its face's surface at the same uv, where the face was read through a
+/// net standing for it (row PF2656, [`FaceFace::nets`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NetGap {
+    /// The gap, in mm: the net's stated bound (0 for a surface read as itself).
+    pub(crate) gap: f64,
+    /// Whether `gap` is a certified bound: the surface read as itself, or a net whose proof
+    /// is [`NetProof::Certified`](scx_surface::NetProof::Certified). An unproven fit's bound
+    /// or a deferred net's estimate is not one, and no record may state it as proved.
+    pub(crate) certified: bool,
+}
+
+/// The [`NetGap`] of `read` ([`traced_as`] of a face on `surface`).
+fn gap_of(surface: &Surface, read: &(Cow<'_, Surface>, f64)) -> NetGap {
+    let certified = match (&read.0, surface) {
+        (Cow::Borrowed(_), _) => true,
+        (Cow::Owned(_), Surface::Procedural(p)) => {
+            matches!(p.proof(), scx_surface::NetProof::Certified { .. })
+        }
+        (Cow::Owned(_), _) => false,
+    };
+    let gap = if matches!(read.0, Cow::Borrowed(_)) {
+        0.0
+    } else {
+        read.1
+    };
+    NetGap { gap, certified }
+}
+
 /// `acc` widened by `bound` (a bound of 0 leaves it as it is); `None` is exact.
 ///
 /// # Errors
@@ -3957,21 +4027,38 @@ fn pairs(
                 let seams = [seams(face_a, wa), seams(face_b, wb)];
                 let within = res.approx();
                 let (na, nb) = (&*ta.0, &*tb.0);
-                let (traced, owed) = if sampled {
-                    general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                } else {
-                    general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                        .map(|t| (t, None))
+                // A side read through its net (an owned read; PF2656): the curves stand off the
+                // net by what the tracing states, and off the face's definition by the net's
+                // gap too, where that is a bound.
+                let read = matches!(ta.0, Cow::Owned(_)) || matches!(tb.0, Cow::Owned(_));
+                let gaps = [gap_of(sa, &ta), gap_of(sb, &tb)];
+                let (traced, owed) = match gaps {
+                    [ga, gb] if read && ga.certified && gb.certified => general::intersect_read(
+                        na,
+                        &wa,
+                        nb,
+                        &wb,
+                        acc,
+                        [Length::from_mm(ga.gap), Length::from_mm(gb.gap)],
+                        res,
+                        within,
+                        sampled,
+                        budget,
+                        stop,
+                    ),
+                    _ if sampled => {
+                        general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                    }
+                    _ => general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                        .map(|t| (t, None)),
                 }
                 .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
                 // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
                 // built from the answer as a sampled answer's proof is.
                 out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
-                // A side read through its net (an owned read; PF2656): the curves stand off the
-                // net by what the tracing states, not off the face's definition.
-                if matches!(ta.0, Cow::Owned(_)) || matches!(tb.0, Cow::Owned(_)) {
-                    out.nets.insert([fa, fb]);
+                if read {
+                    out.nets.insert([fa, fb], gaps);
                 }
                 Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
@@ -4051,12 +4138,13 @@ fn pairs(
                 added.push(p);
             }
         }
-        for ((((c, closed), given), sampled), stated) in found_here
+        for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
             .iter()
             .zip(&found_here.given)
             .zip(&found_here.sampled)
             .zip(&found_here.stated)
+            .zip(&found_here.defs)
         {
             sections(
                 ops,
@@ -4066,7 +4154,7 @@ fn pairs(
                 &of,
                 c,
                 (given, *sampled),
-                *stated,
+                (*stated, defs.as_ref()),
                 *closed,
                 reach,
                 worst,
@@ -4671,7 +4759,7 @@ fn sections(
     of: &[Of<'_>; 2],
     c: &IntersectionCurve,
     (given, sampled): (&[Option<NurbsCurve<2>>; 2], Option<Measured>),
-    stated: Option<Stated>,
+    (stated, defs): (Option<Stated>, Option<&Definitions>),
     closed: bool,
     reach: f64,
     acc: Option<Accuracy>,
@@ -5120,6 +5208,7 @@ fn sections(
                     }
                     (Curve::Nurbs(Arc::new(cut)), pcs, kept)
                 };
+                let stated = local_definitions(stated, defs, &curve, t);
                 out.push(Section {
                     faces,
                     curve,
@@ -5136,6 +5225,46 @@ fn sections(
         }
     }
     Ok(())
+}
+
+/// `stated` for the piece of `curve` over `t` (row PF2656): its distance from the faces' own
+/// surfaces' crossing the largest bound of the [`Definitions`] pieces whose boxes meet the
+/// piece's (its control points' box, which holds it where the weights are positive; the
+/// whole curve's bound elsewhere). A section along a steep crease so keeps its own spans'
+/// bound, not a shallow flank's on the same branch.
+fn local_definitions(
+    stated: Option<Stated>,
+    defs: Option<&Definitions>,
+    curve: &Curve,
+    t: Extent1d,
+) -> Option<Stated> {
+    let (Some(mut st), Some(defs)) = (stated, defs) else {
+        return stated;
+    };
+    let piece = match curve {
+        Curve::Nurbs(n) if n.domain() == t => Some(Arc::clone(n)),
+        Curve::Nurbs(n) => n.trimmed(t).ok().map(Arc::new),
+        _ => None,
+    };
+    let held = piece.filter(|n| n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)));
+    let bound = held
+        .and_then(|n| {
+            let (first, rest) = n.points().split_first()?;
+            let (lo, hi) = rest.iter().fold((*first, *first), |(l, h), q| {
+                (
+                    [l[0].min(q[0]), l[1].min(q[1]), l[2].min(q[2])],
+                    [h[0].max(q[0]), h[1].max(q[1]), h[2].max(q[2])],
+                )
+            });
+            // The trim's rounding: the box grown by 64 roundings of its largest coordinate.
+            let size = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
+            let g = 64.0 * f64::EPSILON * size;
+            let corner = |p: [f64; 3], g: f64| Point3::new(p[0] + g, p[1] + g, p[2] + g);
+            Some(defs.over(corner(lo, -g), corner(hi, g)))
+        })
+        .unwrap_or(defs.within);
+    st.definitions = Some(bound.mm());
+    Some(st)
 }
 
 /// The stretch of the edge `e` of `side` that a dropped piece of a section between the points
@@ -7619,7 +7748,9 @@ mod rim_join_tests {
             stated: Stated {
                 curve: CurveBound::ToSurfaces(Length::from_mm(0.0)),
                 on_surface: [0.0, 0.0],
+                definitions: None,
             },
+            defs: None,
             contact,
             ends: [None, None],
             rims: [!ends_on_rim, ends_on_rim],
@@ -7725,7 +7856,9 @@ mod speck_tests {
             stated: Stated {
                 curve: CurveBound::ToIntersection(Length::from_mm(bound)),
                 on_surface: [bound, bound],
+                definitions: None,
             },
+            defs: None,
             contact: Contact::Transversal,
             ends: ends.map(Some),
             rims: [false, false],
