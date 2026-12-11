@@ -49,7 +49,7 @@ pub struct PlanStats {
     pub unsampled_edges: Vec<RefusedEdge>,
     /// Under a smallest angle ([`crate::TessSpec::with_min_angle`]), each face meshed but
     /// left with a triangle sharper than it (not at a sharper corner of its boundary), with
-    /// its sharpest: the shaping's rounds ran out, or the point it needed was on a pole or
+    /// its sharpest: the shaping's points ran out, or the point it needed was on a pole or
     /// would have cut a boundary segment shorter than the resolution allows (the pin's
     /// `unshaped`). Its triangles still hold the chord.
     pub unshaped: Vec<Unshaped>,
@@ -139,9 +139,10 @@ pub struct Unshaped {
 ///   ([`ShapeLimit::Rounds`]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapeLimit {
-    /// The face's shaping rounds ran out with points still asked. scx bounds the points it adds
-    /// by rounds (`shape::ROUNDS`, 24 a face), where the pin bounds their count
-    /// (`MAX_MESH_REFINE`).
+    /// The face's shaping ran out of points with points still asked: it adds at most
+    /// `shape::MOST_POINTS` (200000) less the face's own points, as the pin's
+    /// `MAX_MESH_REFINE`. Also named where shaping, so bounded, left a triangle off the chord:
+    /// the face then keeps its triangulation held to the chord, unshaped.
     Points,
     /// A point would encroach on an edge's segment, and the rounds of cutting edges
     /// (`face::CUT_ROUNDS`, 16 a body, the pin's `MAX_SPLIT_ROUNDS`) had run out: the segment

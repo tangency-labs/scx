@@ -736,6 +736,50 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
     }
 }
 
+/// Row PF2876 (the fourth review's long chains): a line wall, `n` arc walls `5 r` long of
+/// radius 50 and a long arc wall the other way, every crease between them folded 0.6 of the
+/// unseen bound. The plan reads each crease smooth (the bound split with those near) and
+/// joins the links there plainly; the march read the second link's rail, which starts just
+/// past the crease, as leaving onto the face before, and the crease trim refused `SsiPair`
+/// where main built. Each builds Full-clean, within the zone over the blend's area of the
+/// closed form.
+#[test]
+fn a_convex_chain_of_arc_walls_runs_on_across_its_plain_joins() {
+    for (r, n) in [(1.0, 2), (0.3, 4), (0.3, 8), (0.3, 12)] {
+        let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));
+        let (big, k) = (50.0, 0.6);
+        let mut segs = vec![Seg {
+            len: 50.0,
+            big: f64::INFINITY,
+            convex: false,
+            kink: 0.0,
+        }];
+        for i in 0..=n {
+            segs.push(Seg {
+                len: if i < n { 5.0 * r } else { 20.0 },
+                big,
+                convex: i < n,
+                kink: k * bound,
+            });
+        }
+        let (part, edges) = curved_plate(&segs, 2.0 * r + 1.0);
+        let what = format!("r {r} n {n}");
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(r)),
+            section: BlendSection::Circle,
+        }];
+        let out = with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        assert_clean(&out, &what);
+        let want = plate_want(&segs, r, true);
+        let off = vol(&part).0 - vol(&out).0;
+        assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+    }
+}
+
 /// `b`'s volume moved by `v`.
 fn vol_at(b: &Brep, v: Vec3) -> f64 {
     let doc = Document::default();

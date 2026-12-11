@@ -44,7 +44,8 @@
 //!   a joint where the path's curvature jumps (the carrying turn `kappa B` jumps there), so
 //!   its skin is cut at each such joint the zone can see (PF2847, `Walk::creased`), as the
 //!   exact sweep's walls meet there on an edge; the pin skins across and rounds the crease
-//!   (`bug:oblique-skin-rounds-joint-crease`). An open chain's sheet is not cut yet.
+//!   (`bug:oblique-skin-rounds-joint-crease`). An open chain's sheet is cut the same way
+//!   (PF2862, `scx_make::loft::loft_sheet_with_corners`).
 //! - **A closed path** (its end within the zone of its start; the pin's `ends_meet` and
 //!   `sweep_ends_coincide`) closes smoothly or on a corner (below). Its last section must
 //!   come back onto its first: the frame carried round a path that does not lie in a plane
@@ -151,7 +152,9 @@ use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId};
 use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
-use scx_make::loft::{Leave, Loft, Section, StationEnds, loft, loft_sheet, sweep_stations};
+use scx_make::loft::{
+    Leave, Loft, Section, StationEnds, loft, loft_sheet, loft_sheet_with_corners, sweep_stations,
+};
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
     PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop,
@@ -752,7 +755,14 @@ fn swept(
                 stitched(region, &runs, &loops, &kept, walk.closed, cx, budget)?
             }
         }
-        Carried::Chain(chain) => sheets(chain.segments(), &runs, kept_at(&kept, 0), cx, budget)?,
+        Carried::Chain(chain) => sheets(
+            chain.segments(),
+            &runs,
+            kept_at(&kept, 0),
+            &creases,
+            cx,
+            budget,
+        )?,
     };
     Ok(Made {
         body,
@@ -898,12 +908,14 @@ fn stitched(
 
 /// A chain's sheet (module docs): its sheet lofted along each run, the runs of a path with
 /// corners stitched on their shared mitre sections into one sheet; one run (a smooth path,
-/// open or closed) is its one sheet. A mitre edge the stitch leaves open is
+/// open or closed) is its one sheet, cut at the sections `creases` ([`creases`]; an oblique
+/// chain's along a smooth open path, PF2862). A mitre edge the stitch leaves open is
 /// `Unsupported::CornerSeamOpen`, never a slit left in the sheet.
 fn sheets(
     segments: &[Segment],
     runs: &[Vec<Placed>],
     kept: Option<&[bool]>,
+    creases: &[usize],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
@@ -914,8 +926,9 @@ fn sheets(
             .iter()
             .map(|p| sides(p, &flat))
             .collect::<Result<Vec<_>, _>>()?;
-        let sheet = cx.metered(budget, |cx| {
-            loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+        let sheet = cx.metered(budget, |cx| match (runs.len(), creases) {
+            (1, [_, ..]) => loft_sheet_with_corners(&sections, creases, cx),
+            _ => loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx),
         })?;
         sheets.push(sheet.body);
     }

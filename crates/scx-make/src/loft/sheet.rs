@@ -42,7 +42,7 @@ use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::build::LoftEnd;
-use super::build::{LoftCertificate, MAX_DEGREE, skin_between, squares_checked};
+use super::build::{LoftCertificate, MAX_DEGREE, corners_checked, skin_between, squares_checked};
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
@@ -192,7 +192,35 @@ pub fn loft_sheet_with_ends(
     } else {
         None
     };
-    let (body, mut walls, _) = written(&[(&rows, round)], MAX_DEGREE, how, None, None, cx)?;
+    let (body, mut walls, _) = written(&[(&rows, round)], MAX_DEGREE, how, None, None, &[], cx)?;
+    let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
+    Ok(Made { body, faces })
+}
+
+/// [`loft_sheet`] of degree 3 with no leaves, its walls turning a corner at each of the
+/// sections `corners` (indices in loft order) as [`Loft::with_corners`](super::Loft::with_corners)
+/// turns a solid loft's: the skin is only continuous across such a section (a knot of full
+/// multiplicity at its parameter), each piece between corners the cubic skin through its own
+/// sections, and every column is cut into faces there. Sections whose skin has a corner (an
+/// oblique profile swept along a path whose curvature jumps, PF2862) are lofted so without the
+/// interpolant rounding the corner off. No corners is [`loft_sheet`] with no leaves.
+///
+/// # Errors
+///
+/// As [`loft_sheet`] with no leaves, and [`LoftRefusal::Corner`] for a corner that is not an
+/// inner section, not after the one before, with fewer than four sections from the one before
+/// (or the first) to it or from it to the next (or the last), or on a sheet whose last section
+/// is its first (closing across them).
+pub fn loft_sheet_with_corners(
+    sections: &[Vec<PatchSide>],
+    corners: &[usize],
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftSheet>, MakeError> {
+    corners_checked(corners, sections.len(), [LoftEnd::Free; 2])?;
+    let (chains, _) = chains(sections, MAX_DEGREE, [Leave::default(); 2], cx)?;
+    let (rows, round) = rows(chains, Starts::Nearest, cx.doc.resolution().zone().mm())?;
+    let (body, mut walls, _) =
+        written(&[(&rows, round)], MAX_DEGREE, None, None, None, corners, cx)?;
     let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
     Ok(Made { body, faces })
 }
@@ -936,7 +964,7 @@ pub(super) fn sheet(
     how: Option<Condition>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let (body, mut walls, _) = written(&[(rows, round)], degree, how, None, None, cx)?;
+    let (body, mut walls, _) = written(&[(rows, round)], degree, how, None, None, &[], cx)?;
     let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
     Ok(Made { body, faces })
 }
@@ -1004,7 +1032,7 @@ pub(super) fn loft_joined(
         .into_iter()
         .map(|c| c.row(true, zone))
         .collect::<Result<Vec<_>, _>>()?;
-    let (body, mut walls, _) = written(&[(&rows, true)], degree, None, None, Some(shift), cx)?;
+    let (body, mut walls, _) = written(&[(&rows, true)], degree, None, None, Some(shift), &[], cx)?;
     let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
     Ok(Made { body, faces })
 }
@@ -1083,13 +1111,16 @@ type Written = (Brep, Vec<LoftSheet>, [Option<FaceId>; 2]);
 /// rows' and the last rows' plane caps (each a point of its plane and the cap's outward normal,
 /// or none at a row that is a point), each one face bounded by every loop's row there, the
 /// first loop's the outer one. With `joined`, the one loop's last row is its first started
-/// that many pieces on ([`loft_joined`]): the skin closes across on it into a solid.
+/// that many pieces on ([`loft_joined`]): the skin closes across on it into a solid. With
+/// `corners`, the skin is cut at those rows ([`loft_sheet_with_corners`]; free sheets only).
+#[allow(clippy::too_many_arguments)] // (the writer's one entry for every sheet and solid)
 fn written(
     loops: &[(&[Row], bool)],
     degree: usize,
     how: Option<Condition>,
     caps: Option<[Option<(Point3, Vec3)>; 2]>,
     joined: Option<usize>,
+    corners: &[usize],
     cx: &mut Cx<'_>,
 ) -> Result<Written, MakeError> {
     let zone = cx.doc.resolution().zone().mm();
@@ -1101,7 +1132,16 @@ fn written(
             v,
             mut made,
             across,
-        } = free_sheet(rows, round, degree, joined, squared_of(how), zone, cx.stop)?;
+        } = free_sheet(
+            rows,
+            round,
+            degree,
+            joined,
+            squared_of(how),
+            corners,
+            zone,
+            cx.stop,
+        )?;
         match how {
             Some(Condition::Leaves(leaves)) => {
                 cx.stop.check()?;
@@ -1112,7 +1152,9 @@ fn written(
         }
         let points = points(&made.surface, [round, across], zone);
         let met = met_inside(&made.surface, rows, round, zone)?;
-        skins.push((made, points, across, met));
+        // each corner's row, where the skin is cut whether or not its walls are seen to crease
+        let cut: Vec<f64> = corners.iter().filter_map(|&k| v.get(k).copied()).collect();
+        skins.push((made, points, across, met, cut));
     }
     let doc = *cx.doc;
     let mut asm = match (caps, joined) {
@@ -1121,7 +1163,7 @@ fn written(
     };
     let mut walls = Vec::with_capacity(loops.len());
     let mut edges = Vec::with_capacity(loops.len());
-    for (&(rows, round), (made, mut points, across, met)) in loops.iter().zip(skins) {
+    for (&(rows, round), (made, mut points, across, met, cut)) in loops.iter().zip(skins) {
         let Skinned {
             surface, through, ..
         } = made;
@@ -1141,7 +1183,10 @@ fn written(
             .iter()
             .filter_map(|&(u, p)| Some((us.iter().position(|x| x.total_cmp(&u).is_eq())?, p)))
             .collect();
-        let vs = bounds(domain.y_min(), ParamAxis::V, domain.y_max());
+        let mut vs = bounds(domain.y_min(), ParamAxis::V, domain.y_max());
+        vs.extend(cut);
+        vs.sort_by(f64::total_cmp);
+        vs.dedup_by(|a, b| a.total_cmp(b).is_eq());
         let shift = match joined {
             Some(pieces) => columns_on(&us, pieces as f64)?,
             None => 0,
@@ -1323,7 +1368,7 @@ pub fn loft_capped_loops<L: AsRef<[S]>, S: AsRef<[PatchSide]>>(
         .iter()
         .map(|(r, round)| (r.as_slice(), *round))
         .collect();
-    let (body, mut walls, caps) = written(&of, degree, None, Some(caps), None, cx)?;
+    let (body, mut walls, caps) = written(&of, degree, None, Some(caps), None, &[], cx)?;
     let holes = walls.split_off(1.min(walls.len()));
     let outer = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
     Ok(Made {
@@ -1499,7 +1544,7 @@ pub(super) fn free_sheet_of(
     // The sheet the leaves condition: starts kept, as `loft_sheet` under leaves.
     let (rows, round) = rows(chains, Starts::Kept, zone)?;
     Ok((
-        free_sheet(&rows, round, degree, None, None, zone, cx.stop)?,
+        free_sheet(&rows, round, degree, None, None, &[], zone, cx.stop)?,
         feet,
     ))
 }
@@ -1514,13 +1559,17 @@ fn squared_of(how: Option<Condition>) -> Option<([LoftEnd; 2], [Option<Vec3>; 2]
 
 /// [`FreeSheet`] through `rows` of degree `degree` across them (or one less than their count);
 /// with `square`, the skin leaves and reaches its end rows by those ends instead
-/// ([`skin_between`], of its own degree), on the same parameters.
+/// ([`skin_between`], of its own degree), on the same parameters; with `corners` (free ends,
+/// cubic), the skin of each piece between those rows on its own, the corner's parameter a knot
+/// of full multiplicity ([`loft_sheet_with_corners`]).
+#[allow(clippy::too_many_arguments)] // (each way a free sheet is conditioned, its own)
 fn free_sheet(
     rows: &[Row],
     round: bool,
     degree: usize,
     joined: Option<usize>,
     square: Option<([LoftEnd; 2], [Option<Vec3>; 2])>,
+    corners: &[usize],
     zone: f64,
     stop: &Stop,
 ) -> Result<FreeSheet, MakeError> {
@@ -1533,6 +1582,9 @@ fn free_sheet(
     // A sheet whose last section is its first closes across them; a joined one's last row is
     // its first started at another joint, made so by `joined_rows`.
     let across = joined.is_some() || (rows.len() > 2 && returns(&wires, zone));
+    if let (true, Some(&section)) = (across, corners.first()) {
+        return Err(refused(LoftRefusal::Corner { section }));
+    }
     if across && joined.is_none() {
         if let [first, .., last] = curves.as_mut_slice() {
             last.clone_from(first);
@@ -1562,6 +1614,15 @@ fn free_sheet(
         _ => [None, None],
     };
     let (v, made) = skinned(&wires, planes.as_deref(), round, zone, |v| match square {
+        None if !corners.is_empty() => skin_between(
+            [None, None],
+            [LoftEnd::Free; 2],
+            [None, None],
+            &wires,
+            v,
+            corners,
+            zone,
+        ),
         Some((ends, normals)) => skin_between(
             normals,
             ends,

@@ -63,6 +63,10 @@ pub struct Chain {
     /// ([`crate::join_gap::Across::Behind`]): the second link runs on past the vertex to the
     /// first's section ([`Chain::behind_at`]).
     behind: Vec<VertexId>,
+    /// Every joint whose links' other faces meet at a sharp side edge, joined across it,
+    /// turned or not: at any other joint the plan read the side edge there smooth (row
+    /// `PF2876`, [`Chain::plain_at`]).
+    sharp: Vec<VertexId>,
     /// Row `PF2602`: whether the chain is one open edge ending at a vertex where another
     /// asked edge ends (a corner the blend builds), so that it may start a quarter in where
     /// its middle is off its faces ([`Chain::cornered`]).
@@ -163,6 +167,7 @@ impl Chain {
             turned,
             across: Vec::new(),
             behind: Vec::new(),
+            sharp: Vec::new(),
             cornered: false,
         })
     }
@@ -267,6 +272,7 @@ impl Chain {
         across: &std::collections::BTreeSet<VertexId>,
         behind: &std::collections::BTreeSet<VertexId>,
     ) -> Self {
+        self.sharp = across.iter().copied().collect();
         self.across = self
             .turned
             .iter()
@@ -300,6 +306,13 @@ impl Chain {
     /// march runs on past the vertex to cross that section's plane.
     pub(crate) fn behind_at(&self, v: VertexId) -> bool {
         self.behind.contains(&v)
+    }
+
+    /// Row `PF2876`: whether the joint at `v` is a plain Join, the side edge between its
+    /// links' other faces read smooth by the plan (the rounds' reach and the creases near
+    /// taken into account, `plan::side_at`), not joined across a sharp one.
+    pub(crate) fn plain_at(&self, v: VertexId) -> bool {
+        self.links.len() > 1 && !self.sharp.contains(&v)
     }
 
     /// Whether the joint at `v` is joined across a sharp side edge ([`Chain::joined_across`]):
@@ -853,11 +866,13 @@ const MOST_SHARED: usize = 4;
 /// its other face walked in turn, so a chain of short walls counts every crease along it, not
 /// only the two on this crease's faces (fourth review: walls `1e-3` long, each crease a third
 /// of the bound, built bodies Full left undecided, and refused where main built). The bound is
-/// split by the count of creases squared, not the count: the sections run on through the
-/// chain, so each crease's Join may hold every near crease's turn, and the Joins' gaps add
-/// along the rail (three creases of radius-1 rounds, each 0.3 of the bound, so within a split
-/// by the count, still refused `SsiPair` or left a torus pair undecided where main is clean;
-/// read sharp under the square, they build as on main). Any other near edge is a corner: it must end at a vertex of this crease or of a crease counted (the
+/// split by the count of creases squared: a Join's section stands within the reach of its own
+/// crease and within three reaches of any other near, so the `n` turns move it by at most
+/// `(3n - 2) / w` of the zone, and `n^2 >= 3n - 2` (row `PF2877`, the proof in research 88;
+/// three creases of radius-1 rounds, each 0.3 of the bound, so within a split by the count,
+/// still refused `SsiPair` or left a torus pair undecided where main is clean). The edges at
+/// this crease's own vertices are read too: creases meeting at one vertex each count the
+/// others (row `PF2877`). Any other near edge is a corner: it must end at a vertex of this crease or of a crease counted (the
 /// rounded edges, a thin plate's floor), each crease's own corner. Each crease must itself read
 /// unseen with the bound split as many ways, along its whole length ([`along`]), so the turns
 /// together stay within the zone. `None` (read as before, by [`ROUNDING`]) where an edge has
@@ -898,6 +913,10 @@ pub(crate) fn share(
         let Some(crease) = body.edge(c) else {
             return Ok(None);
         };
+        // the edges of the crease's faces not walked yet, and for `edge` itself every edge
+        // at its own vertices too: creases meeting at one vertex (a valence of four or more)
+        // turn about the same point, so each counts the others (row PF2877)
+        let mut listed: Vec<scx_brep::Edge<'_>> = Vec::new();
         for f in crease.fins() {
             if walked.contains(&f.face) {
                 continue;
@@ -906,33 +925,37 @@ pub(crate) fn share(
             let Some(face) = body.face(f.face) else {
                 return Ok(None);
             };
-            for o in face.uses().map(scx_brep::Use::edge) {
-                if seen.contains(&o.id()) {
-                    continue;
-                }
-                seen.push(o.id());
-                let pair = [o.start().id(), o.end().id()];
-                // `edge`'s own corner, unread, as before the fourth review
-                if pair.iter().any(|v| own.contains(v)) {
-                    continue;
-                }
-                match o.bounding_box() {
-                    Some(b) if b.min_distance(&point) * (1.0 - gamma(4)) > near => continue,
-                    Some(_) => {}
-                    None => return Ok(None),
-                }
-                let Ok((_, [lo, hi])) = curve_of(body, o.id()) else {
+            listed.extend(face.uses().map(scx_brep::Use::edge));
+        }
+        if c == edge {
+            for v in [e.start(), e.end()] {
+                listed.extend(v.edges());
+            }
+        }
+        for o in listed {
+            if seen.contains(&o.id()) {
+                continue;
+            }
+            seen.push(o.id());
+            let pair = [o.start().id(), o.end().id()];
+            let at_own = pair.iter().any(|v| own.contains(v));
+            match o.bounding_box() {
+                Some(b) if b.min_distance(&point) * (1.0 - gamma(4)) > near => continue,
+                Some(_) => {}
+                None => return Ok(None),
+            }
+            let Ok((_, [lo, hi])) = curve_of(body, o.id()) else {
+                return Ok(None);
+            };
+            if unseen_at(body, o.id(), &[0.5 * (lo + hi)], reach, 1.0, budget, stop)? {
+                creases.push(o.id());
+                ends.extend(pair);
+                if creases.len() > MOST_SHARED + 1 {
                     return Ok(None);
-                };
-                if unseen_at(body, o.id(), &[0.5 * (lo + hi)], reach, 1.0, budget, stop)? {
-                    creases.push(o.id());
-                    ends.extend(pair);
-                    if creases.len() > MOST_SHARED + 1 {
-                        return Ok(None);
-                    }
-                } else {
-                    corners.push(pair);
                 }
+            } else if !at_own {
+                // `edge`'s own corner (the rounded edges at its ends) is not read as one
+                corners.push(pair);
             }
         }
     }
@@ -942,8 +965,11 @@ pub(crate) fn share(
     {
         return Ok(None);
     }
-    // each of the creases' Joins may hold all their turns, and the Joins' gaps add along the
-    // rail: the bound is split by the count squared
+    // a Join's section turns with each crease near: by `reach` times its fold at its own,
+    // and at most three reaches from any other (near is within twice the reach of `at`), so
+    // the n creases move it by `(3n - 2)` folds' worth; split by `n^2`, which is at least
+    // that as `(n - 1)(n - 2) >= 0`, they move it by at most the zone (row PF2877, research
+    // 88 "PF2876-PF2878 as built")
     #[allow(clippy::cast_precision_loss)]
     let ways = (creases.len() * creases.len()) as f64;
     for &o in creases.iter().skip(1) {
@@ -1865,5 +1891,146 @@ mod tests {
         );
         assert_eq!(across_seam_vertex(&split, first, w), Ok(None));
         assert!(split.edge(other).unwrap().ends().contains(&hi));
+    }
+
+    /// An outline from (0, 0) along +x: `(length, radius, kink)` pieces, each turned off
+    /// the one before by `kink` (radians), a finite radius a convex arc (material on the
+    /// right), closed by a wall 30 long square to the last piece and back by (0, -30).
+    /// Returns the outline and where each piece ends.
+    fn outline(pieces: &[(f64, f64, f64)]) -> (Vec<scx_planar::Segment>, Vec<Point2>) {
+        use scx_planar::Segment;
+        let mut cur = Point2::new(0.0, 0.0);
+        let mut head = 0.0_f64;
+        let (mut out, mut ends) = (vec![], vec![]);
+        for &(len, big, kink) in pieces {
+            head += kink;
+            let next = if big.is_finite() {
+                let phi = len / big;
+                let c = Point2::new(
+                    cur.x + big * fmath::sin(head),
+                    cur.y - big * fmath::cos(head),
+                );
+                let a1 = fmath::atan2(cur.y - c.y, cur.x - c.x) - phi;
+                let e = Point2::new(c.x + big * fmath::cos(a1), c.y + big * fmath::sin(a1));
+                out.push(Segment::arc(c, cur, e, Sense::Reversed));
+                head -= phi;
+                e
+            } else {
+                let e = Point2::new(
+                    cur.x + len * fmath::cos(head),
+                    cur.y + len * fmath::sin(head),
+                );
+                out.push(Segment::line(cur, e));
+                e
+            };
+            ends.push(next);
+            cur = next;
+        }
+        let f = Point2::new(
+            cur.x + 30.0 * fmath::sin(head),
+            cur.y - 30.0 * fmath::cos(head),
+        );
+        out.push(Segment::line(cur, f));
+        out.push(Segment::line(f, Point2::new(0.0, -30.0)));
+        out.push(Segment::line(
+            Point2::new(0.0, -30.0),
+            Point2::new(0.0, 0.0),
+        ));
+        (out, ends)
+    }
+
+    /// Row PF2877: a plate whose front wall (a long convex arc, then a line) and top (a
+    /// plane, then a long convex arc) each fold by `kink` where the round along its front top
+    /// edges turns, so that the two creases, a vertical one in the wall and one across the
+    /// top, meet at that vertex (four edges there), the vertex, and the two creases.
+    fn two_creases_at_one_vertex(kink: f64) -> (Brep, Point3, EdgeId, EdgeId) {
+        use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+        let (h, big, l) = (3.0, 1.0e5, 5.0);
+        let doc = scx_brep::Document::default();
+        let span = |lo: f64, hi: f64| scx_make::Span::new(Length::from_mm(lo), Length::from_mm(hi));
+        let (wall, ends) = outline(&[(50.0, big, 0.0), (l, f64::INFINITY, kink)]);
+        let v = ends[0];
+        let region = scx_planar::Region::new(wall, vec![], doc.resolution()).unwrap();
+        let up = scx_num::frame::Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plate = scx_make::extrude(
+            &region,
+            &up,
+            span(0.0, h + 2.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        // the top's outline in x and z, from one before the plate's start to past its end
+        let (top, _) = outline(&[(v.x + 1.0, f64::INFINITY, 0.0), (l + 20.0, big, kink)]);
+        let region = scx_planar::Region::new(top, vec![], doc.resolution()).unwrap();
+        let across = scx_num::frame::Frame::new(
+            Point3::new(-1.0, 1.0, h),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let roof = scx_make::extrude(
+            &region,
+            &across,
+            span(0.0, 41.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = scx_boolean::boolean(&plate, &roof, scx_boolean::BooleanOp::Intersect, &mut cx)
+            .unwrap()
+            .body;
+        let corner = Point3::new(v.x, v.y, h);
+        // the edge whose middle is nearest `q`
+        let near = |q: Point3| {
+            let mid = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(0.5 * (interval.min() + interval.max())) - q).length()
+                }
+                EdgeShape::Collapsed => f64::INFINITY,
+            };
+            body.edges()
+                .min_by(|a, b| mid(a).total_cmp(&mid(b)))
+                .unwrap()
+                .id()
+        };
+        let (wall, top) = (
+            near(Point3::new(v.x, v.y, 0.5 * h)),
+            near(Point3::new(v.x, -15.0, h)),
+        );
+        (body, corner, wall, top)
+    }
+
+    #[test]
+    fn two_creases_meeting_at_one_vertex_share_the_bound() {
+        let reach = 1.0 + std::f64::consts::SQRT_2;
+        let bound = crate::join_gap::behind(reach, 1.0e-5, TANGENCY_TOL);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for (k, shared) in [(0.2, true), (0.6, false)] {
+            let (body, corner, wall, top) = two_creases_at_one_vertex(k * bound);
+            for (one, other) in [(wall, top), (top, wall)] {
+                let at = along(&body, one).unwrap();
+                // each alone is unseen
+                assert!(unseen_at(&body, one, &at, reach, 1.0, &mut budget, &stop).unwrap());
+                let ways = share(&body, one, corner, reach, &mut budget, &stop).unwrap();
+                // under the split, both counted (the walk skipped the other, at its own
+                // vertex, and gave each the whole bound); past it, read as before
+                if shared {
+                    assert!(
+                        ways.is_some_and(|w| w >= 4.0),
+                        "k {k} {one:?} {other:?}: {ways:?}"
+                    );
+                } else {
+                    assert_eq!(ways, None, "k {k} {one:?} {other:?}");
+                }
+            }
+        }
     }
 }

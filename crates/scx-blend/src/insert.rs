@@ -7056,6 +7056,7 @@ fn once_routed(
         &mut made,
         &mut filled,
     )?;
+    ins.place_short_seam_holes()?;
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
     let joined = ins.joined.clone();
@@ -10833,6 +10834,28 @@ impl Insert<'_> {
                         .edit_face(s.face, |rec| rec.loops.extend(lone))
                         .ok_or(InsertError::Loop { face: s.face })?;
                 }
+                // through a hole (row PF2896): the hole's edges, left in the face's loop
+                // with the rim's, become the hole's own loop
+                if !s.mouths.is_empty()
+                    && !crate::short_seam::split_holes(self.draft, s.face, &s.mouths)
+                {
+                    return Err(InsertError::Loop { face: s.face });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each hole's loop split off by [`Self::drop_short_seams`] placed against the face's
+    /// first loop, the rail's, once the rails are written (row `PF2896`).
+    fn place_short_seam_holes(&mut self) -> Result<(), InsertError> {
+        for c in self.plan.corners() {
+            for s in c.short_seams() {
+                if !s.mouths.is_empty()
+                    && !crate::short_seam::place_holes(self.draft, s.face, &s.mouths)
+                {
+                    return Err(InsertError::Loop { face: s.face });
+                }
             }
         }
         Ok(())
@@ -12749,12 +12772,14 @@ impl Insert<'_> {
                         let face = face.id();
                         return Err(InsertError::Unbounded { edge, face });
                     }
-                    Between::Undecided => owed.push((face.id(), edge)),
+                    // recorded to the reach the search ran to (row PF2878: a Join's section,
+                    // searched to the intersection tolerance, was recorded to the zone alone)
+                    Between::Undecided => owed.push((face.id(), edge, reach)),
                 }
             }
         }
-        for (face, edge) in owed {
-            let bound = undecided(zone);
+        for (face, edge, reach) in owed {
+            let bound = undecided(reach);
             self.draft
                 .edit_face(face, |rec| {
                     for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
