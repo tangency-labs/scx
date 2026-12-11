@@ -497,8 +497,9 @@ fn a_lofted_tubes_rounded_corners_are_not_over_meshed() {
 /// The sampled display mesh (row PF2598) of the bumped block: closed and outward as the
 /// oracle checks, its volume within chord times area of the exact volume, every point of the
 /// NURBS top on its surface, each triangle of the top within the chord of the surface at a
-/// lattice of points over it (measured across the top's plane, at least the distance), its
-/// stated sags within the chord, and the same body twice the same mesh.
+/// lattice of points over it (the less of the offset across the top's plane and the length to
+/// the surface point Newton finds as the foot: each at least the distance), its stated sags
+/// within the chord, and the same body twice the same mesh.
 #[test]
 fn a_sampled_display_mesh_of_a_nurbs_top_is_closed_and_near_its_surface() {
     use scx_tess::{DisplayMesh, display_mesh};
@@ -537,6 +538,15 @@ fn a_sampled_display_mesh_of_a_nurbs_top_is_closed_and_near_its_surface() {
         .into();
     // How far `p` lies from the top along the plane's normal: at least its distance.
     let off = |p: Point3| (p - surface.point(uv_of(p))).dot(n).abs();
+    // The length from `p` to a point of the top, the foot Newton finds from across the plane:
+    // at least the distance too, and near it where the top slopes (PF2912: the offset across
+    // the plane reads up to a fifth more there).
+    let near = |p: Point3| {
+        let foot = surface
+            .foot_near(p, uv_of(p), &mut Budget::unlimited(), &stop)
+            .unwrap();
+        off(p).min((surface.point(foot) - p).length())
+    };
     let make = |chord: f64| -> DisplayMesh {
         display_mesh(&body, &spec(chord), &mut Budget::unlimited(), &stop)
             .unwrap()
@@ -572,7 +582,7 @@ fn a_sampled_display_mesh_of_a_nurbs_top_is_closed_and_near_its_surface() {
             for i in 0..=8 {
                 for j in 0..=8 - i {
                     let (s, t) = (f64::from(i) / 8.0, f64::from(j) / 8.0);
-                    worst = worst.max(off(a + (b - a) * s + (c - a) * t));
+                    worst = worst.max(near(a + (b - a) * s + (c - a) * t));
                 }
             }
         }

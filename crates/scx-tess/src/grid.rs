@@ -1998,6 +1998,11 @@ impl Grid {
                 s = s.min(SIDE * (a - 2.0 * bend.tilt).max(0.5 * a) / turn);
             }
         }
+        // A sampled grid's lattice is the pin's: [`crate::sampled::ASPECT`] times the side its
+        // bend asks, the measured sag refining it (PF2912).
+        if self.sampled {
+            s *= crate::sampled::ASPECT;
+        }
         if let Some(e) = self.edge {
             s = s.min(SIDE * e / long);
         }
@@ -2140,8 +2145,10 @@ impl Grid {
             }
         }
         if self.sampled {
-            // The sag measured, not bounded (a display mesh only, [`Grid::sampled`]).
-            let sag = crate::sampled::sag(surface, t).ok_or("sag")?;
+            // The sag measured, not bounded (a display mesh only, [`Grid::sampled`]): the
+            // points read see [`crate::sampled::SEEN`] of the most at least, so that much of
+            // the chord is what they may read, and the sag held is the reading over it.
+            let sag = crate::sampled::sag(surface, t).ok_or("sag")? / crate::sampled::SEEN;
             return (sag <= self.chord * (1.0 + SLACK))
                 .then(|| held(sag))
                 .ok_or("sag");
