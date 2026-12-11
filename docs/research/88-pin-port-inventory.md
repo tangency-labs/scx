@@ -86875,6 +86875,76 @@ Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `
 
 sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
 error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
+
+## PF2992 as built (12-06, area-cyl-net-joint-1): a net on its partner's cylinder across a smooth joint
+
+scx-check's own routing, the cylinder kin of "PF2832 as built" (no pin route: the pin has no
+certified face-pair check of this shape). Case: the PF2984 union (`scx-boolean`
+`tests/data/pf2984`), whose Full check left the body's cylinder wall against each of the two
+NURBS nets continuing it above the ellipse `SsiRefused` (the general intersector has no
+coincident answer, and the closed forms are not asked of a cylinder x NURBS pair).
+
+**The routing** (`scx-check/src/cross.rs`, `Read`, `read_as`, `cylinder_box`,
+`flat_coincident`). At a smooth joint between a cylinder face and a NURBS face, the net is read
+as the cylinder `recognize_kinds(.., RecognizeKinds::Cylinder, ..)` proves within its recorded
+accuracy over its uv box (zone where none is recorded; certified bound, nothing owed), charted
+on that cylinder by the box holding its control points over one period of its box
+(`scx_surface::Cylinder::box_holding`, new: the box `scx-boolean`'s `reading::placed` already
+read such a net on, moved to `scx-surface` so both use one implementation). The cylinder face is
+read as itself over its own box. Only a closed-form `Coincident` answer is taken; the pair then
+goes to the existing coincident rule on the faces' own surfaces. Two nets, or a plane and a net,
+are read as planes exactly as before (same recognition, same boxes). `RecognizeKinds::Cylinder`
+is new (a cylinder alone: no plane, sphere, cone or torus candidate paid for).
+
+**Continuing boundaries.** With the route taken, the union's two pairs went `SsiRefused` ->
+`FacesCross Why::Precision` (bracket upper 1.80277564e-5 vs allowance 1.80277564e-5): the
+PF2832 tie, a boundary running on past the shared corner. `Pair::beyond_flat` now also takes a
+face read as a cylinder (`Lean::Cylinder`, both the cylinder face and the net): `n` is the
+cylinder's radial direction at the nearest shared corner and the normal-angle bound is taken
+per cell (`normal_angle_over` on the cell) instead of once over the face. The argument is the
+plane one: `|d . (p - x)| <= R (sin t + |d . n|)` holds for any unit `n` with `t` the angle
+of the normal at `x` alone, so a cell's own bound clears it; a cell whose normals reach across
+`n` is not cleared by direction (split, or cleared by distance or side). Same `FLAT_CELLS` cap.
+Plane reads are unchanged (one bound for the face).
+
+**Adversarial pass.** *A net only near the cylinder:* read only within its own record, by a
+certified bound, else asked as before. *A different cylinder* (other radius or axis): the
+closed forms do not answer `Coincident`; asked as before. *Overlap in the common cylinder:*
+scored by the coincident rule on the faces' own surfaces (the cylinders only choose the
+route); `pf2984`'s new thin-overlap test refuses in the boolean before any check. *A seam
+inside a full-turn face:* a nearest point on the seam is on the surface's normal line and lies
+in a cell's closed box, so that cell is not cleared. Only undecided -> decided may move.
+
+**Measured** (instructions:u, one pinned core, best of 3, test profile (debug
+assertions on), `scx-boolean` test binary running the union alone vs union + `Scope::Full`
+check; base = main 95602eb311, head = this branch, both in one tree):
+
+| case | op main | op branch | check main | check branch | pin op |
+|---|---|---|---|---|---|
+| body ∪ wall | 494.09e6 | 494.08e6 | 4.368e9 (2 undecided) | 2.238e9 (-49%, clean) | 772.9e6 (88 PF2984; release) |
+| wall ∪ body | 525.94e6 | 525.94e6 | 6.326e9 (2 undecided) | 2.714e9 (-57%, clean) | 816.9e6 |
+
+The pin has no certified Full check to compare. Op unchanged (the `placed` move is the same
+arithmetic).
+
+Tests: `pf2984::a_net_on_the_other_bodys_cylinder_touching_along_a_curve_unites` now asserts
+Full clean (was: only `SsiRefused` undecided); new
+`pf2984::a_net_overlapping_the_other_bodys_cylinder_in_a_thin_band_refuses` (wall slid 0.1 down,
+union refuses `RoundOverlap` either order: PF2984's stage-4 `Touching::shares` refusal path,
+abut-review-1; the coord test-gaps line removed); `cross::tests::flat_nurbs_faces_across_a_smooth_joint_are_one_plane`
+extended (a cylinder side as NURBS is read as its cylinder and `cylinder_box` holds its points).
+Removed: none.
+
+**Open.** Two nets on one cylinder (no analytic face) are still read as planes only: reading
+every curved NURBS x NURBS smooth joint as a cylinder would pay a cylinder candidate on every
+such face (rigs 4567, 1525), so it waits for a case. Sphere, cone and torus readings need their
+own charts (not built).
+
+sampled: none. retries: none. slow-downs: one cylinder recognition per NURBS face at a smooth
+joint with a cylinder face (kept for its other pairs; a refuted candidate costs the 25-point
+grid), and a normal angle per cell in `beyond_flat` for cylinder reads (`// perf:` at both
+sites); not measured on cases outside pf2984 (corpus by the gate's case-cost). solidcore bugs:
+none. pin-shape: none (scx's own routing).
 ## cone-segment-1 slice 1 as built (PF2704, 12-06)
 
 Proof gap in scx-check's corner ball (no pin counterpart: solidcore has no such check). The

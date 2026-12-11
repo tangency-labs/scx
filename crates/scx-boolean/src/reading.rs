@@ -1049,29 +1049,7 @@ fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d,
             Some((Surface::Plane(p), over, true))
         }
         Surface::Cylinder(c) => {
-            let f = c.frame();
-            let (x, y) = (f.x().as_vec(), f.y().as_vec());
-            let z = f.z().as_vec() * c.sense().sign();
-            let local = || {
-                points().map(|q| {
-                    let d = q - f.origin();
-                    (d.dot(x), d.dot(y), d.dot(z))
-                })
-            };
-            // The angles are taken from the points' mean direction, so a net across the
-            // frame's x has one range of them.
-            let (mx, my) = local().fold((0.0, 0.0), |(a, b), (x, y, _)| (a + x, b + y));
-            let open = local().all(|(x, y, _)| x * mx + y * my > 0.0);
-            let mid = fmath::atan2(my, mx);
-            let over = Extent2d::hull(local().flat_map(|(x, y, v)| {
-                let u = if open {
-                    let a = mid + fmath::atan2(mx * y - my * x, mx * x + my * y);
-                    [a, a]
-                } else {
-                    [0.0, TAU]
-                };
-                u.map(|u| c.from_step(Point2::new(u, v)))
-            }))?;
+            let (over, open) = c.box_holding(points())?;
             Some((on.clone(), over, open))
         }
         // The whole of its uv, one turn each way: it holds any net's image. Never open: a
