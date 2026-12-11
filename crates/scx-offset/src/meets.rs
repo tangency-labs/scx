@@ -26,7 +26,17 @@
 //!   margin at a station of a side is asked again farther. The net is fitted and its bound
 //!   certified over that box and no farther (the 12-06 ruling OFFSET MARGIN SIZED BY THE
 //!   MEETS; 4567 #3, where the pin's one margin for every side reached a fold of the revolved
-//!   wall's continuation that no meet needs).
+//!   wall's continuation that no meet needs). Where some asked face's continuation (the end
+//!   pieces' own polynomial) is not proved to keep a normal past its box ([`keeps_normal`],
+//!   [`Surface::normal_proved_over`], decided once for the join, before any fit), every NURBS
+//!   face is continued as the pin's `extended_by_margin` continues it instead
+//!   ([`scx_surface::extend_ruled_by_margin`]: Ruled, by the face's one margin, asked again
+//!   farther where the grown rows fall short of it), where the offset is defined (row PF2933,
+//!   ruled 12-11: a degree-4 quarter round continued 0.96 of its domain past its end lost its
+//!   normal, SolidCraft's railed-loft shell, PF2625). Every face, not that face alone: its
+//!   Natural neighbours' sections against its Ruled continuation left the shell's Full check
+//!   undecided there. Ruled always, as the pin, moved seven builds the pin makes to refusals
+//!   here (row PF2941).
 //! - **Folds on the face.** The fold check reads the face's own box, not the margin (row
 //!   `PF1908`, the pin's `refuse_folding_offset` over the face's `uv_domain`): a base
 //!   continued past its domain may bend tighter there than anywhere on the face (a patch
@@ -55,11 +65,15 @@ use std::sync::Arc;
 use scx_brep::{Face, FaceId, UvSide};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, FaceRegion, Place, SideMargins, Surface};
+use scx_surface::{
+    ApproximateError, Definition, FaceRegion, OffsetError as SurfaceOffsetError, Place,
+    ProceduralError, SideMargins, Surface, SurfaceError,
+};
 
 use crate::error::{NetWhy, OffsetSurfaceError};
 use crate::margin::extension_margins;
@@ -102,6 +116,9 @@ pub(crate) enum Meet {
         /// join's fits map ([`Meet::fit`], row PF2873), and the caller notes the deferral on
         /// the face (`Cx::defer_at`, row PF2852).
         deferred: bool,
+        /// What the base's continuation owes ([`scx_surface::extend_ruled_by_margin`]: the
+        /// closure test's `Owed::SurfaceClosure`), for the caller to note on the face.
+        owed: Vec<Owed>,
     },
     /// The fitted net of a round moved along its normals, and its rails on it.
     Round(MovedRound),
@@ -135,10 +152,66 @@ impl Meet {
     }
 }
 
+/// The face's base continued past its box by the end pieces' own polynomial, each side by the
+/// margin its meets need (module docs, "Room to grow"), and the box it is continued over. A
+/// continuation refused (a rational end whose weight would not stay positive) leaves the base
+/// as it is: the net then ends at its domain.
+fn natural(
+    face: Face<'_>,
+    fb: Extent2d,
+    distances: &BTreeMap<FaceId, f64>,
+    zone: f64,
+) -> (Surface, Extent2d) {
+    let margins =
+        extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
+    scx_surface::extend_by_side_margins(face.surface(), fb, margins)
+}
+
+/// Whether a NURBS face moved by `along` keeps its normal over the [`natural`] continuation
+/// past its own box, proved from a certified normal enclosure
+/// ([`Surface::normal_proved_over`]; the face's own box left out, where the fold check
+/// speaks). `true` for any other face and for a face not moved. Where one face's does not,
+/// the join continues every NURBS face Ruled ([`meet_surface`]'s `ruled`; module docs, "Room
+/// to grow"; row PF2933).
+///
+/// # Errors
+///
+/// The budget (one unit per piece) and the stop.
+pub(crate) fn keeps_normal(
+    face: Face<'_>,
+    along: Length,
+    distances: &BTreeMap<FaceId, f64>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetSurfaceError> {
+    if !matches!(face.surface(), Surface::Nurbs(_)) || along.mm() == 0.0 {
+        return Ok(true);
+    }
+    let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
+    let (natural, to) = natural(face, fb, distances, zone);
+    let mut inside = |r: Extent2d| {
+        let (a, b, c, e) = (r.min(), r.max(), fb.min(), fb.max());
+        c.x <= a.x && c.y <= a.y && b.x <= e.x && b.y <= e.y
+    };
+    natural
+        .normal_proved_over(to, &mut inside, budget, stop)
+        .map_err(|e| match e {
+            SurfaceError::Stopped => OffsetSurfaceError::Stopped,
+            SurfaceError::Exhausted(e) => {
+                OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(ProceduralError::Fit(
+                    ApproximateError::Exhausted(e),
+                )))
+            }
+            _ => OffsetSurfaceError::NoBox,
+        })
+}
+
 /// The surface `face` goes on when offset by `along` (along its natural normal): the closed
 /// form where its kind has one, else the certified net of its offset (module docs) within
 /// `aim`, fitted over the face's box grown by its extension margin, `distances` being every
-/// moved face's offset along its outward normal.
+/// moved face's offset along its outward normal; a NURBS face's base continued Ruled where
+/// `ruled` (some asked face does not [`keeps_normal`]), else by [`natural`].
 ///
 /// # Errors
 ///
@@ -149,7 +222,7 @@ pub(crate) fn meet_surface(
     along: Length,
     distances: &BTreeMap<FaceId, f64>,
     (aim, proofs): (f64, Proofs),
-    zone: f64,
+    (zone, ruled): (f64, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Meet, OffsetSurfaceError> {
@@ -178,19 +251,22 @@ pub(crate) fn meet_surface(
             deferred: made.deferred.is_some(),
         });
     }
-    let (base, over, regular) = match s {
+    let (base, over, regular, owed) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {
             let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-            let margins = extension_margins(face, distances, zone)
-                .map_or_else(SideMargins::default, |m| m.sides);
-            // A continuation refused (a rational end whose weight would not stay positive)
-            // leaves the base as it is: the net then ends at its domain.
-            let (base, to) = scx_surface::extend_by_side_margins(s, fb, margins);
+            let (base, to, owed) = if ruled {
+                // The pin's one margin for every side.
+                let margin = extension_margins(face, distances, zone).map_or(0.0, |m| m.all);
+                scx_surface::extend_ruled_by_margin(s, fb, margin, budget, stop)
+            } else {
+                let (natural, to) = natural(face, fb, distances, zone);
+                (natural, to, Vec::new())
+            };
             let over = clamped(to, &base.domain()).ok_or(OffsetSurfaceError::NoBox)?;
             // The fold is proved over the face's own box (module docs, "Folds on the face").
-            (base, Some(over), Some(fb))
+            (base, Some(over), Some(fb), owed)
         }
-        _ => (s.clone(), None, None),
+        _ => (s.clone(), None, None, Vec::new()),
     };
     let reach = || match (&over, s) {
         (Some(o), _) => Some(*o),
@@ -236,6 +312,7 @@ pub(crate) fn meet_surface(
         exact: made.surface.clone(),
         bound: o.bound(),
         deferred: o.proof().deferred().is_some(),
+        owed,
     })
 }
 
@@ -367,7 +444,7 @@ mod tests {
                 Length::from_mm(d),
                 &distances,
                 (aim, proofs),
-                zone,
+                (zone, false),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
@@ -474,7 +551,7 @@ mod tests {
                 Length::from_mm(d),
                 &distances,
                 (aim, proofs),
-                zone,
+                (zone, false),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

@@ -1,0 +1,86 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft's shell of a railed loft between rounded rectangles (rows PF2625, PF2933;
+//! SolidCraft's `shell_regressions::a_shell_of_a_railed_loft_between_rounded_rectangles_builds`):
+//! a loft from a 100 x 50 rounded rectangle (radius 5) at `z = 0` to a 120 x 70 one at
+//! `z = 100`, along two fit-point rails, shelled 2 mm inward with its top (face 9) open, as
+//! SolidCraft hands the loft over. Each corner face is a degree-4 quarter round whose margin
+//! reaches 0.96 of its domain past its end: continued as its end pieces' own polynomial it
+//! lost its normal there, and the fit of its offset ran 334 s to a refusal. Continued Ruled, as
+//! the pin continues it (every face, since one face's own continuation is not proved to keep
+//! its normal), it builds: the loft's nine faces less the top, each offset inward, and the rim
+//! between them, 19 faces, a solid (Full-clean when checked by hand). The pin builds the same
+//! 19 faces.
+// perf: about 33 s in a test build (the shell; 615G instructions in release against the pin's
+// 204G, SD345). The body is checked to `Scope::Import`: its Full check is clean but adds
+// 340 s here (9.2T instructions in release, the Full-only finds; SD row asked), so it is run
+// by hand, not in the suite.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::Scope;
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::Length;
+use scx_offset::{Join, shell};
+
+fn loft(doc: Document) -> Brep {
+    scx_record::read_text(
+        include_str!("data/railed_loft.scx.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap()
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-4).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The shell builds as SolidCraft asks: 19 faces, clean to `Scope::Import` (Full by hand, see
+/// the file's perf note), its volume under the loft's
+/// and under 2 mm times the outside it lines (the loft's area less its open top, 120 x 70
+/// less its corners' `(4 - pi) 5^2`), and over 0.9 of that.
+#[test]
+fn a_railed_loft_shells_two_millimetres_with_its_top_open() {
+    let doc = Document::default();
+    let body = loft(doc);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = shell(
+        &body,
+        &[FaceId::from_raw(9)],
+        Length::from_mm(-2.0),
+        Join::Extend,
+        &mut cx,
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+    .body;
+    assert_eq!(made.faces().count(), 19);
+    let found = scx_check::check(&made, &mut PlainCx::new().cx(&doc), Scope::Import).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    let outside = area(
+        &body,
+        RelAccuracy::new(1e-4).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let top = 120.0 * 70.0 - (4.0 - core::f64::consts::PI) * 25.0;
+    let (got, solid, most) = (vol(&made), vol(&body), 2.0 * (outside - top));
+    assert!(
+        got < solid && got < most && got > 0.9 * most,
+        "shell volume {got}: at most {most}, the loft {solid}"
+    );
+}

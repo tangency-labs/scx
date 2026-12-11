@@ -329,3 +329,33 @@ fn a_pole_line_has_a_proved_normal_on_a_sphere_and_none_at_a_cones_apex() {
     let flat = Surface::Plane(Plane::new(Frame::WORLD));
     assert_eq!(flat.pole_lines(), [None, None]);
 }
+
+/// [`Surface::normal_proved_over`] (row PF2933): a ruled cusp `(t^2, t^3, z)`, `t` in
+/// `[-1, 1.5]` over `u` in `[0, 1]` (the cusp at `u = 0.4`), has a proved normal over
+/// `u <= 0.3` and none over a box holding the cusp, unless the pieces there are left out.
+#[test]
+fn a_normal_is_proved_off_a_cusp_and_not_over_it() {
+    let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for [x, y] in [
+        [1.0, -1.0],
+        [-2.0 / 3.0, 1.5],
+        [-0.25, -2.25],
+        [2.25, 3.375],
+    ] {
+        for z in [0.0, 1.0] {
+            pts.push([x, y, z]);
+        }
+    }
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap(),
+    ));
+    let proved = |r: Extent2d, outside: &mut dyn FnMut(Extent2d) -> bool| {
+        s.normal_proved_over(r, outside, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+    };
+    assert!(proved(uv(0.0, 0.0, 0.3, 1.0), &mut |_| false));
+    assert!(!proved(uv(0.0, 0.0, 1.0, 1.0), &mut |_| false));
+    assert!(proved(uv(0.0, 0.0, 1.0, 1.0), &mut |r| r.min().x >= 0.3));
+}

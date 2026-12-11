@@ -239,6 +239,15 @@ pub enum ProceduralError {
         /// The point without a normal.
         at: Point2,
     },
+    /// An offset's fit ended with a cell over which its definition has no finite enclosure:
+    /// the base's normal is not proved away from zero there (a pole, or a continuation past
+    /// the face that turns back on itself), so the offset is not proved defined over the cell,
+    /// whatever the fit ([`Offset`]; PF2625). The first such cell in the fit's order, `u` span
+    /// first. `Refused`.
+    Unbounded {
+        /// The cell, in the base's uv.
+        cell: Extent2d,
+    },
     /// A chain of bases would hold more offsets than are read ([`Offset`]). `Unsupported`.
     Nested {
         /// The offsets the chain would hold.
@@ -287,7 +296,8 @@ impl ProceduralError {
             | Self::NotAsStated { .. }
             | Self::PastBase { .. }
             | Self::SelfIntersecting { .. }
-            | Self::NoNormal { .. } => ErrorKind::Refused,
+            | Self::NoNormal { .. }
+            | Self::Unbounded { .. } => ErrorKind::Refused,
             Self::TooFine { .. } | Self::NotWithin { .. } => ErrorKind::Exhausted,
             Self::Net(e) => e.kind(),
             Self::Fit(e) => e.kind(),
@@ -318,6 +328,7 @@ impl ProceduralError {
             Self::PastBase { .. } => "procedural_past_base",
             Self::SelfIntersecting { .. } => "procedural_self_intersecting",
             Self::NoNormal { .. } => "procedural_no_normal",
+            Self::Unbounded { .. } => "procedural_unbounded",
             Self::Nested { .. } => "procedural_nested",
             Self::Corner { .. } => "procedural_path_corner",
             Self::EndScale { .. } => "procedural_end_scale",
@@ -381,6 +392,14 @@ impl fmt::Display for ProceduralError {
             Self::NoNormal { at } => {
                 write!(f, "the offset's base has no normal at ({}, {})", at.x, at.y)
             }
+            Self::Unbounded { cell } => write!(
+                f,
+                "the offset has no finite enclosure over the base's uv [{}, {}] x [{}, {}]: its normal is not proved nonzero there",
+                cell.x_min(),
+                cell.x_max(),
+                cell.y_min(),
+                cell.y_max()
+            ),
             Self::Nested { depth } => write!(
                 f,
                 "a chain of {depth} nested offsets is past the {} read",
