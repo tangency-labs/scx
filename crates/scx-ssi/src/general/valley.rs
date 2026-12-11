@@ -2210,6 +2210,19 @@ impl Floor {
             && (a.along - b.along).abs() <= a.slack.min(b.slack)
     }
 
+    /// Where every exact zero of its square lies, where known: a sliver's band
+    /// ([`Self::sliver_at`]), else the square. The floor also answers its shoulders' zeros
+    /// ([`Valleys::shoulders`]), which lie outside this zone and are proved off separately
+    /// (PF2850, `FieldRules::shoulder_apart`).
+    pub(super) fn zone(&self) -> Option<Extent2d> {
+        self.sliver_at().map(|(zone, _)| zone).or(self.square)
+    }
+
+    /// Its vertices, in the net side's uv.
+    pub(super) fn vertices(&self) -> impl Iterator<Item = Point2> + '_ {
+        self.verts.iter().map(|v| v.0)
+    }
+
     /// Its first vertex.
     pub(super) fn first(&self) -> Option<Point2> {
         self.verts.first().map(|v| v.0)

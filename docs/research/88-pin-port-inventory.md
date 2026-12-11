@@ -85582,6 +85582,103 @@ retries: none. slow-downs: the fine drill's refusal, +33-42% over main (above); 
 the other face's rim, as PF2858 had it (rare path). sampled: none. solidcore bugs: none.
 pin-shape: none.
 
+## offset-strict-2 slice 1 as built (12-11, area-offset-strict-2-1): PF2850, the tight corner's floors
+
+- **Cause.** The four tight-corner pairs (16,19), (17,19), (17,20), (18,20) of the shelled
+  rounded box each ask a narrow strip of the radius-4 cylinder, below the tube band about
+  the edge it shares with the offset corner patch, against the whole patch. The patch runs
+  tangent to the whole cylinder along that edge, so `valley::piece` gives a floor there, in
+  a square whose box meets the strip's corner (in height and in angle both). The strip's
+  own points are 0.012 from the patch at the nearest (sampled 300x300), but nothing cut the
+  floor away: `valley::chains` could not chain it and the pair ended `Unresolved` (1e-5).
+  The 11-12 hand-off read the floor as outside the strip in angle; it is not: the floor's
+  box straddles the strip's angle and height at once, so neither a height nor an angle test
+  on the whole square drops it.
+- **Fix (certified, one route).** `FieldRules::floor_apart` (scx-ssi `general/field.rs`):
+  each floor a valley piece returns is tested before it is kept. Where every floor vertex is
+  apart from the face, its zone (`Floor::zone`: the square, or a sliver's band) is quartered
+  up to `FLOOR_CUT_DEPTH` (8) times until every part's certified box is apart from every
+  partner box of the field side or past a side of its extent (`past_side`), the screen's own
+  geometric drop tests. Such a floor holds no point within the tolerance of the face. The
+  trace drops its floors only when every one is proved off (testing stops at the first that is
+  not): dropping one of several left a kept neighbour's end unjoined on their common edge, and
+  CI's first run refused `scx-taper` `drafted_walls_meeting_only_at_a_kinks_vertex_are_decided`
+  (gap 2.5, tangent corner) that way. A floor on the face fails at its first vertex. Not a
+  retry: it runs on every trace's floors, up front.
+- **Tried and dropped.** An angle test for a cylinder field side (`Cylinder::apart_beside`,
+  half-planes through the arc's end rulings) in `drops` and in the cut: it decided nothing
+  more and cut no part sooner on these cases, so it is not in the slice.
+- **Moved.** The four pairs decide (probe on the dump records: undecided empty, none found).
+  `shell_tight_corner` `wall` now runs `scx_check::faces_cross` on all four shells and asserts
+  nothing undecided and nothing crossing; on main it fails on the pairs above. The test runs
+  32 s -> 51 s (test profile). scx-ssi suite unchanged (622 pass).
+- **Costs** (instructions:u, op only = shell minus making the part, best of 3, one core;
+  scx built with debug assertions off; pin release, oss5 probe; main 7c676ceff4):
+
+  | Shell | main | branch | pin |
+  |---|---|---|---|
+  | convex in | 177.85G | 377.96G (+112%) | 46.40G |
+  | convex out | 187.67G | 187.66G | 46.17G |
+  | concave in | 93.41G | 93.42G | 19.14G |
+  | concave out | 89.24G | 160.48G (+80%) | 17.81G |
+
+  The rise is the op's own crossing gate searching the whole pair where on main it stopped
+  at the first refused strip (1013 traced strips against 13 on the (16,19) probe); the cut
+  itself is about 4000 part boxes there. Declared at the site (`// perf:`); an SD row is asked.
+
+retries: none. slow-downs: convex in +112%, concave out +80% (op, above). pin-shape: none.
+sampled: none. solidcore bugs: none.
+
+### Review floor-review-1 fixes (12-11, offset-strict-3)
+
+- **F1, shoulders.** A valley piece also returns `Valleys::shoulders`: squares whose floor lies
+  on their lower edge, whose near zeros (within the `exact` bound) that floor answers, in a
+  band `reach` above the edge. The cut proved only `Floor::zone`, so dropping the floors could
+  leave a shoulder on the face answered by nothing. Now the quartering loop is
+  `FieldRules::zone_apart`; `floor_apart` (vertices filter, then the floor's zone) and
+  `shoulder_apart` (corners filter, then the shoulder's zone) both use it, and `traced` keeps
+  its floors unless every floor and every shoulder of every valley piece is proved off. A piece
+  with shoulders and no floor of its own counts too (it no longer leaves the drop on). Still
+  one route, up front; certified boxes only (the filters are samples that only decide whether
+  to try).
+- **Test.** `general::tests::shoulder_off`: a trough `z = R + c x^2 + d x^3` resting on a
+  radius-1000 cylinder along `x = 0`, an interior grid line of its net (the cubic term keeps
+  the whole net from being one valley square), the face trimmed `2e-5` and `1e-4` to either
+  side of the line, inside the shoulders' band (`1.8e-4` to `2.5e-4` wide). Over the whole
+  contact: one branch; trimmed: nothing (the line is off the face), both orders, the cubic
+  either way, two curvatures. Honest limit: the test does not fail on the slice-1 code. On the
+  shoulders' side `valley::piece` already drops the floor squares (their boxes are apart from
+  the partners), so the pieces hold shoulders and no floor, on main as on the branch, and the
+  answer is nothing on both. The F1 case needs a floor square whose box meets a partner's
+  while the floor's zone does not, beside a shoulder on the face; no such pair was built
+  through `intersect` in the time box (test-gaps line asked).
+- **N1.** A zone of no width on one side (a sliver on one grid line) is halved along its
+  length only; it was quartered into duplicate parts.
+- **N2.** Where a trace's floors are dropped, `leave_rim` now runs where it did not before
+  (`floors.is_empty() && overlaps.is_empty()`). It reads the crossing runs' ends, which the
+  drop does not change, and the dropped zones are proved off the face; probably harmless,
+  not tested on its own. Noted, not changed.
+- **N3.** The slow-down is SD351 (filed), cited in the `// perf:` comment.
+- **N4.** `Floor::zone`'s doc says the floor also answers its shoulders, proved off apart.
+- **Checks.** `shell_tight_corner` (all three, incl. `wall`'s full crossing search on the four
+  shells: (16,19), (17,19), (17,20), (18,20) still decide), scx-ssi and scx-taper (668 pass).
+- **Costs on the final code** (one build host, instructions:u, op = shell less making the part, best
+  of 3, one core; scx test program built with debug assertions off; main 8a912ed51c; pin
+  release probe, the slice-1 figures, same host, the pin unchanged):
+
+  | Shell | main | branch | pin |
+  |---|---|---|---|
+  | convex in | 177.70G | 377.82G (+113%) | 46.40G |
+  | convex out | 187.56G | 187.56G | 46.17G |
+  | concave in | 93.37G | 93.37G | 19.14G |
+  | concave out | 89.16G | 160.41G (+80%) | 17.81G |
+
+  The shoulder test adds nothing measurable here (the tight corner's floors have no shoulder
+  on the face). SD351.
+
+retries: none. slow-downs: convex in +113%, concave out +80% (op, above; SD351). sampled: none.
+solidcore bugs: none. pin-shape: none.
+
 ## PF2946 as built (12-11, pf2946-revolved-keeps): a revolution does not set the join's continuation
 - **The gap (RS1 caveat on PF2933).** `replaced_on_nets` asked `keeps_normal` of every NURBS face. A
   face that `meet_surface` then offset as a revolution counted too. It is offset on its own domain and

@@ -625,6 +625,7 @@ mod saddles;
 mod seam_cut_span;
 mod seam_tangency;
 mod shared;
+mod shoulder_off;
 mod slot_corner;
 mod tangent;
 mod tube_top;
