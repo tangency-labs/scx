@@ -88508,3 +88508,66 @@ debug assertions off on one host, the pin's release probe on another (instructio
 - sampled: `scx-boolean/src/build.rs` `record_bridged`, `Owed::BridgeGap`, on every bridged span (the pocket's four
   sub-resolution shortfalls, the moved-side repros, rod sweep cases rule 1 bridges). solidcore bugs: none new.
   pin-shape: none.
+
+## PF3015 as built (12-06, shell-spline-1): a body revolved from one spline from the axis back to it shells
+
+SolidCraft's gate-748 item 10: the degree-5 Bezier `(0,0), (10,0), (24,30), (26,90), (10,150),
+(0,180)` revolved a whole turn as one face (a nose on the axis at one end, a sharp tip at the
+other), shelled closed at walls 2 and 0.5. Main refused both (`offset_wall_too_thin`); the pin
+refuses too (status 1001). The fix is post-pin #28697: where the offset generator meets the axis
+more than once, the crossings within the approximation tolerance of an end (the nose's offset)
+cut nothing, the others cut it into stretches, and the one stretch on the generatrix's side is
+kept.
+
+**Port.** scx already cut an apex's inward offset at its crossing (`Meridian::cut_at_axis`, the
+pin's WR-343 trim), but bracketed the crossing between the apex and the first break or the other
+end where the offset radius `ρ~ > 0`, proved monotone over that whole bracket. A one-span
+generator whose other end is a pole has neither: the nose's offset lies on the axis
+(`ρ~ = 0`), and the radius is not monotone over the bulge. The bracket's far side is now found
+by a walk out from the apex over the pieces between breaks, nearest first, each taken whole and
+bisected only where its enclosure does not prove `ρ~' = λ ρ'` of the sign leaving the apex; it
+stops at the first proved piece whose far end has `ρ~ > 0`. Where every piece of the old route
+was proved whole the bracket is the old one; where one needed bisecting, the walk may stop at a
+sub-piece's end nearer the apex, the same crossing, its float bisection free to end an ulp apart.
+The same walk cuts a generator from an apex to an
+apex short of both (the pin's three stretches, the middle kept).
+
+The cut offset then met a second gap: `scx_local::replace`'s `orient` reads the new surface's
+side at the face's vertices, and here both vertices are poles where neither surface has a
+normal (`ReplaceUnsupported::Orientation`). It now reads the face's vertices, then its edges'
+middles (made lazily, only when no vertex decided): the seam's middle decides. Faces any vertex
+decided read exactly as before.
+
+Mapping: pin `surface::surf_of_revolution::p2::generatrix_side_between_crossings` (post-pin, not
+in the ledger) and its branch in `SurfOfRevolution::create_offset_surface` -> scx
+`scx_surface::procedural::revolved::Meridian::cut_at_axis` (whole: the nose's crossing is the
+pole the walk never reaches; several stretches on the generatrix's side leave the bracket
+unproved, `Undecided`, or no positive end, `CrossesAxis`, where the pin keeps the curve and
+fails later).
+
+**Results** (scx-offset `shell_revolved_spline`, Full check `Solid`, 2 faces):
+
+| wall | truth (pin PR, quadrature 1e-13) | scx | rel | pin (post-fix) |
+|---|---|---|---|---|
+| 2 | 28161.276840145 | 28161.276844732 | 1.6e-10 | 28161.277024 (6.5e-9) |
+| 0.5 | 7487.506530505 | 7487.506534251 | 5.0e-10 | 7487.506731 (2.7e-8) |
+
+**Tests.** Ported: the pin's unit test `issue_28696_offset_from_axis_to_axis_cut_at_second_crossing`
+as scx-surface `an_offset_from_the_axis_back_to_it_is_cut_at_its_second_crossing` (inward: ends
+`(0,0,1)` and the crossing `z = 5.62746`, every point the exact offset within the bound; outward
+the tip's offset leaves the axis, a ball's cap, which scx's revolution offset refuses by name,
+`Apex`, where the pin's runs on: asserted); the pin's regression
+`shell_a_body_revolved_from_one_spline_from_the_axis_back_to_it` as scx-offset
+`shell_revolved_spline` (both walls to 1e-8, two faces, Full `Solid`). Added:
+`an_offset_from_apex_to_apex_is_cut_short_of_both`. The pin's kernel case file
+`shell/28696-shell-spline-revolved-nose-to-tip` is post-pin (not in the pin's case set): covered
+by `shell_revolved_spline` (the same profile; the case revolves about x). No tests removed.
+
+- retries: none (the walk is one search over pieces; a bisected piece is a stated subdivision
+  bound by `MAX_PIECES`, as the old bracket proof; the edge middles are further candidate points
+  of one ordered read, not a second attempt).
+- slow-downs: none on cases that built before (the walk proves the same pieces in the same order
+  where the old bracket was proved whole; edge middles are made only where every vertex failed to
+  decide, which refused before). Costs in the slice report.
+- sampled: none. solidcore bugs: the pin refuses the case (status 1001), fixed post-pin in #28697;
+  no docs/12 entry (a pin gap with an upstream fix). pin-shape: none.

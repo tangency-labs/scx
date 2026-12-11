@@ -161,9 +161,9 @@ fn lens(
         // the replacement turns it (PF2064: a valley cylinder over a boss faces down where the
         // top it replaces faces up, and its material side is then the other one).
         let Some(old) = body.face(*f) else { continue };
-        let points: Vec<Point3> = old.uses().map(|u| u.start().point()).collect();
+        let points = old.uses().map(|u| u.start().point());
         let Ok(Some(alike)) =
-            crate::replace::faces_alike(old.surface(), s, &points, &mut budget, cx.stop)
+            crate::replace::faces_alike(old.surface(), s, points, &mut budget, cx.stop)
         else {
             continue;
         };

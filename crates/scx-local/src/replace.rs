@@ -2715,8 +2715,23 @@ impl Work<'_, '_> {
         let Some(new) = self.new.get(&g).cloned() else {
             return Ok(());
         };
-        let points: Vec<Point3> = face.uses().map(|u| u.start().point()).collect();
-        match faces_alike(face.surface(), &new, &points, self.budget, self.stop)? {
+        // The face's vertices, then its edges' middles: a face whose every vertex is a pole
+        // (one face revolved from the axis back to it, row PF3015) has no normal at any of
+        // them, its edges' middles do. A middle is made only where no point before it decided.
+        let corners = face.uses().map(|u| u.start().point());
+        let middles = face
+            .uses()
+            .filter_map(|u| match &u.edge().geometry().shape {
+                EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+                EdgeShape::Collapsed => None,
+            });
+        match faces_alike(
+            face.surface(),
+            &new,
+            corners.chain(middles),
+            self.budget,
+            self.stop,
+        )? {
             Some(true) => Ok(()),
             Some(false) => {
                 let (r, _) = new.reversed(ParamAxis::U);
@@ -4454,15 +4469,16 @@ const TRACE_ASK: f64 = 0.25;
 /// face. A sphere's or torus's side is its own: its normal points away from its centre or its
 /// tube's for one sense and toward it for the other, wherever the new one stands, so the
 /// senses are compared (sampling a vertex would not do: one far from a moved ring foots on its
-/// inner side). Any other pair is read at the first of the face's vertices `points` where both
-/// have a normal: alike or against by more than [`SQUARE`], else `None` (the new surface stands
-/// square to the old one there). The replacement turns the new surface by it
+/// inner side). Any other pair is read at the first of the face's points `points` (its
+/// vertices, then any others the caller adds) where both have a normal: alike or against by
+/// more than [`SQUARE`], else `None` (the new surface stands square to the old one there, or
+/// no point has both normals). The replacement turns the new surface by it
 /// (`Work::orient`), and the seam step reads the new surface's material side by it
 /// ([`crate::seams`]).
 pub(crate) fn faces_alike(
     old: &Surface,
     new: &Surface,
-    points: &[Point3],
+    points: impl IntoIterator<Item = Point3>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, LocalError> {
@@ -4471,7 +4487,7 @@ pub(crate) fn faces_alike(
         (Surface::Torus(a), Surface::Torus(b)) => return Ok(Some(a.sense() == b.sense())),
         _ => {}
     }
-    for &p in points {
+    for p in points {
         let uo = old.invert(p, None, None, budget, stop)?.foot().at;
         let un = new.invert(p, None, None, budget, stop)?.foot().at;
         let (Some(no), Some(nn)) = (old.normal(uo, SIDES), new.normal(un, SIDES)) else {

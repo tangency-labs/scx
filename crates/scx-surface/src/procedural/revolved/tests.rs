@@ -229,6 +229,104 @@ fn an_apex_offset_too_far_to_cross_once_is_refused() {
     assert_eq!(e, RevolvedError::CrossesAxis { at: 0.0 });
 }
 
+/// The pin's `issue_28696_offset_from_axis_to_axis_cut_at_second_crossing` (#28697): the
+/// quadratic Bezier `(0, 0, 0), (4, 0, 0), (0, 0, 8)` about `+z` leaves the axis square to it
+/// (a smooth pole, a nose) and comes back to it at a sharp tip whose half angle `a` has
+/// `sin a = 1/sqrt 5`. `c(t) = (8t(1 - t), 0, 8t^2)`, `c' = (8 - 16t, 0, 16t)`; offset by 1
+/// towards the axis it starts on the axis at `(0, 0, 1)` and crosses it again where
+/// `|c'| (1 - t) = 2` (`t` in `(1/2, 1)`), at `z = 8t^2 + (8 - 16t)/|c'| = 5.62746...`: cut
+/// there, the stretch from the nose kept, every kept point the exact offset. Offset away from
+/// the axis the tip's offset leaves it, a ball's cap that scx's revolution offset refuses by
+/// name (the pin runs on to the tip moved along `(2, 0, 1)/sqrt 5`; the shell caps it).
+#[test]
+fn an_offset_from_the_axis_back_to_it_is_cut_at_its_second_crossing() {
+    let g = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 8.0]],
+        None,
+    )
+    .unwrap();
+    let s = revolution(&g);
+    let speed = |t: f64| scx_num::fmath::hypot(8.0 - 16.0 * t, 16.0 * t);
+    let (mut lo, mut hi) = (0.5_f64, 1.0_f64);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if speed(mid) * (1.0 - mid) > 2.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let t = 0.5 * (lo + hi);
+    let crossing = 8.0 * t * t + (8.0 - 16.0 * t) / speed(t);
+    assert!((crossing - 5.627_46).abs() < 1e-5, "{crossing}");
+    // The natural normal `t x c'` points away from the axis here: inward is `d < 0`.
+    let made = offset(&s, -1.0).unwrap().unwrap();
+    let m = &made.meridian;
+    let (a, b) = (m.domain().min(), m.domain().max());
+    assert_eq!(a, 0.0);
+    assert!((b - t).abs() < 1e-9, "{b} vs {t}");
+    let ends = [a, b].map(|v| Point3::from_array(m.point_over(v, Approach::Above)));
+    assert!(
+        ends[0].distance(Point3::new(0.0, 0.0, 1.0)) <= 1e-6,
+        "{ends:?}"
+    );
+    assert!(
+        ends[1].distance(Point3::new(0.0, 0.0, crossing)) <= 1e-6,
+        "{ends:?}"
+    );
+    for k in 0..=32 {
+        let v = b * f64::from(k) / 32.0;
+        let c = Vec3::new(8.0 * v * (1.0 - v), 0.0, 8.0 * v * v);
+        let n = Vec3::new(-16.0 * v, 0.0, 8.0 - 16.0 * v) * (1.0 / speed(v));
+        let want = Point3::ORIGIN + c + n;
+        let got = Point3::from_array(m.point_over(v, Approach::Above));
+        assert!(
+            got.distance(want) <= made.bound + 1e-12,
+            "{v}: {got:?} vs {want:?}"
+        );
+    }
+    let e = offset(&s, 1.0).unwrap_err();
+    assert_eq!(e, RevolvedError::Apex { at: 1.0 });
+}
+
+/// A generator from an apex to an apex, the quadratic Bezier `(0, 0, 0), (4, 0, 4), (0, 0, 8)`
+/// about `+z` (`c(t) = (8t(1 - t), 0, 8t)`, both ends at 45 degrees to the axis): offset by 1
+/// towards the axis it crosses it short of each apex, where `8t(1 - t) |c'| = 8`, at `t0` and
+/// `1 - t0`; it is cut at both (the pin's `create_offset_surface` past #28697 cuts at both
+/// crossings and keeps the stretch between, on the generatrix's side), each end on the axis.
+#[test]
+fn an_offset_from_apex_to_apex_is_cut_short_of_both() {
+    let g = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [4.0, 0.0, 4.0], [0.0, 0.0, 8.0]],
+        None,
+    )
+    .unwrap();
+    let speed = |t: f64| scx_num::fmath::hypot(8.0 - 16.0 * t, 8.0);
+    let (mut lo, mut hi) = (0.0_f64, 0.5_f64);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if 8.0 * mid * (1.0 - mid) * speed(mid) < 8.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let t0 = 0.5 * (lo + hi);
+    let made = offset(&revolution(&g), -1.0).unwrap().unwrap();
+    let m = &made.meridian;
+    let (a, b) = (m.domain().min(), m.domain().max());
+    assert!(
+        (a - t0).abs() < 1e-9 && (b - (1.0 - t0)).abs() < 1e-9,
+        "{a} {b} vs {t0}"
+    );
+    for v in [a, b] {
+        let p = Point3::from_array(m.point_over(v, Approach::Above));
+        assert!(scx_num::fmath::hypot(p.x, p.y) <= 1e-9, "{v}: {p:?}");
+    }
+}
+
 #[test]
 fn generator_off_its_half_plane_is_refused() {
     let g = NurbsCurve::new(
