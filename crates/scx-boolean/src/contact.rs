@@ -35,7 +35,7 @@ use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
 use scx_surface::{
     Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, Surface, curve_on_surface,
-    grown_by, intersect_curve_ranged, read_as,
+    grown_by, intersect_curve_apart, intersect_curve_ranged, read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
@@ -1432,9 +1432,20 @@ fn vertex_on_edge(
     let run = || at_run(ops, side, v, |x| line_run(ops, side, x, e));
     // On a curved NURBS edge the vertex is placed through the edge's foot, as the pin's
     // `drop_point` does, and the contact owes `NurbsEdgeFoot` for it.
-    Ok(edge_foot(ed, side.other(), p, reach, budget, stop)?
+    let Some(foot) = edge_foot(ed, side.other(), p, reach, budget, stop)?
         .filter(|f| f.distance <= reach || (f.distance <= slack && run()))
-        .map(|f| (f, reach)))
+    else {
+        return Ok(None);
+    };
+    // PF2882: a sphere's pole apart from a face the edge lies on is apart from the edge.
+    for fin in ed.fins() {
+        if let Some(g) = ops.of(side.other()).face(fin.face)
+            && pole_apart(ops, side, v, g, None, reach, budget, stop)?
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some((foot, reach)))
 }
 
 /// A vertex of `side` against an edge of the other: the edge's foot, inside the edge.
@@ -1527,6 +1538,10 @@ fn vf(
     if foot.distance > reach
         && !(foot.distance <= slack && at_run(ops, side, v, |e| plane_run(ops, side, e, f)))
     {
+        return Ok(None);
+    }
+    // PF2882: a sphere's pole whose sphere crosses the face beyond the reach is apart.
+    if pole_apart(ops, side, v, fc, Some(foot.uv), reach, budget, stop)? {
         return Ok(None);
     }
     // PF1745: a vertex whose own wall crosses the face's plane beyond the reach is apart.
@@ -1675,6 +1690,98 @@ fn walls_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
     faces.sort_unstable();
     faces.dedup();
     faces
+}
+
+/// PF2882: whether the vertex `v` of `side`, a pole of the sphere its faces lie on, is apart
+/// from `other` (a face of the other side): its sphere crosses `other` beyond `reach` of it,
+/// and the pole is within `reach` of `other` only because that crossing is at a small angle.
+///
+/// A pole is no corner: the sphere is smooth there, and its vertex is where the uv
+/// collapses, not a place of the shape. A point of a smooth surface lies on another surface
+/// only where the two surfaces meet, and that meeting is the sections' (stage 4); a pole in
+/// the band of a shallow crossing (two equal balls whose centres are `d` apart square to
+/// their axes: each pole stands `d^2 / 2r` from the other ball while the crossing circle
+/// passes `d / 2` from it) is no more on the other face than any point of that band. Read
+/// to first order from the pole: the pole's height `h` over `other` at its foot, the angle
+/// `a` between the two normals, the crossing `s = |h| / sin a` along the sphere's steepest
+/// way towards `other`. Apart where `s` is beyond `reach` and the sphere's point there
+/// (the step pushed back onto the sphere) is within `reach` of `other` ([`near_face`]), so
+/// stage 4 reads that meeting as a section of its own, as [`apart_by_own_wall`] reads a
+/// planar wall's. A cone's apex and a torus's pole are not smooth: not asked.
+///
+/// # Errors
+///
+/// [`face_foot`]'s and [`near_face`]'s.
+// perf: one foot (and one more near the crossing) per sphere pole within reach of a face,
+// edge or edge end of the other side; nothing for any other vertex.
+fn pole_apart(
+    ops: Operands<'_>,
+    side: Side,
+    v: VertexId,
+    other: Face<'_>,
+    known: Option<Point2>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let body = ops.of(side);
+    let Some(vx) = body.vertex(v) else {
+        return Ok(false);
+    };
+    if !vx
+        .edges()
+        .any(|e| matches!(e.shape(), EdgeShape::Collapsed))
+    {
+        return Ok(false);
+    }
+    let walls = walls_at(body, v);
+    let mut spheres = walls.iter().map(|&g| body.face(g).map(Face::surface));
+    let Some(Some(Surface::Sphere(k))) = spheres.next() else {
+        return Ok(false);
+    };
+    if !spheres.all(|w| matches!(w, Some(Surface::Sphere(x)) if x == k)) {
+        return Ok(false);
+    }
+    let p = vx.point();
+    // The foot the caller holds (the vertex's, or an end hit's uv on the face itself), else
+    // one more.
+    let (uv, at) = if let Some(uv) = known {
+        (uv, other.surface().point(uv))
+    } else {
+        let f = face_foot(other, side.other(), p, budget, stop)?;
+        (f.uv, f.point)
+    };
+    if p.distance(at) > reach {
+        return Ok(false);
+    }
+    let Some(ng) = other.surface().normal(uv, [Approach::Above; 2]) else {
+        return Ok(false);
+    };
+    let c = k.frame().origin();
+    let Some(no) = (p - c).normalized() else {
+        return Ok(false);
+    };
+    let h = (p - at).dot(*ng);
+    // A pole on the face to within the rounding of its coordinates meets it there (a ball
+    // inscribed in a cylinder's end touches its wall at the pole): its height and the
+    // normals' angle are rounding, and no crossing is read from them.
+    if h.abs() <= rounding_of_copies(size_of(&[p])).mm() {
+        return Ok(false);
+    }
+    let w = *ng - *no * ng.dot(*no);
+    let sin = w.length();
+    if sin <= 0.0 {
+        return Ok(false);
+    }
+    let s = h.abs() / sin;
+    if s <= reach {
+        return Ok(false);
+    }
+    let Some(dir) = ((p + w * (-h.signum() * s / sin)) - c).normalized() else {
+        return Ok(false);
+    };
+    let q = c + *dir * k.radius().mm();
+    near_face(other, side.other(), q, reach, budget, stop)
 }
 
 /// PF1745: whether `p`, a point of an edge or vertex of `side` within `reach` of the planar
@@ -1933,6 +2040,39 @@ fn ef(
         })
     };
     let (mut hits, ranged) = read(&over, budget)?;
+    // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
+    // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
+    // crossing, and the end is no hit (a ball's seam from a pole in the band of a shallow
+    // crossing with a ball beside it, the crossing 5e-3 on). Read again with such ends.
+    // perf: the poles' feet only where a hit is at an end; a second read only where an end
+    // is such a pole.
+    if given.edge(side, e, f).is_none() && !matches!(&*surface, Surface::Nurbs(_)) {
+        // An end hit's uv is on the face itself where the surface is the face's own.
+        let at = |t: f64| {
+            hits.iter().find_map(|h| match h {
+                CurveSurfaceHit::Point { t: x, uv, .. } if *x == t => {
+                    Some((!is_read).then_some(*uv))
+                }
+                _ => None,
+            })
+        };
+        let [v0, v1] = ed.ends();
+        let apart = [
+            match at(interval.min()) {
+                Some(uv) => pole_apart(ops, side, v0, fc, uv, reach, budget, stop)?,
+                None => false,
+            },
+            match at(interval.max()) {
+                Some(uv) => pole_apart(ops, side, v1, fc, uv, reach, budget, stop)?,
+                None => false,
+            },
+        ];
+        if apart.contains(&true) {
+            hits =
+                intersect_curve_apart(curve, interval, &surface, &over, res, apart, budget, stop)
+                    .map_err(on_surface)?;
+        }
+    }
     // Two copies of one curve, the edge's and the face's, may be apart by their recorded
     // accuracies. The face's box is where its own copy reaches, so the edge's copy may pass
     // that box's side by as much where the curve turns along it (a hole's edge at its
@@ -2083,6 +2223,22 @@ fn ef(
                 // PF1745: the point's own walls (the edge's faces, or at an end every face at
                 // its vertex) may keep it apart from the face, as at the vertex itself (`vf`).
                 // perf: only where the reach is wider than the resolution (recorded accuracy).
+                // PF2882: an end at a sphere's pole whose sphere crosses the face beyond the
+                // reach is apart from it, as at the pole itself (`vf`).
+                if let Some(v) = end
+                    && pole_apart(
+                        ops,
+                        side,
+                        v,
+                        fc,
+                        (!is_read).then_some(uv),
+                        reach,
+                        budget,
+                        stop,
+                    )?
+                {
+                    continue;
+                }
                 let walls = match end {
                     _ if !wider_than_resolution(ops, reach) => Vec::new(),
                     Some(v) => walls_at(ops.of(side), v),

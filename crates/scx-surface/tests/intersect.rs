@@ -36,7 +36,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{
     Cone, Contact, CurveSurfaceHit, Cylinder, OnSurface, Plane, Sphere, Surface, SurfaceError,
-    Torus, curve_on_surface, intersect_curve,
+    Torus, curve_on_surface, intersect_curve, intersect_curve_apart,
 };
 use scx_testkit::analytic;
 use scx_testkit::curve_surface::{self as t2, CurveKind, Meeting, SurfaceKind};
@@ -1164,6 +1164,69 @@ fn a_line_at_a_shallow_angle_crosses_a_plane_at_its_root_not_its_end() {
         matches!(hits[..], [CurveSurfaceHit::Point { point, .. }]
             if (point.x - want).abs() < 1e-6 && point.z.abs() < 1e-12),
         "{hits:?}"
+    );
+}
+
+/// PF2882: a ball's seam (a half meridian from pole to pole) against an equal ball whose
+/// centre is 4e-3 aside, square to the axis. Each pole stands within the tolerance of the
+/// other ball (`d^2 / 2r`, 1.6e-6) and the seam crosses it at `x = d / 2`, 2e-3 on, at an
+/// angle of `d / r`. Read plainly, each run's end (the pole) stands for its root, as for a
+/// thin lens. With both ends known apart, the crossings are the hits, and the poles none.
+#[test]
+fn a_seam_from_poles_apart_from_a_ball_beside_it_crosses_it_at_its_roots() {
+    let d = 4e-3;
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let ball = sphere(
+        Frame::new(Point3::new(d, 0.0, 5.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap(),
+        5.0,
+        Sense::Forward,
+    );
+    // From the south pole through +x to the north pole.
+    let seam: Curve = Circle::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap(),
+        len(5.0),
+        Sense::Forward,
+    )
+    .unwrap()
+    .into();
+    let read = |apart| {
+        intersect_curve_apart(
+            &seam,
+            &Extent1d::new(0.0, PI).unwrap(),
+            &ball.s,
+            &full(&ball.s),
+            zone(1e-5),
+            apart,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let xs = |hits: &[CurveSurfaceHit]| -> Vec<f64> {
+        hits.iter()
+            .map(|h| match h {
+                CurveSurfaceHit::Point {
+                    point,
+                    contact: Contact::Crossing,
+                    ..
+                } => point.x,
+                h => panic!("{h:?}"),
+            })
+            .collect()
+    };
+    let plain = read([false; 2]);
+    assert!(xs(&plain).iter().all(|x| x.abs() < 1e-12), "{plain:?}");
+    assert_eq!(plain.len(), 2, "{plain:?}");
+    let apart = read([true; 2]);
+    assert_eq!(apart.len(), 2, "{apart:?}");
+    assert!(
+        xs(&apart).iter().all(|x| (x - d / 2.0).abs() < 1e-9),
+        "{apart:?}"
     );
 }
 

@@ -83977,3 +83977,53 @@ retries: none. slow-downs: none (one constraint walk per halved side, replacing 
 
 retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
 sampled: none. solidcore bugs: none.
+
+## PF2882 as built (12-06, ball-seeds-1): a sphere's pole in a shallow crossing's band is apart
+
+Two r5 balls whose centres are `d` apart square to their axes: on main every op failed from
+`d` 1.8e-5 to 1e-2 (Build 1.8e-5..1e-4, imprint loops 1.8e-4..3.2e-4, Seeds 5.6e-4..1e-2);
+along the axes (z, through the poles) and aslant (1,1,1) they built. Each pole stands
+`d^2 / 2r` from the other ball, within the reach for `d` up to `sqrt(2 r res)` = 1e-2, while
+the crossing circle passes `d / 2` from it at an angle `d / r`. The pole was read as a
+contact (vf pole on the face, ve pole on the seam, ef end hits), and in `isolate` the seam's
+run end (the pole) stood for the run's root, as for a thin lens, so the crossing 5e-3 on was
+lost and the seeds found no consistent side.
+- `contact::pole_apart` (scx-boolean): a vertex that is a sphere's pole (a collapsed edge,
+  every wall the one sphere) is apart from a face of the other side where the sphere crosses
+  that face beyond the reach: the first-order crossing `s = |h| / sin a` from the pole's
+  height `h` and the normals' angle `a`, beyond the reach, and the sphere's point there within
+  the reach of the face (`near_face`). A pole is no corner (the sphere is smooth there), so
+  unlike PF1745's planar walls this holds at any reach. `vf`, `vertex_on_edge` (each face of
+  the edge) and `ef`'s end hits skip such a pole. A pole on the face to within the rounding
+  of its coordinates (`rounding_of_copies`) meets it there and is never apart: a ball
+  inscribed in a cylinder's end touches the wall at its pole, where the height and the
+  normals' angle are both rounding (booleans/16870, scx-weld's three-quarter fusion cap).
+  The test reuses the caller's foot (`vf`'s, or an end hit's uv on the face's own surface),
+  so the `tangent-sphere-box` work count is unchanged.
+- `scx_surface::intersect_curve_apart`: `intersect_curve` with ends the caller knows are
+  apart; such an end is no event in `isolate`, so it stands for no run's root or turn and the
+  run's root is the hit. `ef` reads again with it only where a plain hit is at an end that is
+  such a pole (analytic surfaces; a NURBS curve keeps its root beside its end, PF1085).
+- Sweep (d 1e-6..1 in quarter decades; x, z, oblique; union, intersect, subtract; 1e-5
+  resolution): the whole x band 3.2e-5..1e-2 now builds, contract clean, volumes within 6e-9
+  of the closed-form lens (most within 1e-13). Unchanged from main: x 1.8e-5 Defect(Build)
+  for all ops (pin: intersect valid, union and subtract built invalid); oblique 5.6e-6
+  `no_exact_pcurve` (pin valid); subtract at `d` up to 1e-5 refused thinner_than_resolution
+  (pin empty; thin_lens ruling). Rows: PF2898 (x 1.8e-5), PF2899 (oblique 5.6e-6); SD336
+  for the x band's cost against the pin's.
+- Cost (instructions:u, release, one pinned core, op only, no check, best of 3 (9 for the
+  cases built before), main 254cf51e90 -> branch, measured back to back; pin ba1011fe0d):
+  x u 4e-3 fail 2.884G -> 5.613G (pin 5.169G); x u 1e-2 fail 2.917G -> 5.551G (pin 1.257G);
+  x i 1e-2 fail 2.911G -> 9.699G (pin 1.258G); x s 1e-2 fail 2.891G -> 5.748G (pin 1.259G);
+  x u 1e-4 fail 0.207G -> 5.945G (pin 1.196G); built before: x u 0.1 52.143M -> 52.152M
+  (pin 1.334G), z u 1e-2 17.665M -> 17.656M (pin 0.261G), o u 1e-2 2.881G -> 2.879G (pin
+  1.065G). The newly built x band costs 1.1-8x the pin's (SD336).
+- Tests: scx-boolean `close_balls::balls_a_little_apart_square_to_their_axes_are_built` (x
+  at 3.2e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1) and `..._along_and_aslant_their_axes_are_built` (z,
+  oblique at 1e-3, 1e-2), each op against the closed-form lens volume; scx-surface
+  `a_seam_from_poles_apart_from_a_ball_beside_it_crosses_it_at_its_roots` (plain read: the
+  two poles; with the ends apart: the two crossings at `d / 2`). Removed: none.
+- sampled: none. retries: none. slow-downs: none on cases built before (above); the pole
+  test takes one more foot only at a pole within reach of an edge (`vertex_on_edge`), elsewhere
+  the caller's. solidcore bugs: none.
+  pin-shape: none.
