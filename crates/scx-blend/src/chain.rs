@@ -844,16 +844,20 @@ pub(crate) fn along(body: &Brep, edge: EdgeId) -> Result<Vec<f64>, TraceError> {
 const MOST_SHARED: usize = 4;
 
 /// How many ways the unseen bound of side edge `edge`'s crease is split where a round meets
-/// it at `at` with reach `reach` (row `PF2725`, the third and fourth reviews): one for it and
-/// one for each other crease near, found by walking from its faces across creases: every
-/// edge of a face walked whose box (grown by its records and the resolution) comes within
-/// twice the reach of `at` is near, as that crease's own rounds reach as far from it, so their
+/// it at `at` with reach `reach` (row `PF2725`, the third and fourth reviews): the square of
+/// the count of creases near, it and the others found by walking from its faces across
+/// creases: every edge of a face walked whose box (grown by its records and the resolution)
+/// comes within twice the reach of `at` is near, as that crease's own rounds reach as far from it, so their
 /// sections and this one's may meet and the turns add. A near edge whose faces run on into
 /// each other at its middle within the whole bound ([`unseen_at`]) is a crease, counted, and
 /// its other face walked in turn, so a chain of short walls counts every crease along it, not
 /// only the two on this crease's faces (fourth review: walls `1e-3` long, each crease a third
-/// of the bound, built bodies Full left undecided, and refused where main built). Any other
-/// near edge is a corner: it must end at a vertex of this crease or of a crease counted (the
+/// of the bound, built bodies Full left undecided, and refused where main built). The bound is
+/// split by the count of creases squared, not the count: the sections run on through the
+/// chain, so each crease's Join may hold every near crease's turn, and the Joins' gaps add
+/// along the rail (three creases of radius-1 rounds, each 0.3 of the bound, so within a split
+/// by the count, still refused `SsiPair` or left a torus pair undecided where main is clean;
+/// read sharp under the square, they build as on main). Any other near edge is a corner: it must end at a vertex of this crease or of a crease counted (the
 /// rounded edges, a thin plate's floor), each crease's own corner. Each crease must itself read
 /// unseen with the bound split as many ways, along its whole length ([`along`]), so the turns
 /// together stay within the zone. `None` (read as before, by [`ROUNDING`]) where an edge has
@@ -938,8 +942,10 @@ pub(crate) fn share(
     {
         return Ok(None);
     }
+    // each of the creases' Joins may hold all their turns, and the Joins' gaps add along the
+    // rail: the bound is split by the count squared
     #[allow(clippy::cast_precision_loss)]
-    let ways = creases.len() as f64;
+    let ways = (creases.len() * creases.len()) as f64;
     for &o in creases.iter().skip(1) {
         let Ok(at) = along(body, o) else {
             return Ok(None);

@@ -676,8 +676,10 @@ fn two_creases_a_short_wall_apart_share_the_bound() {
 /// The fourth review's counterexamples: a line wall, a chain of `n` short arc walls `s` long
 /// and a long arc wall, every crease between them folded `k` of the unseen bound (alternate
 /// signs where `alt`). Each crease's own faces hold at most two others, but the chain's
-/// creases all stand within the rounds' reach, so their turns add: the bound is split between
-/// every crease the walk across the chain finds (`chain::share`). These build as on main
+/// creases all stand within the rounds' reach, so their turns add: the bound is split by the
+/// square of the count of creases the walk across the chain finds (`chain::share`; split by
+/// the count alone, three radius-1 creases 0.3 of the bound each were still refused or left
+/// undecided). These build as on main
 /// (Full-clean, within the zone over the blend's area of the closed form), or refuse where main
 /// refuses: never a body a Full check leaves undecided.
 #[test]
@@ -693,6 +695,9 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
         (0.3, 2, 3e-2, 0.34, false, 5.0, true, true),
         // built with Full undecided where main refuses
         (0.3, 2, 9e-2, 0.49, false, 50.0, false, false),
+        // refused (SsiPair) or Full undecided where main is clean, under a split by the count
+        (1.0, 2, 3e-5, 0.3, false, 5.0, false, true),
+        (1.0, 2, 1e-4, 0.3, true, 5.0, false, true),
     ];
     for (r, n, s, k, alt, big, convex, built) in cases {
         let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));

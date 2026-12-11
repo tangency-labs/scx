@@ -12714,8 +12714,10 @@ impl Insert<'_> {
                     continue;
                 };
                 let face = u.face();
+                // a Join's line or conic section on a plane need not be the plane's projection
+                // of it: the second face's own section line is not
                 let own = match (face.surface(), pc) {
-                    (Surface::Plane(p), _) => is_projection(curve, pc, p),
+                    (Surface::Plane(p), _) if spline => is_projection(curve, pc, p),
                     (_, pc) => !matches!(pc, Curve2::Nurbs(_)),
                 };
                 if !own {
