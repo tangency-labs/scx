@@ -85480,3 +85480,71 @@ Found on the way (not this row; rows asked):
 retries: none (test-only). slow-downs: none in code; the test measures the shell's area in
 place of the loft's area and volume (cost about the same, not measured). sampled: none.
 solidcore bugs: none (the pin's shell matches truth on its loft). pin-shape: none.
+
+
+## PF2942 as built (12-11, crevice-drill-1): the crevice's end ruling read at the drill's mouth
+
+**Case.** The seated screw (d 1.2e-5, 1.5e-5, 1.9e-5, shank seam at 0 and pi/2) less a radial
+drill r 0.02 at the crevice's end + 2e-5 rad on the plate's bottom (z -3), united with the
+plate, both orders. Since PF2920 every one refused `Unsupported(Nurbs { site: AfterFoot })`
+at the drill's mouth edge. The defect under it was `Defect(Build)` in `build::edges`: an edge
+of one face.
+
+**Cause.** The crevice's end ruling (the band's line where the hole's wall and the shank's
+wall stand one zone apart) runs from the plate's bottom rim to its top. At the bottom, its
+end lies inside the drill's hole, so off the drilled shank's face. PF2920 left an end that
+lies on the other face's boundary where it was (to stop the PF2894 crossing bodies, before
+PF2894 was fixed). The shank's wall was then split along a ruling that runs on into the
+drill's hole. Two pieces of the split had one face between them, and the selection kept an
+edge of one fin.
+
+**Fix.** `faceface::back_on` brings such an end back onto the face too, as PF2858 built it.
+PF2920's clause is removed. The ruling now ends at the drill's mouth, and `edge_end` reads it
+on the mouth edge. The crevice's far side is then the mouth, which lies within the zone of
+the hole's wall. The PF2894 pinch rule (`build/lens.rs` `crevice`, CM2) refuses the union as
+`ThinnerThanResolution`. That is its true cause, and the r 0.1 drill at the end gives the
+same answer. PF2920's crossing bodies do not come back, because the pinch rule now refuses
+them first. The route is chosen from the geometry: no retry.
+
+**lsr3 sweep** (998 seated-screw unions, CM2's probes), on main 9c8eb843 and on the branch
+(same binary, PF2920's clause toggled). The only changes are PF2920's 24 bodies (drill1 and
+drill8, every d and seam, both orders): 14 `Unsupported(Nurbs)` and 10
+`Unsupported(NonManifold)` become `Refused(ThinnerThanResolution)`. Totals are unchanged: 201
+clean, 534 undecided, 263 refused, 0 HARD.
+
+**Pin.** Refuses the fine-drill union at every d, in both orders (status 1001). It also
+refuses drill8 at 1.2e-5 and builds drill8 at 1.5e-5 and 1.9e-5 with a seam fault its own
+check reports (PF2920). scx refuses drill8 as thinner than the resolution.
+
+**Tests.**
+- `interference::a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution`
+  gains the fine drill again (r 0.02, end + 3e-5/SHANK = 2e-5 rad, d 1.2e-5, 1.5e-5 and
+  1.9e-5, both orders).
+- CM2's closed-form crevice spread is proved by this test. With the closed form switched off
+  locally (spread = sampled bound alone), the fine drill at 1.2e-5 builds (`Ok`) and the test
+  fails.
+- `a_screw_drilled_across_its_crevice_end_builds_no_crossing_body` (PF2920) is unchanged and
+  passes: every union is refused.
+- The three `tilted_bore` tests pass. The whole scx-boolean test program passes (see the
+  slice report).
+- No test was removed.
+
+**Cost.** instructions:u, one pinned core, best of 3. The plate-and-fine-drill union, order 0,
+seam 0: the op run less the operands-only run. scx: the scx-boolean test binary (test
+profile, debug assertions on), main's behaviour by toggling the clause in the same binary. Pin:
+its probe, release, union run less load run.
+
+| d | main (refused AfterFoot) | branch (refused ThinnerThanResolution) | pin (refused, 1001) |
+|---|---|---|---|
+| 1.2e-5 | 0.806G | 1.068G | |
+| 1.5e-5 | 0.723G | 0.991G | 18.18G |
+| 1.9e-5 | 0.638G | 0.905G | |
+
+The refusal is 0.26-0.27G (33-42%) dearer than main's. It now runs on through the build to
+the crevice's pinch rule, where main stopped at the open edge with the wrong cause. No early
+exact test reaches the pinch before the build, so the rise stands as a declared slow-down
+(SD row asked of the coordinator).
+
+retries: none. slow-downs: the fine drill's refusal, +33-42% over main (above); one bisection (`last`) per open end that lies outside a face on
+the other face's rim, as PF2858 had it (rare path). sampled: none. solidcore bugs: none.
+pin-shape: none.
