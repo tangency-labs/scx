@@ -80763,3 +80763,21 @@ load); scx's remaining 3604 op is `intersect_curve_ranged` (62%) and faceface SS
 
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (the
 same path); under Defer the open falls (above). solidcore bugs: none. pin-shape: none.
+
+### round-floor-1 slice 1 as built (12-06): the floor hole's R 1.25 pass under MitreFirst (PF2642)
+
+PF2642 (SolidCraft capture repro-pf2614-2: the R 1.25 pass of `edge_contact_round_is_cut_by_a_hole_in_the_floor`
+refused `Unrolled` `OffFace` under `TurnChoice::MitreFirst`) is the case PF2660 fixed (round-hole-r125-1 slice 1,
+above). Re-checked on current main with SolidCraft's captured operand and options (`blend_with`, `turn: MitreFirst`,
+`fit: Exact`, `chamfer_corner: Mitre`, edge 18): R 1.25 and R 3 both build, 11 faces, under MitreFirst, Mitre and
+Auto alike (the mitre's own pass: no edge of the round turns, so MitreFirst's second run is not reached). Added
+volume R 1.25 5.994317151790, R 3 13.138234524008: the closed forms of the PF2614/PF2660 tests, and within
+1.1e-7 of a midpoint sum of SolidCraft's integral and 6.6e-7 of its R 3 figure 13.138233867 (its test allows 2e-3). No code change.
+
+**Tests.** scx-blend `edge_contact::edge_contact_rounds_over_a_floor_hole_build_under_mitre_first`: scx's own copy
+of the operand (`rib_with_floor_hole`, the same 11 faces), both passes under SolidCraft's options, `Scope::Full`
+clean, closed-form volume to 1e-11, no warnings (no PinRetry owed). The capture itself stays out of the repo. Pin
+tests: none (no pin change). Removed: none.
+
+**Cost.** Unchanged: no kernel code moved (main = branch). sampled: none. retries: none. slow-downs: none (no
+code change). solidcore bugs: none. pin-shape: none.
