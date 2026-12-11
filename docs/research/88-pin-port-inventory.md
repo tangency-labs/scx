@@ -83050,3 +83050,31 @@ the skin creases between the sections.
 - Rig: `SCX_RIG_ONLY=loft`, 120 lines, identical to main's.
 - sampled: none. retries: none. slow-downs: none (-0.1% on the fuselage). solidcore bugs:
   loft-share-creases-simple-knots (new). pin-shape: none.
+
+## PF2897 slice 1 as built (12-06, join-cost-1): equal-weight rational edge curves read as polynomials
+
+SolidCraft's call, `join(brep, edge, gap = zone, angle = 0.5 deg, curvature = 0.5 deg / length)` then `smooth`, `tangent`, `crease(1e-9)`, took about 300 ms per body on the fillet-rim Blob (PF2885's capture, 5 edges). Nearly all of it was one edge, where the round meets the top plane: its curve is a cubic with 284 knots stored rational with every weight 1. A rational curve's jet over an interval is a quotient of enclosures, so the Lagrange remainder of the piece models was about 1.8e6 at piece width 1/32 and still 4e-6 at 1/128, and the proof halved every piece down to 1/256 or less (4278 units, 4661 with the other claims).
+
+- **Polynomial twin (`Edge::poly`, `NurbsCurve::as_polynomial`).** A NURBS curve whose weights are all one number is its polynomial curve on the same knots exactly (the basis sums to one, so the weights cancel), as `NurbsSurface::as_polynomial` already does for nets. `Edge` keeps the twin and reads its piece models and `resolves` from it. Point brackets at the stations still read the stored curve, so the station witnesses are bit for bit the same. A polynomial of degree below `N + first` has zero remainders (`low_polynomial`), so no jet over the piece is taken.
+- **Net composition (`NetUse::along_cell`).** The bivariate Taylor terms' weights `du^a dv^b / (a! b!)` are formed once per cell instead of once per coordinate, and terms along a held (iso) coordinate are skipped. Each term scales the model by the float partial (`scale`) instead of multiplying two models. Brackets change only in their last digits and are no wider; every decision is the same.
+
+Per edge, instructions:u of `join` alone (record read subtracted), dev profile with debug-assertions off, one pinned core, best of 3. Base is main 45e139cdc4. The pin column runs SolidCraft's pin-side `smooth_edges::join` copied as it is (8 span middles plus the ends, float evaluation, uncertified) in a release build. The pin cannot read an scx record, so it runs on the same Blob rebuilt in solidcore from the 7-piece rim profile (extrude 10, r1 rim fillet): the same shape and edges, but not the captured curves.
+
+| edge | answer (scx, both builds) | base | branch | pin | pin answer |
+|---|---|---|---|---|---|
+| bottom rim | crease at a station | 1.69M | 1.69M | 0.18M | crease |
+| wall seam | G2 | 6.86M | 3.54M | 0.30M | smooth |
+| wall / round | G1, G2 refuted; crease(1e-9) true (station angle 1.18e-9) | 731.8M | 472.3M | 0.62M | tangent, not smooth, no crease |
+| round / top | G1, G2 refuted | 5478.1M | 211.9M | 0.53M | tangent, not smooth, no crease |
+| round seam | G2; crease(1e-9) true (station angle 1.18e-9) | 73.3M | 43.8M | 0.67M | smooth |
+| total | | 6.29G | 0.733G | 2.05M | |
+
+Every `Join` value is the same before and after: proved order, limit witness and drop, and station witness. The round/top edge goes from 372 ms to about 20 ms. The two crease(1e-9) answers the pin does not give come from certified station angles just above 1e-9. Base gives them too, and the pin's crease rule allows for the off-surface distance times curvature, so they are not changed here.
+
+What remains on the wall/round edge: 179 pieces each for G0 and G1, none split. About half of them are the one-ulp pieces `NetUse::crossings` cuts at each of the net's knot lines (every 1/16). Cutting once per crossing halves that edge's cost (472M to 269M), but it moves the G2 refutation's witness by one ulp, and every net-use proof downstream shares those cuts, so it is left for a slice of its own. The rest is `partials_over_piece` at orders 2, 6 and 7, and interval multiplies.
+
+The held SolidCraft body in `tests/join.rs` shows continuity's proofs cheaper too: 30020 units to 8648, while join stays at 3114. Its cost margin is now asserted at 2x, not 4x, with no decision changed.
+
+Tests added: `equal_weights_drop_to_the_same_points` (scx-nurbs `curve.rs`). `an_edge_curve_whose_weights_are_all_one_number_is_read_as_a_polynomial` (scx-bodyq `along.rs`): a weight-2 cubic gives the same hull at the polynomial's 7 units, where reading it rational costs 28.
+
+retries: none. slow-downs: none; `Edge::of` builds the twin once per edge (one copy of the knots and points, only for equal-weight rational curves). sampled: none. solidcore bugs: none. pin-shape: none.
