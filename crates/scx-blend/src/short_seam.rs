@@ -31,10 +31,25 @@
 //! (kept as a loop of that face's collapsed edge) or, in a body that records no touch there
 //! (row `PF1599`: the pin's own Boolean records none), a vertex that goes with the seam.
 //!
+//! **Through a hole** (row `PF2896`). A hole outside the band that the seam runs through
+//! over the top (a drill down through a socket's top) cuts it in pieces that end on the
+//! hole's loop: `F`'s loop runs from one piece along the hole's edges to the next. With the
+//! seam's ends inside the band and the hole's vertices where the pieces end outside it, the
+//! seam goes as over a touch, and the hole's edges, left in `F`'s loop with the rim's, become
+//! a loop of their own ([`split_holes`]), placed against the rail once it is written
+//! ([`place_holes`]). The pin keeps the seam there (its `seams_short_of_rails` reads only a
+//! seam from the vertex straight to a pole) and takes off the same ring.
+//!
 //! **Cost.** Only a closed edge's corner with one other edge reads it: a few edge and face
-//! lookups and one closed form.
+//! lookups and one closed form; through a hole, one walk along `F`'s loop per mouth, and
+//! the loop split and placed once by its vertices.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_brep::pcurve::moved_by_periods;
+use scx_brep::{
+    Brep, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceSide, LoopRecord, UseGeom, VertexId,
+};
+use scx_num::frame::Sense;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -61,6 +76,10 @@ pub(crate) struct ShortSeam {
     /// edge there (a body that records no touch, as the pin's own Boolean leaves it): the
     /// vertex goes with the seam.
     pub(crate) joints: Vec<VertexId>,
+    /// Where a hole outside the band cuts the seam over the top (row `PF2896`): the vertex
+    /// where one piece ends on the hole's loop and the one where the next leaves it. Both
+    /// stay, on the hole's loop, which becomes a loop of its own once the seam goes.
+    pub(crate) mouths: Vec<[VertexId; 2]>,
 }
 
 /// The seams at `v` that lie inside the band the round of the closed edge `e` (of bend
@@ -119,6 +138,7 @@ fn short_of_rails(
     // touches the sphere (a collapsed edge of its own, row `PF1100`)
     let mut pieces = vec![seam];
     let mut touch_at: Vec<(VertexId, Option<EdgeId>)> = Vec::new();
+    let mut mouths: Vec<[VertexId; 2]> = Vec::new();
     let mut from = v;
     let mut piece = s;
     let (far, collapsed) = loop {
@@ -129,6 +149,7 @@ fn short_of_rails(
         }
         let at = body.vertex(far)?;
         let (mut next, mut own, mut other) = (None, Vec::new(), Vec::new());
+        let mut hole = false;
         for x in at.edges() {
             let mine = x.fins().all(|fin| fin.face == f);
             match x.shape() {
@@ -144,8 +165,29 @@ fn short_of_rails(
                 }
                 EdgeShape::Curve { .. } if pieces.contains(&x.id()) => {}
                 EdgeShape::Curve { .. } if mine && next.is_none() => next = Some(x),
+                // an edge of `F` with another face: the seam ends on a hole's loop (or
+                // another feature's), read below
+                EdgeShape::Curve { .. } if !mine && x.fins().any(|fin| fin.face == f) => {
+                    hole = true;
+                }
                 EdgeShape::Curve { .. } => return None,
             }
+        }
+        // the seam cut by a hole (row PF2896): the piece ends on the hole's loop, and the
+        // next piece leaves that loop where `F`'s loop next comes back to the seam
+        if hole {
+            if next.is_some() || !own.is_empty() || !other.is_empty() {
+                return None;
+            }
+            let (leave, x) = through_hole(body, f, piece.id(), far)?;
+            if pieces.contains(&x) {
+                return None;
+            }
+            mouths.push([far, leave]);
+            pieces.push(x);
+            from = leave;
+            piece = body.edge(x)?;
+            continue;
         }
         // a pole with no collapsed edge of its own (a body that records none, as the pin's
         // Boolean leaves it) is a pole where its point is the sphere's, checked below
@@ -197,7 +239,7 @@ fn short_of_rails(
     };
     let mut touches = Vec::with_capacity(touch_at.len());
     let mut joints = Vec::new();
-    if touch_at.is_empty() {
+    if touch_at.is_empty() && mouths.is_empty() {
         let p = farthest_from_plane(centre, r, at_v, pole.point(), o, n)?;
         if !inside(p)? {
             return None;
@@ -230,6 +272,13 @@ fn short_of_rails(
         if !inside(pole.point())? {
             return None;
         }
+        // a hole's mouths outside the band too: the hole's loop then lies wholly outside
+        // it, or the rail would cross that loop, which this does not read
+        for w in mouths.iter().flatten() {
+            if inside(body.vertex(*w)?.point())? {
+                return None;
+            }
+        }
         for (w, touch) in touch_at {
             let p = body.vertex(w)?.point();
             if inside(p)? {
@@ -249,7 +298,260 @@ fn short_of_rails(
         collapsed,
         touches,
         joints,
+        mouths,
     })
+}
+
+/// Where `F`'s seam, cut by a hole (row `PF2896`), runs on past the hole: `piece` ends at
+/// `at` on the hole's loop, and `F`'s loop, read on from its use of `piece` arriving at `at`,
+/// runs along the hole's edges (each with another face) to the next seam piece (both fins
+/// on `F`). That piece and the vertex it leaves the hole's loop at; `None` where the loop
+/// reaches no such piece, meets a collapsed edge first, or `piece` has no use arriving at
+/// `at`.
+fn through_hole(body: &Brep, f: FaceId, piece: EdgeId, at: VertexId) -> Option<(VertexId, EdgeId)> {
+    let face = body.face(f)?;
+    let arrives = |u: &EdgeUse| -> Option<[VertexId; 2]> {
+        let [a, b] = body.edge(u.edge)?.ends();
+        Some(match u.sense {
+            Sense::Forward => [a, b],
+            Sense::Reversed => [b, a],
+        })
+    };
+    for l in &face.record().loops {
+        let n = l.uses.len();
+        let Some(k) = l
+            .uses
+            .iter()
+            .position(|u| u.edge == piece && arrives(u).is_some_and(|[_, b]| b == at))
+        else {
+            continue;
+        };
+        let mut end = at;
+        for i in 1..n {
+            let u = l.uses.get((k + i) % n)?;
+            let [a, b] = arrives(u)?;
+            if a != end {
+                return None;
+            }
+            let x = body.edge(u.edge)?;
+            if matches!(x.shape(), EdgeShape::Collapsed) {
+                return None;
+            }
+            if x.fins().all(|fin| fin.face == f) {
+                return (i > 1).then_some((a, u.edge));
+            }
+            end = b;
+        }
+        return None;
+    }
+    None
+}
+
+/// Splits the hole's edges off `face`'s loop once the seam that ran through the hole has
+/// gone (row `PF2896`, [`ShortSeam::mouths`]): the loop's uses left after the seam's are
+/// read into closed runs by their vertices, and each run through a mouth's vertex becomes a
+/// loop of its own after the others. Each of its uses after the first is moved by whole
+/// periods to start where the one before ends: the seam's two sides stood a period apart in
+/// `u`, and the hole's edges either side of it with them. Where the hole's loop lies against
+/// the rail's is decided once the rail is written ([`place_holes`]). `false` where the uses
+/// do not close into such runs; the face is then left as it is.
+pub(crate) fn split_holes(draft: &mut Draft, face: FaceId, mouths: &[[VertexId; 2]]) -> bool {
+    let Some(view) = draft.face(face) else {
+        return false;
+    };
+    let surface = view.surface().clone();
+    let periods = [surface.domain().u.period(), surface.domain().v.period()];
+    let ends = |u: &EdgeUse| -> Option<[VertexId; 2]> {
+        let [a, b] = draft.edge(u.edge)?.ends();
+        Some(match u.sense {
+            Sense::Forward => [a, b],
+            Sense::Reversed => [b, a],
+        })
+    };
+    let mut loops: Vec<LoopRecord> = Vec::new();
+    let mut holes: Vec<LoopRecord> = Vec::new();
+    for l in &view.record().loops {
+        let through = |u: &EdgeUse| {
+            ends(u).is_some_and(|[a, b]| mouths.iter().flatten().any(|&w| w == a || w == b))
+        };
+        if !l.uses.iter().any(through) {
+            loops.push(l.clone());
+            continue;
+        }
+        let Some(runs) = closed_runs(&l.uses, &ends) else {
+            return false;
+        };
+        for run in runs {
+            if run.iter().any(through) {
+                let Some(lifted) = chained(&surface, run, periods) else {
+                    return false;
+                };
+                holes.push(LoopRecord::new(lifted));
+            } else {
+                loops.push(LoopRecord::new(run));
+            }
+        }
+    }
+    if holes.is_empty() || loops.is_empty() {
+        return false;
+    }
+    loops.extend(holes);
+    draft.edit_face(face, |rec| rec.loops = loops).is_some()
+}
+
+/// `uses` (a loop's, some taken out) read into closed runs by their vertices, each run in
+/// the loop's order from its first use: a use follows the one before where it starts at the
+/// vertex that one ends at. `None` where a use's vertices are not read or the uses do not
+/// close.
+fn closed_runs(
+    uses: &[EdgeUse],
+    ends: &dyn Fn(&EdgeUse) -> Option<[VertexId; 2]>,
+) -> Option<Vec<Vec<EdgeUse>>> {
+    let mut left: Vec<(EdgeUse, [VertexId; 2])> = uses
+        .iter()
+        .map(|u| Some((u.clone(), ends(u)?)))
+        .collect::<Option<_>>()?;
+    let mut runs = Vec::new();
+    while !left.is_empty() {
+        let (first, [start, mut end]) = left.remove(0);
+        let mut run = vec![first];
+        while end != start {
+            let k = left.iter().position(|(_, [a, _])| *a == end)?;
+            let (u, [_, b]) = left.remove(k);
+            run.push(u);
+            end = b;
+        }
+        runs.push(run);
+    }
+    Some(runs)
+}
+
+/// `run`'s uses, each after the first moved by whole periods so it starts nearest where the
+/// one before ends in uv. `None` for a pcurve that has no exact move by a period.
+fn chained(
+    surface: &Surface,
+    run: Vec<EdgeUse>,
+    periods: [Option<f64>; 2],
+) -> Option<Vec<EdgeUse>> {
+    let mut out: Vec<EdgeUse> = Vec::with_capacity(run.len());
+    for mut u in run {
+        if let Some(before) = out.last() {
+            let gap = use_end(before) - use_start(&u);
+            let m = whole(gap, periods);
+            if m != [0.0, 0.0] {
+                u.geom = moved_by_periods(surface, &u.geom, m)?;
+            }
+        }
+        out.push(u);
+    }
+    Some(out)
+}
+
+/// Moves each loop of `face` after the first that runs through a mouth's vertex
+/// ([`split_holes`]) by whole periods so the centre of its uses' starts is nearest that of
+/// the first loop's, as the exact writer places a face's inner loops
+/// ([`scx_brep::pcurve::placed`]). Called once the rail is written: the first loop is then
+/// the rail's. `false` where a pcurve has no exact move by a period.
+pub(crate) fn place_holes(draft: &mut Draft, face: FaceId, mouths: &[[VertexId; 2]]) -> bool {
+    let Some(view) = draft.face(face) else {
+        return false;
+    };
+    let surface = view.surface().clone();
+    let periods = [surface.domain().u.period(), surface.domain().v.period()];
+    let ends = |u: &EdgeUse| -> Option<[VertexId; 2]> {
+        let [a, b] = draft.edge(u.edge)?.ends();
+        Some([a, b])
+    };
+    let loops = &view.record().loops;
+    let Some(c0) = loops.first().and_then(centre) else {
+        return false;
+    };
+    let mut moves: Vec<(usize, [f64; 2])> = Vec::new();
+    for (k, l) in loops.iter().enumerate().skip(1) {
+        let through = l.uses.iter().any(|u| {
+            ends(u).is_some_and(|[a, b]| mouths.iter().flatten().any(|&w| w == a || w == b))
+        });
+        if !through {
+            continue;
+        }
+        let Some(c) = centre(l) else {
+            return false;
+        };
+        let m = whole(c0 - c, periods);
+        if m != [0.0, 0.0] {
+            moves.push((k, m));
+        }
+    }
+    let mut moved: Vec<(usize, Vec<UseGeom>)> = Vec::with_capacity(moves.len());
+    for &(k, m) in &moves {
+        let Some(l) = loops.get(k) else {
+            return false;
+        };
+        let Some(g) = l
+            .uses
+            .iter()
+            .map(|u| moved_by_periods(&surface, &u.geom, m))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        moved.push((k, g));
+    }
+    draft
+        .edit_face(face, |rec| {
+            for (k, g) in moved {
+                if let Some(l) = rec.loops.get_mut(k) {
+                    for (u, g) in l.uses.iter_mut().zip(g) {
+                        u.geom = g;
+                    }
+                }
+            }
+        })
+        .is_some()
+}
+
+/// The centre of a loop's uses' starts in uv.
+fn centre(l: &LoopRecord) -> Option<Point2> {
+    let n = l.uses.len();
+    if n == 0 {
+        return None;
+    }
+    let mut sum = Vec2::new(0.0, 0.0);
+    for u in &l.uses {
+        let p = use_start(u);
+        sum += Vec2::new(p.x, p.y);
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let k = n as f64;
+    Some(Point2::new(sum.x / k, sum.y / k))
+}
+
+/// Where a use starts in uv, in its loop's direction.
+fn use_start(u: &EdgeUse) -> Point2 {
+    match &u.geom {
+        UseGeom::Point(p) => *p,
+        UseGeom::Pcurve { curve, interval } => curve.point(match u.sense {
+            Sense::Forward => interval.min(),
+            Sense::Reversed => interval.max(),
+        }),
+    }
+}
+
+/// Where a use ends in uv, in its loop's direction.
+fn use_end(u: &EdgeUse) -> Point2 {
+    match &u.geom {
+        UseGeom::Point(p) => *p,
+        UseGeom::Pcurve { curve, interval } => curve.point(match u.sense {
+            Sense::Forward => interval.max(),
+            Sense::Reversed => interval.min(),
+        }),
+    }
+}
+
+/// The whole periods nearest `d`, per direction (`0` where a direction has none).
+fn whole(d: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
+    let m = |x: f64, p: Option<f64>| p.filter(|p| *p > 0.0).map_or(0.0, |p| (x / p).round());
+    [m(d.x, periods[0]), m(d.y, periods[1])]
 }
 
 /// The most pieces of a seam over a sphere's top read.
