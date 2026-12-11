@@ -87849,3 +87849,48 @@ The pin: no equivalent check (the work is scx-check's own), so no pin figure; th
 - slow-downs: one surface certificate per NURBS face of a pair the closed form proves one surface
   (`// perf:` at the site); +0.037% on 566, +0.015% on the pf2984 union test.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3009 as built (12-06)
+
+**Case.** The PF111 rib `[1, 1.4] x [-1, 1]` and pin r 0.07 under a 4 x 4 x 1 block, the pin the
+resolution (1e-5) off the rib's `x = 1` side. The union reads that line within the coincidence
+reach as a touch: a four-fin vertical line on the pin's cylinder, the resolution off the rib's
+two `x = 1` faces, its record Measured 1e-5 (the rib's uses Certified 1e-5). `replace_faces` of
+the bottom by `z = -d` answered `Defect(Pcurves(OffSurface { miss: 1e-5 }))` at d 0.07 and
+d -0.05 on main; the pin (`OffsetFacesExecutive::offset_faces`, every fix on) builds both to the
+closed form `16 (1 + d) + (0.14 - d) (0.8 + pi r^2)`, manifold.
+
+**Cause.** The line is no replaced face's, so it keeps its curve, but its bottom vertex moves
+(the touch is kept whole at the foot, `pinch_at`), so it is in the plan's edges with a new run.
+The draft gave every planned edge the record of its sampled test or its caller, else none: the
+line's record was dropped, and the pcurve writer, reading the edge's reach as the zone, called
+the rib's exact miss (1e-5 plus rounding) off the surface. `needs_fit` already sent the rib's
+faces to the fitting writer for that recorded edge ("carried or cut", PF1179); only the record
+was lost.
+
+**Fix.** `replace::kept_record`: a planned edge with a record in the input, none of whose faces
+is replaced, gets a new record over its new run: `Claim::CurveOnSurfaces`, the largest certified
+gap (`scx_surface::curve_surface_gap`, `Aim::near` of the ratio limit, `Method::Interval`) from each
+of its faces' surfaces (the widened one where the face's NURBS surface was widened). One route,
+up front, for every such edge: the old record bounds the old run only, and a move lengthens the
+run (d -0.05) as often as it shortens it (d 0.07). A gap not proved within
+`MAX_ACCURACY_RATIO` zones refuses `ReplaceUnsupported::KeptEdgeUnproved { edge }` (new variant).
+An edge sampled or given by the caller keeps that record, as before.
+
+**Tests.** `replace::a_bottom_moved_past_a_pin_the_resolution_off_a_ribs_flat_side_builds_to_its_closed_form`:
+both moves build to the closed form, Solid, the moved bottom's loops still touch and hold, and the
+four-fin line's record is Certified `CurveOnSurfaces` in `[res, 1.01 res)`. Pin tests: the pin's
+`fork_a96ce9f_offset_faces` two-pin touches are already covered by the PF111 tests; no pin test of
+the rib case (the probe above is its answer).
+
+**Measured** (instructions:u, one pinned core, server-side, best of 3, op = run minus a run that
+builds the input only; scx built with debug assertions off; pin release probe):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| d 0.07 | 1.01e6 (Defect) | 3.90e6 | 2265e6 |
+| d -0.05 | 0.95e6 (Defect) | 3.91e6 | 2310e6 |
+
+- retries: none. slow-downs: one certified curve-surface gap per face of each recorded edge kept
+  on its curve over a new run (`// perf:` at the site); main's figure is a Defect, not a build.
+- sampled: none. solidcore bugs: none. pin-shape: none.

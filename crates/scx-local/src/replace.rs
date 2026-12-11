@@ -81,7 +81,7 @@ use scx_brep::seam::seam_frame;
 use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -100,7 +100,10 @@ use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
-use scx_surface::{Closed, ContinueAs, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
+use scx_surface::{
+    Aim, Closed, ContinueAs, CurveSurfaceHit, GapError, Short, Surface, SurfaceError,
+    curve_surface_gap, intersect_curve,
+};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
@@ -240,6 +243,14 @@ pub enum ReplaceUnsupported {
     /// A closed edge whose new curve is a traced section with no period that does not close
     /// on the edge's vertex (a seam cut it short).
     ClosedTraced {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// An edge kept on its own curve (none of its faces replaced) with a recorded accuracy,
+    /// whose new run is not proved within
+    /// [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution's zone
+    /// of each of its faces' surfaces (row PF3009).
+    KeptEdgeUnproved {
         /// The edge.
         edge: EdgeId,
     },
@@ -1192,6 +1203,28 @@ fn replace_core(
         }
         rec.accuracy = Some(Arc::new(r));
     }
+    // A recorded edge kept on its own curve over a new run: its run proved off its walls
+    // afresh (PF3009).
+    // perf: one certified curve-surface gap per face of each such edge (a touch's line).
+    for (e, (curve, interval)) in &plan.edges {
+        if sampled.contains_key(e) || known.records.contains_key(e) {
+            continue;
+        }
+        if let Some(r) = kept_record(
+            body,
+            *e,
+            (&new, &wide),
+            (curve, *interval),
+            limit,
+            &mut budget,
+            cx.stop,
+        )? {
+            draft
+                .edge_mut(*e)
+                .ok_or_else(|| absent((*e).into()))?
+                .accuracy = Some(r);
+        }
+    }
     let mut faces = plan.faces;
     let mut capping = Vec::new();
     for c in &caps {
@@ -1612,6 +1645,71 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
 
 /// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one
 /// of its edges' curves (new or kept) is a traced NURBS curve.
+/// The record of edge `e` of `body` kept on its own curve, none of its faces replaced, where it
+/// has one: a touch the boolean read within the coincidence reach stands off its walls by up
+/// to it (PF1179; a pin the resolution off a rib's flat side leaves its four-fin line on the
+/// pin and the resolution off the rib, row PF3009). The old record bounds the old run only,
+/// and a moved end lengthens or shortens it, so the new run `interval` of `curve` is proved
+/// afresh: [`Claim::CurveOnSurfaces`], the largest certified gap from each of its faces'
+/// surfaces as the replacement reads them (`surfaces`: the replaced faces' new ones, then the
+/// widened ones). The pcurve writer reads it as the edge's reach; without it the edge's
+/// exact miss past the zone was a defect. `None` for an edge with no record, or one a replaced
+/// face holds (its curve is a section met anew, recorded by its own route).
+///
+/// # Errors
+///
+/// [`ReplaceUnsupported::KeptEdgeUnproved`] where a gap is not proved within `limit` (the
+/// ratio limit of the zone); [`LocalError::Stopped`] when stopped; the budget running out.
+fn kept_record(
+    body: &Brep,
+    e: EdgeId,
+    (new, wide): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, Surface>),
+    (curve, interval): (&Curve, Extent1d),
+    limit: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Arc<Recorded>>, LocalError> {
+    let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+    if edge.accuracy().is_none() || edge.fins().any(|f| new.contains_key(&f.face)) {
+        return Ok(None);
+    }
+    let mut most = 0.0_f64;
+    for fin in edge.fins() {
+        let s = match wide.get(&fin.face) {
+            Some(s) => s,
+            None => body
+                .face(fin.face)
+                .ok_or_else(|| absent(fin.face.into()))?
+                .surface(),
+        };
+        match curve_surface_gap(curve, &interval, s, Aim::near(limit), budget, stop) {
+            Ok(gap) if gap.exceeds(limit) == Some(false) => most = most.max(gap.upper()),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(x),
+                ..
+            }) => return Err(CurveError::Exhausted(x).into()),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(LocalError::Stopped),
+            _ => return Err(ReplaceUnsupported::KeptEdgeUnproved { edge: e }.into()),
+        }
+    }
+    let bound = Length::from_mm(most);
+    let Some(acc) = Accuracy::new(bound) else {
+        return Err(ReplaceUnsupported::KeptEdgeUnproved { edge: e }.into());
+    };
+    Ok(Some(Arc::new(Recorded {
+        acc,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })))
+}
+
 fn needs_fit(
     body: &Brep,
     f: FaceId,
