@@ -221,16 +221,44 @@
 //! region read, and where the face's bounding along line bends away from it, two points of
 //! the face beside that line have their segment off the face
 //! (`a_pole_face_s_side_bending_out_leaves_the_band_segment`): the shared edge is often that
-//! very line. So a pole face's term is taken only where the segment is proved over its
-//! region, by PF2704's argument: `x`'s direction from `V'` lies in `E`'s cone (a point of
-//! both faces past the inner disc lies in both sectors, which share no bin outside it), so
-//! every point of the segment lies, seen from `A'` (within `|A - V|` of `V'`), within
-//! `asin((len + |A - V|) / (inner - len - |A - V|))` of a direction of that cone; where the
-//! cone so widened misses the read's side directions and the segment stays within the reach
-//! read about `A'`, the region at each plane distance is one arc between the bounding lines
-//! and the segment, missing both, stays in it. Elsewhere the pole face's term is not taken
-//! (the regular face's alone, or none: the band is not read and the ball goes on as without
-//! it).
+//! very line. So a pole face's term is read along a path over its region between the
+//! segment's ends, and its length bounds the term. By PF2704's argument, `x`'s direction from
+//! `V'` lies in `E`'s cone (a point of both faces past the inner disc lies in both sectors,
+//! which share no bin outside it), so every point of the segment lies, seen from `A'` (within
+//! `|A - V|` of `V'`), within `asin((len + |A - V|) / (inner - len - |A - V|))` of a direction
+//! of that cone, and within the reach read about `A'` when `r + len + |A - V|` is. The region
+//! at each plane distance is then one arc between the bounding lines (the graph argument), so
+//! its boundary there is the two lines. Where the cone so widened misses both lines' side
+//! directions, the segment stays in the region: the path is the segment. Otherwise each
+//! excursion of the segment out of the region starts and ends on a bounding line, and ends on
+//! the line it left: where the cone meets one line's directions alone ([`PoleRead`]'s `ends`,
+//! the line's own directions over its run) the other is never reached, and where it meets
+//! both (a fan narrower than a bin, 4431's text-cut walls), passing round the outside from
+//! one line to the other turns the direction from `A'` by a turn less the fan's width, more
+//! than the segment's directions can (a connected arc within one run of the cone's bins)
+//! when the cone's longest run and the fan's least arc together span less than a turn (a
+//! dome half's cone holds both its meridians, apart; the segment is beside one). Each excursion past a line `L` is replaced by `L`'s arc between its ends, which lies
+//! between their plane distances (`ρ` grows along `L`), so in the reach and out of the pole.
+//! The arc is at most `sec θ` times its chord, `θ` bounding the angle between `L`'s tangent
+//! over its run and one fixed direction ([`line_secant`]: the tangent is `λ_c (P + (λ / λ_c)
+//! P_c)` read on the factor, `PoleFactor::line_tangent_over`), so the path is at most
+//! `sec θ len` (the larger line's `sec θ` where both are met) and the term's `(acc + t) G`
+//! grows by that factor. A straight crease (a loft's tip, its box-end line straight in the
+//! plane) has `sec θ` within rounding of 1. The pole face is read past the ball by twice the
+//! allowance, as a regular face's chart is, so a segment from a point at the ball's rim stays
+//! within the reach read. Where the segment's directions decide nothing (the cone's run and
+//! the fan span a turn, or the segment reaches near the pole: pf87's dome halves at their
+//! shared pole, a band a third of the inner disc), an excursion from one line to the other is
+//! replaced by the first line's arc to `A'` and the second's out: with `γ` the least angle
+//! between the two lines' directions at `A'`, `a + b <= c / sin(γ / 2)` for the ends'
+//! distances `a`, `b` from `A'` and their chord `c`, so the factor is the larger `sec θ` over
+//! `sin(γ / 2)` ([`PoleRegion::through_pole`]). Elsewhere (lines not kept apart, no `θ` under
+//! a right angle proved, or the line within the reach runs past `M`'s run: the chart route)
+//! the pole face's term is not taken (the regular face's alone, or none: the band is not read
+//! and the ball goes on as without it). This is
+//! a first-order bound over the whole run, not the curvature bound `κ` over the arc that the
+//! row proposed (`len sec(κ len)`): it needs no second partials or their slack, and on the
+//! cases met it is within rounding of 1.
 //!
 //! `jet1_over` encloses each knot piece's one-sided partials, so cells across a knot of full
 //! multiplicity are read soundly.
@@ -516,6 +544,53 @@ impl Dirs {
 
     fn is_empty(&self) -> bool {
         !self.0.iter().any(|x| *x)
+    }
+
+    /// The longest run of bins round the turn that are all set (`set`) or all unset.
+    fn longest(&self, set: bool) -> usize {
+        let n = self.0.len();
+        let mut longest = 0_usize;
+        let mut run = 0_usize;
+        // twice round, so a run across the turn's start is counted whole
+        for i in 0..2 * n {
+            if self.0.get(i % n).copied() == Some(set) {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                run = 0;
+            }
+        }
+        longest.min(n)
+    }
+
+    /// The least angle between a direction of `self` and one of `other` (at most a half
+    /// turn): bins `d` apart round the turn hold directions at least `d - 1` bins apart.
+    /// `None` where either is empty.
+    fn least_angle_to(&self, other: &Self) -> Option<f64> {
+        let n = self.0.len();
+        let set = |d: &Self| -> Vec<usize> {
+            d.0.iter()
+                .enumerate()
+                .filter(|(_, x)| **x)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let (a, b) = (set(self), set(other));
+        let d = a
+            .iter()
+            .flat_map(|&i| b.iter().map(move |&j| i.abs_diff(j)))
+            .map(|d| d.min(n - d.min(n)))
+            .min()?;
+        #[allow(clippy::cast_precision_loss)]
+        let step = core::f64::consts::TAU / n as f64;
+        #[allow(clippy::cast_precision_loss)]
+        Some(d.saturating_sub(1) as f64 * step * (1.0 - 4.0 * f64::EPSILON))
+    }
+
+    /// How many bins the least arc holding every set bin spans: [`BINS`] less the longest
+    /// run of unset bins round the turn (0 for none set).
+    fn extent(&self) -> usize {
+        self.0.len() - self.longest(false)
     }
 }
 
@@ -2328,6 +2403,10 @@ struct PoleRegion<'a> {
     /// [`PoleRead`]'s `sides`: the directions from `A'` of the two along lines bounding the
     /// region read.
     sides: &'a Dirs,
+    /// [`PoleRead`]'s `ends`: each bounding line's own directions and arc bound.
+    ends: &'a [Option<EndLine>; 2],
+    /// [`PoleRead`]'s `dirs`: the fan's directions from `A'`, every point read.
+    fan: &'a Dirs,
     /// `|A - V|`, rounded up: `|A' - V'|` is at most it.
     off: f64,
     /// The plane distance from `A'` within which the region at each distance is one arc
@@ -2336,21 +2415,81 @@ struct PoleRegion<'a> {
 }
 
 impl PoleRegion<'_> {
-    /// Whether every segment of length at most `len` from a point of the face whose direction
-    /// from `V'` is in `dirs`, at least `inner` and at most `r` from `V'`, to another point of
-    /// the face lies over the region read: its directions from `A'` miss the bounding lines'
-    /// (`sides`), and its plane distances from `A'` stay within the reach.
-    fn holds(&self, dirs: &Dirs, len: f64, inner: f64, r: f64) -> bool {
+    /// How much longer than `len`, at most, a path over the region read is between the ends
+    /// of any segment of length at most `len` from a point of the face whose direction from
+    /// `V'` is in `dirs`, at least `inner` and at most `r` from `V'`, to another point of the
+    /// face, the segment's plane distances from `A'` within the reach: by the segment's
+    /// directions ([`PoleRegion::beside`]), else through the pole
+    /// ([`PoleRegion::through_pole`]). `None` where neither is proved (module doc, "A pole
+    /// face beside a shared edge").
+    fn path(&self, dirs: &Dirs, len: f64, inner: f64, r: f64) -> Option<f64> {
+        let reach = len + self.off;
+        if (r + reach) * (1.0 + 4.0 * f64::EPSILON) > self.reach {
+            return None;
+        }
+        self.beside(dirs, len, inner)
+            .or_else(|| self.through_pole())
+    }
+
+    /// [`PoleRegion::path`] by the segment's directions from `A'` (module doc): the segment
+    /// itself, or its excursions each replaced by an arc of the line it left.
+    fn beside(&self, dirs: &Dirs, len: f64, inner: f64) -> Option<f64> {
         let reach = len + self.off;
         let near = (inner - reach) * (1.0 - 4.0 * f64::EPSILON);
-        if near <= 0.0 || (r + reach) * (1.0 + 4.0 * f64::EPSILON) > self.reach {
-            return false;
+        if near <= 0.0 {
+            return None;
         }
         // every point of the segment lies within `len` of its start, which lies at least
         // `inner` from `V'`: seen from `A'` (within `off` of `V'`), within `asin(reach / near)`
         // of the start's direction from `V'`
         let w = fmath::asin((reach / near).min(1.0)) * (1.0 + 4.0 * f64::EPSILON);
-        !dirs.widened(w).meets(self.sides, self.sides)
+        let cone = dirs.widened(w);
+        if !cone.meets(self.sides, self.sides) {
+            return Some(1.0);
+        }
+        // Each excursion of the segment out of the region starts and ends on a bounding line,
+        // and every arc of a line between two of the segment's points lies between their
+        // plane distances (`ρ` grows along it), within the reach. An excursion ends on the
+        // line it left: where the cone meets one line's directions alone, the other is
+        // never reached; where it meets both, one from the other round the outside turns
+        // its direction from `A'` by a turn less the fan's width, more than the segment's
+        // directions can (a connected arc in the cone, so within one of its runs of bins)
+        // when the cone's longest run and the fan's least arc together span less than a
+        // turn.
+        let met = self
+            .ends
+            .each_ref()
+            .map(|e| e.as_ref().map(|e| cone.meets(&e.dirs, &e.dirs)));
+        let line = |i: usize| self.ends.get(i)?.as_ref()?.sec;
+        match met {
+            [Some(true), Some(false)] => line(0),
+            [Some(false), Some(true)] => line(1),
+            [Some(true), Some(true)] if cone.longest(true) + self.fan.extent() < BINS => {
+                Some(line(0)?.max(line(1)?))
+            }
+            _ => None,
+        }
+    }
+
+    /// [`PoleRegion::path`] through the pole, whatever the segment's directions (module doc):
+    /// an excursion from one line to the other is replaced by the first line's arc to `A'`
+    /// and the second's from it, at most `sec_0 a + sec_1 b`, `a` and `b` the excursion's
+    /// ends' distances from `A'`; with `γ` the angle between them at `A'`, at least the
+    /// least angle between the two lines' directions, `c² = (a + b)² - 2ab (1 + cos γ) >=
+    /// (a + b)² sin²(γ / 2)` for its chord `c`. So every excursion's path is at most
+    /// `max sec / sin(γ / 2)` times its chord. `None` where a line's `sec θ` is not proved or
+    /// the lines' directions are not kept apart.
+    fn through_pole(&self) -> Option<f64> {
+        let [Some(a), Some(b)] = self.ends else {
+            return None;
+        };
+        let gamma = a.dirs.least_angle_to(&b.dirs)?;
+        let sine = fmath::sin(0.5 * gamma) * (1.0 - 4.0 * f64::EPSILON);
+        if sine.is_nan() || sine <= 0.0 {
+            return None;
+        }
+        let k = a.sec?.max(b.sec?) / sine * (1.0 + 4.0 * f64::EPSILON);
+        k.is_finite().then_some(k)
     }
 }
 
@@ -2374,6 +2513,8 @@ fn pole_regions<'a>(
         };
         Some(PoleRegion {
             sides: &read.sides,
+            ends: &read.ends,
+            fan: &read.dirs,
             off,
             reach,
         })
@@ -2537,12 +2678,14 @@ fn edge_bound(
     // band to the face's trim point, at most `len` long: a regular face's graph domain is
     // convex, but a pole face's height is read only over the region its bounding along lines
     // hold, which a segment beside a line bending away from the face leaves (row `PF2998`;
-    // module doc, "A pole face beside a shared edge"). A pole face's term is taken only where
-    // the segment is proved over its region; with no face's term, the band is not read.
-    let held = |f: usize, len: f64| {
-        m.pole_regions
-            .get(f)
-            .is_some_and(|p| p.is_none_or(|p| p.holds(own, len, m.inner, m.r)))
+    // module doc, "A pole face beside a shared edge"). A pole face's term is read along a
+    // path over its region between the segment's ends, at most `path` times its length (1
+    // over the segment itself); where none is proved its term is not taken, and with no
+    // face's term, the band is not read.
+    let path = |f: usize, len: f64| match m.pole_regions.get(f) {
+        Some(Some(p)) => p.path(own, len, m.inner, m.r),
+        Some(None) => Some(1.0),
+        None => None,
     };
     let bound = |slopes: [f64; 2]| {
         let lift = sides
@@ -2550,13 +2693,13 @@ fn edge_bound(
             .zip(slopes)
             .zip(m.face_gaps)
             .enumerate()
-            .filter(|&(f, _)| held(f, 2.0 * band))
-            .map(|(_, ((&t, slope), fg))| {
+            .filter_map(|(f, x)| Some((path(f, 2.0 * band)?, x)))
+            .map(|(k, ((&t, slope), fg))| {
                 // A pole face's slope is `M`'s, the face as evaluated within `fg` of `M` at equal
                 // parameters: its band point and trim point move by `fg` each, in the plane and
                 // along `n` (row `PF2654`), so `2 fg (1 + G)` more; 0 for a regular face.
                 let g = (slope * slope - 1.0).max(0.0).sqrt();
-                (t + (band + t) * g + 2.0 * fg * (1.0 + g)) * (1.0 + 4.0 * f64::EPSILON)
+                (t + (band + t) * k * g + 2.0 * fg * (1.0 + g)) * (1.0 + 8.0 * f64::EPSILON)
             })
             .fold(f64::INFINITY, f64::min);
         let mut b = m
@@ -2572,10 +2715,10 @@ fn edge_bound(
                 .zip(slopes)
                 .zip(m.face_gaps)
                 .enumerate()
-                .filter(|&(f, _)| held(f, 2.0 * wide))
-                .map(|(_, ((&t, slope), fg))| {
+                .filter_map(|(f, x)| Some((path(f, 2.0 * wide)?, x)))
+                .map(|(k, ((&t, slope), fg))| {
                     let g = (slope * slope - 1.0).max(0.0).sqrt();
-                    (t + (wide + t) * g + 2.0 * fg * (1.0 + g)) * (1.0 + 4.0 * f64::EPSILON)
+                    (t + (wide + t) * k * g + 2.0 * fg * (1.0 + g)) * (1.0 + 8.0 * f64::EPSILON)
                 })
                 .fold(f64::INFINITY, f64::min);
             let half = 0.5 * ((end - m.v).length() + m.gap);
@@ -2944,8 +3087,17 @@ pub(super) fn local(
         if let Some(p) = poles.get(k).and_then(Option::as_ref) {
             // Reader A (module doc, "A face collapsed to the vertex"): orientation and gradient
             // from `m~`, the height within `kmax ρ² + lean ρ` of the plane about the pole; a
-            // fan turning a whole turn or more is not a graph over the plane.
-            let Some(read) = pole_read(s, p, o, reach_k) else {
+            // fan turning a whole turn or more is not a graph over the plane. Read past the
+            // reach by twice the allowance, as a regular face's chart is (review
+            // chart-review-2 G1): a shared edge's band steps from a point at the ball's rim to
+            // the trim point beside it, up to that far past, and its path over the pole face's
+            // region must lie within the reach read (row `PF2998`).
+            // perf: with the end lines' `sec θ` ([`line_secant`]) this adds 0.2-0.5% to
+            // booleans/4431#6's rig run (92.58G -> 92.80-93.05G instructions:u, test profile,
+            // best of 3 in two runs) and 0.3% to loft_tip's test (12.81G -> 12.85G); no pin
+            // counterpart (row `PF2998`).
+            let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
+            let Some(read) = pole_read(s, p, o, past) else {
                 return Local::Open;
             };
             if read.dirs.0.iter().all(|&x| x) {
@@ -2979,7 +3131,7 @@ pub(super) fn local(
                 *l = steep * (s.point(foot) - v).length();
             }
             if let Some(x) = pole_reach.get_mut(k) {
-                *x = reach_k + read.gap;
+                *x = past + read.gap;
             }
             if let Some(x) = pole_reads.get_mut(k) {
                 *x = Some(read);
@@ -4072,6 +4224,10 @@ struct PoleRead {
     /// region read, `t` at either end of the face's own box (row `PF2704`; module doc, "A
     /// pole face past its band"). A ray from `A'` in no direction of them meets neither.
     sides: Dirs,
+    /// Each bounding along line on its own, the side's low end along first (row `PF2998`;
+    /// module doc, "A pole face beside a shared edge"): its part of `sides`, and how much
+    /// longer than its chord, at most, an arc of the line within the reach is.
+    ends: [Option<EndLine>; 2],
     /// [`PoleFactor::face_gap`]: the face as evaluated lies within it of the face read.
     gap: f64,
     /// The plane distance from `A'` within which every point of the face over the run
@@ -4084,6 +4240,112 @@ struct PoleRead {
     /// directions touch the bin; `None` where no point of the face within the reach lies in
     /// the bin's directions (review condition 7: the tangent case's `c_b`).
     bins: Vec<Option<Ivl>>,
+}
+
+/// One bounding along line of a pole face's region read ([`PoleRead::ends`], row `PF2998`).
+#[derive(Clone, Debug)]
+struct EndLine {
+    /// Directions from `A'` holding the line's within the reach: the line's own over its run
+    /// where [`line_secant`] reads it (the band route), else those of every point read over
+    /// the cell at this end of the side (its run and rest).
+    dirs: Dirs,
+    /// `sec θ`, `θ` bounding the angle between the line's projection's tangent anywhere on
+    /// its run and one fixed direction ([`line_secant`]): an arc of the line over the run is
+    /// at most `sec θ` times its chord. `None` where the line within the reach is not all on
+    /// `M`'s run (the chart route) or no such bound was proved.
+    sec: Option<f64>,
+}
+
+impl EndLine {
+    /// The end cell's reading joined in: its directions, and the least proved `sec θ` kept
+    /// only where both are proved (each is a bound over its own run; the line within the reach
+    /// lies on the run of every cell read at that end, so either bounds it, and the pieces of
+    /// one end come from cells halved along, whose end line is one).
+    fn join(self, other: &Self) -> Self {
+        let mut dirs = self.dirs;
+        for (x, y) in dirs.0.iter_mut().zip(&other.dirs.0) {
+            *x |= *y;
+        }
+        let sec = match (self.sec, other.sec) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Self { dirs, sec }
+    }
+}
+
+/// How many pieces [`line_secant`] reads a run in before halving: a choice of method (the
+/// bound holds for any count; more pieces only tighten it).
+const LINE_PIECES: u32 = 16;
+
+/// `sec θ` for the along line `along` of a pole face over the run `run`, and the line's own
+/// directions from `A'` there (row `PF2998`; module doc, "A pole face beside a shared edge"):
+/// each piece's plane reading's direction cone ([`PoleFactor::plane_reading_over`], `P`'s
+/// directions, which are `λ P`'s). The line's plane projection `λ P` has tangent
+/// `λ_c Q`, `Q = P + (λ / λ_c) P_c` ([`PoleFactor::line_tangent_over`]), `λ_c` of one sign.
+/// With `d` the direction of `Q` at the run's middle and `Q . d >= cos θ |Q| |d|` over every
+/// piece of the run, an arc of the line from `p` to `q` of length `s` has
+/// `|q - p| >= |(q - p) . d / |d|| = |λ_c| ∫ Q . d / |d| >= cos θ s`: `s <= sec θ |q - p|`.
+/// The run is read in [`LINE_PIECES`] pieces, a piece whose `Q . d` is not kept above zero
+/// halved up to [`NEAR_HALVINGS`] times. `None` where a piece is not read or not kept so.
+fn line_secant(p: &PoleFactor, along: f64, run: Ivl, high: bool) -> Option<(f64, Dirs)> {
+    let into = if high {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let box_of = |across: Ivl| match p.across() {
+        ParamAxis::U => ([across, Ivl::from(along)], [into, Approach::Above]),
+        ParamAxis::V => ([Ivl::from(along), across], [Approach::Above, into]),
+    };
+    let mid = Ivl::from(run.mid());
+    let (uv, side) = box_of(mid);
+    let [dx, dy] = p.line_tangent_over(uv, side)?.map(Ivl::mid);
+    let d = Ivl::from(dx).sqr() + Ivl::from(dy).sqr();
+    let dn = d.hi.sqrt() * (1.0 + 4.0 * f64::EPSILON);
+    if !(dn.is_finite() && d.lo > 0.0) {
+        return None;
+    }
+    let (dx, dy) = (Ivl::from(dx), Ivl::from(dy));
+    let mut least = f64::INFINITY;
+    let mut dirs = Dirs::none();
+    let step = (run.hi - run.lo) / f64::from(LINE_PIECES);
+    let mut pieces: Vec<(Ivl, u32)> = (0..LINE_PIECES)
+        .map(|i| {
+            let lo = run.lo + step * f64::from(i);
+            let hi = if i + 1 == LINE_PIECES {
+                run.hi
+            } else {
+                run.lo + step * f64::from(i + 1)
+            };
+            (Ivl::new(lo, hi.max(lo)), 0)
+        })
+        .collect();
+    while let Some((piece, depth)) = pieces.pop() {
+        let (uv, side) = box_of(piece);
+        let arc = p
+            .plane_reading_over(uv, side)
+            .and_then(|r| cone(r.along[0], r.along[1]));
+        let cos = p.line_tangent_over(uv, side).and_then(|[qx, qy]| {
+            let dot = qx * dx + qy * dy;
+            let q = (qx.sqr() + qy.sqr()).hi.sqrt() * (1.0 + 4.0 * f64::EPSILON);
+            let c = dot.lo / (q * dn) * (1.0 - 8.0 * f64::EPSILON);
+            (c > 0.0).then_some(c)
+        });
+        if let (Some(c), Some((from, len))) = (cos, arc) {
+            least = least.min(c);
+            dirs.arc(from, len);
+            continue;
+        }
+        if depth >= NEAR_HALVINGS {
+            return None;
+        }
+        let m = piece.lo + 0.5 * (piece.hi - piece.lo);
+        pieces.push((Ivl::new(piece.lo, m), depth + 1));
+        pieces.push((Ivl::new(m, piece.hi), depth + 1));
+    }
+    let sec = (least.min(1.0)).recip() * (1.0 + 4.0 * f64::EPSILON);
+    sec.is_finite().then_some((sec, dirs))
 }
 
 /// Each bin of `bins` widened to the hull over every bin within `angle` of it (row `PF2643`:
@@ -4317,9 +4579,9 @@ fn pole_read_by(
                 Some((u, x, y)) if u == up => (meet(gx, x), meet(gy, y)),
                 _ => (gx, gy),
             };
-            Some((read, up, gx, gy, rest, delta))
+            Some((read, up, gx, gy, rest, delta, uv))
         });
-        let Some((read, up, gx, gy, rest, delta)) = read_cell else {
+        let Some((read, up, gx, gy, rest, delta, uv)) = read_cell else {
             if depth >= POLE_HALVINGS {
                 return None;
             }
@@ -4335,6 +4597,31 @@ fn pole_read_by(
         // the cell's quotient goes to every bin its directions touch
         let mut touched = Dirs::none();
         touched.arc(from, len);
+        // The bounding along line at this end of the side, on its own (row `PF2998`): its
+        // directions (this cell's and its rest's, joined below) and, on the band route, whose
+        // line within the reach is all on this cell's run, its arcs' bound over their chords.
+        let mut end_line = corner.map(|t| {
+            let run = match p.across() {
+                ParamAxis::U => uv[0],
+                ParamAxis::V => uv[1],
+            };
+            let line = if chart {
+                None
+            } else {
+                line_secant(p, t, run, high)
+            };
+            let line = match line {
+                Some((sec, dirs)) => EndLine {
+                    dirs,
+                    sec: Some(sec),
+                },
+                None => EndLine {
+                    dirs: touched.clone(),
+                    sec: None,
+                },
+            };
+            (usize::from(t != along_lo), line)
+        });
         let cell = match out.take() {
             None => {
                 let mut bins = vec![None; BINS];
@@ -4349,6 +4636,7 @@ fn pole_read_by(
                     } else {
                         Dirs::none()
                     },
+                    ends: [None, None],
                     dirs: touched,
                     gap,
                     delta,
@@ -4367,6 +4655,7 @@ fn pole_read_by(
                     grad: (o.grad.0.join(gx), o.grad.1.join(gy)),
                     up,
                     sides: o.sides,
+                    ends: o.ends,
                     dirs: o.dirs,
                     gap,
                     delta: o.delta.max(delta),
@@ -4388,8 +4677,19 @@ fn pole_read_by(
             if corner.is_some() {
                 cell.sides.arc(r.arc.0, r.arc.1);
             }
+            if let Some((_, e)) = end_line.as_mut() {
+                e.dirs.arc(r.arc.0, r.arc.1);
+            }
             cell.kmax = cell.kmax.max(r.ratio.mag());
             cell.grad = (cell.grad.0.join(r.grad.0), cell.grad.1.join(r.grad.1));
+        }
+        if let Some((i, e)) = end_line
+            && let Some(x) = cell.ends.get_mut(i)
+        {
+            *x = Some(match x.take() {
+                Some(o) => o.join(&e),
+                None => e,
+            });
         }
         out = Some(cell);
     }
@@ -7546,9 +7846,12 @@ mod tests {
     /// is the bending along line `(2λ, -λ²)`, a point over the band and the trim point beside
     /// it may both lie on that line, `2 band` apart; the segment between them runs below the
     /// parabola, off the face, so the face's height is not read along it. The fan's term is
-    /// taken only for an edge whose cone, widened as seen from the pole, misses the side
-    /// directions: the bending side's is refused, the fan's middle is held, and a segment
-    /// reaching past the read reach or into the pole is refused.
+    /// read along a path over the region: the segment itself where its cone, widened as seen
+    /// from the pole, misses the side directions (the fan's middle, factor 1); the segment
+    /// with its excursion past the bending line replaced by the line's arc where it meets that
+    /// line's directions alone, at most the line's `sec θ` longer, which bounds the parabola's
+    /// arcs over its chords over the run; nothing where the cone meets both lines, reaches
+    /// past the read reach or into the pole.
     #[test]
     fn a_pole_face_s_side_bending_out_leaves_the_band_segment() {
         let o = ([0.0, 0.0, 0.0], 1.0);
@@ -7589,17 +7892,67 @@ mod tests {
         };
         let region = PoleRegion {
             sides: &read.sides,
+            ends: &read.ends,
+            fan: &read.dirs,
             off: 0.0,
             reach: 0.5 + read.gap,
         };
         let (inner, r) = (0.05, 0.3);
-        // the bending side's edge: refused
-        assert!(!region.holds(&dirs(x.x, x.y), 2.0 * band, inner, r));
-        // the fan's middle, far from both lines: held
-        assert!(region.holds(&dirs(1.0, 1.0), 2.0 * band, inner, r));
-        // past the reach read, or with the segment reaching `A'`: refused
-        assert!(!region.holds(&dirs(1.0, 1.0), 2.0 * band, inner, 0.5));
-        assert!(!region.holds(&dirs(1.0, 1.0), inner, inner, r));
+        // the bending side's edge: its line's arcs, at most `sec θ` over their chords
+        let Some(k) = region.path(&dirs(x.x, x.y), 2.0 * band, inner, r) else {
+            panic!("the bending line's arcs are bounded")
+        };
+        assert!(k > 1.0, "{k}");
+        // the bound holds for the parabola's arcs within the reach: from the pole to where
+        // its plane distance is the reach (`λ` about 0.247), arc over chord
+        let (l1, steps) = (0.24, 4096);
+        let arc: f64 = (0..steps)
+            .map(|i| {
+                let l = l1 * (f64::from(i) + 0.5) / f64::from(steps);
+                2.0 * (1.0 + l * l).sqrt() * l1 / f64::from(steps)
+            })
+            .sum();
+        assert!(arc / on(l1).to_vec().length() <= k, "{arc} {k}");
+        // a cone meeting both lines' directions, the two arcs within a turn together: an
+        // excursion cannot pass round the outside from one line to the other, so each ends on
+        // the line it left, the larger bound of the two lines
+        let mut both = dirs(x.x, x.y);
+        both.arc(fmath::atan2(e2.y, e1.y), 0.0);
+        let two = region.path(&both, 2.0 * band, inner, r);
+        assert!(two.is_some_and(|b| b >= k), "{two:?}");
+        // a cone so wide that with the fan it spans a turn, or a segment reaching `A'`: an
+        // excursion from one line to the other is replaced through the pole, at most the
+        // larger `sec θ` over `sin(γ / 2)`, `γ` about a right angle between the lines
+        let mut wide = dirs(x.x, x.y);
+        wide.arc(fmath::atan2(e2.y, e1.y), 5.5);
+        let pole = region.path(&wide, 2.0 * band, inner, r);
+        assert!(
+            pole.is_some_and(|b| b >= k * core::f64::consts::SQRT_2),
+            "{pole:?}"
+        );
+        assert_eq!(region.path(&dirs(1.0, 1.0), inner, inner, r), pole);
+        // the fan's middle, far from both lines: the segment itself
+        assert_eq!(
+            region.path(&dirs(1.0, 1.0), 2.0 * band, inner, r),
+            Some(1.0)
+        );
+        // past the reach read: refused
+        assert!(
+            region
+                .path(&dirs(1.0, 1.0), 2.0 * band, inner, 0.5)
+                .is_none()
+        );
+        // two lines whose directions are not kept apart: no path through the pole
+        let line = EndLine {
+            dirs: dirs(1.0, 0.0),
+            sec: Some(1.0),
+        };
+        let one = [Some(line.clone()), Some(line)];
+        let narrow = PoleRegion {
+            ends: &one,
+            ..region
+        };
+        assert!(narrow.through_pole().is_none());
     }
 
     /// Row `PF2654`: the octant's pole read by the band route alone (the face past the run

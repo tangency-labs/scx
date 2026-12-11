@@ -88509,6 +88509,7 @@ debug assertions off on one host, the pin's release probe on another (instructio
   sub-resolution shortfalls, the moved-side repros, rod sweep cases rule 1 bridges). solidcore bugs: none new.
   pin-shape: none.
 
+
 ## PF3050 as built (12-06)
 
 No kernel change (coordinator ruling 12-12, option A). The union of cubes touching only at a corner builds two solids, 12 faces, volume 2000, one shared vertex; Full lists exactly `VertexNotManifold { pieces: 2 }` there, as docs/12 `check-passes-non-manifold-vertex` records. The ported SolidCraft test `sc_b8::history::cubes_touching_at_a_vertex_unite_into_two_solids` is re-expected to that and un-ignored. Splitting the vertex as the pin does fails scx's Full check another way (VerticesWithinCoincidence, ShellsTouch). Probes of the same pair and of a 4-cube on its corner touching a block's face interior and edge, and a 45-degree cube whose edge lies on a face: intersect is empty and subtract leaves the block (Full-clean) in every case; the edge contacts build a 4-fin radial edge, Full-clean; the corner on an edge lists the same one VertexNotManifold; the corner on a face interior is held by a point loop in the face and Full lists nothing, since `structure::pinched` skips collapsed uses (inconsistent with the corner-on-corner and corner-on-edge cases; row suggested to the coordinator).
@@ -88695,3 +88696,81 @@ within the runs' noise (+0.3%, -0.6%, -0.03%).
 - slow-downs: none measured (above); the second `near_form` build and its `// perf:` note are
   gone. A `NoClosedForm` circle now builds `near_form` (closed form, no feet) before a fit.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## cone-segment-3 slice 1 as built (PF2998, 12-06)
+
+Proof gap in scx-check's corner ball, from PF2704 (no pin counterpart: solidcore has no such
+check). A shared edge's band (`edge_bound`) reads each face's height by the mean value theorem
+along a segment of at most `2 band` from a point over the band to the face's trim point. Over a
+pole face that segment must lie over the region read, and where the face's bounding along line
+bends away from the face, two points beside the line have their segment off the face (test
+`a_pole_face_s_side_bending_out_leaves_the_band_segment`: the fan between `(2λ, -λ²)` and
+`(0, 2λ)`). The shared edge is often that very line.
+
+cone-segment-2 (first commit) took the pole face's term only where `E`'s cone, widened as seen
+from the pole, misses both bounding lines' directions. That is sound but drops the term on
+every box-end edge, so loft_tip lost Full-clean (4 wall pairs undecided) and 4431#6 lost two
+balls. Ruled (b) (rulings 12-11).
+
+Built (b): the term is read along a path over the region. Each excursion of the segment out of
+the region starts and ends on a bounding line `L` and is replaced by `L`'s arc between its ends.
+`ρ` grows along `L` (PF2654's radial argument), so the arc lies between the ends' plane
+distances: within the reach and out of the pole. The arc is at most `sec θ` times its chord,
+where `θ` bounds the angle between `L`'s plane tangent over its run and one fixed direction.
+The tangent is `λ_c (P + (λ/λ_c) P_c)`, read on the factor with its slacks (new
+`PoleFactor::line_tangent_over`, scx-nurbs-surface), in 16 pieces, a piece halved up to 4
+times where `Q . d` is not kept above 0 (`corner::line_secant`). The band term's
+`(band + t) G` grows by that factor. An excursion ends on the line it left: where the cone
+meets one line's directions alone, the other is never reached; where it meets both, going round
+the outside turns the direction from `A'` by a turn less the fan's width. The segment's
+directions are a connected arc, within one run of the cone's bins, so they cannot turn that far
+when the cone's longest run and the fan's least arc together span less than a turn
+(`Dirs::longest`, `Dirs::extent`). A run, not the cone's whole arc: where both edges at a
+vertex are taken together (pf87's dome halves meeting at the pole, PF2850), the cone holds both
+meridians half a turn apart, and the segment lies beside one.
+Where the segment's directions decide nothing (the cone's run and the fan span a turn, or the
+segment reaches near the pole), the path goes through the pole: an excursion from one line to
+the other is replaced by the first line's arc to `A'` and the second's out. With `γ` the least
+angle between the two lines' directions, `a + b <= c / sin(γ / 2)`, so the factor is the larger
+`sec θ` over `sin(γ / 2)` (`PoleRegion::through_pole`). pf87's dome halves need this at their
+shared pole: the band (6.7e-6) is two thirds of the inner disc (1e-5), so the widened cone is
+the whole turn; the halves' meridians are half a turn apart, so the factor is about 1.001
+(scx-offset `pf87_shells::a_cylinder_with_a_nurbs_dome_shells_{outward,inward}`, which the
+first CI run of this branch failed without it).
+Each line's own directions are read over its run (`PoleRead::ends`). 4431's text-cut walls
+need this second case, since both lines of a fan narrower than one quarter-degree bin fall in
+one bin. The pole face is now read past the ball by twice the allowance, as a regular face's
+chart already is (review chart-review-2 G1), so a segment from a point at the ball's rim stays
+within the reach read. Without that, 4431 (foot at `V`, reach = `r`) never took the term.
+The term is declined only where the line within the reach runs past `M`'s run (the chart
+route), no `θ` under a right angle is proved, or the two lines' directions are not kept apart
+when the segment's directions decide nothing.
+
+Differs from the row's wording: the row proposed `len sec(κ len)` with `κ` a curvature bound
+from a second-order jet. Built instead is a first-order bound over the whole run (`sec θ`). It
+needs no second partials or their slack, and on every case met it is within rounding of 1
+(`sec θ - 1` about 4e-14 on 4431). If a curved crease ever needs the local form, `κ` can
+replace `θ` per piece.
+
+Moved (t_rig and t_fillets, every corner whose pair holds a pole face, counted by verdict):
+main 469 ball / 117 tangent / 33 open; the decline (first commit) 467/119/33, with
+booleans/4431#6's pairs (508, 509) at (74.777, 22.710, 40) and (513, 514) at
+(75.492, 22.522, 40) going Ball -> Tangent; this branch 469/117/33, identical to main pair by
+pair. scx-check `loft_tip::a_loft_to_a_tangent_tip_is_checked_in_full` is Full-clean again.
+4431#6 lands as on main (built rig, check warned). scx-check (368) and scx-nurbs-surface tests
+pass; t_rig and t_fillets pass (58).
+
+Cost (instructions:u, one pinned core, best of 3, test profile, debug assertions on):
+booleans/4431#6 rig run main 92.581G, branch 92.802G and 93.048G in two runs of three
+(+0.24% to +0.50%); loft_tip test main 12.805G, branch 12.847G (+0.33%). The work added is the wider pole read (`reach + 2 allowed`) and two
+`line_secant` reads per pole read. The pin has no such check, so there is no pin figure.
+
+Tests: `a_pole_face_s_side_bending_out_leaves_the_band_segment` reworked. The bending line's
+edge now takes a bound `k > 1` that holds the parabola's arc over its chord within the reach.
+A cone meeting both lines whose arcs span less than a turn takes the larger bound. A cone
+that spans a turn with the fan, or a segment reaching the pole, takes the through-pole bound
+(at least `sqrt 2` times it on the quarter-turn fan). A segment past the reach is refused, and
+two lines whose directions share a bin have no through-pole bound.
+Removed: none. retries: none. slow-downs: as above (`// perf:` at the read). sampled: none.
+solidcore bugs: none. pin-shape: none (no pin counterpart).
+
