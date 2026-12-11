@@ -112,3 +112,94 @@ fn a_mitred_round_holds_at_large_coordinates() {
         );
     }
 }
+
+/// The tip edge's pick at SolidCraft's 1x size (its `TIP`).
+const TIP: Point3 = Point3::new(62.166_666_666_666_66, 0.0, 5.0);
+/// The arc top edge's pick at 1x (its `arc_top()`).
+const ARC: Point3 = Point3::new(47.317_424_261_749_17, -6.150_757_595_082_503, 10.0);
+/// The back edge's pick at 1x, rounded into the tip (its `BACK`).
+const BACK: Point3 = Point3::new(30.0, 0.0, 10.0);
+
+/// What the rounds of `steps` (each step one blend of the edges picked, r `2 k`, mitred, on
+/// the last step's body) take off SolidCraft's part at `k` times its 1x size, over `k^3`;
+/// each step's body checked a solid.
+fn taken_in_steps(k: f64, steps: &[&[Point3]]) -> Result<f64, String> {
+    let b = part(k / 100.0);
+    let mut cur = b.clone();
+    for pts in steps {
+        let edges = pts
+            .iter()
+            .map(|p| edge_near(&cur, Point3::new(p.x * k, p.y * k, p.z * k)))
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(2.0 * k)),
+            section: Section::Circle,
+        };
+        let opts = BlendOptions {
+            turn: TurnChoice::Mitre,
+            ..BlendOptions::default()
+        };
+        cur = with_cx(|cx| blend_with(&cur, &[ask], &opts, cx))
+            .map_err(|e| format!("at {k}x: {pts:?}: {e}"))?
+            .done
+            .body;
+        let class = with_cx(|cx| {
+            scx_check::check(&cur, cx, scx_check::Scope::Import)
+                .unwrap()
+                .class
+        });
+        if class != scx_check::Class::Solid {
+            return Err(format!("at {k}x: {pts:?}: {class:?}"));
+        }
+    }
+    Ok((vol(&b) - vol(&cur)) / (k * k * k))
+}
+
+/// SolidCraft's `corner_blends_hold_at_any_scale` (`crates/kernel-solidcore/src/
+/// curvecorner_tests.rs`, PF3018 batch B1): the blends its arc part has corners in (and the
+/// back edge, rounded into the tip), one blend or two in turn, at 0.01 and 100 times the
+/// part's 1x size with the radius scaled with it, take off what they take at 1x times the
+/// cube of the scale (the app's bound, 1e-4 of it).
+#[test]
+fn corner_blends_hold_at_any_scale() {
+    holds(&[
+        ("tip and arc", &[&[TIP, ARC]]),
+        ("arc and tip", &[&[ARC, TIP]]),
+        ("back into the tip", &[&[BACK]]),
+        ("arc, then tip", &[&[ARC], &[TIP]]),
+        ("back, then tip", &[&[BACK], &[TIP]]),
+    ]);
+}
+
+/// The sixth case of [`corner_blends_hold_at_any_scale`]: the arc's round, then the back
+/// edge's into the tip.
+#[test]
+#[ignore = "PF3027: the back edge rounded into the tip after the arc's round is refused at 1x"]
+fn corner_blends_hold_at_any_scale_arc_then_back() {
+    holds(&[("arc, then back", &[&[ARC], &[BACK]])]);
+}
+
+/// Each case's steps take off at 0.01x and 100x what they take at 1x, times the cube.
+fn holds(cases: &[(&str, &[&[Point3]])]) {
+    let mut wrong = Vec::new();
+    for &(name, steps) in cases {
+        let full = match taken_in_steps(1.0, steps) {
+            Ok(v) => v,
+            Err(e) => {
+                wrong.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        for k in [0.01, 100.0] {
+            match taken_in_steps(k, steps) {
+                Ok(got) if (got - full).abs() < full * 1e-4 => {}
+                Ok(got) => wrong.push(format!(
+                    "{name} at {k}x: removed {got} (scaled back) vs {full}"
+                )),
+                Err(e) => wrong.push(format!("{name}: {e}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

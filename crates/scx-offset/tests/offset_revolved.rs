@@ -297,3 +297,169 @@ fn a_spheroid_hollowed_by_the_shell_keeps_a_wall_of_its_thickness() {
     );
     assert_eq!(class(&made), Class::Solid);
 }
+
+/// Ten-point Gauss-Legendre nodes and weights on `[-1, 1]`, exact for polynomials of degree
+/// up to 19.
+const GAUSS10: [(f64, f64); 5] = [
+    (0.148_874_338_981_631_2, 0.295_524_224_714_752_9),
+    (0.433_395_394_129_247_2, 0.269_266_719_309_996_4),
+    (0.679_409_568_299_024_4, 0.219_086_362_515_982_04),
+    (0.865_063_366_688_984_5, 0.149_451_349_150_580_6),
+    (0.973_906_528_517_171_7, 0.066_671_344_308_688_14),
+];
+
+/// `f` integrated over `[a, b]` by ten-point Gauss on `n` equal panels.
+fn gauss(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let h = (b - a) / f64::from(n);
+    (0..n)
+        .map(|k| {
+            let m = a + h * (f64::from(k) + 0.5);
+            GAUSS10
+                .iter()
+                .map(|&(x, w)| w * (f(m - 0.5 * h * x) + f(m + 0.5 * h * x)))
+                .sum::<f64>()
+                * 0.5
+                * h
+        })
+        .sum()
+}
+
+/// The quintic Bezier of SolidCraft's `shell_a_body_revolved_from_one_spline_from_the_axis_back_to_it`:
+/// its point and first and second derivatives at `t`.
+fn nose_tip(t: f64) -> ([f64; 2], [f64; 2], [f64; 2]) {
+    const P: [[f64; 2]; 6] = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [24.0, 30.0],
+        [26.0, 90.0],
+        [10.0, 150.0],
+        [0.0, 180.0],
+    ];
+    // de Casteljau's derivative nets: degree 5, its differences times 5, theirs times 4
+    let d1: Vec<[f64; 2]> = (0..5)
+        .map(|i| [5.0 * (P[i + 1][0] - P[i][0]), 5.0 * (P[i + 1][1] - P[i][1])])
+        .collect();
+    let d2: Vec<[f64; 2]> = (0..4)
+        .map(|i| {
+            [
+                4.0 * (d1[i + 1][0] - d1[i][0]),
+                4.0 * (d1[i + 1][1] - d1[i][1]),
+            ]
+        })
+        .collect();
+    let eval = |net: &[[f64; 2]]| {
+        let mut q = net.to_vec();
+        while q.len() > 1 {
+            q = q
+                .windows(2)
+                .map(|w| {
+                    [
+                        w[0][0] + t * (w[1][0] - w[0][0]),
+                        w[0][1] + t * (w[1][1] - w[0][1]),
+                    ]
+                })
+                .collect();
+        }
+        q[0]
+    };
+    (eval(&P), eval(&d1), eval(&d2))
+}
+
+/// SolidCraft's `shell_a_body_revolved_from_one_spline_from_the_axis_back_to_it`
+/// (`crates/kernel-solidcore/src/tests.rs`, #28696, PF3018 batch B1; row PF3015): a body
+/// revolved from one quintic Bezier that leaves the axis square to it (a smooth nose) and
+/// comes back to it at a sharp tip, its one face a pole at each end, shelled closed with
+/// walls 2 and 0.5. Truth, independent of the app's literals (which it checks): the body is
+/// `pi` times the integral of `r^2 dy` along the Bezier (a polynomial, ten-point Gauss exact);
+/// the cavity the same along the offset `c + d n` from the nose's offset `(0, d)` to where it
+/// meets the axis short of the tip. The wall is their difference, within a millionth (the
+/// offset is fitted), in two faces and two shells. The pin refuses both walls (status 1001);
+/// SolidCraft builds them after its post-pin fix (#28697).
+#[test]
+#[ignore = "PF3015: the closed shell of a body revolved from one spline refuses the wall"]
+fn shell_a_body_revolved_from_one_spline_from_the_axis_back_to_it() {
+    let mut segs = vec![
+        Segment::bezier(&[
+            p(0.0, 0.0),
+            p(10.0, 0.0),
+            p(24.0, 30.0),
+            p(26.0, 90.0),
+            p(10.0, 150.0),
+            p(0.0, 180.0),
+        ])
+        .unwrap(),
+    ];
+    segs.push(Segment::line(p(0.0, 180.0), p(0.0, 0.0)));
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &Frame::WORLD,
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let body_vol = PI
+        * gauss(
+            &|t| {
+                let (c, dc, _) = nose_tip(t);
+                c[0] * c[0] * dc[1]
+            },
+            0.0,
+            1.0,
+            1,
+        );
+    assert!(
+        (body_vol - 114_905.085_148_081_42).abs() < 1e-9 * body_vol,
+        "{body_vol}"
+    );
+    close(vol(&b), body_vol);
+    assert_eq!(b.faces().count(), 1);
+    // the inward offset by `d`: c + d n, n the left normal (-c'.y, c'.x) / |c'|, and its
+    // derivative c' + d n', n' = k (c' turned) with k the signed curvature
+    let offset = |t: f64, d: f64| {
+        let (c, dc, ddc) = nose_tip(t);
+        let s = (dc[0] * dc[0] + dc[1] * dc[1]).sqrt();
+        let n = [-dc[1] / s, dc[0] / s];
+        let k = (dc[0] * ddc[1] - dc[1] * ddc[0]) / (s * s * s);
+        let o = [c[0] + d * n[0], c[1] + d * n[1]];
+        let dn = [-k * dc[0], -k * dc[1]];
+        (o, [dc[0] + d * dn[0], dc[1] + d * dn[1]])
+    };
+    for (wall, want) in [(2.0, 28_161.276_840_144_725), (0.5, 7_487.506_530_504_761)] {
+        // where the offset meets the axis near the tip: bisection on x(t) = 0 over [0.5, 1)
+        let (mut lo, mut hi) = (0.5, 1.0 - 1e-12);
+        assert!(offset(lo, wall).0[0] > 0.0 && offset(hi, wall).0[0] < 0.0);
+        for _ in 0..200 {
+            let m = 0.5 * (lo + hi);
+            if offset(m, wall).0[0] > 0.0 {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        let cavity = PI
+            * gauss(
+                &|t| {
+                    let (o, d) = offset(t, wall);
+                    o[0] * o[0] * d[1]
+                },
+                0.0,
+                lo,
+                400,
+            );
+        let truth = body_vol - cavity;
+        assert!(
+            (truth - want).abs() < 1e-9 * want,
+            "wall {wall}: {truth} vs the app's {want}"
+        );
+        let s = with_cx(|cx| shell(&b, &[], Length::from_mm(-wall), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("wall {wall}: {e:?}"))
+            .body;
+        assert_eq!(class(&s), Class::Solid, "wall {wall}");
+        close(vol(&s), truth);
+        assert_eq!(s.faces().count(), 2, "wall {wall}");
+        let solid = s.regions().find(|r| r.is_solid()).unwrap();
+        assert_eq!(solid.shells().count(), 2, "wall {wall}");
+    }
+}

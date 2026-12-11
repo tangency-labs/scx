@@ -2410,3 +2410,74 @@ fn a_hole_through_a_variable_round_on_a_frustums_rim_cuts_on_either_side() {
         );
     }
 }
+
+/// SolidCraft's `taper_follows_the_room_along_the_edge` (`crates/kernel-solidcore/src/
+/// blend_variable.rs`, PF3018 batch B1), its kernel calls. The taper law itself is
+/// SolidCraft's own (`blend_variable::taper`, the room's radius at Greville points), so its
+/// wedge round is [`a_rolling_ball_taper_closing_to_a_point_is_the_balls_union`] here; the
+/// constant rounds the app test asks first are these:
+///
+/// - the plate against its wall (top narrowing from 20 to 2 along 40, both ends square):
+///   r 3 does not fit at the narrow end and is refused as too large; r 1 fits and takes off
+///   `40 (1 - pi / 4)` (the faces go on past both ends);
+/// - the free-standing wedge's r 16 runs over the top's far edge and the front's bottom edge
+///   (cliffs) and is cut from the wedge: at `x` the section is the `w x 15` rectangle,
+///   `w = 20 (1 - x / 40)`, less the part of the 16 x 16 square at the edge outside the
+///   circle about `(16, 16)`, integrated along `x` (the app test's closed form, 1e-6).
+#[test]
+fn taper_follows_the_room_along_the_edge() {
+    let plate = prism(
+        &[[0.0, 0.0], [40.0, 0.0], [40.0, 2.0], [0.0, 20.0]],
+        0.0,
+        15.0,
+    );
+    let wall = prism(
+        &[[40.0, 2.0], [0.0, 20.0], [0.0, 30.0], [40.0, 30.0]],
+        -15.0,
+        30.0,
+    );
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ledge = boolean(&plate, &wall, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let at = Point3::new(20.0, 0.0, 15.0);
+    let e = edge_at(&ledge, at);
+    let refused = run(&ledge, &[edge_ask(e, Size::Radius(mm(3.0)))]).unwrap_err();
+    assert_eq!(refused.name(), "blend_too_large", "{refused:?}");
+    let got = run(&ledge, &[edge_ask(e, Size::Radius(mm(1.0)))]).unwrap();
+    let out = solid(got.done.body);
+    removes(&ledge, &out, 40.0 * CIRCLE);
+
+    let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
+    let cut = |w: f64| {
+        let (r, s, t) = (16.0f64, 16.0f64.min(w), 15.0);
+        let f = |v: f64| {
+            0.5 * (v * (r * r - v * v).max(0.0).sqrt()
+                + r * r * fmath::asin((v / r).clamp(-1.0, 1.0)))
+        };
+        let s1 = (r - (r * r - (r - t) * (r - t)).sqrt()).min(s);
+        t * s1 + r * (s - s1) - (f(r - s1) - f(r - s))
+    };
+    let n = 20000;
+    let removed16: f64 = (0..n)
+        .map(|i| cut(20.0 * (1.0 - (f64::from(i) + 0.5) / f64::from(n))))
+        .sum::<f64>()
+        * 40.0
+        / f64::from(n);
+    let e = edge_at(&wedge, at);
+    let got = run(&wedge, &[edge_ask(e, Size::Radius(mm(16.0)))]).unwrap();
+    let out = solid(got.done.body);
+    let v = volume(
+        &out,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let want = 6000.0 - removed16;
+    assert!((v - want).abs() < 1e-6 * want, "{v} vs {want}");
+}
