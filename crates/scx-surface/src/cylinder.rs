@@ -6,11 +6,12 @@
 //! sweep circle reparameterised by arc length, four quarter arcs from `X` over
 //! `[0, 2 pi r]` with breaks at `k pi r / 2`; `v` is the height along `Z`.
 
-use core::f64::consts::PI;
+use core::f64::consts::{PI, TAU};
 
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
@@ -197,6 +198,44 @@ impl Cylinder {
     #[must_use]
     pub fn from_step(&self, step: Point2) -> Point2 {
         Point2::new(self.arcs().parameter(step.x), step.y)
+    }
+
+    /// A box in this cylinder's uv holding the radial feet of every point of the convex hull
+    /// of `points` (a NURBS net's control points with positive weights: the hull holds the
+    /// net's image), and whether that is less than half a turn. The box goes from the first
+    /// of the points' angles to the last where they all stand on one side of a plane through
+    /// the axis (the angles taken from the points' mean direction, so a net across the
+    /// frame's x has one range of them), and all the way round where they do not; in height
+    /// from the least to the greatest. `None` for no point, or one not finite.
+    #[must_use]
+    pub fn box_holding<I>(&self, points: I) -> Option<(Extent2d, bool)>
+    where
+        I: IntoIterator<Item = Point3>,
+        I::IntoIter: Clone,
+    {
+        let points = points.into_iter();
+        let f = self.frame;
+        let (x, y) = (f.x().as_vec(), f.y().as_vec());
+        let z = f.z().as_vec() * self.sense.sign();
+        let local = || {
+            points.clone().map(|q| {
+                let d = q - f.origin();
+                (d.dot(x), d.dot(y), d.dot(z))
+            })
+        };
+        let (mx, my) = local().fold((0.0, 0.0), |(a, b), (x, y, _)| (a + x, b + y));
+        let open = local().all(|(x, y, _)| x * mx + y * my > 0.0);
+        let mid = fmath::atan2(my, mx);
+        let over = Extent2d::hull(local().flat_map(|(x, y, v)| {
+            let u = if open {
+                let a = mid + fmath::atan2(mx * y - my * x, mx * x + my * y);
+                [a, a]
+            } else {
+                [0.0, TAU]
+            };
+            u.map(|u| self.from_step(Point2::new(u, v)))
+        }))?;
+        Some((over, open))
     }
 }
 
