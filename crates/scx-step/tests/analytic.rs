@@ -3694,12 +3694,13 @@ fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continu
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
 }
 
-/// A quarter elliptic cone (no quadric, so read as the spline it is) written as a rational
-/// spline patch whose `v` start is collapsed to its apex (1, 2, 0) (semi-axes 7.5 and 5 at
-/// z = 10), in a file stating 0.01 mm, and a face on it bounded by two
-/// of its lines from z = 8 run `past` beyond the apex, a short line between their ends there,
-/// and the ellipse at z = 8.
-fn cone_patch_past_apex(past: f64) -> Exchange {
+/// A quarter cone written as a rational spline patch whose `v` start is collapsed to its apex
+/// (1, 2, 0) (semi-axes `5 x stretch` and 5 at z = 10), in a file stating 0.01 mm, and a face
+/// on it bounded by two of its lines from z = 8 run `past` beyond the apex, a short line
+/// between their ends there, and the ellipse at z = 8. A `stretch` of 1.5 is an elliptic cone
+/// (no quadric, so read as the spline it is); 1.0 is a circular one, which the reader
+/// recognises as a cone.
+fn cone_patch_past_apex(past: f64, stretch: f64) -> Exchange {
     let f = Frame::new(
         Point3::new(1.0, 2.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
@@ -3714,13 +3715,13 @@ fn cone_patch_past_apex(past: f64) -> Exchange {
     let mut w = W::default();
     let surface = moved_rational(&mut w, &n, |_, _, mut p| {
         let k = p[2] / 10.0;
-        p[0] = 1.0 + (p[0] - 1.0) * k * 1.5;
+        p[0] = 1.0 + (p[0] - 1.0) * k * stretch;
         p[1] = 2.0 + (p[1] - 2.0) * k;
         p
     });
     let on = |t: f64, z: f64| {
         [
-            1.0 + 0.75 * z * fmath::cos(t),
+            1.0 + 0.5 * stretch * z * fmath::cos(t),
             2.0 + 0.5 * z * fmath::sin(t),
             z,
         ]
@@ -3739,7 +3740,11 @@ fn cone_patch_past_apex(past: f64) -> Exchange {
     let [pb, pc, qc, qb] = [on(t0, 8.0), on(t1, 8.0), beyond(t1), beyond(t0)];
     let [vb, vc, uc, ub] = [pb, pc, qc, qb].map(|p| w.vertex(p));
     let ax = w.axis([1.0, 2.0, 8.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let circle = w.add(format!("ELLIPSE('',#{ax},{},{})", real(6.0), real(4.0)));
+    let circle = w.add(format!(
+        "ELLIPSE('',#{ax},{},{})",
+        real(4.0 * stretch),
+        real(4.0)
+    ));
     let rim = w.add(format!("EDGE_CURVE('',#{vb},#{vc},#{circle},.T.)"));
     let down_c = w.line_edge((vc, pc), (uc, qc), true);
     let across = w.line_edge((uc, qc), (ub, qb), true);
@@ -3767,7 +3772,7 @@ fn cone_patch_past_apex(past: f64) -> Exchange {
 /// past the short edge's reach between them.
 #[test]
 fn an_edge_past_a_patch_side_collapsed_to_a_point_is_refused() {
-    let past = try_built(&cone_patch_past_apex(2e-3));
+    let past = try_built(&cone_patch_past_apex(2e-3, 1.5));
     assert!(
         matches!(
             past,
@@ -3775,6 +3780,28 @@ fn an_edge_past_a_patch_side_collapsed_to_a_point_is_refused() {
                 | BuildError::Unfinished(FinishCause::Geometry(
                     GeometryCause::UseEndOffVertex { .. }
                 )))
+        ),
+        "{:?}",
+        past.as_ref().map(|b| (&b.notes, &b.findings))
+    );
+}
+
+/// Row PF2909 (12-11): the same face on a circular cone (read as a `Cone`, so no patch is
+/// continued) is refused with the writer's `PoleNeedsEdge` and does not spin. Its lines'
+/// ends past the apex leave the joint after the pole's collapsed edge off by their overrun;
+/// before this row the reader added another collapsed edge there each time the writer named
+/// the joint, and the import never ended (>17 min). A second collapsed edge at a joint ends
+/// the pole's turn where the first did, so the reader now refuses there.
+#[test]
+fn an_edge_past_a_circular_cone_apex_is_refused_at_its_pole_joint() {
+    let past = try_built(&cone_patch_past_apex(2e-3, 1.0));
+    assert!(
+        matches!(
+            past,
+            Err(BuildError::Pcurve {
+                cause: PcurveWriteError::PoleNeedsEdge { .. },
+                ..
+            })
         ),
         "{:?}",
         past.as_ref().map(|b| (&b.notes, &b.findings))
