@@ -81276,7 +81276,9 @@ crossings that have no true intersection. It does not, so no code changed.
     there.
 - **Where.** `scx-boolean/src/removed.rs::lenses` reads, before the selection, each touch and
   tangent section whose cells could leave a lens out either way, with the same `slab` reading as
-  `films`. It takes the feet and offset `s` along `a`'s normal and the relative normal curvature
+  `films`. Where both surfaces are planes, spheres or cylinders, closed-form normals and
+  curvatures at the contact first say whether a lens is possible at all (`may_lens`), so a union
+  of balls standing apart takes no feet. Otherwise it takes the feet and offset `s` along `a`'s normal and the relative normal curvature
   `K` (`b`'s about `a`'s normal, less `a`'s) from three tangent directions. A sphere's curvature
   is its closed form `1/r`, because its pole has a degenerate jet; a plane's is 0; every other
   kind's comes from `Surface::normal_curvature`. A lens exists where `K` bends against `s` in
@@ -81310,5 +81312,8 @@ crossings that have no true intersection. It does not, so no code changed.
   section, so the guard never asks and the lens is lost silently. At 0 and 90 degrees the
   intersection is refused `ThinnerThanResolution`. The pin has not been run on it.
 - retries: none. slow-downs: none measured (above); added work is two feet (six at a section)
-  and six normal curvatures per contact whose cells could leave a lens out. sampled: none.
+  and six normal curvatures per contact whose cells could leave a lens out, after the closed-form
+  check where both surfaces are planes, spheres or cylinders. Without that check the `t_slice`
+  work counts rose by two feet per touch (tangent-sphere-box 17 -> 19, seam-box-minus-sphere
+  86 -> 98, four seam recipes 12 -> 14 or 9 -> 11); with it they are back at the baseline. sampled: none.
   solidcore bugs: none. pin-shape: none (scx-only record; the pin drops these lenses silently).

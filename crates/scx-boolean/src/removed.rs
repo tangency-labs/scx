@@ -20,7 +20,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
 use scx_surface::Surface;
@@ -240,7 +240,7 @@ fn offset(
     let foot = |face: Face<'_>,
                 side: Side,
                 budget: &mut Budget|
-     -> Result<Option<(Point3, scx_num::vector3d::Vec3)>, BooleanError> {
+     -> Result<Option<(Point3, Vec3)>, BooleanError> {
         if let Surface::Plane(pl) = face.surface() {
             let n = pl.frame().z().as_vec();
             return Ok(Some((p - n * (p - pl.frame().origin()).dot(n), n)));
@@ -415,8 +415,23 @@ pub(crate) fn lenses(
         {
             continue;
         }
+        // Planes, spheres and cylinders say by closed forms at the contact, with no foot,
+        // whether their surfaces could cross around it the way that leaves a lens out (a
+        // union of balls standing apart cannot): the feet are taken only where they could.
+        let across = section.and_then(|sec| {
+            sec.curve
+                .tangent_dir(sec.t.mid(), Approach::Above)
+                .map(scx_num::math::UnitVec3::as_vec)
+        });
+        if section.is_some() && across.is_none() {
+            continue;
+        }
+        if !may_lens(face_a.surface(), face_b.surface(), at, across, &how) {
+            continue;
+        }
         // perf: two feet per contact (six at a tangent section) and six normal curvatures,
-        // only where the selection would leave a lens out one way or the other (PF2819).
+        // only where the selection would leave a lens out one way or the other and the
+        // closed forms do not rule a lens out (PF2819).
         let Some(read) = read_at(face_a, face_b, at, budget, stop)? else {
             continue;
         };
@@ -433,7 +448,7 @@ pub(crate) fn lenses(
         } else {
             -1.0
         };
-        let bend = |face: Face<'_>, uv: Point2, d: scx_num::vector3d::Vec3| match face.surface() {
+        let bend = |face: Face<'_>, uv: Point2, d: Vec3| match face.surface() {
             Surface::Plane(_) => Some(0.0),
             // A sphere bends by `1 / r` in every direction, its poles included (where the
             // jet's partials are degenerate): against a normal pointing away from the
@@ -447,7 +462,7 @@ pub(crate) fn lenses(
                 .normal_curvature(uv, [Approach::Above; 2], d)
                 .map(|b| b.along),
         };
-        let rel = |d: scx_num::vector3d::Vec3| -> Option<f64> {
+        let rel = |d: Vec3| -> Option<f64> {
             Some(sigma * bend(face_b, read.uv[1], d)? - bend(face_a, read.uv[0], d)?)
         };
         let area = match section {
@@ -516,8 +531,8 @@ pub(crate) fn lenses(
 /// and `b`'s offset from `a` along `a`'s normal.
 struct Read {
     uv: [Point2; 2],
-    na: scx_num::vector3d::Vec3,
-    nb: scx_num::vector3d::Vec3,
+    na: Vec3,
+    nb: Vec3,
     s: f64,
 }
 
@@ -548,15 +563,99 @@ fn read_at(
 }
 
 /// A unit vector square to the unit `n`.
-fn square_to(n: scx_num::vector3d::Vec3) -> Option<scx_num::vector3d::Vec3> {
+fn square_to(n: Vec3) -> Option<Vec3> {
     let pick = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
-        scx_num::vector3d::Vec3::X
+        Vec3::X
     } else if n.y.abs() <= n.z.abs() {
-        scx_num::vector3d::Vec3::Y
+        Vec3::Y
     } else {
-        scx_num::vector3d::Vec3::Z
+        Vec3::Z
     };
     let t = n.cross(pick);
     let l = t.length();
     (l > 0.0).then(|| t * (1.0 / l))
+}
+
+/// Whether `a` and `b` could cross around the contact at `p` so that the selection leaves the
+/// lens between them out: some offset sign `s` for which `how` gives a kind and the relative
+/// curvature bends against `s` (in every direction at a point; square to `along` at a
+/// section). Read by closed forms at `p` for planes, spheres and cylinders, whose normals and
+/// curvatures there are those at their feet to within the contact's coincidence; `true` for
+/// every other pair (the feet decide).
+fn may_lens(
+    a: &Surface,
+    b: &Surface,
+    p: Point3,
+    along: Option<Vec3>,
+    how: &dyn Fn(f64, bool) -> Option<Removal>,
+) -> bool {
+    let (Some(na), Some(nb)) = (closed_normal(a, p), closed_normal(b, p)) else {
+        return true;
+    };
+    let toward = na.dot(nb) > 0.0;
+    let sigma = if toward { 1.0 } else { -1.0 };
+    let rel = |d: Vec3| -> Option<f64> { Some(sigma * closed_bend(b, d)? - closed_bend(a, d)?) };
+    let bends: Vec<f64> = if let Some(t) = along {
+        let Some(k) = rel(na.cross(t)) else {
+            return true;
+        };
+        vec![k]
+    } else {
+        let Some(t1) = square_to(na) else {
+            return true;
+        };
+        let t2 = na.cross(t1);
+        let (Some(k11), Some(k22), Some(k33)) = (
+            rel(t1),
+            rel(t2),
+            rel((t1 + t2) * core::f64::consts::FRAC_1_SQRT_2),
+        ) else {
+            return true;
+        };
+        let k12 = k33 - 0.5 * (k11 + k22);
+        let mean = 0.5 * (k11 + k22);
+        let gap = (0.25 * (k11 - k22) * (k11 - k22) + k12 * k12).sqrt();
+        vec![mean + gap, mean - gap]
+    };
+    [1.0, -1.0]
+        .into_iter()
+        .any(|s| how(s, toward).is_some() && bends.iter().all(|&k| s * k < 0.0))
+}
+
+/// The natural unit normal of a plane, sphere or cylinder at its point nearest `p`; `None`
+/// for other kinds, a sphere's centre or a cylinder's axis.
+fn closed_normal(surface: &Surface, p: Point3) -> Option<Vec3> {
+    let unit = |v: Vec3| {
+        let l = v.length();
+        (l > 0.0).then(|| v * (1.0 / l))
+    };
+    match surface {
+        Surface::Plane(k) => Some(k.frame().z().as_vec()),
+        Surface::Sphere(k) => unit(p - k.frame().origin()).map(|n| n * k.sense().sign()),
+        Surface::Cylinder(k) => {
+            let z = k.frame().z().as_vec();
+            let v = p - k.frame().origin();
+            unit(v - z * v.dot(z)).map(|n| n * k.sense().sign())
+        }
+        _ => None,
+    }
+}
+
+/// The normal curvature along the tangent `d` about [`closed_normal`]'s normal, by closed
+/// form: 0 on a plane, `-1 / r` on a sphere, `-(1 - (d . axis)^2) / r` on a cylinder (for `d`
+/// of unit length), negated for a reversed sense; `None` for other kinds.
+fn closed_bend(surface: &Surface, d: Vec3) -> Option<f64> {
+    let l = d.length();
+    if l <= 0.0 {
+        return None;
+    }
+    match surface {
+        Surface::Plane(_) => Some(0.0),
+        Surface::Sphere(k) => Some(-k.sense().sign() / k.radius().mm()),
+        Surface::Cylinder(k) => {
+            let c = d.dot(k.frame().z().as_vec()) / l;
+            Some(-k.sense().sign() * (1.0 - c * c) / k.radius().mm())
+        }
+        _ => None,
+    }
 }
