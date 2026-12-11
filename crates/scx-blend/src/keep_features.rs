@@ -1760,7 +1760,6 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         mut fills,
-        removed,
     } = blend_with(&deleted.body, asks, opts, cx)?;
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
@@ -1971,10 +1970,7 @@ pub(crate) fn blend_kept(
         at = step.body;
     }
     let report = reported(&at, work);
-    Ok(Blended {
-        removed,
-        ..Blended::new(Done::new(at, changes, report), made, fills)
-    })
+    Ok(Blended::new(Done::new(at, changes, report), made, fills))
 }
 
 /// The eight corners of a box.
@@ -2035,7 +2031,12 @@ pub(crate) fn operand_origins(mut c: Changes, of: impl Fn(Entity) -> Vec<Origin>
 
 /// The made faces and fills carried across one step: a face kept stays, each piece cut from a
 /// made face is made as it was, a face gone goes.
-fn carry_made(made: &mut Vec<MadeFace>, fills: &mut [crate::MadeFill], c: &Changes, out: &Brep) {
+pub(crate) fn carry_made(
+    made: &mut Vec<MadeFace>,
+    fills: &mut [crate::MadeFill],
+    c: &Changes,
+    out: &Brep,
+) {
     let mut next = Vec::with_capacity(made.len());
     for m in made.iter() {
         if out.face(m.face).is_some() && !c.faces.removed.contains(&m.face) {

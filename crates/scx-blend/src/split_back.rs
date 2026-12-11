@@ -314,12 +314,8 @@ pub(crate) fn blend_put_back(
         interval,
     } = back;
     let face = on.face;
-    let Blended {
-        done,
-        made,
-        fills,
-        removed,
-    } = cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
+    let Blended { done, made, fills } =
+        cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
     // what the merged face became: itself, or its pieces
     let became: Vec<FaceId> = match done.changes.faces.split_of(face) {
         Some(s) => s.pieces.clone(),
@@ -347,8 +343,5 @@ pub(crate) fn blend_put_back(
             Err(e) => return Err(refused(BackError::Imprint(e))),
         };
     let report = reported(&body, budget.used());
-    Ok(Blended {
-        removed,
-        ..Blended::new(Done::new(body, changes, report), made, fills)
-    })
+    Ok(Blended::new(Done::new(body, changes, report), made, fills))
 }

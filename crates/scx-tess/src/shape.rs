@@ -596,9 +596,10 @@ type SideMap =
 
 /// Fibonacci hashing of a side's two indices (Knuth, TAOCP 6.4): each word is mixed in and
 /// multiplied by 2^64 over the golden ratio. The keys are indices made here, never input, so a
-/// keyed hash buys nothing; the flips look a side up several times each.
+/// keyed hash buys nothing; the flips look a side up several times each, and
+/// [`crate::curved::refine`] a triangle's three each round.
 #[derive(Default)]
-struct SideHasher(u64);
+pub(crate) struct SideHasher(u64);
 
 impl std::hash::Hasher for SideHasher {
     fn finish(&self) -> u64 {

@@ -679,3 +679,67 @@ fn a_sampler_shares_a_nurbs_face_grid_and_gives_each_edge_its_own_samples() {
         Err(TessError::Refused(TessRefusal::Resolution { .. }))
     ));
 }
+
+/// PF2823: a lofted fuselage (scx-make's loft through fourteen circles, nose to tail over
+/// 2 m, the centres climbing toward the tail: one NURBS wall of fourteen `v` spans between two
+/// planar caps). Refined incrementally, each round inserting its points into the face's
+/// triangulation and reading only the triangles it made, the mesh is closed, manifold and
+/// outward with no fold, every face's stated bound is within the chord, the volume is within
+/// chord times area of the body's, under the display angle no side's corner normals turn past
+/// it, and the same body twice is the same mesh.
+#[test]
+fn a_lofted_fuselage_meshes_closed_within_the_chord() {
+    let body = scx_record::read_text(
+        include_str!("data/lofted_fuselage.txt"),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let acc = RelAccuracy::new(1e-9).unwrap();
+    let stop = Stop::new();
+    let vol = volume(
+        &body,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap()
+    .value;
+    let ar = area(
+        &body,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap()
+    .value;
+    for chord in [2.0, 0.5] {
+        let mesh = mesh_of(&body, &spec(chord)).unwrap();
+        let m = oracle::Mesh {
+            vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+            triangles: mesh.triangles.clone(),
+        };
+        let v = oracle::violations(&m, oracle::Limits::default());
+        assert!(v.is_empty(), "chord {chord}: {v:?}");
+        let gap = oracle::volume_gap(&m, vol, oracle::chord_bound(chord, ar));
+        assert!(gap.holds(), "chord {chord}: {gap:?}");
+        for (f, b) in &mesh.chord_bound {
+            assert!(
+                b.mm() <= chord * (1.0 + 1e-9),
+                "chord {chord}: {f:?} bound {b:?}"
+            );
+        }
+    }
+    let angled = spec(0.5).with_angle(scx_tess::DISPLAY_ANGLE).unwrap();
+    let mesh = mesh_of(&body, &angled).unwrap();
+    let most = 2.0 * scx_num::fmath::sin(0.5 * scx_tess::DISPLAY_ANGLE);
+    for (k, n) in mesh.normals.iter().enumerate() {
+        for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+            let g = gap(n[i], n[j]);
+            assert!(g <= most * (1.0 + 1e-9), "triangle {k}: normals {g} apart");
+        }
+    }
+    assert_eq!(mesh, mesh_of(&body, &angled).unwrap());
+}

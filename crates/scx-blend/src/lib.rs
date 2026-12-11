@@ -186,8 +186,8 @@ pub use fit::FIT_BASIS;
 pub use foot::Unread;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{
-    Blended, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems, blend,
-    blend_with,
+    Blended, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems, SwallowedWhy,
+    blend, blend_with,
 };
 pub use keep_features::KeepError;
 pub use leave::{Leave, leaves};

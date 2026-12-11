@@ -495,13 +495,16 @@ fn finished(
     let _ = work.charge(findings.spent.work);
     // A gap kept within the file's stated uncertainty though past the body's size (row
     // PF2029) holds while the body's edges stay apart at the accuracies it gives them. Where
-    // two edges or vertices then lie within coincidence, the body has no extent the file can
+    // two edges (or an edge and a chain of two, PF2767) or vertices then lie within
+    // coincidence, the body has no extent the file can
     // state, and it is refused as a gap past it is (row PF2063), never built with the finding.
     if let Some(past) = parts.kept_past.take()
         && findings.list.iter().any(|f| {
             matches!(
                 f,
-                Finding::EdgesWithinCoincidence { .. } | Finding::VerticesWithinCoincidence { .. }
+                Finding::EdgesWithinCoincidence { .. }
+                    | Finding::EdgeAlongChain { .. }
+                    | Finding::VerticesWithinCoincidence { .. }
             )
         })
     {

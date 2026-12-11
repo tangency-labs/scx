@@ -34,6 +34,8 @@
 //! - [`Finding::VerticesWithinCoincidence`]: two vertices within the larger of their reaches;
 //! - [`Finding::EdgesWithinCoincidence`]: two edges of the same two vertices, each within the
 //!   sum of their reaches of the other (`PF1801`);
+//! - [`Finding::EdgeAlongChain`]: an edge and a chain of two edges joined at a vertex, from
+//!   its one vertex to its other, each within coincidence of the other (`PF2767`);
 //!
 //! and, by the records alone ([`odd_surfaces`](crate::structure), `PF1801`):
 //!
@@ -314,6 +316,23 @@ pub enum Finding {
         /// The larger of the two one-sided distances; its upper bound is within `allowed`.
         gap: Bracket,
         /// The two reaches, summed.
+        allowed: Length,
+    },
+    /// An edge and a chain of two other edges joined at a vertex,
+    /// from the edge's one vertex to its other, lie within coincidence of each other (row
+    /// `PF2767`): each point of the edge within the allowance of the chain and each point of
+    /// the chain within it of the edge (certified one-sided Hausdorff distances), so they
+    /// are one edge that the body holds twice, the second copy split at a vertex (a seam's
+    /// end, PF2763's open lens) proved further than the allowance from both of its ends. [`Finding::EdgesWithinCoincidence`] for a chain of one.
+    /// Every scope asks it.
+    EdgeAlongChain {
+        /// The edge.
+        edge: EdgeId,
+        /// The chain, from the edge's first vertex (its start) to its last.
+        chain: [EdgeId; 2],
+        /// The largest of the one-sided distances; its upper bound is within `allowed`.
+        gap: Bracket,
+        /// The edge's reach plus the narrower of the chain's two.
         allowed: Length,
     },
     /// The closed surface through `face` has an odd Euler count (row `PF1801`): no closed
@@ -642,6 +661,20 @@ pub enum Undecided {
         a: EdgeId,
         /// The higher edge.
         b: EdgeId,
+        /// The bracket.
+        gap: Bracket,
+        /// The allowance.
+        allowed: Length,
+        /// Why.
+        why: Why,
+    },
+    /// As [`Finding::EdgeAlongChain`], undecided: a one-sided distance's bracket holds the
+    /// allowance, or its search ended first (the bracket then is what it reached).
+    EdgeAlongChain {
+        /// The edge.
+        edge: EdgeId,
+        /// The chain, from the edge's start.
+        chain: [EdgeId; 2],
         /// The bracket.
         gap: Bracket,
         /// The allowance.
@@ -1447,6 +1480,7 @@ fn checked(
     let found = gaps::run(body, scope, proved, only.as_deref(), &mut budget, cx.stop)?;
     let clear = clearance::run(body, &mut budget, cx.stop)?;
     let twins = clearance::edges(body, &mut budget, cx.stop)?;
+    let chained = clearance::chains(body, &mut budget, cx.stop)?;
     let tubes = tube::run(body, scope, &mut budget, cx.stop)?;
     let order = radial::run(body, &mut budget, cx.stop)?;
     let flaws = health::run(body, &mut budget, cx.stop)?;
@@ -1454,6 +1488,7 @@ fn checked(
     list.extend(found.list);
     list.extend(clear.list);
     list.extend(twins.list);
+    list.extend(chained.list);
     list.extend(tubes.list);
     list.extend(order.list);
     list.extend(flaws);
@@ -1461,6 +1496,7 @@ fn checked(
     let mut undecided = found.undecided;
     undecided.extend(clear.undecided);
     undecided.extend(twins.undecided);
+    undecided.extend(chained.undecided);
     undecided.extend(tubes.undecided);
     undecided.extend(order.undecided);
     let mut knees = Vec::new();

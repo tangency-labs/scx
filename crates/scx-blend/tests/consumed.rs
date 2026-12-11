@@ -541,42 +541,100 @@ fn cube_corner() -> (Brep, [Vec<EdgeId>; 3]) {
     (cube, [x, y, z])
 }
 
-/// Row `PF1271`, the pin's `overflow_goes_first_on_a_cube_corner_matches_the_closed_form`
-/// (`wr634_overflow_first.rs`): R21 on the x edge is wider than both its faces all across,
-/// so it goes first and takes them whole, and with them the y edge (on z = 0) and the z edge
-/// (on y = 0), asked at R5: those two are removed, and the body is the R21's alone (the pin's
-/// `dropped`, `[false, true, true]`). Asked in either order.
+/// The cube corner's R21 with its y and z edges asked at `rs` as well (row `PF2798`): the
+/// volume of the intersection of the three single rounds, `ys` the uprights asked (1 or 2).
+/// Each upright's round takes `x < xb(z) = rs - sqrt(rs^2 - (rs - z)^2)` for `z < rs` (the y
+/// edge; the z edge alike in `y`) from what the R21 leaves, the strip of `y` from
+/// `21 - sqrt(441 - (21 - z)^2)` to 20 at height `z`. For `rs` under `21 - sqrt(220.5)`
+/// (about 6.15) the two uprights' rounds meet only where the R21 took everything (`y, z <
+/// rs` lies outside its circle), so each takes its own part: the R21's volume less `n`
+/// times `int xb(z) (sqrt(441 - (21 - z)^2) - 1) dz` from where the circle meets `y = 20`,
+/// `z0 = 21 - sqrt(440)`, to `rs`; with `z = z0 + u^2` the square root's end is smooth.
+fn carried(rs: f64, ys: f64) -> f64 {
+    assert!(rs < 21.0 - 220.5_f64.sqrt());
+    let z0 = 21.0 - 440.0_f64.sqrt();
+    let xb = |z: f64| rs - (rs * rs - (rs - z) * (rs - z)).max(0.0).sqrt();
+    let strip = |z: f64| (441.0 - (21.0 - z) * (21.0 - z)).max(0.0).sqrt() - 1.0;
+    let f = |u: f64| {
+        let z = z0 + u * u;
+        xb(z) * strip(z) * 2.0 * u
+    };
+    let (nodes, panels) = (crate::knife_tip_loop::gauss_legendre(24), 64);
+    let (a, b) = (0.0, (rs - z0).sqrt());
+    let step = (b - a) / f64::from(panels);
+    let taken: f64 = (0..panels)
+        .map(|k| {
+            let mid = a + step * (f64::from(k) + 0.5);
+            nodes
+                .iter()
+                .map(|&(t, w)| 0.5 * step * w * f(mid + 0.5 * step * t))
+                .sum::<f64>()
+        })
+        .sum();
+    r21_corner().0 - ys * taken
+}
+
+/// Clean under the full check, as well as [`sound`].
+fn full(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+}
+
+/// Rows `PF1271` and `PF2798` (docs/07 §12, the owner's selection-intent ruling): R21 on the
+/// x edge is wider than both its faces all across, so it goes first and takes them whole,
+/// and with them the y edge (on z = 0) and the z edge (on y = 0), asked at R5 or R3. The pin
+/// drops those two (its `dropped`, `[false, true, true]`, the pin's
+/// `overflow_goes_first_on_a_cube_corner_matches_the_closed_form`, `wr634_overflow_first.rs`;
+/// docs/12 `overflowed-round-drops-an-asked-edge`). They are carried instead: each
+/// upright's round alone, intersected with the R21's, to the intersection of the single
+/// rounds ([`carried`]), Full-clean, its faces named by its ask. Asked in either order, and
+/// with one upright alone. Before PF2798 scx built the R21 alone here and listed both
+/// uprights removed.
 #[test]
-fn a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes() {
+fn a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried() {
     let (cube, [x, y, z]) = cube_corner();
     let (v, a) = r21_corner();
-    let alone = check(&cube, &[round(x.clone(), 21.0)], v, a, 5);
-    let asks = [
-        round(x.clone(), 21.0),
-        round(y.clone(), 5.0),
-        round(z.clone(), 5.0),
-    ];
-    let both = check(&cube, &asks, v, a, 5);
-    assert_eq!(
-        scx_record::encode(&both).unwrap(),
-        scx_record::encode(&alone).unwrap()
-    );
-    let got = run(&cube, &asks);
-    assert_eq!(got.removed, [y[0], z[0]]);
-    assert!(got.made.iter().all(|m| m.ask() == 0 && m.chain() == 0));
-    // the removed edges asked first: reported in the order asked, the faces named by the
-    // R21's place
-    let asks = [
-        round(z.clone(), 5.0),
-        round(x.clone(), 21.0),
-        round(y.clone(), 5.0),
-    ];
-    let got = run(&cube, &asks);
-    assert_eq!(got.removed, [z[0], y[0]]);
-    assert!(got.made.iter().all(|m| m.ask() == 1));
-    close(vol(&got.done.body), v);
-    // a single ask removes nothing
-    assert!(run(&cube, &[round(x, 21.0)]).removed.is_empty());
+    check(&cube, &[round(x.clone(), 21.0)], v, a, 5);
+    for rs in [5.0, 3.0] {
+        let asks = [
+            round(x.clone(), 21.0),
+            round(y.clone(), rs),
+            round(z.clone(), rs),
+        ];
+        let got = run(&cube, &asks);
+        let out = &got.done.body;
+        sound(out);
+        full(out);
+        close(vol(out), carried(rs, 2.0));
+        assert_eq!(out.faces().len(), 7, "rs {rs}");
+        for ask in 0..3 {
+            assert!(got.made.iter().any(|m| m.ask() == ask), "rs {rs} ask {ask}");
+        }
+        let again = run(&cube, &asks);
+        assert_eq!(
+            scx_record::encode(out).unwrap(),
+            scx_record::encode(&again.done.body).unwrap()
+        );
+        // the uprights asked first: the same body, the faces named by their places
+        let asks = [
+            round(z.clone(), rs),
+            round(x.clone(), 21.0),
+            round(y.clone(), rs),
+        ];
+        let got = run(&cube, &asks);
+        sound(&got.done.body);
+        close(vol(&got.done.body), carried(rs, 2.0));
+        assert!(got.made.iter().any(|m| m.ask() == 0 && m.edge() == z[0]));
+        assert!(got.made.iter().any(|m| m.ask() == 2 && m.edge() == y[0]));
+        // one upright
+        let got = run(&cube, &[round(x.clone(), 21.0), round(y.clone(), rs)]);
+        full(&got.done.body);
+        close(vol(&got.done.body), carried(rs, 1.0));
+        assert_eq!(got.done.body.faces().len(), 6, "rs {rs}");
+    }
 }
 
 /// Row `PF1271`, what is left blended after: the pin's
@@ -584,9 +642,10 @@ fn a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes() {
 /// out. A boss r4 stands on the cube's top at (12, 12), 3 tall, its top rim asked at r0.3
 /// beside the corner's R21 and R5s. The R21 goes first; the boss lies inside its circle (its
 /// farthest point, (y, z) = (8, 23), is 13.2 from (21, 21)), so its rim is left whole and
-/// rounded in the second pass. The volume is the corner's plus what the boss adds with its
-/// round, the same boss rounded on the plain cube less the cube's 8000 (the two blends are
-/// apart); the y and z edges are removed, the rim is not.
+/// rounded in the second pass. The y and z edges, which the pin drops, are carried (row
+/// `PF2798`). The volume is the carried corner's ([`carried`]) plus what the boss adds with
+/// its round, the same boss rounded on the plain cube less the cube's 8000 (the blends are
+/// apart).
 #[test]
 fn what_the_lead_leaves_is_rounded_after_it() {
     let boss = combine(
@@ -613,7 +672,6 @@ fn what_the_lead_leaves_is_rounded_after_it() {
         (fmath::hypot(q.x - 12.0, q.y - 12.0) - 4.0).abs() < 1e-9 && (q.z - 23.0).abs() < 1e-9
     });
     let alone = run(&boss, &[round(rim.clone(), 0.3)]);
-    assert!(alone.removed.is_empty());
     let boss_adds = vol(&alone.done.body) - 8000.0;
     let x = edges_where(&boss, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
     let y = edges_where(&boss, |q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
@@ -626,8 +684,140 @@ fn what_the_lead_leaves_is_rounded_after_it() {
     ];
     let got = run(&boss, &asks);
     sound(&got.done.body);
-    assert_eq!(got.removed, [y[0], z[0]]);
-    close(vol(&got.done.body), r21_corner().0 + boss_adds);
-    assert!(got.made.iter().any(|m| m.ask() == 0));
-    assert!(got.made.iter().any(|m| m.ask() == 1));
+    full(&got.done.body);
+    close(vol(&got.done.body), carried(5.0, 2.0) + boss_adds);
+    for ask in 0..4 {
+        assert!(got.made.iter().any(|m| m.ask() == ask), "ask {ask}");
+    }
+}
+
+/// The plate [0, 10]^2 x [0, 3] with its top front edge (y = 0, z = 3) rounded `big` (over
+/// the plate's 3, so off its front face) and its bottom front edge (y = 0, z = 0) `r`: the
+/// volume of the intersection of the two single rounds, 10 times the section's area. At `y`
+/// the top round leaves `z < zt(y) = 3 - big + sqrt(big^2 - (big - y)^2)` (`y < big`), the
+/// bottom one `z > zb(y) = r - sqrt(r^2 - (r - y)^2)` (`y < r`); the section starts where
+/// they cross, `y*` in `(0, r)` (`zt` rises, `zb` falls), and is smooth between `y*`, `r`
+/// and `big`, each piece by Gauss-Legendre.
+fn plate_front(big: f64, r: f64) -> f64 {
+    assert!(big > 3.0 && r < big && big < 10.0);
+    let zt = |y: f64| 3.0 - big + (big * big - (big - y) * (big - y)).max(0.0).sqrt();
+    let zb = |y: f64| {
+        if y < r {
+            r - (r * r - (r - y) * (r - y)).max(0.0).sqrt()
+        } else {
+            0.0
+        }
+    };
+    let g = |y: f64| zt(y) - zb(y);
+    let (mut lo, mut hi) = (0.0, r);
+    for _ in 0..200 {
+        let m = 0.5 * (lo + hi);
+        if g(m) < 0.0 { lo = m } else { hi = m }
+    }
+    let nodes = crate::knife_tip_loop::gauss_legendre(24);
+    let piece = |a: f64, b: f64| -> f64 {
+        let panels = 64;
+        let step = (b - a) / f64::from(panels);
+        (0..panels)
+            .map(|k| {
+                let mid = a + step * (f64::from(k) + 0.5);
+                nodes
+                    .iter()
+                    .map(|&(t, w)| 0.5 * step * w * g(mid + 0.5 * step * t))
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    10.0 * (piece(hi, r) + piece(r, big) + 3.0 * (10.0 - big))
+}
+
+/// The plate of [`plate_front`] with a boss r1.5, 1 tall, at (5, 7) on its top.
+fn plate_boss() -> Brep {
+    let frame = Frame::new(
+        Point3::new(5.0, 7.0, 3.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let boss = cylinder(
+        &frame,
+        mm(1.5),
+        mm(1.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    combine(
+        &rect(0.0, 0.0, 10.0, 10.0, 0.0, 3.0),
+        &boss,
+        BooleanOp::Union,
+    )
+}
+
+/// Row `PF2798`, a concave round beside the carry (ib-review-1's F1): the plate's top front
+/// R3.5 goes first (it is wider than the plate is thick) and takes the bottom front r1 whole,
+/// which is carried; the boss's root is asked at r0.3, a concave round that adds material far
+/// from what the r1 takes away, so the r1 is carried by taking its region from the passes'
+/// body (an intersection would cut the root's material away). The volume is the two single
+/// front rounds' intersection ([`plate_front`], 272.263590873) plus the boss (`2.25 pi`) plus
+/// the root's section `0.09 (1 - pi/4)` swept about the axis at `1.5 + 0.3 d` (Pappus):
+/// 279.522338073. Main built 281.029729583 here, the r1 dropped; the first PF2798 build
+/// refused it (`Swallowed`, `Adds`) for any concave round in the plan. The boss's rim (a
+/// convex r0.3) in place of the root still builds through the intersection.
+#[test]
+fn a_concave_round_away_from_the_carried_one_keeps_it() {
+    let b = plate_boss();
+    let top = edges_where(&b, |q| q.y.abs() < 1e-9 && (q.z - 3.0).abs() < 1e-9);
+    let bot = edges_where(&b, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    let ring = |z: f64| {
+        edges_where(&b, move |q| {
+            (fmath::hypot(q.x - 5.0, q.y - 7.0) - 1.5).abs() < 1e-9 && (q.z - z).abs() < 1e-9
+        })
+    };
+    let section = 0.09 * (1.0 - 0.25 * PI);
+    let base = plate_front(3.5, 1.0) + 2.25 * PI;
+    for (name, edges, v) in [
+        (
+            "root",
+            ring(3.0),
+            base + 2.0 * PI * (1.5 + 0.3 * d()) * section,
+        ),
+        (
+            "rim",
+            ring(4.0),
+            base - 2.0 * PI * (1.5 - 0.3 * d()) * section,
+        ),
+    ] {
+        let asks = [
+            round(edges, 0.3),
+            round(top.clone(), 3.5),
+            round(bot.clone(), 1.0),
+        ];
+        let got = run(&b, &asks);
+        let out = &got.done.body;
+        sound(out);
+        full(out);
+        close(vol(out), v);
+        for ask in 0..3 {
+            assert!(got.made.iter().any(|m| m.ask() == ask), "{name} ask {ask}");
+        }
+        let again = run(&b, &asks);
+        assert_eq!(
+            scx_record::encode(out).unwrap(),
+            scx_record::encode(&again.done.body).unwrap(),
+            "{name}"
+        );
+    }
+    // the plate alone, both orders: the closed form
+    let plate = rect(0.0, 0.0, 10.0, 10.0, 0.0, 3.0);
+    let top = edges_where(&plate, |q| q.y.abs() < 1e-9 && (q.z - 3.0).abs() < 1e-9);
+    let bot = edges_where(&plate, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    for asks in [
+        [round(top.clone(), 3.5), round(bot.clone(), 1.0)],
+        [round(bot.clone(), 1.0), round(top.clone(), 3.5)],
+    ] {
+        let out = run(&plate, &asks).done.body;
+        full(&out);
+        close(vol(&out), plate_front(3.5, 1.0));
+    }
 }

@@ -974,7 +974,6 @@ fn a_wall_and_ledge_round_at_a_step_with_only_the_ledge_past_its_face() {
                 asks.len()
             );
             assert_eq!(got.made.len(), 2, "r {r}");
-            assert!(got.removed.is_empty());
         }
     }
 }
