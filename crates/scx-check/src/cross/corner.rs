@@ -3313,8 +3313,9 @@ pub(super) fn local(
     }
 }
 
-/// A bound `B` on `|D| = |h_a - h_b|` on the seam disc's circle of radius `seam` about `V'`
-/// (row `PF2643`). A pole face's points there lie within `2 seam` of `A'` in the plane
+/// A bound `B` on `|D| = |h_a - h_b|` on the circle of radius `seam` about `V'`: the seam
+/// disc's (row `PF2643`), or the apart cone's cut circle, at least `|A - V|` (row `PF2704`).
+/// A pole face's points there lie within `2 seam` of `A'` in the plane
 /// (`|A' - V'| <= seam`) and so within `|n . (A - V)| + kmax ρ² + lean ρ + gap` of `V`'s
 /// plane; a regular face's within `lift + G seam`, `lift` its height bound at `V'` and `G`
 /// its gradient bound. `None` where both faces are pole faces (left to the two-pole read).
