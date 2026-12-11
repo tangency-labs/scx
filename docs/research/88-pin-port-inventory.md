@@ -86855,3 +86855,63 @@ Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `
 
 sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
 error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
+
+## PF2671 and PF2994 as built (12-06): a procedural pair that meets on nothing is asked; a path sweep's walls have no `TooFine`
+
+**PF2671 (ruling 12-11, option (b) only).** `tw` is the square of half-width 5 twisted a quarter turn round the
+quarter bend of radius 30. Its four walls are fits with pads 2.98e-6, 2.99e-6, 4.65e-6 and 2.59e-6. The third
+wall's accuracy on its net (its own 4.65e-6 plus twice the pad, 13.95e-6) is past the allowance 1.0e-5, so
+`cross::pair` marked it `held` and refused every pair with it at once (`SsiRefused { Procedural }`): 0-2, 2-4,
+2-5. Now a pair that shares no edge and no vertex, and whose two pads together are within the ask's
+coincidence, is never `held`. It is asked on the nets with grown accuracies, as any pair is. `tw`'s 0-2 is
+decided clean; 2-4 and 2-5 (they share edges with the caps) stay refused. (a), reading the definitions
+wherever a held face shares an edge, is not taken: it cost `twisted_cut` +79% for pairs that still ended
+`AtAllowance` (research 88 "PF2671 as built (12-06, WIP)" holds its figures).
+
+Why (b) cannot give a wrong "no crossing":
+- `held` guards the claims made under the allowance along a shared edge or at a shared vertex: the strips, the
+  narrow ends and the bands, each read on the net and each taking the face's accuracy on its net. At 13.95e-6
+  against the allowance 1e-5 none of them has room. A pair with no shared edge and no vertex makes none of
+  those claims. Its only question is whether the faces meet anywhere, and the allowance does not enter it.
+- Each net is within its pad of its face at the same parameters (`Procedural::bound`, certified). If the faces
+  had a common point `p`, the nets would hold points within `pad_a` and `pad_b` of `p`, so within
+  `pad_a + pad_b` of each other.
+- The general intersector drops a piece pair only when it proves the two pieces apart by more than the
+  coincidence (`scx-ssi` `general::pieces` module doc), and an empty `Traced` is its proof that the surfaces do
+  not meet. A gap within the coincidence is a touch. So it cannot answer empty while two points of the nets
+  are within the coincidence of each other.
+- The coincidence of the ask is the largest of the resolution and the two grown accuracies (`acc + pad`). The
+  new test `pad_a + pad_b <= coincidence` (rounded up) is checked before anything is asked. Where it holds, a
+  common point of the faces leaves the nets within the coincidence, and the ask cannot report them apart.
+  What it does find (a branch, a touch or a refusal) is widened by `pad_a + pad_b` and judged as any pair's.
+  Where the test fails, the face stays `held` and the pair is refused as before.
+- On `tw`'s 0-2 the pads are 2.98e-6 and 4.65e-6, so 7.63e-6. The coincidence is the third wall's grown
+  accuracy, 4.65e-6 + 4.65e-6 = 9.3e-6, which is larger. The pair is asked, and both faces are proved apart.
+
+Decided from the topology and the bounds before any ask; no retry.
+
+**PF2994: not reachable, no new variant.** `Sweep::new` returns `TooFine` only for a screw motion
+(`Sweep::checked` counts the screw's rows against `MAX_NET_POINTS`). `sweep::along` always carries a
+`PathMotion`. A path sweep's net is fitted in `Procedural::new` (`path::fit`) under the fit's own cap, and that
+cap ends the search (`Ended`); it does not refuse. So no `TooFine` reaches `along::procedural`, and a typed
+refusal for it would be dead code. `along::procedural`'s doc now says so. No test: the error cannot be made.
+
+Cost of the Full check alone, instructions:u, one pinned core, best of 3. Each figure is the run that stops after
+the check minus the run that stops before it. scx: the `scx-make` test program built with debug assertions off,
+with main's `cross.rs` swapped in for the main column. Pin: a release probe of `sweep_controlled` (and
+`make_cylinder` minus the sweep for the cut) followed by `Body::check(CheckLevel::All)`, which finds both valid.
+
+| case | main | branch | pin | branch / pin |
+|---|---|---|---|---|
+| tw (undecided 3 -> 2) | 74.858G | 74.869G (+0.015%) | 0.496G | 151x |
+| twisted_cut, first cut (3 refused, unchanged) | 10.5788G | 10.5787G (0.0%) | 0.998G | 10.6x |
+
+Both ratios over the pin come from main's Full check and were already there; this row adds nothing to them. On
+`tw` most of the check is the walls' pairs, as research 88 "sweep-fit-cost-4" recorded.
+
+Tests: `scx-make` `sweep_along::a_twisted_square_round_a_bend_is_decided_by_the_full_check` (tw: closed,
+Cavalieri's volume, no finding, and exactly the undecided pairs 2-4 and 2-5, `ssi_procedural`).
+`twisted_cut::a_hub_cut_...` is unchanged and passes as it is. No pin test: the pin's check has no such
+refusal, and it finds `tw` and the first cut valid.
+
+sampled: none. retries: none. slow-downs: see the table. solidcore bugs: none. pin-shape: none.

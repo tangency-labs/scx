@@ -286,7 +286,10 @@
 //! a pair with a face whose accuracy on its net reaches the allowance: nothing read on that
 //! net can settle anything under it (a tapered extrusion's draft walls, fitted at about half
 //! the allowance, whose pairs asked so were left at the allowance, `Why::AtAllowance`, for
-//! more work than the refusal). Where the two nets' pads alone leave a shared edge no band,
+//! more work than the refusal); not a pair that shares no edge and no vertex, whose pads
+//! together are within the ask's coincidence: it has no claim under the allowance to settle,
+//! and a common point of its faces leaves its nets within the pads' sum, which the ask does
+//! not answer empty (row `PF2671`). Where the two nets' pads alone leave a shared edge no band,
 //! the bands read each face's definition instead, whose points are the face's (`band`
 //! module doc, "Procedural definitions", row `PF2461`); a face so read whose own accuracy is
 //! under the allowance is not refused for its net's (`band` module doc, "Framed sweeps", row
@@ -1169,12 +1172,23 @@ fn pair(
         // definitions"): there the bands are proved on the definition, the strips read on
         // the net have no width, and the pair is refused as before unless every shared edge
         // is banded (below).
+        // Nor on a pair that shares no edge and no vertex, where the two pads together are
+        // within the ask's coincidence (row PF2671: opposite walls of a twisted sweep, 10 mm
+        // apart): it has no strip, band or claim under the allowance to settle, only whether
+        // the faces meet, and a common point of the faces has points of the two nets within
+        // the pads' sum of each other, which the intersector does not drop (it drops a piece
+        // pair only when proved apart by more than the coincidence) and so cannot answer
+        // empty. It is asked on the nets as any pair is. Decided from the topology and the
+        // bounds before anything is asked.
+        let pads_within = (Ivl::from(pad_a) + Ivl::from(pad_b)).hi
+            <= coincident(res, asked_accs[0], asked_accs[1]).mm();
+        let apart = pads_within && shared.is_empty() && corners(body, a, b).is_empty();
         let [(held_a, lifted_a), (held_b, lifted_b)] = [
             (pads[0], on_net[0], own_speeds[0], accs[0]),
             (pads[1], on_net[1], own_speeds[1], accs[1]),
         ]
         .map(|(pad, on_net, own, acc)| {
-            let held = pad > 0.0 && on_net >= allowed;
+            let held = pad > 0.0 && on_net >= allowed && !apart;
             (held, held && own.is_some() && acc.length().mm() < allowed)
         });
         let lifted = [lifted_a, lifted_b];
