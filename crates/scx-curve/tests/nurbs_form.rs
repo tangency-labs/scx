@@ -414,3 +414,151 @@ fn curves_are_proved_within_a_budget_and_lengths_against_a_limit() {
     );
     assert_eq!(c.length_at_most(ext(0.0, 1.0), 2.0, 1), Ok(None));
 }
+
+/// An ellipse's perimeter by the arithmetic-geometric mean (Gauss, Legendre):
+/// `P = 2 pi (a^2 - sum 2^(n-1) c_n^2) / AGM(a, b)`, `a` the longer semi-axis,
+/// `c_0^2 = a^2 - b^2`, `c_n = (a_(n-1) - b_(n-1)) / 2`. Converges quadratically; in
+/// doubles within a few ulps (checked against 50-digit decimal arithmetic for the
+/// semi-axes below).
+fn agm_perimeter(a: f64, b: f64) -> f64 {
+    let (mut x, mut y) = (a.max(b), a.min(b));
+    let mut weight = 0.5;
+    let mut sum = weight * (x * x - y * y);
+    for _ in 0..64 {
+        let c = 0.5 * (x - y);
+        (x, y) = (0.5 * (x + y), (x * y).sqrt());
+        weight *= 2.0;
+        sum += weight * c * c;
+        // past here `x - y` is rounding, which the doubling weights would blow up
+        if c <= f64::EPSILON * x {
+            break;
+        }
+    }
+    2.0 * PI * (a.max(b).powi(2) - sum) / x
+}
+
+fn ellipse_at(origin: [f64; 3], x: [f64; 3], a: f64, b: f64, sense: Sense) -> Curve {
+    let f = Frame::new(
+        Point3::new(origin[0], origin[1], origin[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap();
+    Ellipse::new(f, mm(a), mm(b), sense).unwrap().into()
+}
+
+/// PF2976: an ellipse's length bracket holds its AGM perimeter and is as narrow as asked,
+/// down to 1e-11 (the extruded ellipse 15 by 8 had a bracket 1.2e-7 wide at 65,536 pieces,
+/// its middle 1.4e-8 off, when asked 1e-9); either semi-axis may be the longer, and an
+/// ellipse with equal semi-axes is its circle. Truth: the AGM, independent of the series.
+#[test]
+fn an_ellipse_s_length_bracket_holds_its_agm_perimeter_as_narrow_as_asked() {
+    // the AGM in 50-digit decimal arithmetic, rounded
+    for (a, b, p) in [
+        (15.0, 8.0, 73.939_790_178_712_660_6),
+        (7.0, 3.0, 32.685_666_747_877_825_8),
+        (100.0, 60.0, 510.539_977_267_962_569_3),
+        (10.0, 0.5, 40.194_256_191_459_614_6),
+    ] {
+        assert!(
+            (agm_perimeter(a, b) - p).abs() <= 4.0 * f64::EPSILON * p,
+            "{a} {b}"
+        );
+    }
+    let truth = agm_perimeter(15.0, 8.0);
+    for (a, b) in [
+        (15.0, 8.0),
+        (8.0, 15.0),
+        (7.0, 3.0),
+        (100.0, 60.0),
+        (10.0, 0.5),
+        (4.0, 4.0),
+    ] {
+        let c = ellipse_at([0.0; 3], [1.0, 0.0, 0.0], a, b, Sense::Forward);
+        let truth = agm_perimeter(a, b);
+        let slack = 4.0 * f64::EPSILON * truth;
+        for width in [1e-3, 1e-6, 1e-9, 1e-11 * truth] {
+            let br = c.length_bracket(ext(0.0, TAU), width).unwrap();
+            assert!(
+                br.short.is_none() && br.width() <= width,
+                "{a} {b} {width}: {br:?}"
+            );
+            assert!(
+                br.lower - slack <= truth && truth <= br.upper + slack,
+                "{a} {b} {width}: {br:?} vs {truth}"
+            );
+        }
+        // asked no width, it stops at its rounding, well under 1e-12 of the length
+        let br = c.length_bracket(ext(0.0, TAU), 0.0).unwrap();
+        assert!(br.width() <= 1e-12 * truth, "{a} {b}: {br:?}");
+        assert!(
+            br.lower - slack <= truth && truth <= br.upper + slack,
+            "{a} {b}: {br:?} vs {truth}"
+        );
+    }
+    // the case reported: the middle within the width asked of the perimeter
+    let c = ellipse_at([0.0; 3], [1.0, 0.0, 0.0], 15.0, 8.0, Sense::Forward);
+    let br = c.length_bracket(ext(0.0, TAU), 1e-9).unwrap();
+    assert!(
+        (0.5 * (br.lower + br.upper) - truth).abs() <= 0.5e-9,
+        "{br:?}"
+    );
+}
+
+/// PF2976: copies of one ellipse (moved, turned, run the other way) have the same bracket,
+/// bit for bit, at every width; and parts of it hold their truths: a quarter and a half
+/// turn their share of the AGM perimeter, an arc anywhere its quadrature, the two arcs a
+/// cut makes summing to the perimeter.
+#[test]
+fn copies_of_an_ellipse_share_its_length_bracket_and_its_arcs_hold_their_lengths() {
+    let (a, b) = (15.0, 8.0);
+    let base = ellipse_at([0.0; 3], [1.0, 0.0, 0.0], a, b, Sense::Forward);
+    let copies = [
+        ellipse_at([0.0, 0.0, 10.0], [1.0, 0.0, 0.0], a, b, Sense::Forward),
+        ellipse_at([123.4, -5.6, 7.8], [0.6, 0.8, 0.0], a, b, Sense::Forward),
+        ellipse_at([3.0, 0.0, -7.3], [1.0, 0.0, 0.0], a, b, Sense::Reversed),
+    ];
+    for width in [1e-6, 1e-9, 0.0] {
+        let want = base.length_bracket(ext(0.0, TAU), width).unwrap();
+        for c in &copies {
+            assert_eq!(c.length_bracket(ext(0.0, TAU), width).unwrap(), want);
+        }
+    }
+    let p = agm_perimeter(a, b);
+    let slack = 4.0 * f64::EPSILON * p;
+    for (t1, t2, truth) in [
+        (0.0, FRAC_PI_2, 0.25 * p),
+        (FRAC_PI_2, 3.0 * FRAC_PI_2, 0.5 * p),
+        (-FRAC_PI_2, 0.0, 0.25 * p),
+    ] {
+        let br = base.length_bracket(ext(t1, t2), 1e-10).unwrap();
+        assert!(br.short.is_none() && br.width() <= 1e-10, "{br:?}");
+        assert!(
+            br.lower - slack <= truth && truth <= br.upper + slack,
+            "{br:?} vs {truth}"
+        );
+    }
+    let (t1, t2) = (0.3, 2.1);
+    let arc = base.length_bracket(ext(t1, t2), 1e-10).unwrap();
+    let quad = simpson(&base, t1, t2);
+    assert!(
+        arc.lower - 1e-12 * quad <= quad && quad <= arc.upper + 1e-12 * quad,
+        "{arc:?} vs {quad}"
+    );
+    let rest = base.length_bracket(ext(t2, t1 + TAU), 1e-10).unwrap();
+    assert!(
+        arc.lower + rest.lower - slack <= p && p <= arc.upper + rest.upper + slack,
+        "{arc:?} + {rest:?} vs {p}"
+    );
+}
+
+/// PF2976: an ellipse too flat for the series within its cost takes its B-spline's bracket,
+/// as before, and that still holds the AGM perimeter.
+#[test]
+fn a_flat_ellipse_s_length_bracket_still_holds_its_perimeter() {
+    let c = ellipse_at([0.0; 3], [1.0, 0.0, 0.0], 10.0, 0.1, Sense::Forward);
+    let truth = agm_perimeter(10.0, 0.1);
+    let br = c.length_bracket(ext(0.0, TAU), 1e-6).unwrap();
+    assert!(br.short.is_none() && br.width() <= 1e-6, "{br:?}");
+    assert!(br.lower <= truth && truth <= br.upper, "{br:?} vs {truth}");
+}

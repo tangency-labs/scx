@@ -86282,3 +86282,28 @@ retries: none. slow-downs: none (`tessellate` +0.03% instructions, bits unchange
 retries: none. slow-downs: none (op -75%). sampled: `moved_round.rs` `recorded`, existing tag
 `Owed::MovedRound` (103), now on a measured rail gap; proof owed: the gap enclosed by
 `pcurve_edge_gap`; pin method `certified_offset_surface`. solidcore bugs: none. pin-shape: none.
+
+
+## PF2976 as built (12-06, area-ellipse-len-1): an ellipse's length bracket from its speed's cosine series
+
+SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an extruded ellipse (semi-axes 15, 8) asked 1e-9 gave a middle 1.4e-8 above the AGM perimeter 73.93979017871268. Reproduced on main 753df04e: the bracket encloses the perimeter but is wider than asked, [73.93979013142987, 73.93979025389868], 1.22e-7, `short: Cap` at 65,536 pieces, at every width below about 1e-7; the B-spline halving narrows with the square of the piece length, so this ellipse would need about 1.6e6 pieces for 1e-9. Copies moved, turned or reversed gave the same bracket here (the form is built in the frame); copies over different parameter ranges are cut at different knots and differ. The pin (ba1011fe0d, `length_bound`) is the same algorithm: refused `LengthPastPieceCap { reached: 1.2246896e-7, pieces: 65536 }`; its uncertified `Curve::length` gives 73.93979017822589 (4.9e-10 low).
+
+- `scx_curve::ellipse_length::bracket` (new): `f(t) = sqrt(A - B cos 2t)` is analytic in the strip `|Im 2t| < ln((a + b) / |a - b|)` and at most `sqrt(a^2 + b^2)` there, so its cosine coefficients fall as `q^k`, `q = |a - b| / (a + b)`. The trapezoid rule on `N` nodes gives them with a certified aliasing bound; the length is `c_0 D + sum c_k (sin 2k t2 - sin 2k t1) / 2k`, truncated at `N / 2` with a certified tail. Nodes' speeds and the final combination in outward-rounded intervals (`Ivl`), the coefficient sums in doubles with an a-priori `gamma_(n+2)` bound; `fmath` cos and sin are correctly rounded. `N` doubles from 8 until the truncation is within half the width asked (or the length's rounding); past `8 MAX_PIECES` products (`N = 1024`) it returns `None` and `Curve::length_bracket` takes the B-spline's bracket as before. Depends only on `a`, `b` and the range, so copies anywhere agree bit for bit.
+- 15 by 8, full turn: width 1e-9 -> [73.93979017871149, 73.93979017871385], 2.4e-12 wide, middle 1.4e-14 from the AGM (64 nodes); width 0 stops at the same 2.4e-12 with `short: Floor`.
+- Beyond pin (the pin's route cannot reach the width); truth over pin: the AGM in 50-digit decimal arithmetic.
+- Tests (scx-curve `tests/nurbs_form.rs`): `an_ellipse_s_length_bracket_holds_its_agm_perimeter_as_narrow_as_asked` (six ellipses incl. b > a, a circle as an ellipse and 10 by 0.5, widths 1e-3 to 1e-11 of the length, width 0 under 1e-12; the AGM helper checked against 50-digit values); `copies_of_an_ellipse_share_its_length_bracket_and_its_arcs_hold_their_lengths` (moved, turned, reversed copies bit-equal; quarter and half turns; an arc against Simpson; an arc and its complement sum to the perimeter); `a_flat_ellipse_s_length_bracket_still_holds_its_perimeter` (10 by 0.1, the B-spline route). Pin tests: `curve_length_bound.rs` has no ellipse of unequal radii; already covered by `a_curve_s_length_bracket_holds_its_length` for the ellipse kinds.
+- Costs, op only, instructions:u on one core, scx test profile with debug assertions off, pin release (load-only run subtracted both sides):
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| 15 by 8, turn, 1e-9 | 1161.6M (refused, 1.2e-7) | 1184.3M (short Cap, 1.2e-7) | 0.11M (2.4e-12) |
+| 15 by 8, turn, 1e-6 | 260.1M | 266.9M | 0.05M |
+| 10 by 0.5, turn, 1e-9 | 767.5M (refused, floor 2.5e-8) | 799.0M (short Floor) | 9.47M (1.7e-11) |
+| 10 by 0.5, turn, 1e-6 | 52.6M | 54.1M | 2.65M |
+| 10 by 0.1, turn, 1e-6 | 16.3M | 17.0M | 17.0M (B-spline route) |
+| 7 by 3, arc 0.1, 1e-3 | 0.74M | 0.77M | 0.05M |
+| 10 by 0.5, arc 0.1, 1e-3 | 0.74M | 0.77M | 0.81M (1.09x pin) |
+| 10 by 0.5, arc 0.1, 1e-6 | 1.47M | 1.53M | 2.64M (1.80x pin) |
+| 10 by 0.5, arc 1.5, 1e-3 | 0.74M | 0.77M | 2.64M (3.57x pin) |
+
+- slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).

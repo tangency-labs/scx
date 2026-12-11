@@ -19,6 +19,24 @@ Each entry gives:
 
 ## Entries
 
+### An arc of a flattish ellipse asked a loose length width (SD355, PF2976, scx-curve, 2026-12-11)
+
+scx `area-ellipse-len-1` against solidcore ba1011fe0d and scx main 753df04e: user-mode instructions on one pinned core, op only (a load-only run subtracted). scx: `Curve::length_bracket` on `Curve::Ellipse` in the test profile with debug assertions off; the pin: a release probe calling `Curve::length_bound` on an `Ellipse` arc of the same angle.
+
+| case | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| 10 by 0.5, arc 0 to 1.5, width 1e-3 | 0.74e6 | 0.77e6 | 2.64e6 | 3.57 |
+| 10 by 0.5, arc 0 to 0.1, width 1e-6 | 1.47e6 | 1.53e6 | 2.64e6 | 1.80 |
+| 15 by 8, full turn, width 1e-6 (for scale) | 260.1e6 | 266.9e6 | 0.05e6 | 0.0002 |
+
+**Where the time goes.** All in `ellipse_length::series`: 512 nodes, 512 x 256 products. The certified truncation bound has `1 / (1 - q)` factors (`q = |a - b| / (a + b)` = 0.905 here), so it needs a few hundred nodes even for a loose width, where the B-spline halving stops at 65 to 129 pieces.
+
+**Tried.** Scaling the bound's aliased and tail terms by the arc's length (in): 0.1-long arcs at 1e-3 went from 512 to 256 nodes (2.64e6 to 0.81e6).
+
+**Ideas left (estimates).** Take the B-spline route when the series' node count times its per-product cost is above the halving's likely pieces (an estimate from the width and the curvature), or sum the coefficients by FFT (`N log N`, not `N^2 / 2`): either brings these back to about the pin's cost.
+
+**Follow-up row:** SD355.
+
 ### Splitting by a whole NURBS torus (SD13, PF1243, scx-boolean, 2026-12-09)
 
 scx `area-split-nurbs-cost-1-1` against solidcore ba1011fe0d and scx main 4bd4eb9bc: user-mode instructions on one pinned core. The pin's op is a probe running its `split_body` on `make_box` and the tool as a `RationalSpline` record (the scx tool's own net, written out), less the run that only builds the box; scx's is `scx_boolean::split` alone, less the run that skips it. The tool is `split.rs`'s `a_box_by_a_whole_nurbs_torus` ring (R 6, r 2 about z, its exact NURBS image over the whole domain).
