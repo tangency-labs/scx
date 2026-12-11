@@ -510,8 +510,9 @@ fn a_cylinder_with_a_nurbs_dome_shells_outward() {
 }
 
 /// `crossed`: also run the crossing search on the shell. The outward shell's search is
-/// about 38 s, spent on the halves' pole pair it refuses (row PF2850's next slice), so only
-/// the inward shell is searched until that slice; both take the same path at the seam.
+/// about 75 s, spent on the halves' pole pair (decided, row PF2850; its bands along the
+/// meridians are 3e-8 wide, the inward shell's 2e-3), so only the inward shell is searched;
+/// both take the same path at the seam and the pole.
 fn nurbs_dome_shells(t: f64, want: f64, crossed: bool) {
     let b = op(
         &cylinder([0.0; 3], 10.0, 10.0),
@@ -535,15 +536,11 @@ fn nurbs_dome_shells(t: f64, want: f64, crossed: bool) {
     }
     // The cylinder's offset meets each dome half's tangentially at the two vertices on its rim,
     // one where the cylinder's seam runs in: the crossing search decides both (corner balls
-    // across the seam, row PF2850). The two halves' pair at the pole is the row's next slice.
+    // across the seam, row PF2850). The two halves meet at the pole, each collapsed there:
+    // decided by one ball over both poles and the bands of both meridians (row PF2850).
     let found = with_cx(|cx| scx_check::faces_cross(&made, cx)).unwrap();
-    for u in &found.undecided {
-        let scx_check::Undecided::SsiRefused { a, b, .. } = u else {
-            panic!("{u:?}");
-        };
-        let nurbs = |f: FaceId| matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_));
-        assert!(nurbs(*a) && nurbs(*b), "{u:?}");
-    }
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+    assert!(found.list.is_empty(), "{:?}", found.list);
 }
 
 /// #25120. Half a torus (500, 0.5) with a notch in its flat rim, on the torus's seam and just

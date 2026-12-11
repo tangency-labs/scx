@@ -1384,7 +1384,14 @@ fn pair(
                         })
                     })
             };
-            if !shared.is_empty() && least == 0.0 && !short() {
+            // And where both faces are collapsed to the vertex (row `PF2850`, the pf87 dome's
+            // halves at their pole): the bands along the shared edges run to within a hair of
+            // the pole, and the asks between them meet there, where both faces lie within the
+            // allowance of each other all round.
+            // perf: one walk of each face's loop per shared-edge vertex, and a ball where both
+            // faces are collapsed there.
+            let poles = || corner::collapsed_at(a, k.vertex) && corner::collapsed_at(b, k.vertex);
+            if !shared.is_empty() && least == 0.0 && !short() && !poles() {
                 continue;
             }
             let towards = [0, 1].map(|j| toward_run(body, &bands, k.vertex, j));
@@ -1455,6 +1462,7 @@ fn pair(
                 // vertex (row PF2850).
                 if let Some(s) = charted.get(j) {
                     hs.extend(corner::seam_copies(f, s, k.vertex, h));
+                    hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r));
                 }
                 hs.extend(run);
                 hs
