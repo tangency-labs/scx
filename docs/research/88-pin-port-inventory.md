@@ -85113,6 +85113,57 @@ scx-check tests 1237.7e9 -> 1271.1e9 (+2.7%), scx-offset tests 14561e9 -> 14606e
 retries: none. slow-downs: the probes +4% to +13% (they decide where before they refused);
 main's suites +2.7% / +0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF2938 as built (12-11, area-tilt-hole-1): a near-tangent cylinder is read where the plane face lies
+
+Row PF2938 (tier S). A wall `[0, 20] x [0, 40] x [-1, 1]` less a radius 4, 6 tall hole at
+(16, 20, -3) tilted `t` about y, so its ruling stands `2 t` to `4 t` past the wall's end over
+the wall's height. At `t = +2.5e-6` main refused `Defect(Loops)`. Two causes:
+
+- **The depth rule and the mouth read the whole hole** (`section::cylinder`,
+  `section::mouth::cylinder`). Lean and depth were taken over the cylinder face's own heights
+  (z -3 to 3), not the heights where the plane face lies (the wall's 2). From `|t|` = 1.7e-6
+  the lean over 6 passed the tolerance. Positive `t` then took the exact crossing with its
+  depth within the zone (`Defect(Classify)`). Negative `t` was refused `ThinnerThanResolution`
+  from -1.7e-6 to -2.5e-6. The heights are now cut to the span of the plane face's corners
+  along the axis (`section::heights`, `cut_heights`). A pair with no overlap has no section.
+  Below `|t|` = 2.5e-6 the wall now opens by the mouth, its vertices within the zone of the
+  end.
+- **A line inside a cylinder between two crossings lies off it** (`faceface::
+  inside_between_crossings`, PF2234's sphere rule extended). In the band `t` from 2.4999937e-6
+  to 2.5e-6 the wall's top edge passes 1.00000125e-5 inside the hole, just past the tolerance.
+  Stage 2 read the stretch between its two crossings as lying on the hole, and the hole's
+  loops left its face (`OffSurface`, then `Defect(Loops)`). For a cylinder the stretch must
+  also stand deeper than the reach at its middle (`depth_in_cylinder`, intervals). A chord
+  within the reach stays a touch strip (`strip_plane_cylinder`, the pin's #24064).
+
+Sweep (`thin_at_the_zone::a_hole_tilted_through_a_walls_end_opens_or_builds_exactly`, and a
+local probe at 5e-8 steps from -1.2e-5 to 1.2e-5 plus the band edges, 494 cases): every `t`
+builds contract-clean. `|t| < 2.5e-6` opens one removal, its loss within the recorded bound of
+the closed form (worst 1.4e-7 against bounds 2e-7 to 4.4e-7). Above that, the exact body is
+within 5.3e-8 of the closed form (Simpson over z). No `Defect` and no `ThinnerThanResolution`
+remain.
+
+Pin `ba1011fe0d` on the same bodies: built for every `t <= -6e-7` (7 faces, not opened) and
+for 0, 5e-6 and 1e-5. It refuses `Status(1001)` for 6e-7 to 3e-6 and `LoopLeftOpen` at 4e-6.
+
+**Cost**: instructions:u, Boolean only (op run less operand-only run), release, one pinned core,
+best of 3. Columns: main `5b99974527`, the branch, and the pin.
+
+| t | main | branch | pin |
+|---|---|---|---|
+| -2e-6 | 3.12M (refused thin) | 21.27M (opens) | 157.38M (built) |
+| 0 | 9.64M | 9.72M | 50.75M |
+| 1.5e-6 | 9.15M (opened) | 21.46M (opens) | 2282.83M (refused) |
+| 2.49e-6 | 10.99M (`Defect(Classify)`) | 21.55M (opens) | refused |
+| 2.5e-6 | 3.28M (`Defect(Loops)`) | 6.53M (built) | 397.14M (refused) |
+| 3e-6 | 5.21M | 4.80M | 381.54M (refused) |
+| 5e-6 | 6.08M | 5.28M | 91.15M |
+
+- At 1.5e-6 main also opened the wall, as a film (lean over 6 past the mouth's bound). The
+  branch opens it by the mouth, with the same body (8 faces, 18 edges, one removal), at about
+  twice the cost. The mouth cuts and proves its lines, as PF2786/PF2887's openings do.
+  Measured by reverting `faceface.rs` alone: the rise is all the section change. Declared with
+  a `// perf:` note at `section::heights`'s caller.
 ## PF2939 as built (12-11, side-cut-check-2): a corner edge's directions read piece by piece
 
 Cause: on SolidCraft 20176 r1.9#8 (with seam_at_joint), the Full check left faces 3 (the stem

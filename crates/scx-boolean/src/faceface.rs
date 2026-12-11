@@ -5542,23 +5542,57 @@ fn spread_end(
 /// the ball, so the stretch does not lie on the sphere, however near it passes (PF2234: a
 /// box's bottom edge 4.2e-6 inside a 0.68e-3 sphere between crossings 1.49e-4 apart; the
 /// pin makes a vertex at each crossing and leaves the edge between them off the sphere).
-/// Anything else is `false`, and the stretch is read as before.
-// perf: one closed-form root pair per line edge read against a sphere; nothing for other kinds.
+///
+/// For `s` a cylinder, where a chord within the reach is the touch strip the walls make
+/// along it (`strip_plane_cylinder`, the pin's #24064), the stretch is inside only where it
+/// also passes deeper than `reach` into the bar: its point nearest the chord's middle stands
+/// provably farther than `reach` inside the cylinder (PF2938: a wall's top edge 1.00000125e-5
+/// inside a tilted hole between crossings 1.79e-2 apart, beside which the hole's section with
+/// the wall's top runs; lying on the hole, it left the hole's loops off its face). Such a
+/// stretch is no span at any reading. Anything else is `false`, and the stretch is read as
+/// before.
+// perf: one closed-form root pair per line edge read against a sphere or a cylinder, and one
+// interval distance for a cylinder; nothing for other kinds.
 fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> bool {
-    let (Curve::Line(l), Surface::Sphere(k)) = (e, s) else {
+    let Curve::Line(l) = e else {
         return false;
     };
-    let Some([lo, hi]) = line_sphere_roots(
-        l.origin(),
-        l.direction(),
-        k.frame().origin(),
-        k.radius().mm(),
-    ) else {
+    let (o, d) = (l.origin(), l.direction());
+    let (roots, deep) = match s {
+        Surface::Sphere(k) => (
+            line_sphere_roots(o, d, k.frame().origin(), k.radius().mm()),
+            None,
+        ),
+        Surface::Cylinder(k) => {
+            let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
+            (line_cylinder_roots(o, d, c, z, r), Some((c, z, r)))
+        }
+        _ => (None, None),
+    };
+    let Some([lo, hi]) = roots else {
         return false;
     };
-    let speed = l.direction().length();
+    let speed = d.length();
     let slack = reach / speed;
-    (hi.lo - lo.hi) * speed > reach && lo.lo - slack <= t.min() && t.max() <= hi.hi + slack
+    let between =
+        (hi.lo - lo.hi) * speed > reach && lo.lo - slack <= t.min() && t.max() <= hi.hi + slack;
+    let Some((c, z, r)) = deep else {
+        return between;
+    };
+    let mid = (0.5 * (lo.mid() + hi.mid())).clamp(t.min(), t.max());
+    between && depth_in_cylinder(o + d * mid, c, z, r).lo > reach
+}
+
+/// How far `p` stands inside the cylinder of axis point `c`, axis direction `z` and radius
+/// `r` (negative outside), enclosed: `r` less its distance from the axis, taken square to the
+/// axis in intervals as [`line_cylinder_roots`] takes it.
+fn depth_in_cylinder(p: Point3, c: Point3, z: Vec3, r: f64) -> Ivl {
+    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
+    let zi = z.map(Ivl::from);
+    let w = p.map(Ivl::from) - c.map(Ivl::from);
+    let k = dot(zi, w) / dot(zi, zi);
+    let flat = w - zi.map(|x| x * k);
+    Ivl::from(r) - dot(flat, flat).sqrt()
 }
 
 /// Whether the line edge `e` at `t` is inside the ball of the sphere `s`, between its two
@@ -5619,16 +5653,44 @@ pub(crate) fn proved_crossings(
 /// enclosures do not part, or lie within the reach of each other, the caller keeps its
 /// refusal (PF2234).
 fn line_sphere_roots(o: Point3, d: Vec3, c: Point3, r: f64) -> Option<[Ivl; 2]> {
-    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
-    let di = d.map(Ivl::from);
-    let a = dot(di, di);
-    let w = o.map(Ivl::from) - c.map(Ivl::from);
     // the nearest point's parameter, as a float: any value keeps the roots exact, a near one
     // keeps `b'` small
     let t0 = -(d.dot(o - c)) / d.dot(d);
+    chord_roots(o.map(Ivl::from) - c.map(Ivl::from), d.map(Ivl::from), t0, r)
+}
+
+/// The two roots of a line `o + t d` crossing the cylinder of axis point `c`, axis direction
+/// `z` and radius `r`, each enclosed with outward rounding, in order; `None` as for
+/// [`line_sphere_roots`] (a line along the axis has no two). The line and its offset from `c`
+/// are taken square to the axis, `v - z (z . v) / (z . z)` in intervals, so the axis need
+/// not be unit to the bit; the roots are then the sphere's of the flattened line in the
+/// plane square to the axis.
+fn line_cylinder_roots(o: Point3, d: Vec3, c: Point3, z: Vec3, r: f64) -> Option<[Ivl; 2]> {
+    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
+    let zi = z.map(Ivl::from);
+    let zz = dot(zi, zi);
+    let square = |v: Vec3<Ivl>| {
+        let k = dot(zi, v) / zz;
+        v - zi.map(|x| x * k)
+    };
+    let flat = |v: Vec3| v - z * (z.dot(v) / z.dot(z));
+    let (df, wf) = (flat(d), flat(o - c));
+    let t0 = -df.dot(wf) / df.dot(df);
+    chord_roots(
+        square(o.map(Ivl::from) - c.map(Ivl::from)),
+        square(d.map(Ivl::from)),
+        t0,
+        r,
+    )
+}
+
+/// The two roots of `|w + t d|^2 = r^2`, solved about `t0` ([`line_sphere_roots`]).
+fn chord_roots(w: Vec3<Ivl>, di: Vec3<Ivl>, t0: f64, r: f64) -> Option<[Ivl; 2]> {
+    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
     if !t0.is_finite() {
         return None;
     }
+    let a = dot(di, di);
     let w0 = w + di.map(|x| x * Ivl::from(t0));
     let b = dot(di, w0);
     let ri = Ivl::from(r);
@@ -7854,7 +7916,7 @@ mod line_sphere_tests {
 
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::line_sphere_roots;
+    use super::{depth_in_cylinder, line_cylinder_roots, line_sphere_roots};
 
     /// PF2234's graze: the box's bottom edge (x = 1.287089475107672e-3, z = 1.9712446318509934e-4,
     /// along y) dips 4.2e-6 into the 0.68e-3 sphere and crosses it twice. The enclosures part
@@ -7889,6 +7951,33 @@ mod line_sphere_tests {
             );
             assert!(root.lo > 0.0 && root.hi < 1.0, "{root:?}");
         }
+    }
+
+    /// PF2938: a 2 thick wall's top edge (x = 20, z = 1, along y over 40) against a radius 4
+    /// hole at (16, 20, -3) tilted 2.5e-6 about y, which it passes 1.00000125e-5 inside: two
+    /// proved crossings 1.79e-2 apart, where stage 2 places them (2.2360679e-4 of the edge
+    /// either side of its middle, `sqrt(2 r depth)` over its length 40).
+    #[test]
+    fn a_line_dipping_into_a_tilted_cylinder_crosses_it_at_two_proved_places() {
+        let t = 2.5e-6;
+        let (o, d) = (Point3::new(20.0, 0.0, 1.0), Vec3::new(0.0, 40.0, 0.0));
+        let c = Point3::new(16.0, 20.0, -3.0);
+        let z = Vec3::new(t, 0.0, 1.0);
+        let [lo, hi] = line_cylinder_roots(o, d, c, z, 4.0).unwrap();
+        assert!(lo.hi < hi.lo, "{lo:?} {hi:?}");
+        for (root, at) in [(lo, 0.499_776_393_202_256_7), (hi, 0.500_223_606_797_743_2)] {
+            assert!(root.hi - root.lo <= 1e-12, "{root:?}");
+            assert!((root.mid() - at).abs() <= 1e-9, "{root:?} against {at}");
+        }
+        // Its middle 1.00000125e-5 inside: past the 1e-5 reach, so no touch strip.
+        let deep = depth_in_cylinder(Point3::new(20.0, 20.0, 1.0), c, z, 4.0);
+        assert!(
+            deep.lo > 1.000_001_2e-5 && deep.hi < 1.000_001_3e-5,
+            "{deep:?}"
+        );
+        // Along the axis: no two crossings; a line beside the bar: none.
+        assert!(line_cylinder_roots(Point3::new(19.0, 20.0, -3.0), z, c, z, 4.0).is_none());
+        assert!(line_cylinder_roots(Point3::new(20.1, 0.0, 1.0), d, c, z, 4.0).is_none());
     }
 
     /// A line tangent to the sphere, or one passing it, has no two proved crossings.

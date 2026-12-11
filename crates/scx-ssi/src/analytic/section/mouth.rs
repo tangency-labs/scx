@@ -24,12 +24,12 @@
 
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_surface::{Closed, Cylinder, Plane, Sphere, Surface};
 
 use super::super::Intersection;
 use super::super::clip::{Axes, Clip, Part, step_bounds};
-use super::{Found, Order, Transversal, Z, add, clipped, lean, scale};
+use super::{Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, scale};
 
 /// The mouth of `s` over `se` against `plane` over `pe` (module docs), its curves oriented by
 /// `order`; `None` where the pair is no near-tangent plane and cylinder along it, or plane and
@@ -43,11 +43,10 @@ pub(in crate::analytic) fn opened(
     zone: f64,
     order: Order,
 ) -> Option<Closed<Intersection>> {
-    let n = *plane.frame().z();
     let p0 = plane.frame().origin();
     let mut found = Found::default();
     let near = match s {
-        Surface::Cylinder(k) => cylinder(k, se, n, p0, tol, zone, &mut found)?,
+        Surface::Cylinder(k) => cylinder(k, se, plane, pe, tol, zone, &mut found)?,
         Surface::Sphere(k) => sphere(k, plane, p0, tol, zone, &mut found)?,
         _ => return None,
     };
@@ -66,28 +65,34 @@ pub(in crate::analytic) fn opened(
     Some(answer)
 }
 
-/// A cylinder whose axis runs along the plane within half the zone over its height: the two
-/// lines, and how far they may stand from the plane (the zone). The lines run along the axis,
-/// so their stand-off from the plane changes by the lean over the height: they are placed
-/// from the end where they stand farthest, the zone off the plane there and nearer it
-/// everywhere else, so no wall the zone thick or more is opened (clause (e)). A lean of half
-/// the zone or more would bring the lines' near end to the plane or past it: no mouth, and
-/// the depth rule's answer stands (PF2937).
+/// A cylinder whose axis runs along the plane within half the zone over the heights where
+/// both faces lie: the two lines, and how far they may stand from the plane (the zone). The
+/// lines run along the axis, so their stand-off from the plane changes by the lean over the
+/// height: they are placed from the end where they stand farthest, the zone off the plane
+/// there and nearer it everywhere else, so no wall the zone thick or more is opened (clause
+/// (e)). A lean of half the zone or more would bring the lines' near end to the plane or past
+/// it: no mouth, and the depth rule's answer stands (PF2937).
+///
+/// The heights are the cylinder face's cut to the plane face's span ([`cut_heights`]), as the
+/// depth rule reads them: the wall lies only where both faces do (PF2938).
 fn cylinder(
     k: &Cylinder,
     se: &Extent2d,
-    n: Vec3,
-    p0: Point3,
+    plane: &Plane,
+    pe: &Extent2d,
     tol: f64,
     zone: f64,
     found: &mut Found,
 ) -> Option<f64> {
+    let n = *plane.frame().z();
+    let p0 = plane.frame().origin();
     let axes = Axes::new(k.frame(), k.sense());
     let r = k.radius().mm();
     let (nl, s, e_r, e_t) = lean(&axes, n);
     let nz = nl[2];
     let d = n.dot(p0 - axes.o);
-    let (_, [v0, v1]) = step_bounds(|p| k.to_step(p), se);
+    let (_, face) = step_bounds(|p| k.to_step(p), se);
+    let [v0, v1] = cut_heights(face, heights(&axes, plane, pe))?;
     let (vm, hh) = (0.5 * (v0 + v1), 0.5 * (v1 - v0));
     // Along the plane within half the zone over the height: the lines' stand-off changes by
     // twice this from end to end.

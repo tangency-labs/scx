@@ -607,7 +607,15 @@ fn miller_goldman(
         let n = m / ml;
         let p0 = o - n * (h / ml);
         let solved = match a {
-            Surface::Cylinder(k) => section::cylinder(k, ae, n, p0, tol, &mut found),
+            Surface::Cylinder(k) => section::cylinder(
+                k,
+                ae,
+                n,
+                p0,
+                [f64::NEG_INFINITY, f64::INFINITY],
+                tol,
+                &mut found,
+            ),
             Surface::Cone(k) => section::cone(k, ae, n, p0, tol, &mut found),
             _ => None,
         };

@@ -876,7 +876,90 @@ fn a_hole_tilted_a_hair_at_a_walls_end_opens_only_where_its_mouth_stays_within_t
             "{tag}: a vertex {sunk:e} inside the end"
         );
     }
-    // Leaning past half the zone the other way: refused, as the depth rule's answer.
-    let got = run(&wall, &hole(-2.5e-6), BooleanOp::Subtract);
-    assert!(thinner(&got), "{got:?}");
+    // Leaning more, either way: `a_hole_tilted_through_a_walls_end_opens_or_builds_exactly`.
+}
+
+/// A radius 4, 6 tall hole at (16, 20, -3) tilted `t` about y, as in PF2937's test.
+fn tilted_hole(t: f64) -> Brep {
+    cylinder(
+        &Frame::new(
+            Point3::new(16.0, 20.0, -3.0),
+            Vec3::new(t, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, -t),
+        )
+        .unwrap(),
+        Length::from_mm(4.0),
+        Length::from_mm(6.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The volume the tilted hole takes from the wall x 0 to 20, z -1 to 1: its section at height
+/// `z` is the ellipse of semi-axes `a = 4 sqrt(1 + t^2)` along x and 4 along y, centred at
+/// `x = 16 + t (z + 3)`, less the segment past the wall's end, `4 / a` times the circle's of
+/// radius `a`. Simpson's rule over z: the integrand is smooth where the hole passes the end
+/// over the whole wall (the segment is none, or deeper than none at every height).
+fn tilted_lost(t: f64) -> f64 {
+    let r = 4.0_f64;
+    let a = r * t.mul_add(t, 1.0).sqrt();
+    let area = |z: f64| {
+        let depth = 16.0 + t * (z + 3.0) + a - 20.0;
+        let seg = if depth > 0.0 {
+            let d = a - depth;
+            a * a * (d / a).acos() - d * ((a - d) * (a + d)).sqrt()
+        } else {
+            0.0
+        };
+        PI * a * r - r / a * seg
+    };
+    let n = 2000;
+    let h = 2.0 / f64::from(n);
+    let mut sum = area(-1.0) + area(1.0);
+    for i in 1..n {
+        let k = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += k * area(f64::from(i).mul_add(h, -1.0));
+    }
+    sum * h / 3.0
+}
+
+#[test]
+fn a_hole_tilted_through_a_walls_end_opens_or_builds_exactly() {
+    // PF2938: the hole of PF2937's test tilted by more. Through the wall (z -1 to 1) its
+    // tangent ruling stands `2 t` to `4 t` past the wall's end: within the zone at both faces
+    // for `|t|` under a quarter of the zone, and the wall between it and the end (or beside
+    // where it breaks the end) is then thinner than the resolution everywhere and is opened,
+    // the mouth's lines within the zone of the end; past that the exact body, the hole a
+    // hair short of the end or breaking it in a slit. Every lean builds: before PF2938 the
+    // lean was read over the hole's whole height (z -3 to 3), not the wall's, so from
+    // `t = 1.7e-6` the pair took the exact crossing with its depth within the zone, which
+    // failed (`Defect(Classify)`, and `Defect(Loops)` at 2.5e-6, the wall's top edge kept
+    // as lying on the hole between its two crossings), and from -1.7e-6 to -2.5e-6 was
+    // refused `ThinnerThanResolution`. The pin fails from 6e-7 to 4e-6 (status 1001 and a
+    // loop left open) and builds the rest without opening.
+    let wall = boxed([0.0, 0.0, -1.0], [20.0, 40.0, 2.0]);
+    let whole = volume(&wall);
+    for t in [
+        -1e-5, -5e-6, -3e-6, -2.6e-6, -2.5e-6, -2.4e-6, -2e-6, -1.7e-6, -1e-6, 1e-6, 1.7e-6, 2e-6,
+        2.4e-6, 2.49e-6, 2.5e-6, 2.51e-6, 3e-6, 4e-6, 5e-6, 1e-5,
+    ] {
+        let tag = format!("t {t}");
+        let got = done(&wall, &tilted_hole(t), BooleanOp::Subtract);
+        let lost = whole - volume(&got.body);
+        let opened = opened_within(&got, lost, tilted_lost(t), &tag);
+        assert_eq!(opened, t.abs() < 2.5e-6, "{tag}");
+        if opened {
+            let sunk = got
+                .body
+                .vertices()
+                .map(|v| 20.0 - v.point().x)
+                .filter(|s| s.abs() < 1e-3)
+                .fold(0.0, f64::max);
+            assert!(
+                sunk <= ZONE * (1.0 + 1e-9),
+                "{tag}: a vertex {sunk:e} inside the end"
+            );
+        }
+    }
 }
