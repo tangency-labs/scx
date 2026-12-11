@@ -401,7 +401,7 @@ fn welded(
             }
         };
         let reach = Extent3d::hull(edges.iter().flat_map(|&e| along(e, 32)))
-            .and_then(|r| r.expanded(zone + w.depth))
+            .and_then(|r| r.expanded(zone + w.depth.abs()))
             .ok_or_else(refused)?;
         let within = |e: EdgeId| {
             along(e, 4)

@@ -44,6 +44,12 @@ use scx_surface::{Closed, Surface, UvMap};
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::Operands;
 
+/// Whether a union welds two solids whose surfaces stand apart at the touch by less than the
+/// resolution (the gap side of the 12-10 sub-resolution ruling (a)). The moved surfaces cross
+/// there too, by the reach less the gap, and the same curve and band close the gap. Off: the
+/// gap side is not yet approved, so gaps and exact touches stay two solids.
+const WELD_GAPS: bool = false;
+
 /// Points along the weld's curve its distance off the surfaces is measured at.
 const SAMPLES: usize = 64;
 
@@ -57,7 +63,7 @@ pub(crate) struct Weld {
     pub(crate) faces: [FaceId; 2],
     /// The touch the weld replaces: the deepest point of the lens.
     pub(crate) at: Point3,
-    /// How far the solids overlap there.
+    /// How far the solids overlap there (below 0 across a gap, [`WELD_GAPS`]).
     pub(crate) depth: f64,
     /// How far the weld's curve was measured off `a`'s surface, then `b`'s (by construction
     /// half the reach each), with the rounding of the measure.
@@ -149,7 +155,12 @@ pub(crate) fn weld(
     // Strictly under the resolution (12-11 review): a lens the resolution deep keeps its
     // touch, as the pin keeps a gap of exactly the resolution open.
     let res = ops.a.resolution().zone().mm();
-    if !(ca && cb) || depth <= crate::guard::feet_rounding(faces, at) || depth >= res {
+    let rounding = crate::guard::feet_rounding(faces, at);
+    let overlap = depth > rounding;
+    // The gap side: solids apart by under the resolution, welded across the gap. Off until
+    // approved ([`WELD_GAPS`]).
+    let gap_side = WELD_GAPS && depth < -rounding && -depth < res;
+    if !(ca && cb) || !(overlap || gap_side) || depth >= res {
         return Ok((answer, None));
     }
     let gap = 0.5 * ops.coincidence(acc[0], acc[1]);
@@ -220,7 +231,6 @@ pub(crate) fn weld(
     // The curve lies on both moved surfaces, `gap` off each of the faces' own by
     // construction; what is recorded is what is measured along it, by each surface's exact
     // distance, with the rounding of the measure.
-    let rounding = crate::guard::feet_rounding(faces, at);
     let (mut off, mut radius) = ([0.0_f64; 2], 0.0_f64);
     for i in 0..SAMPLES {
         let t = c.span.min() + c.span.length() * i as f64 / SAMPLES as f64;
