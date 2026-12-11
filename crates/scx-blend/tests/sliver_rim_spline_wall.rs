@@ -63,16 +63,14 @@ fn round() -> Result<scx_blend::Blended, InsertError> {
     blend_with(&body(), &asks, &opts, &mut pc.cx(&doc))
 }
 
-/// PF2631 and PF2639: the plan alone (the whole call runs on about 290 s more of face-net
-/// work past it, PF2589). The rails' crossings of edge 31 are proved (before PF2631 the call
-/// refused there as undecided, edge 46, boundary 31). Edge 52's run ends at each end on the
-/// section where its rail on the lens crosses edge 37 onto the floor, and the floor's link
-/// (edge 46 at vertex 33, edge 45 at vertex 34) runs on past its vertex to that same section:
-/// both rails' ends are the same points, the floor's foot on edge 37 (z 20) past the vertex
-/// (before PF2639 the plan read no crossing there, and edge 52's rails ran on over the lens's
-/// continuation, 0.46 mm from the floor's link at vertex 33 and 1.81 mm at vertex 34).
-// perf: about 40 s in the test profile, the trace march's rail knots on the wall's
-// 554-knot net (88, "rail-crossing-1 slice 1 as built").
+/// PF2631 and PF2639: the plan alone. The rails' crossings of edge 31 are proved (before
+/// PF2631 the call refused there as undecided, edge 46, boundary 31). Edge 52's run ends at
+/// each end on the section where its rail on the lens crosses edge 37 onto the floor, and the
+/// floor's link (edge 46 at vertex 33, edge 45 at vertex 34) runs on past its vertex to that
+/// same section: both rails' ends are the same points, the floor's foot on edge 37 (z 20)
+/// past the vertex (before PF2639 the plan read no crossing there, and edge 52's rails ran on
+/// over the lens's continuation, 0.46 mm from the floor's link at vertex 33 and 1.81 mm at
+/// vertex 34).
 #[test]
 fn the_rails_cross_both_spline_seams_and_join_at_the_crossings() {
     let tol = Document::default().resolution().approx();
@@ -131,8 +129,9 @@ fn the_rails_cross_both_spline_seams_and_join_at_the_crossings() {
 /// along edges 46 and 45, 132.0 and 120.8 along 49 and 52); its section planes, the corner
 /// patches at vertex 28's end and the runs' joins account for the 3% left. Tangent planes
 /// at the feet in place of the supports would give 672: the wall curves, so they do not.
+// perf: about 25 s in the test profile (12-11): the round, its Full check and both volumes
+// (about 220 s in release before PF2589's Taylor feet, when it was ignored).
 #[test]
-#[ignore = "slow tier: about 220 s in release (face-net work, PF2589); run with --run-ignored only"]
 fn the_sliver_rim_round_builds() {
     let out = round().unwrap().done.body;
     let doc = Document::default();
