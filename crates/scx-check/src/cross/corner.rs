@@ -213,6 +213,25 @@
 //! above), so the segment stays over the region. The side directions themselves join the
 //! cone. A zero is never left out of the cone, so no verdict rests on a segment off the face.
 //!
+//! **A pole face beside a shared edge** (row `PF2998`, from PF2704). A shared edge's band
+//! ("A shared edge decides its own band", below) reads each face's height along a segment
+//! from a point `x` over the band to the face's trim point `x'`, at most `2 band` long (or
+//! `2 dev` over a gap piece's chord), by the mean value theorem. Over a regular face that
+//! segment lies in the face's convex graph domain. Over a pole face it must lie over the
+//! region read, and where the face's bounding along line bends away from it, two points of
+//! the face beside that line have their segment off the face
+//! (`a_pole_face_s_side_bending_out_leaves_the_band_segment`): the shared edge is often that
+//! very line. So a pole face's term is taken only where the segment is proved over its
+//! region, by PF2704's argument: `x`'s direction from `V'` lies in `E`'s cone (a point of
+//! both faces past the inner disc lies in both sectors, which share no bin outside it), so
+//! every point of the segment lies, seen from `A'` (within `|A - V|` of `V'`), within
+//! `asin((len + |A - V|) / (inner - len - |A - V|))` of a direction of that cone; where the
+//! cone so widened misses the read's side directions and the segment stays within the reach
+//! read about `A'`, the region at each plane distance is one arc between the bounding lines
+//! and the segment, missing both, stays in it. Elsewhere the pole face's term is not taken
+//! (the regular face's alone, or none: the band is not read and the ball goes on as without
+//! it).
+//!
 //! `jet1_over` encloses each knot piece's one-sided partials, so cells across a knot of full
 //! multiplicity are read soundly.
 //!
@@ -2270,7 +2289,7 @@ fn shared_edge(
 
 /// What the ball at a vertex has measured, for [`edge_ball`].
 #[derive(Clone, Copy)]
-struct Reach {
+struct Reach<'a> {
     /// The vertex.
     v: Point3,
     /// The ball's radius.
@@ -2297,6 +2316,68 @@ struct Reach {
     /// face as evaluated lies within it of the surface whose slope `slopes` bounds (row
     /// `PF2654`).
     face_gaps: [f64; 2],
+    /// Each face read by its pole factor: where its height is read (row `PF2998`; module doc,
+    /// "A pole face beside a shared edge"); `None` for a regular face.
+    pole_regions: [Option<PoleRegion<'a>>; 2],
+}
+
+/// Where a pole face's height is read, for a shared edge's band (row `PF2998`; module doc,
+/// "A pole face beside a shared edge").
+#[derive(Clone, Copy)]
+struct PoleRegion<'a> {
+    /// [`PoleRead`]'s `sides`: the directions from `A'` of the two along lines bounding the
+    /// region read.
+    sides: &'a Dirs,
+    /// `|A - V|`, rounded up: `|A' - V'|` is at most it.
+    off: f64,
+    /// The plane distance from `A'` within which the region at each distance is one arc
+    /// between the bounding lines (the reach the face was read to, its face gap added).
+    reach: f64,
+}
+
+impl PoleRegion<'_> {
+    /// Whether every segment of length at most `len` from a point of the face whose direction
+    /// from `V'` is in `dirs`, at least `inner` and at most `r` from `V'`, to another point of
+    /// the face lies over the region read: its directions from `A'` miss the bounding lines'
+    /// (`sides`), and its plane distances from `A'` stay within the reach.
+    fn holds(&self, dirs: &Dirs, len: f64, inner: f64, r: f64) -> bool {
+        let reach = len + self.off;
+        let near = (inner - reach) * (1.0 - 4.0 * f64::EPSILON);
+        if near <= 0.0 || (r + reach) * (1.0 + 4.0 * f64::EPSILON) > self.reach {
+            return false;
+        }
+        // every point of the segment lies within `len` of its start, which lies at least
+        // `inner` from `V'`: seen from `A'` (within `off` of `V'`), within `asin(reach / near)`
+        // of the start's direction from `V'`
+        let w = fmath::asin((reach / near).min(1.0)) * (1.0 + 4.0 * f64::EPSILON);
+        !dirs.widened(w).meets(self.sides, self.sides)
+    }
+}
+
+/// Each face's [`PoleRegion`] from its pole read about `V`; a face read by its pole factor
+/// with no pole given has an empty reach, so no segment over it is taken.
+fn pole_regions<'a>(
+    reads: &'a [Option<PoleRead>; 2],
+    poles: &[Option<PoleFactor>; 2],
+    reach: [f64; 2],
+    v: Point3,
+) -> [Option<PoleRegion<'a>>; 2] {
+    [0, 1].map(|k| {
+        let read = reads.get(k)?.as_ref()?;
+        let (off, reach) = match poles.get(k).and_then(Option::as_ref) {
+            Some(p) => {
+                let [ax, ay, az] = p.apex();
+                let off = (Point3::new(ax, ay, az) - v).length() * (1.0 + 4.0 * f64::EPSILON);
+                (off, reach.get(k).copied().unwrap_or(0.0))
+            }
+            None => (0.0, 0.0),
+        };
+        Some(PoleRegion {
+            sides: &read.sides,
+            off,
+            reach,
+        })
+    })
 }
 
 /// The ball a shared edge `E` from the vertex decides (module doc, "A shared edge decides its
@@ -2328,7 +2409,7 @@ fn edge_ball(
     jumps: [Option<&Jump>; 2],
     [sec_a, sec_b]: [&Dirs; 2],
     cone: &Dirs,
-    m: Reach,
+    m: Reach<'_>,
     centred: &dyn Fn() -> Option<[f64; 2]>,
     trims: &[(EdgeId, [f64; 2])],
 ) -> Option<Local> {
@@ -2364,6 +2445,7 @@ fn edge_ball(
                 &m,
                 trims,
                 (id, k),
+                &own,
                 slopes,
             )?;
             Some(b.max(x))
@@ -2387,9 +2469,10 @@ fn edge_bound(
     passages: [&Passage; 2],
     jumps: [Option<&Jump>; 2],
     ccw: [bool; 2],
-    m: &Reach,
+    m: &Reach<'_>,
     trims: &[(EdgeId, [f64; 2])],
     (id, k): (EdgeId, usize),
+    own: &Dirs,
     slopes: [f64; 2],
 ) -> Option<f64> {
     // Gap pieces that leave the inner disc (module doc, "Each edge from its own end"): both
@@ -2450,12 +2533,25 @@ fn edge_bound(
     // The band's bound from the faces' slope bounds `sqrt(1 + G^2)` (module doc, "A shared
     // edge decides its own band"): within `acc` of `E` in the plane and, read on face `f`
     // whose trim lies within `t_f` of `E`, `t_f + (acc + t_f) G_f` along `n`; the lesser.
+    // Each face's term rests on the mean value theorem along a segment from a point over the
+    // band to the face's trim point, at most `len` long: a regular face's graph domain is
+    // convex, but a pole face's height is read only over the region its bounding along lines
+    // hold, which a segment beside a line bending away from the face leaves (row `PF2998`;
+    // module doc, "A pole face beside a shared edge"). A pole face's term is taken only where
+    // the segment is proved over its region; with no face's term, the band is not read.
+    let held = |f: usize, len: f64| {
+        m.pole_regions
+            .get(f)
+            .is_some_and(|p| p.is_none_or(|p| p.holds(own, len, m.inner, m.r)))
+    };
     let bound = |slopes: [f64; 2]| {
         let lift = sides
             .iter()
             .zip(slopes)
             .zip(m.face_gaps)
-            .map(|((&t, slope), fg)| {
+            .enumerate()
+            .filter(|&(f, _)| held(f, 2.0 * band))
+            .map(|(_, ((&t, slope), fg))| {
                 // A pole face's slope is `M`'s, the face as evaluated within `fg` of `M` at equal
                 // parameters: its band point and trim point move by `fg` each, in the plane and
                 // along `n` (row `PF2654`), so `2 fg (1 + G)` more; 0 for a regular face.
@@ -2475,7 +2571,9 @@ fn edge_bound(
                 .iter()
                 .zip(slopes)
                 .zip(m.face_gaps)
-                .map(|((&t, slope), fg)| {
+                .enumerate()
+                .filter(|&(f, _)| held(f, 2.0 * wide))
+                .map(|(_, ((&t, slope), fg))| {
                     let g = (slope * slope - 1.0).max(0.0).sqrt();
                     (t + (wide + t) * g + 2.0 * fg * (1.0 + g)) * (1.0 + 4.0 * f64::EPSILON)
                 })
@@ -2828,6 +2926,9 @@ pub(super) fn local(
     // the face as evaluated within `gap` of the face read.
     let mut lean_lift = 0.0_f64;
     let mut pole_reads: [Option<PoleRead>; 2] = [None, None];
+    // Each pole face's reach in the plane about `A'`, its face gap added: the level-set
+    // argument (module doc, "A face collapsed to the vertex") holds within it.
+    let mut pole_reach = [0.0_f64; 2];
     // Each face's Hessian from its graph ([`Graph`]), the only one read over the plane's
     // polygon `K` that [`graph_over`] proves; none for a pole face (review chart-review-4 F2).
     let mut graph_hessians: [Option<[Ivl; 3]>; 2] = [None, None];
@@ -2876,6 +2977,9 @@ pub(super) fn local(
                 *c = read.up;
                 *g = (gx, gy);
                 *l = steep * (s.point(foot) - v).length();
+            }
+            if let Some(x) = pole_reach.get_mut(k) {
+                *x = reach_k + read.gap;
             }
             if let Some(x) = pole_reads.get_mut(k) {
                 *x = Some(read);
@@ -3014,6 +3118,7 @@ pub(super) fn local(
         let face_gaps = pole_reads
             .each_ref()
             .map(|x| x.as_ref().map_or(0.0, |x| x.gap));
+        let pole_regions = pole_regions(&pole_reads, poles, pole_reach, v);
         let reach = Reach {
             v,
             r,
@@ -3026,6 +3131,7 @@ pub(super) fn local(
             seam,
             inner,
             face_gaps,
+            pole_regions,
         };
         let all = Dirs(vec![true; BINS]);
         if let Some(arcs) = arcs(inner)
@@ -3272,6 +3378,7 @@ pub(super) fn local(
     let face_gaps = pole_reads
         .each_ref()
         .map(|x| x.as_ref().map_or(0.0, |x| x.gap));
+    let pole_regions = pole_regions(&pole_reads, poles, pole_reach, v);
     let reach = Reach {
         v,
         r,
@@ -3284,6 +3391,7 @@ pub(super) fn local(
         seam,
         inner,
         face_gaps,
+        pole_regions,
     };
     if let Some(ball) = edge_ball(
         body,
@@ -7432,6 +7540,66 @@ mod tests {
         assert!(!read.sides.0.get(mid).copied().unwrap_or(true));
         // every side direction is a direction of the fan
         assert!(read.sides.0.iter().zip(&read.dirs.0).all(|(s, d)| !s || *d));
+    }
+
+    /// Row `PF2998`: a shared edge's band segment over the PF2704 fan. Where the shared edge
+    /// is the bending along line `(2λ, -λ²)`, a point over the band and the trim point beside
+    /// it may both lie on that line, `2 band` apart; the segment between them runs below the
+    /// parabola, off the face, so the face's height is not read along it. The fan's term is
+    /// taken only for an edge whose cone, widened as seen from the pole, misses the side
+    /// directions: the bending side's is refused, the fan's middle is held, and a segment
+    /// reaching past the read reach or into the pole is refused.
+    #[test]
+    fn a_pole_face_s_side_bending_out_leaves_the_band_segment() {
+        let o = ([0.0, 0.0, 0.0], 1.0);
+        let (surf, p) = bezier(&[
+            [o, ([1.0, 0.0, 0.0], 1.0), ([2.0, -1.0, 0.0], 1.0)],
+            [o, ([1.0, 1.0, 0.0], 1.0), ([1.5, 1.5, 0.0], 1.0)],
+            [o, ([0.0, 1.0, 0.0], 1.0), ([0.0, 2.0, 0.0], 1.0)],
+        ]);
+        // The case: two points of the face on the bending line, within `2 band` of each other
+        // for a band of 1e-3, whose segment lies below the parabola (off the face) at every
+        // inner point.
+        let on = |l: f64| Point2::new(2.0 * l, -l * l);
+        let band = 1e-3;
+        let (x, xt) = (on(0.2), on(0.2 + 0.9 * band));
+        assert!((xt - x).length() <= 2.0 * band);
+        for k in 1..64 {
+            let t = f64::from(k) / 64.0;
+            let q = x + (xt - x) * t;
+            assert!(q.y < -0.25 * q.x * q.x, "{t}");
+        }
+        // and both ends are points of the face: its along line at `u = 0` is the bending line
+        for l in [0.2, 0.2 + 0.9 * band] {
+            let q = surf.point(Point2::new(0.0, l));
+            assert!(
+                (q.x - 2.0 * l).abs() < 1e-12 && (q.y + l * l).abs() < 1e-12,
+                "{q:?}"
+            );
+        }
+        let Some(read) = pole_read(&surf, &p, None, 0.5) else {
+            panic!("the fan is read about its pole")
+        };
+        let [e1, e2, _] = p.frame().map(|[x, y, z]| Vec3::new(x, y, z));
+        let dirs = |x: f64, y: f64| {
+            let w = Vec3::new(x, y, 0.0);
+            let mut d = Dirs::none();
+            d.arc(fmath::atan2(w.dot(e2), w.dot(e1)), 0.0);
+            d
+        };
+        let region = PoleRegion {
+            sides: &read.sides,
+            off: 0.0,
+            reach: 0.5 + read.gap,
+        };
+        let (inner, r) = (0.05, 0.3);
+        // the bending side's edge: refused
+        assert!(!region.holds(&dirs(x.x, x.y), 2.0 * band, inner, r));
+        // the fan's middle, far from both lines: held
+        assert!(region.holds(&dirs(1.0, 1.0), 2.0 * band, inner, r));
+        // past the reach read, or with the segment reaching `A'`: refused
+        assert!(!region.holds(&dirs(1.0, 1.0), 2.0 * band, inner, 0.5));
+        assert!(!region.holds(&dirs(1.0, 1.0), inner, inner, r));
     }
 
     /// Row `PF2654`: the octant's pole read by the band route alone (the face past the run
