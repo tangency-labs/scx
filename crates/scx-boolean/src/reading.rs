@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use scx_bodyq::{BodyqError, face_surface};
-use scx_brep::{Entity, Face, FaceId};
+use scx_brep::{EdgeId, Entity, Face, FaceId, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -39,7 +39,7 @@ use scx_ssi::general::{CurveBound, SharedRegion};
 use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Surface, SurfaceKind};
 
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
-use crate::faceface::{in_both, widened};
+use crate::faceface::{SAME_SPHERE_LATTICE, in_both, widened};
 use crate::geom::{Operands, Side, surface_foot};
 
 /// The plane, cylinder or torus a NURBS face is.
@@ -78,6 +78,10 @@ pub(crate) struct Answer {
     /// net, [`walkable`]): the region, as points inside both faces; `met` is then
     /// [`Intersection::Empty`] (PF2538).
     pub(crate) in_both: Option<SharedRegion>,
+    /// Where the pair is coincident but the faces share no region, only edges (PF2984,
+    /// [`Touching`]): `met` is then [`Intersection::Empty`], and stage 4 still owes the proof
+    /// that no edge of either face runs inside the other.
+    pub(crate) touch: Option<Touching>,
     /// Each side's bound, in mm: 0 for a face that is its own surface.
     pub(crate) gaps: [f64; 2],
 }
@@ -233,7 +237,7 @@ impl Readings {
         else {
             return Ok(None);
         };
-        let mut shared = None;
+        let (mut shared, mut touch) = (None, None);
         let met = match met {
             // A nodal pair's lobes are fitted curves, a little off both surfaces.
             Intersection::Pieces { ref curves, .. }
@@ -247,6 +251,10 @@ impl Readings {
                     Some(Own::Pieces(pieces)) => Intersection::Coincident(pieces),
                     Some(Own::InBoth(region)) => {
                         shared = Some(region);
+                        Intersection::Empty
+                    }
+                    Some(Own::Touch(read)) => {
+                        touch = Some(read);
                         Intersection::Empty
                     }
                     None => return Ok(None),
@@ -267,11 +275,13 @@ impl Readings {
                 let reach = ops.coincidence(Some(wide[0]), Some(wide[1]));
                 // A partly coincident pair's points inside both faces are not all in its
                 // coincident part: a twisted net there stays the general intersector's.
-                let Some(Own::Pieces(overlaps)) =
-                    own_uv(faces, [&a, &b], [ua, ub], &overlaps, reach, budget, stop)?
-                else {
-                    return Ok(None);
-                };
+                let overlaps =
+                    match own_uv(faces, [&a, &b], [ua, ub], &overlaps, reach, budget, stop)? {
+                        Some(Own::Pieces(overlaps)) => overlaps,
+                        // No region placed, as before PF2984: refused by name.
+                        Some(Own::Touch(read)) => return Err(read.refused()),
+                        Some(Own::InBoth(_)) | None => return Ok(None),
+                    };
                 Intersection::Mixed {
                     overlaps,
                     curves,
@@ -283,6 +293,7 @@ impl Readings {
         Ok(Some(Answer {
             met,
             in_both: shared,
+            touch,
             gaps,
         }))
     }
@@ -351,6 +362,67 @@ enum Own {
     /// The region as points inside both faces: a net read round a cylinder that cannot be
     /// walked ([`walkable`]), PF2538.
     InBoth(SharedRegion),
+    /// No region: the faces touch along edges only ([`Touching`], PF2984).
+    Touch(Touching),
+}
+
+/// A coincident pair that [`points_in_both`] found sharing no region, half proved: no
+/// lattice point is inside both faces, and one point inside a face is proved outside the
+/// other, so the faces are not one region. Stage 4 finishes the proof once its lying pieces
+/// are known ([`Touching::shares`]): where no edge of either face runs inside the other
+/// (each lying piece runs along a boundary edge), the boundary of neither enters the other's
+/// interior, and two connected interiors of which neither's boundary enters the other are
+/// one or disjoint (each interior is the disjoint union of its open parts inside and outside
+/// the other face): not one, so disjoint. The faces then only touch along their edges, and
+/// stage 2's spans and contacts already hold where (the pin's `face_face_coincidence` finds
+/// no pair of split faces with one edge set, and keeps both faces).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Touching {
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// The side read round the cylinder, named by the refusal.
+    read: Side,
+}
+
+impl Touching {
+    /// Whether the pair shares a region after all: a lying piece (`side`'s edge `edge`
+    /// on the other side's face `face`, `along` the face's boundary edge it runs along)
+    /// runs inside a face of the pair, not along its boundary.
+    pub(crate) fn shares(
+        &self,
+        side: Side,
+        edge: EdgeId,
+        face: FaceId,
+        along: Option<EdgeId>,
+        ops: Operands<'_>,
+    ) -> bool {
+        let [fa, fb] = self.faces;
+        let (mine, theirs) = match side {
+            Side::A => (fa, fb),
+            Side::B => (fb, fa),
+        };
+        along.is_none()
+            && face == theirs
+            && ops.of(side).face(mine).is_some_and(|f| {
+                f.loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .any(|u| u.edge().id() == edge)
+            })
+    }
+
+    /// The refusal where the region is not placed: [`NurbsSite::RoundOverlap`] at the read
+    /// face, as before PF2984.
+    pub(crate) fn refused(&self) -> BooleanError {
+        let [fa, fb] = self.faces;
+        BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: self.read.operand(),
+            at: Entity::Face(match self.read {
+                Side::A => fa,
+                Side::B => fb,
+            }),
+            site: NurbsSite::RoundOverlap,
+        })
+    }
 }
 
 /// [`own_uv`] where a side is a net read as a cylinder over half a turn or more: each side
@@ -638,12 +710,15 @@ fn round_uv(
 
 /// The region a coincident pair shares as points inside both faces ([`in_both`]), side
 /// `read` a net read round a cylinder that has no polygon in its own uv ([`round_pieces`]).
+/// Where no lattice point lies inside both faces but one inside a face is proved outside the
+/// other ([`one_outside`]), the faces are taken to touch along edges only, [`Own::Touch`],
+/// which stage 4 proves or refuses ([`Touching`], PF2984).
 ///
 /// # Errors
 ///
-/// [`NurbsSite::RoundOverlap`] where no lattice point lies inside both faces: the region is
-/// not placed, and is not handed on to the general intersector either (a route after a
-/// failure); the feet's errors.
+/// [`NurbsSite::RoundOverlap`] where no lattice point lies inside both faces and none is
+/// proved inside one and outside the other: the region is not placed, and is not handed on
+/// to the general intersector either (a route after a failure); the feet's errors.
 fn points_in_both(
     faces: [Face<'_>; 2],
     own: [&Extent2d; 2],
@@ -653,7 +728,7 @@ fn points_in_both(
     stop: &Stop,
 ) -> Result<Own, BooleanError> {
     let [fa, fb] = faces;
-    let region = in_both(faces, own, budget, |budget, turned, uv| {
+    let mut to_other = |budget: &mut Budget, turned: bool, uv: Point2| {
         let (from, to, side) = if turned {
             (fb, fa, Side::A)
         } else {
@@ -661,15 +736,55 @@ fn points_in_both(
         };
         let (foot, _, d) = surface_foot(to, side, from.surface().point(uv), budget, stop)?;
         Ok((d <= reach).then_some(foot))
-    })?;
+    };
+    let region = in_both(faces, own, budget, &mut to_other)?;
+    let touching = Touching {
+        faces: [fa.id(), fb.id()],
+        read: if read == 0 { Side::A } else { Side::B },
+    };
     match region {
         Some(region) => Ok(Own::InBoth(region)),
-        None => Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-            operand: (if read == 0 { Side::A } else { Side::B }).operand(),
-            at: Entity::Face(if read == 0 { fa } else { fb }.id()),
-            site: NurbsSite::RoundOverlap,
-        })),
+        None if one_outside(faces, own, budget, &mut to_other)? => Ok(Own::Touch(touching)),
+        None => Err(touching.refused()),
     }
+}
+
+/// Whether a point of [`in_both`]'s lattice over either face's uv box is proved inside that
+/// face and not in the other: its image on the other face's surface (`to_other`, as
+/// [`in_both`] asks it) is within the coincidence and proved outside that face. The two faces
+/// are then not one region ([`Touching`]). A point whose image is farther than the
+/// coincidence proves nothing here: the foot search is not a certified least distance.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`]: one unit per lattice point tried; `to_other`'s.
+fn one_outside(
+    [fa, fb]: [Face<'_>; 2],
+    [ua, ub]: [&Extent2d; 2],
+    budget: &mut Budget,
+    to_other: &mut impl FnMut(&mut Budget, bool, Point2) -> Result<Option<Point2>, BooleanError>,
+) -> Result<bool, BooleanError> {
+    let n = SAME_SPHERE_LATTICE;
+    for (from, bf, to, turned) in [(fa, ua, fb, false), (fb, ub, fa, true)] {
+        let (lo, hi) = (bf.min(), bf.max());
+        for i in 0..n * n {
+            budget.charge(1)?;
+            let (s, t) = (
+                (f64::from(i % n) + 0.5) / f64::from(n),
+                (f64::from(i / n) + 0.5) / f64::from(n),
+            );
+            let uv = Point2::new(lo.x + s * (hi.x - lo.x), lo.y + t * (hi.y - lo.y));
+            if from.contains_uv(uv) != Some(UvSide::Inside) {
+                continue;
+            }
+            if let Some(foot) = to_other(budget, turned, uv)?
+                && to.contains_uv(foot) == Some(UvSide::Outside)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a net read as a cylinder over less than half a turn has the cylinder's iso lines
@@ -1273,10 +1388,12 @@ mod tests {
 
     /// Two walls on one cylinder, the second over z 4..14 of the first's 0..10, share a band:
     /// the region is points inside both faces, each pair one place in space (same sense, so
-    /// the faces agree there); walls over z 0..10 and 12..22 share none, and the pair is
-    /// refused `RoundOverlap` by name, never handed on.
+    /// the faces agree there). Walls over z 0..10 and 10..20 (touching along a circle) or
+    /// 12..22 share none: a point of the first is proved outside the second, and the pair is
+    /// read as touching along edges only, for stage 4 to finish (PF2984; before, refused
+    /// `RoundOverlap`).
     #[test]
-    fn walls_on_one_cylinder_share_points_inside_both_or_are_refused() {
+    fn walls_on_one_cylinder_share_points_inside_both_or_touch() {
         let doc = scx_brep::Document::default();
         let wall_at = |z: f64| {
             let f = Frame::new(
@@ -1296,7 +1413,7 @@ mod tests {
         let a = wall_at(0.0);
         let fa = a.body.face(a.faces.wall).unwrap();
         let ua = fa.uv_box().unwrap();
-        for (z, shared) in [(4.0, true), (12.0, false)] {
+        for (z, shared) in [(4.0, true), (10.0, false), (12.0, false)] {
             let b = wall_at(z);
             let fb = b.body.face(b.faces.wall).unwrap();
             let ub = fb.uv_box().unwrap();
@@ -1319,10 +1436,7 @@ mod tests {
                         assert!(qa.z > 4.0 && qa.z < 10.0, "{qa:?}");
                     }
                 }
-                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                    site: NurbsSite::RoundOverlap,
-                    ..
-                })) if !shared => {}
+                Ok(Own::Touch(t)) if !shared => assert_eq!(t.faces, [fa.id(), fb.id()]),
                 other => panic!("{z}: {other:?}"),
             }
         }

@@ -631,6 +631,7 @@ impl fmt::Display for DraftRefusal {
                 "a NURBS face is not swept straight along the pull from a section across it"
             }
             Self::WallFolds { .. } => "a swept face's drafted wall folds over its heights",
+            Self::WallNet { .. } => "a swept face's drafted wall has no net its shape allows",
             Self::BreaksThrough { .. } => {
                 "a drafted face's new surface meets another face it shares no vertex with"
             }
@@ -652,6 +653,9 @@ impl fmt::Display for DraftUnsupported {
             }
             Self::WallNotCertified { .. } => {
                 f.write_str("a swept face's drafted wall's net is not certified")
+            }
+            Self::WallNet { cause, .. } => {
+                write!(f, "a swept face's drafted wall's net was not made: {cause}")
             }
             Self::Section { cause, .. } => {
                 write!(

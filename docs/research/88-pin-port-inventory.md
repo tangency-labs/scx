@@ -86787,3 +86787,91 @@ pin-shape: none.
 | same, 1e-8 | 18,169M | 12,526M | 11,521M |
 
 retries: none. slow-downs: the short ellipse arc at 1e-12, 1.21x main and 1.31x the pin (the route's one piece per part, and the pieces' bisection steps against the B-spline's); the route estimate adds one piece per part to every ellipse bracket. sampled: none. pin-shape: none. solidcore bugs: `parameter-at-length-on-the-twin`.
+## PF2984 as built (12-06, abut-overlap-1): a net on the other body's cylinder touching along a curve
+
+**Case.** The truncated cylinder (`z = 3 + y/2` cut, 3 pi) united with its top face's prism
+slid 2 along z (extruded along the face's normal and sheared, 2 pi): the sweep's quadric
+route before PF2973. The prism's curved faces are rational nets lying exactly on the body's
+r 1 cylinder, over the band from the ellipse up 2, so they meet the body's wall only along
+the ellipse. The closed forms read the pair as one cylinder; the net cannot be walked into
+its own uv, and no lattice point lies inside both faces, so `reading::points_in_both`
+refused `Unsupported(Nurbs { RoundOverlap })`. The pin builds the union, 5 pi in either
+order (`face_face_coincidence` finds no pair of split faces with one edge set, and keeps
+both faces).
+
+**Fix (the pin's answer, scx idiom).** `points_in_both`, finding no lattice point in both,
+looks for one inside a face whose image on the other face's surface is within the
+coincidence and proved outside that face (`one_outside`, the same lattice): the faces are
+then not one region, and the pair reads `Own::Touch` (`reading::Touching`), its answer
+empty. Stage 4 finishes the proof once its lying pieces are known: where no edge of either
+face runs inside the other (every lying piece of the pair runs along a boundary edge), the
+two interiors are disjoint (each connected interior is the disjoint union of its open parts
+inside and outside the other face; one being empty and the faces not one region, the other
+is), so the faces only touch, and stage 2's spans and contacts hold where. An edge running
+inside the other face refuses `RoundOverlap` by name, as before; so does a pair with no
+lattice point proved outside, and a partly coincident (`Mixed`) pair. A point whose image is
+farther than the coincidence proves nothing (the foot search is no certified least
+distance). Decided from the geometry, no retry, no tolerance raised.
+
+**Tests.** New: `scx-boolean pf2984` (operands written by `scx_record::write_text` from the
+pre-PF2973 sweep pieces, `tests/data/pf2984`): union 5 pi either order, 5 faces, Full
+check finds nothing; subtract leaves each operand whole (3 pi, 2 pi), Full clean. Changed:
+`reading::tests::walls_on_one_cylinder_share_points_inside_both_or_touch` (was
+`..._or_are_refused`): walls over z 0..10 and 12..22 read `Touch` now, not `RoundOverlap`
+(the pair shares no region; the stage-4 edge test finishes it), and a z 10..20 wall
+touching along a circle is added. No pin test applies. No tests removed.
+
+**Check gap (not this row).** The union's Full check leaves the body's wall against each
+net `SsiRefused` (undecided, nothing found): the faces continue each other on one cylinder
+across a smooth joint, and the general intersector has no coincident answer. PF2832 reads
+such a joint as one plane for flat nets; the cylinder kin is not built (row requested).
+
+**Costs** (instructions:u of the union alone, best of 3, one core; scx: test profile with
+debug-assertions off, op run minus load-only run; pin: SolidCraft's solidcore adapter on the
+same operands through STEP, release, op run minus import-only run, its SMLib body built on
+first use inside the op):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| body ∪ wall | 52,626,000 (refused `RoundOverlap`) | 463,510,000 (built, 5 pi) | 772,903,000 (built, 5 pi) |
+| wall ∪ body | refused on main (`RoundOverlap`), not measured | 493,404,000 (built, 5 pi) | 816,944,000 (built, 5 pi) |
+
+The built cases are 0.60x the pin's op. `one_outside` runs only where main refused.
+
+retries: none. slow-downs: none (only cases main refused reach the new code). sampled:
+none. pin-shape: none. solidcore bugs: none.
+## PF2645 as built (12-06): a drafted wall's shape refusal stays a refusal
+
+`scx_offset::draft_faces` (and `scx_local::draft_faces` under it) surfaced a drafted wall whose row has no proved
+fit as `Local(Defect(Surface(Procedural(DraftRow(..)))))`: `draft/wall.rs` wrapped every procedural error of the
+wall but its fold as a defect. The cause has its own kind (`DraftRow`'s is its Hermite offset's, `Refused`), and the
+input decides it, so it is not a bug.
+
+- `scx-local` `draft/wall.rs` `wall_error`: the fold stays `DraftRefusal::WallFolds`; what the wall's shape refuses
+  (`DraftRow`, `NoNormal`, `TooFine`, `NotWithin`, `Fit`) keeps its kind: `Refused` as the new
+  `DraftRefusal::WallNet { face, cause }`, `Unsupported` or `Exhausted` as the new `DraftUnsupported::WallNet { face,
+  cause }`, `Cancelled` as `LocalError::Stopped`, `Defect` as before. The wall's arguments this module built and
+  checked (range, direction, net overflow) stay defects.
+- `scx-make` `sweep_screw.rs`: the screw sweep's `Screw::new`, `Sweep::new` and `Procedural::new` errors went through
+  the blanket `From<SurfaceError> for MakeError` (a defect); they now take `screw::procedural`, the screw's own
+  mapping (now `pub(crate)`), so the spans' limit (`TooFine`) and the meridian section stay
+  `Refusal::Screw(ScrewFault::..)`, as on `screw`.
+
+Other `Defect(..)` wrappers of procedural errors in the op layer, read and left (each wraps an error that only a
+bug reaches, from arguments the op built and checked):
+- `scx-local` `replace/step.rs` `Extrusion::new(..).and_then(Procedural::new)`: an extrusion's net is exact; its
+  refusals are of its range and direction, which the step builds.
+- `scx-make` `revolve.rs` `ellipse_surface`, `sweep/walls.rs` `revolution`: exact revolutions of a checked generator.
+- `scx-make` `screw.rs` `procedural`: already maps `TooFine` and `Section` to refusals.
+- `scx-make` `sweep_selected.rs` (an extrusion of a circle or ellipse): exact, arguments built.
+- `scx-make` `sweep/along.rs` `procedural`: `PathMotion::new`/`carried` and `Sweep::new` + `Procedural::new` of a
+  path sweep. `Sweep::new`'s `TooFine` (a net past 4 000 000 control points) is a limit, not a bug, and is still
+  wrapped as a defect: no `MakeError` cause carries it yet; left for a row (named in the report).
+
+Tests: `scx-offset` `pin_move_pm1_4c::a_wall_row_with_no_proved_fit_is_refused_not_a_defect` (#22809's outline
+drafted `atan 0.47`: the wall's top row at 10.575 from the tips' least radius 11.25 does not fold but is under the
+Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `DraftRow`). The screw sweep's
+`TooFine` has no test (a test-gaps line). No pin test: the pin's taper refuses the same row by name.
+
+sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
+error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
