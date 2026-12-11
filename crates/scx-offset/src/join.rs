@@ -620,20 +620,27 @@ fn replaced_on_nets(
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut fits: BTreeMap<FaceId, Accuracy> = BTreeMap::new();
     for (face, _, along, meet) in made {
+        // A stand-in's distance from the exact offset: a net's, a revolution's when proved (row PF2849).
+        if let Some(acc) = meet.fit() {
+            fits.insert(face, acc);
+        }
         match meet {
             Meet::Exact(s) => {
                 nets |= matches!(s, Surface::Nurbs(_));
                 with.push((face, s));
             }
-            // A revolution's offset whose meridian fit was deferred (row PF2826): the fit's
-            // distance from the exact offset is in no record, so the face carries the note
-            // (settled by `offset_faces`, on its first edge that owes no proof).
-            Meet::Deferred(s) => {
-                nets |= matches!(s, Surface::Nurbs(_));
-                with.push((face, s));
-                let _ = cx.defer_at(Owed::FitWithin, Some(scx_brep::Entity::Face(face)));
+            // A revolution's offset whose meridian fit was deferred (row PF2826): `fits` holds
+            // the fit's estimate only for the replacement and writes it on no record of the
+            // body, so the face carries the note (settled by `offset_faces`, on its first edge
+            // that owes no proof).
+            Meet::Revolved { net, deferred, .. } => {
+                nets |= matches!(net, Surface::Nurbs(_));
+                with.push((face, net));
+                if deferred {
+                    let _ = cx.defer_at(Owed::FitWithin, Some(scx_brep::Entity::Face(face)));
+                }
             }
-            Meet::Net { net, exact, bound } => {
+            Meet::Net { net, exact, .. } => {
                 nets = true;
                 // A net fitted under `Proofs::Defer` (row PF2827): its bound is an estimate.
                 if let Surface::Procedural(p) = &exact
@@ -644,9 +651,6 @@ fn replaced_on_nets(
                 }
                 with.push((face, net));
                 exacts.insert(face, exact);
-                if let Some(acc) = Accuracy::new(Length::from_mm(bound)) {
-                    fits.insert(face, acc);
-                }
             }
             Meet::Round(round) => {
                 nets = true;

@@ -81388,6 +81388,51 @@ sliver joins its neighbour, whose step is the least over both, so every step sti
 - retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
   solidcore bugs: none. pin-shape: none.
 
+## revolved-fit-1 port slice 1 as built (PF2849, 12-06)
+
+The revolved offset's distance from the exact offset (`RevolvedOffset.bound`: the meridian's
+fit within aim/10, its cut gap, and a NURBS net's off-plane and slack) was dropped by every
+caller (fast-meridian-1 slice 1, "Gap found"). The join now records it.
+
+- `scx_offset::surface::revolved` returns the bound with the offset. `scx_offset::meets::Meet`
+  has `Revolved { net, bound, deferred }` in place of `Deferred(Surface)` (a revolved face was
+  `Meet::Exact` under Prove, so no record either way). `Meet::fit` gives a stand-in's fit
+  accuracy: a `Net`'s certified bound or a `Revolved`'s bound. `scx_offset::join` puts it in
+  the fits map for a `Net` and for a `Revolved` whose fit is proved; revolved-fit-2 (below)
+  withholds a deferred one.
+- **The defer_at note stays.** The fits map is read only by the replacement
+  (`scx_local::replace::saddle_end::reach`, the allowance a traced section may miss a saddle
+  vertex by, PF2256, `max(fit, tol)`, so a bound under the point tolerance changes nothing);
+  it writes no record on the body. So it cannot be the Deferred home that
+  `op::deferred` lists, and `Cx::defer_at(Owed::FitWithin, face)` remains the only one.
+- **Under Defer the fit is not recorded (revolved-fit-2, 12-11, ruling PF2849).** A deferred
+  fit is a sampled estimate, and `saddle_end::reach` takes the fits map as its allowance, a
+  branch input (whether a saddle end is taken); a proof that picks a branch runs under both
+  modes (`Proofs`, scx-num cert.rs). So `Meet::fit` is `None` for `Revolved { deferred: true }`
+  and the join gives that face no entry: `reach` keeps the point tolerance, as before PF2849
+  (it can only refuse more, never differ toward a different build). The `defer_at` note and
+  `deferred` flag are unchanged.
+- Not changed: the other two callers have no record to write it in. `Surface::offset`
+  (procedural revolution) and `scx_offset::surface::defined` (the public `offset_surface`)
+  return a surface; `scx_offset::revolved::offset_group` (closed groups carried whole) writes
+  faces directly with no replacement. All three run under Prove.
+- Test: `meets::tests::a_revolved_offset_records_its_fit_under_prove_and_defer`: the NURBS
+  ball (r 5, d 2) under Prove and Defer gives `Meet::Revolved`, `deferred` only under Defer,
+  `Meet::fit` equal to the bound under Prove and `None` under Defer, bound in (0, aim]; on a 33 x 33 grid over the face's box the
+  net's radial gap from the ball of r + d is within the bound.
+- Costs (revolved-fit-2, 12-11): instructions:u, release with debug-assertions off, one pinned
+  core, the whole `t_rig::rig_corpus_progress` run of the case (`SCX_RIG_ONLY`, op + check +
+  harness), `SCX_DIFFTEST_PROOFS` prove / defer; base main 4d324b661f, head the branch tip. The
+  rig passes on both sides in both modes. These replace the first slice's figures, taken
+  before the Defer withholding.
+
+  | case | Prove base | Prove head | Defer base | Defer head |
+  |---|---:|---:|---:|---:|
+  | 4567-shell-spline-revolved-vase | 76.8384G | 76.8391G (+0.001%) | 57.4039G | 57.4028G (-0.002%) |
+  | 1525-shell-box-with-rounds | 39.9404G | 39.9408G (+0.001%) | 33.5565G | 33.5571G (+0.002%) |
+
+- retries: none. slow-downs: none (within 0.002%). sampled: none (the deferred site is
+  PF2826's, unchanged). solidcore bugs: none. pin-shape: none.
 ## PF2851 as built (12-06)
 
 A lofted fuselage (14 or 61 circular sections, one NURBS wall between two planar caps) shaped
