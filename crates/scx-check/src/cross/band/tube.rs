@@ -69,12 +69,16 @@
 //! the seam uses cancel (each is the other moved by a period, run backwards) and the edge
 //! runs on from one lap into the next. So `T` may cross the joint between the edge's end and
 //! its start, read on the lap before, the home lap and the lap after, the pieces moved by
-//! the lap's period. The edge is read so only where all of this is exact: the surface is
+//! the lap's period. The edge is read so only where all of this holds: the surface is
 //! closed on the axis, the pcurve's ends lie a period apart (to rounding) at one vertex, the
-//! uses before and after the edge's in its loop are one seam edge's two uses, exact moves of
-//! each other by the period (`exact_shift`), and the gap pieces at the edge's ends lie in the
-//! joint `Z`, the hull of the end's enclosure and the start's moved a lap. Then the seam uses
-//! and those gaps are left out of the boundary the box is read against.
+//! uses before and after the edge's in its loop are one seam edge's two uses, moves of each
+//! other by the period to within an ulp of each stored value (`seam_move`, row `PF2890`; slice
+//! 2 asked for exact moves), and the gap pieces at the edge's ends lie in the joint `Z`, the
+//! hull of the end's enclosure and the start's moved a lap. Then the seam uses and those gaps
+//! are left out of the boundary the box is read against. Where the seam's uses miss an exact
+//! move by those ulps, the face's cover leaves a sliver of the surface's parameters along the
+//! seam unread or read twice: the surface itself is periodic bit for bit, so every bound read
+//! over the box holds there, and the seam bounds no part of the face the tube claims.
 //!
 //! The pcurve's ends meet only to rounding, so at the joint the curve of the cover is not
 //! known between them: `T` may hold at most one joint, never end on one, and its hull `H`
@@ -225,12 +229,22 @@ fn use_ends(u: Use<'_>) -> [Point2<Ivl>; 2] {
     }
 }
 
-/// The exact move along `axis` that takes pcurve `a` onto pcurve `b` point for point, the
-/// other axis unchanged: both lines, or both NURBS curves with the same knots and weights,
-/// over the same interval, whose points differ by one shift along `axis` with no rounding
-/// (an exact difference, `eft::two_sum`) and not at all across it. `None` otherwise.
-fn exact_shift(a: (&Curve2, Extent1d), b: (&Curve2, Extent1d), axis: usize) -> Option<f64> {
-    if a.1.min() != b.1.min() || a.1.max() != b.1.max() {
+/// The move by `period` along `axis` that takes pcurve `a` onto pcurve `b` (a seam's two uses,
+/// row `PF2890`), signed the way `b` lies from `a`: both lines with one direction, or both NURBS
+/// curves with the same knots and weights, over the same interval, each point of `b` the
+/// point of `a` unchanged across `axis` and moved along it by `+-period` to within one
+/// rounding of each stored value. The move each point makes is read exactly
+/// (`eft::two_sum`); it may differ from the period by at most an ulp of each of the two
+/// coordinates and of the period, so that two seam uses each rounded on their own (a round's
+/// seam at `pi / 2` and `5 pi / 2`) still cancel on the cover, the ulps between them a sliver
+/// the reads carry (module doc, "Rings"). `None` otherwise.
+fn seam_move(
+    a: (&Curve2, Extent1d),
+    b: (&Curve2, Extent1d),
+    axis: usize,
+    period: f64,
+) -> Option<f64> {
+    if a.1.min() != b.1.min() || a.1.max() != b.1.max() || !period.is_finite() || period <= 0.0 {
         return None;
     }
     let pick = |[u, v]: [f64; 2]| if axis == 0 { (u, v) } else { (v, u) };
@@ -258,16 +272,30 @@ fn exact_shift(a: (&Curve2, Extent1d), b: (&Curve2, Extent1d), axis: usize) -> O
         }
         _ => return None,
     };
-    let mut shift = None;
+    let ulp = |x: f64| {
+        let x = x.abs();
+        x.next_up() - x
+    };
+    let mut sign = None;
     for (p, q) in pairs {
         let ((pa, po), (qa, qo)) = (pick(p), pick(q));
         let (d, err) = eft::two_sum(qa, -pa);
-        if po != qo || err != 0.0 || !d.is_finite() || shift.is_some_and(|s| s != d) {
+        if po != qo || !d.is_finite() || d == 0.0 {
             return None;
         }
-        shift = Some(d);
+        let s = d.signum();
+        if sign.is_some_and(|x| x != s) {
+            return None;
+        }
+        sign = Some(s);
+        // `d + err` is the move exactly; its distance from the period, enclosed.
+        let off = (Ivl::from(d.abs()) - Ivl::from(period) + Ivl::from(s * err)).mag();
+        let bound = (Ivl::from(ulp(qa)) + Ivl::from(ulp(pa)) + Ivl::from(ulp(period))).lo;
+        if off.is_nan() || off > bound {
+            return None;
+        }
     }
-    shift
+    sign.map(|s| s * period)
 }
 
 /// A ring edge on a closed surface (module doc, "Rings"): what the tube reads on the cover.
@@ -616,10 +644,7 @@ impl Tube<'_> {
             else {
                 return None;
             };
-            let shift = exact_shift((pc, *pi), (nc, *ni), axis)?;
-            if shift.abs() != lap.abs() {
-                return None;
-            }
+            seam_move((pc, *pi), (nc, *ni), axis, lap.abs())?;
             let back = moved_on(joint, axis, -lap)?;
             let gap = |i: usize, j: usize| -> Option<Extent2d> {
                 let [_, end] = use_ends(*uses.get(i)?);
@@ -982,11 +1007,13 @@ mod tests {
         assert!(lifts(near, h, [None, None]).is_some_and(|l| l.is_empty()));
     }
 
-    /// Row PF2838: a seam's two uses cancel on the cover only as exact moves of each other
-    /// along the closed axis: lines with one direction whose origins differ by an exact
-    /// difference along it and not at all across it, over one interval.
+    /// Rows PF2838, PF2890: a seam's two uses cancel on the cover only as moves of each other
+    /// by the period along the closed axis, each stored value to within an ulp: lines with one
+    /// direction, over one interval, unmoved across the axis. A round's seam at `pi / 2` and
+    /// `5 pi / 2`, each rounded, and a pair one ulp past that, cancel; two ulps past, or a move
+    /// a tenth off the period, do not.
     #[test]
-    fn seam_uses_are_exact_moves_of_each_other() {
+    fn seam_uses_are_moves_of_each_other_by_the_period_to_an_ulp() {
         let line = |u: f64, v: f64| {
             Curve2::Line(
                 scx_curve::Line2::new(Point2::new(u, v), Vec2::new(0.0, 12.0))
@@ -996,14 +1023,27 @@ mod tests {
         let i = Extent1d::new(0.0, 0.563).unwrap_or_else(|| unreachable!());
         let p = 31.415_926_535_897_93;
         let (a, b) = (line(0.0, 0.0), line(p, 0.0));
-        assert_eq!(exact_shift((&a, i), (&b, i), 0), Some(p));
-        assert_eq!(exact_shift((&b, i), (&a, i), 0), Some(-p));
-        // Moved across the axis too, over another interval, or by an inexact difference.
-        assert_eq!(exact_shift((&a, i), (&line(p, 1e-15), i), 0), None);
+        assert_eq!(seam_move((&a, i), (&b, i), 0, p), Some(p));
+        assert_eq!(seam_move((&b, i), (&a, i), 0, p), Some(-p));
+        // Moved across the axis too, over another interval, or a tenth off the period.
+        assert_eq!(seam_move((&a, i), (&line(p, 1e-15), i), 0, p), None);
         let j = Extent1d::new(0.0, 0.5).unwrap_or_else(|| unreachable!());
-        assert_eq!(exact_shift((&a, i), (&b, j), 0), None);
+        assert_eq!(seam_move((&a, i), (&b, j), 0, p), None);
+        assert_eq!(seam_move((&line(0.1, 0.0), i), (&b, i), 0, p), None);
+        // A round's seam, each use rounded on its own: not an exact move of the other.
+        let turn = core::f64::consts::TAU;
+        let (lo, hi) = (1.570_796_326_794_896_1, 7.853_981_633_974_483);
+        let (d, err) = eft::two_sum(hi, -lo);
+        assert!(err != 0.0 || d != turn);
+        let at = |u: f64| line(u, 0.0);
+        assert_eq!(seam_move((&at(lo), i), (&at(hi), i), 0, turn), Some(turn));
+        assert_eq!(seam_move((&at(hi), i), (&at(lo), i), 0, turn), Some(-turn));
+        // One ulp past either way, and two.
+        let (up, down) = (hi.next_up(), hi.next_down());
+        assert_eq!(seam_move((&at(lo), i), (&at(up), i), 0, turn), Some(turn));
+        assert_eq!(seam_move((&at(lo), i), (&at(down), i), 0, turn), Some(turn));
         assert_eq!(
-            exact_shift((&line(0.1, 0.0), i), (&line(p, 0.0), i), 0),
+            seam_move((&at(lo), i), (&at(up.next_up()), i), 0, turn),
             None
         );
     }

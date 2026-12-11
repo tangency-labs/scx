@@ -228,3 +228,34 @@ fn a_roof_rim_round_across_the_walls_seam_checks_clean() {
     assert!(found.list.is_empty(), "{:?}", found.list);
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
+
+/// Row PF2890: the slanted rim rounded on the NURBS wall with the wall's seam off the rim's
+/// ends. The rim is then two edges of one closed spring curve, cut where the wall's seam
+/// meets it and where the round's own seam does; each face passes each cut from one piece
+/// onto the next, and the ball about one cut reads the edge on through the other. The body
+/// checks Full-clean, nothing undecided, at the analytic round's volume.
+#[test]
+fn a_rim_round_on_a_nurbs_wall_with_the_seam_off_the_rims_ends_checks_clean() {
+    for (s, seam) in [(0.3, 0.0), (0.05, 135.0)] {
+        let truth = vol(&rounded(&slanted(s, 90.0), s));
+        let built = rounded(&on_nurbs(&slanted(s, seam)), s);
+        let found = scx_check::check(
+            &built,
+            &mut PlainCx::new().cx(&Document::default()),
+            Scope::Full,
+        )
+        .unwrap();
+        assert_eq!(found.class, Class::Solid, "s {s} seam {seam}");
+        assert!(found.list.is_empty(), "s {s} seam {seam}: {:?}", found.list);
+        assert!(
+            found.undecided.is_empty(),
+            "s {s} seam {seam}: {:?}",
+            found.undecided
+        );
+        let got = vol(&built);
+        assert!(
+            (got - truth).abs() <= 1e-7 * truth,
+            "s {s} seam {seam}: {got} want {truth}"
+        );
+    }
+}

@@ -6,7 +6,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::{Flaw, net_turns_back, nurbs_health};
+use super::{Flaw, internal_pole_of, net_turns_back, nurbs_health};
 
 fn clamped(degree: usize, interior: &[f64]) -> KnotVector {
     let mut k = vec![0.0; degree + 1];
@@ -215,6 +215,18 @@ fn coincident_points_at_a_knot_are_a_pole() {
             knot: 0.5
         }]
     );
+    // Row PF2871: the exact test alone, as a maker that keeps a surface only without one
+    // asks it; a patch with no such row has none.
+    assert_eq!(
+        internal_pole_of(&s),
+        nurbs_health(&s).flaws.first().copied()
+    );
+    let plain = surface(clamped(2, &[0.5, 0.5]), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (i as f64, j as f64);
+        [x, y, 0.0]
+    });
+    assert_eq!(internal_pole_of(&plain), None);
 }
 
 #[test]
