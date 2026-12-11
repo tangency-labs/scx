@@ -1436,7 +1436,6 @@ fn refine(
         let hi = param(s.over, (k + 1).min(SAMPLES - 1));
         (lo, hi)
     };
-    let (alo, ahi) = bracket(a, k);
     // a closed rail's nearest sample at or next to its seam: the other side of the seam is
     // near too (next to it, for the run about the touch, [`run_middle`])
     let closed = (b.curve.point(b.over.min()) - b.curve.point(b.over.max())).length() <= reach;
@@ -1445,8 +1444,8 @@ fn refine(
         _ if closed && l >= SAMPLES - 2 => Some(bracket(b, 0)),
         _ => None,
     };
-    let near = bracket(b, l);
-    let on_b = |p: Point3| {
+    // the nearest point on `b` to `p`, searched over `near` (and across a closed rail's seam)
+    let nearest = |near: (f64, f64), p: Point3| {
         let dist = |u: f64| (b.curve.point(u) - p).length();
         let one = golden(near.0, near.1, STEPS, dist);
         match across {
@@ -1457,10 +1456,47 @@ fn refine(
             None => one,
         }
     };
-    let (ta, d) = golden(alo, ahi, STEPS, |t| on_b(a.curve.point(t)).1);
+    let (mut near, mut ta, mut d) = {
+        let near = bracket(b, l);
+        let (alo, ahi) = bracket(a, k);
+        let (ta, d) = golden(alo, ahi, STEPS, |t| nearest(near, a.curve.point(t)).1);
+        (near, ta, d)
+    };
+    // row PF2742: where the nearest samples' neighbours hold no meeting, each rail's samples
+    // about its nearest one within half the other's sample step of the other's nearest
+    // sample are read: a rail shorter than that step is read whole, as its nearest sample may
+    // be its far end from the meeting (20176's corner link, 0.013 long beside a rail sampled
+    // every 0.2). Where the two are sampled alike that is the neighbours again, and no second
+    // read is made; a meeting the first read finds is kept as before.
+    // perf: one more golden search per pair of nearest samples with no meeting next to them
+    // whose windows widen (rails sampled unlike), row PF2742
     if d > reach {
-        return (None, false);
+        let window = |s: &Sampled<'_>, at: usize, to: Option<&Point3>, half: f64| {
+            let to = to?;
+            let within = |m: usize| s.points.get(m).is_some_and(|q| (*q - *to).length() <= half);
+            let (mut lo, mut hi) = (at.saturating_sub(1), (at + 1).min(SAMPLES - 1));
+            let wide = (lo > 0 && within(lo - 1)) || (hi + 1 < SAMPLES && within(hi + 1));
+            while lo > 0 && within(lo - 1) {
+                lo -= 1;
+            }
+            while hi + 1 < SAMPLES && within(hi + 1) {
+                hi += 1;
+            }
+            wide.then(|| (param(s.over, lo), param(s.over, hi)))
+        };
+        let wa = window(a, k, b.points.get(l), 0.5 * b.spacing + reach);
+        let wb = window(b, l, a.points.get(k), 0.5 * a.spacing + reach);
+        if wa.is_none() && wb.is_none() {
+            return (None, false);
+        }
+        near = wb.unwrap_or(near);
+        let (alo, ahi) = wa.unwrap_or_else(|| bracket(a, k));
+        (ta, d) = golden(alo, ahi, STEPS, |t| nearest(near, a.curve.point(t)).1);
+        if d > reach {
+            return (None, false);
+        }
     }
+    let on_b = |p: Point3| nearest(near, p);
     let gap = |t: f64| on_b(a.curve.point(t)).1;
     // a stretch where the rails run together is not a point: they lie within the reach a
     // quarter sample on from the middle of the run about the nearest point
@@ -1686,6 +1722,20 @@ mod tests {
             assert!(both(&a, &to(k * REACH)).unwrap().is_some(), "{k}");
         }
         assert!(both(&a, &to(20.0 * REACH)).unwrap().is_none());
+    }
+
+    /// Row `PF2742`: a rail far shorter than the other's sample step, crossing it between two
+    /// of its samples near its own far end. Its nearest sample to the long rail's is its near
+    /// end, so the crossing is searched over all of it within half a step, not next to that
+    /// end alone (20176's corner link beside a rail run on across its support's seam).
+    #[test]
+    fn a_short_rail_crossing_between_the_samples_of_a_long_one_is_found() {
+        let a = line(p(0.0, 0.0), p(10.0, 0.0));
+        let x0 = 10.0 * 10.0 / 31.0;
+        let b = line(p(x0 + 0.10, 0.002), p(x0 + 0.12, -0.001));
+        let at = both(&a, &b).unwrap_err();
+        let cross = p(x0 + 0.10 + 0.02 * 2.0 / 3.0, 0.0);
+        assert!((at - cross).length() < 2.0 * REACH, "{at:?}");
     }
 
     /// The pin's third gap (row `PF575`): an arc of radius 10 and a straight rail `d` inside

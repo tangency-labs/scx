@@ -76708,6 +76708,65 @@ generator and the shared normal. The corner's radial plane is the neighbour's ra
 - solidcore bugs: none.
 - pin-shape: none. The pin's edge-plane-then-plane-adjust retry is not ported (it builds nothing here, 12-09).
 
+## blend-track-gap-2 slice 3 as built (12-06): touch meetings between unlike samples, loop order past a crossing (PF2742, part)
+
+- **Asked.** Row PF2742 (tier S): on 20176 r1.9#8, link 14's rail on face 3 (the stem foot, a revolved NURBS that
+  closes exactly along v, with no period on its domain) stops at the face's own meridian y = 0, at
+  (-21.4515, 0, 22.978). That meridian is the face's cut: edges 15 and 20, each held twice by its loop. The rail
+  must run on across it, as research 80 SE1h's unrolled supports do.
+- **What triggers unrolling.** `trace::seam_crossed`: a closed edge lapping the cut (BL45f), or a net with its
+  period (PF1602). Link 14's edge is open. Its joined end (vertex 14) lies on the cut, so neither fires.
+- **Landed (12-10, ruling (A) after btg-review-3).**
+  1. `touch::refine`: a short rail crossing a long one between the long one's samples is found. Where the two
+     nearest samples' neighbours hold no meeting, each rail's samples within half the other's sample step (plus
+     the reach) of the other's nearest sample are read once more. Rails sampled alike widen nothing and are read
+     once, as before. A meeting the first read finds is kept unchanged.
+  2. `insert::loop_order` (pulled out of `Insert::connect`, a function of the uses' ends only, its proof in its
+     doc): a rail's piece past its crossing with another (a tail, trimmed later) runs out at a vertex no other use
+     starts at, or in from one no other use ends at. Such pieces are left out of the walk from seam block to seam
+     block and put back after the use before them in the loop. Without the tails the order is the closed walk, so
+     a tail trimmed later leaves no gap; a tail left in place dangles, which the draft's finish refuses
+     (`LoopNotConnected`). A loop with no such piece orders as before. (Before this row any such piece failed the
+     walk, so no case that passed is changed.)
+- **Not landed: the seam part waits on PF2838.** `trace::seam_at_joint` unrolled a closed NURBS support for an
+  edge whose joined vertex lies on the support's cut. Its first form fired on any such cut (btg-review-2: 5 drum
+  chamfers clean on main refused `SplitBack`, 2 roof rounds refused on main built with Full undecided). Its second
+  form fired only where the cut leaves the joint leaning back along the edge by more than the zone over the size;
+  on 20176 that is links 14 (cosine 0.356) and 22 (0.286), and r1.9#8 then reached `blend_rib`. btg-review-3 (500
+  probes: a ridge-roofed R5 cylinder with a NURBS side, the seam swept round the rim) found 33 cases main refuses
+  turned Ok with Full undecided: `SsiRefused` `Unresolved` between the round and the unrolled side, at the cut
+  (e.g. sym r1 seam 90.1). No margin separates them: on the sym roof the lean cosine is
+  `3 cos th / sqrt(25 + 9 cos^2 th)`, 0.46 at seam 30 and 0.29 at 60, both undecided at r0.5, and 20176's leans
+  lie between. The undecided pair is the unrolled route's own gap, PF2838 (main gives the same undecided body on
+  a slanted-top cylinder through its other unroll route), and deciding the pair inside the op would be a
+  self-check (12-08). Ruling (A): land 1 and 2 only; the seam part comes back once PF2838 makes unrolled bodies
+  decide.
+- **Results.**
+  - 20176 r1.9#8: unchanged, `failed blend_trim`.
+  - pt-6eb3790b567a81c0, pt-8f33d61fc1440651, pt-c279d2446506f02f: `built sampled owed=RailMeetings` ->
+    `built sampled owed=RailBand`. The second read finds a long rail's end lying on a finely sampled rail
+    (distance 9e-15), which the neighbours missed. The meeting no longer rests on samples, so the least proof owed
+    is now the band's. The bodies are judged against the pin's mass as before.
+  - btg-review-2's 113 probes and btg-review-3's 500 (plus its periodic-chamfer set): no case refused on main
+    builds, and every body main builds has the same volume and Full result. Three roof rounds main already builds
+    with Full undecided differ only in where the undecided pair is reported, or in the truth gap's last digits.
+- **Tests.** `touch::tests::a_short_rail_crossing_between_the_samples_of_a_long_one_is_found`: a 0.02 rail crossing
+  a 10 mm one between its samples, near its own far end, judged in both orders. It fails without the second read.
+  `insert::tests::a_rail_tail_past_its_crossing_is_put_back_beside_its_loop_predecessor`: `loop_order` on a loop
+  with a tail (put back after its predecessor; the rest closes; left in place, the loop is open only beside it),
+  on one with none (one closed walk) and on one that cannot close (refused). No tests removed.
+- **Found, not this row.** A slanted-top cylinder (top z = 8 + 0.3 y, NURBS side, seam at (5, 0, 8), top split on
+  y = 0), rim round 1 or 0.5: Ok with Full undecided (`SsiRefused` `Unresolved` between the side and the round, at
+  the cut), on main. Row PF2838.
+- sampled: none new. No new Owed kind.
+- retries: none. The second read in `refine` is a wider search, not a fallback route: it runs only where the
+  first finds no meeting, and either finds one within the reach or none.
+- slow-downs: not measured (no changed case builds differently except the three pin_tests bodies, left to the
+  gate batch's case-cost). Work added: `touch::refine`'s second read scans each rail's samples within half the
+  other's step, only where the first read finds no meeting and the rails are sampled unlike.
+- solidcore bugs: none.
+- pin-shape: none.
+
 ## bool-pin-tests-8-r slice 1 as built (12-06, area-bool-pin-tests-8-1): PF2240 rest, a heal restates a kept edge from its curve's gap
 
 **Case.** `a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool` (pt-2eec13b2,
@@ -80314,6 +80373,358 @@ may be deferred):
 **Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
+## PF2798 as built (12-06, area-intent-blend-1): an asked edge the lead round swallows is carried, not dropped
+
+- **Row.** `PF2798`, from the owner's selection-intent ruling (docs/07 §12, generalising
+  `PF2689`). `overflow_first` (row `PF1271`, the pin's `overflow_first`) blended the Off lead
+  first and listed every other asked edge it took away whole in `Blended::removed`, never
+  rounded (the pin's `dropped`). `saddle_first` (row `PF2160`) had the same pattern, latent.
+- **Truth.** The intersection of the single rounds (`PF2689`, mitre-adv-1). On a 20 mm cube
+  with the x edge at the origin R21 and the y and z uprights R5: A (R21 alone) 6107.529370,
+  B and C (an upright alone) 7892.699082 each, A∩B∩C by the Boolean 6053.122712 (7 faces,
+  Full-clean), A∩B 6080.326041 (6 faces). With one upright, the two asks blended in one pass
+  (the overflow-first split switched off in a probe) give the crease trim's 6080.326041, the
+  same body by another route; with both, that pass refuses the three-round corner
+  (`Unrolled` `Corner`). Rounding the successor edge (where the R21 meets x = 0) at R5
+  instead gives 5950.700789: it takes 156.83 from A where the uprights' rounds take 54.41,
+  so it is not the carry. The pin: 6107.529370, `dropped [false, true, true]`, valid.
+- **Built.** `insert::carry_swallowed`: after the passes, each swallowed edge's round alone
+  on the body asked (its ask's size, section and turn rule) is intersected with the passes'
+  body; the faces the passes made are carried through the Boolean
+  (`keep_features::carry_made`), the round's own faces are named by its ask and that ask's
+  chain, and the changes compose. It is taken only where every chain of the plan is convex
+  (a round takes material away, so the joint request is the intersection); otherwise, or
+  where the round alone or the Boolean does not finish, `InsertError::Swallowed { edge,
+  cause: SwallowedWhy }` names the pick (`Adds`, `Alone`, `Boolean`). The branch builds the
+  probes at the truth: R21 with R5 uprights 6053.122712, one upright 6080.326041, R25 with R5
+  5326.936183, R21 with R3 6093.065399, R8 5926.900953, R12 5620.185943, all Full-clean.
+- **Retired.** `Blended::removed`, `OpenBlended::removed` and every pass-through
+  (`touching_faces`, `closed_turn`, `rollover::cusp`, `blended_fans`, `carry_on`,
+  `keep_features`, `split_back`, `split_support`, and insert's `seams_across`, `blend_asked`,
+  `blend_clean`, `blend_off_by`, `blend_turned_back`, `blend_placed`, `blend_lawful`,
+  `crossing_in_turns`, `in_turns`, `blend_seams`, `on_edited`, `settled`). touching_faces'
+  "an asked edge is removed where a larger round took all the cut left of it" went with it:
+  its inner pass now carries such an edge itself.
+- **Mapping.** `solidcore_ops::blend::overflow_first` -> `scx_blend::insert::overflow_first`
+  (partial as before; the `dropped` report not ported: replaced by `carry_swallowed`).
+  `solidcore_ops::blend::mixed_saddle_passes` -> `scx_blend::insert::saddle_first` (whole;
+  the swallowed edge carried likewise).
+- **Tests.** `consumed.rs`: `a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes`
+  (proved the three asks built the R21 alone, bit-equal, and listed y and z removed) is
+  renamed `..._and_the_edges_it_takes_are_carried` and re-expected: R5 and R3 uprights to a
+  quadrature of the three regions (`carried`), Full-clean, 7 faces (6 with one upright),
+  every ask naming faces, either ask order, bit-equal on a repeat.
+  `what_the_lead_leaves_is_rounded_after_it` re-expected to the carried corner plus the boss.
+  The `removed.is_empty()` assertions in `basin_walls.rs`, `overflow.rs`,
+  `overflow_first.rs` (two) and `touching_flat.rs` are gone with the field (nothing left to
+  assert). The pin's `overflow_goes_first_on_a_cube_corner_matches_the_closed_form` stays
+  ported as the consumed.rs test, with the answer the ruling gives.
+
+## PF2798 slice 2 as built (12-10, area-intent-blend-2): the carry keeps a concave round's material
+
+- **Why.** ib-review-1's F1 (coord rulings, 12-10): the plate [0, 10]^2 x [0, 3] with a boss
+  r1.5, 1 tall, at (5, 7) on its top; asked: the boss root (concave) r0.3, the top front R3.5
+  and the bottom front r1. The R3.5 goes first and takes the r1 whole. Main built
+  281.029729583 (the r1 dropped); slice 1 refused `Swallowed { cause: Adds }`, because any
+  concave chain in the plan refused the carry, though the root lies far from the r1.
+- **Built.** `insert::carry_swallowed` takes the region the swallowed edge's round alone takes
+  away, `body − alone`, from the passes' body: `passes − (body − alone)`. Where every chain of
+  the plan is convex the passes lie in the body asked and that equals `passes ∩ alone`, so
+  the one intersection is kept there (the route is chosen up front from the plan's bends,
+  not a retry). With a concave chain the region is built (`Subtract`) and taken away
+  (`Subtract`): the concave round's added material, outside the body asked, is kept.
+- **Refusals.** `SwallowedWhy::Adds` now only where (a) the swallowed edge's own round is
+  concave (it adds; no region taken away carries it), or (b) the region meets material a
+  concave round added: a face of the body asked bounding the region comes out as a face of
+  the cut (the region opened into material outside the body asked), or the cut reaches a
+  face a concave chain made or one of its edges. Truly failing carries still refuse, not
+  drop (Brett 12-10).
+- **F2 ruling kept.** A carried ask whose round leaves no face (the sliver bottom rounds at
+  `r = 3.5 - sqrt(12) ± eps`) is Ok and honoured, as slice 1 built it.
+- **saddle_first.** The plan of a saddle always has a concave chain, so slice 1 refused every
+  saddle carry. With (a)/(b) a saddle carry is taken where it can be, but no case reaches
+  it: a convex odd round takes away only what lies between its two faces within its
+  setback (its pair must outrun the setback and its other end has no other asked edge), so
+  a swallowed asked edge there is a face feature, and the first pass refuses such a face
+  `Consumed` (probe: a kite boss on a plate, 45 degrees, odd upright R3 or R4, floor pair
+  r2, a shallow hole in the kite's side near the nose with its rim asked r0.1: `Consumed`
+  at d = 2, 2.5, 3); a concave odd round buries what it swallows, which (b) refuses.
+- **Results.** F1 279.522338073 against the truth 279.522338073 (the two front rounds'
+  intersection by quadrature, `plate_front`, plus the boss 2.25π plus the root's Pappus
+  volume 2π (1.5 + 0.3 d) 0.09 (1 − π/4)), Full-clean, 10 faces, every ask naming faces.
+  The boss rim (convex r0.3) in its place: 279.158274634, as slice 1. Every other
+  ib-review-1 probe (plate parallel, cube threshold, the sliver cases) prints the same line
+  as on slice 1, the three-round corner gap below R20 included (row PF2839).
+- **Tests.** `consumed.rs`:
+  `a_concave_round_away_from_the_carried_one_keeps_it` (F1 at the truth, the rim control,
+  bit-equal on a repeat; the plate alone in either order at `plate_front`). No test removed.
+- retries: none (the two routes are chosen from the plan's bends before anything is built;
+  a failing Boolean refuses `Swallowed`). slow-downs: F1's op (one call per process, op run minus
+  body-only run, best of 3, instructions:u on one pinned core, the test profile with debug
+  assertions on) 124.0M against main's drop 62.7M (1.98x): one blend alone and two
+  Booleans, where main dropped the edge (`// perf:` at the site); the rim control 142.6M
+  against main's 96.7M (1.47x) and slice 1's 149.3M (its route
+  unchanged). Slice 1 refused F1 at 63.3M. The pin's op on F1 not measured
+  (no pin recorder case; it drops the edge as main does). Convex plans take slice 1's code
+  unchanged (one Boolean). sampled: none. solidcore
+  bugs: none new (docs/12 `overflowed-round-drops-an-asked-edge`). pin-shape: none.
+## thin-res-1 slice 2 as built (12-06, PF2681): a chamfered pin a hair off its hole touches it
+No pin function ported. SolidCraft's pin, as captured at gate 722, is chamfered 0.5 at its top and has its seam turned
+35 degrees off x. `scx_boolean::interference` did not answer Touch for it:
+- **Offset 0: `Unsettled { f9, f0, Loops }`.** `flush_contact` draws both walls in the cylinder's chart. In that
+  chart, the pin's wall loop closes 6.7e-16 from where it starts (its top circle's pcurve ends there). The steps
+  were snapped onto the chart's axes within the coincidence, but the closing step had to be exact already.
+  `on_axes` now snaps the closing step as well. It moves the last point, and only where that leaves the step into
+  the point on its own axis.
+- **Offset 1e-6: `ThinnerThanResolution { [9, 0] }`.** The chamfer means the contact search cannot decide the
+  interiors, so the intersection decides them (`shared`). That intersection was the refused crescent, so the
+  refusal came out of interference. `shared` now reads a `ThinnerThanResolution` refusal as no material, which is
+  what its contract already said ("material thinner than the coincidence is none"). The guard refuses only a solid
+  cell thinner than the resolution that no kept face clear of the other body bounds, and an intersection's solid
+  cells are all of one kind. Every other error, refusals included, stays the error (ruling 12-10).
+- At exactly one zone the chamfered pin answers Touch and the plain pin answers Overlap. Both are accepted at the
+  boundary: the search says the plain pin overlaps, and for the chamfered pin the intersection refuses a crescent
+  one zone wide.
+- Tests: `pin_in_hole::a_chamfered_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it` (the
+  pin built by a cylinder and a cone, seam turned as SolidCraft's: Touch below the zone, Overlap above it).
+  `interference::tests::only_material_thinner_than_the_resolution_counts_as_none`.
+  `flush::on_axes_tests::a_loop_closing_within_the_coincidence_is_snapped_onto_its_axis`. The gate-722 captures
+  both answer Touch, in about 2 ms. None removed.
+- retries: none. slow-downs: none (the refused build was already run; the snap is a comparison). sampled: none.
+  solidcore bugs: none (the pin has no interference entry). pin-shape: none.
+## thin-res-1 slice 3 as built (12-06, PF2684, PF2682): a counterbore over its pilot hole a hair off axis
+No pin function ported.
+- **PF2684.** SolidCraft's counterbore (gate 722 capture): the sheet already has a radius 1.5 hole, and the tool is
+  a ring (radius 3 outer, 1.5 inner, 1 deep) whose inner wall copies the hole's, 4.6e-10 off axis. The two walls are
+  a coincident pair. Between them lies a crescent film of the sheet's material, up to 9.2e-10 thick, with the pilot
+  hole on one side and the counterbore on the other. The ring's seam lies inside the hole's wall. `thin_at_contacts`
+  asked that seam as a tangent line, read the film as a wall between two voids, and refused `ThinnerThanResolution`
+  from 4.6e-10 to 5e-6 off axis. On axis it built 9 faces.
+- The film between a coincident pair is now no wall when all of these hold (ruling 12-10):
+  - the ask is an edge lying inside its coincident partner face, so stage 4 proved the pair within the coincidence
+    over all the faces share;
+  - the feet stand within the zone;
+  - in either order across it, the film is a wall of one operand's material alone between two voids of the result.
+  The result is then the on-axis one, 9 faces, to `2 delta` times the film's area. A film of both operands'
+  material (a thin lens, an intersection's) is still refused, as is every other reading. Past the zone (2e-5) the
+  wall is real and is built as one: 11 faces, the crescent kept where it is wider than the zone.
+- **PF2682** needs no change. SolidCraft's hole stops 3.0e-10 short of the wall's end (their end face is 2.97e-10
+  past the rim in float), which leaves a wall thinner than the resolution between the hole and the outside. That
+  is refused under PF506, as documented. The table is now pinned by a test:
+  - rim short of the end by less than the zone: refused;
+  - rim on the end or past it by less than the zone: the touching body, an edge of four fins in radial order (BO31b);
+  - past the zone either way: the manifold body, its volume the closed form.
+  The ruling that would have refused the touching side too (A) was withdrawn: it broke the BO31b tangent tests.
+- Tests:
+  - `thin_at_the_zone::a_counterbore_over_its_pilot_hole_a_hair_off_axis_is_built_as_on_axis` (0 to 2e-5, the
+    volume to `2 delta` times the film's area);
+  - `thin_at_the_zone::a_film_of_both_operands_between_coincident_walls_is_still_refused`;
+  - `thin_at_the_zone::a_hole_at_a_walls_end_within_the_zone_touches_it_or_is_refused`.
+  None removed.
+- retries: none. slow-downs: none (the excuse reads the two cells already read). sampled: none. solidcore bugs:
+  none new (PF2682 is under `sub-resolution-wall-pinched-to-four-fins`). pin-shape: none.
+
+## thin-res-1 slice 3 review fixes as built (12-10, PF2684)
+A fresh review (tr-review-1) found four holes in the film excuse above. Each is now closed:
+- **Whole components emptied.** A rod (r 1.5) less a taller rod a hair narrower leaves a tube that is all film.
+  It was refused alone, but built empty when the rod's body also held a box: the coincident pair's own asks
+  passed because the box was kept, a solid of the same kind elsewhere. Now, after the build, the film owner's
+  component must keep a face of the result. The component is the solid region beside the owner's face of the
+  pair, read through the result's face origins. A component that keeps no face is refused
+  `ThinnerThanResolution`.
+- **Accuracy not recorded.** Dropping the film now records what it moved. Each edge of a kept piece of either
+  face of the pair has its accuracy raised to the film's bound, in `Report::raised` with an `AccuracyRaised`
+  warning, as a dropped lens raises its kept edge.
+- **The film was read at one point.** The waiver read the film's thickness only at the lying edge's midpoint, so
+  a film past the zone elsewhere (the far side of an off-axis crescent) was dropped or not depending on where
+  the seam lay. `film_bound` now bounds the two surfaces' distance over the whole of `b`'s face box:
+  - two cylinders: `|rA - rB|` plus the larger of the two axes' distances from each other at the ends of the
+    heights the box spans on each (a point's distance from a line is convex along another line);
+  - two planes: `a`'s height of the box's corners;
+  - any other surface pair: no bound, no waiver.
+  The bound must be within the zone. A coaxial-offset counterbore's bound is `delta + e`.
+- **Sidedness.** "One operand's material" is now exactly one bit of the cell, the same in both orders. Through
+  `Merged::select` a film of two operands' bits is not waived.
+
+Tests (thin_at_the_zone):
+- `a_counterbores_film_is_read_over_the_whole_pair_wherever_its_seam_lies`: seam turned 0 to 180 degrees.
+  Within the zone it builds, with the raise at least the film. Past it, it is refused or the wall is kept.
+- `a_film_that_is_its_whole_component_is_refused_whatever_else_is_kept`: the tube alone and with a box.
+- `a_counterbore_over_its_pilot_hole_a_hair_off_axis_is_built_as_on_axis` now checks the raise.
+
+- **Copies within rounding.** A pair whose bound is within the feet's rounding (copies, 1e-13 apart in the offset
+  and defeature suites) is no film. It passes as before, with nothing dropped, recorded or checked.
+- **With the pinched corner (PF2740).** The film excuse reads only a lying edge whose beside face is coincident
+  with the face it lies in. `pinched_corner` reads only edges whose beside faces are not. So neither can waive
+  what the other refuses. `tilted_film::the_film_excuse_and_the_pinched_corner_agree_on_a_top_a_hair_under`
+  pins this: a top within the zone everywhere builds as the pocket opened, and tops parting past the zone are
+  refused. Open: `pinched_corner`'s own film excuse (`within_plane`, a tilted top within the zone everywhere)
+  and the flat top a hair under (PF1647) drop their film without recording a raise. That is outside this row.
+
+Found on the way, and not new: the counterbore 6e-6 off axis and 6e-6 wider (a film up to 1.2e-5) fails
+`Defect(Build)` at seam 0 and 45 degrees, and is refused at 90. The parent does the same.
+
+retries: none. slow-downs: none (one box and a few line distances per waived pair, and one pass over the
+pair's kept faces' edges). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## thin-res-1 slice 3 second review fixes as built (12-10, PF2684)
+A second review (tr-review-2) found that the check above was read on the wrong thing: it asked whether the film's
+operand component kept any face, not whether the film itself was attached to what the result kept.
+- **A film left as a body of its own** (F1). A plate with a pilot hole r 1.5, less a ring through the whole plate
+  whose inner wall is the hole's e = 1e-6..9e-6 wider (or 5e-6 or 4.6e-10 off axis). The exact result is the plate
+  and a separate film tube. Before, it built the plate alone, losing the tube with nothing recorded, because the plate
+  kept faces.
+- **A film that is the only bridge** (F2). A tube (bore 1.5) less a ring over z 1..2 whose inner wall is the bore
+  plus e. The film alone joins the tube's two ends. Before, it built two solids out of one.
+
+The rule now (coordinator ruling 12-10): a dropped film must leave the exact result's connectivity unchanged, read on
+the result. A film of side S's material beside S's face f joins the rest of S's material only through f's own
+continuation past the film. So the result must keep a piece of f, and all its kept pieces must lie in one solid
+region. Otherwise the film is refused `ThinnerThanResolution`.
+
+`guard::film_kept_whole(body, origins, side, face)` is the reusable check. It is read on the built body, with the
+build's face origins. PF2748 (the within-plane and flat-top excuses that drop films unrecorded on main) can call it.
+
+The check is conservative. Pieces of f that fall in separate solids for another reason are read as bridged, and the
+pair is refused.
+
+Tests: `thin_at_the_zone::a_film_the_results_connectivity_hangs_on_is_refused` covers F1 at five offsets and F2 at
+four. The review's probes p1 and p2 are now all refused. p3 and p4 (planar frame and bridge) are the PF2748 paths and
+are unchanged. p5 and p6 are unchanged.
+
+retries: none. slow-downs: none (one pass over the result's face origins per waived film). sampled: none. solidcore
+bugs: none. pin-shape: none.
+
+## PF2784 as built (12-06): a dropped sheet must leave the result's connectivity as it was
+A third review (tr-review-3) found `guard::film_kept_whole` unsound: a film can keep a piece of its face in one solid
+and still be what holds a lump on (a cantilever), be a piece of its own whose face lies elsewhere (a tube of film), or
+be what joins two halves (a split bore). Planar films (F3a, a frame left alone; F3b, a bridge across a pocket) were
+dropped with no check at all. Brett's sub-resolution ruling (clause (c)) asks for the check on the result's regions.
+This replaces `film_kept_whole`.
+
+The walls and gaps are read once, by PF2783's `removed::films` on the coincident pairs (cells either side of one
+kind and the film of the other: `Opened` a wall, `Closed` a gap), with PF2684's films (walls). The selection records
+each piece lying on a face of the other side that it drops (`guard::Dropped`), with the other side's faces whose
+pieces share an edge with it: a piece belongs to a pair only where its partner face is among those (a face of a
+wedge dropped inside a grooved target is not a piece of the wall it shares a face with elsewhere). `guard::sheets`
+groups the dropped pieces of those pairs into sheets joined by shared edges. A sheet's outline is its edges used once. The faces
+beside it are the draft faces kept across that outline. `guard::sheets_held` reads those faces' cells in the built
+body:
+- a wall needs exactly one solid region beside it. None means a lump left with no material (F3a, U2); two or more
+  means one body built as two (F3b, U1, U3, p1, p2).
+- a gap needs at least one void region beside it. None means a void shell closed away (a hollow block whose cavity
+  is a hair under the lid it is joined to).
+Either is refused `ThinnerThanResolution` with the pair's faces.
+
+Not covered: a gap whose closing splits one void into two is built (the ruling names only a void shell removed).
+An empty result is left as built (two blocks overlapping by less than the resolution, intersected: the pin's answer
+and `strip_cubes`'), though ruling (c) read strictly would refuse it as a body removed. Open for review.
+
+Tests (`thin_at_the_zone`): `a_film_that_holds_bridges_or_is_its_own_piece_is_refused_however_its_faces_lie` (U1-U3
+and a notched end, cylinders, both orders, four offsets), `a_planar_film_left_alone_or_bridging_two_halves_is_refused`
+(F3a, F3b refused; the pocket beside them still builds, volume 420), `films_that_change_no_connectivity_are_dropped`
+(two counterbores, a sliced pair, a skirt), `a_gap_closed_is_refused_where_it_was_a_void_shell_of_its_own` (blocks
+joined across a gap build; a hollow joined to its lid at 1e-6 and 5e-6 is refused; at 2e-5 both voids are kept). The
+PF2684 counterbore still builds at all four offsets. The earlier slice 3 tests are unchanged and pass.
+
+Moved: PF2749's counterbore tangent inside its pilot hole at o = 1e-6, 2e-6 and 4e-6 (all 24 seam angles each) was
+refused by `film_kept_whole`. Its crescent, `2 o` at most, is under the resolution everywhere, so it is now opened
+(ruling (a)) with the plate kept whole and the crescent's thickness recorded as a raised accuracy (`2 o`, ruling
+(d)). `counterbore_off_axis` accepts that landing: the ring's whole material lost, with the raise at least `2 o`.
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2817 as built (12-06, area-tube-exact-1): the touching tube pair is proved, not read
+
+A second review of the tube rework (wt-review-2) found that `tube::Pair::of` chose the exact
+touching pair from rounded floats: `small == rk && h == 0.0 && zt.dot(zk) == 0.0` and
+`cu.abs() == big`. A torus (`R = 10`, `r = 2`) and a cylinder of radius 2 turned together
+about the cylinder's axis read all of these as exact at 12 of 24 small turns and at 0.7 rad,
+while the frames' true height is up to `1.4e-16` off the plane, so the crossing loop's four
+branches were certified `ToIntersection` with 50 points that have no true intersection within
+their bound.
+
+- **Rule.** `tube::Proved::of` reads the frames' numbers exactly (`scx_num::expansion`): the
+  tilt `z_t . z_k`, the height `(o_k - o_t) . z_t` and the tangency `T^2 - R^2 N^2`
+  (`T = o . (z_t x z_k)`, `N^2 = |z_t x z_k|^2`, so `c = T / N`), each axis a direction of
+  any length. The exact touching arm needs equal radii, tilt and height exactly zero and the
+  tangency exactly zero (and `cu` reading `R`, as before); the secant arm needs the first
+  three. A pair not proved exact goes to the within-the-gap arm with `ideal` built from the
+  same exact values, each read once and rounded up (`|h|`, the axes' sine off square over
+  the reach, `| |c| - R | <= |T^2 - R^2 N^2| / (R N^2)`), so it is never zero there and every
+  branch is a contact (`ToSurfaces`, ruling 12-10 PF2676); a pair past the gap is the
+  general method's, as before. `Proved::of` runs only where the radii alone are within the
+  gap. `touching_loop` (the checker's fan holds) reads the exact arm only, so it answers
+  `None` for a turned pair that only reads exact.
+- **Test.** `scx-ssi` `cyl_torus::a_turned_touching_pair_certifies_no_crossing_its_roundings_do_not_have`:
+  the review's 24 turns (`0.001 + k 0.000731`) and 0.123456, 0.3, 0.7, 1.1 rad; every knot
+  and span middle of a `ToIntersection` branch must have a true intersection within its
+  bound (the exact exclusion of the near-pair test, in the torus's axes with the frames'
+  true `c` and `h`, widened by the reading's rounding); the unturned pair keeps 3 contacts
+  and 4 crossings. It fails on main (turn 0.013427: `(0, 9.97, 2.13)` with nothing within
+  5e-6); on the branch no turned pair certifies a crossing and none refuses. The earlier
+  near-pair test (`rk = 2 +- 1e-15 .. 3e-13`, `h = 1.5e-14`) still passes with the exact
+  departures (an a-priori rounding bound of `2 cu_err + 4 eps reach` pushed `rk = 2 - 3e-13`
+  past its gap; the exact reading does not). No tests removed.
+- **Cost** (instructions:u, one pinned core, one host, test profile with debug assertions,
+  best of 3, one `intersect` minus none): unturned exact pair 174,872,489 -> 174,969,473
+  (+0.055%, the exact reading); turned 0.7 rad 175,365,357 -> 176,313,814 (+0.54%: the
+  contact certificates instead of crossings). Pin: not measured (an scx-only closed form;
+  the change is under 0.6% of main's op).
+- sampled: none. retries: none. slow-downs: +0.055% / +0.54% on the op as above (the exact
+  reading of the frames, three expansions of degree up to 6). solidcore bugs: none.
+  pin-shape: none.
+## PF2767 as built (coinc-check-1, 12-06)
+
+`scx-check` finds an edge lying within coincidence of a chain of two edges joined at a vertex: a copy of an edge split at a seam's end. `EdgesWithinCoincidence` pairs only edges with the same two vertices, so it could not see that case.
+
+- **The miss.** PF2763's screw has its shank's seam turned up the crevice. On main, the union leaves the lens under the head open. The head's rim edge there runs along the shank's rim, and the seam's end splits that rim into two arcs. The full check read this body as clean. The same body on its made seam has its lens collapsed.
+- **The check.** `clearance::chains` adds a new `Finding::EdgeAlongChain { edge, chain: [EdgeId; 2], gap, allowed }` and a matching `Undecided::EdgeAlongChain`, with sort key 25. The method:
+  - Open edges with a curve are grouped by their sorted vertex pair and listed at each of their two vertices.
+  - For each vertex, every two of its edges whose far ends are the two ends of another edge give one candidate.
+  - Cheap clears come first. The joint and each chain edge's middle are tested against the edge (`point_curve_gap`). Each is a point of the chain, so one past the allowance proves the two apart.
+  - The candidates left get four certified one-sided Hausdorff distances (`curve_curve_gap`). Each chain edge is measured against the whole edge. The edge is cut at the joint's foot, and each part is measured against the chain edge from its end.
+  - The cut only chooses the pairing. Every point of the edge lies within the larger bound of the chain whatever the cut, so the proof does not rest on the foot.
+  - The allowance is the edge's reach plus the narrower of the chain's two reaches. This is the summed-reach rule of `EdgesWithinCoincidence` (PF1801), made conservative over the chain.
+  - A straddled or exhausted search is undecided. So is a joint whose foot falls outside the edge.
+  - A chain is asked only when its joint is proved farther than the allowance from both of the edge's vertices, past the `AtAllowance` width (`NEAR`), so only a copy split away from its ends counts.
+    - Without that test, the first CI run found thin triangles and wedges in 8 tests: scx-make screw meeting_turns x3, scx-repair heal and truths, scx-taper drafted_walls, and pin test pt-5ac8e23.
+    - In each one, one chain edge is that face's short end. The face narrows to a vertex there, and the vertex and degenerate edge findings read that.
+- `read_gap` is now shared by `twins` and the new `along`, with no change to `twins`. `scx-step` build.rs treats `EdgeAlongChain` like the other coincidence findings when refusing a body whose extent was kept past (PF2063).
+- **PF2763's body.** Main's union records are now test data for d 1.5e-5 and 1.9e-5, plate first: 12 faces, 27 edges, 19 vertices.
+  - Each is found, certified: gaps [1.4998e-5, 1.8404e-5] and [1.8997e-5, 1.9759e-5] against 2e-5.
+  - The 1.5e-5 body has nothing undecided. The 1.9e-5 body keeps main's exhausted `FacesCross` undecided.
+  - The same unions on the made seam check clean, both orders.
+- **Re-expected test (coordinator ruling 12-10).** `rim_overhang::a_boss_overhanging_a_half_torus_flat_face_by_a_tolerance_joins` at d 1.5e-5 now finds `EdgeAlongChain`.
+  - In that body the torus's rim seam (+X) lies inside the overhang. The boolean keeps the 5-face sliver, and its boss arc runs along the rim arc that the seam vertex splits: gap [1.4996e-5, 1.5235e-5] against 2e-5.
+  - Probe: with the torus seam turned to pi or 0.5 rad, the boolean builds 4 faces at d 1.2e-5 to 1.8e-5 (no sliver), so the check was seam-dependent before this change. With the seam at 0, the sliver is found at d 1.2e-5, 1.5e-5 and 1.8e-5. At 2e-5 it is undecided (AtAllowance) at every seam.
+  - Under the 12-10 sub-resolution ruling, the sliver (above the resolution) is the right body. The summed allowance is what PF2788 replaces.
+  - PF2816 moves the check to max(res, acc1, acc2) and makes the boolean keep above-res slivers at every seam. The test comment names both rows. The boolean is unchanged.
+- **lens-seam-3's witnesses (12-10).** The bodies were built with main-era `lens.rs`; current main refuses the drilled one (LS2-1).
+  - The plain seam-up screw at d 1.5e-5, p+s, gives face F22: E23 (V18 to V13, crevice end to crevice end) along [E32, E34], split at the seam vertex V22.
+  - The radial drill of r 0.1 at pi/2, 3 deep (drill5), d 1.5e-5: p+s keeps F22 again (E23 along [E32, E34]); s+p keeps F14 (E39 along [E7, E20]).
+  - All are certified with nothing undecided, and recorded as test data.
+- **Re-expected, seam_strip_19680 w 2e-5** (`a_hole_run_on_above_the_top_a_hair_inside_an_extruded_splines_seam_is_cut`): the wall left inside the seam is 2e-5 wide. Its edge along the rim, split at the seam, reads `AtAllowance`: undecided, [1.99972e-5, 2.00015e-5] against 2e-5. The wall is above the resolution and stays; PF2816 clears it.
+- The difftest pin case `pt-5ac8e23fc6a594b6` (the pin's own rim-overhang-at-its-seam test, same body as the rim_overhang case) is listed in `checks::KNOWN` as `EdgeAlongChain` under PF2816.
+- Tests (edge_twins.rs):
+  - `a_copy_of_a_touching_edge_cut_in_two_is_found_as_a_chain`: the touching blocks' split copy, cut at its middle, is found as a chain, and the uncut copy is never a chain.
+  - `primitives_have_even_euler_counts_and_no_twin_edges` now also asserts no chains.
+  - `pf2763_s_open_lens_on_a_seam_s_end_is_found_as_an_edge_along_a_chain`: the recorded bodies above.
+  - `pf2763_s_drilled_screw_keeps_its_lens_along_a_chain_in_both_orders`: drill5, both orders.
+  - No pin tests: the pin has no such check. No tests removed.
+- scx-check suite 329/329. scx-boolean suite 948/949 before the re-expect; the one failure was the rim_overhang case above, and no other test gained a finding.
+- Cost: Full `check` instructions:u, one pinned core, best of 3, check run minus load-only run, test profile, main 3cdf2cabec vs head. Measured before the joint-apart test, which only skips candidates (one distance each):
+  - PF2763 seam body: 127.48G / 127.60G, +0.09%
+  - pf1770 union: 12.02M / 12.09M, +0.57%
+  - elbow_inner_round: -0.09%
+  - r36_shell_1mm: +0.00%
+  - thicken_15513_out: -0.01%
+  - pf2747_b: +0.01%
+  - generated triangle sheet of 10920 edges: 23.95G / 24.03G, +0.34%
+
+  Every triangle there is three candidates, and the search alone cost +15.4%. A closed-form lower bound for a straight edge against the joint (`line_below`, `// perf:` at the site) clears them first.
+- slow-downs: the above. Under 1% except pf1770's +0.57% (a small body: 66k instructions in all), so no SD row.
+- sampled: none. retries: none. pin-shape: none. solidcore bugs: none.
 
 ## PF2813 as built (12-06, pole-check-1): a loop's jump along a net's collapsed side is open in uv
 
@@ -80571,3 +80982,44 @@ same path); under Defer the open falls (above). solidcore bugs: none. pin-shape:
   pairs along a shared edge is check-side work shared with the existing `12/47` class, not a corner change.
 - Tests: none added (no code change). Probe only.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+### round-floor-1 slice 1 as built (12-06): the floor hole's R 1.25 pass under MitreFirst (PF2642)
+
+PF2642 (SolidCraft capture repro-pf2614-2: the R 1.25 pass of `edge_contact_round_is_cut_by_a_hole_in_the_floor`
+refused `Unrolled` `OffFace` under `TurnChoice::MitreFirst`) is the case PF2660 fixed (round-hole-r125-1 slice 1,
+above). Re-checked on current main with SolidCraft's captured operand and options (`blend_with`, `turn: MitreFirst`,
+`fit: Exact`, `chamfer_corner: Mitre`, edge 18): R 1.25 and R 3 both build, 11 faces, under MitreFirst, Mitre and
+Auto alike (the mitre's own pass: no edge of the round turns, so MitreFirst's second run is not reached). Added
+volume R 1.25 5.994317151790, R 3 13.138234524008: the closed forms of the PF2614/PF2660 tests, and within
+1.1e-7 of a midpoint sum of SolidCraft's integral and 6.6e-7 of its R 3 figure 13.138233867 (its test allows 2e-3). No code change.
+
+**Tests.** scx-blend `edge_contact::edge_contact_rounds_over_a_floor_hole_build_under_mitre_first`: scx's own copy
+of the operand (`rib_with_floor_hole`, the same 11 faces), both passes under SolidCraft's options, `Scope::Full`
+clean, closed-form volume to 1e-11, no warnings (no PinRetry owed). The capture itself stays out of the repo. Pin
+tests: none (no pin change). Removed: none.
+
+**Cost.** Unchanged: no kernel code moved (main = branch). sampled: none. retries: none. slow-downs: none (no
+code change). solidcore bugs: none. pin-shape: none.
+## PF2853 as built (12-06, area-bend-exact-1): `bend.rs` has no rounded-zero reading to fix
+
+PF2853 asked whether `analytic::bend` (which the dispatch asks before the general method's
+`tube.rs`) reads PF2817's turned cylinder/torus pairs as exactly touching and certifies
+crossings that have no true intersection. It does not, so no code changed.
+
+- **Why.** `Touch::leg` and `Touch::bends` never test a float for exact zero: they sum the
+  departures (height off the plane, the axes' tilt over the extent's reach, the reach's miss
+  of the centre radius) and accept the pair within the tolerance. The only answer `meridian`
+  builds is the tangent meridian circle (`Contact::Tangent`), never a crossing
+  (`Transversal`), so the analytic side has no crossing to certify; a near pair read within
+  the tolerance is a contact, as PF2817's within-the-gap arm makes it on the general side.
+  Rounding of the readings (about 1e-15 on these frames) only moves the accept line by that
+  much against a tolerance of at least the resolution.
+- **Probe as a test.** `scx-ssi` `analytic::tests::a_turned_leg_on_a_bend_reads_only_the_tangent_meridian`:
+  PF2817's 28 turns (24 small, 0.123456, 0.3, 0.7, 1.1, and 0), either order, tolerance 1e-9.
+  Over the PF2817 test's whole extents `meridian` answers `None` (the extents may hold the
+  crossing curve), so that test's pairs reach `tube.rs`, not `bend.rs`. Over extents that keep
+  the crossing curve out (the torus's inner half with the whole cylinder; the leg on one side
+  of the meridian's plane, the torus's half turn on the other) it answers tangent pieces only,
+  every sampled point within 64 eps x 12 of both surfaces (frames read in floats).
+- Not checked: turned torus/torus pairs (`Touch::bends`); the same tolerance reading applies.
+- Cost: none (test only). sampled: none. retries: none. slow-downs: none. solidcore bugs:
+  none. pin-shape: none. No tests removed.

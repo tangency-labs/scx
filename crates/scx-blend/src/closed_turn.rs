@@ -135,13 +135,12 @@ fn turns_at(body: &Brep, e: EdgeId, ask: &BlendAsk) -> Result<Option<f64>, Inser
 
 /// The blend `blended` of the split body as one of the body given (module docs): the split's
 /// changes composed with the blend's, and each made half named by the edge it was split
-/// from, in the faces made and the edges taken away whole.
+/// from, in the faces made.
 pub(crate) fn join(split: &Split, blended: Blended) -> Blended {
     let Blended {
         done,
         mut made,
         fills,
-        mut removed,
     } = blended;
     let changes = split.changes.clone().then(done.changes, &done.body, |o| o);
     let of = |e: EdgeId| {
@@ -154,18 +153,9 @@ pub(crate) fn join(split: &Split, blended: Blended) -> Blended {
     for m in &mut made {
         m.edge = of(m.edge);
     }
-    let mut named = Vec::with_capacity(removed.len());
-    for e in removed.drain(..).map(of) {
-        if !named.contains(&e) {
-            named.push(e);
-        }
-    }
-    Blended {
-        removed: named,
-        ..Blended::new(
-            scx_brep::op::Done::new(done.body, changes, done.report),
-            made,
-            fills,
-        )
-    }
+    Blended::new(
+        scx_brep::op::Done::new(done.body, changes, done.report),
+        made,
+        fills,
+    )
 }
