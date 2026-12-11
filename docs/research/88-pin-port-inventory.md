@@ -85112,3 +85112,57 @@ On main, no verdict moves in scx-check's tests (182 + 174 unit) or scx-offset's 
 scx-check tests 1237.7e9 -> 1271.1e9 (+2.7%), scx-offset tests 14561e9 -> 14606e9 (+0.3%).
 retries: none. slow-downs: the probes +4% to +13% (they decide where before they refused);
 main's suites +2.7% / +0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2923 as built (12-11, area-offset-ssi-4-1): corner charts over a box proved over K
+- **The gap.** A corner ball's face graph read over its chart box rested on the old box
+  argument: a box cut to the face's uv box at V maps onto less than the convex polygon K of
+  the plane the ball needs (review chart-review-2), and the tangent path read Hessians over
+  a box about the tangency not tied to any graph.
+- **As built (`scx-check` `cross/corner.rs`):**
+  - The box path's graph is kept only where the box holds the foot and `P` of its boundary
+    is proved off K (`covers`, shared with the domain path); else the face's own parameters
+    are read (`graph_domain`). The box is the one K is read from, past the reach by twice
+    the allowance, so every cell of K lies in it (review chart-review-4 F1).
+  - K is the hull of each cell's corners widened by the chord bound `rho = (h/4)w`
+    (`plane_points`). Cells are read outermost first, a cell whose plane box lies inside
+    the hull so far is skipped, and a cell crossing the reach's sphere is cut to the disc of
+    the reach about `P` of the foot (`clip_to_disc`).
+  - K is read at 5 halvings first, at 7 only where no graph is proved over the coarse one;
+    a cell proved inside the face is kept whole at 5 halvings and its boundary is not read
+    again below it. A NURBS corner's point is enclosed by `point_over`.
+  - The tangent path reads only the Hessian each face's graph proved over K; a pole face
+    gives `Tangent` (chart-review-4 F2).
+- **`scx-surface` `enclose.rs`:** `over_pieces` (`jet1_over`, `jet_over`) takes a periodic
+  NURBS box into its period as `box_over` does; before, the last span's polynomial was
+  continued past the period, so `covers` and `one_to_one` read different maps
+  (chart-review-4 F3).
+- **Tests.** New: `scx-surface`
+  `closed_nets::a_closed_nets_jets_past_its_period_hold_the_surface_a_turn_back` (fails on
+  the base). scx-check (182) and scx-offset (713) pass.
+- **Census** (corner balls over the scx-check and scx-offset tests): Open 250 at the first
+  slice, 225 now; of the balls proved, 9 need the fine K.
+- **Costs** (whole tests, instructions:u, one core; base 9864f3460d and branch built on the
+  test profile with debug-assertions off; pin: release probe, the op calls alone, run as
+  one process each; G = 1e9):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | swept_bar tapered | 18.40G | 70.10G (+281%) | 0.97G (4 shells) |
+  | pm1_5c radial holes | 107.35G | 174.50G (+63%) | 717.8G (28 offsets) |
+  | valid_twins | 9.81G | 13.82G (+41%) | not portable (no NURBS rewrite op) |
+  | far_end tangent pair | 3.20G | 4.11G (+28%) | 0.23G whole-body check |
+  | smooth vertex | 285.40G | 304.18G (+6.6%) | 43.08G |
+  | tube flare six | 129.66G | 143.66G (+10.8%) | 45.26G |
+  | r36 bands | 154.43G | 165.79G (+7.4%) | 0.37G whole-body check |
+  | thicken hood | 106.62G | 116.50G (+9.3%) | 54.6G (both ways) |
+  | tight corner | 526.56G | 540.34G (+2.6%) | 129.6G (4 shells) |
+  | G2 front block | 144.48G | 146.22G (+1.2%) | 126.6G (3 shells, 2 refused) |
+  | thickened loft sheet | 242.65G | 254.47G (+4.9%) | 0.23G whole-body check |
+  | pm1_8c saddle past boss | 5.71G | 9.24G (+62%) | 16.1G (2 offsets, 1 refused) |
+
+  The cost left is K's read: the face's trim classified cell by cell
+  (`Face::side_of_cell`) and an image box per cell, at every pair and vertex (no two
+  reads in a run share a foot and box, so a shared cache saved nothing).
+
+retries: none (the fine K is a method choice over the same proof, not a retry of a
+result). slow-downs: the six rows over +10% above (SD rows proposed). pin-shape: none.
+sampled: none. solidcore bugs: none.
