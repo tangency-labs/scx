@@ -26,7 +26,7 @@ use std::io::Read as _;
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -124,6 +124,7 @@ fn rounds_at_closed_form(
     record: &str,
     (a, b, taper, height, r): (f64, f64, f64, f64, f64),
     pin_taken: f64,
+    turn: TurnChoice,
 ) -> f64 {
     let case = format!("ellipse {a} x {b}, taper {taper}, height {height}, round {r}");
     let lean = taper.to_radians();
@@ -160,7 +161,11 @@ fn rounds_at_closed_form(
         size: Size::Radius(Length::from_mm(r)),
         section: Section::Circle,
     };
-    let made = blend(&body, &[ask], &mut cx)
+    let opts = BlendOptions {
+        turn,
+        ..BlendOptions::default()
+    };
+    let made = blend_with(&body, &[ask], &opts, &mut cx)
         .map_err(|e| format!("{case}: {e:?}"))
         .unwrap()
         .done
@@ -189,6 +194,7 @@ fn a_round_on_the_top_rim_of_a_drafted_ellipse_takes_what_the_pins_does() {
         "935783ef0e865822",
         (7.5, 2.5, 40.0, 6.0, 0.2),
         1017.341633191 - 1017.301623345,
+        BlendOptions::default().turn,
     );
     assert!(widest <= 2.0 * ZONE_TOL_3D, "{widest}");
 }
@@ -205,9 +211,26 @@ fn a_round_on_the_top_rim_of_the_plans_drafted_ellipse_takes_what_the_pins_does(
         "5d2cc5dd5d5c9cf3",
         (15.0, 10.0, 25.0, 10.0, 2.0),
         6789.638558033 - 6767.751508821,
+        BlendOptions::default().turn,
     );
     assert!(
         ZONE_TOL_3D < widest && widest <= 2.0 * ZONE_TOL_3D,
         "the shared sections' recorded gap {widest}"
     );
+}
+
+/// The issue's sizes on the pin test's other capture of its body, the rounds turned mitred
+/// (`pt-93414cfccd70516c`, row PF2746). The walls' B-spline fits have their knot lines at
+/// the rim's knots, so each wall foot crosses a knot line a few `1e-10` from a knot of the
+/// rim: the rail joint stands on the rim's knot ([`scx_surface::blend::RailJoint`]), else
+/// the span between was a sliver whose trims the check read as sharp.
+#[test]
+fn a_mitred_round_on_the_top_rim_of_a_drafted_ellipse_takes_what_the_pins_does() {
+    let widest = rounds_at_closed_form(
+        "49b7027c04ef94de",
+        (7.5, 2.5, 40.0, 6.0, 0.2),
+        1017.341633191 - 1017.301623345,
+        TurnChoice::Mitre,
+    );
+    assert!(widest <= 2.0 * ZONE_TOL_3D, "{widest}");
 }
