@@ -838,6 +838,7 @@ fn past_collapsed(w: scx_brep::Use<'_>) -> scx_brep::Use<'_> {
 /// convex polygon `K` of the plane the ball needs, so its Hessian bounds the height over
 /// `K`, and a Hessian read over another chart about another foot does not (review
 /// chart-review-2 G2, chart-review-4 F2).
+#[derive(Clone, Copy)]
 struct Graph {
     h: [Ivl; 3],
     up: bool,
@@ -862,6 +863,10 @@ struct Graph {
 /// between two points of the ball need not lie over the graph. Where the box is not read,
 /// or does not cover `K`, the face's own parameters near the ball are read (`near`,
 /// [`graph_domain`], grown once by the growth [`domain_growth`] chooses from `K`).
+///
+/// The box's graph does not depend on `K`: it is read once into `boxed` and kept for every
+/// `K` the ball reads (row `PF2944`, review chart-review-5 N2), and only where `covers`
+/// holds for the box, the cheaper test once `K`'s cells are read.
 /// perf: `covers` reads the face's cells near the ball ([`near_cells`]) for every face read
 /// over the box, and one enclosure per piece of the box's boundary (row `PF2923`); the
 /// domain path only where the box is not read or does not cover `K`.
@@ -870,14 +875,19 @@ fn graph_over(
     bx: Extent2d,
     foot: Point2,
     frame: [Vec3; 3],
+    boxed: &std::cell::OnceCell<Option<Graph>>,
     covers: impl Fn(&[Point2]) -> bool,
     near: impl Fn() -> Option<Vec<Point2>>,
 ) -> Option<Graph> {
     let holds_foot =
         (bx.x_min()..=bx.x_max()).contains(&foot.x) && (bx.y_min()..=bx.y_max()).contains(&foot.y);
-    graph_whole(s, bx, frame)
-        .or_else(|| graph_pieces(s, bx, &corners_of(bx), frame))
-        .filter(|_| holds_foot && covers(&corners_of(bx)))
+    (holds_foot && covers(&corners_of(bx)))
+        .then(|| {
+            *boxed.get_or_init(|| {
+                graph_whole(s, bx, frame).or_else(|| graph_pieces(s, bx, &corners_of(bx), frame))
+            })
+        })
+        .flatten()
         .or_else(|| {
             let domain = near()?;
             let whole = span(&domain)?;
@@ -1071,6 +1081,13 @@ const LEAST_GROWTH: f64 = 2.0;
 /// [`LEAST_GROWTH`].
 const GROWTH_SAMPLES: usize = 8;
 
+/// The most growth [`domain_growth`] gives, in cells of [`near_cells`]'s finest size: past
+/// it the ball is left open on the domain path (row `PF2944`). A choice of method, as
+/// [`LEAST_GROWTH`]: eight times the chart box's side (a cell is `2^-7` of it), twice the
+/// most any ball over the scx-check and scx-offset tests asked on 12-11 (512 cells, one ball);
+/// a ball past it is only left open, never decided.
+const MOST_GROWTH: f64 = 1024.0;
+
 /// How far [`graph_domain`] grows the face's cells, in cells of [`near_cells`]'s finest size
 /// (each `cell` wide in `u` and `v`), chosen once from the geometry before anything is proved
 /// (row `PF2923`): the polygon's boundary must map off `K`, and `K`, a convex hull, reaches
@@ -1078,14 +1095,19 @@ const GROWTH_SAMPLES: usize = 8;
 /// strip's end `v = 1` bends off the face, and `K` holds a lens up to 0.14 wide past it).
 /// For each point `q` read along the sides of the cells' hull `U0` ([`GROWTH_SAMPLES`] a
 /// side) whose image `P(q)` lies in `K`, the distance from `P(q)` to `K`'s boundary over
-/// `sigma`, the least stretch of `P` (the least singular value of its Jacobian at the middle
-/// of `U0`'s box), is how far in uv `q` must move for its image to leave `K`; the growth is
-/// the largest such, in cells, plus [`LEAST_GROWTH`] so the boundary clears `K` (the least
-/// growth alone where the Jacobian is not read or is singular; a point whose `P` is not read
-/// adds nothing). A choice of
+/// `sigma` is about how far in uv `q` must move for its image to leave `K`. `sigma` is the
+/// least singular value of `P`'s Jacobian at one point, the middle of `U0`'s box: an
+/// estimate of how much `P` stretches near there, not a bound on its stretch over `U`
+/// (review chart-review-5 N3). The growth is the largest such distance, in cells, plus
+/// [`LEAST_GROWTH`] so the boundary clears `K` (the least growth alone where the Jacobian
+/// is not read or is singular; a point whose `P` is not read adds nothing). A choice of
 /// method, not a bound: too little leaves the boundary's image on `K` and `covers` fails;
 /// too much reaches where the surface is not proved one to one (the G2 corner's fill, row
 /// `PF2850`); either way nothing unproved is claimed.
+///
+/// `None`, so the ball is left open on this path, past [`MOST_GROWTH`] (row `PF2944`,
+/// review chart-review-5 N1): a Jacobian near singular at `U0`'s middle would otherwise ask
+/// for a `U` many periods or many charts wide, read piece by piece before its proof fails.
 /// perf: one point enclosure per point read and one first-order enclosure.
 fn domain_growth(
     s: &Surface,
@@ -1094,12 +1116,12 @@ fn domain_growth(
     cell: (f64, f64),
     v: Point3,
     [e1, e2]: [Vec3; 2],
-) -> f64 {
+) -> Option<f64> {
     let Some(j) = span(u0)
         .and_then(|b| Extent2d::from_bounds(b.mid().x, b.mid().y, b.mid().x, b.mid().y))
         .and_then(|m| s.jet1_over(m))
     else {
-        return LEAST_GROWTH;
+        return Some(LEAST_GROWTH);
     };
     let (su, sv) = (j.su.map(Ivl::mid), j.sv.map(Ivl::mid));
     let (a, b, c, d) = (su.dot(e1), sv.dot(e1), su.dot(e2), sv.dot(e2));
@@ -1109,7 +1131,7 @@ fn domain_growth(
     let larger = (0.5 * (frob + ((frob * frob - 4.0 * det * det).max(0.0)).sqrt())).sqrt();
     let sigma = det / larger;
     if !(sigma.is_finite() && sigma > 0.0) {
-        return LEAST_GROWTH;
+        return Some(LEAST_GROWTH);
     }
     let mut most = 0.0_f64;
     let along = u0.iter().enumerate().flat_map(|(i, &p)| {
@@ -1139,11 +1161,11 @@ fn domain_growth(
         most = most.max(to_edge);
     }
     let growth = most / sigma / cell.0.min(cell.1);
-    if growth.is_finite() {
-        growth + LEAST_GROWTH
-    } else {
-        LEAST_GROWTH
+    if !growth.is_finite() {
+        return Some(LEAST_GROWTH);
     }
+    let growth = growth + LEAST_GROWTH;
+    (growth <= MOST_GROWTH).then_some(growth)
 }
 
 /// The plane's coordinates `P(u) = ((S(u) - v) . e1, (S(u) - v) . e2)` of surface `s` over
@@ -1459,7 +1481,7 @@ fn graph_domain(
     bx: Extent2d,
     cells: &[(Extent2d, Option<Extent3d>)],
     foot: Point2,
-    growth: impl FnOnce(&[Point2], (f64, f64)) -> f64,
+    growth: impl FnOnce(&[Point2], (f64, f64)) -> Option<f64>,
     covers: impl Fn(&[Point2]) -> bool,
 ) -> Option<Vec<Point2>> {
     let finest = 1.0 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
@@ -1473,7 +1495,7 @@ fn graph_domain(
             .flat_map(|&(c, _)| corners_of(c))
             .chain(std::iter::once(foot)),
     );
-    let growth = growth(&u0, cell);
+    let growth = growth(&u0, cell)?;
     let (gu, gv) = (growth * cell.0, growth * cell.1);
     let grow = |c: Extent2d| {
         Extent2d::from_bounds(
@@ -2838,6 +2860,8 @@ pub(super) fn local(
             })
             .as_ref()
         };
+        // The box's graph is read once for both `K`s (review chart-review-5 N2).
+        let boxed = std::cell::OnceCell::new();
         let graph = |tier: usize| {
             let covers_k = |u: &[Point2]| {
                 cells_k(tier).is_some_and(|(_, hull)| covers(s, u, hull, v, [e1, e2]))
@@ -2847,7 +2871,7 @@ pub(super) fn local(
                 let growth = |u0: &[Point2], cell| domain_growth(s, u0, hull, cell, v, [e1, e2]);
                 graph_domain(wide, cells, foot, growth, covers_k)
             };
-            graph_over(s, wide, foot, [e1, e2, n], covers_k, near)
+            graph_over(s, wide, foot, [e1, e2, n], &boxed, covers_k, near)
         };
         let Some(Graph {
             h,
@@ -5894,8 +5918,14 @@ mod tests {
         let full = [frame[0], frame[1], Vec3::new(0.0, 0.0, 1.0)];
         let foot = Point2::new(0.0, 0.0);
         let refused = |u: &[Point2]| covers(&plane, u, &k, v, frame);
-        assert!(graph_over(&plane, cut, foot, full, refused, || None).is_none());
-        assert!(graph_over(&plane, about, foot, full, refused, || None).is_some());
+        let boxed = std::cell::OnceCell::new();
+        assert!(graph_over(&plane, cut, foot, full, &boxed, refused, || None).is_none());
+        assert!(
+            boxed.get().is_none(),
+            "a box that does not cover K is not read"
+        );
+        let boxed = std::cell::OnceCell::new();
+        assert!(graph_over(&plane, about, foot, full, &boxed, refused, || None).is_some());
     }
 
     /// Row `PF2923` (1207's V15): where `K` reaches well past `P` of the face's cells, the
@@ -5925,13 +5955,50 @@ mod tests {
         let u0 = corners_of(cell).to_vec();
         let step = 1.28 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
         let growth = domain_growth(&plane, &u0, &k, (step, step), v, frame);
-        assert!((growth - 102.0).abs() < 1e-6, "{growth}");
+        assert!(
+            growth.is_some_and(|g| (g - 102.0).abs() < 1e-6),
+            "{growth:?}"
+        );
         let covers_k = |u: &[Point2]| covers(&plane, u, &k, v, frame);
         let cells = [(cell, plane.box_over(cell))];
         let foot = Point2::new(0.0, 0.0);
-        assert!(graph_domain(bx, &cells, foot, |_, _| LEAST_GROWTH, covers_k).is_none());
+        assert!(graph_domain(bx, &cells, foot, |_, _| Some(LEAST_GROWTH), covers_k).is_none());
         let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
         assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_some());
+    }
+
+    /// Row `PF2944` (review chart-review-5 N1): a growth past [`MOST_GROWTH`] cells is not
+    /// given, so the domain path leaves the ball open rather than read a `U` that wide. The
+    /// same `K` and cell as above, read in cells 20 times finer, asks for 2002 cells.
+    #[test]
+    fn a_domain_growth_past_its_cap_is_not_given() {
+        use scx_num::frame::Frame;
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(f));
+        let frame = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        let v = Point3::new(0.0, 0.0, 0.0);
+        let (Some(cell), Some(about), Some(bx)) = (
+            Extent2d::from_bounds(0.0, 0.0, 0.5, 0.5),
+            Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0),
+            Extent2d::from_bounds(0.0, 0.0, 0.064, 0.064),
+        ) else {
+            panic!("boxes")
+        };
+        let k = corners_of(about).to_vec();
+        let u0 = corners_of(cell).to_vec();
+        let step = 0.064 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
+        assert!(domain_growth(&plane, &u0, &k, (2.0 * step, 2.0 * step), v, frame).is_some());
+        assert!(domain_growth(&plane, &u0, &k, (step, step), v, frame).is_none());
+        let covers_k = |u: &[Point2]| covers(&plane, u, &k, v, frame);
+        let cells = [(cell, plane.box_over(cell))];
+        let foot = Point2::new(0.0, 0.0);
+        let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
+        assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_none());
     }
 
     /// Row `PF2923`: the hull of [`plane_points`] of a cell of a cylinder read along a
