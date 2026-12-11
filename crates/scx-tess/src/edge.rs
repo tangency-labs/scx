@@ -499,7 +499,20 @@ fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
 /// anywhere on it, as before, unless cutting it where the steps' intervals end inside it, each
 /// part given its share of `p`'s count or more as its own steps ask, needs fewer segments: a
 /// face fine only near one end of a long edge asked for its finest step all along it.
-fn stepped(id: EdgeId, p: Piece, steps: &[Step], out: &mut Vec<Piece>) -> Result<(), TessError> {
+///
+/// A step's end within `near` of the piece's end or of a cut already made is that cut (PF2856):
+/// the steps' intervals are a pcurve's, cut by rounded arithmetic, so one meant to end at a knot
+/// can land a few ulps inside the piece that ends there, and a part that short holds two samples
+/// at one point, which a planar face's boundary refuses as a duplicate. Dropping such a cut
+/// joins the sliver to its neighbour, whose step is the least over both (`least_step` reads
+/// every step meeting the part), so every step still holds.
+fn stepped(
+    id: EdgeId,
+    p: Piece,
+    steps: &[Step],
+    near: f64,
+    out: &mut Vec<Piece>,
+) -> Result<(), TessError> {
     let len = p.hi - p.lo;
     let n = whole(id, len / least_step(steps, p.lo, p.hi))?;
     if p.count >= n {
@@ -509,10 +522,10 @@ fn stepped(id: EdgeId, p: Piece, steps: &[Step], out: &mut Vec<Piece>) -> Result
     let mut cuts: Vec<f64> = steps
         .iter()
         .flat_map(|s| [s.lo, s.hi])
-        .filter(|&t| p.lo < t && t < p.hi)
+        .filter(|&t| p.lo + near < t && t < p.hi - near)
         .collect();
     cuts.sort_unstable_by(f64::total_cmp);
-    cuts.dedup();
+    cuts.dedup_by(|t, kept| *t - *kept <= near);
     let mut parts = Vec::with_capacity(cuts.len() + 1);
     let mut lo = p.lo;
     for hi in cuts.into_iter().chain([p.hi]) {
@@ -565,23 +578,23 @@ fn samples(
         }
     };
     let mut plan = plan;
-    if !need.param_steps.is_empty() {
-        // More segments than the curve's own need: its chord bound still holds, each step
-        // inside one it holds for.
-        let mut pieces = Vec::with_capacity(plan.pieces.len());
-        for p in plan.pieces {
-            stepped(id, p, &need.param_steps, &mut pieces)?;
-        }
-        plan.pieces = pieces;
-    }
-    // Each break a sample: its piece cut there, each part's count its share, rounded up. A
-    // break within a billionth of the curve's span of a cut already made (another face's
+    // A cut within a billionth of the curve's span of a cut already made (another face's
     // crossing, a piece's end) is that cut: two samples there would be one point in `uv`.
     let span = match (plan.pieces.first(), plan.pieces.last()) {
         (Some(a), Some(b)) => b.hi - a.lo,
         _ => 0.0,
     };
     let near = 1e-9 * span;
+    if !need.param_steps.is_empty() {
+        // More segments than the curve's own need: its chord bound still holds, each step
+        // inside one it holds for.
+        let mut pieces = Vec::with_capacity(plan.pieces.len());
+        for p in plan.pieces {
+            stepped(id, p, &need.param_steps, near, &mut pieces)?;
+        }
+        plan.pieces = pieces;
+    }
+    // Each break a sample: its piece cut there, each part's count its share, rounded up.
     let mut cut = f64::NEG_INFINITY;
     for &t in &need.breaks {
         if t - cut <= near {
@@ -2401,7 +2414,7 @@ mod tests {
             })
             .collect();
         let mut out = Vec::new();
-        stepped(id(), p, &steps, &mut out).unwrap();
+        stepped(id(), p, &steps, 0.0, &mut out).unwrap();
         assert_eq!(out.first().unwrap().lo, p.lo);
         assert_eq!(out.last().unwrap().hi, p.hi);
         for w in out.windows(2) {
@@ -2417,9 +2430,64 @@ mod tests {
         // Steps alike all along: the piece stays one, at the least of them.
         let even: Vec<Step> = steps.iter().map(|s| Step { most: 0.5, ..*s }).collect();
         let mut out = Vec::new();
-        stepped(id(), p, &even, &mut out).unwrap();
+        stepped(id(), p, &even, 0.0, &mut out).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].count, 32);
+    }
+
+    #[test]
+    fn a_step_ending_a_rounding_inside_the_piece_cuts_no_sliver() {
+        // PF2856: a pcurve's step meant to end at the knot where the piece ends lands a few
+        // ulps inside it (8.999999999999995 against 9.000000000000004 on SolidCraft's joined
+        // spline wall), and a part that short put two samples at one point. Within `near` of
+        // the piece's end, or of another cut, a step's end is no cut; every part still holds
+        // every step that meets it.
+        let p = Piece {
+            lo: 8.0,
+            hi: 9.000_000_000_000_004,
+            count: 2,
+            m2: 0.0,
+            kink: 0.0,
+        };
+        let steps = [
+            Step {
+                lo: 8.0,
+                hi: 8.5,
+                most: 1e-2,
+            },
+            Step {
+                lo: 8.5,
+                hi: 8.5 + 1e-15,
+                most: 0.25,
+            },
+            Step {
+                lo: 8.5 + 1e-15,
+                hi: 8.999_999_999_999_995,
+                most: 0.25,
+            },
+            Step {
+                lo: 8.999_999_999_999_995,
+                hi: 10.0,
+                most: 0.25,
+            },
+        ];
+        let near = 1e-9 * 16.0;
+        let mut out = Vec::new();
+        stepped(id(), p, &steps, near, &mut out).unwrap();
+        assert_eq!(out.first().unwrap().lo, p.lo);
+        assert_eq!(out.last().unwrap().hi, p.hi);
+        for w in out.windows(2) {
+            assert_eq!(w[0].hi, w[1].lo);
+        }
+        for q in &out {
+            assert!(q.hi - q.lo > near, "a sliver: {q:?}");
+            let h = (q.hi - q.lo) / q.count as f64;
+            assert!(h <= least_step(&steps, q.lo, q.hi), "{q:?}");
+        }
+        // Without the allowance the same steps cut both slivers.
+        let mut out = Vec::new();
+        stepped(id(), p, &steps, 0.0, &mut out).unwrap();
+        assert!(out.iter().any(|q| q.hi - q.lo < 1e-13));
     }
 
     #[test]
