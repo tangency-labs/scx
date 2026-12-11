@@ -3075,17 +3075,41 @@ pub(crate) fn join_link(
 /// is on the same parameter and evaluates bit for bit as the curve does on the interval
 /// ([`scx_nurbs::NurbsCurve::trimmed`] inserts nothing at a knot of that multiplicity).
 /// `None` where no end is such a joint: the curve is the spine as it is.
+///
+/// An end within two units in the last place of such a knot is at it (row `PF2841`, the
+/// rounding of [`middle_on_knot`]): a Boolean that splits its intersection curve at a
+/// knot puts the vertex's parameter there to rounding (a cone less a cylinder: an edge
+/// ending at `78.30452802214069` on a curve whose knot is `78.30452802214067`). Read as it
+/// is, the knot is a break of the spine one rounding short of the joint, and the round's net
+/// and rails get a span that long, whose Bézier controls coincide: a crease across the
+/// round's surface and its rails there (the Full check's `SurfaceFlaw` `Crease`, `TrimShape`
+/// `Sharp` and `CurveShape` findings). The piece ends at the knot; the rounding past it is
+/// its end span run on.
 fn own_piece(curve: &Curve, [ta, tb]: [f64; 2]) -> Option<Curve> {
     let Curve::Nurbs(n) = curve else {
         return None;
     };
     let kv = n.knot_vector();
-    let d = kv.domain();
-    let joint = |t: f64| t > d.min() && t < d.max() && kv.multiplicity(t) >= kv.degree();
-    if !(joint(ta) || joint(tb)) {
+    let (d, knots) = (kv.domain(), kv.knots());
+    let joint = |t: f64| {
+        let r = 2.0 * f64::EPSILON * t.abs();
+        let from = knots.partition_point(|&k| k < t - r);
+        knots
+            .get(from..)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .take_while(|&k| k <= t + r)
+            .filter(|&k| k > d.min() && k < d.max() && kv.multiplicity(k) >= kv.degree())
+            .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+    };
+    let (a, b) = (joint(ta), joint(tb));
+    if a.is_none() && b.is_none() {
         return None;
     }
-    let piece = n.trimmed(Extent1d::new(ta, tb)?).ok()?;
+    let piece = n
+        .trimmed(Extent1d::new(a.unwrap_or(ta), b.unwrap_or(tb))?)
+        .ok()?;
     Some(Curve::Nurbs(Arc::new(piece)))
 }
 

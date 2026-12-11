@@ -208,6 +208,7 @@ mod round_end_wall_in_two_faces;
 mod round_fades;
 mod round_tangency;
 mod rounded_foot_volume;
+mod rounds_off_a_seam_or_knot;
 mod run_on;
 mod run_out;
 mod seam_band;
