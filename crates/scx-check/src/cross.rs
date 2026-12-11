@@ -2325,7 +2325,8 @@ enum Cut {
 /// it is on a face with no loop and across a closed direction the box spans a whole period
 /// of. A strip's width in uv is its image's over a certified bound on the speed `|S_u|` (or
 /// `|S_v|`) over `uv` (`axes`, [`band::axis_speeds`] of `s` over `uv`: [`Surface::along`]
-/// on the three axes); `uv` whole when that bound is not finite (`axes` `None`). A sheet's
+/// on the three axes); `uv` whole when that bound is not finite (`axes` `None`), and every
+/// side kept whole where a pcurve's enclosure is not finite (row `PF2652`). A sheet's
 /// free edge counts as a seam here, which cuts less. `s` is the face's surface as the pair is
 /// asked (a blend's exact net, [`as_asked`]). `corner` is `(w, vertices)`: a side whose
 /// strip at `w` holds the whole pcurve of a curve edge ending at one of `vertices` is cut
@@ -2420,7 +2421,11 @@ fn inner(
     // other direction's narrow strip: a point of a narrow strip of that direction reaching
     // the seam first is within `narrow` of it, the seam point within `2 narrow` of the
     // seam's end in that strip, and that end is a vertex of curve edges (module doc).
-    for l in face.loops() {
+    // A pcurve whose enclosure is not finite (a chart's turn over a closed run of its curve)
+    // places no strip: every side is kept whole, and a closed direction is still cut to one
+    // period below (row `PF2652`: a thread's crest wall of two and a half turns, asked whole,
+    // left the field path no NURBS form of its box and was refused `Unresolved` of size 0).
+    'uses: for l in face.loops() {
         for u in l.uses() {
             let (bx, by, ends) = match u.geom() {
                 UseGeom::Point(p) => (Ivl::new(p.x, p.x), Ivl::new(p.y, p.y), None),
@@ -2434,7 +2439,8 @@ fn inner(
                 }
             };
             if !(bx.is_finite() && by.is_finite()) {
-                return Some(uv);
+                sides = [[Cut::Whole; 2]; 2];
+                break 'uses;
             }
             let ends = ends.map(|[p, q]| [(p.x, q.x), (p.y, q.y)]);
             let [hn_u, hn_v] = hn;

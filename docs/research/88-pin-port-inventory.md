@@ -87419,3 +87419,54 @@ loses the centred form there and costs what main costs.
 Check lines: sampled: none. retries: none. slow-downs: none measured (the knot-line test is a scan of the face's
 knots per centred piece, before its four enclosures); rand 0 union 1.56x the pin, as declared for subres-weld-4.
 pin-shape: none. solidcore bugs: none new.
+
+## bore-seam-check-1 slice 1 as built (12-06, area-bore-seam-1): PF2652, a crest wall of several turns against a bore
+
+**Gap.** On SolidCraft's PF2614 case 3 (an M3 thread in a side hole that runs into a bore),
+`scx_check` left the bore (face 12) and the hole's far wall (face 21) `SsiRefused { Unresolved }`
+of size 0 beside the wall's seam vertex on the far mouth. On current main neither the capture's
+old result body nor a fresh Boolean of its operands shows it any more: the old body is decided
+since PF2838 slice 4 (a dropped run read beside the foot across a seam), and the Boolean has
+built a different far wall since PF2691 (a seamless merged cylinder group gets its own seam
+ruling, TL1-1). The check gap itself remained: the body the Boolean built just before PF2691
+(rebuilt in scx from a block, a bore and a hole with the app's frames, and an M3 thread cut out
+through the far side) is still refused on main.
+
+**Cause.** That far wall carries the crest pieces merged in, each charted in its own turn, so
+its uv box is two and a half turns long. Its rim on the block's side is an `OnChart` pcurve over
+a closed run, whose one-shot enclosure is not finite. `cross::inner` then returned the face's
+whole box, skipping the cut to one period that every other face gets, and the pair was asked
+over all of it. The field path takes the field side's NURBS form over its box
+(`field::branch`, `to_nurbs`), which a box past a period has not, and refused `Unresolved` of
+size 0.
+
+**Fix (scx-check cross.rs `inner`).** A pcurve whose enclosure is not finite still places no
+strip (every side kept whole, as before), but the box goes on to the period cut: one period of
+it, between seam copies where there are any (PF2606), holds every point of the surface. Decided
+from the pcurves before anything is asked; no retry.
+
+No pin function maps here (scx's own check); no ledger rows moved.
+
+Truth: the body is the block less the holes (the thread lies in the hole and the bore), so its
+faces do not cross. Test `scx-check` `faces_cross_turned_wall::a_crest_wall_of_several_turns_against_a_bore_is_decided`
+(record `tests/data/pf2652_thread_through_bore.scxr`, 405 kB): the pair is decided and the body
+is Full clean. On main it fails with the size-0 `Unresolved` at (38.93, 30.90, 5.05). The whole
+scx-check test program passes (363).
+
+Cost (instructions:u, test profile, one P-core, best of 3, check op = load and check less load):
+
+| case | main | branch |
+|---|---|---|
+| pre-PF2691 replica body, check op | 1,197.8M (refused) | 1,790.0M (decided, +49%: the pair is now traced and scored) |
+| fresh replica (Boolean + check), check op | 1,632.9M | 1,636.9M (+0.25%) |
+| SolidCraft capture, fresh Boolean, check op | 90,453.6M | 90,407.0M (-0.05%) |
+| SolidCraft capture, old result body, check op | 91,179.3M | 89,821.5M (-1.5%) |
+
+The pin cannot run these: they are scx bodies checked by scx's check, which the pin has no
+counterpart of on an scx record.
+
+Tests added: `faces_cross_turned_wall::a_crest_wall_of_several_turns_against_a_bore_is_decided`.
+Removed: none.
+
+sampled: none. retries: none. slow-downs: the pre-PF2691 replica's check op +49% (it was
+refused; now decided); others within noise. solidcore bugs: none. pin-shape: none.

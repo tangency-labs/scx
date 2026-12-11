@@ -12,6 +12,7 @@ mod faces_cross_far_end;
 mod faces_cross_folded_net;
 mod faces_cross_nurbs;
 mod faces_cross_shared;
+mod faces_cross_turned_wall;
 mod gaps;
 mod gaps_since;
 mod horn;
