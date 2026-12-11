@@ -83978,6 +83978,53 @@ retries: none. slow-downs: none (one constraint walk per halved side, replacing 
 retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
 sampled: none. solidcore bugs: none.
 
+## PF2909 as built (12-06, area-cone-hang-1): a pole joint beside a collapsed use is refused
+
+Cause: the STEP reader (`scx-step` `assemble.rs`, `Assembler::records`) answers the writer's
+`PcurveWriteError::PoleNeedsEdge` by adding a collapsed edge at the joint and writing the loops
+again, with no bound. The writer (`scx_brep::pcurve::place_items`) calls a joint "at a pole"
+when its point is within the joint's budget of the pole (`joint`), but gives a collapsed use its
+pole only within `zone + re + rv` of it; past that the use is a point (no turn). On the circular
+twin of PF2871's past-apex cone (read as a `Cone`), the two lines end 1.8e-3 mm past the apex,
+the short edge between them is dropped and its vertices merged, and the collapsed edge added at
+that joint is a point: the joint after it stays 0.138 off in `u` and is named again, one joint
+later. Each round added one more collapsed edge and rewrote the loop (quadratic in the run), so
+the import never ended (>17 min).
+
+Fix: a joint gets a collapsed edge only while neither use there is collapsed. The writer shares
+a pole's turn over a run of collapsed uses evenly, the last ending where the next use starts
+(or all are points where no pole is proved), so a second edge at a joint ends the run where the
+first did and the joint after it is the same. Where the writer names a joint beside a collapsed
+use, the face is refused with that `PoleNeedsEdge`. Termination by argument: each edge added
+turns one joint with no collapsed use into two that have one, so at most as many edges are
+added as the loops had joints. The opening `pole_joint` pass already kept to this rule.
+`scx-import-sc` bounds its own loop by its joint count and is unchanged.
+
+- Circular cone (`cone_patch_past_apex(2e-3, 1.0)`): did not end -> refused
+  `pcurve_pole_needs_edge` at the second write. The pin builds it as one face, keeping the
+  7.8e-4 mm edge between the line ends on the apex's line (its pcurves end at `v = 0`); the
+  pin's own `Body::from_record` refuses that record without healing ("the healer changed the
+  record's topology"). The elliptic twin: unchanged (`use_end_off_vertex`; the pin refuses it,
+  no exact pcurve of a line on a spline). Building the circular one as the pin does (lines'
+  pcurves ended at the pole, the short edge on the pole line) is a follow-up row, not this one.
+- Tests: `an_edge_past_a_circular_cone_apex_is_refused_at_its_pole_joint` (new, tests/analytic.rs,
+  beside the elliptic `an_edge_past_a_patch_side_collapsed_to_a_point_is_refused`, whose
+  fixture now takes the x stretch). Removed: none. scx-step's whole test program passes.
+- Costs (instructions:u, one pinned core, best of 3, whole import through the FS4 probe, `SURF`
+  set; scx dev profile, pin release; main 333777ab83 -> branch):
+  `around16727` 9.5844G -> 9.5837G (-0.01%), pin 468.8M (load only 38.1M);
+  `face16727` (refused) 5.9235G -> 5.9224G (-0.02%), pin 161.2M (load 13.3M);
+  `rational9` (refused) 51.054G -> 51.049G (-0.01%), pin 1100.0M (load 69.9M);
+  elliptic cone (refused) 122.75M -> 122.76M (+0.01%), pin 12.7M (load 3.0M);
+  circular cone: main does not end -> 465.6M refused, pin 38.6M built (load 3.0M).
+  The circular refusal comes after one added collapsed edge and a second write, including the
+  fit of the line across the apex (scx/pin 12x, dev vs release).
+
+retries: none added. The reader's existing PoleNeedsEdge insert-and-rewrite loop
+(`Assembler::records`) is a repair loop the pin does not have in this form; this row only bounds
+it. slow-downs: none (all cases within noise; the circular case went from not ending to 465.6M).
+sampled: none. solidcore bugs: none (the pin's record needs its healer; not shown wrong).
+pin-shape: none.
 ## PF2922 as built (12-06, unify-cost-1): runs::unify's knot work no longer quadratic in the knots
 
 SolidCraft's 28-section fuselage (closed cubic splines, 120 Bezier pieces each; research 103 §9.1)
