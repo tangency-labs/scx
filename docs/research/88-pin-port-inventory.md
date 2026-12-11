@@ -84914,6 +84914,15 @@ Tests re-expected on purpose. For each: before -> now, and what it proved.
     edges that the reader joined (PF1070).
   - Now: opened at the hole's end rim, every `EDGE_CURVE` of two uses, read back to the same
     faces and edges, volume within the record's bound.
+  - The reader writes the mouth's four edges on the side's plane (two lines standing the zone
+    off it, and the end rim's two arcs between them, within the zone of it) as their exact
+    projections, not fits. Their certified bounds are the edges' gaps off the plane (the
+    zone, by `analytic::opened`'s construction) plus up to the gap search's width
+    (`PROJECTED_GAP_WIDTH`, zone/64): 1.0000000010e-5 for the lines and 1.015625e-5 for the
+    arcs. The test checks each edge's gap from the file's exact curves (within the zone) and
+    bound minus gap (within the width), per the 12-11 ruling on opened-mouth edges at the
+    zone. The closed-form gap is row PF2932. The outline test
+    (`a_hole_tangent_to_the_outline_...`) checks its mouth the same way.
   - The pin keeps the crack. The PF1070 join is still written and read by
     `a_prism_of_a_pinched_profile_is_written_as_a_manifold_boundary`.
 - difftest `t_line_touch::a_flat_end_touching_a_curved_face_along_a_line_builds_wherever_the_seam_lies`:
@@ -84935,6 +84944,15 @@ Within the zone the rod opens, within the bound; past it, the result is exact.
 
 docs/12 `sub-resolution-wall-pinched-to-four-fins` updated. It now covers the rim-closed mouths
 and the refused splits, which solidcore builds at an edge of four fins.
+
+API change: `scx_step::Note::Projected { face, edge, bound }` is split from `Note::Fitted`.
+The reader used to report an exact projection (`Fitter::projected`, no fit made) as a fit.
+`scx_brep::PROJECTED_GAP_WIDTH` names the share of the zone that a projection's gap is
+certified to. With the split, scx-step
+`tp_step::a_line_a_hair_skew_to_its_cylinders_ruling_is_fitted` is renamed
+`..._takes_the_nearest_ruling` and expects `Note::Projected`. It proved, and still proves,
+that the 8 um skew line gets a pcurve certified within the uncertainty. That pcurve was
+always the nearest ruling, never a fit; the old name and note said fit.
 
 retries: none. sampled: none. slow-downs: the `drop_lying` rule, above (`// perf:`).
 pin-shape: none.

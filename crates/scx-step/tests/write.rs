@@ -16,12 +16,12 @@
 )]
 
 use scx_brep::op::PlainCx;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, PROJECTED_GAP_WIDTH};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Reads, Recorded};
@@ -188,6 +188,90 @@ fn sub(a: V, b: V) -> V {
 
 fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A `CARTESIAN_POINT`'s or `DIRECTION`'s coordinates.
+fn coords(ex: &Exchange, id: u64) -> V {
+    reals(&ex.get(id).unwrap().params()[1])
+}
+
+/// An `AXIS2_PLACEMENT_3D`'s origin, axis and reference direction.
+fn placement(ex: &Exchange, id: u64) -> (V, V, V) {
+    let p = ex.get(id).unwrap().params();
+    (
+        coords(ex, rid(&p[1])),
+        unit(coords(ex, rid(&p[2]))),
+        unit(coords(ex, rid(&p[3]))),
+    )
+}
+
+/// The largest distance of the `EDGE_CURVE` `edge` from the `PLANE` of the `ADVANCED_FACE`
+/// `face`, in closed form from the file's exact curves: a line's is at an end; a circle's,
+/// a sinusoid in the angle, at an end or where it peaks within the arc.
+fn edge_off_plane(ex: &Exchange, face: u64, edge: u64) -> f64 {
+    let plane = ex.get(rid(&ex.get(face).unwrap().params()[2])).unwrap();
+    assert_eq!(plane.name(), "PLANE");
+    let (o, n, _) = placement(ex, rid(&plane.params()[1]));
+    let off = |p: V| dot(sub(p, o), n);
+    let e = ex.get(edge).unwrap().params();
+    let vertex = |p: &Param| coords(ex, rid(&ex.get(rid(p)).unwrap().params()[1]));
+    let ends = [vertex(&e[1]), vertex(&e[2])];
+    let at_ends = off(ends[0]).abs().max(off(ends[1]).abs());
+    let curve = ex.get(rid(&e[3])).unwrap();
+    match curve.name() {
+        "LINE" => at_ends,
+        "CIRCLE" => {
+            let (c, z, x) = placement(ex, rid(&curve.params()[1]));
+            let r = curve.params()[2].as_f64().unwrap();
+            let y = cross(z, x);
+            let angle = |p: V| {
+                let d = sub(p, c);
+                fmath::atan2(dot(d, y), dot(d, x))
+            };
+            // The arc runs anticlockwise about the axis from its first end to its second
+            // where the edge agrees with the circle.
+            let [a, b] = if e[4].as_bool().unwrap() {
+                ends
+            } else {
+                [ends[1], ends[0]]
+            };
+            let t0 = angle(a);
+            let span = (angle(b) - t0).rem_euclid(TAU);
+            // off(c + r (cos t x + sin t y)) = off(c) + k cos(t - phi).
+            let (nx, ny) = (dot(n, x) * r, dot(n, y) * r);
+            let (k, phi) = (fmath::hypot(nx, ny), fmath::atan2(ny, nx));
+            [(phi, off(c) + k), (phi + PI, off(c) - k)]
+                .into_iter()
+                .filter(|&(t, _)| (t - t0).rem_euclid(TAU) <= span)
+                .fold(at_ends, |m, (_, d)| m.max(d.abs()))
+        }
+        other => panic!("{other} edge {edge}"),
+    }
+}
+
+/// The reader's notes on a body whose opened mouth stands the zone off a plane (PF2786,
+/// PF2887; ruling 12-11 on opened-mouth edges at the zone): past-ratio notes and exact
+/// projections only, no fit. Each projected edge's gap off the plane, from the file's exact
+/// curves, is within the zone, and its certified bound is that gap to within the gap
+/// search's width ([`PROJECTED_GAP_WIDTH`] of the zone; row PF2932 owes the closed form).
+/// Returns the projected uses.
+fn mouth_projected(ex: &Exchange, notes: &[Note]) -> usize {
+    let zone = doc().resolution().zone().mm();
+    let width = zone * PROJECTED_GAP_WIDTH;
+    let mut projected = 0;
+    for n in notes {
+        match n {
+            Note::PastRatio { .. } => {}
+            Note::Projected { face, edge, bound } => {
+                let gap = edge_off_plane(ex, *face, *edge);
+                assert!(gap <= zone, "{n:?}: {gap:e} off the plane");
+                assert!(*bound - gap <= width, "{n:?}: {gap:e} off the plane");
+                projected += 1;
+            }
+            other => panic!("the reader had to fit, turn or recognise: {other:?}"),
+        }
+    }
+    projected
 }
 
 fn cross(a: V, b: V) -> V {
@@ -1002,8 +1086,8 @@ fn a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary() {
     // back to the same faces and edges. (Before PF2786 the line was one edge of four uses,
     // written as two; `a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges`
     // still writes those.)
-    // The mouth's edges are Measured (the zone off the plane), so the reader fits their
-    // pcurves, proved within the zone. Truth: the block less the hole's cylinder, from the
+    // The mouth's edges are Measured (the zone off the plane), so the reader writes their
+    // pcurves as their exact projections. Truth: the block less the hole's cylinder, from the
     // closed form, within the mouth's recorded bound.
     let body = block_less_cylinder([31.0, 29.0, 10.0], [5.0, 14.5, -1.0], 5.0, 12.0);
     assert!(body.edges().all(|e| e.fins().len() == 2));
@@ -1018,15 +1102,8 @@ fn a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary() {
         panic!("{} bodies", imp.built.len());
     };
     // The mouth's edges stand where the surfaces part by the zone, Measured, so the reader
-    // fits their pcurves on the plane, proved within the zone; nothing else is turned.
-    let zone = doc().resolution().zone().mm();
-    for n in &read.notes {
-        match n {
-            Note::PastRatio { .. } => {}
-            Note::Fitted { bound, proved, .. } => assert!(*proved && *bound <= zone, "{n:?}"),
-            other => panic!("the reader had to turn or recognise: {other:?}"),
-        }
-    }
+    // projects them onto the plane; nothing is fitted or turned.
+    assert!(mouth_projected(&w.exchange, &read.notes) > 0);
     let built = &read.body;
     assert_eq!(built.faces().len(), body.faces().len());
     assert_eq!(built.edges().count(), body.edges().count());
@@ -1062,14 +1139,10 @@ fn a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary() {
     let [read] = &imp.built[..] else {
         panic!("{} bodies", imp.built.len());
     };
-    let zone = doc().resolution().zone().mm();
-    for n in &read.notes {
-        match n {
-            Note::PastRatio { .. } => {}
-            Note::Fitted { bound, proved, .. } => assert!(*proved && *bound <= zone, "{n:?}"),
-            other => panic!("the reader had to turn or recognise: {other:?}"),
-        }
-    }
+    // The mouth's lines stand the zone off the side, and the end rim's arcs between them come
+    // within the zone of it: the reader projects all four onto the side's plane, nothing fitted
+    // (ruling 12-11 on opened-mouth edges at the zone).
+    assert_eq!(mouth_projected(&w.exchange, &read.notes), 4);
     let built = &read.body;
     assert_eq!(built.faces().len(), body.faces().len());
     assert_eq!(built.edges().count(), body.edges().count());

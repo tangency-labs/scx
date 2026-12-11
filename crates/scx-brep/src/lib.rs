@@ -68,8 +68,9 @@ pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, U
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::{
-    Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PcurveWriteError, Projected, Written,
-    between_samples, between_sections, chart_gap, turns_past_check, undecided, within_reach,
+    Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PROJECTED_GAP_WIDTH,
+    PcurveWriteError, Projected, Written, between_samples, between_sections, chart_gap,
+    turns_past_check, undecided, within_reach,
 };
 pub use proof::{Contacts, ContractProof};
 pub use record::{

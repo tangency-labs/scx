@@ -522,6 +522,20 @@ pub enum Note {
         /// The proved deviation, mm.
         deviation: f64,
     },
+    /// The edge's curve lies off the face, within its reach and the zone, and its pcurve is
+    /// the closed form of its nearest-point projection (a line or conic on an analytic
+    /// surface: on a plane the exact projection, on a cylinder the nearest ruling to a line
+    /// along it). No fit is made. The pcurve's image is within `bound` (mm, certified) of the
+    /// edge's curve, the search's bracket up to [`scx_brep::PROJECTED_GAP_WIDTH`] of the zone
+    /// wide. An opened mouth's edges stand the zone off the plane (PF2887).
+    Projected {
+        /// The face.
+        face: u64,
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// The projection's certified gap, mm.
+        bound: f64,
+    },
     /// The edge has no exact pcurve on the face: the step-5 fitter fitted one, whose image
     /// is within `bound` (mm) of the edge's curve, certified where `proved`, else the
     /// largest certified span gap when the search's cap ended it (recorded `Unproven` on
