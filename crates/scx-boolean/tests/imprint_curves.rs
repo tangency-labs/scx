@@ -10,7 +10,8 @@
     clippy::indexing_slicing
 )]
 
-use core::f64::consts::PI;
+use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Cut, CutRefusal, CutUnsupported,
@@ -343,6 +344,63 @@ fn a_cylinder_wall_is_split_by_a_circle_round_it() {
     let r = run(&can, wall, &[circle([0.0, 0.0, 0.5], 1.0)]).unwrap();
     assert_areas(&r, &[PI, PI]);
     assert!((volume(&r.done.body) - PI).abs() <= 1e-9);
+}
+
+/// `circle` as its rational spline over one turn, given as a cut over that turn: a closed
+/// curve whose interval is given, as a drop fitted round a wall comes (PF2963).
+fn spline_loop(circle: Circle) -> Cut {
+    let turn = Extent1d::new(0.0, TAU).unwrap();
+    let spline = Curve::Circle(circle).nurbs_over(turn).unwrap();
+    Cut::over(Curve::Nurbs(Arc::new(spline)), turn)
+}
+
+/// A closed spline round the wall at half height, starting on the seam or anywhere else,
+/// parts it into two bands of area pi across its seam (PF2978: refused `Misses` on the seam,
+/// `Dangles` off it, so a dropped ring round a tube did not cut). The body passes the contract
+/// and keeps its volume.
+#[test]
+fn a_closed_spline_round_a_wall_parts_it_across_its_seam() {
+    let (can, _) = can();
+    let wall = can
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    for start in [0.0, 1.0, PI, 5.0] {
+        let axes = Frame::new(
+            Point3::new(0.0, 0.0, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(fmath::cos(start), fmath::sin(start), 0.0),
+        )
+        .unwrap();
+        let ring = Circle::new(axes, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let r = run(&can, wall, &[spline_loop(ring)]).unwrap();
+        assert_areas(&r, &[PI, PI]);
+        assert!((volume(&r.done.body) - PI).abs() <= 1e-9, "{start}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{start}: contract {e:?}"));
+    }
+}
+
+/// A closed spline inside a plane face cuts a disc from it, as the circle it traces does; the
+/// same spline short of a turn has an end hanging inside the face and is refused.
+#[test]
+fn a_closed_spline_inside_a_face_cuts_a_disc_from_it() {
+    let (body, top) = cube();
+    let disc = Circle::new(frame([0.5, 0.5, 1.0]), Length::from_mm(0.3), Sense::Forward).unwrap();
+    let r = run(&body, top, &[spline_loop(disc)]).unwrap();
+    let a = 0.09 * PI;
+    assert_areas(&r, &[a, 1.0 - a]);
+    assert!((volume(&r.done.body) - 1.0).abs() <= 1e-9);
+    let short = Extent1d::new(0.0, 1.5 * PI).unwrap();
+    let arc = Curve::Circle(disc).nurbs_over(short).unwrap();
+    assert_eq!(
+        run(&body, top, &[Cut::over(Curve::Nurbs(Arc::new(arc)), short)]).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Dangles(0)))
+    );
 }
 
 /// The wall of radius 1 and height 1 with its upper half gone from asin 0.3 round to a
@@ -737,7 +795,7 @@ fn image(uv: &[[f64; 2]]) -> Cut {
     }
     knots.extend([pieces as f64; 5]);
     let kv = scx_nurbs::KnotVector::new(4, knots).unwrap();
-    Cut::whole(Curve::Nurbs(std::sync::Arc::new(
+    Cut::whole(Curve::Nurbs(Arc::new(
         scx_nurbs::NurbsCurve::new(kv, points, None).unwrap(),
     )))
 }
@@ -767,7 +825,7 @@ fn a_nurbs_patch_is_split_by_an_iso_curve() {
     let iso = patch_surface()
         .iso(scx_nurbs_surface::ParamAxis::U, 0.4)
         .unwrap();
-    let cut = Cut::whole(Curve::Nurbs(std::sync::Arc::new(iso)));
+    let cut = Cut::whole(Curve::Nurbs(Arc::new(iso)));
     let r = run(&body, face, &[cut]).unwrap();
     assert_eq!(r.regions.len(), 2);
     assert_patch(
@@ -833,7 +891,7 @@ fn a_spline_lying_on_a_plane_face_cuts_it_in_two() {
         .map(|(i, &y)| [i as f64 / 3.0, y, 1.0])
         .collect();
     let kv = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-    let cut = Cut::whole(Curve::Nurbs(std::sync::Arc::new(
+    let cut = Cut::whole(Curve::Nurbs(Arc::new(
         scx_nurbs::NurbsCurve::new(kv, points, None).unwrap(),
     )));
     let r = run(&body, top, &[cut]).unwrap();

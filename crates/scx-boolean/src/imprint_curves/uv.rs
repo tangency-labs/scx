@@ -74,7 +74,7 @@ struct Read {
     span: Extent1d,
     /// A circle or an ellipse over a whole turn.
     turn: bool,
-    /// Another curve whose ends are one point, over all of it.
+    /// Another curve whose ends are one point, over its span (given or its whole).
     closed: bool,
     pcurve: Curve2,
 }
@@ -197,8 +197,9 @@ fn read(
             _ => return Err(unsupported(CutUnsupported::Curve(i))),
         };
         let turn = conic && span.length() >= TAU - 1e-9;
+        // Closed whether its interval is given or not: a loop's two ends meet each other,
+        // so neither hangs (a drop round a wall, PF2978).
         let closed = !turn
-            && c.interval.is_none()
             && c.curve
                 .point(span.min())
                 .distance(c.curve.point(span.max()))
