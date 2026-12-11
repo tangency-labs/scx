@@ -2552,19 +2552,21 @@ pub(super) fn seam_copies(
         return Vec::new();
     }
     let d = s.domain();
+    period_copies(h, own, [d.u.period(), d.v.period()])
+}
+
+/// The copies of `h` a period either way along each axis with one (`periods`, `u` then
+/// `v`) that meet `own`, each moved by [`period_moved`], its moved sides rounded outward so
+/// that it holds every point of `h` moved exactly (row `PF2913`).
+fn period_copies(h: Extent2d, own: Extent2d, periods: [Option<f64>; 2]) -> Vec<Extent2d> {
     let mut out = Vec::new();
-    for (k, p) in [d.u.period(), d.v.period()].into_iter().enumerate() {
+    for (k, p) in periods.into_iter().enumerate() {
         let Some(p) = p else {
             continue;
         };
         for shift in [-p, p] {
-            let (du, dv) = if k == 0 { (shift, 0.0) } else { (0.0, shift) };
-            if let Some(c) = Extent2d::from_bounds(
-                h.x_min() + du,
-                h.y_min() + dv,
-                h.x_max() + du,
-                h.y_max() + dv,
-            ) && c.intersect(own).is_some()
+            if let Some(c) = period_moved(h, k, shift)
+                && c.intersect(own).is_some()
             {
                 out.push(c);
             }
@@ -4387,6 +4389,39 @@ mod tests {
         );
     }
     use super::*;
+
+    /// Row PF2913: a hole's copy a period across a seam holds the hole's points moved
+    /// exactly. The hole's low side plus the period rounds up by an ulp (checked by the exact
+    /// sum's error term), so a copy moved without rounding outward would lose the moved side.
+    #[test]
+    fn a_holes_copy_a_period_across_the_seam_holds_its_sides_moved_exactly() {
+        let p = std::f64::consts::TAU;
+        let h = Extent2d::from_bounds(-0.1, 0.2, 0.3, 0.4).unwrap_or_else(|| unreachable!());
+        // The exact sum `a + p` is `s + err` (Knuth's two-sum).
+        let two_sum = |a: f64, b: f64| {
+            let s = a + b;
+            let bb = s - a;
+            (s, (a - (s - bb)) + (b - bb))
+        };
+        let (s, err) = two_sum(h.x_min(), p);
+        assert!(err < 0.0, "the case must round up: {s} {err}");
+        let own = Extent2d::from_bounds(0.0, 0.0, p, 1.0).unwrap_or_else(|| unreachable!());
+        let copies = period_copies(h, own, [Some(p), None]);
+        let Some(c) = copies.iter().find(|c| c.x_min() > 1.0) else {
+            panic!("no copy a period up: {copies:?}");
+        };
+        // Below the exact moved side: under the rounded sum, or equal to it only where the
+        // sum is exact.
+        assert!(c.x_min() < s, "{c:?}");
+        let (s_hi, err_hi) = two_sum(h.x_max(), p);
+        assert!(
+            c.x_max() > s_hi || (c.x_max() == s_hi && err_hi <= 0.0),
+            "{c:?}"
+        );
+        assert_eq!((c.y_min(), c.y_max()), (h.y_min(), h.y_max()));
+        // The copy a period down lies wholly past `own` and is not kept.
+        assert!(copies.iter().all(|c| c.x_max() > 0.0), "{copies:?}");
+    }
 
     /// A passage's arcs, its edges ending at the vertex.
     fn arcs_of(p: &Passage, axes: [Vec3<Ivl>; 2]) -> [(f64, f64); 2] {

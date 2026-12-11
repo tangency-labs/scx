@@ -83919,3 +83919,20 @@ Results (scx-tess probe, test profile, one core, instructions:u of the whole run
 Tests: `a_fold_far_from_a_creases_chord_takes_its_centroid` (tests/nurbs.rs) is a block top whose strip between two creases a hundredth apart is pulled back over its crease. Under Defer at chord 0.2, main halves 1, 2, 3, 6, 12, ... 6144 sides by round 13 and runs out of a budget of a million units after 43 s; the branch meshes it closed in 630 triangles in 9 ms. `a_side_is_halved_only_where_its_chord_sags_past_the_far_corner` (curved.rs) covers the premise on a cylinder. PF2880's `a_fold_on_a_creases_chord_halves_the_crease` passes unchanged.
 
 retries: none. slow-downs: one surface point per crease side under a folded failing triangle, read again by `split` when the side is halved (faces with creases only; capture Prove +0.002%). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## offset-ssi-3 slice 4 as built (12-11, area-offset-ssi-3-4): PF2913, seam copies rounded outward
+
+- **What.** `scx-check` `cross/corner.rs` `seam_copies` (PF2850) moved a hole by a period
+  with plain sums, so a moved side could round inward by an ulp and the copy could miss the
+  hole's points moved exactly. Found by unroll-ssi-2; US4's `period_moved` already rounds
+  outward.
+- **As built.** The copies are made by the new `period_copies`, which moves each one with
+  `period_moved`: its moved sides are rounded outward by the move's rounding. Nothing else
+  changes. The copies are at most a few ulps wider.
+- **Test.** `cross::corner::tests::a_holes_copy_a_period_across_the_seam_holds_its_sides_moved_exactly`.
+  The hole's low side plus the period (tau) rounds up, which the test checks with the exact
+  sum's error term. A plain-sum copy fails the test, and the outward-rounded copy holds the
+  hole's sides moved exactly.
+
+retries: none. slow-downs: none (one fused bound per moved side). pin-shape: none.
+sampled: none. solidcore bugs: none.
