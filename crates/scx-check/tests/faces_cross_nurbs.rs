@@ -278,9 +278,10 @@ fn valid_twins_are_clean() {
             );
             // The Prism twin is the one exception: SD278 (filed) records its Full work at 1907
             // against 8 x Import = 1888 (+27% on this slice); it is bounded at that measured
-            // figure until SD278 is closed. Every other twin keeps eight times the Import work.
+            // figure until SD278 is closed, plus 24 for PF3003's fold test (one unit per net
+            // point of its NURBS faces), 1931. Every other twin keeps eight times the Import work.
             let bound = if name == "Prism" {
-                (8 * import).max(1907)
+                (8 * import).max(1931)
             } else {
                 8 * import
             };

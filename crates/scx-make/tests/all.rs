@@ -21,6 +21,7 @@ mod extrude_general;
 mod extrude_runs;
 mod extrude_sheet;
 mod face;
+mod face_folds;
 mod face_nurbs;
 mod fill_matched_points;
 mod flat_nurbs_beside_plane;
