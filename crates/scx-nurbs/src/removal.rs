@@ -85,6 +85,7 @@ impl<const D: usize> NurbsCurve<D> {
         }
         // Checks `u` and `times` against the knot vector.
         self.knot_vector().removed(u, times)?;
+        let changed = changed_by_removals(self.knot_vector(), u);
         let mut best = KnotRemoval {
             curve: self.clone(),
             removed: 0,
@@ -94,7 +95,20 @@ impl<const D: usize> NurbsCurve<D> {
             let Ok(candidate) = best.curve.remove_one(u) else {
                 break;
             };
-            match deviation::distance(self, &candidate) {
+            // A polynomial curve's bound is read over the spans the removals change: outside
+            // them both curves have the same knots and points, so each span there gives the
+            // rounding term alone, which every span's bound holds, and the largest is the
+            // whole curve's `distance` to the bit at the cost of the window (PF2922: the whole
+            // curve read per removal was quadratic in its spans). A rational span's bound
+            // depends on its own weights even where the pieces agree, so a rational curve is
+            // read whole.
+            let bound = match changed {
+                Some(window) if !self.is_rational() && !candidate.is_rational() => {
+                    deviation::distance_within(self, &candidate, window)
+                }
+                _ => deviation::distance(self, &candidate),
+            };
+            match bound {
                 Ok(bound) if bound <= tolerance => {
                     best = KnotRemoval {
                         curve: candidate,
@@ -371,6 +385,28 @@ fn window(kv: &KnotVector, u: f64) -> Option<[f64; 2]> {
     let lo = *knots.get(r.saturating_sub(p + 1))?;
     let hi = *knots.get((r + p + 1).min(knots.len().checked_sub(1)?))?;
     Some([lo, hi])
+}
+
+/// The parameters where removing any number of the copies of the interior knot `u` from a
+/// curve on `kv` can change it: from the knot `p` places before `u`'s first copy to the knot
+/// `p` places after its last. The `t`-th removal (last copy at `r_t`, from `r - t + 1` down to
+/// the first copy) solves points on the knots `U[r_t - p]..U[r_t + p]` of the curve so far;
+/// before the copies those are this curve's own knots, after them its knots `t - 1` places
+/// on, so every removal's reach lies within `U[first - p]..U[last + p]` here (cut to the
+/// domain). Outside it every span keeps its knots and points bit for bit. `None` when `u` is
+/// not a knot.
+fn changed_by_removals(kv: &KnotVector, u: f64) -> Option<[f64; 2]> {
+    let knots = kv.knots();
+    let p = kv.degree();
+    let first = knots.partition_point(|&k| k < u);
+    let last = knots.partition_point(|&k| k <= u).checked_sub(1)?;
+    if knots.get(first) != Some(&u) {
+        return None;
+    }
+    let (low, high) = kv.ends();
+    let lo = *knots.get(first.checked_sub(p)?)?;
+    let hi = *knots.get(last.checked_add(p)?)?;
+    Some([lo.max(low), hi.min(high)])
 }
 
 /// The removals made so far, and what each span of the original curve has moved (module
