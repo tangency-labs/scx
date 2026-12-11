@@ -326,3 +326,36 @@ fn a_turned_rim_round_across_the_sides_cut_meets_its_mitre_on_both_nets() {
         );
     }
 }
+
+/// Row PF2811: a symmetric roof's rim round, its side's cut at `seam` degrees. A flat roof
+/// (slopes 0.05) under a round of 1 cut at -90: the rails cross a few ulps (3e-15) from the
+/// trace's own end knot, and a station there beside the knot left a sliver span whose normal
+/// stood 0.05 off the support's, so the mitre's march declined (`Mitre` refused); the
+/// station is now that knot. A steep roof (0.6) under a round of 0.5 cut at -85: the check's
+/// ask of the two rounds at the ridge met the corner seed 3e-5 short of the rim and then
+/// stalled exiting at it (Full undecided, `Stalled`); the walk now ends there. Both bodies
+/// are Full-clean, their volumes the periodic side's.
+#[test]
+fn a_turned_rim_round_whose_crossing_sits_on_a_knot_or_a_corner_seed_is_full_clean() {
+    for (slope, r, seam) in [(0.05, 1.0, -90.0), (0.6, 0.5, -85.0)] {
+        let slopes = [slope, slope];
+        let rim = |b: &Brep| {
+            let (x, y) = (-2.5, 5.0 * 0.75f64.sqrt());
+            chain_at(b, &[p(x, y, 8.0 - slope * y), p(x, -y, 8.0 - slope * y)])
+        };
+        let round = |b: &Brep| blended(b, rim(b), Size::Radius(mm(r)), Section::Circle);
+        let truth = {
+            let b = lean_roof(90.0, 0.0, slopes, false);
+            vol(&round(&b).unwrap().done.body)
+        };
+        let b = lean_roof(seam, 0.0, slopes, true);
+        let made = round(&b).unwrap_or_else(|e| panic!("seam {seam}: {e:?}"));
+        let body = &made.done.body;
+        assert!(full_clean(body), "slope {slope} r {r} seam {seam}");
+        let v = vol(body);
+        assert!(
+            ((v - truth) / truth).abs() < 1e-7,
+            "slope {slope} r {r} seam {seam}: {v} against {truth}"
+        );
+    }
+}

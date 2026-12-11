@@ -2804,7 +2804,7 @@ impl Blend {
             return Err(NetError::ContactNeedsExact { fit, order });
         }
         let mut memo = SectionMemo::new();
-        let cuts = stationed(cuts(self.spine(), along), stations);
+        let cuts = stationed(self.spine(), cuts(self.spine(), along), stations, tolerance);
         let mut layout = self.layout();
         if layout == Layout::Arc && wide_angle(self, &cuts) {
             layout = Layout::TwoArcs;
@@ -2923,7 +2923,7 @@ impl Blend {
         let mut laid: Vec<Vec<Knot>> = regions
             .iter()
             .map(|(b, run)| {
-                stationed(cuts(b.spine(), *run), stations)
+                stationed(b.spine(), cuts(b.spine(), *run), stations, tolerance)
                     .iter()
                     .map(|&t| knot(b, layout, t, &mut memo, how))
                     .collect::<Result<Vec<_>, _>>()
@@ -3257,13 +3257,27 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
 /// shared support at a turned joint, the vertex of their mitre on both nets; between knots
 /// a sampled net's row stands up to its allowance off the rail, and the mitre meeting the
 /// support tangentially there moves by about `sqrt(2 r delta)`).
-fn stationed(mut cuts: Vec<f64>, stations: &[f64]) -> Vec<f64> {
+///
+/// A station whose spine point lies within `tolerance` of a cut's (or of a station already
+/// taken) is that cut: the cut's row is an exact station too, and two rows a hair apart
+/// would be a sliver span no control point could shape (row PF2811: a crossing solved to
+/// 4.699912998905144 beside the trace's own end knot at 4.699912998905141 left a span of
+/// 3e-15 whose normal stood 0.05 off the support's, and the mitre's march declined).
+fn stationed(spine: &Spine, mut cuts: Vec<f64>, stations: &[f64], tolerance: f64) -> Vec<f64> {
     let (Some(&t0), Some(&t1)) = (cuts.first(), cuts.last()) else {
         return cuts;
     };
     for &t in stations {
-        if t > t0 && t < t1 && !cuts.contains(&t) {
-            let at = cuts.partition_point(|&c| c < t);
+        if !(t > t0 && t < t1) {
+            continue;
+        }
+        let p = spine.point(t);
+        let at = cuts.partition_point(|&c| c < t);
+        let near = |i: usize| {
+            cuts.get(i)
+                .is_some_and(|&c| c == t || (spine.point(c) - p).length() <= tolerance)
+        };
+        if !(near(at) || at.checked_sub(1).is_some_and(near)) {
             cuts.insert(at, t);
         }
     }
