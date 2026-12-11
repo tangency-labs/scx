@@ -15,7 +15,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Section, Side, Size, Support};
-use super::{KnotLine, RailError, RailKnot, RailSpan, secant, station};
+use super::{KnotLine, RailError, RailJoint, RailKnot, RailSpan, secant, station};
 use crate::{Cylinder, Plane, Surface};
 
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
@@ -230,11 +230,9 @@ fn a_bound_holds_past_a_quarter_turns_line() {
     assert!(worst > 1e-6, "{worst}");
 }
 
-/// Truth row (`PF791`): where a spine's knot lies within the parameters a support's line is
-/// known to be crossed at, the joint is at the knot, and neither side's span holds it.
-#[test]
-fn a_joint_beside_a_spines_knot_is_at_it() {
-    const R: f64 = 1.0;
+/// A round of `R` between a B-spline wall with an interior knot line at `u = 0` and a plane,
+/// along a spine of a knot of multiplicity 2 at `t`, with the line and the feet's seed.
+fn wall_round(t: f64) -> (Blend, KnotLine, [Point2; 2]) {
     let points = [(-2.0, 0.04), (-1.0, 0.0), (1.0, 0.0), (2.0, -0.04)]
         .into_iter()
         .flat_map(|(x, z)| [-1.0, 4.0].map(|y| [x, y, z]))
@@ -242,36 +240,51 @@ fn a_joint_beside_a_spines_knot_is_at_it() {
     let ku = KnotVector::new(2, vec![-2.0, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0]).unwrap();
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let wall = NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap();
-    let with = |t: f64| {
-        blend(
-            [
-                Surface::Nurbs(Arc::new(wall.clone())),
-                plane(
-                    Point3::ORIGIN,
-                    Vec3::new(0.0, 1.0, 0.0),
-                    Vec3::new(1.0, 0.0, 0.0),
-                ),
-            ],
-            knotted(2, t),
-            R,
-        )
-    };
+    let b = blend(
+        [
+            Surface::Nurbs(Arc::new(wall)),
+            plane(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+        ],
+        knotted(2, t),
+        1.0,
+    );
     let line = KnotLine {
         support: 0,
         axis: ParamAxis::U,
         knot: 0.0,
     };
-    let seed = [Point2::new(0.0, 0.4), Point2::new(0.0, -1.0)];
-    // the knot moves the curve, and so the crossing: the steps close in on where they meet
-    let (mut t, mut j) = (1.0, with(1.0).rail_joint(line, 1.0, seed, 1.0).unwrap());
+    (b, line, [Point2::new(0.0, 0.4), Point2::new(0.0, -1.0)])
+}
+
+/// The spine knot [`wall_round`]'s crossing lands at: the knot moves the curve, and so the
+/// crossing; the steps close in on where they meet. The joint there.
+fn joint_at_its_knot() -> (f64, RailJoint) {
+    let joint = |t: f64| {
+        let (b, line, seed) = wall_round(t);
+        b.rail_joint(line, t, seed, 1.0).unwrap()
+    };
+    let (mut t, mut j) = (1.0, joint(1.0));
     for _ in 0..200 {
-        t = j.t;
-        j = with(t).rail_joint(line, t, seed, 1.0).unwrap();
-        if j.t == t && j.net.ts.lo < t && t < j.net.ts.hi {
+        if j.t == t {
             break;
         }
+        t = j.t;
+        j = joint(t);
     }
-    assert!(j.net.ts.lo < t && t < j.net.ts.hi, "{t} {:?}", j.net.ts);
+    (t, j)
+}
+
+/// Truth row (`PF791`): where a spine's knot lies within the parameters a support's line is
+/// known to be crossed at (or a sliver beside them, row PF2746), the joint is at the knot,
+/// and neither side's span holds it.
+#[test]
+fn a_joint_beside_a_spines_knot_is_at_it() {
+    let (t, j) = joint_at_its_knot();
+    assert!(j.net.ts.lo <= t && t <= j.net.ts.hi, "{t} {:?}", j.net.ts);
     assert_eq!((j.t, j.near_knot.t(), j.far_knot.t()), (t, t, t));
     let sides = [j.near_knot.side(), j.far_knot.side()];
     assert_eq!(sides, [Approach::Below, Approach::Above]);
@@ -377,4 +390,43 @@ fn a_knot_read_from_its_stations_proof_is_the_knot_proved_again() {
     }
     assert!(knots >= 30, "{knots}");
     assert!(refused >= 1, "{refused}");
+}
+
+/// Row PF2746: a spine's knot a sliver beside the parameters a support's line is known to be
+/// crossed at (the feet there within the curve check's inner pole zone of the crossing's)
+/// holds the joint, the proved box grown to it, so no span of the net between them is a
+/// sliver; a knot farther off does not, and the joint stays inside the crossing's box.
+#[test]
+fn a_joint_a_sliver_from_a_spines_knot_is_at_it() {
+    let (t, _) = joint_at_its_knot();
+    let joint = |k: f64| {
+        let (b, line, seed) = wall_round(k);
+        b.rail_joint(line, k, seed, 1.0).unwrap()
+    };
+    // a knot well off the crossing: the joint is inside the crossing's own box
+    let mut width = f64::INFINITY;
+    for d in [1e-3, -1e-3] {
+        let k = t + d;
+        let j = joint(k);
+        assert!(
+            j.t != k && j.net.ts.lo < j.t && j.t < j.net.ts.hi,
+            "{d} {} {:?}",
+            j.t,
+            j.net.ts
+        );
+        assert!(!(j.net.ts.lo <= k && k <= j.net.ts.hi), "{d}");
+        width = width.min(j.net.ts.hi - j.net.ts.lo);
+    }
+    // a knot a sliver off: the joint is at it, its box grown past the crossing's to it
+    for d in [1e-10, -1e-10] {
+        let k = t + d;
+        let j = joint(k);
+        assert_eq!((j.t, j.near_knot.t(), j.far_knot.t()), (k, k, k), "{d}");
+        assert!(j.net.ts.lo <= k && k <= j.net.ts.hi, "{d} {:?}", j.net.ts);
+        assert!(
+            j.net.ts.hi - j.net.ts.lo > 10.0 * width,
+            "{d} {:?} {width}",
+            j.net.ts
+        );
+    }
 }

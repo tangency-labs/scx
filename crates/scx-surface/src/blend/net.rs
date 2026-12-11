@@ -1931,8 +1931,10 @@ fn drop_pole_cuts(spine: &Spine, knots: &mut Vec<Knot>, joint: [bool; 2]) {
 /// `P.t`, and the span between the two is a sliver: every control point of a rail's span
 /// lies within the curve check's inner pole zone ([`INNER_POLE_ZONE`]) of its first, and the
 /// trims of such a span read as sharp (the check's `TrimShape`). Neither end can go: the
-/// knot ends two polynomials, and past the joint the stations are on another piece. The
-/// sampled fit drops the knot ([`drop_pole_cuts`]); a certified net is refused there.
+/// knot ends two polynomials, and past the joint the stations are on another piece. A
+/// certified joint stands on such a knot ([`Blend::sliver_break`], its proved box grown to
+/// it), so this is the guard for a joint read back that does not; the sampled fit drops
+/// the knot ([`drop_pole_cuts`]); a certified net is refused there.
 fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> {
     let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
     let pole = |a: &Knot, b: &Knot| {
