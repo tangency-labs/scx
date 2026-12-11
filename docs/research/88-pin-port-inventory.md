@@ -86414,3 +86414,39 @@ when no interval was given. Read as open, a loop starting on the seam met it onc
 
 retries: none. slow-downs: none measured (two point evaluations per interval-given curve in
 `read`). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2978 slice 2 as built (12-06)
+
+`trim_by_dropped_curves` took as cut lines every edge with pieces of one original face on both
+sides, and a closed face's seam is such an edge: a region across a wall's seam was parted along
+it. On main, with drops that have closed forms: the tube's wall cut by two rulings a quarter
+turn either side of the seam kept 628.318530717959 (a quarter) for a pick in the strip across
+the seam, where the pin keeps half, 1256.637061435917 (400 pi); rulings at 1 and 2 rad kept
+1713.274122871835 for the pin's 2113.274122871835 (400 (2 pi - 1)). With PF2963's fitted drop a
+disc dropped across the seam kept half the disc. The pin's cut lines are the edges it did not
+tag as the body's own (`cut_dropped`, `history::untagged_edges`).
+
+- **The change.** A cut line is an edge the cut made, its origins in the composed `Changes` all
+  faces of the body, as the entry's docs already said; the body's own edges and their pieces (a
+  split seam) are not. Strips across the seam stay one region, two faces joined along the seam.
+- **Checked** (scratch with PF2963 on top, not committed): the disc of radius 3 dropped from
+  20 away across the seam keeps 14.058526963507 in two faces from a pick on either side or on
+  the seam (pin 14.058518095881 in two faces at tolerance 1e-6; closed form
+  `2 pi 10 (sqrt(409) - 20)` = 14.058527609004).
+- **Mapping.** `solidcore_ops::trim::cut_dropped -> scx_boolean::trim_dropped::trim_by_dropped_curves
+  (replaced)`: its cut lines, the untagged edges, are the edges `Changes` says the cut made from
+  faces alone.
+- **Tests.** `trim_dropped::a_strip_across_a_walls_seam_is_one_region` (rulings at a quarter turn
+  either side of the seam, and at 1 and 2 rad: 400 pi from either strip in 2 and 1 faces,
+  400 (2 pi - 1) and 400; the pin's numbers). Removed: none.
+- **Costs** (instructions:u, one core, best of 3, server lane; scx test profile, debug assertions
+  on; op = the trim less building the tube):
+
+  | Case | slice 1 (main's rule) | slice 2 | pin (release) |
+  |---|---|---|---|
+  | two quarter rulings, pick at pi | 3.364M (wrong: a quarter) | 3.363M | 339.65M |
+
+  The rule adds one search of the cut's created edges per edge of the cut body.
+
+retries: none. slow-downs: none (op 3.364M -> 3.363M). sampled: none. solidcore bugs: none.
+pin-shape: none.
