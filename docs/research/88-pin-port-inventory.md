@@ -85164,3 +85164,228 @@ best of 3. Columns: main `5b99974527`, the branch, and the pin.
   twice the cost. The mouth cuts and proves its lines, as PF2786/PF2887's openings do.
   Measured by reverting `faceface.rs` alone: the rise is all the section change. Declared with
   a `// perf:` note at `section::heights`'s caller.
+## PF2939 as built (12-11, side-cut-check-2): a corner edge's directions read piece by piece
+
+Cause: on SolidCraft 20176 r1.9#8 (with seam_at_joint), the Full check left faces 3 (the stem
+foot) and 27 (a round) Unresolved at vertex V49, where they share edge 69. `corner::local`
+reads each face's sector in the ball from the directions its edges leave the vertex, and
+`leaving` took those from one derivative box over the edge's whole run in the ball. Edge 69
+is the round's end section: a NURBS arc rising 33 degrees off the plane of the sectors. Its
+one box, projected onto that plane, held directions 115 degrees apart, though the edge
+projects along one line. So face 3's sector reached past edge 69 into face 27's,
+`shared_edge` saw the sectors meet outside the edge's cone and refused, and the corner came
+back Tangent. The overlap came from the loose box, not from the faces: no height-order wedge
+is needed, and none was built. The brief's height-order proof was offered as an example; it
+would prove a real overlap, and here there is none.
+
+Design (one route, no retry): `leaving` returns the run's derivative as pieces. Each piece is
+halved while its box's half-diagonal is more than the rim angle (`RIM_DEGREES`, the sectors'
+own resolution) times its least speed, down to `CONE_FINEST` (1/64) of the first piece's
+length. The cone `end_arc` uses is the hull (`arc_hull`, the shorter way round, refused at a
+half turn or more) of the pieces' projected cones. This is sound because the chord from the
+vertex to any point of the run is a positive sum of derivatives over the pieces, so it lies in
+the conic hull of the pieces' cones. A straight or planar-in-the-plane edge is one piece, as
+before.
+
+Constant: `CONE_FINEST = 64`, by choice of method. It bounds the halvings per run at six
+levels, so a run whose boxes never narrow (a cusp at the vertex) ends in at most 64 pieces,
+read no wider than its one box was before. It is not a tolerance: a coarser or finer cap changes only
+how tight a cone is, never whether a cone holds the edge.
+
+Results: at V49 the ball is now proved (edge bound 1.00000005e-5 within the allowance; the
+round's sector 377 bins, about 94 degrees, now clear of the foot's). 20176 r1.9#8 goes from 2 undecided to 1 (3-29 Procedural, PF2940). On main the case's
+call #8 does not build, so no verdict moves there. No verdict moves in scx-check's tests (182
+plus the unit tests).
+
+Tests (corner.rs): `arcs_hull_the_shorter_way_round`; `a_rising_section_s_arc_is_read_along_its_line`
+(a circle of radius 1.9 in a vertical plane, leaving at -30 degrees and rising: its piecewise
+arc is under a degree and holds every sampled point within the ball, while one box over the
+run is more than eight times wider). Existing corner tests adapted to the piece lists.
+
+Cost (instructions:u, P-core pinned):
+
+| what | before | after | pin |
+|---|---|---|---|
+| 20176 r1.9 case, seam_at_joint probe base (all 4 calls, 3 bodies checked) | 346.7e9 | 350.9e9 (+1.2%) | 95.5e9 for call #8 alone (blend 91.4e9, CheckLevel::All 4.0e9; valid) |
+| 20176 r1.9 case on main (#8 does not build) | 177.0e9 | 176.9e9 | as above |
+| scx-check tests (182) | 1238.9e9 | 1239.3e9 (+0.03%) | - |
+
+retries: none. slow-downs: the probe case +1.2% (it decides where it refused); scx-check tests
++0.03%. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2933/PF2625 as built (12-11, railed-shell-1): a continuation that keeps its normal
+
+SolidCraft's `a_shell_of_a_railed_loft_between_rounded_rectangles_builds` shells a railed loft
+of two rounded rectangles 2 mm inward with its top open. On main it ran 334 s (4.80T
+instructions:u) and then refused face 1 as `NotWithin { bound: inf, ended: Floor }`.
+
+Why the bound was infinite:
+- Face 1 is a degree-4 quarter-round corner, u knots [1,1,1,1,1,1.5,1.5,1.5,2,2,2,2,2].
+- Its meets ask margins of 3.0 to 4.8 mm per side, so the fit box grows to u [0.41, 2.96],
+  v [-0.05, 1.04].
+- The end pieces' own polynomial (the Natural continuation, 12-05) loses its normal there,
+  near u 0.45 and past u 2.2.
+- The offset's enclosure is unbounded on those cells. The certified search halved their rows
+  and columns every round (124 x 857 cells by fit 25) and ended at the rounding floor of
+  another cell.
+
+The pin continues the base Ruled (`reach.rs` `extended_by_margin`, `Continuity::Ruled`, one
+margin, asked again by margin^2/shortest).
+
+As built (ruled 12-11, "PF2933 revised"):
+- `meets.rs` keeps the per-side Natural continuation, unless some asked NURBS face's
+  continuation is not proved to keep its normal past its own box. `keeps_normal` decides this
+  with `Surface::normal_proved_over` (new, `normal_angle.rs`), once for the join and before
+  any fit. In that case every NURBS face is continued by `scx_surface::extend_ruled_by_margin`
+  (new, `extend.rs`): the pin's Ruled continuation, one margin, the margin^2/shortest re-ask.
+  Its closure test's `Owed::SurfaceClosure` is carried on `Meet::Net` and noted on the face.
+- Every face goes Ruled, not only the flagged one. With the corners Ruled and the sides
+  Natural, the shell built in 27 s, but its Full check left SSI pairs undecided (`Untraced`
+  and `Unresolved` between neighbouring walls).
+- In the scx-offset program only one other test flags a face:
+  `offset_thin::a_neck_whose_net_bulges_certifies_only_on_a_finer_cut`. It is unchanged.
+- A cell left unbounded at the end of the fit is now `ProceduralError::Unbounded { cell }`
+  (`procedural_unbounded`), not `NotWithin` at Floor. The cusp test
+  `an_offset_over_a_cusp_names_the_unbounded_cell` covers it.
+
+Ruled everywhere, as the pin does it and as the first 12-11 ruling had it, moved 8 scx-offset
+tests, 7 of them builds the pin makes:
+- Section `Unresolved` on tube_flare 2 and 6 and on slot_loft 1.
+- `StepControl` on pf87 block.
+- A `LoopOpen` pcurve.
+- `TopologyChanges` on the sharp corner.
+
+Why Ruled extensions fail downstream is row PF2941.
+
+Results:
+- The railed loft builds: 19 faces, shell volume 63712.14. The pin builds 19 faces, volume
+  63697.61.
+- The Full check of the result is clean but costs 9.2T instructions:u (340 s in a test build).
+  The test checks `Scope::Import`; the Full run was by hand. An SD row was asked for.
+- Test `railed_loft_shell::a_railed_loft_shells_two_millimetres_with_its_top_open`
+  (`// perf:`, 33 s in a test build), with data in `tests/data/railed_loft.scx.txt`.
+- Cost (instructions:u, release, one core):
+  - Op: scx 614.9G, pin 204.4G (SolidCraft engine `solid.shell`); the whole scx test is
+    613.2G. Filed as SD345.
+  - On main the op refused after 4.80T.
+- The per-join normal check, measured on the whole test, main against branch, release:
+  - shell_railed_loft far end: 139.5G -> 139.6G (pin op 68.6G); both ends: 145.6G -> 145.6G
+    (pin op 62.0G).
+  - tube_flare t 2: 50.90G -> 50.94G; t 6: 129.86G -> 129.99G (the pin's whole test 116G).
+  - pf87 block: 87.33G -> 87.35G. slot_loft bottom: 307.68G -> 307.90G.
+  - g2 corner: 891.0G -> 891.2G. round_curved: 274.53G -> 274.71G.
+  - pm1_8c pipe: 339.9G -> 340.4G (+0.15%). sharp corner: 3.62G -> 3.64G.
+- Tests: scx-offset 765/765 pass, none changed. New tests:
+  - `a_normal_is_proved_off_a_cusp_and_not_over_it` (scx-surface, normal_angle).
+  - `an_offset_over_a_cusp_names_the_unbounded_cell` (scx-surface, procedural offset).
+  - The railed-loft shell.
+
+retries: `extend_ruled_by_margin` asks once more (margin^2/shortest, the pin's re-ask), keeping
+the first ask if the second is refused; a refused first ask leaves the base as it is. Both are
+the pin's.
+slow-downs: SD345 (the op, 3.0x the pin); the Full check's 9.2T on this body (SD asked).
+sampled: `Owed::SurfaceClosure` from the Ruled continuation's closure test, now noted on Net
+faces.
+solidcore bugs: none.
+pin-shape: one margin for every side on the Ruled route (the pin's); per-side sizing is
+PF2934.
+## PF2923 as built (12-11, area-offset-ssi-4-1): corner charts over a box proved over K
+- **The gap.** A corner ball's face graph read over its chart box rested on the old box
+  argument: a box cut to the face's uv box at V maps onto less than the convex polygon K of
+  the plane the ball needs (review chart-review-2), and the tangent path read Hessians over
+  a box about the tangency not tied to any graph.
+- **As built (`scx-check` `cross/corner.rs`):**
+  - The box path's graph is kept only where the box holds the foot and `P` of its boundary
+    is proved off K (`covers`, shared with the domain path); else the face's own parameters
+    are read (`graph_domain`). The box is the one K is read from, past the reach by twice
+    the allowance, so every cell of K lies in it (review chart-review-4 F1).
+  - K is the hull of each cell's corners widened by the chord bound `rho = (h/4)w`
+    (`plane_points`). Cells are read outermost first, a cell whose plane box lies inside
+    the hull so far is skipped, and a cell crossing the reach's sphere is cut to the disc of
+    the reach about `P` of the foot (`clip_to_disc`).
+  - K is read at 5 halvings first, at 7 only where no graph is proved over the coarse one;
+    a cell proved inside the face is kept whole at 5 halvings and its boundary is not read
+    again below it. A NURBS corner's point is enclosed by `point_over`.
+  - The tangent path reads only the Hessian each face's graph proved over K; a pole face
+    gives `Tangent` (chart-review-4 F2).
+- **`scx-surface` `enclose.rs`:** `over_pieces` (`jet1_over`, `jet_over`) takes a periodic
+  NURBS box into its period as `box_over` does; before, the last span's polynomial was
+  continued past the period, so `covers` and `one_to_one` read different maps
+  (chart-review-4 F3).
+- **Tests.** New: `scx-surface`
+  `closed_nets::a_closed_nets_jets_past_its_period_hold_the_surface_a_turn_back` (fails on
+  the base). scx-check (182) and scx-offset (713) pass.
+- **Census** (corner balls over the scx-check and scx-offset tests): Open 250 at the first
+  slice, 225 now; of the balls proved, 9 need the fine K.
+- **Costs** (whole tests, instructions:u, one core; base 9864f3460d and branch built on the
+  test profile with debug-assertions off; pin: release probe, the op calls alone, run as
+  one process each; G = 1e9):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | swept_bar tapered | 18.40G | 70.10G (+281%) | 0.97G (4 shells) |
+  | pm1_5c radial holes | 107.35G | 174.50G (+63%) | 717.8G (28 offsets) |
+  | valid_twins | 9.81G | 13.82G (+41%) | not portable (no NURBS rewrite op) |
+  | far_end tangent pair | 3.20G | 4.11G (+28%) | 0.23G whole-body check |
+  | smooth vertex | 285.40G | 304.18G (+6.6%) | 43.08G |
+  | tube flare six | 129.66G | 143.66G (+10.8%) | 45.26G |
+  | r36 bands | 154.43G | 165.79G (+7.4%) | 0.37G whole-body check |
+  | thicken hood | 106.62G | 116.50G (+9.3%) | 54.6G (both ways) |
+  | tight corner | 526.56G | 540.34G (+2.6%) | 129.6G (4 shells) |
+  | G2 front block | 144.48G | 146.22G (+1.2%) | 126.6G (3 shells, 2 refused) |
+  | thickened loft sheet | 242.65G | 254.47G (+4.9%) | 0.23G whole-body check |
+  | pm1_8c saddle past boss | 5.71G | 9.24G (+62%) | 16.1G (2 offsets, 1 refused) |
+
+  The cost left is K's read: the face's trim classified cell by cell
+  (`Face::side_of_cell`) and an image box per cell, at every pair and vertex (no two
+  reads in a run share a foot and box, so a shared cache saved nothing).
+
+retries: none (the fine K is a method choice over the same proof, not a retry of a
+result). slow-downs: the six rows over +10% above (SD rows proposed). pin-shape: none.
+sampled: none. solidcore bugs: none.
+
+### PF2923 slice 2 (12-11, offset-ssi-6): the domain path's growth chosen from K
+- **Cause (1207 `b17`, V15, face 1).** The NURBS strip's foot is its domain corner
+  (u ~ 1e-6, v = 1). The box graph is proved, but its side v = 1 runs through the foot,
+  whose image is `V` and lies in K, so `covers` cannot hold. On the domain path, the
+  strip's end v = 1 bends away from the face in the plane, so the convex K holds a lens up
+  to 0.14 wide past it; the cells grown by 2 or 4 cells move the boundary by 0.01-0.02 and
+  `covers` fails. Neither a fold, a pole nor the Jacobian's determinant was the cause.
+- **As built.** `domain_growth` picks one growth up front from geometry, replacing the
+  `[2, 4]` series (coordinator ruling (B), 12-11): along the sides of the cells' hull `U0`,
+  it reads the distance from `P(q)` to K's boundary over the least singular value of `P`'s
+  Jacobian at `U0`'s middle, in cells, plus 2. `covers` and `one_to_one`/`graph_whole`
+  still prove the result, so a wrong guess can leave a ball Open but cannot decide one
+  unsoundly. V15 grows by 24.5 cells and is proved with `graph_whole`.
+- **Census** (corner balls proved by each path, over the scx-check and scx-offset tests;
+  branch base 3a6337723c, then this slice): box 670 -> 676, domain 2620 -> 2980, Open
+  225 -> 0. Growths: 1186 at 2, 1066 at 2-4, 532 at 4-16, 113 at 16-64, 91 past 64 (most 512).
+  All 182 scx-check and 713 scx-offset tests pass. rig_1207 passes again (its V15
+  `Unresolved` is gone), and so do the shell rig corpus and the named rig tests.
+- **Costs** (whole tests, instructions:u, one core, test profile with debug-assertions off;
+  main 9864f3460d from the slice 1 table; G = 1e9):
+
+  | Test | main | slice 1 | slice 2 | pin |
+  |---|---|---|---|---|
+  | swept_bar tapered | 18.40G | 70.10G | 59.35G (+223% on main) | 0.97G |
+  | pm1_5c radial holes | 107.35G | 174.49G | 155.71G (+45%) | 717.8G |
+  | valid_twins | 9.81G | 13.82G | 13.52G (+38%) | not portable |
+  | far_end tangent pair | 3.20G | 4.11G | 4.10G (+28%) | 0.23G |
+  | smooth vertex | 285.40G | 304.23G | 304.49G (+6.7%) | 43.08G |
+  | tube flare six | 129.66G | 143.65G | 139.86G (+7.9%) | 45.26G |
+  | r36 bands | 154.43G | 165.79G | 165.95G (+7.5%) | 0.37G |
+  | thicken hood | 106.62G | 116.49G | 112.00G (+5.0%) | 54.6G |
+  | tight corner | 526.56G | 540.34G | 540.60G (+2.7%) | 129.6G |
+  | G2 front block | 144.48G | 146.22G | 146.23G (+1.2%) | 126.6G |
+  | thickened loft sheet | 242.65G | 254.47G | 248.81G (+2.5%) | 0.23G |
+  | pm1_8c saddle past boss | 5.71G | 9.24G | 7.65G (+34%) | 16.1G |
+
+  Slice 2 costs less than slice 1 on every test (within 0.1% on the rest): balls that were
+  Open went on to more costly reads elsewhere. Still over +10% on main: swept_bar,
+  radial holes, valid_twins, far_end, pm1_8c. The cost of K's read cell by cell was not
+  worked on in this slice.
+
+retries: none (one growth chosen before any proof; the `[2, 4]` series it replaces is gone;
+the coarse-then-fine K of slice 1 is unchanged). slow-downs: the five rows above over +10%
+on main (from slice 1; each one is lower in this slice); `domain_growth` adds 8 point
+enclosures per side of `U0` and one first-order enclosure per domain read. pin-shape: none.
+sampled: none. solidcore bugs: none.

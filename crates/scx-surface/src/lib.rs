@@ -181,7 +181,8 @@ pub use extend::{
     ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Joint, MARGIN_ANGLE,
     MARGIN_BASIS, MARGIN_STATIONS, SideGrown, SideMargins, continuation_for, extend,
     extend_by_distance, extend_by_distance_at, extend_by_margin, extend_by_side_margins,
-    extend_offset_by_distance, extend_sides, extend_sides_over, grown_by, grown_by_sides,
+    extend_offset_by_distance, extend_ruled_by_margin, extend_sides, extend_sides_over, grown_by,
+    grown_by_sides,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,

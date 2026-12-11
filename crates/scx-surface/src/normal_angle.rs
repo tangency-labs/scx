@@ -142,6 +142,64 @@ impl Surface {
         Ok(Some([lo.max(0.0), hi.min(PI)]))
     }
 
+    /// Whether the normal `S_u x S_v` is proved nonzero at every point of the surface over
+    /// `uv` but the pieces `outside` proves need none: the box is cut at a net's knot lines
+    /// and each piece has a cone ([`Surface::normal_cone_over`]'s), a piece with none split,
+    /// [`ANGLE_SPLITS`] times at most. `false` where a piece so split still has none: a normal
+    /// that vanishes there (a pole, a collapsed edge, a cusp of a continued net) or that
+    /// cannot be enclosed (as [`Surface::normal_angle_over`]'s `None`), and for a `uv` not
+    /// finite. Unlike [`Surface::normal_angle_over`] a piece with a cone is not split
+    /// further: it asks only whether the normal exists (row PF2933).
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Exhausted`] when `budget` (one unit per piece) runs out,
+    /// [`SurfaceError::Stopped`] when `stop` is set.
+    pub fn normal_proved_over(
+        &self,
+        uv: Extent2d,
+        outside: &mut dyn FnMut(Extent2d) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
+        let (lo, hi) = (uv.min(), uv.max());
+        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+            return Ok(false);
+        }
+        let rescaled = match self {
+            Self::Nurbs(n) => rescale(n),
+            Self::Procedural(p) => p.exact_net().and_then(rescale),
+            _ => None,
+        };
+        let surface = rescaled.as_ref().unwrap_or(self);
+        let net = match surface {
+            Self::Nurbs(n) => Some(&**n),
+            Self::Procedural(p) => p.exact_net(),
+            _ => None,
+        };
+        let split_v = !matches!(self, Self::Plane(_) | Self::Cylinder(_) | Self::Cone(_));
+        let mut stack: Vec<(Extent2d, usize)> = Vec::new();
+        for x in cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U))) {
+            for y in cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V))) {
+                if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
+                    stack.push((r, 0));
+                }
+            }
+        }
+        while let Some((r, depth)) = stack.pop() {
+            stop.check().map_err(|_| SurfaceError::Stopped)?;
+            budget.charge(1).map_err(SurfaceError::Exhausted)?;
+            if outside(r) || surface.piece_cone(r).is_some() {
+                continue;
+            }
+            if depth >= ANGLE_SPLITS {
+                return Ok(false);
+            }
+            stack.extend(splits(r, split_v).into_iter().map(|q| (q, depth + 1)));
+        }
+        Ok(true)
+    }
+
     /// A cone proved to hold the normal ([`Surface::normal`]'s sense) at every point over
     /// `uv`, at once, without splitting: `(axis, half angle)`, the half angle below a quarter
     /// turn with its rounding (module docs). `None` where no one cone holds them: the box
