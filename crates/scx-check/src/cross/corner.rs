@@ -190,7 +190,13 @@
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
 //! another, neither a seam nor collapsed (a collapsed edge at `V`, a sphere's pole, is part
 //! of the vertex: the pass runs from the use before it to the use after it, row `PF2297`);
-//! no other boundary edge of the face comes within `r`. Each of the two edges leaves `V`'s
+//! no other boundary edge of the face comes within `r`. A seam running into `V` (a
+//! cylinder's seam line meeting its rim there, row `PF2850`) bounds no points of the face: the
+//! loop passes `V` twice, out along the seam and back in along it, and the face's points about
+//! `V` are the one sector from the second pass's out edge to the first pass's in edge. There
+//! the face's box is read a period past each end across the seam ([`across_seam`]: the same
+//! points), each hole about its foot is carried a period over to the box's other end
+//! ([`seam_copies`]), and a band is cut short at either foot. Each of the two edges leaves `V`'s
 //! end within the ball over a parameter run whose derivative is enclosed
 //! ([`Curve::enclose_derivs_over`]); by the mean value theorem every point of that run lies
 //! along a direction of the enclosure's projection from the edge's end (a cone), and the
@@ -623,6 +629,25 @@ pub(super) fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
         .map(|u| (u, past_collapsed(u.next())))
         .find(|(u, w)| u.end().id() == vertex && w.start().id() == vertex)?
         .1;
+    use_foot(w, vertex)
+}
+
+/// The feet of `vertex` on face `f`: [`foot`] for each pass of the face's loops through it,
+/// in loop order (two where the face's seam runs into it, one at each end of its box across
+/// the seam).
+pub(super) fn feet(f: Face<'_>, vertex: VertexId) -> Vec<Point2> {
+    f.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| !collapsed(u.edge().shape()))
+        .map(|u| (u, past_collapsed(u.next())))
+        .filter(|(u, w)| u.end().id() == vertex && w.start().id() == vertex)
+        .filter_map(|(_, w)| use_foot(w, vertex))
+        .collect()
+}
+
+/// The parameters of `vertex` on use `w`'s pcurve, at the end of its edge there; `None`
+/// where the edge has no curve or the use no pcurve.
+fn use_foot(w: scx_brep::Use<'_>, vertex: VertexId) -> Option<Point2> {
     let e = w.edge();
     let EdgeShape::Curve { interval, .. } = e.shape() else {
         return None;
@@ -920,50 +945,79 @@ fn meet_reach(
 /// Face `f`'s passage through `vertex` (at `v`), or `None` where it is not one plain pass
 /// (module doc).
 fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> {
-    let mut found: Option<Passage> = None;
+    let (w, u) = pass_uses(f, vertex)?;
+    let mut edges = [(iv(Vec3::new(0.0, 0.0, 0.0)), 0.0); 2];
+    let mut ends = [v; 2];
+    let ids = [w.edge().id(), u.edge().id()];
+    for (k, x) in [w, u].into_iter().enumerate() {
+        let e = x.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        if e.start().id() == e.end().id() {
+            return None;
+        }
+        // The edge's own parameter at the vertex.
+        let at_start = e.start().id() == vertex;
+        let tv = if at_start {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let d = leaving(curve, *interval, at_start, v, r)?;
+        let at = curve.point(tv);
+        if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
+            *slot = (d, (at - v).length());
+            *x = at;
+        }
+    }
+    Some(Passage {
+        foot: use_foot(w, vertex)?,
+        edges,
+        ids,
+        ends,
+    })
+}
+
+/// The out use and the in use of face `f`'s one pass through `vertex` (module doc, "Each
+/// face's sector"): the pass's own two uses, neither a seam; or, where the face's seam runs
+/// into the vertex (a cylinder's seam line meeting its rim there, row `PF2850`), the loop
+/// passing it twice, in along a use and out along the seam, then back in along the seam's
+/// other use and out along another, the in use of the one pass and the out use of the other:
+/// the seam is no boundary of the face's points, which lie either side of it as one sector.
+/// `None` where the face passes the vertex otherwise.
+fn pass_uses<'a>(f: Face<'a>, vertex: VertexId) -> Option<(scx_brep::Use<'a>, scx_brep::Use<'a>)> {
+    let mut passes = Vec::new();
     for l in f.loops() {
         for u in l.uses().filter(|u| !collapsed(u.edge().shape())) {
             let w = past_collapsed(u.next());
-            if u.end().id() != vertex || w.start().id() != vertex {
-                continue;
-            }
-            if found.is_some() {
-                return None;
-            }
-            let mut edges = [(iv(Vec3::new(0.0, 0.0, 0.0)), 0.0); 2];
-            let mut ends = [v; 2];
-            let ids = [w.edge().id(), u.edge().id()];
-            for (k, x) in [w, u].into_iter().enumerate() {
-                let e = x.edge();
-                let EdgeShape::Curve { curve, interval } = e.shape() else {
-                    return None;
-                };
-                if super::seam(e, f) || e.start().id() == e.end().id() {
+            if u.end().id() == vertex && w.start().id() == vertex {
+                if passes.len() == 2 {
                     return None;
                 }
-                // The edge's own parameter at the vertex.
-                let at_start = e.start().id() == vertex;
-                let tv = if at_start {
-                    interval.min()
-                } else {
-                    interval.max()
-                };
-                let d = leaving(curve, *interval, at_start, v, r)?;
-                let at = curve.point(tv);
-                if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
-                    *slot = (d, (at - v).length());
-                    *x = at;
-                }
+                passes.push((w, u));
             }
-            found = Some(Passage {
-                foot: foot(f, vertex)?,
-                edges,
-                ids,
-                ends,
-            });
         }
     }
-    found
+    let is_seam = |x: scx_brep::Use<'a>| super::seam(x.edge(), f);
+    match passes.as_slice() {
+        [(w, u)] if !is_seam(*w) && !is_seam(*u) => Some((*w, *u)),
+        [(w1, u1), (w2, u2)] => {
+            // Pass 1 leaves along the seam and pass 2 comes back along it, or the other way.
+            let crossing =
+                |(w1, u1): (scx_brep::Use<'a>, scx_brep::Use<'a>),
+                 (w2, u2): (scx_brep::Use<'a>, scx_brep::Use<'a>)| {
+                    (is_seam(w1)
+                        && is_seam(u2)
+                        && w1.edge().id() == u2.edge().id()
+                        && !is_seam(u1)
+                        && !is_seam(w2))
+                    .then_some((w2, u1))
+                };
+            crossing((*w1, *u1), (*w2, *u2)).or_else(|| crossing((*w2, *u2), (*w1, *u1)))
+        }
+        _ => None,
+    }
 }
 
 /// The shared edge of the band (module doc): `E` and its cone in the plane, where the faces
@@ -2020,7 +2074,7 @@ fn at_vertex(
             tilt: 0.0,
         });
     }
-    let mut own = [a.uv_box(), b.uv_box()];
+    let mut own = [(a, sa), (b, sb)].map(|(f, s)| across_seam(f, s, vertex, f.uv_box()));
     let mut charts = [None, None];
     for (k, s) in [sa, sb].into_iter().enumerate() {
         if let (Some(f), Some(o), Some(c)) = (feet.get_mut(k), own.get_mut(k), charts.get_mut(k))
@@ -2079,6 +2133,80 @@ fn at_vertex(
         poles,
         tilt,
     })
+}
+
+/// Face `f`'s uv box `own` (of surface `s`) as the ball reads it about `vertex`: where the
+/// face's seam runs into the vertex ([`pass_uses`], row `PF2850`), its points beside the vertex
+/// lie at both ends of the box across the seam's closed direction, so the box runs on a
+/// period past each end there (the same points: the surface repeats over the period) and a
+/// chart about the foot holds the face's points on both sides of the seam. Otherwise `own`.
+fn across_seam(
+    f: Face<'_>,
+    s: &Surface,
+    vertex: VertexId,
+    own: Option<Extent2d>,
+) -> Option<Extent2d> {
+    let own = own?;
+    let seamed = f.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+        super::seam(u.edge(), f)
+            && (u.edge().start().id() == vertex || u.edge().end().id() == vertex)
+    });
+    if !seamed {
+        return Some(own);
+    }
+    let d = s.domain();
+    let [pu, pv] = [d.u.period(), d.v.period()].map(|p| p.unwrap_or(0.0));
+    Extent2d::from_bounds(
+        own.x_min() - pu,
+        own.y_min() - pv,
+        own.x_max() + pu,
+        own.y_max() + pv,
+    )
+}
+
+/// Face `f`'s uv box `uv` run on a period past each end across a seam that runs into `vertex`
+/// ([`across_seam`]); `uv` where none does.
+pub(super) fn seam_box(f: Face<'_>, s: &Surface, vertex: VertexId, uv: Extent2d) -> Extent2d {
+    across_seam(f, s, vertex, Some(uv)).unwrap_or(uv)
+}
+
+/// The copies a period away of a hole `h` of face `f` about `vertex` (row `PF2850`): where the
+/// face's seam runs into the vertex, the hole ([`hole`], read on [`seam_box`]) holds the face's
+/// points either side of the seam, and those past the box's end are the points at its other
+/// end, a period back (the surface repeats over the period, so each copy's image is the
+/// hole's, in the ball by the same proof). Empty where no seam runs into the vertex.
+pub(super) fn seam_copies(
+    f: Face<'_>,
+    s: &Surface,
+    vertex: VertexId,
+    h: Extent2d,
+) -> Vec<Extent2d> {
+    let Some(own) = f.uv_box() else {
+        return Vec::new();
+    };
+    if seam_box(f, s, vertex, own) == own {
+        return Vec::new();
+    }
+    let d = s.domain();
+    let mut out = Vec::new();
+    for (k, p) in [d.u.period(), d.v.period()].into_iter().enumerate() {
+        let Some(p) = p else {
+            continue;
+        };
+        for shift in [-p, p] {
+            let (du, dv) = if k == 0 { (shift, 0.0) } else { (0.0, shift) };
+            if let Some(c) = Extent2d::from_bounds(
+                h.x_min() + du,
+                h.y_min() + dv,
+                h.x_max() + du,
+                h.y_max() + dv,
+            ) && c.intersect(own).is_some()
+            {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 /// The one pole of `s` whose side holds `foot` (Reader A, row `PF2382`): `s` a NURBS
@@ -3203,6 +3331,9 @@ pub(super) fn hole(
     if off.is_nan() || off > 0.5 * r {
         return None;
     }
+    // Where the face's seam runs into the vertex, the hole runs on past the box's end across
+    // it ([`across_seam`]); [`seam_copies`] carries it to the other end.
+    let uv = seam_box(f, s, vertex, uv);
     // Sizing only, every box below proved in the ball by its own image enclosure: a
     // procedural face's speeds read on its net, as its box is (row `PF2715`).
     let [su, sv] = super::band::speeds(&super::as_asked(s).0, uv)?;

@@ -500,16 +500,19 @@ fn a_nurbs_cap_with_a_pole_offsets_and_shells() {
 /// pole, open at the bottom.
 #[test]
 fn a_cylinder_with_a_nurbs_dome_shells_inward() {
-    nurbs_dome_shells(-1.0, 1112.0 / 3.0 * PI);
+    nurbs_dome_shells(-1.0, 1112.0 / 3.0 * PI, true);
 }
 
 /// As the test above, outward. Apart from it because each is most of a minute (docs/13, PF773).
 #[test]
 fn a_cylinder_with_a_nurbs_dome_shells_outward() {
-    nurbs_dome_shells(1.0, 1292.0 / 3.0 * PI);
+    nurbs_dome_shells(1.0, 1292.0 / 3.0 * PI, false);
 }
 
-fn nurbs_dome_shells(t: f64, want: f64) {
+/// `crossed`: also run the crossing search on the shell. The outward shell's search is
+/// about 38 s, spent on the halves' pole pair it refuses (row PF2850's next slice), so only
+/// the inward shell is searched until that slice; both take the same path at the seam.
+fn nurbs_dome_shells(t: f64, want: f64, crossed: bool) {
     let b = op(
         &cylinder([0.0; 3], 10.0, 10.0),
         &ball([0.0, 0.0, 10.0], 10.0),
@@ -525,7 +528,22 @@ fn nurbs_dome_shells(t: f64, want: f64) {
         .unwrap()
         .body;
     let b = nurbs_image(&b, &on(&b, is_ball));
-    near(vol(&shelled(&b, &[top(&b, 0.0)], t), 1e-8), want, 1e-6);
+    let made = shelled(&b, &[top(&b, 0.0)], t);
+    near(vol(&made, 1e-8), want, 1e-6);
+    if !crossed {
+        return;
+    }
+    // The cylinder's offset meets each dome half's tangentially at the two vertices on its rim,
+    // one where the cylinder's seam runs in: the crossing search decides both (corner balls
+    // across the seam, row PF2850). The two halves' pair at the pole is the row's next slice.
+    let found = with_cx(|cx| scx_check::faces_cross(&made, cx)).unwrap();
+    for u in &found.undecided {
+        let scx_check::Undecided::SsiRefused { a, b, .. } = u else {
+            panic!("{u:?}");
+        };
+        let nurbs = |f: FaceId| matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_));
+        assert!(nurbs(*a) && nurbs(*b), "{u:?}");
+    }
 }
 
 /// #25120. Half a torus (500, 0.5) with a notch in its flat rim, on the torus's seam and just

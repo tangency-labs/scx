@@ -1374,7 +1374,9 @@ fn pair(
                     .iter()
                     .enumerate()
                     .any(|(j, &(f, bx))| {
-                        corner::foot(f, k.vertex).is_some_and(|at| {
+                        // Every foot: a face whose seam runs into the vertex has one at each
+                        // end of its box across it (row PF2850).
+                        corner::feet(f, k.vertex).into_iter().any(|at| {
                             bands.iter().any(|(e, strips)| {
                                 body.edge(*e).is_some_and(|e| e.ends().contains(&k.vertex))
                                     && strips.get(j).is_some_and(|s| s.cut_short_at(at, bx))
@@ -1442,12 +1444,18 @@ fn pair(
                     return Vec::new();
                 };
                 let h = charted.get(j).map_or(h, |s| {
-                    corner::grown(h, &corner::spent(f, s, uv, k.vertex, at, r, h), uv)
+                    let sx = corner::seam_box(f, s, k.vertex, uv);
+                    corner::grown(h, &corner::spent(f, s, sx, k.vertex, at, r, h), sx)
                 });
                 let run = towards
                     .get(j)
                     .and_then(|t| corner::run_hole(f, charted.get(j)?, uv, k.vertex, at, r, t));
                 let mut hs = vec![h];
+                // perf: a seam's copies of the hole, only where a face's seam runs into the
+                // vertex (row PF2850).
+                if let Some(s) = charted.get(j) {
+                    hs.extend(corner::seam_copies(f, s, k.vertex, h));
+                }
                 hs.extend(run);
                 hs
             });
