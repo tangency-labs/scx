@@ -24,6 +24,15 @@
 //! leaves solids sharing nothing (a trough touching a block's bottom along its whole length)
 //! splits the body, and is refused by the guard (clause (c), PF2784).
 //!
+//! A union's crevice is the wall's twin (PF2957, Brett's Q4-A 12-11): where a cylinder lies
+//! along a plane within the zone, each solid on its own side, the cell between them is a void
+//! thinner than the resolution between two solids, which clause (a) closes. The same mouth
+//! answers the pair: between its lines the two faces lie within the zone of each other, are
+//! read as one place facing each other and go, and the solids join along the lines into one
+//! (the exact union's lens inside, the crevice about it closed; its area recorded as closed).
+//! Gaps strictly under the zone, exact touches and overlaps up to the tolerance alike, as the
+//! mouth reads them. A ball's touch is the point weld's ([`crate::weld`]), not this.
+//!
 //! The wall is read for both ways the surfaces could lie (the quadric short of the plane or
 //! past it), as the cells either side of the contact ([`crate::guard::slab`]): a wall in one
 //! of them is what the depth rule's one answer stands for. A cell of both operands' material
@@ -130,12 +139,24 @@ fn pinched_at(
     }
     let cells = Labels::PLAIN.face_cells(ops.a, fa.id())?;
     let b_back = material_back(ops.b, fb.id())?;
+    // PF2957: a union's crevice along a cylinder's line on a plane (a void between two solids,
+    // thinner than the resolution) is the wall's twin: closed along the same mouth.
+    // perf: a closed crevice pays the mouth's meet as an opened wall does: the line-join union
+    // is 4.4-4.6x main's four-fin answer, 0.5x the pin's (88, PF2957 slice 1).
+    let line = matches!(fa.surface(), Surface::Cylinder(_))
+        || matches!(fb.surface(), Surface::Cylinder(_));
     let walled = |s: f64, toward: bool| {
         let [below, between, above] = slab(Labels::PLAIN, cells, b_back, s, toward);
-        pinch.solid(between)
+        let wall = pinch.solid(between)
             && between.bits().is_power_of_two()
             && !pinch.solid(below)
-            && !pinch.solid(above)
+            && !pinch.solid(above);
+        let crevice = line
+            && pinch.unites()
+            && !pinch.solid(between)
+            && pinch.solid(below)
+            && pinch.solid(above);
+        wall || crevice
     };
     // The cells first, for each way the surfaces could lie: where none is a wall (a union,
     // an intersection, most subtractions) no foot is taken, as the guard's `lost_sliver`.
