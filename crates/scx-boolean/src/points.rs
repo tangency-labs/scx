@@ -25,6 +25,9 @@
 //!    vertices distinct (docs/88 boolean-finish slice 2).
 //! 3. The point is `a`'s vertex if it has one, else `b`'s, else the mean of the members'
 //!    points; its gap is the largest distance from a member's own point to it.
+//! 4. A point whose contacts' places (vertex, else midpoint; tangent hits left out) spread
+//!    farther apart than twice the largest reach among them is [`BooleanRefusal::SpreadPastCoincidence`]: chained contacts are
+//!    not one place past that (clause (f) of Brett's 12-10 sub-resolution ruling, PF2789).
 //!
 //! The vertex clearance of one operand is checked only where the other operand meets it:
 //! two close vertices nothing meets cannot change the result.
@@ -991,6 +994,7 @@ pub(crate) fn merge(
     let mut drafts = Vec::new();
     for group in split_chains(ops, touched, contacts, budget, stop)? {
         let of = || group.iter().filter_map(|&i| contacts.get(i));
+        spread(ops, &group, contacts)?;
         let tangent = of().any(|c| c.tangent);
         let on = [
             normalise(ops, touched, Side::A, of()),
@@ -1039,6 +1043,80 @@ pub(crate) fn merge(
         out.push(point);
     }
     Ok(out)
+}
+
+/// Clause (f) of Brett's 12-10 sub-resolution ruling (PF2789): the places of the contacts of
+/// `group` (indices into `contacts`), each as found from the inputs, lie within twice the
+/// largest reach among them of each other, else [`BooleanRefusal::SpreadPastCoincidence`]
+/// naming the first two contacts farthest apart (each by its vertex, else its `a` member).
+/// Each contact holds its two members within its reach, and a component joins contacts
+/// within reach of each other, so a chain of them can spread without bound; past twice the
+/// reach no point is within the resolution of every place (docs/09 §2, merged points). The
+/// factor 2 is the ruling's "small multiple".
+///
+/// A contact's place is the vertex a member reads as ([`as_vertex`], `a`'s first): a vertex
+/// holds the members within its own reach however far their own points stand (an edge lying
+/// along a face meets it over a span, the face's foot anywhere along it: the flush block's
+/// edge on the NURBS bulge, `nurbs::blocks_flush_with_a_flat_nurbs_top_are_built`). Else the
+/// midpoint of its members. A tangent contact has no place of its own along the touch: its hit
+/// is placed only to within the stretch the two edges stay within reach along, and is joined
+/// only where that stretch is proved (`one_touch`; PF1793's hit 2.06e-5 along a G2 profile
+/// within 1e-14 of the rim), so it is left out of the spread.
+///
+/// perf: one pass over the places' box per merged point (an `as_vertex` read per contact);
+/// the pairwise scan runs only where the box's diagonal passes the cap.
+fn spread(ops: Operands<'_>, group: &[usize], contacts: &[Contact]) -> Result<(), BooleanError> {
+    let of = || group.iter().filter_map(|&i| contacts.get(i));
+    let reach = of().map(|c| c.reach).fold(0.0, f64::max);
+    let cap = 2.0 * reach;
+    // Each contact's place and the entity that names it.
+    let places: Vec<(Point3, (Side, Entity))> = of()
+        .filter(|c| !c.tangent)
+        .map(|c| {
+            let vertex = Side::BOTH.into_iter().find_map(|side| {
+                let v = as_vertex(ops, side, c)?;
+                Some((ops.of(side).vertex(v)?.point(), (side, Entity::Vertex(v))))
+            });
+            vertex.unwrap_or_else(|| {
+                let on = match member(c, Side::A).on {
+                    On::Vertex(v) => Entity::Vertex(v),
+                    On::Edge { edge, .. } => Entity::Edge(edge),
+                    On::Face { face, .. } => Entity::Face(face),
+                };
+                (c.mid(), (Side::A, on))
+            })
+        })
+        .collect();
+    let (mut lo, mut hi) = (
+        Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+        Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for &(p, _) in &places {
+        lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+        hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+    }
+    if places.len() < 2 || lo.distance(hi) <= cap {
+        return Ok(());
+    }
+    let mut far: Option<(f64, usize, usize)> = None;
+    for (i, p) in places.iter().enumerate() {
+        for (j, q) in places.iter().enumerate().skip(i + 1) {
+            let d = p.0.distance(q.0);
+            if d > cap && far.is_none_or(|(e, _, _)| d > e) {
+                far = Some((d, i, j));
+            }
+        }
+    }
+    let Some(((_, p), (_, q))) = far.and_then(|(_, i, j)| Some((*places.get(i)?, *places.get(j)?)))
+    else {
+        return Ok(());
+    };
+    let named = |(side, at): (Side, Entity)| (side.operand(), at);
+    Err(BooleanError::Refused(
+        BooleanRefusal::SpreadPastCoincidence {
+            at: [named(p), named(q)],
+        },
+    ))
 }
 
 /// The mean of `ps`, summed in the given order; the origin for none.

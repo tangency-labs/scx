@@ -117,6 +117,9 @@ pub(crate) fn lenses(
     // Faces whose seam split was turned off them (PF2763), each with the face turned: they
     // collapse when read again, or the op refuses.
     let mut unseamed: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    // How far each edge's geometry has been carried so far by the collapses that made it
+    // the edge kept (clause (f), PF2789): a chain may not carry it past [`Moves::cap`].
+    let mut moved = Moves::default();
     while let Some(f) = todo.pop_first() {
         stop.check()?;
         open.remove(&f);
@@ -167,7 +170,14 @@ pub(crate) fn lenses(
             },
         };
         let (kept, across, strip) = (c.kept, c.across, c.strip);
+        let carried = moved.after(&c);
+        if carried > Moves::cap(&c, &reaches) {
+            return Err(refused_as(m, c.face, across, |faces| {
+                BooleanRefusal::CollapsedPastResolution { faces }
+            }));
+        }
         if collapse(m, &c, doc, budget, stop, &mut out, &mut raised)? {
+            moved.of.insert(kept, carried);
             collapsed.insert(c.face, across);
             let fins = &m
                 .draft
@@ -231,10 +241,52 @@ pub(crate) struct Lenses {
     pub(crate) across: BTreeMap<FaceId, FaceId>,
 }
 
+/// How far each edge kept by a collapse has had geometry carried onto it, in mm, over the
+/// chain of collapses so far (clause (f) of Brett's 12-10 sub-resolution ruling, PF2789).
+#[derive(Default)]
+struct Moves {
+    of: BTreeMap<EdgeId, f64>,
+}
+
+impl Moves {
+    /// How far collapse `c` leaves geometry carried onto its kept edge: what its gone edges
+    /// already carried plus the collapse's own width, or what the kept edge already carried
+    /// if more. One collapse alone carries its width, under the pair's reach.
+    fn after(&self, c: &Collapse) -> f64 {
+        let on = |e: &EdgeId| self.of.get(e).copied().unwrap_or(0.0);
+        let gone = c.gone.iter().map(on).fold(0.0, f64::max);
+        (gone + c.width).max(on(&c.kept))
+    }
+
+    /// The farthest a chain may carry geometry onto `c`'s kept edge: twice the largest
+    /// reach, before the op, of the edges it joins (each at least the resolution's zone):
+    /// the ruling's "small multiple" of the coincidence, as for merged points
+    /// (`points::spread`).
+    fn cap(c: &Collapse, reaches: &Reaches) -> f64 {
+        let reach = core::iter::once(&c.kept)
+            .chain(&c.gone)
+            .map(|&e| reaches.reach(e))
+            .fold(reaches.zone, f64::max);
+        2.0 * reach
+    }
+}
+
 /// The op's refusal for a face `f` of the draft that lies within the resolution of face
 /// `across` and cannot be collapsed onto it: [`BooleanRefusal::ThinnerThanResolution`],
 /// naming the two operand faces they come from (a defect where both come from one).
 fn refused(m: &Imprint, f: FaceId, across: FaceId) -> BooleanError {
+    refused_as(m, f, across, |faces| {
+        BooleanRefusal::ThinnerThanResolution { faces }
+    })
+}
+
+/// [`refused`] with the refusal `why` makes of the two operand faces.
+fn refused_as(
+    m: &Imprint,
+    f: FaceId,
+    across: FaceId,
+    why: impl FnOnce([FaceId; 2]) -> BooleanRefusal,
+) -> BooleanError {
     // Both from one operand (a lens under a screw's head split by its shank's seam): the
     // other operand's face is one `f` meets along an edge.
     let near = || {
@@ -248,9 +300,7 @@ fn refused(m: &Imprint, f: FaceId, across: FaceId) -> BooleanError {
     };
     operand_faces(m, f, across)
         .or_else(near)
-        .map_or_else(super::defect, |faces| {
-            BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces })
-        })
+        .map_or_else(super::defect, |faces| BooleanError::Refused(why(faces)))
 }
 
 /// Whether face `h` lies on cylinder `c`: a cylinder of the same radius about the same
