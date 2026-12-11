@@ -5,10 +5,14 @@
 //!
 //! **The net as continued.** The pin's net is its surface over its knots and, past each side,
 //! the Ruled extension its offset executive builds (tangent lines from the side, in two weight
-//! forms, both enclosed). scx continues a kept NURBS face naturally instead
-//! ([`scx_surface::extend_by_margin`]): past a side the surface is its end span's own
-//! polynomial carried on, exactly, and a periodic direction is not continued but runs on round
-//! its seam. So the net here is the surface's polynomial pieces, continued past the domain
+//! forms, both enclosed). scx continues a kept NURBS face Ruled too (`Work::widen`,
+//! [`scx_surface::extend_ruled_by_margin`], row PF2416), but the meetings that size the
+//! margin are still read here on the natural continuation: past a side, the surface's end
+//! span's own polynomial carried on, and a periodic direction is not continued but runs on
+//! round its seam. The two agree to first order at the side, and the margin only sizes the
+//! continuation (a short one costs a refusal, never a wrong body); modelling the Ruled
+//! extension here (the pin's `Lines`, `kappa`, `Form`, `Part::Past`) is row PF2429. So the
+//! net here is the surface's polynomial pieces, continued past the domain
 //! ([`scx_nurbs_surface::NurbsSurface::partials_over_continued`]) and wrapped by whole periods
 //! round a seam ([`Net::parts`], the pin's closed arm of `Net::parts`). The pin's `Lines`,
 //! `kappa`, `kappa2`, `Form` and `Part::Past` model the Ruled extension and are replaced by

@@ -100,7 +100,7 @@ use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
-use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
+use scx_surface::{Closed, ContinueAs, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
@@ -1048,6 +1048,7 @@ fn replace_core(
         open: std::mem::take(&mut known.open),
         wide: BTreeMap::new(),
         no_wide: false,
+        owed: Vec::new(),
         feet: Feet::default(),
         sampled: Some(Sampled::default()),
         fits: std::mem::take(&mut known.fits),
@@ -1080,6 +1081,7 @@ fn replace_core(
             ..
         }))) if !work.wide.is_empty() => {
             work.wide.clear();
+            work.owed.clear();
             work.no_wide = true;
             work.sampled = Some(Sampled::default());
             work.plan()
@@ -1110,6 +1112,9 @@ fn replace_core(
         );
     }
     let wide = std::mem::take(&mut work.wide);
+    for owed in std::mem::take(&mut work.owed) {
+        cx.scratch.owe(owed, None);
+    }
     let mut draft = body.edit();
     for (face, surface) in new.iter().chain(&wide) {
         let rec = draft
@@ -1690,6 +1695,9 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) wide: BTreeMap<FaceId, Surface>,
     /// Set on the second plan: no surface is continued.
     pub(crate) no_wide: bool,
+    /// What the continuations in [`Work::wide`] owe ([`Work::widen`]), for the operation to
+    /// note.
+    pub(crate) owed: Vec<Owed>,
     /// The feet found on NURBS curves so far ([`Feet`]).
     pub(crate) feet: Feet,
     /// Where a loose traced branch may be taken by the pin's sampled span test (the face
@@ -2320,6 +2328,19 @@ impl Work<'_, '_> {
     /// (research 80 `OF3n`). An extension refused, a face with no neighbour, or one that
     /// nothing moved beside (no margin, [`reach::LocalReach::margin`]) leaves the surface as
     /// it is: the sections are then cut over its own domain.
+    ///
+    /// **Ruled, as the pin (row PF2416).** The pin's local operation runs through its offset
+    /// executive, which continues every face's surface by one construction
+    /// (`get_create_extended_surface` -> `reach::extended_by_margin`:
+    /// `extended_sides_keeping_parameters(ALL, Continuity::Ruled, margin)`, asked again by
+    /// `margin^2 / shortest`), so a kept net runs on along its rows' end tangents
+    /// ([`scx_surface::extend_ruled_by_margin`]), not by its end span's own polynomial. A net
+    /// [`scx_surface::recognize`] proves a plane, cylinder, cone, sphere or torus over its
+    /// box continues as itself (row PF1512, [`scx_surface::continuation_for`], the pin's
+    /// `analytic_extended_sides`), decided before anything is extended. What the Ruled growth
+    /// owes (the closure test, `Owed::SurfaceClosure`) is noted on the operation
+    /// ([`Work::owed`]). How it is continued that cannot be decided (the recognition's budget
+    /// or stop) is the error.
     fn widen(&mut self, f: FaceId) -> Result<(), LocalError> {
         if self.no_wide {
             return Ok(());
@@ -2338,7 +2359,25 @@ impl Work<'_, '_> {
         let Some(margin) = found.margin(self.tol) else {
             return Ok(());
         };
-        let (x, to) = scx_surface::extend_by_margin(s, fb, margin);
+        let how = scx_surface::continuation_for(
+            s,
+            fb,
+            ContinueAs::Ruled,
+            self.res.zone_accuracy(),
+            self.budget,
+            self.stop,
+        )?;
+        let (x, to) = match how {
+            ContinueAs::Ruled => {
+                let (x, to, owed) =
+                    scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
+                if to != fb {
+                    self.owed.extend(owed);
+                }
+                (x, to)
+            }
+            _ => scx_surface::extend_by_margin(s, fb, margin),
+        };
         if to != fb {
             self.wide.insert(f, x);
         }

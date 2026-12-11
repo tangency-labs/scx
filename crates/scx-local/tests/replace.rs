@@ -1546,3 +1546,96 @@ fn a_saddle_top_past_a_boss_top_cuts_both_lenses_of_its_wall() {
         assert!((v - truth).abs() <= 1e-9 * truth, "{c}: {v} vs {truth}");
     }
 }
+
+/// The block's `x = 10` side as a wall that leans out as it rises: `x = 10 + c (z / 10)^2`
+/// over `y` in `[0, 10]`, `z` in `[0, 10]` (a Bezier patch linear in `u` along `y`, quadratic
+/// in `v` along `z`, its outward normal along `+x`). It ends at the top's plane, so a top
+/// raised past it meets the wall's continuation past its domain.
+fn leaning_wall(c: f64) -> Surface {
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for y in [0.0, 10.0] {
+        for (x, z) in [(10.0, 0.0), (10.0, 5.0), (10.0 + c, 10.0)] {
+            pts.push([x, y, z]);
+        }
+    }
+    let net = Net::new(2, 3, pts).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()))
+}
+
+#[test]
+#[ignore = "PF2430: a vertex on a kept edge with a bounded curve (traced, ending at the old top) is not moved past the curve's end, LoopOpen gap h"]
+fn a_kept_nurbs_wall_runs_on_ruled_past_its_domain_when_the_top_rises() {
+    // Row PF2416: a kept NURBS face is continued past its box as the pin's executive
+    // continues it, ruled along its rows' end tangents (`extended_by_margin`,
+    // `Continuity::Ruled`), not by its end span's polynomial. The wall's tangent at its top
+    // is (2c, 0, 10) per unit v, so above z = 10 it runs on as x = 10 + c + 2c (z - 10) / 10.
+    // Below the old top the body holds 10 (10 * 10 + c * 10 / 3); the h above it add
+    // 10 ((10 + c) h + c h^2 / 10). The natural continuation, x = 10 + c (z / 10)^2, would add
+    // 10 ((10 + c) h + c h^2 / 10 + c h^3 / 300) instead.
+    let m = block();
+    let c = 2.0;
+    let walled = replace(&m.body, &[(m.faces.sides[1], leaning_wall(c))]).unwrap();
+    close(vol(&walled.body), 10.0 * (100.0 + c * 10.0 / 3.0));
+    assert_eq!(class(&walled.body), Class::Solid);
+    // The two sides the wall meets are given their own planes again, so their edges with the
+    // wall (traced, ending at the old top) are met again too: only the wall is kept.
+    let again = |f: FaceId| (f, walled.body.face(f).unwrap().surface().clone());
+    for h in [1.0, 3.0] {
+        let done = replace(
+            &walled.body,
+            &[
+                (m.faces.top, plane(10.0 + h, 1.0)),
+                again(m.faces.sides[0]),
+                again(m.faces.sides[2]),
+            ],
+        )
+        .unwrap();
+        let ruled = 10.0 * (100.0 + c * 10.0 / 3.0 + (10.0 + c) * h + c * h * h / 10.0);
+        close(vol(&done.body), ruled);
+        assert_eq!(class(&done.body), Class::Solid);
+    }
+}
+
+/// The plane `y = at`, its normal along `y`.
+fn y_plane(at: f64) -> Surface {
+    Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, at, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ))
+}
+
+#[test]
+fn a_nurbs_wall_whose_every_neighbour_moves_runs_on_ruled_past_both_ends() {
+    // Row PF2416: as above, but every face round the leaning wall moves (the top up by h, the
+    // bottom down by 1, the y sides out by 1), so no edge of the wall is kept and every one
+    // is met again on its continuation. The pin's executive continues the wall along its
+    // rows' end tangents: below z = 0 (tangent (0, 0, 10) per unit v) as x = 10, above
+    // z = 10 as x = 10 + c + 2c (z - 10) / 10, and along y (linear) as itself. Over y in
+    // [-1, 11] the body holds 12 (10 + 100 + 10 c / 3 + (10 + c) h + c h^2 / 10). The natural
+    // continuation, x = 10 + c (z / 10)^2 on both ends, would add 12 c (1 + h^3) / 300
+    // (2.24 for c = 2, h = 3).
+    let m = block();
+    let c = 2.0;
+    let walled = replace(&m.body, &[(m.faces.sides[1], leaning_wall(c))]).unwrap();
+    for h in [1.0, 3.0] {
+        let done = replace(
+            &walled.body,
+            &[
+                (m.faces.top, plane(10.0 + h, 1.0)),
+                (m.faces.bottom, plane(-1.0, -1.0)),
+                (m.faces.sides[0], y_plane(-1.0)),
+                (m.faces.sides[2], y_plane(11.0)),
+            ],
+        )
+        .unwrap();
+        let ruled = 12.0 * (110.0 + c * 10.0 / 3.0 + (10.0 + c) * h + c * h * h / 10.0);
+        close(vol(&done.body), ruled);
+        assert_eq!(class(&done.body), Class::Solid);
+    }
+}
