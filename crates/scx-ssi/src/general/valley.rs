@@ -2211,7 +2211,9 @@ impl Floor {
     }
 
     /// Where every exact zero of its square lies, where known: a sliver's band
-    /// ([`Self::sliver_at`]), else the square.
+    /// ([`Self::sliver_at`]), else the square. The floor also answers its shoulders' zeros
+    /// ([`Valleys::shoulders`]), which lie outside this zone and are proved off separately
+    /// (PF2850, `FieldRules::shoulder_apart`).
     pub(super) fn zone(&self) -> Option<Extent2d> {
         self.sliver_at().map(|(zone, _)| zone).or(self.square)
     }

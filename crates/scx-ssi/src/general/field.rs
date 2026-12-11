@@ -219,10 +219,10 @@ const NEWTON_STEPS: usize = 8;
 /// the surface point it is centred at.
 const ROUNDING: f64 = 1e-6;
 
-/// The most times a valley floor's zone is quartered to prove it off the field side's face
-/// ([`FieldRules::floor_apart`]): parts 256 times smaller across than the zone. A work cap
-/// only: a floor not proved off by then is kept and chained as before. Only the parts not yet
-/// proved are quartered, each charged to the budget.
+/// The most times a valley floor's or shoulder's zone is halved on each side to prove it off
+/// the field side's face ([`FieldRules::zone_apart`]): parts 256 times smaller across than the
+/// zone. A work cap only: a floor not proved off by then is kept and chained as before. Only
+/// the parts not yet proved are cut, each charged to the budget.
 const FLOOR_CUT_DEPTH: u32 = 8;
 
 /// A box grown by `r` on every side, rounded outward.
@@ -804,17 +804,16 @@ impl FieldRules<'_> {
             || past_side(self.ns, self.fs, self.fe, b, self.tol).is_some()
     }
 
-    /// Whether the valley floor `f` lies off the field side's face (PF2850): its zone (its
-    /// square, or a sliver's band in it: [`valley::Floor::zone`]), cut into quarters up to
-    /// [`FLOOR_CUT_DEPTH`] times, has every part's certified box ([`Surface::box_over`])
-    /// proved [`apart`](Self::apart). Every exact zero of the floor lies there, so such a
-    /// floor holds no common point of the faces: the net side
-    /// runs tangent to the field side's whole surface there (a NURBS patch along a cylinder's
-    /// rim against a strip of the face beside that rim, whose box meets the square's but
-    /// whose points are not near it). Tried only where every vertex of the floor is apart
-    /// alone, so a floor on the face pays one test per vertex. Each part tested is charged.
-    /// The trace drops its floors only when every one is proved off, and stops testing at the
-    /// first that is not: a floor kept beside a dropped one would end unjoined on their
+    /// Whether the valley floor `f` lies off the field side's face (PF2850): its zone
+    /// ([`valley::Floor::zone`]: its square, or a sliver's band in it) is proved
+    /// [`zone_apart`](Self::zone_apart). Every exact zero of the floor's square lies there, so
+    /// such a floor holds no common point of the faces: the net side runs tangent to the
+    /// field side's whole surface there (a NURBS patch along a cylinder's rim against a strip
+    /// of the face beside that rim, whose box meets the square's but whose points are not near
+    /// it). Tried only where every vertex of the floor is apart alone, so a floor on the face
+    /// pays one test per vertex. The trace drops its floors only when every one, and every
+    /// shoulder they answer ([`Self::shoulder_apart`]), is proved off, and stops testing at
+    /// the first that is not: a floor kept beside a dropped one would end unjoined on their
     /// common edge (the drafted kink's walls, `scx-taper` general tests).
     ///
     /// # Errors
@@ -829,12 +828,61 @@ impl FieldRules<'_> {
         let Some(zone) = f.zone() else {
             return Ok(false);
         };
-        if !f
-            .vertices()
-            .all(|v| Extent3d::from_point(self.ns.point(v)).is_some_and(|b| self.apart(&b)))
-        {
+        if !f.vertices().all(|v| self.point_apart(v)) {
             return Ok(false);
         }
+        self.zone_apart(zone, budget, stop)
+    }
+
+    /// Whether the shoulder zone `z` ([`valley::Valleys::shoulders`]: where the exact zeros
+    /// of a square whose floor lies on its lower edge are, answered by that floor) lies off
+    /// the field side's face (PF2850, review F1): [`zone_apart`](Self::zone_apart). Dropping
+    /// the floors drops the shoulders' answer too, so a shoulder holding a common point of the
+    /// faces (a tangency along an interior grid line, the face on the shoulder's side) keeps
+    /// them. Tried only where the zone's corners are apart alone.
+    ///
+    /// # Errors
+    ///
+    /// The budget's exhaustion and the stop's.
+    fn shoulder_apart(
+        &self,
+        z: &Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SsiError> {
+        let corners = [
+            z.min(),
+            Point2::new(z.x_max(), z.y_min()),
+            Point2::new(z.x_min(), z.y_max()),
+            z.max(),
+        ];
+        if !corners.into_iter().all(|v| self.point_apart(v)) {
+            return Ok(false);
+        }
+        self.zone_apart(*z, budget, stop)
+    }
+
+    /// Whether the net side's point at `v` is [`apart`](Self::apart) alone: a sample, used
+    /// only to decide whether to try the certified cut ([`Self::zone_apart`]).
+    fn point_apart(&self, v: Point2) -> bool {
+        Extent3d::from_point(self.ns.point(v)).is_some_and(|b| self.apart(&b))
+    }
+
+    /// Whether the net side over `zone` holds no point within the tolerance of the field
+    /// side's face (PF2850): the zone, cut in halves along each side of non-zero width up to
+    /// [`FLOOR_CUT_DEPTH`] times (only along its length where it is one grid line), has every
+    /// part's certified box ([`Surface::box_over`]) proved [`apart`](Self::apart). Each part
+    /// tested is charged.
+    ///
+    /// # Errors
+    ///
+    /// The budget's exhaustion and the stop's.
+    fn zone_apart(
+        &self,
+        zone: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SsiError> {
         let mut parts = vec![(zone, 0)];
         while let Some((q, depth)) = parts.pop() {
             budget.charge(1)?;
@@ -846,16 +894,28 @@ impl FieldRules<'_> {
                 return Ok(false);
             }
             let m = q.mid();
-            for (lo, hi) in [
-                (q.min(), m),
-                (Point2::new(m.x, q.y_min()), Point2::new(q.x_max(), m.y)),
-                (Point2::new(q.x_min(), m.y), Point2::new(m.x, q.y_max())),
-                (m, q.max()),
-            ] {
-                let Some(e) = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y) else {
-                    return Ok(false);
-                };
-                parts.push((e, depth + 1));
+            // A side of no width (a sliver on one grid line) is not halved: its halves would
+            // be the same part twice (review N1).
+            let xs: &[(f64, f64)] = if q.x_min() < q.x_max() {
+                &[(q.x_min(), m.x), (m.x, q.x_max())]
+            } else {
+                &[(q.x_min(), q.x_max())]
+            };
+            let ys: &[(f64, f64)] = if q.y_min() < q.y_max() {
+                &[(q.y_min(), m.y), (m.y, q.y_max())]
+            } else {
+                &[(q.y_min(), q.y_max())]
+            };
+            if xs.len() * ys.len() == 1 {
+                return Ok(false);
+            }
+            for &(x0, x1) in xs {
+                for &(y0, y1) in ys {
+                    let Some(e) = Extent2d::from_bounds(x0, y0, x1, y1) else {
+                        return Ok(false);
+                    };
+                    parts.push((e, depth + 1));
+                }
             }
         }
         Ok(true)
@@ -4956,15 +5016,21 @@ pub(super) fn traced(
         let o = match trace_or_floors(&cell, &wk, margins, budget, stop) {
             Ok(PieceOut::Cell(o)) => o,
             Ok(PieceOut::Floors(f)) => {
-                // perf: PF2850, a pair whose floors are proved off the face is now decided where
-                // it was refused at its first such floor, so the whole pair is searched: the
-                // tight corner's shell inward 177.8G -> 378.0G op (pin 46.4G), the pocket's
-                // outward 89.2G -> 160.5G (pin 17.8G), most of it the pair's other strips.
+                // perf: PF2850 (SD351), a pair whose floors are proved off the face is now
+                // decided where it was refused at its first such floor, so the whole pair is
+                // searched: the tight corner's shell inward 177.8G -> 378.0G op (pin 46.4G),
+                // the pocket's outward 89.2G -> 160.5G (pin 17.8G), most of it the pair's other
+                // strips.
                 for x in f.floors {
                     off_face = off_face && piece.floor_apart(&x, budget, stop)?;
                     floors.push(x);
                 }
-                shoulders.extend(f.shoulders);
+                // The floors answer the shoulders' zeros (review F1): a shoulder not proved
+                // off keeps them, even in a piece with no floor of its own.
+                for z in f.shoulders {
+                    off_face = off_face && piece.shoulder_apart(&z, budget, stop)?;
+                    shoulders.push(z);
+                }
                 crossing_squares
                     .extend(f.crossings.into_iter().map(|r| (r, piece.partners.clone())));
                 continue;
