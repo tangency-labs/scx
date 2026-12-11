@@ -83050,3 +83050,55 @@ the skin creases between the sections.
 - Rig: `SCX_RIG_ONLY=loft`, 120 lines, identical to main's.
 - sampled: none. retries: none. slow-downs: none (-0.1% on the fuselage). solidcore bugs:
   loft-share-creases-simple-knots (new). pin-shape: none.
+
+## offset-ssi-3 slice 1 as built (12-11, area-offset-ssi-3-1): SD335, the dome's pole pair
+
+- **Cause.** SD335 read the outward dome's meridian bands as 3e-8 wide. They were laid 1.9e-3
+  wide, as inward; the 3e-8 is the rim strip. No count proved them, so the halves f3 and f5
+  were asked whole, 6e-8 apart along both meridians: one ask of 80 s on the probe. Each side
+  is recorded at 3.333e-6, a hair under a third of the allowance (1.0e-5), so the least bound
+  through the edge, `2 acc + acc'`, is 9.999e-6. That leaves 1e-9 of room, under the slacks,
+  and every count fails. Inward the sides are recorded at 5.4e-6, past a third, so the images
+  were linked (`least >= allowed`) and the bands proved, dropping their pole ends.
+- **Fix 1 (`band::hair_under`).** Where the least bound through the edge takes half the
+  allowance or more (`ROOM_SHARE`), the images are measured against each other too, and the
+  closer link taken (`v.gap < acc_a + acc_b`), as floored tubes and swept walls already do.
+  The dome's images lie 3.3e-6 apart; through them the bands prove at 16 pieces, dropping the
+  pole ends as inward. Both links are certified; this picks which one is read, before any
+  piece is cut.
+- **Fix 2 (`cross::pole_runs`, `Strip::run_toward`).** Both shells then left two asks of 1 to 3 s
+  each beside the meridians near the pole: the strip of each band past its stretch, between the
+  stretch's end and the pole ball's hole. The ball was sized to the dropped run's reach only,
+  so its hole did not take the strip. Where both faces are collapsed to the vertex (as the
+  PF2850 pole holes), each side band that dropped a run there now adds its strip past the
+  stretch toward the vertex to the runs the ball is sized for (`toward_run`, row PF2307). The
+  ball grows (outward 0.067 to 0.163, inward 0.028 to 0.067), is proved, and its hole takes
+  the strip. Every box the hole takes is still proved in the ball by its own image.
+- **The pair** (probe, one run): outward 84 s to 1.4 s, inward 7 s to 0.7 s, both decided, no
+  undecided. The four cylinder pairs (6 ms each) are unchanged.
+- **Tests.**
+  - `pf87_shells`: the outward shell is now searched for crossings too, asserting none found
+    and none undecided (it was left out at 75 s). The `crossed` parameter is gone.
+  - New unit test `faces_a_hair_under_a_third_off_their_edge_are_banded_through_their_images`:
+    rim sides recorded a hair under a third, pcurves 1e-8 off their sides. No count proves
+    through the edge; through the images it does. `hair_under` is false where half is left.
+  - The scx-check test program passes (348).
+- **Costs** (test profile, debug assertions on, instructions:u, one core, best of 3; op only:
+  the test returning after the shell call less the test returning before it, 0.222G; base
+  254cf51e90. The pin: probe on `solidcore_ops::shell` of the same capsule with its dome as
+  the sphere's rational NURBS, release, one call per process, less the run without the shell):
+
+  | Op | pin | base | branch | branch / pin |
+  |---|---|---|---|---|
+  | dome outward, shell | 9.28G | 1975.34G | 35.40G | 3.8 |
+  | dome inward, shell | 7.40G | 110.05G | 35.97G | 4.9 |
+
+  Whole tests: outward 1986G unsearched on base, 68.9G searched here; inward 238.5G to 69.8G.
+  Before OS2 the outward op was about 380G. The ratio to the pin is still past 1.5; it is not
+  this slice's (the gate passed the pole pair refused before OS2 and the op was 380G then),
+  and part of it is the test profile's debug assertions.
+
+retries: none. slow-downs: none on these cases (5.6x and 3.1x faster). Added work: an image
+link measured on every side band whose least bound takes half the allowance or more (`//
+perf:` at the site); a larger pole ball where both faces are collapsed at a vertex and a side
+band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.

@@ -140,7 +140,11 @@
 //! enclosure of the image's tangent `S_u u' + S_v v'` over both pieces. The same equation
 //! follows with `G` in place of the two accuracies in `e`; each side's bound still adds its
 //! own accuracy, the distance from its image to the edge. Where the images are further apart
-//! than the allowance less the smaller accuracy, the band is not taken.
+//! than the allowance less the smaller accuracy, the band is not taken. Where the least bound
+//! through the edge is under the allowance by a hair (row `PF2850`: an offset dome's halves,
+//! each side recorded at a third of the allowance less its rounding), the room it leaves is
+//! about the rounding, which the slacks overrun at every count; so wherever that bound takes
+//! half the allowance or more, the images are measured too, and the closer link taken.
 //!
 //! **Slanted sides and narrow ends** (row `PF1811`). A side band's every bound holds its
 //! slack, the pcurve's distance `off` from the side times the speed across. Where that plus
@@ -622,6 +626,32 @@ impl Strip {
         } else {
             hi < a1
         }
+    }
+
+    /// A side band's whole strip of `bx` past its stretch, on the end nearer the uv point
+    /// `at` along the side (`cross`, `pole_runs`, row `PF2850`); `None` for a tube, or where
+    /// the band runs the whole side.
+    pub(super) fn run_toward(&self, bx: Extent2d, at: Point2) -> Option<Extent2d> {
+        let Self::Side(band, _) = self else {
+            return None;
+        };
+        let (lo, hi) = if band.high {
+            (band.far(), band.side)
+        } else {
+            (band.side, band.far())
+        };
+        let at = if band.across == 0 { at.y } else { at.x };
+        let off = |p: &Extent2d| {
+            let (a, b) = if band.across == 0 {
+                (p.y_min(), p.y_max())
+            } else {
+                (p.x_min(), p.x_max())
+            };
+            (a - at).max(at - b).max(0.0)
+        };
+        band.off_stretch(band.with_across(bx, lo, hi)?)
+            .into_iter()
+            .min_by(|p, q| off(p).total_cmp(&off(q)))
     }
 
     /// `bx` less the band.
@@ -1180,7 +1210,7 @@ fn band_of(
             return None;
         }
         Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
-    } else if floored || (defined && !tubed) {
+    } else if floored || (!tubed && (defined || hair_under(least, allowed))) {
         // Floored tubes are linked through the images wherever that is the closer link, also
         // where the refit accuracies ("Measured edges") leave the least bound just under the
         // allowance: a tube's bound holds the link and its own accuracy, which the refit
@@ -1190,7 +1220,15 @@ fn band_of(
         // the profile, so their images along the edge they share are both the motion of the
         // profile's vertex there and lie within rounding of each other, while each lies its
         // net's fit from the edge (an upright sweep's walls: 3.3e-6 each, the least bound
-        // 9.997e-6 at an allowance of 1e-5).
+        // 9.997e-6 at an allowance of 1e-5). So too any side band whose least bound through
+        // the edge leaves under [`ROOM_SHARE`] of the allowance ([`hair_under`]; row PF2850,
+        // SD335): the pf87 dome's outward offset halves meet smoothly along two meridians,
+        // each side recorded at 3.333e-6, the least bound 9.999e-6 at 1.0e-5, and no count
+        // proved the bands, so the halves were asked whole, 6e-8 apart along both meridians
+        // (one ask of about 80 s); their images lie 3.3e-6 apart, and through them the bands
+        // prove at 16 pieces.
+        // perf: an image link measured on every side band whose accuracies take half the
+        // allowance or more (`images_apart`, which stops once a piece passes its cap).
         Images::of(&a, &b, (t0, t1), closed, allowed, budget)
             .filter(|v| v.gap < (Ivl::from(a.acc) + Ivl::from(b.acc)).lo)
     } else {
@@ -1659,6 +1697,14 @@ fn image_tangent(surface: &Surface, pcurve: &Curve2, a: f64, b: f64) -> Option<V
 /// halves its derivative term down to: a choice of method like [`APART`] (the bound is
 /// certified at any share; a smaller one is tighter and costs more pieces).
 const ROOM_SHARE: f64 = 0.5;
+
+/// Whether the least bound through the edge, `least` ([`least_of`]), leaves under
+/// [`ROOM_SHARE`] of the allowance for the rest of a side's bound, so that the images are
+/// measured against each other for the closer link (`band_of`, row PF2850). A choice of
+/// method, as the share is: both links are certified, and the closer one is taken.
+fn hair_under(least: f64, allowed: f64) -> bool {
+    least >= (1.0 - ROOM_SHARE) * allowed
+}
 
 /// A certified bound, in mm, on how far apart the images `S_a(p_a(t))` and `S_b(p_b(t))` of
 /// the edge's two pcurves lie over `[t0, t1]` (module doc, "Images measured against each
@@ -2814,6 +2860,61 @@ mod tests {
         let (surfaces, pcurve, _) = rim(8.2e-6);
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
         assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
+    }
+
+    /// Faces meeting smoothly, each recorded a hair under a third of the allowance off their
+    /// edge (row PF2850, the pf87 dome's outward offset halves: 3.333e-6 at 1.0e-5), their
+    /// pcurves 1e-8 off their box sides: the least bound through the edge leaves 1e-9 of the
+    /// allowance, under the slack, so no count of pieces proves the bands through the edge.
+    /// [`hair_under`] has the images measured, and linked through them, 3.3e-6 of room left,
+    /// the bands are proved. A pair whose least bound leaves half the allowance is not
+    /// measured.
+    #[test]
+    fn faces_a_hair_under_a_third_off_their_edge_are_banded_through_their_images() {
+        let allowed = 1e-5;
+        let acc = allowed / 3.0 * (1.0 - 1e-4);
+        let span = (0.0, 2.0 * core::f64::consts::PI);
+        let (surfaces, pcurve, edge) = rim(0.0);
+        let mut sides = rim_sides(&surfaces, &pcurve, acc);
+        for s in &mut sides {
+            if let Kind::Side { off, .. } = &mut s.kind {
+                *off = 1e-3 * allowed;
+            }
+        }
+        let least = least_of(acc, acc);
+        assert!(least < allowed && hair_under(least, allowed), "{least:e}");
+        assert!(!hair_under(
+            least_of(allowed / 6.0, allowed / 6.0) * 0.999,
+            allowed
+        ));
+        let mut budget = Budget::unlimited();
+        let at = |via: Option<&Images<'_>>, n: usize, budget: &mut Budget| {
+            proved(
+                &edge,
+                via,
+                span,
+                true,
+                &sides,
+                Cut::even(n),
+                allowed,
+                true,
+                None,
+                budget,
+            )
+            .unwrap_or_else(|| unreachable!())
+        };
+        let counts = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES];
+        for n in counts {
+            assert!(matches!(at(None, n, &mut budget), Verdict::Not), "{n}");
+        }
+        let via = Images::of(&sides[0], &sides[1], span, true, allowed, &mut budget)
+            .unwrap_or_else(|| unreachable!());
+        assert!(via.gap < 2.0 * acc, "{}", via.gap);
+        assert!(
+            counts
+                .iter()
+                .any(|&n| matches!(at(Some(&via), n, &mut budget), Verdict::Proved(..)))
+        );
     }
 
     /// Side bands whose pcurves lie further from their box sides than the allowance less
