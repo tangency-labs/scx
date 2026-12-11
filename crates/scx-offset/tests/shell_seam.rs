@@ -260,10 +260,11 @@ fn counts(b: &Brep) -> [usize; 3] {
 /// hole's mouth through a vertex on the seam line, as the pin's does (the body has more
 /// edges and vertices than its twin): the trigger of the pin's `shell_seams::touching_holes`.
 /// scx's seam step carries a seam its loops split as one edge (`scx_brep::seam`), so the
-/// shell needs no reading of the rim as a hole touching the seam: in all three places the
-/// shelled part has its twin's faces, edges and vertices. The pin keeps the mouth split on
-/// the outside 1e-5 across the line (it asserts only the counts the shell adds); scx's
-/// outside is the twin's, the same part with fewer edges.
+/// shell needs no reading of the rim as a hole touching the seam. 1e-5 off the line and 1e-3
+/// off it the shelled part has its twin's faces, edges and vertices; 1e-5 across the line the
+/// outside's seam is cut across the mouth's sliver past the line, as the pin keeps it (the
+/// pin asserts only the counts the shell adds): the same part, three edges more. Every shell
+/// is Full-clean.
 #[test]
 fn a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form() {
     for off in [2.0 + 1e-5, 2.0 - 1e-5, 2.0 + 1e-3] {
@@ -300,6 +301,8 @@ fn a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form()
                 (got - want).abs() <= 1e-9 * want,
                 "{at}: {got:.13} want {want:.13}"
             );
+            let full = with_cx(|cx| scx_check::check(&s, cx, Scope::Full).unwrap());
+            assert!(full.list.is_empty(), "{at}: {:?}", full.list);
             seen.push((counts(&b), counts(&s)));
         }
         let [(input, shelled), (twin_input, twin)] = seen.as_slice() else {
@@ -311,9 +314,15 @@ fn a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form()
                 "off {off}: the mouth through a vertex of the seam"
             );
         }
+        // 1e-5 across the line the outside's seam crosses the mouth's sliver past it twice,
+        // each crossing proved single (row `PF2841`), so the seam is cut across the mouth as
+        // the pin's is: the sliver an edge of its own between two seam pieces, three edges and
+        // two vertices more than the twin
+        let want = if off < 2.0 { [9, 15, 10] } else { *twin };
         assert_eq!(
-            shelled, twin,
+            *shelled, want,
             "off {off}: the shell's faces, edges and vertices"
         );
+        assert_eq!(*twin, [9, 12, 8], "off {off}: the twin");
     }
 }

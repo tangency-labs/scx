@@ -81532,6 +81532,74 @@ sliver joins its neighbour, whose step is the least over both, so every step sti
 - retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
   solidcore bugs: none. pin-shape: none.
 
+## PF2841 as built (12-06, area-round-wrong-1): three Ok rounds of Boolean parts that failed Full or looked wrong
+
+The sct-review-1 probes found three rounds that were `Ok` on main with Full findings or a
+surprising count. Each was traced to its cause:
+
+1. **Sphere `R 10` less a coaxial hole `r 3`, the sphere's axis turned square to the hole, seam
+   at 200 degrees, both rims rounded `r 3.3`** (`LoopsCross` x2 on the sphere face, volume exact).
+   The sphere's seam meridian dips to `|z| = 3.420` while the round's rail leaves the sphere at
+   `|z| = 3.4035`: the rail crosses the seam twice, 0.036 rad off square to the seam's plane.
+   `scx_brep::seam::cut_across_holes` (PF2138) is the step that cuts such a seam across the
+   hole the band leaves, but its crossing count, `Curve::plane_crossings`, asked the tangent cone
+   to clear square by `PART` (0.05 rad), the parting angle of two curves with reaches. A plane
+   has no reach: a certified cone clear of square proves the stretch runs one way. The margin is
+   now the angle's own rounding (`gamma(8) pi`); the crossings are proved, the seam is cut, and
+   the face is Full-clean. The pin builds the same part (counts 4/11/8 faces/edges/vertices, the
+   seam split, volume 2639.5728111906 equal to the closed form).
+2. **Cone to its apex less a cylinder, `h 5`, tilt 20, seam 90, `r 0.5-3`** (`SurfaceFlaw Crease`
+   on the round, `TrimShape Sharp`, `CurveShape`, all at `t = 78.30452802214067`). The Boolean's
+   body is Full-clean: it splits one intersection curve into two edges at `78.30452802214069`,
+   two units in the last place past the curve's knot of full multiplicity at `...067`. The
+   trace's `own_piece` (PF1703) trims an edge's curve at an end that is such a knot, but read the
+   end exactly, so the spine broke at the knot and at the joint, and the round's net and rails
+   got a span `2e-14` long. An end within two units in the last place of such a knot is now
+   that knot (the rounding of `middle_on_knot`, PF2536); the piece ends there and the rounding
+   past it is its end span run on. All four radii are Full-clean, volumes unchanged to 1e-6.
+3. **Same family, upright, `h 8`, seam 90, `r 2`: 2 solids.** Correct: the cylinder cuts the
+   apex off. In the plane `y = 0` the cone's radius `2 (25 - z) / 3` and the cylinder's half
+   width `sqrt(100 - (z - 8)^2)` satisfy `R^2 + (z - 8)^2 < 100` for `z` in `(10.46, 18)`
+   (minimum 88.9 at `z = 13.2`), so no material joins the tip to the base. The Boolean's body
+   is already 2 solids, Full-clean, volume 36200.082230 against 36200.0827 by quadrature (to
+   about 1e-3); the round keeps both, Full-clean. No change.
+
+**Tests.** scx-blend `rounds_off_a_seam_or_knot::` (new):
+`a_round_whose_rail_crosses_a_spheres_seam_twice_cuts_the_seam` (seams 200, 160, 20, 340, r 3.3
+and 3.45, Full-clean, volume to 1e-8 relative of the axisymmetric closed form; LoopsCross on
+main), `a_round_along_an_edge_split_a_rounding_off_its_curves_knot_has_no_crease` (the part
+Full-clean, r 1 round Full-clean, one solid; Crease on main),
+`a_cylinder_that_cuts_a_cones_apex_off_leaves_two_solids_and_their_round_too` (two solids before
+and after, the part's volume against the quadrature). scx-curve `places::an_arc_crossing_a_plane_near_square_is_one_crossing`
+(0.03 rad off square: one crossing each side, none decided over both; None on main).
+
+Two tests change with the proved count, each now asserting the better-decided result:
+scx-make `seam_turn::a_split_seam_is_carried_whole_and_the_hole_joined` turns the seam back at
+all four angles (60.001, 60.0001 and 99.5938 kept the turned seam on main, their shallow
+crossings of the hole's top unproved; each is valid with the input's measures and its seam
+pieces on the input ruling, 60.0001 with two edges more than the input, the top cut where the
+ruling crosses it). scx-offset `shell_seam::a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form`
+1e-5 across the seam line: the outside's seam is now cut across the mouth's sliver past the line
+(9/15/10 against the twin's 9/12/8), as the pin keeps it; every shell is now also asserted
+Full-clean. Pin tests: none (no pin PR; the pin's own route imprints the rail). Removed: none.
+
+**Cost** (instructions:u, op only = blend run minus the Boolean-only run, best of 3, one pinned
+core, test profile build):
+
+| case | main | branch | change |
+|---|---:|---:|---:|
+| sphere hole, seam 200, r 3.3 | 98.38M | 99.00M | +0.63% (the seam cut, case 1's fix) |
+| cone h 5 tilt 20, r 1 | 48.99G | 35.71G | -27.1% |
+| cone h 5 tilt 20, r 3 | 82.72G | 65.15G | -21.2% |
+| cone h 8, r 2 (2 solids) | 65.63G | 65.56G | -0.1% |
+| sphere hole upright, r 2.5 (control) | 64.38M | 64.38M | 0.0% |
+
+The sphere case's +0.63% is `cut_across_holes`' write, newly reached because its crossings are
+now proved: the work that makes the face valid, not a slower route. The pin's op on the sphere
+case (its release build, same method) is 10.79G: scx's 99.0M is about 1% of it.
+
+sampled: none. retries: none. slow-downs: +0.63% on the sphere case (the seam cut, above).
+solidcore bugs: none. pin-shape: none.
 ## revolved-fit-1 port slice 1 as built (PF2849, 12-06)
 
 The revolved offset's distance from the exact offset (`RevolvedOffset.bound`: the meridian's

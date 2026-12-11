@@ -299,3 +299,21 @@ fn an_arc_s_crossings_of_a_plane_are_counted_only_where_proved() {
         assert_eq!(l.plane_crossings(e(0.0, 1.0), o, y), None);
     }
 }
+
+/// A crossing nearer square than two curves' parting angle is still one crossing of a plane
+/// (row `PF2841`): the tangent cone clear of square proves it, as the rail of a round on a
+/// sphere crosses the plane of the sphere's seam 0.036 rad off square. Two crossings either
+/// side of the turn are not one.
+#[test]
+fn an_arc_crossing_a_plane_near_square_is_one_crossing() {
+    for turned in [false, true] {
+        let f = home(turned);
+        let c = circle(&f, 0.0, 0.0, 10.0);
+        let x = f.x().as_vec();
+        // the plane square to x at 10 cos 0.03: crossed at +-0.03 rad, 0.03 rad off square
+        let plane = f.origin() + x * (10.0 * fmath::cos(0.03));
+        assert_eq!(c.plane_crossings(e(0.02, 0.04), plane, x), Some(1));
+        assert_eq!(c.plane_crossings(e(-0.04, -0.02), plane, x), Some(1));
+        assert_eq!(c.plane_crossings(e(-0.04, 0.04), plane, x), None);
+    }
+}
