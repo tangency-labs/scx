@@ -5,7 +5,9 @@
 //! - #24077: a box joined flush onto one piece of a two-piece body keeps the
 //!   other piece solid.
 //! - #24065: a face lying on the other body's face is kept when one of its edge points sits on
-//!   that body's edge (a box filling a trough that touches the bottom).
+//!   that body's edge (a box filling a trough that touches the bottom). The cradle is built
+//!   as the pin builds it, in two halves joined at an edge of four fins: cut in one, its
+//!   bottom opened at the touch splits it, refused (PF2887).
 //! - #22459: a coincident face pair classifies each face's own edge only against that edge and
 //!   its ends (a pocket whose two parallel edges are 1.3e-5 apart, across a record round trip).
 //! - #22458: planar faces sharing coincident line edges read coincidence at one tolerance (a
@@ -177,6 +179,66 @@ fn a_flush_box_join_keeps_a_separate_cylinder_solid() {
 // ---------------------------------------------------------------------------------------
 // #24065
 
+/// The trough: a cylinder of radius 100 along y, its axis at x = 109, z = 100, touching the
+/// plane z = 0 along x = 109.
+fn trough() -> Brep {
+    cylinder(
+        &frame([109.0, -1.0, 100.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        mm(100.0),
+        mm(92.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The cradle the pin builds: the block [0, 218] x [0, 90] x [0, 60] less the trough, two
+/// solids meeting along x = 109, z = 0 at an edge of four fins. The block less the trough in
+/// one cut is refused (below), so each half is cut on its own and the halves joined along
+/// that line.
+fn cradle() -> Brep {
+    let half = |x: f64| {
+        go(
+            &blk([x, 0.0, 0.0], [109.0, 90.0, 60.0]),
+            &trough(),
+            BooleanOp::Subtract,
+            "cradle half",
+        )
+    };
+    let cradle = go(&half(0.0), &half(109.0), BooleanOp::Union, "cradle");
+    assert_eq!(solids(&cradle), 2, "cradle");
+    assert_eq!(
+        cradle.edges().filter(|e| e.fins().len() == 4).count(),
+        1,
+        "cradle: one edge of four fins"
+    );
+    proved(&cradle, "cradle");
+    cradle
+}
+
+/// PF2887: the block less the trough in one cut. The trough touches the bottom along the
+/// whole of x = 109; opening the bottom there leaves two solids that share nothing, a body
+/// split, so the cut is refused by name (Brett's sub-resolution ruling (c), 12-10). The pin
+/// builds the two solids meeting at an edge of four fins, as [`cradle`] does; scx before
+/// PF2887 opened the bottom and built the two solids apart: the wall recorded `Opened`, the split not seen.
+#[test]
+fn a_trough_touching_the_bottom_along_its_length_is_refused_as_a_split() {
+    let got = run(
+        &blk([0.0; 3], [218.0, 90.0, 60.0]),
+        &trough(),
+        BooleanOp::Subtract,
+    );
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Refused(
+                scx_boolean::BooleanRefusal::ThinnerThanResolution { .. }
+            ))
+        ),
+        "{got:?}"
+    );
+}
+
 /// #24065: a cradle, the block [0, 218] x [0, 90] x [0, 60] less the trough, a
 /// cylinder of radius 100 along y with its axis at x = 109, z = 100, which touches the bottom
 /// along x = 109, joined with the box [20, 198] x [20, 70] x [0, 25] that fills the trough.
@@ -187,21 +249,7 @@ fn a_flush_box_join_keeps_a_separate_cylinder_solid() {
 /// S = 100² acos(0.75) - 75 sqrt(100² - 75²).
 #[test]
 fn a_box_filling_a_trough_that_touches_the_bottom_joins() {
-    let trough = cylinder(
-        &frame([109.0, -1.0, 100.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
-        mm(100.0),
-        mm(92.0),
-        &Document::default(),
-    )
-    .unwrap()
-    .body;
-    let cradle = go(
-        &blk([0.0; 3], [218.0, 90.0, 60.0]),
-        &trough,
-        BooleanOp::Subtract,
-        "cradle",
-    );
-    proved(&cradle, "cradle");
+    let cradle = cradle();
     let fill = blk([20.0, 20.0, 0.0], [178.0, 50.0, 25.0]);
     let segment =
         100.0_f64.powi(2) * 0.75_f64.acos() - 75.0 * (100.0_f64.powi(2) - 75.0_f64.powi(2)).sqrt();
@@ -230,20 +278,7 @@ fn a_box_filling_a_trough_that_touches_the_bottom_joins() {
 /// trough's part, 50 S.
 #[test]
 fn a_box_filling_a_trough_that_touches_the_bottom_cuts_and_intersects_either_way() {
-    let trough = cylinder(
-        &frame([109.0, -1.0, 100.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
-        mm(100.0),
-        mm(92.0),
-        &Document::default(),
-    )
-    .unwrap()
-    .body;
-    let cradle = go(
-        &blk([0.0; 3], [218.0, 90.0, 60.0]),
-        &trough,
-        BooleanOp::Subtract,
-        "cradle",
-    );
+    let cradle = cradle();
     let fill = blk([20.0, 20.0, 0.0], [178.0, 50.0, 25.0]);
     let segment =
         100.0_f64.powi(2) * 0.75_f64.acos() - 75.0 * (100.0_f64.powi(2) - 75.0_f64.powi(2)).sqrt();

@@ -17,6 +17,13 @@
 //! ([`crate::classify`]); the plane's pieces the selection leaves out are named and their
 //! area recorded as PF2783's films are (`build`).
 //!
+//! The mouth closes wherever its lines cross a boundary edge of either face: a face beside
+//! the plane's, the quadric face's end rim (a rod lying in a block), or the plane face's own
+//! rim (a hole whose flat end touches a bore). The edge's stretch between the lines lies
+//! within the zone of the other face and bounds the opening there (PF2887). An opening that
+//! leaves solids sharing nothing (a trough touching a block's bottom along its whole length)
+//! splits the body, and is refused by the guard (clause (c), PF2784).
+//!
 //! The wall is read for both ways the surfaces could lie (the quadric short of the plane or
 //! past it), as the cells either side of the contact ([`crate::guard::slab`]): a wall in one
 //! of them is what the depth rule's one answer stands for. A cell of both operands' material
@@ -208,67 +215,41 @@ fn at_edge(
     Ok(false)
 }
 
-/// Whether each line of the mouth `mouth` ends where it leaves the plane's face of `faces`:
-/// on a face beside the plane's face across one of its edges, within `reach` of it and inside
-/// it, not only on its surface (a trench's floor beside its wall across a concave corner
-/// stands on the void's side of the wall's plane, so a line ending there lies the zone past
-/// the floor's edge, where the quadric only touches it and nothing would cut its piece).
-/// The wall the mouth opens then runs across the plane's face, and its two lines alone bound
-/// it (a hole through a wall's end: the lines end on the wall's top and bottom). A line that
-/// ends elsewhere leaves the wall's end against a face the mouth does not open: a rod lying in
-/// a block, its line ending inside the block's face at the rod's end cap, or a hole whose flat
-/// end touches a bore, the lines running past the end's rim where the hole's wall stands. Not
-/// opened (the face there would have to stand off by the zone too).
+/// Whether each line of the mouth `mouth` runs across both faces of `faces`: its middle lies
+/// inside each, within `reach` and the line's stand-off from the plane (its
+/// [`near`](scx_ssi::analytic::IntersectionCurve::near)). The wall the mouth opens then lies
+/// between the lines, and wherever a line leaves the faces it crosses a boundary edge of one
+/// of them, which closes the opening there: a face beside the plane's (a hole through a
+/// wall's end: the lines end on the wall's top and bottom), the quadric face's end rim (a
+/// rod lying in a block: the rim's arc between the lines lies within the zone of the plane,
+/// PF2887), or the plane face's own rim (a hole whose flat end touches a bore: the end's rim
+/// arcs lie within the zone of the bore). Each such end is a merged point where the edge
+/// runs within the zone of the other face (`faceface::edge_end`), and the edge's stretch
+/// between the lines lies on it. A line beside the faces (the plane's face ends between the
+/// two lines: PF2716's pin a hair inside the boss's rim, its far line past the rim) is no
+/// mouth: the pair keeps its tangent answer.
 ///
-/// Its work is one foot per face beside the plane's face per line end.
-fn mouth_ends_on_rim(
-    ops: Operands<'_>,
+/// Its work is one foot on each face per line.
+fn mouth_on_faces(
     [fa, fb]: [Face<'_>; 2],
     mouth: &Closed<Intersection>,
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let (plane, side) = if matches!(fa.surface(), Surface::Plane(_)) {
-        (fa, Side::A)
-    } else {
-        (fb, Side::B)
-    };
     let Closed::Solved(Intersection::Pieces { curves, .. }) = mouth else {
         return Ok(true);
     };
-    let body = ops.of(side);
-    let mut beside: Vec<FaceId> = plane
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .filter_map(|u| body.edge(u.record().edge))
-        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
-        .filter(|&f| f != plane.id())
-        .collect();
-    beside.sort_unstable();
-    beside.dedup();
     for c in curves
         .iter()
         .filter(|c| matches!(c.curve, scx_curve::Curve::Line(_)))
     {
-        for t in [c.span.min(), c.span.max()] {
-            let p = c.curve.point(t);
-            let mut on = false;
-            for &f in &beside {
-                let Some(face) = body.face(f) else {
-                    continue;
-                };
-                // On the face, not only its surface: a face beside the plane's across a
-                // concave corner (a trench's floor at its wall) stands on the void's side of
-                // the plane, so the line's end lies the zone past its edge, where the
-                // quadric only touches it and nothing cuts the quadric's piece there.
-                let foot = crate::geom::face_foot(face, side, p, budget, stop)?;
-                if foot.distance <= reach && foot.side == Some(scx_brep::UvSide::Inside) {
-                    on = true;
-                    break;
-                }
-            }
-            if !on {
+        let mid = c.curve.point(c.span.mid());
+        for (face, side) in [(fa, Side::A), (fb, Side::B)] {
+            let foot = crate::geom::face_foot(face, side, mid, budget, stop)?;
+            if !(foot.distance <= reach + c.near.mm()
+                && foot.side == Some(scx_brep::UvSide::Inside))
+            {
                 return Ok(false);
             }
         }
@@ -373,9 +354,7 @@ pub(crate) fn open(
         [reach, reach],
         ops.a.resolution(),
     ) {
-        Some(mouth)
-            if mouth_ends_on_rim(ops, faces, &mouth, reach.length().mm(), budget, stop)? =>
-        {
+        Some(mouth) if mouth_on_faces(faces, &mouth, reach.length().mm(), budget, stop)? => {
             Ok((mouth, true))
         }
         _ => Ok((answer, false)),
@@ -383,8 +362,16 @@ pub(crate) fn open(
 }
 
 /// Drops from `ff` each edge stage 4 read as lying on a face of the other side where that
-/// face and a face beside the edge are a pair it opened: the edge lies inside the mouth (a
-/// cylinder's seam on the tangent ruling), no contact of the result.
+/// face and every face beside the edge are a pair it opened: the edge lies inside the mouth
+/// (a cylinder's seam on the tangent ruling), no contact of the result. An edge with a face
+/// beside it that is not opened (a rod's end rim, between its wall and its cap) bounds the
+/// mouth where it lies within the zone of the plane, and stays (PF2887).
+///
+/// perf: a kept stretch is cut and imprinted, and the opened wall's sheet is then held to the
+/// result's connectivity, which refuses a split (a trough touching a block's bottom along its
+/// length). A hole at a wall's end, whose end face's rims stay, takes 9.66M instructions where
+/// dropping every edge beside an opened face took 6.21M (pin 50.9M); that rule built the
+/// trough's split with nothing refused.
 pub(crate) fn drop_lying(ops: Operands<'_>, ff: &mut FaceFace) {
     if ff.opened.is_empty() {
         return;
@@ -394,7 +381,7 @@ pub(crate) fn drop_lying(ops: Operands<'_>, ff: &mut FaceFace) {
         let Some(edge) = ops.of(l.side).edge(l.edge) else {
             return true;
         };
-        !edge.fins().any(|f| {
+        !edge.fins().all(|f| {
             let pair = match l.side {
                 Side::A => [f.face, l.face],
                 Side::B => [l.face, f.face],

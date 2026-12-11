@@ -31,10 +31,11 @@
 //! 3. **Faces.** Loops are given relative to the surface's natural normal and written by
 //!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
 //!    closed forms do not give is the certified uv line of a B-spline face's net where its
-//!    curve lies along one, else fitted by the step-5 fitter ([`Note::Fitted`]), an edge off
-//!    the face past the zone too; a fit that fails waits ([`Waits::PcurveFit`]). A face
-//!    with an outer bound, or on a plane, whose loops prove to bound the region from inside
-//!    is turned ([`Note::TurnedFace`]). Where no bound is marked outer, the loop that alone
+//!    curve lies along one, else the exact form of its projection where it is off the face
+//!    within its reach and the zone ([`Note::Projected`]), else fitted by the step-5 fitter
+//!    ([`Note::Fitted`]), an edge off the face past the zone too; a fit that fails waits
+//!    ([`Waits::PcurveFit`]). A face with an outer bound, or on a plane, whose loops prove to
+//!    bound the region from inside is turned ([`Note::TurnedFace`]). Where no bound is marked outer, the loop that alone
 //!    bounds a region is put first.
 //! 4. **Orientation** (R4). Within each shell, two faces through an edge must use it in
 //!    opposite senses about their normals; a walk from the shell's first face turns the
@@ -1941,11 +1942,20 @@ impl<'a> Assembler<'a> {
             self.proofs.append(&mut proofs);
             for u in fitted {
                 let edge = entity.get(&u.edge).copied().unwrap_or(0);
-                self.notes.push(Note::Fitted {
-                    face: f.entity,
-                    edge,
-                    bound: u.bound,
-                    proved: u.proved,
+                // No fit made: the use is its curve's exact projection.
+                self.notes.push(if u.fits == 0 {
+                    Note::Projected {
+                        face: f.entity,
+                        edge,
+                        bound: u.bound,
+                    }
+                } else {
+                    Note::Fitted {
+                        face: f.entity,
+                        edge,
+                        bound: u.bound,
+                        proved: u.proved,
+                    }
                 });
                 // The step report's raise is past the file's allowance (as for the gaps);
                 // the fitter's own (past D10's sum) is finer than that.
