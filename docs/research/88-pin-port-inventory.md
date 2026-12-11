@@ -86369,3 +86369,38 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 | 10 by 0.5, arc 1.5, 1e-3 | 0.74M | 0.77M | 2.64M (3.57x pin) |
 
 - slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).
+
+## PF2968 as built (12-06, scan-gaps-1): a weld bead beside a face with a free-form trim
+
+- **Row.** umbrella-scan-1 (PF2959): `bead` refused `BeadUnsupported::TrimKind` whenever the
+  joint's face had a trim that is not a line, circle or ellipse, however far from the bead
+  (scx-weld `room.rs` `waves`). The case: a 60 x 60 x 10 plate whose +x side is the cubic
+  Bezier (30,-30) (40,-10) (40,10) (30,30), a 10 x 10 block on it, a flat bead legs 3, 3 on the
+  block's +x foot edge. The pin builds 45.000000000000.
+- **Built.** A free-form trim is read by its control hulls (`Curve::hull_points`), not refused:
+  `free_room` halves the trim until each piece lies past the slab, at or below the joint line,
+  above the room already found, or inside the slab with its `w` within the zone, and takes
+  that piece's least; points of pieces inside the slab bound it from above and prune the rest.
+  `free_crossings` does the same for `crossings` (stretches): pieces whose hull holds `w = 0`
+  halved until `w` is within the zone, giving their `s` ends. Nothing is sampled; the pin reads
+  the toes at 33 stations against the face (`toes_on_faces`) and the stretches at 65
+  (`stretches_on`). `TrimKind` stays for a trim with no hull (a weight at or below zero).
+- **Truth.** Legs 3: 45 (4.5 x 10); legs 32: 480; legs 33: `LegPastFace`, room within the zone
+  of 30 + 30 (7/12)(5/12) - 5 = 32.2916667 (the cubic is `x = 30 + 30 t (1 - t)`,
+  `y = 60 t - 30`); scx names 32.29166706 (the slab stops the zone short of the joint's
+  ends), the pin 32.2916665 (its halving).
+- **Tests.** `tests/bead.rs` `a_plate_with_a_cubic_side_takes_a_bead_beside_its_block` (the
+  three legs); `room.rs` unit `a_free_form_trim_crosses_and_rises_by_its_hulls` (a Bezier
+  crossing the line at `t = 1/2 -+ sqrt(1/12)`, both crossings within the zone, room 0).
+  Removed: none.
+- **Costs** (instructions:u, one P-core, best of 3, release; op = bead less the load run):
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | legs 3 | 10.0k (refused TrimKind) | 2.77M built | 25.1M built |
+  | legs 32 | refused TrimKind | 2.77M built | built (not measured alone) |
+  | legs 33 | 9.8k (refused TrimKind) | 2.90M LegPastFace | 135.0M refused |
+
+retries: none. slow-downs: none on paths that built before (lines, circles and ellipses keep
+their closed forms; only trims main refused now do work). sampled: none. solidcore bugs:
+none. pin-shape: none.
