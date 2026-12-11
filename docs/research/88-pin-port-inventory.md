@@ -82054,6 +82054,49 @@ scored as before, the same route). slow-downs: up to 400 uv cells per piece stil
 allowance against a flat-read face, and once per face its normal angle and its trims' lifts
 (`// perf:` at the call); measured net on 566 -10.1% total; 4567 +0.0003%, 1525 +0.003% (noise).
 solidcore bugs: none. pin-shape: none (scx's own routing).
+
+## mesh-fold-1 as built (12-11, area-mesh-fold-1): PF2881 and PF2880, the aircraft #813 display plan
+
+SolidCraft's display plan of the aircraft fuselage piece (feature #813, chord 0.10457905752536364 mm,
+resolution 1e-5 mm) left 19 cylinder faces unformed (`NoNet`) and refused 7 fuselage-skin faces
+(`Defect(Folded)`).
+
+PF2881 (`form::form_of`, merged as MF1): a cylinder face whose nodes run past a whole turn (1 to 3
+turns as the record gives them) had no NURBS image over its node box, since the arcs refuse more
+than a period. Such a direction now draws on the net of one period, proved closed, and the shader
+wraps the nodes into it. The pin draws cylinders as revolutions in angle and has no such limit.
+
+PF2880 (`curved::refine`): the skins are bicubic nets of 4029 `u` knots with C0 knot pairs
+2.4e-6 of `u` apart, each kept as a crease slit. A lattice point beside a slit lies nearer it than
+the slit's chords sag sideways in the face, so the triangle on such a chord with its corner there
+faces away from the surface, and its centroid, then the next, close in on the chord until one
+repeats an existing point (`Folded`). A failing triangle that faces away from its surface and
+stands on a crease's side now has that side halved (`split`, both copies of the slit) in place of
+its centroid. Crease sides are inside the face, so no edge is asked. On face 25, 807, 107, 33 and 2
+sides are halved over four rounds, about 950 points, against 352k lattice points. The test
+`a_fold_on_a_creases_chord_halves_the_crease` (tests/nurbs.rs) is a block top with two creases
+1e-6 and 1e-4 apart that bow sideways. It was `Folded` before.
+
+Per face, wall time, scx dev profile (optimized, debug assertions on), one host; pin release, its
+`plan` + `evaluate` on a one-face record exported from scx:
+
+| face | main | branch | branch tris | pin tris | pin |
+|---|---|---|---|---|---|
+| 25 | Folded 8.25 s | 9.50 s | 700021 | 37700 | 0.081 s |
+| 62 | Folded 7.67 s | 7.48 s | 289571 | 48905 | 0.091 s |
+| 74 | Folded 6.98 s | 8.66 s | 313812 | 5726 | 0.018 s |
+| 84 | Folded 7.22 s | 7.96 s | 313802 | 5726 | 0.017 s |
+| 105 | Folded 7.35 s | 7.57 s | 271050 | 6582 | 0.014 s |
+| 110 | Folded 7.67 s | 7.47 s | 277044 | 6824 | 0.015 s |
+| 115 | Folded 7.29 s | 6.96 s | 118014 | 5328 | 0.010 s |
+
+The other faces of the piece are unchanged: 144836 triangles in both. The count on the skins,
+about 20x the pin's, is the lattice's: `Grid::lattice` lays at least one point in each knot-span
+cell, and 4029 by 30 spans give 352k points on face 25 before any refinement. That is PF2872's
+problem (mesh-count-1), not this change's.
+
+sampled: none. retries: none. slow-downs: one surface normal per failing triangle that no boundary
+side holds, on faces with creases only. solidcore bugs: none. pin-shape: none.
 ## PF2867 as built (12-06): lone pieces held against a lump removed whole; dipped corner edges read
 
 PF2748 left two strip-cube intersections answered empty where the exact answer is a lump thinner than the resolution

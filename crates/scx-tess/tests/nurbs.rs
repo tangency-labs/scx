@@ -802,3 +802,84 @@ fn a_lofted_fuselage_under_the_min_angle_meshes_or_names_its_unshaped_face() {
         }
     }
 }
+
+/// The seed-0 block with its top a degree-2 net creased along two `u` knot lines `apart`
+/// (each a double knot), a ridge raised between them, whose lines bow sideways in the face by
+/// a tenth of its width (its middle `v` row moved along `u`), and the top face's id.
+fn creased_pair(apart: f64) -> (Brep, FaceId) {
+    let doc = Document::default();
+    let found = generate(Kind::Block, 0, 1).unwrap().draft;
+    let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let top = found
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.z_min() > 0.5))
+        .unwrap();
+    let id = top.id();
+    let uv = top.uv_box().unwrap();
+    let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+    let rec = d.face_mut(id).unwrap();
+    let Surface::Plane(plane) = rec.surface.clone() else {
+        panic!("the block's top is a plane");
+    };
+    let flat = Surface::Plane(plane);
+    let at = |u: f64, v: f64| flat.point(Point2::new(u, v));
+    let p0 = at(0.0, 0.0);
+    let n: Vec3 = (at(1.0, 0.0) - p0)
+        .cross(at(0.0, 1.0) - p0)
+        .normalized()
+        .unwrap()
+        .into();
+    let a = 0.5 + apart;
+    let ku = [0.0, 0.0, 0.0, 0.5, 0.5, a, a, 1.0, 1.0, 1.0];
+    // The ridge's height at each `u` row: its slope turns at each crease.
+    let ridge = [0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0];
+    let kv = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let xu = greville(&ku, uv.x_min(), uv.x_max());
+    let xv = greville(&kv, uv.y_min(), uv.y_max());
+    let side = 0.1 * (uv.x_max() - uv.x_min());
+    let mut pts = Vec::new();
+    for (i, &u) in xu.iter().enumerate() {
+        let inner = i > 0 && i + 1 < xu.len();
+        for (j, &v) in xv.iter().enumerate() {
+            let bow = if inner && j == 1 { side } else { 0.0 };
+            let up = if j == 1 { H * ridge[i] } else { 0.0 };
+            let p = at(u + bow, v) + n * up;
+            pts.push([p.x, p.y, p.z]);
+        }
+    }
+    let scale = |k: &[f64], lo: f64, hi: f64| k.iter().map(|t| lo + t * (hi - lo)).collect();
+    let ku = KnotVector::new(2, scale(&ku, uv.x_min(), uv.x_max())).unwrap();
+    let kv = KnotVector::new(2, scale(&kv, uv.y_min(), uv.y_max())).unwrap();
+    let net = Net::new(xu.len(), xv.len(), pts).unwrap();
+    rec.surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+    (d.finish(&doc).map_err(|u| u.cause).unwrap().0, id)
+}
+
+/// PF2880 (the fuselage skin of SolidCraft's aircraft, its C0 knot pairs 2.4e-6 of `u`
+/// apart): two creases far closer than a lattice step, bowed sideways in the face. A lattice
+/// point between them lies nearer each crease than the crease's chords sag, so a triangle
+/// standing on such a chord with its corner there faces away from the surface, and its
+/// centroid, and the next, only close in on the chord until one repeats (a defect, `Folded`).
+/// The crease's side is halved instead: the top meshes closed and unfolded, within the chord.
+#[test]
+fn a_fold_on_a_creases_chord_halves_the_crease() {
+    for apart in [1e-6, 1e-4] {
+        let (body, top) = creased_pair(apart);
+        for chord in [0.05, 0.005] {
+            let mesh = mesh_of(&body, &spec(chord)).unwrap();
+            let m = oracle::Mesh {
+                vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+                triangles: mesh.triangles.clone(),
+            };
+            let v = oracle::violations(&m, oracle::Limits::default());
+            assert!(v.is_empty(), "apart {apart} chord {chord}: {v:?}");
+            for (f, b) in &mesh.chord_bound {
+                assert!(
+                    b.mm() <= chord * (1.0 + 1e-9),
+                    "apart {apart} chord {chord}: {f:?} bound {b:?}"
+                );
+            }
+            assert!(mesh.face_of.contains(&scx_tess::face_index(top)));
+        }
+    }
+}
