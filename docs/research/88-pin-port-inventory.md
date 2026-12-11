@@ -83101,6 +83101,21 @@ Full-check condition up front: the op does not run the check (12-08 rule).
   `scx-surface health::tests::coincident_points_at_a_knot_are_a_pole` extended for
   `internal_pole_of`. Removed: none. Gap: no test drives the pole refusal through
   `continued_patch` (test-gaps.md).
+- Review fixes (12-11): (a) each edge's gap on a kept continued patch is raised to the exact
+  pcurve writer's reading there (`writer_reading`, row PF2658), as on the patch as given, so
+  the writer's ULP-level `pcurve_off_surface` refusal cannot come back on a continued patch;
+  (b) the internal-pole test also covers the allowance path: it runs on the patch as kept
+  (after the unneeded ends are dropped), on both paths, so a face left as given or kept
+  without the collapsed end is not refused for it. Test:
+  `an_edge_past_a_patch_side_collapsed_to_a_point_is_refused` (an elliptic cone's patch, its
+  apex side collapsed, two lines run 2e-3 mm past the apex in a file stating 0.01 mm: built
+  before with `InternalPole`, now refused; the held `step_edge_past_patch` is named after the
+  draft's own refusal of the lines' ends on the patch as given, `UseEndOffVertex`). Costs over
+  PF2870's branch (slices 3 and 4 together, instructions:u): `around16727` 9.879G -> 9.909G
+  (+0.31%), `face16727` 6.199G -> 6.192G (-0.11%), `rational9` 52.076G -> 52.130G (+0.10%).
+  Found while building the test: the same face on a circular cone (read as the `Cone`
+  quadric) does not finish; `scx_brep::pcurve::place_items` spins for over 17 minutes
+  (row needed; not this branch's code).
 - retries: none. The widened path is decided from the gaps already asked of the continuation;
   nothing is asked again with other settings. slow-downs: above. sampled: none (the pole test
   is exact). solidcore bugs: none. pin-shape: none.

@@ -20,7 +20,8 @@ use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
-    Document, EdgeShape, FaceSide, FinishCause, PcurveWriteError, StructureCause, UseGeom,
+    Document, EdgeShape, FaceSide, FinishCause, GeometryCause, PcurveWriteError, StructureCause,
+    UseGeom,
 };
 use scx_check::Class;
 use scx_curve::{Curve, CurveError};
@@ -3691,6 +3692,93 @@ fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continu
     }
     let past = try_built(&file(0.05, 1e-7)).unwrap_err();
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
+}
+
+/// A quarter elliptic cone (no quadric, so read as the spline it is) written as a rational
+/// spline patch whose `v` start is collapsed to its apex (1, 2, 0) (semi-axes 7.5 and 5 at
+/// z = 10), in a file stating 0.01 mm, and a face on it bounded by two
+/// of its lines from z = 8 run `past` beyond the apex, a short line between their ends there,
+/// and the ellipse at z = 8.
+fn cone_patch_past_apex(past: f64) -> Exchange {
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(5.0), Sense::Forward).unwrap());
+    let whole = round.domain().u.period().unwrap();
+    let n = round
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, whole * 0.25, 10.0).unwrap())
+        .unwrap();
+    let mut w = W::default();
+    let surface = moved_rational(&mut w, &n, |_, _, mut p| {
+        let k = p[2] / 10.0;
+        p[0] = 1.0 + (p[0] - 1.0) * k * 1.5;
+        p[1] = 2.0 + (p[1] - 2.0) * k;
+        p
+    });
+    let on = |t: f64, z: f64| {
+        [
+            1.0 + 0.75 * z * fmath::cos(t),
+            2.0 + 0.5 * z * fmath::sin(t),
+            z,
+        ]
+    };
+    let beyond = |t: f64| {
+        let d = on(t, 10.0);
+        let d = [d[0] - 1.0, d[1] - 2.0, d[2]];
+        let l = fmath::hypot(fmath::hypot(d[0], d[1]), d[2]);
+        [
+            1.0 - past * d[0] / l,
+            2.0 - past * d[1] / l,
+            -past * d[2] / l,
+        ]
+    };
+    let (t0, t1) = (0.3, 1.2);
+    let [pb, pc, qc, qb] = [on(t0, 8.0), on(t1, 8.0), beyond(t1), beyond(t0)];
+    let [vb, vc, uc, ub] = [pb, pc, qc, qb].map(|p| w.vertex(p));
+    let ax = w.axis([1.0, 2.0, 8.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let circle = w.add(format!("ELLIPSE('',#{ax},{},{})", real(6.0), real(4.0)));
+    let rim = w.add(format!("EDGE_CURVE('',#{vb},#{vc},#{circle},.T.)"));
+    let down_c = w.line_edge((vc, pc), (uc, qc), true);
+    let across = w.line_edge((uc, qc), (ub, qb), true);
+    let up_b = w.line_edge((ub, qb), (vb, pb), true);
+    let oes = [
+        w.oe(rim, true),
+        w.oe(down_c, true),
+        w.oe(across, true),
+        w.oe(up_b, true),
+    ];
+    let bx = w.bound(&oes, true, true);
+    let face = w.face(&[bx], surface, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let item = w.add(format!("SHELL_BASED_SURFACE_MODEL('cone',(#{shell}))"));
+    w.file_in(&[item], 0.01, false)
+}
+
+/// Row PF2871 (review 12-11): a face whose lines run 2e-3 mm past its patch's side collapsed
+/// to a point (an elliptic cone's apex), in a file stating 0.01 mm, is refused: the patch
+/// continued to them has that side as an inner pole line, which the check refuses
+/// (`HasInternalPole`), so it is never kept, though the lines lie on it within the allowance
+/// (before this row the face was built on it with an `InternalPole` finding). The continued
+/// patch's refusal (`step_edge_past_patch`) is held, and the face's draft on the patch as
+/// given then refuses first: its lines' ends past the apex are off their vertices by 2e-3 mm,
+/// past the short edge's reach between them.
+#[test]
+fn an_edge_past_a_patch_side_collapsed_to_a_point_is_refused() {
+    let past = try_built(&cone_patch_past_apex(2e-3));
+    assert!(
+        matches!(
+            past,
+            Err(BuildError::PastPatch { .. }
+                | BuildError::Unfinished(FinishCause::Geometry(
+                    GeometryCause::UseEndOffVertex { .. }
+                )))
+        ),
+        "{:?}",
+        past.as_ref().map(|b| (&b.notes, &b.findings))
+    );
 }
 
 /// Row SD220 (12-08): a face whose arcs lie 2e-3 mm off its spline patch all along but within

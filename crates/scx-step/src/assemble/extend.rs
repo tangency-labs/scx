@@ -251,6 +251,26 @@ impl Assembler<'_> {
                 }
             }
         }
+        // Row PF2871 (review 12-11): a patch kept continued, its edges within the allowance
+        // on it or raised, is no patch whose own flaw the face takes on: continued across a
+        // side collapsed to a point, that side is an inner pole line (the check's test 2),
+        // and the face is refused at its first edge brought nearer, as past the continuation.
+        // The patch as kept is asked, so an end the edges do not need, dropped above, never
+        // refuses the face.
+        if let Surface::Nurbs(c) = &best
+            && internal_pole_of(c).is_some()
+        {
+            let edge = off
+                .iter()
+                .zip(&gaps)
+                .find(|(o, g)| g.is_none_or(|g| g < o.4 - 2.0 * reach.bracket()))
+                .or_else(|| off.first().zip(gaps.first()))
+                .map_or(0, |(o, _)| o.0);
+            return Err(BuildError::PastPatch {
+                face: self.faces.get(fi).map_or(0, |f| f.entity),
+                edge,
+            });
+        }
         Ok(Some((best, gaps)))
     }
 }
