@@ -615,18 +615,29 @@ impl<'a> NetUse<'a> {
                 .collect()
         };
         let (pu, pv) = (powers(du), powers(dv));
+        // A coordinate the pcurve holds exactly is the box's middle there: its powers past the
+        // zeroth are exactly zero, and so are their terms.
+        let [iu, iv] = self.iso;
+        let (most_a, most_b) = (
+            if iu.is_some() { 0 } else { N },
+            if iv.is_some() { 0 } else { N },
+        );
+        // the terms' weights du^a dv^b / (a! b!), a + b <= N, once for every partial read
+        let mut terms: Vec<(usize, usize, Tm)> = Vec::new();
+        for a in 0..=most_a {
+            for b in 0..=most_b.min(N - a) {
+                let f = Ivl::from(1.0) / (factorial(a) * factorial(b));
+                terms.push((a, b, *pu.get(a)? * *pv.get(b)? * Tm::of(f)));
+            }
+        }
         // S^(a + da, b + db) summed over a + b <= N, each over a! b!
         Some(move |da: usize, db: usize| -> Option<Vec3<Tm>> {
             let zero = Tm::num(0.0);
             let mut sum = Vec3::new(zero, zero, zero);
-            for a in 0..=N {
-                for b in 0..=(N - a) {
-                    let jet = if a + b < N { &mid } else { &wide };
-                    let d = v3(jet.get(a + da, b + db)?);
-                    let f = Ivl::from(1.0) / (factorial(a) * factorial(b));
-                    let w = *pu.get(a)? * *pv.get(b)? * Tm::of(f);
-                    sum = sum + Vec3::new(w * Tm::of(d.x), w * Tm::of(d.y), w * Tm::of(d.z));
-                }
+            for &(a, b, w) in &terms {
+                let jet = if a + b < N { &mid } else { &wide };
+                let d = v3(jet.get(a + da, b + db)?);
+                sum = sum + Vec3::new(w.scale(d.x), w.scale(d.y), w.scale(d.z));
             }
             Some(sum)
         })

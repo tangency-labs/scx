@@ -60,8 +60,11 @@ fn bodies() -> Vec<(&'static str, Brep)> {
     ]
 }
 
+/// The display plan of `body` at `chord`, every face drawn: a face left out is named in
+/// [`TessPlan::unmeshed`] with the plan still `Ok`, so it is asked here, not left to the
+/// checks that read the faces drawn (PF2907).
 fn display(body: &Brep, chord: f64) -> TessPlan {
-    display_plan(
+    let plan = display_plan(
         body,
         &spec(chord),
         scx_num::cert::Proofs::Prove,
@@ -69,7 +72,9 @@ fn display(body: &Brep, chord: f64) -> TessPlan {
         &Stop::new(),
     )
     .unwrap()
-    .0
+    .0;
+    assert!(plan.is_whole(), "chord {chord}: {:?}", plan.unmeshed);
+    plan
 }
 
 /// The form's oriented unit normal at node `k` of face `f`, `None` where it has none.

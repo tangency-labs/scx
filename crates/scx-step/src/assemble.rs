@@ -336,6 +336,10 @@ pub struct Assembler<'a> {
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
+    /// The box of the whole body's vertices on their curves, where its faces are built apart
+    /// from it
+    /// ([`Assembler::within_body`]).
+    body: Option<Extent3d>,
 }
 
 /// What the fitting writer spends: the build's budget and the caller's stop.
@@ -404,7 +408,32 @@ impl<'a> Assembler<'a> {
             held: None,
             kept_past: None,
             split: Vec::new(),
+            body: None,
         }
+    }
+
+    /// This assembly as one of faces built apart from the rest of their body (a refused
+    /// body's faces built alone, [`build_as_surfaces`](crate::build_as_surfaces)), whose
+    /// vertices span `outer`: the body's size ([`BuildError::GapPastBody`]'s rule, and the
+    /// walls step's) is taken over `outer` as well as these faces' edges, the body's, not
+    /// one face's (row PF2870). `outer` is the box of the body's vertices that lie on their
+    /// edges' curves (within the allowance), which the box of its edges holds: the size taken
+    /// is at most the body's own.
+    #[must_use]
+    pub(crate) fn within_body(mut self, outer: Extent3d) -> Self {
+        self.body = Some(outer);
+        self
+    }
+
+    /// The body's size: the diagonal of the box of its edges (and of the whole body's
+    /// vertices, [`Self::within_body`]); `None` with no edge.
+    fn size(&self) -> Option<f64> {
+        self.edges
+            .iter()
+            .filter_map(edge_in_box)
+            .reduce(Extent3d::union)
+            .map(|b| self.body.map_or(b, |o| b.union(o)))
+            .map(|b| b.size().length())
     }
 
     /// The accuracy a gap, or a surface written as another kind, is allowed without a raise:
@@ -1031,10 +1060,11 @@ impl<'a> Assembler<'a> {
         ) -> core::result::Result<(Bracket, Option<Bracket>), GapError>,
     ) -> Result<Option<f64>> {
         let fail = |e: GapError| match e {
-            GapError::Undecided { reached, .. } => BuildError::Undecided {
+            GapError::Undecided { reached, why } => BuildError::Undecided {
                 entity,
                 gap: kind,
                 reached,
+                why,
             },
             cause => BuildError::Gap { entity, cause },
         };
@@ -1212,11 +1242,16 @@ impl<'a> Assembler<'a> {
                 self.notes.push(Note::PatchContinued {
                     face: self.faces.get(fi).map_or(0, |f| f.entity),
                 });
-                // Each edge that was off keeps its gap on the continued patch.
-                for ((_, id, ..), per) in edges.iter().zip(found.iter_mut()) {
+                // Each edge that was off keeps its gap on the continued patch, raised to the
+                // writer's reading there as a gap on the patch as given is (row PF2658).
+                let kept = self.faces.get(fi).map(|f| &f.surface);
+                for ((_, id, curve, interval, _), per) in edges.iter().zip(found.iter_mut()) {
                     if let Some(k) = list.iter().position(|o| o.1 == *id) {
+                        let g = gaps.get(k).copied().flatten().map(|g| {
+                            kept.map_or(g, |s| g.max(writer_reading(curve, *interval, s, res)))
+                        });
                         for slot in per.iter_mut().filter(|x| x.0 == fi) {
-                            slot.1 = gaps.get(k).copied().flatten();
+                            slot.1 = g;
                         }
                     }
                 }
@@ -1224,12 +1259,7 @@ impl<'a> Assembler<'a> {
         }
         // The widest an edge's accuracy may be raised: the body's size over Test 82's ratio
         // (PF1659), the size the diagonal of the box of the body's edges.
-        let size = self
-            .edges
-            .iter()
-            .filter_map(edge_in_box)
-            .reduce(Extent3d::union)
-            .map(|b| b.size().length());
+        let size = self.size();
         // Each edge whose gap past the zone is now its accuracy, with that accuracy.
         let mut recorded: Vec<(EdgeId, f64)> = Vec::new();
         for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
@@ -2553,5 +2583,25 @@ mod gap_tests {
             ended(0.0, 1.65e-3, Short::Stopped),
             Err(BuildError::Undecided { entity: 7, .. })
         ));
+    }
+
+    /// Row PF2871: an undecided gap's kind is its search's, not always a spent budget: a
+    /// stop is the caller's, floating point with no finite bound the method's.
+    #[test]
+    fn an_undecided_gap_keeps_its_searchs_kind() {
+        use scx_num::error::ErrorKind;
+        let kind = |why| ended(0.0, f64::INFINITY, why).unwrap_err().kind();
+        assert_eq!(kind(Short::Stopped), ErrorKind::Cancelled);
+        assert_eq!(kind(Short::Precision), ErrorKind::Unsupported);
+        assert_eq!(kind(Short::DegenerateApex), ErrorKind::Unsupported);
+        assert_eq!(kind(Short::Defect("search")), ErrorKind::Defect);
+        let spent = ended(
+            0.0,
+            1.65e-3,
+            Short::Exhausted(scx_num::budget::Exhausted { limit: 1 }),
+        )
+        .unwrap_err();
+        assert_eq!(spent.kind(), ErrorKind::Exhausted);
+        assert_eq!(spent.name(), "step_gap_undecided");
     }
 }

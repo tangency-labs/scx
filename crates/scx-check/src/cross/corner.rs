@@ -25,6 +25,10 @@
 //!   Where a shared edge's tube drops an end run at `V` (row `PF1653`), the ball reaches at
 //!   least the run's reach from `V` (`least`, before the cut to the nearest edge): the run is
 //!   left to the asks, where the faces touch along the joint, and the hole takes it out.
+//!   A ball that would reach the far end of an edge from `V` (the run's reach taking it to
+//!   the cap, set by an edge that edge ends on) stops [`FAR_SHARE`] of the way there instead
+//!   (row `PF2850`, the tube flare's split corner): holding the edge whole, it reads no
+//!   passage and stays open.
 //!
 //! The ball has an inner disc of radius `inner`, the widest whose bound (below) is within
 //! the allowance, `gap` the least distance from
@@ -213,7 +217,10 @@
 //! `V` are the one sector from the second pass's out edge to the first pass's in edge. There
 //! the face's box is read a period past each end across the seam ([`across_seam`]: the same
 //! points), each hole about its foot is carried a period over to the box's other end
-//! ([`seam_copies`]), and a band is cut short at either foot. Each of the two edges leaves `V`'s
+//! ([`seam_copies`]), and a band is cut short at either foot. A tube's dropped run there is
+//! read beside the foot, a period across the seam where that is nearer ([`runs_about`], row
+//! `PF2838`): read at the box's other end, its hull with the foot spanned the whole period and
+//! sized the ball past the face's next edge. Each of the two edges leaves `V`'s
 //! end within the ball over a parameter run whose derivative is enclosed
 //! ([`Curve::enclose_derivs_over`]); by the mean value theorem every point of that run lies
 //! along a direction of the enclosure's projection from the edge's end (a cone), and the
@@ -222,6 +229,19 @@
 //! within the ball lies in the sector swept from the out edge's cone to the in edge's,
 //! counter-clockwise about `n` where `S_u x S_v` points along `n` and clockwise otherwise,
 //! the two cones included.
+//!
+//! **A pass-through vertex** (row `PF2890`). A joint's curve may be split at vertices that
+//! are no corner of it: a closed spring edge cut where the round's seam meets it and again
+//! where the wall's does, each face passing each cut from one piece of the curve onto the
+//! next (plainly, or across its own seam). A ball about one cut whose reach holds the other
+//! then finds the edge from `V` ending inside it, and `leaving` refused it. Where an edge's
+//! far end lies within the ball's reach and is such a vertex ([`through`]: both faces the
+//! edge bounds pass it once, from the edge onto one other edge, the same for both), and that
+//! edge is the same curve with its parameters running on bit for bit there, the edge is read
+//! on along the curve through it ([`run`]), edge after edge; a run that comes back round to
+//! `V` is cut at its middle, each of `V`'s two edges reading its half. Then `leaving` proves,
+//! as for any edge, that the run leaves the ball once and stays out. An edge whose far end
+//! lies past the reach is read as before.
 //!
 //! **The meeting cone.** Every point of both surfaces in the ball is a zero of the height
 //! difference `D = h_a - h_b` over the plane, and lies along one of a set of directions from
@@ -317,8 +337,9 @@
 //! ([`Why::TangentCorner`](crate::Why::TangentCorner)). Otherwise nothing is proved and the
 //! search goes on as without the ball.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, UseGeom, VertexId};
 use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -528,13 +549,7 @@ struct Passage {
 /// G2 patches, whose edge runs 2 r from the vertex, its last piece from 0.97 r out, row
 /// `PF2380`), that piece is halved, its first half kept, while it is longer than the first:
 /// a finer cut of the same edge, each piece still proved by its own box.
-fn leaving(
-    curve: &Curve,
-    over: scx_num::extent1d::Extent1d,
-    at_start: bool,
-    v: Point3,
-    r: f64,
-) -> Option<Vec3<Ivl>> {
+fn leaving(curve: &Curve, over: Extent1d, at_start: bool, v: Point3, r: f64) -> Option<Vec3<Ivl>> {
     let (t0, t1) = (over.min(), over.max());
     let span = t1 - t0;
     let d = curve.enclose_derivs_over::<1>(Ivl::new(t0, t1)).d[0];
@@ -567,9 +582,12 @@ fn leaving(
     let mut run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
     // perf: one curve enclosure per halving, only where every piece came within `r` (row
     // PF2380).
+    // perf: down to a quarter of the first piece (`LEAVING_FINEST`), where the far end lies
+    // just past the ball (row PF2850).
+    let finest = first / LEAVING_FINEST;
     while run == pieces
         && let (Some(&x0), Some(&x1)) = (cuts.get(pieces - 1), cuts.last())
-        && x1 - x0 > first
+        && x1 - x0 > finest
     {
         cuts.insert(pieces, 0.5 * (x0 + x1));
         pieces += 1;
@@ -591,7 +609,7 @@ fn leaving(
             if box_lower(v, &[p.x, p.y, p.z]) > r {
                 continue;
             }
-            if y1 - y0 <= first {
+            if y1 - y0 <= finest {
                 return false;
             }
             let m = 0.5 * (y0 + y1);
@@ -620,6 +638,11 @@ fn leaving(
         )
     })
 }
+
+/// How much finer than the first piece [`leaving`] cuts the pieces near the ball's rim: a
+/// choice of method, each piece proved by its own box (row `PF2850`: the tube flare's short
+/// edge, whose far end lies a tenth past the ball, [`FAR_SHARE`]).
+const LEAVING_FINEST: f64 = 4.0;
 
 /// Whether face `f`'s procedural surface `s` is singular at `vertex`'s foot (module doc, "A
 /// singular foot"): no normal there.
@@ -1020,6 +1043,30 @@ fn meet_reach(
     (!reach.is_nan() && !kappa.is_nan()).then_some((reach, kappa))
 }
 
+/// The least distance from `v` to the far end of an edge of either face's pass through
+/// `vertex` ([`pass_uses`]); `None` where a face passes it otherwise.
+fn far_end(faces: [Face<'_>; 2], vertex: VertexId, v: Point3) -> Option<f64> {
+    let mut far = f64::INFINITY;
+    for f in faces {
+        let (w, u) = pass_uses(f, vertex)?;
+        for x in [w, u] {
+            let e = x.edge();
+            let other = if e.start().id() == vertex {
+                e.end()
+            } else {
+                e.start()
+            };
+            far = far.min((other.point() - v).length());
+        }
+    }
+    Some(far)
+}
+
+/// How far toward an edge's far end a ball that would hold it whole reaches instead
+/// ([`local`]): its pieces past the ball are then proved by their own boxes ([`leaving`]).
+/// A choice of method: the ball is any radius that leaves each edge before it ends.
+const FAR_SHARE: f64 = 0.9;
+
 /// Face `f`'s passage through `vertex` (at `v`), or `None` where it is not one plain pass
 /// (module doc).
 fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> {
@@ -1042,7 +1089,7 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
         } else {
             interval.max()
         };
-        let d = leaving(curve, *interval, at_start, v, r)?;
+        let d = leaving(curve, run(e, vertex, v, r)?, at_start, v, r)?;
         let at = curve.point(tv);
         if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
             *slot = (d, (at - v).length());
@@ -1055,6 +1102,93 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
         ids,
         ends,
     })
+}
+
+/// How far at most a chain of edges is followed through pass-through vertices ([`run`]): a
+/// choice of method; a longer chain leaves the corner open as before.
+const THROUGH: usize = 8;
+
+/// The parameters of edge `e`'s curve, from its end at `vertex` (at `v`), that the ball of
+/// radius `r` reads it over (module doc, "A pass-through vertex", row `PF2890`): its own
+/// interval, or where its far end lies within `r` of `v` and is a pass-through vertex
+/// ([`through`]), the run on along the same curve through it, edge after edge, to the first
+/// far end that is not; where that run comes back to `vertex` (a closed curve split at
+/// vertices of the joint), to the middle of the run, the half from this end. `None` where
+/// the run cannot be read.
+// perf: one distance per edge from the vertex, and where its far end lies in the ball, a walk
+// of the two faces' loops per pass-through vertex, at most `THROUGH` (row PF2890).
+fn run(e: Edge<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Extent1d> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let up = e.start().id() == vertex;
+    let (mut lo, mut hi) = (interval.min(), interval.max());
+    let (mut cur, mut from) = (e, vertex);
+    for _ in 0..THROUGH {
+        let far = if cur.start().id() == from {
+            cur.end()
+        } else {
+            cur.start()
+        };
+        if far.id() == vertex {
+            // Round to the vertex again: each end reads its half.
+            let mid = 0.5 * (lo + hi);
+            return Extent1d::new(if up { lo } else { mid }, if up { mid } else { hi });
+        }
+        if (far.point() - v).length() > r {
+            break;
+        }
+        let Some(next) = through(cur, far.id()) else {
+            break;
+        };
+        let EdgeShape::Curve {
+            curve: c2,
+            interval: i2,
+        } = next.shape()
+        else {
+            break;
+        };
+        // The same curve, its parameters running on bit for bit at the vertex.
+        if c2 != curve {
+            break;
+        }
+        if up && i2.min() == hi {
+            hi = i2.max();
+        } else if !up && i2.max() == lo {
+            lo = i2.min();
+        } else {
+            break;
+        }
+        (cur, from) = (next, far.id());
+    }
+    Extent1d::new(lo, hi)
+}
+
+/// The edge that edge `e` runs on into at its end `vertex` where that is a pass-through vertex
+/// of the joint (module doc, "A pass-through vertex"): each of the two faces `e` bounds passes
+/// `vertex` once ([`pass_uses`]: plainly, or across its own seam), from `e` onto one other
+/// edge, the same for both. `None` otherwise.
+fn through<'a>(e: Edge<'a>, vertex: VertexId) -> Option<Edge<'a>> {
+    let faces: Vec<Face<'a>> = e.uses().map(scx_brep::Use::face).collect();
+    let [fa, fb] = faces.as_slice() else {
+        return None;
+    };
+    if fa.id() == fb.id() {
+        return None;
+    }
+    let next = |f: Face<'a>| {
+        let (w, u) = pass_uses(f, vertex)?;
+        let (iu, iw) = (u.edge().id(), w.edge().id());
+        if iu == e.id() && iw != e.id() {
+            Some(w.edge())
+        } else if iw == e.id() && iu != e.id() {
+            Some(u.edge())
+        } else {
+            None
+        }
+    };
+    let (na, nb) = (next(*fa)?, next(*fb)?);
+    (na.id() == nb.id()).then_some(na)
 }
 
 /// The out use and the in use of face `f`'s one pass through `vertex` (module doc, "Each
@@ -1671,6 +1805,14 @@ pub(super) fn local(
         .max((4.0 * reach).min(0.5 * cap).min(chart))
         .max(least)
         .min(cap);
+    // A ball reaching an edge's far end holds that edge whole, and no passage is read
+    // (`leaving`): where the run's reach takes the ball to the cap and the cap is an edge
+    // from the vertex ending on another (the tube flare's short edge, row `PF2850`), the ball
+    // stops [`FAR_SHARE`] of the way to that end. Only a ball that would be open is cut.
+    let r = match far_end([a, b], vertex, v) {
+        Some(far) if far <= r => FAR_SHARE * far,
+        _ => r,
+    };
     // The inner disc is at most the room wide: a ball no wider proves nothing past it.
     if r.is_nan() || r <= room {
         return Local::Open;
@@ -2303,11 +2445,7 @@ fn across_seam(
     own: Option<Extent2d>,
 ) -> Option<Extent2d> {
     let own = own?;
-    let seamed = f.loops().flat_map(scx_brep::Loop::uses).any(|u| {
-        super::seam(u.edge(), f)
-            && (u.edge().start().id() == vertex || u.edge().end().id() == vertex)
-    });
-    if !seamed {
+    if !seamed_at(f, vertex) {
         return Some(own);
     }
     let d = s.domain();
@@ -2318,6 +2456,76 @@ fn across_seam(
         own.x_max() + pu,
         own.y_max() + pv,
     )
+}
+
+/// Whether face `f`'s seam runs into `vertex` ([`across_seam`], row `PF2850`).
+fn seamed_at(f: Face<'_>, vertex: VertexId) -> bool {
+    f.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+        super::seam(u.edge(), f)
+            && (u.edge().start().id() == vertex || u.edge().end().id() == vertex)
+    })
+}
+
+/// The dropped end runs `toward` of face `f` (surface `s`) read about `foot` (row `PF2838`):
+/// where the face's seam runs into `vertex` ([`across_seam`]), each run moved a period either
+/// way along each closed direction, or not at all, whichever puts its middle nearest the
+/// foot, its moved sides rounded outward (the same points: the surface repeats over the
+/// period). A run beside the foot across the seam is then read there, not a period away at
+/// the box's other end, where its hull with the foot would span the whole period. `toward`
+/// as given otherwise.
+// perf: one walk of the face's loops per call (`seamed_at`), and at a seam vertex three
+// candidate boxes per run and closed direction (row PF2838).
+fn runs_about(
+    f: Face<'_>,
+    s: &Surface,
+    vertex: VertexId,
+    foot: Point2,
+    toward: &[Extent2d],
+) -> Vec<Extent2d> {
+    if !seamed_at(f, vertex) {
+        return toward.to_vec();
+    }
+    let d = s.domain();
+    let periods = [d.u.period(), d.v.period()];
+    toward
+        .iter()
+        .filter_map(|&b| {
+            let mut b = b;
+            for (k, p) in periods.into_iter().enumerate() {
+                let Some(p) = p else {
+                    continue;
+                };
+                let off = |x: Extent2d| {
+                    let m = x.mid();
+                    if k == 0 {
+                        (m.x - foot.x).abs()
+                    } else {
+                        (m.y - foot.y).abs()
+                    }
+                };
+                b = [Some(b), period_moved(b, k, p), period_moved(b, k, -p)]
+                    .into_iter()
+                    .flatten()
+                    .min_by(|x, y| off(*x).total_cmp(&off(*y)))?;
+            }
+            Some(b)
+        })
+        .collect()
+}
+
+/// `b` moved by `d` along axis `k`, its sides rounded outward by the move's rounding.
+fn period_moved(b: Extent2d, k: usize, d: f64) -> Option<Extent2d> {
+    let side = |lo: f64, hi: f64| {
+        let r = 4.0 * f64::EPSILON * (d.abs() + lo.abs().max(hi.abs()));
+        (lo + d - r, hi + d + r)
+    };
+    if k == 0 {
+        let (lo, hi) = side(b.x_min(), b.x_max());
+        Extent2d::from_bounds(lo, b.y_min(), hi, b.y_max())
+    } else {
+        let (lo, hi) = side(b.y_min(), b.y_max());
+        Extent2d::from_bounds(b.x_min(), lo, b.x_max(), hi)
+    }
 }
 
 /// Face `f`'s uv box `uv` run on a period past each end across a seam that runs into `vertex`
@@ -3291,9 +3499,8 @@ pub(super) struct Widest {
 /// loop passes the vertex in along an edge, round a point edge from the vertex to itself
 /// that only `f` uses, and out along another edge.
 fn vanishes_at(f: Face<'_>, vertex: VertexId) -> bool {
-    let point = |e: scx_brep::Edge<'_>| {
-        e.start().id() == vertex && e.end().id() == vertex && e.uses().len() == 1
-    };
+    let point =
+        |e: Edge<'_>| e.start().id() == vertex && e.end().id() == vertex && e.uses().len() == 1;
     f.loops().any(|l| {
         l.uses().any(|u| {
             let w = u.next();
@@ -3495,7 +3702,9 @@ pub(super) fn hole(
     let p = passage(f, vertex, at, r)?;
     // Where the face's seam runs into the vertex, the hole runs on past the box's end across
     // it ([`across_seam`]); [`seam_copies`] carries it to the other end.
-    hole_at(s, seam_box(f, s, vertex, uv), p.foot, at, r, toward)
+    // The runs are read beside the foot ([`runs_about`], row `PF2838`).
+    let runs = runs_about(f, s, vertex, p.foot, toward);
+    hole_at(s, seam_box(f, s, vertex, uv), p.foot, at, r, &runs)
 }
 
 /// [`hole`] about the uv point `foot` of the face's box `uv`.
@@ -3558,7 +3767,21 @@ fn hole_at(
             2 => Extent2d::from_bounds(b.x_min(), x, b.x_max(), b.y_max()),
             _ => Extent2d::from_bounds(b.x_min(), b.y_min(), b.x_max(), x),
         };
-        for (k, &g) in goal.iter().enumerate() {
+        // The side with the farthest to grow first (row `PF2850`, sizing only): a run leaving
+        // the foot along a diagonal in uv is enclosed by a box wider than itself, and grown in
+        // a fixed order the side across the run took the ball's room, so the side along it
+        // stopped short of the run's end (the tube flare's split corner).
+        let speed = [su, su, sv, sv];
+        let far = |k: usize| match (goal.get(k), speed.get(k)) {
+            (Some(&g), Some(&s)) => (g - side(run, k)).abs() * s,
+            _ => 0.0,
+        };
+        let mut order = [0, 1, 2, 3];
+        order.sort_by(|&i, &j| far(j).total_cmp(&far(i)));
+        for k in order {
+            let Some(&g) = goal.get(k) else {
+                continue;
+            };
             // The way side `k` grows: down for the low sides, up for the high ones.
             let out = if k % 2 == 0 { -1.0 } else { 1.0 };
             if (g - side(run, k)) * out <= 0.0 {
@@ -3770,7 +3993,9 @@ pub(super) fn run_hole(
     r: f64,
     toward: &[Extent2d],
 ) -> Option<Extent2d> {
-    let hull = toward_hull(foot(f, vertex)?, toward, uv)?;
+    let ft = foot(f, vertex)?;
+    let runs = runs_about(f, s, vertex, ft, toward);
+    let hull = toward_hull(ft, &runs, seam_box(f, s, vertex, uv))?;
     if encloses_no_area(hull, uv) {
         return None;
     }
@@ -3969,7 +4194,11 @@ pub(super) fn reach_toward(
     at: Point3,
     toward: &[Extent2d],
 ) -> Option<f64> {
-    let hull = toward_hull(foot(f, vertex)?, toward, uv)?;
+    // Across a face's seam at the vertex the runs are read beside the foot ([`runs_about`]),
+    // on the box run on past its ends ([`seam_box`]).
+    let ft = foot(f, vertex)?;
+    let runs = runs_about(f, s, vertex, ft, toward);
+    let hull = toward_hull(ft, &runs, seam_box(f, s, vertex, uv))?;
     let d = s.box_over(hull)?.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON);
     d.is_finite().then_some(d)
 }
@@ -4135,6 +4364,28 @@ fn swept(bx: Extent2d, boxes: &[Extent2d], axis: usize, covered: bool) -> Vec<Ex
 
 #[cfg(test)]
 mod tests {
+
+    /// Row PF2838: a run moved a period across a seam keeps every point it held, its moved
+    /// sides rounded outward, and moves along its own axis only.
+    #[test]
+    fn a_run_moved_a_period_holds_its_points_moved() {
+        let p = 31.415_926_535_897_93;
+        let b = Extent2d::from_bounds(31.3, 6.5, 31.415_926_535_897_935, 6.9)
+            .unwrap_or_else(|| unreachable!());
+        let m = period_moved(b, 0, -p).unwrap_or_else(|| unreachable!());
+        assert!(
+            m.x_min() <= b.x_min() - p && m.x_max() >= b.x_max() - p,
+            "{m:?}"
+        );
+        assert!(m.x_max() < 1e-12 && m.x_min() > -0.2, "{m:?}");
+        assert_eq!((m.y_min(), m.y_max()), (b.y_min(), b.y_max()));
+        let v = period_moved(b, 1, p).unwrap_or_else(|| unreachable!());
+        assert_eq!((v.x_min(), v.x_max()), (b.x_min(), b.x_max()));
+        assert!(
+            v.y_min() <= b.y_min() + p && v.y_max() >= b.y_max() + p,
+            "{v:?}"
+        );
+    }
     use super::*;
 
     /// A passage's arcs, its edges ending at the vertex.

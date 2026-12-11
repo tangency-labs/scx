@@ -883,3 +883,86 @@ fn a_fold_on_a_creases_chord_halves_the_crease() {
         }
     }
 }
+
+/// The seed-0 block with its top a degree-2 net creased along two `u` knot lines a hundredth of
+/// its width apart (each a double knot), the strip between them pulled at its middle `v` row
+/// back across the first line by `back` and up by `up`, in parts of the face's width (PF2901).
+fn pulled_strip(back: f64, up: f64) -> Brep {
+    let doc = Document::default();
+    let found = generate(Kind::Block, 0, 1).unwrap().draft;
+    let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let top = found
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.z_min() > 0.5))
+        .unwrap();
+    let id = top.id();
+    let uv = top.uv_box().unwrap();
+    let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+    let rec = d.face_mut(id).unwrap();
+    let Surface::Plane(plane) = rec.surface.clone() else {
+        panic!("the block's top is a plane");
+    };
+    let flat = Surface::Plane(plane);
+    let at = |u: f64, v: f64| flat.point(Point2::new(u, v));
+    let p0 = at(0.0, 0.0);
+    let n: Vec3 = (at(1.0, 0.0) - p0)
+        .cross(at(0.0, 1.0) - p0)
+        .normalized()
+        .unwrap()
+        .into();
+    let a = 0.51;
+    let ku = [0.0, 0.0, 0.0, 0.5, 0.5, a, a, 1.0, 1.0, 1.0];
+    let kv = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let xu = greville(&ku, uv.x_min(), uv.x_max());
+    let xv = greville(&kv, uv.y_min(), uv.y_max());
+    let w = uv.x_max() - uv.x_min();
+    let mut pts = Vec::new();
+    for (i, &u) in xu.iter().enumerate() {
+        for (j, &v) in xv.iter().enumerate() {
+            // The strip's own control row, the one between the two double knots.
+            let (du, dz) = if i == 3 && j == 1 {
+                (-back * w, up * w)
+            } else {
+                (0.0, 0.0)
+            };
+            let p = at(u + du, v) + n * dz;
+            pts.push([p.x, p.y, p.z]);
+        }
+    }
+    let scale = |k: &[f64], lo: f64, hi: f64| k.iter().map(|t| lo + t * (hi - lo)).collect();
+    let ku = KnotVector::new(2, scale(&ku, uv.x_min(), uv.x_max())).unwrap();
+    let kv = KnotVector::new(2, scale(&kv, uv.y_min(), uv.y_max())).unwrap();
+    let net = Net::new(xu.len(), xv.len(), pts).unwrap();
+    rec.surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// PF2901 (the aircraft piece's skins, #813, under the deferred display plan): a triangle
+/// folded over a crease's side whose third corner lies farther from the side's chord than the
+/// chord sags is too big for its bend; it does not stand on a sagging chord (PF2880). Halving
+/// that side only fanned it into folded halves, twice as many each round: here the budget of a
+/// million units ran out after 35 s (a capture face reached 143k halved sides by round 18). It
+/// takes its centroid instead, and the strip pulled back over its crease meshes closed within
+/// the chord in a few hundred triangles.
+#[test]
+fn a_fold_far_from_a_creases_chord_takes_its_centroid() {
+    let body = pulled_strip(0.05, 0.02);
+    let chord = 0.2;
+    let (plan, _) = scx_tess::display_plan(
+        &body,
+        &spec(chord),
+        scx_num::cert::Proofs::Defer,
+        &mut Budget::new(1 << 20),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
+    let mesh = plan.mesh();
+    let m = oracle::Mesh {
+        vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+        triangles: mesh.triangles.clone(),
+    };
+    let v = oracle::violations(&m, oracle::Limits::default());
+    assert!(v.is_empty(), "{v:?}");
+    assert!(mesh.triangles.len() < 2_000, "{}", mesh.triangles.len());
+}

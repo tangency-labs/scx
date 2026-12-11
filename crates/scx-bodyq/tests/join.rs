@@ -246,5 +246,8 @@ fn a_held_solidcraft_body_s_flags_are_continuity_s_at_less_cost() {
     assert!(differs.iter().all(|d| d.1), "{differs:?}");
     assert!(differs.is_empty(), "{differs:?}");
     assert!(refuted > 0);
-    assert!(spent_join * 4 < spent_cont, "{spent_join} vs {spent_cont}");
+    // 3114 vs 8648 units: continuity's G0-G2 proofs read the body's equal-weight rational
+    // edge curves as their polynomial twins (PF2897; 30020 units before), join's are mostly
+    // station reads
+    assert!(spent_join * 2 < spent_cont, "{spent_join} vs {spent_cont}");
 }

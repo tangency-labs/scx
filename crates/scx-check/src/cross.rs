@@ -1394,7 +1394,15 @@ fn pair(
             if !shared.is_empty() && least == 0.0 && !short() && !poles() {
                 continue;
             }
-            let towards = [0, 1].map(|j| toward_run(body, &bands, k.vertex, j));
+            // Where both faces are collapsed to the vertex, a side band's dropped run there
+            // too (row `PF2850`, [`pole_runs`]).
+            let towards = [(a, ia_box, 0), (b, ib_box, 1)].map(|(f, bx, j)| {
+                let mut runs = toward_run(body, &bands, k.vertex, j);
+                if poles() {
+                    runs.extend(pole_runs(body, &bands, f, bx, k.vertex, j));
+                }
+                runs
+            });
             // The ball's reach is chosen once, from the geometry, before anything is asked:
             // at least the dropped runs' reach, and far enough that the certified image of
             // each face's uv hull of the foot and its dropped runs lies in it, so the hole
@@ -1865,6 +1873,40 @@ fn toward_run(
         }
     }
     out
+}
+
+/// Where both faces are collapsed to `vertex` (row `PF2850`, the pf87 dome's halves at their
+/// pole): the uv boxes of face `k`'s side bands' strips past their stretch toward the vertex,
+/// on each band that dropped a failing end run there (`band` module doc, "Failing ends").
+/// The run is left to the asks with the rest of the box, beside the joint, where the faces lie
+/// within the allowance of each other and the intersector sweeps it; taken toward the ball as
+/// a tube's run is ([`toward_run`]), the ball is sized to hold it and the hole grows over it.
+/// `bx` is the face's box as asked. Sizing only: every box the hole takes is proved in the
+/// ball by its own image.
+fn pole_runs(
+    body: &Brep,
+    bands: &[(EdgeId, [band::Strip; 2])],
+    f: Face<'_>,
+    bx: Extent2d,
+    vertex: VertexId,
+    k: usize,
+) -> Vec<Extent2d> {
+    let Some(at) = corner::foot(f, vertex) else {
+        return Vec::new();
+    };
+    bands
+        .iter()
+        .filter_map(|(e, strips)| {
+            let edge = body.edge(*e)?;
+            let strip = strips.get(k)?;
+            let ends = [edge.start().id(), edge.end().id()];
+            ends.iter()
+                .zip(strip.dropped())
+                .any(|(&v, d)| v == vertex && d > 0.0)
+                .then(|| strip.run_toward(bx, at))
+                .flatten()
+        })
+        .collect()
 }
 
 /// How far the dropped end runs of the tubes in `bands` reach from `vertex` (`band::Strip::
