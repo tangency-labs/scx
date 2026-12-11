@@ -469,8 +469,10 @@ pub(crate) fn creases(
                 ahead,
                 moves: &run_moves,
             };
+            let breaks = moved_breaks(curve, [(oa, pa), (ob, pb)], *interval);
             let image = smooth_image(
                 (curve, *interval),
+                &breaks,
                 &|t: f64| moves(t, Approach::Above),
                 (back > 0.0 || ahead > 0.0).then_some(&run_on),
                 [xa, xb],
@@ -800,8 +802,10 @@ enum Smooth {
 /// touch along `curve(t) + move(t)`, and a meet of the two would be a touch the general
 /// method cannot trace. The pin carries such an edge as a tangent sector (`EdgeuseOffset`,
 /// the edge moved, never met), as [`crate::smooth::moved_edges`] does where the moved edge is
-/// a line or a circle; here it is a cubic interpolated through the moved stations. The
-/// stations double until the moved edge at each span's middle lies within the approximation
+/// a line or a circle; here it is a cubic interpolated through the moved stations, one piece
+/// for the edge and one for each run-on past its ends ([`RunOn`]), joined C0 at the source
+/// edge's ends (row `PF2950`: the continued faces may move the run-on with a slope jump
+/// there). In each piece the stations double until the moved edge at each span's middle lies within the approximation
 /// tolerance of the cubic (a refinement by that stated bound, as [`station_meet`]'s, not a
 /// retry: it stops, refused, where a doubling no longer lowers the deviation). Between
 /// stations the cubic is sampled: recorded `Owed::CreaseStations` (the same proof owed as a
@@ -825,6 +829,7 @@ enum Smooth {
 #[allow(clippy::too_many_arguments)]
 fn smooth_image(
     (curve, interval): (&Curve, Extent1d),
+    breaks: &[f64],
     moves: &dyn Fn(f64) -> Option<(Vec3, Vec3)>,
     run_on: Option<&RunOn<'_>>,
     [sa, sb]: [&Surface; 2],
@@ -869,6 +874,179 @@ fn smooth_image(
                 .is_ok_and(|i| i.foot().distance <= within + half)
         })
     };
+    // the stations' parameters in pieces (row `PF2950`): the run-on before the source edge,
+    // the edge cut at its `breaks`, the run-on after it. The moved run-on meets the moved
+    // edge with a slope jump where the faces' continuation is only G1 to them (the Ruled
+    // continuation), and the moved edge's curvature jumps where the faces are only C2 (their
+    // normals C1); one cubic through uniform stations across such a junction converges as
+    // the square of the spacing or not at all and stalls short of the tolerance. Each piece
+    // is fitted on its own and the pieces are joined C0, a knot of the cubic's degree at
+    // each junction.
+    let cuts: Vec<f64> = core::iter::once(first_t)
+        .chain(core::iter::once(lo).filter(|&lo| first_t < lo))
+        .chain(breaks.iter().copied().filter(|&t| lo < t && t < hi))
+        .chain([hi])
+        .chain(core::iter::once(last_t).filter(|&last| hi < last))
+        .collect();
+    let pieces = cuts.windows(2).filter_map(|w| match *w {
+        [a, b] if a < b => Some((a, b)),
+        _ => None,
+    });
+    let mut curve: Option<scx_nurbs::NurbsCurve<3>> = None;
+    let (mut dev, mut apart, mut joint) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (a, b) in pieces {
+        let piece = match smooth_piece((a, b), &moved, &on, within, budget, stop)? {
+            Piece::Fitted(piece) => piece,
+            Piece::Parts => return Ok(Smooth::Parts),
+            Piece::Refused => return Ok(Smooth::Refused),
+        };
+        dev = dev.max(piece.dev);
+        apart = apart.max(piece.apart);
+        curve = Some(match curve {
+            None => piece.curve,
+            // the pieces share their junction's station (both read `moved` at the same
+            // parameter), and each cubic meets it to its solve's rounding: the joint is their
+            // ends' midpoint, half their distance from each, added to the record
+            Some(c) => {
+                let gap = match (c.points().last(), piece.curve.points().first()) {
+                    (Some(p), Some(q)) => {
+                        Point3::new(p[0], p[1], p[2]).distance(Point3::new(q[0], q[1], q[2]))
+                    }
+                    _ => f64::INFINITY,
+                };
+                joint = joint.max(0.5 * gap);
+                match c.joined(&piece.curve, gap) {
+                    Ok(c) => c,
+                    Err(_) => return Ok(Smooth::Refused),
+                }
+            }
+        });
+    }
+    let Some(c) = curve else {
+        return Ok(Smooth::Refused);
+    };
+    let record = sampled_record(dev + joint + bound + apart, Owed::CreaseStations)?;
+    Ok(Smooth::Image(Stations {
+        curve: Curve::Nurbs(Arc::new(c)),
+        record,
+    }))
+}
+
+/// The parameters strictly inside `interval` where the source edge `curve` moved by its
+/// faces may fail to be three times differentiable, sorted (row `PF2950`): the curve's own
+/// knots, each pcurve's knots, and where a straight pcurve (a line, or a NURBS line of one
+/// span) crosses a knot line of its face's NURBS surface inside the surface's domain. Where a
+/// face's surface is only C2 its normal is only C1, and the moved edge's curvature jumps. A
+/// curved pcurve's crossings are not found: its fit converges more slowly across them and may
+/// refuse, as before.
+fn moved_breaks(
+    curve: &Curve,
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    interval: Extent1d,
+) -> Vec<f64> {
+    use scx_curve::Curve2;
+    use scx_nurbs_surface::ParamAxis;
+    let (lo, hi) = (interval.min(), interval.max());
+    let mut out: Vec<f64> = match curve {
+        Curve::Nurbs(n) => n.knots().to_vec(),
+        _ => Vec::new(),
+    };
+    for (surface, pcurve) in faces {
+        let straight = match pcurve {
+            Curve2::Line(_) => true,
+            Curve2::Nurbs(n) => {
+                out.extend_from_slice(n.knots());
+                n.degree() == 1 && n.points().len() == 2
+            }
+            _ => false,
+        };
+        let Surface::Nurbs(net) = surface else {
+            continue;
+        };
+        if !straight {
+            continue;
+        }
+        // a straight pcurve is affine in `t`: its uv at the interval's ends give each knot
+        // line's crossing
+        let (a, b) = (pcurve.point(lo), pcurve.point(hi));
+        for (axis, (x0, x1)) in [(ParamAxis::U, (a.x, b.x)), (ParamAxis::V, (a.y, b.y))] {
+            if x0 == x1 {
+                continue;
+            }
+            let knots = net.knots(axis);
+            let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+                continue;
+            };
+            let (k0, k1) = (x0.min(x1), x0.max(x1));
+            out.extend(
+                knots
+                    .iter()
+                    .filter(|&&k| first < k && k < last && k0 < k && k < k1)
+                    .map(|&k| lo + (hi - lo) * (k - x0) / (x1 - x0)),
+            );
+        }
+    }
+    distinct_breaks(out, (lo, hi))
+}
+
+/// `breaks` sorted, each kept only more than [`SAME_BREAK`] of the span inside `(lo, hi)` and
+/// past the break kept before it. A crossing is read through a pcurve's affine map, so it may
+/// fall a rounding away from the interval's end or another break (the spline prism's round:
+/// one unit in the last place below its end), which would leave a piece too short to hold
+/// stations; such a break is that end's or that break's junction.
+fn distinct_breaks(mut breaks: Vec<f64>, (lo, hi): (f64, f64)) -> Vec<f64> {
+    breaks.sort_by(f64::total_cmp);
+    let near = SAME_BREAK * (hi - lo);
+    let mut kept: Vec<f64> = Vec::with_capacity(breaks.len());
+    for t in breaks {
+        let after = kept.last().copied().unwrap_or(lo);
+        if t - after > near && hi - t > near {
+            kept.push(t);
+        }
+    }
+    kept
+}
+
+/// How close, as a share of the edge's parameter span, two of [`moved_breaks`]' cuts are the
+/// same junction: far above a parameter's rounding through a pcurve's map, far below any
+/// span of the stations (the doubling stops long before a piece's spacing reaches it).
+const SAME_BREAK: f64 = 1e-9;
+
+/// The edge moved at `t`, with half the moves' difference there ([`smooth_piece`]).
+type Moved<'a> = dyn Fn(f64, &mut Budget) -> Option<(Point3, f64)> + 'a;
+
+/// One piece of [`smooth_image`]'s fit, over the parameters `(a, b)`.
+enum Piece {
+    /// A station's moves part: no smooth edge.
+    Parts,
+    /// The cubic does not come within the approximation tolerance of the stations, or a
+    /// station is not on both exact offsets.
+    Refused,
+    /// The cubic through the piece's stations.
+    Fitted(Fitted),
+}
+
+/// A piece's cubic ([`Piece::Fitted`]), its largest deviation from the stations between its
+/// own, and the largest half-difference of the moves at its stations.
+struct Fitted {
+    curve: scx_nurbs::NurbsCurve<3>,
+    dev: f64,
+    apart: f64,
+}
+
+/// The cubic through the moved stations over `(a, b)`, one piece of [`smooth_image`]: the
+/// stations double until the moved edge at each span's middle lies within `within` of the
+/// cubic (a refinement by that stated bound, not a retry: it stops, refused, where a doubling
+/// no longer lowers the deviation). `moved(t)` is the station at `t` with its half-difference,
+/// `on(p, half)` whether `p` lies on both exact offsets.
+fn smooth_piece(
+    (a, b): (f64, f64),
+    moved: &Moved<'_>,
+    on: &dyn Fn(Point3, f64, &mut Budget) -> bool,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Piece, OffsetError> {
     let mut n: usize = 2;
     let mut last = f64::INFINITY;
     loop {
@@ -879,9 +1057,14 @@ fn smooth_image(
         let mut halves: Vec<f64> = Vec::with_capacity(steps + 1);
         for k in 0..=steps {
             budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-            let t = first_t + (last_t - first_t) * (k as f64) / (steps as f64);
+            // the piece's own ends exactly, so neighbouring pieces share their junction
+            let t = if k == steps {
+                b
+            } else {
+                a + (b - a) * (k as f64) / (steps as f64)
+            };
             let Some((p, half)) = moved(t, budget) else {
-                return Ok(Smooth::Parts);
+                return Ok(Piece::Parts);
             };
             points.push((t, p));
             halves.push(half);
@@ -896,17 +1079,21 @@ fn smooth_image(
         let Ok(spline) =
             scx_nurbs::fit::interpolate(&fit, &ts, 3.min(fit.len() - 1), &fixed, &fixed)
         else {
-            return Ok(Smooth::Refused);
+            return Ok(Piece::Refused);
         };
         let Ok(c) = spline.into_curve() else {
-            return Ok(Smooth::Refused);
+            return Ok(Piece::Refused);
         };
-        let c = Curve::Nurbs(Arc::new(c));
+        // a station the cubic cannot be read at is no finite distance from it
         let dev = points
             .iter()
             .skip(1)
             .step_by(2)
-            .map(|(t, p)| (c.point(*t) - *p).length())
+            .map(|(t, p)| {
+                c.point(*t, Approach::Above).map_or(f64::INFINITY, |q| {
+                    (Point3::new(q[0], q[1], q[2]) - *p).length()
+                })
+            })
             .fold(0.0_f64, f64::max);
         if dev <= within {
             if !points
@@ -914,14 +1101,17 @@ fn smooth_image(
                 .zip(&halves)
                 .all(|(&(_, p), &half)| on(p, half, budget))
             {
-                return Ok(Smooth::Refused);
+                return Ok(Piece::Refused);
             }
             let apart = halves.iter().copied().fold(0.0_f64, f64::max);
-            let record = sampled_record(dev + bound + apart, Owed::CreaseStations)?;
-            return Ok(Smooth::Image(Stations { curve: c, record }));
+            return Ok(Piece::Fitted(Fitted {
+                curve: c,
+                dev,
+                apart,
+            }));
         }
         if dev >= last {
-            return Ok(Smooth::Refused);
+            return Ok(Piece::Refused);
         }
         last = dev;
         n *= 2;
@@ -950,6 +1140,23 @@ mod tests {
     use scx_curve::Line;
     use scx_num::frame::Frame;
     use scx_surface::Plane;
+
+    /// A crossing a rounding below the edge's end (the spline prism's round, PF2950's CI)
+    /// or beside another break is that junction, not a piece of its own: a piece of no
+    /// width cannot hold stations and refused the edge. Breaks a real span apart stay.
+    #[test]
+    fn breaks_a_rounding_from_an_end_or_each_other_are_one_junction() {
+        let (lo, hi): (f64, f64) = (15.932_909_142_557_94, 30.918_611_168_925_143);
+        let breaks = vec![
+            hi.next_down(),
+            20.0,
+            lo.next_up(),
+            20.0_f64.next_up(),
+            25.0,
+            25.0,
+        ];
+        assert_eq!(distinct_breaks(breaks, (lo, hi)), vec![20.0, 25.0]);
+    }
 
     /// Two planes crossing along the y axis, met from an exact start and run on past the
     /// source crease's end (`Far::Past`): the cubic lies on the y axis out to the end plus the
@@ -1167,6 +1374,7 @@ mod tests {
         let alike = |_: f64| Some((up, up));
         let made = smooth_image(
             (&source, span),
+            &[],
             &alike,
             None,
             [&plane, &round],
@@ -1197,6 +1405,7 @@ mod tests {
         let parting = |t: f64| Some((up, up * (1.0 + t * (4.0 - t))));
         let made = smooth_image(
             (&source, span),
+            &[],
             &parting,
             None,
             [&plane, &round],
