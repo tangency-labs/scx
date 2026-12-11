@@ -81986,3 +81986,34 @@ scored as before, the same route). slow-downs: up to 400 uv cells per piece stil
 allowance against a flat-read face, and once per face its normal angle and its trims' lifts
 (`// perf:` at the call); measured net on 566 -10.1% total; 4567 +0.0003%, 1525 +0.003% (noise).
 solidcore bugs: none. pin-shape: none (scx's own routing).
+## PF2868 as built (12-06, area-fish-step-1): a pcurve leaving a partly collapsed side
+
+SolidCraft's fish sheet (STEP face #16727 on the rational corner patch #16688, degree 3 x 2,
+316 x 3 net, triple knots in u) was refused `step_waits_pcurve_fit`: the patch's side `v = 1`
+is one point for its first 181 rows only (u in [0.012452, ~0.012874]), and the edge #16723 (a
+degree-1 rail along `v = 1`) starts at that point. The fit's walk took the start's foot where
+the search found it, the far end of the collapsed part (u = 0.012452), so its first step crossed
+every knot line of the part; each crossing was a kink found by halving to the parameter's
+rounding (cuts at t = 7.8e-7, 2.6e-6, 3.5e-6 ...), 85 spans in all, and the search ended
+`Missed { Floor }` with 45 spans unbounded about 28 um from the corner.
+
+Fix (`scx-surface` `fit_pcurve.rs`, `InverseSource::end_foot`): where the end's iso line is not
+one point over its whole range (the existing pole rule) but is over a whole knot span beside
+the foot (`beside_pole`: a side collapses span by span, as its control points coincide), the
+foot is taken to the end of the collapsed part toward the walk's inner sample (`partial_pole`:
+knot by knot, then halved to the rounding in the span where it ends), and that coordinate is
+held over the first step as at a whole pole. Only the seed's uv moves; the fit is certified
+span by span against the edge as before. No tolerance raised, nothing sampled. The pin reads
+whole sides only (`poles_within`, `step-in/topology.rs`) and lets SMLib fit the pcurve (no
+certificate), so it has no counterpart: it imports the face alone as an open body (4 edges
+raised to 8.4e-2 mm, Test #59/#82 failures).
+
+- Result: #16727's pcurve fit now ends `Within`; the face moves on to the next refusal,
+  `step_edge_past_patch` on edge #13348 (PF2871's family). Wall time on the face alone
+  3.0 s -> 0.6 s (no 85-span search).
+- Tests: `scx-surface fit_pcurve::tests::a_line_leaving_a_partly_collapsed_side_starts_where_the_side_leaves_its_point`
+  (degree-1 sheet whose `v = 1` side is a point over [0, 0.5] with five knot lines; fails
+  before the fix).
+- retries: none. slow-downs: two `collapsed` asks per end of every NURBS fit (one knot span
+  each side of the foot), plus a knot walk and halving only where a partial pole is found.
+  sampled: none. solidcore bugs: none. pin-shape: none.

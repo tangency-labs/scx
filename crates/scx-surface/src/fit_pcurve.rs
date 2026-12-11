@@ -1324,6 +1324,9 @@ impl<'a> InverseSource<'a> {
     /// end's iso line along `k` is one point within `tol` (a pole, exact or to the
     /// resolution only: PF2216's fitted cap side 2e-9 long), every `k` is a foot within
     /// `tol`, so the foot's own says nothing and the walk carries it in from the curve.
+    /// Where the iso line is one point within `tol` over part of its range only, the foot
+    /// is taken to the end of that part toward the curve ([`Self::partial_pole`], PF2868),
+    /// and the coordinate held there.
     /// Otherwise, on a degenerate edge by the partials alone (one at most [`DEGENERATE`] of the other's
     /// length, its side not a point), the coordinate along it is taken from the curve
     /// [`POLE_APPROACH`] halvings toward `inner`.
@@ -1340,6 +1343,15 @@ impl<'a> InverseSource<'a> {
             // The whole face one point to the resolution: nothing to read.
             [true, true] => return Ok((uv, None)),
             [false, false] => {}
+        }
+        if let Some(k) = [0, 1].into_iter().find(|&k| self.beside_pole(uv, k)) {
+            // The walk's inner sample (from the start, found without a warm start: one in
+            // the pole's part would be wherever the search stopped there too).
+            let toward = match near {
+                Some(n) => n,
+                None => self.nearest_foot(inner, None)?,
+            };
+            return Ok((self.partial_pole(uv, k, toward), Some(k)));
         }
         let side = [Approach::Above, Approach::Above];
         let jet = self.surface.jet::<1>(uv, side);
@@ -1366,6 +1378,91 @@ impl<'a> InverseSource<'a> {
     /// that every coordinate `k` along it is a foot within `tol` of the same points.
     fn collapsed(&self, uv: Point2, k: usize) -> bool {
         self.alike(uv, k, None)
+    }
+
+    /// Whether the iso line through `uv` along `k` is one point within `tol` over a whole
+    /// knot span beside `uv`'s own `k` (either side): a pole over part of the line's range
+    /// only (PF2868: a rational corner patch whose side `v = 1` is one point for the first
+    /// 181 of its 316 rows). A side collapses span by span (a span's curve is one point only
+    /// where its control points are), so one span decides; a regular side whose span is
+    /// within `tol` is shorter than the resolution there, as good as one point.
+    fn beside_pole(&self, uv: Point2, k: usize) -> bool {
+        let axis = if k == 0 { ParamAxis::U } else { ParamAxis::V };
+        let kv = self.net.knot_vector(axis);
+        let own = coord([uv.x, uv.y], k);
+        let knots = kv.knots();
+        let below = knots.iter().rev().copied().find(|&x| x < own);
+        let above = knots.iter().copied().find(|&x| x > own);
+        [below, above]
+            .into_iter()
+            .flatten()
+            .any(|x| self.alike(uv, k, Some(x)))
+    }
+
+    /// `uv` with its `k` taken to the end, toward `toward`'s, of the part of the iso line
+    /// through it along `k` that is one point within `tol` with it ([`Self::beside_pole`]):
+    /// knot by knot, then halved to the parameter's rounding in the span where the part
+    /// ends (it ends at a knot where the side is a pole exactly). Every point of that part is
+    /// the same foot to `tol`; its end is where the curve leaves the pole along the side
+    /// (PF2868: the start's foot was found at the far end of the part, and the walk's first
+    /// step crossed every knot line of it, splitting the fit at each). Only the seed's uv
+    /// moves: the fit is certified span by span against the curve as ever.
+    fn partial_pole(&self, uv: Point2, k: usize, toward: Point2) -> Point2 {
+        let axis = if k == 0 { ParamAxis::U } else { ParamAxis::V };
+        let (own, goal) = (coord([uv.x, uv.y], k), coord([toward.x, toward.y], k));
+        let at = |x: f64| {
+            if k == 0 {
+                Point2::new(x, uv.y)
+            } else {
+                Point2::new(uv.x, x)
+            }
+        };
+        if own == goal {
+            return uv;
+        }
+        let up = goal > own;
+        let knots = self.net.knot_vector(axis).knots();
+        let mut stops: Vec<f64> = knots
+            .iter()
+            .copied()
+            .filter(|&x| {
+                if up {
+                    own < x && x < goal
+                } else {
+                    goal < x && x < own
+                }
+            })
+            .collect();
+        if !up {
+            stops.reverse();
+        }
+        stops.push(goal);
+        stops.dedup();
+        // The last parameter the part reaches (`lo`) and the first it does not (`hi`).
+        let mut lo = own;
+        let mut hi = None;
+        for x in stops {
+            if self.alike(uv, k, Some(x)) {
+                lo = x;
+            } else {
+                hi = Some(x);
+                break;
+            }
+        }
+        let Some(mut hi) = hi else {
+            return at(lo);
+        };
+        loop {
+            let m = 0.5 * (lo + hi);
+            if !((lo < m && m < hi) || (hi < m && m < lo)) {
+                return at(lo);
+            }
+            if self.alike(uv, k, Some(m)) {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
     }
 
     /// Whether the iso line through `uv` along `k` is one point within `tol` over its whole
