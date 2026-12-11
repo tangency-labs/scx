@@ -14,6 +14,7 @@ use scx_local::{
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Claim};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1210,6 +1211,39 @@ fn a_bottom_moved_past_a_pin_joined_to_a_ribs_flat_side_builds_to_its_closed_for
             replace(&b, &[(bottom, plane(-d, -1.0))]).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
         close(vol(&done.body), 16.0 * (1.0 + d) + (0.14 - d) * a);
         assert_eq!(class(&done.body), Class::Solid, "d {d}");
+    }
+}
+
+/// PF3009: the PF111 rib and pin with the pin the resolution off the rib's `x = 1` side. The
+/// union reads the line within the coincidence reach as a touch: a four-fin line on the pin,
+/// the resolution off the rib, recorded so. Each move keeps that line on its curve over a
+/// new run (shorter for `d` 0.07, longer for `d` -0.05); its record is proved afresh over
+/// that run, so the rib's pcurves are written to it. Before PF3009 the record was dropped and
+/// both moves answered `Defect(Pcurves(OffSurface { miss: 1e-5 }))`.
+#[test]
+fn a_bottom_moved_past_a_pin_the_resolution_off_a_ribs_flat_side_builds_to_its_closed_form() {
+    let r = 0.07;
+    let res = Document::default().resolution().zone().mm();
+    let (pins, ribs) = ([([1.0 - r - res, 0.0], r)], [[1.0, 1.4, -1.0, 1.0]]);
+    bottom_moved_over_touching_feet(&pins, &ribs, 0.8 + PI * r * r);
+    // The line's record on each result: certified on its faces, the resolution off the rib.
+    let b = block_on_pins(&pins, &ribs);
+    for d in [0.07, -0.05] {
+        let done = replace(&b, &[(bottom_of(&b), plane(-d, -1.0))]).unwrap();
+        let line = done
+            .body
+            .edges()
+            .find(|e| e.fins().len() == 4)
+            .unwrap_or_else(|| panic!("d {d}: no four-fin line"));
+        let rec = line
+            .accuracy()
+            .unwrap_or_else(|| panic!("d {d}: no record"));
+        let Basis::Certified(c) = rec.basis else {
+            panic!("d {d}: {rec:?}")
+        };
+        assert_eq!(c.claim, Claim::CurveOnSurfaces, "d {d}");
+        let acc = rec.acc.length().mm();
+        assert!(acc >= res && acc < 1.01 * res, "d {d}: {acc}");
     }
 }
 
