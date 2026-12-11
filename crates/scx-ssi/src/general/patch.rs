@@ -3,8 +3,10 @@
 //! any uv box (research 73 §4.4, row SM5): [`scx_surface::patch`], where the blend's station
 //! (research 80 row BL1) reads it too, and the interval helpers the systems here share.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 
@@ -23,6 +25,52 @@ pub(crate) fn lift(v: Vec3) -> Vec3<Ivl> {
 /// The middle of each component.
 pub(crate) fn mid(v: Vec3<Ivl>) -> Vec3 {
     Vec3::new(v.x.mid(), v.y.mid(), v.z.mid())
+}
+
+/// Values of a surface's pieces kept by the surface (0 or 1) and the piece's uv box, for a
+/// value that is a function of those alone: one kept is the one made again, bit for bit, so
+/// what is decided with it is unchanged (row PF2824: a piece is in many pairs, and each asked
+/// its jet and its halves again). The map sits behind an uncontended lock so its holder
+/// stays `Sync`; a held lock makes the value afresh.
+#[derive(Debug)]
+pub(crate) struct ByBox<T> {
+    kept: Mutex<BTreeMap<BoxKey, Option<T>>>,
+}
+
+/// A piece's surface (0 or 1) and the bits of its uv box's corners ([`ByBox`]).
+type BoxKey = (usize, [u64; 4]);
+
+impl<T> Default for ByBox<T> {
+    fn default() -> Self {
+        Self {
+            kept: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl<T: Copy> ByBox<T> {
+    /// The value kept for `side` over `uv`, or `make`'s, then kept.
+    pub(crate) fn get_or(
+        &self,
+        side: usize,
+        uv: &Extent2d,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let key = (
+            side,
+            [uv.min().x, uv.min().y, uv.max().x, uv.max().y].map(f64::to_bits),
+        );
+        if let Ok(kept) = self.kept.try_lock()
+            && let Some(v) = kept.get(&key)
+        {
+            return *v;
+        }
+        let v = make();
+        if let Ok(mut kept) = self.kept.try_lock() {
+            kept.insert(key, v);
+        }
+        v
+    }
 }
 
 /// How many expansions an [`Expansions`] keeps.

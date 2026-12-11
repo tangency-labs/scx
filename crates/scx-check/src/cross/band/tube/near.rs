@@ -20,8 +20,6 @@
 //!   ends, so the hull's extremes bound every box). Where the moves to read outnumber the
 //!   boxes, every box is lifted as the scan does.
 
-use core::ops::Range;
-
 use scx_num::extent2d::Extent2d;
 
 use super::{lifts, span};
@@ -76,14 +74,15 @@ impl Near {
         }
     }
 
-    /// Whether every box, the own pieces in `skip` left out, and on a closed surface every
-    /// lift of every box that meets `h`, is clear: the verdict of [`Near::scan`], reading
-    /// only the boxes near `h` and its moves. `clear` must hold for every box disjoint from
-    /// `h` (the module doc).
+    /// Whether every box, and on a closed surface every lift of every box that meets `h`, is
+    /// clear, the own pieces' copies that `skip` names left out: the verdict of
+    /// [`Near::scan`], reading only the boxes near `h` and its moves. `skip(i, [k_u, k_v])`
+    /// names own piece `i` moved by `k_u` and `k_v` whole periods (`[0, 0]` unmoved). `clear`
+    /// must hold for every box disjoint from `h` (the module doc).
     pub(super) fn all_clear(
         &self,
         h: Extent2d,
-        skip: Range<usize>,
+        skip: impl Fn(usize, [i64; 2]) -> bool,
         clear: impl Fn(&Extent2d) -> bool,
     ) -> bool {
         let mut read = Vec::new();
@@ -96,7 +95,7 @@ impl Near {
         }
         let moves = match self.moves(h) {
             Moves::Refused => return false,
-            Moves::Every => return self.lifts_clear(h, 0..self.boxes.len(), &clear),
+            Moves::Every => return self.lifts_clear(h, 0..self.boxes.len(), &skip, &clear),
             Moves::Back(moves) => moves,
         };
         read.clear();
@@ -105,7 +104,7 @@ impl Near {
         }
         read.sort_unstable();
         read.dedup();
-        self.lifts_clear(h, read, &clear)
+        self.lifts_clear(h, read, &skip, &clear)
     }
 
     /// The full scan: every box but the own pieces in `skip` clear, and on a closed surface
@@ -114,23 +113,23 @@ impl Near {
     pub(super) fn scan(
         &self,
         h: Extent2d,
-        skip: Range<usize>,
+        skip: impl Fn(usize, [i64; 2]) -> bool,
         clear: impl Fn(&Extent2d) -> bool,
     ) -> bool {
         let all: Vec<usize> = (0..self.boxes.len()).collect();
         self.read_clear(&all, &skip, &clear)
             && (self.periods.iter().all(Option::is_none)
-                || self.lifts_clear(h, 0..self.boxes.len(), &clear))
+                || self.lifts_clear(h, 0..self.boxes.len(), &skip, &clear))
     }
 
     fn read_clear(
         &self,
         read: &[usize],
-        skip: &Range<usize>,
+        skip: &impl Fn(usize, [i64; 2]) -> bool,
         clear: &impl Fn(&Extent2d) -> bool,
     ) -> bool {
         read.iter()
-            .filter(|&&i| !(i < self.own && skip.contains(&i)))
+            .filter(|&&i| !(i < self.own && skip(i, [0, 0])))
             .all(|&i| self.boxes.get(i).is_none_or(clear))
     }
 
@@ -138,12 +137,16 @@ impl Near {
         &self,
         h: Extent2d,
         read: impl IntoIterator<Item = usize>,
+        skip: &impl Fn(usize, [i64; 2]) -> bool,
         clear: &impl Fn(&Extent2d) -> bool,
     ) -> bool {
         read.into_iter().all(|i| {
-            self.boxes
-                .get(i)
-                .is_none_or(|x| lifts(*x, h, self.periods).is_some_and(|l| l.iter().all(clear)))
+            self.boxes.get(i).is_none_or(|x| {
+                lifts(*x, h, self.periods).is_some_and(|l| {
+                    l.iter()
+                        .all(|(y, k)| (i < self.own && skip(i, *k)) || clear(y))
+                })
+            })
         })
     }
 
@@ -386,8 +389,11 @@ mod tests {
                             || x.y_max() - slope * x.x_min() < level - 0.05
                     };
                     let a = 2 + (next() * 5.0) as usize;
-                    let skip = a..a + 3;
-                    let fast = near.all_clear(h, skip.clone(), clear);
+                    // Unmoved own pieces in a range, and one lifted copy of another.
+                    let skip = |i: usize, k: [i64; 2]| {
+                        (k == [0, 0] && (a..a + 3).contains(&i)) || (k == [1, 0] && i == a + 5)
+                    };
+                    let fast = near.all_clear(h, skip, clear);
                     let full = near.scan(h, skip, clear);
                     assert_eq!(fast, full, "{periods:?} {h:?}");
                     agreed += 1;
@@ -418,9 +424,9 @@ mod tests {
         let near = Near::new(&own, &others, [Some(1.0), None]);
         let h = b(-0.01, 0.4, 0.02, 0.6);
         // The far box's lift meets `h` and is read: failing it fails the verdict.
-        assert!(!near.all_clear(h, 0..0, |x| x.are_disjoint(&h, 0.0)));
-        assert!(!near.all_clear(b(-0.5, 0.4, 0.6, 0.6), 0..0, |_| true));
+        assert!(!near.all_clear(h, |_, _| false, |x| x.are_disjoint(&h, 0.0)));
+        assert!(!near.all_clear(b(-0.5, 0.4, 0.6, 0.6), |_, _| false, |_| true));
         let open = Near::new(&own, &others, [None, None]);
-        assert!(open.all_clear(h, 0..0, |x| x.are_disjoint(&h, 0.0)));
+        assert!(open.all_clear(h, |_, _| false, |x| x.are_disjoint(&h, 0.0)));
     }
 }

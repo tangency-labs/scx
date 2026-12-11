@@ -442,6 +442,32 @@ fn selected(
         };
         lone_pieces.push(crate::removed::Lone { faces, at, area });
     }
+    // PF2819: each lens at a touch or tangent line the selection leaves out, with the pieces
+    // of its two faces whose uv boxes hold the contact (every piece of a face where none
+    // does), read before the selection removes them.
+    let mut lenses: Vec<(crate::removed::Lens, Vec<FaceId>)> = Vec::new();
+    for lens in crate::removed::lenses(ops, ff, rule, labels, budget, stop)? {
+        let mut named = Vec::new();
+        for ((side, of), uv) in [Side::A, Side::B].into_iter().zip(lens.faces).zip(lens.uv) {
+            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
+            let holding: Vec<FaceId> = pieces
+                .iter()
+                .copied()
+                .filter(|&p| {
+                    m.draft
+                        .face(p)
+                        .and_then(scx_brep::Face::uv_box)
+                        .is_some_and(|b| b.contains_point(uv, 0.0))
+                })
+                .collect();
+            named.extend(if holding.is_empty() {
+                pieces.to_vec()
+            } else {
+                holding
+            });
+        }
+        lenses.push((lens, named));
+    }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
@@ -616,6 +642,18 @@ fn selected(
             .map(|fc| (fc.id(), fc.uses().map(|u| u.record().edge).collect())),
     );
     let films = thin.films;
+    // PF2819: the guard passed, so each lens found above is left out of the result.
+    for (lens, named) in lenses {
+        warnings.extend(named.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved { how: lens.how },
+        }));
+        m.draft.note_removed(Removed {
+            how: lens.how,
+            area: lens.area,
+            bound: lens.area * ops.a.resolution().zone().mm(),
+        });
+    }
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()
@@ -753,17 +791,17 @@ fn selected(
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, budget, stop)?;
     // PF2204: a lens under the coincidence is one edge; a cellular build keeps its walls.
-    let mut raised = if cellular {
-        Vec::new()
+    let (mut raised, collapsed) = if cellular {
+        (Vec::new(), BTreeMap::new())
     } else {
-        let (w, r) = lens::lenses(&mut m, doc, budget, stop)?;
-        for x in &w {
+        let done = lens::lenses(&mut m, doc, budget, stop)?;
+        for x in &done.warnings {
             if let Entity::Face(f) = x.entity {
                 kept.remove(&f);
             }
         }
-        warnings.extend(w);
-        r
+        warnings.extend(done.warnings);
+        (done.raised, done.across)
     };
     // The tool's features left out on its way are the result's too (`a`'s come with its
     // draft).
@@ -816,11 +854,16 @@ fn selected(
     let cells = cells
         .then(|| region_cells(&body, &kept, rule))
         .transpose()?;
-    crate::guard::sheets_held(
-        &body,
-        |f| absorbed.get(&f).map_or(f, |&(s, _, _)| s),
-        &sheets,
-    )?;
+    // A kept face as it is in the body: merged into its survivor, then each lens or strip
+    // collapse onto the face across (one of its own shell: the same regions, PF2857).
+    let live = |f: FaceId| {
+        let mut f = absorbed.get(&f).map_or(f, |&(s, _, _)| s);
+        while let Some(&g) = collapsed.get(&f) {
+            f = g;
+        }
+        f
+    };
+    crate::guard::sheets_held(&body, live, &sheets)?;
     for &(survivor, _, _) in absorbed.values() {
         kept.remove(&survivor);
     }

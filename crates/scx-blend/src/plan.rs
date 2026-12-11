@@ -69,7 +69,7 @@ use crate::retried::Retried;
 use crate::trace::{
     Crossing, Toward, roll_on_chained, roll_on_next, trace_on_rims, trace_tried, traced_past,
 };
-use crate::{Chain, Leave, Run, Size, Trace, TraceEnd, TraceError, sides};
+use crate::{Chain, Leave, Run, Size, Trace, TraceEnd, TraceError};
 
 use crate::error::PlanError;
 
@@ -3084,12 +3084,44 @@ fn corner_at(
         .and_then(|&i| ctx.asks.get(i))
         .map_or(0.0, |a| a.size.scale().mm());
     let bend = |e: &EdgeId| ctx.bend_of.get(e).copied();
-    let join = |budget: &mut Budget| -> Result<CornerKind, PlanError> {
+    let join = |spans: &mut crate::join_gap::Spans<'_>,
+                budget: &mut Budget|
+     -> Result<CornerKind, PlanError> {
         if ctx.across.contains(&v) {
             return Ok(CornerKind::Join(JoinKind::Plain));
         }
+        // the rounds at `v`, where every blended edge has its ask
+        let asked: Vec<(EdgeId, &BlendAsk)> = blended
+            .iter()
+            .map(|e| {
+                ctx.ask_of
+                    .get(e)
+                    .and_then(|&i| ctx.asks.get(i))
+                    .map(|a| (*e, a))
+            })
+            .collect::<Option<_>>()
+            .unwrap_or_default();
+        let mut reach: Option<Option<f64>> = None;
         for &o in &others {
-            if character(body, o, size, budget, stop)? != Character::Smooth {
+            // the side edges between the two rounds' other faces, read along their whole
+            // length as `joins_across` reads them: the shared section ends on a cliff
+            // wherever one stands
+            let r = if crease_seen(body, v, o, size, &asked, budget, stop)? {
+                None
+            } else if let Some(r) = reach {
+                r
+            } else {
+                let r = rounds_reach(body, v, &asked, spans, budget, stop)?;
+                reach = Some(r);
+                r
+            };
+            let r = shared(body, v, o, r, budget, stop)?;
+            let at = match r {
+                Some(_) => crate::chain::along(body, o).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let across = r.map(|(r, ways)| (at.as_slice(), r, ways));
+            if side_character(body, o, size, across, budget, stop)? != Character::Smooth {
                 return Ok(CornerKind::Join(JoinKind::Cliff));
             }
         }
@@ -3098,12 +3130,12 @@ fn corner_at(
     let mut retried = None;
     let kind = match blended.as_slice() {
         _ if vanishes_at(v, &blended, ctx) => CornerKind::End(EndKind::Vanishes),
-        [e] if is_closed(body, *e)? => join(budget)?,
+        [e] if is_closed(body, *e)? => join(spans, budget)?,
         [e] => end_at(body, v, *e, &others, size, ctx, budget, stop)?.owing(&mut retried),
         [a, b] => {
             let linked = ctx.links.get(&v).is_some();
             if linked {
-                join(budget)?
+                join(spans, budget)?
             } else if bend(a) != bend(b) {
                 CornerKind::Mixed
             } else if rolls_on(body, *a, *b, v, Some(Length::from_mm(size)))
@@ -3348,7 +3380,22 @@ fn side_at(
     let &[o] = others else {
         return Ok(SideAt::Smooth);
     };
-    if character(body, o, size, budget, stop)? == Character::Smooth {
+    // the side edge read along its whole length, as `joins_across` and the Cliff test read
+    // it, with the rounds' reach at `v` (a pair without both asks reads it as before): at `v`
+    // alone a side edge whose walls touch only there (a loft's quarter point) reads smooth
+    let asked = pair.map_or_else(Vec::new, |p| p.to_vec());
+    let reach = if crease_seen(body, v, o, size, &asked, budget, stop)? {
+        None
+    } else {
+        rounds_reach(body, v, &asked, spans, budget, stop)?
+    };
+    let reach = shared(body, v, o, reach, budget, stop)?;
+    let at = match reach {
+        Some(_) => crate::chain::along(body, o).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let across = reach.map(|(r, ways)| (at.as_slice(), r, ways));
+    if side_character(body, o, size, across, budget, stop)? == Character::Smooth {
         return Ok(SideAt::Smooth);
     }
     let Some(pair) = pair else {
@@ -3598,6 +3645,110 @@ pub(crate) fn character(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Character, PlanError> {
+    character_by(body, e, size, None, budget, stop)
+}
+
+/// [`character`] of a side edge beside a round of `size`, read by
+/// [`crate::chain::sides_across`]: smooth also where `across` names the edge's parameters the
+/// round meets it at, the round's reach there and how many ways the bound is split
+/// ([`crate::chain::share`]), and its faces fold there by less than the round resolves (row
+/// `PF2725`, 12-10 ruling).
+fn side_character(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    across: Option<(&[f64], f64, f64)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Character, PlanError> {
+    character_by(body, e, size, across, budget, stop)
+}
+
+/// Whether side edge `o`'s crease at `v` is seen by the rounds `asked` there before their
+/// offsets are read: none is asked, or the crease is resolved at `v` even at the size's scale
+/// `size`, which is at most their reach ([`crate::join_gap::reach_at`]: twice a radius or a
+/// chamfer's offsets, an equal chamfer's distance and offset), so it is resolved at their
+/// reach too. One reading at `v`; the offsets, and an equal chamfer's wedge span, are read
+/// only for a crease that may be unseen ([`rounds_reach`]).
+#[allow(clippy::too_many_arguments)]
+fn crease_seen(
+    body: &Brep,
+    v: VertexId,
+    o: EdgeId,
+    size: f64,
+    asked: &[(EdgeId, &BlendAsk)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    if asked.is_empty() {
+        return Ok(true);
+    }
+    let Ok((t, _, _)) = crate::join_gap::end_at(body, o, v) else {
+        return Ok(true);
+    };
+    let unseen = crate::chain::unseen_at(body, o, &[t], size, 1.0, budget, stop)
+        .map_err(|cause| plan_read(o, cause))?;
+    Ok(!unseen)
+}
+
+/// The rounds' reach at `v` and how many ways side edge `o`'s unseen bound is split there
+/// between it and the other creases of its faces near ([`crate::chain::share`]); `None`
+/// (read as before) where `reach` is, `v` does not read, or a near crease is not unseen.
+fn shared(
+    body: &Brep,
+    v: VertexId,
+    o: EdgeId,
+    reach: Option<f64>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, PlanError> {
+    let (Some(r), Some(x)) = (reach, body.vertex(v)) else {
+        return Ok(None);
+    };
+    let ways = crate::chain::share(body, o, x.point(), r, budget, stop)
+        .map_err(|cause| plan_read(o, cause))?;
+    Ok(ways.map(|w| (r, w)))
+}
+
+/// The reach at `v` of the rounds `asked` ([`crate::join_gap::reach_at`]).
+fn rounds_reach(
+    body: &Brep,
+    v: VertexId,
+    asked: &[(EdgeId, &BlendAsk)],
+    spans: &mut crate::join_gap::Spans<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, PlanError> {
+    match crate::join_gap::reach_at(body, v, asked, spans, budget, stop) {
+        Ok(reach) => Ok(reach),
+        Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        // a blended edge that does not read at `v` gives no reach: the side edge is read as
+        // before
+        Err(_) => Ok(None),
+    }
+}
+
+/// A reading's cause as a plan's: a spent budget and a stop as themselves, any other as
+/// `edge`'s read.
+fn plan_read(edge: EdgeId, cause: TraceError) -> PlanError {
+    match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        TraceError::Stopped => PlanError::Stopped,
+        cause => PlanError::Read { edge, cause },
+    }
+}
+
+/// [`character`], the sides read as a side edge's ([`crate::chain::sides_across`]): as
+/// [`crate::chain::sides`] where `across` is `None`.
+fn character_by(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    across: Option<(&[f64], f64, f64)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Character, PlanError> {
     let edge = body.edge(e).ok_or(PlanError::Read {
         edge: e,
         cause: TraceError::NoEdge { edge: e },
@@ -3609,7 +3760,8 @@ pub(crate) fn character(
         // a seam: one face on both sides
         return Ok(Character::Smooth);
     }
-    let side = match sides(body, e, size, budget, stop) {
+    let read = crate::chain::sides_across(body, e, size, across, budget, stop);
+    let side = match read {
         Ok(s) => s,
         Err(TraceError::Smooth { .. }) => return Ok(Character::Smooth),
         Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),

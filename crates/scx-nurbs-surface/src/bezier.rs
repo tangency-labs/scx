@@ -114,38 +114,53 @@ pub fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
         let Some(window) = c.get(s - p..=s) else {
             continue;
         };
-        let points = (0..=p)
-            .map(|k| {
-                // The blossom f(a^(p - k), b^k): de Boor's levels, level r at its argument.
-                d.clear();
-                d.extend_from_slice(window);
-                for r in 1..=p {
-                    let x = if r <= p - k { a } else { b };
-                    for j in (s - p + r..=s).rev() {
-                        let i = j - (s - p);
-                        let (tj, tk) = (knot(t, j), knot(t, j + p + 1 - r));
-                        let (Some(&prev), Some(&cur)) = (d.get(i - 1), d.get(i)) else {
-                            continue;
-                        };
-                        // At a knot the blossom is a point itself: exact, so a tiny
-                        // weight keeps its own relative error.
-                        if let Some(slot) = d.get_mut(i) {
-                            *slot = if x == tj || tk <= tj {
-                                prev
-                            } else if x == tk {
-                                cur
-                            } else {
-                                lerp(&prev, &cur, x, tj, tk)
-                            };
-                        }
-                    }
-                }
-                d.get(p).copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-            })
-            .collect();
-        out.push((a, b, points));
+        out.push((a, b, blossoms(t, p, window, s, (a, b), &mut d)));
     }
     out
+}
+
+/// The Bezier points over `[a, b]` of the span `s` (`t[s] <= a < b <= t[s + 1]`) of the
+/// B-spline of degree `p` on knots `t`, its points `window` (`c[s - p..=s]`): the blossoms
+/// `f(a^(p - k), b^k)`, by de Boor's levels in the buffer `d`. Each step is [`lerp`]'s, its
+/// fraction's rounding counted, so the points are those of the exact polynomial over the
+/// exact `[a, b]`, each within its bound.
+fn blossoms(
+    t: &[f64],
+    p: usize,
+    window: &[Hb],
+    s: usize,
+    (a, b): (f64, f64),
+    d: &mut Vec<Hb>,
+) -> Vec<Hb> {
+    (0..=p)
+        .map(|k| {
+            // The blossom f(a^(p - k), b^k): de Boor's levels, level r at its argument.
+            d.clear();
+            d.extend_from_slice(window);
+            for r in 1..=p {
+                let x = if r <= p - k { a } else { b };
+                for j in (s - p + r..=s).rev() {
+                    let i = j - (s - p);
+                    let (tj, tk) = (knot(t, j), knot(t, j + p + 1 - r));
+                    let (Some(&prev), Some(&cur)) = (d.get(i - 1), d.get(i)) else {
+                        continue;
+                    };
+                    // At a knot the blossom is a point itself: exact, so a tiny
+                    // weight keeps its own relative error.
+                    if let Some(slot) = d.get_mut(i) {
+                        *slot = if x == tj || tk <= tj {
+                            prev
+                        } else if x == tk {
+                            cur
+                        } else {
+                            lerp(&prev, &cur, x, tj, tk)
+                        };
+                    }
+                }
+            }
+            d.get(p).copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
+        })
+        .collect()
 }
 
 /// Every Bezier patch of `n`, `u` spans outer.
@@ -227,7 +242,105 @@ pub fn patches(n: &NurbsSurface<3>) -> Vec<Patch> {
 /// same in `v`), bit for bit [`patches`]'s: its window of the net blossomed alone, on the
 /// same knots. `None` where [`patches`] has no such patch.
 pub fn patch_at(n: &NurbsSurface<3>, su: usize, sv: usize) -> Option<Patch> {
+    let (tu, tv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
+    let (ua, ub) = (*tu.get(su)?, *tu.get(su + 1)?);
+    let (va, vb) = (*tv.get(sv)?, *tv.get(sv + 1)?);
+    if !(ua < ub && va < vb) {
+        return None;
+    }
+    patch_on(n, su, sv, Point2::new(ua, va), Point2::new(ub, vb))
+}
+
+/// The patch of `n` over the box `lo..hi` inside the span pair `(su, sv)`
+/// (`knots_u[su] <= lo.x < hi.x <= knots_u[su + 1]`, the same in `v`): the window of the net
+/// blossomed at the box's ends, each point within its bound of the exact polynomial's over the
+/// exact box ([`lerp`] counts the rounding of each fraction). Over the whole span it is
+/// [`patch_at`]'s bit for bit. `None` for a box outside the span or with no width, or a patch
+/// without a finite box.
+pub fn patch_on(
+    n: &NurbsSurface<3>,
+    su: usize,
+    sv: usize,
+    lo: Point2,
+    hi: Point2,
+) -> Option<Patch> {
     let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let (tu, tv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
+    let inside = |t: &[f64], s: usize, a: f64, b: f64| matches!((t.get(s), t.get(s + 1)), (Some(&t0), Some(&t1)) if t0 <= a && a < b && b <= t1);
+    if !(inside(tu, su, lo.x, hi.x) && inside(tv, sv, lo.y, hi.y)) {
+        return None;
+    }
+    let (tu, tv) = (tu.get(su.checked_sub(p)?..)?, tv.get(sv.checked_sub(q)?..)?);
+    let hom = |i: usize, j: usize| -> Hb {
+        match (n.weighted_points(), n.weights()) {
+            (Some(wp), Some(w)) => {
+                let (a, w) = (wp.get(i, j), w.get(i, j));
+                a.zip(w).map_or(([f64::NAN; 4], [0.0; 4]), |(a, &w)| {
+                    ([a[0], a[1], a[2], w], [0.0; 4])
+                })
+            }
+            _ => n.points().get(i, j).map_or(([f64::NAN; 4], [0.0; 4]), |a| {
+                ([a[0], a[1], a[2], 1.0], [0.0; 4])
+            }),
+        }
+    };
+    let mut d: Vec<Hb> = Vec::with_capacity(p.max(q) + 1);
+    // Along u, the window's columns; then along v, its Bezier rows.
+    let columns: Vec<Vec<Hb>> = (sv - q..=sv)
+        .map(|j| {
+            let col: Vec<Hb> = (su - p..=su).map(|i| hom(i, j)).collect();
+            blossoms(tu, p, &col, p, (lo.x, hi.x), &mut d)
+        })
+        .collect();
+    let bounded: Vec<Hb> = (0..=p)
+        .flat_map(|k| {
+            let row: Vec<Hb> = columns
+                .iter()
+                .map(|c| c.get(k).copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4])))
+                .collect();
+            blossoms(tv, q, &row, q, (lo.y, hi.y), &mut d)
+        })
+        .collect();
+    let euclid = bounded
+        .iter()
+        .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+    Extent3d::hull(euclid)?;
+    Some(Patch {
+        lo,
+        hi,
+        degrees: (p, q),
+        net: bounded,
+    })
+}
+
+/// The patch of the homogeneous partial of `n` along `axis` (`(w S)_u` and `w_u` for `U`)
+/// over the box `lo..hi` inside the span pair `(su, sv)`, as [`patch_on`] reads the points:
+/// the window's hodograph (`p (P_k - P_(k-1)) / (t_(k+p) - t_k)`, each difference's and
+/// factor's rounding counted), blossomed at the box's ends. Each coefficient's bound is
+/// relative to the partial's own size, not the points': over a piece far narrower than its
+/// span the differences of [`patch_on`]'s coefficients lose to their rounding what this keeps.
+/// Its degree along `axis` is one less (a partial of degree 0 is the zero patch of degree 0).
+/// `None` as [`patch_on`].
+pub fn patch_deriv_on(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    (su, sv): (usize, usize),
+    lo: Point2,
+    hi: Point2,
+) -> Option<Patch> {
+    let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let base = patch_on(n, su, sv, lo, hi)?;
+    let along_u = axis == ParamAxis::U;
+    let (deg, other) = if along_u { (p, q) } else { (q, p) };
+    if deg == 0 {
+        let degrees = if along_u { (0, q) } else { (p, 0) };
+        let zeros = (degrees.0 + 1) * (degrees.1 + 1);
+        return Some(Patch {
+            degrees,
+            net: vec![([0.0; 4], [0.0; 4]); zeros],
+            ..base
+        });
+    }
     let (tu, tv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
     let (tu, tv) = (tu.get(su.checked_sub(p)?..)?, tv.get(sv.checked_sub(q)?..)?);
     let hom = |i: usize, j: usize| -> Hb {
@@ -243,39 +356,90 @@ pub fn patch_at(n: &NurbsSurface<3>, su: usize, sv: usize) -> Option<Patch> {
             }),
         }
     };
-    // Along u, the window's columns; then along v, its Bezier rows.
-    let columns: Vec<(f64, f64, Vec<Hb>)> = (sv - q..=sv)
-        .map(|j| {
-            let col: Vec<Hb> = (su - p..=su).map(|i| hom(i, j)).collect();
-            spans(tu, p, &col).into_iter().next()
+    // The window's point (k, l), k along `axis`, both from 0 at the window's start.
+    let point = |k: usize, l: usize| {
+        if along_u {
+            hom(su - p + k, sv - q + l)
+        } else {
+            hom(su - p + l, sv - q + k)
+        }
+    };
+    let (t, t_other, (a, b), (c, d)) = if along_u {
+        (tu, tv, (lo.x, hi.x), (lo.y, hi.y))
+    } else {
+        (tv, tu, (lo.y, hi.y), (lo.x, hi.x))
+    };
+    let mut buf: Vec<Hb> = Vec::with_capacity(p.max(q) + 1);
+    // Along `axis`, each line of the window: its hodograph, then blossomed at a and b.
+    let lines: Vec<Vec<Hb>> = (0..=other)
+        .map(|l| {
+            let hodo: Vec<Hb> = (1..=deg)
+                .map(|k| {
+                    hodograph(
+                        &point(k - 1, l),
+                        &point(k, l),
+                        deg,
+                        knot(t, k),
+                        knot(t, k + deg),
+                    )
+                })
+                .collect();
+            blossoms(t, deg - 1, &hodo, deg, (a, b), &mut buf)
         })
-        .collect::<Option<_>>()?;
-    let &(ua, ub, _) = columns.first()?;
-    let rows: Vec<(f64, f64, Vec<Hb>)> = (0..=p)
+        .collect();
+    // Across it, each line of Bezier points blossomed at c and d.
+    let across: Vec<Vec<Hb>> = (0..deg)
         .map(|k| {
-            let row: Vec<Hb> = columns
+            let row: Vec<Hb> = lines
                 .iter()
-                .map(|c| {
-                    c.2.get(k)
+                .map(|line| {
+                    line.get(k)
                         .copied()
                         .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
                 })
                 .collect();
-            spans(tv, q, &row).into_iter().next()
+            blossoms(t_other, other, &row, other, (c, d), &mut buf)
         })
-        .collect::<Option<_>>()?;
-    let &(va, vb, _) = rows.first()?;
-    let bounded: Vec<Hb> = rows.into_iter().flat_map(|r| r.2).collect();
-    let euclid = bounded
-        .iter()
-        .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
-    Extent3d::hull(euclid)?;
+        .collect();
+    // Row i along u: along `axis` = U that is `across[i]`; else the transpose.
+    let net: Vec<Hb> = if along_u {
+        across.into_iter().flatten().collect()
+    } else {
+        (0..=other)
+            .flat_map(|i| {
+                across.iter().map(move |col| {
+                    col.get(i)
+                        .copied()
+                        .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
+                })
+            })
+            .collect()
+    };
+    let degrees = if along_u { (p - 1, q) } else { (p, q - 1) };
     Some(Patch {
-        lo: Point2::new(ua, va),
-        hi: Point2::new(ub, vb),
-        degrees: (p, q),
-        net: bounded,
+        degrees,
+        net,
+        ..base
     })
+}
+
+/// `deg (b - a) / (tk - tj)` and its error: the inputs' errors scaled, and the rounding of
+/// the difference, the knots' difference, the quotient and the product (`4 eps` of the
+/// result), with room to spare as `6 eps`; rounded up.
+fn hodograph(a: &Hb, b: &Hb, deg: usize, tj: f64, tk: f64) -> Hb {
+    #[allow(clippy::cast_precision_loss)]
+    let f = deg as f64 / (tk - tj);
+    let mut out = ([0.0; 4], [0.0; 4]);
+    for k in 0..4 {
+        let v = f * (at(&b.0, k) - at(&a.0, k));
+        let e = f.abs() * (at(&a.1, k) + at(&b.1, k)) * (1.0 + 8.0 * f64::EPSILON)
+            + 6.0 * f64::EPSILON * v.abs();
+        if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
+            *slot = v;
+            *err = up(e);
+        }
+    }
+    out
 }
 
 /// The spans of `n` along `axis` that [`patches`] lists (each `s` with `t[s] < t[s + 1]`)

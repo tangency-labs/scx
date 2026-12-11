@@ -571,8 +571,12 @@ fn corners(members: &[NurbsCurve<3>]) -> Option<Vec<HeldKnot>> {
 /// neighbourhood refitted smooth (PF2478, 12-09 ruling): a march halving into a node leaves
 /// runs whose direction its steps do not determine, joined by C0 turns of degrees over
 /// nanometres, which a collapse keeps as one joint. Each run `[a, b]` is widened by its own
-/// length on either side, out to the breakpoints at or past that (or the domain's ends), and
-/// windows that meet are merged; each window is then one smooth piece in every member
+/// length on either side, out to the breakpoints at or past that (or the domain's ends). Each
+/// of `corners` (inner breakpoints, joints the caller reads as turning where the curve does
+/// not, PF2836) is a window of the two spans it joins, not widened: a trace's chords about a
+/// bend tighter than their spacing turn past the body check's one degree at every joint,
+/// and the smooth piece through their ends follows the bend. Windows that meet are merged;
+/// each window is then one smooth piece in every member
 /// ([`smooth_window`]: the kept pieces' derivatives at an inner end, a free end at the
 /// domain's), where every member's bound stays within `budget` (with the bounds of earlier
 /// windows over the same parameters added); a window that does not is kept as it is. A
@@ -587,6 +591,7 @@ pub fn smooth_trace(
     members: &[TraceMember<'_>],
     budget: f64,
     min_span: f64,
+    corners: &[f64],
 ) -> Result<Option<TraceRefit>, TraceRefitError> {
     if members.is_empty() {
         return Err(TraceRefitError::NoMembers);
@@ -616,8 +621,8 @@ pub fn smooth_trace(
     }
     let before = first.point_count();
     let windows = match members.first() {
-        Some(TraceMember::Space(c)) => smooth_windows(c.knot_vector(), min_span),
-        Some(TraceMember::OnSurface(c, _)) => smooth_windows(c.knot_vector(), min_span),
+        Some(TraceMember::Space(c)) => smooth_windows(c.knot_vector(), min_span, corners),
+        Some(TraceMember::OnSurface(c, _)) => smooth_windows(c.knot_vector(), min_span, corners),
         None => Vec::new(),
     };
     let mut regions: Vec<([f64; 2], Vec<f64>)> = Vec::new();
@@ -660,14 +665,15 @@ pub fn smooth_trace(
 
 /// The windows [`smooth_trace`] refits on the knot vector `kv`: each maximal run of spans
 /// under `min_span` widened by its own length either side, out to the breakpoints at or past
-/// that (the domain's ends at most), windows that meet merged, in order; none that is the
-/// whole domain.
-fn smooth_windows(kv: &scx_nurbs::KnotVector, min_span: f64) -> Vec<[f64; 2]> {
+/// that (the domain's ends at most), and the two spans about each of `corners` (an inner
+/// breakpoint; one that is not is passed over), windows that meet merged, in order; none that
+/// is the whole domain.
+fn smooth_windows(kv: &scx_nurbs::KnotVector, min_span: f64, corners: &[f64]) -> Vec<[f64; 2]> {
     let breaks: Vec<f64> = kv.breakpoints().map(|(k, _)| k).collect();
     let (Some(&lo), Some(&hi)) = (breaks.first(), breaks.last()) else {
         return Vec::new();
     };
-    let mut out: Vec<[f64; 2]> = Vec::new();
+    let mut raw: Vec<[f64; 2]> = Vec::new();
     let mut from = f64::NEG_INFINITY;
     // (each pass moves past one run: at most one per breakpoint)
     for _ in 0..breaks.len() {
@@ -683,12 +689,26 @@ fn smooth_windows(kv: &scx_nurbs::KnotVector, min_span: f64) -> Vec<[f64; 2]> {
             .find(|&k| k <= a - w)
             .unwrap_or(lo);
         let e = breaks.iter().copied().find(|&k| k >= b + w).unwrap_or(hi);
+        raw.push([s, e]);
+        if b >= hi {
+            break;
+        }
+    }
+    for &k in corners {
+        let i = breaks.partition_point(|&x| x < k);
+        if breaks.get(i) != Some(&k) || i == 0 {
+            continue;
+        }
+        if let (Some(&s), Some(&e)) = (breaks.get(i - 1), breaks.get(i + 1)) {
+            raw.push([s, e]);
+        }
+    }
+    raw.sort_by(|x, y| x[0].total_cmp(&y[0]));
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(raw.len());
+    for [s, e] in raw {
         match out.last_mut() {
             Some(last) if last[1] >= s => last[1] = last[1].max(e),
             _ => out.push([s, e]),
-        }
-        if b >= hi {
-            break;
         }
     }
     out.retain(|w| !(w[0] <= lo && w[1] >= hi));

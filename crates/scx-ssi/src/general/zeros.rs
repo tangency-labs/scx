@@ -1010,6 +1010,24 @@ fn saddle_in([a, b, c]: [Ivl; 3], grad: [Ivl; 2]) -> bool {
     k.iter().all(|k| k.lo > 0.0 && k.hi < 1.0)
 }
 
+/// Whether the band rule splits a square ([`Cell::classify`], row PF2726) whose Hessian bounds
+/// are `[a, b, c]` and whose box's diagonal is `diag`, `node` being the diagonal at which a
+/// proved saddle is a node square (half the tolerance in space). The determinant `a c - b^2`
+/// must look negative, its middle below 0, and its spread must be one the splits can close by
+/// the node size. The spread's excess over the true determinant's range narrows with the
+/// square's side (the third derivatives' share is linear in it), so `k` halvings take the
+/// spread to about `spread / 2^k`, and [`Square::saddle`] proves the sign once that is below
+/// `2 |middle|`, which is `det.hi < 0`. The levels left above the node size are
+/// `log2(diag / node)`, so the rule splits only where `spread < 2 (diag / node) |middle|`. No
+/// constant of its own: the levels come from the tolerance the node squares already use, and
+/// at the node size the test is `det.hi < 0`, a proved saddle, so it splits no further there.
+/// It proves nothing; it only chooses where to split.
+fn band_splits([a, b, c]: [Ivl; 3], diag: f64, node: f64) -> bool {
+    let det = a * c - b * b;
+    let mid = det.mid();
+    mid < 0.0 && det.hi - det.lo < 2.0 * (diag / node) * -mid
+}
+
 /// The length of a box's diagonal, an upper bound.
 pub(super) fn diagonal(b: &Extent3d) -> f64 {
     let d = b.size();
@@ -1590,7 +1608,20 @@ impl<R: Rules> Cell<'_, R> {
             }
             return Ok((Class::Split, bbox));
         }
+        // A square within the margin that is neither a graph nor a proved saddle is refused,
+        // unless its Hessian looks indefinite in a way the splits can prove by the node size
+        // ([`band_splits`], row PF2726): then it is split, to let the certified test
+        // ([`Square::saddle`]) prove the saddle at a tangent crossing on a fitted net. Only
+        // that proof makes a node; the rule chooses where to split, and a square it does not
+        // split is refused as before. A tangent run's determinant is 0 to its spread, so it
+        // is refused at once.
         if band {
+            if R::CRITICAL
+                && let Some(b) = bbox
+                && band_splits(q.hessian(), diagonal(&b), 0.5 * self.tol)
+            {
+                return Ok((Class::Split, bbox));
+            }
             return Err(self.stall(StallWhy::EdgeOn, q, bbox));
         }
         Ok((Class::Split, bbox))

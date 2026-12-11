@@ -765,9 +765,11 @@ pub enum WarningKind {
     },
     /// The face was a side of a feature thinner than the resolution at every point, left out
     /// whole (12-10 sub-resolution ruling (a), (d)): a wall between two voids opened, or a
-    /// gap between two solids closed ([`Removal`]). The face is one of the operation's own
-    /// (its draft's), not of the result. The result records the feature's area and the
-    /// bound it puts on the volume ([`Brep::removed`]).
+    /// gap between two solids closed ([`Removal`]); or a face holding a touch point where
+    /// the exact surfaces cross, the lens between them thinner than the resolution left out
+    /// (the Boolean's PF2819). The face is one of the operation's own (its draft's), not of
+    /// the result. The result records the feature's area and the bound it puts on the
+    /// volume ([`Brep::removed`]).
     FeatureRemoved {
         /// How it was left out.
         how: Removal,

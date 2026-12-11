@@ -193,8 +193,10 @@ use scx_nurbs_surface::fit::{SurfaceFitError, interpolate_on};
 use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 pub(crate) use box_jet::BoxJet;
+pub(crate) use by_pieces::{PieceBound, PieceProof};
 
 mod box_jet;
+mod by_pieces;
 
 use core::fmt;
 
@@ -650,9 +652,67 @@ pub(crate) fn net_bound<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<NetBound, ApproximateError> {
+    bound_net(&mut Certified::new(source), net, within, budget, stop)
+}
+
+/// [`approximate`] with the search's cells bounded by the source's own closed bound of a
+/// piece ([`PieceBound`], [`by_pieces`]): the same search, knots and stopping rules, another
+/// certificate. Every bound is certified ([`Method::Bernstein`]).
+///
+/// # Errors
+///
+/// As [`approximate`].
+pub(crate) fn approximate_by_pieces(
+    source: &impl PieceBound,
+    aim: &SurfaceAim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Approximation<3>, ApproximateError> {
+    search(
+        &mut by_pieces::ByPieces::new(source),
+        aim,
+        Limits::DEFAULT,
+        budget,
+        stop,
+    )
+}
+
+/// [`net_bound`] by the source's closed bound of a piece ([`approximate_by_pieces`]'s
+/// certificate). The forms bound from above; a point surely past `within` is proved, from
+/// below, by each cell's first boxes (their point enclosures at the cell's corners and the
+/// source's breaks), and a net with one is `past`, as by [`net_bound`]. Unlike [`net_bound`],
+/// no cell is halved to look for one between those points: a net off its definition only
+/// there reads with its larger bound, `ended` [`Ended::Floor`].
+///
+/// # Errors
+///
+/// As [`net_bound`].
+pub(crate) fn net_bound_by_pieces(
+    source: &impl PieceBound,
+    net: &NurbsSurface<3>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NetBound, ApproximateError> {
+    bound_net(
+        &mut by_pieces::ByPieces::new(source),
+        net,
+        within,
+        budget,
+        stop,
+    )
+}
+
+/// [`net_bound`] by any measure.
+fn bound_net<const D: usize>(
+    measure: &mut impl Measure<D>,
+    net: &NurbsSurface<D>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NetBound, ApproximateError> {
     /// A run of one parameter between knots, and the net's span it lies in.
     type Run = ((f64, f64), usize);
-    let mut measure = Certified::new(source);
     let spans = |axis| -> Result<Vec<Run>, ApproximateError> {
         let k = net.knot_vector(axis);
         let mut breaks: Vec<f64> = k.breakpoints().map(|(t, _)| t).collect();
@@ -672,8 +732,7 @@ pub(crate) fn net_bound<const D: usize>(
         past: false,
     };
     for &(u, i) in &us {
-        // A column's points are its neighbour's corners: two columns kept.
-        measure.next_points();
+        measure.next_column();
         for &(v, j) in &vs {
             stop.check()?;
             let cell = Cell {
@@ -683,8 +742,7 @@ pub(crate) fn net_bound<const D: usize>(
             };
             let mut m = measure.cell(net, cell, within, budget, stop)?;
             measure.tighten(net, cell, &mut m, within, Effort::Decide, budget, stop)?;
-            // A box is a cell's alone here: nothing is measured again.
-            measure.taken.clear();
+            measure.cell_done();
             out.bound = out.bound.max(m.bound.value());
             if m.past {
                 return Ok(NetBound { past: true, ..out });
@@ -763,6 +821,12 @@ trait Measure<const D: usize> {
 
     /// A new fit is to be measured.
     fn refitted(&mut self) {}
+
+    /// [`net_bound`] moves to the next column of cells.
+    fn next_column(&mut self) {}
+
+    /// [`net_bound`] is done with a cell: nothing of it is measured again.
+    fn cell_done(&mut self) {}
 
     /// `F(u, v)` for the grid.
     fn sample(&self, u: f64, v: f64) -> [f64; D];
@@ -1795,6 +1859,16 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         self.last = core::mem::take(&mut self.taken);
         self.next_points();
         self.fit_count += 1;
+    }
+
+    /// A column's points are its neighbour's corners: two columns kept.
+    fn next_column(&mut self) {
+        self.next_points();
+    }
+
+    /// A box is a cell's alone here: nothing is measured again.
+    fn cell_done(&mut self) {
+        self.taken.clear();
     }
 
     fn sample(&self, u: f64, v: f64) -> [f64; D] {

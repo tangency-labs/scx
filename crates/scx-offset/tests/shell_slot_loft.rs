@@ -7,9 +7,9 @@
 //! bent the offset walls' bottom trims into 2D cusps there (flattening a monotone crossing at a
 //! knot, a pole sliver at the extended wall's knot line); scx fits each pcurve over its edge's
 //! interval with no boundary fix-up moves (`scx_surface::fit_pcurve`), so this holds the answer
-//! at 1 and 0.5; at 2 scx refuses for another cause (PF2487). The same sketches lofted as the
-//! pin's engine lofts them (walls tangent along the corner rulings) shell with both caps open
-//! (row PF2722).
+//! at 1 and 0.5; at 2 scx refuses for another cause (PF2487, PF2779), as the pin kernel does.
+//! The same sketches lofted as the pin's engine lofts them (walls tangent along the corner
+//! rulings) shell with both caps open (row PF2722).
 
 #![allow(
     clippy::unwrap_used,
@@ -21,6 +21,7 @@
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
+use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -29,8 +30,9 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_offset::{Join, shell};
+use scx_offset::{Join, OffsetError, shell};
 use scx_planar::Segment;
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -224,19 +226,32 @@ fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
     }
 }
 
-/// Row PF2487: at 2 the replacement's section of two walls' offsets had a branch it never
-/// takes, uncertified near a tangency of the extended offsets beyond the corner, and refused
-/// the whole section; it now refuses such a branch only where an edge or vertex takes it. Built
-/// at the integrated volume and its corner wedges, as the pin's engine builds it (#26579).
+/// Row PF2487: at 2 the replacement's section of two walls' offsets has branches it keeps
+/// loose near a tangency of the extended offsets beyond the corner, refused only where an edge
+/// or vertex takes one. Since PF2628 the walls' offset nets are fitted by the error forms
+/// (bounds 3.9e-6 and 4.6e-6 against the aim 5e-6, where the interval measure's fit had about
+/// 4.9e-6 and 5.0e-6): their section traces those branches elsewhere, one 6.7e-6 off a wall,
+/// and edge 2 takes it, so the shell is refused with the branch's point. The pin kernel's
+/// `shell` of this loft refuses at 2 too ([`INTEGRATED`]): parity. The build before depended
+/// on where the older nets' branches happened to trace. Certifying that branch is row PF2779.
 #[test]
-fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom() {
+fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom_is_refused() {
     let b = slot_to_circle();
-    let (t, integrated) = INTEGRATED[0];
-    let want = integrated + corner_wedges(&b, t);
-    let v = vol(&shelled(&b, &[cap(&b, 0.0)], t));
+    let t = INTEGRATED[0].0;
+    let e = with_cx(|cx| shell(&b, &[cap(&b, 0.0)], Length::from_mm(-t), Join::Extend, cx))
+        .map(|_| ())
+        .unwrap_err();
     assert!(
-        (v - want).abs() <= 1e-5 * want,
-        "t {t}: {v} against the integrated {want}"
+        matches!(
+            e,
+            OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
+                ReplaceUnsupported::Section {
+                    cause: SsiError::Uncertified { .. },
+                    ..
+                }
+            )))
+        ),
+        "t {t}: {e:?}"
     );
 }
 

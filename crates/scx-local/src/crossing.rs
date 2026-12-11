@@ -178,7 +178,8 @@ pub(crate) fn draft_loops_cross(face: Face<'_, Drafting<'_>>, res: Resolution) -
 /// bounds one region of its surface. Two edges cross where their curves, over their
 /// intervals, meet at a point ([`Curve::meetings`] within the approximation tolerance) more
 /// than ten times the larger of that tolerance and both edges' recorded accuracies from
-/// every end of both, their tangents there more than [`PARALLEL_ANGLE_RAD`] apart. Only the
+/// every end of both, and more than the recorded accuracy of the vertex at that end from it,
+/// their tangents there more than [`PARALLEL_ANGLE_RAD`] apart. Only the
 /// edges' own curves are read, each edge once. `false` for a plane face (the offset's gate
 /// reads its loops) and for one with an edge whose curve is not yet written.
 ///
@@ -210,6 +211,10 @@ pub(crate) fn draft_loop_crossings(
     Ok(self_crossings(face, res, budget, stop, false)?.len())
 }
 
+/// An edge of the loop: its curve over its interval, its ends each with the recorded
+/// accuracy of its vertex, and its own recorded accuracy.
+type Held<'c> = (EdgeId, &'c Curve, Extent1d, [(Point3, f64); 2], f64);
+
 /// Where two edges of curved face `face`'s first loop cross, as
 /// [`draft_loop_crosses_itself`] finds them: each crossing's point (on the first edge's curve)
 /// and both edges with their parameters there; only the first found when `first`. Empty for
@@ -233,7 +238,7 @@ fn self_crossings(
         return Ok(out);
     };
     let tol = res.approx().mm();
-    let mut edges: Vec<(EdgeId, &Curve, Extent1d, [Point3; 2], f64)> = Vec::new();
+    let mut edges: Vec<Held<'_>> = Vec::new();
     for u in lp.uses() {
         let Some(e) = u.edge() else {
             return Ok(out);
@@ -244,7 +249,24 @@ fn self_crossings(
         let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
             continue;
         };
-        let ends = [curve.point(interval.min()), curve.point(interval.max())];
+        // A vertex's recorded accuracy says where the body's point there lies: within that
+        // of the vertex, as at a crossing node of a traced section, where two surfaces are
+        // tangent and the section is bounded only by its reach from the node (`NodeRun`,
+        // PF2491). A meeting of two of its edges inside that ball is that vertex, not a
+        // crossing of the loop away from it: where the faces of a traced edge are tangent at
+        // the vertex, the edge's place beside it moves by the surfaces' error over the sine of
+        // their angle, which no tolerance at the vertex bounds (PF2637: flare2's 2 thick shell,
+        // whose intersection edge meets a line edge 3.6e-4 and 3.2e-3 from a vertex recorded
+        // to 7.5e-3). The pin reads only the edges' tolerances here; the vertex's is the bound
+        // the pin grows there too.
+        let [held_min, held_max] = [e.start(), e.end()].map(|v| {
+            v.and_then(scx_brep::Vertex::accuracy)
+                .map_or(0.0, |r| r.acc.length().mm())
+        });
+        let ends = [
+            (curve.point(interval.min()), held_min),
+            (curve.point(interval.max()), held_max),
+        ];
         let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
         edges.push((e.id(), curve, *interval, ends, acc));
     }
@@ -265,7 +287,7 @@ fn self_crossings(
                 if ends_a
                     .iter()
                     .chain(ends_b)
-                    .any(|end| p.distance(*end) <= near)
+                    .any(|(end, held)| p.distance(*end) <= near.max(*held))
                 {
                     continue;
                 }

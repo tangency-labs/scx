@@ -240,7 +240,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::patch::{Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
+use super::patch::{ByBox, Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, OFF_MIDDLE, PiecePair};
 use super::solve::{self, Enclosed, Solving, System, meets};
 use crate::error::{SingularKind, SsiError};
@@ -251,6 +251,10 @@ use crate::error::{SingularKind, SsiError};
 pub struct Survey<'s> {
     found: Candidates<'s>,
     surfaces: [&'s Surface; 2],
+    /// Each piece's jet over its whole uv box, by surface and box: the same piece is asked in
+    /// every pair it is in (by the valleys, the proofs, the halving), and its jet is the same
+    /// bits each time ([`Survey::whole_jet`]).
+    jets: ByBox<Jet>,
 }
 
 /// A judge of a pair the critical solve cannot resolve, at the refusal's point and size,
@@ -452,7 +456,28 @@ impl<'s> Survey<'s> {
         Ok(Self {
             found: Candidates::new(a, ae, b, be, acc, res, budget, stop)?,
             surfaces: [a, b],
+            jets: ByBox::default(),
         })
+    }
+
+    /// The jet of surface `k`'s patch `patch` over the whole of the piece `uv`: what
+    /// `patch.jet(ivl_u(uv), ivl_v(uv))` gives, worked out once per piece and kept (row
+    /// PF2824: a piece is in many pairs, and each asked its jet again). `patch` is the one
+    /// [`Patch::new`] gives for `uv`, so the surface and the box are the key.
+    fn whole_jet(&self, k: usize, patch: &Patch<'_>, uv: &Extent2d) -> Option<Jet> {
+        self.jets.get_or(k, uv, || patch.jet(ivl_u(uv), ivl_v(uv)))
+    }
+
+    /// The patches of `p`, their normal cones, and whether the cones are apart (the normals are
+    /// nowhere parallel): `None` where a patch, its jet or a cone is not bounded.
+    fn cones(&self, p: &PiecePair) -> Option<(Patch<'s>, Patch<'s>, [Cone; 2], bool)> {
+        let [sa, sb] = self.surfaces;
+        let (pa, pb) = (Patch::new(sa, &p.a.uv)?, Patch::new(sb, &p.b.uv)?);
+        let ja = self.whole_jet(0, &pa, &p.a.uv)?;
+        let jb = self.whole_jet(1, &pb, &p.b.uv)?;
+        let (ca, cb) = (Cone::of(ja.normal())?, Cone::of(jb.normal())?);
+        let apart = ca.apart_from(&cb);
+        Some((pa, pb, [ca, cb], apart))
     }
 
     /// The pairs the proofs of apartness left.
@@ -565,10 +590,9 @@ impl<'s> Survey<'s> {
     /// [`SsiError::Budget`] and [`SsiError::Stopped`]: one unit per pair for the box test and
     /// one per step of the search.
     pub fn valleys(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Critical>, SsiError> {
-        let [sa, sb] = self.surfaces;
         let mut out = Vec::new();
         for p in self.found.pairs() {
-            let Some((pa, pb, [ca, cb], false)) = cones([sa, sb], p) else {
+            let Some((pa, pb, [ca, cb], false)) = self.cones(p) else {
                 continue;
             };
             if let Some(c) = self.valley(p, &pa, &pb, [&ca, &cb], budget, stop)?
@@ -584,11 +608,10 @@ impl<'s> Survey<'s> {
     /// are not apart, or are not bounded. The tangent curve pass seeds from their middles
     /// (the pin's node pairs passed over for parallel normals).
     pub(super) fn parallel_pairs(&self) -> impl Iterator<Item = &PiecePair> {
-        let [sa, sb] = self.surfaces;
         self.found
             .pairs()
             .iter()
-            .filter(move |p| cones([sa, sb], p).is_none_or(|(.., apart)| !apart))
+            .filter(move |p| self.cones(p).is_none_or(|(.., apart)| !apart))
     }
 
     /// The plans of `pair`: one, or one per descendant where the pair must be halved (a
@@ -988,8 +1011,7 @@ impl<'s> Survey<'s> {
             if piece.bbox.max_length() <= self.found.floor() {
                 continue;
             }
-            let Some(j) =
-                Patch::new(s, &piece.uv).and_then(|pa| pa.jet(ivl_u(&piece.uv), ivl_v(&piece.uv)))
+            let Some(j) = Patch::new(s, &piece.uv).and_then(|pa| self.whole_jet(k, &pa, &piece.uv))
             else {
                 continue;
             };
@@ -1050,8 +1072,8 @@ impl<'s> Survey<'s> {
         stop: &Stop,
     ) -> Result<Result<Option<Loops>, usize>, SsiError> {
         let (ja, jb) = match (
-            pa.jet(ivl_u(&p.a.uv), ivl_v(&p.a.uv)),
-            pb.jet(ivl_u(&p.b.uv), ivl_v(&p.b.uv)),
+            self.whole_jet(0, pa, &p.a.uv),
+            self.whole_jet(1, pb, &p.b.uv),
         ) {
             (Some(ja), Some(jb)) => (ja, jb),
             (None, Some(_)) => return Ok(Err(0)),
@@ -1106,13 +1128,13 @@ impl<'s> Survey<'s> {
         // proved apart, so halving is not run on it; any other is raced against the trial
         // solve (row SD288).
         let met = self.meet(p, budget, stop)?;
-        let sys = Crit::new(*pa, *pb, e1, e2);
         let start = [
             ivl_u(&p.a.uv),
             ivl_v(&p.a.uv),
             ivl_u(&p.b.uv),
             ivl_v(&p.b.uv),
         ];
+        let sys = Crit::of_pair(*pa, *pb, e1, e2, start, &(ja, jb));
         let floor = self.found.floor();
         let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
         let mut stalled = None;
@@ -1340,8 +1362,12 @@ impl<'s> Survey<'s> {
             return Ok(None);
         };
         let (e1, e2) = across(e.as_vec());
-        let sys = Crit::new(*pf, *ps, e1, e2);
         let start = [ivl_u(uf), ivl_v(uf), ivl_u(us), ivl_v(us)];
+        let (kf, ks) = if swap { (1, 0) } else { (0, 1) };
+        let sys = match (self.whole_jet(kf, pf, uf), self.whole_jet(ks, ps, us)) {
+            (Some(jf), Some(js)) => Crit::of_pair(*pf, *ps, e1, e2, start, &(jf, js)),
+            _ => Crit::new(*pf, *ps, e1, e2),
+        };
         // No valley where an equation excludes 0 over the whole pair: the solve drops it in
         // its first box. One unit, as the solve's box.
         budget.charge(1)?;
@@ -1939,20 +1965,6 @@ fn excludes_zero(x: Ivl) -> bool {
     x.lo > 0.0 || x.hi < 0.0
 }
 
-/// The patches of `p`, their normal cones, and whether the cones are apart (the normals are
-/// nowhere parallel): `None` where a patch, its jet or a cone is not bounded.
-fn cones<'s>(
-    [sa, sb]: [&'s Surface; 2],
-    p: &PiecePair,
-) -> Option<(Patch<'s>, Patch<'s>, [Cone; 2], bool)> {
-    let (pa, pb) = (Patch::new(sa, &p.a.uv)?, Patch::new(sb, &p.b.uv)?);
-    let ja = pa.jet(ivl_u(&p.a.uv), ivl_v(&p.a.uv))?;
-    let jb = pb.jet(ivl_u(&p.b.uv), ivl_v(&p.b.uv))?;
-    let (ca, cb) = (Cone::of(ja.normal())?, Cone::of(jb.normal())?);
-    let apart = ca.apart_from(&cb);
-    Some((pa, pb, [ca, cb], apart))
-}
-
 fn ivl_u(e: &Extent2d) -> Ivl {
     Ivl::new(e.min().x, e.max().x)
 }
@@ -1969,6 +1981,9 @@ struct Crit<'s> {
     e2: Vec3,
     /// Each patch's expansions, kept by box ([`Expansions`]).
     near: [Expansions<'s, 2>; 2],
+    /// The pair's whole box and the two jets over it, where the caller has them
+    /// ([`Crit::of_pair`]).
+    whole: Option<([Ivl; 4], Jet, Jet)>,
 }
 
 impl<'s> Crit<'s> {
@@ -1979,12 +1994,37 @@ impl<'s> Crit<'s> {
             e1,
             e2,
             near: [Expansions::new(a), Expansions::new(b)],
+            whole: None,
+        }
+    }
+
+    /// [`Crit::new`] over a pair whose box `start` the caller has the jets `whole` of (the
+    /// survey's [`Survey::whole_jet`]): the solve's first box and the valley test ask that box,
+    /// and get those jets, the same bits `a.jet` and `b.jet` give over it (row PF2824).
+    fn of_pair(
+        a: Patch<'s>,
+        b: Patch<'s>,
+        e1: Vec3,
+        e2: Vec3,
+        start: [Ivl; 4],
+        whole: &(Jet, Jet),
+    ) -> Self {
+        Self {
+            whole: Some((start, whole.0, whole.1)),
+            ..Self::new(a, b, e1, e2)
         }
     }
 }
 
 impl Crit<'_> {
     fn jets(&self, x: &[Ivl; 4]) -> Option<(Jet, Jet)> {
+        if let Some((start, ja, jb)) = &self.whole
+            && x.iter()
+                .zip(start)
+                .all(|(p, q)| p.lo.to_bits() == q.lo.to_bits() && p.hi.to_bits() == q.hi.to_bits())
+        {
+            return Some((*ja, *jb));
+        }
         Some((self.a.jet(x[0], x[1])?, self.b.jet(x[2], x[3])?))
     }
 }
@@ -3172,5 +3212,65 @@ mod tests {
             found.piece_of_b(whole).unwrap(),
         );
         assert_eq!(check(&s, &p), 1);
+    }
+
+    /// Row PF2824: the jets the survey keeps over a piece, and the critical system made with
+    /// them, give the bits the patch gives over that box, asked once or again; and a piece
+    /// the candidates keep is the piece a fresh survey makes over the same box.
+    #[test]
+    fn kept_jets_and_pieces_are_the_ones_made_again() {
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (line, arch) = (flat(-0.1), arched());
+        let bits = |j: Option<Jet>| format!("{j:?}");
+        let s = survey_of(&line, &arch, &whole);
+        let fresh = survey_of(&line, &arch, &whole);
+        let boxes = [
+            whole,
+            Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap(),
+            Extent2d::from_bounds(0.25, 0.5, 0.75, 0.625).unwrap(),
+        ];
+        let (e1, e2) = across(Vec3::new(0.0, 0.0, 1.0));
+        for uv in &boxes {
+            let (pa, pb) = (
+                Patch::new(&line, uv).unwrap(),
+                Patch::new(&arch, uv).unwrap(),
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    bits(s.whole_jet(0, &pa, uv)),
+                    bits(pa.jet(ivl_u(uv), ivl_v(uv)))
+                );
+                assert_eq!(
+                    bits(s.whole_jet(1, &pb, uv)),
+                    bits(pb.jet(ivl_u(uv), ivl_v(uv)))
+                );
+                assert_eq!(
+                    s.candidates().piece_of_a(*uv),
+                    fresh.candidates().piece_of_a(*uv)
+                );
+                assert_eq!(
+                    s.candidates().piece_of_b(*uv),
+                    fresh.candidates().piece_of_b(*uv)
+                );
+            }
+            let start = [ivl_u(uv), ivl_v(uv), ivl_u(uv), ivl_v(uv)];
+            let kept = (
+                s.whole_jet(0, &pa, uv).unwrap(),
+                s.whole_jet(1, &pb, uv).unwrap(),
+            );
+            let made = Crit::new(pa, pb, e1, e2);
+            let with = Crit::of_pair(pa, pb, e1, e2, start, &kept);
+            let inner = [
+                Ivl::new(0.5, 0.75),
+                Ivl::new(0.5, 0.625),
+                Ivl::new(0.25, 0.5),
+                Ivl::new(0.5, 0.625),
+            ];
+            for x in [start, inner] {
+                let (a, b) = with.jets(&x).unwrap();
+                let (c, d) = made.jets(&x).unwrap();
+                assert_eq!(format!("{a:?}{b:?}"), format!("{c:?}{d:?}"));
+            }
+        }
     }
 }

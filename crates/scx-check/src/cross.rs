@@ -340,6 +340,42 @@
 //! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
 //! other tied pair, a NURBS face's included, stays [`Undecided::FacesTangent`].
 //!
+//! **Flat faces as their planes** (row `PF2832`). Two faces that each lie in a plane and
+//! continue each other across a smooth joint (a swept bar's flat side and its bend's flat
+//! side: one plane, the joint a straight angle) are one surface, but where either is a NURBS
+//! net the closed forms are not asked and the general intersector traced the pair along the
+//! whole joint, the faces' boxes within the allowance of each other there (rig 566's offset
+//! shell: 100k to 255k units a pair, most of its gate's work). So where a shared edge is a smooth
+//! joint, each face that is a plane, or a NURBS face whose surface `recognize_kinds` proves
+//! within the face's recorded accuracy of a plane over its uv box (the zone where none is
+//! recorded; nothing owed), is asked of the closed forms as that plane, over the box
+//! enclosing its points' projections on the plane (`plane_box`). Where they answer that the
+//! two are one plane, the pair is read by the coincident rule above (boundaries scored
+//! against the other face's `sd`, a piece of no width a touch), on the faces' own
+//! surfaces: the planes decide only that the faces are one surface, as the closed forms do
+//! for two planes, and every score is read on the faces themselves. The faces lie within
+//! their accuracies of the planes, so reading them as the planes raises no accuracy and the
+//! pair's reach is unchanged. Any other answer, or a face proved no plane, leaves the pair
+//! to be asked as before. Decided from the geometry before anything is asked. A NURBS face
+//! with a collapsed edge's use or a point use (a pole chart's) is not read so: the proof
+//! below needs its normal over the whole face, and that vanishes at the pole.
+//!
+//! *Continuing boundaries.* Where one face's boundary runs on past a corner both faces use
+//! along the other face's own edge (the two bottom edges of a wall split by a connector),
+//! the coincident rule scores it against the other face's `sd`, which is at most its
+//! distance from the corner, while the point lies about as far from the other face's
+//! surface: the two bounds tie at the allowance, a point that far from the corner neither
+//! scored within it nor proved off the surface, and the search cut the piece down to the
+//! floats' precision ([`Why::Precision`], a hair over the allowance). For a NURBS face read
+//! as its plane, a boundary piece farther from the corner than its own width is proved to
+//! have no nearest point of that surface inside the face ([`Pair::beyond_flat`]: a nearest
+//! point inside the uv box lies on the surface's normal line through the point, and the
+//! cells of the uv box within reach of the piece are each proved off that line, across the
+//! plane, or outside the face). Its `sd` is then at most its distance from the surface, so
+//! a point scored at all scores within the allowance: the piece scores nothing. Only such a
+//! piece's bound moves; every other piece is scored as before, and a nearer one is cut
+//! finer first.
+//!
 //! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
 //! when it proves every item scores within the allowance; otherwise the search runs on
 //! every item as if it had not been tried, so a pair it does not settle gets the same
@@ -391,6 +427,7 @@
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
+use core::f64::consts::{FRAC_PI_2, PI};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
@@ -400,6 +437,7 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, U
 use scx_curve::circle_gap::{arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -407,7 +445,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::tol::coincidence_reach_3d;
-use scx_num::units::{Accuracy, Length, coincident};
+use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -416,7 +454,8 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::{
-    Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
+    Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
+    point_curve_gap, recognize_kinds,
 };
 
 use crate::error::CheckError;
@@ -486,6 +525,9 @@ pub(crate) fn run_pairs(
     // pair it is in, and its bands read the same surface in every pair (its definition or
     // its net, `pair`), keyed by whether it is the definition.
     let mut speeds = BTreeMap::new();
+    // Each NURBS face's plane where it is proved flat ([`flat`]), read at its first pair that
+    // asks and kept for the rest.
+    let mut flats = BTreeMap::new();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -494,7 +536,17 @@ pub(crate) fn run_pairs(
         };
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        pair(body, fa, fb, touch, &mut speeds, &mut sub, stop, &mut out)?;
+        pair(
+            body,
+            fa,
+            fb,
+            touch,
+            &mut speeds,
+            &mut flats,
+            &mut sub,
+            stop,
+            &mut out,
+        )?;
         // A share is at most what is left, so this charge fits.
         let _ = budget.charge(sub.used().min(share));
     }
@@ -607,6 +659,110 @@ const fn asks_closed_forms(a: &Surface, b: &Surface) -> bool {
             (Surface::Procedural(_), Surface::Nurbs(_))
                 | (Surface::Nurbs(_), Surface::Procedural(_))
         )
+}
+
+/// The plane `face` lies on (module doc, "Flat faces as their planes"): its surface where that
+/// is a plane; for a NURBS face, the plane `recognize_kinds` proves within the face's recorded
+/// accuracy (the zone where none is recorded) of every point of its surface over its uv box,
+/// with nothing owed; else `None` (no plane proved: the face is asked as itself, as before).
+/// The recognition's work is charged to `budget`.
+fn flat(face: Face<'_>, zone: f64, stop: &Stop, budget: &mut Budget) -> Option<Surface> {
+    match face.surface() {
+        Surface::Plane(_) => return Some(face.surface().clone()),
+        // A face with a collapsed edge's use or a point use (a pole chart's) is asked as
+        // itself: its normal vanishes at the pole, so the continuing-boundary proof
+        // ([`Pair::beyond_flat`]) has no bound there.
+        Surface::Nurbs(_) if pcurves_on_curves(face) => {}
+        _ => return None,
+    }
+    // The face's box is grown by rounding past a NURBS surface's own knots: read it inside
+    // (as `scx_bodyq`'s face recognition does).
+    let bx = face.uv_box()?;
+    let dom = face.surface().domain();
+    let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+        _ => d.up_to_cut(lo, hi),
+    };
+    let (x0, x1) = clip(bx.x_min(), bx.x_max(), dom.u);
+    let (y0, y1) = clip(bx.y_min(), bx.y_max(), dom.v);
+    let over = Extent2d::from_bounds(x0, y0, x1, y1)?;
+    let bound = face
+        .accuracy()
+        .map(|a| a.length().mm())
+        .filter(|&a| a > 0.0)
+        .unwrap_or(zone);
+    let accuracy = Accuracy::new(Length::from_mm(bound))?;
+    let mut own = Budget::new(budget.remaining());
+    let found = recognize_kinds(
+        face.surface(),
+        &over,
+        accuracy,
+        RecognizeKinds::Plane,
+        &mut own,
+        stop,
+    );
+    // A share is at most what is left, so this charge fits.
+    let _ = budget.charge(own.used().min(budget.remaining()));
+    // No plane proved (none within the bound, or the recognition refused): not flat.
+    match found {
+        Ok(Some(r)) if r.owed.is_empty() && r.deviation.mm() <= bound => Some(r.surface),
+        _ => None,
+    }
+}
+
+/// The box enclosing the points of `surface` over `uv` charted on the plane `plane` (their
+/// orthogonal projections' coordinates along its frame's axes); `uv` itself where `surface`
+/// is that plane. `None` where it cannot be enclosed.
+fn plane_box(surface: &Surface, plane: &Surface, uv: Extent2d) -> Option<Extent2d> {
+    let Surface::Plane(p) = plane else {
+        return None;
+    };
+    if matches!(surface, Surface::Plane(_)) {
+        return Some(uv);
+    }
+    let frame = p.frame();
+    let o = frame.origin();
+    let range = |d: Vec3| {
+        let r = surface.along(d, uv)?.range;
+        let at = Ivl::from(d.x) * Ivl::from(o.x)
+            + Ivl::from(d.y) * Ivl::from(o.y)
+            + Ivl::from(d.z) * Ivl::from(o.z);
+        let r = r - at;
+        r.is_finite().then_some(r)
+    };
+    let (x, y) = (range(frame.x().as_vec())?, range(frame.y().as_vec())?);
+    Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)
+}
+
+/// The closed form of two faces each a plane or proved flat ([`flat`]), asked of their planes
+/// over their boxes charted there ([`plane_box`]), where it is that they are one plane, with
+/// the two planes it is charted on; `None` for any other pair or answer (module doc, "Flat
+/// faces as their planes"). `flats` keeps each NURBS face's [`flat`] for the pairs after.
+#[allow(clippy::too_many_arguments)]
+fn flat_coincident(
+    [(a, ea), (b, eb)]: [(Face<'_>, Extent2d); 2],
+    zone: f64,
+    reach: [Accuracy; 2],
+    res: Resolution,
+    flats: &mut BTreeMap<FaceId, Option<Surface>>,
+    stop: &Stop,
+    budget: &mut Budget,
+) -> Option<(Intersection, [Surface; 2])> {
+    let mut plane_of = |f: Face<'_>, budget: &mut Budget| match f.surface() {
+        Surface::Nurbs(_) => flats
+            .entry(f.id())
+            .or_insert_with(|| flat(f, zone, stop, budget))
+            .clone(),
+        _ => flat(f, zone, stop, budget),
+    };
+    let pa = plane_of(a, budget)?;
+    let pb = plane_of(b, budget)?;
+    let ba = plane_box(a.surface(), &pa, ea)?;
+    let bb = plane_box(b.surface(), &pb, eb)?;
+    match analytic::intersect(&pa, &ba, &pb, &bb, reach, res) {
+        Closed::Solved(x @ Intersection::Coincident(_)) => Some((x, [pa, pb])),
+        _ => None,
+    }
 }
 
 /// The largest record of the rim edges and vertices of either face that may lie where the
@@ -755,6 +911,7 @@ fn pair(
     b: Face<'_>,
     touch: bool,
     speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
+    flats: &mut BTreeMap<FaceId, Option<Surface>>,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -810,6 +967,8 @@ fn pair(
     let mut slow_edges: Vec<EdgeId> = Vec::new();
     // The first shared edge whose fold ties (module doc, "Tied folds on one surface").
     let mut tied: Option<EdgeId> = None;
+    // Whether a shared edge is a smooth joint (module doc, "Flat faces as their planes").
+    let mut smooth_joint = false;
     for &e in &shared {
         let Some(edge) = body.edge(e) else {
             continue;
@@ -825,6 +984,7 @@ fn pair(
         match read {
             Some(Fold::Apart { smooth }) => {
                 apart = true;
+                smooth_joint |= smooth;
                 if smooth {
                     slow = true;
                     slow_edges.push(e);
@@ -906,8 +1066,28 @@ fn pair(
         out.undecided.push(open(Why::Exhausted));
         return Ok(());
     }
+    // Two faces each a plane or a NURBS face proved flat, meeting at a smooth joint (module
+    // doc, "Flat faces as their planes"): asked of the closed forms as their planes, and
+    // taken only where that answer is that they are one plane. Decided from the geometry
+    // before anything is asked; any other answer leaves the pair to be asked as before.
+    // perf: one plane recognition per NURBS face in such a pair (kept for its other pairs),
+    // and one closed form a pair, in place of the joint's trace where they are one plane.
+    let flat_one =
+        if proved_one.is_none() && smooth_joint && !asks_closed_forms(a.surface(), b.surface()) {
+            let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+            flat_coincident([(a, ea), (b, eb)], zone, reach, res, flats, stop, budget)
+        } else {
+            None
+        };
+    // The surfaces the closed form's pieces are charted on: the faces' own, or their planes.
+    let charted_on: [&Surface; 2] = match &flat_one {
+        Some((_, [pa, pb])) => [pa, pb],
+        None => [a.surface(), b.surface()],
+    };
     let closed = if proved_one.is_some() {
         proved_one
+    } else if let Some((x, _)) = &flat_one {
+        Some(x.clone())
     } else if asks_closed_forms(a.surface(), b.surface()) {
         // The closed forms read the same reach: the intersector's tolerance is the largest
         // of the resolution and the accuracies it is given, so both are given as the reach.
@@ -1317,8 +1497,7 @@ fn pair(
                     return Ok(());
                 }
             }
-            let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
-            match t {
+            match general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop) {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
                 Ok(mut t) => {
@@ -1382,9 +1561,9 @@ fn pair(
             t.points.extend(points.iter().map(|p| (p.point, 0.0)));
         }
         if let Some(Intersection::Coincident(pieces)) = &closed {
-            for o in pieces.iter().filter(|o| !o.has_width(a.surface(), allowed)) {
-                t.points
-                    .extend(o.on_a.iter().map(|&q| (a.surface().point(q), 0.0)));
+            let [on, _] = charted_on;
+            for o in pieces.iter().filter(|o| !o.has_width(on, allowed)) {
+                t.points.extend(o.on_a.iter().map(|&q| (on.point(q), 0.0)));
             }
         }
         for tr in &traced {
@@ -1415,6 +1594,20 @@ fn pair(
         _ => 0.0,
     };
     let claims = fitted.iter().map(|(_, _, c)| claim_of(*c));
+    // Each NURBS face read as its plane, with that plane's normal (module doc, "Flat faces as
+    // their planes", continuing boundaries).
+    let flat = match &flat_one {
+        Some((_, planes)) => {
+            let mut out = [None, None];
+            for ((slot, face), plane) in out.iter_mut().zip([a, b]).zip(planes) {
+                if let (Surface::Nurbs(_), Surface::Plane(p)) = (face.surface(), plane) {
+                    *slot = Some((p.frame().z().as_vec(), OnceCell::new()));
+                }
+            }
+            out
+        }
+        None => [None, None],
+    };
     let pair = Pair {
         body,
         faces: [a, b],
@@ -1433,6 +1626,7 @@ fn pair(
             .map(|(_, _, c)| claim_of(*c))
             .fold(0.0, f64::max),
         locals: OnceCell::new(),
+        flat,
     };
     let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
         .iter()
@@ -1469,7 +1663,7 @@ fn pair(
         // closed form's piece of no width (two extrusions of one circle meeting end to end
         // along a ruling, PF2021) is a touch.
         Some(Intersection::Coincident(pieces)) => {
-            coincident = pieces.iter().any(|o| o.has_width(a.surface(), allowed));
+            coincident = pieces.iter().any(|o| o.has_width(charted_on[0], allowed));
         }
         _ => {}
     }
@@ -2788,6 +2982,15 @@ struct Scored {
     foot: Option<f64>,
 }
 
+/// The most uv cells [`Pair::beyond_flat`] reads for one piece: a bound on the work, not a
+/// tolerance (a corner's cells halve toward it about twenty times at a resolution of `1e-5`
+/// on a part of size ten, a few cells a level).
+const FLAT_CELLS: usize = 400;
+
+/// A NURBS face read as its plane ([`Pair::beyond_flat`]): the plane's unit normal, and the
+/// face's normal and trim bounds ([`Pair::flat_bounds`]) once found.
+type FlatRead = (Vec3, OnceCell<Option<(f64, f64)>>);
+
 /// What a piece's points are scored against.
 #[derive(Clone, Copy)]
 enum Target {
@@ -2991,6 +3194,10 @@ struct Pair<'a> {
     /// What the geometry at each corner proves ([`corner::local`]), found the first time a
     /// piece near one is not settled.
     locals: OnceCell<Vec<Local>>,
+    /// Each NURBS face read as its plane (module doc, "Flat faces as their planes"): that
+    /// plane's unit normal, and the face's normal and trim bounds ([`Self::flat_bounds`]),
+    /// found the first time a piece asks ([`Self::beyond_flat`]). None for any other face.
+    flat: [Option<FlatRead>; 2],
 }
 
 impl Pair<'_> {
@@ -3463,6 +3670,198 @@ impl Pair<'_> {
         Ok((best, edges))
     }
 
+    /// Whether no point of the boundary piece `[s0, s1]` of item `it` (scored against face
+    /// `k`, a NURBS face read as its plane) has its nearest point of face `k`'s surface inside
+    /// the face (module doc, "Flat faces as their planes", continuing boundaries): the piece
+    /// then scores nothing. `false` where that is not proved.
+    ///
+    /// The argument. Let `n` be the plane's unit normal, `S` the face's surface over its uv
+    /// box and `t` the most angle between `S`'s normal line and `n` there
+    /// (`Surface::normal_angle_over`). The nearest point `x` of `S` to a point `p` of the
+    /// piece lies within `R` of it: the least, over the ends of the face's boundary edges, of
+    /// the farthest point of the piece's box from the end, plus the largest lift of the
+    /// face's trims from their edges (`gaps::trim_bound`; an end's trim point is a point of
+    /// `S`). Where `x` lies inside the uv box, `p - x` is along `S`'s normal at `x`, so along
+    /// any unit direction `d` across `n` (`|d . n|` carried for the rounding) `|d . (p - x)|`
+    /// is at most `R (sin(t) + |d . n|)`. The uv box is cut into cells (at most
+    /// [`FLAT_CELLS`]); a cell is cleared where its points are all farther than `R` from the
+    /// piece's box, its range along `d` (`Surface::along`, certified) lies farther than that
+    /// bound from the piece's (its hull points', `Curve::hull_points`) for `d` the direction
+    /// from the shared corner nearest `p` toward `p` or the one across it in the plane, or it
+    /// holds no point of the face (`Face::side_of_cell`). Where every cell is cleared, `x` is
+    /// on the uv box's rim or outside the face: never inside it. Then `sd_k(p)`, at most the
+    /// distance to `x`, is at most `p`'s distance from the surface, and a point scored at all
+    /// lies within the allowance of the surface: it scores within the allowance, never a
+    /// crossing, and no tie at the allowance is left to cut down to (a boundary that runs on
+    /// past a shared corner along the face's own edge). Work: one unit per cell; the first
+    /// time for the face, its normal angle (one unit per piece of it) and its uses' lifts
+    /// (`gaps::lift`, its own work).
+    #[allow(clippy::too_many_arguments)]
+    fn beyond_flat(
+        &self,
+        k: usize,
+        it: &Item<'_>,
+        (s0, s1): (f64, f64),
+        p: Point3,
+        bx: &[Ivl; 3],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Halt> {
+        let (Some(Some((n, cell))), Some(face), Some(bounds)) =
+            (self.flat.get(k), self.faces.get(k), self.bounds.get(k))
+        else {
+            return Ok(false);
+        };
+        let Some(uv) = face.uv_box() else {
+            return Ok(false);
+        };
+        let Some(at) = self
+            .corners
+            .iter()
+            .map(|c| c.at)
+            .min_by(|x, y| (p - *x).length().total_cmp(&(p - *y).length()))
+        else {
+            return Ok(false);
+        };
+        // A piece that reaches the corner holds points beside it in every direction, and one
+        // that comes nearer the corner than its own width holds points whose nearest points
+        // lie about as near the corner: its cells would be cut toward the corner to the
+        // floats' precision. Such a piece is cut finer first.
+        if box_lower(at, bx) <= 2.0 * box_far(p, bx) {
+            return Ok(false);
+        }
+        let u = p - at;
+        let Some(w) = (u - *n * u.dot(*n)).normalized() else {
+            return Ok(false);
+        };
+        let w = w.as_vec();
+        let Some(w2) = n.cross(w).normalized() else {
+            return Ok(false);
+        };
+        let w2 = w2.as_vec();
+        let Some((pts, err)) = it.curve.hull_points(s0, s1) else {
+            return Ok(false);
+        };
+        // The face's normal bound and its trims' lift, found once.
+        let found = if let Some(x) = cell.get() {
+            *x
+        } else {
+            let x = self.flat_bounds(*face, *n, uv, budget, stop)?;
+            let _ = cell.set(x);
+            x
+        };
+        let Some((sin, lift)) = found else {
+            return Ok(false);
+        };
+        let end = bounds
+            .iter()
+            .flat_map(|b| [(b.curve, b.over.min()), (b.curve, b.over.max())])
+            .map(|(c, t)| boxes_far(bx, &boxed(c.point_over(Ivl::new(t, t)))))
+            .fold(f64::INFINITY, f64::min);
+        let r = (Ivl::from(end) + Ivl::from(lift)).hi;
+        let iv = |v: Vec3| [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)];
+        let dot = |a: [Ivl; 3], b: [Ivl; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        // Each direction's range over the piece, and how far a nearest point inside the uv
+        // box may lie from the piece along it. `sin` is a float's sine, faithfully rounded.
+        let across = [w, w2].map(|d| {
+            let di = iv(d);
+            let spread = err * (d.x.abs() + d.y.abs() + d.z.abs());
+            let (lo, hi) = pts
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+                    let x = dot(di, iv(q.to_vec()));
+                    (lo.min(x.lo - spread), hi.max(x.hi + spread))
+                });
+            let lean =
+                Ivl::from(sin) + Ivl::from(4.0 * f64::EPSILON) + Ivl::from(dot(di, iv(*n)).mag());
+            (d, lo, hi, (Ivl::from(r) * lean).hi)
+        });
+        let mut cells = vec![uv];
+        let mut asked = 0;
+        while let Some(c) = cells.pop() {
+            spend(budget, stop)?;
+            asked += 1;
+            if asked > FLAT_CELLS {
+                return Ok(false);
+            }
+            let Some(cb) = face.surface().box_over(c) else {
+                return Ok(false);
+            };
+            let cbx = [
+                Ivl::new(cb.min().x, cb.max().x),
+                Ivl::new(cb.min().y, cb.max().y),
+                Ivl::new(cb.min().z, cb.max().z),
+            ];
+            if boxes_lower(bx, &cbx) > r {
+                continue;
+            }
+            let mut apart = false;
+            for &(d, lo, hi, reach) in &across {
+                let Some(along) = face.surface().range_along(d, c) else {
+                    return Ok(false);
+                };
+                let gap = (Ivl::from(lo) - Ivl::from(along.hi))
+                    .lo
+                    .max((Ivl::from(along.lo) - Ivl::from(hi)).lo);
+                if gap > reach {
+                    apart = true;
+                    break;
+                }
+            }
+            if apart || face.side_of_cell(c) == Some(UvSide::Outside) {
+                continue;
+            }
+            let m = c.mid();
+            let halves = |lo: f64, mid: f64, hi: f64| [(lo, mid), (mid, hi)];
+            if !(c.x_min() < m.x && m.x < c.x_max() && c.y_min() < m.y && m.y < c.y_max()) {
+                return Ok(false);
+            }
+            for (x0, x1) in halves(c.x_min(), m.x, c.x_max()) {
+                for (y0, y1) in halves(c.y_min(), m.y, c.y_max()) {
+                    if let Some(q) = Extent2d::from_bounds(x0, y0, x1, y1) {
+                        cells.push(q);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// For a NURBS face read as its plane of unit normal `n` ([`Self::beyond_flat`]; every use
+    /// a pcurve on a curve edge, [`flat`]): a bound on the sine of the most angle between its
+    /// surface's normal line and `n` over `uv`, and the largest certified lift of its uses'
+    /// trims from their edges (`gaps::trim_bound`). `None` where either is not found: a
+    /// normal across the plane's or not enclosed, or a lift not bounded.
+    fn flat_bounds(
+        &self,
+        face: Face<'_>,
+        n: Vec3,
+        uv: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, f64)>, Halt> {
+        let sin = match face
+            .surface()
+            .normal_angle_over(uv, n, &mut |_| false, budget, stop)
+        {
+            Ok(Some([_, hi])) if hi < FRAC_PI_2 => fmath::sin(hi),
+            Ok(Some([lo, _])) if lo > FRAC_PI_2 => fmath::sin(PI - lo),
+            Err(SurfaceError::Exhausted(_)) => return Err(Halt::Exhausted),
+            Err(SurfaceError::Stopped) => return Err(Halt::Cancelled),
+            // No bound: a normal across the plane's, or none enclosed.
+            Ok(_) | Err(_) => return Ok(None),
+        };
+        let zone = self.body.resolution().zone().mm();
+        let mut lift = 0.0f64;
+        for u in face.uses() {
+            let Some(b) = crate::gaps::trim_bound(u, core::iter::empty(), zone) else {
+                return Ok(None);
+            };
+            lift = lift.max(b);
+        }
+        Ok(Some((sin, lift)))
+    }
+
     /// An upper bound on `sd_k` over the piece `[s0, s1]` of an intersection item, from a
     /// plane face `k` it lies wholly outside of (row PF1931): `-L`, `L` a certified lower
     /// bound on the distance from every point of the piece to every boundary edge of the
@@ -3811,6 +4210,20 @@ impl Pair<'_> {
                     upper = f64::NEG_INFINITY;
                 }
             }
+        }
+        // A boundary piece beyond a flat face past a corner both faces use, where the face's
+        // own boundary runs on (module doc, "Flat faces as their planes", continuing
+        // boundaries): no point of it has its nearest point of the surface inside the face,
+        // so it scores nothing.
+        // perf: up to `FLAT_CELLS` cells (a box, two ranges and a side each) per such piece
+        // still over the allowance, and once per face its normal angle and its trims' lifts.
+        if self.offset == 0.0
+            && upper > self.allowed
+            && let Target::Against(k) = it.target
+            && self.beyond_flat(k, it, (s0, s1), p, &bx, budget, stop)?
+        {
+            upper = f64::NEG_INFINITY;
+            lower = f64::NEG_INFINITY;
         }
         // Only a piece that would be cut asks the finer bound, and only below a finding.
         let mut edges = None;
@@ -4322,8 +4735,8 @@ impl EllipseAt {
         let big_g = (3.0 * m * m + reach * m) * (1.0 + 1e-12);
         let slack = 64.0 * f64::EPSILON * (reach * m + m * m);
         let lo = rv / m;
-        let hi = core::f64::consts::FRAC_PI_2 * hold / least;
-        if lo.is_nan() || hi.is_nan() || lo >= hi || hi > core::f64::consts::PI {
+        let hi = FRAC_PI_2 * hold / least;
+        if lo.is_nan() || hi.is_nan() || lo >= hi || hi > PI {
             return false;
         }
         let bound = |sign: f64, tau: f64| sign * g0 + g1 * tau - 0.5 * big_g * tau * tau - slack;
@@ -4430,8 +4843,6 @@ fn box_far(p: Point3, bx: &[Ivl; 3]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use core::f64::consts::PI;
-
     use scx_brep::Document;
     use scx_num::math::Point2;
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -4798,6 +5209,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let near = |v: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -4956,6 +5368,7 @@ mod tests {
                 trims: Vec::new(),
                 claim: item.claim,
                 locals: OnceCell::new(),
+                flat: [None, None],
             }
         };
         let upper = |p: &Pair<'_>, s0: f64| {
@@ -5043,6 +5456,7 @@ mod tests {
                 trims: Vec::new(),
                 claim: item.claim,
                 locals: OnceCell::new(),
+                flat: [None, None],
             }
         };
         let piece = |p: &Pair<'_>, s0: f64, s1: f64| {
@@ -5510,6 +5924,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let bound = |c: &Curve| {
             let it = Item::on(c, 0.0, 1.0);
@@ -5600,6 +6015,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.01,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let a = over.min() + quarter;
         let items = [
@@ -5693,6 +6109,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let reach = (2.0 * big_r * allowed).sqrt();
@@ -5780,6 +6197,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let Some(radial) = (v - centre).normalized() else {
@@ -5889,6 +6307,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let Some([t1, t2]) = pair.rims_at(0, q, rv - allowed) else {
             panic!("two rims at the corner")
@@ -5999,6 +6418,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let Surface::Cylinder(c) = wall.surface() else {
             panic!("a cylinder")
@@ -6098,6 +6518,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let line = |from: Point3, d: Vec3| {
             let Ok(l) = scx_curve::Line::new(from, d) else {
@@ -6174,6 +6595,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let Some(uv) = wall.uv_box() else {
             panic!("the wall's uv box")
@@ -6296,6 +6718,7 @@ mod tests {
             trims: Vec::new(),
             claim,
             locals: OnceCell::new(),
+            flat: [None, None],
         };
         let items = [
             Item::on(&q, 0.0, 1.0),
@@ -6322,5 +6745,219 @@ mod tests {
                 "{n} items: {got:?}"
             );
         }
+    }
+    /// Two rectangles of the plane `z = 0` side by side, sharing the edge `x = 5` (an open
+    /// sheet), each rewritten as the NURBS image of its plane over its box, the same uv.
+    fn flat_sheet() -> (Brep, [FaceId; 2]) {
+        use scx_brep::{EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexId, VertexRecord};
+        use scx_curve::{Curve, Line};
+        use scx_num::frame::Sense;
+        use scx_surface::Plane;
+        let doc = Document::default();
+        let mut d = scx_brep::Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let v: Vec<VertexId> = [[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], [10.0, 3.0], [5.0, 3.0]]
+            .into_iter()
+            .chain([[0.0, 3.0]])
+            .map(|[x, y]| {
+                d.add_vertex(VertexRecord::new(Point3::new(x, y, 0.0)))
+                    .unwrap()
+            })
+            .collect();
+        let mut line = |a: usize, b: usize| {
+            let (p, q) = (
+                d.vertex(v[a]).unwrap().point(),
+                d.vertex(v[b]).unwrap().point(),
+            );
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(Line::new(p, q - p).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            d.add_edge(EdgeGeom::new(shape, [v[a], v[b]])).unwrap()
+        };
+        let (e01, e14, e45, e50) = (line(0, 1), line(1, 4), line(4, 5), line(5, 0));
+        let (e12, e23, e34) = (line(1, 2), line(2, 3), line(3, 4));
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let f = Sense::Forward;
+        let mut ids = Vec::new();
+        for uses in [
+            vec![(e01, f), (e14, f), (e45, f), (e50, f)],
+            vec![(e12, f), (e23, f), (e34, f), (e14, Sense::Reversed)],
+        ] {
+            let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+            let rec = FaceRecord::new(plane.clone(), [shell, shell], loops);
+            ids.push(d.add_face(rec).unwrap());
+        }
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let mut d = body.clone().into_draft();
+        for &id in &ids {
+            let face = body.face(id).unwrap();
+            let image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+            d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        }
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        (body, [ids[0], ids[1]])
+    }
+
+    /// Row PF2832: two flat NURBS faces across a smooth joint are read as their planes, which
+    /// the closed forms prove one plane, and the pair is clean by the coincident rule with
+    /// nothing undecided. A NURBS face that is no plane (a cylinder's side) is not flat.
+    #[test]
+    fn flat_nurbs_faces_across_a_smooth_joint_are_one_plane() {
+        let (body, [a, b]) = flat_sheet();
+        let (fa, fb) = (body.face(a).unwrap(), body.face(b).unwrap());
+        let zone = body.resolution().zone().mm();
+        let (stop, mut budget) = (Stop::new(), Budget::new(1 << 20));
+        assert!(matches!(
+            flat(fa, zone, &stop, &mut budget),
+            Some(Surface::Plane(_))
+        ));
+        let reach = [Accuracy::new(Length::from_mm(1e-5)).unwrap(); 2];
+        let boxes = [fa.uv_box().unwrap(), fb.uv_box().unwrap()];
+        let got = flat_coincident(
+            [(fa, boxes[0]), (fb, boxes[1])],
+            zone,
+            reach,
+            body.resolution(),
+            &mut BTreeMap::new(),
+            &stop,
+            &mut budget,
+        );
+        assert!(
+            matches!(got, Some((Intersection::Coincident(_), _))),
+            "{got:?}"
+        );
+        let doc = Document::with_resolution(body.resolution());
+        let (settings, mut scratch) = (
+            scx_brep::op::Settings::new(),
+            scx_brep::op::Scratch::default(),
+        );
+        let mut cx =
+            scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let found = crate::faces_cross(&body, &mut cx).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        // A cylinder's side as its NURBS image: no plane.
+        let made = scx_testkit::bodies::made::cylinder(
+            &Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+            Length::from_mm(1.0),
+            Length::from_mm(2.0),
+            &doc,
+        )
+        .unwrap();
+        let side = made
+            .body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let image = side.surface().to_nurbs(&side.uv_box().unwrap()).unwrap();
+        let mut d = made.body.clone().into_draft();
+        d.face_mut(side.id()).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let side = body.face(side.id()).unwrap();
+        assert!(flat(side, zone, &stop, &mut budget).is_none());
+    }
+
+    /// Row PF2832 (continuing boundaries): on the flat sheet, face `a`'s bottom edge runs on
+    /// past the shared corner `(5, 0, 0)` along face `b`'s bottom edge. Scored against `b`,
+    /// a piece of it just past the allowance from the corner ties there: its `sd` on `b` is
+    /// at most its distance from the corner, and it lies that far from `b`'s surface, so
+    /// neither bound clears it (the piece is held over the allowance, as two `scx-make`
+    /// tests were). With `b` read as its plane its nearest point of `b`'s surface is proved
+    /// not inside `b` and the piece scores nothing. A piece over `b` itself, and one that
+    /// reaches the corner, are not cleared.
+    #[test]
+    fn a_boundary_running_on_past_a_shared_corner_is_no_crossing() {
+        let (body, [a, b]) = flat_sheet();
+        let (fa, fb) = (body.face(a).unwrap(), body.face(b).unwrap());
+        let allowed = body.resolution().zone().mm();
+        let (ba, bb) = (bounds(fa).unwrap(), bounds(fb).unwrap());
+        let bottom = ba
+            .iter()
+            .find(|x| {
+                let (p, q) = (x.curve.point(x.over.min()), x.curve.point(x.over.max()));
+                p.y.abs() < 1e-12 && q.y.abs() < 1e-12
+            })
+            .unwrap();
+        let read = |flat: [Option<FlatRead>; 2]| Pair {
+            body: &body,
+            faces: [fa, fb],
+            bounds: [ba.clone(), bb.clone()],
+            caps: [fa, fb].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: corners(&body, fa, fb),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+            flat,
+        };
+        let items = [Item {
+            target: Target::Against(1),
+            uv: bottom.uv,
+            ..Item::on(bottom.curve, bottom.over.min(), bottom.over.max())
+        }];
+        // The edge's parameter at a distance `d` from the corner along it.
+        let corner = Point3::new(5.0, 0.0, 0.0);
+        let at = |d: f64| {
+            let (t0, t1) = (bottom.over.min(), bottom.over.max());
+            let (p0, p1) = (bottom.curve.point(t0), bottom.curve.point(t1));
+            let len = (p1 - p0).length();
+            if (p1 - corner).length() < (p0 - corner).length() {
+                t1 - (t1 - t0) * d / len
+            } else {
+                t0 + (t1 - t0) * d / len
+            }
+        };
+        let piece = |pair: &Pair<'_>, d0: f64, d1: f64| {
+            let (s0, s1) = (at(d0).min(at(d1)), at(d0).max(at(d1)));
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            pair.piece(&items, 0, s0, s1, &mut budget, &stop)
+                .map(|(_, _, pc)| pc.upper)
+                .ok()
+        };
+        let (d0, d1) = (allowed * (1.0 - 1e-7), allowed * (1.0 + 1e-7));
+        let asked = read([None, None]);
+        let upper = piece(&asked, d0, d1).unwrap();
+        assert!(upper > allowed, "{upper}");
+        let flat = read([None, Some((Vec3::Z, OnceCell::new()))]);
+        assert_eq!(piece(&flat, d0, d1), Some(f64::NEG_INFINITY));
+        // A piece that reaches the corner is not cleared here (the corner's bound holds it).
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (s0, s1) = (at(d1).min(at(0.0)), at(d1).max(at(0.0)));
+        let bx = {
+            let q = bottom.curve.enclose_over(s0, s1);
+            [q.x, q.y, q.z]
+        };
+        let p = bottom.curve.point(0.5 * (s0 + s1));
+        let got = flat.beyond_flat(1, &items[0], (s0, s1), p, &bx, &mut budget, &stop);
+        assert!(matches!(got, Ok(false)), "{got:?}");
+        // A segment over face `b`, beside the corner: its nearest points are inside `b`.
+        let over = Curve::Line(
+            scx_curve::Line::new(Point3::new(5.0 + 2.0 * allowed, 0.5, 0.0), Vec3::Y).unwrap(),
+        );
+        let inside = [Item {
+            target: Target::Against(1),
+            ..Item::on(&over, 0.0, 1.0)
+        }];
+        let q = over.enclose_over(0.0, 1.0);
+        let got = flat.beyond_flat(
+            1,
+            &inside[0],
+            (0.0, 1.0),
+            over.point(0.5),
+            &[q.x, q.y, q.z],
+            &mut budget,
+            &stop,
+        );
+        assert!(matches!(got, Ok(false)), "{got:?}");
     }
 }
