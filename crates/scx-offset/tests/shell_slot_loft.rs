@@ -6,8 +6,10 @@
 //! The pin's #26579 (#25895): a slot loft to a circle, shelled. The pin's surface-drop fix-ups
 //! bent the offset walls' bottom trims into 2D cusps there (flattening a monotone crossing at a
 //! knot, a pole sliver at the extended wall's knot line); scx fits each pcurve over its edge's
-//! interval with no boundary fix-up moves (`scx_surface::fit_pcurve`), so this holds the answer
-//! at 1 and 0.5; at 2 scx refuses for another cause (PF2487, PF2779), as the pin kernel does.
+//! interval with no boundary fix-up moves (`scx_surface::fit_pcurve`). Since row PF2409 the
+//! walls' offsets go on Ruled past the corner rulings, where they part, and at 1 and 0.5 the
+//! shell is refused by name at the slot's tangent corner ends (PF2941), where the pin builds;
+//! at 2 scx refuses for another cause (PF2487, PF2779), as the pin kernel does.
 //! The same sketches lofted as the pin's engine lofts them (walls tangent along the corner
 //! rulings) shell with both caps open (row PF2722).
 
@@ -25,6 +27,7 @@ use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::ZONE_DEFAULT;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -211,8 +214,15 @@ fn corner_wedges(b: &Brep, t: f64) -> f64 {
 }
 
 /// Open at its bottom at 1 and 0.5: a solid with no Full-check finding at the integrated
-/// volume and its corner wedges, within 1e-5 relative (the offset walls' fit).
+/// volume and its corner wedges, within 1e-5 relative (the offset walls' fit). Before row
+/// PF2409 scx built these with the walls' offsets continued Natural past the corner rulings:
+/// the volumes held, but the cavity's corner edges lay 0.9e-3 to 3.6e-3 (at 1) off the walls'
+/// Ruled meet, the extension's truth, which the pin's shell keeps within 3.3e-5 (docs/12
+/// `slot-loft-shell-tangent-corner-ends-refused`). Refused now
+/// ([`a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends`]);
+/// it builds again once the section through the tangent contact is made (row PF2941).
 #[test]
+#[ignore = "PF2941: refused TangentEndOutside, where the pin builds"]
 fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
     let b = slot_to_circle();
     let bottom = cap(&b, 0.0);
@@ -226,6 +236,40 @@ fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
     }
 }
 
+/// Row PF2409: at 1 and 0.5, open at its bottom. The slot's lines meet its arcs tangentially,
+/// so at each corner ruling's bottom end the two walls' normals agree, and their inward offsets
+/// meet tangentially at that end's offset, below the open bottom (at (-20, -9.05, -0.31) at 1),
+/// off both walls in their continuations: the corner ruling's walls part above it, so both are
+/// continued Ruled there. The general intersector does not make the section through that
+/// tangent contact (unresolved beside it at 0.5; at 1 its march meets a seed twice past it),
+/// and the shell names it: `TangentEndOutside` at the edge and its tangent end, the section's
+/// own refusal kept as the source. The pin builds both (row PF2941).
+#[test]
+fn a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends() {
+    let b = slot_to_circle();
+    for t in [1.0, 0.5] {
+        let e = with_cx(|cx| shell(&b, &[cap(&b, 0.0)], Length::from_mm(-t), Join::Extend, cx))
+            .map(|_| ())
+            .unwrap_err();
+        let OffsetError::TangentEndOutside { at, cause, .. } = e else {
+            panic!("t {t}: {e:?}");
+        };
+        assert!(
+            (at.x.abs() - 20.0).abs() < 1e-9
+                && (at.y.abs() - 10.0).abs() < 1e-9
+                && at.z.abs() < 1e-9,
+            "t {t}: {at:?}"
+        );
+        assert!(
+            matches!(
+                cause,
+                SsiError::Stalled { .. } | SsiError::Unresolved { .. }
+            ),
+            "t {t}: {cause:?}"
+        );
+    }
+}
+
 /// Row PF2487: at 2 the replacement's section of two walls' offsets has branches it keeps
 /// loose near a tangency of the extended offsets beyond the corner, refused only where an edge
 /// or vertex takes one. Since PF2628 the walls' offset nets are fitted by the error forms
@@ -234,6 +278,8 @@ fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
 /// and edge 2 takes it, so the shell is refused with the branch's point. The pin kernel's
 /// `shell` of this loft refuses at 2 too ([`INTEGRATED`]): parity. The build before depended
 /// on where the older nets' branches happened to trace. Certifying that branch is row PF2779.
+/// Since row PF2409 (the walls continued Ruled past the corner rulings) the march stalls at
+/// that tangency near the top ((-5.70, -2.85, 18.83), PF2533's) before any branch is kept.
 #[test]
 fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom_is_refused() {
     let b = slot_to_circle();
@@ -246,7 +292,7 @@ fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom_is_refused() {
             e,
             OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
                 ReplaceUnsupported::Section {
-                    cause: SsiError::Uncertified { .. },
+                    cause: SsiError::Uncertified { .. } | SsiError::Stalled { .. },
                     ..
                 }
             )))
@@ -282,7 +328,9 @@ fn a_slot_to_circle_loft_shells_open_at_both_ends() {
 /// bottom, and both strands cross the bottom's plane about 0.05 apart. The bottom corner is the
 /// meet of the faces themselves, so the corner edges between two walls (the loft's four and the
 /// cavity's four) run up from the open bottom without turning back: no V is kept in any of them.
+/// Refused since the walls part Ruled past the corner rulings (row PF2409; row PF2941).
 #[test]
+#[ignore = "PF2941: refused TangentEndOutside, where the pin builds"]
 fn the_shell_one_thick_keeps_no_v_in_its_corner_edges() {
     let b = slot_to_circle();
     let made = shelled(&b, &[cap(&b, 0.0)], 1.0);
@@ -433,5 +481,223 @@ fn the_joined_slot_to_circle_loft_shells_open_at_both_ends() {
             (v - want).abs() <= 1e-5 * want,
             "t {t}: {v} against the integrated {want}"
         );
+    }
+}
+
+/// One wall at a corner ruling: its surface, the `u` of its box side the ruling lies on, the
+/// sign of the outward `u` direction there, and its box's `v` range.
+struct Wall {
+    s: Surface,
+    u: f64,
+    out: f64,
+    v: (f64, f64),
+}
+
+/// The loft's corner rulings (edges between two NURBS walls), each with its two walls.
+fn corner_rulings(b: &Brep) -> Vec<[Wall; 2]> {
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let mut out = Vec::new();
+    for e in b.edges() {
+        let faces: Vec<_> = e.uses().map(scx_brep::Use::face).collect();
+        let (EdgeShape::Curve { curve, interval }, [f0, f1]) = (e.shape(), faces.as_slice()) else {
+            continue;
+        };
+        if !matches!(
+            (f0.surface(), f1.surface()),
+            (Surface::Nurbs(_), Surface::Nurbs(_))
+        ) {
+            continue;
+        }
+        let mid = curve.point(interval.min() + 0.5 * interval.length());
+        let mut side = |f: &scx_brep::Face<'_>| {
+            let s = f.surface().clone();
+            let bx = f.uv_box().unwrap();
+            let uv = s
+                .invert(mid, None, None, &mut budget, &stop)
+                .unwrap()
+                .foot()
+                .at;
+            let (u, out) = if (uv.x - bx.x_min()).abs() < (uv.x - bx.x_max()).abs() {
+                (bx.x_min(), -1.0)
+            } else {
+                (bx.x_max(), 1.0)
+            };
+            Wall {
+                s,
+                u,
+                out,
+                v: (bx.y_min(), bx.y_max()),
+            }
+        };
+        out.push([side(f0), side(f1)]);
+    }
+    out
+}
+
+/// The inward offset `t` of wall surface `s` at `(u, v)`.
+fn off(s: &Surface, t: f64, u: f64, v: f64) -> Point3 {
+    let p = s.point(Point2::new(u, v));
+    let n = s
+        .normal(Point2::new(u, v), [Approach::Above; 2])
+        .unwrap()
+        .as_vec();
+    let n = if n.dot(Vec3::new(p.x, p.y, 0.0)) > 0.0 {
+        -n
+    } else {
+        n
+    };
+    p + n * t
+}
+
+/// Wall `w`'s offset continued Ruled past its side, the extension's truth (the pin's
+/// `Continuity::Ruled`, row PF2409): `O(u0, v) + d O_u(u0, v)`, `O_u` taken one sided from
+/// inside the box (second order, step 1e-4: an error near 1e-8 per unit `d`).
+fn ruled(w: &Wall, t: f64, d: f64, v: f64) -> Point3 {
+    let h = 1e-4;
+    let (a, b, c) = (
+        off(&w.s, t, w.u, v),
+        off(&w.s, t, w.u - w.out * h, v),
+        off(&w.s, t, w.u - w.out * 2.0 * h, v),
+    );
+    let du = ((a - Point3::ORIGIN) * 3.0 - (b - Point3::ORIGIN) * 4.0 + (c - Point3::ORIGIN))
+        * (1.0 / (2.0 * h));
+    a + du * d
+}
+
+/// Where both walls' Ruled continuations meet at level `z` (Newton in `d0, v0, d1, v1` from
+/// `v`), or `None` where it does not converge to 1e-10.
+fn ruled_meet(r: &[Wall; 2], t: f64, z: f64, v: [f64; 2]) -> Option<Point3> {
+    let mut x = [0.0, v[0], 0.0, v[1]];
+    let f = |x: &[f64; 4]| {
+        let (p, q) = (ruled(&r[0], t, x[0], x[1]), ruled(&r[1], t, x[2], x[3]));
+        [p.x - q.x, p.y - q.y, p.z - q.z, p.z - z]
+    };
+    for _ in 0..60 {
+        let f0 = f(&x);
+        let mut a = [[0.0; 4]; 4];
+        for k in 0..4 {
+            let mut y = x;
+            y[k] += 1e-7;
+            let f1 = f(&y);
+            for i in 0..4 {
+                a[i][k] = (f1[i] - f0[i]) / 1e-7;
+            }
+        }
+        // Gauss with partial pivoting.
+        let mut b = f0.map(|v| -v);
+        for c in 0..4 {
+            let p = (c..4)
+                .max_by(|&i, &k| a[i][c].abs().total_cmp(&a[k][c].abs()))
+                .unwrap();
+            a.swap(c, p);
+            b.swap(c, p);
+            for i in c + 1..4 {
+                let m = a[i][c] / a[c][c];
+                for k in c..4 {
+                    a[i][k] -= m * a[c][k];
+                }
+                b[i] -= m * b[c];
+            }
+        }
+        let mut dx = [0.0; 4];
+        for c in (0..4).rev() {
+            let s: f64 = (c + 1..4).map(|k| a[c][k] * dx[k]).sum();
+            dx[c] = (b[c] - s) / a[c][c];
+        }
+        for k in 0..4 {
+            x[k] += dx[k];
+        }
+        if dx.iter().all(|d| d.abs() < 1e-14) {
+            break;
+        }
+    }
+    f(&x)
+        .iter()
+        .all(|v| v.abs() < 1e-10)
+        .then(|| ruled(&r[0], t, x[0], x[1]))
+}
+
+/// The shell's cavity corner edges (between two NURBS walls, off the loft) and the largest
+/// distance of each from the walls' Ruled meet at its level, read at 39 levels each:
+/// `(edges, worst)`.
+fn cavity_corners_off_the_ruled_meet(loft: &Brep, made: &Brep, t: f64) -> (usize, f64) {
+    let rulings = corner_rulings(loft);
+    let (mut edges, mut worst) = (0, 0.0_f64);
+    for e in made.edges() {
+        let walls: Vec<&Surface> = e.uses().map(|u| u.face().surface()).collect();
+        let (EdgeShape::Curve { curve, interval }, [Surface::Nurbs(_), Surface::Nurbs(_)]) =
+            (e.shape(), walls.as_slice())
+        else {
+            continue;
+        };
+        let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+        let mid = curve.point(interval.min() + 0.5 * interval.length());
+        // The loft's own corner edges lie on the loft.
+        let on_loft = rulings.iter().any(|r| {
+            let f = r[0]
+                .s
+                .invert(mid, None, None, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+            (r[0].s.point(f.foot().at) - mid).length() < 1e-6
+        });
+        if on_loft {
+            continue;
+        }
+        edges += 1;
+        let (lo_z, hi_z) = (a.z.min(b.z), a.z.max(b.z));
+        let up = b.z > a.z;
+        for k in 1..40 {
+            let z = lo_z + (hi_z - lo_z) * f64::from(k) / 40.0;
+            let (mut lo, mut hi) = (interval.min(), interval.max());
+            for _ in 0..80 {
+                let m = 0.5 * (lo + hi);
+                if (curve.point(m).z < z) == up {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+            let p = curve.point(0.5 * (lo + hi));
+            let near = |r: &[Wall; 2]| {
+                let q = off(&r[0].s, t, r[0].u, 0.5 * (r[0].v.0 + r[0].v.1));
+                scx_num::fmath::hypot(q.x - p.x, q.y - p.y)
+            };
+            let r = rulings
+                .iter()
+                .min_by(|r0, r1| near(r0).total_cmp(&near(r1)))
+                .unwrap();
+            // Each wall's v at level z along its offset ruling.
+            let at_level = |w: &Wall| {
+                let (mut lo, mut hi) = w.v;
+                let rising = off(&w.s, t, w.u, w.v.1).z > off(&w.s, t, w.u, w.v.0).z;
+                for _ in 0..60 {
+                    let m = 0.5 * (lo + hi);
+                    if (off(&w.s, t, w.u, m).z < z) == rising {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                0.5 * (lo + hi)
+            };
+            let q = ruled_meet(r, t, z, [at_level(&r[0]), at_level(&r[1])])
+                .unwrap_or_else(|| panic!("t {t} z {z}: no Ruled meet"));
+            worst = worst.max((q - p).length());
+        }
+    }
+    (edges, worst)
+}
+
+/// Row PF2409: the joined loft's walls are tangent along the corner rulings, so their offsets
+/// meet there with no gap, and the cavity's four corner edges lie on the walls' Ruled meet
+/// (the extension's truth) within the zone at 1 and 0.5 (1e-7 to 6e-7 when measured, 12-11).
+#[test]
+fn the_joined_loft_s_cavity_corners_lie_on_the_ruled_meet() {
+    let b = slot_to_circle_joined();
+    for t in [1.0, 0.5] {
+        let made = shelled(&b, &[cap(&b, 0.0)], t);
+        let (edges, worst) = cavity_corners_off_the_ruled_meet(&b, &made, t);
+        assert_eq!(edges, 4, "t {t}");
+        assert!(worst <= ZONE_DEFAULT, "t {t}: {worst:e} off the Ruled meet");
     }
 }

@@ -476,6 +476,135 @@ fn a_parabola_side_rules_exactly() {
     assert!((got - pin).abs() < 1e-9 * pin, "{got} vs the pin's {pin}");
 }
 
+/// The face's edges by shape: how many are collapsed (poles) and how many are curves.
+fn poles_and_curves(m: &Made<FaceId>) -> (usize, usize) {
+    let face = m.body.face(m.faces).unwrap();
+    let mut poles = 0;
+    let mut curves = 0;
+    for l in face.loops() {
+        for u in l.uses() {
+            match u.edge().shape() {
+                scx_brep::EdgeShape::Collapsed => poles += 1,
+                scx_brep::EdgeShape::Curve { .. } => curves += 1,
+            }
+        }
+    }
+    (poles, curves)
+}
+
+/// The body passes the full check.
+fn full_clean(m: &Made<FaceId>) {
+    let report = scx_check::check(
+        &m.body,
+        &mut PlainCx::new().cx(&doc()),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+}
+
+/// Sides that meet at one end off a plane (row PF2960; main refused them as
+/// `MeetingSides`): the cubic bulge `a(s) = (10 s, 0, 6 s (1 - s))` and the line `b(s) = s
+/// (10, 5, 3)` share their start, so the ruling there is a point, a pole of the face. The
+/// surface is `(1 - t) a(s) + t b(s)`; its area is that map's, by quadrature, and the pin's
+/// 27.10501397504036 (`surface::ruled`, a face of three edges: it drops the degenerate side).
+/// The same sides with `b` the other way round, joined reversed, meet at the far end: the
+/// mirror image, of the same area.
+#[test]
+fn sides_meeting_at_an_end_are_a_pole() {
+    let a = bulge(p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0), 2.0);
+    let su = |s: f64, t: f64| Vec3::new(10.0, 5.0 * t, (1.0 - t) * 6.0 * (1.0 - 2.0 * s) + 3.0 * t);
+    let st = |s: f64, _: f64| Vec3::new(0.0, 5.0 * s, 3.0 * s - 6.0 * s * (1.0 - s));
+    let truth = simpson_area(400, su, st);
+    let pin = 27.105_013_975_040_364;
+    assert!(
+        (truth - pin).abs() < 1e-9 * pin,
+        "{truth} vs the pin's {pin}"
+    );
+    for (b, join) in [
+        (line(p(0.0, 0.0, 0.0), p(10.0, 5.0, 3.0)), Join::Same),
+        (line(p(10.0, 0.0, 0.0), p(0.0, 5.0, 3.0)), Join::Reversed),
+    ] {
+        let m = ruled(&a, &b, join, &mut PlainCx::new().cx(&doc())).unwrap();
+        assert!(matches!(surface_of(&m), Surface::Nurbs(_)));
+        assert_eq!(poles_and_curves(&m), (1, 3), "{join:?}");
+        let got = area_of(&m.body);
+        assert!(
+            (got - truth).abs() < 1e-9 * truth,
+            "{join:?}: {got} vs {truth}"
+        );
+        // the sides are the curves, and the meeting end is one point
+        let Curve::Nurbs(an) = &a.curve else {
+            unreachable!()
+        };
+        let (b0, b1) = match join {
+            Join::Same => (p(0.0, 0.0, 0.0), p(10.0, 5.0, 3.0)),
+            Join::Reversed => (p(0.0, 5.0, 3.0), p(10.0, 0.0, 0.0)),
+        };
+        for i in 0..=8 {
+            let s = f64::from(i) / 8.0;
+            let pa = Point3::from_array(an.point(s, Approach::Above).unwrap());
+            assert!(near(at(&m, s, 0.0), pa, 1e-9), "a at {s}");
+            assert!(near(at(&m, s, 1.0), b0.lerp(b1, s), 1e-9), "b at {s}");
+        }
+        full_clean(&m);
+        // turned over and back, with its pole
+        let mut d = m.body.clone().edit();
+        d.reverse_sheet(&doc()).unwrap();
+        let (once, _) = d.finish(&doc()).unwrap();
+        assert!((area_of(&once) - got).abs() < 1e-9 * got);
+    }
+}
+
+/// Sides that meet at both ends (row PF2960): the bulge `a(s) = (10 s, 0, 6 s (1 - s))` up
+/// in z and the bulge `b(s) = (10 s, 12 s (1 - s), 0)` out in y bound a lens, a face with a
+/// pole at each end. Its area is the map's by quadrature and the pin's 22.986225346947300
+/// (a face of two edges). Two sides that are one curve bound no area and are refused (the pin
+/// refuses them too, status 1001).
+#[test]
+fn sides_meeting_at_both_ends_are_a_lens_and_one_curve_is_no_area() {
+    let a = bulge(p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0), 2.0);
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = NurbsCurve::new(
+        k,
+        vec![
+            [0.0, 0.0, 0.0],
+            [10.0 / 3.0, 4.0, 0.0],
+            [20.0 / 3.0, 4.0, 0.0],
+            [10.0, 0.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let b = RuledSide::new(
+        Curve::Nurbs(std::sync::Arc::new(c)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    );
+    let m = ruled(&a, &b, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap();
+    assert_eq!(poles_and_curves(&m), (2, 2));
+    let su = |s: f64, t: f64| {
+        let d = 1.0 - 2.0 * s;
+        Vec3::new(10.0, 12.0 * t * d, 6.0 * (1.0 - t) * d)
+    };
+    let st = |s: f64, _: f64| {
+        let q = s * (1.0 - s);
+        Vec3::new(0.0, 12.0 * q, -6.0 * q)
+    };
+    let truth = simpson_area(400, su, st);
+    let pin = 22.986_225_346_947_3;
+    assert!(
+        (truth - pin).abs() < 1e-9 * pin,
+        "{truth} vs the pin's {pin}"
+    );
+    let got = area_of(&m.body);
+    assert!((got - truth).abs() < 1e-9 * truth, "{got} vs {truth}");
+    full_clean(&m);
+    assert_eq!(
+        ruled(&a, &a.clone(), Join::Same, &mut PlainCx::new().cx(&doc())).unwrap_err(),
+        RuledError::Refused(RuledRefusal::NoArea)
+    );
+}
+
 /// A face on a cylinder turned over: the same points, the other normal, back again.
 #[test]
 fn a_cylinder_face_reverses_and_comes_back() {

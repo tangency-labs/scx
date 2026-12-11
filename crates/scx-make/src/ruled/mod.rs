@@ -28,6 +28,12 @@
 //!
 //! With [`Join::Reversed`], `b` runs the other way first (its end is joined to `a`'s start).
 //!
+//! **Sides that meet at an end** (within the zone, row PF2960): the ruling there is a point,
+//! and the NURBS face writes it as a pole, a collapsed edge at one vertex, as a cone's apex
+//! is (the pin's face on the ruled surface's whole box drops that degenerate side). Sides
+//! that meet at both ends bound a lens with two poles. Two sides that are one curve within
+//! the zone bound no area and are refused.
+//!
 //! The front is the side of `S_s x S_t`: the plane face's normal is chosen so, and the NURBS
 //! surface's natural normal is.
 
@@ -96,17 +102,9 @@ pub enum RuledRefusal {
     /// ruled surface has a seam this constructor does not write (a cylinder or cone is the
     /// constructor for that).
     Closed(Which),
-    /// The two sides bound no area: both lines on one line, or a side a single point.
+    /// The two sides bound no area: both lines on one line, a side a single point, or two
+    /// sides that are one curve within the resolution.
     NoArea,
-}
-
-/// What this build does not make.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
-pub enum RuledUnsupported {
-    /// The two sides meet at an end, so a ruling is a point (a collapsed edge on a NURBS
-    /// face, which is not written yet). Lines and arcs in one plane do not come here.
-    MeetingSides,
 }
 
 /// Why no ruled surface was made.
@@ -115,8 +113,6 @@ pub enum RuledUnsupported {
 pub enum RuledError {
     /// The input is wrong.
     Refused(RuledRefusal),
-    /// The input is valid but this build does not make it.
-    Unsupported(RuledUnsupported),
     /// The two NURBS forms could not be made compatible exactly.
     Compatible(NurbsError),
     /// The constructor's own fault: the ruled net was refused as a surface.
@@ -136,7 +132,6 @@ impl RuledError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
-            Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Compatible(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Surface(_) | Self::Defect { .. } => ErrorKind::Defect,
@@ -150,7 +145,6 @@ impl RuledError {
             Self::Refused(RuledRefusal::Interval(_)) => "ruled_interval",
             Self::Refused(RuledRefusal::Closed(_)) => "ruled_closed_side",
             Self::Refused(RuledRefusal::NoArea) => "ruled_no_area",
-            Self::Unsupported(RuledUnsupported::MeetingSides) => "ruled_meeting_sides",
             Self::Compatible(_) => "ruled_not_compatible",
             Self::Surface(_) => "ruled_surface",
             Self::Make(e) => e.name(),
@@ -163,7 +157,6 @@ impl fmt::Display for RuledError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(_) => write!(f, "ruled: refused: {}", self.name()),
-            Self::Unsupported(_) => write!(f, "ruled: unsupported: {}", self.name()),
             Self::Compatible(e) => write!(f, "ruled: the sides cannot be made compatible: {e}"),
             Self::Surface(e) => write!(f, "ruled: the net is not a surface: {e}"),
             Self::Make(e) => write!(f, "ruled: {e}"),
@@ -186,8 +179,7 @@ impl From<MakeError> for RuledError {
 ///
 /// - [`RuledRefusal::Interval`] for a side whose interval is not in its curve's domain,
 ///   [`RuledRefusal::Closed`] for a closed side, [`RuledRefusal::NoArea`] for two sides on
-///   one line.
-/// - [`RuledUnsupported::MeetingSides`] for sides that meet at an end off a plane.
+///   one line or one curve.
 /// - [`RuledError::Compatible`] when the forms cannot be made compatible exactly, and a
 ///   [`MakeError`] when the body does not finish.
 pub fn ruled(
@@ -214,5 +206,5 @@ pub fn ruled(
     if let Some(made) = planar::ruled(a, b, join, cx)? {
         return Ok(made);
     }
-    nurbs::ruled(a, b, join, *doc)
+    nurbs::ruled(a, b, join, cx)
 }

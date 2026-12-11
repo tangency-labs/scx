@@ -1,29 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! The general case: a NURBS surface of degree 1 in `t` (module docs of [`super`]).
 
-use std::sync::Arc;
+use scx_brep::FaceId;
+use scx_brep::op::Cx;
+use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, closure};
 
-use scx_brep::{
-    Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord,
-    RegionId, ShellRecord, UseGeom, VertexRecord,
-};
-use scx_curve::{Curve, Curve2, Line2};
-use scx_num::extent1d::Extent1d;
-use scx_num::frame::Sense;
-use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
-use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-
-use super::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which};
+use super::{Join, RuledError, RuledRefusal, RuledSide, Which};
 use crate::Made;
-use crate::error::{Defect, MakeError};
-use crate::face_nurbs::face_surface;
+use crate::face_nurbs::nurbs_sheet;
 use crate::nurbs_form::{FormFault, exact_form};
-
-fn make(e: impl Into<MakeError>) -> RuledError {
-    RuledError::Make(e.into())
-}
 
 const fn defect(why: &'static str) -> RuledError {
     RuledError::Defect { why }
@@ -42,7 +28,7 @@ pub(super) fn ruled(
     a: &RuledSide,
     b: &RuledSide,
     join: Join,
-    doc: Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<FaceId>, RuledError> {
     let fa = form(a, Which::First)?;
     let mut fb = form(b, Which::Second)?;
@@ -79,111 +65,15 @@ pub(super) fn ruled(
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(RuledError::Compatible)?;
     let surface =
         NurbsSurface::new(ca.knot_vector().clone(), kv, net, wnet).map_err(RuledError::Surface)?;
-    square_sheet(&surface, doc)
-}
-
-/// The sheet of the whole of `surface`: its four boundary curves as edges (the surface's own
-/// iso curves, exact) with the lines of the parameter square's sides as pcurves.
-fn square_sheet(surface: &NurbsSurface<3>, doc: Document) -> Result<Made<FaceId>, RuledError> {
-    let d = surface.domain();
-    let (u0, u1) = (d.x_interval().min(), d.x_interval().max());
-    let (v0, v1) = (d.y_interval().min(), d.y_interval().max());
-    let corner = |u, v| {
-        surface
-            .point([u, v], [Approach::Above; 2])
-            .map(Point3::from_array)
-            .map_err(|_| defect("a corner of the surface"))
-    };
-    let (c00, c10, c11, c01) = (
-        corner(u0, v0)?,
-        corner(u1, v0)?,
-        corner(u1, v1)?,
-        corner(u0, v1)?,
-    );
-    let zone = doc.resolution().zone().mm();
-    if c00.distance(c01) <= zone || c10.distance(c11) <= zone {
-        return Err(RuledError::Unsupported(RuledUnsupported::MeetingSides));
+    // The sides `t = 0` and `t = 1` one curve within the zone, proved on the net: every ruling
+    // is a point and the surface has no area (the pin refuses it too, a kernel status).
+    let zone = cx.doc.resolution().zone().mm();
+    if closure::ends_within(&surface, ParamAxis::V, zone) {
+        return Err(RuledError::Refused(RuledRefusal::NoArea));
     }
-    let mut draft = Draft::new();
-    let shell = draft
-        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
-        .map_err(make)?;
-    let mut vertex = |p| draft.add_vertex(VertexRecord::new(p)).map_err(make);
-    let ids = [vertex(c00)?, vertex(c10)?, vertex(c11)?, vertex(c01)?];
-    let [i00, i10, i11, i01] = ids;
-    let sides = [
-        // (axis held, its value, ends, the pcurve's origin and direction, the use's sense)
-        (
-            ParamAxis::V,
-            v0,
-            [i00, i10],
-            Point2::new(0.0, v0),
-            Vec2::new(1.0, 0.0),
-            Sense::Forward,
-        ),
-        (
-            ParamAxis::U,
-            u1,
-            [i10, i11],
-            Point2::new(u1, 0.0),
-            Vec2::new(0.0, 1.0),
-            Sense::Forward,
-        ),
-        (
-            ParamAxis::V,
-            v1,
-            [i01, i11],
-            Point2::new(0.0, v1),
-            Vec2::new(1.0, 0.0),
-            Sense::Reversed,
-        ),
-        (
-            ParamAxis::U,
-            u0,
-            [i00, i01],
-            Point2::new(u0, 0.0),
-            Vec2::new(0.0, 1.0),
-            Sense::Reversed,
-        ),
-    ];
-    let mut uses: Vec<EdgeUse> = Vec::with_capacity(4);
-    let mut edges: Vec<EdgeId> = Vec::with_capacity(4);
-    for (axis, t, ends, origin, dir, sense) in sides {
-        let iso = surface
-            .iso(axis, t)
-            .map_err(|_| defect("a boundary iso curve"))?;
-        let interval: Extent1d = iso.domain();
-        let e = draft
-            .add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve: Curve::Nurbs(Arc::new(iso)),
-                    interval,
-                },
-                ends,
-            ))
-            .map_err(make)?;
-        edges.push(e);
-        let line =
-            Line2::new(origin, dir).map_err(|e| make(MakeError::Defect(Defect::Curve(e))))?;
-        uses.push(EdgeUse::new(
-            e,
-            sense,
-            UseGeom::Pcurve {
-                curve: Curve2::Line(line),
-                interval,
-            },
-        ));
-    }
-    let face = draft
-        .add_face(FaceRecord::new(
-            face_surface(Arc::new(surface.clone())),
-            [shell, shell],
-            vec![LoopRecord::new(uses)],
-        ))
-        .map_err(make)?;
-    let body = match draft.finish(&doc) {
-        Ok((body, _)) => body,
-        Err(un) => return Err(make(MakeError::Defect(Defect::Finish(un.cause)))),
-    };
-    Ok(Made { body, faces: face })
+    // The sheet of the whole surface: its boundary curves the surface's own iso curves, exact,
+    // and a ruling at an end where the two sides meet (within the zone, proved on its two
+    // control points) a pole, a collapsed edge at one vertex, as the pin's face drops that
+    // degenerate side (`CreateFaceFromSurface` on the ruled surface's whole box).
+    nurbs_sheet(surface, None, cx).map_err(RuledError::Make)
 }

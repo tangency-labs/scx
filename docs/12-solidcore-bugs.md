@@ -30,6 +30,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void fills the void in.
+- [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
@@ -85,6 +86,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pocket-under-a-hair-of-top-torn-or-dropped`](#pocket-under-a-hair-of-top-torn-or-dropped): a pocket whose tool's top edge lies a hair under the plate's top is returned as a body that is neither a manifold nor touching solids, or the pocket is dropped whole.
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
+- [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 
 **Wrong intersections, projections and sections**
 
@@ -992,6 +994,27 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: cuts the skin at each joint where the curvature jumps enough for the crease to matter (`scx_paths` path_sweep `Walk::creased`, `Loft::with_corners`), and gives pi r^2 L cos theta to 3e-11 on these. Before PF2847 it rounded the crease too (-1.9e-5, -4.4e-5, -1.8e-4 at 90 degrees). Test: `crates/scx-paths/tests/path_sweep.rs`, `an_oblique_profile_is_cut_where_the_path_s_curvature_jumps`.
 - The open chain's sheet too (`sweep_sheet_point_path_with`, a line and a circle chain, theta 70, r 1.54, along the S-curve of two rho 5 quarters and along a line of 3 into one): the pin's S-curve ring is one face, +2.0e-5 in area, and its S-curve band is refused by SMLib's check (an edge 1.3e-3 off its surface); the line into the quarter is -7.4e-7 (band) and +2.7e-8 (ring). scx cuts the sheet the same way (PF2862, `scx_make::loft::loft_sheet_with_corners`): within 1e-9, a face per span (it was -4.4e-5 to +7.3e-5, one face, before). Test: `an_oblique_chain_is_cut_where_the_path_s_curvature_jumps`.
 - Evidence: research 88, "PF2847 as built" and "PF2862 as built"; the probes of cs-review-2 (12-11).
+- Seen: current pin.
+
+### `offset-in-past-profile-no-effect`
+
+**A revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.**
+
+- Input: the quadratic Bezier (2,0) (4,2) (2,4) (the parabola `x = 2 + y - y^2/4`) closed by lines through (1,4) and (1,0), revolved a full turn about y (77.911497809); its curved wall offset by -0.25 (`offset_faces`).
+- Truth: 59.769971152334: pi times the integral of `x^2 - 1` over `y` from 0 to 4 under the parabola offset 0.25 toward the axis, `P(t) - 0.25 n(t)`, continued past its ends (it runs from `t` = -0.184 to 4.184); Gauss-Legendre over 500 and 2000 panels agree to every digit. Outward (+0.25) the same integral gives 97.737589613253, which the pin builds (97.737589012).
+- solidcore (ba1011fe0d, probe): `Err(NoEffect)`.
+- scx: the wall is a procedural revolution; it is continued along its generator by a quarter of its span each way, then offset as the revolution of its offset meridian, which meets both end planes: built to the truth within 1e-8 relative. Test: `crates/scx-local/tests/move_faces.rs`, `a_revolved_parabola_wall_offset_in_runs_on_past_its_ends`.
+- Evidence: research 88, "PF2964 as built"; umbrella-scan-1 (PF2959).
+
+### `slot-loft-shell-tangent-corner-ends-refused`
+
+**A slot lofted to a circle and shelled open at its bottom: solidcore builds it with the cavity's corners on the truth; scx refuses it by name, where before row PF2409 it built the corners off the truth.**
+
+- Input: the loft of `crates/scx-offset/tests/shell_slot_loft.rs` (`slot_to_circle`: the slot from (-20, 0) to (20, 0), 20 wide, on z = 0, to the circle of radius 8 on z = 20, each segment a section of its own), shelled inward 1 or 0.5 with the bottom open (`Join::Extend`).
+- Truth: each cavity corner edge is where the two walls' inward offsets meet, continued along their end tangents (Ruled) past the corner ruling, where the offsets part. It is worked independently of both kernels from the walls alone: each wall's offset and its one-sided tangent across the ruling, met level by level by Newton's method (`ruled_meet` in that test file).
+- solidcore (ba1011fe0d, probe of `solidcore_ops::shell`): builds t = 1 (volume 2229.107755) with its corner edges within 3.3e-5 of the Ruled meet. It refuses t = 0.5 and t = 2.
+- scx: before PF2409 (main to 12-11), it built t = 1 and 0.5 with the walls continued Natural past the corner rulings. The volumes are within 5e-7 of the integrated ones, which cannot tell the corners apart, but the cavity's corner edges are 0.9e-3 to 3.6e-3 off the Ruled meet at t = 1, and 2.2e-4 to 8.2e-4 off at t = 0.5: a wrong solid. Since PF2409 the parted sides go on Ruled. The slot's lines meet its arcs tangentially, so at each corner ruling's bottom end the walls' offsets meet tangentially, below the open bottom and off both walls. scx-ssi does not make the section through that tangent contact (Unresolved at 0.5, Stalled at 1), so the shell refuses `OffsetError::TangentEndOutside` at the edge and its tangent end, with the section's refusal as its source. It builds once PF2941 makes that section. The joined loft (`slot_to_circle_joined`, walls tangent all along the rulings) builds, its corners within 1e-5 of the Ruled meet. Tests: `a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends`, `the_joined_loft_s_cavity_corners_lie_on_the_ruled_meet`.
+- Evidence: research 88, "offset-extend-tangent-3 slice A as built"; the probes of offset-extend-tangent-2 (12-11).
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
