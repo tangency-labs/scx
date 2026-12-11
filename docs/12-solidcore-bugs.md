@@ -3128,3 +3128,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: every kind but the line and the circle bisects its own `Curve::length_bracket` in its own parameter (`scx_nurbs::arc_length::parameter_by_brackets`); every case lands within its bound less the point's rounding. Tests: `crates/scx-curve/tests/conic_length.rs` `the_parameter_at_a_length_holds_the_exact_parameter`.
 - Evidence: research 88, "PF2985 as built".
 - Seen: current pin.
+
+### `length-at-most-unread-at-its-floor`
+
+**solidcore's proof that a length is at most a limit gives up at its floor or its piece cap without reading the bracket it holds there.**
+
+- Input: `Curve::proved_length_at_most` (scx `Curve::length_at_most`) where the halving reaches its floor or cap between the sums it takes every 64 halvings; the hyperbola 3 by 2 over `[-2, 400]` in `crates/scx-curve/tests/data/conic_lengths.txt`, limits a millionth either side of its length.
+- Truth: the length, 50-digit mpmath quadrature (`conic_lengths.py`), `9.413138349862835e173`.
+- solidcore (ba1011fe0d): `spline_at_most` sums at halving 0, halves, and returns `None` at the floor; its pieces then held `[9.4131383498628e173, 9.4131383498629e173]`, which settles both limits. scx before PF2991 the same (`at_most_by_halving`).
+- scx: at the floor and at the cap the bracket is summed once more and read (`Some(true)` / `Some(false)` where it settles the limit). Tests: `crates/scx-curve/tests/conic_length.rs` `every_curve_s_length_is_proved_either_side_of_its_exact_length`.
+- Evidence: research 88, "PF2991 as built".
+- Seen: current pin.

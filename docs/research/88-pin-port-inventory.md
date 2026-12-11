@@ -87563,3 +87563,44 @@ loses the centred form there and costs what main costs.
 Check lines: sampled: none. retries: none. slow-downs: none measured (the knot-line test is a scan of the face's
 knots per centred piece, before its four enclosures); rand 0 union 1.56x the pin, as declared for subres-weld-4.
 pin-shape: none. solidcore bugs: none new.
+
+
+## PF2990 as built (12-06, area-length-param-1): a NURBS piece's bracket at the piece's own rounding
+
+A piece of a knot span took its Bezier points by blossoming on the piece (PF2982), each point within the span's rounding, `gamma_(9p + 3)` times the span's size, however short the piece; the chord, the cone's coefficients (differences of those points) and the speed bound carried that rounding, over the span's least weight (squared for the speed). So a short sub-range floored at the span's rounding (length-review-1 note 1: 178 of the reviewer's 400 NURBS cases `Short::Floor` at a millionth of the length, the worst bracket `[0, 1.2e8]` for a length of `3.7e-9`).
+
+- `Span::of` keeps the derivative's B-spline points, `p (h_(s+1) - h_s) / (t_(s+p) - t_s)`, with their rounding per unit parameter, `gamma_(9p + 3) R`, `R` the largest `p (|h_s| + |h_(s+1)|) / dt` (`rounding_d`). `Span::hodograph` blossoms them on `[a, b]` times `b - a`: the differences the cone and speed take, within the piece's share of the span's rounding.
+- `Span::piece` takes the differences from the points first; on a span asked over a short part (`Span::for_part`: the derivative's rounding over the part under a 64th of the points'), where the rounding is more than a sixteenth of the part halving narrows and the derivative's would round less, again from the derivative (`Span::piece_on`), the chord then also as their sum (`(h_b - h_a) / w_b - h_a (w_b - w_a) / (w_a w_b)`, the narrower of it and the ends), and keeps the narrower bracket. A piece far above its floor pays for one pass. A part as long as its span keeps the points' floor: with the derivative everywhere the cubic over its domain asked no width ran to the piece cap, 0.54G to 2.5G, for a bracket 12 times narrower.
+- The derivative pass is not taken where the differences fall below `2^-450` (times the least weight): their squares would underflow and the lengths read 0 (a line's `[-1e-300, 0]` was bracketed below its length in a first build; `extend_by.rs` `a_vanishing_mirrored_length` caught it).
+- A piece's least weight is its Bezier weights' least less their rounding (the weight on it a convex combination of them) where that is above the span's.
+- The coefficients' input rounding is the norm of the per-coordinate bounds (`sqrt 3`), each term once: the pin's `p (...)` factor also multiplied the weight and point terms, which carry no `p`.
+- `blossom` is a free function over any points and knots (the derivative's too); module docs gain "The piece's own rounding".
+- Reviewer corpus (length-review-1-work, 400 NURBS cases, 50-digit truths, widths 0 and a millionth): 0 misses before and after; at a millionth, met 196 -> 379, `Floor` 178 -> 21 (whole domains or spans with weights near 1e-9, within 4e-5), `Cap` 26 -> 0; asked no width, `Cap` 48 -> 19.
+- Tests: `conic_length.rs` `rational_far` (a cubic at 1e4 with weights 2e-9 and 5e-9) over `[0.3, 0.3000001]` and `[0.5, 0.5 + 3e-13]`, strict, at width 0 and met at a millionth; before, `[0, 1.4e13]` at the cap and `[0, 1.2e8]` at its floor.
+- Costs, op only (one `length_bracket` per process), instructions:u on one core, best of 9, release, same host; the pin's `length_bound` (refusals as it gives them):
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| `rational_far` [0.5, 0.5 + 3e-13], a millionth | 19.5M, refused (floor inf) | 0.088M, `[0, 1.2e8]` Floor | 0.033M, met, 1 piece |
+| `rational_far` [0.3, 0.3000001], a millionth | 1,136M, refused (cap) | 1,061M, `[0, 1.4e13]` Cap | 0.034M, met, 1 piece |
+| cubic over [0, 1], a millionth | 25.2M | 12.15M | 12.57M (1.03x) |
+| same, 1e-8 | 212M | 131.9M | 127.8M |
+| same, no width (to its floor) | 1,123M | 539M | 537M |
+
+- Callers asking a width: the scx-repair (hold, snap, cusps), scx-blend (corner) and scx-boolean (removed) Floor refusals, counted over their tests (3272 passed, 0 failed), are 0 on main and 0 on the branch.
+
+- Tests changed: `crates/scx-nurbs/tests/length.rs` `the_cone_frustum_arc_floor_follows_the_floor_law` now holds the floor at 0.7 to 1.19 of the pin's law (was 0.84): the piece's own least weight and the inputs' rounding counted once put it at 0.79, a lower floor, kept on purpose.
+
+retries: none. slow-downs: none past 1.03x (the cubic at a millionth). sampled: none. pin-shape: none. solidcore bugs: none (the pin's restriction floors at its own inserted knots' rounding and refuses; PF2982 recorded it).
+
+## PF2991 as built (12-06, area-length-param-1): a hyperbola's length past |t| 355
+
+`Conic::Hyperbola`'s piece squared `sinh t` and `cosh t` for the speed and multiplied them for the end dot products, so past `|t|` near 355 they overflowed and the bracket was refused (`LengthError::Span`; length-review-1 note 2: 444 of 3124 hyperbola brackets).
+
+- `|T(t)| = cosh t sqrt(a^2 tanh^2 t + b^2)`, `tanh` as `sinh / cosh` rounded outward; at an end the dot product over `cosh t cosh m`, `a^2 tanh t tanh m + b^2`, and the cross product `ab sinh h` over the same, so `tan phi` per end is their ratio. The piece's common code takes each end's cross and dot (`ends`), the widest `tan phi` of the two: for the ellipse and parabola the same numbers as before (one cross product over the least dot).
+- Reviewer corpus: 444 refusals -> 0, 0 misses of 3568 brackets; every millionth met.
+- Tests: `conic_lengths.txt` gains the hyperbola 1 by 5 over [600, 600.5], 2 by 0.5 over [-700, -699.99] and 3 by 2 over [-2, 400], strict (50-digit quadrature), widths 0 and a millionth.
+- `at_most_by_halving` at its floor or cap sums the pieces once more and reads them, not `None` unread (the pin's `spline_at_most` the same; docs/12 `length-at-most-unread-at-its-floor`): the hyperbola 3 by 2 over [-2, 400] holds a millionth-wide bracket after one halving, at its floor, and was left unsettled.
+- Cost: the hyperbola 1 by 5 over [-2, 3] at a millionth, 1.32M -> 1.44M (1.09x: three divisions per end); the pin has no hyperbola record (its hyperbolas are B-splines).
+
+retries: none. slow-downs: 1.09x on an ordinary hyperbola bracket. sampled: none. pin-shape: none. solidcore bugs: `length-at-most-unread-at-its-floor`.

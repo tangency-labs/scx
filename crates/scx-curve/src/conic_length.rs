@@ -200,8 +200,9 @@ impl Pieces for Conic {
             }
         };
         let (h, m) = (half(span), half(sum));
-        // `S(h)`, `|T(m)|`, the cross product, the dot product at each end, the largest speed
-        let (s_h, t_m, cross, dots, speed) = match *self {
+        // `S(h)`, `|T(m)|`, the cross and dot products at each end (scaled alike), the largest
+        // speed
+        let (s_h, t_m, ends, speed) = match *self {
             Self::Ellipse { a, b } => {
                 let (a, b) = (a.abs(), b.abs());
                 let (aa, bb) = (square(Ivl::from(a)), square(Ivl::from(b)));
@@ -217,26 +218,36 @@ impl Pieces for Conic {
                     aa.mul_ulp(st.mul_ulp(sm))
                         .add_ulp(bb.mul_ulp(ct.mul_ulp(cm)))
                 };
-                (s_h, t_m, cross, [dot(i1), dot(i2)], Ivl::from(a.max(b)))
+                (
+                    s_h,
+                    t_m,
+                    [(cross, dot(i1)), (cross, dot(i2))],
+                    Ivl::from(a.max(b)),
+                )
             }
             Self::Hyperbola { a, b } => {
+                // by `cosh t` taken out (PF2991): `|T(t)| = cosh t sqrt(a^2 tanh^2 t + b^2)`, and
+                // at an end the dot product over `cosh t cosh m`,
+                // `a^2 tanh t tanh m + b^2`, the cross product `ab sinh h` over the same, so
+                // nothing is squared past `cosh t` (finite to `|t|` near 710, not 355)
                 let (a, b) = (a.abs(), b.abs());
                 let (aa, bb) = (square(Ivl::from(a)), square(Ivl::from(b)));
                 let (s_h, _) = h.sinh_cosh();
                 let (sm, cm) = m.sinh_cosh();
-                let (e1, e2) = (i1.sinh_cosh(), i2.sinh_cosh());
+                let tanh = |(st, ct): (Ivl, Ivl)| st.div_ulp(ct);
                 let speed = |(st, ct): (Ivl, Ivl)| {
-                    aa.mul_ulp(square(st))
-                        .add_ulp(bb.mul_ulp(square(ct)))
-                        .sqrt()
+                    ct.mul_ulp(aa.mul_ulp(square(tanh((st, ct)))).add_ulp(bb).sqrt())
                 };
-                let cross = Ivl::from(a).mul_ulp(Ivl::from(b)).mul_ulp(s_h);
-                let dot = |(st, ct): (Ivl, Ivl)| {
-                    aa.mul_ulp(st.mul_ulp(sm))
-                        .add_ulp(bb.mul_ulp(ct.mul_ulp(cm)))
+                let (e1, e2) = (i1.sinh_cosh(), i2.sinh_cosh());
+                let ab_sinh_h = Ivl::from(a).mul_ulp(Ivl::from(b)).mul_ulp(s_h);
+                let tanh_m = tanh((sm, cm));
+                let end = |(st, ct): (Ivl, Ivl)| {
+                    let cross = ab_sinh_h.div_ulp(ct).div_ulp(cm);
+                    let dot = aa.mul_ulp(tanh((st, ct)).mul_ulp(tanh_m)).add_ulp(bb);
+                    (cross, dot)
                 };
                 let far = if t1.abs() > t2.abs() { e1 } else { e2 };
-                (s_h, speed((sm, cm)), cross, [dot(e1), dot(e2)], speed(far))
+                (s_h, speed((sm, cm)), [end(e1), end(e2)], speed(far))
             }
             Self::Parabola { f } => {
                 let two_f = Ivl::from(2.0 * f.abs());
@@ -245,7 +256,7 @@ impl Pieces for Conic {
                 // `T` scaled by `1 / 2F`: the ratio of cross to dot is the same
                 let dot = |t: Ivl| t.mul_ulp(m).add_ulp(one);
                 let far = if t1.abs() > t2.abs() { i1 } else { i2 };
-                (h, speed_at(m), h, [dot(i1), dot(i2)], speed_at(far))
+                (h, speed_at(m), [(h, dot(i1)), (h, dot(i2))], speed_at(far))
             }
         };
         let chord = Ivl::from(2.0).mul_ulp(s_h).mul_ulp(t_m);
@@ -254,11 +265,17 @@ impl Pieces for Conic {
         }
         let lower = chord.lo.max(0.0);
         let by_speed = round_up(speed.hi * span.hi);
-        let [d1, d2] = dots;
-        let least_dot = d1.lo.min(d2.lo);
-        let cone = (least_dot > 0.0 && cross.is_finite()).then(|| {
-            let tan = Ivl::from(cross.hi).div_ulp(Ivl::from(least_dot));
-            let sec = Ivl::from(1.0).add_ulp(square(tan)).sqrt().hi;
+        // the widest end's `tan phi`, each end's cross product over its least dot product
+        let tans = ends.map(|(cross, dot)| {
+            (dot.lo > 0.0 && cross.is_finite())
+                .then(|| Ivl::from(cross.hi).div_ulp(Ivl::from(dot.lo)).hi)
+        });
+        let cone = match tans {
+            [Some(x), Some(y)] => Some(x.max(y)),
+            _ => None,
+        }
+        .map(|tan| {
+            let sec = Ivl::from(1.0).add_ulp(square(Ivl::from(tan))).sqrt().hi;
             (Ivl::from(chord.hi).mul_ulp(Ivl::from(sec)).hi, sec)
         });
         let rounding = chord.hi - chord.lo;
