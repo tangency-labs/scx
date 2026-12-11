@@ -1,15 +1,20 @@
 // Written for solidcorex. Apache-2.0.
 //! Lenses under the coincidence collapsed (PF2204): a face of the result bounded by two edges
-//! alone, between the same two vertices, that run alongside each other within their reaches
-//! summed, is no face at the document's resolution. The full check reads the two edges as one
-//! edge held twice (`EdgesWithinCoincidence`), however the face is built. The face is left
+//! alone, between the same two vertices, that run alongside each other within the wider of
+//! their reaches, is no face at the document's resolution: two entities within the larger of
+//! the resolution and their accuracies are one place (docs/09; Brett's 12-10 sub-resolution
+//! ruling, clause (a)). The full check reads the two edges as one edge held twice
+//! (`EdgesWithinCoincidence`, at the same bar), however the face is built. A lens at or
+//! above that bar somewhere is a face of the result and stays (clause (e), PF2788): until
+//! PF2788 the bar was the reaches summed, so lenses up to twice the resolution wide were
+//! dropped. The face is left
 //! out and its two edges made one, the faces either side meeting along the edge kept, as the
 //! STEP read does with a lens in a file (`LensDropped`, the pin's
 //! `collapse_coincident_pairs`), by the same pair test ([`scx_stitch::alongside`]).
 //!
 //! A strip collapses the same way (PF2672, [`crevice`]): a face on a cylinder bounded by one
 //! edge and a run of edges that one other face, also on a cylinder, bounds beside it, every
-//! point of it within their reaches summed of that face's surface. A lens collapsed can
+//! point of it within the wider of their reaches of that face's surface. A lens collapsed can
 //! leave one (the screw union's crevice), so a collapse reads its edge's faces again. A
 //! crevice that is no strip (its far side cut by a drill or a slot, PF2762) cannot collapse
 //! so, and kept it is a void under the resolution: the op refuses it. A seam's end splitting
@@ -40,7 +45,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_stitch::{Run, alongside};
-use scx_surface::{Aim, Surface, curve_surface_gap};
+use scx_surface::{Aim, Surface, curve_curve_gap, curve_surface_gap, point_curve_gap};
 
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::Side;
@@ -59,8 +64,8 @@ struct Collapse {
     far: f64,
     /// Whether the face is a strip ([`crevice`]) rather than a lens ([`lens`]).
     strip: bool,
-    /// How far the face's points may lie from where the collapse puts them: the reaches
-    /// summed a lens's edges run alongside each other within, a strip's proved spread.
+    /// How far the face's points may lie from where the collapse puts them: the wider reach
+    /// a lens's edges run alongside each other within, a strip's proved spread.
     width: f64,
     /// An upper bound on the face's area, in mm² (infinite where none is found).
     area: f64,
@@ -148,6 +153,7 @@ pub(crate) fn lenses(
                 Some(Crevice {
                     across,
                     strip: None,
+                    ..
                 }) => {
                     open.insert(f, across);
                     continue;
@@ -182,7 +188,9 @@ pub(crate) fn lenses(
     // check's coincidence past the crevice's width (`FacesCross`; the screw drilled at its
     // crevice's end, PF2762). Ruled 12-10: an Ok body failing the full check is never
     // returned. One no collapse touched is left as the op built it before this pass (a plain
-    // shank's slit through its plate, the full check clean on main). Read once more as the
+    // shank's slit through its plate, the full check clean on main), unless a third face
+    // pinches it ([`Crevice::pinched`]: refused, as while the lens over it was
+    // collapsed at the summed bar before PF2788, not built wrong). Read once more as the
     // draft now stands before refusing.
     let touched: BTreeSet<EdgeId> = raised
         .iter()
@@ -201,9 +209,8 @@ pub(crate) fn lenses(
             .iter()
             .flat_map(|l| &l.uses)
             .any(|u| touched.contains(&u.edge));
-        if raised_here
-            && operand_faces(m, f, across).is_some()
-            && crevice(m, f, &reaches, doc, budget, stop).is_some()
+        if operand_faces(m, f, across).is_some()
+            && crevice(m, f, &reaches, doc, budget, stop).is_some_and(|c| raised_here || c.pinched)
         {
             return Err(refused(m, f, across));
         }
@@ -246,16 +253,31 @@ fn refused(m: &Imprint, f: FaceId, across: FaceId) -> BooleanError {
         })
 }
 
+/// Whether face `h` lies on cylinder `c`: a cylinder of the same radius about the same
+/// axis, to `tol` (a face of `c` split from another by an earlier op).
+fn on_cylinder(m: &Imprint, h: FaceId, c: &scx_surface::Cylinder, tol: f64) -> bool {
+    let Some(Surface::Cylinder(k)) = m.draft.face(h).map(scx_brep::Face::surface) else {
+        return false;
+    };
+    let (z, w): (Vec3, Vec3) = (c.frame().z().into(), k.frame().z().into());
+    let d = k.frame().origin() - c.frame().origin();
+    (k.radius().mm() - c.radius().mm()).abs() <= tol
+        && z.cross(w).length() * (1.0 + k.radius().mm()) <= tol
+        && (d - z * d.dot(z)).length() <= tol
+}
+
+/// The operand face (its side and id) that draft face `f` is a piece of.
+fn piece_of(m: &Imprint, f: FaceId) -> Option<(Side, FaceId)> {
+    m.pieces
+        .iter()
+        .find(|(_, pieces)| pieces.contains(&f))
+        .map(|(&key, _)| key)
+}
+
 /// The operand faces draft faces `f` and `g` come from, `a`'s first, where one comes from
 /// each operand.
 fn operand_faces(m: &Imprint, f: FaceId, g: FaceId) -> Option<[FaceId; 2]> {
-    let of = |f: FaceId| {
-        m.pieces
-            .iter()
-            .find(|(_, pieces)| pieces.contains(&f))
-            .map(|(&key, _)| key)
-    };
-    match (of(f), of(g)) {
+    match (piece_of(m, f), piece_of(m, g)) {
         (Some((Side::A, x)), Some((Side::B, y))) | (Some((Side::B, y)), Some((Side::A, x))) => {
             Some([x, y])
         }
@@ -326,8 +348,9 @@ fn seam_split(m: &Imprint, f: FaceId) -> Option<(FaceId, VertexId)> {
 /// Whether face `f`, split at `v` by the seam of `g` ([`seam_split`]), is a lens but for
 /// that split: on a plane, a cylinder or a cone, one loop of three uses, the two meeting at
 /// `v` bounding `g` and the third, `a`, another face, between the two pieces' far ends; `a`
-/// cut at the foot of `v` runs alongside each piece within their reaches summed (`a`'s and
-/// the wider piece's, the reach of the two joined), as [`lens`] reads one edge against one.
+/// cut at the foot of `v` runs alongside each piece within the widest of `a`'s and the two
+/// pieces' reaches (the reach of the two joined is the wider piece's), as [`lens`] reads one
+/// edge against one (PF2788).
 /// Whatever the cut, the two proofs together prove the lens: the foot is only where `a` is
 /// cut.
 fn lens_along_chain(
@@ -398,7 +421,7 @@ fn lens_along_chain(
         }
         EdgeShape::Collapsed => None,
     };
-    let tol = reaches.reach(a) + reaches.reach(p).max(reaches.reach(q));
+    let tol = reaches.reach(a).max(reaches.reach(p)).max(reaches.reach(q));
     let starts = |e: EdgeId| Some(m.draft.edge(e)?.geometry().ends[0]);
     let head = Run::new(curve.clone(), [interval.min(), t], true)?;
     let tail = Run::new(curve.clone(), [t, interval.max()], true)?;
@@ -1092,9 +1115,11 @@ fn covers(
 /// How face `f` collapses, where it is a lens: on a plane, a cylinder or a cone (where its
 /// loop bounds only what lies between its edges), one loop of two uses of two edges between
 /// the same two vertices, running opposite ways round it, each used by one other face (not
-/// the same one); the two run alongside each other within their reaches summed
-/// ([`alongside`]). Of the two, the one kept is the one nearer the face across the other (its
-/// certified gap to that face's surface), then the lower id. `None` keeps the face.
+/// the same one); the two run alongside each other within the wider of their reaches
+/// ([`alongside`]), and the one kept lies strictly within it of the face across the other
+/// (PF2788: at the bar is not the same place). Of the two, the one kept is the one nearer
+/// the face across the other (its certified gap to that face's surface), then the lower id.
+/// `None` keeps the face.
 fn lens(
     m: &Imprint,
     f: FaceId,
@@ -1149,7 +1174,7 @@ fn lens(
     if ga == gb {
         return None;
     }
-    let tol = reaches.reach(a) + reaches.reach(b);
+    let tol = reaches.reach(a).max(reaches.reach(b));
     let run = |e: &scx_brep::EdgeGeom| match &e.shape {
         EdgeShape::Curve { curve, interval } => {
             Run::new(curve.clone(), [interval.min(), interval.max()], true)
@@ -1177,7 +1202,7 @@ fn lens(
         ) else {
             continue;
         };
-        if gap.upper() <= tol && best.is_none_or(|(d, ..)| gap.upper() < d) {
+        if gap.upper() < tol && best.is_none_or(|(d, ..)| gap.upper() < d) {
             best = Some((gap.upper(), kept, gone, onto));
         }
     }
@@ -1210,6 +1235,11 @@ struct Crevice {
     /// The strip's collapse, where the face is one: one loop of three uses or more of
     /// distinct edges, every one but `kept` bounding `across`.
     strip: Option<Collapse>,
+    /// Whether the face, no strip, is pinched onto `across` by a third face (PF2894): a
+    /// far edge on another face of the operand `across` comes from, within the zone of the
+    /// surface of `across` all along (a drill or a slot cutting the shank at the crevice's
+    /// end). Refused ([`lenses`]): kept, its walls are built crossing.
+    pinched: bool,
 }
 
 /// The face across edge `e` from face `f`: `e`'s other face where it has two fins, one on
@@ -1225,10 +1255,11 @@ fn other(m: &Imprint, e: EdgeId, f: FaceId) -> Option<FaceId> {
 /// Whether face `f` is a crevice (PF2672, PF2762): a face on a cylinder folded back under
 /// one face `across`, also on a cylinder, every point of it within its spread (below) of
 /// the surface of `across`, and that within the widest reach ([`Reaches`]) of its edges
-/// that `across` does not bound and the widest of those it does, summed, as a lens's two
-/// edges are ([`lens`]). Such a face is no face at the resolution. Where it is a strip
-/// ([`Crevice::strip`]) `across` runs along `kept` in the place of the others; any other
-/// crevice cannot be collapsed so, and the op refuses it ([`lenses`]). The screw union's
+/// that `across` does not bound and the widest of those it does, the wider of the two (and
+/// strictly within it: PF2788), as a lens's two edges are ([`lens`]). Such a face is no
+/// face at the resolution. Where it is a strip ([`Crevice::strip`]) `across` runs along
+/// `kept` in the place of the others; any other crevice cannot be collapsed so, and the op
+/// refuses it ([`lenses`]). The screw union's
 /// hole-wall strip (`seated` at 1.1e-5 to 1.9e-5): once the lens under the head is
 /// collapsed, the hole's wall between the shank's crossings is bounded by the shank's wall
 /// on three sides and the plate's bottom face on the fourth, a crevice up to the screw's
@@ -1280,11 +1311,33 @@ fn crevice(
         }
     }
     let most = count.values().copied().max()?;
-    let mut tops = count.iter().filter(|&(_, &c)| c == most);
-    let (&across, _) = tops.next()?;
-    if tops.next().is_some() || most == others.len() {
+    if most == others.len() {
         return None;
     }
+    // Tied, the one whose every shared edge folds back, alone (the shank's wall over a
+    // crevice whose end a drill cuts, the drill's wall bounding as many uses, PF2894).
+    let tops: Vec<FaceId> = count
+        .iter()
+        .filter(|&(_, &c)| c == most)
+        .map(|(&g, _)| g)
+        .collect();
+    let across = if let &[g] = tops.as_slice() {
+        g
+    } else {
+        let folded: Vec<FaceId> = tops
+            .into_iter()
+            .filter(|&g| {
+                uses.iter()
+                    .zip(&others)
+                    .filter(|&(_, &o)| o == g)
+                    .all(|(u, _)| folds_back(m, [f, g], u.edge) == Some(true))
+            })
+            .collect();
+        let &[g] = folded.as_slice() else {
+            return None;
+        };
+        g
+    };
     let Surface::Cylinder(theirs) = m.draft.face(across)?.surface().clone() else {
         return None;
     };
@@ -1310,7 +1363,10 @@ fn crevice(
             .map(|u| reaches.reach(u.edge))
             .fold(0.0_f64, f64::max)
     };
-    let bar = widest(&far_side) + widest(&near);
+    let bar = widest(&far_side).max(widest(&near));
+    // The bar before PF2788: a crevice between the two is read (a pinched one refused), not
+    // collapsed.
+    let summed = widest(&far_side) + widest(&near);
     // A vertex of the far side past the bar (and its own reach) from the surface of
     // `across`, in closed form: no crevice.
     let frame = theirs.frame();
@@ -1322,7 +1378,7 @@ fn crevice(
             let w = v.point() - o;
             let off = ((w - z * w.dot(z)).length() - r_across).abs();
             let reach = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
-            if off * (1.0 - gamma(8)) > bar + reach {
+            if off * (1.0 - gamma(8)) > summed + reach {
                 return None;
             }
         }
@@ -1404,10 +1460,26 @@ fn crevice(
         };
         worst = worst.max(gap + acc(u.bound.as_deref()));
     }
-    let spread = (worst + height * tilt) * (1.0 + gamma(8));
-    if spread.is_nan() || spread > bar {
+    // The same in closed form, whatever the boundary's bounds (a drill's mouth closed onto
+    // `across` within the resolution bounds its use by its gap from the face's surface,
+    // PF2894): every point of the face lies on its own cylinder, within the radii's
+    // difference, the distance of its axis's point at its height from the axis of `across`,
+    // and its radius times the axes' angle squared of that surface. The distance between
+    // two lines is convex along either, so its largest over the face's height is at an end.
+    let axis_off = |v: f64| {
+        let w = own.frame().origin() + a * v - o;
+        let scale = (w.length() + 1.0) * gamma(8);
+        (w - z * w.dot(z)).length() + scale
+    };
+    let r_own = own.radius().mm();
+    let closed =
+        ((r_own - r_across).abs() + axis_off(vs.lo).max(axis_off(vs.hi)) + r_own * tilt * tilt)
+            * (1.0 + gamma(8));
+    let spread = ((worst + height * tilt) * (1.0 + gamma(8))).min(closed);
+    if spread.is_nan() || spread >= summed {
         return None;
     }
+    let above = spread >= bar;
     // A strip: one loop, three uses or more of distinct edges, one of them `kept`.
     let mut edges: Vec<EdgeId> = uses.iter().map(|u| u.edge).collect();
     edges.sort_unstable();
@@ -1429,7 +1501,108 @@ fn crevice(
         }
         _ => None,
     };
-    Some(Crevice { across, strip })
+    // Pinched (PF2894): a far edge on a face of the operand `across` comes from (not a piece
+    // of the same operand face, nor on the same cylinder: the shank's wall split in two by
+    // the head), within the zone of the surface of `across` all along. The shank drilled or
+    // slotted at the crevice's end, where its wall leaves the hole's within the resolution
+    // (ls-review-3): kept, the build reads the crevice's walls as crossing (`FacesCross`,
+    // depth near the drill's radius), so the op refuses it as thinner than the resolution,
+    // as it did while the lens over the crevice was collapsed (the summed bar).
+    let of = piece_of(m, across);
+    // A face of the operand `across` comes from, other than its own face and not on the
+    // same cylinder (the shank's wall split in two by the head): a drill's or a slot's wall.
+    let third = |h: FaceId| {
+        !on_cylinder(m, h, &theirs, zone)
+            && piece_of(m, h)
+                .zip(of)
+                .is_some_and(|(h, of)| h.0 == of.0 && h.1 != of.1)
+    };
+    let pinched = strip.is_none()
+        && piece_of(m, f).zip(of).is_some_and(|(x, of)| x.0 != of.0)
+        && (gaps
+            .iter()
+            .any(|&(e, g)| g < zone && other(m, e, f).is_some_and(third))
+            || beside_fold(m, across, f, &shared, &third, zone, budget, stop)?);
+    match (above, strip) {
+        // At or above the resolution somewhere a strip is a face of the result (clause (e)),
+        // and so is any other crevice but a pinched one: no crevice, built as it stands.
+        (true, Some(_)) => None,
+        (true, None) => pinched.then_some(Crevice {
+            across,
+            strip: None,
+            pinched,
+        }),
+        (false, strip) => Some(Crevice {
+            across,
+            strip,
+            pinched,
+        }),
+    }
+}
+
+/// Whether an edge of `across` on a third face (`third`: a slot's wall) runs within the
+/// zone of one of the edges `shared` along which face `f` folds back under `across`, all
+/// along its length (PF2894): a slot cut into the shank beside the crevice's end leaves a
+/// strip of the shank's wall narrower than the resolution between the two, which the full
+/// check reads as two edges of one face within coincidence (`EdgesOverlap`). Both ends
+/// first, then the whole edge, each by its certified gap. `None` where a gap is refused.
+#[allow(clippy::too_many_arguments)]
+fn beside_fold(
+    m: &Imprint,
+    across: FaceId,
+    f: FaceId,
+    shared: &[EdgeId],
+    third: &dyn Fn(FaceId) -> bool,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<bool> {
+    let aim = Aim::Width(zone / 64.0);
+    let curve_of = |e: EdgeId| match &m.draft.edge(e)?.geometry().shape {
+        EdgeShape::Curve { curve, interval } => Some((
+            curve.clone(),
+            Extent1d::new(interval.min(), interval.max())?,
+        )),
+        EdgeShape::Collapsed => None,
+    };
+    let folds: Vec<(scx_curve::Curve, Extent1d)> =
+        shared.iter().filter_map(|&e| curve_of(e)).collect();
+    let face = m.draft.face(across)?;
+    for u in face.record().loops.iter().flat_map(|lp| &lp.uses) {
+        if shared.contains(&u.edge) || !other(m, u.edge, across).is_some_and(|h| h != f && third(h))
+        {
+            continue;
+        }
+        let Some((c, over)) = curve_of(u.edge) else {
+            continue;
+        };
+        let ends = m.draft.edge(u.edge)?.geometry().ends;
+        for (s, s_over) in &folds {
+            let mut near = true;
+            for v in ends {
+                let p = m.draft.vertex(v)?.point();
+                if point_curve_gap(p, s, s_over, aim, budget, stop)
+                    .ok()?
+                    .upper()
+                    >= zone
+                {
+                    near = false;
+                    break;
+                }
+            }
+            // perf: one curve gap search per third-face edge of `across` whose two ends lie
+            // within the zone of a fold of a crevice read this far.
+            if near
+                && curve_curve_gap(&c, &over, s, s_over, aim, budget, stop)
+                    .ok()?
+                    .upper()
+                    < zone
+            {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
 }
 
 /// The widest bound of face `g`'s uses of edge `e` (a use with no recorded bound lies

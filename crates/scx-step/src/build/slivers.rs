@@ -545,8 +545,8 @@ impl Reading<'_> {
     /// the file's allowance of each other ([`Self::lens`]), the two made one
     /// ([`Note::LensDropped`]): the pin's `collapse_coincident_pairs`. Such a face is one scx
     /// would hold (a sliver is one narrower: [`Self::slivers`]), but its two edges lie within
-    /// their reaches of each other, which the body's check finds (`EdgesWithinCoincidence`)
-    /// however the face is built, so it is no valid face: the lines it bounds are one.
+    /// twice the allowance of each other, which the pin reads as one line (the full check,
+    /// since PF2816, only within the wider of their reaches: `EdgesWithinCoincidence`).
     pub(super) fn lenses(
         &mut self,
         body: &ImportedBody,
@@ -651,9 +651,10 @@ impl Reading<'_> {
         let against = a0 != b0;
         let (ra, rb) = (self.run(a, budget, stop)?, self.run(b, budget, stop)?);
         // Two edges each within the allowance of where their faces meet lie up to twice it
-        // apart, and the body's check takes two edges of one vertex pair within the sum of
-        // their reaches as one (`EdgesWithinCoincidence`): that sum is the width a lens is
-        // read to.
+        // apart: the pin's width (`collapse_coincident_pairs`). The body's check reads two
+        // edges of one vertex pair as one only within the wider of their reaches
+        // (`EdgesWithinCoincidence`, PF2816; the sum before), so a lens between the two
+        // widths is one the check would keep: left as the pin reads it for now.
         if !alongside(&ra, &rb, against, 2.0 * allowance, budget, stop) {
             return None;
         }

@@ -84809,3 +84809,86 @@ slow-downs: none; bent between two arcs is 1.05x the pin (from 404x), every othe
 sampled: none new.
 solidcore bugs: none.
 pin-shape: none.
+
+## PF2788 / PF2816 / PF2894 as built (12-11, coinc-max-1, coinc-max-2): coincidence at the wider reach
+
+- **What.** The 12-10 sub-resolution ruling: entities within max(res, acc1, acc2) coincide
+  (clause (a)), and nothing at or above the resolution is removed (clause (e)). The lens
+  and crevice bars in `scx-boolean` `build/lens.rs` were the two edges' reaches summed (up
+  to twice the resolution), so faces up to 2e-5 wide were collapsed; the full check's
+  `EdgesWithinCoincidence` and `EdgeAlongChain` allowed the same sum (PF2816).
+- **As built.**
+  - Lens and crevice bars at the wider reach, max(res, acc1, acc2), with a strict `<`; the
+    check's edge and chain allowances likewise (`scx-check` `clearance.rs`); the section's
+    zone test in `scx-ssi` `section.rs` strict at the zone.
+  - A crevice between two cylinders reads its spread from the closed form (the radii's
+    difference, the axes' offset over the face's span, and the tilt's sagitta) where that
+    is below the boundary-sampled bound, so a crevice whose bounding edges carry their own
+    accuracy is still read as above the bar.
+  - A crevice at or above the bar is kept unless a third face pinches it (PF2894): a far
+    edge on a third face lies along the crevice's other wall within the zone (a drill's
+    mouth at the crevice's end), or an edge of the other wall on a third face runs within
+    the zone of the crevice's fold (a slot's wall beside the end). A pinched crevice is
+    refused as `ThinnerThanResolution`: kept it leaves a sub-resolution void the full
+    check reads as the walls crossing (`FacesCross`, `EdgesOverlap`), collapsed the third
+    face loses its edge. `// perf:` one certified curve-to-curve gap per such edge pair.
+  - The crevice's far face is chosen among tied faces by fold-back.
+- **lsr3 sweep** (998 seated-screw cases: unions at seams, tilts, radial drills, slots, two
+  screws; d 1.1e-5 to 2.5e-5), against the same main both times. On e039fbf83: full-check
+  crossings (HARD) 35 to 0, refusals 309 to 263. On 6d576e63b (PF2920 in): HARD 11 to 0,
+  refusals 333 to 263; 10 HARD and 2 undecided now refused, 1 HARD and 43 refusals now
+  clean, 39 refusals now undecided, and 267 main-clean unions now undecided (the
+  near-tangent walls at a kept crevice's ends, whose crossing search is spent: PF2921). No
+  main-clean union is refused.
+- **Cost** (scx-boolean test binary, debug assertions off, one core, instructions:u of the
+  seated-screw union, op run less load-only run; the pin's probe in release):
+
+  | d | main | branch | pin |
+  |---|---|---|---|
+  | 1.2e-5 | 0.909G (10 faces) | 0.707G (12 faces) | 10.19G (12 faces) |
+  | 1.5e-5 | 0.771G | 0.564G | 10.06G |
+  | 1.9e-5 | 0.774G | 0.487G | 9.93G |
+
+  Keeping the crevice saves the collapse and its raise.
+- **Tests.** Re-expected, each now building what clause (e) keeps:
+  `boss_over_edge.rs` (the sliver kept from 1.001e-5, 9 faces; the pin drops it,
+  `boss-over-edge-sliver-dropped`), `rim_overhang.rs` (clean at 1.5e-5; new
+  `a_boss_overhanging_a_half_torus_flat_face_keeps_its_sliver_at_every_seam`, seams 0,
+  0.5, pi), `edge_twins.rs`, `rails_off_faces.rs`, `seam_strip_19680`, difftest
+  `checks.rs` (pt-5ac8e23). In `interference.rs`:
+  - `a_screw_off_its_hole_within_its_bands_keeps_its_crevice_above_the_resolution`
+    (was `..._fills_its_crevice`): 12 faces in place of 10, no strip or lens collapsed, the
+    volume the crescent's; at 1.9e-5 the crevice's ends undecided.
+  - `a_screw_drilled_under_its_crevice_keeps_it_open_to_the_drill` (was refused as
+    thinner than the resolution): built, 14 faces, clean; at 1.9e-5 undecided as above.
+  - `a_screw_whose_seam_runs_up_its_crevice_is_built_as_on_its_made_seam` (was
+    `..._fills_it_...`): no collapse on any seam (was one lens and one strip); undecided
+    at 1.9e-5 and at seam 1 rad at 1.5e-5.
+  - `a_screw_cut_across_its_crevice_is_built_clear_of_its_ends_whatever_its_seam` (was
+    `..._is_refused_whatever_its_seam`): the drills and the wide slot clear of the ends
+    build clean (14 and 17 faces); the slots over and beside the end stay refused.
+  - `a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution` gains
+    1.2e-5 and a slot up the wall, a case the sweep found crossing (PF2894). The other,
+    a fine drill (r 0.02, 3e-5 past the end), is refused by main since PF2920 before the
+    crevice is read (`Unsupported(Nurbs)` at the drill's mouth), so it is not in the test.
+  - `pin_fix_pf44.rs`: `a_boss_overhanging_the_outer_edge_shells_with_its_chord_linked_on_the_side`
+    (PF2667) proved the shell links each moved vertex to the chord a lens collapse left on
+    the side plane (the pin's 16 faces, 38 edges, 26 vertices). The union now keeps the
+    sliver, so there is no chord; it is replaced by
+    `a_boss_overhanging_the_outer_edge_just_past_the_resolution_shells_its_sliver`: 18
+    faces, 39 edges, 25 vertices, a solid, the shell and the union clean under the full
+    check at 1.00001e-5, 1.001e-5 and 1.4e-5. Its volume stays checked by
+    `..._between_the_steps_shells`.
+  - At 1.00001e-5 the union's sliver (the top's straight edge and the boss's foot arc,
+    1e-10 past the reach) was undecided `EdgesWithinCoincidence` (`AtAllowance`): the
+    check's `twins` returned on the first middle not decided (the line's middle against
+    the arc, a search closing only to `NEAR` of the allowance) and never read the arc's
+    middle against the line. Now an undecided middle lets the other be read, and
+    `scx_surface::point_curve_gap` reads a point against a line in closed form (in
+    intervals, `|w x d| / |d|`) where the foot lies inside the range: the arc's middle is
+    proved 1.00001e-5 off, apart. Test:
+    `gap::tests::a_point_off_a_line_by_a_hair_past_the_allowance_is_decided`.
+
+retries: none. slow-downs: none (the op is cheaper; one curve gap per edge pair beside a
+crevice's fold; a point against a line is now one closed-form read in place of a search). sampled: none new. solidcore bugs: `boss-over-edge-sliver-dropped` (new),
+`screw-crevice-union-refused-or-invalid` (updated). pin-shape: none.

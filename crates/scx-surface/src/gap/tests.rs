@@ -1967,6 +1967,37 @@ fn ppgap(p: Point3, c: &Curve, o: Extent1d) -> Bracket {
     point_curve_gap(p, c, &o, Aim::Width(W), &mut budget, &Stop::new()).unwrap()
 }
 
+/// PF2788: a point 1.00001e-5 off a line, at 30 mm from the origin, is decided past a 1e-5
+/// allowance and past one 1e-13 short of the gap: the closed form is held to its
+/// rounding, where the search's bracket closes only to its width (`NEAR` of the
+/// allowance, about 2e-9) and left a sliver 1e-10 past the resolution undecided. A point
+/// whose foot lies past the segment's end is read by the search, at that end.
+#[test]
+fn a_point_off_a_line_by_a_hair_past_the_allowance_is_decided() {
+    let f = tilted();
+    let c = line(at(&f, 30.0, 0.0, 0.0), *f.x());
+    let p = at(&f, 30.5, 1.00001e-5, 0.0);
+    let decide = |allowance: f64| {
+        let mut budget = Budget::new(100);
+        let aim = Aim::Decide {
+            allowance,
+            width: allowance / 4096.0,
+        };
+        let b = point_curve_gap(p, &c, &over(0.0, 1.0), aim, &mut budget, &Stop::new());
+        (b.unwrap(), budget.used())
+    };
+    let (b, used) = decide(1e-5);
+    assert_eq!(b.exceeds(1e-5), Some(true), "{b:?}");
+    assert_eq!(used, 1);
+    let (b, _) = decide(1.00001e-5 - 1e-13);
+    assert_eq!(b.exceeds(1.00001e-5 - 1e-13), Some(true), "{b:?}");
+    assert!(b.width() < 1e-13, "{b:?}");
+    holds(
+        ppgap(at(&f, 32.0, 1e-5, 0.0), &c, over(0.0, 1.0)),
+        (1.0 + 1e-10_f64).sqrt(),
+    );
+}
+
 #[test]
 fn a_point_against_a_curve() {
     let f = tilted();

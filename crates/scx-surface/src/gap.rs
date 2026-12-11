@@ -3148,6 +3148,24 @@ pub fn point_curve_gap(
         }
     };
     let undecided = |reached, why| GapError::Undecided { reached, why };
+    if matches!(curve, Curve::Line(_)) {
+        let unknown = Bracket {
+            lower: 0.0,
+            upper: f64::INFINITY,
+        };
+        stop.check()
+            .map_err(|_| undecided(unknown, Short::Stopped))?;
+        budget
+            .charge(1)
+            .map_err(|e| undecided(unknown, Short::Exhausted(e)))?;
+        if let Some(b) = point_line_closed_form(p, curve, r) {
+            return if aim.met(b) {
+                Ok(b)
+            } else {
+                Err(undecided(b, Short::Precision))
+            };
+        }
+    }
     let (b, _) = nearest(p, curve, r, width, None, budget, stop).map_err(|why| {
         undecided(
             Bracket {
@@ -3162,6 +3180,39 @@ pub fn point_curve_gap(
     } else {
         Err(undecided(b, Short::Precision))
     }
+}
+
+/// A point's distance from a line over `[lo, hi]` in closed form, in intervals: with `w` the
+/// point less the line's origin and `d` its direction, the foot is at `t = w.d / d.d` and
+/// the distance `|w x d| / |d|`, held to the rounding of a few products at the point's scale
+/// (a search's bracket closes only to its width, which near an allowance leaves a gap
+/// 1e-10 past it undecided: a sliver 1.00001e-5 wide at a 1e-5 reach, PF2788). `None` where
+/// the foot is not proved inside the range (the search reads the ends) or an enclosure is
+/// not finite.
+fn point_line_closed_form(p: [Ivl; 3], curve: &Curve, (lo, hi): (f64, f64)) -> Option<Bracket> {
+    let at = |t: f64| ivl3(curve.point_over(Ivl::from(t)));
+    let o = at(0.0);
+    let d = sub3(at(1.0), o);
+    let w = sub3(p, o);
+    let dot = |u: [Ivl; 3], v: [Ivl; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let dd = dot(d, d);
+    if !dd.is_positive() {
+        return None;
+    }
+    let t = dot(w, d) / dd;
+    if !(t.lo > lo && t.hi < hi) {
+        return None;
+    }
+    let x = [
+        w[1] * d[2] - w[2] * d[1],
+        w[2] * d[0] - w[0] * d[2],
+        w[0] * d[1] - w[1] * d[0],
+    ];
+    let g = (dot(x, x) / dd).sqrt();
+    if !g.is_finite() {
+        return None;
+    }
+    Bracket::new(g.mig(), g.mag())
 }
 
 /// One curve's largest distance from another: `sup_t min_s |a(t) - b(s)|`, each `t`'s

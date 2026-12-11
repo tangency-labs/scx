@@ -607,20 +607,22 @@ fn a_screw_off_its_hole_within_the_zone_is_built_flush_in_both_orders() {
     }
 }
 
-/// A screw off its hole by 1.1 to 1.9 zones (1e-5, PF2672): the plate with the screw. The
-/// lens under the head between the hole's rim and the shank's is collapsed (PF2254), and that
-/// leaves the hole's wall past the bands a strip folded back under the shank's wall on three
-/// sides, a crevice up to `d` wide and the plate deep: it is collapsed too, onto the shank's
-/// wall along the hole's bottom rim, that rim's accuracy raised to its gap from the shank
-/// (`d`, to the gap search's width). The union, in both orders, holds the full check and its
-/// contract, its volume the plate's and the screw's less the shank in the plate (the crevice
-/// filled), within the bands' and the crevice's bounds of the crescent's closed form. The
+/// A screw off its hole by 1.1 to 1.9 zones (1e-5, PF2672): the plate with the screw. Where
+/// the shank's wall stands off the hole's by less than the resolution, by the crevice's two
+/// ends, the two are one place, and the void between them is closed; between the ends it is
+/// at or above the resolution, so it stays (Brett's 12-10 sub-resolution ruling, clause
+/// (e); PF2788): no lens under the head and no strip of the hole's wall is collapsed, as
+/// they were while the bars were the edges' reaches summed (up to twice the resolution).
+/// The union, in both orders, holds its contract and the full check, its volume the
+/// plate's and the screw's less the shank in the plate within the bands' and the crevice's
+/// bounds of the crescent's closed form. At 1.9e-5 the full check cannot yet decide the
+/// near-tangent walls at the crevice's ends ([`crevice_ends_undecided`], PF2921). The
 /// screw less the plate leaves a dent no deeper than `d` in the shank where the plate cut
-/// it; the shank's wall runs on from it rather than folding back over it, so it is a face and
-/// stays, clean under the full check. The pin's union fills the crevice at 1.1e-5 (11 faces,
-/// level-2 clean) and refuses at 1.2e-5.
+/// it; the shank's wall runs on from it rather than folding back over it, so it is a face
+/// and stays, clean under the full check. The pin's union fills the crevice at 1.1e-5 (11
+/// faces, level-2 clean) and keeps it from 1.2e-5 (12 faces).
 #[test]
-fn a_screw_off_its_hole_within_its_bands_fills_its_crevice() {
+fn a_screw_off_its_hole_within_its_bands_keeps_its_crevice_above_the_resolution() {
     for d in [1.1e-5, 1.2e-5, 1.5e-5, 1.9e-5] {
         let (plate, [_, screw]) = seated(d);
         let (r, h) = (SHANK, d / 2.0);
@@ -632,46 +634,29 @@ fn a_screw_off_its_hole_within_its_bands_fills_its_crevice() {
             (&screw, &plate, BooleanOp::Union, vp + vt - crescent, true),
             (&screw, &plate, BooleanOp::Subtract, vt - crescent, false),
         ];
-        for (k, (a, b, op, want, fills)) in cases.into_iter().enumerate() {
+        for (k, (a, b, op, want, union)) in cases.into_iter().enumerate() {
             let doc = Document::default();
             let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let done = boolean(a, b, op, &mut cx).unwrap();
-            let strips: Vec<_> = done
-                .report
-                .warnings
-                .iter()
-                .filter_map(|w| match w.kind {
-                    WarningKind::StripDropped { kept, .. } => Some(kept),
-                    _ => None,
-                })
-                .collect();
             let what = format!("{d} case {k} {op:?}");
-            if fills {
-                let [kept] = strips.as_slice() else {
-                    panic!("{what}: {:?}", done.report.warnings);
-                };
-                let raise = done
-                    .report
-                    .raised
-                    .iter()
-                    .find(|r| r.entity == Entity::Edge(*kept))
-                    .unwrap();
-                let after = raise.after.length().mm();
-                assert!(
-                    after >= d && after <= d * (1.0 + 1.0 / 64.0) + 1e-12,
-                    "{what}: raised to {after:e}"
-                );
-            } else {
-                assert!(strips.is_empty(), "{what}: {:?}", done.report.warnings);
-            }
+            assert_eq!(
+                collapses(&done.report.warnings),
+                [0, 0],
+                "{what}: {:?}",
+                done.report.warnings
+            );
             let body = &done.body;
             let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
             assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+            if union && d > 1.8e-5 {
+                crevice_ends_undecided(&found.undecided, &what);
+            } else {
+                assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+            }
             scx_check::contract(body, &mut cx, scx_check::Contacts::Refused).unwrap();
             let got = volume(body);
-            let bound = band_bound(d) + if fills { crevice_bound(d) } else { 0.0 };
+            let bound = band_bound(d) + if union { crevice_bound(d) } else { 0.0 };
             assert!(
                 (got - want).abs() <= bound,
                 "{what}: {got}, {want}, bound {bound}"
@@ -680,16 +665,35 @@ fn a_screw_off_its_hole_within_its_bands_fills_its_crevice() {
     }
 }
 
+/// The full check's reading of a seated screw's union whose crevice is kept (PF2788):
+/// nothing found, and nothing undecided but the hole's and the shank's walls, near-tangent
+/// at the crevice's ends, whose crossing search is spent (`Undecided::FacesCross`,
+/// `Why::Exhausted`; a closed form for parallel-axis cylinders is PF2921). Main decides the
+/// same walls from 2.2e-5 up.
+fn crevice_ends_undecided(undecided: &[scx_check::Undecided], what: &str) {
+    assert!(!undecided.is_empty(), "{what}");
+    assert!(
+        undecided.iter().all(|u| matches!(
+            u,
+            scx_check::Undecided::FacesCross {
+                why: scx_check::Why::Exhausted,
+                ..
+            }
+        )),
+        "{what}: {undecided:?}"
+    );
+}
+
 /// The plate with a screw whose shank is drilled under its crevice (ls-review-1): a blind
 /// radial hole of radius 0.2 at z = -1.5 into the shank's +y side, off its hole by 1.5 and
-/// 1.9 zones (1e-5). The drill's mouth is a loop of the shank's wall in the strip's
-/// footprint, so collapsing the strip would leave it outside the face (PF2672's first cut
-/// built that, failing the full check `LoopNotNested`), and keeping the strip leaves a void
-/// thinner than the resolution (main's body, its full check reading the crevice's walls as
-/// one surface). The union is refused as thinner than the resolution, in both orders; the
-/// body capped at the resolution is PF2756.
+/// 1.9 zones (1e-5). The drill's mouth lies where the shank's wall stands off the hole's by
+/// more than the resolution, so the void between them is a part of the result, and stays
+/// (clause (e), PF2788), the drill opening into it; before PF2788 the lens over it was
+/// collapsed and the union refused as thinner than the resolution. The union, in both
+/// orders, is built with no collapse, holds its contract and the full check (at 1.9e-5 the
+/// crevice's ends undecided, [`crevice_ends_undecided`]).
 #[test]
-fn a_screw_drilled_under_its_crevice_is_refused_as_thinner_than_the_resolution() {
+fn a_screw_drilled_under_its_crevice_keeps_it_open_to_the_drill() {
     let doc = Document::default();
     for d in [1.5e-5, 1.9e-5] {
         let (plate, [_, screw]) = seated(d);
@@ -701,19 +705,23 @@ fn a_screw_drilled_under_its_crevice_is_refused_as_thinner_than_the_resolution()
         .unwrap();
         let drill = cylinder(&f, mm(0.2), mm(3.0), &doc).unwrap().body;
         let drilled = built(&screw, &drill, BooleanOp::Subtract);
-        for (a, b) in [(&plate, &drilled), (&drilled, &plate)] {
+        for (k, (a, b)) in [(&plate, &drilled), (&drilled, &plate)]
+            .into_iter()
+            .enumerate()
+        {
+            let what = format!("{d} order {k}");
             let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let got = boolean(a, b, BooleanOp::Union, &mut cx).map(|_| ());
-            assert!(
-                matches!(
-                    got,
-                    Err(BooleanError::Refused(
-                        BooleanRefusal::ThinnerThanResolution { .. }
-                    ))
-                ),
-                "{d}: {got:?}"
-            );
+            let done = boolean(a, b, BooleanOp::Union, &mut cx).unwrap();
+            assert_eq!(collapses(&done.report.warnings), [0, 0], "{what}");
+            let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            if d > 1.8e-5 {
+                crevice_ends_undecided(&found.undecided, &what);
+            } else {
+                assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+            }
+            scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused).unwrap();
         }
     }
 }
@@ -788,16 +796,15 @@ fn collapses(warnings: &[scx_brep::op::Warning]) -> [usize; 2] {
 }
 
 /// A screw off its hole by 1.5 and 1.9 zones, its shank's seam turned into the crevice
-/// (PF2763: at +y, the seam's end splits the shank's rim under the head's lens, and the
-/// strip's run along the shank's wall passes it) and to either side of it: its lens and its
-/// crevice collapse as on the made seam (-y, away from the crevice), the seam turned off
-/// them first, in both orders. Before, the seam's end left the lens a face of three edges
-/// and the strip's run broken, both kept; the full check read the open crevice as clean
-/// where it was split by the seam's end and as `FacesCross` where it was not. The body is
-/// the made seam's: one strip and one lens collapsed, the full check clean, the volume the
-/// made seam's within the crevice's bound.
+/// (PF2763: at +y, the seam's end splits the shank's rim under the head) and to either side
+/// of it: the union is the made seam's whatever the seam, in both orders. The crevice is
+/// kept (at or above the resolution between its ends, PF2788), so nothing is collapsed on
+/// any seam; before PF2788 its lens and strip collapsed (one each), the seam turned off
+/// them first. The full check finds nothing; the crevice's ends are undecided at 1.9e-5 on
+/// every seam and at 1.5e-5 with the seam at 1 rad ([`crevice_ends_undecided`]), as on the
+/// made seam at 1.9e-5. The volume is the made seam's within the crevice's bound.
 #[test]
-fn a_screw_whose_seam_runs_up_its_crevice_fills_it_as_on_its_made_seam() {
+fn a_screw_whose_seam_runs_up_its_crevice_is_built_as_on_its_made_seam() {
     use core::f64::consts::FRAC_PI_2;
     for d in [1.5e-5, 1.9e-5] {
         let (plate, _) = seated(d);
@@ -813,13 +820,17 @@ fn a_screw_whose_seam_runs_up_its_crevice_fills_it_as_on_its_made_seam() {
                 let done = boolean(a, b, BooleanOp::Union, &mut cx).unwrap();
                 assert_eq!(
                     collapses(&done.report.warnings),
-                    [1, 1],
+                    [0, 0],
                     "{what}: {:?}",
                     done.report.warnings
                 );
                 let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
                 assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-                assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+                if d > 1.8e-5 || seam == 1.0 {
+                    crevice_ends_undecided(&found.undecided, &what);
+                } else {
+                    assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+                }
                 scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused).unwrap();
                 let got = volume(&done.body);
                 assert!(
@@ -831,41 +842,50 @@ fn a_screw_whose_seam_runs_up_its_crevice_fills_it_as_on_its_made_seam() {
     }
 }
 
-/// A screw off its hole by 1.5 and 1.9 zones whose crevice's end is cut (PF2762,
-/// ls-review-2): a radial drill of radius 0.1 into the shank at the angle where the crevice
-/// closes, through the plate's bottom; or a slot 1.5e-5 wide beside that end, within 5e-6 of
-/// its vertex. The crevice's far side is then more than one edge, the drill's or the slot's
-/// wall with the plate's bottom: no strip to collapse onto the hole's wall, and kept it is a
-/// void under the resolution that the full check reads as the two walls crossing
-/// (`FacesCross`, main's body). The union is refused as thinner than the resolution, in
-/// both orders.
+/// A screw off its hole by 1.2 to 1.9 zones whose crevice's end is cut (PF2762,
+/// ls-review-2; PF2894): a radial drill of radius 0.1 into the shank at the angle where the
+/// crevice closes, through the plate's bottom; or a slot 1.5e-5 wide beside that end,
+/// within 5e-6 of its vertex, through the plate's bottom or up the wall (z -2.5 to -1). The crevice's far side then meets a third
+/// face within the resolution: the drill's mouth runs along the hole's wall less than the
+/// resolution off it, or the slot's wall stands less than the resolution from the crevice's
+/// fold, leaving the shank's wall between them a sliver. Kept, the crevice is a void the
+/// full check reads as the two walls crossing (`FacesCross` at the drill, `EdgesOverlap` at
+/// the slot, main's body at 1.2e-5); collapsed, the third face would lose its edge. The
+/// union is refused as thinner than the resolution, in both orders. The slot through the
+/// bottom at 1.2 zones is a trace defect (before PF2788 too): not this test's. A fine drill
+/// (radius 0.02) 3e-5 past the end is refused before the crevice is read, its mouth's
+/// trace unsupported (`Unsupported(Nurbs)`, on main too since PF2920).
 #[test]
 fn a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution() {
     let doc = Document::default();
-    for d in [1.5e-5, 1.9e-5] {
+    for d in [1.2e-5, 1.5e-5, 1.9e-5] {
         let (plate, _) = seated(d);
         let screw = seated_screw(d, 0.0);
         // The angle from +x at which the shank's wall leaves the hole's by one zone.
         let end = fmath::asin(1e-5 / d);
-        let drill = {
+        let drill = |phi: f64, r: f64| {
             let f = Frame::new(
                 Point3::new(0.0, -d, -3.0),
-                Vec3::new(fmath::cos(end), fmath::sin(end), 0.0),
+                Vec3::new(fmath::cos(phi), fmath::sin(phi), 0.0),
                 Vec3::new(0.0, 0.0, 1.0),
             )
             .unwrap();
-            cylinder(&f, mm(0.1), mm(3.0), &doc).unwrap().body
+            cylinder(&f, mm(r), mm(3.0), &doc).unwrap().body
         };
-        let slot = {
+        let slot = |z0: f64| {
             let a = end + 5e-6 / SHANK;
             let n = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
-            let o = Point3::new(0.0, -d, -3.5) + n * (SHANK - 0.1);
+            let o = Point3::new(0.0, -d, z0) + n * (SHANK - 0.1);
             let f = Frame::new(o, Vec3::new(0.0, 0.0, 1.0), n).unwrap();
             block(&f, [mm(0.2), mm(1.5e-5), mm(1.5)], &doc)
                 .unwrap()
                 .body
         };
-        for (cut, tool) in [("drill", &drill), ("slot", &slot)] {
+        let mut tools = vec![("drill", drill(end, 0.1)), ("slot up the wall", slot(-2.5))];
+        if d > 1.3e-5 {
+            tools.push(("slot", slot(-3.5)));
+        }
+        for (cut, tool) in &tools {
             let cut_screw = built(&screw, tool, BooleanOp::Subtract);
             for (k, (a, b)) in [(&plate, &cut_screw), (&cut_screw, &plate)]
                 .into_iter()
@@ -888,18 +908,20 @@ fn a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution() 
     }
 }
 
-/// A screw off its hole by 1.2 and 1.5 zones cut across its crevice (PF2815): radial drills
-/// into the shank at 0.2 rad past the crevice's end and at +y (through the plate's bottom
-/// and halfway up), and tangential slots at the crevice's end, with the shank's seam at its
-/// made place (+x) and turned up the crevice (+y). The lens under the head runs alongside
-/// the shank's rim within the edges' reaches summed (`lens_along_chain` proves it across the
-/// seam's split): it is collapsed on either seam, and the crevice below it, its far side
-/// cut, is no strip, so the union is refused as thinner than the resolution, in both
-/// orders, whatever the seam. Before PF2763 the seam's split hid the lens at +y and the
-/// union kept it (a face of no width at the resolution that the full check missed, PF2767)
-/// while the same union on the made seam was refused.
+/// A screw off its hole by 1.2 and 1.5 zones cut across its crevice (PF2815; PF2788):
+/// radial drills into the shank at 0.2 rad past the crevice's end and at +y (through the
+/// plate's bottom and halfway up), and tangential slots at the crevice's end, with the
+/// shank's seam at its made place (+x) and turned up the crevice (+y). The crevice is at or
+/// above the resolution between its ends, so it is kept (Brett's 12-10 sub-resolution
+/// ruling, clause (e)): where a cut lies clear of its ends (the drills, and the wide slot
+/// past the end) the union is built with nothing collapsed, the cut opening into the
+/// crevice, and holds its contract and the full check, in both orders, whatever the seam.
+/// A slot over the end meets the crevice's fold within the resolution, and is refused as
+/// thinner than it (so is the slot beside the end at 1.5 zones; at 1.2 a trace defect,
+/// before PF2788 too: not this test's). Before PF2788 the lens under the head was collapsed
+/// at the edges' reaches summed and every one of these unions was refused.
 #[test]
-fn a_screw_cut_across_its_crevice_is_refused_whatever_its_seam() {
+fn a_screw_cut_across_its_crevice_is_built_clear_of_its_ends_whatever_its_seam() {
     use core::f64::consts::FRAC_PI_2;
     let doc = Document::default();
     for d in [1.2e-5, 1.5e-5] {
@@ -923,38 +945,48 @@ fn a_screw_cut_across_its_crevice_is_refused_whatever_its_seam() {
             block(&f, [mm(0.2), mm(w), mm(1.5)], &doc).unwrap().body
         };
         let mut tools = vec![
-            ("drill past the end", drill(end + 0.2, -3.0, 0.05)),
-            ("drill at +y", drill(FRAC_PI_2, -3.0, 0.1)),
-            ("drill at +y, halfway up", drill(FRAC_PI_2, -1.5, 0.1)),
-            ("slot over the end", slot(-5e-6, 2e-5)),
-            ("wide slot past the end", slot(1e-3, 1e-3)),
+            ("drill past the end", drill(end + 0.2, -3.0, 0.05), true),
+            ("drill at +y", drill(FRAC_PI_2, -3.0, 0.1), true),
+            ("drill at +y, halfway up", drill(FRAC_PI_2, -1.5, 0.1), true),
+            ("wide slot past the end", slot(1e-3, 1e-3), true),
+            ("slot over the end", slot(-5e-6, 2e-5), false),
         ];
-        // At 1.2 zones this slot's union is a trace defect on either seam (before PF2763
-        // too): not this test's.
         if d > 1.3e-5 {
-            tools.push(("slot beside the end", slot(5e-6, 1.5e-5)));
+            tools.push(("slot beside the end", slot(5e-6, 1.5e-5), false));
         }
         for seam in [0.0, FRAC_PI_2] {
             let screw = seated_screw(d, seam);
-            for (cut, tool) in &tools {
+            for (cut, tool, kept) in &tools {
                 let cut_screw = built(&screw, tool, BooleanOp::Subtract);
                 for (k, (a, b)) in [(&plate, &cut_screw), (&cut_screw, &plate)]
                     .into_iter()
                     .enumerate()
                 {
+                    let what = format!("{d} seam {seam} {cut} order {k}");
                     let (settings, mut scratch, stop) =
                         (Settings::new(), Scratch::new(), Stop::new());
                     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                    let got = boolean(a, b, BooleanOp::Union, &mut cx).map(|_| ());
-                    assert!(
-                        matches!(
-                            got,
-                            Err(BooleanError::Refused(
-                                BooleanRefusal::ThinnerThanResolution { .. }
-                            ))
-                        ),
-                        "{d} seam {seam} {cut} order {k}: {got:?}"
-                    );
+                    let got = boolean(a, b, BooleanOp::Union, &mut cx);
+                    if !kept {
+                        assert!(
+                            matches!(
+                                got,
+                                Err(BooleanError::Refused(
+                                    BooleanRefusal::ThinnerThanResolution { .. }
+                                ))
+                            ),
+                            "{what}: {:?}",
+                            got.map(|_| ())
+                        );
+                        continue;
+                    }
+                    let done = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(collapses(&done.report.warnings), [0, 0], "{what}");
+                    let found =
+                        scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                    assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+                    scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused).unwrap();
                 }
             }
         }

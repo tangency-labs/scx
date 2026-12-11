@@ -58,8 +58,8 @@ fn solid(b: &Brep) -> bool {
 }
 
 /// The pairs of `b`'s curve edges between the same two vertices, each with whether a point of
-/// one is proved further from the other than the two edges' reaches summed (the full check's
-/// `EdgesWithinCoincidence` allowance): a lens two such edges bound is then a face the exact
+/// one is proved further from the other than the wider of the two edges' reaches (the full
+/// check's `EdgesWithinCoincidence` allowance, PF2816): a lens two such edges bound is then a face the exact
 /// geometry has, not one edge held twice.
 fn lenses(b: &Brep) -> Vec<(EdgeId, EdgeId, bool)> {
     use scx_surface::{Aim, curve_curve_gap};
@@ -90,7 +90,7 @@ fn lenses(b: &Brep) -> Vec<(EdgeId, EdgeId, bool)> {
             else {
                 continue;
             };
-            let allowed = reach(a) + reach(c);
+            let allowed = reach(a).max(reach(c));
             let apart = |x, xi, y, yi| {
                 curve_curve_gap(
                     x,
@@ -865,14 +865,17 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
                             "w {w} h {h} r {r}: {found:?} {counts:?}"
                         );
                     }
-                    // PF2204: at w 1.2 h 1.2 r 1.2 both lenses lie under the coincidence
-                    // (2e-5) all along, so the Boolean collapses each into one edge: the
-                    // pin's 5 faces and 11 edges, clean under the full check.
+                    // PF2204: at w 1.2 h 1.2 r 1.2 both lenses lie under the reaches summed
+                    // (2e-5) all along, and the Boolean collapsed each into one edge (the
+                    // pin's 5 faces and 11 edges). Each is proved wider than the resolution
+                    // (1e-5) somewhere, so since PF2788 (Brett's 12-10 sub-resolution ruling,
+                    // clause (e)) both are faces of the exact geometry and kept, as at w 3:
+                    // 7 faces, 13 curve edges, clean under the full check (PF2816).
                     if (w, h, r) == (1.2, 1.2, 1.2) {
                         let found = lenses(&b.done.body);
                         let counts = (b.done.body.faces().count(), b.done.body.edges().count());
                         assert!(
-                            found.is_empty() && counts == (5, 11),
+                            found.len() == 2 && found.iter().all(|l| l.2) && counts == (7, 13),
                             "w {w} h {h} r {r}: {found:?} {counts:?}"
                         );
                     }

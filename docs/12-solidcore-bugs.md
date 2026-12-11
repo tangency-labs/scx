@@ -2971,13 +2971,24 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `screw-crevice-union-refused-or-invalid`
 
-**The union of a plate and a screw seated a little more than the zone off its hole is refused, or fails solidcore's own check, though solidcore builds it a hair nearer.**
+**The union of a plate and a screw seated a little more than the zone off its hole fills a crevice wider than the resolution, or fails solidcore's own check.**
 
 - Input: the plate `[-10, 10] x [-10, 10] x [-3, 0]` less a hole of radius 1.5 about the z axis, and the screw (a head of radius 2.75 from z = 0 to 2 on a shank of radius 1.5 from z = -5 to 1) with its shank moved `d` along -y, `d` from 1.1e-5 to 1.9e-5; their union, either order.
-- Truth: the hole's wall stands up to `d` off the shank's on +y, a crevice the plate deep, closed under the head. At the zone (1e-5) the crevice and the head's lens over it are no faces (their walls lie within their edges' reaches summed of each other), so the union is the plate and the screw less the shank in the plate, with the crevice filled: volume `1200 - 3 pi 1.5^2 + V(screw)`, 1261.65375582670, within `d` times the crevice's wall area of the exact union.
-- solidcore (ba1011fe0d, probe): at 1.1e-5 builds that body (11 faces, level-2 valid, 1261.6537558267); at 1.2e-5 refuses (`make_faceuse`: a face use in no region); at 1.5e-5 and 1.9e-5 builds 12 faces that fail its level-2 check ("Face Near missing Seam", "UVEdge/UVEdge Gap").
-- scx: builds the filled body at every `d` from 1.1e-5 to 1.9e-5, in both orders, 10 faces, 1261.65375582670, clean under the full check and its contract, the hole's bottom rim kept as the shank's edge with its accuracy raised to `d` (PF2672). Test: `crates/scx-boolean/tests/interference.rs`, `a_screw_off_its_hole_within_its_bands_fills_its_crevice`.
-- Evidence: research 88, "lens-screw-1 slice 1 as built".
+- Truth: the hole's wall stands up to `d` off the shank's on +y, a crevice the plate deep, closed under the head. Between its ends, where the walls stand the resolution (1e-5) apart, the crevice is at or above the resolution, so it is a part of the result and nothing of it is removed (the 12-10 sub-resolution ruling, clause (e)): the union is the plate and the screw less the crescent of the shank in the plate, 12 faces, within the bands' bound of `1200 - 3 (pi 1.5^2 - lens(d)) + V(screw)`.
+- solidcore (ba1011fe0d, probe): at 1.1e-5 fills the crevice (11 faces, level-2 valid, 1261.6537558267), a feature above the resolution removed; from 1.2e-5 to 1.9e-5 builds 12 faces (1261.6536478267 at 1.2e-5), which at 1.5e-5 and 1.9e-5 fail its level-2 check ("Face Near missing Seam", "UVEdge/UVEdge Gap").
+- scx: keeps the crevice at every `d` from 1.1e-5 to 1.9e-5, in both orders, 12 faces, nothing collapsed, the volume within the bands' and the crevice's bounds of the closed form, clean under its contract and the full check (PF2788; at 1.9e-5 the full check leaves the walls at the crevice's ends undecided, PF2921). Before PF2788 it filled the crevice at every `d` (10 faces, PF2672). Test: `crates/scx-boolean/tests/interference.rs`, `a_screw_off_its_hole_within_its_bands_keeps_its_crevice_above_the_resolution`.
+- Evidence: research 88, "lens-screw-1 slice 1 as built" and "coinc-max-2 as built".
+- Seen: current pin.
+
+### `boss-over-edge-sliver-dropped`
+
+**A boss overhanging a block's edge by more than the resolution loses the sliver of its underside past the edge.**
+
+- Input: a 60 x 40 x 25 block and a boss r 2.4, 4.8 high, standing on its top with its axis at x = 27.6 + `over`, so its foot circle passes the +X side's plane by `over`; their union, `over` from 1.001e-5 to 1.9e-5 (the pin's #22787).
+- Truth: the boss's underside past the side is a sliver up to `over` wide, at or above the resolution (1e-5), so a face of the result (the 12-10 sub-resolution ruling, clause (e)): 9 faces.
+- solidcore (ba1011fe0d, probe): drops the sliver as a lens within its edges' tolerances summed, 8 faces and 18 edges, the side's edge tolerance raised to 2.002e-5 at 1.001e-5. From 5e-5 up it keeps it (9 faces).
+- scx: keeps the sliver at every `over` from 1.001e-5 up, 9 faces, clean under the full check (PF2788; before, it dropped it as the pin does, at the edges' reaches summed). Test: `crates/scx-boolean/tests/boss_over_edge.rs`, `a_boss_over_the_edge_at_or_past_the_resolution_keeps_its_sliver`.
+- Evidence: research 88, "coinc-max-2 as built".
 - Seen: current pin.
 
 ### `pin-coincident-no-drop-drops-touches`

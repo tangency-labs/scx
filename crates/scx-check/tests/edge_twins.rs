@@ -15,7 +15,9 @@
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
-use scx_check::{Breach, Contacts, ContractError, Finding, Findings, Scope, contract};
+use scx_check::{
+    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, Why, contract,
+};
 use scx_num::budget::Stop;
 use scx_testkit::bodies::{Kind, generate};
 
@@ -185,14 +187,15 @@ fn primitives_have_even_euler_counts_and_no_twin_edges() {
 /// `PF1770`'s union as main built it before the fix (the lowered pair at 0.004, the small
 /// block first, 12 faces, 30 edges and 19 vertices), as its record. Its two copies of the
 /// edge from the merged corner (0.0098 off the small block's line, the copies' reach 0.0098)
-/// are found: within the two reaches of each other, where under the wider reach alone the
-/// end gap is the allowance and stays undecided. The corner they share is pinched (its link
-/// in two pieces), which `check` names. Resolved at its four-fin edge and counted by links,
-/// the surface's Euler count is even, and the contract under `Contacts::Radial` (which admits
-/// a pinch, BO7) still proves it: the records alone are a surface touching itself, the twin
-/// edges are what is wrong, and only the geometry tells them.
+/// lie within the two reaches summed of each other, and were found so until PF2816. At the
+/// wider reach (row `PF2816`, Brett's 12-10 sub-resolution ruling, clause (a)) the end gap is
+/// the allowance: the pair is undecided (`AtAllowance`), not found. The body still fails the
+/// full check: the corner the copies share is pinched (its link in two pieces), which
+/// `check` names. Resolved at its four-fin edge and counted by links, the surface's Euler
+/// count is even, and the contract under `Contacts::Radial` (which admits a pinch, BO7)
+/// still proves it: the records alone are a surface touching itself.
 #[test]
-fn the_pf1770_union_s_two_copies_of_an_edge_are_found() {
+fn the_pf1770_union_s_two_copies_of_an_edge_are_undecided_at_the_wider_reach() {
     let doc = Document::default();
     let b = scx_record::decode(
         include_bytes!("data/pf1770_small_first_0_004.scxr"),
@@ -205,10 +208,20 @@ fn the_pf1770_union_s_two_copies_of_an_edge_are_found() {
         [12, 30, 19]
     );
     let f = check(&b);
-    let found = twins(&f);
-    assert_eq!(found.len(), 1, "{:?}", f.list);
-    let (a, c) = found[0];
-    let (ea, ec) = (b.edge(a).unwrap(), b.edge(c).unwrap());
+    assert!(twins(&f).is_empty(), "{:?}", f.list);
+    let open: Vec<_> = f
+        .undecided
+        .iter()
+        .filter_map(|u| match u {
+            Undecided::EdgesWithinCoincidence { a, b, why, .. } => Some((*a, *b, *why)),
+            _ => None,
+        })
+        .collect();
+    let [(a, c, why)] = open.as_slice() else {
+        panic!("{:?}", f.undecided);
+    };
+    assert_eq!(*why, Why::AtAllowance);
+    let (ea, ec) = (b.edge(*a).unwrap(), b.edge(*c).unwrap());
     let ends = |e: scx_brep::Edge<'_>| {
         let [p, q] = e.ends();
         [p.min(q), p.max(q)]
@@ -233,32 +246,17 @@ fn the_pf1770_union_s_two_copies_of_an_edge_are_found() {
     ));
 }
 
-/// The edge along a chain found in `b`, with its structure: the chain runs from the edge's
-/// start to its end through one joint that is neither end.
-fn one_chain(b: &Brep) -> (Findings, (EdgeId, [EdgeId; 2])) {
-    let f = check(b);
-    assert!(twins(&f).is_empty(), "{:?}", f.list);
-    let found = chains(&f);
-    assert_eq!(found.len(), 1, "{:?}", f.list);
-    let (e, [x, y]) = found[0];
-    let ends = |id: EdgeId| b.edge(id).unwrap().ends();
-    let ([p, q], [x0, x1], [y0, y1]) = (ends(e), ends(x), ends(y));
-    assert!(x0 == p || x1 == p);
-    let joint = if x0 == p { x1 } else { x0 };
-    assert!([y0, y1].contains(&joint) && [y0, y1].contains(&q));
-    assert!(![p, q].contains(&joint));
-    (f, found[0])
-}
-
 /// Row `PF2767`: PF2763's union as main built it before that fix (the plate first, a screw
 /// seated 1.5e-5 and 1.9e-5 off its hole, its shank's seam turned up the crevice, 12 faces,
 /// 27 edges and 19 vertices), as its record. The seam's end splits the shank's rim under the
-/// head in two, and the head's rim edge left along it (the lens main kept open) lies within
-/// coincidence of the two pieces: found as an edge along that chain, certified (the gap's
-/// upper bound within the allowance, nothing undecided at 1.5e-5), where the full check
-/// read the body clean before. At 1.9e-5 the gap is 0.99 of the allowance and still proved.
+/// head in two, and the head's rim edge left along it (the lens main kept open) runs
+/// 1.5e-5 (1.9e-5) from the two pieces at the lens's widest. Under PF2767's summed
+/// allowance (2e-5) that was an edge along the chain; at the wider reach (1e-5, row
+/// `PF2816`) the lens is above the resolution, a face of the result (Brett's 12-10
+/// sub-resolution ruling, clause (e)), and nothing is found. The 1.9e-5 body keeps main's
+/// exhausted `FacesCross` undecided.
 #[test]
-fn pf2763_s_open_lens_on_a_seam_s_end_is_found_as_an_edge_along_a_chain() {
+fn pf2763_s_open_lens_on_a_seam_s_end_above_the_resolution_is_two_edges() {
     let doc = Document::default();
     for (bytes, settled) in [
         (
@@ -275,43 +273,34 @@ fn pf2763_s_open_lens_on_a_seam_s_end_is_found_as_an_edge_along_a_chain() {
             [b.faces().len(), b.edges().len(), b.vertices().len()],
             [12, 27, 19]
         );
-        let (f, _) = one_chain(&b);
+        let f = check(&b);
+        assert!(f.list.is_empty(), "{:?}", f.list);
         if settled {
             assert!(f.undecided.is_empty(), "{:?}", f.undecided);
         }
     }
 }
 
-/// Row `PF2767`, the witnesses from lens-seam-3: the same screw with a radial drill of radius
-/// 0.1 at pi/2, 3 below the plate's top, both orders, as main built them before PF2763's fix
-/// (14 faces, 32 edges, 22 vertices). Each keeps the head's lens as a face of three uses, its
-/// one edge from crevice end to crevice end along the shank's rim split at the seam's end:
-/// found as an edge along that chain, certified, nothing undecided.
+/// Row `PF2767`, the witnesses from lens-seam-3: the same screw at 1.5e-5 with a radial drill
+/// of radius 0.1 at pi/2, 3 below the plate's top, both orders, as main built them before
+/// PF2763's fix (14 faces, 32 edges, 22 vertices). Each keeps the head's lens as a face of
+/// three uses, its one edge from crevice end to crevice end along the shank's rim split at
+/// the seam's end, 1.5e-5 from it: above the resolution, so two edges at the wider reach
+/// (row `PF2816`), as above. Nothing found, nothing undecided.
 #[test]
-fn pf2763_s_drilled_screw_keeps_its_lens_along_a_chain_in_both_orders() {
+fn pf2763_s_drilled_screw_s_lens_above_the_resolution_is_two_edges_in_both_orders() {
     let doc = Document::default();
-    for (bytes, want) in [
-        (
-            &include_bytes!("data/pf2763_seam_up_crevice_drilled_ps.scxr")[..],
-            (23, [32, 34]),
-        ),
-        (
-            &include_bytes!("data/pf2763_seam_up_crevice_drilled_sp.scxr")[..],
-            (39, [7, 20]),
-        ),
+    for bytes in [
+        &include_bytes!("data/pf2763_seam_up_crevice_drilled_ps.scxr")[..],
+        &include_bytes!("data/pf2763_seam_up_crevice_drilled_sp.scxr")[..],
     ] {
         let b = scx_record::decode(bytes, &doc, scx_record::Limits::default()).unwrap();
         assert_eq!(
             [b.faces().len(), b.edges().len(), b.vertices().len()],
             [14, 32, 22]
         );
-        let (f, (e, chain)) = one_chain(&b);
-        assert_eq!(
-            (e.raw(), chain.map(|c| c.raw())),
-            (want.0, want.1),
-            "{:?}",
-            f.list
-        );
+        let f = check(&b);
+        assert!(f.list.is_empty(), "{:?}", f.list);
         assert!(f.undecided.is_empty(), "{:?}", f.undecided);
     }
 }

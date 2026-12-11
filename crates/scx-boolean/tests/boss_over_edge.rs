@@ -4,19 +4,19 @@
 //! with its axis at x = 27.6 + `over`, so its foot circle passes the +X side's plane by
 //! `over`. The one contact rule (`scx_num::tol::within_contact_tol`) reads an overhang of
 //! exactly the tolerance (1e-5) as a touch: the foot touches the side at one vertex and no
-//! face lies under the overhang. Past the tolerance, and while the sliver's arc stays within
-//! the coincidence of the side's edge (the edges' reaches summed, 2e-5), the sliver is no face
-//! at the document's resolution: the Boolean drops it as a lens and keeps the side's straight
-//! edge, its accuracy raised to its certified gap from the boss's cylinder (PF2254), as the pin
-//! keeps it (8 faces, 18 edges, its edge tolerance 2.002e-5 at 1.001e-5). Farther off, the
-//! union is the exact sliver: the boss's underside past the side is a face of its own.
+//! face lies under the overhang. Past the tolerance the sliver is a face of the exact
+//! geometry: from the resolution up nothing is removed (Brett's 12-10 sub-resolution ruling,
+//! clause (e); PF2788), so the boss's underside past the side is a face of its own (9 faces).
+//! The pin drops the sliver as a lens from 1.001e-5 to 1.9e-5, within its edges' tolerances
+//! summed (8 faces, 18 edges, its edge tolerance 2.002e-5 at 1.001e-5), as scx did while the
+//! lens bar was the edges' reaches summed (`boss-over-edge-sliver-dropped`).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, Entity};
+use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -109,52 +109,14 @@ fn a_boss_over_the_edge_by_the_contact_tolerance_touches_it() {
     assert!((volume(&body) - want).abs() <= 1e-6, "{}", volume(&body));
 }
 
-/// Past the contact tolerance but within the coincidence the sliver is a lens: dropped, with
-/// the side's straight edge kept between the foot's two crossings, its accuracy raised to its
-/// gap from the cylinder (the sagitta `over`, to the gap search's width) and no more. The
-/// body is the pin's (8 faces, 18 edges) and passes the full check.
+/// At or past the resolution the sliver is a face of the exact geometry and stays, clean
+/// under the full check (the pin's 9 faces at 5e-5 and 1e-4). Between the resolution and
+/// twice it (1.001e-5 to 1.9e-5) the pin drops it as a lens (8 faces, 18 edges), and so did
+/// scx while the lens bar was the two edges' reaches summed; nothing at or above the
+/// resolution is removed (Brett's 12-10 sub-resolution ruling, clause (e); PF2788).
 #[test]
-fn a_boss_over_the_edge_within_the_coincidence_drops_its_sliver() {
-    let want = 60.0 * 40.0 * 25.0 + PI * 2.4 * 2.4 * 4.8;
-    for over in [1.001e-5, 1.5e-5, 1.9e-5] {
-        let done = union_done(over);
-        let body = &done.body;
-        assert_eq!(undersides(body), 0, "over {over:e}");
-        assert_eq!(body.faces().count(), 8, "over {over:e}");
-        assert_eq!(body.edges().count(), 18, "over {over:e}");
-        let dropped: Vec<_> = done
-            .report
-            .warnings
-            .iter()
-            .filter_map(|w| match w.kind {
-                WarningKind::LensDropped { kept, .. } => Some(kept),
-                _ => None,
-            })
-            .collect();
-        let [kept] = dropped.as_slice() else {
-            panic!("over {over:e}: {:?}", done.report.warnings);
-        };
-        let raise = done
-            .report
-            .raised
-            .iter()
-            .find(|r| r.entity == Entity::Edge(*kept))
-            .unwrap();
-        let after = raise.after.length().mm();
-        assert!(
-            after >= over && after <= over * (1.0 + 1.0 / 64.0) + 1e-12,
-            "over {over:e}: raised to {after:e}"
-        );
-        assert!((volume(body) - want).abs() <= 1e-6, "over {over:e}");
-        passes(body, &format!("over {over:e}"));
-    }
-}
-
-/// Past the coincidence the sliver is a face of the exact geometry and stays, clean under the
-/// full check (the pin's 9 faces at 5e-5 and 1e-4).
-#[test]
-fn a_boss_over_the_edge_past_the_coincidence_keeps_its_sliver() {
-    for over in [5e-5, 1e-4] {
+fn a_boss_over_the_edge_at_or_past_the_resolution_keeps_its_sliver() {
+    for over in [1.001e-5, 1.5e-5, 1.9e-5, 5e-5, 1e-4] {
         let done = union_done(over);
         assert_eq!(undersides(&done.body), 1, "over {over:e}");
         assert_eq!(done.body.faces().count(), 9, "over {over:e}");
