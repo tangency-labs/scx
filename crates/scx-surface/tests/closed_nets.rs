@@ -285,3 +285,44 @@ fn a_closed_net_restricts_to_a_window_a_turn_past_its_domain_or_across_its_seam(
             .is_err()
     );
 }
+
+/// Review chart-review-4 F3: over a range past a periodic net's period, the first-order
+/// enclosure holds the surface there (the net a whole turn back), as its box does, not the
+/// end span's polynomial read on past the period's end (a quadratic arc read past its end
+/// stays on the circle, but at other angles than the next turn's first arc).
+#[test]
+fn a_closed_nets_jets_past_its_period_hold_the_surface_a_turn_back() {
+    use scx_nurbs_surface::ParamAxis;
+    use std::sync::Arc;
+    let r = 5.0;
+    let p = TAU * r;
+    let c = Cylinder::new(world(), mm(r), Sense::Forward).unwrap();
+    let n = c
+        .to_nurbs(&whole(p, 0.0, 10.0))
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    let s = scx_surface::Surface::Nurbs(Arc::new(n.clone()));
+    let holds = |x: scx_num::interval::Ivl, y: f64| x.lo <= y && y <= x.hi;
+    for (lo, hi) in [(p + 1.0, p + 3.0), (-3.0, -1.0), (p - 1.0, p + 2.0)] {
+        let w = Extent2d::from_bounds(lo, 2.0, hi, 7.0).unwrap();
+        let j = s.jet1_over(w).unwrap();
+        let b = s.box_over(w).unwrap();
+        for k in 0..=8 {
+            let u = lo + (hi - lo) * f64::from(k) / 8.0;
+            let turn = ((u / p).floor()) * p;
+            let a = n
+                .point([u - turn, 4.0], [Approach::Above, Approach::Above])
+                .unwrap();
+            assert!(
+                holds(j.p.x, a[0]) && holds(j.p.y, a[1]) && holds(j.p.z, a[2]),
+                "jet at {u} in {lo}..{hi}: {a:?} {:?}",
+                j.p
+            );
+            assert!(
+                b.contains_point(Point3::new(a[0], a[1], a[2]), 0.0),
+                "box at {u}"
+            );
+        }
+    }
+}

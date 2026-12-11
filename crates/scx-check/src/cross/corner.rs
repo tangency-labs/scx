@@ -354,6 +354,7 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, UseGeom, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
@@ -833,15 +834,14 @@ fn past_collapsed(w: scx_brep::Use<'_>) -> scx_brep::Use<'_> {
 /// A face read over a uv box as a graph over the plane of a frame `[e1, e2, n]`
 /// ([`graph_over`]): the height's Hessian `[h_11, h_12, h_22]` in the plane's coordinates,
 /// which way the face's `S_u x S_v` points along `n`, and the height's gradient, each
-/// enclosed over the box. `domain` where it was proved over the face's own parameters
-/// ([`graph_domain`]): its Hessian then bounds the height over the convex polygon of the
-/// plane that path proves, and a Hessian read over another chart about another foot does not
-/// (review chart-review-2 G2).
+/// enclosed over the box. Either path of [`graph_over`] proves the face a graph over the
+/// convex polygon `K` of the plane the ball needs, so its Hessian bounds the height over
+/// `K`, and a Hessian read over another chart about another foot does not (review
+/// chart-review-2 G2, chart-review-4 F2).
 struct Graph {
     h: [Ivl; 3],
     up: bool,
     grad: (Ivl, Ivl),
-    domain: bool,
 }
 
 /// Surface `s` over the uv box `bx` as a graph over the plane of `frame` ([`Graph`]); `None`
@@ -853,25 +853,38 @@ struct Graph {
 /// parametrization whose speeds change several times over across the box (the G2 corner's
 /// fill, row `PF2850`: `S_u . e1` from 0.67 to 1.88 on a box 0.4 by 0.9) holds a singular
 /// matrix in that enclosure, though the face is a graph there. The box is then read in
-/// pieces ([`graph_pieces`]): over the whole box first, then, where that fails, over the
-/// face's own parameters near the ball (`near`, read only then, [`graph_domain`], grown by
-/// each of [`DOMAIN_GROWTHS`] in turn).
-/// perf: only where the whole box is not proved (balls that were open); `near`'s cells
-/// (side of the face's boundary per cell) only where the box in pieces is not proved either.
+/// pieces ([`graph_pieces`]).
+///
+/// Either read of the box is kept only where `covers` proves the plane's convex polygon `K`
+/// the ball needs lies inside the image of the box ([`covers`], row `PF2923`): the box's
+/// boundary is mapped off `K`, and the box holds `foot`. Without that, a box cut to the
+/// face's uv box at `V` (2903's corner patches) may map onto less than `K`, and a segment
+/// between two points of the ball need not lie over the graph. Where the box is not read,
+/// or does not cover `K`, the face's own parameters near the ball are read (`near`,
+/// [`graph_domain`], grown once by the growth [`domain_growth`] chooses from `K`).
+/// perf: `covers` reads the face's cells near the ball ([`near_cells`]) for every face read
+/// over the box, and one enclosure per piece of the box's boundary (row `PF2923`); the
+/// domain path only where the box is not read or does not cover `K`.
 fn graph_over(
     s: &Surface,
     bx: Extent2d,
+    foot: Point2,
     frame: [Vec3; 3],
-    near: impl Fn(f64) -> Option<Vec<Point2>>,
+    covers: impl Fn(&[Point2]) -> bool,
+    near: impl Fn() -> Option<Vec<Point2>>,
 ) -> Option<Graph> {
+    let holds_foot =
+        (bx.x_min()..=bx.x_max()).contains(&foot.x) && (bx.y_min()..=bx.y_max()).contains(&foot.y);
     graph_whole(s, bx, frame)
         .or_else(|| graph_pieces(s, bx, &corners_of(bx), frame))
+        .filter(|_| holds_foot && covers(&corners_of(bx)))
         .or_else(|| {
-            DOMAIN_GROWTHS.iter().find_map(|&growth| {
-                let domain = near(growth)?;
-                let g = graph_pieces(s, span(&domain)?, &domain, frame)?;
-                Some(Graph { domain: true, ..g })
-            })
+            let domain = near()?;
+            let whole = span(&domain)?;
+            // Over the polygon's least box at once first: a chart there ([`graph_whole`],
+            // its Jacobian's enclosure holds no singular matrix) is one to one over the
+            // whole (convex) box, so over the polygon too (row `PF2923`).
+            graph_whole(s, whole, frame).or_else(|| graph_pieces(s, whole, &domain, frame))
         })
 }
 
@@ -894,7 +907,6 @@ fn graph_whole(s: &Surface, bx: Extent2d, frame: [Vec3; 3]) -> Option<Graph> {
         h,
         up: along.lo > 0.0,
         grad,
-        domain: false,
     })
 }
 
@@ -1050,115 +1062,437 @@ fn one_to_one(s: &Surface, bx: Extent2d, near: &[Point2], frame: [Vec3; 3]) -> b
     true
 }
 
-/// How far [`graph_domain`] grows the face's cells, in cells of [`near_cells`]'s finest
-/// size, the first try and the next: a choice of method, as [`NEAR_CELL_HALVINGS`] (what
-/// the grown polygon covers is proved of its boundary, not assumed). Too little leaves its
-/// boundary's image on `K`; too much reaches where the surface is not proved one to one
-/// (the G2 corner's fill, row `PF2850`: face 4's ball at 4 cells).
-const DOMAIN_GROWTHS: [f64; 2] = [2.0, 4.0];
+/// The growth [`domain_growth`] adds past what `K` asks, and gives where `K` asks none, in
+/// cells of [`near_cells`]'s finest size: a choice of method, as [`NEAR_CELL_HALVINGS`] (what
+/// the grown polygon covers is proved of its boundary, not assumed).
+const LEAST_GROWTH: f64 = 2.0;
 
-/// A convex polygon of parameters of `s` over which, once [`one_to_one`] proves the plane's
-/// coordinates `P(u) = ((S(u) - v) . e1, (S(u) - v) . e2)` take no two of its points to one,
-/// the surface is a graph over a convex polygon `K` of the plane (row `PF2850`, review
-/// chart-review-1 F3); `None` where that is not proved.
-///
-/// `K` is the convex hull of the plane boxes of `cells` (every parameter of the face's
-/// part of the ball and of its points up to twice the allowance past it, [`near_cells`]) and of the square of half-width `about` about `V`'s
-/// projection. The polygon `U` given is the convex hull of the cells grown by `growth`
-/// cells each way, within the surface's domain, and of such a square
-/// about `foot`, and `P` of each piece of its boundary is proved off `K` (pieces
-/// halved up to [`GRAPH_PIECES`] in all). With `P` one to one on `U`, `P(U)` is the closed
-/// region bounded by `P(boundary of U)`; `K` is connected, misses that boundary and holds
-/// `P(foot)` (within `about` of `V`'s projection), so `K` lies inside `P(U)`. Over `K` the
-/// face is then a graph of the surface over a convex domain: every segment between two of
-/// its points (points of the face in the ball, the apexes, the tangency and the inner disc
-/// within `about` of `V`) lies over it, as the mean value and Taylor arguments downstream
-/// read them. Over `P(U)` alone, which ends near the face's trims, two such points may
-/// have no segment between them over both faces.
-/// perf: only where [`near_cells`] is read; one enclosure per boundary piece.
-#[allow(clippy::too_many_arguments)]
-fn graph_domain(
+/// How many points of each side of `U0` [`domain_growth`] reads: a choice of method, as
+/// [`LEAST_GROWTH`].
+const GROWTH_SAMPLES: usize = 8;
+
+/// How far [`graph_domain`] grows the face's cells, in cells of [`near_cells`]'s finest size
+/// (each `cell` wide in `u` and `v`), chosen once from the geometry before anything is proved
+/// (row `PF2923`): the polygon's boundary must map off `K`, and `K`, a convex hull, reaches
+/// past the image of a face whose trim or domain end bends away from it (1207's V15: the
+/// strip's end `v = 1` bends off the face, and `K` holds a lens up to 0.14 wide past it).
+/// For each point `q` read along the sides of the cells' hull `U0` ([`GROWTH_SAMPLES`] a
+/// side) whose image `P(q)` lies in `K`, the distance from `P(q)` to `K`'s boundary over
+/// `sigma`, the least stretch of `P` (the least singular value of its Jacobian at the middle
+/// of `U0`'s box), is how far in uv `q` must move for its image to leave `K`; the growth is
+/// the largest such, in cells, plus [`LEAST_GROWTH`] so the boundary clears `K` (the least
+/// growth alone where the Jacobian is not read or is singular; a point whose `P` is not read
+/// adds nothing). A choice of
+/// method, not a bound: too little leaves the boundary's image on `K` and `covers` fails;
+/// too much reaches where the surface is not proved one to one (the G2 corner's fill, row
+/// `PF2850`); either way nothing unproved is claimed.
+/// perf: one point enclosure per point read and one first-order enclosure.
+fn domain_growth(
     s: &Surface,
-    bx: Extent2d,
-    cells: &[Extent2d],
-    foot: Point2,
+    u0: &[Point2],
+    k: &[Point2],
+    cell: (f64, f64),
     v: Point3,
     [e1, e2]: [Vec3; 2],
-    about: f64,
-    growth: f64,
-) -> Option<Vec<Point2>> {
-    let plane = |cell: Extent2d| -> Option<Extent2d> {
-        let b = s.box_over(cell)?;
-        let at = |e: Vec3| {
-            (Ivl::new(b.x_min(), b.x_max()) - Ivl::from(v.x)) * Ivl::from(e.x)
-                + (Ivl::new(b.y_min(), b.y_max()) - Ivl::from(v.y)) * Ivl::from(e.y)
-                + (Ivl::new(b.z_min(), b.z_max()) - Ivl::from(v.z)) * Ivl::from(e.z)
-        };
-        let (x, y) = (at(e1), at(e2));
-        Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)
+) -> f64 {
+    let Some(j) = span(u0)
+        .and_then(|b| Extent2d::from_bounds(b.mid().x, b.mid().y, b.mid().x, b.mid().y))
+        .and_then(|m| s.jet1_over(m))
+    else {
+        return LEAST_GROWTH;
     };
-    let mut onto = Vec::with_capacity(4 * cells.len() + 4);
-    for c in cells {
-        onto.extend(corners_of(plane(*c)?));
+    let (su, sv) = (j.su.map(Ivl::mid), j.sv.map(Ivl::mid));
+    let (a, b, c, d) = (su.dot(e1), sv.dot(e1), su.dot(e2), sv.dot(e2));
+    // The least singular value of [[a, b], [c, d]]: |det| over the larger one.
+    let frob = a * a + b * b + c * c + d * d;
+    let det = (a * d - b * c).abs();
+    let larger = (0.5 * (frob + ((frob * frob - 4.0 * det * det).max(0.0)).sqrt())).sqrt();
+    let sigma = det / larger;
+    if !(sigma.is_finite() && sigma > 0.0) {
+        return LEAST_GROWTH;
     }
-    onto.extend(corners_of(Extent2d::from_bounds(
-        -about, -about, about, about,
-    )?));
+    let mut most = 0.0_f64;
+    let along = u0.iter().enumerate().flat_map(|(i, &p)| {
+        let q = u0.get((i + 1) % u0.len()).copied().unwrap_or(p);
+        (0..GROWTH_SAMPLES).map(move |t| {
+            #[allow(clippy::cast_precision_loss)]
+            let t = t as f64 / GROWTH_SAMPLES as f64;
+            Point2::new(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y))
+        })
+    });
+    for q in along {
+        let Some((x, y)) = plane_at(s, q, v, [e1, e2]) else {
+            continue;
+        };
+        let pq = Point2::new(x.mid(), y.mid());
+        if !inside(k, pq) {
+            continue;
+        }
+        let n = k.len();
+        let to_edge = (0..n)
+            .filter_map(|i| {
+                let (a, b) = (k.get(i)?, k.get((i + 1) % n)?);
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                Some((dx * (pq.y - a.y) - dy * (pq.x - a.x)) / fmath::hypot(dx, dy))
+            })
+            .fold(f64::INFINITY, f64::min);
+        most = most.max(to_edge);
+    }
+    let growth = most / sigma / cell.0.min(cell.1);
+    if growth.is_finite() {
+        growth + LEAST_GROWTH
+    } else {
+        LEAST_GROWTH
+    }
+}
+
+/// The plane's coordinates `P(u) = ((S(u) - v) . e1, (S(u) - v) . e2)` of surface `s` over
+/// a uv box, enclosed; `None` where `s` is not enclosed there.
+fn plane_of(s: &Surface, cell: Extent2d, v: Point3, frame: [Vec3; 2]) -> Option<Extent2d> {
+    plane_box(s.box_over(cell)?, v, frame)
+}
+
+/// The plane's coordinates `P` ([`plane_of`]) of every point of the box of space `b`, enclosed.
+fn plane_box(b: Extent3d, v: Point3, [e1, e2]: [Vec3; 2]) -> Option<Extent2d> {
+    let at = |e: Vec3| {
+        (Ivl::new(b.x_min(), b.x_max()) - Ivl::from(v.x)) * Ivl::from(e.x)
+            + (Ivl::new(b.y_min(), b.y_max()) - Ivl::from(v.y)) * Ivl::from(e.y)
+            + (Ivl::new(b.z_min(), b.z_max()) - Ivl::from(v.z)) * Ivl::from(e.z)
+    };
+    let (x, y) = (at(e1), at(e2));
+    Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)
+}
+
+/// Points of the plane whose convex hull holds `P` ([`plane_of`]) of the uv box `cell`
+/// (row `PF2923`): `P` at the cell's four corners, each enclosed and widened each way by
+/// `rho = (h_u / 4) w_u + (h_v / 4) w_v`, with `h` the cell's sides and `w` the width of the
+/// coordinate's first partial over the cell, enclosed. `P` over the cell is within `rho` of
+/// its bilinear interpolant through the corners, which is a convex combination of them: along
+/// a segment of length `h` a function lies within `(h / 4) w` of its chord where its
+/// derivative stays within an interval `[a, a + w]` of width `w` (the chord's slope is in
+/// that interval too, so the difference `F` vanishes at both ends with `F'` in `[a', a' + w]`,
+/// `a' <= 0 <= a' + w`, and `|F| <= (a' + w)(-a') h / w <= h w / 4`; review chart-review-4),
+/// and the bilinear interpolant is the chord along `u` of the chords along `v`. The
+/// mean-value form holds across a knot line where the surface is only continuous
+/// ([`Surface::jet1_over`]). On a small cell this is tighter than the box of space read
+/// along the plane's axes ([`plane_of`]), which reaches past a skewed cell's image by up to
+/// its corners; that box's corners are taken where the partials are not enclosed. `at`
+/// encloses `P` at a corner (shared by the cells meeting there).
+fn plane_points(
+    s: &Surface,
+    cell: Extent2d,
+    v: Point3,
+    [e1, e2]: [Vec3; 2],
+    mut at: impl FnMut(Point2) -> Option<(Ivl, Ivl)>,
+) -> Option<Vec<Point2>> {
+    let iv = |e: Vec3| Vec3::new(Ivl::from(e.x), Ivl::from(e.y), Ivl::from(e.z));
+    let (ie1, ie2) = (iv(e1), iv(e2));
+    let mut read = || -> Option<Vec<Point2>> {
+        let j = s.jet1_over(cell)?;
+        let (hu, hv) = (
+            Ivl::from(cell.x_max()) - Ivl::from(cell.x_min()),
+            Ivl::from(cell.y_max()) - Ivl::from(cell.y_min()),
+        );
+        let width = |x: Ivl| Ivl::from(x.hi) - Ivl::from(x.lo);
+        let rho =
+            |e: Vec3<Ivl>| (hu * width(j.su.dot(e)) + hv * width(j.sv.dot(e))) * Ivl::from(0.25);
+        let (rx, ry) = (rho(ie1).hi, rho(ie2).hi);
+        let mut out = Vec::with_capacity(16);
+        for c in corners_of(cell) {
+            let (x, y) = at(c)?;
+            let (x, y) = (x + Ivl::new(-rx, rx), y + Ivl::new(-ry, ry));
+            let b = Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?;
+            out.extend(corners_of(b));
+        }
+        out.iter()
+            .all(|p| p.x.is_finite() && p.y.is_finite())
+            .then_some(out)
+    };
+    read().or_else(|| Some(corners_of(plane_of(s, cell, v, [e1, e2])?).to_vec()))
+}
+
+/// `P` ([`plane_of`]) at the uv point `c`, enclosed: on a NURBS surface its point alone
+/// ([`NurbsSurface::point_over`](scx_nurbs_surface::NurbsSurface::point_over), the piece
+/// above at a knot, where the pieces meet), elsewhere its first-order enclosure's.
+/// perf: a NURBS surface's point without its partials or a Bernstein form of its piece.
+fn plane_at(s: &Surface, c: Point2, v: Point3, [e1, e2]: [Vec3; 2]) -> Option<(Ivl, Ivl)> {
+    let iv = |e: Vec3| Vec3::new(Ivl::from(e.x), Ivl::from(e.y), Ivl::from(e.z));
+    let p = match s {
+        Surface::Nurbs(n) => {
+            let [x, y, z] = n.point_over([Ivl::from(c.x), Ivl::from(c.y)], [Approach::Above; 2]);
+            [x, y, z]
+                .iter()
+                .all(|t| t.lo.is_finite() && t.hi.is_finite())
+                .then(|| Vec3::new(x, y, z))?
+        }
+        _ => s.jet1_over(Extent2d::from_bounds(c.x, c.y, c.x, c.y)?)?.p,
+    };
+    let d = p - iv(Vec3::new(v.x, v.y, v.z));
+    Some((d.dot(iv(e1)), d.dot(iv(e2))))
+}
+
+/// How many cells' plane points [`plane_hull`] adds before it takes the hull again: a choice
+/// of method (a cell is skipped only where its image lies inside a hull of points `K` holds,
+/// whichever hull that is).
+const HULL_BATCH: usize = 16;
+
+/// The convex polygon `K` of the plane a ball needs a face's graph over ([`graph_domain`]):
+/// a convex polygon holding the square of half-width `about` about `V`'s projection and `P`
+/// of every point of the cells of `cells` (every parameter of the face's part of the ball
+/// and of its points up to twice the allowance past it, [`near_cells`], each with its image's
+/// box of space where enclosed) within the disc `disc` (centre and radius) where given;
+/// `None` where a cell is not enclosed or the hull is not a polygon.
+///
+/// `K` is the convex hull of the square and of the plane points ([`plane_points`]) of the
+/// cells not skipped, those of a cell reaching past the disc cut to it ([`clip_to_disc`]):
+/// `P` of the face's points within the reach of the foot lies in the disc of that radius
+/// about `P` of the foot, so a cell crossing the reach's sphere adds no more than that disc
+/// holds. The cells are read outermost first (by their image's plane box,
+/// [`plane_box`], whose corners reach furthest from `V`'s projection), and a cell whose
+/// plane box lies inside the hull of the points read so far is skipped: `P` of the cell lies
+/// in its plane box, so in that hull, a subset of `K` (row `PF2923`). `K` is then no wider
+/// than the hull of every cell's plane points.
+/// perf: one first-order enclosure per cell not skipped, and one per corner of those, shared
+/// by the cells meeting there; the containment test against the last hull taken for every
+/// cell.
+fn plane_hull(
+    s: &Surface,
+    cells: &[(Extent2d, Option<Extent3d>)],
+    v: Point3,
+    frame: [Vec3; 2],
+    about: f64,
+    disc: Option<(Point2, f64)>,
+) -> Option<Vec<Point2>> {
+    let mut order: Vec<(f64, Extent2d, Option<Extent2d>)> = cells
+        .iter()
+        .map(|&(cell, img)| {
+            let boxed = img.and_then(|b| plane_box(b, v, frame));
+            let far = boxed.map_or(f64::INFINITY, |b| {
+                corners_of(b)
+                    .iter()
+                    .map(|q| q.x.abs().max(q.y.abs()))
+                    .fold(0.0, f64::max)
+            });
+            (far, cell, boxed)
+        })
+        .collect();
+    order.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut onto = corners_of(Extent2d::from_bounds(-about, -about, about, about)?).to_vec();
+    let mut hull = convex_hull(onto.iter().copied());
+    // perf: one enclosure per corner, shared by the cells meeting there
+    let mut seen: std::collections::HashMap<(u64, u64), Option<(Ivl, Ivl)>> =
+        std::collections::HashMap::new();
+    let mut fresh = 0;
+    for (_, cell, boxed) in order {
+        if boxed.is_some_and(|b| corners_of(b).iter().all(|&q| inside(&hull, q))) {
+            continue;
+        }
+        let at = |q: Point2| {
+            *seen
+                .entry((q.x.to_bits(), q.y.to_bits()))
+                .or_insert_with(|| plane_at(s, q, v, frame))
+        };
+        let points = plane_points(s, cell, v, frame, at)?;
+        match disc {
+            Some((centre, r)) if points.iter().any(|q| (*q - centre).length() > r) => {
+                onto.extend(clip_to_disc(&convex_hull(points.into_iter()), centre, r));
+            }
+            _ => onto.extend(points),
+        }
+        fresh += 1;
+        if fresh == HULL_BATCH {
+            hull = convex_hull(onto.drain(..));
+            onto.clone_from(&hull);
+            fresh = 0;
+        }
+    }
     let k = convex_hull(onto.into_iter());
-    let step = growth / f64::from(1_u32 << NEAR_CELL_HALVINGS);
-    let (gu, gv) = (
-        step * (bx.x_max() - bx.x_min()),
-        step * (bx.y_max() - bx.y_min()),
-    );
-    // Grown within the surface's domain: a patch is not read past it.
-    let d = s.domain();
-    let ([u0, u1], [v0, v1]) = (ends(d.u), ends(d.v));
-    let grow = |c: Extent2d| {
-        Extent2d::from_bounds(
-            (c.x_min() - gu).max(u0),
-            (c.y_min() - gv).max(v0),
-            (c.x_max() + gu).min(u1),
-            (c.y_max() + gv).min(v1),
+    (k.len() >= 3).then_some(k)
+}
+
+/// How many sides the polygon [`clip_to_disc`] circumscribes a disc by: a choice of method
+/// (the polygon holds the disc whatever the count; more sides only fit it closer).
+const DISC_SIDES: u32 = 32;
+
+/// The convex polygon `poly` (counter-clockwise) cut to a convex polygon holding the disc
+/// of radius `r` about `centre` (regular, [`DISC_SIDES`] sides, circumscribed, widened by
+/// `1e-9` for the rounding of its corners): a polygon holding every point of `poly` in the
+/// disc (Sutherland and Hodgman's clip, one side at a time); empty where none is. A cut
+/// point is rounded by a few units in the last place of the coordinates, under the margin
+/// [`meets`] reads `K` with.
+fn clip_to_disc(poly: &[Point2], centre: Point2, r: f64) -> Vec<Point2> {
+    let n = f64::from(DISC_SIDES);
+    let reach = r / fmath::cos(core::f64::consts::PI / n) * (1.0 + 1e-9);
+    let corner = |k: u32| {
+        let t = core::f64::consts::TAU * f64::from(k) / n;
+        Point2::new(
+            centre.x + reach * fmath::cos(t),
+            centre.y + reach * fmath::sin(t),
         )
     };
-    let mut grown = Vec::with_capacity(4 * cells.len() + 4);
-    for c in cells
-        .iter()
-        .copied()
-        .chain(Extent2d::from_bounds(foot.x, foot.y, foot.x, foot.y))
-    {
-        grown.extend(corners_of(grow(c)?));
+    let mut out: Vec<Point2> = poly.to_vec();
+    for k in 0..DISC_SIDES {
+        let (a, b) = (corner(k), corner(k + 1));
+        // Left of the side `a -> b` is the disc's side.
+        let side = |q: Point2| (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+        let mut next = Vec::with_capacity(out.len() + 2);
+        for (i, &p) in out.iter().enumerate() {
+            let Some(&q) = out.get((i + 1) % out.len()) else {
+                break;
+            };
+            let (sp, sq) = (side(p), side(q));
+            if sp >= 0.0 {
+                next.push(p);
+            }
+            if (sp >= 0.0) != (sq >= 0.0) {
+                let t = sp / (sp - sq);
+                next.push(Point2::new(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)));
+            }
+        }
+        out = next;
+        if out.is_empty() {
+            break;
+        }
     }
-    let u = convex_hull(grown.into_iter());
-    if k.len() < 3 || u.len() < 3 {
-        return None;
+    out
+}
+
+/// Whether `q` lies strictly inside the convex polygon `poly` (counter-clockwise, at least
+/// three points), by more than a margin of rounding on every edge (`1e-9` of the polygon's
+/// span, as [`meets`]): a point this does not prove inside is read as outside.
+fn inside(poly: &[Point2], q: Point2) -> bool {
+    if poly.len() < 3 || !(q.x.is_finite() && q.y.is_finite()) {
+        return false;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for p in poly {
+        (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+    }
+    let margin = 1e-9 * ((x1 - x0) + (y1 - y0));
+    let n = poly.len();
+    (0..n).all(|i| {
+        let (Some(&a), Some(&b)) = (poly.get(i), poly.get((i + 1) % n)) else {
+            return false;
+        };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        (dx * (q.y - a.y) - dy * (q.x - a.x)) > margin * fmath::hypot(dx, dy)
+    })
+}
+
+/// Whether `P` ([`plane_of`]) of each piece of the boundary of the convex polygon `u` is
+/// proved off the convex polygon `k` (pieces halved up to [`GRAPH_PIECES`] in all). With `P`
+/// one to one on `u`, `P(u)` is the closed region bounded by `P(boundary of u)`; a connected
+/// `k` that misses that boundary and holds `P` of a point of `u` lies inside `P(u)`
+/// ([`graph_domain`], review chart-review-2 F3).
+/// perf: one enclosure per boundary piece.
+fn covers(s: &Surface, u: &[Point2], k: &[Point2], v: Point3, frame: [Vec3; 2]) -> bool {
+    if u.len() < 3 || k.len() < 3 {
+        return false;
     }
     let mut pieces = 0;
     for (i, &p) in u.iter().enumerate() {
-        let q = *u.get((i + 1) % u.len())?;
+        let Some(&q) = u.get((i + 1) % u.len()) else {
+            return false;
+        };
         let pad =
             8.0 * f64::EPSILON * (1.0 + p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs()));
         let at = |t: f64| Point2::new(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y));
         let mut todo = vec![(0.0, 1.0)];
         while let Some((t0, t1)) = todo.pop() {
             let (a, b) = (at(t0), at(t1));
-            let piece = Extent2d::from_bounds(
+            let Some(img) = Extent2d::from_bounds(
                 a.x.min(b.x) - pad,
                 a.y.min(b.y) - pad,
                 a.x.max(b.x) + pad,
                 a.y.max(b.y) + pad,
-            )?;
-            if meets(&k, plane(piece)?) {
+            )
+            .and_then(|piece| plane_of(s, piece, v, frame)) else {
+                return false;
+            };
+            if meets(k, img) {
                 pieces += 1;
                 if pieces > GRAPH_PIECES {
-                    return None;
+                    return false;
                 }
                 let tm = 0.5 * (t0 + t1);
                 todo.extend([(t0, tm), (tm, t1)]);
             }
         }
     }
-    Some(u)
+    true
+}
+
+/// A convex polygon of parameters of the face's surface over which, once [`one_to_one`] (or
+/// [`graph_whole`] over its least box) proves the plane's coordinates
+/// `P(u) = ((S(u) - v) . e1, (S(u) - v) . e2)` take no two of its points to one,
+/// the surface is a graph over a convex polygon `K` of the plane (row `PF2850`, review
+/// chart-review-1 F3); `None` where that is not proved.
+///
+/// `K` is [`plane_hull`] of `cells` (every parameter of the face's part of the ball and of
+/// its points up to twice the allowance past it, [`near_cells`]). The polygon `U` given is
+/// the convex hull of the cells grown each way by the cells `growth` chooses once, up front,
+/// from the hull `U0` of the cells and `foot` ([`domain_growth`]), and of `foot`; `covers`
+/// proves `P` of each piece of its boundary off `K` ([`covers`]). The cells are grown past
+/// the surface's domain where they end on it (a face whose foot is a patch's corner, 2903's
+/// corner patches; row `PF2923`): each enclosure there reads one continuation of the face's
+/// surface, the same in its box, first-order and second-order enclosures: an analytic kind's
+/// own formulas, a NURBS surface's end span's polynomial past a bounded end, and a periodic
+/// direction taken into its period ([`Surface::box_over`], [`Surface::jet1_over`]; review
+/// chart-review-4 F3). A procedural surface has no first-order enclosure, so it is not
+/// proved there. That continuation is a smooth surface that is the face's own surface over
+/// the domain, so the face's points are points of its graph, and the segments between them
+/// lie over that graph as they do over the face's own. With `P` one
+/// to one on `U`, `P(U)` is the closed region bounded by `P(boundary of U)`; `K` is connected, misses that boundary and holds `P(foot)` (within
+/// `about` of `V`'s projection), so `K` lies inside `P(U)`. Over `K` the face is then a graph
+/// of the surface over a convex domain: every segment between two of its points (points of
+/// the face in the ball, the apexes, the tangency and the inner disc within `about` of `V`)
+/// lies over it, as the mean value and Taylor arguments downstream read them. Over `P(U)`
+/// alone, which ends near the face's trims, two such points may have no segment between them
+/// over both faces.
+/// perf: only where [`near_cells`] is read; one enclosure per boundary piece.
+fn graph_domain(
+    bx: Extent2d,
+    cells: &[(Extent2d, Option<Extent3d>)],
+    foot: Point2,
+    growth: impl FnOnce(&[Point2], (f64, f64)) -> f64,
+    covers: impl Fn(&[Point2]) -> bool,
+) -> Option<Vec<Point2>> {
+    let finest = 1.0 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
+    let cell = (
+        finest * (bx.x_max() - bx.x_min()),
+        finest * (bx.y_max() - bx.y_min()),
+    );
+    let u0 = convex_hull(
+        cells
+            .iter()
+            .flat_map(|&(c, _)| corners_of(c))
+            .chain(std::iter::once(foot)),
+    );
+    let growth = growth(&u0, cell);
+    let (gu, gv) = (growth * cell.0, growth * cell.1);
+    let grow = |c: Extent2d| {
+        Extent2d::from_bounds(
+            c.x_min() - gu,
+            c.y_min() - gv,
+            c.x_max() + gu,
+            c.y_max() + gv,
+        )
+    };
+    let mut grown = Vec::with_capacity(4 * cells.len() + 4);
+    for c in cells
+        .iter()
+        .map(|&(c, _)| c)
+        .chain(Extent2d::from_bounds(foot.x, foot.y, foot.x, foot.y))
+    {
+        grown.extend(corners_of(grow(c)?));
+    }
+    let u = convex_hull(grown.into_iter());
+    covers(&u).then_some(u)
 }
 
 /// The least uv box holding `poly`; `None` for no points.
@@ -1175,24 +1509,23 @@ fn span(poly: &[Point2]) -> Option<Extent2d> {
     Extent2d::from_bounds(x0, y0, x1, y1)
 }
 
-/// The ends of a direction of a surface's domain, infinite where it has none (a periodic
-/// direction is read past its period as its kind's own parameters run on).
-fn ends(d: scx_num::domain::ParamDomain) -> [f64; 2] {
-    use scx_num::domain::ParamDomain;
-    match d {
-        ParamDomain::Bounded(e) => [e.min(), e.max()],
-        ParamDomain::AtLeast { from, .. } => [from, f64::INFINITY],
-        ParamDomain::AtMost { to, .. } => [f64::NEG_INFINITY, to],
-        _ => [f64::NEG_INFINITY, f64::INFINITY],
-    }
-}
-
-/// How many times [`near_cells`] halves a box each way: a choice of method, as
+/// How many times [`near_cells`] halves a box each way at most: a choice of method, as
 /// [`NEAR_HALVINGS`] (each cell left out is proved past the ball or outside the face).
 const NEAR_CELL_HALVINGS: u32 = 7;
 
+/// How many times [`near_cells`] halves a box each way for the first `K` a ball reads
+/// ([`local`]), up to [`NEAR_CELL_HALVINGS`] only where no graph is proved over that one: a
+/// choice of method (each `K` holds `P` of every cell it is read from, a coarser one is only
+/// wider).
+const NEAR_FIRST_HALVINGS: u32 = 5;
+
+/// How many times [`near_cells`] halves a cell the boundary proves inside the face (one
+/// crossing the reach's sphere): a choice of method, as [`NEAR_CELL_HALVINGS`] (such a cell
+/// is kept whole at this depth, its image cut to the reach's disc by [`plane_hull`]).
+const NEAR_WHOLE_HALVINGS: u32 = 5;
+
 /// The cells of `bx` that may hold a point of `region`'s face within `reach` of `c` on
-/// `s`: `bx` cut into quarters, again and again (up to [`NEAR_CELL_HALVINGS`] times), a
+/// `s`: `bx` cut into quarters, again and again (up to `halvings` times), a
 /// cell left out where its certified image lies past `reach` of `c` or the face's boundary
 /// proves it outside the face ([`Face::side_of_cell`]), kept whole where its image lies
 /// within the reach ([`within`]) and the boundary proves it inside the face. As
@@ -1200,17 +1533,21 @@ const NEAR_CELL_HALVINGS: u32 = 7;
 /// bounding box. `region` is read only where `s` is the face's own surface, in its own
 /// parameters: a surface charted afresh ([`regular_chart`]) has other parameters, where the
 /// face's boundary says nothing (review chart-review-1 F1), and is read with `None`.
-/// perf: only for a chart the whole box does not prove ([`graph_over`]).
+/// Each cell is given with its image's box ([`Surface::box_over`]) where enclosed.
+/// perf: one image enclosure per cell, and the face's boundary read only for a cell not
+/// proved past the reach and not inside a cell proved inside the face.
 fn near_cells(
     s: &Surface,
     region: Option<Face<'_>>,
     bx: Extent2d,
     c: Point3,
     reach: f64,
-) -> Vec<Extent2d> {
+    halvings: u32,
+) -> Vec<(Extent2d, Option<Extent3d>)> {
     let mut kept = Vec::new();
-    let mut cells = vec![(bx, 0_u32)];
-    while let Some((cell, depth)) = cells.pop() {
+    // Each cell with its depth and whether the boundary proved a cell holding it inside.
+    let mut cells = vec![(bx, 0_u32, false)];
+    while let Some((cell, depth, held)) = cells.pop() {
         let img = s.box_over(cell);
         let past = img.is_some_and(|img| {
             let ivl = |lo: f64, hi: f64| Ivl::new(lo, hi);
@@ -1221,18 +1558,31 @@ fn near_cells(
             ];
             box_lower(c, &b) > reach
         });
-        let side = region.map(|f| f.side_of_cell(cell));
-        if past || side == Some(Some(UvSide::Outside)) {
+        if past {
+            continue;
+        }
+        let side = region.filter(|_| !held).map(|f| f.side_of_cell(cell));
+        if side == Some(Some(UvSide::Outside)) {
             continue;
         }
         let whole = side.is_none_or(|x| x == Some(UvSide::Inside));
-        if depth >= NEAR_CELL_HALVINGS || whole && img.is_some() && within(s, cell, c, reach) {
-            kept.push(cell);
+        let inside = held || side == Some(Some(UvSide::Inside));
+        // [`within`], on the image already read.
+        let inside_reach = || {
+            img.is_some_and(|b| b.max_distance_to_point(c) * (1.0 + 8.0 * f64::EPSILON) <= reach)
+        };
+        let last = if whole {
+            NEAR_WHOLE_HALVINGS.min(halvings)
+        } else {
+            halvings
+        };
+        if depth >= last || whole && inside_reach() {
+            kept.push((cell, img));
             continue;
         }
         match quarters(cell) {
-            Some(q) => cells.extend(q.map(|q| (q, depth + 1))),
-            None => kept.push(cell),
+            Some(q) => cells.extend(q.map(|q| (q, depth + 1, inside))),
+            None => kept.push((cell, img)),
         }
     }
     kept
@@ -2395,9 +2745,9 @@ pub(super) fn local(
     // the face as evaluated within `gap` of the face read.
     let mut lean_lift = 0.0_f64;
     let mut pole_reads: [Option<PoleRead>; 2] = [None, None];
-    // A face's Hessian from its graph over its own parameters ([`Graph`]'s `domain`), the
-    // only one read over the plane's domain that path proves.
-    let mut domain_hessians: [Option<[Ivl; 3]>; 2] = [None, None];
+    // Each face's Hessian from its graph ([`Graph`]), the only one read over the plane's
+    // polygon `K` that [`graph_over`] proves; none for a pole face (review chart-review-4 F2).
+    let mut graph_hessians: [Option<[Ivl; 3]>; 2] = [None, None];
     // A pole face whose run is read on `M` off the face (`face_gap > 0`): the disc about
     // `V'` holding the seam, inside which its graph is not claimed (module doc, "A pole face
     // past its band"); zero without one.
@@ -2449,43 +2799,65 @@ pub(super) fn local(
             }
             continue;
         }
-        let Some(bx) = chart_box(s, o, foot, reach_k) else {
-            return Local::Open;
-        };
         // The face's own region only on its own chart (`near_cells`), its cells read once.
         // Read past the reach by twice the allowance (review chart-review-2 G1): a shared
         // edge's band steps from a common point at the ball's rim to the trim point beside it,
-        // up to that far past, whose parameters must lie in the cells too.
-        let read_cells = std::cell::OnceCell::new();
-        let near = |growth: f64| {
-            let (wide, cells) = read_cells
-                .get_or_init(|| {
-                    let f = [a, b]
-                        .get(k)
-                        .copied()
-                        .zip(charts.get(k))
-                        .and_then(|(f, c)| own_region(f, c.as_ref()));
-                    let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
-                    let wide = chart_box(s, o, foot, past)?;
-                    Some((wide, near_cells(s, f, wide, s.point(foot), past)))
-                })
-                .as_ref()?;
-            // Within `about` of `V`: the inner disc (under the allowance), the apexes and the
-            // tangency (within it too), and the foot.
-            let about =
-                (2.0 * allowed + (s.point(foot) - v).length()) * (1.0 + 16.0 * f64::EPSILON);
-            graph_domain(s, *wide, cells, foot, v, [e1, e2], about, growth)
+        // up to that far past, whose parameters must lie in the cells too. The box path reads
+        // the same box (review chart-review-4 F1): every cell then lies in it, so a cell of
+        // `K` not linked to a smaller box (a near-closed sheet's far side) is not read as a
+        // point of that box's graph.
+        // `K` (`plane_hull`) is read with them: within `about` of `V`, the inner disc (under
+        // the allowance), the apexes and the tangency (within it too), and the foot.
+        let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
+        let Some(wide) = chart_box(s, o, foot, past) else {
+            return Local::Open;
+        };
+        // `K` read coarse first, then fine where no graph is proved over the coarse one.
+        // perf: a ball proved over the coarse `K` reads its face's trim to 5 halvings, not 7.
+        let read_cells =
+            [NEAR_FIRST_HALVINGS, NEAR_CELL_HALVINGS].map(|h| (h, std::cell::OnceCell::new()));
+        let cells_k = |tier: usize| {
+            let (halvings, read) = read_cells.get(tier)?;
+            read.get_or_init(|| {
+                let f = [a, b]
+                    .get(k)
+                    .copied()
+                    .zip(charts.get(k))
+                    .and_then(|(f, c)| own_region(f, c.as_ref()));
+                let cells = near_cells(s, f, wide, s.point(foot), past, *halvings);
+                let about =
+                    (2.0 * allowed + (s.point(foot) - v).length()) * (1.0 + 16.0 * f64::EPSILON);
+                // `P` of the face's points within `past` of `S(foot)` lies within `past`
+                // of `P(S(foot))` (the plane's coordinates are a projection): the cells
+                // crossing the ball's sphere are cut to that disc.
+                let (cx, cy) = plane_at(s, foot, v, [e1, e2])?;
+                let centre = Point2::new(cx.mid(), cy.mid());
+                let r = (past + (cx.hi - cx.lo).max(cy.hi - cy.lo)) * (1.0 + 16.0 * f64::EPSILON);
+                let hull = plane_hull(s, &cells, v, [e1, e2], about, Some((centre, r)))?;
+                Some((cells, hull))
+            })
+            .as_ref()
+        };
+        let graph = |tier: usize| {
+            let covers_k = |u: &[Point2]| {
+                cells_k(tier).is_some_and(|(_, hull)| covers(s, u, hull, v, [e1, e2]))
+            };
+            let near = || {
+                let (cells, hull) = cells_k(tier)?;
+                let growth = |u0: &[Point2], cell| domain_growth(s, u0, hull, cell, v, [e1, e2]);
+                graph_domain(wide, cells, foot, growth, covers_k)
+            };
+            graph_over(s, wide, foot, [e1, e2, n], covers_k, near)
         };
         let Some(Graph {
             h,
             up,
             grad: (gx, gy),
-            domain,
-        }) = graph_over(s, bx, [e1, e2, n], near)
+        }) = graph(0).or_else(|| graph(1))
         else {
             return Local::Open;
         };
-        if domain && let Some(x) = domain_hessians.get_mut(k) {
+        if let Some(x) = graph_hessians.get_mut(k) {
             *x = Some(h);
         }
         hmag = h.iter().map(|x| x.mag()).fold(hmag, f64::max);
@@ -2731,14 +3103,11 @@ pub(super) fn local(
             let Some(inner) = inner_for(e) else {
                 return Local::Tangent { vertex, at: v, r };
             };
-            let reach_t = r + off;
-            // A face charted over its own parameters keeps that graph's Hessian, which bounds
-            // its height over the plane's domain the segments from `T` run in.
-            let [da, db] = domain_hessians;
-            let (Some(ha), Some(hb)) = (
-                da.or_else(|| hessian(sa, own[0], ta, reach_t, [e1, e2, n])),
-                db.or_else(|| hessian(sb, own[1], tb, reach_t, [e1, e2, n])),
-            ) else {
+            // Each face keeps its graph's Hessian, which bounds its height over the plane's
+            // polygon `K` the segments from `T` run in (review chart-review-4 F2): a box read
+            // about `T` alone is not tied to that graph. A pole face has no such graph (its
+            // pole chart is singular at the pole): its contact is left `Tangent`.
+            let [Some(ha), Some(hb)] = graph_hessians else {
                 return Local::Tangent { vertex, at: v, r };
             };
             let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
@@ -5490,6 +5859,135 @@ mod tests {
         assert!(Dirs::none().is_empty() && !a.is_empty());
     }
 
+    /// Row `PF2923` (review chart-review-2): a box cut to a face's uv box at `V` (2903's
+    /// corner patches, a foot on the box's corner) maps onto a quarter about `V`, which does
+    /// not hold the square about `V` the ball needs: [`covers`] refuses it, and a box about
+    /// `V` holding the square is proved to cover it. A graph read over the cut box alone is
+    /// not kept; the face's own parameters are read instead ([`graph_over`]).
+    #[test]
+    fn a_box_cut_at_the_vertex_does_not_cover_the_square_about_it() {
+        use scx_num::frame::Frame;
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(f));
+        let frame = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        let v = Point3::new(0.0, 0.0, 0.0);
+        let Some(cell) = Extent2d::from_bounds(0.0, 0.0, 0.5, 0.5) else {
+            panic!("a cell")
+        };
+        let Some(k) = plane_hull(&plane, &[(cell, plane.box_over(cell))], v, frame, 0.1, None)
+        else {
+            panic!("the plane is enclosed")
+        };
+        let Some(cut) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
+            panic!("a box")
+        };
+        let Some(about) = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0) else {
+            panic!("a box")
+        };
+        assert!(!covers(&plane, &corners_of(cut), &k, v, frame));
+        assert!(covers(&plane, &corners_of(about), &k, v, frame));
+        let full = [frame[0], frame[1], Vec3::new(0.0, 0.0, 1.0)];
+        let foot = Point2::new(0.0, 0.0);
+        let refused = |u: &[Point2]| covers(&plane, u, &k, v, frame);
+        assert!(graph_over(&plane, cut, foot, full, refused, || None).is_none());
+        assert!(graph_over(&plane, about, foot, full, refused, || None).is_some());
+    }
+
+    /// Row `PF2923` (1207's V15): where `K` reaches well past `P` of the face's cells, the
+    /// growth [`domain_growth`] chooses up front moves the cells' hull's boundary off `K`
+    /// (here the distance 1 from the cell's corner at `V` to `K`'s side, at unit stretch,
+    /// in cells of 0.01), where the least growth leaves it on `K`.
+    #[test]
+    fn a_domain_grown_by_its_chosen_growth_leaves_k() {
+        use scx_num::frame::Frame;
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(f));
+        let frame = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        let v = Point3::new(0.0, 0.0, 0.0);
+        let (Some(cell), Some(about), Some(bx)) = (
+            Extent2d::from_bounds(0.0, 0.0, 0.5, 0.5),
+            Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0),
+            Extent2d::from_bounds(0.0, 0.0, 1.28, 1.28),
+        ) else {
+            panic!("boxes")
+        };
+        let k = corners_of(about).to_vec();
+        let u0 = corners_of(cell).to_vec();
+        let step = 1.28 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
+        let growth = domain_growth(&plane, &u0, &k, (step, step), v, frame);
+        assert!((growth - 102.0).abs() < 1e-6, "{growth}");
+        let covers_k = |u: &[Point2]| covers(&plane, u, &k, v, frame);
+        let cells = [(cell, plane.box_over(cell))];
+        let foot = Point2::new(0.0, 0.0);
+        assert!(graph_domain(bx, &cells, foot, |_, _| LEAST_GROWTH, covers_k).is_none());
+        let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
+        assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_some());
+    }
+
+    /// Row `PF2923`: the hull of [`plane_points`] of a cell of a cylinder read along a
+    /// skewed frame holds the cell's image (sampled here on a grid), on a wide cell and a small
+    /// one, and on the small one is no wider than the plane box of the cell's box of space
+    /// ([`plane_of`]).
+    #[test]
+    fn a_cell_s_plane_points_hold_its_image() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let cyl = Surface::Cylinder(
+            scx_surface::Cylinder::new(f, Length::from_mm(2.0), Sense::Forward).unwrap(),
+        );
+        let (c, sn) = (fmath::cos(0.5), fmath::sin(0.5));
+        let frame = [Vec3::new(c, sn, 0.0), Vec3::new(-sn * 0.6, c * 0.6, 0.8)];
+        let v = Point3::new(1.0, 1.0, 0.5);
+        for (u0, v0, du, dv) in [(0.2, 0.1, 0.7, 1.2), (0.4, 0.3, 0.02, 0.03)] {
+            let Some(cell) = Extent2d::from_bounds(u0, v0, u0 + du, v0 + dv) else {
+                panic!("a cell")
+            };
+            let Some(points) = plane_points(&cyl, cell, v, frame, |q| plane_at(&cyl, q, v, frame))
+            else {
+                panic!("a cylinder's cell is enclosed")
+            };
+            let hull = convex_hull(points.into_iter());
+            let Some(boxed) = plane_of(&cyl, cell, v, frame) else {
+                panic!("a cylinder's cell is enclosed")
+            };
+            let Some(tight) = span(&hull) else {
+                panic!("a hull")
+            };
+            assert!(
+                du > 0.1 || tight.x_max() - tight.x_min() <= boxed.x_max() - boxed.x_min(),
+                "{tight:?} {boxed:?}"
+            );
+            for i in 0..=8 {
+                for j in 0..=8 {
+                    let (a, b) = (f64::from(i) / 8.0, f64::from(j) / 8.0);
+                    let uv = Point2::new(u0 + du * a, v0 + dv * b);
+                    let d = cyl.point(uv) - v;
+                    let q = Point2::new(d.dot(frame[0]), d.dot(frame[1]));
+                    let Some(at) = Extent2d::from_bounds(q.x, q.y, q.x, q.y) else {
+                        panic!("a point")
+                    };
+                    assert!(meets(&hull, at), "{uv:?}");
+                }
+            }
+        }
+    }
+
     /// Review chart-review-1 F1 (row `PF2850`): a sphere's lune charted afresh about its pole
     /// ([`regular_chart`]) has other parameters than the face's own, where the face's
     /// boundary says nothing: its cells are read with no region ([`own_region`]), and those
@@ -5529,7 +6027,12 @@ mod tests {
         };
         let holds = |cells: &[Extent2d]| cells.iter().any(|c| c.contains_point(foot, 0.0));
         let c = turned.point(foot);
-        let read = |region| near_cells(turned, region, bx, c, reach);
+        let read = |region| -> Vec<Extent2d> {
+            near_cells(turned, region, bx, c, reach, NEAR_CELL_HALVINGS)
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect()
+        };
         assert!(holds(&read(own_region(lune, Some(turned)))));
         assert!(!holds(&read(Some(lune))));
     }

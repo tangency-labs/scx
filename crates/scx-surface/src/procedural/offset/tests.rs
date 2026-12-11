@@ -2107,3 +2107,50 @@ fn a_deferred_net_reads_back_deferred_and_unproved() {
     assert!(!matches!(proved.proof(), OffsetProof::Deferred { .. }));
     assert!(kept_work < proved_work, "{kept_work} vs {proved_work}");
 }
+
+/// A base whose `u` rows have a cusp, `(t^2, t^3)` for `t` in `[-1, 1.5]` (`u = (t + 1) / 2.5`,
+/// the cusp at `u = 0.4`, a value no dyadic Greville point reaches), ruled along `z`: the
+/// offset is not defined on `u = 0.4`. Fitted over the whole box with the fold proved on
+/// `u <= 0.3` alone, it is refused as the cell with no finite enclosure, which holds the cusp,
+/// not as a fit that ended past its aim (PF2625: a continuation past a face that lost its
+/// normal there).
+#[test]
+fn an_offset_over_a_cusp_names_the_unbounded_cell() {
+    let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let row = [
+        [1.0, -1.0],
+        [-2.0 / 3.0, 1.5],
+        [-0.25, -2.25],
+        [2.25, 3.375],
+    ];
+    let mut pts = Vec::new();
+    for [x, y] in row {
+        for z in [0.0, 1.0] {
+            pts.push([x, y, z]);
+        }
+    }
+    let base = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap(),
+    ));
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    let regular = boxed(0.0, 0.0, 0.3, 1.0);
+    let made = Offset::regular_on(
+        base,
+        Length::from_mm(0.1),
+        over,
+        (regular, &WholeBox),
+        (AIM, Proofs::Prove),
+        &mut Budget::new(200_000_000),
+        &Stop::new(),
+    );
+    let Err(ProceduralError::Unbounded { cell }) = made else {
+        panic!("{made:?}");
+    };
+    assert!(cell.x_min() <= 0.4 && 0.4 <= cell.x_max(), "{cell:?}");
+    let e = ProceduralError::Unbounded { cell };
+    assert_eq!(
+        (e.kind(), e.name()),
+        (ErrorKind::Refused, "procedural_unbounded")
+    );
+}
