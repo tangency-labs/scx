@@ -80314,6 +80314,171 @@ may be deferred):
 **Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
+## thin-res-1 slice 2 as built (12-06, PF2681): a chamfered pin a hair off its hole touches it
+No pin function ported. SolidCraft's pin, as captured at gate 722, is chamfered 0.5 at its top and has its seam turned
+35 degrees off x. `scx_boolean::interference` did not answer Touch for it:
+- **Offset 0: `Unsettled { f9, f0, Loops }`.** `flush_contact` draws both walls in the cylinder's chart. In that
+  chart, the pin's wall loop closes 6.7e-16 from where it starts (its top circle's pcurve ends there). The steps
+  were snapped onto the chart's axes within the coincidence, but the closing step had to be exact already.
+  `on_axes` now snaps the closing step as well. It moves the last point, and only where that leaves the step into
+  the point on its own axis.
+- **Offset 1e-6: `ThinnerThanResolution { [9, 0] }`.** The chamfer means the contact search cannot decide the
+  interiors, so the intersection decides them (`shared`). That intersection was the refused crescent, so the
+  refusal came out of interference. `shared` now reads a `ThinnerThanResolution` refusal as no material, which is
+  what its contract already said ("material thinner than the coincidence is none"). The guard refuses only a solid
+  cell thinner than the resolution that no kept face clear of the other body bounds, and an intersection's solid
+  cells are all of one kind. Every other error, refusals included, stays the error (ruling 12-10).
+- At exactly one zone the chamfered pin answers Touch and the plain pin answers Overlap. Both are accepted at the
+  boundary: the search says the plain pin overlaps, and for the chamfered pin the intersection refuses a crescent
+  one zone wide.
+- Tests: `pin_in_hole::a_chamfered_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it` (the
+  pin built by a cylinder and a cone, seam turned as SolidCraft's: Touch below the zone, Overlap above it).
+  `interference::tests::only_material_thinner_than_the_resolution_counts_as_none`.
+  `flush::on_axes_tests::a_loop_closing_within_the_coincidence_is_snapped_onto_its_axis`. The gate-722 captures
+  both answer Touch, in about 2 ms. None removed.
+- retries: none. slow-downs: none (the refused build was already run; the snap is a comparison). sampled: none.
+  solidcore bugs: none (the pin has no interference entry). pin-shape: none.
+## thin-res-1 slice 3 as built (12-06, PF2684, PF2682): a counterbore over its pilot hole a hair off axis
+No pin function ported.
+- **PF2684.** SolidCraft's counterbore (gate 722 capture): the sheet already has a radius 1.5 hole, and the tool is
+  a ring (radius 3 outer, 1.5 inner, 1 deep) whose inner wall copies the hole's, 4.6e-10 off axis. The two walls are
+  a coincident pair. Between them lies a crescent film of the sheet's material, up to 9.2e-10 thick, with the pilot
+  hole on one side and the counterbore on the other. The ring's seam lies inside the hole's wall. `thin_at_contacts`
+  asked that seam as a tangent line, read the film as a wall between two voids, and refused `ThinnerThanResolution`
+  from 4.6e-10 to 5e-6 off axis. On axis it built 9 faces.
+- The film between a coincident pair is now no wall when all of these hold (ruling 12-10):
+  - the ask is an edge lying inside its coincident partner face, so stage 4 proved the pair within the coincidence
+    over all the faces share;
+  - the feet stand within the zone;
+  - in either order across it, the film is a wall of one operand's material alone between two voids of the result.
+  The result is then the on-axis one, 9 faces, to `2 delta` times the film's area. A film of both operands'
+  material (a thin lens, an intersection's) is still refused, as is every other reading. Past the zone (2e-5) the
+  wall is real and is built as one: 11 faces, the crescent kept where it is wider than the zone.
+- **PF2682** needs no change. SolidCraft's hole stops 3.0e-10 short of the wall's end (their end face is 2.97e-10
+  past the rim in float), which leaves a wall thinner than the resolution between the hole and the outside. That
+  is refused under PF506, as documented. The table is now pinned by a test:
+  - rim short of the end by less than the zone: refused;
+  - rim on the end or past it by less than the zone: the touching body, an edge of four fins in radial order (BO31b);
+  - past the zone either way: the manifold body, its volume the closed form.
+  The ruling that would have refused the touching side too (A) was withdrawn: it broke the BO31b tangent tests.
+- Tests:
+  - `thin_at_the_zone::a_counterbore_over_its_pilot_hole_a_hair_off_axis_is_built_as_on_axis` (0 to 2e-5, the
+    volume to `2 delta` times the film's area);
+  - `thin_at_the_zone::a_film_of_both_operands_between_coincident_walls_is_still_refused`;
+  - `thin_at_the_zone::a_hole_at_a_walls_end_within_the_zone_touches_it_or_is_refused`.
+  None removed.
+- retries: none. slow-downs: none (the excuse reads the two cells already read). sampled: none. solidcore bugs:
+  none new (PF2682 is under `sub-resolution-wall-pinched-to-four-fins`). pin-shape: none.
+
+## thin-res-1 slice 3 review fixes as built (12-10, PF2684)
+A fresh review (tr-review-1) found four holes in the film excuse above. Each is now closed:
+- **Whole components emptied.** A rod (r 1.5) less a taller rod a hair narrower leaves a tube that is all film.
+  It was refused alone, but built empty when the rod's body also held a box: the coincident pair's own asks
+  passed because the box was kept, a solid of the same kind elsewhere. Now, after the build, the film owner's
+  component must keep a face of the result. The component is the solid region beside the owner's face of the
+  pair, read through the result's face origins. A component that keeps no face is refused
+  `ThinnerThanResolution`.
+- **Accuracy not recorded.** Dropping the film now records what it moved. Each edge of a kept piece of either
+  face of the pair has its accuracy raised to the film's bound, in `Report::raised` with an `AccuracyRaised`
+  warning, as a dropped lens raises its kept edge.
+- **The film was read at one point.** The waiver read the film's thickness only at the lying edge's midpoint, so
+  a film past the zone elsewhere (the far side of an off-axis crescent) was dropped or not depending on where
+  the seam lay. `film_bound` now bounds the two surfaces' distance over the whole of `b`'s face box:
+  - two cylinders: `|rA - rB|` plus the larger of the two axes' distances from each other at the ends of the
+    heights the box spans on each (a point's distance from a line is convex along another line);
+  - two planes: `a`'s height of the box's corners;
+  - any other surface pair: no bound, no waiver.
+  The bound must be within the zone. A coaxial-offset counterbore's bound is `delta + e`.
+- **Sidedness.** "One operand's material" is now exactly one bit of the cell, the same in both orders. Through
+  `Merged::select` a film of two operands' bits is not waived.
+
+Tests (thin_at_the_zone):
+- `a_counterbores_film_is_read_over_the_whole_pair_wherever_its_seam_lies`: seam turned 0 to 180 degrees.
+  Within the zone it builds, with the raise at least the film. Past it, it is refused or the wall is kept.
+- `a_film_that_is_its_whole_component_is_refused_whatever_else_is_kept`: the tube alone and with a box.
+- `a_counterbore_over_its_pilot_hole_a_hair_off_axis_is_built_as_on_axis` now checks the raise.
+
+- **Copies within rounding.** A pair whose bound is within the feet's rounding (copies, 1e-13 apart in the offset
+  and defeature suites) is no film. It passes as before, with nothing dropped, recorded or checked.
+- **With the pinched corner (PF2740).** The film excuse reads only a lying edge whose beside face is coincident
+  with the face it lies in. `pinched_corner` reads only edges whose beside faces are not. So neither can waive
+  what the other refuses. `tilted_film::the_film_excuse_and_the_pinched_corner_agree_on_a_top_a_hair_under`
+  pins this: a top within the zone everywhere builds as the pocket opened, and tops parting past the zone are
+  refused. Open: `pinched_corner`'s own film excuse (`within_plane`, a tilted top within the zone everywhere)
+  and the flat top a hair under (PF1647) drop their film without recording a raise. That is outside this row.
+
+Found on the way, and not new: the counterbore 6e-6 off axis and 6e-6 wider (a film up to 1.2e-5) fails
+`Defect(Build)` at seam 0 and 45 degrees, and is refused at 90. The parent does the same.
+
+retries: none. slow-downs: none (one box and a few line distances per waived pair, and one pass over the
+pair's kept faces' edges). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## thin-res-1 slice 3 second review fixes as built (12-10, PF2684)
+A second review (tr-review-2) found that the check above was read on the wrong thing: it asked whether the film's
+operand component kept any face, not whether the film itself was attached to what the result kept.
+- **A film left as a body of its own** (F1). A plate with a pilot hole r 1.5, less a ring through the whole plate
+  whose inner wall is the hole's e = 1e-6..9e-6 wider (or 5e-6 or 4.6e-10 off axis). The exact result is the plate
+  and a separate film tube. Before, it built the plate alone, losing the tube with nothing recorded, because the plate
+  kept faces.
+- **A film that is the only bridge** (F2). A tube (bore 1.5) less a ring over z 1..2 whose inner wall is the bore
+  plus e. The film alone joins the tube's two ends. Before, it built two solids out of one.
+
+The rule now (coordinator ruling 12-10): a dropped film must leave the exact result's connectivity unchanged, read on
+the result. A film of side S's material beside S's face f joins the rest of S's material only through f's own
+continuation past the film. So the result must keep a piece of f, and all its kept pieces must lie in one solid
+region. Otherwise the film is refused `ThinnerThanResolution`.
+
+`guard::film_kept_whole(body, origins, side, face)` is the reusable check. It is read on the built body, with the
+build's face origins. PF2748 (the within-plane and flat-top excuses that drop films unrecorded on main) can call it.
+
+The check is conservative. Pieces of f that fall in separate solids for another reason are read as bridged, and the
+pair is refused.
+
+Tests: `thin_at_the_zone::a_film_the_results_connectivity_hangs_on_is_refused` covers F1 at five offsets and F2 at
+four. The review's probes p1 and p2 are now all refused. p3 and p4 (planar frame and bridge) are the PF2748 paths and
+are unchanged. p5 and p6 are unchanged.
+
+retries: none. slow-downs: none (one pass over the result's face origins per waived film). sampled: none. solidcore
+bugs: none. pin-shape: none.
+
+## PF2784 as built (12-06): a dropped sheet must leave the result's connectivity as it was
+A third review (tr-review-3) found `guard::film_kept_whole` unsound: a film can keep a piece of its face in one solid
+and still be what holds a lump on (a cantilever), be a piece of its own whose face lies elsewhere (a tube of film), or
+be what joins two halves (a split bore). Planar films (F3a, a frame left alone; F3b, a bridge across a pocket) were
+dropped with no check at all. Brett's sub-resolution ruling (clause (c)) asks for the check on the result's regions.
+This replaces `film_kept_whole`.
+
+The walls and gaps are read once, by PF2783's `removed::films` on the coincident pairs (cells either side of one
+kind and the film of the other: `Opened` a wall, `Closed` a gap), with PF2684's films (walls). The selection records
+each piece lying on a face of the other side that it drops (`guard::Dropped`), with the other side's faces whose
+pieces share an edge with it: a piece belongs to a pair only where its partner face is among those (a face of a
+wedge dropped inside a grooved target is not a piece of the wall it shares a face with elsewhere). `guard::sheets`
+groups the dropped pieces of those pairs into sheets joined by shared edges. A sheet's outline is its edges used once. The faces
+beside it are the draft faces kept across that outline. `guard::sheets_held` reads those faces' cells in the built
+body:
+- a wall needs exactly one solid region beside it. None means a lump left with no material (F3a, U2); two or more
+  means one body built as two (F3b, U1, U3, p1, p2).
+- a gap needs at least one void region beside it. None means a void shell closed away (a hollow block whose cavity
+  is a hair under the lid it is joined to).
+Either is refused `ThinnerThanResolution` with the pair's faces.
+
+Not covered: a gap whose closing splits one void into two is built (the ruling names only a void shell removed).
+An empty result is left as built (two blocks overlapping by less than the resolution, intersected: the pin's answer
+and `strip_cubes`'), though ruling (c) read strictly would refuse it as a body removed. Open for review.
+
+Tests (`thin_at_the_zone`): `a_film_that_holds_bridges_or_is_its_own_piece_is_refused_however_its_faces_lie` (U1-U3
+and a notched end, cylinders, both orders, four offsets), `a_planar_film_left_alone_or_bridging_two_halves_is_refused`
+(F3a, F3b refused; the pocket beside them still builds, volume 420), `films_that_change_no_connectivity_are_dropped`
+(two counterbores, a sliced pair, a skirt), `a_gap_closed_is_refused_where_it_was_a_void_shell_of_its_own` (blocks
+joined across a gap build; a hollow joined to its lid at 1e-6 and 5e-6 is refused; at 2e-5 both voids are kept). The
+PF2684 counterbore still builds at all four offsets. The earlier slice 3 tests are unchanged and pass.
+
+Moved: PF2749's counterbore tangent inside its pilot hole at o = 1e-6, 2e-6 and 4e-6 (all 24 seam angles each) was
+refused by `film_kept_whole`. Its crescent, `2 o` at most, is under the resolution everywhere, so it is now opened
+(ruling (a)) with the plate kept whole and the crescent's thickness recorded as a raised accuracy (`2 o`, ruling
+(d)). `counterbore_off_axis` accepts that landing: the ring's whole material lost, with the raise at least `2 o`.
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## PF2817 as built (12-06, area-tube-exact-1): the touching tube pair is proved, not read
 
