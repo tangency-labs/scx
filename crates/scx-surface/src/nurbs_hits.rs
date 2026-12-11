@@ -683,13 +683,22 @@ fn k_test<const N: usize>(
     Test::Unique(out)
 }
 
-/// The two halves of `x` across the side whose image is widest: the side's width times the
-/// largest magnitude in its column. `None` when that side cannot be split in `f64`.
+/// The end of `side` that the root box side `x` holds, its lower end first: a root proved in a
+/// box that holds an end of the curve or a side of the extent is taken there.
+fn on_end(x: Ivl, side: Ivl) -> Option<f64> {
+    [side.lo, side.hi]
+        .into_iter()
+        .find(|&e| x.lo <= e && e <= x.hi)
+}
+
+/// The two halves of `x` across the side whose image is widest: `reach`, each side's width
+/// times the largest magnitude in its column, or the side's width where that is not a
+/// positive number. `None` when that side cannot be split in `f64`.
 fn halve<const N: usize>(x: &[Ivl; N], reach: &[f64; N]) -> Option<[[Ivl; N]; 2]> {
     let mut best: Option<(usize, f64)> = None;
     for (i, (side, &s)) in x.iter().zip(reach).enumerate() {
         let w = width(*side);
-        let r = if s.is_finite() && s > 0.0 { w * s } else { w };
+        let r = if s.is_finite() && s > 0.0 { s } else { w };
         if best.is_none_or(|(_, b)| r > b) {
             best = Some((i, r));
         }
@@ -1941,7 +1950,17 @@ impl<'a> Search<'a> {
             if at_floor {
                 return Err(Halt::Undecided(t.mid()));
             }
-            let [lo, hi] = halve(&x, &e.reach).ok_or_else(|| Halt::Undecided(t.mid()))?;
+            // Cut across the widest image (PF2708). On a surface with a pole the image across
+            // the pole's turn shrinks to nothing while Krawczyk's test and the polar proof need
+            // the box narrow there: such a surface keeps the width-weighted image, chosen from
+            // the surface before the search, not on a failure.
+            let reach = if self.poles.is_empty() {
+                e.reach
+            } else {
+                let [ru, rv, rt] = e.reach;
+                [width(u) * ru, width(v) * rv, width(t) * rt]
+            };
+            let [lo, hi] = halve(&x, &reach).ok_or_else(|| Halt::Undecided(t.mid()))?;
             stack.push(hi);
             stack.push(lo);
         }
@@ -2172,11 +2191,16 @@ impl<'a> Search<'a> {
         let [ru, rv, rt] = *root;
         let [su, sv, _] = *start;
         let uv = if meets(&[ru, rv], &[su, sv]) || meets(&[ru, rv], &self.on_clip(job, [su, sv])) {
-            Point2::new(ru.mid().clamp(su.lo, su.hi), rv.mid().clamp(sv.lo, sv.hi))
+            let [cu, cv] = self.clip;
+            Point2::new(
+                on_end(ru, cu).unwrap_or_else(|| ru.mid().clamp(su.lo, su.hi)),
+                on_end(rv, cv).unwrap_or_else(|| rv.mid().clamp(sv.lo, sv.hi)),
+            )
         } else {
             return;
         };
-        let t = rt.mid();
+        let ce = Ivl::new(self.ce.min(), self.ce.max());
+        let t = on_end(rt, ce).unwrap_or_else(|| rt.mid());
         // The stretch within `tol`: `|delta'| >= mig(g) / mag(|N|)` over the region.
         let w = self.system(job, region).map_or(0.0, |e| {
             let slope = e.g.mig() / e.normal.mag();
@@ -3641,6 +3665,39 @@ mod tests {
         };
         assert!((t - 100.0).abs() < 1e-9, "{t}");
         assert_eq!(uv.y, 0.0);
+    }
+
+    /// The box is cut across the side whose image is widest, whatever the sides' widths: a
+    /// ray millimetres long in `t` beside a band whose parameter sides are fractions of one
+    /// is cut across the band where the band is wider in space (booleans case 1140, top
+    /// view; PF2708). Sides of no positive image are weighed by their widths.
+    #[test]
+    fn a_box_is_cut_across_its_widest_image() {
+        let x = [
+            Ivl::new(0.0, 0.5),
+            Ivl::new(0.0, 0.25),
+            Ivl::new(0.0, 100.0),
+        ];
+        // `u`'s image 300 mm, `t`'s 100: `u` is cut, though `t` is 200 times as wide
+        let [lo, hi] = halve(&x, &[300.0, 10.0, 100.0]).unwrap();
+        assert_eq!((lo[0], hi[0]), (Ivl::new(0.0, 0.25), Ivl::new(0.25, 0.5)));
+        assert_eq!((lo[2], hi[2]), (x[2], x[2]));
+        // no image anywhere: the widest side
+        let [lo, _] = halve(&x, &[0.0, f64::NAN, 0.0]).unwrap();
+        assert_eq!(lo[2], Ivl::new(0.0, 50.0));
+    }
+
+    /// A root proved in a box that holds an end of the curve or a side of the clip is taken
+    /// there, the lower end first, and elsewhere where its middle falls: the rod run into a
+    /// round thread met the screw wall at the rod seam's start, `t = 0`, in a root box
+    /// `[-1.45e-12, 1.47e-12]` whose middle fell either side of it by rounding (PF2708).
+    #[test]
+    fn a_root_holding_an_end_is_taken_on_it() {
+        let side = Ivl::new(0.0, 1.0);
+        assert_eq!(on_end(Ivl::new(-1.45e-12, 1.47e-12), side), Some(0.0));
+        assert_eq!(on_end(Ivl::new(1.0 - 1e-12, 1.0 + 1e-12), side), Some(1.0));
+        assert_eq!(on_end(Ivl::new(-0.5, 1.5), side), Some(0.0));
+        assert_eq!(on_end(Ivl::new(0.25, 0.5), side), None);
     }
 
     /// A net is closed across a direction only where its knots are clamped at both ends and
