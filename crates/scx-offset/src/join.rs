@@ -65,12 +65,14 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 
 use crate::error::{
     OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
 };
 use crate::faces::offsets_by;
+use crate::margin::{extension_margins, outward_sign};
 use crate::meets::{Meet, continued_ruled, meet_revolved, meet_surface};
 use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
@@ -875,11 +877,91 @@ fn replaced(
             ReplaceUnsupported::Procedural { face } => {
                 unsupported(OffsetUnsupported::Kind { face })
             }
+            // An edge's section that stalled or stayed unresolved, where its faces are proved
+            // tangent at an end lying on a face not offset (row PF2409's slot loft, PF2941).
+            ReplaceUnsupported::Section {
+                edge,
+                cause: cause @ (SsiError::Stalled { .. } | SsiError::Unresolved { .. }),
+            } => match cause
+                .at()
+                .and_then(|failed| tangent_end_outside(body, asks, edge, failed))
+            {
+                Some(at) => OffsetError::TangentEndOutside { edge, at, cause },
+                None => OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
+                    ReplaceUnsupported::Section { edge, cause },
+                ))),
+            },
             other => OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(other))),
         },
         LocalError::Stopped => OffsetError::Stopped,
         other => OffsetError::Local(other),
     }
+}
+
+/// Where edge `edge`'s two faces, both offset the same distance `d`, are proved tangent at an
+/// end of it that lies on a plane face not offset (an open face of a shell, or one kept), with
+/// a side of each face parted ([`Margins::parted`](crate::margin::Margins)), and the section
+/// failed at `failed`, past that plane (off the material's side by more than the zone): that
+/// end's point.
+///
+/// There the two offsets meet tangentially at the end's offset, which lies off both faces,
+/// in their continuations past the face not offset: their section has a tangent contact
+/// there, and the failure is in that continuation ([`OffsetError::TangentEndOutside`]). A
+/// failure on the face side of the plane is another one, passed on as it is. Tangent is
+/// [`scx_bodyq::convex_at`]'s proof that the faces' normals agree within `zone / |d|`, the
+/// angle at which their offsets `d` away part by no more than the zone. Read only after the
+/// section failed; `None` where any of it is not proved.
+fn tangent_end_outside(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    edge: EdgeId,
+    failed: Point3,
+) -> Option<Point3> {
+    let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    let e = body.edge(edge)?;
+    let faces: Vec<Face<'_>> = e.uses().map(scx_brep::Use::face).collect();
+    let [fa, fb] = faces.as_slice() else {
+        return None;
+    };
+    let (da, db) = (distances.get(&fa.id())?, distances.get(&fb.id())?);
+    #[allow(clippy::float_cmp)] // the same asked offset, not a computed value
+    if da != db || *da == 0.0 {
+        return None;
+    }
+    let zone = body.resolution().zone().mm();
+    let smooth = zone / da.abs();
+    if !(smooth > 0.0 && smooth < core::f64::consts::FRAC_PI_2) {
+        return None;
+    }
+    let parted = |f: &Face<'_>| {
+        extension_margins(*f, &distances, zone).is_some_and(|m| m.parted.iter().any(|&p| p))
+    };
+    if !(parted(fa) && parted(fb)) {
+        return None;
+    }
+    let (fa, fb) = (fa.id(), fb.id());
+    [e.start(), e.end()].into_iter().find_map(|v| {
+        // A plane face at the end other than the edge's own, not offset, with the failure
+        // past it.
+        let open = v.edges().any(|o| {
+            o.uses().any(|u| {
+                let f = u.face();
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let out = p.normal(Point2::new(0.0, 0.0)).as_vec() * outward_sign(f);
+                f.id() != fa
+                    && f.id() != fb
+                    && distances.get(&f.id()).is_none_or(|&d| d == 0.0)
+                    && (failed - p.frame().origin()).dot(out) > zone
+            })
+        });
+        let tangent = matches!(
+            scx_bodyq::convex_at(body, edge, v.id(), smooth),
+            Ok(scx_bodyq::Convexity::Tangent)
+        );
+        (open && tangent).then(|| v.point())
+    })
 }
 
 /// The result's plane faces have loops that do not cross, and no two faces of the body pass

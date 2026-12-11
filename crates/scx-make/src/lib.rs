@@ -116,7 +116,7 @@ pub use revolve::{
     RevolveFaces, RevolveOptions, RevolveSheetFaces, Turn, Wall, revolve, revolve_joined,
     revolve_open, revolve_sheet, revolve_with,
 };
-pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
+pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, Which, ruled};
 pub use screw::{
     LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, screw, screw_holds_axis,
 };
