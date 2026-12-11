@@ -617,3 +617,56 @@ fn a_box_with_nurbs_line_edges_sweeps_as_the_box() {
         close(volume(&s.body), want);
     }
 }
+
+/// A cylinder of radius 1 and height 6 on the z axis cut by the plane `z = 3 + y / 2`: its top
+/// face is bounded by an ellipse.
+fn truncated_cylinder() -> (Brep, Vec3) {
+    let (s, c) = (0.5 / 1.25_f64.sqrt(), 1.0 / 1.25_f64.sqrt());
+    let n = Vec3::new(0.0, -s, c);
+    let doc = doc();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let cyl = cylinder(&Frame::WORLD, mm(1.0), mm(6.0), cx).unwrap().body;
+    let frame = Frame::new(Point3::new(-5.0, -10.0 * c, 3.0 - 10.0 * s), n, Vec3::X).unwrap();
+    let cutter = block(&frame, [mm(10.0), mm(20.0), mm(10.0)], cx)
+        .unwrap()
+        .body;
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean_all(&cyl, &[&cutter], BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    close(volume(&body), 3.0 * PI);
+    assert!(body.edges().any(|e| matches!(
+        e.shape(),
+        scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Ellipse(_),
+            ..
+        }
+    )));
+    (body, n)
+}
+
+/// A planar face bounded by an ellipse (row PF2966; umbrella-scan-1 case D): the truncated
+/// cylinder, convex, fills its volume `3 pi` plus `|v|` times its shadow along `v`. Its top face
+/// reads as two ellipse arcs, and its prism takes the quadric route.
+/// - Slid 5 along y: `3 pi + 5 (6 + pi / 4)`, the pin's 43.351768778. Before, refused `Edge`.
+/// - Slid 5 along x (the control, built before): the ellipse face slides along itself,
+///   `3 pi + 30`.
+#[test]
+fn a_face_bounded_by_an_ellipse_sweeps_exactly() {
+    let (body, _) = truncated_cylinder();
+    let pin = 43.351_768_778;
+    for (v, want) in [
+        (Vec3::new(0.0, 5.0, 0.0), 3.0 * PI + 5.0 * (6.0 + PI / 4.0)),
+        (Vec3::new(5.0, 0.0, 0.0), 3.0 * PI + 30.0),
+    ] {
+        let swept = sweep(&body, v).unwrap_or_else(|e| panic!("{v:?}: {e:?}"));
+        assert_eq!(swept.route, Route::Quadric, "{v:?}");
+        is_solid(&swept.body);
+        close(volume(&swept.body), want);
+        if v.y == 5.0 {
+            assert!((want - pin).abs() < 1e-8, "{want} vs the pin's {pin}");
+        }
+    }
+}
