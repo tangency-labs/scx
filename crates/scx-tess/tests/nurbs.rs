@@ -31,7 +31,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_tess::{
     EdgeIndex, EdgeSampler, Mesh, TessError, TessRefusal, TessSpec, edge_id, sample_edge,
-    tessellate,
+    sample_edge_curve, tessellate,
 };
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::mesh as oracle;
@@ -688,6 +688,36 @@ fn a_sampler_shares_a_nurbs_face_grid_and_gives_each_edge_its_own_samples() {
         EdgeSampler::new(&body, &other),
         Err(TessError::Refused(TessRefusal::Resolution { .. }))
     ));
+}
+
+/// PF2886: an edge's curve alone ([`sample_edge_curve`]) reads no face's grid: on the bumped
+/// block, whose NURBS top asks its edges for shorter steps, each edge's curve samples are no
+/// more than `sample_edge`'s, within the chord, on the curve, and charged no more; the top's
+/// edges are charged less (no grid built).
+#[test]
+fn curve_samples_read_no_nurbs_face_grid() {
+    let (body, top) = bumped();
+    let asked = spec(0.01).with_angle(0.3).unwrap();
+    let stop = Stop::new();
+    let mut cheaper = 0;
+    for e in body.edges() {
+        let (mut alone, mut faced) = (Budget::unlimited(), Budget::unlimited());
+        let c = sample_edge_curve(e, &asked, &mut alone, &stop).unwrap();
+        let w = sample_edge(e, &asked, &mut faced, &stop).unwrap();
+        assert!(c.segments() <= w.segments(), "{}", e.id());
+        assert!(c.chord() <= asked.chord());
+        assert!(alone.used() <= faced.used());
+        if e.uses().any(|u| u.face().id() == top) {
+            cheaper += usize::from(alone.used() < faced.used());
+        }
+        let scx_brep::EdgeShape::Curve { curve, .. } = e.shape() else {
+            continue;
+        };
+        for (&t, &p) in c.params().iter().zip(c.points()) {
+            assert_eq!(curve.point(t), p);
+        }
+    }
+    assert_eq!(cheaper, 4);
 }
 
 /// PF2823: a lofted fuselage (scx-make's loft through fourteen circles, nose to tail over
