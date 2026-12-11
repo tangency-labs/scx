@@ -50,6 +50,7 @@ use scx_surface::{AlongPart, BezierPatch, Hull, Hulls, Surface};
 
 use super::field;
 use super::implicit::Implicit;
+use super::patch::ByBox;
 use crate::error::SsiError;
 /// Where [`Candidates::leave_found`] and the survey's split (`loops::halves`, row PF961) cut a piece, as a fraction of its side. Not the middle: a
 /// Where [`Candidates::leave_found`] cuts a piece, as a fraction of its side. Not the middle: a
@@ -178,6 +179,10 @@ pub struct Candidates<'s> {
     forms: [Option<Implicit>; 2],
     /// The pairs the proofs of the cells left, in order.
     pairs: Vec<PiecePair>,
+    /// The pieces made by [`Candidates::piece_of_a`] and [`Candidates::piece_of_b`], by surface
+    /// and box: the survey halves a piece in each pair it is in, so the same half is asked for
+    /// again and again (row PF2824), and it is the same piece each time.
+    made: ByBox<Piece>,
 }
 
 impl<'s> Candidates<'s> {
@@ -218,6 +223,7 @@ impl<'s> Candidates<'s> {
             extents: [*ae, *be],
             forms: [Implicit::of(a), Implicit::of(b)],
             pairs: Vec::new(),
+            made: ByBox::default(),
         };
         let (Some(ca), Some(cb)) = (
             out.cells(0, ae, budget, stop)?,
@@ -268,13 +274,19 @@ impl<'s> Candidates<'s> {
     /// pieces of [`Candidates::pairs`] have them). `None` when a box cannot be enclosed.
     #[must_use]
     pub fn piece_of_a(&self, uv: Extent2d) -> Option<Piece> {
-        self.piece(0, uv, None)
+        self.made_piece(0, uv)
     }
 
     /// The piece of the second surface over `uv` (see [`Candidates::piece_of_a`]).
     #[must_use]
     pub fn piece_of_b(&self, uv: Extent2d) -> Option<Piece> {
-        self.piece(1, uv, None)
+        self.made_piece(1, uv)
+    }
+
+    /// The piece of surface `side` over `uv`, made once and kept ([`Candidates::piece`] with
+    /// no cell): the same bits each time it is asked.
+    fn made_piece(&self, side: usize, uv: Extent2d) -> Option<Piece> {
+        self.made.get_or(side, &uv, || self.piece(side, uv, None))
     }
 
     /// The extent of surface `side` (0 or 1) the pairs are over.
