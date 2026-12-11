@@ -82252,3 +82252,61 @@ only proved fits enter the map.
   net under Prove enters with its bound; under Defer it is marked deferred and enters none).
   Removed: none.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## offset-ssi-1 dome slice as built (12-11, area-offset-ssi-1-1): PF2850 slice 1
+
+- **The refused pairs.** With the strict gate restored locally, the seven tests refuse on 21
+  face pairs in all. Each one goes to `scx_ssi::general::intersect`, and each is refused
+  near a vertex where the corner ball stayed open or was never tried:
+  - pf87 dome, inward and outward: cylinder f0 against dome halves f3 and f5, at the rim
+    vertex where the cylinder's seam runs in; and f3 against f5 at the pole.
+  - tube flare (14,15), (15,16): a plane against a NURBS face, 0.33 from V11. The ball
+    there is open at the passage check.
+  - pm1_5c spheroid bore (0,2), (0,3): refused `Procedural`, before any ask.
+  - pm1_8c chord pipe (0,8), (5,8): no band (shared edge recorded at 1e-5, Sampled
+    MovedRound), and no ball tried at V5 or V6.
+  - tight corner (16,19), (17,19), (17,20), (18,20): balls proved at V25 and V28, refused
+    0.45 away.
+  - G2 corner, f15 against six faces: balls open at V13 and V15, refused near V8, where no
+    ball is tried.
+- **This slice: a seam into a corner.** Where a cylinder's seam line meets its rim at a
+  vertex, the face's loop passes the vertex twice: out along the seam, then back in along
+  it. `passage` refused seams, so the ball there stayed open. The seam bounds no points of
+  the face, so as built:
+  - `pass_uses` reads the two passes as one sector, from the second pass's out edge to the
+    first pass's in edge.
+  - `at_vertex` widens the face's box a period past each end across the seam
+    (`across_seam`). The holes are clipped to that box (`seam_box`).
+  - Each hole about a foot is carried a period over to the box's other end
+    (`seam_copies`).
+  - A band is cut short at either foot: `cross::short` reads `corner::feet`, every pass's
+    foot, not the first only.
+
+  The dome's four cylinder pairs are now decided, about 17 ms each on the probe.
+- **Left for the next slice: the pole pair f3 x f5.**
+  - Inward: the pole ball is tried (least 0.0276, cut short). It is open at `meet_reach`'s
+    `r <= room` check, after `at_vertex` reads only f5's pole factor. f3's foot is read off
+    its pcurve at (0, 0.9999999999999999), one ulp off the collapsed side `v = 1`, so
+    `pole_at_foot` does not see the pole. Snapping the foot onto the side reads both
+    poles, but the ball is still open, at the `at_vertex` gate.
+  - Outward: no ball is tried at the pole (least 0, not cut short).
+- **Tests.** `pf87_shells` dome inward now runs `scx_check::faces_cross` on the shell and
+  allows only a NURBS-against-NURBS `SsiRefused` (the pole pair). Before, the test asserted
+  nothing about undecided pairs; on the base it fails this check on the four cylinder pairs.
+  The outward shell's search costs about 38 s, nearly all on the pole pair it refuses, so it
+  is left out until the pole slice; both shells take the same path at the seam. The
+  scx-check suite passes unchanged (331).
+- **Costs** (test profile, instructions:u, one core pinned; base 882dd0cd27):
+
+  | Test | base | branch |
+  |---|---|---|
+  | dome inward, with the shell's crossing search | 53.005G | 53.157G (+0.3%) |
+  | dome outward, with the shell's crossing search | 759.38G | 759.53G (+0.02%) |
+  | half torus notched at its seam | 48.056G | 48.057G |
+  | tube flare two thick | 61.54G | 61.54G |
+
+  The op and the search cost the same as before. The inward test pays 24G for its added
+  search (29.05G before), which is test cost, not op cost.
+
+retries: none. slow-downs: none in the op (+0.3% at most); the dome inward test is 29G to
+53G for its new crossing search. pin-shape: none. sampled: none. solidcore bugs: none.
