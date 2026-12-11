@@ -86370,6 +86370,63 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 
 - slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).
 
+
+## offset-strict-5 slice 1 as built (12-11, area-offset-strict-5-1): PF2850, the ring-edge corner ball
+
+- **Cause.** The chord pipe's moved round meets each moved cylinder along a rail that is one closed
+  edge, cut once where the round's seam meets it: an edge from that vertex back to it (a ring).
+  At that vertex (V5, on the pipe rail) `corner::local` left the ball open: `far_end` read the
+  ring's far end as `edge.end()`, the vertex itself, so the ball's radius was cut to 0 and failed
+  `r <= room`; `passage` also refused any edge with `start == end`, and both of a pass's slots read
+  the ring from the curve's start. The asks then met the round's tangent contact with the pipe at
+  the vertex: `(0,8)` (moves -7) and `(9,11)`/`(0,8)` (shell -2) `SsiRefused Unresolved`.
+  Neither the ball's size against curvature nor the records were the cause (r reached 0.66-1.66
+  once the far end was read right; the rails' records are the step 2a ones).
+- **Fix (scx-check `cross/corner.rs`).** `ring(e, v)`: an edge both of whose ends are `v` and
+  whose two uses are two different faces' (a vanishing face's own section stays excluded).
+  `at_start(use, v, out)` tells a ring's ends apart by the use's sense (a use with the edge leaves
+  from the curve's start and comes in at its end); `use_end` reads the foot of either slot so;
+  `passage` takes a ring, each slot `run`ning from its own end to the ring's middle (`run` takes
+  the end as an argument now); `far_end` takes the ring's middle as its far end; `jump` and the
+  pole holes' in-foot read the in use's own end. Off a ring every read is as before. Module doc
+  "A ring through the vertex". One route, up front; no tolerance changed.
+- **Moved.** Shell -2: every pair decided (Full check: nothing found, nothing undecided; main:
+  `(0,8)` and `(9,11)` SsiRefused). Moves -7: `(0,8)` decided; `(5,8)` stays SsiRefused, for
+  another cause (below). Balls proved at V5: r 1.66 (moves -7), 1.03 and 0.66 (shell), inner
+  bound 1.00000004e-5 at an allowance of 1.0000000426e-5 (the shared-edge band).
+- **Not moved: `(5,8)` at moves -7.** The branch rail `e9` (a ring on the branch moved to radius 1)
+  has no band: `band_of` proves its tube at no count 8-512 (`Tube::pieces` returns None at 8, 16,
+  32, 64, 256 and 512 for scattered middle pieces whose claims fail; at 128 every piece is taken
+  and the pair proof's depth exceeds the allowance). Unbanded, the faces are asked whole and the
+  intersector stops at V6 (1, 0, 22.12), size 1e-5. A ball at V6 (tried: allowing the ball at a
+  vertex of an unbanded shared edge) is proved (r 0.054) but only moves the refusal round the ring
+  to (-0.998, 0.067, 22.10): the tangent contact along the whole unbanded rail is what refuses,
+  not the corner. Not in the slice; a follow-up row is asked (the tube on a small-radius ring).
+- **Tests.** scx-check `cross::corner::tests::a_ring_edge_is_read_half_from_each_end_and_its_corner_gets_a_ball`
+  (a one-wall cylinder: each rim a ring through the seam vertex; far end the ring's middle, 2.0
+  at radius 1; both faces' passages read the ring both ways, opposite directions; cap and wall get
+  a ball within the allowance at both vertices; on main the ball's radius is 0). scx-offset
+  `pin_move_pm1_8c::a_pipe_with_a_chord_rounded_branch_shells_inward` now asserts nothing
+  undecided; `moves_far_in` asserts only `(5,8)` SsiRefused is left. t_rig `SCX_RIG_ONLY=fillets`
+  and `=shell` unchanged; scx-check lib 181 pass. Removed: none. Changed:
+  `cross::tests::a_crossing_claims_its_bound_away_from_its_node_and_a_vertex_holds_its_node_run`
+  reads what a corner record alone holds at the cylinder's seam vertex; that vertex is a ring's
+  and now proves its own ball, so the test starts the pair with no local balls (on purpose).
+- **Costs** (instructions:u, taskset one core, best of 3, scx-offset test program with debug
+  assertions off; op = the case less making the rounded tee, 16.53G; base db549b0a02):
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | moves -7 (offset_faces + gate), op | 38.78G | 48.38G (+24.7%) | no op-only probe |
+  | shell -2 (+ gate), op | 33.19G | 52.10G (+57.0%) | no op-only probe; whole test 136.1G (release, offset-strict-4) |
+  | shell -2 Full check alone | 57.95G | 75.85G (+30.9%) | not measured |
+
+  Main refused the pairs at the vertex and stopped there; the branch proves the ball, cuts its
+  holes and decides the rest of each pair. Declared at the site (`// perf:` on `far_end`); an SD
+  row is asked. Not traced further (time box).
+
+retries: none. slow-downs: moves -7 op +24.7%, shell -2 op +57.0%, its Full check +30.9% (above).
+sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2978 as built (12-06)
 
 A loop dropped round a cylinder wall across its seam (tube of radius 10, ring of radius 12 about
