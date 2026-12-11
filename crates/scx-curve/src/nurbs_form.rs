@@ -264,14 +264,17 @@ impl Curve {
     /// the rounding lets it be (the pin's `Curve::length_reached`): a line's and a circle's
     /// are their speed times the parameter's span, an ellipse's its speed's cosine series
     /// (`ellipse_length`; PF2976: the pin takes its B-spline's, which runs out of pieces
-    /// before a narrow width), every other kind's its form's over `range`
-    /// ([`NurbsCurve::length_bracket`]), a bracket wider than asked returned as it stands
-    /// with [`LengthBracket::short`] naming why.
+    /// before a narrow width) where that is within its cost, a conic's otherwise its own
+    /// pieces' (`conic_length`; PF2982: the pin takes its B-spline twin's, which is certified
+    /// for the twin's rounded control points, not the conic), a NURBS curve's its own over
+    /// `range` ([`NurbsCurve::length_bracket`]; not a restriction's, whose inserted knots
+    /// round its points), a bracket wider than asked returned as it stands with
+    /// [`LengthBracket::short`] naming why.
     ///
     /// # Errors
     ///
     /// [`CurveError::Length`] for a `width` not finite and not negative; those of
-    /// [`Curve::nurbs_form`] for `range`, and the causes of the form's bracket.
+    /// [`Curve::nurbs_form`] for `range`, and the causes of the bracket.
     pub fn length_bracket(&self, range: Extent1d, width: f64) -> crate::Result<LengthBracket> {
         if !(width.is_finite() && width >= 0.0) {
             return Err(LengthError::Width { width }.into());
@@ -285,9 +288,16 @@ impl Curve {
         let speed = match self {
             Self::Line(l) => l.direction().length(),
             Self::Circle(c) => c.radius().mm(),
+            Self::Nurbs(n) => {
+                self.length_range(range)?;
+                return Ok(n.length_bracket(range, width)?);
+            }
             _ => {
-                let form = self.nurbs_form(range)?;
-                return Ok(form.curve.length_bracket(form.curve.domain(), width)?);
+                let (conic, lo, hi) = self.conic_parts(range)?;
+                return Ok(scx_nurbs::length::bracket_by_halving(
+                    conic.parts(lo, hi),
+                    width,
+                )?);
             }
         };
         // the speed (a vector's length, or exact), the span and their product, each rounded
@@ -304,8 +314,9 @@ impl Curve {
     /// Whether the curve's length over `range` is at most `limit`, certified (the pin's
     /// `Curve::proved_length_at_most`): `Some(true)` where proved at most, `Some(false)`
     /// where proved more, `None` where `most` pieces or the rounding do not settle it. A
-    /// line's and a circle's from their closed forms, every other kind's from its form's
-    /// ([`NurbsCurve::length_at_most`]).
+    /// line's and a circle's from their closed forms, a conic's from its own pieces (PF2982),
+    /// a NURBS curve's from its own ([`NurbsCurve::length_at_most`]), as
+    /// [`Curve::length_bracket`].
     ///
     /// # Errors
     ///
@@ -319,20 +330,90 @@ impl Curve {
         if !(limit.is_finite() && limit >= 0.0) {
             return Err(LengthError::Width { width: limit }.into());
         }
-        if let Self::Line(_) | Self::Circle(_) = self {
-            let b = self.length_bracket(range, 0.0)?;
-            return Ok(if b.upper <= limit {
-                Some(true)
-            } else if b.lower > limit {
-                Some(false)
-            } else {
-                None
-            });
+        match self {
+            Self::Line(_) | Self::Circle(_) => {
+                let b = self.length_bracket(range, 0.0)?;
+                Ok(if b.upper <= limit {
+                    Some(true)
+                } else if b.lower > limit {
+                    Some(false)
+                } else {
+                    None
+                })
+            }
+            Self::Nurbs(n) => {
+                self.length_range(range)?;
+                Ok(n.length_at_most(range, limit, most)?)
+            }
+            _ => {
+                let (conic, lo, hi) = self.conic_parts(range)?;
+                Ok(scx_nurbs::length::at_most_by_halving(
+                    conic.parts(lo, hi),
+                    limit,
+                    most,
+                )?)
+            }
         }
-        let form = self.nurbs_form(range)?;
-        Ok(form
-            .curve
-            .length_at_most(form.curve.domain(), limit, most)?)
+    }
+
+    /// `range` checked as [`Curve::nurbs_form`] checks it: of some length, and within a
+    /// NURBS curve's domain.
+    fn length_range(&self, range: Extent1d) -> crate::Result<()> {
+        let (lo, hi) = (range.min(), range.max());
+        if lo >= hi {
+            return Err(CurveError::Degenerate(Degenerate::Extent { at: lo }));
+        }
+        if let Self::Nurbs(n) = self {
+            let domain = n.domain();
+            if lo < domain.min() || hi > domain.max() {
+                return Err(CurveError::OutsideDomain {
+                    extent: range,
+                    domain,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// An ellipse's, a parabola's or a hyperbola's own form over `range`, checked as
+    /// [`Curve::nurbs_form`] checks it (an ellipse over at most a turn, a hyperbola's ends
+    /// finite); any other kind (one whose form is not a conic's) as its form's
+    /// [`Degenerate`] cause.
+    fn conic_parts(
+        &self,
+        range: Extent1d,
+    ) -> crate::Result<(crate::conic_length::Conic, f64, f64)> {
+        use crate::conic_length::Conic;
+        self.length_range(range)?;
+        let (lo, hi) = (range.min(), range.max());
+        let conic = match self {
+            Self::Ellipse(e) => {
+                let arcs = Arcs::turn(TAU);
+                if !arcs.fits(arcs.parameter(lo), arcs.parameter(hi)) {
+                    let domain = Extent1d::new(lo, lo + TAU).unwrap_or(range);
+                    return Err(CurveError::OutsideDomain {
+                        extent: range,
+                        domain,
+                    });
+                }
+                Conic::Ellipse {
+                    a: e.semi_x().mm(),
+                    b: e.semi_y().mm(),
+                }
+            }
+            Self::Hyperbola(h) => {
+                if !(h.point(lo).is_finite() && h.point(hi).is_finite()) {
+                    return Err(CurveError::NotFinite(crate::error::Part::Origin));
+                }
+                Conic::Hyperbola {
+                    a: h.semi_x().mm(),
+                    b: h.semi_y().mm(),
+                }
+            }
+            Self::Parabola(p) => Conic::Parabola { f: p.focal().mm() },
+            _ => return Err(CurveError::Degenerate(Degenerate::Extent { at: lo })),
+        };
+        Ok((conic, lo, hi))
     }
 
     /// The ends of the curve over `range` and how far each may be from the exact one: the
