@@ -259,6 +259,17 @@ pub fn mass(
             area: sum_err[0],
             area_first: Vec3::new(sum_err[1], sum_err[2], sum_err[3]),
         },
+        removed: removed_bound(body),
         owed,
     })
+}
+
+/// The most the operations that made `body` may have moved its volume by leaving out
+/// features thinner than the resolution: the sum of the recorded bounds (PF2791).
+fn removed_bound(body: &Brep) -> f64 {
+    let mut sum = Sum::default();
+    for r in body.removed() {
+        sum.add(r.bound);
+    }
+    sum.value() + sum.bound()
 }
