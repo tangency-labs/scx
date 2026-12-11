@@ -225,7 +225,7 @@ fn march_joined(
     let k0 = tracer
         .rail_knot(&station, Approach::Above)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
-    let leg = tracer.march(&k0, dir, limit, None, budget, stop)?;
+    let leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
     if leg.out || leg.reached != limit || leg.spans.is_empty() {
         return Ok(None);
     }
