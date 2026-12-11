@@ -6,7 +6,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_curve::arcs::Arcs;
-use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_curve::{Circle, Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -756,4 +756,61 @@ fn the_plane_route_is_the_extrusions_flat_refusal_exactly() {
         "{:?}",
         s[1].surface
     );
+}
+
+/// A parabola piece is swept as its exact quadratic Bezier (row PF2962; the pin's
+/// `extruded_rows` on the same Bezier): the parabola `(t^2 / 2, t, 0)`, `t` in `[-2, 2]`, closed
+/// by its chord and swept along z across `[-5, 5]^2 x [-1, 1]`, is its extrusion over the
+/// parabola's own parameter and the heights `[-1, 1]` (the pin's rows `z = -1` and `z = 1`),
+/// its front the curve's left, then the chord's plane strip. A hyperbola piece's extrusion lies
+/// on the hyperbola's cylinder.
+#[test]
+fn an_open_conic_is_swept_as_its_exact_form() {
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let parabola = Piece {
+        curve: Curve::Parabola(Parabola::new(frame, Length::from_mm(0.5), Sense::Forward).unwrap()),
+        span: span(-2.0, 2.0),
+    };
+    assert!(parabola.curve.point(2.0).distance(p(2.0, 2.0, 0.0)) < 1e-12);
+    let reach = boxed(p(-5.0, -5.0, -1.0), p(5.0, 5.0, 1.0));
+    let chain = [parabola.clone(), line(p(2.0, 2.0, 0.0), p(2.0, -2.0, 0.0))];
+    let s = sweep(&chain, UnitVec3::Z, &reach).unwrap();
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert_eq!(s[0].u, Some(span(-2.0, 2.0)));
+    assert_eq!(s[0].v, Some(span(-1.0, 1.0)));
+    for t in [-2.0, -0.5, 0.0, 1.25, 2.0] {
+        for v in [-1.0, 0.0, 1.0] {
+            let (q, n) = at(&s[0].surface, t, v);
+            assert!(
+                q.distance(parabola.curve.point(t) - Vec3::Z * v) < 1e-12,
+                "{t} {v}"
+            );
+            assert!((n - left(&parabola.curve, t, Vec3::Z)).length() < 1e-12);
+        }
+    }
+    assert!(matches!(s[1].surface, Surface::Plane(_)));
+    let h = Hyperbola::new(
+        frame,
+        Length::from_mm(1.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let piece = Piece {
+        curve: Curve::Hyperbola(h),
+        span: span(-1.0, 1.5),
+    };
+    let s = sweep(std::slice::from_ref(&piece), UnitVec3::Z, &reach).unwrap();
+    let ex = s
+        .iter()
+        .find(|w| matches!(w.surface, Surface::Procedural(_)))
+        .unwrap();
+    let u = ex.u.unwrap();
+    for k in 0..=8 {
+        let t = u.min() + (u.max() - u.min()) * f64::from(k) / 8.0;
+        let (q, _) = at(&ex.surface, t, 0.5);
+        let (x, y) = (q.x, q.y / 2.0);
+        assert!((x * x - y * y - 1.0).abs() < 1e-12 && x > 0.0, "{q:?}");
+        assert!((q.z + 0.5).abs() < 1e-12, "{q:?}");
+    }
 }

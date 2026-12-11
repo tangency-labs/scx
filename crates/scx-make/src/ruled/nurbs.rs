@@ -34,7 +34,6 @@ const fn defect(why: &'static str) -> RuledError {
 fn form(side: &RuledSide, which: Which) -> Result<NurbsCurve<3>, RuledError> {
     exact_form(&side.curve, side.interval).map_err(|f| match f {
         FormFault::Nurbs(e) => RuledError::Compatible(e),
-        FormFault::Unsupported => RuledError::Unsupported(RuledUnsupported::Form(which)),
         FormFault::Interval => RuledError::Refused(RuledRefusal::Interval(which)),
     })
 }

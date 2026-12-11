@@ -43,6 +43,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use scx_brep::{Brep, Entity, Face, FaceId, UseGeom, UvSide};
+use scx_curve::nurbs_form::FormMap;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads};
@@ -106,7 +107,7 @@ pub struct OnFace {
 /// # Errors
 ///
 /// - Refused: a face in `faces` the body does not have.
-/// - Unsupported: a face with no closed form for a parabola or a hyperbola
+/// - Unsupported: a face with no closed form for a curve whose exact NURBS form is refused
 ///   ([`BodyqUnsupported::NeedsFitter`]), the fitter's intersector not answering
 ///   ([`BodyqUnsupported::Fitter`]), or a NURBS face the inversion does not take.
 /// - Defect: an image the curve kinds could not build, or a face whose loops cannot place a
@@ -145,14 +146,14 @@ pub fn project_curve_onto_body(
                 curve: kind,
                 surface,
             }) => {
-                let Some((nurbs, arcs)) = nurbs_of(curve, extent) else {
+                let Some((nurbs, back)) = nurbs_of(curve, extent) else {
                     return Err(BodyqError::Unsupported(BodyqUnsupported::NeedsFitter {
                         face: id,
                         curve: kind,
                         surface,
                     }));
                 };
-                fit(body, face, &nurbs, arcs, along, budget, stop, &mut out)?;
+                fit(body, face, &nurbs, back, along, budget, stop, &mut out)?;
                 continue;
             }
             Err(_) => return Err(BodyqError::Defect(BodyqDefect::Surface { face: id })),
@@ -496,13 +497,45 @@ fn exact_cuts(
     Ok(Some((cuts, bound)))
 }
 
-/// `curve` over `extent` as a NURBS curve on the curve's own parameter for a line and a
-/// NURBS curve, and for a circle or ellipse quarter-turn rational pieces knotted at their
-/// angles, with the map back: `None` for a parabola or a hyperbola.
-fn nurbs_of(curve: &Curve, extent: Extent1d) -> Option<(NurbsCurve<3>, Option<(f64, f64)>)> {
+/// How the fitter's sweep `u` (the parameter of [`nurbs_of`]'s form) maps back to the source
+/// curve's parameter.
+#[derive(Debug, Clone, Copy)]
+enum Back {
+    /// Quarter-turn pieces of width `d` from `lo` (a circle or ellipse), mapped back to the
+    /// angle.
+    Quarters { lo: f64, d: f64 },
+    /// The form's own map ([`FormMap`]): the curve's parameter for a line, a parabola or a
+    /// NURBS curve, a hyperbola's boost.
+    Form(FormMap),
+}
+
+impl Back {
+    fn to_source(self, u: f64) -> f64 {
+        match self {
+            Self::Form(map) => map.from_form(u),
+            Self::Quarters { lo, d } => {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_precision_loss
+                )]
+                let k = (((u - lo) / d).floor().max(0.0) as usize).min(63) as f64;
+                let a = lo + d * k;
+                Map::Arc(a + 0.5 * d, 0.5 * d).at(((u - a) / d).clamp(0.0, 1.0))
+            }
+        }
+    }
+}
+
+/// `curve` over `extent` as a NURBS curve with the map back: a NURBS curve itself, a circle
+/// or ellipse as quarter-turn rational pieces knotted at their angles, and a line, a parabola
+/// or a hyperbola as its exact form ([`Curve::nurbs_form`]: degree 1, the parabola's quadratic
+/// Bezier, the hyperbola's rational quadratic arc; the pin's `make_nurb`, row PF2962). `None`
+/// where a form is refused.
+fn nurbs_of(curve: &Curve, extent: Extent1d) -> Option<(NurbsCurve<3>, Back)> {
     let (lo, hi) = (extent.min(), extent.max());
     let xyz = |p: Point3| [p.x, p.y, p.z];
-    let conic = || -> Option<(NurbsCurve<3>, Option<(f64, f64)>)> {
+    let conic = || -> Option<(NurbsCurve<3>, Back)> {
         let mut knots = vec![lo; 3];
         let (mut pts, mut ws) = (vec![xyz(curve.point(lo))], vec![1.0]);
         let mut d = 0.0;
@@ -530,30 +563,28 @@ fn nurbs_of(curve: &Curve, extent: Extent1d) -> Option<(NurbsCurve<3>, Option<(f
         }
         knots.extend([hi; 3]);
         let n = NurbsCurve::new(KnotVector::new(2, knots).ok()?, pts, Some(ws)).ok()?;
-        Some((n, Some((lo, d))))
+        Some((n, Back::Quarters { lo, d }))
     };
     match curve {
-        Curve::Line(_) => {
-            let k = KnotVector::new(1, vec![lo, lo, hi, hi]).ok()?;
-            let n = NurbsCurve::new(k, vec![xyz(curve.point(lo)), xyz(curve.point(hi))], None);
-            Some((n.ok()?, None))
-        }
         Curve::Circle(_) | Curve::Ellipse(_) => conic(),
-        Curve::Nurbs(n) => Some(((**n).clone(), None)),
-        _ => None,
+        Curve::Nurbs(n) => Some(((**n).clone(), Back::Form(FormMap::Same))),
+        // a line, a parabola, a hyperbola
+        _ => {
+            let form = curve.nurbs_form(extent).ok()?;
+            Some((Arc::unwrap_or_clone(form.curve), Back::Form(form.map)))
+        }
     }
 }
 
 /// The pin's fallback for a face with no closed form: `nurbs` swept both ways along `along`
 /// meets the face's surface over its uv extent, and each branch is cut by the sampled trim.
-/// `arcs` is `(lo, d)` when the sweep's u runs over quarter-turn pieces of width `d` from
-/// `lo` (a conic), mapped back to the angle; otherwise u is the curve's own parameter.
+/// `back` maps the sweep's u (the form's parameter) back to the curve's.
 #[allow(clippy::too_many_arguments)]
 fn fit(
     body: &Brep,
     face: Face<'_>,
     nurbs: &NurbsCurve<3>,
-    arcs: Option<(f64, f64)>,
+    back: Back,
     along: UnitVec3,
     budget: &mut Budget,
     stop: &Stop,
@@ -599,19 +630,6 @@ fn fit(
         SsiError::Stopped => BodyqError::Cancelled,
         e => fail(e.name()),
     })?;
-    let to_source = |u: f64| match arcs {
-        None => u,
-        Some((lo, d)) => {
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                clippy::cast_precision_loss
-            )]
-            let k = (((u - lo) / d).floor().max(0.0) as usize).min(63) as f64;
-            let a = lo + d * k;
-            Map::Arc(a + 0.5 * d, 0.5 * d).at(((u - a) / d).clamp(0.0, 1.0))
-        }
-    };
     let start = out.len();
     for branch in traced.branches {
         stop.check()?;
@@ -621,7 +639,7 @@ fn fit(
         let on_sweep = &branch.pcurves[1];
         let back = |t: f64| {
             let u = on_sweep.point(t).x;
-            u.is_finite().then(|| to_source(u))
+            u.is_finite().then(|| back.to_source(u))
         };
         let basis = Basis::Sampled {
             owed: Owed::ProjectFit,

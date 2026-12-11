@@ -417,6 +417,65 @@ fn an_ellipse_side_rules_exactly() {
     }
 }
 
+/// The area of the map `s(u, v)` over the unit square by composite Simpson on `n` (even)
+/// panels each way, its partial derivatives by `su`, `sv`: the truth for a patch whose map is
+/// known in closed form.
+fn simpson_area(n: u32, su: impl Fn(f64, f64) -> Vec3, sv: impl Fn(f64, f64) -> Vec3) -> f64 {
+    let h = 1.0 / f64::from(n);
+    let wt = |i: u32| match i {
+        0 => 1.0,
+        _ if i == n => 1.0,
+        _ if i % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    let mut sum = 0.0;
+    for i in 0..=n {
+        for j in 0..=n {
+            let (u, v) = (f64::from(i) * h, f64::from(j) * h);
+            sum += wt(i) * wt(j) * su(u, v).cross(sv(u, v)).length();
+        }
+    }
+    sum * h * h / 9.0
+}
+
+/// A parabola side takes its exact quadratic Bezier (the pin's `Parabola::make_nurb`, row
+/// PF2962): ruled with a line, the parabola `(2t, 0, t^2)` and the line `(2t, 5, 1 + 2t)` over
+/// `t` in `[0, 1]` pair by `t`, so the surface is `(1 - s) P(t) + s L(t)`; its area is that
+/// map's, by quadrature, and the pin's 13.079034867320406 (umbrella-scan-1). Every point of
+/// the parabola side lies on `z = x^2 / 4, y = 0`. (It replaces the old `Form` refusal of a
+/// parabola.)
+#[test]
+fn a_parabola_side_rules_exactly() {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let par = scx_curve::Parabola::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let side = RuledSide::new(Curve::Parabola(par), Extent1d::new(0.0, 1.0).unwrap());
+    let l = line(p(0.0, 5.0, 1.0), p(2.0, 5.0, 3.0));
+    let m = ruled(&side, &l, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap();
+    assert!(matches!(surface_of(&m), Surface::Nurbs(_)));
+    for k in 0..=8 {
+        let s = f64::from(k) / 8.0;
+        let (a, b) = (at(&m, s, 0.0), at(&m, s, 1.0));
+        let low = if a.y < b.y { a } else { b };
+        assert!(
+            low.y.abs() < 1e-12 && (low.z - 0.25 * low.x * low.x).abs() < 1e-12,
+            "{low:?}"
+        );
+    }
+    // S(t, s) = (1 - s) (2t, 0, t^2) + s (2t, 5, 1 + 2t)
+    let su = |t: f64, s: f64| Vec3::new(2.0, 0.0, (1.0 - s) * 2.0 * t + s * 2.0);
+    let sv = |t: f64, _: f64| Vec3::new(0.0, 5.0, 1.0 + 2.0 * t - t * t);
+    let truth = simpson_area(400, su, sv);
+    let got = area_of(&m.body);
+    assert!((got - truth).abs() < 1e-9 * truth, "{got} vs {truth}");
+    let pin = 13.079_034_867_320_406;
+    assert!((got - pin).abs() < 1e-9 * pin, "{got} vs the pin's {pin}");
+}
+
 /// A face on a cylinder turned over: the same points, the other normal, back again.
 #[test]
 fn a_cylinder_face_reverses_and_comes_back() {

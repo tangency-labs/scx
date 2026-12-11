@@ -14,8 +14,6 @@ use scx_nurbs::{CircularArc, ConicDegree, KnotVector, NurbsCurve, NurbsError};
 pub(crate) enum FormFault {
     /// The form's knots or points were refused.
     Nurbs(NurbsError),
-    /// A parabola or another kind with no exact form here.
-    Unsupported,
     /// The interval is not inside a NURBS curve's domain, or is empty or not finite.
     Interval,
 }
@@ -23,12 +21,9 @@ pub(crate) enum FormFault {
 /// The exact NURBS form of `curve` over `interval`, on the curve's own parameter at the
 /// ends ([`Curve::nurbs_over`], the form of [`Curve::nurbs_form`] over `interval`): a line's
 /// degree-1 form, a circle's or an ellipse's rational quadratic arcs on the quarter grid of
-/// its frame, a hyperbola's one rational quadratic arc, a NURBS curve restricted. A parabola
-/// is [`FormFault::Unsupported`] here, as the constructors were built and tested without one.
+/// its frame, a parabola's quadratic Bezier (the pin's `Parabola::make_nurb`), a hyperbola's
+/// one rational quadratic arc, a NURBS curve restricted.
 pub(crate) fn exact_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
-    if matches!(curve, Curve::Parabola(_)) {
-        return Err(FormFault::Unsupported);
-    }
     curve.nurbs_over(interval).map_err(|e| match e {
         CurveError::Nurbs(e) if !matches!(curve, Curve::Nurbs(_)) => FormFault::Nurbs(e),
         _ => FormFault::Interval,

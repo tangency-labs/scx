@@ -241,7 +241,8 @@ pub enum BodyqUnsupported {
     },
     /// A face whose surface has no closed form for a curve's projection
     /// ([`project_curve_onto_body`](crate::project_curve_onto_body)), and a curve the fitter
-    /// does not take: a parabola or a hyperbola, which have no NURBS form here yet.
+    /// does not take: one whose exact NURBS form over the extent is refused (its ends not
+    /// finite, or no extent).
     NeedsFitter {
         /// The face.
         face: FaceId,

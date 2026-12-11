@@ -11,7 +11,8 @@
 //!   ellipse arc whose plane holds the sweep plane strips of that plane (one per part between
 //!   the points where its tangent runs along the sweep, PF2694), any other piece (an arc about
 //!   another axis, an ellipse arc, a NURBS curve) its surface of linear extrusion along the
-//!   sweep ([`Extrusion`]), over heights that pass the box. An open chain's ends run on along
+//!   sweep ([`Extrusion`]), over heights that pass the box; a parabola or hyperbola piece its
+//!   exact NURBS form's extrusion (the pin's Bezier). An open chain's ends run on along
 //!   their tangents until they pass the box across the sweep.
 //! - [`loop_turn`]: which way a closed chain's polyline turns about the sweep, so which side
 //!   of each sheet is inside it; `None` where its view crosses itself or encloses nothing.
@@ -26,8 +27,8 @@ use std::sync::Arc;
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_curve::Curve;
 use scx_curve::arcs::Arcs;
+use scx_curve::{Curve, CurveError};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -203,8 +204,8 @@ pub struct Swept {
 /// # Errors
 ///
 /// [`SweepRefusal`] (`Refused`): no pieces, numbers not finite, a piece of no length or along
-/// `dir`, an open end whose tangent runs along `dir`; [`SweepUnsupported::Generator`] for a
-/// parabola or hyperbola piece that is not a line's run-on.
+/// `dir`, an open end whose tangent runs along `dir`. [`SweepUnsupported::Generator`] is not
+/// reached: a parabola or hyperbola piece is extruded as its exact form.
 pub fn sweep(pieces: &[Piece], dir: UnitVec3, reach: &Extent3d) -> Result<Vec<Swept>, SweepError> {
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
         return Err(SweepRefusal::NoPieces.into());
@@ -258,7 +259,12 @@ pub fn sweep(pieces: &[Piece], dir: UnitVec3, reach: &Extent3d) -> Result<Vec<Sw
             (None, Some((_, a, b))) if Extrusion::conic_runs_flat(a, b, d) => {
                 flat_strips(p, (a, b), d, i, &mut out)?;
             }
-            (None, _) => extruded(p, d, reach, i, &mut out)?,
+            (None, _) => match &p.curve {
+                Curve::Parabola(_) | Curve::Hyperbola(_) => {
+                    extruded(&open_conic_form(p, i)?, d, reach, i, &mut out)?;
+                }
+                _ => extruded(p, d, reach, i, &mut out)?,
+            },
         }
     }
     let tail = ends[1].filter(|_| !matches!(last.curve, Curve::Line(_)));
@@ -442,6 +448,21 @@ fn flat_strips(
     } else {
         Err(SweepRefusal::AlongSweep(i).into())
     }
+}
+
+/// A parabola or hyperbola piece as its exact form over its span (row PF2962, the pin's
+/// `make_nurb`: the parabola's quadratic Bezier, the hyperbola's rational quadratic arc), on
+/// the same span: the pin sweeps this Bezier, and an extrusion is built of a NURBS curve where
+/// none is of an open conic.
+fn open_conic_form(p: &Piece, i: usize) -> Result<Piece, SweepRefusal> {
+    let form = p.curve.nurbs_over(p.span).map_err(|e| match e {
+        CurveError::Degenerate(_) => SweepRefusal::AlongSweep(i),
+        _ => SweepRefusal::NotFinite(i),
+    })?;
+    Ok(Piece {
+        curve: Curve::Nurbs(Arc::new(form)),
+        span: p.span,
+    })
 }
 
 /// A turn and the rounding the pin allows past it.

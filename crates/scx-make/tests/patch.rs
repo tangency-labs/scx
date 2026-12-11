@@ -737,3 +737,64 @@ fn coplanar_arcs_and_lines_give_a_patch_in_their_plane() {
     assert!((got - want).abs() < 1e-9 * want, "{got} {want}");
     is_sheet(&m.body);
 }
+
+/// A parabola side takes its exact quadratic Bezier (the pin's `Parabola::make_nurb`, row
+/// PF2962): the Coons patch of the parabola `(2u, 0, u^2)` and three lines round
+/// `(2,0,1) (2,5,1) (0,5,0) (0,0,0)` has the parabola as its side (sampled), and its area is the
+/// bilinearly blended Coons map's, by quadrature, and the pin's 11.285589371911552
+/// (umbrella-scan-1). (It replaces the old `Form` refusal of a parabola.)
+#[test]
+fn a_parabola_side_patches_exactly() {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let par = scx_curve::Parabola::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let side = PatchSide::new(Curve::Parabola(par), Extent1d::new(0.0, 1.0).unwrap());
+    let m = make_coons(&[
+        side.clone(),
+        line(p(2.0, 0.0, 1.0), p(2.0, 5.0, 1.0)),
+        line(p(2.0, 5.0, 1.0), p(0.0, 5.0, 0.0)),
+        line(p(0.0, 5.0, 0.0), p(0.0, 0.0, 0.0)),
+    ])
+    .unwrap();
+    is_sheet(&m.body);
+    let s = nurbs_of(&m.body, m.faces.face);
+    let off = [
+        |t: f64| [t, 0.0],
+        |t: f64| [t, 1.0],
+        |t: f64| [0.0, t],
+        |t: f64| [1.0, t],
+    ]
+    .into_iter()
+    .map(|uv| sampled_side(&side, &s, uv))
+    .fold(f64::INFINITY, f64::min);
+    assert!(off < 1e-12, "the parabola is no side: {off}");
+    // Coons, the sides C0(u) = (2u, 0, u^2), C1(u) = (2u, 5, u), D0(v) = (0, 5v, 0),
+    // D1(v) = (2, 5v, 1): S = (1 - v) C0 + v C1 + (1 - u) D0 + u D1 - the bilinear corners,
+    // which is (2u, 5v, (1 - v) u^2 + v u).
+    let su = |u: f64, v: f64| Vec3::new(2.0, 0.0, (1.0 - v) * 2.0 * u + v);
+    let sv = |u: f64, _: f64| Vec3::new(0.0, 5.0, u - u * u);
+    let n = 400_u32;
+    let h = 1.0 / f64::from(n);
+    let wt = |i: u32| match i {
+        0 => 1.0,
+        _ if i == n => 1.0,
+        _ if i % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    let mut truth = 0.0;
+    for i in 0..=n {
+        for j in 0..=n {
+            let (u, v) = (f64::from(i) * h, f64::from(j) * h);
+            truth += wt(i) * wt(j) * su(u, v).cross(sv(u, v)).length();
+        }
+    }
+    truth *= h * h / 9.0;
+    let got = area_of(&m.body);
+    assert!((got - truth).abs() < 1e-9 * truth, "{got} vs {truth}");
+    let pin = 11.285_589_371_911_552;
+    assert!((got - pin).abs() < 1e-9 * pin, "{got} vs the pin's {pin}");
+}
