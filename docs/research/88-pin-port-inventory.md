@@ -86964,3 +86964,79 @@ solidcore bugs: `near-touch-union-two-lumps` (as before).
 
 solidcore bugs: `near-touch-union-two-lumps` (new entry). Found on main, not fixed here: the union of two r 5 balls
 whose centres are 4e-3 or 1e-2 apart fails `Defect(Seeds)`.
+
+### W2-1 review fixes (12-06, subres-weld-3)
+
+Fixes the review of the rebased point weld (PF2785, on 67d7533f7f).
+
+- **Seam crossings in closed form.** `weld_seams` no longer samples the weld circle 64 times and narrows by golden
+  sections. Only a ball and a plane, or two balls, are welded now (`weld::outside`), and a ball's seam is a
+  meridian: the trace of the half-plane through its axis, which the foot of a point keeps. So the circle crosses
+  the seam where it crosses that plane: `a cos t + b sin t = -d` (`weld::seam_crossings`), none or two roots.
+  The half-plane's side is read at the edge's middle; each root is proved on the edge by its foot within the
+  reach, which also drops the root on the axis's other side. `WELD_SEAM_SAMPLES`, `GOLDEN` and `GOLDEN_STEPS`
+  are gone.
+- **Cylinders and tori are not moved.** A ball on a rod, crossed rods and a ring standing on a plate cross in a
+  quartic once moved, so they were offset, asked a second closed form and dropped. They now keep their touch at
+  once, as main. The Ellipse arm is gone: a ball and a plane or two balls cross in a circle or not at all.
+- **Two seams near one crossing** (review §4). Two balls pole to pole, the second's seam turned `alpha`: the
+  circle (radius r) crosses the seams `r alpha` apart. Within the feet's rounding they are one point on both
+  seams, at the circle's middle between them, each seam's foot taken there (not the crossing's own) and proved
+  within the reach. Apart by more than that but within the reach, the piece of circle between them would be an
+  edge shorter than the resolution, and one vertex leaves the circle's piece beside it across the other seam in
+  that face's uv (it was `Defect(Build)`): refused `ShorterThanResolution`. Two crossings of one seam within the
+  reach (a circle grazing the seam's plane) refuse the same way.
+- **A seam grazing the weld** (review §5). Its cause was not a missed crossing. The seam's stretch inside the band
+  lies within the reach of the other face, so stage 3 marks its dip there (2.2e-4 inside a 7.4e-3 weld at frac
+  0.97), and `sections` cut the weld circle obliquely at that dip: the circle's piece across the seam then ended
+  at the dip's vertex, and the loop did not close in uv (`LoopSense`). A weld's circle is now cut at no oblique
+  point: it stands half the reach off both surfaces, and the edges crossing it are its seams, found on it in
+  closed form. 0.97-0.995 now build clean. 0.999 and 1.0 refuse `ThinnerThanResolution`: the circle's piece
+  across the seam stands within the resolution of the seam (sagitta (1 - frac) r under the zone).
+- **Flood.** The A-side flood passes only the other operand's welded face (`theirs`), no longer any face of the
+  other operand.
+- **Not changed, documented.**
+  - A union selected from a shared `merge()` (`Merged::select`, no pinch) does not weld: two solids meeting at
+    the point, as main (the walls decision).
+  - The seeding check skips a band's components: their points lie within the zone of the other surface, where no
+    point test is sure. The weld's classes are put before every section's seed, so a seed that disagrees is
+    already `Defect(Seeds)` through `put`.
+
+Probe (each case a union in both orders at o = 1e-6 and 5e-6, resolution 1e-5):
+
+| case | main | 67d7533f7f | this branch |
+|---|---|---|---|
+| poles, alpha 0 | 2 solids | 1 solid, clean | 1 solid, clean |
+| poles, alpha 1e-4 .. 1e-3 (1.3e-3 at o 1e-6) | 2 solids | Defect(Build) | ShorterThanResolution |
+| poles, alpha 1.3e-3 (o 5e-6), 1.4e-3 .. 3 | 2 solids | 1 solid, clean | 1 solid, clean |
+| graze, frac 0 .. 0.9 | 2 solids | 1 solid, clean | 1 solid, clean |
+| graze, frac 0.97 .. 0.995 | 2 solids | LoopSense (0.97 at o 5e-6 clean) | 1 solid, clean |
+| graze, frac 0.999 | 2 solids | ThinnerThanResolution | ThinnerThanResolution |
+| graze, frac 1.0 | 2 solids | ThinnerThanResolution | 1 solid, clean |
+| graze, frac 1.001 .. 1.05 | 2 solids | 1 solid, clean | 1 solid, clean |
+| ball near block edge, frac 0.5, 0.9 | 2 solids | ThinnerThanResolution | ThinnerThanResolution |
+| ball near block edge, frac 1.1, 2.0 | 2 solids | 1 solid, clean | 1 solid, clean |
+
+Every built case is one solid, contract and Full clean, its volume within 7.5e-13 of the exact union. The new
+refusals (alpha in (0, reach / r)) were two solids on main, as the pin builds (`near-touch-union-two-lumps`).
+
+Tests: `thin_lens.rs` `a_weld_crossing_two_turned_seams_is_built_or_refused_by_name` (alpha 0 .. 0.5, both
+orders, o 1e-6 and 5e-6) and `a_weld_grazing_a_seam_is_built_or_refused_by_name` (frac 0.9 .. 1.01): each case is
+one Full-clean solid at the exact volume within 1e-9, or refused `ThinnerThanResolution`/`ShorterThanResolution`;
+alpha 0 and from 1.4e-3, and frac up to 0.995 and past 1.0, must build. None removed; thin_lens and close_balls
+pass unchanged.
+
+Cost, S2 (two r 5 balls overlapping 1e-6 along x, union; the touch is on the first ball's seam, so it crosses
+that seam twice), instructions:u on one pinned P-core, best of 3, one op per process less the load-only run,
+scx test binary with debug assertions off:
+
+| | main 93caa862a0 | W2-1 before (bcc16d1fc2) | this branch | pin ba1011fe0d |
+|---|---|---|---|---|
+| S2 union | 10.13M (two solids) | 113.03M (one solid) | 109.73M (one solid) | 246.1M (two solids) |
+
+The scx runs are bimodal (the same binary gives about 110M or 119M from run to run), so the table takes the
+least of 10 runs each; main the least of 3. The pin's figure is subres-weld-2's, same pin and method, not
+re-measured. The branch is 0.45x the pin and 2.9% under W2-1 before.
+
+Check lines: sampled: none (the seam search is now closed form). retries: none. slow-downs: none (S2 falls).
+pin-shape: none. solidcore bugs: `near-touch-union-two-lumps` (as before).

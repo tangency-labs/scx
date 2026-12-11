@@ -309,6 +309,9 @@ pub(crate) fn classify(
         let Some(&seed) = answer.get(&set.root(root)) else {
             continue;
         };
+        // A band's pieces lie within the zone of the other surface, where no point test is
+        // sure of a side: their class is the weld's, put before every seed, so a section's
+        // seed that disagrees is already a defect of the seeds ([`put`]).
         if welded.iter().any(|&(w, _)| set.root(w) == set.root(root)) {
             continue;
         }
@@ -446,9 +449,10 @@ fn welded(
                     }
                     for x in m.draft.edge(e).ok_or_else(refused)?.fins() {
                         match owner.get(&x.face) {
-                            // A stretch of the other operand read along this face: its
-                            // pieces are the other side's band.
-                            Some(&(s, _)) if s != side => {}
+                            // A stretch of the other operand's welded face read along
+                            // this face: its pieces are the other side's band. Any other
+                            // face of the other operand is past the band.
+                            Some(&(s, f)) if s != side && f == theirs => {}
                             _ if ours(x.face) => {
                                 if band.insert(x.face) {
                                     todo.push(x.face);

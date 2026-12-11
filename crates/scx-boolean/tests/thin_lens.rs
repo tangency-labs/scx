@@ -598,3 +598,116 @@ fn welded_clean(u: &Brep, what: &str, o: f64, doc: Document) -> Vec<String> {
     wrong.dedup();
     wrong
 }
+
+/// A ball of radius `R` about `c`, its frame's x axis (so its seam's half-plane) turned `xa`
+/// about z.
+fn turned_ball(c: [f64; 3], xa: f64, doc: Document) -> Brep {
+    let f = Frame::new(
+        Point3::new(c[0], c[1], c[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(xa.cos(), xa.sin(), 0.0),
+    )
+    .unwrap();
+    sphere(&f, Length::from_mm(R), &doc).unwrap().body
+}
+
+/// What is wrong with the union of `x` and `y` (none when right): built, it is one solid
+/// that passes the full check, its volume `want` within 1e-9; refused, only by the names of
+/// a weld the resolution cannot hold (no defect, no unsupported loop). Whether it built.
+fn weld_or_named(
+    x: &Brep,
+    y: &Brep,
+    want: f64,
+    doc: Document,
+    wrong: &mut Vec<String>,
+    at: &str,
+) -> bool {
+    match run(x, y, BooleanOp::Union, doc) {
+        Ok(u) => {
+            let (v, _) = measure(&u);
+            if solids(&u) != 1 || (v - want).abs() > 1e-9 * want {
+                wrong.push(format!(
+                    "{at}: {} solids, volume {v} (want {want})",
+                    solids(&u)
+                ));
+            }
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let found = scx_check::check(&u, &mut cx, scx_check::Scope::Full).unwrap();
+            if !found.is_clean() {
+                wrong.push(format!(
+                    "{at}: full check {:?} {:?}",
+                    found.list, found.undecided
+                ));
+            }
+            true
+        }
+        Err(BooleanError::Refused(
+            BooleanRefusal::ThinnerThanResolution { .. } | BooleanRefusal::ShorterThanResolution,
+        )) => false,
+        Err(e) => {
+            wrong.push(format!("{at}: {e:?}"));
+            false
+        }
+    }
+}
+
+/// PF2785: two balls pole to pole, the second's seam turned `alpha` from
+/// the first's, so the weld's circle (radius `r`, about 7.4e-3 here) crosses the two seams
+/// `r alpha` apart. At one place (alpha 0) the crossing is one point on both seams; apart by
+/// more than the reach, two points; between, the circle's piece between them is an edge
+/// shorter than the resolution, refused by that name (it was a defect of the build: one
+/// vertex left the circle across the other seam in its uv). Both orders, two overlaps.
+#[test]
+fn a_weld_crossing_two_turned_seams_is_built_or_refused_by_name() {
+    let doc = doc(1e-5);
+    let bv = 4.0 / 3.0 * PI * R * R * R;
+    let mut wrong = Vec::new();
+    for o in [1e-6, 5e-6] {
+        let want = 2.0 * bv - 2.0 * cap(R, o / 2.0);
+        for alpha in [0.0, 1e-4, 5e-4, 1e-3, 1.3e-3, 1.4e-3, 2e-3, 0.5] {
+            let a = turned_ball([0.0; 3], 0.0, doc);
+            let b = turned_ball([0.0, 0.0, 2.0 * R - o], alpha, doc);
+            for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let at = format!("o {o} alpha {alpha} order {order}");
+                let built = weld_or_named(x, y, want, doc, &mut wrong, &at);
+                if !built && (alpha == 0.0 || alpha >= 1.4e-3) {
+                    wrong.push(format!("{at}: refused, the seams one place or apart"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF2785: a ball's seam grazing the weld's circle, its meridian `frac`
+/// of the circle's radius from the circle's centre. The crossings are found in closed form
+/// (no samples to miss). Up to 0.995 the circle crosses the seam well apart and is built: the
+/// seam's dip inside the band is not cut onto the circle (it was an unsupported loop sense:
+/// the dip, 2.2e-4 inside, cut the circle's piece across the seam at its apex). From 0.999,
+/// where the circle's piece across the seam stands within the resolution of it, refused by
+/// name; past 1.0 the circle misses the seam and is built.
+#[test]
+fn a_weld_grazing_a_seam_is_built_or_refused_by_name() {
+    let doc = doc(1e-5);
+    let bv = 4.0 / 3.0 * PI * R * R * R;
+    let mut wrong = Vec::new();
+    for o in [1e-6, 5e-6] {
+        let want = 2.0 * bv - 2.0 * cap(R, o / 2.0);
+        let r = (2.0 * R * (5e-6 + o / 2.0)).sqrt();
+        for frac in [0.9, 0.97, 0.99, 0.995, 0.999, 1.0, 1.01] {
+            let phi = frac * r / R;
+            let d = 2.0 * R - o;
+            let a = turned_ball([0.0; 3], 0.0, doc);
+            let b = turned_ball([d * phi.cos(), d * phi.sin(), 0.0], 0.0, doc);
+            for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let at = format!("o {o} frac {frac} order {order}");
+                let built = weld_or_named(x, y, want, doc, &mut wrong, &at);
+                if !built && (frac <= 0.995 || frac > 1.0) {
+                    wrong.push(format!("{at}: refused"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

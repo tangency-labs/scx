@@ -25,16 +25,21 @@
 //! ([`Weld::off`]): half the reach, exactly, since the moved surfaces are the faces' parallel
 //! offsets, within the closed form's rounding; nothing is sampled.
 //!
-//! What is asked: both surfaces among plane, sphere, cylinder and torus, read with the exact
-//! distance their own kind has, each convex toward the other where they touch (a ball, a rod,
-//! a ring's outside; a plane either way), and the moved pair answered by one closed curve
-//! crossing. Anything else keeps its touch: a pair the moved surfaces' closed forms do not
-//! answer so (a sphere against a cylinder is a quartic, a general curve), a gap or an exact
-//! touch (`o` at or under rounding: two solids exactly), a lens the resolution deep or deeper
-//! (welded strictly under it), and every selection that is not a union's. Refused by name
+//! What is asked: a ball and a plane or two balls, read with the exact distance their own
+//! kind has, each convex toward the other where they touch (a ball from outside; a plane
+//! either way), and the moved pair answered by one circle crossing. Only those pairs cross in
+//! a conic about a point touch once moved: a ball on a rod, two crossed rods or a ring
+//! standing on a plate cross in a quartic, so a cylinder or a torus is not moved at all
+//!. Anything else keeps its touch: a gap or an exact touch (`o` at or under
+//! rounding: two solids exactly), a lens the resolution deep or deeper (welded strictly under
+//! it), and every selection that is not a union's, including a union selected from a shared
+//! merge (no pinch is read there; two solids meeting at the point, as before). Refused by name
 //! ([`BooleanRefusal::ThinnerThanResolution`]): a weld whose curve a face's extent clips or
-//! whose band reaches a boundary of its face (W2-2 offsets the body there), and welds whose
-//! bands meet ([`apart`]: each band is marked alone, never chained through another).
+//! whose band reaches a boundary of its face (W2-2 offsets the body there), a weld whose
+//! circle runs across a seam within the resolution of it, and welds whose
+//! bands meet ([`apart`]: each band is marked alone, never chained through another);
+//! [`BooleanRefusal::ShorterThanResolution`]: a weld whose circle crosses two seams less than
+//! the reach apart, not at one place (the piece between them would be an edge that short).
 
 use scx_brep::{Face, FaceId, FaceSide};
 use scx_num::units::{Accuracy, Length};
@@ -71,7 +76,10 @@ pub(crate) struct Weld {
 }
 
 /// The exact distance from `p` to `s`, positive out of `face`'s material, and whether `s`
-/// curves away from the outside there (convex toward it). `None` for any other kind.
+/// curves away from the outside there (convex toward it). `None` for any kind but a plane and
+/// a sphere: only those pairs cross in a conic about a point touch once moved (a plane and a
+/// ball, two balls); a cylinder's or a torus's does not (a ball on a rod, two crossed rods, a
+/// ring standing on a plate cross in a quartic), so they are not moved at all.
 fn outside(face: Face<'_>, s: &Surface, p: Point3) -> Option<(f64, bool)> {
     // The surface's normal points out of the material where the face's front is void.
     let out = if face.shell(FaceSide::Front).region().is_solid() {
@@ -79,7 +87,6 @@ fn outside(face: Face<'_>, s: &Surface, p: Point3) -> Option<(f64, bool)> {
     } else {
         1.0
     };
-    let radial = |d: f64, sense: f64| (out * sense * d, out * sense > 0.0);
     match s {
         Surface::Plane(k) => {
             let f = k.frame();
@@ -88,26 +95,8 @@ fn outside(face: Face<'_>, s: &Surface, p: Point3) -> Option<(f64, bool)> {
         Surface::Sphere(k) => {
             let f = k.frame();
             let d = (p - f.origin()).length() - k.radius().mm();
-            Some(radial(d, k.sense().sign()))
-        }
-        Surface::Cylinder(k) => {
-            let f = k.frame();
-            let v = p - f.origin();
-            let z = f.z().as_vec();
-            let d = (v - z * v.dot(z)).length() - k.radius().mm();
-            Some(radial(d, k.sense().sign()))
-        }
-        Surface::Torus(k) => {
-            let f = k.frame();
-            let v = p - f.origin();
-            let z = f.z().as_vec();
-            let h = v.dot(z);
-            let rho = (v - z * h).length();
-            let big = k.major().mm();
-            let d = scx_num::fmath::hypot(rho - big, h) - k.minor().mm();
-            let (x, convex) = radial(d, k.sense().sign());
-            // Its inside half (toward the axis) is saddle-shaped: no point weld there.
-            Some((x, convex && rho >= big))
+            let sense = out * k.sense().sign();
+            Some((sense * d, sense > 0.0))
         }
         _ => None,
     }
@@ -175,12 +164,6 @@ pub(crate) fn weld(
             Surface::Sphere(k) => k
                 .offset(Length::from_mm(out * gap))
                 .map(|(k, m)| (Surface::Sphere(k), m)),
-            Surface::Cylinder(k) => k
-                .offset(Length::from_mm(out * gap))
-                .map(|(k, m)| (Surface::Cylinder(k), m)),
-            Surface::Torus(k) => k
-                .offset(Length::from_mm(out * gap))
-                .map(|(k, m)| (Surface::Torus(k), m)),
             _ => return Ok(None),
         }
         .map_err(|_| {
@@ -212,10 +195,10 @@ pub(crate) fn weld(
     if c.contact != Contact::Transversal {
         return Ok((answer, None));
     }
-    // The conic's own frame and its largest semi-axis: the band's radius is read from them.
+    // The circle's own frame and radius: the band's radius is read from them. A plane and a
+    // ball, or two balls, cross in a circle or not at all.
     let (frame, semi) = match &c.curve {
         scx_curve::Curve::Circle(k) => (*k.frame(), k.radius().mm()),
-        scx_curve::Curve::Ellipse(k) => (*k.frame(), k.semi_x().mm().max(k.semi_y().mm())),
         _ => return Ok((answer, None)),
     };
     if c.span.length() < FULL_TURN {
@@ -225,16 +208,15 @@ pub(crate) fn weld(
             },
         ));
     }
-    // The farthest the conic reaches from `at`: with `h` the height of `at` over the conic's
-    // plane and `rho` its distance from the conic's axis, no point of a conic of largest
-    // semi-axis `semi` is farther than `hypot(h, rho + semi)`.
+    // The farthest the circle reaches from `at`: with `h` the height of `at` over the circle's
+    // plane and `rho` its distance from the circle's axis, no point of a circle of radius
+    // `semi` is farther than `hypot(h, rho + semi)`.
     let d = at - frame.origin();
     let h = d.dot(frame.z().as_vec());
     let rho = (d - frame.z().as_vec() * h).length();
     let radius = scx_num::fmath::hypot(h, rho + semi);
-    // The conic lies on both moved surfaces, and each kind's surface moved `gap` along its
-    // normal is its parallel offset (plane, ball, rod, ring's outside: [`outside`] admits no
-    // other), every point of which stands exactly `gap` off the face's own surface. So the
+    // The circle lies on both moved surfaces, and a plane or a ball moved `gap` along its
+    // normal is its parallel offset ([`outside`] admits no other kind), every point of which stands exactly `gap` off the face's own surface. So the
     // distance off each face is `gap` within the rounding of the closed form and of the
     // moved frames, at coordinates no larger than `at`'s plus `radius`: a bound, not a
     // measure (PF2785; no sample is taken).
@@ -277,4 +259,45 @@ pub(crate) fn apart(welds: &[Weld], zone: f64) -> Result<(), BooleanError> {
         }
     }
     Ok(())
+}
+
+/// The parameters at which `circle` passes the half-plane of the seam `edge` of `sphere`
+/// (closed form, no sampling): a ball's seam is a meridian, the trace on the ball of the
+/// half-plane through its axis toward the seam, and the foot of a point on the ball keeps that
+/// half-plane (the foot runs along the ray from the centre). So where the weld's circle
+/// crosses that plane, on the seam's side of the axis, its foot crosses the seam. With the
+/// circle `c + U cos t + V sin t` (its frame's centre and the points at `0` and a quarter turn)
+/// and the plane's normal `n` through the centre `o`, that is `a cos t + b sin t = -d` with
+/// `a = n.U`, `b = n.V` and `d = n.(c - o)`: none, or the two roots `atan2(b, a) +- acos(-d /
+/// hypot(a, b))`, equal where the circle grazes the plane. Each is returned in `span`. Which half-plane is the
+/// seam's is read at the edge's middle, off the axis; a root on the other half is far from the
+/// edge, and the caller's foot on the edge (which proves each crossing) drops it. `None` where
+/// the edge's middle lies on the axis (a seam is a meridian, so never).
+pub(crate) fn seam_crossings(
+    circle: &scx_curve::Circle,
+    span: scx_num::extent1d::Extent1d,
+    sphere: &scx_surface::Sphere,
+    edge_mid: Point3,
+) -> Option<Vec<f64>> {
+    use scx_num::fmath;
+    let f = sphere.frame();
+    let (o, z) = (f.origin(), f.z().as_vec());
+    let q = edge_mid - o;
+    let radial = q - z * q.dot(z);
+    let n = z.cross(radial).normalized()?.as_vec();
+    let c = circle.frame().origin();
+    let u = circle.point(0.0) - c;
+    let v = circle.point(0.5 * core::f64::consts::PI) - c;
+    let (a, b, d) = (n.dot(u), n.dot(v), n.dot(c - o));
+    let h = fmath::hypot(a, b);
+    if !h.is_finite() || h <= 0.0 || d.abs() > h {
+        return Some(Vec::new());
+    }
+    let mid = fmath::atan2(b, a);
+    let w = fmath::acos((-d / h).clamp(-1.0, 1.0));
+    let into = |t: f64| {
+        let turns = ((span.min() - t) / core::f64::consts::TAU).ceil();
+        t + turns * core::f64::consts::TAU
+    };
+    Some(vec![into(mid - w), into(mid + w)])
 }
