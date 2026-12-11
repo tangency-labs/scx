@@ -25,7 +25,7 @@ use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
@@ -175,7 +175,7 @@ const V1: [f64; 7] = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
 const CV1: [f64; 4] = [0.0, 1.0, 0.8, 0.0];
 
 /// The `uv` of a point of the bumped top: its offset along the block top's plane axes.
-fn top_uv(top: FaceId) -> impl Fn(scx_num::vector3d::Point3) -> Point2 {
+fn top_uv(top: FaceId) -> impl Fn(Point3) -> Point2 {
     let doc = Document::default();
     let found = generate(Kind::Block, 0, 1).unwrap().draft;
     let flat = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
@@ -342,7 +342,7 @@ fn an_angle_bound_holds_on_both_sides_of_a_crease() {
 /// (rational, its two poles a row of one control point each); and its centre.
 /// With `spread` above 0 each pole's row is spread by it ([`spread_poles`]), as a fillet's
 /// collapsed end comes from its maker (the corpus's are 4e-15 to 7e-15 across).
-fn nurbs_sphere(spread: f64) -> (Brep, scx_num::vector3d::Point3) {
+fn nurbs_sphere(spread: f64) -> (Brep, Point3) {
     let doc = Document::default();
     let found = generate(Kind::Sphere, 0, 2).unwrap().draft;
     let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
@@ -408,7 +408,7 @@ fn an_angle_bound_holds_at_the_poles_of_a_nurbs_sphere() {
 
 fn angle_bound_at_sphere_poles(spread: f64) {
     let (body, o) = nurbs_sphere(spread);
-    let true_normal = |p: scx_num::vector3d::Point3| (p - o).normalized().unwrap().as_vec();
+    let true_normal = |p: Point3| (p - o).normalized().unwrap().as_vec();
     // One angle: the poles' rate is the same proof at any angle, and a finer one only costs.
     for a in [0.3] {
         let mesh = mesh_of(&body, &spec(0.01).with_angle(a).unwrap()).unwrap();
@@ -536,7 +536,7 @@ fn a_sampled_display_mesh_of_a_nurbs_top_is_closed_and_near_its_surface() {
         .unwrap()
         .into();
     // How far `p` lies from the top along the plane's normal: at least its distance.
-    let off = |p: scx_num::vector3d::Point3| (p - surface.point(uv_of(p))).dot(n).abs();
+    let off = |p: Point3| (p - surface.point(uv_of(p))).dot(n).abs();
     let make = |chord: f64| -> DisplayMesh {
         display_mesh(&body, &spec(chord), &mut Budget::unlimited(), &stop)
             .unwrap()
@@ -742,4 +742,63 @@ fn a_lofted_fuselage_meshes_closed_within_the_chord() {
         }
     }
     assert_eq!(mesh, mesh_of(&body, &angled).unwrap());
+}
+/// PF2851: the lofted fuselage (fourteen sections, and sixty-one in
+/// `data/lofted_fuselage_61.txt`) shaped to [`scx_tess::MESH_MIN_ANGLE`]. Flipped to the
+/// surface's Delaunay rule, the lattice's triangles span several cells round the body and fail
+/// the chord, and refining them runs a front across the wall a column or two a round, past the
+/// rounds a face has: that was a defect at chords 0.5 and 0.1. The face now holds the chord in
+/// `uv` before any flip (the pin's order) and ends there when the rounds run out: every face is
+/// meshed, closed and within the chord, and any triangle sharper than the angle is on a face
+/// named unshaped with why. (The pin shapes this wall to the angle; its in-place shaping is
+/// PF1101.)
+#[test]
+fn a_lofted_fuselage_under_the_min_angle_meshes_or_names_its_unshaped_face() {
+    let angle = scx_tess::MESH_MIN_ANGLE;
+    let corner = |o: Vec3, a: Vec3, b: Vec3| {
+        let (u, v) = (a - o, b - o);
+        scx_num::fmath::atan2(u.cross(v).length(), u.dot(v))
+    };
+    for text in [
+        include_str!("data/lofted_fuselage.txt"),
+        include_str!("data/lofted_fuselage_61.txt"),
+    ] {
+        let body = scx_record::read_text(text, &Document::default(), scx_record::Limits::default())
+            .unwrap();
+        for chord in [2.0, 0.5, 0.1] {
+            let shaped = spec(chord).with_min_angle(angle).unwrap();
+            let (mesh, stats) =
+                scx_tess::plan(&body, &shaped, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert!(
+                stats.unmeshed.is_empty(),
+                "chord {chord}: {:?}",
+                stats.unmeshed
+            );
+            let m = oracle::Mesh {
+                vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+                triangles: mesh.triangles.clone(),
+            };
+            let v = oracle::violations(&m, oracle::Limits::default());
+            assert!(v.is_empty(), "chord {chord}: {v:?}");
+            for (f, b) in &mesh.chord_bound {
+                assert!(
+                    b.mm() <= chord * (1.0 + 1e-9),
+                    "chord {chord}: {f:?} bound {b:?}"
+                );
+            }
+            for (k, t) in mesh.triangles.iter().enumerate() {
+                let [a, b, c] = t.map(|i| mesh.positions[i as usize] - Point3::ORIGIN);
+                let sharpest = corner(a, b, c).min(corner(b, c, a)).min(corner(c, a, b));
+                let face = mesh.face_of[k];
+                assert!(
+                    sharpest >= angle
+                        || stats
+                            .unshaped
+                            .iter()
+                            .any(|u| u.face == face && !u.limits.is_empty()),
+                    "chord {chord}: triangle {k} of {face:?} at {sharpest} not named"
+                );
+            }
+        }
+    }
 }
