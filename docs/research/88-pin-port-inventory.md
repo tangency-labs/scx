@@ -87849,3 +87849,41 @@ The pin: no equivalent check (the work is scx-check's own), so no pin figure; th
 - slow-downs: one surface certificate per NURBS face of a pair the closed form proves one surface
   (`// perf:` at the site); +0.037% on 566, +0.015% on the pf2984 union test.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2708 rim-share slice 2 as built (12-06): a ray's box cut across its widest image; a root on an end
+
+Branch `area-rim-share-2`, on slice 1 (PF2981). The held split of hlr-ray-cost-1 slice 1 and
+hlr-ray-cost-2 (`area-hlr-ray-cost-2-1` 65742f07c1), rebased: `nurbs_hits::halve` cut the side
+with the largest width times image (each side's width times its column's largest magnitude),
+so a ray millimetres long in `t` rising beside a band whose parameter sides are fractions of
+one was cut along its length while the band stayed hundreds of millimetres wide in space, and
+every piece failed Krawczyk's test and the feet route (booleans 1140 b223, top view). It now
+cuts the side whose image is widest. A surface with a pole keeps the width-weighted image
+(across the pole's turn the image shrinks to nothing while Krawczyk's test and the polar proof
+need the box narrow), chosen from the surface before the search, not on a failure.
+`take_root` takes a root whose proved box holds an end of the curve or a side of the clip
+there (`on_end`), not where the box's middle falls by rounding: the rod seam's start met the
+screw wall at `t = 0` in a box `[-1.45e-12, 1.47e-12]`, its middle `-7.9e-15` on main and
+`+8e-15` under the split.
+
+With the split alone, `rod_into_thread::the_seams_anywhere_give_the_same_answers` refused
+`Nurbs { AfterFoot }` (the rod-end circle's crossings of the screw wall move ~6e-16 and the
+march's start at the rim touch moves 1.2e-14, across the rim: slice 1's case); on slice 1 it
+builds. `spire::a_square_spire_is_the_common_of_two_cubic_extrusions` passes (it failed on the
+first split only; main's `tighten` change since fixed it).
+
+No pin function mapped (no ledger keys move): scx's certified ray search; the pin's NURBS ray is
+a sampled grid plus Newton.
+
+**Tests** (`scx-surface` `nurbs_hits` module): `a_box_is_cut_across_its_widest_image` (the side
+of widest image cut, not the widest side; the widest side where no image is positive) and
+`a_root_holding_an_end_is_taken_on_it` (the rod seam's box at `t = 0`, either end, and none).
+scx-make `spire` and `rod_into_thread` cover the two cases that held the split. Removed: none.
+
+**Costs** (instructions:u, scx test profile, one core, a loaded host; pin release from
+hlr-ray-cost-1): booleans 1140 b223 top, main 36.62T (3025 s) -> branch 3.75T (339 s), 9.8x
+fewer, 64 lines on both; pin 405-455 s. The 12-10 figure (1400 s -> 113 s) was on an idler
+host; the ratio holds. Unpinned on the branch: front 111 s, iso 14 s.
+rod_into_thread and spire: built where they refused with the split alone.
+
+**retries:** none. **slow-downs:** none found (b223 top 9.8x cheaper). **sampled:** none.
+**solidcore bugs:** none. **pin-shape:** none.
