@@ -85166,3 +85166,50 @@ main's suites +2.7% / +0.3%. sampled: none. solidcore bugs: none. pin-shape: non
 retries: none (the fine K is a method choice over the same proof, not a retry of a
 result). slow-downs: the six rows over +10% above (SD rows proposed). pin-shape: none.
 sampled: none. solidcore bugs: none.
+
+### PF2923 slice 2 (12-11, offset-ssi-6): the domain path's growth chosen from K
+- **Cause (1207 `b17`, V15, face 1).** The NURBS strip's foot is its domain corner
+  (u ~ 1e-6, v = 1). The box graph is proved, but its side v = 1 runs through the foot,
+  whose image is `V` and lies in K, so `covers` cannot hold. On the domain path, the
+  strip's end v = 1 bends away from the face in the plane, so the convex K holds a lens up
+  to 0.14 wide past it; the cells grown by 2 or 4 cells move the boundary by 0.01-0.02 and
+  `covers` fails. Neither a fold, a pole nor the Jacobian's determinant was the cause.
+- **As built.** `domain_growth` picks one growth up front from geometry, replacing the
+  `[2, 4]` series (coordinator ruling (B), 12-11): along the sides of the cells' hull `U0`,
+  it reads the distance from `P(q)` to K's boundary over the least singular value of `P`'s
+  Jacobian at `U0`'s middle, in cells, plus 2. `covers` and `one_to_one`/`graph_whole`
+  still prove the result, so a wrong guess can leave a ball Open but cannot decide one
+  unsoundly. V15 grows by 24.5 cells and is proved with `graph_whole`.
+- **Census** (corner balls proved by each path, over the scx-check and scx-offset tests;
+  branch base 3a6337723c, then this slice): box 670 -> 676, domain 2620 -> 2980, Open
+  225 -> 0. Growths: 1186 at 2, 1066 at 2-4, 532 at 4-16, 113 at 16-64, 91 past 64 (most 512).
+  All 182 scx-check and 713 scx-offset tests pass. rig_1207 passes again (its V15
+  `Unresolved` is gone), and so do the shell rig corpus and the named rig tests.
+- **Costs** (whole tests, instructions:u, one core, test profile with debug-assertions off;
+  main 9864f3460d from the slice 1 table; G = 1e9):
+
+  | Test | main | slice 1 | slice 2 | pin |
+  |---|---|---|---|---|
+  | swept_bar tapered | 18.40G | 70.10G | 59.35G (+223% on main) | 0.97G |
+  | pm1_5c radial holes | 107.35G | 174.49G | 155.71G (+45%) | 717.8G |
+  | valid_twins | 9.81G | 13.82G | 13.52G (+38%) | not portable |
+  | far_end tangent pair | 3.20G | 4.11G | 4.10G (+28%) | 0.23G |
+  | smooth vertex | 285.40G | 304.23G | 304.49G (+6.7%) | 43.08G |
+  | tube flare six | 129.66G | 143.65G | 139.86G (+7.9%) | 45.26G |
+  | r36 bands | 154.43G | 165.79G | 165.95G (+7.5%) | 0.37G |
+  | thicken hood | 106.62G | 116.49G | 112.00G (+5.0%) | 54.6G |
+  | tight corner | 526.56G | 540.34G | 540.60G (+2.7%) | 129.6G |
+  | G2 front block | 144.48G | 146.22G | 146.23G (+1.2%) | 126.6G |
+  | thickened loft sheet | 242.65G | 254.47G | 248.81G (+2.5%) | 0.23G |
+  | pm1_8c saddle past boss | 5.71G | 9.24G | 7.65G (+34%) | 16.1G |
+
+  Slice 2 costs less than slice 1 on every test (within 0.1% on the rest): balls that were
+  Open went on to more costly reads elsewhere. Still over +10% on main: swept_bar,
+  radial holes, valid_twins, far_end, pm1_8c. The cost of K's read cell by cell was not
+  worked on in this slice.
+
+retries: none (one growth chosen before any proof; the `[2, 4]` series it replaces is gone;
+the coarse-then-fine K of slice 1 is unchanged). slow-downs: the five rows above over +10%
+on main (from slice 1; each one is lower in this slice); `domain_growth` adds 8 point
+enclosures per side of `U0` and one first-order enclosure per domain read. pin-shape: none.
+sampled: none. solidcore bugs: none.
