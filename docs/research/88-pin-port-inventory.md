@@ -87897,6 +87897,11 @@ check), base = main 7f81e3507b, head = this branch, both binaries built in one t
 The pin: no counterpart check (its `AssertValid` has no fold test of a planar spline), so no pin figure.
 The work is one pass over each NURBS face's loop and net and four `orient3d` per asked face.
 
-- retries: none. slow-downs: none measurable (above). sampled: none (exact). solidcore bugs: none recorded
+Work units: the test charges each NURBS face's net size. `faces_cross_nurbs::valid_twins_are_clean`
+bounds the Prism twin's Full work at a measured 1907 (SD278); the fold pass adds 24 (its nets' points),
+so the bound is 1931 now (the first CI run failed on it: 1931 > 1907).
+
+- retries: none. slow-downs: +24 work units on the Prism twin (bound moved, above); no measurable
+  instructions on the rig cases. sampled: none (exact). solidcore bugs: none recorded
   (the pin's plane edit building the dart is review F3, plane-cvs-2's; not probed on the pin here).
   pin-shape: none.
