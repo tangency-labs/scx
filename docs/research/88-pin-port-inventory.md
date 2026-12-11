@@ -85581,3 +85581,43 @@ exact test reaches the pinch before the build, so the rise stands as a declared 
 retries: none. slow-downs: the fine drill's refusal, +33-42% over main (above); one bisection (`last`) per open end that lies outside a face on
 the other face's rim, as PF2858 had it (rare path). sampled: none. solidcore bugs: none.
 pin-shape: none.
+
+## PF2946 as built (12-11, pf2946-revolved-keeps): a revolution does not set the join's continuation
+- **The gap (RS1 caveat on PF2933).** `replaced_on_nets` asked `keeps_normal` of every NURBS face. A
+  face that `meet_surface` then offset as a revolution counted too. It is offset on its own domain and
+  its base is never continued, yet an unproved Natural normal on it switched every other NURBS face to
+  Ruled.
+- **As built (`scx-offset` `meets.rs`, `join.rs`).**
+  - The revolution route moves out of `meet_surface` into `meet_revolved`. The join asks it first, of
+    every face, and keeps its `Meet`.
+  - `continued_ruled` asks `keeps_normal` only of the faces it did not take.
+  - `meet_surface` then runs for the rest, with that decision.
+  - The revolution's offset is still computed once.
+  - A refusal from the revolution route (a fold, a collapse) now comes before the other faces'
+    `keeps_normal` refusals rather than after them. Either way the join is refused.
+- **Who it reaches.** It was counted over the whole scx-offset program, comparing the old decision with
+  the new one. The decision flips on 3 joins, all of them in
+  `pin_move_pm1_5c::a_bore_through_a_spheroid_grows_by_its_meridians_minkowski_sum` (d 1, 2, 2.9).
+  There the spheroid's NURBS face is the only NURBS face (the bore is a cylinder), so Ruled changed
+  nothing and the volumes are unchanged. The other 2,383 joins keep their decision. The railed-loft
+  shell, the 7 PF2933 tests and the neck test are unchanged. scx-offset passes 766/766.
+- **Test (new).**
+  `meets::tests::a_revolution_offset_face_whose_continuation_has_no_normal_keeps_the_join_natural`:
+  a frustum lofted from r 5 to r 0.5 over 4.5. Its NURBS wall's Natural continuation past the top
+  crosses the axis (`keeps_normal` false), but it is offset as a revolution. `continued_ruled` is
+  false with the revolution taken, and true without it, which is the base's decision.
+  `a_revolved_offset_records_its_fit_under_prove_and_defer` now calls `meet_revolved`.
+- **Costs.** Whole tests, instructions:u, one P-core, test profile with debug-assertions off.
+  G = 1e9. The pin figures are the op alone, from the PF1737 and PF2933 sections.
+
+  | Test | main d79c19c598 | branch | pin |
+  |---|---|---|---|
+  | spheroid bore (3 offsets) | 140.017G | 140.011G (-0.005%) | 8.86G (2.31 + 2.35 + 4.20) |
+  | railed loft far end | 138.987G | 138.958G (-0.02%) | 68.6G |
+  | waisted neck (offset_thin) | 0.68615G | 0.68628G (+0.019%) | not run (no pin probe for this body) |
+  | NURBS ball grows | 17.98873G | 17.98873G (0.000%) | not run |
+
+retries: none. The revolution route is chosen up front, from the net. A refused or unread revolution
+goes to `meet_surface` as before; that fall-through was already there and is not new.
+slow-downs: the neck is +0.019% (130k instructions, one more `offsets_by` pass over the asks); the rest
+are cheaper. pin-shape: none. sampled: none. solidcore bugs: none.
