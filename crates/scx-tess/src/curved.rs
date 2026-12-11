@@ -2031,13 +2031,30 @@ struct Mark {
     guides: Vec<Vec<u32>>,
 }
 
+/// The triangles read that passed, each keyed by its corners turned to start at the least
+/// ([`turned`]), with its reading.
+type Passed = HashMap<(u32, u32, u32), Held, BuildHasherDefault<crate::shape::SideHasher>>;
+
+/// A triangle's corners turned, keeping their order round it, to start at the least: one key
+/// whichever corner a triangulation lists first.
+fn turned([a, b, c]: [u32; 3]) -> (u32, u32, u32) {
+    if a <= b && a <= c {
+        (a, b, c)
+    } else if b <= c {
+        (b, c, a)
+    } else {
+        (c, a, b)
+    }
+}
+
 /// A face's triangulation kept from round to round of [`refine`] while a round only adds its
 /// centroids (row PF2823): the triangulation itself, the triangles read so far that passed with
 /// their readings, and the points placed.
 struct Live {
     cdt: Triangulation,
-    /// Triangles, as the triangulation gives them, that passed the bound, with its reading.
-    passed: HashMap<(u32, u32, u32), Held, BuildHasherDefault<crate::shape::SideHasher>>,
+    /// Triangles that passed the bound, each turned to start at its least corner ([`turned`]),
+    /// with its reading.
+    passed: Passed,
     /// The points placed, made the first round that adds any.
     placed: Option<Placed>,
     /// This round's triangles that passed, taken into `passed` once the round adds points (a
@@ -2149,8 +2166,10 @@ pub(crate) fn refine(
     // The triangulation of the points so far and what is known of its triangles, kept while
     // a round only adds its centroids (row PF2823): a round then inserts its new points and
     // reads only the triangles not read before. Anything else that changes the points (a
-    // lattice laid, a crease split, a fold mended) starts it again.
+    // lattice laid, a fold mended) starts it again; a crease's side halved starts the
+    // triangulation again but keeps the readings (PF2902).
     let mut live: Option<Live>;
+    let mut kept: Option<Passed>;
     let reader = Reader {
         bound,
         side,
@@ -2161,6 +2180,7 @@ pub(crate) fn refine(
     };
     'mesh: loop {
         live = None;
+        kept = None;
         loop {
             stop.check()?;
             let held = live.as_ref().map_or(0, |l| l.cdt.len());
@@ -2189,7 +2209,7 @@ pub(crate) fn refine(
                 None => live.insert(Live {
                     cdt: Triangulation::new(&s.xy, &s.segments, s.lenient, budget)
                         .map_err(failed)?,
-                    passed: HashMap::default(),
+                    passed: kept.take().unwrap_or_default(),
                     placed: None,
                     fresh: Vec::new(),
                     boundary: None,
@@ -2206,7 +2226,8 @@ pub(crate) fn refine(
                 // its reading is a function of its corners (and of the boundary's sides,
                 // which a round does not change).
                 let [t0, t1, t2] = *t;
-                if let Some(h) = l.passed.get(&(t0, t1, t2)) {
+                let key = turned(*t);
+                if let Some(h) = l.passed.get(&key) {
                     worst = worst.max(h.sag);
                     if h.leans {
                         leaning.push(*t);
@@ -2215,7 +2236,7 @@ pub(crate) fn refine(
                 }
                 match reader.read(s, *t, &mut l.boundary).ok_or_else(lost)? {
                     Read::Holds(h) => {
-                        l.fresh.push(((t0, t1, t2), h));
+                        l.fresh.push((key, h));
                         worst = worst.max(h.sag);
                         if h.leans {
                             leaning.push(*t);
@@ -2267,7 +2288,22 @@ pub(crate) fn refine(
                 halve.dedup();
                 split(s, &halve, surface).ok_or_else(lost)?;
                 halve.clear();
-                live = None;
+                // The other failing triangles' centroids go in with the halves, as they would
+                // the round after; where one repeats a point, they are all left to that round.
+                let mut placed = Placed::of(s, scale);
+                if added.iter().all(|g| placed.add(*g)) {
+                    for g in added {
+                        s.push(g, surface.point(g), None, false);
+                    }
+                }
+                // A halved side is a segment no more, its halves are new, and no other side
+                // stops or starts being one: a triangle that is still there has the same
+                // corners and boundary sides, so the same reading.
+                kept = live.take().map(|l| {
+                    let mut passed = l.passed;
+                    passed.extend(l.fresh);
+                    passed
+                });
                 round += 1;
                 if round > ROUNDS {
                     return Err(defect(TessDefect::Refinement {
@@ -3783,6 +3819,18 @@ mod tests {
             });
         }
         assert_eq!(calls, 4);
+    }
+
+    /// PF2902: the readings kept over a crease's side halved are found again whichever
+    /// corner the new triangulation lists a triangle from.
+    #[test]
+    fn a_triangle_has_one_key_whichever_corner_comes_first() {
+        let key = turned([4, 1, 7]);
+        assert_eq!(key, (1, 7, 4));
+        assert_eq!(turned([1, 7, 4]), key);
+        assert_eq!(turned([7, 4, 1]), key);
+        // The other way round is another triangle.
+        assert_ne!(turned([4, 7, 1]), key);
     }
 
     /// PF2901: a side's halving is asked only where its chord sags past the third corner. On
