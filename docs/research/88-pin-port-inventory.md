@@ -82833,6 +82833,14 @@ body's size is the nearer reading of PF2029's rule.
   (the pin has no size rule here).
 - retries: none. slow-downs: one read of the body's edge curves and vertex points, one foot
   per vertex, per `as_surfaces` call (measured above). sampled: none. solidcore bugs: none. pin-shape: none.
+- Known strict sides (re-review 12-11, P row filed by the coordinator; no code change): (a)
+  under a refusal of the shells or the body (`faces_made`) no vertex box is taken, so a later
+  left-out round judges the remaining faces on their own edges; (b) the vertex box misses the
+  body's extent where it comes from curve bulges between vertices (a can 1 mm tall and 100
+  across whose circles' vertices sit on one seam: 1 mm taken against about 141 mm). Both
+  judge a face by a smaller size than the body's, so they leave out faces, never keep one
+  past the body's rule.
+
 ## PF2871 as built (12-06, area-fish-step-3): the fish sheet's PastPatch faces after PF2868, and the undecided gap's kind
 
 Tracking row. After PF2868 (FS1) and PF2870 the three fish cuts were re-run (`face16727`,
@@ -83097,6 +83105,108 @@ the skin creases between the sections.
 - sampled: none. retries: none. slow-downs: none (-0.1% on the fuselage). solidcore bugs:
   loft-share-creases-simple-knots (new). pin-shape: none.
 
+## PF2871 (a) as built (12-06, area-fish-step-4): a continued patch kept at a raised gap
+
+Ruling 12-11 (coordinator, for review): where the pin's whole continuation (`MAX_EXTENSION`)
+brings an edge nearer but not within the allowance, keep the continued patch with the smaller
+raise under the existing `GapPastBody` rule; the body must pass the Full check, else the face
+keeps refusing `step_edge_past_patch`; past the rule, refuse as before.
+
+Fix (`scx-step` `assemble/extend.rs`, `continued_patch`): in that case each edge's gap on the
+whole continuation is asked in turn. The continued patch is kept when every gap is within the
+body's rule (`gap x MAX_ACCURACY_RATIO <= Assembler::size`) and none is worse than on the patch
+as given; the ends no edge needs are then dropped as before, judged against the same rule, and
+each gap past the zone is the edge's raise through the gap pass's usual record. The face is
+still refused at the first nearer edge where an edge is past the rule or worse, or where the
+whole continuation has an internal pole (`scx_surface::internal_pole_of`, new: the check's test
+2, `HasInternalPole`, exact control-point comparison at the net tolerance; a side collapsed to
+a point becomes an inner pole line once continued). The pole test stands in for the ruling's
+Full-check condition up front: the op does not run the check (12-08 rule).
+
+- Fish cuts: #16727 still refused. Its continuation crosses the patch's `v = 0` side, which
+  is partly collapsed, and so has an internal pole. Without the pole test the face built
+  (`around16727` SURF, 3 faces, #13348 raised to 5.69e-4 mm), but the import check found
+  `SurfaceFlaw InternalPole { V, 0.0 }` and `Crease`, and Full found 4 more undecided
+  (`EdgeOffFace`/`PcurveOffEdge` AtAllowance on #16707, `SsiRefused`, `RadialOrder`). That
+  fails the ruling's condition (2). #17292 and #18030 stay refused (0.049/0.055 mm continued,
+  past 31.3/1000). The pin keeps all of these, and its check fails them.
+- Synthetic: `an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch`
+  (elliptic half tube, arcs 2e-3 mm off, file stating 1e-7 mm) goes refused -> built, with both
+  arcs raised to about 2e-3 mm on the continued patch and Full clean. Arcs 0.05 mm off still
+  refuse.
+- Costs (instructions:u, dev profile, SURF, whole import, best of 3; slice 3 -> slice 4):
+  `around16727` 9.886G -> 9.881G (-0.05%), `face16727` (refused) 6.200G -> 6.210G (+0.16%),
+  `rational9` (refused) 52.118G -> 52.124G (+0.01%). The first draft asked every edge before
+  refusing and checked the pole on the kept patch: +20.7%, +2.8%, +18.0%. It was reordered so
+  a refusal comes at the first nearer edge as on main. Pin (release, whole import):
+  `around16727` 368.4G. The synthetic case was not measured on the pin (no pin run of the test
+  file).
+- Tests: the PF1836 test above re-expected on purpose (its 1e-7 mm half expected
+  `step_edge_past_patch`, which proved the continuation refused past the allowance; it now
+  expects the raised build and Full clean, plus a 0.05 mm case that still refuses);
+  `scx-surface health::tests::coincident_points_at_a_knot_are_a_pole` extended for
+  `internal_pole_of`. Removed: none. Gap: no test drives the pole refusal through
+  `continued_patch` (test-gaps.md).
+- Review fixes (12-11): (a) each edge's gap on a kept continued patch is raised to the exact
+  pcurve writer's reading there (`writer_reading`, row PF2658), as on the patch as given, so
+  the writer's ULP-level `pcurve_off_surface` refusal cannot come back on a continued patch;
+  (b) the internal-pole test also covers the allowance path: it runs on the patch as kept
+  (after the unneeded ends are dropped), on both paths, so a face left as given or kept
+  without the collapsed end is not refused for it. Test:
+  `an_edge_past_a_patch_side_collapsed_to_a_point_is_refused` (an elliptic cone's patch, its
+  apex side collapsed, two lines run 2e-3 mm past the apex in a file stating 0.01 mm: built
+  before with `InternalPole`, now refused; the held `step_edge_past_patch` is named after the
+  draft's own refusal of the lines' ends on the patch as given, `UseEndOffVertex`). Costs over
+  PF2870's branch (slices 3 and 4 together, instructions:u): `around16727` 9.879G -> 9.909G
+  (+0.31%), `face16727` 6.199G -> 6.192G (-0.11%), `rational9` 52.076G -> 52.130G (+0.10%).
+  Found while building the test: the same face on a circular cone (read as the `Cone`
+  quadric) does not finish; `scx_brep::pcurve::place_items` spins for over 17 minutes
+  (row needed; not this branch's code).
+- retries: none. The widened path is decided from the gaps already asked of the continuation;
+  nothing is asked again with other settings. slow-downs: above. sampled: none (the pole test
+  is exact). solidcore bugs: none. pin-shape: none.
+
+## PF2869 checked (12-06, area-fish-step-4): no change; the fish edges are fitted once PastPatch is past
+
+PF2869 asked that `uv_line` offer a NURBS face's boundary iso line within the edge's recorded
+accuracy, not the zone, for the polyline-chord edges 7e-3 to 2.8e-2 mm off #16727. Tried and
+not kept. The affine iso line's same-parameter gap is past the edge's recorded accuracy on
+#16727's edges: three fail the three-point screen at their reach (0.0071, 0.0073, 0.0281 mm),
+and #13348's certified line gap [0.023801, 0.023814] mm is above its 0.023797 mm accuracy
+(the accuracy is the distance to the surface; the line, affine in the edge's parameter, is
+not the nearest point). The probe with the `PastPatch` refusal switched off (no code kept)
+builds #16727 on `around16727` with the fitted pcurves (`fitted_loops`), with or without the
+widened `uv_line`; that cut's sheet then keeps 3 faces and refuses `step_gap_past_body` only
+on #17292 and #18030 (gaps 0.084 and 0.090 mm). So the face's blocker is PF2871's cause (a),
+the continuation rule, not the iso lines. The pin fits these with SMLib's trims and raises the
+edges to their gaps (its check then fails the body, Test #59 and #82).
+## PF2897 slice 1 as built (12-06, join-cost-1): equal-weight rational edge curves read as polynomials
+
+SolidCraft's call, `join(brep, edge, gap = zone, angle = 0.5 deg, curvature = 0.5 deg / length)` then `smooth`, `tangent`, `crease(1e-9)`, took about 300 ms per body on the fillet-rim Blob (PF2885's capture, 5 edges). Nearly all of it was one edge, where the round meets the top plane: its curve is a cubic with 284 knots stored rational with every weight 1. A rational curve's jet over an interval is a quotient of enclosures, so the Lagrange remainder of the piece models was about 1.8e6 at piece width 1/32 and still 4e-6 at 1/128, and the proof halved every piece down to 1/256 or less (4278 units, 4661 with the other claims).
+
+- **Polynomial twin (`Edge::poly`, `NurbsCurve::as_polynomial`).** A NURBS curve whose weights are all one number is its polynomial curve on the same knots exactly (the basis sums to one, so the weights cancel), as `NurbsSurface::as_polynomial` already does for nets. `Edge` keeps the twin and reads its piece models and `resolves` from it. Point brackets at the stations still read the stored curve, so the station witnesses are bit for bit the same. A polynomial of degree below `N + first` has zero remainders (`low_polynomial`), so no jet over the piece is taken.
+- **Net composition (`NetUse::along_cell`).** The bivariate Taylor terms' weights `du^a dv^b / (a! b!)` are formed once per cell instead of once per coordinate, and terms along a held (iso) coordinate are skipped. Each term scales the model by the float partial (`scale`) instead of multiplying two models. Brackets change only in their last digits and are no wider; every decision is the same.
+
+Per edge, instructions:u of `join` alone (record read subtracted), dev profile with debug-assertions off, one pinned core, best of 3. Base is main 45e139cdc4. The pin column runs SolidCraft's pin-side `smooth_edges::join` copied as it is (8 span middles plus the ends, float evaluation, uncertified) in a release build. The pin cannot read an scx record, so it runs on the same Blob rebuilt in solidcore from the 7-piece rim profile (extrude 10, r1 rim fillet): the same shape and edges, but not the captured curves.
+
+| edge | answer (scx, both builds) | base | branch | pin | pin answer |
+|---|---|---|---|---|---|
+| bottom rim | crease at a station | 1.69M | 1.69M | 0.18M | crease |
+| wall seam | G2 | 6.86M | 3.54M | 0.30M | smooth |
+| wall / round | G1, G2 refuted; crease(1e-9) true (station angle 1.18e-9) | 731.8M | 472.3M | 0.62M | tangent, not smooth, no crease |
+| round / top | G1, G2 refuted | 5478.1M | 211.9M | 0.53M | tangent, not smooth, no crease |
+| round seam | G2; crease(1e-9) true (station angle 1.18e-9) | 73.3M | 43.8M | 0.67M | smooth |
+| total | | 6.29G | 0.733G | 2.05M | |
+
+Every `Join` value is the same before and after: proved order, limit witness and drop, and station witness. The round/top edge goes from 372 ms to about 20 ms. The two crease(1e-9) answers the pin does not give come from certified station angles just above 1e-9. Base gives them too, and the pin's crease rule allows for the off-surface distance times curvature, so they are not changed here.
+
+What remains on the wall/round edge: 179 pieces each for G0 and G1, none split. About half of them are the one-ulp pieces `NetUse::crossings` cuts at each of the net's knot lines (every 1/16). Cutting once per crossing halves that edge's cost (472M to 269M), but it moves the G2 refutation's witness by one ulp, and every net-use proof downstream shares those cuts, so it is left for a slice of its own. The rest is `partials_over_piece` at orders 2, 6 and 7, and interval multiplies.
+
+The held SolidCraft body in `tests/join.rs` shows continuity's proofs cheaper too: 30020 units to 8648, while join stays at 3114. Its cost margin is now asserted at 2x, not 4x, with no decision changed.
+
+Tests added: `equal_weights_drop_to_the_same_points` (scx-nurbs `curve.rs`). `an_edge_curve_whose_weights_are_all_one_number_is_read_as_a_polynomial` (scx-bodyq `along.rs`): a weight-2 cubic gives the same hull at the polynomial's 7 units, where reading it rational costs 28.
+
+retries: none. slow-downs: none; `Edge::of` builds the twin once per edge (one copy of the knots and points, only for equal-weight rational curves). sampled: none. solidcore bugs: none. pin-shape: none.
 ## offset-ssi-3 slice 1 as built (12-11, area-offset-ssi-3-1): SD335, the dome's pole pair
 
 - **Cause.** SD335 read the outward dome's meridian bands as 3e-8 wide. They were laid 1.9e-3
@@ -83328,3 +83438,21 @@ band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.
   retries: none. slow-downs: one curve-curve gap search per piece the paired path leaves
   unproved (`// perf:` at `proved_apart`); within noise on the thread ops above. solidcore
   bugs: none (the pin builds the case; its check has no face-crossing test). pin-shape: none.
+## PF2901 slice 1 as built (12-11, mesh-refine-1): a crease side is halved only under its own fold
+
+PF2880 (merged 12-11) halves a crease's side in place of the centroid when a failing triangle on it faces away from the surface. Its premise is a lattice point beside a slit lying nearer the slit than the slit's chord sags. On SolidCraft's aircraft piece (#813) the rule also fired where that premise is false: under the deferred display plan (`Proofs::Defer`) on faces 62 and 74, and under the per-direction lattice (PF2872's experiment) on face 62. There the triangle's third corner lies far from the chord (a boundary point 0.13 away against a sag of 1e-9 on face 62), so the triangle is too big for its bend, not standing on a sagging chord. Halving the side then fans the same corner over two folded halves, twice as many each round: face 74 had 163 840 halved sides at round 16, and `split` reads every segment for each side, so each round cost more than the last. Main's Defer display plan of the piece did not finish (killed after 4 min, 99% in `refine`).
+
+`curved::refine` now halves the side only where its chord sags past the third corner (`sags_past`: the surface point at the side's `uv` middle is farther from the chord's middle than the corner is from the chord's line). Otherwise the triangle takes its centroid as any failing triangle does. Each halving quarters the side's sag, so a side is halved at most log4(sag / distance) times. No bound changed: every triangle is still read by the same bound before it is kept.
+
+Results (scx-tess probe, test profile, one core, instructions:u of the whole run, record read included; capture #813 at chord 0.10457905752536364):
+
+| case | main ccb25d10 | branch | pin |
+|---|---|---|---|
+| capture `display_plan` Prove, triangles | 345 804 | 345 804 | no pin record of the capture |
+| capture Prove, instructions | 203.85G | 203.86G | |
+| capture `display_plan` Defer | killed after 4 min (runaway) | 169.7G, 547 076 triangles | |
+| face 62 alone, per-direction lattice (PF2872 experiment, not on this branch) | runaway (143k sides halved by round 18) | 7.0 s, 28 727 triangles | 48 905 triangles (mesh-fold-1's figure) |
+
+Tests: `a_fold_far_from_a_creases_chord_takes_its_centroid` (tests/nurbs.rs) is a block top whose strip between two creases a hundredth apart is pulled back over its crease. Under Defer at chord 0.2, main halves 1, 2, 3, 6, 12, ... 6144 sides by round 13 and runs out of a budget of a million units after 43 s; the branch meshes it closed in 630 triangles in 9 ms. `a_side_is_halved_only_where_its_chord_sags_past_the_far_corner` (curved.rs) covers the premise on a cylinder. PF2880's `a_fold_on_a_creases_chord_halves_the_crease` passes unchanged.
+
+retries: none. slow-downs: one surface point per crease side under a folded failing triangle, read again by `split` when the side is halved (faces with creases only; capture Prove +0.002%). sampled: none. solidcore bugs: none. pin-shape: none.

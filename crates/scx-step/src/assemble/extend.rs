@@ -14,9 +14,13 @@
 //!
 //! The pin's limits are kept: an end is continued by at most [`MAX_EXTENSION`] of its end span
 //! as given, none of a direction the patch closes in (a trim past that end wraps round), and
-//! none where a continued weight would not be positive. An edge that runs past an end farther
-//! than that is refused, as the pin's record refuses its pcurve past the knot range
-//! ([`BuildError::PastPatch`]). Unlike the pin, which continues each
+//! none where a continued weight would not be positive. Where the whole continuation brings an
+//! edge nearer but not within the allowance, the continued patch is still kept if every edge's
+//! gap on it is within the body's rule for a raised gap (its size over Test 82's ratio, as
+//! [`BuildError::GapPastBody`]) and the continuation crosses no side collapsed to a point,
+//! each gap past the zone the edge's raise (row PF2871). An edge
+//! that runs past an end farther than that is refused, as the pin's record refuses its pcurve
+//! past the knot range ([`BuildError::PastPatch`]). Unlike the pin, which continues each
 //! end to the box of the face's pcurves, an end is continued by that whole allowance, and only
 //! the ends some off edge needs are kept: each is dropped in turn where the edges stay on
 //! without it. The face is bounded by its loops, so the farther end changes no face.
@@ -27,7 +31,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Surface, extend};
+use scx_surface::{Surface, extend, internal_pole_of};
+
+use scx_num::consts::MAX_ACCURACY_RATIO;
 
 use super::{Assembler, Reach, Result};
 use crate::GapKind;
@@ -58,18 +64,19 @@ fn end_spans(n: &NurbsSurface<3>, axis: ParamAxis) -> Option<(f64, f64)> {
 
 impl Assembler<'_> {
     /// The surface of face `fi` continued past the ends of its knot range that `off`, its
-    /// edges found off it, need, where each of them is then on it within the allowance, with
-    /// each one's gap on it past the zone (in `off`'s order, `None` within the zone); `None`
-    /// to leave the face as it is (module notes).
+    /// edges found off it, need, where each of them is then on it within the allowance (or,
+    /// where the whole continuation leaves one past it, within the body's rule for a raised
+    /// gap, row PF2871), with each one's gap on it past the zone (in `off`'s order, `None`
+    /// within the zone); `None` to leave the face as it is (module notes).
     ///
     /// # Errors
     ///
     /// [`BuildError::PastPatch`] (held by the caller until the records finish) for an edge
-    /// the whole continuation brings nearer (its gap
-    /// falls by more than the zone, past both gaps' brackets) without putting it within the
-    /// allowance: it runs
-    /// past the patch's end farther than the pin continues a patch, and the pin's record
-    /// refuses its pcurve there ("parameter interval outside the natural domain").
+    /// the whole continuation brings nearer (its gap falls by more than the zone, past both
+    /// gaps' brackets) without putting it within the allowance, where an edge's gap on the
+    /// continuation is then past the body's rule or worse than on the patch as given: it
+    /// runs past the patch's end farther than the pin continues a patch, and the pin's
+    /// record refuses its pcurve there ("parameter interval outside the natural domain").
     pub(super) fn continued_patch(
         &self,
         fi: usize,
@@ -116,12 +123,13 @@ impl Assembler<'_> {
             (Some(a), Some(b)) => a <= b + reach.bracket(),
             (Some(_), None) => false,
         };
-        // Each edge's gap on `s` past the zone, or `None` where one is past the allowance, or
-        // (given `kept`, the gaps on the kept surface) where one is worse than there: the
-        // trial is then refused whatever the later edges' gaps, so they are not searched
-        // (row SD157).
+        // Each edge's gap on `s` past the zone, or `None` where one is not `within` (the
+        // allowance, or the body's rule below), or (given `kept`, the gaps on the kept
+        // surface) where one is worse than there: the trial is then refused whatever the
+        // later edges' gaps, so they are not searched (row SD157).
         let on = |s: &Surface,
                   kept: Option<&[Option<f64>]>,
+                  within: &dyn Fn(f64) -> bool,
                   budget: &mut Budget|
          -> Result<Option<Vec<Option<f64>>>> {
             let mut gaps = Vec::with_capacity(off.len());
@@ -130,7 +138,7 @@ impl Assembler<'_> {
                     OnSurface::prove_then(*id, curve, interval, s, aims, budget, stop)
                         .map(|(a, b, _)| (a, b))
                 })?;
-                if g.is_some_and(|g| g > allowance) {
+                if g.is_some_and(|g| !within(g)) {
                     return Ok(None);
                 }
                 if kept.is_some_and(|kept| !no_worse(g, kept.get(k).copied().flatten())) {
@@ -147,20 +155,54 @@ impl Assembler<'_> {
         if ends.is_empty() {
             return Ok(None);
         }
-        let Some(mut gaps) = on(&all.surface, None, budget)? else {
+        let in_allowance = |g: f64| g <= allowance;
+        // The body's rule for a raised gap (`BuildError::GapPastBody`, rows PF1659, PF2029):
+        // at most the body's size over Test 82's ratio.
+        let size = self.size();
+        let in_body = |g: f64| size.is_some_and(|s| g * MAX_ACCURACY_RATIO <= s);
+        let mut within: &dyn Fn(f64) -> bool = &in_allowance;
+        let mut gaps = if let Some(gaps) = on(&all.surface, None, within, budget)? {
+            gaps
+        } else {
+            // Row PF2871 (ruling 12-11): the whole continuation brings an edge nearer but
+            // not within the allowance. Where every edge's gap on it is within the body's
+            // rule and none is worse than on the patch as given, the continued patch is
+            // kept and each gap past the zone is the edge's raise, as a gap on the patch as
+            // given is. Past the rule, or where the whole continuation crosses a side
+            // collapsed to a point (that side would be an inner pole line, the check's test
+            // 2), the edge runs past the patch farther than the pin continues one, and is
+            // refused. Each edge is asked in turn, and the face is refused at the first
+            // nearer edge once either is known, as before this row it was refused there.
+            let refused = |edge: u64| BuildError::PastPatch {
+                face: self.faces.get(fi).map_or(0, |f| f.entity),
+                edge,
+            };
+            let mut found = Vec::with_capacity(off.len());
+            let (mut first, mut fits) = (None, true);
             for (entity, id, curve, interval, was) in off {
                 let g = Self::gap(reach, *entity, GapKind::EdgeToFace, |aims| {
                     OnSurface::prove_then(*id, curve, interval, &all.surface, aims, budget, stop)
                         .map(|(a, b, _)| (a, b))
                 })?;
-                if g.is_some_and(|g| g < was - 2.0 * reach.bracket()) {
-                    return Err(BuildError::PastPatch {
-                        face: self.faces.get(fi).map_or(0, |f| f.entity),
-                        edge: *entity,
-                    });
+                fits &= g.is_none_or(in_body) && no_worse(g, Some(*was));
+                if first.is_none() && g.is_some_and(|g| g < was - 2.0 * reach.bracket()) {
+                    first = Some(*entity);
+                    if let Surface::Nurbs(c) = &all.surface
+                        && internal_pole_of(c).is_some()
+                    {
+                        return Err(refused(*entity));
+                    }
                 }
+                if let (Some(e), false) = (first, fits) {
+                    return Err(refused(e));
+                }
+                found.push(g);
             }
-            return Ok(None);
+            if first.is_none() {
+                return Ok(None);
+            }
+            within = &in_body;
+            found
         };
         // The patch as given ends the chain of dropped ends, and each edge's gap on it is
         // known (the gap pass's, in `off`): no search. Where no edge's gap there grows past
@@ -192,7 +234,7 @@ impl Assembler<'_> {
             }
             let fewer = extend(&surface, boxed(&kept)).ok().map(|x| x.surface);
             let fewer = match fewer {
-                Some(s) => on(&s, Some(&gaps), budget)?.map(|g| (s, g)),
+                Some(s) => on(&s, Some(&gaps), within, budget)?.map(|g| (s, g)),
                 None => None,
             };
             // Kept without the end where no edge's gap grows past its bracket (`on` refuses
@@ -208,6 +250,26 @@ impl Assembler<'_> {
                     }
                 }
             }
+        }
+        // Row PF2871 (review 12-11): a patch kept continued, its edges within the allowance
+        // on it or raised, is no patch whose own flaw the face takes on: continued across a
+        // side collapsed to a point, that side is an inner pole line (the check's test 2),
+        // and the face is refused at its first edge brought nearer, as past the continuation.
+        // The patch as kept is asked, so an end the edges do not need, dropped above, never
+        // refuses the face.
+        if let Surface::Nurbs(c) = &best
+            && internal_pole_of(c).is_some()
+        {
+            let edge = off
+                .iter()
+                .zip(&gaps)
+                .find(|(o, g)| g.is_none_or(|g| g < o.4 - 2.0 * reach.bracket()))
+                .or_else(|| off.first().zip(gaps.first()))
+                .map_or(0, |(o, _)| o.0);
+            return Err(BuildError::PastPatch {
+                face: self.faces.get(fi).map_or(0, |f| f.entity),
+                edge,
+            });
         }
         Ok(Some((best, gaps)))
     }
