@@ -99,12 +99,10 @@ fn balls_a_little_apart_along_and_aslant_their_axes_are_built() {
 /// answer, which `scx_check::contract` does not take, as it takes no empty body).
 ///
 /// At 1e-11 the lens the balls share is 9.95e-12 deep and about 1.4e-5 wide, the same object
-/// as the 3e-11 lens PF2748 refuses `ThinnerThanResolution`. Empty there is not proved a
-/// touch: it is the guard's numeric zero (the feet's rounding read as `EPS_REL` of the
-/// faces' size, the pin's `SM_EFF_ZERO`, 1e-11 at size 10), kept for pin parity, while the
-/// closed-form feet are exact to about 3.5e-14. Debt PF2924: read the feet's real rounding,
-/// and this intersection refuses `ThinnerThanResolution`. Until then empty or that refusal
-/// is taken.
+/// as the 3e-11 lens PF2748 refuses: the intersection is refused `ThinnerThanResolution`.
+/// The feet are closed forms, exact to about 5e-14 here (PF2924); the guard's old numeric
+/// zero, `EPS_REL` of the faces' size (the pin's `SM_EFF_ZERO`, 1e-11 at size 10), read the
+/// lens as a touch and returned the empty result.
 ///
 /// The union and the difference are built, contract-clean, at the closed-form volumes (the
 /// lens adds nothing at 1e-7). The pin refuses all three (`triangle_decomposition`: legs
@@ -127,18 +125,16 @@ fn a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch() {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let got = boolean(&a, &b, op, &mut cx);
             if op == BooleanOp::Intersect && !exact {
-                // PF2924 debt: empty (the guard's numeric zero) or the refusal truth owes.
-                match got {
-                    Ok(done) => assert_eq!(
-                        [done.body.faces().len(), done.body.shells().len()],
-                        [0, 0],
-                        "{at:?} {op:?}"
+                assert!(
+                    matches!(
+                        got,
+                        Err(BooleanError::Refused(
+                            BooleanRefusal::ThinnerThanResolution { .. }
+                        ))
                     ),
-                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
-                        ..
-                    })) => {}
-                    Err(e) => panic!("{at:?} {op:?}: {}", e.name()),
-                }
+                    "{at:?} {op:?}: {:?}",
+                    got.as_ref().map(|d| d.body.faces().len()).map_err(|e| e.name())
+                );
                 continue;
             }
             let done = got.unwrap_or_else(|e| panic!("{at:?} {op:?}: {}", e.name()));
