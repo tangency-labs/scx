@@ -142,11 +142,13 @@ pub fn display_mesh(
 /// as [`crate::grid`]'s bound them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Bends {
-    /// The largest eigenvalue of `[[q_0, q_1], [q_1, q_2]]`: `|D²S[d, d]| / |d|²`.
+    /// The largest eigenvalue of `[[q_0, q_1], [q_1, q_2]]`: `|N · D²S[d, d]| / |d|²`.
     pub(crate) m: f64,
     /// `|dN| / |d|`.
     pub(crate) turn: f64,
-    /// `|S_uu|`, `|S_uv|`, `|S_vv|`.
+    /// `|N · S_uu|`, `|N · S_uv|`, `|N · S_vv|`, `N` the unit normal: the parts of the second
+    /// partials off the surface, the only parts a chord sags by to second order (a part along
+    /// the surface moves the point along it, PF2902).
     pub(crate) q: [f64; 3],
     /// `|∂N/∂u|`, `|∂N/∂v|`.
     pub(crate) r: [f64; 2],
@@ -192,7 +194,13 @@ pub(crate) fn bends(surface: &Surface, lo: Point2, hi: Point2, (su, sv): (f64, f
             };
             let (a, b) = (s_u / su, s_v / sv);
             let (aa, ab, bb) = (s_uu / (su * su), s_uv / (su * sv), s_vv / (sv * sv));
-            let q = [aa.length(), ab.length(), bb.length()];
+            let nn = a.cross(b);
+            let len = nn.length();
+            if !(len.is_finite() && len > 0.0) {
+                continue;
+            }
+            let unit = nn / len;
+            let q = [aa, ab, bb].map(|d| unit.dot(d).abs());
             if !q.iter().all(|x| x.is_finite()) {
                 continue;
             }
@@ -201,12 +209,6 @@ pub(crate) fn bends(surface: &Surface, lo: Point2, hi: Point2, (su, sv): (f64, f
             }
             // The unit normal's partials: the normal's, less their part along it, over its
             // length.
-            let nn = a.cross(b);
-            let len = nn.length();
-            if !(len.is_finite() && len > 0.0) {
-                continue;
-            }
-            let unit = nn / len;
             let across = |d: Vec3| (d - unit * unit.dot(d)).length() / len;
             let r = [
                 across(aa.cross(b) + a.cross(ab)),
@@ -419,7 +421,9 @@ mod tests {
 
     /// The pin's `a_flat_spline_is_planar_and_a_bent_one_is_not`: a flat patch has no bend;
     /// the twisted one (a hyperbolic paraboloid) has its closed form, `S_uv = (0, 0, z)` and no
-    /// other second partial, so `m = |S_uv|` in `uv` scaled by 1.
+    /// other second partial, so `m = |N · S_uv|` in `uv` scaled by 1: `z N_z`, `N_z = 12 /
+    /// |n|` with `n = (-3zv, -4zu, 12)` at the sample `(u, v)`, largest at the sample nearest
+    /// the origin.
     #[test]
     fn a_flat_spline_has_no_bend_and_a_twisted_one_its_own() {
         assert!(flat(&patch(0.0)));
@@ -428,15 +432,16 @@ mod tests {
         assert_eq!(bends(&patch(0.0), lo, hi, (1.0, 1.0)), Bends::ZERO);
         let b = bends(&patch(0.5), lo, hi, (1.0, 1.0));
         assert!(b.q[0] <= 1e-15 && b.q[2] <= 1e-15, "{b:?}");
-        assert!((b.q[1] - 0.5).abs() <= 1e-15, "{b:?}");
-        assert!((b.m - 0.5).abs() <= 1e-15, "{b:?}");
+        let near = 0.5 * 12.0 / hypot(hypot(1.5 * 0.5 / 9.0, 2.0 * 0.5 / 9.0), 12.0);
+        assert!((b.q[1] - near).abs() <= 1e-14, "{b:?} {near}");
+        assert!((b.m - near).abs() <= 1e-14, "{b:?}");
         // The normal turns: `n_u = S_u x S_uv = (0, -4z, 0)`, `n_v = S_uv x S_v = (-3z, 0, 0)`,
         // so `|N_u| <= 4z / |n|` and `|N_v| <= 3z / |n|`, `|n| >= 12`.
         assert!(b.r[0] > 0.0 && b.r[0] <= 0.5 * 4.0 / 12.0, "{b:?}");
         assert!(b.r[1] > 0.0 && b.r[1] <= 0.5 * 3.0 / 12.0, "{b:?}");
         // Scaled `uv`: each partial over its axes' scales.
         let s = bends(&patch(0.5), lo, hi, (2.0, 4.0));
-        assert!((s.q[1] - 0.5 / 8.0).abs() <= 1e-15, "{s:?}");
+        assert!((s.q[1] - near / 8.0).abs() <= 1e-14, "{s:?}");
     }
 
     /// A quarter of a cylinder of radius `r` and height 40 about z, the exact rational net:

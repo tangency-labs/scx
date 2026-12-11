@@ -83603,3 +83603,24 @@ With normal-part sizing on top (not on this branch): capture Defer 88.9G, 491 21
 Tests: `a_triangle_has_one_key_whichever_corner_comes_first` (curved.rs). The crate's tests pass unchanged (oracle-checked meshes, PF2880's and PF2901's crease tests).
 
 retries: none. slow-downs: one `Placed` set of the face's points per halving round (replaces a full re-read of the face). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2902 slice 2 as built (12-11, mesh-refine-1): a halved crease side split in place; Defer sizing by the normal part
+
+`Triangulation::split` (scx-algo) adds a point and, where the side it is given is a segment, makes that segment two through the point, as a fresh run with the two halves would. A side's `uv` middle, once scaled, can be just off its segment, and `insert` alone would keep the whole segment beside the point. `curved::refine` now halves a crease side in the triangulation it holds instead of making the triangulation again. A round that halves sides then costs only its new triangles, like a centroid round (PF2823).
+
+The deferred display plan's lattice (`sampled::bends`) is now sized by the parts of the second partials off the surface, |N · S_ij|, in place of |S_ij|. To second order a chord sags only by the normal part; the part along the surface moves the point along it. A surface whose parametrisation stretches (the loft's sections) had its lattice sized for a bend it does not have.
+
+Results (scx-tess probe, test profile, one core, instructions:u of the whole run; capture #813 at chord 0.10457905752536364, loft = SolidCraft fuselage control at chord 0.1):
+
+| case | main + PF2901 s1 + PF2902 s1 | split in place | + normal sizing (branch) | pin |
+|---|---|---|---|---|
+| capture `display_plan` Defer | 86.1G, 547 242 triangles | 70.1G, 547 242 | 66.0G, 491 212 | no pin record of the capture |
+| capture Prove | 188.0G, 345 836 | 175.7G, 345 836 | 175.7G, 345 836 (sizing is Defer only) | |
+| loft Defer, min angle on | 14.7G, 404 834 | 14.7G, 404 834 | 4.6G, 113 052 | 0.64G, 24 302 triangles (`plan` alone, no min angle) |
+| loft `tessellate` | 6.97G, 143 418 | 6.97G, 143 418 | 6.97G, 143 418 | 0.64G, 24 302 |
+
+Against main before PF2901 (capture Defer ran away) and with slice 1 alone (169.7G): capture Defer is 2.6 times cheaper with 10% fewer triangles.
+
+Tests: `a_split_segment_is_its_two_halves_as_a_fresh_run_makes_them` (cdt.rs: a point 1e-12 off a ring's side and a slit used twice, each the same triangles as a fresh run with the halves). `a_flat_spline_has_no_bend_and_a_twisted_one_its_own` now checks the hyperbolic paraboloid's normal part, `z N_z` at the sample nearest the origin, in place of `|S_uv|`. `a_sampled_display_mesh_lays_about_the_pins_triangles` (tests/poles.rs) now allows 40% below the pin's count, up from 30%. The corner and last row lay 440 and 200 against the pin's 624 and 308; sized by the whole partials they laid 612 and 226. Every triangle is still read to the chord, so the lower count is the surface needing fewer triangles. This is a deliberate change of a parity bound, for review.
+
+retries: none. slow-downs: none (one constraint walk per halved side, replacing a triangulation of the face). sampled: the Defer lattice sizing was sampled before and still is (`Quality::Sampled`); the reading it sizes is unchanged and still holds every triangle to the chord. solidcore bugs: none. pin-shape: none.
