@@ -156,6 +156,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`fill-point-foot-on-first-grid-patch`](#fill-point-foot-on-first-grid-patch): the general fill measures and holds a point at the foot on the patch nearest on a coarse grid, not at the point's nearest foot, so it reports a miss of 0.12 where its fill passes within 2.1e-6 and refines for nothing.
 - [`g2-setback-fill-hooks`](#g2-setback-fill-hooks): a curvature-continuous setback fill's boundary on a face crosses its rounds' rail lines toward the rounded edge and turns back (a hook), 0.22 r at the default setback.
 - [`g2-fill-bulges-past-planes`](#g2-fill-bulges-past-planes): a G2 corner patch on a convex box corner, set back 11 to 15 at r 5, reaches up to 1.3e-3 past the box's planes inside its trim.
+- [`loft-share-creases-simple-knots`](#loft-share-creases-simple-knots): a loft through smooth spline sections whose knots nearly agree moves them to a shared mean, leaving triple knots where the skin creases between the sections.
 
 **Solver, boxes and queries**
 
@@ -975,7 +976,8 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Truth: carried rigidly by the rotation-minimising frame with its centroid on the path, the disc sweeps pi r^2 L cos theta (L the path's length), since its normal keeps its part cos theta along the tangent. The same path as lines and arcs gives that to 1e-14 on both kernels. The walls are not smooth across the joint: the carrying turn kappa B jumps with the curvature there, so a point w of the disc changes its speed by kappa B x w, which has a part along the disc's normal for a disc not square to the path. The true walls crease along the joint's section, and the exact sweep's walls meet there on an edge.
 - solidcore (ba1011fe0d, probe of `solidcraft_kernel_solidcore::sweep_point_path_with`, plain `SweepControl`): skins the joined path as one surface across the joint and rounds the crease. Volume off by -2.5e-6, -5.8e-6, -2.4e-5 (90 degrees, theta 50, 70, 85) and -1.9e-5, -4.3e-5, -1.8e-4 (170 degrees). A circle's two cubic spans turning one way (no jump) are right to 7e-8.
 - scx: cuts the skin at each joint where the curvature jumps enough for the crease to matter (`scx_paths` path_sweep `Walk::creased`, `Loft::with_corners`), and gives pi r^2 L cos theta to 3e-11 on these. Before PF2847 it rounded the crease too (-1.9e-5, -4.4e-5, -1.8e-4 at 90 degrees). Test: `crates/scx-paths/tests/path_sweep.rs`, `an_oblique_profile_is_cut_where_the_path_s_curvature_jumps`.
-- Evidence: research 88, "PF2847 as built"; the probes of cs-review-2 (12-11).
+- The open chain's sheet too (`sweep_sheet_point_path_with`, a line and a circle chain, theta 70, r 1.54, along the S-curve of two rho 5 quarters and along a line of 3 into one): the pin's S-curve ring is one face, +2.0e-5 in area, and its S-curve band is refused by SMLib's check (an edge 1.3e-3 off its surface); the line into the quarter is -7.4e-7 (band) and +2.7e-8 (ring). scx cuts the sheet the same way (PF2862, `scx_make::loft::loft_sheet_with_corners`): within 1e-9, a face per span (it was -4.4e-5 to +7.3e-5, one face, before). Test: `an_oblique_chain_is_cut_where_the_path_s_curvature_jumps`.
+- Evidence: research 88, "PF2847 as built" and "PF2862 as built"; the probes of cs-review-2 (12-11).
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
@@ -1613,6 +1615,17 @@ Evidence: `crates/scx-blend/tests/g2_hook.rs`; `t_fillets` DIFFERS (`cov-fillet-
 - scx: the same figures (SolidCraft measured 5.9e-4, 1.3e-3, 3.4e-6, 6.5e-6 and 2.8e-4 on scx's patch). The hole boundary and the fill are the pin's. Recorded and accepted for parity. The fix (row PF2211, tier L, with the fill research PF2047) needs the fill to keep that sign, for example hull rows like PF2143's.
 
 Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps_the_g2_patch_inside_the_box_planes` (ignored, PF2211); pin probe of the SolidCraft test at 303f928276.
+
+### `loft-share-creases-simple-knots`
+
+**A loft through smooth (C2) spline sections whose knots of different sections nearly agree moves them to their mean, so each becomes a triple knot and the skin is only C0 there, creased between the sections.**
+
+- Input: SolidCraft's 28-section fuselage (sections at stations 360 to 985, each a closed cubic spline through 121 points, fitted as 120 Bezier pieces joined as one drawn curve, `loft_runs` with tangent joints). Rebuilt with `scx_planar::spline::fit_beziers` the column's knots are bit-equal to SolidCraft's capture.
+- Truth: every section is a C2 cubic spline, and each keeps its own shape on its own parameter, so all its knots stay simple when the column's curves are brought to one knot vector (inserting the other sections' knots changes no curve). A skin through C2 curves on one knot vector with simple knots is C2 along the sections: there is no crease.
+- solidcore (current pin, probe of `loft_runs` on the same Bezier pieces): the column has 3532 knots, 118 of them triple and 9 double. `unify_column` moves breaks of different sections within `near` (here 1e-6 in parameter) to their mean without asking whether the break is smooth in its own curve; moved, the spans either side are stretched by different factors, so the knot cannot be removed again and stays at full multiplicity. The sections stay G1 at those knots, but their speed ratios differ from section to section, so the skin creases between them (SolidCraft measured up to 0.0046 degrees; 144 joints lost parametric C2).
+- scx before PF2889: the same (3523 knots, 118 triple). scx now moves only a break of full multiplicity in its own curve (to the mean, or onto held breaks beside it); a simple or partial knot is held, and moves only to meet held knots a rounding away (`REMOVAL` roundings of 1, as sections of one shape placed apart give). The fuselage column has 3313 knots, all simple: 210 fewer control points per section (3309 against 3519), no C0 knot line, and its closest control points 2.1e-3 apart (1.5e-4 before).
+- Evidence: `scx-make/src/loft/runs.rs` tests `near_simple_knots_of_other_sections_are_held_and_stay_simple`, `held_knots_a_rounding_apart_are_one_simple_knot`, `a_free_corner_moves_onto_a_held_knot_beside_it`; research 88, "PF2889 as built".
+- Seen: current pin (probed).
 
 ## Solver, boxes and queries
 
@@ -2986,4 +2999,26 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: refused `ThinnerThanResolution`. Brett's sub-resolution ruling (12-10, clause (c)): no whole lump is removed; a result that would drop one stays refused by name (coordinator 12-10). The strip the build drops is held to the result's connectivity, and an empty result with a wall dropped is a lump removed whole (PF2748). Tests: `crates/scx-boolean/tests/strip_cubes.rs`, `a_strip_union_is_one_solid_and_its_intersection_refused_across_offsets`, `a_wider_box_union_keeps_the_exit_crossing_across_offsets`, `a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing`, `imported_accuracies_union_to_one_solid_and_refuse_the_intersection`. The unions and differences are unchanged.
 - Also refused (PF2867): the same cubes with every edge a straight degree-1 NURBS curve (`strip_cubes_with_nurbs_straight_edges_union_to_one_solid_and_refuse_the_intersection`, d 2e-6 to 9.99e-6), whose wedge's pieces are read as lone pieces lying on the other cube's faces: a lone piece's film is held against a lump or shell removed whole (not against a split, which would refuse the pin's grooved-target wedge cuts); and below the collapse offsets (`below_the_collapse_offsets_the_union_is_two_touching_solids_and_the_intersection_refused`, d 1e-7 to 5e-7), where B's corner edge is read as lying on A's face y = 20 and dipping `d` through it with both its faces rising to it: the wedge is a lump of both cubes no thicker than `d`, which an intersection drops whole.
 - Evidence: research 88, "PF2748 as built", "PF2867 as built".
+- Seen: current pin.
+
+### `slanted-rods-hair-overlap-sm-err`
+
+**Two rods crossing at a slant, a hair into each other, fail with `SM_ERR` in solidcore instead of answering.**
+
+- Input: a rod of radius 3 along x and a rod of radius 2 at an angle to it, its axis 3 + 2 - `h` off the first's, `h` 1e-6 or 5e-6; their intersection.
+- Truth: a lens a hair thick, `h` deep at most, thinner than the resolution everywhere: refused `ThinnerThanResolution` (ruling (c), PF2748), or recorded when a second lump keeps the solid.
+- solidcore (ba1011fe0d, probe): at 30 degrees, `Status(1001)` (`SM_ERR`) at 1e-6 and 5e-6; at 60 and 90 degrees, `SM_ERR` at 5e-6. At 0 and 90 degrees with 1e-6 it answers empty.
+- scx: refuses `ThinnerThanResolution` at 10, 30, 45, 60 and 90 degrees, both depths; with a second lump the lens is recorded. Tests: `crates/scx-boolean/tests/touch_lenses.rs`, `a_lens_alone_is_refused_at_any_crossing_or_from_the_hole`, `a_lens_left_out_between_cylinders_crossed_at_a_slant_is_recorded`.
+- Evidence: research 88, "PF2874, PF2875 as built".
+- Seen: current pin.
+
+### `torus-outer-equator-lens-answered-empty`
+
+**A ball dipping past the resolution into a torus's outer equator is answered as meeting it nowhere by solidcore.**
+
+- Input: the torus (10, 3) about z and a ball of radius 2 centred on the x axis outside it, dipping `h` = 2e-5 into the outer equator; their intersection.
+- Truth: a lens 2e-5 deep, past the resolution: a body, not empty. (At the inner equator, from the hole, the pin builds the 2e-5 lens.)
+- solidcore (ba1011fe0d, probe): empty (None).
+- scx: at 1e-6 both equators refuse `ThinnerThanResolution`; the inner and outer lenses are recorded with a second lump. Tests: `crates/scx-boolean/tests/touch_lenses.rs`.
+- Evidence: research 88, "PF2874, PF2875 as built".
 - Seen: current pin.

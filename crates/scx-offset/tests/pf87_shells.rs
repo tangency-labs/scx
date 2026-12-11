@@ -500,16 +500,20 @@ fn a_nurbs_cap_with_a_pole_offsets_and_shells() {
 /// pole, open at the bottom.
 #[test]
 fn a_cylinder_with_a_nurbs_dome_shells_inward() {
-    nurbs_dome_shells(-1.0, 1112.0 / 3.0 * PI);
+    nurbs_dome_shells(-1.0, 1112.0 / 3.0 * PI, true);
 }
 
 /// As the test above, outward. Apart from it because each is most of a minute (docs/13, PF773).
 #[test]
 fn a_cylinder_with_a_nurbs_dome_shells_outward() {
-    nurbs_dome_shells(1.0, 1292.0 / 3.0 * PI);
+    nurbs_dome_shells(1.0, 1292.0 / 3.0 * PI, false);
 }
 
-fn nurbs_dome_shells(t: f64, want: f64) {
+/// `crossed`: also run the crossing search on the shell. The outward shell's search is
+/// about 75 s, spent on the halves' pole pair (decided, row PF2850; its bands along the
+/// meridians are 3e-8 wide, the inward shell's 2e-3), so only the inward shell is searched;
+/// both take the same path at the seam and the pole.
+fn nurbs_dome_shells(t: f64, want: f64, crossed: bool) {
     let b = op(
         &cylinder([0.0; 3], 10.0, 10.0),
         &ball([0.0, 0.0, 10.0], 10.0),
@@ -525,7 +529,18 @@ fn nurbs_dome_shells(t: f64, want: f64) {
         .unwrap()
         .body;
     let b = nurbs_image(&b, &on(&b, is_ball));
-    near(vol(&shelled(&b, &[top(&b, 0.0)], t), 1e-8), want, 1e-6);
+    let made = shelled(&b, &[top(&b, 0.0)], t);
+    near(vol(&made, 1e-8), want, 1e-6);
+    if !crossed {
+        return;
+    }
+    // The cylinder's offset meets each dome half's tangentially at the two vertices on its rim,
+    // one where the cylinder's seam runs in: the crossing search decides both (corner balls
+    // across the seam, row PF2850). The two halves meet at the pole, each collapsed there:
+    // decided by one ball over both poles and the bands of both meridians (row PF2850).
+    let found = with_cx(|cx| scx_check::faces_cross(&made, cx)).unwrap();
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+    assert!(found.list.is_empty(), "{:?}", found.list);
 }
 
 /// #25120. Half a torus (500, 0.5) with a notch in its flat rim, on the torus's seam and just

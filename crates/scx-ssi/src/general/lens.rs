@@ -53,7 +53,7 @@ use scx_surface::Surface;
 use super::field::bounds;
 use super::implicit::Implicit;
 use super::net::Net;
-use super::zeros::{Chain, Near, Open, RIM_ULPS, casteljau_err, strict_sign};
+use super::zeros::{Chain, Claim, Near, Open, RIM_ULPS, casteljau_err, strict_sign};
 use crate::error::SsiError;
 
 /// Halvings below `G`'s larger side past which a square the coefficients do not settle
@@ -412,7 +412,10 @@ fn one(
         .iter()
         .enumerate()
         .all(|(j, o)| own.contains(&j) || o.is_none_or(|o| !meets(&o)))
-        && around.near.iter().all(|n| !meets(&n.rect));
+        && around
+            .near
+            .iter()
+            .all(|n| n.claim == Claim::Slope || !meets(&n.rect));
     if !alone {
         return Ok(None);
     }

@@ -1288,3 +1288,60 @@ fn a_deferred_fit_below_the_floor_stops_after_one_fit() {
         }
     }
 }
+
+/// A source that keeps every parameter it is sampled at (`f64` only).
+struct Taken<'a, S> {
+    source: &'a S,
+    at: std::sync::Mutex<Vec<u64>>,
+}
+
+impl<S: CurveFn<3>> CurveFn<3> for Taken<'_, S> {
+    fn domain(&self) -> Extent1d {
+        self.source.domain()
+    }
+    fn breaks(&self) -> &[f64] {
+        self.source.breaks()
+    }
+    fn eval<T: Trig>(&self, t: T) -> [T; 3] {
+        let (a, _) = t.ends();
+        if core::any::type_name::<T>() == "f64" {
+            self.at.lock().expect("not poisoned").push(a.to_bits());
+        }
+        self.source.eval(t)
+    }
+}
+
+/// A search over many rounds samples each parameter once: a halving leaves every other
+/// span's samples where they were, and those are kept from the round before.
+#[test]
+fn each_sample_is_taken_once_across_rounds() {
+    let helix = analytic(Helix, 0.0, 6.0);
+    let counted = Taken {
+        source: &helix,
+        at: std::sync::Mutex::new(Vec::new()),
+    };
+    let aim = FitAim {
+        within: 1e-6,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let mut budget = Budget::unlimited();
+    let none = Plug::<Unplugged>::None;
+    let f = search_by(
+        &counted,
+        &aim,
+        MAX_CONTROL_POINTS,
+        Work::Verdict,
+        none,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(f.fits > 4, "{}", f.fits);
+    let mut at = counted.at.into_inner().expect("not poisoned");
+    let taken = at.len();
+    at.sort_unstable();
+    at.dedup();
+    assert_eq!(taken, at.len());
+}

@@ -711,3 +711,38 @@ fn a_box_at_an_end_of_the_side_is_read_about_its_corner() {
         assert!(p.reduced_about_corner(uv, side, 0.5).is_none());
     }
 }
+
+/// Row `PF2850`: a factor read about another point (two faces' poles a few ulps apart, read
+/// over one): its readings are the factor's own, and the face lies within its gap of the
+/// surface read about the new point, the move's length added: every sampled point's height
+/// over the plane about the moved pole lies within the reading, `lean ρ` and that gap.
+#[test]
+fn a_factor_moved_to_another_pole_carries_the_move_in_its_gap() {
+    let s = sphere_octant();
+    let poles = s.pole_factors();
+    let Some(p) = poles.first() else {
+        panic!("the octant's pole")
+    };
+    let a = p.apex();
+    let delta = [3e-7, -4e-7, 1.2e-6];
+    let to = [a[0] + delta[0], a[1] + delta[1], a[2] + delta[2]];
+    let Some(q) = p.moved_to(to) else {
+        panic!("a finite move")
+    };
+    assert_eq!(q.apex(), to);
+    assert_eq!(q.frame(), p.frame());
+    let (Some(g0), Some(g1)) = (p.face_gap(), q.face_gap()) else {
+        panic!("the gaps")
+    };
+    let len = dot(delta, delta).sqrt();
+    assert!(
+        g1 >= g0 + len && g1 <= g0 + 1.001 * len,
+        "{g0:e} {g1:e} {len:e}"
+    );
+    readings_hold(&s, &q, 0.5);
+    // Not moved: the factor as it was.
+    let Some(same) = p.moved_to(a) else {
+        panic!("no move")
+    };
+    assert_eq!(same.face_gap(), p.face_gap());
+}

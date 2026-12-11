@@ -34,6 +34,11 @@
 //! pair's angle cross zero inside it: the faces pass through each other there. The bracket
 //! is then narrowed by halving between the two signs.
 //!
+//! **Two fins** have one order however their angle moves: they swap only where it passes
+//! zero. So a two-fin pair over a piece where its angle is inside its spread is kept when
+//! `S` is certified nonzero there with its sign at the middle (PF2846, `Edgewise::parted`);
+//! how near the faces come is the contact classifier's, as for a pair tied at the middle.
+//!
 //! **Excused and undecided.** A piece at an end of the interval that cannot be halved
 //! further, where some fin's normal box at the end holds the zero vector (a cone's apex, a
 //! sphere's pole: the surface is degenerate there and the order is the limit's), is
@@ -329,7 +334,7 @@ impl<'a> Edgewise<'a> {
                 match at.test(p) {
                     Test::Clear => {}
                     Test::Near { cos_positive } => {
-                        if self.within_tie(k, a, b, &mut ties, budget) {
+                        if self.parted(p, &at) || self.within_tie(k, a, b, &mut ties, budget) {
                             continue;
                         }
                         if cos_positive && let Some(v) = self.swap(p, a, b, budget) {
@@ -355,6 +360,29 @@ impl<'a> Edgewise<'a> {
             return open(a, b, Why::Precision);
         }
         Verdict::Kept
+    }
+
+    /// **A two-fin pair within its spread** over a piece (PF2846): kept when its sine is
+    /// certified nonzero over the piece with the sign it has at the middle. Two fins have one
+    /// order however their angle moves, so they can only swap by the angle passing zero, `S =
+    /// 0`; a sine bounded away from zero keeps it from doing so over the piece. How close the
+    /// faces come there (within the spread, a near-tangency along the edge) is the contact
+    /// classifier's and the crossing search's, as a two-fin pair tied at the middle is (74
+    /// §66.2, decisions 1 and 2): this pass reports on a two-fin edge only a proved sign
+    /// change. An oblique sweep near its fold limit leaves its cap at about a thousandth of a
+    /// radian where its wall is about to fold, under the wall's spread `2 k rho` (its
+    /// curvature there is large) though the angle never nears zero.
+    fn parted(&self, p: Pair, at: &Leaves) -> bool {
+        let (true, Some(&pa), Some(&pb)) = (self.legs.len() == 2, at.p.get(p.a), at.p.get(p.b))
+        else {
+            return false;
+        };
+        let (sine, _, _) = at.parts(pa, pb, p.spread);
+        if p.theta > 0.0 {
+            sine.lo > 0.0
+        } else {
+            sine.hi < 0.0
+        }
     }
 
     /// Whether `[a, b]` lies in a stretch from an end of the edge where pair `k` is proved

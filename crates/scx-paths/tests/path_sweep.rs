@@ -2300,6 +2300,68 @@ fn an_oblique_profile_is_cut_where_the_path_s_curvature_jumps() {
     }
 }
 
+/// PF2846: near-fold oblique skins (a disc leaning 85 degrees about Z, radius `0.99 rho cos
+/// theta`) are Full-clean with nothing undecided. Along a ring of 330 degrees the cap and the
+/// wall meet where their angle dips under its radial spread while its sine stays certified
+/// one-signed (before: `RadialOrder` Precision); along an S of two 240 degree turns of radius 3
+/// (cubic spans of 80 degrees) and two 170 degree turns of radius 5 the walls meet at the cut
+/// section near the disc's top, where the crease goes through zero and the walls run within a
+/// few degrees of the section's plane (before: `SsiRefused` between the walls, the band beside
+/// the section not proved).
+#[test]
+fn near_fold_oblique_skins_are_decided() {
+    // turns of radius rho by the angles, each as cubic spans of at most 90 degrees
+    let turns = |rho: f64, angles: &[f64]| {
+        let (mut p, mut psi, mut out) = (Point3::ORIGIN, 0.0_f64, Vec::new());
+        for &phi in angles {
+            let left = Vec3::new(-fmath::sin(psi), fmath::cos(psi), 0.0);
+            let centre = p + left * (phi.signum() * rho);
+            let n = (phi.abs() / (0.5 * PI)).ceil();
+            let step = phi / n;
+            let h = 4.0 / 3.0 * fmath::tan(step.abs() / 4.0) * rho;
+            for _ in 0..n as usize {
+                let t0 = Vec3::new(fmath::cos(psi), fmath::sin(psi), 0.0);
+                let v = p - centre;
+                let (c, s) = (fmath::cos(step), fmath::sin(step));
+                let q = centre + Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, 0.0);
+                psi += step;
+                let t1 = Vec3::new(fmath::cos(psi), fmath::sin(psi), 0.0);
+                out.push(SpaceBezier::cubic([p, p + t0 * h, q - t1 * h, q]).unwrap());
+                p = q;
+            }
+        }
+        segs(out)
+    };
+    let th = 85.0_f64.to_radians();
+    let plane = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(fmath::cos(th), fmath::sin(th), 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    let deg = |d: f64| d.to_radians();
+    for (what, rho, path) in [
+        ("ring 330", 10.0, turns(10.0, &[deg(330.0)])),
+        ("S rho 3 240", 3.0, turns(3.0, &[deg(240.0), -deg(240.0)])),
+        ("S rho 5 170", 5.0, turns(5.0, &[deg(170.0), -deg(170.0)])),
+    ] {
+        let r = 0.99 * rho * fmath::cos(th);
+        let (body, _, _) = match sweep(&circle(r), &plane, &path, Shape::PLAIN) {
+            Ok(made) => made,
+            Err(e) => panic!("{what}: {e:?}"),
+        };
+        let d = doc();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let report = scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+        assert!(
+            report.list.is_empty() && report.undecided.is_empty(),
+            "{what}: {:?} {:?}",
+            report.list,
+            report.undecided
+        );
+    }
+}
+
 /// PF2847: the curvature vectors a joint's crease is read from. A rational quadratic quarter
 /// circle of radius 5 has the vector `(centre - p) / 25` everywhere; a cubic's end has `2 / 3
 /// |d0 x d1| / |d0|^3` square to its tangent (`d0`, `d1` its first two control legs), the
@@ -2346,4 +2408,130 @@ fn spans_and_arcs_give_their_curvature_vectors() {
         b: p3(1.0, 2.0, 3.0),
     };
     assert_eq!(line.curvatures(), Some((Vec3::ZERO, Vec3::ZERO)));
+}
+
+/// PF2862: an oblique chain's sheet (`sweep_point_path_open`) is cut where the path's curvature
+/// jumps, as an oblique region's skin is (PF2847). The chain is carried by a motion turning at
+/// `kappa Z` (the path in the `z = 0` plane, the profile's plane holding Z and leaning
+/// `theta` from square), so the sheet's area is known: a point `z Z + s u` of the profile
+/// (`u` its horizontal axis, at `cos theta` to the path's normal) moves at `t + kappa s (Z x
+/// u)` per unit of path, and
+/// - a line along `u`, `s` in `[-h, h]`, sweeps a flat band of area `2 h L cos theta` (the
+///   `kappa s` term is along `u` and cancels over `s`);
+/// - a circle of radius `r` sweeps a tube of area `A(kappa)` per unit of path, `A` the integral
+///   over the circle's angle `psi` of `r |(-kappa r sin^2 psi c, sin psi (1 - kappa r sin psi
+///   s), cos psi (s - kappa r sin psi))|` (`c = -sin theta`, `s = cos theta`), even in kappa,
+///   integrated along the path by its own curvature.
+///
+/// Along the S-curve and the line into a quarter arc of PF2847's test (cubic spans), both
+/// leaning 70 degrees: within 1e-9 of those (one skin across the joint rounded the crease
+/// off), a face per span, Import-clean.
+#[test]
+fn an_oblique_chain_is_cut_where_the_path_s_curvature_jumps() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let (rho, quarter) = (5.0, 0.5 * PI);
+    let h = 4.0 / 3.0 * fmath::tan(quarter / 4.0) * rho;
+    let s_curve = [
+        [
+            p3(0.0, 0.0, 0.0),
+            p3(h, 0.0, 0.0),
+            p3(rho, rho - h, 0.0),
+            p3(rho, rho, 0.0),
+        ],
+        [
+            p3(rho, rho, 0.0),
+            p3(rho, rho + h, 0.0),
+            p3(2.0 * rho - h, 2.0 * rho, 0.0),
+            p3(2.0 * rho, 2.0 * rho, 0.0),
+        ],
+    ];
+    let line_arc = [
+        [
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(3.0, 0.0, 0.0),
+        ],
+        [
+            p3(3.0, 0.0, 0.0),
+            p3(3.0 + h, 0.0, 0.0),
+            p3(3.0 + rho, rho - h, 0.0),
+            p3(3.0 + rho, rho, 0.0),
+        ],
+    ];
+    let theta = 70.0_f64.to_radians();
+    let (c, s) = (-fmath::sin(theta), fmath::cos(theta));
+    let r = 1.54;
+    // the tube's area per unit of path at curvature k: the trapezoid rule, exact to rounding
+    // for this smooth periodic integrand
+    let tube = |k: f64| {
+        let n = 512_u32;
+        (0..n)
+            .map(|i| {
+                let psi = 2.0 * PI * f64::from(i) / f64::from(n);
+                let (sp, cp) = (fmath::sin(psi), fmath::cos(psi));
+                let x = -k * r * r * sp * sp * c;
+                let y = r * sp * (1.0 - k * r * sp * s);
+                let z = r * cp * (s - k * r * sp);
+                (x * x + y * y + z * z).sqrt()
+            })
+            .sum::<f64>()
+            * (2.0 * PI / f64::from(n))
+    };
+    // integral over a cubic span of f(kappa) ds: Simpson's rule on its parameter (the
+    // integrand is smooth on the span)
+    let along = |b: &[Point3; 4], f: &dyn Fn(f64) -> f64| {
+        let [p0, p1, p2, p3] = *b;
+        let n = 2000_u32;
+        let at = |t: f64| {
+            let u = 1.0 - t;
+            let d1 =
+                (p1 - p0) * (3.0 * u * u) + (p2 - p1) * (6.0 * u * t) + (p3 - p2) * (3.0 * t * t);
+            let d2 = ((p2 - p1) - (p1 - p0)) * (6.0 * u) + ((p3 - p2) - (p2 - p1)) * (6.0 * t);
+            let speed = d1.length();
+            f(d1.cross(d2).length() / (speed * speed * speed)) * speed
+        };
+        let dt = 1.0 / f64::from(n);
+        (0..=n)
+            .map(|i| {
+                let w = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                w * at(f64::from(i) * dt)
+            })
+            .sum::<f64>()
+            * dt
+            / 3.0
+    };
+    let n = Vec3::new(fmath::cos(theta), fmath::sin(theta), 0.0);
+    let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
+    // the profile's local y is its horizontal axis u
+    let band = scx_planar::Polycurve::new(
+        vec![Segment::line(Point2::new(0.0, -r), Point2::new(0.0, r))],
+        doc().resolution(),
+    )
+    .unwrap();
+    let ring = scx_planar::Polycurve::new(
+        vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
+        doc().resolution(),
+    )
+    .unwrap();
+    for (what, spans) in [("s-curve", &s_curve), ("line, arc", &line_arc)] {
+        let path = segs(spans.iter().map(|&b| cubic(b)).collect());
+        let length: f64 = spans.iter().map(|b| along(b, &|_| 1.0)).sum();
+        let tubed: f64 = spans.iter().map(|b| along(b, &tube)).sum();
+        for (name, chain, want) in [
+            ("band", &band, 2.0 * r * length * s),
+            ("ring", &ring, tubed),
+        ] {
+            let (body, basis, area) = sheet_of(chain, &plane, &path);
+            assert_eq!(basis, SAMPLED, "{what} {name}");
+            near(area, want, 1e-9, &format!("{what} {name}"));
+            assert_eq!(body.faces().count(), 2, "{what} {name}");
+        }
+    }
 }
