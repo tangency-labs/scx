@@ -84752,3 +84752,60 @@ Results:
 retries: none. slow-downs: none added (recognition cost is pre-existing). sampled: none.
 solidcore bugs: none. pin-shape: the pcurve is the pin's chord between the ends' feet; the scx
 projection form was refused by the check's pace.
+## stitch-gap-cost-2 slice 1 as built (12-11, area-stitch-gap-cost-2-1): PF1623, one exact cut on both runs at a mitre next to an arc
+
+**Cause.** At a corner next to an arc piece each run's sheet is trimmed on the mitre plane, and the trim's cut is the
+plane's section of the run's wall. That section has no closed form where the plane cuts a lead's extrusion through its
+end (a chain crossing the plane: the exact `extruded::carried` route refuses when the carried heights leave the
+extrusion) or cuts an arc's revolution. So the two runs' cuts over one stretch were two curves about 1e-7 to 1e-5 apart
+(a fit against the exact cubic, a fit against a line, two fits of one torus section), and the stitch's `tightened`
+searched each joined pair's gap to 1e-9: 1 to 12 s a pair in a test build.
+
+**Fix.** `sweep::gap::filled` writes each run's cut edge on its exact curve where one is known, before the gap faces
+copy the cuts (`shared`):
+
+- where the runs meet (a stretch short of the plane), the lead's image of the profile segment, `Corner::lead_image`:
+  each control point carried along the lead's tangent to the plane (an affine map, knots and weights kept), the same
+  `Curve` on both runs;
+- over a gap, that image on the side with no arc, and an arc run's ruling (`Corner::ruling`) where a profile line runs
+  along the arc's axis (a cylinder, cut in its rulings by a plane holding the axis's direction) or square to it (a
+  plane), each test to the zone;
+- over a gap of no area (the cuts on one curve, e.g. two arcs' tori through their mirror plane), the arriving run's
+  own cut on the leaving run's edge.
+
+An edge takes a curve only where its ends and its quarter, half and three-quarter points fall inside the curve's domain
+within the cut's tolerance. It is turned to run with the curve, keeps its accuracy and vertices, and its faces' pcurves
+are written again: projected where the wall has a closed-form nearest point, else fitted, each use's bound certified
+(proved as the settings ask).
+
+**Costs.** Op only, release, instructions:u best of 3 on one pinned core: main / branch / pin.
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| S cubic, quarter then line (SD60) | 46.48G | 0.573G | 0.670G |
+| two S cubics (SD60) | 87.63G | 1.487G | 1.559G |
+| S cubic onto a bend (SD60) | 78.58G | 0.275G | 1.002G |
+| bent, tilted back, line then arc (SD77) | 24.33G | 0.093G | 0.142G |
+| bent, tilted, arc then line (SD77) | 21.64G | 0.085G | 0.130G |
+| arched, tilted back, line then arc (SD87) | 19.42G | 0.266G | 0.414G |
+| arched, tilted, arc then line (SD87) | 24.05G | 0.253G | 0.427G |
+| bent between two arcs (SD87, KCM9-2) | 72.38G | 0.188G | 0.179G |
+| arched between two arcs (SD87, KCM9-2) | 218.49G | 0.622G | 0.950G |
+
+Areas move by at most 1e-8 relative (the exact cut against the fit); every test's truth holds. The pin sews over the
+gap, so its faces and areas differ (docs/12 `sheet-arc-corner-sewn-over`).
+
+**Tests.** `sweep_open`: `cubic_chains_crossing_the_mitre_next_to_an_arc_are_filled`,
+`a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side` and
+`a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_its_own_way` now count the edges left on a
+fitted curve (`fitted`): only cuts with no closed form (an arc run's section over a gap) remain. Test-build times
+43.8 s -> 9 s, 12.4 s -> 2 s and 17 s -> 2 s.
+
+**Left.** The arched cases' two rational quadratic rims at the path's joint (one arch built twice, one reversed) are
+still searched, about 0.8 s each in a test build.
+
+retries: none.
+slow-downs: none; bent between two arcs is 1.05x the pin (from 404x), every other case below the pin.
+sampled: none new.
+solidcore bugs: none.
+pin-shape: none.

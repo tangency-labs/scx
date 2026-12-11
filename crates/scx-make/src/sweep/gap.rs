@@ -69,6 +69,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::invert::Inversion;
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{CrossError, Curve2, Segment};
@@ -127,6 +128,8 @@ struct Stretch {
     to: End,
     side: i8,
     mid: Point2,
+    /// The segment of the chain it lies on (a gap between two arcs may run on into the next).
+    seg: usize,
 }
 
 /// Where a stretch of the chain ends: a chain end (first or last) or a crossing of the
@@ -225,6 +228,7 @@ impl Corner<'_> {
                 to: b,
                 side,
                 mid,
+                seg: k,
             });
         }
         Ok(out)
@@ -313,6 +317,7 @@ impl Corner<'_> {
                     to,
                     side,
                     mid,
+                    seg: k,
                 }),
             }
         }
@@ -508,6 +513,78 @@ impl Corner<'_> {
             .iter()
             .map(|m| 0.5 * (m.a[0] + m.a[1]))
             .collect())
+    }
+
+    /// The exact cut on the plane of an arc run's wall over a profile line along `d` from `p`
+    /// to `q` (where the run reaches the plane at the stretch's ends): the line through them, where
+    /// the wall is ruled the plane's way. A profile line along the arc's axis turns into a
+    /// cylinder about it, which a plane holding the axis's direction cuts in its rulings,
+    /// lines along the axis; a profile line square to the axis turns within one plane square to
+    /// it, which the plane cuts in a line. Either way the cut is the line through `p` and `q`,
+    /// exactly. Each test is to the zone (the line's drift off the axis's direction, or along
+    /// it, over its length; the plane's tilt to the axis over the line's length). `None` for a
+    /// side with no arc or a line neither way.
+    fn ruling(&self, side: &Side, d: Vec2, [p, q]: [Point3; 2]) -> Option<Curve> {
+        let (_, axis, _) = side.arc?;
+        let k = axis.as_vec();
+        let along = side.x * d.x + side.y * d.y;
+        let len = along.length();
+        let off = along.cross(k).length();
+        let rise = along.dot(k).abs();
+        let parallel = off <= self.zone && k.dot(self.normal).abs() * len <= self.zone;
+        if !(parallel || rise <= self.zone) {
+            return None;
+        }
+        scx_curve::Line::through(p, q).ok().map(Curve::Line)
+    }
+
+    /// The side whose lead carries a point where the runs meet ([`Corner::lead_image`]).
+    fn lead(&self) -> &Side {
+        match (self.arriving.arc, self.leaving.arc) {
+            (Some(_), None) => &self.leaving,
+            _ => &self.arriving,
+        }
+    }
+
+    /// The exact curve on the plane where the runs meet along segment `s`: the segment carried
+    /// to the plane along a lead, an affine map of the profile (each point moved along the
+    /// lead's tangent by its height over the plane), so a line's image is a line and any other
+    /// segment's its exact NURBS form with each control point carried (the knots and weights
+    /// kept). The lead is the side without an arc piece, or the arriving one where neither or
+    /// both have one: where the runs meet both carry the point to one place of the plane
+    /// ([`Corner::stretches`]), and a lead's carry is affine. `None` for a whole circle (not
+    /// taken here) or a lead along the plane.
+    fn lead_image(&self, s: &Segment) -> Option<Curve> {
+        let side = self.lead();
+        let along = side.tangent.dot(self.normal);
+        if along == 0.0 || !along.is_finite() {
+            return None;
+        }
+        let image = |p: Point2| {
+            let q = self.at + side.x * p.x + side.y * p.y;
+            q - side.tangent * ((q - self.at).dot(self.normal) / along)
+        };
+        let at = scx_planar::SegmentRef {
+            in_loop: scx_planar::LoopId::Outer,
+            segment: 0,
+        };
+        match *s {
+            Segment::Line { start, end } => scx_curve::Line::through(image(start), image(end))
+                .ok()
+                .map(Curve::Line),
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => crate::screw::arc_nurbs(centre, start, end, sense, &image)
+                .ok()
+                .map(|n| Curve::Nurbs(std::sync::Arc::new(n))),
+            Segment::Circle { .. } => None,
+            _ => crate::extrude::segment_nurbs(s, &|p| image(p).to_array(), at)
+                .ok()
+                .map(|n| Curve::Nurbs(std::sync::Arc::new(n))),
+        }
     }
 
     /// Where the point `p` of the section on `side` reaches the plane: along the side's tangent
@@ -948,8 +1025,17 @@ pub(super) fn filled(
     };
     // (stretch, its ends on the arriving run, on the leaving run)
     let mut gaps = Vec::new();
+    // the exact curves of each run's cut: where the runs meet, the lead's image of the
+    // segment on both; over a gap, that image on the side with no arc and an arc run's
+    // ruling
+    let (mut exact_a, mut exact_b): (Vec<Curve>, Vec<Curve>) = (Vec::new(), Vec::new());
+    let image = |k: usize| c.chain.get(k).and_then(|s| c.lead_image(s));
     for st in stretches {
         if !gap(st.side) {
+            if let (true, Some(image)) = (st.side < 0, image(st.seg)) {
+                exact_a.push(image.clone());
+                exact_b.push(image);
+            }
             continue;
         }
         let st = Stretch {
@@ -959,10 +1045,29 @@ pub(super) fn filled(
         };
         let (fa, fb) = ends(st.from)?;
         let (ta, tb) = ends(st.to)?;
+        match (c.arriving.arc, c.leaving.arc, image(st.seg)) {
+            (None, Some(_), Some(image)) => exact_a.push(image),
+            (Some(_), None, Some(image)) => exact_b.push(image),
+            _ => {}
+        }
+        if let Some(Segment::Line { start, end }) = c.chain.get(st.seg) {
+            let d = *end - *start;
+            exact_a.extend(c.ruling(&c.arriving, d, [fa, ta]));
+            exact_b.extend(c.ruling(&c.leaving, d, [fb, tb]));
+        }
         gaps.push((st, [fa, ta], [fb, tb]));
     }
-    let arriving = split_at(&cut_a, gaps.iter().flat_map(|g| g.1), cx)?;
-    let leaving = split_at(&cut_b, gaps.iter().flat_map(|g| g.2), cx)?;
+    let split_a = split_at(&cut_a, gaps.iter().flat_map(|g| g.1), cx)?;
+    let split_b = split_at(&cut_b, gaps.iter().flat_map(|g| g.2), cx)?;
+    let (Some(cut_a), Some(cut_b)) = (
+        Cut::of(split_a.as_ref().unwrap_or(a), c, c.arriving.rim),
+        Cut::of(split_b.as_ref().unwrap_or(b), c, c.leaving.rim),
+    ) else {
+        return Err(c.refused());
+    };
+    // the cuts' edges written on the exact curves first: the gaps' faces copy them
+    let arriving = shared(&cut_a, &exact_a, cx)?.or(split_a);
+    let leaving = shared(&cut_b, &exact_b, cx)?.or(split_b);
     let (a, b) = (
         arriving.as_ref().unwrap_or(a),
         leaving.as_ref().unwrap_or(b),
@@ -972,6 +1077,8 @@ pub(super) fn filled(
         return Err(c.refused());
     };
     let mut out = Vec::new();
+    // the arriving run's cuts the leaving run's lie on (gaps of no area)
+    let mut onto = Vec::new();
     for (st, [fa, ta], [fb, tb]) in gaps {
         cx.stop.check()?;
         let mut on = |cut: &Cut<'_>, p: Point3| -> Result<f64, MakeError> {
@@ -993,13 +1100,133 @@ pub(super) fn filled(
         if run_a.is_empty() || run_b.is_empty() {
             return Err(c.refused());
         }
-        out.extend(lens(c, &cut_a, run_a, run_b, *cx.doc)?);
+        // a gap of no area: the cuts lie on one curve there, so the leaving run's cut over it
+        // takes the arriving run's own (the two runs' fits of one section, both on a curve
+        // that has no closed form, e.g. two arcs' tori cut through their mirror plane)
+        let single = match (run_a.as_slice(), run_b.as_slice()) {
+            ([one], [_]) => Some(one.curve.clone()),
+            _ => None,
+        };
+        match lens(c, &cut_a, run_a, run_b, *cx.doc)? {
+            Some(face) => out.push(face),
+            None => onto.extend(single),
+        }
     }
+    let shared_b = shared(&cut_b, &onto, cx)?;
+    drop(cut_b);
+    let leaving = shared_b.or(leaving);
     Ok(Filled {
         faces: out,
         arriving,
         leaving,
     })
+}
+
+/// `cut`'s body with each cut edge that lies on one of `curves` written on it: where the runs
+/// meet, the image of the stretch's segment carried along a lead to the plane
+/// ([`Corner::lead_image`]), the curve both runs' cuts lie on; over a gap, that image on the
+/// side with no arc and an arc run's ruling ([`Corner::ruling`]); over a gap of no area, the
+/// arriving run's own cut, on the leaving run's ([`filled`]). The trim's own curve there is
+/// the plane's section of the run's wall, fitted where the section has no closed form (a
+/// lead's extrusion cut through its end at a crossing, an arc's revolution), so two cuts over
+/// one stretch were two curves a fit's width apart and the stitch searched their gap to its
+/// width (SD60, SD77, SD87). An edge lies on a curve where its ends and its points at a
+/// quarter, half and three quarters of its interval all fall inside the curve's domain within
+/// the cut's tolerance; it is turned to run with the curve, so both runs' edges carry the one
+/// curve. Its faces' uses get their pcurves again, projected where the wall has a closed-form
+/// nearest point, else fitted, each use's bound certified (proved as the settings ask). The
+/// edge keeps its accuracy and vertices. `None` where no edge is written.
+fn shared(cut: &Cut<'_>, curves: &[Curve], cx: &mut Cx<'_>) -> Result<Option<Brep>, MakeError> {
+    let defect = || MakeError::Defect(Defect::Interval);
+    let mut budget = cx.budget();
+    // (edge, curve, interval, whether the edge runs against it)
+    let mut written = Vec::new();
+    for &(e, _) in &cut.path {
+        let edge = cut.body.edge(e).ok_or_else(defect)?;
+        let EdgeShape::Curve {
+            curve: old,
+            interval,
+        } = edge.shape()
+        else {
+            continue;
+        };
+        let (s, t) = (edge.start().point(), edge.end().point());
+        let (lo, hi) = (interval.min(), interval.max());
+        let inner = [0.25, 0.5, 0.75].map(|f| old.point(lo + f * (hi - lo)));
+        for curve in curves {
+            // the curve's parameter of `x`, where `x` lies on it within the tolerance
+            let mut foot = |x: Point3| -> Result<Option<f64>, MakeError> {
+                Ok(match curve.invert_within(x, None, &mut budget, cx.stop)? {
+                    Inversion::Inside(f) => (f.distance <= cut.tol).then_some(f.at),
+                    Inversion::Outside(_) => None,
+                })
+            };
+            let (Some(a), Some(b)) = (foot(s)?, foot(t)?) else {
+                continue;
+            };
+            let mut on = true;
+            for x in inner {
+                on &= foot(x)?.is_some();
+            }
+            if !on || a == b {
+                continue;
+            }
+            let iv = Extent1d::new(a.min(b), a.max(b)).ok_or_else(defect)?;
+            written.push((e, curve.clone(), iv, a > b));
+            break;
+        }
+    }
+    if written.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = cut.body.edit();
+    let mut faces = Vec::new();
+    for (e, curve, interval, against) in written {
+        faces.extend(
+            cut.body
+                .edge(e)
+                .ok_or_else(defect)?
+                .uses()
+                .map(|u| u.face().id()),
+        );
+        let geom = draft.edge_mut(e).ok_or_else(defect)?;
+        geom.shape = EdgeShape::Curve { curve, interval };
+        if against {
+            geom.ends.reverse();
+            for u in cut.body.edge(e).ok_or_else(defect)?.uses() {
+                let f = u.face().id();
+                draft
+                    .edit_face(f, |rec| {
+                        for l in &mut rec.loops {
+                            for u in &mut l.uses {
+                                if u.edge == e {
+                                    u.sense = flip(u.sense);
+                                }
+                            }
+                        }
+                    })
+                    .ok_or_else(defect)?;
+            }
+        }
+    }
+    faces.sort_unstable();
+    faces.dedup();
+    for f in faces {
+        let within = Length::from_mm(cut.tol);
+        match draft.write_pcurves_projecting(f, cx.doc, within, &mut budget, cx.stop) {
+            Ok(_) => {}
+            // a wall with no nearest point in closed form (a NURBS net): fitted, each bound
+            // proved as the settings ask
+            Err(scx_brep::PcurveWriteError::NeedsFit { .. }) => {
+                draft.write_pcurves_fitting(f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let (body, _) = draft
+        .finish(cx.doc)
+        .map_err(|u| MakeError::Defect(Defect::Finish(u.cause)))?;
+    Ok(Some(body))
 }
 
 /// `cut`'s body with each cut edge split where one of `points` falls inside it ([`Foot`]),
