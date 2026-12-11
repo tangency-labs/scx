@@ -9,10 +9,10 @@
 //! pin returns it empty; under Brett's sub-resolution ruling (c) no whole lump is removed, so
 //! where the wedge's faces are read as one strip the dropped film leaves no solid beside it
 //! and is refused `ThinnerThanResolution` (`PF2748`; docs/12
-//! `sub-resolution-lump-refused-where-the-pin-empties`). With straight NURBS edges (the
-//! wedge's pieces read as lone pieces, whose film is not held) and below the collapse offsets
-//! (d 1e-7 to 5e-7, no contact read at all) it is still returned empty (`PF2748`'s left-over
-//! row).
+//! `sub-resolution-lump-refused-where-the-pin-empties`). With straight NURBS edges the
+//! wedge's pieces are read as lone pieces, whose film is held against a lump removed whole,
+//! refused too, and so it is below the collapse offsets (d 1e-7 to 5e-7), where B's corner
+//! edge is read as lying on A's face and dipping through it (`PF2867`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -190,14 +190,32 @@ fn a_strip_union_is_one_solid_and_its_intersection_refused_across_offsets() {
 /// they are one point: the union is the two boxes touching along a line, two solids (the
 /// pin's `wr_614_union_below_the_collapse_offsets_is_two_touching_solids`, at its wide 5e-7;
 /// the narrow box at 3e-7 and 1e-7, below the pin's 8e-7 and 5e-7, which scx's reach of half
-/// the pin's tolerance puts above the collapse and still refuses).
+/// the pin's tolerance puts above the collapse and still refuses). B's corner edge, lying on
+/// A's face y = 20 (inside it for the wide A, along its corner edge for the narrow), stands
+/// `d` inside A with both its faces rising to that face: the wedge is a lump of both cubes
+/// under the edge's depth, and the intersection, which would drop it whole, is refused as a
+/// lump thinner than the resolution (`PF2867`; the pin: empty).
 #[test]
-fn below_the_collapse_offsets_the_union_is_two_touching_solids() {
+fn below_the_collapse_offsets_the_union_is_two_touching_solids_and_the_intersection_refused() {
     let failed: Vec<String> = [(12.0, 5e-7), (SIDE, 3e-7), (SIDE, 1e-7)]
         .into_iter()
-        .flat_map(|(width, d)| strip_cases(width, d, 2, false))
+        .flat_map(|(width, d)| strip_cases(width, d, 2, true))
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The wide A's face y = 20 with B's corner edge on it exactly (d 0: the cubes touch along
+/// that line, nothing of both) and dipped 3e-7 through it (`PF2867`): the intersection is
+/// empty at the touch, and refused at the dip as a lump thinner than the resolution.
+#[test]
+fn a_corner_edge_on_the_face_intersects_empty_and_dipped_through_it_is_refused() {
+    let a = a_box(12.0);
+    match run(&a, &b_box(0.0), BooleanOp::Intersect) {
+        Ok(i) => assert_eq!(counts(&i), [0, 0, 0], "touch"),
+        Err(e) => panic!("touch: {e}"),
+    }
+    let got = run(&a, &b_box(3e-7), BooleanOp::Intersect);
+    assert!(refused_thin(&got), "dip: {:?}", got.map(|i| counts(&i)));
 }
 
 /// The wider A (12 along x): its face y = 20 goes on past the crossing, which is an exit and
@@ -416,11 +434,11 @@ fn nurbs_lines(body: &Brep) -> Brep {
 /// stands at the reach itself, and a NURBS curve's hull points carry their enclosure's
 /// rounding, so the strip test cannot prove the corner within the reach (the pin's strict
 /// bound alike); the line's ends are exact and it passes. The intersection, the wedge alone,
-/// is still answered empty, as the pin's: the wedge's pieces are read as lone pieces lying on
-/// the other cube's faces, not a strip, and a lone piece's film is not held to the result's
-/// connectivity (`PF2748`'s left-over row).
+/// is refused as a lump thinner than the resolution (the pin: empty): the wedge's pieces are
+/// read as lone pieces lying on the other cube's faces, not a strip, and a lone piece's film
+/// is held against a lump removed whole (`PF2867`).
 #[test]
-fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid() {
+fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid_and_refuse_the_intersection() {
     let mut failed = Vec::new();
     for d in [9.99e-6, 9e-6, 5e-6, 2e-6] {
         let (a, b) = (nurbs_lines(&a_box(SIDE)), nurbs_lines(&b_box(d)));
@@ -438,12 +456,9 @@ fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid() {
                 }
             }
         }
-        match run(&a, &b, BooleanOp::Intersect) {
-            Err(e) => failed.push(format!("d {d}: {e}")),
-            Ok(i) if i.faces().len() != 0 => {
-                failed.push(format!("d {d}: intersection {:?}", counts(&i)));
-            }
-            Ok(_) => {}
+        let got = run(&a, &b, BooleanOp::Intersect);
+        if !refused_thin(&got) {
+            failed.push(format!("d {d}: intersection {:?}", got.map(|i| counts(&i))));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

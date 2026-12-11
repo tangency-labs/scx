@@ -82054,6 +82054,70 @@ scored as before, the same route). slow-downs: up to 400 uv cells per piece stil
 allowance against a flat-read face, and once per face its normal angle and its trims' lifts
 (`// perf:` at the call); measured net on 566 -10.1% total; 4567 +0.0003%, 1525 +0.003% (noise).
 solidcore bugs: none. pin-shape: none (scx's own routing).
+## PF2867 as built (12-06): lone pieces held against a lump removed whole; dipped corner edges read
+
+PF2748 left two strip-cube intersections answered empty where the exact answer is a lump thinner than the resolution
+(Brett's 12-10 sub-resolution ruling (c): no whole lump removed): the cubes with straight NURBS edges (d 2e-6 to
+9.99e-6) and the cubes below the collapse offsets (d 1e-7 to 5e-7). Only intersections change; union and merge paths
+are not touched (PF2785 is being reconsidered).
+
+**What tells the lone pieces apart.** With every lone piece's film held as a strip's is (`PE2_LONE` of pinch-excuse-2),
+the NURBS strip cubes refuse, but all ten of the pin's grooved-target wedge cuts (`t_booleans`, #22878/#21931)
+refuse too. Probed on those: each wedge cut's lone sheet is a wall whose outline lies beside **two** solid regions of
+the built cut (the groove sliver and the wedge's leftover, the pin's two leftovers), never none. The NURBS strip
+cubes' sheet lies beside none (the result is empty). So a lone piece's film is held only against a lump or void shell
+removed whole (no region beside it), not against a split.
+
+**Changes (scx-boolean).**
+- `guard::Thin::lone`, `guard::Sheet::lone`: `build::selected` now holds every film PF2783 reads as left out; those of
+  pairs neither coincident nor a strip are marked lone, and a sheet whose every piece is on lone pairs alone is lone.
+  `guard::sheets_held` refuses a lone sheet only where no region of its kind lies beside it (an empty result with a
+  wall dropped is refused as before).
+- `guard::dipped_corner` (new, called beside `pinched_corner` for each lying edge outside a strip): below the
+  collapse offsets stage 4 reads no section, coincident pair, strip or touch, only B's corner edge lying on A's face
+  y = 20 (inside the face for the wide A, along A's corner edge for the narrow A). A convex edge lying on a planar face,
+  standing on the face's material side by more than the feet's rounding, with both its planar faces rising from it
+  toward the face (each face's direction away from the edge, square to it, has no part away from the face past
+  rounding), bounds a lump of both operands inside the wedge of the two faces' planes under the face's, no thicker
+  than the edge's depth. Where the rule makes that cell solid and both cells beside it (each operand alone) void, an
+  intersection's, the result would drop it whole: refused `ThinnerThanResolution`. Cells first (nothing for unions
+  and differences), then one foot on the face, one per face beside, one convexity reading.
+
+**Results.** NURBS-edge strip cubes intersected at 9.99e-6, 9e-6, 5e-6, 2e-6: refused (was empty). Below the
+collapse (12, 5e-7), (4, 3e-7), (4, 1e-7): intersection refused (was empty); unions (two touching solids) and
+differences unchanged. Corner edge exactly on the face (wide A, d 0): intersection empty, as before. Wedge cuts:
+unchanged. scx-boolean's whole test program: 981 passed; scx-difftest t_booleans, t_boolean_inputs, t_slice*,
+t_split_cases, t_rig: 29 passed.
+
+**Tests.** `strip_cubes.rs`: `strip_cubes_with_nurbs_straight_edges_union_to_one_solid` renamed
+`..._and_refuse_the_intersection` and `below_the_collapse_offsets_the_union_is_two_touching_solids` renamed
+`..._and_the_intersection_refused` (same cases, the intersection's expectation changed on purpose); added
+`a_corner_edge_on_the_face_intersects_empty_and_dipped_through_it_is_refused`. No test removed. No pin test ports
+(the pin answers empty; docs/12 `sub-resolution-lump-refused-where-the-pin-empties` updated).
+
+**Open (for review).** The coordinator's 12-11 PF2784 note leaves an empty intersection of blocks overlapping by
+less than the resolution as built; those overlaps are coincident pairs (`dipped_corner` skips an edge beside the
+face's coincident partner, and a face-to-face overlap's edges lie on the face's plane within rounding), so they are
+unchanged. A lone sheet that splits a result (the wedge cuts) is still built, not refused as (c)'s "no body split"
+would have it; holding it refuses the pin's ten wedge cuts.
+
+**Cost** (whole test, instructions:u, best of 3, one pinned core, test profile, main ee52211542 vs head, same host;
+filters by prefix, so renamed tests compare with their old names): NURBS-edge cubes 302.72M -> 305.83M (+1.0%);
+below-collapse cubes 85.48M -> 85.18M (-0.4%; the three intersections now refuse before the build); strip union
+across offsets 240.73M -> 243.66M (+1.2%); wider box with hole/notch 90.10M -> 91.66M (+1.7%);
+`films_that_change_no_connectivity_are_dropped` 3626.2M -> 3630.9M (+0.1%); `a_film_that_holds_bridges...` 2135.2M ->
+2139.7M (+0.2%); `removed_features::` 131.56M -> 136.90M (+4.1%); `tilted_film::` 190.90M -> 197.14M (+3.3%);
+t_booleans wedge cuts keep their volume 91.83G -> 94.94G (+3.4%), groove sliver 30.880G -> 30.880G (0.0%), wedges 4
+and 5 24.596G -> 24.600G (0.0%). The added work: per lone film one set insert and its sheet's region lookups on the
+built body; per lying edge outside a strip one cell test, and only in intersections a foot on the face, a foot and
+normal per face beside and a convexity reading. The groove-sliver test runs the same wedge cuts and intersections
+and is unchanged, so the +3-4% on `removed_features`, `tilted_film` and the volume test (which adds scx_check's Full
+scope) is not separated from code layout here: declared as measured, not explained. Refused cases (the newly refused
+intersections) cost no more than main's empty answers in the tests above. Not measured against the pin (these
+intersections refuse where the pin returns empty).
+
+retries: none. slow-downs: up to +4.1% on whole tests (removed_features, tilted_film, the wedge volume test), not separated from layout; listed above. sampled: none. solidcore bugs:
+`sub-resolution-lump-refused-where-the-pin-empties` (behaviour difference, extended). pin-shape: none.
 
 ## PF2852 as built (12-06, area-shell-deferred-1): deferred offset nets listed by op::deferred
 
