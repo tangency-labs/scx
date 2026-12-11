@@ -86142,3 +86142,66 @@ The round itself is unchanged: `band` is read only under `Scope::Full`.
 retries: none. The grading bar is chosen from the run's reach and the widest ball, before anything is asked.
 slow-downs: the Full check of this result is +2.7% (9.15G: one more band proof, on the graded cut, at vertex 41's end). Elsewhere, any smooth joint whose dropped run lies between half and all of its widest ball now pays one more band proof on a graded cut. That is not measured on the corpora (the coordinator's case-cost runs per gate batch). A `// perf: row PF2945` comment marks it at the site.
 pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2967 as built (12-06, area-sheet-blend-1-1): sheet rounds beside a cylinder and on planar NURBS sheets
+
+umbrella-scan-1 found two sheet-blend refusals where the pin builds the truth.
+
+- **RollingBall: a plane beside a cylinder along its ruling.** `Fillet::between` took a Line edge
+  only between two planes. A plane or cylinder beside a cylinder along a ruling is the exact line
+  class (80 §16, `Blend::exact`): the round is a cylinder. The two-line circle across the edge now
+  only seeds the blend; when either sheet is a cylinder the blend's `ExactRound::Cylinder` places the
+  ball (`line_ball`: centre on its axis at the edge's middle, contacts the centre's feet on each
+  sheet). `Fillet::setback` became `setbacks: [Length; 2]` (a cylinder's contact is not the plane's
+  distance away). `fillet_sheets` cuts a cylinder sheet on its contact ruling (`Cut::over` the
+  edge's interval; the strip is read by the turn about the axis). A smooth or chord-width round
+  beside a cylinder, or one the exact class does not hold, still refuses `RollingBall` (the general
+  rolling ball with a non-line spine is not built).
+- **NurbsSheet: a NURBS sheet proved planar.** `fillet_crossing`, `Fillet::between` and
+  `fillet_sheets` read a NURBS face whose net is proved planar over its uv box
+  (`PlanarTensor::of`, the pin's `PlanarTensor`) as its plane, as `nurbs_sheet_on_plane` writes such
+  a face. The crossing line and the contact line are imprinted on the NURBS face over their stretch
+  between the face's corners (the uv route takes no whole line). `shared` now reads a degree-1 NURBS
+  edge of two points as its line (`Curve::as_line`, same parameter), so a NURBS sheet's side is a
+  shared edge (before: `NoSharedEdge`). A NURBS sheet not proved planar still refuses `NurbsSheet`.
+
+Pin route: the pin sews the sheets and runs the kernel's solid blend (`fillet_sheets`), and imprints
+by the kernel's SSI (`fillet_crossing`). scx keeps its closed-form sheet rounds and adds the two
+classes; the results match the pin and truth.
+
+| case | truth | pin | scx |
+|---|---|---|---|
+| plane z=0 + cylinder r10 along y, r2 | 2·10·acos(1/6) = 28.066964951504147 | 28.066964951504108 | 28.06696495150 (1e-9 test) |
+| plane inside cylinder (axis x=-10), r2 | 2·10·acos(-1/4) | not run | exact (test) |
+| bilinear NURBS z=0 crossing x=0, r5 | 25π = 78.539816339744831 | 78.53981633974483 | exact (test) |
+| planar NURBS corner + plane, r5 | 25π | 78.53981633974482 | exact (test) |
+
+Tests (scx-make `sheet_blend::tests`): `a_plane_beside_a_cylinder_rounds_to_the_exact_cylinder`
+(area, centre, contacts, setbacks, cut sheets' areas, G2 refusal),
+`a_plane_inside_a_cylinder_and_the_swapped_order_round_exactly`,
+`a_planar_nurbs_sheet_crossing_a_plane_rounds_as_its_plane`,
+`a_planar_nurbs_corner_rounds_and_a_curved_one_is_refused` (saddle NURBS: `NurbsSheet` from
+between and crossing). No pin PR tests (dispatch gaps, not pin fixes).
+
+retries: none. sampled: none (planarity is the net's proof; the exact round is closed form).
+pin-shape: none. solidcore bugs: none.
+
+Costs (instructions:u, op only: op run minus setup-only run, best of 3, one P-core, release builds of
+an uncommitted example and of a pin probe; scx main 86878ceb75):
+
+| case | main | branch | pin (trim off / on) |
+|---|---|---|---|
+| plane + cylinder r2, `Fillet::between` | 12,668 (refused RollingBall) | 154,221 | 229,901,503 / 231,644,606 (`fillet_sheets`) |
+| the same, `fillet_sheets` (cut) | 12,723 (refused) | 2,155,197 | as above |
+| planar NURBS corner r5, `between` | 596 (refused NoSharedEdge) | 169,192 | 194,427,598 / 196,163,991 |
+| the same, `fillet_sheets` | 2,398 (refused) | 2,059,989 | as above |
+| planar NURBS crossing a plane r5 | 50 (refused NurbsSheet) | 3,942,453 | 304,794,067 / 306,529,670 |
+| plane + plane corner r5, `fillet_sheets` (built before) | 1,218,748 | 1,220,730 (+0.16%) | not run |
+| plane + cylinder G2 (still refused RollingBall) | 10,489 | 10,956 (+467) | not run |
+| saddle NURBS corner (refused) | 986 (NoSharedEdge) | 30,839 (NurbsSheet: the planarity proof) | not run |
+| saddle NURBS crossing (refused NurbsSheet) | 566 | 18,266 (the planarity proof) | not run |
+
+slow-downs: three refused cases cost more than on main: a saddle NURBS sheet (+30k, +18k
+instructions: `PlanarTensor::of` runs before the refusal, and the corner now finds its shared edge
+first, so it refuses NurbsSheet where main said NoSharedEdge) and a G2 round beside a cylinder
+(+467: the refusal is decided after the section is read). Declared; `// perf:` at `sheet_surface`.

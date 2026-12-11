@@ -404,6 +404,8 @@ fn in_strip(
 ///
 /// [`SheetBlendUnsupported::NurbsSheet`] for another NURBS face.
 fn sheet_surface(f: scx_brep::Face<'_>) -> Result<Surface, SheetBlendError> {
+    // perf: a NURBS face pays the planarity proof (its whole net, ~17-30k instructions on a
+    // bilinear sheet) before a non-planar one is refused (PF2967 slow-down, declared).
     match f.surface() {
         Surface::Nurbs(n) => f
             .uv_box()
