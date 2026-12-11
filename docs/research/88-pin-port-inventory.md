@@ -87918,3 +87918,27 @@ meet (the mouth's lines, the faces between them dropped, the solids joined) is a
 Check lines: sampled: none. retries: none. slow-downs: the closed union 4.4-4.6x main's four-fin union (still
 0.5x the pin). pin-shape: none. solidcore bugs: `near-touch-union-two-lumps` (line-contact sentence added).
 Ledger: no keys (beyond the pin, which builds two lumps).
+
+### PF2957 slice 1 fix (12-06, line-join-3, review linejoin-review-1)
+
+Review found two refusals the slice added where main built four fins:
+
+- A gap a hair under the resolution (`cylplane(9.999e-6)`, r 0.1/1/5/100) answered `Defect(Trace)`: the mouth's lines,
+  `sqrt(2 r (res - g))` either side of the contact, passed within the capture distance (about 2e-4) of the rim's
+  tangent point and of each other's ends, and `sections` cut both obliquely (and spread one to the tangent point)
+  into one edge. An opened mouth's curve is now never cut obliquely and never spread to an end (its lines end at
+  `edge_end` points of their own). Narrower still (half-width at most the reach and the zone, 2e-5 here) a line's
+  end on the rim is one place with the rim's tangent point (`LooseSection`): `mouth::too_narrow` decides that up
+  front from the lines' separation, for a crevice only, and leaves the depth rule's tangent line (two solids, four
+  fins, valid under `Contacts::Radial`, as main). A wall's mouth ends on the wall's own edges and is not read (a
+  hole tilted through a wall's end opens at t -2.5e-6 as before; a width rule in `scx_ssi` refused it). No retry.
+- r 100 at an exact touch answered `Defect(LooseSection)`: the line's end at the rim stands exactly the zone off the
+  block's face, and `edge_end` read the next point's rounding gap (8e-16) as its bound, so the stretch to it read as
+  a tie and no end was made. `edge_end` takes the end's stand-off by construction (the mouth's `near`, 0 elsewhere).
+
+New in `tests/line_join.rs`: `a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line`, r 0.1, 1,
+5, 100 at g = res - {1e-7, 1e-8, 1e-9, 1e-10} and one float step under, plus r 100 touching; both orders; joined
+(volume within the bound) where the half-width exceeds 2e-5, else two solids, Radial-valid, nothing removed.
+None removed. Work: two searches skipped on opened curves, one comparison added; no added work on any case.
+
+Check lines: sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none new.

@@ -198,3 +198,89 @@ fn a_cylinder_overhanging_a_face_within_the_resolution_joins_it_into_one_solid()
         }
     }
 }
+
+/// The block `[-10, 0] x [-20, 20] x [-10, 20]` and a cylinder of radius `r` standing beside
+/// its face `x = 0` from `z = 0` up by `h`, its axis at `x`.
+fn cylplane_r(r: f64, x: f64, h: f64, doc: Document) -> (Brep, Brep) {
+    (
+        made::block(
+            &frame([-10.0, -20.0, -10.0]),
+            [10.0, 40.0, 30.0].map(Length::from_mm),
+            &doc,
+        )
+        .unwrap()
+        .body,
+        made::cylinder(
+            &frame([x, 0.0, 0.0]),
+            Length::from_mm(r),
+            Length::from_mm(h),
+            &doc,
+        )
+        .unwrap()
+        .body,
+    )
+}
+
+/// Gaps just under the resolution (linejoin-review-1): the mouth narrows as the gap nears the
+/// resolution (its half-width `sqrt(2 r (res - g))`). Wider than the coincidence and the zone
+/// together it builds one solid, the crevice closed, in both orders; narrower, its lines would
+/// be one place with the contact, so it is no mouth and the union keeps the four-fin edge of
+/// two solids as before PF2957 (valid under `Contacts::Radial`), decided from the width. So
+/// at radii 0.1 to 100, and radius 100 at an exact touch, where the lines' ends stand
+/// exactly the zone off the face.
+#[test]
+fn a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line() {
+    let doc = Document::default();
+    let res = 1e-5;
+    let pi = core::f64::consts::PI;
+    for r in [0.1, 1.0, 5.0, 100.0] {
+        let mut axes: Vec<(f64, String)> = [1e-7, 1e-8, 1e-9, 1e-10]
+            .into_iter()
+            .map(|s| (r + (res - s), format!("res - {s:e}")))
+            .collect();
+        axes.push(((r + res).next_down(), "one step under r + res".into()));
+        if r == 100.0 {
+            axes.push((r, "touch".into()));
+        }
+        for (x, label) in axes {
+            let (a, b) = cylplane_r(r, x, 10.0, doc);
+            let g = x - r;
+            let o = (-g).max(0.0);
+            let segment =
+                r * r * scx_num::fmath::acos((r - o) / r) - (r - o) * (2.0 * r * o - o * o).sqrt();
+            let want = 12000.0 + pi * r * r * 10.0 - segment * 10.0;
+            let half = (2.0 * r * (res - g)).sqrt();
+            for (p, q, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+                let what = format!("r {r} {label} {order}");
+                let body = union(p, q);
+                if half > 2.0 * res {
+                    assert_joined(&body, want, &what);
+                } else {
+                    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
+                    contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert!(body.removed().is_empty(), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Checks a joined union `body`: one manifold solid, every removal closed, its volume the
+/// exact `want` plus no more than the recorded bound.
+fn assert_joined(body: &Brep, want: f64, what: &str) {
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+    contract(body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(body.edges().all(|e| e.fins().len() <= 2), "{what}");
+    let removed = body.removed();
+    assert!(!removed.is_empty(), "{what}: nothing recorded");
+    assert!(
+        removed.iter().all(|r| r.how == Removal::Closed),
+        "{what}: {removed:?}"
+    );
+    let bound: f64 = removed.iter().map(|r| r.bound).sum();
+    let got = volume(body);
+    assert!(
+        got >= want - 1e-9 * want.max(1.0) && got <= want + bound + 1e-9 * want.max(1.0),
+        "{what}: volume {got} against {want}, bound {bound}"
+    );
+}
