@@ -620,7 +620,7 @@ fn replaced_on_nets(
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut fits: BTreeMap<FaceId, Accuracy> = BTreeMap::new();
     for (face, _, along, meet) in made {
-        // A stand-in's distance from the exact offset: a net's, a revolution's (row PF2849).
+        // A stand-in's distance from the exact offset: a net's, a revolution's when proved (row PF2849).
         if let Some(acc) = meet.fit() {
             fits.insert(face, acc);
         }

@@ -110,10 +110,16 @@ impl Meet {
     /// row PF2849); `None` for a closed form, a moved round or no stand-in.
     pub(crate) fn fit(&self) -> Option<Accuracy> {
         match *self {
-            Self::Net { bound, .. } | Self::Revolved { bound, .. } => {
-                Accuracy::new(Length::from_mm(bound))
-            }
-            Self::Exact(_) | Self::Round(_) | Self::No(_) => None,
+            Self::Net { bound, .. }
+            | Self::Revolved {
+                bound,
+                deferred: false,
+                ..
+            } => Accuracy::new(Length::from_mm(bound)),
+            Self::Revolved { deferred: true, .. }
+            | Self::Exact(_)
+            | Self::Round(_)
+            | Self::No(_) => None,
         }
     }
 }
@@ -363,8 +369,11 @@ mod tests {
                 panic!("not the revolved route under {proofs:?}");
             };
             assert_eq!(*deferred, proofs == Proofs::Defer);
-            let fit = meet.fit().unwrap();
-            assert_eq!(fit.length().mm(), *bound);
+            if proofs == Proofs::Prove {
+                assert_eq!(meet.fit().unwrap().length().mm(), *bound);
+            } else {
+                assert!(meet.fit().is_none(), "a deferred fit is recorded");
+            }
             assert!(*bound > 0.0 && *bound <= aim, "{bound:e} against {aim:e}");
             let (us, vs) = (fb.x_interval(), fb.y_interval());
             let n = 32_u32;
