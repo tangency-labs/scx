@@ -84021,3 +84021,26 @@ What remains of the loft gap (34 718 against 24 302 triangles, 1.99G against 0.6
 - About 55k instructions per triangle, against the pin's 26k (record read taken out: 1.91G against 0.64G). Not yet profiled. The likely candidates are the CDT, where the pin advances a front, and the reads that refinement makes.
 
 Owed (`Owed::SampledDisplayMesh`, as before; the pin's method is `mesher::sag`, which reads the same four points and holds them to the whole chord): the 15/16 is for the second-order form. What the third and higher derivatives add over a triangle is not looked at, and 15/16 itself is a search result, not a proof. Saddles are the easy case: the four points read their whole quadratic gap (`the_points_read_see_all_of_the_sag_on_a_saddle`).
+
+### PF2912 sides read at their quarters too
+
+#813's capture, measured face by face (true deviation, six-way subdivision, feet on the surface), broke the chord on two faces with the middles alone:
+
+- face 84 at 1.22 times the chord;
+- face 94 at 1.002 times the chord.
+
+The previous lattice broke it on the same faces, at 1.20 and 1.03 times the chord, so this is not new. On face 84 the worst side is interior and 7.8 mm long. Its sag profile is lopsided: 0.095 at the middle, 0.129 at seven tenths of the length, 0.127 at three quarters. The bend gathers toward one end. That is the higher-order term the quadratic share leaves owed. It is not a saddle: saddles read whole, as above.
+
+`sampled::sag` now reads each inner side at a quarter, a half and three quarters (`SIDE_AT`), as well as the middle of the triangle.
+
+| case | middles only | with quarters | before PF2912 | pin |
+|---|---|---|---|---|
+| loft, Defer | 1.99G / 34 718 | 2.95G / 34 798 | 4.46G / 113 018 | 0.64G / 24 302 |
+| loft, Defer with the angle bound | 2.12G / 34 742 | 3.08G / 34 822 | | |
+| #813 capture, Defer | 41.3G / 215 494 | 51.7G / 216 136 | 66.0G / 491 212 | no record |
+| worst true deviation / chord, capture | 1.22 (face 84) | 0.993 (face 84) | 1.20 (face 84) | |
+| worst true deviation / chord, loft | 0.956 | 0.937 | 0.78 | |
+
+After this change, every curved face of the capture is within the chord. The worst are face 84 at 0.993 and face 74 at 0.979. Saddle triangles (indefinite second form at the middle) are no worse: face 84's worst is one of them.
+
+The quarters cost about a third more instructions than the middles alone, but no more triangles. Both cases still stay well under the pre-PF2912 instructions.

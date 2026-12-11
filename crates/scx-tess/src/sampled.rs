@@ -361,28 +361,37 @@ pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<f64> {
     let [a, b, c] = t.at;
     let [qa, qb, qc] = t.uv;
     let [pa, pb, pc] = t.pole;
-    let half = |x: Point3, y: Point3| x + (y - x) * 0.5;
     let [ra, rb, rc] = t.rim;
-    let at = [
-        (false, middle(t.uv, t.pole), a + ((b - a) + (c - a)) / 3.0),
-        (ra, between(qa, qb, pa, pb), half(a, b)),
-        (rb, between(qb, qc, pb, pc), half(b, c)),
-        (rc, between(qc, qa, pc, pa), half(c, a)),
+    let mut most = off(surface, middle(t.uv, t.pole), a + ((b - a) + (c - a)) / 3.0)?;
+    let sides = [
+        (ra, qa, qb, a, b, pa, pb),
+        (rb, qb, qc, b, c, pb, pc),
+        (rc, qc, qa, c, a, pc, pa),
     ];
-    at.into_iter()
-        .filter(|&(rim, _, _)| !rim)
-        .try_fold(0.0_f64, |most, (_, q, x)| {
-            Some(most.max(off(surface, q, x)?))
-        })
+    for (rim, p, q, x, y, on_x, on_y) in sides {
+        if rim {
+            continue;
+        }
+        for f in SIDE_AT {
+            most = most.max(off(surface, along(p, q, on_x, on_y, f), x + (y - x) * f)?);
+        }
+    }
+    Some(most)
 }
 
-/// The middle of the side from `p` to `q`, in `u` the end's off a pole where one is on one.
-fn between(p: Point2, q: Point2, on_p: bool, on_q: bool) -> Point2 {
-    let y = 0.5 * (p.y + q.y);
+/// Where along each side [`sag`] reads, as parts of it: the middle, which sees the whole of a
+/// side's sag where the surface is its second-order form along it, and the quarters, which see
+/// most of it where the bend gathers toward one end (PF2912: on #813's face 84 a side whose
+/// middle reads 0.095 rises to 0.129 at seven tenths of its length, 0.127 at three quarters).
+const SIDE_AT: [f64; 3] = [0.25, 0.5, 0.75];
+
+/// The point `f` of the way from `p` to `q`, in `u` the end's off a pole where one is on one.
+fn along(p: Point2, q: Point2, on_p: bool, on_q: bool, f: f64) -> Point2 {
+    let y = p.y + (q.y - p.y) * f;
     match (on_p, on_q) {
         (true, false) => Point2::new(q.x, y),
         (false, true) => Point2::new(p.x, y),
-        _ => Point2::new(0.5 * (p.x + q.x), y),
+        _ => Point2::new(p.x + (q.x - p.x) * f, y),
     }
 }
 
