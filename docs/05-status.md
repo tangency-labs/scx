@@ -304,7 +304,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a proof that its normal faces the face's way at every point of the box (the sign of the Jacobian of the patch in the plane, from its Bernstein coefficients).
 - Pin method: `solidcore::topology::brep::sheet::face_spline_sheet` (`solidcore-kernel/src/topology/brep/sheet.rs:509`)
-- Sites: 1: `scx-make/src/editable.rs (spline_sheet)`
+- Sites: 2: `scx-local/src/cvs.rs (splice)`, `scx-make/src/editable.rs (spline_sheet)`
 - Cases: none
 
 ### `PathSkin`
@@ -346,7 +346,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the branch at the tangency (the zero set's two branches enclosed through the node, or the contact line's distance from both surfaces), where no Krawczyk box exists. On a branch proved a tangency a span end is placed by the contact solve instead of the crossing solve (row `PF692`, `scx_ssi::general::refit`): the surface points there are within a sixteenth of the approximation tolerance of each other as computed. The pin places it by `SurfaceIntersector::refine_point`, a crossing solve taken at ten times the tolerance on a tangent curve, and judges the span by the same `test_span_accuracy`. Owed for it: an enclosure of that gap.
 - Pin method: `solidcore::intersect::surface_intersector::p1::SurfaceIntersector::test_span_accuracy` (`solidcore-kernel/src/intersect/surface_intersector/p1.rs:1413`)
-- Sites: 3: `scx-boolean/src/imprint.rs (sections)`, `scx-ssi/src/general/sampled.rs (refit_within)`, `scx-ssi/src/general/sampled.rs (sampled_deviation)`
+- Sites: 2: `scx-ssi/src/general/sampled.rs (refit_within)`, `scx-ssi/src/general/sampled.rs (sampled_deviation)`
 - Cases: none
 
 ### `ChordTouch`

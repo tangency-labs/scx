@@ -88,6 +88,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
+- [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 
 **Wrong intersections, projections and sections**
 
@@ -1027,6 +1028,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe of `solidcore_ops::shell`): builds t = 1 (volume 2229.107755) with its corner edges within 3.3e-5 of the Ruled meet. It refuses t = 0.5 and t = 2.
 - scx: before PF2409 (main to 12-11), it built t = 1 and 0.5 with the walls continued Natural past the corner rulings. The volumes are within 5e-7 of the integrated ones, which cannot tell the corners apart, but the cavity's corner edges are 0.9e-3 to 3.6e-3 off the Ruled meet at t = 1, and 2.2e-4 to 8.2e-4 off at t = 0.5: a wrong solid. Since PF2409 the parted sides go on Ruled. The slot's lines meet its arcs tangentially, so at each corner ruling's bottom end the walls' offsets meet tangentially, below the open bottom and off both walls. scx-ssi does not make the section through that tangent contact (Unresolved at 0.5, Stalled at 1), so the shell refuses `OffsetError::TangentEndOutside` at the edge and its tangent end, with the section's refusal as its source. It builds once PF2941 makes that section. The joined loft (`slot_to_circle_joined`, walls tangent all along the rulings) builds, its corners within 1e-5 of the Ruled meet. Tests: `a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends`, `the_joined_loft_s_cavity_corners_lie_on_the_ruled_meet`.
 - Evidence: research 88, "offset-extend-tangent-3 slice A as built"; the probes of offset-extend-tangent-2 (12-11).
+- Seen: current pin.
+
+### `coons-spline-fold-missed-by-grid`
+
+**A control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.**
+
+- Input: the prism on (0, 0), (4, 0), (t, t), (0, 4), 1 high, for 1.6 < t < 2 (t = 1.7, 1.8, 1.95); `move_face_cvs` on its top, one corner raised 1.
+- Truth: the top's Coons spline is the bilinear patch of its corners, whose Jacobian at the reflex corner (t, t) is `8 t - 16 < 0`: the patch folds there, so the face is not a regular surface and the edited body is not a valid solid. Its signed volume is the area `4 t` plus a twelfth of the Jacobians at the raised corner and its two neighbours (closed form; 7.7333 at t = 1.7 with the reflex corner raised).
+- solidcore (ba1011fe0d, probe of `solidcore_ops::surface_cvs::move_face_cvs`): its fold test (`face_spline_sheet`, the normal at a 5 by 5 grid of the box) misses the fold, so every edit builds and its check passes; raising the reflex corner gives -7.733333333 at t = 1.7 and -8.266666667 at t = 1.8 (the closed form's magnitude, the wrong sign).
+- scx: the patch's normal at each corner of its net is decided from three net points (`scx_make::editable` `corner_faces_away`); a corner facing away by more than the zone refuses `EditableUnsupported::Folds` without sampling. Tests: `crates/scx-make/tests/editable_sheet.rs` `a_shallow_dart_whose_patch_folds_at_its_reflex_corner_is_refused`, `crates/scx-local/tests/net_edit_plane.rs` `a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds`.
+- Evidence: research 88, "PF2987 review fixes as built".
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
