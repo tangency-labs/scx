@@ -85942,6 +85942,17 @@ the source at `from`, both sides cover the source once; the hyperbola checks the
 parameter and heights `[-1, 1]`, the pin's rows; a hyperbola's on its cylinder). No pin PR tests
 (dispatch gaps, not pin fixes).
 
+**Costs** (instructions:u of the op alone, best of 3, one core, the same host for all three):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| ruled, parabola side | 864 (refused `Form`) | 155,708 | 2,347,742 |
+| patch, parabola side | 542 (refused `Form`) | 949,306 | 2,432,676 |
+| project, parabola onto its cylinder | 5,019 (refused `NeedsFitter`) | 201,374,986 | 87,020,877 |
+
+slow-downs: the projection is 2.31x the pin (row SD352: the fitter's SSI root finding and
+Bernstein products; cited at `nurbs_of`). ruled and patch are under the pin.
+
 retries: none (the forms are chosen up front from the curve kind). sampled: none new (the fitter's
 runs keep `Owed::ProjectFit`). pin-shape: none. solidcore bugs: none.
 
@@ -85967,6 +85978,45 @@ The other plane's rim is read at -90 degrees in both (120.963757). scx's rim is 
 - the narrowest along the open chain (90, at the ridge ends; the pin's #25530 rule widened to open chains): 22 build at 519.7459, seam-free but 3.6% off the pin at every seam, since each chamfer is far smaller than asked off the ridge ends.
 
 retries: none (no code). slow-downs: none (no code). sampled: none. pin-shape: none.
+## PF2966 as built (12-11, area-conic-forms-2): a planar face bounded by an ellipse slides
+
+`sweep_solid`'s `face_region` (the prism's read of a planar face) refused an ellipse edge
+(`SweepSolidUnsupported::Edge`). It now reads it as scx-boolean's planar reader does
+(`Reads::WithEllipses`): a `Segment::Ellipse` counter-clockwise about the frame's z by the same
+three flips as a circle, a whole ellipse two arcs met half a turn on. The prism then takes the
+quadric route as for any planar face (extruded, sheared along the slide).
+
+- **Case (umbrella-scan-1 D).** A cylinder r 1 h 6 cut by `z = 3 + y/2`, slid 5 along y: builds
+  `3 pi + 5 (6 + pi/4)` = 43.351768778 (the pin's, closed form). Control D2 (slid along x) is
+  unchanged at `3 pi + 30`.
+- **Tried and left.** Sending an oblique ellipse prism to `sweep_envelope::slide` (as oblique
+  arcs go) fails: the body is not certified convex (the ellipse edge's turn varies), and the prism
+  route's boolean refuses the NURBS wall (`EdgeSurface`). The quadric route builds it.
+- **Found, not fixed (rows PF2973, PF2974, tier P).** (1) The same body slid 2 along z: the pin builds 5 pi; scx
+  now refuses later, in the union (`Unsupported(Nurbs { RoundOverlap })`: the sheared prism's NURBS
+  wall lies on the body's cylinder), where main refused `Edge` at once (PF2973). (2) Slid 2 along the cut
+  plane's normal: the pin builds 21.113674365 (closed form `3 pi + 2 (pi sqrt(5/4) + s (6 - pi/4))`);
+  scx refuses `Defect(Pcurve(NeedsFit))` in a prism, on main as on this branch (pre-existing,
+  PF2974).
+
+**Test (new).** `sweep_solid::a_face_bounded_by_an_ellipse_sweeps_exactly` (D and D2: route
+Quadric, solid, volume vs closed form, D vs the pin's figure).
+
+**Costs** (instructions:u of the op alone, best of 3, one core, the same host for all three):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| D, slid 5 along y | 922,189 (refused `Edge`) | 12,080,903,189 | 5,052M (43.351768778) |
+| D2, slid 5 along x | 46,880,297 | 46,880,038 | 1,853M |
+| slid 2 along z (PF2973) | 51,176 (refused `Edge`) | 57,578,292 (refused `RoundOverlap`) | 3,984M (5 pi) |
+| slid 2 along the cut normal (PF2974) | 4,597,244 (refused `NeedsFit`) | 4,597,450 (same) | 21,979M |
+
+slow-downs: D is 2.39x the pin (row SD353: interval NURBS surface evaluation and enclosure in the
+union; cited at `face_region`'s ellipse arm). The z slide refuses later than main, at 57.6M
+against main's 0.05M, still far under the pin's build.
+
+retries: none. sampled: none. pin-shape: none (scx's own planar reader shape; the reader is a copy
+of scx-boolean's crate-private one, as `face_region`'s doc already says). solidcore bugs: none.
 
 ## PF2945 as built (12-06): the sliver rim round's last undecided face pair (sliver-crossing-1)
 
