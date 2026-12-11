@@ -1117,3 +1117,54 @@ fn an_edge_off_its_face_between_the_first_looks_is_refused_when_the_search_stall
         assert!(fitted.bound <= aim, "{}", fitted.bound);
     }
 }
+
+/// PF2868 (a STEP corner patch whose side `v = 1` is one point over the first part of its
+/// `u` range only): a degree-1 sheet whose side `v = 1` is the point `(0, 2, 0)` for `u` in
+/// `[0, 0.5]` (six rows, five knot lines) and runs straight to `(4, 2, 0)` over `[0.5, 1]`.
+/// A line along that side from the point starts its pcurve where the side leaves the point
+/// (`u = 0.5`), not wherever the search found the point's foot in the part (the far end
+/// `u = 0` put every knot line of the part into the walk's first step, and the fit was
+/// split at each, to the parameter's rounding).
+#[test]
+fn a_line_leaving_a_partly_collapsed_side_starts_where_the_side_leaves_its_point() {
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let us = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0];
+    let mut pts = Vec::new();
+    for u in us {
+        pts.push([4.0 * u, 0.0, 0.0]);
+        pts.push(if u <= 0.5 {
+            [0.0, 2.0, 0.0]
+        } else {
+            [8.0 * (u - 0.5), 2.0, 0.0]
+        });
+    }
+    let sheet = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ku, kv, Net::new(8, 2, pts).unwrap(), None).unwrap(),
+    ));
+    let curve =
+        Curve::Line(Line::new(Point3::new(0.0, 2.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let over = span(0.0, 3.0);
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let within = 1e-6;
+    let fit = spline_pcurve(
+        &curve,
+        &sheet,
+        over,
+        PcurveAim::within(within),
+        res(1e-9),
+        &mut budget,
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(fit.bound <= within, "{}", fit.bound);
+    let pc = fit.curve();
+    let start = pc.point(0.0);
+    assert!(
+        (start.x - 0.5).abs() <= 1e-12 && (start.y - 1.0).abs() <= 1e-12,
+        "{start:?}"
+    );
+    // The side beyond the point has one knot line (u = 0.75): no other cut.
+    assert!(fit.spans.len() <= 4, "{}", fit.spans.len());
+}
