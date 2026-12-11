@@ -87042,3 +87042,56 @@ re-measured. The branch is 0.45x the pin and 2.9% under W2-1 before.
 
 Check lines: sampled: none (the seam search is now closed form). retries: none. slow-downs: none (S2 falls).
 pin-shape: none. solidcore bugs: `near-touch-union-two-lumps` (as before).
+
+## W2-1 review 4 as built (12-06, subres-weld-4): welds decided in any frame, the crevice recorded
+
+weld-review-4 (FIX) found about a third of ball+ball welds in general frames built Ok with the full check's
+`RadialOrder { why: Exhausted }` on the weld's edge, where main is Full clean (two solids), and no record of the
+crevice the weld closes.
+
+- **F1, the cause.** The two faces leave the weld's circle about 3e-3 rad apart (the crevice's angle) while their
+  leavings turn a whole turn round the circle. `scx-check` `radial` certifies a pair over a piece by boxes of the
+  leavings, and the box of a turning vector grows with the piece times the turn; the common turn cancels in the
+  sine `S` but not in its box. So the box form needs pieces of about 1e-3 of the turn, more than `MAX_PIECES`
+  (4096) over a whole circle. Axis-aligned frames (the existing tests) passed just under it; the pole off the
+  band's centre (an `OnChart` pcurve whose speed varies) tipped it over. Not the body: every such body has the
+  right topology and volume (weld-review-4) and the angle is three hundred times the pair's spread.
+- **F1, the fix (check precision, as PF2825/PF2846).** A piece the boxes do not show is read again by its centred
+  form, `S(c) + dS/ds([a, b]) [a - c, b - c]` (mean value theorem; `S(c)` enclosed at the middle, the slope as
+  `Edgewise::slope` encloses it for tie stretches), before it is halved: kept when that clears the piece's margin
+  (two fins: certified nonzero with the middle's sign). Sound, outward-rounded, no tolerance chosen, no retry (a
+  second certificate of the same piece, as `parted` and `within_tie`). The weld edges now take 49 to 1,358 pieces
+  (240 random frames of weld-review-4's probe, all Full clean; before: 76 of 240 Exhausted).
+- **F2.** Each weld names its kept faces with `FeatureRemoved { how: Closed }` and records one removal: area
+  `pi radius^2` (with `gamma(3)`), `Weld::area`, an upper bound on the band (a disc on a plane, a cap of chord at
+  most `radius` on a ball, Archimedes), bound area x resolution (PF2819 plan A, ruling (d)). The added volume is
+  within it in every test case.
+- **NIT, sampling.** `classify::welded` reads the band's box and each edge's containment from certified curve
+  enclosures (`Curve::enclose_tight_over`), not 32 and 5 samples; no Owed tag needed.
+- **NIT, docs.** The volume claim is the band's area times the reach per weld (1.2e-10 relative for r 0.3 and
+  r 0.05 balls), 7.5e-13 only for the r 5 cases; docs/12 says the weld edge records a bound, not a measure.
+
+Tests: `thin_lens.rs` `a_union_welded_in_any_frame_is_one_clean_solid` (48 seeded random frames, radii 0.05 to
+20, touch near the pole, near the seam or anywhere, at 0 and 2e3 out, both orders: one solid, exact volume within
+1e-9, Full clean, none refused; 32 Exhausted without the check fix) and `a_weld_names_and_records_the_crevice_it_closes`
+(balls and ball on block, o 1e-6 and 5e-6 recorded `Closed`, area in [pi r^2, 1.01 pi r^2], bound covers the
+volume added; gap and exact touch record nothing). None removed. `scx-check` radial tests pass; rig booleans
+(491 lines) identical to `rig_count.txt`.
+
+Cost, instructions:u, one pinned core (cpu_core + cpu_atom summed), best of 5, one op per process less the
+load-only run, scx test binary with debug assertions off, pin release probe:
+
+| union | main 84eea15aa7 | branch | pin ba1011fe0d |
+|---|---|---|---|
+| S2 (two r 5 balls, o 1e-6, along x) | 8.74M (two solids) | 110.91M (one solid) | 244.62M (two lumps) |
+| repro rand 0 (random frames, pole 4.9e-3 off the touch) | 11.46M (two solids) | 166.06M (one solid) | 104.55M (two lumps) |
+
+The branch is 0.45x the pin on S2 and **1.59x** the pin on rand 0 (main's are refusal-free two-solid answers, not
+comparable work). Full check of the result on the branch: S2 37.8M, rand 0 336.7M (Exhausted before).
+
+Check lines: sampled: none. retries: none (the centred form is a second certificate of a piece, not a retry after a
+refusal). slow-downs: rand 0 union 1.59x the pin (weld work: second closed form, seams, band flood); the centred
+form costs four more enclosures on every piece the boxes do not show, also where it does not show it either: rig
+Full checks booleans/4879 32.6 s -> 40.5 s, booleans/23062 32.4 s -> 38.7 s, booleans/1140 88 s unchanged (single
+runs, wall time, main box); `// perf:` at `Edgewise::centred`. pin-shape: none. solidcore bugs:
+`near-touch-union-two-lumps` (as before).
