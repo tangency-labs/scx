@@ -262,7 +262,9 @@ impl Curve {
 
     /// The curve's length over `range` as a certified bracket no wider than `width` where
     /// the rounding lets it be (the pin's `Curve::length_reached`): a line's and a circle's
-    /// are their speed times the parameter's span, every other kind's its form's over `range`
+    /// are their speed times the parameter's span, an ellipse's its speed's cosine series
+    /// (`ellipse_length`; PF2976: the pin takes its B-spline's, which runs out of pieces
+    /// before a narrow width), every other kind's its form's over `range`
     /// ([`NurbsCurve::length_bracket`]), a bracket wider than asked returned as it stands
     /// with [`LengthBracket::short`] naming why.
     ///
@@ -273,6 +275,12 @@ impl Curve {
     pub fn length_bracket(&self, range: Extent1d, width: f64) -> crate::Result<LengthBracket> {
         if !(width.is_finite() && width >= 0.0) {
             return Err(LengthError::Width { width }.into());
+        }
+        if let Self::Ellipse(e) = self
+            && let Some(b) =
+                crate::ellipse_length::bracket(e.semi_x().mm(), e.semi_y().mm(), range, width)
+        {
+            return Ok(b);
         }
         let speed = match self {
             Self::Line(l) => l.direction().length(),
