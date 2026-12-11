@@ -673,6 +673,39 @@ fn selected(
             _ => false,
         };
     }
+    // PF2785: each weld's kept pieces, held to one solid once built.
+    let welds: Vec<(Vec<FaceId>, [FaceId; 2])> = ff
+        .welds
+        .iter()
+        .map(|w| {
+            let pieces = kept
+                .iter()
+                .filter(|(_, k)| {
+                    (k.side, k.of) == (Side::A, w.faces[0])
+                        || (k.side, k.of) == (Side::B, w.faces[1])
+                })
+                .map(|(&p, _)| p)
+                .collect();
+            (pieces, w.faces)
+        })
+        .collect();
+    // PF2785 with PF2819 plan A (the 12-10 sub-resolution ruling (d)): each weld closes the
+    // crevice round its neck, a void between the two solids under the resolution. Its kept
+    // pieces are named and the result records the band's area with the bound area x zone,
+    // as a lens left out at a touch. A weld that does not hold refuses below.
+    for (w, (pieces, _)) in ff.welds.iter().zip(&welds) {
+        warnings.extend(pieces.iter().map(|&p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Closed,
+            },
+        }));
+        m.draft.note_removed(Removed {
+            how: Removal::Closed,
+            area: w.area(),
+            bound: w.area() * ops.a.resolution().zone().mm(),
+        });
+    }
     let sheets = crate::guard::sheets(
         &dropped,
         &thin,
@@ -908,6 +941,7 @@ fn selected(
         f
     };
     crate::guard::sheets_held(&body, live, &sheets)?;
+    crate::guard::welds_held(&body, live, &welds)?;
     for &(survivor, _, _) in absorbed.values() {
         kept.remove(&survivor);
     }

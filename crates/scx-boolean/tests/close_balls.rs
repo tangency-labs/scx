@@ -105,7 +105,8 @@ fn balls_a_little_apart_along_and_aslant_their_axes_are_built() {
 /// lens as a touch and returned the empty result.
 ///
 /// The union and the difference are built, contract-clean, at the closed-form volumes (the
-/// lens adds nothing at 1e-7). The pin refuses all three (`triangle_decomposition`: legs
+/// lens adds nothing at 1e-7); the union 1e-11 in is one solid, welded (PF2785), and
+/// Full-clean. The pin refuses all three (`triangle_decomposition`: legs
 /// shorter than the base).
 #[test]
 fn a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty() {
@@ -149,6 +150,21 @@ fn a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty() {
             }
             scx_check::contract(body, &mut cx, Contacts::Refused)
                 .unwrap_or_else(|e| panic!("{at:?} {op:?}: contract {e:?}"));
+            // PF2785 W2-1: the union 1e-11 in is welded into one solid round both poles (the
+            // two seams cross the weld at one point), Full-clean; touching, it is two.
+            if op == BooleanOp::Union {
+                let solids = body.regions().filter(|r| r.is_solid()).count();
+                assert_eq!(solids, if exact { 2 } else { 1 }, "{at:?} {op:?}: solids");
+                if !exact {
+                    let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(
+                        found.is_clean(),
+                        "{at:?} {op:?}: {:?} {:?}",
+                        found.list,
+                        found.undecided
+                    );
+                }
+            }
             let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
             let v = scx_mass::volume(
                 body,
