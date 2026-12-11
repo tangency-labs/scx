@@ -244,12 +244,18 @@ const MAX_LEN_FRACTION: f64 = 1.0 / 5.0;
 /// (`face_size`; PF2912).
 pub(crate) const ASPECT: f64 = 2.0;
 
-/// The least share of a triangle's greatest sag that [`sag`]'s points read, on a surface whose
-/// second form over the triangle is definite: with `o` the triangle's circumcentre in that
-/// form's metric the sag is `R² - |x - o|²`, the most at `o` or, for `o` outside, at the long
-/// side's middle, read there; for `o` inside, the least share the four points read is 15/16,
-/// found by search over triangles (0.93750; PF2912), not proved. A saddle has no such share:
-/// the reading stays sampled.
+/// The least share of a triangle's greatest sag that [`sag`]'s points read, where the surface
+/// over the triangle is its second-order form (PF2912). There the gap between the triangle and
+/// the surface at barycentric `w` is `e(x) = 1/2 Σ w_i Q(p_i - x)`. Along a side `a`→`b` this is
+/// `t (1 - t) Q(b - a) / 2`, at its most (either sign) at the middle, which is read. `e` peaks
+/// inside only where its Hessian `-Q` is definite and the peak, the triangle's circumcentre in
+/// `Q`'s metric, lies inside. On a saddle or a cylinder (`Q` indefinite or semidefinite), every
+/// extreme of `e` lies on a side and is read whole. Inside a definite form, the four points read
+/// at least 15/16 of it. That figure was found by search over triangles (0.93750 the least) and
+/// is not proved. What the third and higher derivatives add over a triangle is not looked at:
+/// [`Owed::SampledDisplayMesh`], as the pin's `mesher::sag`, which reads the same points and
+/// holds them to the whole chord. A side on the face's boundary is not read; its sag is the
+/// edge's, held to the chord by the edge's own sampling.
 pub(crate) const SEEN: f64 = 15.0 / 16.0;
 
 /// The least [`ASPECT`] may cut the longest side to, as a part of the body's ([`longest`]),
@@ -639,5 +645,51 @@ mod tests {
         }
         assert!(least >= SEEN * (1.0 - 1e-3), "{least}");
         assert!(least < 0.99, "{least}");
+    }
+
+    /// PF2912: on a saddle `z = h (u² - v²)` every extreme of a triangle's gap to the surface
+    /// lies on a side, so the points [`sag`] reads see all of it (to the fine reading's step),
+    /// over random triangles.
+    #[test]
+    fn the_points_read_see_all_of_the_sag_on_a_saddle() {
+        let h = 0.01;
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let a = [0.0, 0.0, 1.0];
+        let mut pts = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                pts.push([0.5 * i as f64, 0.5 * j as f64, h * (a[i] - a[j])]);
+            }
+        }
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+        ));
+        let mut rng = scx_num::hash::Rng::new(2912);
+        let mut least = f64::INFINITY;
+        for _ in 0..400 {
+            let uv = [(); 3].map(|()| Point2::new(rng.next_f64(), rng.next_f64()));
+            let at = uv.map(|q| s.point(q));
+            let t = Corners {
+                uv,
+                at,
+                pole: [false; 3],
+                rim: [false; 3],
+            };
+            let read = sag(&s, &t).unwrap();
+            let n = 48;
+            let mut most: f64 = 0.0;
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (wb, wc) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                    let q = uv[0] + (uv[1] - uv[0]) * wb + (uv[2] - uv[0]) * wc;
+                    let x = at[0] + (at[1] - at[0]) * wb + (at[2] - at[0]) * wc;
+                    most = most.max(off(&s, q, x).unwrap());
+                }
+            }
+            if most > 1e-9 {
+                least = least.min(read / most);
+            }
+        }
+        assert!(least >= 1.0 - 1e-3, "{least}");
     }
 }
