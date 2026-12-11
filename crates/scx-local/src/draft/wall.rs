@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Line};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
@@ -237,12 +238,7 @@ pub(super) fn wall_draft(
     // `sigma n`, and `t n = -tan(theta) sigma n`.
     let sigma = -out * lambda.signum() * if swapped { -1.0 } else { 1.0 };
     let slope = -scx_num::fmath::tan(d.angle) * sigma;
-    let defect =
-        |e: ProceduralError| LocalError::from(LocalDefect::Surface(SurfaceError::Procedural(e)));
-    let folds = |e: ProceduralError| match e {
-        ProceduralError::SelfIntersecting { .. } => DraftRefusal::WallFolds { face }.into(),
-        e => defect(e),
-    };
+    let folds = |e: ProceduralError| wall_error(e, face);
     let wall = DraftWall::new(
         &generator,
         range,
@@ -269,6 +265,31 @@ pub(super) fn wall_draft(
         },
         Accuracy::new(Length::from_mm(bound)),
     ))
+}
+
+/// A drafted wall's procedural error for `face`: its fold is [`DraftRefusal::WallFolds`]; what
+/// the wall's shape refuses (a row with no proved fit, a generator tangent along the pull, a
+/// net past its budget or aim) keeps its own kind as [`DraftRefusal::WallNet`] or
+/// [`DraftUnsupported::WallNet`] (row `PF2645`: a refusal stays a refusal); a cancelled fit is
+/// [`LocalError::Stopped`]; anything else (arguments this module built and checked) is a
+/// defect.
+fn wall_error(e: ProceduralError, face: FaceId) -> LocalError {
+    match e {
+        ProceduralError::SelfIntersecting { .. } => DraftRefusal::WallFolds { face }.into(),
+        ProceduralError::DraftRow(_)
+        | ProceduralError::NoNormal { .. }
+        | ProceduralError::TooFine { .. }
+        | ProceduralError::NotWithin { .. }
+        | ProceduralError::Fit(_) => match e.kind() {
+            ErrorKind::Refused => DraftRefusal::WallNet { face, cause: e }.into(),
+            ErrorKind::Unsupported | ErrorKind::Exhausted => {
+                DraftUnsupported::WallNet { face, cause: e }.into()
+            }
+            ErrorKind::Cancelled => LocalError::Stopped,
+            ErrorKind::Defect => LocalDefect::Surface(SurfaceError::Procedural(e)).into(),
+        },
+        e => LocalDefect::Surface(SurfaceError::Procedural(e)).into(),
+    }
 }
 
 /// The edges between a drafted wall and another drafted wall, plane, cylinder or cone
