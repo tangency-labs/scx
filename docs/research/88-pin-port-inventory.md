@@ -84119,6 +84119,57 @@ ball-review-2: PF2882's second-order bound is sound; one cone fix. PF2915's empt
   keeps the exact-touch (centres 10 apart) intersection empty; union and difference unchanged.
 - Tests removed: none. sampled: none. retries: none. slow-downs: none (no ball case reaches
   the changed cone read). solidcore bugs: none. pin-shape: none.
+
+## PF2924 as built (12-06, ball-seeds-3): closed-form feet keep their own rounding
+
+`guard::feet_rounding` read every pair of feet as rounded to `EPS_REL` of the faces' size
+(the pin's `SM_EFF_ZERO`, 1e-11 at size 10). A plane's, cylinder's, cone's, sphere's or
+torus's foot is a closed form (`invert`), a few roundings of the point and the frame's
+origin, so for two such faces the rounding is now `16` ulps of `|at| + 2 |origin|` (the
+largest analytic frame origin); `EPS_REL * size` stays wherever a NURBS or procedural face
+(an iterative inversion's foot) is one of the two. All six call sites (guard 371, 540, 873,
+886; removed 161, 439) read it. `film_bound` now also returns the rounding it adds
+(`FilmBound`), and the "copies within rounding over the whole pair" test compares the bound
+less its own rounding (64 ulps of the box's reach) with the feet's: two exact copies stay
+apart nowhere. Without that split, coincident copies read as films (11 tests in scx-blend,
+scx-local and scx-offset failed); with it they are back as on main.
+- Close-contact verdicts, measured with a side channel (a temporary log of every reading
+  between the new and the old rounding) over scx-boolean, scx-make, scx-prismatic,
+  scx-weld, scx-offset, scx-taper, scx-fates, scx-local, scx-cadir, scx-plastic,
+  scx-fabrication, scx-surfacing, scx-gears, scx-frames, scx-paths, scx-step, scx-repair,
+  scx-import-sc, scx-hlr, scx-mesh and scx-blend tests (7628 run). Feet readings fell between
+  the two roundings in 10 tests (besides the copies' film bounds above); two verdicts changed, both to `ThinnerThanResolution`:
+  - close_balls rest (r5 balls 1e-11 into one another at a pole, 1e-6 aside): intersect
+    empty -> refused (union, difference unchanged). The pin refuses all three ops
+    (`triangle_decomposition`). Test renamed
+    `a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty` and asserts the
+    refusal; the exact touch stays empty.
+  - revolve_sheet_tp cone wall cut with the tool's corner at r = 4 + 1e-12: built -> refused,
+    the same sub-resolution wall as 4 + 1e-10 (PF506 ruling). The pin builds it valid at
+    128 pi - 9 (as it builds 4 + 1e-10, `bug:sub-resolution-wall-pinched-to-four-fins`).
+    `a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume` re-expected.
+  The other eight (ops_cases' stadium-hole hair cut, interference's tilted screw crevice,
+  sliver's two pie-slice wedges, revolve_sheet_tp's cone-rim cuts at other slopes and at
+  4 - 1e-11 / 4 - 1e-12, ng11's hair-band round, end_section's round under the lip,
+  short_end's cone end) kept their verdicts. Difftest corpora: by CI.
+- Cost (instructions:u, release, one pinned core, op only = run minus load-only run, best of
+  3; ball-seeds-3 355c86de2 -> this branch; pin ba1011fe0d release probe, one call per
+  process): rest u 6.875M -> 6.874M, rest i 5.148M (empty) -> 5.202M (refused, +1.1%), rest s
+  5.146M -> 5.145M (pin refuses each at 0.6-0.9M, ball-seeds-2's figure); cone corner 4.0
+  16.317M -> 16.315M (pin 1.412G), 4 + 1e-12 16.111M (built) -> 10.479M (refused) (pin
+  1.329G built), 4 - 1e-12 16.678M -> 16.677M (pin 1.187G), 4 + 1e-10 10.699M -> 10.698M
+  refused both (pin 1.579G built).
+- Tests: close_balls (renamed, refusal asserted), revolve_sheet_tp (re-expected); removed:
+  none. sampled: none. retries: none. slow-downs: +1.1% on the rest intersect, which now
+  refuses after reading the lens (no added work elsewhere: a match on the two surface kinds
+  per call). solidcore bugs: none new (`bug:sub-resolution-wall-pinched-to-four-fins`
+  covers the 1e-12 corner). pin-shape: none.
+
+## PF2882 test rename (12-06, ball-seeds-3)
+
+`close_balls::a_ball_resting_on_a_pole_within_the_rounding_meets_it_at_a_touch` (named in
+the PF2915 sections above) is now
+`close_balls::a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty`.
 ## PF2909 as built (12-06, area-cone-hang-1): a pole joint beside a collapsed use is refused
 
 Cause: the STEP reader (`scx-step` `assemble.rs`, `Assembler::records`) answers the writer's
