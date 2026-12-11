@@ -13,7 +13,8 @@
 //! - a tie face the line through the reference point misses, judged by its point nearest
 //!   that line (the pin's minimised distance), read on a fold of its surface: a cylinder's
 //!   and a cone's wall (votes one each way, the cut ending inside), and a sphere's half (no
-//!   vote: all its boundary lies under the curve).
+//!   vote: all its boundary lies under the curve), and a ring torus slit in its middle plane
+//!   (PF2965), whose nearest point is on a meridian fold.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -28,7 +29,7 @@ use scx_curve::{Circle, Curve, Line};
 use scx_local::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimmed, project_and_trim,
 };
-use scx_make::{block, cone, cylinder, sphere};
+use scx_make::{block, cone, cylinder, sphere, torus};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
@@ -269,5 +270,31 @@ fn a_spheres_half_with_no_vote_goes_by_its_silhouette() {
         for v in r.done.body.vertices() {
             assert!(v.point().z * z >= -1e-9, "{:?}", v.point());
         }
+    }
+}
+
+#[test]
+fn a_slit_torus_the_line_misses_goes_by_its_nearest_meridian() {
+    // The ring torus of radii 5 and 2 about z, its seam at +x, slit by the line z = 0 from
+    // x = -20 to x = 0 swept along -y: the cut runs along the inner and outer equators on the
+    // -x half and bounds nothing, so the one face ties. The line along y through (-12, ., +-1)
+    // misses it; seen along y its nearest point is on the meridian fold about x = -5, at
+    // z = +-2 / sqrt 50 = +-0.283, on the reference's side, so either reference keeps the whole
+    // slit torus, 4 pi^2 R r = 40 pi^2, one face (the pin's answer, umbrella-scan-1).
+    let b = torus(&plain(), mm(5.0), mm(2.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let l = Line::through(Point3::new(-20.0, 0.0, 0.0), Point3::new(0.0, 0.0, 0.0)).unwrap();
+    let c = (Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap());
+    for z in [1.0, -1.0] {
+        let r = trim_of(
+            &b,
+            c.clone(),
+            Point3::new(-12.0, 20.0, z),
+            ProjectTrim::KeepPoint,
+        )
+        .unwrap();
+        assert_eq!(r.done.body.faces().len(), 1, "z {z}");
+        area_is(&r, 40.0 * PI * PI);
     }
 }

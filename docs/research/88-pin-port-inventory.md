@@ -86282,6 +86282,17 @@ retries: none. slow-downs: none (`tessellate` +0.03% instructions, bits unchange
 retries: none. slow-downs: none (op -75%). sampled: `moved_round.rs` `recorded`, existing tag
 `Owed::MovedRound` (103), now on a measured rail gap; proof owed: the gap enclosed by
 `pcurve_edge_gap`; pin method `certified_offset_surface`. solidcore bugs: none. pin-shape: none.
+## PF2965 as built (12-11, area-slotfit-2): a ring torus the reference line misses goes by its folds
+
+**Gap.** `project_and_trim` of a line (z = 0, x from -20 to 0, swept along -y) over the ring torus R 5 r 2 refused `ProjectTrimUnsupported::LineMisses`: the reference line through (-12, ., +-1) misses the torus, and the tie face's nearest point was read only on the folds of cylinders, cones and spheres. The pin keeps the whole slit torus, 40 pi^2 (umbrella-scan-1), which is the truth: the cut bounds nothing and the nearest point is on the meridian fold about x = -5 at z = +-2/sqrt 50, on the reference's side.
+
+**Route.** `nearest_on_face`'s fold feet take a ring torus in closed form where the direction has one: along the axis, the outer and inner equators towards the reference; square to the axis, the top and bottom circles (seen edge-on as the segment [-R, R], foot at the reference's place along it) and the two meridian circles in the plane through the axis square to the direction (feet towards the reference in that plane). A slant direction keeps `LineMisses` (the silhouette is a quartic; no closed form).
+
+**Tests.** crates/scx-local/tests/project_trim.rs `a_slit_torus_the_line_misses_goes_by_its_nearest_meridian` (the pin's case, both references, 40 pi^2, one face); unit tests in project_trim.rs for the feet (square: meridian at 0.283, top and bottom; along: equators; slant: none).
+
+**Costs** (instructions:u, op only, one call per process; scx in the test profile, the pin release): main refuses at 12.8e6, branch builds at 12.4e6, pin 528e6.
+
+retries: none. slow-downs: none. sampled: none (closed form). pin-shape: none. solidcore bugs: none.
 ## PF2963 as built (12-11, area-slotfit-1): a curve dropped onto a cylinder, sphere or ring torus with no closed drop
 
 **Gap.** `trim_by_dropped_curves` of the pin's slot (half width 3 drawn in y = 20, round ends) onto the half cylinder r 10 refused `Unsupported(Dropped(NeedsFitter { Circle onto Cylinder }))`; the pin builds both regions within 9.5e-6 of the closed form (umbrella-scan-1).

@@ -42,10 +42,11 @@
 //! - Where the line through the reference point misses a tie's face, the pin takes the face's
 //!   point nearest that line (a minimising search). scx reads it exactly: seen along the
 //!   direction it is on an edge's image or on a fold of the surface (a plane has none; a
-//!   cylinder's and a cone's are rulings, a sphere's a great circle), and the least of those
-//!   feet is the nearest point. Feet tied at the least distance on different sides of the
-//!   curve are [`ProjectTrimUnsupported::NearestTies`], where the pin answers with whichever
-//!   its search finds; a torus or NURBS face is [`ProjectTrimUnsupported::LineMisses`].
+//!   cylinder's and a cone's are rulings, a sphere's a great circle, a torus's seen along or
+//!   square to its axis circles), and the least of those feet is the nearest point. Feet tied
+//!   at the least distance on different sides of the curve are
+//!   [`ProjectTrimUnsupported::NearestTies`], where the pin answers with whichever its search
+//!   finds; a torus seen at a slant or a NURBS face is [`ProjectTrimUnsupported::LineMisses`].
 //! - The pin keeps a slit where the curve ends inside a face (`MergeCurvesOnSurface`); the
 //!   imprint leaves such a face as it was, which [`ends_inside`] and the both-sides vote read
 //!   alike.
@@ -73,7 +74,7 @@ use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Plane, ProjectError, Surface, project_curve};
+use scx_surface::{Plane, ProjectError, Surface, Torus, project_curve};
 use std::borrow::Cow;
 
 use crate::LocalError;
@@ -138,8 +139,8 @@ pub enum ProjectTrimUnsupported {
     /// A closed curve whose sweep is not a quadric strip: the ruled sheet takes open sides.
     ClosedSweep,
     /// The face's votes tie and the line through the reference point along the direction
-    /// misses it, on a torus or NURBS surface: its point nearest the line may lie on a fold
-    /// inside it, which is not read there.
+    /// misses it, on a torus seen at a slant to its axis or a NURBS surface: its point nearest
+    /// the line may lie on a fold inside it, which is not read there.
     LineMisses(FaceId),
     /// The face's votes tie, the line through the reference point misses it, and its points
     /// nearest that line tie on different sides of the curve: no one point decides it.
@@ -167,8 +168,8 @@ impl fmt::Display for ProjectTrimUnsupported {
                 f.write_str("a closed curve whose sweep is not a plane or cylinder strip")
             }
             Self::LineMisses(_) => f.write_str(
-                "a torus or NURBS face's votes tie and the line through the reference point \
-                 misses it",
+                "a NURBS face's or slanted torus face's votes tie and the line through the \
+                 reference point misses it",
             ),
             Self::NearestTies(_) => f.write_str(
                 "a face's votes tie and its points nearest the reference line lie on both \
@@ -549,7 +550,8 @@ fn ends_inside(f: scx_brep::Face<'_>, swept: &BTreeSet<EdgeId>) -> bool {
 /// (its point towards `q`), each kept where it is on the face. A cylinder along the direction
 /// and a cone whose nappe the direction runs inside fold nowhere but at the apex, which is a
 /// collapsed edge of any face holding it; a sphere about the line folds at its farthest from
-/// it. A torus or NURBS face is [`ProjectTrimUnsupported::LineMisses`].
+/// it. A torus's folds are circles seen along its axis or square to it ([`torus_fold_feet`]);
+/// a torus seen at a slant, or a NURBS face, is [`ProjectTrimUnsupported::LineMisses`].
 fn nearest_on_face(
     body: &Brep,
     f: scx_brep::Face<'_>,
@@ -560,7 +562,7 @@ fn nearest_on_face(
     stop: &Stop,
 ) -> Result<Vec<Point3>, ProjectTrimError> {
     let misses = || ProjectTrimError::Unsupported(ProjectTrimUnsupported::LineMisses(f.id()));
-    let folds = fold_feet(f.surface(), seen.dir.as_vec(), reference).ok_or_else(misses)?;
+    let folds = fold_feet(f.surface(), seen.dir.as_vec(), reference, zone).ok_or_else(misses)?;
     let q = seen.across(reference);
     let mut found: Vec<(f64, Point3)> = Vec::new();
     for p in folds {
@@ -611,8 +613,8 @@ fn nearest_on_face(
 
 /// The feet of the line through `reference` along unit `d` on the folds of `surface` seen
 /// along `d` (see [`nearest_on_face`]): points of the surface, on or off a face of it. `None`
-/// for a surface whose folds are not read here (a torus, a NURBS surface).
-fn fold_feet(surface: &Surface, d: Vec3, reference: Point3) -> Option<Vec<Point3>> {
+/// for a surface whose folds are not read here (a torus seen at a slant, a NURBS surface).
+fn fold_feet(surface: &Surface, d: Vec3, reference: Point3, zone: f64) -> Option<Vec<Point3>> {
     let mut out = Vec::new();
     match surface {
         Surface::Plane(_) => {}
@@ -656,7 +658,67 @@ fn fold_feet(surface: &Surface, d: Vec3, reference: Point3) -> Option<Vec<Point3
                 }
             }
         }
+        Surface::Torus(t) => out = torus_fold_feet(t, d, reference, zone)?,
         _ => return None,
+    }
+    Some(out)
+}
+
+/// [`fold_feet`] on a torus, where its folds are circles: seen along its axis, or square to
+/// it, within the zone over the torus's reach (row PF2965). With `n = cos v D(u) + sin v Z`
+/// the normal at `(u, v)`, a fold is where `n . d = 0`:
+///
+/// - along the axis, `sin v = 0`: the outer and inner equators, circles of radius `R + r`
+///   and `R - r` (a torus is a ring, `R > r`) about the axis in the plane `z = 0`, each
+///   seen as itself; the foot of the line is the circle's point towards it;
+/// - square to the axis, `cos v = 0` or `D(u) . d = 0`: the top and bottom circles, radius
+///   `R` at `z = +-r`, each seen edge-on as the segment `[-R, R]` across the direction at its
+///   height, whose foot `s` is the nearest of that segment and lifts to the two points of the
+///   circle at `s` across (one where `s = +-R`); and the two meridian circles in the plane
+///   through the axis square to the direction, about `+-R` across it, each seen as itself.
+///
+/// A slant between the two folds along a curve of no closed form: `None`.
+fn torus_fold_feet(t: &Torus, d: Vec3, reference: Point3, zone: f64) -> Option<Vec<Point3>> {
+    let fr = t.frame();
+    let (o, z) = (fr.origin(), *fr.z());
+    let (big, r) = (t.major().mm(), t.minor().mm());
+    let reach = big + r;
+    let e = reference - o;
+    let along = d.dot(z);
+    let flat = e - z * e.dot(z);
+    let mut out = Vec::new();
+    if (d - z * along).length() * reach <= zone {
+        // Along the axis: the equators, each towards the line.
+        let toward = flat.normalized()?.as_vec();
+        out.push(o + toward * (big + r));
+        out.push(o + toward * (big - r));
+        return Some(out);
+    }
+    if along.abs() * reach > zone {
+        return None;
+    }
+    // Square to the axis: `m` across the direction, `w` along it, both square to the axis.
+    let m = z.cross(d).normalized()?.as_vec();
+    let w = m.cross(z);
+    let (across, up) = (e.dot(m), e.dot(z));
+    // The top and bottom circles, seen as the segment [-R, R] across at height +-r.
+    let s = across.clamp(-big, big);
+    let c = s / big;
+    let back = (1.0 - c * c).max(0.0).sqrt();
+    for h in [r, -r] {
+        let base = o + z * h + m * s;
+        out.push(base + w * (big * back));
+        if back > 0.0 {
+            out.push(base - w * (big * back));
+        }
+    }
+    // The meridian circles about +-R across, each seen as itself: towards the line.
+    for side in [big, -big] {
+        let (du, dz) = (across - side, up);
+        let len = scx_num::fmath::hypot(du, dz);
+        if len > 0.0 {
+            out.push(o + m * (side + du * r / len) + z * (dz * r / len));
+        }
     }
     Some(out)
 }
@@ -772,5 +834,61 @@ impl Seen {
             return Ok(None);
         }
         Ok(Some(side.dot(self.dir.as_vec()) <= 0.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::fmath::hypot;
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+
+    use super::*;
+
+    fn torus(z: Vec3) -> Torus {
+        let f = Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap_or_else(|| unreachable!());
+        Torus::new(
+            f,
+            Length::from_mm(5.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap_or_else(|_| unreachable!())
+    }
+
+    fn near(got: &[Point3], want: Point3) -> bool {
+        got.iter().any(|p| (*p - want).length() <= 1e-12)
+    }
+
+    /// Square to the axis: the meridian about -R across, towards the line through
+    /// (-12, ., 1), is at -5 - 2 (7, 1) / sqrt 50 across and 2 / sqrt 50 = 0.283 up (the
+    /// umbrella-scan case of PF2965); the top and bottom circles' feet at the segment's end.
+    #[test]
+    fn square_to_the_axis_the_folds_are_the_meridians_and_the_top_and_bottom() {
+        let t = torus(Vec3::Z);
+        let d = Vec3::new(0.0, -1.0, 0.0);
+        let got = torus_fold_feet(&t, d, Point3::new(-12.0, 20.0, 1.0), 1e-5).unwrap_or_default();
+        let k = 2.0 / 50f64.sqrt();
+        assert!(near(&got, Point3::new(-5.0 - 7.0 * k, 0.0, k)), "{got:?}");
+        assert!(near(&got, Point3::new(-5.0, 0.0, 2.0)), "{got:?}");
+        assert!(near(&got, Point3::new(-5.0, 0.0, -2.0)), "{got:?}");
+        for p in &got {
+            let off = (hypot(hypot(p.x, p.y) - 5.0, p.z) - 2.0).abs();
+            assert!(off <= 1e-12, "{p:?} off the torus by {off}");
+        }
+    }
+
+    /// Along the axis: the outer and inner equators towards the line; at a slant, no closed
+    /// form.
+    #[test]
+    fn along_the_axis_the_folds_are_the_equators_and_a_slant_has_none() {
+        let t = torus(Vec3::Z);
+        let r = Point3::new(3.0, 4.0, 9.0);
+        let got = torus_fold_feet(&t, Vec3::Z, r, 1e-5).unwrap_or_default();
+        assert_eq!(got.len(), 2);
+        assert!(near(&got, Point3::new(4.2, 5.6, 0.0)), "{got:?}");
+        assert!(near(&got, Point3::new(1.8, 2.4, 0.0)), "{got:?}");
+        let slant = Vec3::new(0.0, 0.6, 0.8);
+        assert_eq!(torus_fold_feet(&t, slant, r, 1e-5), None);
     }
 }
