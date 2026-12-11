@@ -1643,8 +1643,6 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
     Err(why.into())
 }
 
-/// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one
-/// of its edges' curves (new or kept) is a traced NURBS curve.
 /// The record of edge `e` of `body` kept on its own curve, none of its faces replaced, where it
 /// has one: a touch the boolean read within the coincidence reach stands off its walls by up
 /// to it (PF1179; a pin the resolution off a rib's flat side leaves its four-fin line on the
@@ -1710,6 +1708,8 @@ fn kept_record(
     })))
 }
 
+/// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one
+/// of its edges' curves (new or kept) is a traced NURBS curve.
 fn needs_fit(
     body: &Brep,
     f: FaceId,
