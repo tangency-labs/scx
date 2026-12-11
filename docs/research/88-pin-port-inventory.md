@@ -86875,3 +86875,78 @@ Hermite fit's speed ratio 0.1; asserts `Refused`, `DraftRefusal::WallNet` with `
 
 sampled: none. retries: none (the diff was read for the retry shapes; none). slow-downs: none known (a match on the
 error's kind on the refusal path); not measured: the refused case is new. solidcore bugs: none. pin-shape: none.
+
+## PF2989 rod-nudge slice 1 as built (12-06): an edge's overlap on a face is bridged across the box side within the rounding of copies
+
+Branch `area-rod-nudge-1`. The round thread and the rod run into it (`scx-make`
+`rod_into_thread`), the rod moved `-1e-14` along `x`, the thread seamed at its rim's top or
+at its other touch (`SEAMS[2]`, `SEAMS[3]`): the union and both differences built Full-clean
+at the quadrature's volume but with `UvGap` on the rod's wall, `1.41e-6` in its `u` (mm) at
+the vertex where the march between the rod's wall and the screw wall meets the rims on the
+`x = 5.9` side (main and PF2981 alike).
+
+**Cause.** Stage 2 reads the thread's start rim (side A edge 2) on the rod's end disc (side B
+face 1) in the disc's exact uv box. Moved `1e-14`, the rim passes the box's side `x <= 5.9 -
+1e-14` by that much for `2.2e-7` rad (`2e-7` mm of rim), so the overlap came back as two
+pieces, `[0, 0.74999996]` and `[0.75000004, 1]`. The bridging read over a grown box (two
+copies of one curve apart by their recorded accuracies) did not run: nothing is recorded, so
+the growth was 0. `unnamed_crossings` then made the inner end an edge-edge contact of the two
+rims, at an arbitrary place along them (`8.8e-8` mm from the walls' touch). That point lay
+within the reach of the march's end (`stretch_touch`'s exit, `1.2e-6` mm along the rim and
+`6e-8` off the rim plane, where the walls' true section runs into the rim within the last
+bits), so `sections` cut the trace there instead of `edge_end` making the point at the trace's
+end; the edge kept the trace's pcurves, ending `1.4e-6` from the vertex's uv, and the vertex
+recorded no accuracy. On the `x = 5.1` side (and on `SEAMS[0]` both sides) no contact was made
+and `edge_end` built a clean vertex, the uses meeting exactly.
+
+**Fix.** The bridging growth is the recorded accuracies, or the rounding of copies
+(`rounding_of_copies(size)`, `gamma(32)` of the operands' size) where that is larger: two
+circles within it are one circle, as `band_crossings` already reads them (`one_circle`). The
+rim's overlap is then one span, no contact is made, and `edge_end` makes the point at the
+trace's end on both rims. Only the gaps are bridged; the outer ends stay the exact box's.
+Growing by the coincidence instead was tried first: it also bridged `api_cases`
+`a_pocket_tangent_to_a_bore_just_past_its_axis_cuts` (a pocket ending `1.5e-6` short of the
+block's end face), whose volume moved `4.3e-5` off the truth that keeps the sub-resolution
+strip, so it was dropped. Moves past the rounding of copies (say `1e-9` to `1e-5`) are not
+covered by this slice.
+
+No pin function mapped (no ledger keys move): scx's stage-2 span bridging.
+
+**Tests** (`scx-make/tests/rod_into_thread.rs`): `a_rod_moved_by_ulps_across_gives_the_same_answers`
+(new: the rod moved `-1e-14` along `x`, `SEAMS[2]` and `SEAMS[3]`, union and both differences
+contract-clean at `JOINT_UV` and within `1e-8` of the quadrature's volume). The rod helpers take
+the move as `[dx, dy]`. Removed: none. No pin test to port (an scx stage-2 reading).
+
+retries: none (no retry shapes in the diff). slow-downs: one more read of an edge over the grown
+box where the exact box's read gave more than one overlap (it already ran where an accuracy was
+recorded); the moved `SEAMS[3]` cases cost 1.78x main because main stopped at a body with a uv gap
+(9.99G) and the branch builds the clean one at the unmoved cases' cost (17.7G vs 16.1G unmoved).
+sampled: none. solidcore bugs: none (the pin builds all six moved cases; its volumes stand
+`9.0e-7` under the quadrature as on the unmoved ones, the known `rod_into_thread` note).
+pin-shape: none.
+
+**Costs** (instructions:u, main box, pinned core, best of 3, both PMU lines summed; op = one
+boolean per process less the run that only makes the bodies; scx: the scx-make test program,
+test profile with debug assertions on, main 058c10427d vs the branch; pin: release probe of the
+same thread and rod, rod seamed on its own frame, op less load-only, one call per process):
+
+  | Case | main | branch | pin (release) |
+  |---|---|---|---|
+  | SEAMS[0] union | 16.01G | 16.01G (+0.02%) | (12-06 RS1: 3.81G) |
+  | SEAMS[0] rod less thread | 15.41G | 15.41G (-0.02%) | (2.34G) |
+  | SEAMS[0] thread less rod | 16.00G | 16.00G (+0.01%) | (3.85G) |
+  | SEAMS[2] union | 15.58G | 15.58G (+0.01%) | 3.47G |
+  | SEAMS[2] rod less thread | 14.99G | 14.99G (-0.01%) | 2.12G |
+  | SEAMS[2] thread less rod | 15.57G | 15.57G (+0.00%) | 3.49G |
+  | SEAMS[2] moved, union | 18.41G (UvGap) | 18.46G (+0.28%) | 3.96G |
+  | SEAMS[2] moved, rod less thread | 15.52G (UvGap) | 15.63G (+0.70%) | 2.02G |
+  | SEAMS[2] moved, thread less rod | 18.40G (UvGap) | 18.45G (+0.28%) | 3.95G |
+  | SEAMS[3] union | 16.09G | 16.09G (+0.01%) | 3.95G |
+  | SEAMS[3] rod less thread | 15.58G | 15.58G (-0.00%) | 2.40G |
+  | SEAMS[3] thread less rod | 16.09G | 16.09G (-0.03%) | 3.74G |
+  | SEAMS[3] moved, union | 9.99G (UvGap) | 17.75G (+77.7%) | 3.90G |
+  | SEAMS[3] moved, rod less thread | 9.62G (UvGap) | 17.19G (+78.6%) | 2.70G |
+  | SEAMS[3] moved, thread less rod | 9.98G (UvGap) | 17.74G (+77.8%) | 3.94G |
+
+All built cases stand 4.5-7.7x the pin's release op in the test profile, as the unmoved ones did
+before this slice (the existing rod_into_thread gap, not this change).
