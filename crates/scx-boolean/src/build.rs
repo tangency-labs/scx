@@ -590,10 +590,18 @@ fn selected(
     )?;
     // What the build drops between coincident pairs, with the kept faces along each sheet's
     // outline, held to the result's connectivity once it is built (PF2784): the films read
-    // above, and the walls opened and gaps closed PF2783 read on coincident pairs (a lone
-    // piece's own reading is `thin_at_contacts`').
-    let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
-    for film in left_out.iter().filter(|f| paired.contains(&f.faces)) {
+    // above, and the walls opened and gaps closed PF2783 read on coincident pairs and on
+    // strips (PF2751's pairs of pieces read as one place; `PF2748`: a slot under a top
+    // tilted a hair under the plate's, read as a strip, split the plate). A lone piece's own
+    // reading is `thin_at_contacts`' (holding its film too refuses the pin's grooved-target
+    // wedge cuts, whose kept groove sliver lies on the wedge's plane).
+    let mut held: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
+    held.extend(
+        cls.strips
+            .iter()
+            .filter_map(|&[pa, pb]| Some([cls.owner.get(&pa)?.1, cls.owner.get(&pb)?.1])),
+    );
+    for film in left_out.iter().filter(|f| held.contains(&f.faces)) {
         match film.how {
             Removal::Opened => thin.walls.insert(film.faces),
             Removal::Closed => thin.gaps.insert(film.faces),
