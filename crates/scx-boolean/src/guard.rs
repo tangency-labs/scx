@@ -605,11 +605,37 @@ fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
     (bound < zone).then_some(bound)
 }
 
-/// Below this offset of two feet along a normal is their rounding: relative to the faces' own
-/// size, plus a few units in the last place of the coordinates of `at`, where the feet are
-/// taken. Not relative to the distance from the origin, which read a lens 1e-6 thick a
-/// million out as rounding and lost it (`MR1q`, 74 §106).
+/// Below this offset of two feet along a normal is their rounding: a few units in the last
+/// place of the coordinates of `at`, where the feet are taken, and of the analytic surfaces'
+/// frame origins; and, where either face is a NURBS or procedural surface, whose foot is an
+/// iterative inversion's, `EPS_REL` relative to the faces' own size (the pin's
+/// `SM_EFF_ZERO`). Not relative to the distance from the origin, which read a lens 1e-6 thick
+/// a million out as rounding and lost it (`MR1q`, 74 §106).
+///
+/// PF2924: a plane's, cylinder's, cone's, sphere's or torus's foot is a closed form (its
+/// `invert`), a few roundings of its operands: the point and the frame's origin, the
+/// distance between them standing within the sum of their magnitudes. A lens of two such
+/// faces deeper than that is a lens, however much thinner than `EPS_REL` of their size (two
+/// r5 balls 1e-11 into one another, PF2915).
 pub(crate) fn feet_rounding(faces: [scx_brep::Face<'_>; 2], at: Point3) -> f64 {
+    let inf = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let mut origins = 0.0_f64;
+    let mut iterative = false;
+    for f in faces {
+        match f.surface() {
+            Surface::Plane(k) => origins = origins.max(inf(k.frame().origin())),
+            Surface::Cylinder(k) => origins = origins.max(inf(k.frame().origin())),
+            Surface::Cone(k) => origins = origins.max(inf(k.frame().origin())),
+            Surface::Sphere(k) => origins = origins.max(inf(k.frame().origin())),
+            Surface::Torus(k) => origins = origins.max(inf(k.frame().origin())),
+            // A NURBS or procedural foot (and any kind to come) is an inversion's.
+            _ => iterative = true,
+        }
+    }
+    let coords = COORD_ROUNDINGS * f64::EPSILON * (inf(at) + 2.0 * origins);
+    if !iterative {
+        return coords;
+    }
     let size = faces
         .into_iter()
         .filter_map(scx_brep::Face::bounding_box)
@@ -618,10 +644,7 @@ pub(crate) fn feet_rounding(faces: [scx_brep::Face<'_>; 2], at: Point3) -> f64 {
             d.x.max(d.y).max(d.z)
         })
         .fold(1.0_f64, f64::max);
-    let coords = [at.x, at.y, at.z]
-        .into_iter()
-        .fold(0.0_f64, |m, c| m.max(c.abs()));
-    EPS_REL * size + COORD_ROUNDINGS * f64::EPSILON * coords
+    EPS_REL * size + coords
 }
 
 /// Where in the convex polygon `poly` a coincident pair is asked: its centroid, and unless the
