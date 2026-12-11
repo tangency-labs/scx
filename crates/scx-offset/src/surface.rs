@@ -153,7 +153,15 @@ pub(crate) fn offset_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
-    offset_with(surface, d, (over, None), Apex::Carried, aim, budget, stop)
+    offset_with(
+        surface,
+        d,
+        (over, None),
+        Apex::Carried,
+        (aim, Proofs::Prove),
+        budget,
+        stop,
+    )
 }
 
 /// The part of a face's offset asked to be regular (row `PF1908`): the face's own box, and
@@ -178,13 +186,15 @@ pub(crate) enum Apex {
     Remade,
 }
 
-/// [`offset_over`] with the cone's [`Apex`] rule named.
+/// [`offset_over`] with the cone's [`Apex`] rule named, and the proofs a fitted net is held
+/// to: under [`Proofs::Defer`] a [`Route::Defined`] net is the pin's sampled fit (row PF2827,
+/// [`scx_surface::OffsetProof::Deferred`]); every other route is the same under both.
 pub(crate) fn offset_with(
     surface: &Surface,
     d: Length,
     (over, regular): (impl FnOnce() -> Option<Extent2d>, Option<Regular<'_>>),
     apex: Apex,
-    aim: f64,
+    (aim, proofs): (f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
@@ -223,9 +233,9 @@ pub(crate) fn offset_with(
             {
                 return Ok(made);
             }
-            defined(surface, d, (over(), regular), aim, budget, stop)
+            defined(surface, d, (over(), regular), (aim, proofs), budget, stop)
         }
-        _ => defined(surface, d, (over(), regular), aim, budget, stop),
+        _ => defined(surface, d, (over(), regular), (aim, proofs), budget, stop),
     }
 }
 
@@ -482,7 +492,7 @@ fn defined(
     surface: &Surface,
     d: Length,
     (over, regular): (Option<Extent2d>, Option<Regular<'_>>),
-    aim: f64,
+    (aim, proofs): (f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
@@ -511,7 +521,7 @@ fn defined(
         .and_then(|r| Some((clamped(r.over, &surface.domain())?, r.region)))
         .unwrap_or((over, &WholeBox));
     let (made, map) = surface
-        .offset_regular_on(d, [over, regular], region, aim, budget, stop)
+        .offset_regular_on(d, [over, regular], region, (aim, proofs), budget, stop)
         .map_err(|e| from_surface(e, d.mm()))?;
     Ok(SurfaceOffset::new(made, map, Route::Defined))
 }

@@ -16,7 +16,9 @@
 use std::sync::Arc;
 
 use scx_num::Length;
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -26,7 +28,8 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_record::{ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer};
 use scx_surface::{
-    Cylinder, Definition, Offset, OffsetProof, Procedural, ProceduralError, Surface, SurfaceError,
+    Cylinder, Definition, NetProof, Offset, OffsetProof, Procedural, ProceduralError, Surface,
+    SurfaceError, WholeBox,
 };
 
 const AIM: f64 = 1e-4;
@@ -165,6 +168,40 @@ fn a_nurbs_offset_round_trips_reversed_and_moved() {
     let s = face(offset(&bump(), 0.5, boxed(0.0, 0.0, 10.0, 10.0)));
     for v in variants(&s) {
         round_trips(&v);
+    }
+}
+
+/// Row PF2827: a net fitted under `Proofs::Defer` reads back deferred (the `ended` tag's
+/// deferred values), its stated estimate kept as written and not proved, however it was
+/// reversed or moved; nothing reads it as certified.
+#[test]
+fn a_deferred_offset_round_trips_deferred() {
+    let over = boxed(0.0, 0.0, 10.0, 10.0);
+    let o = Offset::regular_on(
+        bump(),
+        Length::from_mm(0.5),
+        over,
+        (over, &WholeBox),
+        (AIM, Proofs::Defer),
+        &mut Budget::new(50_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(matches!(o.proof(), OffsetProof::Deferred { .. }));
+    let s = face(o);
+    for v in variants(&s) {
+        round_trips(&v);
+        let back: Surface = from_bin(&bin(&v)).unwrap();
+        let NetProof::Deferred { estimate, basis } = procedural(&back).proof() else {
+            panic!("{:?}", procedural(&back).proof());
+        };
+        assert!(estimate <= AIM);
+        assert_eq!(
+            basis,
+            Basis::Deferred {
+                owed: Owed::OffsetFit
+            }
+        );
     }
 }
 

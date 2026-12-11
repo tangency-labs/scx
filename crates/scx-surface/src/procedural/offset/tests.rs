@@ -463,7 +463,7 @@ fn a_near_cusp_is_unproven() {
         s.clone(),
         near,
         ([over, over], &WholeBox),
-        AIM,
+        (AIM, Proofs::Prove),
         1 << 10,
         &mut budget,
         &Stop::new(),
@@ -1722,7 +1722,7 @@ fn a_bend_that_tightens_between_the_samples_names_a_wall_less_than_the_distance(
         panic!("a -5 offset folds where the bend tightens: {e:?}");
     };
     assert!(radius < 5.0, "{radius}");
-    assert_eq!(owed, Some(scx_num::cert::Owed::FoldWall));
+    assert_eq!(owed, Some(Owed::FoldWall));
     let p = s.point(at);
     assert!(
         p.x > 600.0
@@ -1786,7 +1786,7 @@ fn a_fold_names_the_least_radius_over_the_box() {
             Err(ProceduralError::SelfIntersecting { radius, owed, .. }) => {
                 folds += 1;
                 assert!((radius - 0.5).abs() <= 1e-9, "{d}: {radius}");
-                assert_eq!(owed, Some(scx_num::cert::Owed::FoldWall));
+                assert_eq!(owed, Some(Owed::FoldWall));
             }
             Ok(o) => assert_eq!(o.proof(), OffsetProof::Certified, "{d}"),
             Err(e) => panic!("{d}: {e:?}"),
@@ -1860,7 +1860,7 @@ fn a_fold_off_the_face_region_is_passed_over() {
             Length::from_mm(-3.0),
             whole,
             (whole, region),
-            AIM,
+            (AIM, Proofs::Prove),
             &mut Budget::new(50_000_000),
             &Stop::new(),
         )
@@ -1930,4 +1930,180 @@ fn halving_follows_the_error_where_the_enclosures_are_loose() {
         let (nu, nv) = (spans(ParamAxis::U), spans(ParamAxis::V));
         assert!(nu * nv <= most, "{nu} by {nv} spans");
     }
+}
+
+/// The pin's test parabola: a quadratic arc in `u` from `(-10, 0)` to `(10, 0)` through
+/// `(0, 10)` (one span) or a cubic over two spans, ruled 20 along `z` in `v`.
+fn parabola(two_spans: bool) -> Surface {
+    let (row, uk): (Vec<[f64; 2]>, Vec<f64>) = if two_spans {
+        (
+            vec![[-10.0, 0.0], [-5.0, 5.0], [5.0, 5.0], [10.0, 0.0]],
+            vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+        )
+    } else {
+        (
+            vec![[-10.0, 0.0], [0.0, 10.0], [10.0, 0.0]],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+    };
+    let n = row.len();
+    let points = row
+        .iter()
+        .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 20.0]])
+        .collect();
+    let s = NurbsSurface::new(
+        KnotVector::new(2, uk).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(n, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(s))
+}
+
+/// The pin's rational quarter cylinder r10 about `z`, 20 high, its normal outward.
+fn quarter_cylinder() -> Surface {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let row = [(10.0, 0.0, 1.0), (10.0, 10.0, c), (0.0, 10.0, 1.0)];
+    let points = row
+        .iter()
+        .flat_map(|&(x, y, _)| [[x, y, 0.0], [x, y, 20.0]])
+        .collect();
+    let weights = row.iter().flat_map(|&(_, _, w)| [w, w]).collect();
+    let s = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        Some(Net::new(3, 2, weights).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(s))
+}
+
+/// Row PF2827 (research 99 §9.1a option (b)), the pin's
+/// `sampled_offsets_state_twice_what_they_measure_and_prove_close_to_it`: under
+/// `Proofs::Defer` the net is fitted by the pin's sampled rule and states twice the largest
+/// distance its samples measure, within the aim; the certificate proves it within the
+/// ceiling the pin holds a net built with "Certify geometry" off to (`UNCERTIFIED_CEILING`,
+/// 10 times the stated). The offset is `Deferred`, its procedural net `NetProof::Deferred`
+/// owing `OffsetFit`, the fold check proved. (It may take more spans than the certified fit
+/// where the certificate is tight: on these bases the stated twice the sampled is past the
+/// certified bound, so the sampled search halves further.)
+#[test]
+fn a_deferred_offset_states_twice_what_it_measures_and_proves_close_to_it() {
+    const CEILING: f64 = 10.0;
+    let cases: Vec<(Surface, f64)> = [false, true]
+        .into_iter()
+        .flat_map(|two| [2.0, -2.0, 5.0, -11.0].map(|d| (parabola(two), d)))
+        .chain([1.0, -3.0].map(|d| (quarter_cylinder(), d)))
+        .collect();
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    for (s, d) in &cases {
+        for aim in [1e-7, 1e-5, 1e-3] {
+            let made = |proofs| {
+                Offset::regular_on(
+                    s.clone(),
+                    Length::from_mm(*d),
+                    whole,
+                    (whole, &WholeBox),
+                    (aim, proofs),
+                    &mut Budget::new(500_000_000),
+                    &Stop::new(),
+                )
+                .unwrap()
+            };
+            let (proved, fast) = (made(Proofs::Prove), made(Proofs::Defer));
+            assert_eq!(proved.proof(), OffsetProof::Certified, "d {d} aim {aim}");
+            assert_eq!(
+                fast.proof(),
+                OffsetProof::Deferred {
+                    ended: Ended::Within,
+                    fold: Fold::Clear
+                },
+                "d {d} aim {aim}"
+            );
+            assert!(fast.proof().is_deferred_within());
+            assert!(
+                fast.bound() <= aim,
+                "d {d} aim {aim}: stated {}",
+                fast.bound()
+            );
+            let src = Source::new(fast.def(), whole);
+            let truth = net_bound(
+                &src,
+                fast.net(),
+                fast.bound(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(!truth.past, "d {d} aim {aim}");
+            assert!(
+                truth.bound <= CEILING * fast.bound() + 1e-12,
+                "d {d} aim {aim}: proved {} past the ceiling of {}",
+                truth.bound,
+                fast.bound()
+            );
+            let p = Procedural::new(fast).unwrap();
+            let NetProof::Deferred { estimate, basis } = p.proof() else {
+                panic!("{:?}", p.proof());
+            };
+            assert!(estimate <= aim);
+            assert_eq!(
+                basis,
+                Basis::Deferred {
+                    owed: Owed::OffsetFit
+                }
+            );
+        }
+    }
+}
+
+/// Row PF2827: a deferred net written with its definition reads back deferred, its stated
+/// estimate kept and not proved (`OffsetWritten::deferred`); the fold check runs as ever.
+#[test]
+fn a_deferred_net_reads_back_deferred_and_unproved() {
+    let s = parabola(true);
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let fast = Offset::regular_on(
+        s.clone(),
+        Length::from_mm(2.0),
+        whole,
+        (whole, &WholeBox),
+        (1e-5, Proofs::Defer),
+        &mut Budget::new(500_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    let written = OffsetWritten {
+        place: Affine::IDENTITY,
+        aim: 1e-5,
+        stated: fast.bound(),
+        ended: Ended::Within,
+        deferred: true,
+    };
+    let read = |written: OffsetWritten| {
+        let mut budget = Budget::unlimited();
+        let o = Offset::from_written(
+            s.clone(),
+            Length::from_mm(2.0),
+            fast.net().clone(),
+            written,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        (o, budget.used())
+    };
+    let (kept, kept_work) = read(written);
+    assert_eq!(kept.proof(), fast.proof());
+    assert_eq!(kept.bound(), fast.bound());
+    // the same net read as certified is proved: its certificate is the work the deferred
+    // read does not do
+    let (proved, proved_work) = read(OffsetWritten {
+        deferred: false,
+        ..written
+    });
+    assert!(!matches!(proved.proof(), OffsetProof::Deferred { .. }));
+    assert!(kept_work < proved_work, "{kept_work} vs {proved_work}");
 }

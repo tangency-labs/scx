@@ -606,6 +606,27 @@ pub fn approximate_sampled<const D: usize>(
     search(&mut Sampled(source), aim, Limits::DEFAULT, budget, stop)
 }
 
+/// [`approximate`] under [`scx_num::Proofs::Defer`] (research 99 §9.1a option (b), row
+/// PF2827): the same interpolation, joints, seams and halving, each cell judged by the pin's
+/// sampled rule instead of the certificate: [`STATED_FACTOR`] times the largest `|F - S|` at
+/// the middles of [`STATED_SAMPLES`] by [`STATED_SAMPLES`] equal parts of the cell (the pin's
+/// `sampled_offset` with "Certify geometry" off, `offset/construction/sheets.rs`, #25785).
+/// Every bound is [`Bound::Unproven`] with that stated value, an estimate, not a bound; the
+/// search ends [`Ended::Within`] when every cell states within the aim. No certificate is
+/// taken; the proof is owed by the caller (`Owed::OffsetFit` for an offset).
+///
+/// # Errors
+///
+/// As [`approximate`] (one unit of the budget per sample).
+pub fn approximate_deferred<const D: usize>(
+    source: &impl SurfaceFn<D>,
+    aim: &SurfaceAim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Approximation<D>, ApproximateError> {
+    search(&mut Stated(source), aim, Limits::DEFAULT, budget, stop)
+}
+
 /// The certified distance of a given net from `source` at the same parameters, the net's
 /// domain the source's.
 pub(crate) struct NetBound {
@@ -2126,6 +2147,123 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
             bound: Bound::Unproven { sampled: largest },
             rank: largest,
             lead: largest,
+            eu,
+            ev,
+            width: 0.0,
+            past: false,
+            open: None,
+        })
+    }
+}
+
+// ---------------------------------------------------------------- stated
+
+/// The pin's sampled rule for a source that could be certified, which a caller under
+/// [`scx_num::Proofs::Defer`] takes in place of the certificate (research 99 §9.1a option
+/// (b), row PF2827): [`approximate`]'s search, each cell measured at the middles of
+/// [`STATED_SAMPLES`] by [`STATED_SAMPLES`] equal parts and stating
+/// [`STATED_FACTOR`] times the largest distance seen there (the pin's `sampled_offset`,
+/// `offset/construction/sheets.rs`, #25785).
+struct Stated<'a, S>(&'a S);
+
+/// The samples per direction [`approximate_deferred`] measures on each cell: the middles of
+/// this many equal parts, so no sample lies on a cell's sides (the pin's `SAMPLES` of
+/// `sampled_patch_bound`).
+pub const STATED_SAMPLES: usize = 7;
+
+/// How many times the largest distance seen at a cell's samples the bound
+/// [`approximate_deferred`] states: the pin's `SAMPLED_BOUND_FACTOR`, the factor its fast
+/// constructions state a sampled error with.
+pub const STATED_FACTOR: f64 = 2.0;
+
+impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
+    fn domain(&self) -> Extent2d {
+        self.0.domain()
+    }
+
+    fn joints(&self, axis: ParamAxis) -> &[f64] {
+        self.0.joints(axis)
+    }
+
+    fn kinks(&self, axis: ParamAxis) -> &[f64] {
+        self.0.kinks(axis)
+    }
+
+    fn seams(&self) -> [bool; 2] {
+        self.0.seams()
+    }
+
+    fn sample(&self, u: f64, v: f64) -> [f64; D] {
+        self.0.eval(u, v)
+    }
+
+    fn floor(&self, _: &Extent2d) -> Option<f64> {
+        None
+    }
+
+    /// [`STATED_FACTOR`] times the largest `|F - S|` at the cell's middles, the rank and the
+    /// lead the same, split by how much the source bends across the cell each way (the second
+    /// difference of its points along the first, middle and last lines of samples), as the
+    /// pin splits a sampled patch across the direction it bends more in.
+    fn cell(
+        &mut self,
+        fit: &NurbsSurface<D>,
+        cell: Cell,
+        _within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Measured, ApproximateError> {
+        stop.check()?;
+        let n = STATED_SAMPLES;
+        budget.charge((n * n) as u64)?;
+        #[allow(clippy::cast_precision_loss)] // STATED_SAMPLES is small
+        let at = |(lo, hi): (f64, f64), k: usize| lo + (hi - lo) * ((k as f64 + 0.5) / n as f64);
+        let mut f = Vec::with_capacity(n * n);
+        let mut worst = 0.0_f64;
+        for k in 0..n {
+            for l in 0..n {
+                let (u, v) = (at(cell.u, k), at(cell.v, l));
+                let x = self.0.eval(u, v);
+                if !x.iter().all(|c| c.is_finite()) {
+                    return Err(ApproximateError::SourceNotFinite { u, v });
+                }
+                let s = fit.point([u, v], [Approach::Above; 2])?;
+                let gap = x
+                    .iter()
+                    .zip(s)
+                    .map(|(a, b)| (a - b) * (a - b))
+                    .sum::<f64>()
+                    .sqrt();
+                if !gap.is_finite() {
+                    return Err(ApproximateError::SourceNotFinite { u, v });
+                }
+                worst = worst.max(gap);
+                f.push(x);
+            }
+        }
+        let get = |k: usize, l: usize| f.get(k * n + l).copied().unwrap_or([f64::NAN; D]);
+        let sag = |a: [f64; D], m: [f64; D], b: [f64; D]| {
+            a.iter()
+                .zip(m)
+                .zip(b)
+                .map(|((a, m), b)| {
+                    let x = a + b - 2.0 * m;
+                    x * x
+                })
+                .sum::<f64>()
+                .sqrt()
+        };
+        let (h, last) = (n / 2, n - 1);
+        let (mut eu, mut ev) = (0.0_f64, 0.0_f64);
+        for k in 0..n {
+            eu = eu.max(sag(get(0, k), get(h, k), get(last, k)));
+            ev = ev.max(sag(get(k, 0), get(k, h), get(k, last)));
+        }
+        let stated = STATED_FACTOR * worst;
+        Ok(Measured {
+            bound: Bound::Unproven { sampled: stated },
+            rank: stated,
+            lead: stated,
             eu,
             ev,
             width: 0.0,

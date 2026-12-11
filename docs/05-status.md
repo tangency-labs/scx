@@ -885,6 +885,11 @@ Proofs a caller under `Proofs::Defer` skips; not parity debt, and not counted ab
 
 - Proof deferred: each span's certificate as `fit_within` takes it (FT1's hull for a B-spline source, the branch and bound of `|source - fit|` for any other), the meridian refitted under Prove where a span's certificate is past the aim, and the face's edges remade on that surface.
 - Sites: 2: `scx-nurbs/src/fit/within.rs (fit_within_under)`, `scx-offset/src/join.rs (replaced_on_nets)`
+
+### `OffsetFit`
+
+- Proof deferred: the certificate `approximate` runs on each cell of the net (`net_bound` against the offset's definition, a feature input carried in the definition), the net refitted where a cell is not proved within the aim, after which the offset is `OffsetProof::Certified`.
+- Sites: 2: `scx-offset/src/join.rs (replaced_on_nets)`, `scx-surface/src/procedural/offset.rs (deferred)`
 <!-- sampled-ledger:end -->
 
 Owed kinds tagged at their sites in comments only, not yet in `cert/owed.rs` (no `Basis` is
