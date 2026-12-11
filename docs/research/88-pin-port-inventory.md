@@ -82333,6 +82333,10 @@ retries: none. slow-downs: none in the op (+0.3% at most); the dome inward test 
     asks meeting at the pole. Each face also gets the square about its in edge's foot, plus a
     strip along the whole side, grown as `hole` grows its sides. Every box is proved in the
     ball.
+    Taken only where both faces are collapsed to the vertex. Beside a face that is not
+    (blend-track 11429 call 6: a revolved face on its axis against a plane), the strip
+    changed the asks, and F8/F10 and F9/F10 were refused (difftest
+    `a_slanted_side_beside_a_provable_one_is_tubed`, caught by CI).
   - `cross::pair`: a ball is tried where both faces are collapsed to the vertex, even when
     the bands run to it (outward: least 0, not cut short).
 - **Tests.**

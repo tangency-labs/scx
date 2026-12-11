@@ -1462,7 +1462,12 @@ fn pair(
                 // vertex (row PF2850).
                 if let Some(s) = charted.get(j) {
                     hs.extend(corner::seam_copies(f, s, k.vertex, h));
-                    hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r));
+                    // Only where both faces are collapsed to the vertex (row `PF2850`): beside
+                    // a face that is not (11429 call 6's revolved face on its axis against a
+                    // plane), the strip changed the asks and two pairs were refused.
+                    if poles() {
+                        hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r));
+                    }
                 }
                 hs.extend(run);
                 hs

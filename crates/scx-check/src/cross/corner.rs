@@ -3622,7 +3622,8 @@ fn hole_at(
 /// and the strip along the whole side, its far side grown as [`hole`]'s sides grow toward a
 /// run (doubling, then halving [`HOLE_HALVINGS`] times). Each box is proved in the ball by its
 /// own image enclosure ([`within`]); sizing only, nothing is re-asked. Empty where the face
-/// passes no collapsed use at the vertex. The pf87 dome's halves at their pole: the square
+/// passes no collapsed use at the vertex. Taken only where both faces are collapsed there
+/// (`cross::pair`). The pf87 dome's halves at their pole: the square
 /// about one foot held a twelfth of the side, and the asks beside it met at the pole.
 // perf: up to `HOLE_HALVINGS + 1` image enclosures more per doubling for the strip and one
 // square's, per face and ball, only where the face passes the vertex across a collapsed edge.
