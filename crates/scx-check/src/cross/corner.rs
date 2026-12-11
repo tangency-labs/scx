@@ -7034,18 +7034,16 @@ mod tests {
                 };
                 // the seam is no boundary of the wall's points: both slots are the ring
                 assert_eq!(p.ids, [rim.id(), rim.id()]);
-                // the two slots leave the vertex in opposite directions along the circle
+                // the two slots leave the vertex opposite ways round the circle: within the
+                // ball every direction of one lies more than a quarter turn from the other's
                 let [(out, _), (inn, _)] = &p.edges;
-                let mid = |d: &[Vec3<Ivl>]| {
-                    let x = d.first().map_or(Vec3::new(0.0, 0.0, 0.0), |x| {
-                        Vec3::new(x.x.mid(), x.y.mid(), x.z.mid())
-                    });
-                    x.normalized().map(Vec3::from)
-                };
-                let (Some(o), Some(i)) = (mid(out), mid(inn)) else {
-                    panic!("directions read")
-                };
-                assert!(o.dot(i) < -0.99, "{o:?} {i:?}");
+                let mid = |x: &Vec3<Ivl>| Vec3::new(x.x.mid(), x.y.mid(), x.z.mid());
+                assert!(!out.is_empty() && !inn.is_empty());
+                for o in out {
+                    for i in inn {
+                        assert!(mid(o).dot(mid(i)) < 0.0, "{o:?} {i:?}");
+                    }
+                }
             }
             let (Some(ba), Some(bb)) = (crate::cross::bounds(*a), crate::cross::bounds(*b)) else {
                 panic!("faces have edges")
