@@ -16,7 +16,8 @@
 //!   new surface (the sections are traced against it, as for any NURBS face). An offset past a
 //!   radius of curvature is [`MoveRefusal::OffsetFolds`]; a fit or fold check that did not
 //!   finish is [`MoveUnsupported::OffsetFit`] or [`MoveUnsupported::OffsetUnproven`]. A
-//!   procedural face's offset stays [`MoveUnsupported::NurbsOffset`].
+//!   procedural revolution's is the revolution of its offset meridian (row PF2964), any other
+//!   procedural face's PK2's definition as for a NURBS face.
 //!
 //! **No reblend (ruling F).** A face a move would tear from a face it is tangent to is a
 //! blend's: its fillet would have to be rebuilt. Each edge with exactly one face moved is
@@ -170,7 +171,7 @@ pub enum MoveRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MoveUnsupported {
-    /// A procedural face's offset, or a NURBS face with no bounded box to offset over.
+    /// A NURBS or procedural face with no bounded box to offset over.
     NurbsOffset {
         /// The face.
         face: FaceId,
@@ -271,14 +272,20 @@ pub fn move_faces(
         let surface = match (&map, by) {
             (Some(a), _) => face.surface().transformed(a)?.0,
             (None, Motion::Offset(d)) => {
-                if matches!(face.surface(), Surface::Procedural(_)) {
-                    return Err(MoveUnsupported::NurbsOffset { face: f }.into());
-                }
                 let out = out_side(body, f)?.ok_or(MoveRefusal::NoMaterialSide { face: f })?;
                 if !is_analytic(face.surface()) {
                     let aim = cx.doc.resolution().approx().mm();
                     let by = Length::from_mm(out * d.mm());
-                    let s = nurbs_offset(face.surface(), f, by, aim, &mut budget, cx.stop)?;
+                    // A procedural revolution (a revolved Bezier, conic or spline profile) is
+                    // offset as the revolution of its offset meridian, as `scx-offset` takes it
+                    // (the pin's face is a NURBS net its offset reads as a revolution,
+                    // `derive_revolution`); every other procedural and NURBS face by PK2's
+                    // definition over its box (row PF2964).
+                    let s = if face.surface().offsets_as_revolution() {
+                        revolved_offset(face.surface(), f, by, aim, &mut budget, cx.stop)?
+                    } else {
+                        nurbs_offset(face.surface(), f, by, aim, &mut budget, cx.stop)?
+                    };
                     with.push((f, s));
                     continue;
                 }
@@ -353,31 +360,8 @@ fn nurbs_offset(
     budget: &mut scx_num::budget::Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<Surface, LocalError> {
-    use scx_num::domain::ParamDomain;
-    use scx_surface::{Definition, OffsetProof, extend};
-    let dom = s.domain();
-    // A net closed in a direction runs over one period of it, from its cut.
-    let whole = |d: ParamDomain| match d {
-        ParamDomain::Bounded(e) => Some(e),
-        ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
-        _ => None,
-    };
-    let (Some(u), Some(v)) = (whole(dom.u), whole(dom.v)) else {
-        return Err(MoveUnsupported::NurbsOffset { face }.into());
-    };
-    // The surface continued by a margin first (LO1, where it continues), and the offset made over
-    // that box: the traced sections of the new surface and its neighbours then lie inside one
-    // smooth piece, not along the knot lines a later continuation would put on the old edges.
-    let margin = |d: ParamDomain, e: Extent1d| match d {
-        ParamDomain::Periodic { .. } => 0.0,
-        _ => MARGIN * e.length(),
-    };
-    let (w, h) = (margin(dom.u, u), margin(dom.v, v));
-    let to = Extent2d::from_bounds(u.min() - w, v.min() - h, u.max() + w, v.max() + h);
-    let (base, over) = match to.and_then(|to| extend(s, to).ok().map(|x| (x.surface, to))) {
-        Some(x) => x,
-        None => (s.clone(), Extent2d::from_intervals(u, v)),
-    };
+    use scx_surface::{Definition, OffsetProof};
+    let (base, over) = continued(s, face)?;
     let (made, _) = base
         .offset(d, over, aim, budget, stop)
         .map_err(|e| nurbs_offset_cause(e, face))?;
@@ -392,6 +376,77 @@ fn nurbs_offset(
         _ => return Err(MoveUnsupported::OffsetUnproven { face }.into()),
     }
     Ok(Surface::Nurbs(std::sync::Arc::clone(o.shared_net())))
+}
+
+/// A procedural revolution's offset by `d` along its own normal: the revolution of its offset
+/// meridian over the whole surface, fitted and proved within `aim` ([`Surface::offset`]'s
+/// revolution route, the one `scx-offset` takes; row PF2964), after the revolution is
+/// continued along its generator as a NURBS face is ([`continued`]): an offset toward the
+/// axis moves the meridian's ends off the end faces, and the continued meridian still meets
+/// them.
+fn revolved_offset(
+    s: &Surface,
+    face: FaceId,
+    d: Length,
+    aim: f64,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Surface, LocalError> {
+    use scx_surface::RevolvedError;
+    // The route reads the whole (continued) surface; the box is not read.
+    let (base, over) = continued(s, face)?;
+    match base.offset(d, over, aim, budget, stop) {
+        // The replacement traces NURBS faces, not procedural ones: the revolution's net (its
+        // exact rational image, its control data rounded once, within `bound` of it), as the
+        // pin's face is that net, where the bound is within `aim`.
+        Ok((Surface::Procedural(p), _)) if p.bound() <= aim => {
+            Ok(Surface::Nurbs(std::sync::Arc::clone(p.shared_net())))
+        }
+        Err(OffsetError::Revolved(
+            RevolvedError::Fold { radius, .. } | RevolvedError::Collapses { radius },
+        )) => Err(MoveRefusal::OffsetFolds { face, radius }.into()),
+        Err(OffsetError::Revolved(RevolvedError::Stopped)) => Err(LocalError::Stopped),
+        Ok((Surface::Procedural(_), _))
+        | Err(OffsetError::Revolved(
+            RevolvedError::Undecided { .. }
+            | RevolvedError::NotWithin { .. }
+            | RevolvedError::Exhausted,
+        )) => Err(MoveUnsupported::OffsetUnproven { face }.into()),
+        Ok((made, _)) => Ok(made),
+        Err(e) => Err(nurbs_offset_cause(e, face)),
+    }
+}
+
+/// `s` continued by [`MARGIN`] of its uv width past each side that is not periodic (LO1,
+/// where it continues), and the box it is continued over; `s` and its own box where the
+/// continuation is refused. The offset is then made over that box: the traced sections of
+/// the new surface and its neighbours lie inside one smooth piece, not along the knot lines
+/// a later continuation would put on the old edges, and an offset that moves the surface's
+/// edges inward still reaches its neighbours.
+fn continued(s: &Surface, face: FaceId) -> Result<(Surface, Extent2d), LocalError> {
+    use scx_num::domain::ParamDomain;
+    use scx_surface::extend;
+    let dom = s.domain();
+    // A net closed in a direction runs over one period of it, from its cut.
+    let whole = |d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => Some(e),
+        ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
+        _ => None,
+    };
+    let (Some(u), Some(v)) = (whole(dom.u), whole(dom.v)) else {
+        return Err(MoveUnsupported::NurbsOffset { face }.into());
+    };
+    let margin = |d: ParamDomain, e: Extent1d| match d {
+        ParamDomain::Periodic { .. } => 0.0,
+        _ => MARGIN * e.length(),
+    };
+    let (w, h) = (margin(dom.u, u), margin(dom.v, v));
+    let to = Extent2d::from_bounds(u.min() - w, v.min() - h, u.max() + w, v.max() + h);
+    let (base, over) = match to.and_then(|to| extend(s, to).ok().map(|x| (x.surface, to))) {
+        Some(x) => x,
+        None => (s.clone(), Extent2d::from_intervals(u, v)),
+    };
+    Ok((base, over))
 }
 
 fn nurbs_offset_cause(e: OffsetError, face: FaceId) -> LocalError {

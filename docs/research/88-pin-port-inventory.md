@@ -86369,3 +86369,38 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 | 10 by 0.5, arc 1.5, 1e-3 | 0.74M | 0.77M | 2.64M (3.57x pin) |
 
 - slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).
+
+## PF2964 as built (12-06, scan-gaps-1): a procedural face offset by move_faces
+
+- **Row.** umbrella-scan-1 (PF2959) found `move_faces` refusing `MoveUnsupported::NurbsOffset`
+  for any procedural face at once (scx-local `motion.rs`). The case: the quadratic Bezier
+  (2,0) (4,2) (2,4) closed by lines at x = 1, revolved a full turn about y; the pin's wall is a
+  rational NURBS net, scx's a procedural revolution. Offset +0.25: the pin builds 97.737589012;
+  -0.25: the pin answers `NoEffect` (bug:offset-in-past-profile-no-effect).
+- **Built.** A procedural revolution is first continued along its generator by a quarter of its
+  span each side (the margin NURBS faces already take, now one helper `continued`), then offset
+  by `Surface::offset`'s revolution route (the revolution of its offset meridian, fitted and
+  proved within `approx`, the route scx-offset takes); the face takes that revolution's net
+  (exact rational image, its bound within `approx`), since the replacement traces NURBS faces.
+  Every other procedural kind takes the NURBS route (PK2's `Definition::Offset`, its net).
+  `NurbsOffset` stays for a surface with no bounded box.
+- **Truth.** pi times the integral of `x^2 - 1` dy under the parabola offset along its normal,
+  continued past its ends (Gauss-Legendre, 500 and 2000 panels agree): +0.25 97.737589613253,
+  scx 97.7375894355 (1.8e-9 low), pin 6.2e-9 low; -0.25 59.769971152334, scx within 1e-8
+  (the continuation is what lets the inward wall reach both end planes); pin NoEffect.
+- **Tests.** `move_faces.rs`: `a_revolved_parabola_wall_offsets_out_to_pappus`,
+  `a_revolved_parabola_wall_offset_in_runs_on_past_its_ends`,
+  `a_procedural_extrusion_offsets_by_its_definition` (the cube's top as an extruded line, offset
+  1: 1100). Removed on purpose: `a_procedural_offset_is_unsupported_by_name`; it proved that
+  same procedural top refused `NurbsOffset`, which is now built (the extrusion test). No pin test
+  for this route (the pin's faces are NURBS).
+- **Costs** (instructions:u, one P-core, best of 3, release; op = offset less the load run):
+
+  | Case | main | branch | pin |
+  |---|---|---|---|
+  | revolved wall +0.25 | 5.0k (refused NurbsOffset) | 4.05G built | 8.18G built |
+  | revolved wall -0.25 | 5.6k (refused NurbsOffset) | 4.00G built | 4.00G (NoEffect, wrong) |
+
+retries: none. slow-downs: none on paths that built before (only the refused procedural case
+now does work). sampled: none. solidcore bugs: offset-in-past-profile-no-effect. pin-shape:
+none.
