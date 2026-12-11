@@ -134,15 +134,11 @@ use scx_num::budget::Stop;
 /// into three, joined into one closed edge; at 60.0001 the hole's top is already one
 /// closed edge at the seam's vertex, and nothing joins. The body stays valid with the
 /// same measures, one seam edge fewer. The turn back puts it back across the hole where
-/// each crossing is proved (at 80 degrees).
+/// each crossing is proved: at all four (row `PF2841` proved the shallow crossings near the
+/// hole's sides single).
 #[test]
 fn a_split_seam_is_carried_whole_and_the_hole_joined() {
-    for (seam, joins, back) in [
-        (60.001, 2, false),
-        (60.0001, 0, false),
-        (99.5938, 2, false),
-        (80.0, 2, true),
-    ] {
+    for (seam, joins) in [(60.001, 2), (60.0001, 0), (99.5938, 2), (80.0, 2)] {
         let what = format!("seam {seam}");
         let (b, face) = cross_hole(seam);
         let before = measure(&b).unwrap();
@@ -182,14 +178,11 @@ fn a_split_seam_is_carried_whole_and_the_hole_joined() {
         // hole's loop merged into the seam's (the pin's `turn_seam` back): valid, the same
         // measures, each seam piece on the input ruling, the hole's top cut again by the
         // seam's vertices. Near the hole's sides (60.001, 99.5938) the ruling crosses the
-        // hole's top too shallowly for the count to prove each crossing single, and at
-        // 60.0001 it meets the top at its own vertex: those keep the turned seam.
+        // hole's top shallowly, but the top's tangent cone there is clear of the ruling's
+        // plane by more than rounding, so each crossing is proved single (row `PF2841`; before
+        // it the count asked a curve pair's parting angle and these kept the turned seam).
         let mut d = turned.edit();
         let undone = turn_back(&mut d, std::slice::from_ref(&t), &doc()).unwrap();
-        if !back {
-            assert_eq!(undone.kept, vec![(face, Kept::CarriedWhole)], "{what}");
-            continue;
-        }
         assert_eq!(undone.back, vec![face], "{what}: {undone:?}");
         let undone = d
             .finish_checking_all(&doc())
@@ -199,7 +192,11 @@ fn a_split_seam_is_carried_whole_and_the_hole_joined() {
         agree(&before, &measure(&undone).unwrap(), 0.0, false)
             .unwrap_or_else(|e| panic!("{what}: {e}"));
         assert_eq!(undone.faces().len(), b.faces().len(), "{what}");
-        assert_eq!(undone.edges().len(), b.edges().len(), "{what}");
+        // at 60.0001 the input's seam meets the hole's top at the top's own vertex; the
+        // ruling put back is cut where it crosses the top, each crossing proved single (row
+        // `PF2841`): two edges more than the input
+        let extra = if seam == 60.0001 { 2 } else { 0 };
+        assert_eq!(undone.edges().len(), b.edges().len() + extra, "{what}");
         let rec = undone.face(face).unwrap().record();
         let input = b.face(face).unwrap().record();
         assert_eq!(rec.loops.len(), input.loops.len(), "{what}");

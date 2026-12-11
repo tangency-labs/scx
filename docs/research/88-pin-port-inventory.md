@@ -81382,8 +81382,17 @@ main), `a_round_along_an_edge_split_a_rounding_off_its_curves_knot_has_no_crease
 Full-clean, r 1 round Full-clean, one solid; Crease on main),
 `a_cylinder_that_cuts_a_cones_apex_off_leaves_two_solids_and_their_round_too` (two solids before
 and after, the part's volume against the quadrature). scx-curve `places::an_arc_crossing_a_plane_near_square_is_one_crossing`
-(0.03 rad off square: one crossing each side, none decided over both; None on main). Pin tests:
-none (no pin PR; the pin's own route imprints the rail). Removed: none.
+(0.03 rad off square: one crossing each side, none decided over both; None on main).
+
+Two tests change with the proved count, each now asserting the better-decided result:
+scx-make `seam_turn::a_split_seam_is_carried_whole_and_the_hole_joined` turns the seam back at
+all four angles (60.001, 60.0001 and 99.5938 kept the turned seam on main, their shallow
+crossings of the hole's top unproved; each is valid with the input's measures and its seam
+pieces on the input ruling, 60.0001 with two edges more than the input, the top cut where the
+ruling crosses it). scx-offset `shell_seam::a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form`
+1e-5 across the seam line: the outside's seam is now cut across the mouth's sliver past the line
+(9/15/10 against the twin's 9/12/8), as the pin keeps it; every shell is now also asserted
+Full-clean. Pin tests: none (no pin PR; the pin's own route imprints the rail). Removed: none.
 
 **Cost** (instructions:u, op only = blend run minus the Boolean-only run, best of 3, one pinned
 core, test profile build):
