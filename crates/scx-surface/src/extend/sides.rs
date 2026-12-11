@@ -137,7 +137,7 @@ pub fn extend_sides(surface: &Surface, how: ContinueAs, distance: f64) -> Result
             kind: "surface other than a NURBS one, on every side",
         });
     };
-    in_turn(surface, source.domain(), how, distance, None)
+    in_turn(surface, source.domain(), how, [Some(distance); 4], None)
 }
 
 /// `surface` over its face box `face` extended `distance` past each side of the box in turn,
@@ -158,7 +158,33 @@ pub fn extend_sides_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<ExtendedSides> {
-    in_turn(surface, face, how, distance, Some((budget, stop)))
+    in_turn(
+        surface,
+        face,
+        how,
+        [Some(distance); 4],
+        Some((budget, stop)),
+    )
+}
+
+/// [`extend_sides_over`] with a distance of its own past each side, in the pin's
+/// `BoxSide::ALL` order: a side whose entry is `None` is left as it is
+/// ([`SideGrown::Unchanged`]). The one entry for a caller that grows only some sides (an
+/// offset face continued Ruled only past the sides where its neighbours' offsets part from
+/// its own, row PF2409).
+///
+/// # Errors
+///
+/// Those of [`extend_sides_over`], at the sides asked.
+pub fn extend_sides_over_by(
+    surface: &Surface,
+    face: Extent2d,
+    how: ContinueAs,
+    distances: [Option<f64>; 4],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ExtendedSides> {
+    in_turn(surface, face, how, distances, Some((budget, stop)))
 }
 
 /// The exact NURBS form `surface`'s sides are read on over face box `face` (module docs),
@@ -199,7 +225,7 @@ fn in_turn(
     surface: &Surface,
     face: Extent2d,
     how: ContinueAs,
-    distance: f64,
+    distances: [Option<f64>; 4],
     mut refit: Option<(&mut Budget, &Stop)>,
 ) -> Result<ExtendedSides> {
     let not_kind = || SurfaceError::NotExtendable {
@@ -258,7 +284,11 @@ fn in_turn(
     };
     let mut turned: Option<Extent2d> = None;
     let mut sides = [SideGrown::Unchanged; 4];
-    for (done, side) in sides.iter_mut().zip(SIDES) {
+    for ((done, side), distance) in sides.iter_mut().zip(SIDES).zip(distances) {
+        // A side not asked is left as it is.
+        let Some(distance) = distance else {
+            continue;
+        };
         let is_u = matches!(side, Boundary::UMin | Boundary::UMax);
         if (is_u && closed_u) || (!is_u && closed_v) {
             *done = SideGrown::Closed;
