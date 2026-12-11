@@ -80918,6 +80918,70 @@ load); scx's remaining 3604 op is `intersect_curve_ranged` (62%) and faceface SS
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (the
 same path); under Defer the open falls (above). solidcore bugs: none. pin-shape: none.
 
+## PF2843 as built (12-06, area-nxn-cap-1): the PF2738 turn is capped by the net's certified angle
+
+- Review (nx-review-1 on PF2738): `end_along` turned a net round's field end at its mate onto the side on `T`'s
+  tangent by any angle. Now (`held`, scx-blend `mixed/concave_nxn.rs`) the turn is taken only where the net's
+  certificate bounds how far its `S_u` stands from the round's, and a turn past that angle refuses
+  `SideLeavesTangentPlane`. A net with no such certificate keeps its field: the route before PF2738, where
+  `first_order` decides.
+- The bound. On a cubic net (the Hermite net and the revolution net: one cubic Bezier piece per span along `u`)
+  a certified span of width `h` holds the stored homogeneous points and weights within `dX`, `dW` of the exact
+  ones, the Hermite remainder included, with `b = (dX + R dW) / w~` (`R` the exact control points' reach about
+  the span's centre over the whole span, `w~` the least stored weight; `blend/net.rs` step 5). Their `u`
+  derivatives are within `6 dX / h` and `6 dW / h`: the stored-to-Hermite part is a cubic in Bernstein form
+  (`3 / h` times differences of control gaps), and the cubic Hermite remainder's derivative is at most
+  `sqrt(3) / 9 h^3 |q_4|`, `16 sqrt(3) / 9 < 6` times its `h^4 / 16 |q_4|` over `h`. The field modulo the point,
+  `X' - N W'` (what `end_along` turns, the Euclidean `S_u` times `W`), then differs from the exact one by at
+  most `b (6 w~ / h + |W'|) <= b (6 W / h + |W'|)` (`w~ <= W` at any point of the span), and the angle is the
+  arcsine of that over the field's length. The exact `S_u` at a foot is the rail's tangent, in `T`'s tangent
+  plane, so the net's leaves that plane (the side on `T` built from the net's own row) or an exact rail's
+  tangent (an extruded wall's copy, PF1126) by no more.
+- Not capped (no turn): a NURBS round face (no `NetProof`), a net not certified (`Unproven`, `Deferred`), a
+  coarsened net (its spans are merges of the certified ones), a net continued past its section's feet, and a
+  walled net (quintic along `u`, its plane row fitted to a position bound only). None of the 57 probe bodies
+  reaches these: every `A` and `B` there is an uncoarsened Hermite net.
+- The turns, recorded (nx-review-1's 41 shared and new bodies, 57 jobs: NURBS `T` bulge 0.2-1.2 `K` 0.3-1.5,
+  drafted spline wall draft -0.087..0.087 `K` 0.3-1.0), 102 turns: 0 to 1.25e-7 rad; caps 8.2e-11 to 2.2e-4 rad
+  (bounds 1.4e-9 to 4.7e-6 over spans of 0.055 to 0.22); the largest turn/cap ratio 2.6e-2 (turn 2.0e-9 under
+  a cap of 7.6e-8, bulge 0.2 `T`). The same 47 bodies build with the same volumes and the same Import and
+  Full findings as PF2738's tip; the 4 `TwistsIncompatible` refusals and 6 panics (draft 0.05 and 0.087, as on
+  PF2738's tip) are unchanged.
+- Probe (NXR_TILT, A's field tilted about its side before the cap, NURBS `T` bulge 0.8 `K` 1.0 and 0.3, draft 0
+  `K` 0.3, draft -0.05 `K` 1.0): tilts of 1e-9 to 1e-6 rad are turned back and all four bodies build as untilted (the same
+  volumes and findings). At 1e-4 rad the two drafted-wall bodies, whose caps are 9.9e-5 and 2.3e-5 rad, refuse
+  `SideLeavesTangentPlane` (on PF2738's tip they built, turned back by 1e-4), and the two NURBS-`T` bodies, cap
+  1.23e-4, build as untilted.
+- Tests: `concave_nxn::tests::a_net_sides_field_is_turned_only_within_its_certified_angle` (new: a 2e-8 rad turn
+  taken under a 3e-8 cap and refused under 1e-8; a NURBS round face gives no cap; the cap's arithmetic at
+  PF2738's cubic-wall case, 7.6e-8 against its 1.2e-9 turn). `a_net_sides_field_is_turned_onto_its_neighbours_tangent_at_the_mate`
+  passes a cap. The 21 `concave`/`nurbs_face`/`drafted_spline` difftests pass. None removed. No pin test (the
+  turn is scx's).
+- Cost (perf stat instructions:u, pinned core, best of 3, the review probe's build and Full check per body,
+  test-profile diff binary, PF2738's tip against this branch): NURBS `T` bulge 0.8 `K` 1.0 291 644 582 600 ->
+  291 644 481 152; bulge 0.8 `K` 0.3 223 952 472 893 -> 223 953 991 319 (+7e-6 %); draft 0 `K` 0.3
+  233 028 358 260 -> 233 026 639 173; bulge 0.2 `K` 0.5 88 969 174 203 -> 88 976 647 810 (+8e-5 %). All within
+  the runs' own spread (up to 9e6); the added work is one point evaluation and an arcsine per net side.
+- Mapping: none (an scx route). No ledger keys moved.
+- sampled: none. retries: none. slow-downs: none (within noise, above). solidcore bugs: none. pin-shape: none.
+
+## PF2844 as built (12-06, area-nxn-cap-1): the extra Full undecided on the drafted wall is a tangent pair, accepted
+
+- After PF2738, drafted spline wall draft -0.05 and -0.02 (`K` 0.3) each gain one Full undecided,
+  `SsiRefused { a: 12, b: 62, Unresolved }` (6 -> 7 and 8 -> 9). Face 12 is the drafted wall; face 62 is the
+  concave NxN corner patch, which shares edge 142 with it. The unresolved points lie on that edge (draft -0.05:
+  (6.7232, 1.2635, -0.5233), near the edge's end at (6.7213, 1.3171, -0.5250); draft -0.02: (6.5923, 0.5143,
+  0.2176), near its start at (6.5938, 0.5085, 0.2900)), with sizes of 8.3e-6 and 6.7e-6.
+- Cause: PF2738 makes the patch meet the wall in the wall's tangent plane along edge 142 (that is its purpose;
+  before it the patch crossed the wall at about 1e-7 rad, which the intersector resolved as a crossing). Two
+  faces tangent along their shared edge are a tangent contact the surface intersector cannot separate from the
+  edge itself, so the Full check reports it undecided. This is the same class as the undecided the body already
+  had: `12/47` (a round tangent to the wall along edge 92, unresolved at that edge's end) and `12/38`, `12/40`.
+- Decided: accepted. The patch is correct (it is G1 to the wall within the PF2843 cap); the finding is the
+  checker's tangent-contact undecided, not a fault in the body, and it is not a `list` finding. Deciding tangent
+  pairs along a shared edge is check-side work shared with the existing `12/47` class, not a corner change.
+- Tests: none added (no code change). Probe only.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ### round-floor-1 slice 1 as built (12-06): the floor hole's R 1.25 pass under MitreFirst (PF2642)
 
 PF2642 (SolidCraft capture repro-pf2614-2: the R 1.25 pass of `edge_contact_round_is_cut_by_a_hole_in_the_floor`

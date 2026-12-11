@@ -72,7 +72,9 @@
 //! round's own `S_u` along the side (exact), `T`'s in-plane normal to the conic. A net
 //! round's `S_u` is the round's to the net's accuracy only, so at its mate, where the conic
 //! leaves along the round's rail, the field's end is turned onto the conic's tangent (row
-//! `PF2738`, [`end_along`]). The
+//! `PF2738`, [`end_along`]), by no more than the angle the net's certificate holds its `S_u`
+//! to the round's (row `PF2843`, [`held`]; refused past it, and not turned on a net with no
+//! such certificate). The
 //! ribbons meet the adjacent sides at the corners ([`algebra::first_order`]) and their
 //! twists agree ([`algebra::twists`], within `1e-8` of the corner's size), so the patch
 //! meets each neighbour G1 along the whole side, exact to rounding. The pin builds its
@@ -116,7 +118,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Surface, TangentField, pcurve_of};
+use scx_surface::{Definition, NetProof, Surface, TangentField, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep, Side, Srf, TwistTerm};
 use super::round::{round_patch, to_curve, u_of};
@@ -500,17 +502,24 @@ pub(crate) fn corner(
     // rail by the net's accuracy (2e-8 rad on a cubic wall's top round, past the first-order
     // bound), so its end there is turned onto the side on `T`'s tangent ([`end_along`]); the
     // pin's fill reads no field
+    //
+    // (row `PF2843`) The turn is bounded: it is taken only where the net's certificate bounds
+    // how far its `S_u` stands from the round's ([`held`]), and refused past that angle. A
+    // net with no such certificate keeps its field (the route before row `PF2738`).
     if !pin {
-        let net = |all: &mut [Vec<BlendFace>], i: usize| {
-            Ok::<_, CornerError>(face_at(all, x_of(&xs, i)?)?.exact.is_none())
-        };
-        if net(all, a)? {
-            let along = tangent(&conic, 1.0).map_err(patch)?;
-            side_a.1 = end_along(&side_a.0, &side_a.1, 1, along).map_err(patch)?;
-        }
-        if net(all, b)? {
-            let along = tangent(&conic, 0.0).map_err(patch)?;
-            side_b.1 = end_along(&side_b.0, &side_b.1, 1, along).map_err(patch)?;
+        for (i, srf, end, side, at) in [
+            (a, &srf_a, a1, &mut side_a, 1.0),
+            (b, &srf_b, b1, &mut side_b, 0.0),
+        ] {
+            let f = face_at(all, x_of(&xs, i)?)?;
+            if f.exact.is_some() {
+                continue;
+            }
+            let field = algebra::eval(&side.1, 1.0).map_err(patch)?;
+            if let Some(cap) = held(f, srf, end, field).map_err(patch)? {
+                let along = tangent(&conic, at).map_err(patch)?;
+                side.1 = end_along(&side.0, &side.1, 1, along, cap).map_err(patch)?;
+            }
         }
     }
     let size = 1.0
@@ -1265,6 +1274,79 @@ fn tangent(c: &Crv, t: f64) -> Result<Vec3, MixedStep> {
     ))
 }
 
+/// The angle (radians) within which a net round `f`'s `S_u` at `uv` of its patch `srf` is
+/// certified to lie along its definition's, the round's own (row `PF2843`), from the net's
+/// certified bound `b`; `field` is the patch's homogeneous `S_u` there. `None` where no
+/// certificate gives one: a face that is not a blend's net, a net not certified, past its
+/// section's feet, coarsened, or not cubic along `u` (a walled net's quintic rows are fitted
+/// to a position bound only).
+///
+/// On a cubic net (the Hermite net, and the revolution net, each a cubic Bézier piece per
+/// span) the certificate of a span of width `h` (`super::net`'s step 5) holds the stored
+/// homogeneous points `X`, weights `W` within `dX`, `dW` of the exact ones, the Hermite
+/// remainder included, with `b = (dX + R dW) / w~`, `R` the exact control points' reach about
+/// the span's centre over the whole span and `w~` the least stored weight. Their derivatives
+/// in `u` are then within `6 dX / h` and `6 dW / h`: the stored-to-Hermite part is a cubic in
+/// Bernstein form, `3 / h` times differences of control gaps, `6 / h` their largest; the
+/// Hermite remainder's derivative is at most `sqrt(3) / 9 h^3 |q_4|`, `16 sqrt(3) / 9` (`< 6`)
+/// times its `h^4 / 16 |q_4|` over `h`. The field modulo the point, `X' - N W'` (the
+/// Euclidean `S_u` times `W`, what [`end_along`] turns), differs from the exact one by
+/// `(eX' - N_c eW') - (N - N_c) W'`, so by at most `6 (dX + R dW) / h + b |W'| = b (6 w~ / h +
+/// |W'|)`, and `w~ <= W` at any point of the span (a convex combination of its weights). The
+/// angle is the arcsine of that over the field's length. The exact `S_u` at a foot is the
+/// rail's tangent, in `T`'s tangent plane, so the net's leaves that plane, and an exact
+/// rail's tangent, by no more.
+fn held(
+    f: &BlendFace,
+    srf: &Srf,
+    uv: [f64; 2],
+    field: algebra::V4,
+) -> Result<Option<f64>, MixedStep> {
+    let Surface::Procedural(p) = &f.surface else {
+        return Ok(None);
+    };
+    let (Definition::Blend(net), Some(NetProof::Certified { bound })) = (p.definition(), f.proof)
+    else {
+        return Ok(None);
+    };
+    if net.across().is_some() || net.base().removed() != 0.0 || srf.du != 3 || !bound.is_finite() {
+        return Ok(None);
+    }
+    let Some(h) = srf
+        .ub
+        .iter()
+        .zip(srf.ub.iter().skip(1))
+        .find(|&(&lo, &hi)| lo <= uv[0] && uv[0] <= hi)
+        .map(|(lo, hi)| hi - lo)
+        .filter(|&h| h > 0.0)
+    else {
+        return Err(MixedStep::Table);
+    };
+    let at = Crv {
+        brk: vec![0.0, 1.0],
+        seg: vec![vec![[uv[0], uv[1], 0.0, 1.0]; 2]],
+    };
+    let q = algebra::eval(&algebra::compose(srf, &at)?, 0.0)?;
+    let k = field[3] / q[3];
+    let own = Vec3::new(
+        field[0] - k * q[0],
+        field[1] - k * q[1],
+        field[2] - k * q[2],
+    );
+    Ok(Some(turn_within(bound, h, q[3], field[3], own.length())))
+}
+
+/// The angle [`held`] gives: `asin(b (6 W / h + |W'|) / |D|)`, a quarter turn where that is
+/// not below 1 (or not finite: no bound).
+fn turn_within(b: f64, h: f64, w: f64, dw: f64, own: f64) -> f64 {
+    let s = b * (6.0 * w.abs() / h + dw.abs()) / own;
+    if s < 1.0 {
+        fmath::asin(s)
+    } else {
+        core::f64::consts::FRAC_PI_2
+    }
+}
+
 /// The transversal field `dir` of the side `c` (both over `[0, 1]`) with its value at end `e`
 /// turned onto `along`, the tangent there of the neighbouring side (row `PF2738`). Taken
 /// modulo `c` (a ribbon `alpha c + beta c' + gamma D` sees `D` only so), the field's direction
@@ -1277,9 +1359,11 @@ fn tangent(c: &Crv, t: f64) -> Result<Vec3, MixedStep> {
 /// # Errors
 ///
 /// [`MixedStep::SideLeavesTangentPlane`] where the field there is square to `along` (or not
-/// finite): it does not lie near the neighbour's tangent at all; [`MixedStep::Table`] for a
+/// finite): it does not lie near the neighbour's tangent at all; and where it would be turned
+/// through more than `cap` radians (row `PF2843`, the angle [`held`] certifies), the net's
+/// field not along the neighbour's tangent to its own accuracy; [`MixedStep::Table`] for a
 /// field not over `[0, 1]`.
-fn end_along(c: &Crv, dir: &Crv, e: usize, along: Vec3) -> Result<Crv, MixedStep> {
+fn end_along(c: &Crv, dir: &Crv, e: usize, along: Vec3, cap: f64) -> Result<Crv, MixedStep> {
     if dir.brk.first() != Some(&0.0) || dir.brk.last() != Some(&1.0) {
         return Err(MixedStep::Table);
     }
@@ -1290,6 +1374,11 @@ fn end_along(c: &Crv, dir: &Crv, e: usize, along: Vec3) -> Result<Crv, MixedStep
     let along = unit(along).ok_or(MixedStep::SideLeavesTangentPlane)?;
     let s = own.dot(along);
     if !s.is_finite() || s == 0.0 {
+        return Err(MixedStep::SideLeavesTangentPlane);
+    }
+    // the angle turned through, `atan2(|D x a|, |D . a|)` (sense kept)
+    let turn = fmath::atan2(own.cross(along).length(), s.abs());
+    if turn.is_nan() || turn > cap {
         return Err(MixedStep::SideLeavesTangentPlane);
     }
     let delta = algebra::dir(along * (own.length() * s.signum()) - own);
@@ -2810,7 +2899,7 @@ mod tests {
             first(&field(d1)).is_err(),
             "the net's field is off by more than the bound"
         );
-        let turned = end_along(&c, &field(d1), 1, along).unwrap();
+        let turned = end_along(&c, &field(d1), 1, along, 1e-7).unwrap();
         first(&turned).unwrap();
         let got = own(&turned, 1.0);
         assert!(got.cross(unit(along).unwrap()).length() <= 1e-15 * got.length());
@@ -2838,8 +2927,53 @@ mod tests {
             *q = algebra::mul(at1, 0.02);
         }
         assert_eq!(
-            end_along(&c, &flat, 1, along).err(),
+            end_along(&c, &flat, 1, along, core::f64::consts::FRAC_PI_2).err(),
             Some(MixedStep::SideLeavesTangentPlane)
+        );
+    }
+
+    /// Row `PF2843`: the turn is capped. The same field, 2e-8 rad off its neighbour's tangent,
+    /// is turned under a cap of 3e-8 rad and refused under 1e-8; a net round with no
+    /// certificate ([`held`]: a NURBS face, no `NetProof`) gives no cap, so its field is not
+    /// turned; and the cap is the arcsine of `b (6 W / h + |W'|) / |D|`, at the cubic wall's
+    /// top round of `PF2738` (`b` 1.38e-9 over a span of 0.1095, `W` 1, `W'` 0, `|D|` 0.9996:
+    /// 7.6e-8 rad, against the 1.2e-9 it turns there).
+    #[test]
+    fn a_net_sides_field_is_turned_only_within_its_certified_angle() {
+        let c = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![
+                algebra::point(Point3::new(5.0, 1.0, 0.3), 1.0),
+                algebra::point(Point3::new(5.5, 2.0, -0.5), 1.0),
+            ]],
+        };
+        let field = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![[-0.05, 0.98, 0.0, 0.0], [-0.078, 0.996, 0.0, 0.0]]],
+        };
+        let e = Vec3::new(-0.078, 0.996, 0.0);
+        let axis = super::tangent(&c, 1.0).unwrap();
+        let along = unit(e).unwrap() + unit(axis.cross(e)).unwrap() * 2e-8;
+        assert!(end_along(&c, &field, 1, along, 3e-8).is_ok());
+        assert_eq!(
+            end_along(&c, &field, 1, along, 1e-8).err(),
+            Some(MixedStep::SideLeavesTangentPlane)
+        );
+        // a NURBS round face carries no certificate: no cap, the field is kept
+        let d = Vec3::new(0.3, -0.2, 1.0);
+        let f = net_round(Point3::new(1.1, 2.3, -0.7), Point3::new(-0.4, 3.9, 1.3), d);
+        let Surface::Nurbs(n) = &f.surface else {
+            panic!("a NURBS face")
+        };
+        let srf = algebra::srf_from_nurbs(n).unwrap();
+        assert_eq!(held(&f, &srf, [0.0, 0.0], algebra::dir(d)), Ok(None));
+        let cap = turn_within(1.383_936_599_125_555_4e-9, 0.1095, 1.0, 0.0, 0.999_641_8);
+        assert!((cap - 7.586e-8).abs() < 1e-11, "{cap:e}");
+        assert!(cap > 1.231e-9);
+        // a bound past the field's length holds no angle: a quarter turn
+        assert_eq!(
+            turn_within(1.0, 0.1, 1.0, 0.0, 1.0),
+            core::f64::consts::FRAC_PI_2
         );
     }
 
