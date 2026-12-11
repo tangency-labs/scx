@@ -114,4 +114,5 @@ owed_kinds! {
     NetGap = 186, "net_gap", "none";
     FitWithin = 178, "fit_within", "solidcore::nurbs::b_spline_curve::p2::offset_curve_approximation";
     OffsetFit = 187, "offset_fit", "solidcore::offset::construction::sheets::sampled_offset";
+    PartedSampled = 188, "parted_sampled", "none";
 }

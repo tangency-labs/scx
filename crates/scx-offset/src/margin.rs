@@ -52,6 +52,17 @@
 //! the flare's top rounds unresolved at their touch end). That is the pin's sizing there, not a
 //! proved bound on the run: like every reach here it sizes the net only (**Sampled** below).
 //!
+//! **Where offsets part.** A met edge whose signed reach lies past it, off the face, by more
+//! than the zone at some station is one where the neighbour's offset parts from the face's own
+//! (a join by extension: a shell grown away from a concave edge, an inward offset of a convex
+//! one): the face's continuation past that side fills the gap and is part of the result.
+//! [`Margins::parted`] names those sides; the meets continue them Ruled, as the pin
+//! (`crate::meets`, row PF2409). Read at the same stations, so a parting that peaks between
+//! them within the zone at each is missed and its side goes on Natural: the read owes
+//! [`Owed::PartedSampled`](scx_num::cert::Owed::PartedSampled) (a certified enclosure of the
+//! reach along the edge, row PF2977) wherever it was made ([`Margins::parted_read`]). The pin
+//! makes no such read: it continues every side Ruled.
+//!
 //! **Sampled.** The reach is read at stations, as the pin reads it: a sector angle that
 //! peaks between stations is not seen. It sizes the net and nothing else. The net is
 //! certified over whatever it covers, and an edge that runs past it is refused by the
@@ -162,7 +173,7 @@ fn corner_on_face(into: End, out: End, tangent_sine: f64) -> bool {
 
 /// The sign that turns `face`'s natural normal outward from its material: `-1` where the
 /// front is solid (the executive's `along`, `offsets_by`).
-fn outward_sign(face: Face<'_>) -> f64 {
+pub(crate) fn outward_sign(face: Face<'_>) -> f64 {
     if face.shell(FaceSide::Front).region().is_solid() {
         -1.0
     } else {
@@ -197,6 +208,14 @@ pub(crate) struct Margins {
     /// Past each side of the face's box: the largest reach of the meets on that side and the
     /// offset; 0 past a side whose edges are met by no section.
     pub(crate) sides: SideMargins,
+    /// The sides (in the pin's `BoxSide::ALL` order) holding an edge where the neighbour's
+    /// offset parts from the face's own (module docs, "Where offsets part"): the continuation
+    /// past such a side is part of the result.
+    pub(crate) parted: [bool; 4],
+    /// Whether [`Self::parted`] was read at all: some met edge's neighbour is offset too, so
+    /// a side could part. The read is sampled (module docs, "Where offsets part"); the caller
+    /// notes `Owed::PartedSampled` on the face when it is.
+    pub(crate) parted_read: bool,
 }
 
 /// Which sides of a face's box a use's stations lie on: all four for one that leaves the
@@ -258,6 +277,10 @@ struct UseReach {
     /// Whether a section meets it: it has a neighbour whose move differs from the face's own
     /// at some station by more than `zone` (`w = d n`, each along its outward normal).
     met: bool,
+    /// Whether the neighbour's offset parts from the face's own there: a station met, whose
+    /// neighbour is offset too, where the signed reach lies past the edge, off the face, by
+    /// more than `zone`.
+    parts: bool,
     /// The sides of the face's box it lies on.
     on: OnSides,
 }
@@ -285,6 +308,8 @@ pub(crate) fn extension_margins(
     let mut sides = SideMargins::default();
     // The sides at a corner where a section ends at a touch: they take the whole margin.
     let mut touched = OnSides::NONE;
+    let mut parted = OnSides::NONE;
+    let mut parted_read = false;
     for lp in face.loops() {
         let mut uses: Vec<UseReach> = Vec::new();
         for u in lp.uses() {
@@ -306,6 +331,7 @@ pub(crate) fn extension_margins(
             let mut last = None;
             let mut use_reach = 0.0_f64;
             let mut use_met = false;
+            let mut use_parts = false;
             let mut uvs = Vec::new();
             for i in 0..=EDGE_SAMPLES {
                 let t = lo + (hi - lo) * f64::from(i) / f64::from(EDGE_SAMPLES);
@@ -348,8 +374,14 @@ pub(crate) fn extension_margins(
                                 && zone > 0.0
                                 && crate::smooth::near_tangent(n_own * own, n_other * e, zone));
                         use_met |= !carried;
+                        let reach = signed_reach(n_own, n_other, outward, own, e, tangent_sine);
+                        // Offsets part only where the neighbour is offset too: an open
+                        // (removed) or unmoved neighbour keeps its own surface, which the
+                        // continuation meets as it is (the joined slot loft's open top).
+                        use_parts |= !carried && e != 0.0 && reach > zone;
+                        parted_read |= !carried && e != 0.0;
                         End {
-                            reach: signed_reach(n_own, n_other, outward, own, e, tangent_sine),
+                            reach,
                             outward,
                             alike,
                             natural,
@@ -367,6 +399,7 @@ pub(crate) fn extension_margins(
                     ends: if forward { (a, b) } else { (b, a) },
                     reach: use_reach,
                     met: use_met,
+                    parts: use_parts,
                     on: fb.map_or(OnSides::ALL, |fb| OnSides::of(fb, &uvs)),
                 });
             }
@@ -374,6 +407,9 @@ pub(crate) fn extension_margins(
         for x in &uses {
             if x.met {
                 raise(&mut sides, x.on, x.reach + own.abs());
+            }
+            if x.met && x.parts {
+                parted = parted.or(x.on);
             }
         }
         // Each use's end meets the next one's start: the loop closes.
@@ -397,7 +433,12 @@ pub(crate) fn extension_margins(
     }
     let all = reach + own.abs();
     raise(&mut sides, touched, all);
-    met.then_some(Margins { all, sides })
+    met.then_some(Margins {
+        all,
+        sides,
+        parted: parted.0,
+        parted_read,
+    })
 }
 
 #[cfg(test)]

@@ -22,9 +22,11 @@
 //!    pcurve, by the boxes alone. Two chains sharing a stretch are refused. A face no chain
 //!    bounds anything on stays as it is. Every chain must cut some face, and every curve must
 //!    come near some face.
-//! 3. **Regions and picks.** The cut lines are the edges whose two sides are pieces of one
-//!    original face. Faces that share an edge that is not a cut line are one region, and each
-//!    point picks the region of the face nearest it, as [`trim`](crate::trim) does
+//! 3. **Regions and picks.** The cut lines are the edges the cut made (from faces alone, not
+//!    the body's own edges or their pieces) whose two sides are pieces of one original face: a
+//!    closed face's seam is not one, so a region across it stays one region. Faces that share
+//!    an edge that is not a cut line are one region, and each point picks the region of the
+//!    face nearest it, as [`trim`](crate::trim) does
 //!    ([`TrimRefusal::AmbiguousPick`] for a point on a cut). The faces of the other regions go,
 //!    with the edges and vertices only they used; what is left is a sheet.
 //!
@@ -42,7 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Operand};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Operand, Origin};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -397,11 +399,20 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
     for face in origin.keys() {
         cut.face(*face).ok_or_else(defect)?;
     }
+    // A cut line is an edge the cut made, from faces alone: the body's own edges and their
+    // pieces are not, though a closed face's seam has that face on both sides (PF2978: a
+    // region across the seam stays one region, as the pin's untagged edges give).
+    let made = |e: EdgeId| {
+        changes
+            .edges
+            .origins(e)
+            .is_some_and(|o| o.iter().all(|x| matches!(x, Origin::Face(_))))
+    };
     let lines: BTreeSet<EdgeId> = cut
         .edges()
         .filter(|e| {
             let sides: Vec<Option<&FaceId>> = e.fins().map(|fin| origin.get(&fin.face)).collect();
-            matches!(sides.as_slice(), [Some(a), Some(b)] if a == b)
+            made(e.id()) && matches!(sides.as_slice(), [Some(a), Some(b)] if a == b)
         })
         .map(Edge::id)
         .collect();

@@ -313,8 +313,19 @@ pub(crate) fn meet_surface(
                 let margin = extension_margins(face, distances, zone).map_or(0.0, |m| m.all);
                 scx_surface::extend_ruled_by_margin(s, fb, margin, budget, stop)
             } else {
-                let (natural, to) = natural(face, fb, distances, zone);
-                (natural, to, Vec::new())
+                // Ruled past the sides where a neighbour's offset parts from this one's (a
+                // join by extension, whose truth is the pin's tangent continuation, row
+                // PF2409), Natural past the rest (module docs, "Room to grow").
+                let m = extension_margins(face, distances, zone);
+                let margins = m.map_or_else(SideMargins::default, |m| m.sides);
+                let parted = m.map_or([false; 4], |m| m.parted);
+                let (grown, to, mut owed) =
+                    scx_surface::extend_ruled_past(s, fb, margins, parted, budget, stop);
+                // The parted sides are read at stations, not proved (row PF2977).
+                if m.is_some_and(|m| m.parted_read) {
+                    owed.push(Owed::PartedSampled);
+                }
+                (grown, to, owed)
             };
             let over = clamped(to, &base.domain()).ok_or(OffsetSurfaceError::NoBox)?;
             // The fold is proved over the face's own box (module docs, "Folds on the face").

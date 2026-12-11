@@ -66,7 +66,7 @@ use scx_brep::{
 };
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -795,6 +795,14 @@ fn slid_surface(
     v: Vec3,
     zone: f64,
 ) -> Result<Option<Surface>, SweepSolidError> {
+    // An ellipse whose shadow along `v` is a circle lies on the circular cylinder along `v`
+    // through it, and slides along that cylinder: its wall is the cylinder (row PF2973; a cut
+    // cylinder's ellipse slid along the axis, whose wall is then the body's own cylinder).
+    if let Curve::Ellipse(el) = curve
+        && let Some(c) = shadow_cylinder(el, v, zone)?
+    {
+        return Ok(Some(Surface::Cylinder(c)));
+    }
     Ok(match curve {
         // `z = d x v`, `x = d`: the slide is square to neither, so the plane holds both.
         Curve::Line(_) => {
@@ -837,6 +845,38 @@ fn slid_surface(
         }
         _ => slid_form(curve, interval, [p, q], v, zone),
     })
+}
+
+/// The circular cylinder along `v` that the ellipse `el` lies on, where its shadow along `v`
+/// (the conic carried square onto the plane square to `v`) is a circle: its two semi-axes'
+/// shadows equal in length and square to each other, within the zone. `None` otherwise.
+///
+/// # Errors
+///
+/// [`SweepSolidError::Make`] where the cylinder is refused.
+pub(crate) fn shadow_cylinder(
+    el: &Ellipse,
+    v: Vec3,
+    zone: f64,
+) -> Result<Option<Cylinder>, SweepSolidError> {
+    let Some(d) = v.normalized() else {
+        return Ok(None);
+    };
+    let d = d.as_vec();
+    let f = el.frame();
+    let flat = |w: Vec3| w - d * d.dot(w);
+    let a = flat(f.x().as_vec()) * el.semi_x().mm();
+    let b = flat(f.y().as_vec()) * el.semi_y().mm();
+    let r = a.length();
+    if !((b.length() - r).abs() <= zone && a.dot(b).abs() <= zone * r) {
+        return Ok(None);
+    }
+    let Some(frame) = Frame::new(f.origin(), d, a) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        Cylinder::new(frame, Length::from_mm(r), Sense::Forward).map_err(MakeError::from)?,
+    ))
 }
 
 /// The exact NURBS surface `C(u) + t v`, `t` in `[0, 1]`, swept by a curve slid other than
