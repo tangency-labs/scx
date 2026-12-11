@@ -83268,3 +83268,63 @@ band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.
   foot-1.37e-6 cut and union refuse `RunApart`; withdrawn with the refusal, on purpose.
 - sampled: none new. retries: none. slow-downs: none beyond the fold's pass (+0.06% at foot
   0.3). solidcore bugs: none. pin-shape: none.
+
+## PF2895 as built (12-06, area-thread-lh-5): a section proved off a crease it follows, crossing both its faces, refuses
+
+- **Case.** The PF2794 follow-up above: the both-hands grooves over 9 turns, the shaft foot
+  1.37e-6 above SolidCraft's. With the fold, subtract and union built Ok, and the full check
+  found a proved `FacesCross` (end face and flank, depth lower bound 1.005e-5 against
+  1e-5). Main refuses there (`LoopSense`). The pin builds both (subtract 541.4774, union
+  829.0621) and passes its `CheckLevel::All`, which has no face-crossing test.
+- **What the piece is.** Stage 4 reads the end plane's section of each flank (7.65 long)
+  along the union's fitted flank-flank edge; the paired path does not prove it, and its
+  one-sided gap from the edge has lower bound 1.0019e-5, past the 1e-5 reach. The plane
+  crosses both faces of the edge (30 and 150 degrees). In exact geometry the section stands
+  2.7e-6 from the crease (the foot over the flank's 30 degrees): the departure is the fitted
+  edge's error (recorded 2.5e-6 sampled, standing up to 5.6e-6 from a flank) and the
+  section's, so the piece is a section of its own beside the edge, not the edge.
+- **What separates it from the cases the PF2794 follow-up could not.** In rig
+  `18252-draft-cone#5` (gap 1.2698e-5) the other face is the cone that lies on the edge's
+  other face (stage 3 records the two coincident): the piece is that face's crossing with
+  the edge's own face, the edge itself in exact geometry, and its gap is the section's
+  error. In the fillet1019 defeature cases the other face lies on a face of the edge the same
+  way, or the edge is a sheet's open edge (one face). The eight tests that failed the
+  area-thread-lh-3 refusal pass: at their worst points a face of the other side passes
+  within 3e-9 of a face of the edge (diagnostic surface feet), and the three `vertex_ball`
+  arcs, which call the proof alone, now read `Apart`.
+- **Rule.** Where the paired path fails on an open edge, the piece's gap from the edge's
+  stretch is bracketed (`curve_curve_gap`, `Aim::near` of the allowance, the
+  area-thread-lh-3 search); a lower bound past it is `RunProof::Apart`, owed
+  `RunAlongSampled` as an unproved run. Once every pair's coincidence is known (end of the
+  stage-4 pass), a piece proved apart refuses with `BooleanUnsupported::RunApart` naming the
+  edge where the edge is a crease of two faces and the other operand's face lies on neither
+  by stage 3's coincidences. Elsewhere the samples' verdict stands, owed as before. Not a
+  self-check: the rule reads the operands and stage 3's own answers, never the result.
+- **Not decided here.** A sheet's open edge: the two fillet1019 pieces 4.9e-3 off a sheet's
+  open edge (`single_face_fillet1019_1` and `_4`) stand owed; main refuses both later by name
+  (`GapDoesNotClose`), as the pin refuses them.
+- **Checks.** `defeature_replay_count` and `rig_corpus_progress` (full) unchanged; scx-boolean,
+  scx-blend, scx-make and scx-rig suites pass.
+- **Costs** (instructions:u, op only, release builds without debug assertions, one pinned
+  core, best of 3, one host; main is e7e5cb4fdc, fold is the PF2794 fold on it, branch is
+  fold + this row; the pin is ba1011fe0d's probe at sweep tolerance 1.5e-4 on the same host,
+  where its foot-0 cut reads 36894.5M against the 27211.9M of the PF2794 section's host):
+
+  | Op | Pin | Main | Fold | Branch |
+  |---|---|---|---|---|
+  | subtract, foot 0 | 36894.5M | refuses at 4865.6M | 9280.1M | 9285.8M (+0.06% on fold), 0.25x the pin |
+  | subtract, foot 0.3 | 36658.9M | 5916.8M | 5915.3M | 5915.6M |
+  | subtract, foot 0.75 | 38150.9M | refuses at 5226.2M | 10083.9M | 10081.0M |
+  | subtract, foot 1.37e-6 (9 turns) | 40067.7M | refuses at 3278.7M | 9207.2M (Ok, `FacesCross` at Full) | refuses at 4574.3M |
+  | union, foot 1.37e-6 (9 turns) | 48395.6M | refuses at 3287.2M | 9077.7M (Ok, `FacesCross` at Full) | refuses at 4565.5M |
+  | union, foot 0 (9 turns) | 43628.3M | refuses at 5237.5M | 9570.8M | 9569.6M |
+- Tests: `scx-make` `thread_both_hands::both_hands_refuse_a_section_proved_off_the_edge_it_follows`
+  (the 9-turn foot-1.37e-6 cut and union refuse `RunApart`); `scx-boolean`
+  `vertex_ball::a_piece_proved_off_its_edge_stands_only_where_the_other_face_lies_on_the_edges_face`
+  (the crease rule against stage 3's coincidences); the three `vertex_ball` arcs past the
+  coincidence now assert `RunProof::Apart` where they asserted `Unproved` (same cases, the
+  finer answer). No test removed.
+- sampled: none new (an apart piece that stands is owed `RunAlongSampled` as before).
+  retries: none. slow-downs: one curve-curve gap search per piece the paired path leaves
+  unproved (`// perf:` at `proved_apart`); within noise on the thread ops above. solidcore
+  bugs: none (the pin builds the case; its check has no face-crossing test). pin-shape: none.
