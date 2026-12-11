@@ -2204,3 +2204,146 @@ fn an_oblique_profile_near_the_fold_limit_on_a_planar_path_is_built() {
         );
     }
 }
+
+/// PF2847: an oblique profile's walls crease at a joint where the path's curvature jumps (the
+/// carrying turn `kappa B` jumps there, and with it the walls' speed along the profile's
+/// normal), and the skin is cut there as the exact sweep's walls are. A disc of radius 1.54
+/// leaning 70 degrees about Z along an S-curve of two quarter arcs of radius 5 (left, then
+/// right; each a cubic span), and along a line of 3 run on into a quarter arc, has the carried
+/// volume `pi r^2 L a` to 1e-9 (one skin across the joint rounded the crease off: -4.4e-5 and
+/// +2.9e-5, the pin's curve sweep -5.8e-6 on the S-curve), Full-clean, one wall per span. The
+/// same disc square to the path has no crease (a turn about B carries a point square to the
+/// path along it).
+#[test]
+fn an_oblique_profile_is_cut_where_the_path_s_curvature_jumps() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let (rho, quarter) = (5.0, 0.5 * PI);
+    let h = 4.0 / 3.0 * fmath::tan(quarter / 4.0) * rho;
+    // left round (0, 5), then right round (10, -5)... each quarter a cubic span
+    let s_curve = segs(vec![
+        cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(h, 0.0, 0.0),
+            p3(rho, rho - h, 0.0),
+            p3(rho, rho, 0.0),
+        ]),
+        cubic([
+            p3(rho, rho, 0.0),
+            p3(rho, rho + h, 0.0),
+            p3(2.0 * rho - h, 2.0 * rho, 0.0),
+            p3(2.0 * rho, 2.0 * rho, 0.0),
+        ]),
+    ]);
+    let line_arc = segs(vec![
+        cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(3.0, 0.0, 0.0),
+        ]),
+        cubic([
+            p3(3.0, 0.0, 0.0),
+            p3(3.0 + h, 0.0, 0.0),
+            p3(3.0 + rho, rho - h, 0.0),
+            p3(3.0 + rho, rho, 0.0),
+        ]),
+    ]);
+    // the path's length, by a fine chord sum (within 1e-9 of it)
+    let length = |path: &PointPath| -> f64 {
+        path.segs()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let PathSeg::Bezier(b) = s else {
+                    unreachable!()
+                };
+                let n = 20_000_u32;
+                (0..n)
+                    .map(|i| {
+                        let x = |k: u32| f64::from(k) / f64::from(n);
+                        b.point(x(i)).unwrap().distance(b.point(x(i + 1)).unwrap())
+                    })
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    let r = 1.54;
+    for (what, path) in [("s-curve", &s_curve), ("line, arc", &line_arc)] {
+        for theta in [70.0_f64, 0.0] {
+            let th = theta.to_radians();
+            let n = Vec3::new(fmath::cos(th), fmath::sin(th), 0.0);
+            let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
+            let (body, basis, _) = match sweep(&circle(r), &plane, path, Shape::PLAIN) {
+                Ok(made) => made,
+                Err(e) => panic!("{what} {theta}: {e:?}"),
+            };
+            assert_eq!(basis, SAMPLED, "{what} {theta}");
+            let d = doc();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let report =
+                scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+            assert!(
+                report.list.is_empty() && report.undecided.is_empty(),
+                "{what} {theta}: {:?} {:?}",
+                report.list,
+                report.undecided
+            );
+            let want = PI * r * r * length(path) * fmath::cos(th);
+            let got = volume(&body);
+            // square, uncut: the skin's own sampling (about 1e-7)
+            let rel = if theta > 0.0 { 1e-9 } else { 1e-6 };
+            near(got, want, rel, &format!("{what} {theta}"));
+            // two caps and a wall per span where it leans; one wall when square
+            let walls = if theta > 0.0 { 2 } else { 1 };
+            assert_eq!(body.faces().count(), walls + 2, "{what} {theta}");
+        }
+    }
+}
+
+/// PF2847: the curvature vectors a joint's crease is read from. A rational quadratic quarter
+/// circle of radius 5 has the vector `(centre - p) / 25` everywhere; a cubic's end has `2 / 3
+/// |d0 x d1| / |d0|^3` square to its tangent (`d0`, `d1` its first two control legs), the
+/// same at both ends of a circle's symmetric cubic; an arc's is `(centre - p) / rho^2` and a
+/// line's none.
+#[test]
+fn spans_and_arcs_give_their_curvature_vectors() {
+    let w = FRAC_1_SQRT_2;
+    let quarter = SpaceBezier::new(&[
+        [5.0, 0.0, 0.0, 1.0],
+        [5.0 * w, 5.0 * w, 0.0, w],
+        [0.0, 5.0, 0.0, 1.0],
+    ])
+    .unwrap();
+    for x in [0.0, 0.3, 1.0] {
+        let k = quarter.curvature(x).unwrap();
+        let want = (Point3::ORIGIN - quarter.point(x).unwrap()) * (1.0 / 25.0);
+        assert!((k - want).length() < 1e-12, "{x}: {k:?} {want:?}");
+    }
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * 5.0;
+    let c = [
+        p3(5.0, 0.0, 0.0),
+        p3(5.0, h, 0.0),
+        p3(h, 5.0, 0.0),
+        p3(0.0, 5.0, 0.0),
+    ];
+    let cubic = SpaceBezier::cubic(c).unwrap();
+    let (d0, d1) = (c[1] - c[0], c[2] - c[1]);
+    let end = 2.0 / 3.0 * d0.cross(d1).length() / (h * h * h);
+    let (k0, k1) = PathSeg::Bezier(cubic).curvatures().unwrap();
+    assert!((k0 - Vec3::new(-end, 0.0, 0.0)).length() < 1e-12, "{k0:?}");
+    assert!((k1 - Vec3::new(0.0, -end, 0.0)).length() < 1e-12, "{k1:?}");
+    let arc = PathSeg::Arc {
+        a: p3(5.0, 0.0, 0.0),
+        centre: Point3::ORIGIN,
+        axis: Vec3::Z,
+        angle: 0.5 * PI,
+    };
+    let (a0, a1) = arc.curvatures().unwrap();
+    assert!((a0 - Vec3::new(-0.2, 0.0, 0.0)).length() < 1e-12, "{a0:?}");
+    assert!((a1 - Vec3::new(0.0, -0.2, 0.0)).length() < 1e-12, "{a1:?}");
+    let line = PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: p3(1.0, 2.0, 3.0),
+    };
+    assert_eq!(line.curvatures(), Some((Vec3::ZERO, Vec3::ZERO)));
+}
