@@ -2224,13 +2224,19 @@ pub(crate) fn refine(
                     Read::Cut(k) => cuts.extend(k),
                     Read::Fails => {
                         let c = corners(s, *t).ok_or_else(lost)?;
-                        // A triangle folded over a crease's side stands on a chord that sags
-                        // more than its third corner is from the crease: its centroid would
-                        // only close in on the chord, so the side is halved (PF2880).
+                        // A triangle folded over a crease's side that stands on a chord
+                        // sagging more than its third corner is from the chord: its centroid
+                        // would only close in on the chord, so the side is halved (PF2880).
+                        // Only then: a fold whose third corner is farther (a triangle too big
+                        // for its bend, PF2901) is not mended by halving, which only fans it
+                        // into folded halves, twice as many each round; it takes its centroid.
                         let mut held = false;
                         if !s.creases.is_empty() && faces_away(&c, surface) {
-                            for (p, q) in [(t0, t1), (t1, t2), (t2, t0)] {
-                                if s.creases.iter().any(|k| *k == [p, q] || *k == [q, p]) {
+                            for ((p, q), r) in [((t0, t1), 2), ((t1, t2), 0), ((t2, t0), 1)] {
+                                if s.creases.iter().any(|k| *k == [p, q] || *k == [q, p])
+                                    && sags_past(s, surface, [p, q], c.at.get(r).copied())
+                                        .ok_or_else(lost)?
+                                {
                                     halve.push([p.min(q), p.max(q)]);
                                     held = true;
                                 }
@@ -3216,6 +3222,20 @@ fn split_apart(s: &mut Points, tris: &[[u32; 3]], surface: &Surface) -> Option<b
     Some(!sides.is_empty())
 }
 
+/// Whether the chord of side `[p, q]` sags from the surface's point at its `uv` middle by more
+/// than the third corner `far` of a triangle on it lies from the chord's line: that triangle's
+/// fold is the chord's, which halving the side mends (PF2880), the sag going as the square of
+/// the side. `None` for an index out of range.
+fn sags_past(s: &Points, surface: &Surface, [p, q]: [u32; 2], far: Option<Point3>) -> Option<bool> {
+    let (a, b, far) = (*s.at.get(p as usize)?, *s.at.get(q as usize)?, far?);
+    let mid = surface.point(side_middle(s, [p, q])?);
+    let sag = (mid - a.midpoint(b)).length();
+    let ab = b - a;
+    let off = (far - a).cross(ab).length();
+    // `off / |ab|` is the corner's distance from the chord's line; compared unscaled.
+    Some(sag * ab.length() > off)
+}
+
 /// Adds to `s` the surface's point at the `uv` middle of each of `sides`, cutting a crease's
 /// segment on it there. `None` for an index out of range.
 pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
@@ -3763,6 +3783,27 @@ mod tests {
             });
         }
         assert_eq!(calls, 4);
+    }
+
+    /// PF2901: a side's halving is asked only where its chord sags past the third corner. On
+    /// a unit cylinder a side one radian round sags `1 - cos(1/2)`, about 0.122: a corner
+    /// 0.045 from its chord is nearer (halving mends that fold, PF2880), one a unit along the
+    /// axis is not (a triangle too big for its bend, which takes its centroid).
+    #[test]
+    fn a_side_is_halved_only_where_its_chord_sags_past_the_far_corner() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let mut s = Points::default();
+        for [u, v] in [[0.0, 0.0], [1.0, 0.0], [0.9, 0.01], [0.5, 1.0]] {
+            let uv = Point2::new(u, v);
+            s.push(uv, surface.point(uv), None, false);
+        }
+        let near = s.at.get(2).copied();
+        let far = s.at.get(3).copied();
+        assert_eq!(sags_past(&s, &surface, [0, 1], near), Some(true));
+        assert_eq!(sags_past(&s, &surface, [0, 1], far), Some(false));
+        assert_eq!(sags_past(&s, &surface, [0, 9], far), None);
     }
 
     /// A sliver of a cylinder, on three points or four, whose neighbour across side 0-1 lies

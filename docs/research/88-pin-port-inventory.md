@@ -83175,3 +83175,22 @@ retries: none. slow-downs: none on these cases (5.6x and 3.1x faster). Added wor
 link measured on every side band whose least bound takes half the allowance or more (`//
 perf:` at the site); a larger pole ball where both faces are collapsed at a vertex and a side
 band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2901 slice 1 as built (12-11, mesh-refine-1): a crease side is halved only under its own fold
+
+PF2880 (merged 12-11) halves a crease's side in place of the centroid when a failing triangle on it faces away from the surface. Its premise is a lattice point beside a slit lying nearer the slit than the slit's chord sags. On SolidCraft's aircraft piece (#813) the rule also fired where that premise is false: under the deferred display plan (`Proofs::Defer`) on faces 62 and 74, and under the per-direction lattice (PF2872's experiment) on face 62. There the triangle's third corner lies far from the chord (a boundary point 0.13 away against a sag of 1e-9 on face 62), so the triangle is too big for its bend, not standing on a sagging chord. Halving the side then fans the same corner over two folded halves, twice as many each round: face 74 had 163 840 halved sides at round 16, and `split` reads every segment for each side, so each round cost more than the last. Main's Defer display plan of the piece did not finish (killed after 4 min, 99% in `refine`).
+
+`curved::refine` now halves the side only where its chord sags past the third corner (`sags_past`: the surface point at the side's `uv` middle is farther from the chord's middle than the corner is from the chord's line). Otherwise the triangle takes its centroid as any failing triangle does. Each halving quarters the side's sag, so a side is halved at most log4(sag / distance) times. No bound changed: every triangle is still read by the same bound before it is kept.
+
+Results (scx-tess probe, test profile, one core, instructions:u of the whole run, record read included; capture #813 at chord 0.10457905752536364):
+
+| case | main ccb25d10 | branch | pin |
+|---|---|---|---|
+| capture `display_plan` Prove, triangles | 345 804 | 345 804 | no pin record of the capture |
+| capture Prove, instructions | 203.85G | 203.86G | |
+| capture `display_plan` Defer | killed after 4 min (runaway) | 169.7G, 547 076 triangles | |
+| face 62 alone, per-direction lattice (PF2872 experiment, not on this branch) | runaway (143k sides halved by round 18) | 7.0 s, 28 727 triangles | 48 905 triangles (mesh-fold-1's figure) |
+
+Tests: `a_fold_far_from_a_creases_chord_takes_its_centroid` (tests/nurbs.rs) is a block top whose strip between two creases a hundredth apart is pulled back over its crease. Under Defer at chord 0.2, main halves 1, 2, 3, 6, 12, ... 6144 sides by round 13 and runs out of a budget of a million units after 43 s; the branch meshes it closed in 630 triangles in 9 ms. `a_side_is_halved_only_where_its_chord_sags_past_the_far_corner` (curved.rs) covers the premise on a cylinder. PF2880's `a_fold_on_a_creases_chord_halves_the_crease` passes unchanged.
+
+retries: none. slow-downs: one surface point per crease side under a folded failing triangle, read again by `split` when the side is halved (faces with creases only; capture Prove +0.002%). sampled: none. solidcore bugs: none. pin-shape: none.
