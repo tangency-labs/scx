@@ -84507,6 +84507,179 @@ No refusal kind is left, so no kernel change. The slice is test-only: `the_slive
 
 retries: none. slow-downs: none. pin-shape: none. sampled: none. solidcore bugs: none.
 
+## PF2911 as built (12-06, area-thread-place-1): a section proved off a crease it follows stands beside it
+
+- **Case.** PF2895's (above): the both-hands grooves over 9 turns, the shaft foot 1.37e-6 above
+  SolidCraft's. The end plane's section of a flank (9.13 long, from the roots' crossing to the
+  shaft's rim) is read by its samples along the union's fitted flank-flank edge, and is proved
+  to leave it (gap lower bound 1.0019e-5 past the 1e-5 reach). PF2895 refused there
+  (`RunApart`); the pin builds both ops (subtract 541.4774, union 829.0621), reading the
+  section along the edge as main's fold did, which the full check refutes (`FacesCross`).
+- **Geometry.** The two flanks meet at the crease, the tooth of shaft between the grooves
+  standing 60 degrees on it, the crease in the plane z = 0 by symmetry. The end plane at
+  z = 1.37e-6 crosses only the flank above the crease's side, 2.74e-6 from the crease along
+  the flank (1.37e-6 / sin 30); the other flank's surface it crosses only outside that face (the
+  pair's pieces there are dropped). So in exact geometry the cut's end face meets the flank
+  along that section, and the crease and the 1.37e-6 tip of the tooth below the plane are not
+  in the cut at all. The union keeps both: the flank's strip between crease and section (2.74e-6
+  wide) bounds the void under the end plane with the other flank.
+- **Rule.** A piece whose samples read it along a boundary edge and that `runs_along` proves
+  apart (`RunProof::Apart`), of a pair with a face of the other side, is judged
+  `Verdict::Beside`. Stage 4 keeps both readings of it (`OffEdge`): the section as it keeps one
+  inside both faces, and the stretches it would read along the edge. Once every pair's
+  coincidence is known (end of the pass, before the lying spans are read), it stands beside the
+  edge as a section of its own where the edge is a crease of two faces and the other face lies
+  on neither by stage 3's coincidences (`beside_its_edge`, PF2895's test); elsewhere it is read
+  along the edge, owing `RunAlongSampled` as before (18252#5's cone and fillet1019's cylinders,
+  coincident with a face of the edge, and a sheet's open edge). Kept beside only between two
+  merged points with no tangent end and no pole beside it (stage 4's plain keep); else along.
+  The crease, lying on the plane within coincidence (stage 2), would also cut the plane: that
+  cut, where it meets the placed section at a point, is left out (its stretches along the
+  plane's own rim stay). Kept, the two bound a loop thinner than the resolution whose far end
+  (where the crease leaves the plane's coincidence, short of the rim) the plane's trace leaves
+  dangling, and the build refused it as a lost contact (`NonManifold`).
+  `BooleanUnsupported::RunApart` is withdrawn: nothing gives it.
+- **Result.** Subtract removes the closed form (541.47600919596 against 706.858347058 -
+  165.382337859 = 541.47600919821, rel 4e-12); union 829.06291974, as at feet 1e-6 and 0.3.
+  Both pass the full check with no finding. No tolerance raised, no retry, no record widened:
+  the section is the faces' own crossing.
+- **Costs** (instructions:u, op only (the op's run minus the operands-only run), release builds
+  without debug assertions, one pinned core, best of 3, all on one host; main is 9c6b9f1f24, the
+  pin ba1011fe0d's probe at sweep tolerance 1.5e-4:
+
+  | Op | Pin | Main | Branch |
+  |---|---|---|---|
+  | subtract, foot 0 | 36894.3M | 9281.9M | 9278.0M |
+  | subtract, foot 0.3 | 36653.4M | 5917.8M | 5922.0M (+0.07%, noise) |
+  | subtract, foot 0.75 | 38163.9M | 10080.6M | 10080.6M |
+  | subtract, foot 1.37e-6 (9 turns) | 40068.0M | refuses `RunApart` at 4570.4M | 12538.6M (Ok, full check clean), 0.31x the pin |
+  | union, foot 1.37e-6 (9 turns) | 48386.6M | refuses `RunApart` at 4567.8M | 12573.8M (Ok, full check clean), 0.26x the pin |
+  | union, foot 0 (9 turns) | 43629.3M | 9570.8M | 9563.3M |
+- **Sub-resolution faces.** In subtract the top plane (z = 9 + 1.37e-6) leaves two of them,
+  one per hand (66 faces against 64 at foot 1e-6): the flank's strip between the crease and the placed section
+  is part of the exact boundary: a face 2.74e-6 wide, 2.63e-5 in area, three edges (the crease,
+  the section, a 5e-5 piece of the root helix). The crease and the section
+  share one vertex only, so no two edges are within coincidence end to end; the full check finds
+  nothing. Nothing at or above the resolution is removed and nothing below it is merged here:
+  the strip is the flank's own surface, not a region thinner than the resolution.
+
+- Tests: `scx-make` `thread_both_hands::both_hands_place_a_section_proved_off_the_edge_it_follows_beside_it`
+  (subtract and union at foot 1.37e-6, 9 turns: volumes and full check; 131 s in a debug build) replaces
+  `both_hands_refuse_a_section_proved_off_the_edge_it_follows`, which proved the refusal this row
+  withdraws (removed on purpose). `scx-boolean`
+  `vertex_ball::a_piece_proved_off_its_edge_stands_beside_it_unless_the_other_face_lies_on_the_edges_face`
+  (was `..._stands_only_where_...`): the same crease rule, now `beside_its_edge`'s bool. No pin
+  tests: the row comes from a SolidCraft case.
+- sampled: none new (a piece placed beside owes nothing; one read along owes `RunAlongSampled` as
+  before). retries: none (the route is decided from stage 3's coincidences, both readings made
+  once). slow-downs: none on the ops that built before (all within 0.1%); the two ops that refused now build at 0.31x and 0.26x the pin (more work than main's refusal, which stopped at stage 4). The added work per piece proved apart is one `Section` copy beside the stretch `judge`'s along reading already made, and one scan of the lying list per placed section. solidcore bugs: none (the pin's body is the one the full check refutes
+  in scx, PF2895; its check has no face-crossing test). pin-shape: none.
+
+## PF2911 slice 2 as built (12-06, area-thread-place-2): the lying cut a placed section stands for
+
+Review fixes on slice 1 (above).
+
+- **F1, which lying cut is dropped.** Slice 1 left out every lying cut of the crease on the face
+  that shared an end with a placed section. Now `beside_cut` decides it per cut:
+  - **Kept**: the cut shares no stretch of the crease with the section's extent (the crease
+    parameters of its ends: each end's cut on the crease, else its foot there). A cut sharing
+    only a point is another stretch, and it stays.
+  - **Dropped**: one end is the section's own, and the other is the crease's end vertex that
+    another edge of the crease's operand joins to the section's other end, off the crease (the
+    thread's root helix, 5e-5 long). That is the only shape the section stands for.
+  - **Refused, as `BooleanUnsupported::BesideCut`**: everything else over the extent. A cut
+    that runs on to a point the section does not hold would lose a cut of the face if dropped.
+    A cut between the section's own two ends gives two edges joining the same vertices; the
+    full check reads them as one where they stand within its allowance, and a gap proved just
+    past the reach does not rule that out. The thread through a bore of radius 4.3 hit this in
+    slice 1: an Ok body with two `EdgesWithinCoincidence` per op (gap at least 1.0063e-5,
+    allowed 2e-5).
+  - Lying cuts along the face's own edges stay, as before. Siblings of a placed piece that were
+    read along the crease (not placed) are never dropped: only placed sections take part.
+- **F2, the check's undecided list.** At foot 1.37e-6, per op, beyond the screw walls'
+  `SsiRefused` pairs (subtract 114 procedural + 9 unresolved, union 72):
+  - two `EdgeAlongChain`: the crease read along the chain [root-helix piece, placed section],
+    bracket [0, inf], enclosure;
+  - two `LoopsCross`: precision.
+  Both come from the strip. At foot 1e-6 only `SsiRefused` is listed. The test now asserts
+  these counts.
+- **F3, the strip's width.** 20000 samples along the crease at foot 1.37e-6:
+  - length 9.0568;
+  - width min 1.0e-9, max 1.0066e-5, mean 5.88e-6, area 5.32e-5;
+  - width at or above the resolution (1e-5) over 0.175 of the length (1.9%), in short runs
+    spread along it (0.84-0.88, 1.51-1.53, 3.46-3.50, 5.36-5.38, 5.97-6.00, near 7.77, and
+    others).
+  The exact width is 2.74e-6. The width follows the fitted crease's wiggle about it, along the
+  whole length and not only at the root end. At foot 1.3e-6 the maximum is 1.00565e-5 (0.071
+  of the length at or above), and at 1.4e-6 it is 1.0117e-5 (0.226).
+
+  The strip stays only as the interim result. It goes against ruling (a) of the sub-resolution
+  ruling (12-10), because most of it is thinner than the resolution. PF2929 (P) owns replacing
+  it.
+- **Seams.** `beside_its_edge` counts a seam as a crease on purpose. The piece is the face's own
+  crossing, and it runs on across the seam. Only the seam's lying cut is in question, and
+  `beside_cut` either drops it where the piece stands for it or refuses.
+- **Stretch side effects.** The Beside arm takes `stretch` for placed pieces too. `stretch` only
+  reads the index and charges the budget: no foot, run or retry is recorded for a piece that is
+  then placed.
+- **`hook_cut`.** It cuts only at tangent merged ends. Beside keeps only pieces with no tangent
+  end, so it would keep a placed piece whole.
+- **Review cases** (both-hands grooves, 9 turns; the pin's probe ba1011fe0d, sweep tolerance
+  1.5e-4):
+
+  | Case | This slice | Slice 1 | Main before PF2911 | Pin |
+  |---|---|---|---|---|
+  | A: section split at a merged point | unit test (Keep for the piece sharing a point) | n/a | n/a | n/a |
+  | B: bore 4.3 (lying cut runs to the inner rim) | refuses `BesideCut` | Ok, but 2 `EdgesWithinCoincidence` per op | refuses `RunApart` | builds (s 32.1097, u 319.6944) |
+  | B: bore 4.6 | refuses `BesideCut` | refuses `Nurbs` (imprint) | refuses `RunApart` | builds (s 9.1781, u 296.7628) |
+  | C: near-tangent fin | not built as an op case; unit test only | n/a | n/a | n/a |
+  | D: foot 1.2e-6 | 64 / 90 faces, nothing placed | same | builds | builds |
+  | D: foot 1.3e-6 | refuses `BesideCut` (section ends at the crease's end vertex) | refuses `Nurbs` (imprint) | refuses `RunApart` | builds |
+  | D: foot 1.37e-6 | 66 / 92 faces, strip, list empty | same | refuses `RunApart` | builds (s 76, u 123 faces) |
+  | D: foot 1.4e-6 | 66 / 92 faces, strip, list empty | same | refuses `RunApart` | builds |
+  | D: foot 1.5e-6 | refuses `NonManifold`, nothing placed | same | same | builds |
+
+  Notes on the cases:
+  - A and C need a fitted crease to come up at all. With exact or straight creases the samples
+    and the proof agree, so the proof never says Apart. The unit test covers them without
+    geometry: a cut sharing a point is kept, a cut running on past the section is refused, and
+    a cut with neither end held is refused.
+  - With a bore of 4.3 at foot 0.3, nothing is placed and the body builds (s 82 faces).
+  - The pin's volumes differ from scx's by about 1e-3 because of its sweep tolerance. At
+    tolerance 1e-5 the pin gives s 32.1085 / u 319.6953 for bore 4.3.
+
+- Tests:
+  - `scx-boolean`
+    `vertex_ball::a_section_placed_beside_a_crease_stands_only_for_the_cut_it_runs_beside` is
+    new.
+  - `scx-make`
+    `thread_both_hands::both_hands_place_a_section_proved_off_the_edge_it_follows_beside_it`
+    now also asserts the undecided list.
+  - No test is removed.
+- **Costs**: instructions:u for the op only (the op's run minus the operands-only run).
+  Release builds without debug assertions, one pinned core, best of 3. Main is 9864f3460d
+  (before PF2911) and slice 1's numbers are in its section above. The scx columns come from one
+  host and the pin's probe ba1011fe0d (sweep tolerance 1.5e-4) from another.
+
+  | Op | Pin | Main | Branch |
+  |---|---|---|---|
+  | subtract, foot 0 | 36152.4M | 9285.3M | 9281.4M |
+  | subtract, foot 0.3 | 35915.0M | 5921.1M | 5922.3M |
+  | subtract, foot 0.75 | 37405.3M | 10090.0M | 10080.7M |
+  | subtract, foot 1.37e-6 (9 turns) | 39250.9M | refuses `RunApart` at 4572.2M | 12548.3M (Ok), 0.32x the pin |
+  | union, foot 1.37e-6 (9 turns) | 47341.5M | refuses `RunApart` at 4569.2M | 12589.7M (Ok), 0.27x the pin |
+  | union, foot 0 (9 turns) | 42662.9M | 9572.1M | 9569.7M |
+
+  The ops that built on main are all within 0.1% of it. The two placed ops cost 0.08% and 0.13%
+  more than slice 1's figures, from one curve inversion per placed end off the crease and one
+  `beside_cut` per lying cut of a crease with a placed section.
+
+retries: none.
+slow-downs: none on ops that built on main (all within 0.1%); the two ops that refused on main now build at 0.32x and 0.27x the pin.
+sampled: none new.
+solidcore bugs: none. The pin builds every case here; at foot 1.37e-6 its body is the one PF2895
+found refuted.
+pin-shape: none.
 ## PF2920 as built (12-11, lsr3-bisect-2): back_on leaves an end on the other face's rim
 
 **Regression.** The lsr3 sweep (seated-screw unions with drill and slot cuts) went from 11 hard-wrong bodies (Ok, but the Full check finds faces crossing) to 35. A bisect over the merges named TB1 (PF2858). PE2 keeps the base count, and TB1's merge brings it to 34. Disabling `back_on` on main restores the base refusals.
