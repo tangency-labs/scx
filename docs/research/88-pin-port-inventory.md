@@ -86369,3 +86369,47 @@ SolidCraft's merge triage (gate 729): `Curve::length_bracket` on the edge of an 
 | 10 by 0.5, arc 1.5, 1e-3 | 0.74M | 0.77M | 2.64M (3.57x pin) |
 
 - slow-downs: a flattish ellipse (10 by 0.5, `q` = 0.905) asked a loose width on a part arc costs up to 3.6x the pin (last rows): the series' bound needs 256-512 nodes whatever the width, where the halving stops at 65-129 pieces. `// perf:` at `MOST_PRODUCTS`; docs/13 entry; SD355. retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's bracket is certified, only wide).
+
+## PF2973 as built (12-06, slide-defect-1): an ellipse slid along its cylinder walls on that cylinder
+
+**Case.** PF2966's truncated cylinder (`z = 3 + y/2` cut) slid 2 along z, its axis. The pin
+builds 5 pi (the cylinder filled up to the moved top). scx took the quadric route: the top
+face's prism, extruded along its normal and sheared to z, laid a NURBS wall exactly on the
+body's cylinder, abutting the body's wall along the ellipse. The union read the net as the
+cylinder but found no point inside both faces (they share only the ellipse) and refused
+`Unsupported(Nurbs { RoundOverlap })` (`reading::points_in_both`).
+
+**Fix (sweep side, exact).** `sweep_selected::shadow_cylinder`: an ellipse whose shadow along
+the slide is a circle (its semi-axes' shadows equal and square, within the zone) lies on the
+circular cylinder along the slide; `slid_surface` gives that `Cylinder` as its wall, ahead of
+the procedural extrusion. `sweep_solid`'s `circle_edge` counts such an ellipse with the
+circles: a planar face whose prism would be oblique sends the slide to the pin's swept volume
+(`sweep_envelope::slide`), as an oblique circle already does. There the body is not certified
+convex, so it takes the pin's prism route: the body united with the top's slid piece, whose
+wall is now the body's own cylinder, met by the closed forms. Decided up front from the
+geometry; no retry. The slide along y (PF2966) keeps the quadric route (the ellipse's shadow
+along y is no circle), and so does the slide along the cut normal (shadow along `n` is the
+ellipse itself).
+
+**Not the pin's shape.** The pin's wall is the rational extrusion net, and its union settles
+the coincidence. scx's union still refuses an abutting NURBS-on-cylinder pair with no shared
+interior (`points_in_both`); the exact wall avoids making one here. A general boolean answer
+for that pair is not built (a possible row for the coordinator).
+
+**Test (new).** `scx-make sweep_solid::a_face_bounded_by_an_ellipse_slides_along_its_cylinder`
+(route `SlideFaces`, solid, volume 5 pi, every curved face on the r 1 cylinder). Fails on main
+(`RoundOverlap`). No pin test applies. No tests removed.
+
+**Costs** (instructions:u of the op alone, best of 3, one core, test profile with
+debug-assertions off; pin figure from PF2966's measurement, release probe):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| slid 2 along z | 58,141,698 (refused `RoundOverlap`) | 56,392,420 (built) | 3,984M |
+| slid 2 along `n` (unchanged route) | 4,647,402 | 4,647,804 | 21,979M |
+
+The built case is 0.014x the pin's op.
+
+retries: none. slow-downs: none (`shadow_cylinder` is O(1) per planar face's edge on the
+route choice). sampled: none. pin-shape: none (the wall is exact, not the pin's net).
+solidcore bugs: none.

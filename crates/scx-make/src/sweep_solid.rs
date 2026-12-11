@@ -51,6 +51,7 @@ use crate::MakeError;
 use crate::extrude::{Span, extrude};
 use crate::sweep_general::{Steady, sweep_composed};
 use crate::sweep_screw::sweep_screw;
+use crate::sweep_selected::shadow_cylinder;
 use crate::sweep_turn::sweep_turn;
 
 /// Two axes closer than this (the sine of the angle between them) are taken as one.
@@ -887,7 +888,7 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
         };
         if let Surface::Plane(p) = face.surface() {
             if p.frame().z().as_vec().cross(dir.as_vec()).length() > PARALLEL
-                && let Some(edge) = circle_edge(face)
+                && let Some(edge) = circle_edge(face, v, floor.mm())?
             {
                 planar_arcs.push((id, edge));
             }
@@ -966,19 +967,24 @@ pub(crate) fn joined(body: Brep, cx: &mut Cx<'_>) -> Result<Brep, SweepSolidErro
     Ok(merged.done.body)
 }
 
-/// A circular edge of `face`, if it has one.
-fn circle_edge(face: Face<'_>) -> Option<EdgeId> {
-    face.loops().flat_map(scx_brep::Loop::uses).find_map(|u| {
+/// A circular edge of `face`, or an ellipse edge that slides along `v` on a circular
+/// cylinder ([`shadow_cylinder`]: its wall is that cylinder, row PF2973), if it has one.
+fn circle_edge(face: Face<'_>, v: Vec3, zone: f64) -> Result<Option<EdgeId>, SweepSolidError> {
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
         let edge = u.edge();
-        matches!(
-            edge.shape(),
+        match edge.shape() {
             EdgeShape::Curve {
                 curve: Curve::Circle(_),
                 ..
-            }
-        )
-        .then(|| edge.id())
-    })
+            } => return Ok(Some(edge.id())),
+            EdgeShape::Curve {
+                curve: Curve::Ellipse(el),
+                ..
+            } if shadow_cylinder(el, v, zone)?.is_some() => return Ok(Some(edge.id())),
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 /// `body` mapped by `a`.
