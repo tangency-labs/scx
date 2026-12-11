@@ -17,6 +17,11 @@
 //!   relative curvature differs by direction (`1 / r_b` along the part's axis, `1 / r_a`
 //!   along the tool's), so the footprint is an ellipse, to second order of area
 //!   `2 pi h sqrt(r_a r_b)`.
+//! - A torus (10, 3) and a ball r 2 dipping into its outer equator from outside: the torus's
+//!   curvatures there are `1 / 3` along the tube and `1 / 13` around the axis, so the
+//!   footprint is `2 pi h / sqrt(k1 k2)` with `k1 = 1 / 2 + 1 / 3`, `k2 = 1 / 2 + 1 / 13`. (A
+//!   ball dipping into the inner equator from the hole is not here: stage 4 finds no touch
+//!   there, so the lens is lost with no record; filed as its own row.)
 //! - Standing `h` apart (no lens), or overlapping past the resolution (the lens built),
 //!   nothing is recorded.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -34,7 +39,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder, sphere};
+use scx_testkit::bodies::made::{block, cylinder, sphere, torus};
 
 fn frame(o: [f64; 3], z: Vec3, x: Vec3) -> Frame {
     Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
@@ -175,6 +180,32 @@ fn a_lens_left_out_between_crossed_cylinders_is_recorded() {
         let ball_v = 4.0 / 3.0 * PI;
         assert!((v - ball_v).abs() <= 1e-9 * ball_v, "{h}: {v}");
         one_lens(&done, area, 1e-6, lens, &format!("crossed {h}"));
+    }
+}
+
+#[test]
+fn a_lens_left_out_where_a_ball_dips_into_a_torus_is_recorded() {
+    let ring = torus(
+        &frame([0.0; 3], Vec3::Z, Vec3::X),
+        Length::from_mm(10.0),
+        Length::from_mm(3.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let rb = 2.0;
+    let inner_v = 4.0 / 3.0 * PI;
+    for h in [1e-6, 5e-6] {
+        let tool = lumps(
+            &ball([-10.0, 0.0, 0.0], 1.0),
+            &ball([13.0 + rb - h, 0.0, 0.0], rb),
+        );
+        let (k1, k2) = (1.0 / rb + 1.0 / 3.0, 1.0 / rb + 1.0 / 13.0);
+        let area = 2.0 * PI * h / (k1 * k2).sqrt();
+        let done = run(&ring, &tool, BooleanOp::Intersect);
+        let v = volume(&done.body);
+        assert!((v - inner_v).abs() <= 1e-9 * inner_v, "{h}: {v}");
+        one_lens(&done, area, 1e-6, 0.5 * area * h, &format!("torus {h}"));
     }
 }
 

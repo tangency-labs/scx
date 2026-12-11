@@ -579,7 +579,7 @@ fn square_to(n: Vec3) -> Option<Vec3> {
 /// Whether `a` and `b` could cross around the contact at `p` so that the selection leaves the
 /// lens between them out: some offset sign `s` for which `how` gives a kind and the relative
 /// curvature bends against `s` (in every direction at a point; square to `along` at a
-/// section). Read by closed forms at `p` for planes, spheres and cylinders, whose normals and
+/// section). Read by closed forms at `p` for planes, spheres, cylinders and tori, whose normals and
 /// curvatures there are those at their feet to within the contact's coincidence; `true` for
 /// every other pair (the feet decide).
 fn may_lens(
@@ -594,7 +594,8 @@ fn may_lens(
     };
     let toward = na.dot(nb) > 0.0;
     let sigma = if toward { 1.0 } else { -1.0 };
-    let rel = |d: Vec3| -> Option<f64> { Some(sigma * closed_bend(b, d)? - closed_bend(a, d)?) };
+    let rel =
+        |d: Vec3| -> Option<f64> { Some(sigma * closed_bend(b, p, d)? - closed_bend(a, p, d)?) };
     let bends: Vec<f64> = if let Some(t) = along {
         let Some(k) = rel(na.cross(t)) else {
             return true;
@@ -637,14 +638,24 @@ fn closed_normal(surface: &Surface, p: Point3) -> Option<Vec3> {
             let v = p - k.frame().origin();
             unit(v - z * v.dot(z)).map(|n| n * k.sense().sign())
         }
+        Surface::Torus(k) => {
+            let z = k.frame().z().as_vec();
+            let v = p - k.frame().origin();
+            let out = unit(v - z * v.dot(z))?;
+            let tube = k.frame().origin() + out * k.major().mm();
+            unit(p - tube).map(|n| n * k.sense().sign())
+        }
         _ => None,
     }
 }
 
-/// The normal curvature along the tangent `d` about [`closed_normal`]'s normal, by closed
-/// form: 0 on a plane, `-1 / r` on a sphere, `-(1 - (d . axis)^2) / r` on a cylinder (for `d`
-/// of unit length), negated for a reversed sense; `None` for other kinds.
-fn closed_bend(surface: &Surface, d: Vec3) -> Option<f64> {
+/// The normal curvature along the tangent `d` at `p` about [`closed_normal`]'s normal, by
+/// closed form: 0 on a plane, `-1 / r` on a sphere, `-(1 - (d . axis)^2) / r` on a cylinder
+/// (for `d` of unit length), and on a torus Euler's `k_m (1 - c^2) + k_p c^2` with `c` the
+/// part of `d` around the axis, `k_m = -1 / minor` along the tube and `k_p = -(n . out) /
+/// distance from the axis` around it; negated for a reversed sense; `None` for other kinds
+/// and on a torus's axis.
+fn closed_bend(surface: &Surface, p: Point3, d: Vec3) -> Option<f64> {
     let l = d.length();
     if l <= 0.0 {
         return None;
@@ -655,6 +666,21 @@ fn closed_bend(surface: &Surface, d: Vec3) -> Option<f64> {
         Surface::Cylinder(k) => {
             let c = d.dot(k.frame().z().as_vec()) / l;
             Some(-k.sense().sign() * (1.0 - c * c) / k.radius().mm())
+        }
+        Surface::Torus(k) => {
+            let z = k.frame().z().as_vec();
+            let v = p - k.frame().origin();
+            let radial = v - z * v.dot(z);
+            let far = radial.length();
+            if far <= 0.0 {
+                return None;
+            }
+            let out = radial * (1.0 / far);
+            let n = closed_normal(surface, p)? * k.sense().sign();
+            let c = d.dot(z.cross(out)) / l;
+            let along_tube = -1.0 / k.minor().mm();
+            let around = -n.dot(out) / far;
+            Some(k.sense().sign() * (along_tube * (1.0 - c * c) + around * c * c))
         }
         _ => None,
     }

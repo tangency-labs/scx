@@ -81254,7 +81254,6 @@ crossings that have no true intersection. It does not, so no code changed.
 - Cost: none (test only). sampled: none. retries: none. slow-downs: none. solidcore bugs:
   none. pin-shape: none. No tests removed.
 
-
 ## PF2819 as built (12-06, area-touch-record-1): lenses left out at touches are recorded
 
 - **What.** PF2783's records cover films (coincident pairs, lone and strip pieces) and lens or
@@ -81276,8 +81275,9 @@ crossings that have no true intersection. It does not, so no code changed.
     there.
 - **Where.** `scx-boolean/src/removed.rs::lenses` reads, before the selection, each touch and
   tangent section whose cells could leave a lens out either way, with the same `slab` reading as
-  `films`. Where both surfaces are planes, spheres or cylinders, closed-form normals and
-  curvatures at the contact first say whether a lens is possible at all (`may_lens`), so a union
+  `films`. Where both surfaces are planes, spheres, cylinders or tori, closed-form normals and
+  curvatures at the contact (a torus's by Euler's formula from its two principal curvatures)
+  first say whether a lens is possible at all (`may_lens`), so a union
   of balls standing apart takes no feet. Otherwise it takes the feet and offset `s` along `a`'s normal and the relative normal curvature
   `K` (`b`'s about `a`'s normal, less `a`'s) from three tangent directions. A sphere's curvature
   is its closed form `1/r`, because its pole has a degenerate jet; a plane's is 0; every other
@@ -81304,16 +81304,20 @@ crossings that have no true intersection. It does not, so no code changed.
   - a rod r 3 and a two-lump tool (a ball, and a rod r 2 crossing square above and dipping),
     both turned 30 degrees about z: area `2 pi h sqrt(ra rb)`;
   - apart by a hair, dipping 2e-5, and balls a hair apart or overlapping (union, subtract):
-    nothing recorded.
+    nothing recorded;
+  - a torus (10, 3) and a two-lump tool (a ball in the tube, and a ball r 2 dipping into the
+    outer equator): area `2 pi h / sqrt(k1 k2)`, `k1 = 1/2 + 1/3`, `k2 = 1/2 + 1/13`.
 
   No tests removed.
 - **Found, not fixed (row asked):** two rods crossing at 30 degrees (not square), overlapping
   1e-6, intersected, give an empty body with no refusal. Stage 4 finds neither touch nor
   section, so the guard never asks and the lens is lost silently. At 0 and 90 degrees the
-  intersection is refused `ThinnerThanResolution`. The pin has not been run on it.
+  intersection is refused `ThinnerThanResolution`. The pin has not been run on it. Likewise a
+  ball r 2 dipping 1e-6 into a torus (10, 3)'s inner equator from the hole: stage 4 finds no
+  touch, the result is the rest exactly, and the lens goes unrecorded.
 - retries: none. slow-downs: none measured (above); added work is two feet (six at a section)
   and six normal curvatures per contact whose cells could leave a lens out, after the closed-form
-  check where both surfaces are planes, spheres or cylinders. Without that check the `t_slice`
+  check where both surfaces are planes, spheres, cylinders or tori. Without that check the `t_slice`
   work counts rose by two feet per touch (tangent-sphere-box 17 -> 19, seam-box-minus-sphere
-  86 -> 98, four seam recipes 12 -> 14 or 9 -> 11); with it they are back at the baseline. sampled: none.
+  86 -> 98, four seam recipes 12 -> 14 or 9 -> 11); with it `t_slice` passes at the baseline. sampled: none.
   solidcore bugs: none. pin-shape: none (scx-only record; the pin drops these lenses silently).
