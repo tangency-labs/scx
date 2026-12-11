@@ -3701,6 +3701,11 @@ fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continu
 /// (no quadric, so read as the spline it is); 1.0 is a circular one, which the reader
 /// recognises as a cone.
 fn cone_patch_past_apex(past: f64, stretch: f64) -> Exchange {
+    cone_patch_past_apex_in(past, stretch, 0.01)
+}
+
+/// [`cone_patch_past_apex`] in a file stating `tol` mm.
+fn cone_patch_past_apex_in(past: f64, stretch: f64, tol: f64) -> Exchange {
     let f = Frame::new(
         Point3::new(1.0, 2.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
@@ -3759,7 +3764,7 @@ fn cone_patch_past_apex(past: f64, stretch: f64) -> Exchange {
     let face = w.face(&[bx], surface, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let item = w.add(format!("SHELL_BASED_SURFACE_MODEL('cone',(#{shell}))"));
-    w.file_in(&[item], 0.01, false)
+    w.file_in(&[item], tol, false)
 }
 
 /// Row PF2871 (review 12-11): a face whose lines run 2e-3 mm past its patch's side collapsed
@@ -3786,25 +3791,65 @@ fn an_edge_past_a_patch_side_collapsed_to_a_point_is_refused() {
     );
 }
 
-/// Row PF2909 (12-11): the same face on a circular cone (read as a `Cone`, so no patch is
-/// continued) is refused with the writer's `PoleNeedsEdge` and does not spin. Its lines'
-/// ends past the apex leave the joint after the pole's collapsed edge off by their overrun;
-/// before this row the reader added another collapsed edge there each time the writer named
-/// the joint, and the import never ended (>17 min). A second collapsed edge at a joint ends
-/// the pole's turn where the first did, so the reader now refuses there.
+/// Rows PF2909, PF2928 (12-11): the same face on a circular cone (read as a `Cone`, so no
+/// patch is continued) is built as the pin builds it, one face from the rim to the apex,
+/// Full-clean. The lines' pcurves end at the apex (their projection: the ruling to the apex,
+/// then the apex), the short edge between their ends is collapsed within the 2e-3 mm the
+/// lines stand off the cone, and the collapsed edge at the pole joint records how far its
+/// vertex stands off the apex, about 2e-3 mm (claim `CurveOnSurfaces`), so its use turns
+/// along the apex's line from one line's `u` to the other's. Before PF2909 the import never
+/// ended (the reader added collapsed edges there without end); before PF2928 it was refused
+/// with the writer's `PoleNeedsEdge` (that test is this one now).
 #[test]
-fn an_edge_past_a_circular_cone_apex_is_refused_at_its_pole_joint() {
-    let past = try_built(&cone_patch_past_apex(2e-3, 1.0));
+fn an_edge_past_a_circular_cone_apex_is_built_ending_at_the_apex() {
+    let s = built(&cone_patch_past_apex(2e-3, 1.0));
+    assert_eq!(s.faces.len(), 1);
+    let full = {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_check::check(&s.body, &mut cx, scx_check::Scope::Full).unwrap()
+    };
+    assert!(
+        full.list.is_empty() && full.undecided.is_empty(),
+        "{full:?}"
+    );
+    // The sector of the cone of radius 4 at height 8 over 0.9 rad: half the angle times the
+    // radius times the slant height.
+    near(sheet_area(&s), 0.45 * 4.0 * fmath::hypot(4.0, 8.0));
+    let poles: Vec<_> = s
+        .body
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .collect();
+    assert_eq!(poles.len(), 1);
+    let Some(Basis::Certified(cert)) = poles[0].accuracy().map(|r| &r.basis) else {
+        panic!("{:?}", poles[0].accuracy())
+    };
+    assert_eq!(cert.claim, Claim::CurveOnSurfaces);
+    let bound = cert.bound.mm();
+    assert!((1.99e-3..=2e-3 + 1e-5).contains(&bound), "{bound}");
+    saves(&s);
+}
+
+/// Row PF2928 (cone-review-1, 12-11): the same face in a file stating 1e-3 mm, its lines 2e-3
+/// past the apex: the vertex stands off the pole past the file's allowance, so no collapsed
+/// edge is added and the face is refused for that, `PoleEdgeOffPole` (not `PoleNeedsEdge`,
+/// whose text says to add an edge).
+#[test]
+fn a_cone_apex_vertex_past_the_allowance_is_refused_as_off_the_pole() {
+    let got = try_built(&cone_patch_past_apex_in(2e-3, 1.0, 1e-3));
     assert!(
         matches!(
-            past,
+            got,
             Err(BuildError::Pcurve {
-                cause: PcurveWriteError::PoleNeedsEdge { .. },
+                cause: PcurveWriteError::PoleEdgeOffPole { .. },
                 ..
             })
         ),
         "{:?}",
-        past.as_ref().map(|b| (&b.notes, &b.findings))
+        got.as_ref().map(|b| (&b.notes, &b.findings))
     );
 }
 

@@ -2846,6 +2846,30 @@ pub fn vertex_curve_gap(point: Point3, curve: &Curve, t: f64) -> Result<Bracket,
     }
 }
 
+/// The farthest `point` is from `surface` over the uv box `uv`, enclosed from above: the
+/// surface's certified box there ([`Surface::box_over`]) against the point, at the box's
+/// farthest corner (every point of the surface over `uv` is in the box). No search, so no
+/// budget. Over a pole's collapsed iso line, how far a collapsed edge at a vertex stands off
+/// the pole its use lifts to (row PF2928).
+///
+/// # Errors
+///
+/// [`GapError::NotFinite`] where the box cannot be enclosed or the distance overflows.
+pub fn point_patch_reach(surface: &Surface, uv: Extent2d, point: Point3) -> Result<f64, GapError> {
+    let b = surface.box_over(uv).ok_or(GapError::NotFinite)?;
+    let p = [Ivl::from(point.x), Ivl::from(point.y), Ivl::from(point.z)];
+    let far = b
+        .corners()
+        .iter()
+        .map(|c| norm(sub3([Ivl::from(c.x), Ivl::from(c.y), Ivl::from(c.z)], p)).hi)
+        .fold(0.0, f64::max);
+    if far.is_finite() {
+        Ok(far)
+    } else {
+        Err(GapError::NotFinite)
+    }
+}
+
 /// The distance between two points, enclosed in intervals; no search, so no budget. The
 /// vertex-to-vertex gap of 74 SU8 (`vertex_meet`): the same enclosure as [`vertex_curve_gap`].
 ///

@@ -52,7 +52,7 @@ use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
     FaceSide, Fin, FitCause, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId,
-    ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written,
+    ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written, pcurve,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_mass::{Sign, volume_sign};
@@ -1523,15 +1523,39 @@ impl<'a> Assembler<'a> {
     /// normal, adding a collapsed edge at each joint at a pole (and where the writer finds
     /// one the distance test missed).
     ///
+    /// **Why the writer names pole joints (no retry).** The pin's record lets a loop jump
+    /// along a pole's line at a joint, with no edge there; scx closes every loop in uv (01
+    /// §2.1), so each joint where the loop meets a pole's line needs a collapsed edge, which
+    /// the pin never adds. Which joints those are is the writer's decision, from where the
+    /// pcurves end ([`PcurveWriteError::PoleNeedsEdge`]: the pole within the joint's budget
+    /// of the joint's point), and the pcurves are not known before they are written: the
+    /// opening pass ([`Self::pole_joint`]) finds those at vertices within their reach of a
+    /// pole, the writer the rest (row PF2928: lines run past a cone's apex end their
+    /// pcurves at the apex, their vertex 2e-3 mm past it). An edge added this way completes
+    /// the topology the writer proved missing. The edge records its vertex's gap from the
+    /// pole ([`Self::pole_edge`]): measured and certified (an interval bound on the vertex's
+    /// distance from the pole's iso line), not chosen or iterated, and capped at the file's
+    /// allowance; where the gap is past that the face is refused
+    /// ([`PcurveWriteError::PoleEdgeOffPole`]: the vertex stands off the pole past what the
+    /// file allows). The accuracy is set only after the writer refuses, where the opening
+    /// pass finds no gap past the vertex's own reach, so it is the answer to the writer's
+    /// ask and not a widening until the face passes; the same shape as the collapsed edge
+    /// `scx-import-sc` adds at the writer's ask (`build.rs`, retry-audit row ROUTE). The
+    /// pin has no such repair (its loops jump along the pole's line with no edge), so there
+    /// is no pin retry to mirror and no Owed tag. The loops are then written again as they
+    /// would have been with the edge from the start (one more write per such joint).
+    ///
     /// A joint gets a collapsed edge only while neither use there is collapsed: the writer
     /// shares a pole's turn evenly over a run of collapsed uses, each its part, the last
     /// ending where the next use starts, so a second collapsed edge at a joint ends the run
-    /// where the first did and the writer refuses the joint after it again. Where the writer
-    /// names a joint beside a collapsed use, the face is refused with that cause (row PF2909:
-    /// lines run past a cone's apex left the joint across the pole off by their overrun, and
-    /// the reader added collapsed edges there without end). Each edge added turns one joint
-    /// with no collapsed use into two with one, so the loops get at most as many as they had
-    /// joints, and the writing stops.
+    /// where the first did and the writer refuses the joint after it again. Where a joint
+    /// beside a collapsed use is named, the face is refused
+    /// ([`PcurveWriteError::PoleEdgeOffPole`], row PF2909: before PF2928 the joint after the
+    /// collapsed edge at that cone's apex stayed off by the lines' overrun, and the reader
+    /// added collapsed edges there without end). Each edge added turns one joint with no
+    /// collapsed use into two with one, so the loops get at most as many as they had joints,
+    /// and the writing stops. The edge records its vertex's gap from the pole where that is
+    /// past the vertex's reach ([`Self::pole_edge`]).
     ///
     /// A use with no exact pcurve (a B-spline edge or face, or an analytic pair with no
     /// closed form) is fitted by the step-5 fitter ([`Draft::fitted_loops`]) to D10's aim;
@@ -1541,6 +1565,7 @@ impl<'a> Assembler<'a> {
     fn records(
         draft: &mut Draft,
         doc: Document,
+        allowance: f64,
         ends: &BTreeMap<EdgeId, [VertexId; 2]>,
         face: &mut FaceIn,
         near: &[OnSurface],
@@ -1551,7 +1576,13 @@ impl<'a> Assembler<'a> {
         // the same `u` (a face bounded by its seam alone), which no gap would show.
         for lp in 0..face.loops.len() {
             while let Some((at, v)) = Self::pole_joint(draft, doc, ends, face, lp) {
-                let c = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
+                let pole = Self::pole_edge(draft, &face.surface, v, doc, allowance).ok_or(
+                    BuildError::Pcurve {
+                        face: face.entity,
+                        cause: PcurveWriteError::PoleEdgeOffPole { lp, at },
+                    },
+                )?;
+                let c = draft.add_edge(pole)?;
                 if let Some(l) = face.loops.get_mut(lp) {
                     l.insert(at, (c, Sense::Forward));
                 }
@@ -1627,7 +1658,7 @@ impl<'a> Assembler<'a> {
                     {
                         return Err(BuildError::Pcurve {
                             face: face.entity,
-                            cause: PcurveWriteError::PoleNeedsEdge { lp, at },
+                            cause: PcurveWriteError::PoleEdgeOffPole { lp, at },
                         });
                     }
                     let v = ends
@@ -1637,7 +1668,13 @@ impl<'a> Assembler<'a> {
                             face: face.entity,
                             cause: PcurveWriteError::PoleNeedsEdge { lp, at },
                         })?;
-                    let c = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
+                    let pole = Self::pole_edge(draft, &face.surface, v, doc, allowance).ok_or(
+                        BuildError::Pcurve {
+                            face: face.entity,
+                            cause: PcurveWriteError::PoleEdgeOffPole { lp, at },
+                        },
+                    )?;
+                    let c = draft.add_edge(pole)?;
                     if let Some(l) = face.loops.get_mut(lp_in) {
                         l.insert(at_in, (c, Sense::Forward));
                     }
@@ -1671,6 +1708,47 @@ impl<'a> Assembler<'a> {
                 }
             }
         }
+    }
+
+    /// The collapsed edge at vertex `v` where a loop of a face on `surface` meets a pole's
+    /// line: its use lifts to the pole, as the uses either side end there. Where the pole is
+    /// past the vertex's own reach (the zone and the vertex's accuracy), the edge records how
+    /// far its vertex stands off the pole ([`pcurve::pole_reach`], certified, as an edge
+    /// off its face), so the writer gives the use its pole and the check holds its ends to
+    /// that gap (row PF2928: the lines of a face run past a cone's apex have their pcurves
+    /// end at the apex, and the vertex where they meet, past it, stands off the pole by the
+    /// overrun). `None` where that gap is past the file's `allowance`: no accuracy is raised
+    /// past the file's for a pole.
+    fn pole_edge(
+        draft: &Draft,
+        surface: &Surface,
+        v: VertexId,
+        doc: Document,
+        allowance: f64,
+    ) -> Option<EdgeGeom> {
+        let mut edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
+        let zone = doc.resolution().zone().mm();
+        let vx = draft.vertex(v)?;
+        let own = zone + vx.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let Some(far) = pcurve::pole_reach(surface, vx.point()).filter(|&far| far > own) else {
+            return Some(edge);
+        };
+        if far > allowance {
+            return None;
+        }
+        let bound = Length::from_mm(far);
+        edge.accuracy = Accuracy::new(bound).map(|acc| {
+            Arc::new(Recorded {
+                acc,
+                basis: Basis::Certified(Cert {
+                    claim: Claim::CurveOnSurfaces,
+                    bound,
+                    method: Method::Interval,
+                    reads: Reads::NONE,
+                }),
+            })
+        });
+        Some(edge)
     }
 
     /// What the fitter is handed for `about`'s uses with no exact pcurve: on a B-spline
@@ -1803,7 +1881,15 @@ impl<'a> Assembler<'a> {
                 mut records,
                 mut fitted,
                 mut proofs,
-            } = Self::records(&mut self.draft, *self.doc, &ends, f, near, &mut fit)?;
+            } = Self::records(
+                &mut self.draft,
+                *self.doc,
+                allowance,
+                &ends,
+                f,
+                near,
+                &mut fit,
+            )?;
             if f.bounded
                 && FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
                     == Some(false)
@@ -1813,7 +1899,15 @@ impl<'a> Assembler<'a> {
                     records,
                     fitted,
                     proofs,
-                } = Self::records(&mut self.draft, *self.doc, &ends, f, near, &mut fit)?;
+                } = Self::records(
+                    &mut self.draft,
+                    *self.doc,
+                    allowance,
+                    &ends,
+                    f,
+                    near,
+                    &mut fit,
+                )?;
                 self.notes.push(Note::TurnedFace { face: f.entity });
             }
             // A use a hair past a closed direction's seam, beside uses that end on it, is

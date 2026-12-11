@@ -1097,6 +1097,59 @@ pub fn pcurve_of_projection(
     }
 }
 
+/// The pcurve of a line along a ruling of the cone `surface` that runs past the apex inside
+/// `over`, as the pin writes it (row PF2928): `u` fixed at the ruling, `v` affine in `t` from
+/// the height of the end on the cone's nappe to the apex at the other end, the degree-1 line
+/// between the ends' feet. The pin gets it as `along`'s candidate on the NURBS patch (`u`
+/// fixed at the middle, `v` from the ends' feet, `eval/pcurve.rs` ~803), not from
+/// `On::exact`, whose Cone x Line arm has no clamp and runs on past the apex onto the other
+/// nappe. Its lift is off the line by at most the line's overrun past the apex: on the
+/// nappe the two are one ruling at heights apart by the overrun's share, and at the far end
+/// the apex stands off the line's end by the overrun. The caller certifies that gap (it is
+/// not the curve's own pcurve; a line off the ruling the farthest sample names fails it).
+/// `None` for any other surface or curve, and a line that does not pass the apex strictly
+/// inside `over`.
+///
+/// **Why not the projection.** Past the apex the line is on the cone's other nappe, whose
+/// points' nearest point on this one is the apex (a half-angle up to 45 degrees): the
+/// projection stands still there, and a trim that stops while its edge runs on is refused by
+/// the check (its pace). The line between the feet keeps its pace and has the same largest
+/// gap, at the end.
+#[must_use]
+pub fn ruling_past_apex(curve: &Curve, surface: &Surface, over: Extent1d) -> Option<Curve2> {
+    let Surface::Cone(c) = surface else {
+        return None;
+    };
+    let (t0, t1) = (over.min(), over.max());
+    let axes = Axes::new(c.frame(), c.sense());
+    let points = samples(over).map(|t| curve.point(t));
+    let from_step = |phi: f64| c.from_step(Point2::new(phi, 0.0)).x;
+    let Some(Curve2::Line(l)) = ruling(curve, &axes, &points, from_step, c.domain().u) else {
+        return None;
+    };
+    let (o, d) = (l.origin(), l.direction());
+    let apex = c.pole().v;
+    // Where the ruling meets the apex, strictly inside (a NaN is not).
+    let ta = (apex - o.y) / d.y;
+    let inside = t0 < ta && ta < t1;
+    if !inside {
+        return None;
+    }
+    // The end on the nappe keeps its height; the other is the apex.
+    let at = |t: f64| o.y + d.y * t;
+    let up = c.slope() > 0.0;
+    let on = |v: f64| if up { v > apex } else { v < apex };
+    let (v0, v1) = match (on(at(t0)), on(at(t1))) {
+        (true, false) => (at(t0), apex),
+        (false, true) => (apex, at(t1)),
+        _ => return None,
+    };
+    let rate = (v1 - v0) / (t1 - t0);
+    Line2::new(Point2::new(o.x, v0 - rate * t0), Vec2::new(0.0, rate))
+        .ok()
+        .map(Curve2::Line)
+}
+
 /// The closed form of a circle standing within `within` (mm) of a surface of revolution
 /// but off the circle its fit takes it for by more than `NEAR` allows: a parallel, a
 /// sphere's meridian or a torus's tube circle whose axis and centre are within
@@ -3382,6 +3435,60 @@ mod tests {
                             check_window(&pc, &s);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Row PF2928: a cone's ruling run past the apex has the pin's pcurve, the line from
+    /// the height of its end on the nappe to the apex at its other end, off the line by at
+    /// most the overrun; a ruling that stops at the apex, or another surface, has none.
+    #[test]
+    fn a_ruling_past_the_apex_ends_at_the_apex() {
+        let mut rng = Rng::new(0x9c_0028);
+        for _ in 0..10 {
+            let f = frame(&mut rng, 1.0);
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for angle in [0.4, -0.3] {
+                    let c = Cone::new(f, mm(0.8), angle, sense).unwrap();
+                    let k = c.slope();
+                    let a = Axes::new(&f, sense);
+                    let d = a.x * fmath::cos(1.0) + a.y * fmath::sin(1.0);
+                    let dir = d * k + a.z;
+                    let line = Curve::Line(Line::new(a.o + d * 0.8, dir).unwrap());
+                    let s = Surface::Cone(c);
+                    let apex = -0.8 / k;
+                    let past = 0.01 * k.signum();
+                    let (over, far) = if k > 0.0 {
+                        (span(apex - past, 1.0), 1.0)
+                    } else {
+                        (span(-1.0, apex - past), -1.0)
+                    };
+                    let pc = ruling_past_apex(&line, &s, over).unwrap();
+                    let Curve2::Line(l) = &pc else {
+                        panic!("{pc:?}")
+                    };
+                    assert_eq!(l.direction().x, 0.0);
+                    let pole = c.pole();
+                    let [lo, hi] = [pc.point(over.min()).y, pc.point(over.max()).y];
+                    let (at_apex, at_far) = if k > 0.0 { (lo, hi) } else { (hi, lo) };
+                    assert!((at_apex - pole.v).abs() <= 1e-12, "{at_apex} {}", pole.v);
+                    assert!((at_far - far).abs() <= 1e-12, "{at_far}");
+                    let overrun = (dir * past).length();
+                    for i in 0..=16 {
+                        let t = over.min() + (over.max() - over.min()) * f64::from(i) / 16.0;
+                        let miss = (s.point(pc.point(t)) - line.point(t)).length();
+                        assert!(miss <= overrun * (1.0 + 1e-9), "{miss} {overrun}");
+                    }
+                    // Short of the apex: the ruling's own pcurve, not this.
+                    let to = if k > 0.0 {
+                        span(0.5 * apex, 1.0)
+                    } else {
+                        span(-1.0, 0.5 * apex)
+                    };
+                    assert!(ruling_past_apex(&line, &s, to).is_none());
+                    let plane = Surface::Plane(Plane::new(f));
+                    assert!(ruling_past_apex(&line, &plane, over).is_none());
                 }
             }
         }

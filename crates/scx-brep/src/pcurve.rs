@@ -70,7 +70,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Definition, GapError, GapRoute, PcurveAim, PcurveError, PcurveFitError, Pole,
     Short, Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_gap_route,
-    pcurve_of_projection, pcurve_standing, spline_off_plane, spline_pcurve, standing_of,
+    pcurve_of_projection, pcurve_standing, ruling_past_apex, spline_off_plane, spline_pcurve,
+    standing_of,
 };
 
 use crate::check::jumps;
@@ -138,6 +139,19 @@ pub enum PcurveWriteError {
     /// Use `at` of loop `lp` meets the use before it at a pole across the pole's line: the
     /// loop needs a collapsed edge there (a pole is a vertex with a collapsed edge).
     PoleNeedsEdge {
+        /// The loop.
+        lp: usize,
+        /// The use.
+        at: usize,
+    },
+    /// Use `at` of loop `lp` meets the use before across a pole, after a collapsed edge
+    /// that is there already but whose vertex stands off the pole past its reach (the zone,
+    /// the edge's and the vertex's accuracy): the edge is placed as a point, so the loop does
+    /// not turn along the pole's line, and another collapsed edge there would end where it
+    /// does (row PF2909); or where the vertex's certified gap from the pole is past the
+    /// file's allowance, so no collapsed edge is added (row PF2928). The edge or its vertex
+    /// needs the accuracy that covers the pole.
+    PoleEdgeOffPole {
         /// The loop.
         lp: usize,
         /// The use.
@@ -230,6 +244,7 @@ impl PcurveWriteError {
             | Self::CrossesPole { .. }
             | Self::LoopOpen { .. }
             | Self::PoleNeedsEdge { .. }
+            | Self::PoleEdgeOffPole { .. }
             | Self::Reversed { .. }
             | Self::Winds { .. } => ErrorKind::Refused,
         }
@@ -247,6 +262,7 @@ impl PcurveWriteError {
             Self::Pcurve { cause, .. } => cause.name(),
             Self::LoopOpen { .. } => "pcurve_loop_open",
             Self::PoleNeedsEdge { .. } => "pcurve_pole_needs_edge",
+            Self::PoleEdgeOffPole { .. } => "pcurve_pole_edge_off_pole",
             Self::Winds { .. } => "pcurve_loop_winds",
             Self::Reversed { .. } => "pcurve_loop_reversed",
             Self::NoCurveUse { .. } => "pcurve_no_curve_use",
@@ -282,6 +298,11 @@ impl fmt::Display for PcurveWriteError {
             Self::PoleNeedsEdge { lp, at } => write!(
                 f,
                 "loop {lp}: use {at} meets the use before across a pole: add a collapsed edge"
+            ),
+            Self::PoleEdgeOffPole { lp, at } => write!(
+                f,
+                "loop {lp}: use {at} meets the use before across a pole, but the vertex there is \
+                 too far from the pole for a collapsed edge to turn along the pole's line"
             ),
             Self::Winds { lp } => {
                 write!(f, "loop {lp} winds round the surface: add a seam edge")
@@ -1075,6 +1096,9 @@ fn place_items(
     // The lone pole passes whose ends meet at one angle between two different edges, placed
     // as whole turns until [`decided_passes`] decides them.
     let mut open: Vec<usize> = Vec::new();
+    // Whether the use before is a collapsed edge placed as a point (no pole for it): a pole
+    // joint after it is not one another collapsed edge would turn ([`off_pole`]).
+    let mut after_point = false;
     for j in 0..n {
         let k = (first + j) % n;
         let Some(item) = items.get(k) else { continue };
@@ -1089,9 +1113,11 @@ fn place_items(
                             .ok_or(PcurveWriteError::NeedsFit { edge: item.edge })?;
                     }
                     let [start, _] = use_ends(&pc, *interval, item.sense);
-                    joint(surface, end, start, budget + item.start_budget, lp, k)?;
+                    joint(surface, end, start, budget + item.start_budget, lp, k)
+                        .map_err(|e| off_pole(e, after_point))?;
                 }
                 let ends = use_ends(&pc, *interval, item.sense);
+                after_point = false;
                 side = pc.point(0.5 * (interval.min() + interval.max()));
                 at = Some((ends[1], item.end_budget));
                 arrived = Some(item.edge);
@@ -1167,12 +1193,14 @@ fn place_items(
                 if let Some(turn) = turn {
                     let end = start + turn;
                     at = Some((end, item.end_budget));
+                    after_point = false;
                     (
                         pole_segment(start, end, item.sense, item.edge)?,
                         [start, end],
                     )
                 } else {
                     at = Some((start, item.end_budget));
+                    after_point = true;
                     (UseGeom::Point(start), [start, start])
                 }
             }
@@ -1196,7 +1224,7 @@ fn place_items(
                 .ok_or(PcurveWriteError::Winds { lp })??;
         }
         let b = items.get(first).map_or(zone, |i| i.start_budget);
-        joint(surface, end, start, budget + b, lp, first)?;
+        joint(surface, end, start, budget + b, lp, first).map_err(|e| off_pole(e, after_point))?;
     }
     if matches!(surface, Surface::Nurbs(_)) && periods != [None, None] {
         let ends: Vec<Point2> = placed.iter().flatten().flat_map(|(_, e)| *e).collect();
@@ -2267,6 +2295,27 @@ pub(crate) fn poles(surface: &Surface) -> [Option<Pole>; 2] {
     }
 }
 
+/// How far `p` is, at most, from the nearest pole of `surface` ([`poles`]): the farthest it
+/// is from the pole's collapsed iso line over a whole period of `u`, certified
+/// ([`scx_surface::point_patch_reach`]), so from any point a pole segment there lifts to.
+/// `None` for a surface with no such pole (a net's collapsed side included) or where no box
+/// encloses the line. A collapsed edge added at a vertex off a pole stands off its face by
+/// this much (row PF2928).
+#[must_use]
+pub fn pole_reach(surface: &Surface, p: Point3) -> Option<f64> {
+    let ParamDomain::Periodic { period, base, .. } = surface.domain().u else {
+        return None;
+    };
+    poles(surface)
+        .into_iter()
+        .flatten()
+        .filter_map(|pole| {
+            let line = Extent2d::from_bounds(base, pole.v, base + period, pole.v)?;
+            scx_surface::point_patch_reach(surface, line, p).ok()
+        })
+        .reduce(f64::min)
+}
+
 /// The axis along which a side of the net `n` is the one point `p` within `reach` (mm), where
 /// the net has its period along that axis: the pole of a turned net. A side is the control
 /// line at a clamped end of the knots, and lies in the hull of its control points. A net with
@@ -2702,6 +2751,18 @@ fn joint(
     } else {
         PcurveWriteError::LoopOpen { lp, at, gap }
     })
+}
+
+/// [`joint`]'s refusal `e` of a joint just after a collapsed use placed as a point
+/// (`after_point`): a pole joint there is [`PcurveWriteError::PoleEdgeOffPole`], the edge
+/// it would need being there already.
+const fn off_pole(e: PcurveWriteError, after_point: bool) -> PcurveWriteError {
+    match e {
+        PcurveWriteError::PoleNeedsEdge { lp, at } if after_point => {
+            PcurveWriteError::PoleEdgeOffPole { lp, at }
+        }
+        e => e,
+    }
 }
 
 /// The step of each of a run of `run` collapsed uses along a net's pole line with no period
@@ -3238,7 +3299,16 @@ impl Fitter<'_> {
             return None;
         }
         let sum = t.re + t.zone;
-        let pc = pcurve_of_projection(curve, surface, interval, res, Length::from_mm(sum)).ok()?;
+        // A line along a cone's ruling run past the apex: the pin's line between the ends'
+        // feet (`along`'s candidate on the NURBS patch, `eval/pcurve.rs` ~803, not
+        // `On::exact`, which runs on past the apex), the far one at the apex (its
+        // projection stands still past the apex, row PF2928). Chosen from the geometry; its gap is certified below as any other's.
+        let pc = match ruling_past_apex(curve, surface, interval) {
+            Some(pc) => pc,
+            None => {
+                pcurve_of_projection(curve, surface, interval, res, Length::from_mm(sum)).ok()?
+            }
+        };
         let gap = certified_gap(
             surface,
             &pc,
