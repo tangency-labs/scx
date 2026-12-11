@@ -256,6 +256,19 @@
 //! as for any edge, that the run leaves the ball once and stays out. An edge whose far end
 //! lies past the reach is read as before.
 //!
+//! **A ring through the vertex** (row `PF2850`, the chord pipe's moved round). A closed
+//! joint cut at one vertex only (a round's rail round a branch, cut where the round's seam
+//! meets it) is one edge from `V` back to `V`, and each face passes `V` out along it and in
+//! along it: the cylinder's hole loop is that one use, and the round passes it twice across
+//! its seam ([`pass_uses`]). Its ends are told apart by the use's sense ([`at_start`]): a use
+//! with the edge leaves `V` from the curve's start and comes in at its end, one against it
+//! the other way round. Each slot reads the ring from its own end to its middle ([`run`]),
+//! and the far end that a ball must stop short of ([`far_end`]) is that middle. Read from the
+//! curve's start for both slots, both took the same half and the far end was `V` itself, so
+//! the ball had no radius and the corner was open, and the asks met the faces' tangent
+//! contact at `V`. Only an edge both of whose uses are the two faces' is read so ([`ring`]);
+//! a vanishing face's section, an edge from `V` to `V` of that face alone, is not.
+//!
 //! **The meeting cone.** Every point of both surfaces in the ball is a zero of the height
 //! difference `D = h_a - h_b` over the plane, and lies along one of a set of directions from
 //! an apex near `V`. Each height's gradient over the ball is enclosed from the normals'
@@ -796,19 +809,59 @@ pub(super) fn feet(f: Face<'_>, vertex: VertexId) -> Vec<Point2> {
 /// The parameters of `vertex` on use `w`'s pcurve, at the end of its edge there; `None`
 /// where the edge has no curve or the use no pcurve.
 fn use_foot(w: scx_brep::Use<'_>, vertex: VertexId) -> Option<Point2> {
-    let e = w.edge();
+    use_end(w, vertex, true)
+}
+
+/// The parameters of `vertex` on use `x`'s pcurve, at the end of its edge where the use
+/// leaves the vertex (`out`) or comes into it ([`at_start`]); `None` where the edge has no
+/// curve or the use no pcurve.
+fn use_end(x: scx_brep::Use<'_>, vertex: VertexId, out: bool) -> Option<Point2> {
+    let e = x.edge();
     let EdgeShape::Curve { interval, .. } = e.shape() else {
         return None;
     };
-    let tv = if e.start().id() == vertex {
+    let tv = if at_start(x, vertex, out) {
         interval.min()
     } else {
         interval.max()
     };
-    let UseGeom::Pcurve { curve: pc, .. } = w.geom() else {
+    let UseGeom::Pcurve { curve: pc, .. } = x.geom() else {
         return None;
     };
     Some(pc.point(tv))
+}
+
+/// Whether use `x`'s edge is at `vertex` at its curve's start where the use leaves the vertex
+/// along it (`out`) or comes into it (`!out`): the edge's own end there, and for a ring
+/// edge, both of whose ends are `vertex` (a rail closed round a branch, cut once where a
+/// round's seam meets it, row `PF2850`), the end the use's sense puts there: a use with the
+/// edge leaves from its start and comes into its end, one against it the other way round.
+fn at_start(x: scx_brep::Use<'_>, vertex: VertexId, out: bool) -> bool {
+    let e = x.edge();
+    if ring(e, vertex) {
+        out == matches!(x.sense(), scx_num::frame::Sense::Forward)
+    } else {
+        e.start().id() == vertex
+    }
+}
+
+/// Whether edge `e` both starts and ends at `vertex` and is used once by each of two faces:
+/// a ring through the vertex between them ([`at_start`], row `PF2850`). A vanishing face's
+/// section, an edge from the vertex to itself that face's alone ([`vanishes_at`]), is not.
+fn ring(e: Edge<'_>, vertex: VertexId) -> bool {
+    let mut faces = e.uses().map(|u| u.face().id());
+    e.start().id() == vertex
+        && e.end().id() == vertex
+        && matches!((faces.next(), faces.next(), faces.next()), (Some(x), Some(y), None) if x != y)
+}
+
+/// The point at the middle of ring edge `e`'s parameters: as far round the ring as either use
+/// reads it from the vertex ([`run`]), the far end of each half.
+fn ring_middle(e: Edge<'_>) -> Option<Point3> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    Some(curve.point(0.5 * (interval.min() + interval.max())))
 }
 
 /// Whether an edge is collapsed to a point (a sphere's pole in its loop's uv): no passage of
@@ -1956,19 +2009,23 @@ fn meet_reach(
 }
 
 /// The least distance from `v` to the far end of an edge of either face's pass through
-/// `vertex` ([`pass_uses`]); `None` where a face passes it otherwise.
+/// `vertex` ([`pass_uses`]), a ring's middle for a ring ([`ring`], row `PF2850`); `None`
+/// where a face passes it otherwise.
 fn far_end(faces: [Face<'_>; 2], vertex: VertexId, v: Point3) -> Option<f64> {
     let mut far = f64::INFINITY;
     for f in faces {
         let (w, u) = pass_uses(f, vertex)?;
         for x in [w, u] {
             let e = x.edge();
-            let other = if e.start().id() == vertex {
-                e.end()
+            // A ring is read half from each end ([`run`]): its far end is its middle.
+            let other = if ring(e, vertex) {
+                ring_middle(e)?
+            } else if e.start().id() == vertex {
+                e.end().point()
             } else {
-                e.start()
+                e.start().point()
             };
-            far = far.min((other.point() - v).length());
+            far = far.min((other - v).length());
         }
     }
     Some(far)
@@ -1991,17 +2048,18 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return None;
         };
-        if e.start().id() == e.end().id() {
+        if e.start().id() == e.end().id() && !ring(e, vertex) {
             return None;
         }
-        // The edge's own parameter at the vertex.
-        let at_start = e.start().id() == vertex;
+        // The edge's own parameter at the vertex: for a ring, the end the use leaves from
+        // (slot 0) or comes into (slot 1).
+        let at_start = at_start(x, vertex, k == 0);
         let tv = if at_start {
             interval.min()
         } else {
             interval.max()
         };
-        let d = leaving(curve, run(e, vertex, v, r)?, at_start, v, r)?;
+        let d = leaving(curve, run(e, vertex, at_start, v, r)?, at_start, v, r)?;
         let at = curve.point(tv);
         if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
             *slot = (d, (at - v).length());
@@ -2020,7 +2078,8 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
 /// choice of method; a longer chain leaves the corner open as before.
 const THROUGH: usize = 8;
 
-/// The parameters of edge `e`'s curve, from its end at `vertex` (at `v`), that the ball of
+/// The parameters of edge `e`'s curve, from its end at `vertex` (at `v`; its start where
+/// `up`, [`at_start`]), that the ball of
 /// radius `r` reads it over (module doc, "A pass-through vertex", row `PF2890`): its own
 /// interval, or where its far end lies within `r` of `v` and is a pass-through vertex
 /// ([`through`]), the run on along the same curve through it, edge after edge, to the first
@@ -2029,11 +2088,10 @@ const THROUGH: usize = 8;
 /// the run cannot be read.
 // perf: one distance per edge from the vertex, and where its far end lies in the ball, a walk
 // of the two faces' loops per pass-through vertex, at most `THROUGH` (row PF2890).
-fn run(e: Edge<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Extent1d> {
+fn run(e: Edge<'_>, vertex: VertexId, up: bool, v: Point3, r: f64) -> Option<Extent1d> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return None;
     };
-    let up = e.start().id() == vertex;
     let (mut lo, mut hi) = (interval.min(), interval.max());
     let (mut cur, mut from) = (e, vertex);
     for _ in 0..THROUGH {
@@ -2472,22 +2530,7 @@ fn jump(f: Face<'_>, s: &Surface, vertex: VertexId, v: Point3) -> Result<Option<
     if collapsed(w.edge().shape()) {
         return Ok(None);
     }
-    let end_uv = |x: scx_brep::Use<'_>| -> Option<Point2> {
-        let e = x.edge();
-        let EdgeShape::Curve { interval, .. } = e.shape() else {
-            return None;
-        };
-        let t = if e.start().id() == vertex {
-            interval.min()
-        } else {
-            interval.max()
-        };
-        let UseGeom::Pcurve { curve: pc, .. } = x.geom() else {
-            return None;
-        };
-        Some(pc.point(t))
-    };
-    let (Some(uv0), Some(uv1)) = (end_uv(u), end_uv(w)) else {
+    let (Some(uv0), Some(uv1)) = (use_end(u, vertex, false), use_end(w, vertex, true)) else {
         return Ok(None);
     };
     if uv0 == uv1 {
@@ -4855,7 +4898,7 @@ pub(super) fn pole_holes(
     let Some(along) = collapsed_along(f, vertex) else {
         return out;
     };
-    let Some(foot_in) = pass_uses(f, vertex).and_then(|(_, u)| use_foot(u, vertex)) else {
+    let Some(foot_in) = pass_uses(f, vertex).and_then(|(_, u)| use_end(u, vertex, false)) else {
         return out;
     };
     out.extend(hole_at(s, uv, foot_in, at, r, &[]));
@@ -6954,6 +6997,79 @@ mod tests {
             }
         }
         assert!(balls >= 4, "{balls}");
+    }
+
+    /// A cylinder of one wall has each rim a ring: one circle from the vertex where the wall's
+    /// seam meets it back to that vertex, shared by the wall and the cap (row `PF2850`, the
+    /// chord pipe's rails). Each face's passage reads the ring from both its ends, half each,
+    /// the far end the ring's middle (a diameter away), and the cap and the wall get a ball
+    /// within the allowance at both vertices. Read from the edge's start alone, both slots
+    /// took one half and the far end was the vertex itself: the ball had no radius.
+    #[test]
+    fn a_ring_edge_is_read_half_from_each_end_and_its_corner_gets_a_ball() {
+        use scx_brep::Document;
+        use scx_testkit::bodies::{Kind, generate};
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let mut balls = 0;
+        for v in body.vertices() {
+            let at = v.point();
+            let rings: Vec<Edge<'_>> = body.edges().filter(|e| ring(*e, v.id())).collect();
+            let [rim] = rings.as_slice() else {
+                panic!("one rim ring at {:?}", v.id())
+            };
+            let faces: Vec<Face<'_>> = rim.uses().map(scx_brep::Use::face).collect();
+            let [a, b] = faces.as_slice() else {
+                panic!("a rim between two faces")
+            };
+            // the far end is the ring's middle, across the circle (radius 1)
+            let far = far_end([*a, *b], v.id(), at).unwrap_or(0.0);
+            assert!((far - 2.0).abs() < 1e-9, "{far}");
+            for f in [*a, *b] {
+                let Some(p) = passage(f, v.id(), at, 0.5) else {
+                    panic!("no passage of {:?} at {:?}", f.id(), v.id())
+                };
+                // the seam is no boundary of the wall's points: both slots are the ring
+                assert_eq!(p.ids, [rim.id(), rim.id()]);
+                // the two slots leave the vertex in opposite directions along the circle
+                let [(out, _), (inn, _)] = &p.edges;
+                let mid = |d: &[Vec3<Ivl>]| {
+                    let x = d.first().map_or(Vec3::new(0.0, 0.0, 0.0), |x| {
+                        Vec3::new(x.x.mid(), x.y.mid(), x.z.mid())
+                    });
+                    x.normalized().map(Vec3::from)
+                };
+                let (Some(o), Some(i)) = (mid(out), mid(inn)) else {
+                    panic!("directions read")
+                };
+                assert!(o.dot(i) < -0.99, "{o:?} {i:?}");
+            }
+            let (Some(ba), Some(bb)) = (crate::cross::bounds(*a), crate::cross::bounds(*b)) else {
+                panic!("faces have edges")
+            };
+            match local(
+                &body,
+                [*a, *b],
+                [a.surface(), b.surface()],
+                [&ba, &bb],
+                v.id(),
+                0.0,
+                1e-5,
+                1e-4,
+                0.0,
+                &[],
+            ) {
+                Local::Ball { inner, r, .. } => {
+                    assert!(inner <= 1e-5 && r < 2.0, "{inner:e} {r}");
+                    balls += 1;
+                }
+                other => panic!("cap and wall at {:?}: {other:?}", v.id()),
+            }
+        }
+        assert_eq!(balls, 2);
     }
 
     /// The cosine and sine over a bin hold every value inside it, an extremum included.
