@@ -113,6 +113,9 @@ pub struct PoleFactor {
     /// knot insertion, lies from the face's own ([`insertion_gap`] over the net's least
     /// weight); 0 with one span ([`NurbsSurface::restrict`] then copies the net).
     inserted: f64,
+    /// How far the factor was moved from its own side's point ([`PoleFactor::moved_to`],
+    /// rounded up): 0 for a factor read where it lies.
+    moved: f64,
     /// The pole `A`.
     apex: [f64; 3],
 }
@@ -572,6 +575,7 @@ impl PoleFactor {
             stored: stored_all,
             spread: shift_res,
             inserted,
+            moved: 0.0,
             apex,
         };
         // `n` on the surface's normal's side: `m~` on the side, at the middle of each span
@@ -713,11 +717,39 @@ impl PoleFactor {
     pub fn face_gap(&self) -> Option<f64> {
         let numerators = 2.0 * (self.stored + self.spread);
         if numerators == 0.0 && self.inserted == 0.0 {
-            return Some(0.0);
+            return Some(self.moved);
         }
         let (w_least, _) = self.weight_range()?;
-        let g = (numerators / w_least * (1.0 + gamma(4)) + self.inserted) * (1.0 + gamma(2));
+        let g = (numerators / w_least * (1.0 + gamma(4)) + self.inserted + self.moved)
+            * (1.0 + gamma(3));
         g.is_finite().then_some(g)
+    }
+
+    /// The factor read about the point `apex` instead of its own pole: the surface it reads
+    /// is `M` moved by `apex - A`, which leaves every reading over boxes as it is (they read
+    /// `M - A = λ R`), and the face lies within [`PoleFactor::face_gap`] of the moved surface,
+    /// the move's length (rounded up) added to the gap (row `PF2850`: two faces collapsed to
+    /// one vertex whose poles round apart by a few ulps, read over one pole). `None` where the
+    /// move is not finite.
+    #[must_use]
+    pub fn moved_to(&self, apex: [f64; 3]) -> Option<Self> {
+        let [x, y, z] = [0, 1, 2].map(|i| {
+            let (a, b) = (
+                apex.get(i).copied().unwrap_or(f64::NAN),
+                self.apex.get(i).copied().unwrap_or(f64::NAN),
+            );
+            a - b
+        });
+        // three squares, a sum and a root: within `gamma(4)` of the true length, and each
+        // difference within an ulp of its own size
+        let d = (x * x + y * y + z * z).sqrt() * (1.0 + gamma(6));
+        if !d.is_finite() {
+            return None;
+        }
+        let mut out = self.clone();
+        out.apex = apex;
+        out.moved += d;
+        Some(out)
     }
 
     /// `λ` at the parameter across `c`.

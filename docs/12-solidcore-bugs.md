@@ -125,6 +125,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`mesh-fold-keeps-overlapping-faces`](#mesh-fold-keeps-overlapping-faces): a mesh folded back in one plane converts to a body with two faces lying on each other.
 - [`dimple-near-pole-mesh-fold`](#dimple-near-pole-mesh-fold): a ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.
 - [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
+- [`loft-display-mesh-misses-chord-and-angle`](#loft-display-mesh-misses-chord-and-angle): a fuselage loft meshed at chord 0.1 has triangles up to 0.109 off the face, and the display angle of 20 deg is missed by a triangle whose corner normals turn 84 deg.
 
 **Curves and surfaces**
 
@@ -1304,6 +1305,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: the lattice is bounded by the work budget and the `u32` index (`u32::MAX / 4` points), not by a cap; the face is meshed at its chord (57 s and 3.5 GB for the forty-turn pipe), or refused as `TessError::Exhausted` when the budget runs out, or `FaceTooFine` past the index. The slowdown against the pin is SD286.
 - Evidence: scx-tess grid.rs `a_lattice_of_more_than_four_million_points_is_laid`, `a_lattice_past_the_budget_is_refused_without_laying_past_it`; scx-make tests/helix_tess.rs; research 88, "PF2432 as built". Row PF2432.
 - Seen: current pin, by its source.
+
+### `loft-display-mesh-misses-chord-and-angle`
+
+**A fuselage loft meshed at chord 0.1 has triangles up to 0.109 off the face, and the display angle of 20 deg is missed by a triangle whose corner normals turn 84 deg.**
+
+- Input: the aircraft fuselage of PF2872, a closed loft (degree 3 along it) through 28 sections of 120 cubic pieces each, stations 360 to 985 mm; its skin is one NURBS face. Meshed by `solidcore_tess::plan` by chord alone at 0.1 and 0.0625, and with the display angle (`MeshTolerance::display`, 20 deg).
+- Truth: the distance of each triangle's points (each triangle cut 4 to 6 times each way) from the pin's own skin surface, its foot found by scx's certified inversion (`Surface::invert`); the turn of the surface normal between a triangle's corners. A mesh at chord c is within c of the face everywhere; under an angle bound the normal turns at most the angle across a triangle.
+- solidcore (`ba1011fe0d`): at chord 0.1, 24 302 triangles; the worst lies 0.1094 off the face and 17 lie past 0.1. At chord 0.0625, 33 184 triangles; the worst lies 0.0879 off and 8 lie past 0.0625. With the display angle the counts are 24 800 and 33 192 and the worst deviations the same; one triangle's corner normals turn 83.9 deg (the face's facet leans 71.8 deg from the surface there, where the skin bends at under 1 mm radius). Its sizing (`mesher::size`, `mesher::uv::divide`) and its triangle check (`mesher::sag`) read the sag at a few sample points, so nothing holds it between them.
+- scx: every triangle is held to the chord by its proved bound (worst bound 0.09997 at chord 0.1, 0.0625 at 0.0625); the deviation measured the same way is at most 0.084 and 0.053. scx gives more triangles for it (PF2872 compares the counts).
+- Evidence: a pin probe of `solidcore_tess::plan` that writes the mesh and the skin surface, read back by an scx probe that measures each triangle as above; research 88, "PF2872 slice 1 as built". Row PF2872.
+- Seen: pin `ba1011fe0d`.
 
 ## Curves and surfaces
 
