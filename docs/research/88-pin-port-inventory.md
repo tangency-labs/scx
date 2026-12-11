@@ -85978,6 +85978,27 @@ The other plane's rim is read at -90 degrees in both (120.963757). scx's rim is 
 - the narrowest along the open chain (90, at the ridge ends; the pin's #25530 rule widened to open chains): 22 build at 519.7459, seam-free but 3.6% off the pin at every seam, since each chamfer is far smaller than asked off the ridge ends.
 
 retries: none (no code). slow-downs: none (no code). sampled: none. pin-shape: none.
+
+## PF2886 tess-edge slice 1 as built (12-06): an edge's curve alone, `sample_edge_curve`
+
+**Cause of the slow save.** SolidCraft's save stamp names edges by digests of their sampled points. It calls the free `scx_tess::sample_edge` once per edge. Each call builds the proved grid of every NURBS face of the edge, over the whole face (`Grid::of`), and a seam edge builds it once for each of its two uses. The test case is the 28-section fuselage loft (SolidCraft's sections, scx loft: 3 faces, skin 3306 x 25 spans), sampled at SolidCraft's save spec, `MeshTolerance::display_of(1045.79)` (chord 1.0458 at `DISPLAY_ANGLE`). Build: test profile (debug assertions on). Counts are instructions:u with the loft-only run subtracted; wall times are from one server.
+
+| route | all 3 edges | wall |
+|---|---|---|
+| free `sample_edge` per edge | 433G | 20.3 s (seam 11.2 s) |
+| one `EdgeSampler` (PF2649), same bits | 116G | 4.7 s |
+| `sample_edge_curve` (this slice) | 4.6G | 0.30 s |
+| pin `curve_points`, its own loft of the same sections (54 faces, 156 edges) | 12M | 2.8 ms |
+
+One proved skin grid takes 4.35 s: 0.77 s for the 82k span bounds and 3.36 s for the eager cell pass (3306 x 126 cells, 40k of them quartered). The cell pass is slice 2 (lazy cells, ruled 12-11). On the real 983-face body, every split skin face's grid is rebuilt for each edge use: the 37+ min.
+
+**Built.** `scx_tess::sample_edge_curve(edge, spec, budget, stop)`: the pin's `curve_points` rules (chord, angle, edge length) on the edge's curve, reading no face. It is `sample_edge_for` with no face meshed, so it adds no new sampling code. Its points depend only on the curve and its interval, so they do not move when an adjacent face changes (a face-lattice sample does, through the face's aspect). `sample_edge`'s docs now name `EdgeSampler` for many edges and `sample_edge_curve` for points that need not meet a mesh.
+
+**Mapping.** `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_edge_curve (partial: a free curve with no edge, a wire or sketch curve, has no entry)`.
+
+**Tests.** The pin's `a_curves_points_stay_within_the_tolerance_and_end_on_its_ends` is ported in `wire.rs` `curve_samples_lie_on_the_curve_and_are_the_edge_samples_where_no_face_asks_more`, on the primitives' circles at three chords and the display angle. That test also checks the samples equal `sample_edge`'s bit for bit where no face asks more. `a_closed_curve_starts_from_four_segments` is ported in `curve_samples_keep_the_curves_own_count_where_a_face_asks_more`: a closed circle at chord 100 is 4 segments. `a_straight_spline_is_one_chord_and_a_bad_interval_is_refused` is not portable: an edge's interval is valid by construction, and a line has no interior samples (covered by the existing wire tests). `a_closed_curves_points_close_on_themselves...` (closed periodic B-spline) is not ported (no free curve entry; test-gaps line). New: `nurbs.rs` `curve_samples_read_no_nurbs_face_grid` checks that the bumped block's NURBS top edges are charged less than through `sample_edge`, with no more segments.
+
+retries: none. slow-downs: none (a new entry; no existing path changed). sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2966 as built (12-11, area-conic-forms-2): a planar face bounded by an ellipse slides
 
 `sweep_solid`'s `face_region` (the prism's read of a planar face) refused an ellipse edge

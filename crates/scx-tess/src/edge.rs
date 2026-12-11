@@ -140,6 +140,12 @@ impl EdgeSamples {
 ///
 /// Charges one unit per segment, and one per NURBS enclosure.
 ///
+/// A NURBS face of the edge is read through its proved grid, built over the whole face on
+/// every call: on a large lofted skin that is seconds a call. To sample many edges of one
+/// body, use one [`EdgeSampler`], which builds each face's grid once (the same samples). Where
+/// the points need not meet a face's mesh (a name, a digest, a drawn wire), use
+/// [`sample_edge_curve`], which reads no face.
+///
 /// # Errors
 ///
 /// - [`TessUnsupported::EdgeKind`] for a curve kind with no rule (none of today's).
@@ -155,6 +161,32 @@ pub fn sample_edge(
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
     sample_edge_for(edge, spec, |_| true, None, budget, stop)
+}
+
+/// The samples of `edge`'s curve alone that hold `spec`: the chord, the angle and the edge
+/// length on the curve, as [`sample_edge`] takes them, but no adjacent face's need (its size,
+/// its NURBS lattice's steps, its creases), so no face is read. The pin's `curve_points`
+/// (`solidcore-tess` `curve.rs`), which samples a curve by the mesher's edge rules with no
+/// face. The points are a function of the curve and its interval alone: they do not move when
+/// a face of the edge changes, and they are not a mesh's boundary (a face's triangles may need
+/// more points on the edge; [`sample_edge`] gives those).
+///
+/// Charges one unit per segment, and one per NURBS enclosure.
+///
+/// # Errors
+///
+/// - [`TessUnsupported::EdgeKind`] for a curve kind with no rule (none of today's).
+/// - [`TessUnsupported::NoBound`] for a NURBS edge whose enclosures bound no count.
+/// - [`TessRefusal::TooFine`] for more segments than a mesh indexes.
+/// - [`TessError::Exhausted`], [`TessError::Cancelled`].
+/// - [`TessDefect::Sagitta`] if a closed-form count fails its own check.
+pub fn sample_edge_curve(
+    edge: Edge<'_>,
+    spec: &TessSpec,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<EdgeSamples, TessError> {
+    sample_edge_for(edge, spec, |_| false, None, budget, stop)
 }
 
 /// [`sample_edge`] for many edges of one body under one spec: each NURBS face's grid
