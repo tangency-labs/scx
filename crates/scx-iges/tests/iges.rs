@@ -1220,3 +1220,55 @@ fn trimmed_surfaces_carry_their_directory_colours() {
     assert_eq!(styled, 2);
     close(vol(&imp.built[0].body), 6000.0, 1e-9);
 }
+
+/// The global section's text, its lines' data columns joined.
+fn global_text(text: &str) -> String {
+    text.lines()
+        .filter(|l| l.get(72..73) == Some("G"))
+        .map(|l| &l[..72])
+        .collect()
+}
+
+/// An empty author or organization is written as a null field, not `0H` (a Hollerith count is
+/// at least one), and reads back empty; the fields after it keep their places, and a given
+/// author and organization read back as written (PF2975).
+#[test]
+fn an_empty_author_or_organization_is_a_null_global_field() {
+    let body = block([0.0; 3], [1.0, 2.0, 3.0]);
+    let header = |author: &[&str], organization: &[&str]| scx_p21::exchange::FileName {
+        name: "part".into(),
+        time_stamp: "2026-12-11T10:20:30".into(),
+        author: author.iter().map(|s| (*s).to_owned()).collect(),
+        organization: organization.iter().map(|s| (*s).to_owned()).collect(),
+        originating_system: "Tester".into(),
+        ..Default::default()
+    };
+    let written = |author: &[&str], organization: &[&str]| {
+        let opts = WriteOptions::default().with_file_name(header(author, organization));
+        run(|cx| write_bodies(&[Body::new("A", &body)], &opts, cx)).unwrap()
+    };
+    let empty = written(&[], &[]);
+    let g = global_text(&empty);
+    // No string field starts with a zero count: `0H` only ever follows a delimiter as a field.
+    for (i, _) in g.match_indices("0H") {
+        assert!(
+            i > 0 && g.as_bytes()[i - 1].is_ascii_digit(),
+            "a 0H field at {i}: {g}"
+        );
+    }
+    let f = read(&empty, 1 << 30).unwrap();
+    assert_eq!(f.global.author, "");
+    assert_eq!(f.global.organization, "");
+    assert_eq!(f.global.native_system, "Tester");
+    assert_eq!(f.global.unit_mm, 1.0);
+    assert_eq!(f.global.resolution, 1e-6);
+    // The body still reads back.
+    assert_eq!(import_text(&empty).len(), 1);
+
+    let full = read(&written(&["Ada", "Lovelace"], &["Engines"]), 1 << 30).unwrap();
+    assert_eq!(full.global.author, "Ada Lovelace");
+    assert_eq!(full.global.organization, "Engines");
+    let half = read(&written(&[], &["Engines"]), 1 << 30).unwrap();
+    assert_eq!(half.global.author, "");
+    assert_eq!(half.global.organization, "Engines");
+}
