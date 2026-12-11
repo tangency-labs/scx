@@ -21,7 +21,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean, boolean_all};
 use scx_brep::Brep;
 use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -329,11 +329,14 @@ fn a_block_on_a_void_is_kept_out_by_a_difference_and_shares_nothing_with_it() {
 }
 
 /// A cylinder cavity whose side touches the block's y = 5 wall along a line (and the x = 25 wall
-/// too, in the second cut): the contact is a slit in the wall (`BO31b`), an edge of four fins
-/// that joins the cavity's faces to the block's in one shell of the one solid, with the
-/// cavity a void region of its own.
+/// too, in the second cut): the wall between the cavity and the outside is thinner than the
+/// resolution beside each line, so it is opened (PF2887; Brett's sub-resolution ruling (a),
+/// (b)): one solid of one shell, no void, no edge of four fins, a mouth per line closed at
+/// the cavity's end rims, each recorded `Opened` with the volume within their bounds. Before
+/// PF2887 each line was a slit in the wall (`BO31b`), an edge of four fins joining the
+/// cavity's faces to the block's, the cavity a void of its own (as the pin builds it).
 #[test]
-fn a_cavity_touching_the_outside_along_a_line_is_one_solid_with_a_void() {
+fn a_cavity_touching_the_outside_along_a_line_opens_its_mouth() {
     let mut log = Log::default();
     for (base, touches) in [([30.0, 7.5, 22.5], 1), ([27.5, 7.5, 22.5], 2)] {
         let b = blk([25.0, 5.0, 12.5], [20.0, 30.0, 22.5]);
@@ -341,24 +344,33 @@ fn a_cavity_touching_the_outside_along_a_line_is_one_solid_with_a_void() {
         let label = format!("{base:?}");
         if let Some(d) = log.ans(&label, &b, &cavity, BooleanOp::Subtract) {
             let want = 20.0 * 30.0 * 22.5 - PI * 2.5 * 2.5 * 10.0;
-            one_solid_of(&d, want, &label);
-            // The solid's boundary is one shell, joined through the edge of four fins; the
-            // void is a region of its own, apart from the outside but for the line.
-            assert_eq!(shells(&d), 1, "{label}: one shell, joined at the line");
+            proved(&d, &label);
+            assert_eq!(solids(&d), 1, "{label}: solids");
+            assert_eq!(shells(&d), 1, "{label}: one shell");
             let voids = d
                 .regions()
                 .filter(|r| !r.is_solid() && !r.is_outside())
                 .count();
-            assert_eq!(voids, 1, "{label}: a void");
-            let fours = d.edges().filter(|e| e.fins().len() == 4).count();
-            assert_eq!(fours, touches, "{label}: edges of four fins");
+            assert_eq!(voids, 0, "{label}: no void");
+            assert!(d.edges().all(|e| e.fins().len() == 2), "{label}: manifold");
+            let removed = d.removed();
+            assert_eq!(removed.len(), touches, "{label}: {removed:?}");
+            assert!(
+                removed.iter().all(|r| r.how == Removal::Opened),
+                "{label}: {removed:?}"
+            );
+            let bound: f64 = removed.iter().map(|r| r.bound).sum();
+            let v = volume(&d);
+            assert!(
+                (v - want).abs() <= bound,
+                "{label}: volume {v} against {want}, bound {bound}"
+            );
         }
         // The cavity is inside the block: their common part is the cavity.
         if let Some(back) = log.ans(&label, &cavity, &b, BooleanOp::Intersect) {
             assert!(near(volume(&back), PI * 2.5 * 2.5 * 10.0), "{label}");
         }
     }
-    // Both were `NonManifold` before BO31b (a tangent line ending inside a kept face).
     log.expect(&[], true);
 }
 

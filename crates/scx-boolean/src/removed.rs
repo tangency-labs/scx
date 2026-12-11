@@ -47,11 +47,14 @@ pub(crate) struct Film {
 /// place: a piece of one operand's face, bounded by no section, lying on a face of the
 /// other within coincidence ([`crate::classify::Classes::lying`]; a tool top tilted a hair
 /// under the plate's, `PF2740`'s film). Asked at its piece's vertices, which lie on the
-/// piece's surface; `area` bounds the piece's.
+/// piece's surface; `area` bounds the piece's. A pair may have several pieces, on either
+/// side: [`films`] reads them as one film.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Lone {
     /// `a`'s face, then `b`'s.
     pub(crate) faces: [FaceId; 2],
+    /// Whether the piece is of `a`'s face (else `b`'s).
+    pub(crate) of_a: bool,
     /// The piece's vertices.
     pub(crate) at: Vec<Point3>,
     /// An upper bound on the piece's area ([`area_over`] of its uv box).
@@ -99,17 +102,7 @@ pub(crate) fn films(
             at: asked(c).into_iter().map(|uv| (Some(uv), None)).collect(),
             area: Area::Shared(c),
         })
-        .chain(
-            lone.iter()
-                .filter(|l| !paired.contains(&l.faces))
-                .map(|l| Ask {
-                    faces: l.faces,
-                    same: None,
-                    film: 0.0,
-                    at: l.at.iter().map(|&p| (None, Some(p))).collect(),
-                    area: Area::Bound(l.area),
-                }),
-        );
+        .chain(lone_asks(lone, &paired));
     for ask in asks {
         stop.check()?;
         let [fa, fb] = ask.faces;
@@ -187,6 +180,43 @@ pub(crate) fn films(
         }
     }
     Ok(out)
+}
+
+/// The pairs of `lone` pieces not among the coincident pairs `paired`, each asked once: at all
+/// its pieces' vertices, its area bounded by the larger of its two sides' pieces' areas
+/// summed (the film lies under the pieces of each side; PF2887: an opened bore's two pieces
+/// either side of its seam under one piece of a hole's end).
+fn lone_asks<'f>(lone: &[Lone], paired: &[[FaceId; 2]]) -> Vec<Ask<'f>> {
+    let mut asks: Vec<(Ask<'f>, [f64; 2])> = Vec::new();
+    for l in lone.iter().filter(|l| !paired.contains(&l.faces)) {
+        let at = l.at.iter().map(|&p| (None, Some(p)));
+        let i = usize::from(!l.of_a);
+        if let Some((ask, sums)) = asks.iter_mut().find(|(a, _)| a.faces == l.faces) {
+            ask.at.extend(at);
+            if let Some(s) = sums.get_mut(i) {
+                *s += l.area;
+            }
+            continue;
+        }
+        let mut sums = [0.0; 2];
+        if let Some(s) = sums.get_mut(i) {
+            *s = l.area;
+        }
+        let ask = Ask {
+            faces: l.faces,
+            same: None,
+            film: 0.0,
+            at: at.collect(),
+            area: Area::Bound(0.0),
+        };
+        asks.push((ask, sums));
+    }
+    asks.into_iter()
+        .map(|(mut ask, [a, b])| {
+            ask.area = Area::Bound(a.max(b));
+            ask
+        })
+        .collect()
 }
 
 /// One pair [`films`] asks: its faces, whether stage 4 found their normals with each other

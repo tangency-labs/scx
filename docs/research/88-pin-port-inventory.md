@@ -84808,4 +84808,112 @@ retries: none.
 slow-downs: none; bent between two arcs is 1.05x the pin (from 404x), every other case below the pin.
 sampled: none new.
 solidcore bugs: none.
+
+
+## PF2887 as built (12-11, area-pinch-open-3): a mouth closes on the rims its lines cross
+
+Row PF2887 (tier S). Cap-ended tangent lines still gave `BO31b` edges of four fins after
+PF2786/PF2787. Examples: a rod lying in a block with its top ruling within the zone of the top;
+a cavity touching a block's side; a hole whose flat end touches the drum's bore. The mouth was
+opened only where each line ended on a face beside the plane's face (`mouth_ends_on_rim`). Brett's
+12-10 sub-resolution ruling (b) opens a wall wherever the result is a manifold solid with no
+four-fin edge.
+
+- **A mouth's lines run across both faces** (`mouth::mouth_on_faces`, replacing
+  `mouth_ends_on_rim`). Each line's middle must lie inside both faces, within the reach and the
+  line's stand-off. Where a line leaves the faces it crosses a boundary edge, which closes the
+  opening there. That edge is one of three kinds:
+  - a face beside the plane's (a hole at a wall's end, as before);
+  - the quadric face's end rim (the rod's cap rim, whose arc between the lines lies within the
+    zone of the top);
+  - the plane face's own rim (the hole end's rim arcs, within the zone of the bore).
+
+  `faceface::edge_end` (PF1124) already makes the merged points and lying spans there. PF2716's
+  pin, whose far line runs past the boss's rim, keeps its tangent answer (12, 1) at the fine
+  resolution, as the pin does.
+- **`drop_lying` keeps a rim** (`!any` -> `!all`). A lying edge is dropped only where every face
+  beside it is opened with the face it lies on (a seam inside the mouth). A rim between a wall
+  and a cap stays and bounds the mouth. Before, the rim's arc was dropped, and the rod's piece
+  between the lines was left uncut (`Defect(Seeds)`, or a closed body with nothing recorded).
+- **Guard**: an opened pair is read as one place by `thin_at_contacts`'s lying asks and by
+  `pinched_corner`, as a coincident pair is. Before, both refused the mouth's corners
+  `ThinnerThanResolution`.
+- **A lone film's pieces read once** (`removed::lone_asks`). A pair with several lone pieces was
+  asked at the first piece alone, and its area was that piece's. The drum's hole cut on the
+  bore's seam opens the bore in two pieces under one piece of the hole's end, so the recorded
+  bound was half the true one: 5.37e-7 against a loss of 7.16e-7 at `off` = 5e-6. The pair is now
+  asked at all its pieces' vertices. Its area is the larger of its two sides' summed pieces.
+- **A split is refused** (ruling (c), coordinator 12-11, (A)). Two cases open at a touch that
+  runs across a whole face, leaving two solids that share nothing:
+  - a trough (r 100) touching a block's bottom along its whole length;
+  - a disc tangent to a stepped block's back.
+
+  With the rims kept, the PF2784 sheet guard sees the split and refuses `ThinnerThanResolution`.
+  Main dropped the rims, so the guard never saw the sheet, and it built the two solids apart. The
+  pin builds both at an edge of four fins.
+
+**Cost**: instructions:u, Boolean only (op run less operand-only run), release, one pinned core,
+best of 3. Columns: main `31de8b580b`, the branch, and the pin `ba1011fe0d` op-only on the same
+bodies.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| rod r 2 lying in a block, top ruling on the top (opens) | 2.85M (four fins) | 14.44M | 114.97M |
+| cavity touching a block's side (opens) | 2.86M (four fins) | 14.52M | 111.27M |
+| drum hole, flat end on the bore (opens) | 190.63M (four fins) | 362.09M | 1020.86M |
+| cradle: block less the r 100 trough (refused, a split) | 12.58M (built apart) | 17.17M | 86.88M |
+| hole at a wall's end d = 0 (opened before and after) | 6.21M | 9.66M | 50.93M |
+
+- The opened cases pay as PF2786's do. The mouth's curves and the rim stretches are cut,
+  imprinted and proved.
+- The wall's-end hole's rise comes from the `drop_lying` rule (measured by toggling it in a test
+  build: 7.09M against 10.7M). Its end face's rims now stay and are cut; the build is unchanged.
+- The rule that dropped them is the one that let the trough's split through, so the cost stays
+  with a `// perf:` note. Row: none filed; ask the coordinator if one is wanted.
+
+Tests re-expected on purpose. For each: before -> now, and what it proved.
+- `src/tests/tangent.rs` `a_cylinder_inside_a_box_touching_its_top_is_four_fins_only_as_a_cavity`
+  -> `..._opens_its_mouth_as_a_cavity`.
+  - Before: the subtraction kept one edge of four fins in the slit top.
+  - Now: no four-fin edge, one `Opened` record, volume within its bound. The other three
+    operations are unchanged.
+- `drum::a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_wherever_the_seam_lies`
+  -> `..._opens_its_mouth_wherever_the_seam_lies`.
+  - Before: an edge of four fins under the radial contract at phases 0/22.5/90/180 and seams
+    0/90.
+  - Now: Full-contract solid, one `Opened` record, volume within its bound (to 1e-13).
+  - Offsets of +-5e-6 added. The `off` = +5e-6 case on the bore's seam caught the lone-film bound.
+- `ops_cases::a_cavity_touching_the_outside_along_a_line_is_one_solid_with_a_void`
+  -> `..._opens_its_mouth`.
+  - Before: one solid with a void, joined at 1 or 2 four-fin edges.
+  - Now: one solid of one shell, no void, every edge two fins, one `Opened` record per line,
+    volume within their bounds.
+- `thin_at_the_zone::a_hole_tangent_to_a_trench_wall_above_its_floor_keeps_the_tangent_line`
+  -> `..._opens_its_mouth`. This is the trench stock of the pin's
+  `chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit`.
+  - Before: not opened, two four-fin edges.
+  - Now: opened at the trench wall, one `Opened` record, volume within its bound of the closed
+    form.
+  - The rod's edge touch at the slot's corner (55, 2) keeps its edge of four fins (radial
+    contract), as in the pin.
+- `tp_kernel_contact::a_disc_cut_tangent_to_the_back_of_a_stepped_block_leaves_two_posts`
+  -> `..._is_refused_as_a_split`.
+  - Before: two posts built apart (the split not seen), with the closed-form volume.
+  - Now: refused `ThinnerThanResolution`. The pin builds the posts at an edge of four fins.
+- `pf48_49` #24065/#24261 (`a_box_filling_a_trough_that_touches_the_bottom_joins`,
+  `..._cuts_and_intersects_either_way`).
+  - Before: the cradle was cut in one piece and opened into two solids apart, the wall recorded `Opened` but the split not seen.
+  - Now: the cradle is the pin's, two halves joined at an edge of four fins. The joins, cuts and
+    intersections and their volumes are unchanged.
+  - New `a_trough_touching_the_bottom_along_its_length_is_refused_as_a_split` holds the one-piece
+    cut's refusal.
+
+New test: `thin_at_the_zone::a_rod_lying_in_a_block_within_the_zone_of_its_top_opens_its_mouth`.
+It covers three seam turns (0, 90, 37 degrees) and d in {+-1e-3, +-2e-5, +-9e-6, +-1e-6, 0}.
+Within the zone the rod opens, within the bound; past it, the result is exact.
+
+docs/12 `sub-resolution-wall-pinched-to-four-fins` updated. It now covers the rim-closed mouths
+and the refused splits, which solidcore builds at an edge of four fins.
+
+retries: none. sampled: none. slow-downs: the `drop_lying` rule, above (`// perf:`).
 pin-shape: none.

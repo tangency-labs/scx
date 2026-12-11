@@ -23,7 +23,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, Tool, boolean, split_faces};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, RegionId};
 use scx_num::budget::{Budget, Stop};
@@ -322,28 +322,27 @@ fn a_row_of_touching_holes_through_a_stepped_plate_cuts_exactly() {
 }
 
 #[test]
-fn a_disc_cut_tangent_to_the_back_of_a_stepped_block_leaves_two_posts() {
+fn a_disc_cut_tangent_to_the_back_of_a_stepped_block_is_refused_as_a_split() {
     // A block 31 x 29 x 10 with a step 25 x 9 on its back raised to 20; a disc of 25 at
     // (18.5, 4) tangent to the back side y = 29 from inside is cut through: two posts meeting
-    // only along the tangent line. Their volume is the integral over x of the material
-    // outside the disc, 20 high where the step is, 10 elsewhere.
+    // only along the tangent line. The pin builds them at an edge of four fins. Opening the
+    // back face along that line (PF2887) leaves two posts that share nothing, a body split,
+    // so the cut is refused by name (Brett's sub-resolution ruling (c), 12-10); scx before
+    // PF2887 built the two posts apart, the split not seen.
     let block = rect_prism(0.0, 0.0, 31.0, 29.0, 0.0, 10.0);
     let back = rect_prism(0.0, 20.0, 25.0, 29.0, 10.0, 20.0);
     let stepped = op(&block, &back, BooleanOp::Union);
     let tool = disc_prism(18.5, 4.0, 25.0, -1.0, 21.0);
-    let res = op(&stepped, &tool, BooleanOp::Subtract);
-    assert_eq!(solid_regions(&res), 2, "two posts, not one pinched shell");
-    let n = 400_000;
-    let dx = 31.0 / f64::from(n);
-    let post =
-        |x: f64| (29.0 - (4.0 + (625.0 - (x - 18.5).powi(2)).max(0.0).sqrt()).min(29.0)).max(0.0);
-    let want: f64 = (0..n)
-        .map(|i| {
-            let x = (f64::from(i) + 0.5) * dx;
-            post(x) * dx * if x < 25.0 { 20.0 } else { 10.0 }
-        })
-        .sum();
-    near(volume(&res), want, 1e-4, "posts");
+    let got = try_op(&stepped, &tool, BooleanOp::Subtract);
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { .. }
+            ))
+        ),
+        "{got:?}"
+    );
 }
 
 #[test]
