@@ -87611,3 +87611,181 @@ the extra work decides it); analytic touch 170 -> 178 and 128 -> 180 units (more
 instructions; other `contact` callers may take the line search more often (not measured beyond `scx-bodyq`'s tests,
 which all pass, every unit cap included). pin-shape: none. solidcore bugs: none (the pin's `Undecided` at 1e-6 is a
 gap in what it decides, not a wrong answer).
+## PF2416 as built (12-06, replace-ruled-1): replace widens a kept NURBS face Ruled, as the pin
+
+- **The rule (pin).** The pin's local operation runs through its offset executive, which continues every face's surface by one construction: `get_create_extended_surface` -> `reach::extended_by_margin` -> `extended_sides_keeping_parameters(ALL, Continuity::Ruled, margin)`, asked again by `margin^2 / shortest`; analytic kinds continue as themselves (`analytic_extended_sides`). scx's `Work::widen` (`scx_local::replace`) continued a kept NURBS face by its end span's polynomial (`extend_by_margin`, Natural). It now asks `scx_surface::continuation_for` (OA1-3, PF1512) with Ruled first: a net `recognize` proves a plane, cylinder, cone, sphere or torus over its box continues Natural (as itself); every other net goes on `scx_surface::extend_ruled_by_margin` (PF2409/PF2933's function: Ruled at the net's own ends, the surface itself inside the net, one margin, the second ask). What the Ruled growth owes (`Owed::SurfaceClosure`, the closure test) is noted on the operation (`Work::owed`, cleared with `wide` when the plan runs again without continuations).
+- Rebuilt on main from the held stack (trace-refit-2 slice 2, 9df8b64e71), whose callee `extend_face_by_side_margins` never landed; PF2409 landed as `extend_ruled_by_margin` / `extend_ruled_past`.
+- **Reach net.** `replace/reach/net.rs` still sizes the margin on the natural continuation (first-order agreement at the side; a short margin only refuses). Modelling the Ruled extension there is PF2429; the 8 `reach::net` keys that were "replaced by the natural continuation" are now partial.
+- **Tests (scx-local tests/replace.rs).** New: `a_nurbs_wall_whose_every_neighbour_moves_runs_on_ruled_past_both_ends`: a block whose `x = 10` side is the leaning Bezier wall `x = 10 + c (z/10)^2`, then top up by h, bottom down 1, y sides out 1 (every edge of the wall met again on its continuation). Closed form of the pin's construction 12 (110 + 10c/3 + (10 + c) h + c h^2/10); Natural gives 12 c (1 + h^3)/300 more (main: 1546.56 against 1546.4 at h = 1, the test fails there). Ported from the held branch, still `#[ignore = "PF2430"]`: `a_kept_nurbs_wall_runs_on_ruled_past_its_domain_when_the_top_rises` (a kept traced edge is not run on). The other scx-local tests pass unchanged (531). Removed: none.
+- **Pin.** The pin cannot build this input: its `local_operation` refuses a box side replaced by a B-spline net, even a flat one (x = 10.5 as a bilinear-by-quadratic net: `Unsound` check failures; curved: `LoopGapUncertified`), where the plane x = 10.5 builds (1050). So no pin volume on the case; the truth is the closed form of the pin's own construction. (A local pin probe.)
+- **Cost** (op alone, instructions:u, one pinned core, best of 3, test profile with debug assertions off; op = run with the op minus run with its setup only): leaning wall all neighbours moved, h = 3: main 507.5M -> branch 438.1M (-13.7%); `block_with_a_nurbs_side` top to 13 (a flat net, recognized a plane, stays Natural): main 9.12M -> branch 9.37M (+2.8%, the `recognize` certificate). Pin: cannot build either input (above).
+- retries: none (the existing `no_wide` re-plan on `Uncertified` is unchanged; it now also drops `Work::owed`). slow-downs: one `recognize` per widened kept NURBS face (+2.8% on the flat-net case); corpus not measured (batch case-cost). sampled: none new (margin sizing stays `ReachSampled`; `SurfaceClosure` from the Ruled growth is noted as before for the offset). solidcore bugs: none (the pin's refusal to take a B-spline replacement of a box side is a refusal, not a wrong answer; reported to the coordinator). pin-shape: none.
+## bore-seam-check-1 slice 1 as built (12-06, area-bore-seam-1): PF2652, a crest wall of several turns against a bore
+
+**Gap.** On SolidCraft's PF2614 case 3 (an M3 thread in a side hole that runs into a bore),
+`scx_check` left the bore (face 12) and the hole's far wall (face 21) `SsiRefused { Unresolved }`
+of size 0 beside the wall's seam vertex on the far mouth. On current main neither the capture's
+old result body nor a fresh Boolean of its operands shows it any more: the old body is decided
+since PF2838 slice 4 (a dropped run read beside the foot across a seam), and the Boolean has
+built a different far wall since PF2691 (a seamless merged cylinder group gets its own seam
+ruling, TL1-1). The check gap itself remained: the body the Boolean built just before PF2691
+(rebuilt in scx from a block, a bore and a hole with the app's frames, and an M3 thread cut out
+through the far side) is still refused on main.
+
+**Cause.** That far wall carries the crest pieces merged in, each charted in its own turn, so
+its uv box is two and a half turns long. Its rim on the block's side is an `OnChart` pcurve over
+a closed run, whose one-shot enclosure is not finite. `cross::inner` then returned the face's
+whole box, skipping the cut to one period that every other face gets, and the pair was asked
+over all of it. The field path takes the field side's NURBS form over its box
+(`field::branch`, `to_nurbs`), which a box past a period has not, and refused `Unresolved` of
+size 0.
+
+**Fix (scx-check cross.rs `inner`).** A pcurve whose enclosure is not finite still places no
+strip (every side kept whole, as before), but the box goes on to the period cut: one period of
+it, between seam copies where there are any (PF2606), holds every point of the surface. Decided
+from the pcurves before anything is asked; no retry.
+
+No pin function maps here (scx's own check); no ledger rows moved.
+
+Truth: the body is the block less the holes (the thread lies in the hole and the bore), so its
+faces do not cross. Test `scx-check` `faces_cross_turned_wall::a_crest_wall_of_several_turns_against_a_bore_is_decided`
+(record `tests/data/pf2652_thread_through_bore.scxr`, 405 kB): the pair is decided and the body
+is Full clean. On main it fails with the size-0 `Unresolved` at (38.93, 30.90, 5.05). The whole
+scx-check test program passes (363).
+
+Cost (instructions:u, test profile, one P-core, best of 3, check op = load and check less load):
+
+| case | main | branch |
+|---|---|---|
+| pre-PF2691 replica body, check op | 1,197.8M (refused) | 1,790.0M (decided, +49%: the pair is now traced and scored) |
+| fresh replica (Boolean + check), check op | 1,632.9M | 1,636.9M (+0.25%) |
+| SolidCraft capture, fresh Boolean, check op | 90,453.6M | 90,407.0M (-0.05%) |
+| SolidCraft capture, old result body, check op | 91,179.3M | 89,821.5M (-1.5%) |
+
+The pin cannot run these: they are scx bodies checked by scx's check, which the pin has no
+counterpart of on an scx record.
+
+Tests added: `faces_cross_turned_wall::a_crest_wall_of_several_turns_against_a_bore_is_decided`.
+Removed: none.
+
+sampled: none. retries: none. slow-downs: the pre-PF2691 replica's check op +49% (it was
+refused; now decided); others within noise. solidcore bugs: none. pin-shape: none.
+
+## net-record-3 slice as built (12-11, area-net-record-3): PF2656 net records, design B continued
+
+Ruling 12-11 (PF2656 after net-record-2): (b) per-span locality, (a) rim end spans, (c) the Cauchy-Schwarz gap rows, R2 Sampled
+for whatever B does not cover, never R1.
+
+- **scx-ssi.** `Certificate::definitions` is now a `Definitions` map: each march span's Hermite hull box with its bound (from the
+  Krawczyk test with each side's residual widened by its gap; infinite where a span has none). Compact grows boxes and bounds by
+  its move, the local frame moves boxes by `+c` (rounding and the curve's move added), joins concatenate. `Certificate` is no
+  longer `Copy`. (c) The gap test takes the first three residual rows as one vector (`|Y_i . F| <= |Y_i| |F|`), up to `sqrt 3`
+  under the box form; the plane row takes half. (a) A span whose widened box reaches past a net's knots is halved towards the
+  piece that still reaches past, each half inside proved alone, until a tail within the gaps' sum of its proved neighbour's end
+  (bound: neighbour's bound + the tail's hull reach); no box ever leaves the knots box (condition 3 kept).
+- **scx-boolean.** Each section takes the largest bound of the map's pieces its control-point box meets (`local_definitions`).
+  `FaceFace::nets` holds each side's `NetGap { gap, certified }`. Where both gaps are certified and every piece the section meets
+  is bounded, the crossing records that bound (Certified); a contact records its bound + the larger gap (Certified). Every other
+  net section records Sampled `NetGap`: a crossing's accuracy + the angle form `sqrt(ea^2 + eb^2 + 2|cos| ea eb) / sin`, sin
+  sampled where the pin's sampled span test samples (`SPAN_SAMPLES` inside each knot span and the knots, at the pcurves' uv), a
+  contact's (tangent, or sampled `TangentContact`) + the larger gap. R1 (`+ max e` on a crossing) is gone.
+- docs/09 §3 corrected: `delta + max e` is no bound for a crossing traced on nets.
+
+## net-record-4 slice as built (12-11, area-net-record-4): PF2656 design B finished
+
+Ruling 12-11: at a net's rim take (ii), R2 Sampled `NetGap`; drop the rim halving unless it decides a case; (i)/(iii) are PF2997
+(L), the field-path term PF2996 (L).
+
+- **Rim halving dropped.** Logged over every test of scx-ssi, scx-boolean, scx-make, scx-paths, scx-taper, scx-offset and
+  scx-local (4493 tests, all passing on the net-record-3 tip), the halving proved a rim span 0 times: it decided nothing and cost
+  up to two Krawczyk tests per halving. A span whose widened boxes leave a net's knots now has no certified bound, and its
+  section records Sampled `NetGap`.
+- **rod_into_thread contacts verified against truth.** The 24 `TangentContact` records (8.38e-6 / 8.69e-6) against probe
+  truth 4.0e-5 were the blocker. They claim `CurveOnSurfaces` (docs/09 §5, PF1001: tangent at the rim, 0 deg, crossing at up
+  to 16 deg further down), not a distance from the crossing. They were checked independently against the analytic walls: the
+  rod `(x-5.5)^2+(y-0.5)^2 = 0.16` and the screw wall `((5.5+0.4 cos a) cos t, 0.5+0.4 sin a+t/pi, -(5.5+0.4 cos a) sin t)`,
+  with feet by Gauss-Newton (orthogonality 1e-15) and the crossing branch as the root of the screw's implicit form on the
+  cylinder. 20001 points per edge were sampled, on thread-less-rod, union and rod-less-thread; all three agree:
+
+  | edge | record | true rod | true screw | true crossing (not claimed) | main's record |
+  |---|---|---|---|---|---|
+  | from (5.1, 0.5, 0) | 8.69e-6 | 2.20e-6 | 5.40e-6 | 3.98e-5 at z = -0.12 (1.3 deg) | 4.18e-6, short of 5.40e-6 |
+  | from (5.9, 0.5, 0) | 8.38e-6 | 1.76e-6 | 4.67e-6 | 4.01e-5 at z = -0.14 (1.5 deg) | 3.87e-6, short of 4.67e-6 |
+
+  The probe's 3.98e-5 / 4.01e-5 is right, and it is not a tangency artefact: the edge lies on the screw's net, about 4.5e-6 off
+  the true wall, and at 1.3 deg that moves the crossing about 4e-5. That distance is one the record does not claim. The record
+  holds its own claim, which main's did not. Test: `rod_into_thread::the_touching_sections_hold_their_record_of_the_true_walls`
+  (4001 samples per edge, the true screw distance by foot point).
+- Thread feet: Brett's conditional ruling failed condition (b). `both_hands_refuse_a_section_proved_off_the_crease_it_follows`
+  stays ignored, waiting on PF2954. PF2656 builds feet 0..2e-6 (64/90 faces, same volumes as foot 0); 3e-6 refuses `AfterFoot`;
+  5e-6 builds with 2 `FacesCross` + 2 `LoopsCross` undecided.
+- Costs: instructions:u on one pinned core, debug assertions off, op alone = op run minus a load-only run, best of 3.
+  rod_into_thread thread less rod: main 15.717e9, branch 15.719e9 (+0.01%), pin 2.613e9 (the pin's own probe, ScrewWalls
+  Joined, volume 8.215501084680806). scx is 6.0x the pin on main and on the branch; the gap was there before this slice.
+  Thread suite, whole tests, main -> branch: both_hands_cut_the_closed_form_volume 234.7e9 -> 151.8e9 (0.65x),
+  both_hands_cut_where_their_edges_cross_the_ends 562.4e9 -> 243.2e9 (0.43x), thread_in_bore cross bore 91.2e9 -> 84.7e9
+  (0.93x), thread_tip_ease 82.7e9 -> 81.3e9 (0.98x); rod_into_thread, thread_on_shank, thread_cross_hole_mesh and
+  thread_in_bore crest within 0.03%. The pin was not measured on the thread suite.
+- Check lines: sampled: crossings with no certified span bound (rim spans, unproved spans, the field path, uncertified gaps)
+  and contacts, Sampled `Owed::NetGap` (186) at `scx-boolean` imprint `sections`, angle form in `net_shift`; the thread cases
+  (thread_both_hands crease and flanks, thread_in_bore, thread_tip_ease, rod_into_thread). A certified rim term is PF2997 and
+  the field-path term PF2996. retries: none. slow-downs: a second Krawczyk test per span the first proves, on net pairs only
+  (`// perf:` at the site); the measured thread cases got no slower (above). pin-shape: none. solidcore bugs: none new.
+## PF3001 as built (12-06, area-partner-cert-1): a net read at a smooth joint is proved on its partner's own surface
+
+Hardening of "PF2832 as built" and "PF2992 as built" (cylnet-review-1 point 1). scx-check reads a
+NURBS face at a smooth joint as the plane or cylinder `C'` that `recognize_kinds` proves it within
+its read bound of (its recorded accuracy, the zone where none). The closed forms then prove `C'`
+one with the partner's surface `C` only within the pair's reach, so the net alone could lie about
+twice the reach off `C`, where the coincident rule skips boundary points and traces no crossing.
+Now, where the closed forms answer one surface, `flat_coincident` also asks `on_partner` for each
+NURBS face: `certificate::on_analytic` over the net restricted to its uv box clipped to its domain
+(`inside_box`), against the other face's reading itself (the exact plane or cylinder where the
+partner is one; the other net's reading where both are nets), at the same read bound, nothing
+owed. Not proved (refuted, undecided, budget, refusal): the pair is asked as before. Only the
+acceptance of a reading narrows; no pair is read that was not read before. No pin route (the
+pin's checks have no certified face-pair read).
+
+**Verdicts.** t_rig (`rig_corpus_progress`, gate) passes: no line worse than `rig_count.txt`.
+`pf2984` tests pass unchanged (the union and cut stay Full clean). PF2832's
+`cross::tests::flat_nurbs_faces_across_a_smooth_joint_are_one_plane` and
+`a_boundary_running_on_past_a_shared_corner_is_no_crossing` pass. cylnet-review-1's probe
+variants, re-run (a scratch test, not committed: one net of the pf2984 union elevated once each
+way, its interior control points moved; Full check, main vs branch):
+
+| variant | main | branch |
+|---|---|---|
+| base | clean | clean |
+| radial dip 5e-6 | clean (read) | 1 SsiRefused (not read: net off C past its bound) |
+| radial dip 1e-5, 3.6e-5 | 1 SsiRefused | 1 SsiRefused |
+| dip 1e-3 | clean | clean |
+| bulge 1e-5, 3.6e-5 | 1 SsiRefused | 1 SsiRefused |
+| bulge 1e-3 | clean | clean |
+| ellipse x(1+1e-5) | clean (read) | 1 SsiRefused (not read) |
+| ellipse 5e-5 | 1 SsiRefused | 1 SsiRefused |
+| ellipse 1e-3 | clean | clean |
+
+Two moves, both clean -> undecided (stricter): nets whose fitted `C'` was within its bound but
+which lie past it off `C` itself are no longer read as `C`. No finding appears or goes; nothing
+gets looser. (The fold variant was not rebuilt; it is not read on main either.)
+
+**Tests.** `cross::tests::a_net_past_its_bound_off_its_partners_surface_is_not_read_as_it`: a flat
+net against the same sheet lifted 0.5 and 1.5 zones (reach two zones, so the closed form answers
+one plane at both): read at 0.5, not at 1.5, each net on its own reading; a cylinder's side as a
+net against coaxial cylinders of radius off by 0, 0.5, 1.5 and -1.5 zones: on, on, not, not.
+
+**Measured** (instructions:u, one pinned core, server-side test profile, base = main 2af3ff192b,
+head = this branch, both binaries built in one tree; best of 2 or 3):
+
+| case | main | branch |
+|---|---|---|
+| t_rig shell/566 (op + rig Full check) | 177.978e9 | 178.045e9 (+0.037%) |
+| pf2984 union test (2 unions, 2 Full checks, volumes) | 6.04881e9 | 6.04969e9 (+0.015%) |
+
+The pin: no equivalent check (the work is scx-check's own), so no pin figure; the pin's shell op on
+566 is not touched.
+
+- retries: none. Checked the diff: the one shape near it is the added condition on PF2832/PF2992's existing gate (a reading not proved on the partner leaves the pair to be asked as it was before PF2832, as an unproved recognition already does); the gate is decided from the geometry before the pair is asked, no ask is repeated, nothing is loosened.
+- slow-downs: one surface certificate per NURBS face of a pair the closed form proves one surface
+  (`// perf:` at the site); +0.037% on 566, +0.015% on the pf2984 union test.
+- sampled: none. solidcore bugs: none. pin-shape: none.

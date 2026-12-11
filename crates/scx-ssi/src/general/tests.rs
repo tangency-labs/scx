@@ -200,6 +200,7 @@ fn a_march_that_meets_no_seed_at_the_rim_is_stalled_there() {
         tol,
         1e-9,
         None,
+        None,
         false,
         &mut budget,
         &Stop::new(),
@@ -283,6 +284,7 @@ fn a_shallow_exit_short_of_the_corner_ends_at_the_corner_seed() {
             &[],
             tol,
             1e-9,
+            None,
             None,
             false,
             budget,
@@ -534,6 +536,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
         curve: CurveBound::ToIntersection(mm(1e-7)),
         on_surface: [OnSurface::Exact, OnSurface::Within(mm(2e-7))],
         away: None,
+        definitions: None,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(
@@ -793,6 +796,7 @@ fn a_seed_beside_a_touched_rim_is_inside_not_on_the_rim() {
         &[],
         tol,
         1e-9,
+        None,
         None,
         false,
         &mut budget,

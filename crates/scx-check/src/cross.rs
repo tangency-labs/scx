@@ -375,6 +375,16 @@
 //! continuing-boundary proof below is the plane's alone, so a cylinder's reading carries no
 //! normal for it. Two nets, or a plane and a net, are still read as planes only.
 //!
+//! *On the partner's own surface* (row `PF3001`). A net's reading is proved within its bound
+//! of the surface `C'` recognition fits it, and the closed forms prove `C'` one with the
+//! partner's surface `C` only within the pair's reach, so the net alone could lie about
+//! twice the reach off `C`, where the coincident rule skips boundary points and traces no
+//! crossing. So where the closed forms answer one surface, each NURBS face is also proved
+//! within its bound of the other face's reading itself (`C` where the other face is a plane
+//! or a cylinder; the other net's reading where both are nets), by the surface certificate
+//! over its uv box clipped to its domain; where that is not proved the pair is asked as
+//! before. Only a reading's acceptance narrows: no pair is read that was not read before.
+//!
 //! *Continuing boundaries.* Where one face's boundary runs on past a corner both faces use
 //! along the other face's own edge (the two bottom edges of a wall split by a connector),
 //! the coincident rule scores it against the other face's `sd`, which is at most its
@@ -468,6 +478,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis, closure};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
+use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
     point_curve_gap, recognize_kinds,
@@ -738,11 +749,7 @@ fn read_as(
         _ => return None,
     }
     let over = inside_box(face)?;
-    let bound = face
-        .accuracy()
-        .map(|a| a.length().mm())
-        .filter(|&a| a > 0.0)
-        .unwrap_or(zone);
+    let bound = read_bound(face, zone);
     let accuracy = Accuracy::new(Length::from_mm(bound))?;
     let kinds = match kind {
         Read::Plane => RecognizeKinds::Plane,
@@ -757,6 +764,52 @@ fn read_as(
         Ok(Some(r)) if r.owed.is_empty() && r.deviation.mm() <= bound => Some(r.surface),
         _ => None,
     }
+}
+
+/// The bound a NURBS face is read within at a smooth joint: its recorded accuracy, the zone
+/// where none is recorded (module doc, "Flat faces as their planes").
+fn read_bound(face: Face<'_>, zone: f64) -> f64 {
+    face.accuracy()
+        .map(|a| a.length().mm())
+        .filter(|&a| a > 0.0)
+        .unwrap_or(zone)
+}
+
+/// Whether `face` lies within its [`read_bound`] of `partner`, the surface the other face of a
+/// smooth joint is read as (module doc, "On the partner's own surface"; row `PF3001`): true
+/// for a face that is no NURBS net (it is read as itself); for a net, whether
+/// [`on_analytic`] proves every point of its surface over its uv box clipped to its domain
+/// ([`inside_box`]) within that bound of `partner` itself, with nothing owed. A refutation,
+/// an undecided certificate, a partner of no analytic kind or a refusal is false: the pair is
+/// then asked as before. The certificate's work is charged to `budget`.
+fn on_partner(
+    face: Face<'_>,
+    partner: &Surface,
+    zone: f64,
+    stop: &Stop,
+    budget: &mut Budget,
+) -> bool {
+    if !matches!(face.surface(), Surface::Nurbs(_)) {
+        return true;
+    }
+    let Some(kind) = Analytic::of(partner) else {
+        return false;
+    };
+    let Some(over) = inside_box(face) else {
+        return false;
+    };
+    let Ok(Surface::Nurbs(net)) = face.surface().restrict(over) else {
+        return false;
+    };
+    let bound = read_bound(face, zone);
+    let Some(tol) = Accuracy::new(Length::from_mm(bound)) else {
+        return false;
+    };
+    let mut own = Budget::new(budget.remaining());
+    let proof = on_analytic(&net, &kind, tol, &mut own, stop);
+    // A share is at most what is left, so this charge fits.
+    let _ = budget.charge(own.used().min(budget.remaining()));
+    matches!(proof, Ok(Proof::Proved { bound: b }) if b.mm() <= bound)
 }
 
 /// The plane `face` lies on, [`read_as`] a plane (module doc, "Flat faces as their planes").
@@ -851,7 +904,14 @@ fn flat_coincident(
         Read::Cylinder => (cylinder_box(a, &pa, ea)?, cylinder_box(b, &pb, eb)?),
     };
     match analytic::intersect(&pa, &ba, &pb, &bb, reach, res) {
-        Closed::Solved(x @ Intersection::Coincident(_)) => Some((x, [pa, pb])),
+        // Each net proved on the other face's surface itself, not only on its own reading
+        // (module doc, "On the partner's own surface"; row PF3001).
+        // perf: one certificate per NURBS face of a pair the closed form proves one surface.
+        Closed::Solved(x @ Intersection::Coincident(_))
+            if on_partner(a, &pb, zone, stop, budget) && on_partner(b, &pa, zone, stop, budget) =>
+        {
+            Some((x, [pa, pb]))
+        }
         _ => None,
     }
 }
@@ -2325,7 +2385,8 @@ enum Cut {
 /// it is on a face with no loop and across a closed direction the box spans a whole period
 /// of. A strip's width in uv is its image's over a certified bound on the speed `|S_u|` (or
 /// `|S_v|`) over `uv` (`axes`, [`band::axis_speeds`] of `s` over `uv`: [`Surface::along`]
-/// on the three axes); `uv` whole when that bound is not finite (`axes` `None`). A sheet's
+/// on the three axes); `uv` whole when that bound is not finite (`axes` `None`), and every
+/// side kept whole where a pcurve's enclosure is not finite (row `PF2652`). A sheet's
 /// free edge counts as a seam here, which cuts less. `s` is the face's surface as the pair is
 /// asked (a blend's exact net, [`as_asked`]). `corner` is `(w, vertices)`: a side whose
 /// strip at `w` holds the whole pcurve of a curve edge ending at one of `vertices` is cut
@@ -2420,7 +2481,11 @@ fn inner(
     // other direction's narrow strip: a point of a narrow strip of that direction reaching
     // the seam first is within `narrow` of it, the seam point within `2 narrow` of the
     // seam's end in that strip, and that end is a vertex of curve edges (module doc).
-    for l in face.loops() {
+    // A pcurve whose enclosure is not finite (a chart's turn over a closed run of its curve)
+    // places no strip: every side is kept whole, and a closed direction is still cut to one
+    // period below (row `PF2652`: a thread's crest wall of two and a half turns, asked whole,
+    // left the field path no NURBS form of its box and was refused `Unresolved` of size 0).
+    'uses: for l in face.loops() {
         for u in l.uses() {
             let (bx, by, ends) = match u.geom() {
                 UseGeom::Point(p) => (Ivl::new(p.x, p.x), Ivl::new(p.y, p.y), None),
@@ -2434,7 +2499,8 @@ fn inner(
                 }
             };
             if !(bx.is_finite() && by.is_finite()) {
-                return Some(uv);
+                sides = [[Cut::Whole; 2]; 2];
+                break 'uses;
             }
             let ends = ends.map(|[p, q]| [(p.x, q.x), (p.y, q.y)]);
             let [hn_u, hn_v] = hn;
@@ -7111,6 +7177,92 @@ mod tests {
             }
         }
         assert_eq!(Read::of(side.surface(), &on), Read::Cylinder);
+    }
+
+    /// Row PF3001: a net read as its plane is also proved on its partner's reading itself.
+    /// Face `a` of the flat sheet against face `b` of the same sheet lifted `lift` off it:
+    /// each net's own plane is proved, and at a reach of twice the zone the closed form answers
+    /// that the two planes are one at either lift, but a net lifted past its bound (the zone)
+    /// off its partner's plane is not read so; within it, it still is. The same for a net on
+    /// a cylinder against a coaxial cylinder of a radius off by part of the zone or more.
+    #[test]
+    fn a_net_past_its_bound_off_its_partners_surface_is_not_read_as_it() {
+        let (body, [a, _]) = flat_sheet();
+        let zone = body.resolution().zone().mm();
+        let doc = Document::with_resolution(body.resolution());
+        let reach = [Accuracy::new(Length::from_mm(2.0 * zone)).unwrap(); 2];
+        for (lift, read) in [(0.5, true), (1.5, false)] {
+            let mut d = body.clone().into_draft();
+            d.transform(
+                &scx_num::math::Affine::translation(Vec3::new(0.0, 0.0, lift * zone)),
+                &doc,
+            )
+            .unwrap();
+            let lifted = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let (fa, fb) = (body.face(a).unwrap(), lifted.face(a).unwrap());
+            let (stop, mut budget) = (Stop::new(), Budget::new(1 << 20));
+            let got = flat_coincident(
+                [(fa, fa.uv_box().unwrap()), (fb, fb.uv_box().unwrap())],
+                zone,
+                reach,
+                body.resolution(),
+                &mut BTreeMap::new(),
+                &stop,
+                &mut budget,
+            );
+            assert_eq!(got.is_some(), read, "lift {lift}: {got:?}");
+            // Each net on its own reading, and the two readings one plane at this reach.
+            let (pa, pb) = (
+                flat(fa, zone, &stop, &mut budget).unwrap(),
+                flat(fb, zone, &stop, &mut budget).unwrap(),
+            );
+            assert!(on_partner(fa, &pa, zone, &stop, &mut budget));
+            assert_eq!(on_partner(fa, &pb, zone, &stop, &mut budget), read);
+        }
+        // A cylinder's side as its NURBS image (row PF2992's reading), against the side of a
+        // coaxial cylinder whose radius is off by half the zone (on it) and by one and a half
+        // (not on it); an exact face is read as itself and needs no proof.
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let side_of = |radius: f64| {
+            let made = scx_testkit::bodies::made::cylinder(
+                &frame,
+                Length::from_mm(radius),
+                Length::from_mm(2.0),
+                &doc,
+            )
+            .unwrap();
+            let id = made
+                .body
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap()
+                .id();
+            (made.body, id)
+        };
+        let (made, id) = side_of(1.0);
+        let side = made.face(id).unwrap();
+        let image = side.surface().to_nurbs(&side.uv_box().unwrap()).unwrap();
+        let mut d = made.clone().into_draft();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        let net = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let net_side = net.face(id).unwrap();
+        let (stop, mut budget) = (Stop::new(), Budget::new(1 << 20));
+        assert!(on_partner(
+            side,
+            net_side.surface(),
+            zone,
+            &stop,
+            &mut budget
+        ));
+        for (off, on) in [(0.0, true), (0.5, true), (1.5, false), (-1.5, false)] {
+            let (other, oid) = side_of(1.0 + off * zone);
+            let partner = other.face(oid).unwrap().surface().clone();
+            assert_eq!(
+                on_partner(net_side, &partner, zone, &stop, &mut budget),
+                on,
+                "radius off by {off} zones"
+            );
+        }
     }
 
     /// Row PF2832 (continuing boundaries): on the flat sheet, face `a`'s bottom edge runs on
