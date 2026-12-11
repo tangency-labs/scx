@@ -80,11 +80,12 @@ fn truncation(n: usize, q: f64, one_less_q: f64, m: f64, span: f64) -> f64 {
     2.0 * m * (aliased_0 + aliased + tail) * (1.0 + scx_num::certified::gamma(12))
 }
 
-/// The length of the ellipse of semi-axes `a` and `b` over `range` (its angle), as a
-/// certified bracket no wider than `width` where its rounding lets it be (module docs);
-/// `None` where the series would cost more than the B-spline's halving may.
+/// The nodes the series takes for the ellipse of semi-axes `a` and `b` over `range` and the
+/// width asked (module docs, **Cost**), with the truncation bound `E` it leaves and the
+/// range's span; `None` where they would cost more than [`MOST_PRODUCTS`] or the bound does
+/// not hold. Decided before any node is evaluated.
 #[allow(clippy::cast_precision_loss)] // counts
-pub(crate) fn bracket(a: f64, b: f64, range: Extent1d, width: f64) -> Option<LengthBracket> {
+pub(crate) fn nodes(a: f64, b: f64, range: Extent1d, width: f64) -> Option<(usize, f64, Ivl)> {
     let (t1, t2) = (range.min(), range.max());
     if !(a > 0.0 && b > 0.0 && a.is_finite() && b.is_finite()) {
         return None;
@@ -106,10 +107,21 @@ pub(crate) fn bracket(a: f64, b: f64, range: Extent1d, width: f64) -> Option<Len
         }
         cut = truncation(n, q, one_less_q, m, span.hi);
     }
-    if !cut.is_finite() {
-        return None;
-    }
-    let length = series(a, b, t1, t2, span, n)?;
+    cut.is_finite().then_some((n, cut, span))
+}
+
+/// The length of the ellipse of semi-axes `a` and `b` over `range` (its angle), as a
+/// certified bracket no wider than `width` where its rounding lets it be (module docs), on
+/// `n` nodes leaving the truncation bound `cut` over `span` (from [`nodes`]); `None` where
+/// the sum is not finite.
+pub(crate) fn bracket(
+    a: f64,
+    b: f64,
+    range: Extent1d,
+    width: f64,
+    (n, cut, span): (usize, f64, Ivl),
+) -> Option<LengthBracket> {
+    let length = series(a, b, range.min(), range.max(), span, n)?;
     let lower = (length.lo - cut).max(0.0);
     let upper = round_up(length.hi + cut);
     let lower = (lower - lower * f64::EPSILON).max(0.0);
@@ -119,6 +131,28 @@ pub(crate) fn bracket(a: f64, b: f64, range: Extent1d, width: f64) -> Option<Len
         pieces: n,
         short: (upper - lower > width).then_some(Short::Floor),
     })
+}
+
+/// About the narrowest bracket the series can give for the ellipse of semi-axes `a` and `b`
+/// over `range` (ellipse-review-1 note 2): its stop test's floor, `eps M max(D, 2 pi)`, and
+/// the ends' sines' rounding, `eps (2k|t| + 1)` on each of the two sines of the term `k`,
+/// whose coefficient is at most `2 M q^k` over `2k`, summing to about
+/// `4 eps M |t| q / (1 - q)` with `|t|` the larger end. An estimate for choosing the route
+/// ([`crate::conic_length::ellipse_route`]), not a bound; infinite where `q` is not
+/// below 1.
+pub(crate) fn floor(a: f64, b: f64, range: Extent1d) -> f64 {
+    let (t1, t2) = (range.min(), range.max());
+    let (a, b) = (a.abs(), b.abs());
+    let q = (a - b).abs() / (a + b);
+    let m = (a * a + b * b).sqrt();
+    let far = t1.abs().max(t2.abs());
+    let sines = if q > 0.0 {
+        4.0 * far * q / (2.0 * a.min(b) / (a + b))
+    } else {
+        0.0
+    };
+    let floor = f64::EPSILON * m * ((t2 - t1).max(TAU) + sines);
+    if floor.is_nan() { f64::INFINITY } else { floor }
 }
 
 /// The series' sum on `n` nodes (`n` a power of two), as an interval holding the exact sum

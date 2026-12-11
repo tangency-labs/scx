@@ -2143,24 +2143,30 @@ fn ef(
         }
     }
     // Two copies of one curve, the edge's and the face's, may be apart by their recorded
-    // accuracies. The face's box is where its own copy reaches, so the edge's copy may pass
-    // that box's side by as much where the curve turns along it (a hole's edge at its
-    // lowest point), and the overlap read in the exact box breaks there into pieces whose
-    // inner ends meet no point. Where one run read over the box grown by those accuracies
-    // covers several pieces, they are one overlap. Only the gaps are bridged: the ends stay
-    // the exact box's, as at a corner where the edge leaves the face a grown run would go
-    // on past the corner's point.
+    // accuracies, and by the rounding of copies where nothing is recorded (two circles within
+    // it are one circle, as [`band_crossings`] reads them). The face's box is where its own
+    // copy reaches, so the edge's copy may pass that box's side by as much where the curve
+    // turns along it (a hole's edge at its lowest point; PF2989: a rod's end circle moved
+    // `1e-14` off a thread's start rim passes the end disc's box by that much for `2e-7` mm
+    // of the rim), and the overlap read in the exact box breaks there into pieces whose inner
+    // ends meet no point (where stage 2 then made an edge-edge contact of the two rims, at an
+    // arbitrary place along them, which held the march's end `1.2e-6` from it). Where one run
+    // read over the box grown by that much covers several pieces, they are one overlap. Only
+    // the gaps are bridged: the ends stay the exact box's, as at a corner where the edge
+    // leaves the face a grown run would go on past the corner's point.
+    // perf: one more read of the edge over the grown box, only where the exact box's read
+    // gave more than one overlap (before PF2989, only where an accuracy was recorded).
     let apart = acc
         .zip(face_acc)
         .map(|(p, q)| p.sum(q))
         .or_else(|| acc.or(face_acc).map(Accuracy::length))
-        .map_or(0.0, Length::mm);
+        .map_or(0.0, Length::mm)
+        .max(rounding_of_copies(ops.size()).mm());
     let pieces = hits
         .iter()
         .filter(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))
         .count();
-    if apart > 0.0
-        && pieces > 1
+    if pieces > 1
         && let Some(grown) = within(&surface, grown_by(&surface, over, apart))
     {
         let (wide, _) = read(&grown, budget)?;
