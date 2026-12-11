@@ -1225,3 +1225,55 @@ fn a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_l
         }
     }
 }
+
+/// Two rods (r 3 along x, r 2 along a direction `deg` degrees off it) crossing one above the
+/// other, the upper dipping `1e-6` into the lower (row PF2874): the overlap is a lens far
+/// thinner than the coincidence, one touch at the top of the lower rod, however the rods
+/// cross. At 30 to 60 degrees the field path traced the lens's loop, and the graph squares
+/// around it each claimed a touch at their side; the scattered claims refused it
+/// `Unresolved`, where square on it was one touch.
+#[test]
+fn rods_crossing_at_a_slant_a_hair_into_each_other_touch_once() {
+    let (ra, rb, h) = (3.0, 2.0, 1e-6);
+    let res = Resolution::default();
+    let rod = |o: Point3, along: scx_num::vector3d::Vec3, r: f64| {
+        let side = along.cross(v(0.0, 0.0, 1.0));
+        let c =
+            scx_surface::Cylinder::new(frame(o, along, side), Length::from_mm(r), Sense::Forward)
+                .unwrap();
+        let s = Surface::Cylinder(c);
+        // `u` runs along the circle by length: the whole of it is one period.
+        let round = s.domain().u.period().unwrap();
+        let e = Extent2d::from_bounds(0.0, 0.0, round, 20.0).unwrap();
+        (s, e)
+    };
+    for deg in [30.0_f64, 45.0, 60.0, 90.0] {
+        let t = deg.to_radians();
+        let along = v(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.0);
+        let a = rod(p(-10.0, 0.0, 0.0), v(1.0, 0.0, 0.0), ra);
+        let b = rod(p(-10.0 * along.x, -10.0 * along.y, ra + rb - h), along, rb);
+        for (x, y, way) in [(&a, &b, "ab"), (&b, &a, "ba")] {
+            let got = scx_ssi::general::intersect(
+                &x.0,
+                &x.1,
+                &y.0,
+                &y.1,
+                [Accuracy::ZERO; 2],
+                res,
+                res.approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{deg} {way}: {e:?}"));
+            assert!(
+                got.branches.is_empty() && got.nodes.is_empty(),
+                "{deg} {way}: {got:?}"
+            );
+            let [touch] = got.touches.as_slice() else {
+                panic!("{deg} {way}: {:?}", got.touches)
+            };
+            let d = (touch.point - p(0.0, 0.0, ra - 0.5 * h)).length();
+            assert!(d <= TOL, "{deg} {way}: touch {:?} off by {d}", touch.point);
+        }
+    }
+}
