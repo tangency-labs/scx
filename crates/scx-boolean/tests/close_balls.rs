@@ -180,3 +180,72 @@ fn a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty() {
         }
     }
 }
+
+/// PF2899: centres 5.623e-6 apart aslant the axes, under the resolution (1e-5): the balls are
+/// one surface within the tolerance (`scx_ssi` reads them coincident), so the union and the
+/// intersection are one ball, as from 1e-6 to 9.9e-6 along and square to the axes, and the
+/// difference, a crescent at most 5.623e-6 thick, is refused `ThinnerThanResolution` as there.
+/// The pin builds the union and the intersection as one ball too.
+///
+/// A's seam stands within the tolerance of B at every sample (4.6e-6) but 5.623e-6 off B's
+/// nearest meridian at the same parameter (the centres' distance), past the tolerance and
+/// past `NEAR` of the radius: no exact form, and its fit ran into B's pole
+/// (`no_exact_pcurve`). Its pcurve is now that meridian, its certified gap within the
+/// edge's reach and the zone, as for the seam 7e-6 off.
+#[test]
+fn balls_a_hair_apart_aslant_build_as_one_ball() {
+    let s = 1.0 / 3f64.sqrt();
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    let ball_volume = 4.0 / 3.0 * PI * R * R * R;
+    for dir in [Vec3::new(s, s, s), Vec3::new(s, -s, s)] {
+        let d = 5.623e-6;
+        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+            let (a, b) = (ball(c, doc), ball(c + dir * d, doc));
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(&a, &b, op, &mut cx);
+            if op == BooleanOp::Subtract {
+                assert!(
+                    matches!(
+                        got,
+                        Err(BooleanError::Refused(
+                            BooleanRefusal::ThinnerThanResolution { .. }
+                        ))
+                    ),
+                    "{dir:?} {op:?}: {:?}",
+                    got.as_ref().err().map(BooleanError::name)
+                );
+                continue;
+            }
+            let done = got.unwrap_or_else(|e| panic!("{dir:?} {op:?}: {}", e.name()));
+            let body = &done.body;
+            assert_eq!(body.faces().len(), 1, "{dir:?} {op:?}");
+            scx_check::contract(body, &mut cx, Contacts::Refused)
+                .unwrap_or_else(|e| panic!("{dir:?} {op:?}: contract {e:?}"));
+            let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(
+                found.is_clean(),
+                "{dir:?} {op:?}: {:?} {:?}",
+                found.list,
+                found.undecided
+            );
+            let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            let v = scx_mass::volume(
+                body,
+                acc,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            // One ball; the closed-form lens differs by the sub-resolution crescent,
+            // `pi R^2 d - pi d^3 / 12` (4.4e-4), within the rounding of the two closed forms.
+            assert!((v - ball_volume).abs() <= 1e-9, "{dir:?} {op:?}: {v}");
+            let crescent = PI * R * R * d - PI * d * d * d / 12.0;
+            let off = (v - want(op, d)).abs();
+            assert!((off - crescent).abs() <= 1e-9, "{dir:?} {op:?}: {v}");
+        }
+    }
+}

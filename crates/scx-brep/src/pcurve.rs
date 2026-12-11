@@ -967,8 +967,21 @@ impl Draft {
                                     off_surfaces(view.accuracy()).map(|r| r.acc.length().mm());
                                 let target = Target { zone, re, rec };
                                 // A curve off the surface: its projection's exact form
-                                // first (PF46).
-                                let off = matches!(cause, PcurveError::NotOnSurface { .. });
+                                // first (PF46). So too a circle within the tolerance at
+                                // every sample that has no form on the surface: one off
+                                // its nearest exact form (a sphere's meridian) by more than
+                                // `NEAR` and less than the tolerance, a form only the
+                                // projection's near one carries (PF2899: a ball's seam on a
+                                // ball 5.6e-6 beside it, whose fit runs into the pole). For
+                                // any other curve the projection has no form the exact
+                                // writer did not try. Decided from the cause, not retried.
+                                let off = match cause {
+                                    PcurveError::NotOnSurface { .. } => true,
+                                    PcurveError::NoClosedForm { .. } => {
+                                        matches!(curve, Curve::Circle(_))
+                                    }
+                                    _ => false,
+                                };
                                 let exact = off
                                     .then(|| {
                                         fitter
@@ -3312,7 +3325,21 @@ impl Fitter<'_> {
         let pc = match ruling_past_apex(curve, surface, interval) {
             Some(pc) => pc,
             None => {
-                pcurve_of_projection(curve, surface, interval, res, Length::from_mm(sum)).ok()?
+                match pcurve_of_projection(curve, surface, interval, res, Length::from_mm(sum)) {
+                    Ok(pc) => pc,
+                    // A circle whose nearest exact form (a sphere's meridian, which the chart
+                    // cannot carry past the poles) misses the projection's feet by more than
+                    // the tolerance: that form is no projection, but its gap is certified
+                    // below against the sum as any other's (PF2899: a ball's seam on a ball
+                    // 5.623e-6 beside it, the meridian's gap the centres' distance). The
+                    // projection's refusal names the case: the same near form it read
+                    // last, accepted here on its certified gap instead of on the feet.
+                    // perf: the near form is made a second time (a closed form, cheap).
+                    Err(PcurveError::Inexact { .. }) if matches!(curve, Curve::Circle(_)) => {
+                        scx_surface::near_form(curve, surface, interval, Length::from_mm(sum))?
+                    }
+                    Err(_) => return None,
+                }
             }
         };
         let gap = certified_gap(
