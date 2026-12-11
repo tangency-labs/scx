@@ -81194,6 +81194,56 @@ sampled: none. retries: none. slow-downs: one seam test per face at each corner 
 (`seamed_at`), and at a seam vertex up to three candidate boxes per run and closed direction.
 solidcore bugs: none. pin-shape: none.
 
+## PF2890 as built (12-06, area-unroll-ssi-2): a joint's closed curve read through its pass-through vertices
+
+PF2838 slice 4 left SLANT at every seam but ±90 and the SSPLIT family undecided. Rounding a
+slanted rim on the NURBS wall makes the rim's spring curve one closed curve in two edges. They
+are cut where the round's own seam meets the curve and again where the wall's seam does. At the
+round's seam vertex, two things kept the corner open.
+
+- **The round's seam uses are not exact moves.** Its pcurves lie at `pi / 2` and `5 pi / 2`,
+  each rounded on its own, so their difference misses the period by an ulp. Slices 2-3 asked
+  the ring tube for exact moves (`exact_shift`). The bit-exact condition is now replaced by an
+  enclosed one (`band::tube::seam_move`, ruled 12-06). Each point's move is read exactly
+  (`eft::two_sum`) and must lie within an ulp of each of the two stored coordinates and of the
+  period. The ulps between the uses are a sliver of the surface's parameters along the seam,
+  unread or read twice. The surface itself is periodic bit for bit, so every bound read over
+  the box holds there; the sliver is within the joint slack the tube already carries. No slack
+  was added and no tolerance raised. A pair one ulp past the round's real pair either way still
+  cancels; two ulps past does not.
+- **The wall's seam vertex lies inside the ball.** It is 0.37 from the round's seam vertex,
+  and the ball's least reach (about 0.47, from the dropped runs) holds it, so the edge from `V`
+  ended inside the ball and `corner::leaving` refused it. Where an edge's far end lies within
+  the ball's reach and is a pass-through vertex, the edge is read on through it
+  (scx-check `cross/corner.rs`, `run`, `through`; module doc "A pass-through vertex"). A
+  pass-through vertex is one where both faces the edge bounds pass the vertex once
+  (`pass_uses`: plainly, or across their own seam), from the edge onto one other edge, the same
+  for both. The edges must share one curve, their parameters running on bit for bit there.
+  Then `leaving` proves, as for any edge, that the run leaves the ball once and stays out. A run
+  that comes back round to `V` is cut at its middle, each of `V`'s two edges reading its half.
+  The chain is followed through at most 8 vertices (`THROUGH`, a choice of method).
+
+**Effect** (blend-track review probes, 510; slice 4 at 70 undecided): 31 undecided. 39 bodies
+are now Full-clean, all SLANT and SSPLIT bodies with the seam off ±90. None changed volume and
+no verdict was lost (311 probes refused by the builder, the same on both sides).
+
+**Tests.** scx-check `band::tube::tests::seam_uses_are_moves_of_each_other_by_the_period_to_an_ulp`
+(replaces `seam_uses_are_exact_moves_of_each_other`, which asked for an exact move and is
+removed on purpose: the round's own pair, the pair one ulp past either way and the move a tenth
+off the period are each checked here, alongside its old cases). scx-blend
+`rim_ring_on_nurbs::a_rim_round_on_a_nurbs_wall_with_the_seam_off_the_rims_ends_checks_clean`
+(seam at 0 at slope 0.3, and at 135 at slope 0.05: Full-clean, nothing undecided, the analytic
+round's volume to 1e-7). Pin tests: none.
+
+**Cost** (instructions:u, one pinned core, debug-assertions off, whole blend and check, against
+slice 4): review slant_top 904.499G -> 906.672G (+0.24%: the bodies now decided read their
+corners' balls and the work inside them); old_roof 1554.065G -> 1554.110G (+0.003%). The pin cannot run these bodies: they are built by scx-blend's review probes,
+with no pin harness.
+
+sampled: none. retries: none. slow-downs: per corner edge, one distance from the vertex, and
+where its far end lies in the ball a walk of the two faces' loops per pass-through vertex, at
+most 8 (`// perf:` on `run`). solidcore bugs: none. pin-shape: none.
+
 ## PF2823 as built (12-11, area-tess-refine-1): curved::refine keeps the face's triangulation between rounds
 
 A large NURBS face (a lofted drone fuselage, 2 m long) at chord 0.1 mm took 30-95 s: `refine`
