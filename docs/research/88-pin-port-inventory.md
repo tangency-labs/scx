@@ -81254,6 +81254,26 @@ crossings that have no true intersection. It does not, so no code changed.
 - Cost: none (test only). sampled: none. retries: none. slow-downs: none. solidcore bugs:
   none. pin-shape: none. No tests removed.
 
+## PF2858 as built (12-06, area-tilt-bore-1): an open section end outside its face is brought back onto it
+
+**Case.** sg-review-1's tilted counterbore: a 2.5 thick plate with a radius 1.5 pilot hole, less a ring (radius 3, 1 deep) whose bore, radius `1.5 + w`, leans `a` from `(w, 0, 1)` on the hole's axis. On main `Defect(LooseSection{[9, 6]})` at `a` = 8e-6 and 1.5e-5 (`w` = 0 and `a / 4`), and at 3e-5 with `w = a / 4`.
+
+**Cause.** The closed form (two cylinders parallel within the tolerance, `quadric::parallel`) gives the walls' crossings as two lines along the walls and clips them to the bore's uv box. The floor's rim is a level cut of the leaning wall, no iso line of it, so the box runs `1.5 a` past the rim and so did the lines (1.2e-5 under the floor at 8e-6). Stage 2 cuts a section where it crosses a rim at the rim's contact with the other face; here the rim lies within the zone of the hole's wall all round (stage 2's span, edge 8 on face 9, 0 to 2 pi), so no contact is made, the kept piece's end stays open 1.2e-5 past the rim, and `edge_end` finds no rim within the coincidence of it: the open-end branch of `sections` returned `LooseSection`.
+
+**Fix.** `faceface::back_on`: before an open end is read by `edge_end`, an end lying outside either face (`Place::Outside`) is brought back, by bisection from `judge`'s last sample before it (as `ends_beside` reads it), to the last place not outside the face, and the piece is cut there. What is cut off lies outside the face, no section of the pair. The route is chosen from the end's place up front; it is no retry: `edge_end` reads the end once. `edge_end` then makes the point on the rim and the stage goes on.
+
+**Results** (`crates/scx-boolean/tests/tilted_bore.rs`, three tests):
+- `a` = 8e-6 (`w` 0, 2e-6), 1.5e-5 (`w` 0): `ThinnerThanResolution` from `guard::thin_at_contacts` (`lost_sliver`): the crescent at the floor is a wall thinner than the resolution between the hole and the counterbore, pinched to the rim. Opening it would cut the crescent part past the resolution off (Brett's sub-resolution ruling (b), (c)). The pin builds them (docs/12 `sub-resolution-wall-pinched-to-four-fins`, fourth input).
+- `a` = 1.5e-5 with `w` = 3.75e-6: newly built, contract held (radial), the crescent kept 7.392e-5 (the pin's volume to four digits). The exact crescent is 7.512e-5: the band within the tolerance about each crossing is one place (PF670), and its tip, whose angle drifts with height on a leaning bore, is not kept; the test holds the kept volume between the exact crescent and its part more than the zone thick (6.64e-5). The same volume comes from the crescent alone (bore ∩ slab less the hole) on main. The full check leaves face 9 and the floor (18) undecided, `FacesCross` exhausted, as for the counterbore off axis and the `a` = 3e-5 case on main.
+- `a` = 3e-5 (`w` 0): as on main (built, crescent 9.000e-5 exact).
+- `a` = 3e-5 with `w` = 7.5e-6: `ThinnerThanResolution` from `guard::pinched_corner` (PF2740): the rim runs within the zone of the hole's wall about the crossing. The pin fails it too (`Status(1001)`).
+- `a` = 3e-6: `ThinWall` as on main (not reached by the change).
+
+**Checks.** scx-boolean's whole test program: 981 passed. t_rig `SCX_RIG_ONLY=booleans/` (538 lines, booleans and ladder 02-booleans): every line as blessed. clippy -D warnings on scx-boolean.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, release; op alone = the run with the Boolean less the run building the operands only). Main's Defects were cheap; the refusals now run through stage 4 and the build to the guard: 8e-6 10.15M -> 448.4M, 8e-6 `w` 2e-6 10.35M -> 317.6M, 1.5e-5 10.04M -> 171.0M, 3e-5 `w` 7.5e-6 1.52M -> 34.2M (refused later than main's defect; an early test before the build would be a new reading of the pinch, not tried). Built 1.5e-5 `w` 3.75e-6: 1.48M (main's Defect) -> 112.8M; the pin's op 6.46G (`solidcore_ops::boolean`, one call per process, op run less load run), scx 0.017x. Unchanged 3e-5: 16.63M both. slow-downs: the refusals above, over main's defect cost by 3.4x to 44x (declared; SD row asked of the coordinator).
+
+Pin tests: none (no pin change ported; the pin's route here is its own SSI and trim). Removed tests: none. sampled: none. retries: none (the bisection places the end, chosen from the end's place before `edge_end` reads it). solidcore bugs: docs/12 `sub-resolution-wall-pinched-to-four-fins`, fourth input (the pin keeps a crescent thinner than the resolution at the floor). pin-shape: none.
 ## PF2707 re-check as built (12-06, stealth-regress-1): both regressions build on main; a test from #27111's numbers
 
 - **Re-check.** The two SolidCraft stealth census solids that built at eef7f0719 and refused at
