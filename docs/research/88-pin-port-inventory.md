@@ -85911,3 +85911,26 @@ retries: none (one cut set decided before any fit; each piece's doubling is the 
 refinement the single fit had). slow-downs: slot_loft integrated volumes +0.05%; no other
 measured case is slower. sampled: `Owed::CreaseStations` as before (the joint's half gap is
 added to the record). solidcore bugs: none. pin-shape: none.
+
+## PF2953 (a) as found (12-11, area-chamfer-wedge-1-docs): the chain wedge read at link middles
+
+**Question.** The LEAN sym c1 chamfer (cylinder R 5 under a ridge roof of slopes 0.6, side made a NURBS face with its seam at `s`, whole rim chamfered 1) differs from the pin by -7.7e-5 at `s` = 30 and -2.0e-4 at `s` = 60, and both kernels change with `s`. Which link-middle wedge differs?
+
+**Found.** The ridge's ends are sharp corners, so each plane's rim is its own chain; the seam splits the first into links L1 (ridge end to seam) and L2. No link lies between planes, so the chain takes the narrowest wedge at its links' parameter middles (`chain::measure_chain`; the pin's `two_offsets::chain_wedge`), which is L1's. The two kernels read it at different points:
+
+| `s` | link | scx middle | scx wedge | pin middle | pin wedge |
+|---|---|---|---|---|---|
+| 30 | L1 | 15.000 deg | 97.652310 | 14.468 deg | 97.385212 |
+| 30 | L2 | 105.000 | 119.799391 | 104.468 | 119.879671 |
+| 60 | L1 | 30.000 | 104.906823 | 28.917 | 104.405300 |
+| 60 | L2 | 120.000 | 116.459582 | 118.917 | 116.766108 |
+
+The other plane's rim is read at -90 degrees in both (120.963757). scx's rim is an exact ellipse whose parameter is the angle. The pin's rim is one rational quadratic from ridge end to ridge end, split at the seam, so its parameter middles sit off the angular ones (the pin's own analytic-cylinder probe gives the same rational rim). With L1's wedge set to the pin's (a local probe override, not committed), scx gives 508.578121533 at 30 (pin 508.578126256, -9.3e-9) and 507.374543075 at 60 (pin 507.374544990, -3.8e-9, and Full-clean where scx's own reading leaves the check undecided, `SsiRefused` faces 20/22). So the wedge code is a faithful port; the gap is the boolean's curve form (scx's exact ellipse against the pin's rational conic). No parity fix is proposed: matching it would mean giving up the exact ellipse.
+
+**Seam dependence (both kernels).** Pin volumes by `s`: 501.910445 at 0 and 180 (no split: the seam-free truth), 505.697201 at 90, 506.019328 at 85/95, 506.609530 at 75/105, 507.374545 at 60/120, 508.578126 at 30/150; refused at ±10, 170 and within 2 of the ridge. scx (branch tip 493d5ee481 of blend-track-gap-6, where the family builds): the same shape of spread, 505.697 to 508.539; refused at 0 and 180 (`Corner Turn`), so scx cannot build the seam-free body itself. Recorded as `bug:chamfer-wedge-at-link-middle` (docs/12).
+
+**Seam-independent wedges, measured (probe override, nothing committed).** Each run sets every link's wedge to one value over the 37 seams of `review_btg3`'s SEAMS list plus 0 and 180:
+- the unsplit rim's middle (120.963757, every link): 22 build, each within 5e-9 to 9.3e-8 of the pin's seam-free 501.910445; against today's reading 3 seams flip from built to refused (`Overflow NoCrossing` at 90.0005, 89.9995, -90) and 2 from refused to built (90.002, 89.998, today `EdgeEndOffVertex`); the near-ridge seams still refuse (`Overflow` instead of `CornerSolve`);
+- the narrowest along the open chain (90, at the ridge ends; the pin's #25530 rule widened to open chains): 22 build at 519.7459, seam-free but 3.6% off the pin at every seam, since each chamfer is far smaller than asked off the ridge ends.
+
+retries: none (no code). slow-downs: none (no code). sampled: none. pin-shape: none.
