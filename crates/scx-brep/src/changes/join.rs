@@ -1,14 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! [`Changes::join`]: two operands' histories joined through the Boolean of them, and
-//! [`Changes::of_operand`], a history's source (research 90 N6).
+//! [`Changes::join`]: two operands' histories joined through the Boolean of them,
+//! [`Changes::join_all`], any number through a merge, and [`Changes::of_operand`], a
+//! history's source (research 90 N6).
 
 use super::then::{First, fate};
 use super::{Changes, Coincidence, EntityChanges, Operand, Origin, Origins, Tracked};
 use crate::brep::Brep;
 use crate::id::Entity;
-
-/// The Boolean's tool.
-const TOOL: Operand = Operand::from_raw(1);
 
 impl Changes {
     /// `body` as operand `k` of a history that starts from nothing: every live face, edge
@@ -52,23 +50,41 @@ impl Changes {
     /// names no entity of its own kind: an edge where the operands meet names the face of
     /// each it lies on. Every face is a piece of an operand's face.
     #[must_use]
-    pub fn join(self, tool: &Self, mut boolean: Self, body: &Brep, b: Operand) -> Self {
-        let first = First::of(tool);
-        // B's entity `e` in the joined history's terms.
-        let through = |e: Entity| -> Vec<Origin> {
-            first
-                .own(e)
-                .into_iter()
-                .map(|o| match o {
-                    Origin::Operand(..) | Origin::Free => o,
-                    Origin::Offset(x) => Origin::Operand(b, x),
-                    o => o.part_of().map_or(Origin::Free, |x| Origin::Operand(b, x)),
-                })
-                .collect()
+    pub fn join(self, tool: &Self, boolean: Self, body: &Brep, b: Operand) -> Self {
+        self.join_all(&[(tool, b)], boolean, body)
+    }
+
+    /// [`Changes::join`] for an edit of any number of operands, a merge's: `boolean`'s
+    /// operand `k + 1` is read through `tools[k]`, its history and the operand its start
+    /// body is, as `join` reads B's. An operand past `tools` keeps its number.
+    ///
+    /// With every history empty it renumbers the operands: `tools[k]` as
+    /// `(&Changes::default(), n)` names `boolean`'s operand `k + 1` as operand `n`. A
+    /// fold that merges bodies a group at a time joins each group's history so, to name
+    /// the bodies it started from.
+    #[must_use]
+    pub fn join_all(self, tools: &[(&Self, Operand)], mut boolean: Self, body: &Brep) -> Self {
+        let firsts: Vec<(First, Operand)> = tools.iter().map(|&(t, b)| (First::of(t), b)).collect();
+        // Operand `k`'s entity `e` in the joined history's terms, `None` past `tools`.
+        let through = |k: Operand, e: Entity| -> Option<Vec<Origin>> {
+            let at = usize::try_from(k.raw()).ok()?.checked_sub(1)?;
+            let (first, b) = firsts.get(at)?;
+            Some(
+                first
+                    .own(e)
+                    .into_iter()
+                    .map(|o| match o {
+                        Origin::Operand(..) | Origin::Free => o,
+                        Origin::Offset(x) => Origin::Operand(*b, x),
+                        o => o.part_of().map_or(Origin::Free, |x| Origin::Operand(*b, x)),
+                    })
+                    .collect(),
+            )
         };
-        let faces = read_tool(&mut boolean.faces, &through);
-        let edges = read_tool(&mut boolean.edges, &through);
-        let vertices = read_tool(&mut boolean.vertices, &through);
+        let count = u32::try_from(tools.len()).unwrap_or(u32::MAX);
+        let faces = read_tool(&mut boolean.faces, count, &through);
+        let edges = read_tool(&mut boolean.edges, count, &through);
+        let vertices = read_tool(&mut boolean.vertices, count, &through);
         let mut out = self.then(boolean, body, |k| k);
         fold(&mut out.faces, faces);
         fold(&mut out.edges, edges);
@@ -77,21 +93,27 @@ impl Changes {
     }
 }
 
-/// `boolean`'s origins in B read through `through`, and its coincidences from B taken out:
-/// each as the entity it lies on after the Boolean and the origins it stands for.
+/// `boolean`'s origins in its tools (operands 1 to `tools`) read through `through`, and its
+/// coincidences from them taken out: each as the entity it lies on after the Boolean and the
+/// origins it stands for.
 fn read_tool<I: Tracked>(
     k: &mut EntityChanges<I>,
-    through: &impl Fn(Entity) -> Vec<Origin>,
+    tools: u32,
+    through: &impl Fn(Operand, Entity) -> Option<Vec<Origin>>,
 ) -> Vec<(I, Vec<Origin>)> {
     let read = |list: &[Origin]| -> Vec<Origin> {
         list.iter()
             .flat_map(|&o| match o {
-                Origin::Operand(TOOL, e) => through(e),
+                Origin::Operand(t, e) => through(t, e).unwrap_or_else(|| vec![o]),
                 o => vec![o],
             })
             .collect()
     };
-    let tagged = |list: &[Origin]| list.iter().any(|o| matches!(o, Origin::Operand(TOOL, _)));
+    let tool = |t: Operand| (1..=tools).contains(&t.raw());
+    let tagged = |list: &[Origin]| {
+        list.iter()
+            .any(|o| matches!(o, Origin::Operand(t, _) if tool(*t)))
+    };
     for (_, origins) in &mut k.created {
         if tagged(origins.as_slice()) {
             *origins = Origins::normal(read(origins.as_slice()));
@@ -108,24 +130,24 @@ fn read_tool<I: Tracked>(
             m.taken = taken;
         }
     }
-    if !k.coincident.iter().any(|c| c.operand == TOOL) {
+    if !k.coincident.iter().any(|c| tool(c.operand)) {
         return Vec::new();
     }
     let to = fate(k);
     let (from_tool, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut k.coincident)
         .into_iter()
-        .partition(|c| c.operand == TOOL);
+        .partition(|c| tool(c.operand));
     k.coincident = rest;
     from_tool
         .into_iter()
         .filter_map(|c| {
             let onto = to.get(&c.onto).copied().unwrap_or(Some(c.onto))?;
-            Some((onto, through(c.entity.into())))
+            Some((onto, through(c.operand, c.entity.into())?))
         })
         .collect()
 }
 
-/// The coincidences from B, read through its history, into the joined history `k`.
+/// The coincidences from the tools, read through their histories, into the joined history `k`.
 fn fold<I: Tracked>(k: &mut EntityChanges<I>, coincident: Vec<(I, Vec<Origin>)>) {
     if coincident.is_empty() {
         return;

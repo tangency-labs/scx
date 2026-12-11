@@ -22,12 +22,13 @@
 //! ([`carry`]) as the pin's `Origin` provenance does. Where the profile starts inside the
 //! bodies, the kept solid runs to where it leaves their material.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, edge_middle, face_normal_angle};
 use scx_boolean::{BooleanError, Faces, Membership, NoItems, Rule, merge};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Carry, FaceId, FaceSide, RegionId, carry};
+use scx_brep::{Brep, Carry, Changes, EdgeId, FaceId, FaceSide, Operand, RegionId, Touch, carry};
 use scx_make::{MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
@@ -52,10 +53,12 @@ const START_CAP_ANGLE: f64 = core::f64::consts::PI - CAP_ANGLE;
 /// it past. The pin's `BLOCKING_ANGLE`.
 const BLOCKING_ANGLE: f64 = core::f64::consts::FRAC_PI_2 + CAP_ANGLE;
 
-/// The most bodies [`prism_to_next`] takes in one merge beside the prism (a
-/// [`Membership`] holds 64 operands). Bodies whose box is apart from the prism's are left out
-/// before the count; the pin takes up to 10 000 (its `MAX_BODIES`).
-pub const MAX_BODIES: usize = 63;
+/// The most bodies [`prism_to_next`] takes. The pin's `MAX_BODIES`.
+pub const MAX_BODIES: usize = 10_000;
+
+/// The most operands one merge takes (a [`Membership`] holds 64): the near bodies beside the
+/// prism, or the bodies of one group united when there are more.
+const MERGE_MOST: usize = 64;
 
 /// An extrusion up to the next solid: the profile, its plane, how far to look.
 #[derive(Debug, Clone, Copy)]
@@ -88,7 +91,7 @@ pub enum NextFace {
 #[derive(Debug, Clone)]
 pub struct Next {
     /// The kept solid, proved; its changes are against the prism (operand 0), body `j` of
-    /// the bodies given named as operand `j + 1`.
+    /// the bodies given named as operand `j + 1`, whether or not it is near the prism.
     pub kept: Featured<NoItems>,
     /// For each face of the kept solid, what it is a piece of.
     pub from: BTreeMap<FaceId, NextFace>,
@@ -108,7 +111,7 @@ pub enum UpToCause {
     Direction,
     /// No stop was given. [`ErrorKind::Refused`].
     NoStops,
-    /// More than [`MAX_BODIES`] bodies meet the prism's box. [`ErrorKind::Unsupported`].
+    /// More than [`MAX_BODIES`] bodies were given. [`ErrorKind::Refused`].
     TooManyBodies(usize),
     /// No face of the prism faces back along `along` (no start cap). [`ErrorKind::Refused`].
     NoStartCap,
@@ -162,15 +165,13 @@ impl Caused for UpToCause {
             Self::Reach(_)
             | Self::Direction
             | Self::NoStops
+            | Self::TooManyBodies(_)
             | Self::NoStartCap
             | Self::NothingWithin
             | Self::PartlyClear { .. } => ErrorKind::Refused,
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::TooManyBodies(_)
-            | Self::RunsOnPast { .. }
-            | Self::Unproved { .. }
-            | Self::Mixed => ErrorKind::Unsupported,
+            Self::RunsOnPast { .. } | Self::Unproved { .. } | Self::Mixed => ErrorKind::Unsupported,
             Self::StartLost | Self::Build => ErrorKind::Defect,
             Self::Exhausted => ErrorKind::Exhausted,
             Self::Cancelled => ErrorKind::Cancelled,
@@ -296,10 +297,9 @@ struct Kept {
 fn starting(
     done: Done<NoItems>,
     own: &BTreeMap<FaceId, Tag>,
-    of: &[BTreeMap<FaceId, Tag>],
+    of: &[&BTreeMap<FaceId, Tag>],
 ) -> Option<Kept> {
-    let operands: Vec<&BTreeMap<FaceId, Tag>> = of.iter().collect();
-    let tags = carry(&done.changes.faces, own, &operands, &Join);
+    let tags = carry(&done.changes.faces, own, of, &Join);
     let mut lumps = Vec::new();
     let mut faces = Vec::new();
     for r in done.body.lumps() {
@@ -327,6 +327,83 @@ fn starting(
     })
 }
 
+/// An operand of the To Next merge beside the prism: a near body given, or a group of them
+/// united.
+struct Member<'a> {
+    body: Cow<'a, Brep>,
+    /// Its faces' tags, each naming the given bodies' faces it is a piece of.
+    tags: BTreeMap<FaceId, Tag>,
+    /// How it was made from `start`: empty for a body given.
+    history: Changes,
+    /// The body its history starts from, as the given body's operand number (`j + 1`).
+    start: Operand,
+    /// The work its union spent.
+    work: u64,
+}
+
+impl Member<'_> {
+    /// Body `j` of the bodies given, named as operand `j + 1`.
+    fn given(j: usize, body: &Brep) -> Member<'_> {
+        let tags = body
+            .faces()
+            .map(|f| {
+                let tag = Tag {
+                    body: BTreeSet::from([(j, f.id())]),
+                    ..Tag::default()
+                };
+                (f.id(), tag)
+            })
+            .collect();
+        Member {
+            body: Cow::Borrowed(body),
+            tags,
+            history: Changes::default(),
+            start: Operand::from_raw(u32::try_from(j + 1).unwrap_or(u32::MAX)),
+            work: 0,
+        }
+    }
+}
+
+/// `group` united as one member (the pin's `union_all` of the bodies), its tags carried
+/// across the union and its history joined to its members' ([`Changes::join_all`]), so its
+/// faces name the bodies given. A group of one is that member.
+fn united<'a>(mut group: Vec<Member<'a>>, cx: &mut Cx<'_>) -> Result<Member<'a>, BooleanError> {
+    if group.len() < 2 {
+        return group.pop().ok_or(BooleanError::Refused(
+            scx_boolean::BooleanRefusal::NoOperands,
+        ));
+    }
+    let operands: Vec<&Brep> = group.iter().map(|m| m.body.as_ref()).collect();
+    let done = merge(&operands, cx)?.select(
+        &Rule {
+            solid: &|m: Membership| m != Membership::NONE,
+            faces: Faces::Boundary,
+        },
+        cx,
+    )?;
+    let (first, rest) = group.split_first().ok_or(BooleanError::Refused(
+        scx_boolean::BooleanRefusal::NoOperands,
+    ))?;
+    // By operand number: the first member is operand 0.
+    let of: Vec<&BTreeMap<FaceId, Tag>> = group.iter().map(|m| &m.tags).collect();
+    let tags = carry(&done.changes.faces, &first.tags, &of, &Join);
+    let tools: Vec<(&Changes, Operand)> = rest.iter().map(|m| (&m.history, m.start)).collect();
+    let history = first
+        .history
+        .clone()
+        .join_all(&tools, done.changes, &done.body);
+    let work = group
+        .iter()
+        .fold(done.report.work, |w, m| w.saturating_add(m.work));
+    Ok(Member {
+        body: Cow::Owned(done.body),
+        tags,
+        history,
+        start: first.start,
+        work,
+    })
+}
+
 fn of_bodyq(e: BodyqError) -> UpToCause {
     match e {
         BodyqError::Exhausted { .. } => UpToCause::Exhausted,
@@ -345,13 +422,14 @@ fn of_bodyq(e: BodyqError) -> UpToCause {
 /// ([`CAP_ANGLE`]): the start cap faces against it, the far cap with it. The prism is the
 /// caller's: its other faces are taken to run along `along`, as the pin takes them. Bodies
 /// whose box is apart from the prism's stop nothing and are left out before the merge.
-/// The inputs are unchanged.
+/// Where more than 63 are near, they are united a group of 64 at a time first (a merge
+/// takes 64 operands), as the pin unites them all. The inputs are unchanged.
 ///
 /// # Errors
 ///
 /// [`FeatureError::Op`] with an [`UpToCause`]: `along`, an empty `bodies`, more than
-/// [`MAX_BODIES`] near the prism and a prism with no start cap at [`Stage::Params`]; the
-/// merge at [`Stage::Boolean`]; the kept lumps' refusals, the build and the budget at
+/// [`MAX_BODIES`] bodies and a prism with no start cap at [`Stage::Params`]; the
+/// unions and the merge at [`Stage::Boolean`]; the kept lumps' refusals, the build and the budget at
 /// [`Stage::Select`]. [`FeatureError::Contract`] when the result fails the contract.
 pub fn prism_to_next(
     prism: &Brep,
@@ -368,6 +446,9 @@ pub fn prism_to_next(
     if bodies.is_empty() {
         return Err(params(UpToCause::NoStops));
     }
+    if bodies.len() > MAX_BODIES {
+        return Err(params(UpToCause::TooManyBodies(bodies.len())));
+    }
     // A body apart from the prism's box changes no cell of the merge.
     let near: Vec<usize> = match prism.bounding_box() {
         Some(pb) => (0..bodies.len())
@@ -380,9 +461,6 @@ pub fn prism_to_next(
             .collect(),
         None => (0..bodies.len()).collect(),
     };
-    if near.len() > MAX_BODIES {
-        return Err(params(UpToCause::TooManyBodies(near.len())));
-    }
 
     // The prism's faces, each its own tag; the caps by their proved normal angle.
     let mut budget = cx.budget();
@@ -403,28 +481,34 @@ pub fn prism_to_next(
     if !own.values().any(|t| t.start) {
         return Err(params(UpToCause::NoStartCap));
     }
-    // Operand 0 is the prism (its tags are `own`); operand k + 1 is near[k].
-    let mut of: Vec<BTreeMap<FaceId, Tag>> = vec![BTreeMap::new()];
-    let mut operands: Vec<&Brep> = vec![prism];
+    let boolean = |e| fail(Stage::Boolean, UpToCause::Boolean(e));
+    let mut members = Vec::with_capacity(near.len());
     for &j in &near {
         let Some(&b) = bodies.get(j) else {
             return Err(select(UpToCause::Build));
         };
-        operands.push(b);
-        of.push(
-            b.faces()
-                .map(|f| {
-                    let tag = Tag {
-                        body: BTreeSet::from([(j, f.id())]),
-                        ..Tag::default()
-                    };
-                    (f.id(), tag)
-                })
-                .collect(),
-        );
+        members.push(Member::given(j, b));
     }
+    // More near bodies than one merge takes beside the prism: united a group at a time, as
+    // the pin unites them all, until they fit.
+    while members.len() >= MERGE_MOST {
+        let mut groups = Vec::new();
+        let mut rest = members.into_iter().peekable();
+        while rest.peek().is_some() {
+            let group: Vec<Member<'_>> = rest.by_ref().take(MERGE_MOST).collect();
+            groups.push(united(group, cx).map_err(boolean)?);
+        }
+        members = groups;
+    }
+    // Operand 0 is the prism (its tags are `own`); operand k + 1 is members[k].
+    let none = BTreeMap::new();
+    let of: Vec<&BTreeMap<FaceId, Tag>> = core::iter::once(&none)
+        .chain(members.iter().map(|m| &m.tags))
+        .collect();
+    let operands: Vec<&Brep> = core::iter::once(prism)
+        .chain(members.iter().map(|m| m.body.as_ref()))
+        .collect();
 
-    let boolean = |e| fail(Stage::Boolean, UpToCause::Boolean(e));
     // perf: the merge folds every near body in turn where main's profile form subtracted
     // their union; with two or more bodies it costs more than main (up to +41% op-only on the
     // tests' cases, all still several times under the pin's), the price of each face's lineage.
@@ -438,13 +522,37 @@ pub fn prism_to_next(
             cx,
         )
         .map_err(boolean)?;
-    // A start cap face the air selection keeps whole, unsplit, has air over all of it, so no
-    // piece of it bounds the profile inside: the inside selection is built only when some
-    // start face was cut or lost (it never changes the answer, only skips work).
+    // A start cap face the air selection keeps as it was (its id, its geometry and the same
+    // unchanged edges bounding it: not cut, trimmed, holed, merged or lost) has air over all
+    // of it, so no piece of it bounds the profile inside: the inside selection is built only
+    // when some start face was changed (it never changes the answer, only skips work). A
+    // body over part of a start face changes its edges even when the face keeps its id, so a
+    // kept id alone is not enough. A face whose region was renumbered (a `Touch::Boundary`
+    // for its sides alone, as when the air falls into several lumps) is still whole.
+    let air_faces = &air.changes.faces;
+    let air_edges = &air.changes.edges;
+    let edges_of = |b: &Brep, f: FaceId| -> Option<BTreeSet<EdgeId>> {
+        let face = b.face(f)?;
+        Some(
+            face.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .map(|u| u.edge().id())
+                .collect(),
+        )
+    };
     let whole = |f: FaceId| {
-        air.body.face(f).is_some()
-            && air.changes.faces.split_of(f).is_none()
-            && air.changes.faces.removed.binary_search(&f).is_err()
+        let kept = edges_of(&air.body, f);
+        kept.is_some()
+            && kept == edges_of(prism, f)
+            && air_faces.touch(f) != Some(Touch::Geometry)
+            && air_faces.split_of(f).is_none()
+            && air_faces.removed.binary_search(&f).is_err()
+            && !air_faces.merged.iter().any(|m| m.survivor == f)
+            && kept.iter().flatten().all(|&e| {
+                air_edges.touch(e).is_none()
+                    && air_edges.split_of(e).is_none()
+                    && !air_edges.merged.iter().any(|m| m.survivor == e)
+            })
     };
     let inside = if own.iter().filter(|(_, t)| t.start).all(|(&f, _)| whole(f)) {
         None
@@ -462,7 +570,10 @@ pub fn prism_to_next(
         )
     };
     // Each selection's work counts the merge's; the merge ran once.
-    let work = air.report.work.saturating_add(
+    let work = members
+        .iter()
+        .fold(air.report.work, |w, m| w.saturating_add(m.work));
+    let work = work.saturating_add(
         inside
             .as_ref()
             .map_or(0, |d| d.report.work.saturating_sub(merged.work())),
@@ -546,7 +657,12 @@ pub fn prism_to_next(
         };
         from.insert(f.id(), n);
     }
-    let changes = done.changes.then(part, &body, |op| op);
+    // The merge names member k as operand k + 1: renamed to the bodies given, each body `j`
+    // operand `j + 1`, a united group's faces through its history.
+    let tools: Vec<(&Changes, Operand)> = members.iter().map(|m| (&m.history, m.start)).collect();
+    let changes = Changes::default()
+        .join_all(&tools, done.changes, &done.body)
+        .then(part, &body, |op| op);
     let report = Report::new(
         done.report.warnings,
         Vec::new(),

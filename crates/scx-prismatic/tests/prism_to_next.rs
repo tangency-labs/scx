@@ -265,3 +265,103 @@ fn a_body_within_the_column_is_not_passed() {
     let (v, hit, _) = kept(next_of(&beam, &[&wall], Vec3::new(1.0, 0.0, 0.0)));
     assert!(close(v, 20.0 * 10.0 * 10.0) && hit == [0], "{v} {hit:?}");
 }
+
+/// A start face the air keeps under its own id but trimmed or holed by a body over part of
+/// it: the profile starts partly inside, so it is refused as mixed, as the pin refuses it,
+/// never kept as the part in air alone.
+#[test]
+fn a_start_face_kept_but_trimmed_is_mixed() {
+    let column = make_box([0.0; 3], [10.0, 10.0, 50.0]);
+    let slab = make_box([-1.0, -1.0, 20.0], [12.0, 12.0, 2.0]);
+    // A block beside it over the strip x = 9 to 10, through the slab's height.
+    let side = make_box([9.0, -1.0, -5.0], [6.0, 12.0, 60.0]);
+    // The same strip, the block ending at z = 10, under the slab.
+    let low_side = make_box([9.0, -1.0, -5.0], [6.0, 12.0, 15.0]);
+    // An island under the middle of the start face, z = -5 to 5: the face is holed.
+    let island = make_box([3.0, 3.0, -5.0], [4.0, 4.0, 10.0]);
+    for (name, b) in [
+        ("side", &side),
+        ("low side", &low_side),
+        ("island", &island),
+    ] {
+        let e = refused(next_of(&column, &[b, &slab], UP));
+        assert_eq!(e, UpToCause::Mixed, "{name}");
+        let e = refused(next_of(&column, &[&slab, b], UP));
+        assert_eq!(e, UpToCause::Mixed, "{name}, the slab first");
+    }
+}
+
+/// The operand numbers `changes` names: in new faces' origins, merges and coincidences.
+fn operands_named(changes: &scx_brep::Changes) -> std::collections::BTreeSet<u32> {
+    use scx_brep::Origin;
+    let f = &changes.faces;
+    f.created
+        .iter()
+        .flat_map(|(_, o)| o.iter().copied())
+        .chain(f.merged.iter().flat_map(|m| m.taken.iter().copied()))
+        .filter_map(|o| match o {
+            Origin::Operand(k, _) => Some(k.raw()),
+            _ => None,
+        })
+        .chain(f.coincident.iter().map(|c| c.operand.raw()))
+        .collect()
+}
+
+/// The kept solid's changes name body `j` of the bodies given as operand `j + 1`, a body
+/// apart from the prism's box before it or not.
+#[test]
+fn the_changes_name_each_body_by_its_place() {
+    let column = make_box([0.0; 3], [10.0, 10.0, 50.0]);
+    let aside = make_box([40.0, 40.0, 0.0], [10.0, 10.0, 10.0]);
+    let slab = make_box([-1.0, -1.0, 20.0], [12.0, 12.0, 2.0]);
+    let n = next_of(&column, &[&slab], UP).unwrap();
+    assert_eq!(operands_named(&n.kept.changes), [1].into());
+    let n = next_of(&column, &[&aside, &slab], UP).unwrap();
+    assert_eq!(operands_named(&n.kept.changes), [2].into());
+    let n = next_of(&column, &[&aside, &aside, &aside, &slab], UP).unwrap();
+    assert_eq!(operands_named(&n.kept.changes), [4].into());
+    assert!(n.hit == [3], "{:?}", n.hit);
+}
+
+/// More bodies in the column's way than one merge takes beside it (64 here, then 65): they
+/// are united a group at a time, and the end still names the body it lies on, by its face
+/// and in the changes, past the first group.
+#[test]
+fn more_bodies_than_one_merge_takes() {
+    let column = make_box([0.0; 3], [10.0, 10.0, 50.0]);
+    let slab = make_box([-1.0, -1.0, 20.0], [12.0, 12.0, 2.0]);
+    // Thin slabs over the slab, z = 25 to 47.25 in steps of 0.35: none is reached.
+    let over: Vec<Brep> = (0..64)
+        .map(|i| make_box([-1.0, -1.0, 25.0 + 0.35 * f64::from(i)], [12.0, 12.0, 0.2]))
+        .collect();
+    for extra in [63, 64] {
+        let mut bodies: Vec<&Brep> = over.iter().take(extra).collect();
+        bodies.push(&slab);
+        let n = next_of(&column, &bodies, UP).unwrap();
+        assert!(close(volume(n.kept.body.body()), 2000.0));
+        assert!(n.hit == [extra] && !n.inside, "{:?}", n.hit);
+        let on_slab: Vec<_> = n
+            .from
+            .values()
+            .filter(|f| matches!(f, NextFace::Body { .. }))
+            .collect();
+        assert!(
+            matches!(on_slab[..], [NextFace::Body { body, .. }] if *body == extra),
+            "{on_slab:?}"
+        );
+        let k = u32::try_from(extra + 1).unwrap();
+        assert_eq!(operands_named(&n.kept.changes), [k].into());
+    }
+    // The slab first: it is in the first group united.
+    let mut bodies: Vec<&Brep> = vec![&slab];
+    bodies.extend(over.iter());
+    let n = next_of(&column, &bodies, UP).unwrap();
+    assert!(close(volume(n.kept.body.body()), 2000.0) && n.hit == [0]);
+    assert_eq!(operands_named(&n.kept.changes), [1].into());
+    // Past the pin's most bodies: refused before any work.
+    let many = vec![&slab; scx_prismatic::MAX_BODIES + 1];
+    assert_eq!(
+        refused(next_of(&column, &many, UP)),
+        UpToCause::TooManyBodies(scx_prismatic::MAX_BODIES + 1)
+    );
+}
