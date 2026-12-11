@@ -84081,3 +84081,83 @@ sampled: none. solidcore bugs: none.
 
 retries: none. slow-downs: shell under G2 corner +44% (pairs decided rather than refused;
 `// perf:` noted). pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2912 design (12-11, mesh-refine-1): a deferred lattice twice the side its bend asks, read to 15/16 of the chord
+
+Measured on the lofted fuselage at chord 0.1 under `Proofs::Defer`: 112 338 triangles, all lattice (55 250 points, no refine point, no failing triangle). The pin's display plan of the same body lays 24 302. The sampled grid sizes its lattice twice over. `Grid::side` holds an even lattice triangle to the chord at the sampled bend (with the `SIDE` margin). On top of that, `side_cap` applies the pin's own rule: `ASPECT` (2) times the side that sags the chord at radius `1 / k_max`. The pin uses only the second. Its lattice is twice the side its bend asks, and it then refines by the measured sag.
+
+Following the pin alone falls short on two counts.
+
+- **The cap alone (bend sizing off) does not finish.** On #813, six faces run past `ROUNDS` (faces 25, 62, 74, 84, 110, 115). Their lattice is the cap, a fifth of the body. Refinement then reaches the C0 knot lines that are no creases (`creases_of` drops a hinge under `MERGE` chords). There, triangles a few 1e-10 wide in `u` fail the fold test: their 3D normal is meaningless at that width. Each one's centroid lies on the same line and makes more of them, about 1.2 times as many each round, from round 21 on face 25.
+- **A coarse lattice read at four points misses sag.** The true deviation (the probe's six-way subdivision, feet on the surface) reaches 0.145 of a 0.1 chord with the cap alone, and 0.104 at a lattice twice the bend's side. Where the surface over a triangle is its second-order form `Q`, the gap at `x` is `e(x) = 1/2 Σ w_i Q(p_i - x)`. Along a side `a`→`b` it is `t (1 - t) Q(b - a) / 2`, at its most (either sign) at the side's middle, which is read. `e` has an interior extreme only where its Hessian `-Q` is definite (a bowl or a dome) and its peak lies inside: the peak is the triangle's circumcentre `o` in `Q`'s metric, where `e = R² - |x - o|²`. On a saddle or a cylinder, every extreme lies on a side, so the four points (the middle and the inner sides' middles) read it whole. On a definite form with `o` inside, the share read is the least over the four points of `1 - |x - o|² / R²`. A random search over 20 000 triangles with local descent finds the least share 0.93750, so 15/16 is the bound (found numerically, not proved here).
+
+Design:
+
+1. A sampled grid's lattice side is `ASPECT` times the side its bend asks: both the chord side and the angle side. This is the pin's `face_size` rule, and the edge and cap limits still apply. The proved grid is unchanged.
+2. A sampled grid's triangle holds when its measured sag is at most 15/16 of the chord (`sampled::SEEN`). Its reported sag is the measured one over 15/16.
+
+Probe results, loft at chord 0.1 under Defer (record read included, 0.08G):
+
+| lattice side / reading | triangles | instructions | worst true deviation / chord |
+|---|---|---|---|
+| main (bend side, chord) | 112 338 | 4.46G | 0.78 |
+| cap alone, chord | 21 498 | 1.68G | 1.45 |
+| twice the bend side, chord | 33 724 | 1.92G | 1.006 |
+| twice the bend side, 0.95 chord | 34 488 | | 0.956 |
+| pin's display plan | 24 302 | 0.64G | not measured |
+
+As built: twice the bend side, read to 15/16 of the chord.
+
+| case | before | after | pin |
+|---|---|---|---|
+| loft, Defer | 4.46G / 113 018 | 1.99G / 34 718 (worst true deviation 0.956 chord) | 0.64G / 24 302 |
+| loft, Defer with the angle bound | | 2.12G / 34 742 | |
+| #813 capture, Defer | 66.0G / 491 212 | 41.3G / 215 494 | no record |
+| #813 capture, Prove | 175.7G / 345 836 | 175.7G / 345 836 (unchanged) | |
+| loft, `tessellate` | 6.97G / 143 418 | 6.97G / 143 418 (unchanged) | |
+
+The bumped block's sampled test (`tests/nurbs.rs`) measured a triangle's offset across the top's plane. That is at least the distance, but on the bump's slopes it reads up to a fifth more: 0.0059 where the nearest surface point is 0.0043 away, at chord 0.005. The test now takes the lesser of that offset and the length to the foot Newton finds. Both are at least the distance, so the bound is still one-sided.
+
+What remains of the loft gap (34 718 against 24 302 triangles, 1.99G against 0.64G):
+
+- About 1.4 times the pin's triangles. Reading to 15/16 of the chord asks about 1.07 times the points. The rest comes from the refinement the reading asks for and from the lattice's rim, not yet split between the two.
+- About 55k instructions per triangle, against the pin's 26k (record read taken out: 1.91G against 0.64G). Not yet profiled. The likely candidates are the CDT, where the pin advances a front, and the reads that refinement makes.
+
+Owed (`Owed::SampledDisplayMesh`, as before; the pin's method is `mesher::sag`, which reads the same four points and holds them to the whole chord): the 15/16 is for the second-order form. What the third and higher derivatives add over a triangle is not looked at, and 15/16 itself is a search result, not a proof. Saddles are the easy case: the four points read their whole quadratic gap (`the_points_read_see_all_of_the_sag_on_a_saddle`).
+
+### PF2912 sides read at their quarters too
+
+#813's capture, measured face by face (true deviation, six-way subdivision, feet on the surface), broke the chord on two faces with the middles alone:
+
+- face 84 at 1.22 times the chord;
+- face 94 at 1.002 times the chord.
+
+The previous lattice broke it on the same faces, at 1.20 and 1.03 times the chord, so this is not new. On face 84 the worst side is interior and 7.8 mm long. Its sag profile is lopsided: 0.095 at the middle, 0.129 at seven tenths of the length, 0.127 at three quarters. The bend gathers toward one end. That is the higher-order term the quadratic share leaves owed. It is not a saddle: saddles read whole, as above.
+
+`sampled::sag` now reads each inner side at a quarter, a half and three quarters (`SIDE_AT`), as well as the middle of the triangle.
+
+| case | middles only | with quarters | before PF2912 | pin |
+|---|---|---|---|---|
+| loft, Defer | 1.99G / 34 718 | 2.95G / 34 798 | 4.46G / 113 018 | 0.64G / 24 302 |
+| loft, Defer with the angle bound | 2.12G / 34 742 | 3.08G / 34 822 | | |
+| #813 capture, Defer | 41.3G / 215 494 | 51.7G / 216 136 | 66.0G / 491 212 | no record |
+| worst true deviation / chord, capture | 1.22 (face 84) | 0.993 (face 84) | 1.20 (face 84) | |
+| worst true deviation / chord, loft | 0.956 | 0.937 | 0.78 | |
+
+After this change, every curved face of the capture is within the chord. The worst are face 84 at 0.993 and face 74 at 0.979. Saddle triangles (indefinite second form at the middle) are no worse: face 84's worst is one of them.
+
+The quarters cost about a third more instructions than the middles alone, but no more triangles. Both cases still stay well under the pre-PF2912 instructions.
+## PF2917 as built (12-11, mesh-refine-1): the proved grid's sag is an enclosure
+
+Research 102 §9 found that `Grid::sag` did not enclose. It read a triangle's shape from the rounded scaled `uv`, with a `(1 + 8ε)` factor that covered the products but not the cancelling differences. It then accepted `sag <= chord (1 + 1e-12)` (`SLACK`).
+
+Now:
+
+- `Grid::shape` takes each difference in `uv` before it scales. That keeps each scaled difference within `2ε` of the exact one, relatively.
+- The doubled area's cancellation is charged against its products' sizes.
+- The enclosing circle is half the longest side only where the triangle is obtuse past any doubt; otherwise it is the circumcircle, which is never the smaller.
+- `Grid::sag` rounds its products and its sum up, and holds the chord with no slack.
+
+Cost: none measurable. Triangles are unchanged on the loft (143 418, `tessellate` and Prove) and on the #813 capture (Prove 345 836). Instructions: loft `tessellate` 6.972G → 6.971G, loft Prove 7.0871G → 7.0873G, capture Prove 175.726G → 175.710G.
+
+Not this row: `turns` still holds the angle with `SLACK`, and the sampled (Defer) arm still holds its measured reading with it. That reading is not a bound in the first place.
