@@ -750,8 +750,11 @@ fn a_lofted_fuselage_meshes_closed_within_the_chord() {
 /// rounds a face has: that was a defect at chords 0.5 and 0.1. The face now holds the chord in
 /// `uv` before any flip (the pin's order) and ends there when the rounds run out: every face is
 /// meshed, closed and within the chord, and any triangle sharper than the angle is on a face
-/// named unshaped with why. (The pin shapes this wall to the angle; its in-place shaping is
-/// PF1101.)
+/// named unshaped with why. Shaped as the pin does it (PF1101: each point added is the
+/// circumcentre's closest point on the surface, the pin's `project`; a point carried to `uv` by
+/// the thin triangle's affine map alone landed beside the triangle's corners, was crowded, and
+/// left 3,314 of the 61-section wall's 3,418 triangles at 0.003 rad at chord 2), no face is left
+/// unshaped at any of the three chords, as the pin leaves none.
 #[test]
 fn a_lofted_fuselage_under_the_min_angle_meshes_or_names_its_unshaped_face() {
     let angle = scx_tess::MESH_MIN_ANGLE;
@@ -773,6 +776,11 @@ fn a_lofted_fuselage_under_the_min_angle_meshes_or_names_its_unshaped_face() {
                 stats.unmeshed.is_empty(),
                 "chord {chord}: {:?}",
                 stats.unmeshed
+            );
+            assert!(
+                stats.unshaped.is_empty(),
+                "chord {chord}: {:?}",
+                stats.unshaped
             );
             let m = oracle::Mesh {
                 vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
