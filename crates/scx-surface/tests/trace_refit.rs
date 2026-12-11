@@ -455,7 +455,7 @@ fn a_kinked_end_run_and_its_neighbourhood_are_refitted_smooth_within_the_bound()
     let floor = 1e-5;
     let members = [TraceMember::Space(&c3), TraceMember::OnSurface(&c2, &s)];
     let budget = 1e-3;
-    let out = smooth_trace(&members, budget, floor).unwrap().unwrap();
+    let out = smooth_trace(&members, budget, floor, &[]).unwrap().unwrap();
     let (f3, f2) = (space(&out.curves[0]), uv(&out.curves[1]));
     assert_eq!(f3.knots(), f2.knots());
     assert!(largest_turn(f3) < 1e-4, "{}", largest_turn(f3));
@@ -476,7 +476,7 @@ fn a_kinked_end_run_and_its_neighbourhood_are_refitted_smooth_within_the_bound()
     within(&out, &c3, &c2, &samples);
     // a budget under the move: left as it is
     assert_eq!(
-        smooth_trace(&members, out.bounds[0] / 2.0, floor).unwrap(),
+        smooth_trace(&members, out.bounds[0] / 2.0, floor, &[]).unwrap(),
         None
     );
 }
@@ -501,7 +501,7 @@ fn a_kinked_inner_run_is_refitted_between_the_kept_pieces_derivatives() {
     assert!(largest_turn(&c3) > 2.0);
     let floor = 1e-5;
     let members = [TraceMember::Space(&c3), TraceMember::OnSurface(&c2, &s)];
-    let out = smooth_trace(&members, 1e-3, floor).unwrap().unwrap();
+    let out = smooth_trace(&members, 1e-3, floor, &[]).unwrap().unwrap();
     let (f3, f2) = (space(&out.curves[0]), uv(&out.curves[1]));
     assert!(largest_turn(f3) < 1e-4, "{}", largest_turn(f3));
     assert!(largest_turn(f2) < 1e-4, "{}", largest_turn(f2));

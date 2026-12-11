@@ -745,9 +745,7 @@ impl Bernstein2 {
         let mut left = Vec::with_capacity(self.c.len());
         let mut right = Vec::with_capacity(self.c.len());
         for row in self.rows() {
-            let (l, r) = split_1d(row, t);
-            left.extend(l);
-            right.extend(r);
+            split_1d_into(row, t, &mut left, &mut right);
         }
         (
             Self {
@@ -763,11 +761,42 @@ impl Bernstein2 {
         )
     }
 
-    /// The two halves split at `t` of the first parameter.
+    /// The two halves split at `t` of the first parameter: [`split_1d_into`]'s levels run
+    /// on whole rows, each coefficient by the same arithmetic as down its column, so the
+    /// same bits as splitting the transpose along `v`.
     #[must_use]
     pub fn split_u(&self, t: f64) -> (Self, Self) {
-        let (l, r) = self.transpose().split_v(t);
-        (l.transpose(), r.transpose())
+        let w = self.dv + 1;
+        let mut left = Vec::with_capacity(self.c.len());
+        let mut right = self.c.clone();
+        for k in 0..=self.du {
+            if k > 0 {
+                for i in 0..=self.du - k {
+                    for j in 0..w {
+                        let (a, b) = (
+                            right.get(i * w + j).copied().unwrap_or(0.0),
+                            right.get((i + 1) * w + j).copied().unwrap_or(0.0),
+                        );
+                        if let Some(x) = right.get_mut(i * w + j) {
+                            *x = (1.0 - t) * a + t * b;
+                        }
+                    }
+                }
+            }
+            left.extend_from_slice(right.get(..w).unwrap_or(&[]));
+        }
+        (
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: left,
+            },
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: right,
+            },
+        )
     }
 
     /// The polynomial on `[u0, u1] x [v0, v1]` (inside the square), reparametrised to
@@ -969,26 +998,33 @@ impl Algebra for Bernstein2 {
 }
 
 /// de Casteljau's halves of the Bernstein coefficients `c` at `t`.
-fn split_1d(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
-    let mut left = Vec::with_capacity(c.len());
-    let mut right = Vec::with_capacity(c.len());
-    let mut cur = c.to_vec();
-    while let (Some(&first), Some(&last)) = (cur.first(), cur.last()) {
-        left.push(first);
-        right.push(last);
-        if cur.len() == 1 {
-            break;
+fn split_1d_into(c: &[f64], t: f64, left: &mut Vec<f64>, right: &mut Vec<f64>) {
+    // The levels run in place over the right half's slots: level `k` writes its values over
+    // the first `n - k`, so the slot `n - 1 - k` keeps level `k`'s last value, which is the
+    // right half's coefficient there; the left half takes each level's first. Each value is
+    // `(1 - t) a + t b` of the level before, as a level built anew from it.
+    let start = right.len();
+    right.extend_from_slice(c);
+    let Some(w) = right.get_mut(start..) else {
+        return;
+    };
+    let n = w.len();
+    for k in 0..n {
+        if k > 0 {
+            for i in 0..n - k {
+                let (a, b) = (
+                    w.get(i).copied().unwrap_or(0.0),
+                    w.get(i + 1).copied().unwrap_or(0.0),
+                );
+                if let Some(x) = w.get_mut(i) {
+                    *x = (1.0 - t) * a + t * b;
+                }
+            }
         }
-        cur = cur
-            .windows(2)
-            .map(|w| match *w {
-                [a, b] => (1.0 - t) * a + t * b,
-                _ => 0.0,
-            })
-            .collect();
+        if let Some(&first) = w.first() {
+            left.push(first);
+        }
     }
-    right.reverse();
-    (left, right)
 }
 
 /// The value at `t` of the Bernstein coefficients `c` (de Casteljau; 0 for none), reduced

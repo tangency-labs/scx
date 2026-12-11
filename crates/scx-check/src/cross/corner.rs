@@ -218,9 +218,28 @@
 //!   the cone; every other bin is in. A definite difference (`q` of one sign all round)
 //!   leaves the cone empty: the faces meet only at `T`.
 //!
-//! **Smear.** The apexes (the edges' ends, `T` or the curve's nearest point) lie within `e`
-//! of `V`; a point at least `inner` from `V` is seen from `V` within `asin(e / inner)` of
-//! its direction from its apex, so every set is widened by that angle.
+//! **Smear.** The contact's apex (`T` or the curve's nearest point) lies within `e` of `V`;
+//! a point at least `inner` from `V` is seen from `V` within `asin(e / inner)` of its
+//! direction from its apex, so the meeting cone is widened by that angle.
+//!
+//! **Each edge from its own end** (row `PF2795`, rig 26766#2). The sectors are read from each
+//! edge's own end, not from one offset for all: an edge ending `o` from `V` has its cone
+//! widened by `asin(o / inner)`, or, where narrower, taken together with the end's own
+//! direction from `V` (each of its points is the end plus a positive multiple of a direction
+//! in its cone, so its direction from `V` lies between the two). A saddle end's edge (PF2256)
+//! ends its vertex's whole recorded miss from `V`, and that miss is the pair's allowance, so
+//! one offset for all the apexes left the inner disc no room; the edges ending at `V` itself
+//! are read as before. Where the in edge's pcurve ends at another point than the out edge's
+//! begins, the loop closes through the straight uv segment between them (`scx_brep`'s
+//! boundary), a boundary piece too: its image is the end nearer `V` plus `s` times the
+//! surface's partials enclosed over the segment's box applied to its uv step (mean value
+//! theorem, each coordinate). Where it leaves the inner disc its arc, from that end, joins the
+//! arc of the edge whose end it reaches (`None` where they do not meet), and where that edge
+//! is the shared edge `E`, the band beside it takes the piece too: both faces' pieces lie
+//! within `dev` of the chord from `V` to `E`'s end `P`, so the band's bound holds over the
+//! chord with `dev` for the trims' distance, and a chord point lies within half the chord, and
+//! `V`'s gap, of `V` or of `P`, both scoring at most that. A piece that leaves the inner disc
+//! beside any other edge, or on one face only, leaves the band undecided.
 //!
 //! **A shared edge decides its own band** (#21215 shelled 2, ruled 12-06). Where the two
 //! faces share an edge `E` from `V`, both are graphs over the plane in the ball, they lie on
@@ -422,6 +441,11 @@ fn cone(x: Ivl, y: Ivl) -> Option<(f64, f64)> {
     Some((mid + lo - pad, hi - lo + 2.0 * pad))
 }
 
+/// `p - 0` as an interval vector: differences of two are exact enclosures.
+fn ivp(p: Point3) -> Vec3<Ivl> {
+    iv(Vec3::new(p.x, p.y, p.z))
+}
+
 /// `v` as an interval vector.
 fn iv(v: Vec3) -> Vec3<Ivl> {
     Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
@@ -460,6 +484,9 @@ struct Passage {
     edges: [(Vec3<Ivl>, f64); 2],
     /// The out edge's id, then the in edge's.
     ids: [EdgeId; 2],
+    /// The two edges' ends at the vertex (out, then in): each edge's cone is read from its
+    /// own end (module doc, "Each edge from its own end").
+    ends: [Point3; 2],
 }
 
 /// The parameter run of `curve` over `over` from its end at the vertex (its start when
@@ -904,6 +931,7 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
                 return None;
             }
             let mut edges = [(iv(Vec3::new(0.0, 0.0, 0.0)), 0.0); 2];
+            let mut ends = [v; 2];
             let ids = [w.edge().id(), u.edge().id()];
             for (k, x) in [w, u].into_iter().enumerate() {
                 let e = x.edge();
@@ -921,15 +949,17 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
                     interval.max()
                 };
                 let d = leaving(curve, *interval, at_start, v, r)?;
-                let end = (curve.point(tv) - v).length();
-                if let Some(slot) = edges.get_mut(k) {
-                    *slot = (d, end);
+                let at = curve.point(tv);
+                if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
+                    *slot = (d, (at - v).length());
+                    *x = at;
                 }
             }
             found = Some(Passage {
                 foot: foot(f, vertex)?,
                 edges,
                 ids,
+                ends,
             });
         }
     }
@@ -944,20 +974,19 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
 fn shared_edge(
     [pa, pb]: [&Passage; 2],
     ccw: [bool; 2],
-    [e1, e2]: [Vec3<Ivl>; 2],
+    [arcs_a, arcs_b]: [&[(f64, f64); 2]; 2],
     [sa, sb]: [&Dirs; 2],
-) -> Option<(EdgeId, Dirs)> {
+) -> Option<(EdgeId, usize, Dirs)> {
     // The slot of `b`'s passage that puts the faces on opposite sides of an edge in slot `k`
     // of `a`'s.
     let other = |k: usize| if ccw[0] == ccw[1] { 1 - k } else { k };
     let k = (0..2).find(|&k| pa.ids.get(k).is_some() && pa.ids.get(k) == pb.ids.get(other(k)))?;
     let id = *pa.ids.get(k)?;
     let mut own = Dirs::none();
-    for d in [pa.edges.get(k)?.0, pb.edges.get(other(k))?.0] {
-        let (from, len) = cone(d.dot(e1), d.dot(e2))?;
+    for (from, len) in [*arcs_a.get(k)?, *arcs_b.get(other(k))?] {
         own.arc(from, len);
     }
-    (!sa.meets_outside(sb, sb, &own)).then_some((id, own))
+    (!sa.meets_outside(sb, sb, &own)).then_some((id, k, own))
 }
 
 /// What the ball at a vertex has measured, for [`edge_ball`].
@@ -1016,14 +1045,44 @@ fn edge_ball(
     faces: [Face<'_>; 2],
     passages: [&Passage; 2],
     ccw: [bool; 2],
-    axes: [Vec3<Ivl>; 2],
+    [arcs_a, arcs_b]: [&[(f64, f64); 2]; 2],
+    jumps: [Option<&Jump>; 2],
     [sec_a, sec_b]: [&Dirs; 2],
     cone: &Dirs,
     m: Reach,
     centred: &dyn Fn() -> Option<[f64; 2]>,
     trims: &[(EdgeId, [f64; 2])],
 ) -> Option<Local> {
-    let (id, own) = shared_edge(passages, ccw, axes, [sec_a, sec_b])?;
+    let (id, k, own) = shared_edge(passages, ccw, [arcs_a, arcs_b], [sec_a, sec_b])?;
+    // Gap pieces that leave the inner disc (module doc, "Each edge from its own end"): both
+    // faces' must reach `E`'s end, `P`, and each lies within `dev` of the chord from `V` to `P`.
+    let slots = [k, if ccw[0] == ccw[1] { 1 - k } else { k }];
+    let mut devs = [None, None];
+    for ((x, j), (p, slot)) in devs
+        .iter_mut()
+        .zip(jumps)
+        .zip(passages.into_iter().zip(slots))
+    {
+        let Some(j) = j.filter(|j| j.reach(m.v) >= m.inner) else {
+            continue;
+        };
+        if j.slot != slot {
+            return None;
+        }
+        let end = *p.ends.get(slot)?;
+        // `J(s) - (V + s (P - V)) = (near - V) + s (along - (P - V))`, `s` in `[0, 1]`.
+        let chord = ivp(end) - ivp(m.v);
+        let d = j.along - chord;
+        *x = Some((
+            ((j.near - m.v).length() + j.round + d.norm().hi) * (1.0 + 8.0 * f64::EPSILON),
+            end,
+        ));
+    }
+    let chord = match devs {
+        [None, None] => None,
+        [Some((da, pa)), Some((db, pb))] if pa == pb => Some(([da, db], pa)),
+        _ => return None,
+    };
     // An edge with no record lies within the zone of its curve, not on it, and a record is
     // proved only to the gaps' allowance (row `PF2744`).
     let zone = body.resolution().zone().mm();
@@ -1066,17 +1125,32 @@ fn edge_ball(
                 (t + (band + t) * g + 2.0 * fg * (1.0 + g)) * (1.0 + 4.0 * f64::EPSILON)
             })
             .fold(f64::INFINITY, f64::min);
-        let b = m
+        let mut b = m
             .in_bound
             .max(((band * band + lift * lift).sqrt() + m.gap) * (1.0 + 16.0 * f64::EPSILON));
+        // Over the gap pieces' band the chord takes `E`'s place, the devs the trims' (module
+        // doc, "Each edge from its own end"): a point there lies within the same bound of a
+        // chord point, which lies within half the chord, and `V`'s gap, of `V` or of `P`.
+        if let Some((dev, end)) = chord {
+            let wide = dev[0].max(dev[1]);
+            let lift = dev
+                .iter()
+                .zip(slopes)
+                .zip(m.face_gaps)
+                .map(|((&t, slope), fg)| {
+                    let g = (slope * slope - 1.0).max(0.0).sqrt();
+                    (t + (wide + t) * g + 2.0 * fg * (1.0 + g)) * (1.0 + 4.0 * f64::EPSILON)
+                })
+                .fold(f64::INFINITY, f64::min);
+            let half = 0.5 * ((end - m.v).length() + m.gap);
+            b = b.max(((wide * wide + lift * lift).sqrt() + half) * (1.0 + 16.0 * f64::EPSILON));
+        }
         (b <= m.allowed).then_some(b)
     };
-    let (ca, sa, sb) = (
-        cone.widened(m.smear),
-        sec_a.widened(m.smear),
-        sec_b.widened(m.smear),
-    );
-    if ca.meets_outside(&sa, &sb, &own.widened(m.smear)) {
+    // The sectors and `E`'s cone are read from each edge's own end; the contact's cone is
+    // widened by the smear about its apex.
+    let ca = cone.widened(m.smear);
+    if ca.meets_outside(sec_a, sec_b, &own) {
         return None;
     }
     let (r, inner) = match bound(m.slopes) {
@@ -1090,10 +1164,7 @@ fn edge_ball(
 /// The sector of face `f` in the plane (module doc): swept from the out edge's cone to the
 /// in edge's, counter-clockwise when `ccw`; `None` where a cone holds no direction or the
 /// two overlap.
-fn sector(p: &Passage, ccw: bool, [e1, e2]: [Vec3<Ivl>; 2]) -> Option<Dirs> {
-    let [(o, _), (i, _)] = p.edges;
-    let (o0, ol) = cone(o.dot(e1), o.dot(e2))?;
-    let (i0, il) = cone(i.dot(e1), i.dot(e2))?;
+fn sector([(o0, ol), (i0, il)]: [(f64, f64); 2], ccw: bool) -> Option<Dirs> {
     let tau = core::f64::consts::TAU;
     // The start of each cone measured counter-clockwise from the out cone's start.
     let rel = (i0 - o0).rem_euclid(tau);
@@ -1107,6 +1178,187 @@ fn sector(p: &Passage, ccw: bool, [e1, e2]: [Vec3<Ivl>; 2]) -> Option<Dirs> {
         s.arc(i0, (o0 + ol - i0).rem_euclid(tau));
     }
     Some(s)
+}
+
+/// The straight gap piece of a face's loop at the vertex (module doc, "Each edge from its own
+/// end"): where the in edge's pcurve ends at another point than the out edge's starts, the
+/// loop closes through the straight uv segment between them (`scx_brep`'s boundary), whose
+/// image runs from the end nearer the vertex, `near`, to the far end: every point of it is
+/// `near + s along` for some `s` in `[0, 1]` (mean value theorem over the segment's box, each
+/// coordinate), and the far end is the end of the passage's edge in slot `slot` (0 out, 1 in).
+#[derive(Clone, Copy, Debug)]
+struct Jump {
+    near: Point3,
+    along: Vec3<Ivl>,
+    slot: usize,
+    /// The ends' evaluation rounding: `near` and `far` are within it of the surface's points.
+    round: f64,
+}
+
+impl Jump {
+    /// The farthest a point of the piece lies from `v`.
+    fn reach(&self, v: Point3) -> f64 {
+        ((self.near - v).length() + self.round + self.along.norm().hi) * (1.0 + 8.0 * f64::EPSILON)
+    }
+}
+
+/// A gap piece whose surface partials are not enclosed over its uv box.
+struct Unenclosed;
+
+/// Face `f`'s gap piece at `vertex` ([`Jump`]), its surface read as `s` at the face's own
+/// parameters: `Ok(None)` where the loop closes there in uv (or the pass crosses a collapsed
+/// edge, a pole's own side), [`Unenclosed`] where the piece's partials are not enclosed.
+fn jump(f: Face<'_>, s: &Surface, vertex: VertexId, v: Point3) -> Result<Option<Jump>, Unenclosed> {
+    let Some((u, w)) = f
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| !collapsed(u.edge().shape()))
+        .map(|u| (u, u.next()))
+        .find(|(u, w)| u.end().id() == vertex && past_collapsed(*w).start().id() == vertex)
+    else {
+        return Ok(None);
+    };
+    if collapsed(w.edge().shape()) {
+        return Ok(None);
+    }
+    let end_uv = |x: scx_brep::Use<'_>| -> Option<Point2> {
+        let e = x.edge();
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
+            return None;
+        };
+        let t = if e.start().id() == vertex {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let UseGeom::Pcurve { curve: pc, .. } = x.geom() else {
+            return None;
+        };
+        Some(pc.point(t))
+    };
+    let (Some(uv0), Some(uv1)) = (end_uv(u), end_uv(w)) else {
+        return Ok(None);
+    };
+    if uv0 == uv1 {
+        return Ok(None);
+    }
+    let j = Extent2d::hull([uv0, uv1])
+        .and_then(|h| s.jet1_over(h))
+        .ok_or(Unenclosed)?;
+    let (du, dv) = (
+        Ivl::from(uv1.x) - Ivl::from(uv0.x),
+        Ivl::from(uv1.y) - Ivl::from(uv0.y),
+    );
+    let d = j.su * du + j.sv * dv;
+    let (a0, a1) = (s.point(uv0), s.point(uv1));
+    let scale = [a0, a1]
+        .iter()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(1.0_f64, |m, x| m.max(x.abs()));
+    let round = 64.0 * f64::EPSILON * scale;
+    // The in edge ends at `uv0`, the out edge (slot 0) starts at `uv1`.
+    Ok(Some(if (a0 - v).length() <= (a1 - v).length() {
+        Jump {
+            near: a0,
+            along: d,
+            slot: 0,
+            round,
+        }
+    } else {
+        Jump {
+            near: a1,
+            along: Vec3::new(
+                Ivl::from(0.0) - d.x,
+                Ivl::from(0.0) - d.y,
+                Ivl::from(0.0) - d.z,
+            ),
+            slot: 1,
+            round,
+        }
+    }))
+}
+
+/// The directions from `v`, in the plane, of every point of an edge (or gap piece) at least
+/// `inner` from `v` whose points are `end + w` with `w` along `d`'s directions (module doc,
+/// "Each edge from its own end"): `d`'s arc widened by `asin(off / inner)`, `off` the end's
+/// distance from `v`, or the arc of `d` together with the end's own direction from `v`
+/// (every such point is a positive sum of the two), whichever is narrower.
+fn end_arc(
+    d: Vec3<Ivl>,
+    end: Point3,
+    v: Point3,
+    inner: f64,
+    [e1, e2]: [Vec3<Ivl>; 2],
+) -> Option<(f64, f64)> {
+    let off = (end - v).length() * (1.0 + 4.0 * f64::EPSILON);
+    let widened = (off < inner)
+        .then(|| cone(d.dot(e1), d.dot(e2)))
+        .flatten()
+        .map(|(from, len)| {
+            let w = fmath::asin(off / inner) + 1e-9;
+            (from - w, len + 2.0 * w)
+        });
+    let joined = (off > 0.0)
+        .then(|| {
+            let a = ivp(end) - ivp(v);
+            let len = d.norm().mid();
+            let scaled = a * Ivl::from(len / off);
+            let h = d.hull(scaled);
+            cone(h.dot(e1), h.dot(e2))
+        })
+        .flatten();
+    match (widened, joined) {
+        (Some(x), Some(y)) => Some(if y.1 < x.1 { y } else { x }),
+        (x, y) => x.or(y),
+    }
+}
+
+/// The smallest arc holding arcs `a` and `b` where they meet, `None` where they do not or the
+/// union is a half turn or more.
+fn arc_union((a0, al): (f64, f64), (b0, bl): (f64, f64)) -> Option<(f64, f64)> {
+    let tau = core::f64::consts::TAU;
+    let rel = (b0 - a0).rem_euclid(tau);
+    let out = if rel <= al {
+        (a0, al.max(rel + bl))
+    } else {
+        let back = (a0 - b0).rem_euclid(tau);
+        if back > bl {
+            return None;
+        }
+        (b0, bl.max(back + al))
+    };
+    (out.1 < core::f64::consts::PI).then_some(out)
+}
+
+/// Face passage `p`'s two edges' arcs from `v` (out, then in) for points at least `inner`
+/// from `v` ([`end_arc`]), the gap piece `j` joined to the edge whose end it reaches where it
+/// leaves the inner disc.
+fn passage_arcs(
+    p: &Passage,
+    j: Option<&Jump>,
+    v: Point3,
+    inner: f64,
+    axes: [Vec3<Ivl>; 2],
+) -> Option<[(f64, f64); 2]> {
+    let [(od, _), (id, _)] = p.edges;
+    let [oe, ie] = p.ends;
+    let mut arcs = [
+        end_arc(od, oe, v, inner, axes)?,
+        end_arc(id, ie, v, inner, axes)?,
+    ];
+    if let Some(j) = j
+        && j.reach(v) >= inner
+    {
+        let x = arcs.get_mut(j.slot)?;
+        let off = ((j.near - v).length() + j.round) * (1.0 + 4.0 * f64::EPSILON);
+        if off >= inner {
+            return None;
+        }
+        let (from, len) = cone(j.along.dot(axes[0]), j.along.dot(axes[1]))?;
+        let w = fmath::asin(off / inner) + 1e-9;
+        *x = arc_union(*x, (from - w, len + 2.0 * w))?;
+    }
+    Some(arcs)
 }
 
 /// What the geometry at `vertex` (at `v`, of edge-end gap `gap`, [`super::corners`]) proves
@@ -1154,6 +1406,12 @@ pub(super) fn local(
     let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex, true, true) else {
         return Local::Open;
     };
+    // Each face's gap piece at the vertex, on the face's own parameters (module doc, "Each
+    // edge from its own end").
+    let (Ok(ja), Ok(jb)) = (jump(a, sa, vertex, at.v), jump(b, sb, vertex, at.v)) else {
+        return Local::Open;
+    };
+    let jumps = [ja, jb];
     let [sa, sb] = at.surfaces([sa, sb]);
     let At {
         v,
@@ -1328,21 +1586,22 @@ pub(super) fn local(
             ca.zip(cb).map(|(a, b)| [a, b])
         })
     };
-    let (Some(sec_a), Some(sec_b)) = (
-        sector(&pa, ccw[0], [ie1, ie2]),
-        sector(&pb, ccw[1], [ie1, ie2]),
-    ) else {
-        return Local::Open;
+    // Each face's arcs from the vertex for points at least `inner` from it (each edge from
+    // its own end, module doc), and its sector between them.
+    let arcs = |inner: f64| -> Option<[[(f64, f64); 2]; 2]> {
+        Some([
+            passage_arcs(&pa, jumps[0].as_ref(), v, inner, [ie1, ie2])?,
+            passage_arcs(&pb, jumps[1].as_ref(), v, inner, [ie1, ie2])?,
+        ])
     };
-    // The pole face's linear part goes with the apexes' offset: it lifts every point of the
-    // ball by at most `lean r + gap` past the quadratic bound (zero without a pole face).
-    let mut e = pa
-        .edges
-        .iter()
-        .chain(&pb.edges)
-        .map(|x| x.1)
-        .fold(0.0_f64, f64::max)
-        + lean_lift;
+    let sectors = |arcs: &[[(f64, f64); 2]; 2]| -> Option<[Dirs; 2]> {
+        Some([sector(arcs[0], ccw[0])?, sector(arcs[1], ccw[1])?])
+    };
+    // The apexes' offset (module doc, "Smear"): the contact's apex, read below; the edges'
+    // ends are read by each edge's own arc. The pole face's linear part goes with it: it lifts
+    // every point of the ball by at most `lean r + gap` past the quadratic bound (zero without
+    // a pole face).
+    let mut e = lean_lift;
     // The inner disc (module doc, "The inner disc"): the widest radius `x` past the apexes'
     // offset `e` whose bound `(x + hmag x^2 / 2 + e + gap)(1 + 16 eps)` is within the
     // allowance, the larger root of `hmag x^2 / 2 + x = room'`, rounded down.
@@ -1381,18 +1640,23 @@ pub(super) fn local(
             face_gaps,
         };
         let all = Dirs(vec![true; BINS]);
-        if let Some(ball) = edge_ball(
-            body,
-            [a, b],
-            [&pa, &pb],
-            ccw,
-            [ie1, ie2],
-            [&sec_a, &sec_b],
-            &all,
-            reach,
-            &centred,
-            trims,
-        ) {
+        if let Some(arcs) = arcs(inner)
+            && let Some([sec_a, sec_b]) = sectors(&arcs)
+            && let [arcs_a, arcs_b] = &arcs
+            && let Some(ball) = edge_ball(
+                body,
+                [a, b],
+                [&pa, &pb],
+                ccw,
+                [arcs_a, arcs_b],
+                [jumps[0].as_ref(), jumps[1].as_ref()],
+                [&sec_a, &sec_b],
+                &all,
+                reach,
+                &centred,
+                trims,
+            )
+        {
             return ball;
         }
     }
@@ -1577,11 +1841,16 @@ pub(super) fn local(
         };
     }
     let smear = fmath::asin(e / inner) + 1e-9;
-    let (ca, sa_, sb_) = (
-        cone_dirs.widened(smear),
-        sec_a.widened(smear),
-        sec_b.widened(smear),
-    );
+    // The sectors from each edge's own end (module doc, "Each edge from its own end"), the
+    // contact's cone widened about its apex.
+    let Some(arcs) = arcs(inner) else {
+        return Local::Open;
+    };
+    let Some([sec_a, sec_b]) = sectors(&arcs) else {
+        return Local::Open;
+    };
+    let [arcs_a, arcs_b] = &arcs;
+    let ca = cone_dirs.widened(smear);
     // A shared edge decides the band beside it (module doc), the cone read outside it.
     let face_gaps = pole_reads
         .each_ref()
@@ -1604,7 +1873,8 @@ pub(super) fn local(
         [a, b],
         [&pa, &pb],
         ccw,
-        [ie1, ie2],
+        [arcs_a, arcs_b],
+        [jumps[0].as_ref(), jumps[1].as_ref()],
         [&sec_a, &sec_b],
         &cone_dirs,
         reach,
@@ -1613,7 +1883,7 @@ pub(super) fn local(
     ) {
         return ball;
     }
-    if cone_dirs.is_empty() || !ca.meets(&sa_, &sb_) {
+    if cone_dirs.is_empty() || !ca.meets(&sec_a, &sec_b) {
         Local::Ball {
             at: v,
             r,
@@ -3455,6 +3725,64 @@ fn swept(bx: Extent2d, boxes: &[Extent2d], axis: usize, covered: bool) -> Vec<Ex
 mod tests {
     use super::*;
 
+    /// A passage's arcs, its edges ending at the vertex.
+    fn arcs_of(p: &Passage, axes: [Vec3<Ivl>; 2]) -> [(f64, f64); 2] {
+        passage_arcs(p, None, Point3::new(0.0, 0.0, 0.0), 1.0, axes).expect("the arcs")
+    }
+
+    /// Row PF2795: an edge whose end is a saddle end's miss from the vertex, about as far as
+    /// the inner disc reaches, is read from its own end: the arc holds every point of the edge
+    /// at least `inner` from the vertex, and is narrow, where the old single offset widened it
+    /// by `asin(o / inner)`, past a half turn.
+    #[test]
+    fn an_edge_from_a_missed_end_is_read_from_that_end() {
+        let v = Point3::new(1.0, 2.0, 3.0);
+        let o = 1.958e-3;
+        let end = Point3::new(1.0 + o, 2.0, 3.0);
+        // The edge's directions: along x, turning by at most 0.01 across.
+        let d = Vec3::new(Ivl::new(0.99, 1.0), Ivl::new(-0.01, 0.01), Ivl::from(0.0));
+        let axes = [iv(Vec3::new(1.0, 0.0, 0.0)), iv(Vec3::new(0.0, 1.0, 0.0))];
+        let inner = 1.95e-3;
+        let (from, len) = end_arc(d, end, v, inner, axes).expect("an arc");
+        assert!(len < 0.05, "{len}");
+        let tau = core::f64::consts::TAU;
+        for k in 0..=200 {
+            let t = f64::from(k) * 1e-4;
+            for w in [-0.01, 0.0, 0.01] {
+                let p = Vec3::new(o + t * 0.995, t * w, 0.0);
+                if p.length() < inner {
+                    continue;
+                }
+                let a = fmath::atan2(p.y, p.x);
+                assert!((a - from).rem_euclid(tau) <= len, "{a} {from} {len}");
+            }
+        }
+        // An end at the vertex keeps the edge's own cone.
+        let (_, at_v) = end_arc(d, v, v, inner, axes).expect("an arc");
+        assert!(at_v < 0.03, "{at_v}");
+    }
+
+    /// Row PF2795: two arcs join where they meet, and do not where they part.
+    #[test]
+    fn arcs_join_only_where_they_meet() {
+        let tau = core::f64::consts::TAU;
+        let (f, l) = arc_union((0.1, 0.2), (0.25, 0.2)).expect("they meet");
+        assert!(
+            (f - 0.1).abs() < 1e-15 && (l - 0.35).abs() < 1e-15,
+            "{f} {l}"
+        );
+        let (f, l) = arc_union((tau - 0.05, 0.1), (0.0, 0.3)).expect("across zero");
+        assert!(
+            (f - (tau - 0.05)).abs() < 1e-12 && (l - 0.35).abs() < 1e-12,
+            "{f} {l}"
+        );
+        assert!(arc_union((0.1, 0.1), (0.5, 0.1)).is_none());
+        assert!(
+            arc_union((0.0, 3.0), (2.9, 0.5)).is_none(),
+            "a half turn or more"
+        );
+    }
+
     /// A straight edge across the axes (row `PF2439`): its box holds a point 0.7 off it,
     /// where the box's distance is nothing; the line's own distance bounds it, rounded down.
     #[test]
@@ -3747,11 +4075,12 @@ mod tests {
             foot: Point2::new(0.0, 0.0),
             edges: [(x, 0.0), (y, 0.0)],
             ids: [EdgeId::from_raw(0), EdgeId::from_raw(1)],
+            ends: [Point3::new(0.0, 0.0, 0.0); 2],
         };
-        let Some(ccw) = sector(&p, true, [x, y]) else {
+        let Some(ccw) = sector(arcs_of(&p, [x, y]), true) else {
             panic!("the cones are apart")
         };
-        let Some(cw) = sector(&p, false, [x, y]) else {
+        let Some(cw) = sector(arcs_of(&p, [x, y]), false) else {
             panic!("the cones are apart")
         };
         let has = |d: &Dirs, deg: f64| d.0.get(Dirs::bin(deg * DEG)).copied() == Some(true);
@@ -4328,14 +4657,20 @@ mod tests {
             foot: Point2::new(0.0, 0.0),
             edges: [(out.0, 0.0), (inn.0, 0.0)],
             ids: [out.1, inn.1],
+            ends: [Point3::new(0.0, 0.0, 0.0); 2],
         };
         let a = pass((ex, e), (ey, EdgeId::from_raw(1)));
         let b = pass((d(0.0, -1.0), EdgeId::from_raw(2)), (ex, e));
-        let secs = |p: &Passage| sector(p, true, [ex, ey]);
+        let secs = |p: &Passage| sector(arcs_of(p, [ex, ey]), true);
         let (Some(sa), Some(sb)) = (secs(&a), secs(&b)) else {
             panic!("the cones are apart")
         };
-        let Some((id, own)) = shared_edge([&a, &b], [true; 2], [ex, ey], [&sa, &sb]) else {
+        let Some((id, _, own)) = shared_edge(
+            [&a, &b],
+            [true; 2],
+            [&arcs_of(&a, [ex, ey]), &arcs_of(&b, [ex, ey])],
+            [&sa, &sb],
+        ) else {
             panic!("opposite sides of E")
         };
         assert_eq!(id, e);
@@ -4344,33 +4679,78 @@ mod tests {
         // Folded: B from a direction in A's quadrant round to E, the faces overlapping
         // beside it.
         let folded = pass((d(1.0, 0.05), EdgeId::from_raw(2)), (ex, e));
-        let Some(sf) = sector(&folded, false, [ex, ey]) else {
+        let Some(sf) = sector(arcs_of(&folded, [ex, ey]), false) else {
             panic!("the cones are apart")
         };
-        assert!(shared_edge([&a, &folded], [true, false], [ex, ey], [&sa, &sf]).is_none());
-        assert!(shared_edge([&a, &folded], [true; 2], [ex, ey], [&sa, &sf]).is_none());
+        assert!(
+            shared_edge(
+                [&a, &folded],
+                [true, false],
+                [&arcs_of(&a, [ex, ey]), &arcs_of(&folded, [ex, ey])],
+                [&sa, &sf]
+            )
+            .is_none()
+        );
+        assert!(
+            shared_edge(
+                [&a, &folded],
+                [true; 2],
+                [&arcs_of(&a, [ex, ey]), &arcs_of(&folded, [ex, ey])],
+                [&sa, &sf]
+            )
+            .is_none()
+        );
         // Opposite turns about n, and E run the same way by both.
-        assert!(shared_edge([&a, &b], [true, false], [ex, ey], [&sa, &sb]).is_none());
+        assert!(
+            shared_edge(
+                [&a, &b],
+                [true, false],
+                [&arcs_of(&a, [ex, ey]), &arcs_of(&b, [ex, ey])],
+                [&sa, &sb]
+            )
+            .is_none()
+        );
         let same = pass((ex, e), (d(0.0, -1.0), EdgeId::from_raw(2)));
-        let Some(ss) = sector(&same, false, [ex, ey]) else {
+        let Some(ss) = sector(arcs_of(&same, [ex, ey]), false) else {
             panic!("the cones are apart")
         };
-        assert!(shared_edge([&a, &same], [true; 2], [ex, ey], [&sa, &ss]).is_none());
+        assert!(
+            shared_edge(
+                [&a, &same],
+                [true; 2],
+                [&arcs_of(&a, [ex, ey]), &arcs_of(&same, [ex, ey])],
+                [&sa, &ss]
+            )
+            .is_none()
+        );
         // A neighbour whose surface is reversed against the body's outside (PF1502, rig
         // 17346's corner patches): its loop runs E the same way as A's but turns the other
         // way about n, so it lies on E's other side too; folded onto A's side it does not.
-        let Some(sr) = sector(&same, false, [ex, ey]) else {
+        let Some(sr) = sector(arcs_of(&same, [ex, ey]), false) else {
             panic!("the cones are apart")
         };
-        let Some((id, _)) = shared_edge([&a, &same], [true, false], [ex, ey], [&sa, &sr]) else {
+        let Some((id, _, _)) = shared_edge(
+            [&a, &same],
+            [true, false],
+            [&arcs_of(&a, [ex, ey]), &arcs_of(&same, [ex, ey])],
+            [&sa, &sr],
+        ) else {
             panic!("a reversed neighbour on the other side of E")
         };
         assert_eq!(id, e);
         let over = pass((ex, e), (d(1.0, 0.05), EdgeId::from_raw(2)));
-        let Some(so) = sector(&over, true, [ex, ey]) else {
+        let Some(so) = sector(arcs_of(&over, [ex, ey]), true) else {
             panic!("the cones are apart")
         };
-        assert!(shared_edge([&a, &over], [true, false], [ex, ey], [&sa, &so]).is_none());
+        assert!(
+            shared_edge(
+                [&a, &over],
+                [true, false],
+                [&arcs_of(&a, [ex, ey]), &arcs_of(&over, [ex, ey])],
+                [&sa, &so]
+            )
+            .is_none()
+        );
     }
 
     /// A cylinder of radius `R` and its tangent plane along a ruling part by `y^2 / (2 R)`

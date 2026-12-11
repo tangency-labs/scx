@@ -8,7 +8,10 @@
 
 use std::sync::Arc;
 
-use scx_curve::{CubicCheck, CubicTest, ShapeCheck, ShapeTest, ShapeVerdict, check_cubic};
+use scx_curve::{
+    CubicCheck, CubicTest, Curve, ShapeCheck, ShapeTest, ShapeVerdict, check_cubic,
+    unsmooth_corners,
+};
 use scx_num::Resolution;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
@@ -90,6 +93,8 @@ fn a_corner_at_a_double_knot_fails_tests_6_or_8() {
             [2., 2., 0.],
         ],
     );
+    // (row PF2836: the corners a writer reads to refit are the ones the test fails)
+    assert_eq!(unsmooth_corners(&Curve::Nurbs(Arc::clone(&corner))), [1.0]);
     let v = run(corner);
     assert_eq!(
         v,
@@ -109,6 +114,7 @@ fn a_corner_at_a_double_knot_fails_tests_6_or_8() {
             [4., 1., 0.],
         ],
     );
+    assert!(unsmooth_corners(&Curve::Nurbs(Arc::clone(&smooth))).is_empty());
     assert_eq!(run(smooth), ShapeVerdict::Passes);
     let stopped = curve(
         2,
@@ -121,6 +127,7 @@ fn a_corner_at_a_double_knot_fails_tests_6_or_8() {
             [4., 2., 0.],
         ],
     );
+    assert_eq!(unsmooth_corners(&Curve::Nurbs(Arc::clone(&stopped))), [1.0]);
     let v = run(stopped);
     assert_eq!(
         v,

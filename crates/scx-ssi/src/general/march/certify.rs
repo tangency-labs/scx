@@ -13,6 +13,7 @@ use super::{
     Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, node_reach, set_coord, solve4,
     span_length, up,
 };
+use scx_algo::bernstein::{Bernstein2, Bounded, Half};
 use scx_nurbs_surface::{About, Expansion, NurbsSurface};
 
 /// A span's residual on each surface may be at most this many coincidences.
@@ -1628,8 +1629,6 @@ impl March<'_, '_> {
         let d1v = hull2(&[b1 - b0, b2 - b1, b3 - b2].map(|d| d * (iv(3.0) / dl)))?;
         let d2v =
             hull2(&[b2 - b1 - (b1 - b0), b3 - b2 - (b2 - b1)].map(|d| d * (iv(6.0) / (dl * dl))))?;
-        let three = b3 - b0 - (b2 - b1) * iv(3.0);
-        let d3v = three * (iv(6.0) / (dl * dl * dl));
         let (pa, pb) = (d1v.x, d1v.y);
         let (pcx, pcy) = (d2v.x, d2v.y);
         let four = match piece {
@@ -1638,20 +1637,19 @@ impl March<'_, '_> {
         };
         if let Some(j) = four {
             let s = |i, m| part(&j, i, m);
-            let (g, h) = (d3v.x, d3v.y);
-            let sq = |x: Ivl| x * x;
-            let d4 = s(4, 0)? * (sq(pa) * sq(pa))
-                + s(3, 1)? * (iv(4.0) * sq(pa) * pa * pb)
-                + s(2, 2)? * (iv(6.0) * sq(pa) * sq(pb))
-                + s(1, 3)? * (iv(4.0) * pa * sq(pb) * pb)
-                + s(0, 4)? * (sq(pb) * sq(pb));
-            let d3 = s(3, 0)? * (pcx * sq(pa))
-                + s(2, 1)? * (iv(2.0) * pcx * pa * pb + pcy * sq(pa))
-                + s(1, 2)? * (pcx * sq(pb) + iv(2.0) * pcy * pa * pb)
-                + s(0, 3)? * (pcy * sq(pb));
-            let d2a = s(2, 0)? * sq(pcx) + s(1, 1)? * (iv(2.0) * pcx * pcy) + s(0, 2)? * sq(pcy);
-            let d2b = s(2, 0)? * (g * pa) + s(1, 1)? * (g * pb + h * pa) + s(0, 2)? * (h * pb);
-            let e4 = d4 + d3 * iv(6.0) + d2a * iv(3.0) + d2b * iv(4.0);
+            let w = fourth_weights(&p, dl)?;
+            let e4 = s(4, 0)? * w.s40
+                + s(3, 1)? * w.s31
+                + s(2, 2)? * w.s22
+                + s(1, 3)? * w.s13
+                + s(0, 4)? * w.s04
+                + s(3, 0)? * w.s30
+                + s(2, 1)? * w.s21
+                + s(1, 2)? * w.s12
+                + s(0, 3)? * w.s03
+                + s(2, 0)? * w.s20
+                + s(1, 1)? * w.s11
+                + s(0, 2)? * w.s02;
             let m4 = mag3(e4);
             if !m4.is_finite() {
                 return None;
@@ -1794,6 +1792,100 @@ impl March<'_, '_> {
         let d = da.min(db);
         d.is_finite().then_some(d)
     }
+}
+
+/// What multiplies each partial `S^(i,m)` of a surface, `2 <= i + m <= 4`, in the fourth
+/// derivative of `S(p(s))` along a span whose uv curve `p` is the cubic Bezier `b` over the
+/// arc length `delta` (Faa di Bruno; `p'''' = 0`):
+/// `S4[p', p', p', p'] + 6 S3[p', p', p''] + 3 S2[p'', p''] + 4 S2[p', p''']`, each an
+/// enclosure over the span.
+struct FourthWeights {
+    s40: Ivl,
+    s31: Ivl,
+    s22: Ivl,
+    s13: Ivl,
+    s04: Ivl,
+    s30: Ivl,
+    s21: Ivl,
+    s12: Ivl,
+    s03: Ivl,
+    s20: Ivl,
+    s11: Ivl,
+    s02: Ivl,
+}
+
+/// [`FourthWeights`] of the span: each weight is a polynomial in the span's parameter, a sum
+/// of products of `p'` (degree 2), `p''` (degree 1) and `p'''` (a constant), taken in
+/// Bernstein form with its rounding counted ([`Bounded`]) and enclosed by the coefficients of
+/// its two halves. The coefficients of a product are convex combinations of its factors', so
+/// each weight lies inside the product of its factors' hulls, the enclosure taken before:
+/// never wider, but for rounding. It is much narrower where `p` is far from its arc length's
+/// (PF2726): on a net whose first partials are near parallel (the forms fit of #21215's flare
+/// round offset, sine 0.018 between them), the last span into a crossing node whose point
+/// lies off its arms turns along the net's near-null direction, so `p'` runs from 0.27 up to
+/// 24 and back to 1.7 while its middle coefficient is 47.6, and the hulls held the bound at
+/// 6.6e-6 where the composition is 1.3e-6 off its curve (sampled); the fourth derivative grows
+/// as one over the span's length to the fourth there, so no split of the span lowered it. The
+/// halves' weights hold it at 2.9e-6; more splits move it by under 0.1%. `None` where a
+/// weight is not finite.
+fn fourth_weights(b: &[Vec2<Ivl>; 4], dl: Ivl) -> Option<FourthWeights> {
+    let [b0, b1, b2, b3] = *b;
+    let d1 = [b1 - b0, b2 - b1, b3 - b2].map(|d| d * (iv(3.0) / dl));
+    let d2 = [b2 - b1 - (b1 - b0), b3 - b2 - (b2 - b1)].map(|d| d * (iv(6.0) / (dl * dl)));
+    let d3 = [(b3 - b0 - (b2 - b1) * iv(3.0)) * (iv(6.0) / (dl * dl * dl))];
+    // A polynomial in Bernstein form whose coefficients are the intervals' middles, its
+    // error their half widths.
+    let form = |cs: &[Ivl]| -> Option<Bounded> {
+        let mid: Vec<f64> = cs.iter().map(|x| x.mid()).collect();
+        let err = cs
+            .iter()
+            .zip(&mid)
+            .fold(0.0_f64, |e, (x, m)| e.max(up(x.hi - m)).max(up(m - x.lo)));
+        let f = Bernstein2::new(cs.len().checked_sub(1)?, 0, mid).ok()?;
+        err.is_finite().then_some(Bounded { f, err })
+    };
+    let (a, bb) = (form(&d1.map(|d| d.x))?, form(&d1.map(|d| d.y))?);
+    let (c, d) = (form(&d2.map(|d| d.x))?, form(&d2.map(|d| d.y))?);
+    let (g, h) = (form(&d3.map(|d| d.x))?, form(&d3.map(|d| d.y))?);
+    let mul = |x: &Bounded, y: &Bounded| x.mul(y).ok();
+    // x + k y.
+    let plus = |x: &Bounded, y: &Bounded, k: f64| x.add_scaled(y, k).ok();
+    let times = |x: &Bounded, k: f64| plus(&Bounded::exact(Bernstein2::constant(0.0)), x, k);
+    // The hull of the two halves' coefficients (one de Casteljau split, its rounding
+    // counted): a quadratic's middle coefficient, the one above its range, gives way to its
+    // value at the middle and two coefficients a quarter as far above (PF2726: 6.6e-6 to
+    // 2.9e-6, and no closer for more splits).
+    let range = |x: &Bounded| {
+        [Half::Lower, Half::Upper]
+            .map(|h| x.quarter(h, Half::Lower))
+            .iter()
+            .try_fold(None, |out: Option<Ivl>, q| {
+                let r = Ivl::new(q.f.min_coefficient(), q.f.max_coefficient())
+                    + Ivl::new(-q.err, q.err);
+                (q.is_finite() && r.is_finite()).then(|| Some(out.map_or(r, |o| o.hull(r))))
+            })
+            .flatten()
+    };
+    let (a2, b2, ab) = (mul(&a, &a)?, mul(&bb, &bb)?, mul(&a, &bb)?);
+    let w = FourthWeights {
+        s40: range(&mul(&a2, &a2)?)?,
+        s31: range(&times(&mul(&a2, &ab)?, 4.0)?)?,
+        s22: range(&times(&mul(&a2, &b2)?, 6.0)?)?,
+        s13: range(&times(&mul(&ab, &b2)?, 4.0)?)?,
+        s04: range(&mul(&b2, &b2)?)?,
+        s30: range(&times(&mul(&c, &a2)?, 6.0)?)?,
+        s21: range(&times(&plus(&mul(&c, &ab)?, &mul(&d, &a2)?, 0.5)?, 12.0)?)?,
+        s12: range(&times(&plus(&mul(&c, &b2)?, &mul(&d, &ab)?, 2.0)?, 6.0)?)?,
+        s03: range(&times(&mul(&d, &b2)?, 6.0)?)?,
+        s20: range(&plus(&times(&mul(&c, &c)?, 3.0)?, &mul(&g, &a)?, 4.0)?)?,
+        s11: range(&plus(
+            &times(&mul(&c, &d)?, 6.0)?,
+            &plus(&mul(&g, &bb)?, &mul(&h, &a)?, 1.0)?,
+            4.0,
+        )?)?,
+        s02: range(&plus(&times(&mul(&d, &d)?, 3.0)?, &mul(&h, &bb)?, 4.0)?)?,
+    };
+    Some(w)
 }
 
 /// The inverse of the 4 x 4 matrix `m`, column by column ([`solve4`]).
@@ -2817,5 +2909,80 @@ mod tests {
                 _ => panic!("e {e:e}: the span's residual fails, so it is split"),
             }
         }
+    }
+
+    /// The last span into the crossing node of #21215's rounds section, 6 thick, on the forms
+    /// fit of the flare round's offset (PF2726): its uv curve runs along the net's near-null
+    /// direction. Every weight of the fourth derivative holds the exact polynomial's values
+    /// along the span; the `S^(2,0)` weight, which bounds that span, lies inside the product
+    /// of the derivatives' hulls (the enclosure before) but for rounding, at under half its
+    /// size.
+    #[test]
+    fn the_fourth_derivative_s_weights_hold_the_span_and_are_narrower_than_the_hulls() {
+        let b = [
+            (6.705_282_942_863_676, -7.334_789_732_240_014e-5),
+            (6.705_293_784_003_782, -7.341_397_393_851_853e-5),
+            (6.707_235_308_735_946, 5.978_904_666_584_007e-6),
+            (6.707_305_457_084_617, 8.320_461_568_782_667e-6),
+        ];
+        let delta = 1.222_444_934_764_059_3e-4;
+        let p = b.map(|(x, y)| Vec2::new(iv(x), iv(y)));
+        let w = fourth_weights(&p, iv(delta)).unwrap();
+        // The derivatives of the Bezier in f64, at t, of one coordinate.
+        let at = |t: f64, c: fn(&(f64, f64)) -> f64| {
+            let r = 1.0 - t;
+            let [q0, q1, q2, q3] = b.map(|q| c(&q));
+            let d1 =
+                3.0 * (r * r * (q1 - q0) + 2.0 * r * t * (q2 - q1) + t * t * (q3 - q2)) / delta;
+            let d2 = 6.0 * (r * (q2 - 2.0 * q1 + q0) + t * (q3 - 2.0 * q2 + q1)) / (delta * delta);
+            let d3 = 6.0 * (q3 - 3.0 * q2 + 3.0 * q1 - q0) / (delta * delta * delta);
+            (d1, d2, d3)
+        };
+        // Each sampled weight inside its enclosure, up to the f64 sample's own rounding.
+        let inside = |x: f64, e: Ivl| {
+            let slack = 1e-9 * e.mag().max(x.abs());
+            e.lo - slack <= x && x <= e.hi + slack
+        };
+        for i in 0..=64 {
+            let t = f64::from(i) / 64.0;
+            let ((a, c, g), (bb, d, h)) = (at(t, |q| q.0), at(t, |q| q.1));
+            for (x, e) in [
+                ((a * a) * (a * a), w.s40),
+                (4.0 * a * a * a * bb, w.s31),
+                (6.0 * a * a * bb * bb, w.s22),
+                (4.0 * a * bb * bb * bb, w.s13),
+                ((bb * bb) * (bb * bb), w.s04),
+                (6.0 * c * a * a, w.s30),
+                (6.0 * (2.0 * c * a * bb + d * a * a), w.s21),
+                (6.0 * (c * bb * bb + 2.0 * d * a * bb), w.s12),
+                (6.0 * d * bb * bb, w.s03),
+                (3.0 * c * c + 4.0 * g * a, w.s20),
+                (6.0 * c * d + 4.0 * (g * bb + h * a), w.s11),
+                (3.0 * d * d + 4.0 * h * bb, w.s02),
+            ] {
+                assert!(inside(x, e), "t {i}/64: {x:e} outside {e:?}");
+            }
+        }
+        // The enclosure before: the hulls of p' and p'', and p''', multiplied apart.
+        let [b0, b1, b2, b3] = p;
+        let dl = iv(delta);
+        let d1v = hull2(&[b1 - b0, b2 - b1, b3 - b2].map(|q| q * (iv(3.0) / dl))).unwrap();
+        let d2v =
+            hull2(&[b2 - b1 - (b1 - b0), b3 - b2 - (b2 - b1)].map(|q| q * (iv(6.0) / (dl * dl))))
+                .unwrap();
+        let g = (b3 - b0 - (b2 - b1) * iv(3.0)).x * (iv(6.0) / (dl * dl * dl));
+        let before = iv(3.0) * d2v.x * d2v.x + iv(4.0) * g * d1v.x;
+        // Inside it but for the rounding counted.
+        let slack = 1e-12 * before.mag();
+        assert!(
+            before.lo - slack <= w.s20.lo && w.s20.hi <= before.hi + slack,
+            "{before:?} {:?}",
+            w.s20
+        );
+        assert!(
+            w.s20.mag() < 0.5 * before.mag(),
+            "{:?} against {before:?}",
+            w.s20
+        );
     }
 }
