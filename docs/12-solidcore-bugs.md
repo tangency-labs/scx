@@ -47,6 +47,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
 - [`boxes-a-hair-apart-difference-empty`](#boxes-a-hair-apart-difference-empty): the difference of two boxes whose faces lie up to 1e-5 apart comes back empty, losing a slab as thick as the resolution.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
+- [`near-touch-union-two-lumps`](#near-touch-union-two-lumps): the union of two balls that barely overlap comes back as two separate balls.
 - [`sub-resolution-lump-refused-where-the-pin-empties`](#sub-resolution-lump-refused-where-the-pin-empties): the intersection of two cubes that share only a wedge thinner than the resolution comes back empty (scx refuses it on purpose).
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
@@ -597,6 +598,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the sliver beside the seam, no wider than the coincidence. scx refuses (`ThinnerThanResolution`). Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
 - Same class (PF2681, 12-06): a radius 3 pin through a radius 3 hole in a 5 deep plate, its axis 1e-7 to 1e-5 off the hole's. The truth is a crescent at most that wide, `5 (pi r^2 - lens)`, 3e-6 to 3e-4 mm³. solidcore returns an empty common part. scx refuses (`ThinnerThanResolution`). `scx_boolean::interference` answers Touch below the zone. Evidence: `crates/scx-boolean/tests/pin_in_hole.rs`.
 - Seen: earlier pin; current pin for PF2681.
+
+### `near-touch-union-two-lumps`
+
+**The union of two balls that barely overlap comes back as two separate balls.**
+
+- Input: two balls of radius 5, their centres `10 - o` apart, `o` = 1e-6, 5e-6 and 9e-6, united; and a ball of radius 5 sunk `o` into the top of a 20 x 20 x 10 block (its pole at the touch), united. Either order.
+- Truth: one solid (closed form): the balls cross in a circle of radius `sqrt(5 o - o^2/4)`, 2.236e-3 at 1e-6, through which they are joined; the volume is two balls less the lens (`2 pi h^2 (3r - h) / 3`, `h = o / 2`).
+- solidcore (ba1011fe0d, probe): two regions of solid, two shells, each a whole ball, volume 1047.1975511965975 (two balls), its own check valid. At `o` = 2e-5 it builds the one solid.
+- scx: one solid, welded (W2-1, `scx_boolean::weld`): the touch is replaced by the closed curve where the two surfaces, each moved half the reach out of its material, cross, and the lens and crevice inside it are classified into the other operand. The volume is the exact union's within 1e-9 relative, the body clean under the full check and its contract. The weld's edge records a bound on the distance from its curve to each surface (half the reach plus the closed form's rounding; a bound, not a measure), so the result carries a band that deep round the neck. The crevice it closes is named by a `FeatureRemoved` (closed) warning on the welded faces and recorded as a removal of area at most `pi r_weld^2` with the bound area x resolution (PF2819 plan A). Welded only strictly under the resolution: at `o` equal to it (as in #21104, a cylinder sunk by the resolution on its seam) the touch is kept as before. A gap of `o`, or an exact touch, stays two solids. Line contacts (two cylinders overlapping `o` along a line) are not welded by this slice and build as before. Test: `crates/scx-boolean/tests/thin_lens.rs`, `a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid`.
+- Evidence: research 88, "W2-1 as built".
+- Seen: current pin.
 
 ### `shelf-gap-merged-past-tolerance`
 
