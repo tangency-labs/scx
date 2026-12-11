@@ -219,7 +219,11 @@ pub(super) fn guided(
         budget,
         stop,
     )?;
-    let (body, faces) = plan.body(*cx.doc, &done.skinned.surface, Flat::Skin)?;
+    // The skin's flat walls are their planes, as a section loft's (the pin's railed skin goes
+    // through `create_skin_primitive`, which runs `flat_walls_as_planes`, WR-782): a side a
+    // rail keeps in its plane ([`rails`](super::rails)) is that plane.
+    let zone = cx.doc.resolution().zone().mm();
+    let (body, faces) = plan.body(*cx.doc, &done.skinned.surface, Flat::Solid(zone))?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
