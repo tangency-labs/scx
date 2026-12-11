@@ -25,6 +25,10 @@
 //!   Where a shared edge's tube drops an end run at `V` (row `PF1653`), the ball reaches at
 //!   least the run's reach from `V` (`least`, before the cut to the nearest edge): the run is
 //!   left to the asks, where the faces touch along the joint, and the hole takes it out.
+//!   A ball that would reach the far end of an edge from `V` (the run's reach taking it to
+//!   the cap, set by an edge that edge ends on) stops [`FAR_SHARE`] of the way there instead
+//!   (row `PF2850`, the tube flare's split corner): holding the edge whole, it reads no
+//!   passage and stays open.
 //!
 //! The ball has an inner disc of radius `inner`, the widest whose bound (below) is within
 //! the allowance, `gap` the least distance from
@@ -578,9 +582,12 @@ fn leaving(curve: &Curve, over: Extent1d, at_start: bool, v: Point3, r: f64) -> 
     let mut run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
     // perf: one curve enclosure per halving, only where every piece came within `r` (row
     // PF2380).
+    // perf: down to a quarter of the first piece (`LEAVING_FINEST`), where the far end lies
+    // just past the ball (row PF2850).
+    let finest = first / LEAVING_FINEST;
     while run == pieces
         && let (Some(&x0), Some(&x1)) = (cuts.get(pieces - 1), cuts.last())
-        && x1 - x0 > first
+        && x1 - x0 > finest
     {
         cuts.insert(pieces, 0.5 * (x0 + x1));
         pieces += 1;
@@ -602,7 +609,7 @@ fn leaving(curve: &Curve, over: Extent1d, at_start: bool, v: Point3, r: f64) -> 
             if box_lower(v, &[p.x, p.y, p.z]) > r {
                 continue;
             }
-            if y1 - y0 <= first {
+            if y1 - y0 <= finest {
                 return false;
             }
             let m = 0.5 * (y0 + y1);
@@ -631,6 +638,11 @@ fn leaving(curve: &Curve, over: Extent1d, at_start: bool, v: Point3, r: f64) -> 
         )
     })
 }
+
+/// How much finer than the first piece [`leaving`] cuts the pieces near the ball's rim: a
+/// choice of method, each piece proved by its own box (row `PF2850`: the tube flare's short
+/// edge, whose far end lies a tenth past the ball, [`FAR_SHARE`]).
+const LEAVING_FINEST: f64 = 4.0;
 
 /// Whether face `f`'s procedural surface `s` is singular at `vertex`'s foot (module doc, "A
 /// singular foot"): no normal there.
@@ -1030,6 +1042,30 @@ fn meet_reach(
         .fold(0.0_f64, f64::max);
     (!reach.is_nan() && !kappa.is_nan()).then_some((reach, kappa))
 }
+
+/// The least distance from `v` to the far end of an edge of either face's pass through
+/// `vertex` ([`pass_uses`]); `None` where a face passes it otherwise.
+fn far_end(faces: [Face<'_>; 2], vertex: VertexId, v: Point3) -> Option<f64> {
+    let mut far = f64::INFINITY;
+    for f in faces {
+        let (w, u) = pass_uses(f, vertex)?;
+        for x in [w, u] {
+            let e = x.edge();
+            let other = if e.start().id() == vertex {
+                e.end()
+            } else {
+                e.start()
+            };
+            far = far.min((other.point() - v).length());
+        }
+    }
+    Some(far)
+}
+
+/// How far toward an edge's far end a ball that would hold it whole reaches instead
+/// ([`local`]): its pieces past the ball are then proved by their own boxes ([`leaving`]).
+/// A choice of method: the ball is any radius that leaves each edge before it ends.
+const FAR_SHARE: f64 = 0.9;
 
 /// Face `f`'s passage through `vertex` (at `v`), or `None` where it is not one plain pass
 /// (module doc).
@@ -1769,6 +1805,14 @@ pub(super) fn local(
         .max((4.0 * reach).min(0.5 * cap).min(chart))
         .max(least)
         .min(cap);
+    // A ball reaching an edge's far end holds that edge whole, and no passage is read
+    // (`leaving`): where the run's reach takes the ball to the cap and the cap is an edge
+    // from the vertex ending on another (the tube flare's short edge, row `PF2850`), the ball
+    // stops [`FAR_SHARE`] of the way to that end. Only a ball that would be open is cut.
+    let r = match far_end([a, b], vertex, v) {
+        Some(far) if far <= r => FAR_SHARE * far,
+        _ => r,
+    };
     // The inner disc is at most the room wide: a ball no wider proves nothing past it.
     if r.is_nan() || r <= room {
         return Local::Open;
@@ -3723,7 +3767,21 @@ fn hole_at(
             2 => Extent2d::from_bounds(b.x_min(), x, b.x_max(), b.y_max()),
             _ => Extent2d::from_bounds(b.x_min(), b.y_min(), b.x_max(), x),
         };
-        for (k, &g) in goal.iter().enumerate() {
+        // The side with the farthest to grow first (row `PF2850`, sizing only): a run leaving
+        // the foot along a diagonal in uv is enclosed by a box wider than itself, and grown in
+        // a fixed order the side across the run took the ball's room, so the side along it
+        // stopped short of the run's end (the tube flare's split corner).
+        let speed = [su, su, sv, sv];
+        let far = |k: usize| match (goal.get(k), speed.get(k)) {
+            (Some(&g), Some(&s)) => (g - side(run, k)).abs() * s,
+            _ => 0.0,
+        };
+        let mut order = [0, 1, 2, 3];
+        order.sort_by(|&i, &j| far(j).total_cmp(&far(i)));
+        for k in order {
+            let Some(&g) = goal.get(k) else {
+                continue;
+            };
             // The way side `k` grows: down for the low sides, up for the high ones.
             let out = if k % 2 == 0 { -1.0 } else { 1.0 };
             if (g - side(run, k)) * out <= 0.0 {

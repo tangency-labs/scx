@@ -8,6 +8,7 @@ mod contract;
 mod curve_shape;
 mod edge_twins;
 mod faces_cross;
+mod faces_cross_far_end;
 mod faces_cross_nurbs;
 mod faces_cross_shared;
 mod gaps;

@@ -83309,6 +83309,61 @@ link measured on every side band whose least bound takes half the allowance or m
 perf:` at the site); a larger pole ball where both faces are collapsed at a vertex and a side
 band dropped a run there. pin-shape: none. sampled: none. solidcore bugs: none.
 
+## offset-ssi-3 slice 2 as built (12-11, area-offset-ssi-3-2): PF2850, the tube flare's split corner
+
+- **The pairs.** In the tube flare shelled 6 thick, the offset gate asks two pairs at the
+  split corner, vertex 11 at (8.43, -81.16, 94):
+  - the tube's top (face 14, a plane) against the flare round's offset (face 15, a net), which
+    meet tangentially along the line edge 35 into the vertex;
+  - face 15 against the flare's top (face 16).
+
+  The general intersector refused both `Unresolved` about 0.35 from the vertex. They pass
+  the gate today only because the gate is not yet strict.
+- **Cause.** The tube along edge 35 drops an end run of 0.31 at vertex 11, and the run's hull
+  reaches 0.64 from the vertex, so the ball is sized to the cap, 0.4415. Face 15's other edge
+  from the vertex (edge 40) is 0.44 long and ends at 0.441455672, inside that radius, on
+  edges that set the cap. A ball that holds an edge whole reads no passage (`leaving`), so
+  the ball stayed open. The asks then met the faces along the joint and past the corner.
+- **As built (`scx-check` `cross/corner.rs`):**
+  - `far_end`: where the ball would reach the far end of an edge of either face's pass through
+    the vertex, it stops `FAR_SHARE` (0.9) of the way there. This cuts only a ball that would
+    otherwise be open.
+  - `leaving` cuts the pieces near the rim down to a quarter of the first piece
+    (`LEAVING_FINEST`), not to the first piece. The far end then lies a tenth past the ball,
+    and the pieces past it are proved by their own boxes.
+  - `hole_at` grows the side with the farthest to go first. The run leaves the foot along a
+    diagonal in uv, and its enclosure is wider than the run. Grown in the fixed order, the
+    side across the run took the ball's room, and the hole stopped 0.2 along the run, inside
+    the dropped run.
+
+  Each change is sizing or a choice of method. Every box kept is still proved by its own
+  enclosure.
+- **The pairs now:** both decided, about 60 ms each on the probe. With the strict gate
+  (PF2795) applied locally, the tube-flare tests pass; on the base the 6-thick shell is
+  refused `FacesRefused` at (14, 15).
+- **Tests.**
+  - New: `scx-check` `faces_cross_far_end::a_tangent_pair_into_a_corner_whose_other_edge_ends_at_the_cap_is_decided`.
+    It reads the gate's body from its record (`data/pf2850_tube_flare_six.scxr`, 334 kB) and
+    asks both pairs. It fails on the base with both refused.
+  - scx-check passes (352) and scx-offset passes (1115 with scx-check).
+- **Costs** (whole tests, test profile, instructions:u, one core; base ecdf3597a6):
+
+  | Test | base | branch | pin |
+  |---|---|---|---|
+  | tube flare two thick | 56.04G | 56.32G (+0.5%) | shell op 50.10G (SD22) |
+  | tube flare six thick | 135.42G | 136.40G (+0.7%) | whole test 116G |
+  | G2 corner, short of the least radius | 695.62G | 695.70G | - |
+  | tight corner both ways | 542.78G | 542.78G | - |
+  | slot loft | 1716.95G | 1716.87G | - |
+  | smooth vertex | 486.36G | 486.44G | - |
+  | pm1_8c chord pipe inward | 355.00G | 354.97G | - |
+  | pm1_5c radial holes | 236.46G | 236.42G | - |
+
+  The flare's added cost is the ball now proved at vertex 11 and its hole's image
+  enclosures.
+
+retries: none. slow-downs: the tube flare +0.5% and +0.7% (one more ball proved); the
+others are within ±0.02%. pin-shape: none. sampled: none. solidcore bugs: none.
 ## PF2794 as built (12-06, area-thread-lh-2): a section doubled by a lying piece is folded into it
 
 - **Case.** SolidCraft's M10 thread with both hands: the two grooves are united and cut from a
