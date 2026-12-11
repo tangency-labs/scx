@@ -23,7 +23,7 @@ use super::{
 use crate::error::{Broken, Result, Sought, ThreadError};
 use crate::num::{inch_decimal_label, inch_fraction_label, parse_fraction};
 use crate::types::{Inches, Provenance, Side};
-use crate::{acme, buttress, custom, hose, knuckle, metric, pg, pipe, square, sti};
+use crate::{acme, buttress, camera_filter, custom, hose, knuckle, metric, pg, pipe, square, sti};
 use crate::{trapezoidal, unified, unj, whitworth};
 
 /// The longest designation [`read`] and [`find`] read, in bytes; longer text is `NotFound` at once.
@@ -358,11 +358,16 @@ pub fn all() -> Vec<Thread> {
 }
 
 /// Each family's reading of a designation, in the order [`read`] tries them first.
-const READERS: [fn(&str) -> Option<FamilyThread>; 13] = [
+const READERS: [fn(&str) -> Option<FamilyThread>; 14] = [
     |s| {
         metric::Thread::from_designation(s)
             .ok()
             .map(FamilyThread::Metric)
+    },
+    |s| {
+        camera_filter::Thread::from_designation(s)
+            .ok()
+            .map(FamilyThread::CameraFilter)
     },
     |s| {
         unified::Thread::from_designation(s)
@@ -602,9 +607,12 @@ pub fn read_as_written(designation: &str) -> core::result::Result<Reading, Misre
     Ok(reading)
 }
 
-/// The ISO metric coarse and fine series, whose classes are ISO 965-1's.
+/// The ISO metric series (coarse, fine, and camera filter), whose classes are ISO 965-1's.
 fn is_iso_metric(item: Item) -> bool {
-    matches!(item, Item::IsoMetricCoarse | Item::IsoMetricFine)
+    matches!(
+        item,
+        Item::IsoMetricCoarse | Item::IsoMetricFine | Item::CameraFilter
+    )
 }
 
 /// The end of an ISO metric designation shaped as a tolerance class that is none ([`Misread::NotAClass`]): the text
@@ -850,7 +858,13 @@ fn metric_spelled(text: &str) -> Option<Result<Spelled>> {
     };
     let listed = metric::find(profile, nm_to_mm(d), nm_to_mm(pitch))
         .ok()
-        .map(FamilyThread::Metric);
+        .map(FamilyThread::Metric)
+        .or_else(|| {
+            (profile == metric::Profile::M)
+                .then(|| camera_filter::find(nm_to_mm(d), nm_to_mm(pitch)).ok())
+                .flatten()
+                .map(FamilyThread::CameraFilter)
+        });
     Some(
         listed_or_special(listed, item, d, pitch).map(|thread| Spelled {
             thread,
