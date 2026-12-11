@@ -16,8 +16,8 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 
 use super::{loosened, pt, unit};
-use crate::error::{BooleanError, BooleanUnsupported};
-use crate::faceface::{Coincidence, RunProof, apart_off_its_faces, curve_failed, runs_along};
+use crate::error::BooleanError;
+use crate::faceface::{Coincidence, RunProof, beside_its_edge, curve_failed, runs_along};
 use crate::geom::{Operands, Side, nurbs_at};
 
 const R: f64 = 1.0;
@@ -143,12 +143,13 @@ fn a_failed_curve_query_refuses_rather_than_reading_as_not_along() {
     );
 }
 
-/// PF2895: a piece proved off the cube's top front edge refuses unless the other operand's
-/// face lies on a face of the edge by stage 3's coincidences (the piece is then the edge's own
-/// crossing, its gap the section's error). The other face here is `b`'s face 0; the cube's
-/// top and front faces bound the edge, and another face does not.
+/// PF2911: a piece proved off the cube's top front edge stands beside it as a section of its
+/// own unless the other operand's face lies on a face of the edge by stage 3's coincidences
+/// (the piece is then the edge's own crossing, its gap the section's error, and is read along
+/// it). The other face here is `b`'s face 0; the cube's top and front faces bound the edge,
+/// and another face does not.
 #[test]
-fn a_piece_proved_off_its_edge_stands_only_where_the_other_face_lies_on_the_edges_face() {
+fn a_piece_proved_off_its_edge_stands_beside_it_unless_the_other_face_lies_on_the_edges_face() {
     let doc = Document::default();
     let a = unit(doc);
     let b = unit(doc);
@@ -161,20 +162,15 @@ fn a_piece_proved_off_its_edge_stands_only_where_the_other_face_lies_on_the_edge
         .unwrap();
     let x = b.faces().next().unwrap().id();
     let ops = Operands { a: &a, b: &b };
-    let apart = [(Side::A, e, x)].into_iter().collect();
     let lying = |f| Coincidence {
         faces: [f, x],
         same: true,
         shared: Vec::new(),
         film: 0.0,
     };
-    let refused = Err(BooleanError::Unsupported(BooleanUnsupported::RunApart {
-        operand: Side::A.operand(),
-        edge: e,
-    }));
-    assert_eq!(apart_off_its_faces(ops, &apart, &[]), refused);
-    assert_eq!(apart_off_its_faces(ops, &apart, &[lying(off)]), refused);
+    assert!(beside_its_edge(ops, Side::A, e, x, &[]));
+    assert!(beside_its_edge(ops, Side::A, e, x, &[lying(off)]));
     for f in fins {
-        assert_eq!(apart_off_its_faces(ops, &apart, &[lying(f)]), Ok(()));
+        assert!(!beside_its_edge(ops, Side::A, e, x, &[lying(f)]));
     }
 }
