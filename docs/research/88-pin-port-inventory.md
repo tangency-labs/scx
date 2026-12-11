@@ -85718,3 +85718,128 @@ retries: none. The revolution route is chosen up front, from the net. A refused 
 goes to `meet_surface` as before; that fall-through was already there and is not new.
 slow-downs: the neck is +0.019% (130k instructions, one more `offsets_by` pass over the asks); the rest
 are cheaper. pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2954 as built (12-11, area-thread-refuse-1): a section proved off a crease it follows refuses as thinner than the resolution
+
+Brett's ruling on 12-11 (decision brief Q1 and its review): the interim strips of PF2911 go,
+and every placement refuses `ThinnerThanResolution`. There is no width test.
+
+- **Rule.** A piece of a section that the samples read along an operand's crease edge, while
+  `runs_along` proves that it leaves the edge (`RunProof::Apart`), still waits for stage 3's
+  coincidences (`OffEdge`). If the other side's face lies on neither face of the crease
+  (`beside_its_edge`), the op now refuses `BooleanRefusal::ThinnerThanResolution` with the
+  pair's faces. Before, PF2911 placed such a piece beside the crease. Otherwise it is read
+  along the edge and owes the run's proof, as before. The filter on which pieces reach the
+  test is unchanged: two merged ends, no tangent end, no pole beside the piece.
+- **Why.** Placed beside the crease, the section and the crease bound a strip of the crease's
+  face that is `foot / sin 30` wide in exact geometry (2.74e-6 at foot 1.37e-6). That is
+  thinner than the resolution everywhere. Under the 12-10 sub-resolution ruling (a) such a
+  region is absent, and the full check left it undecided (slice 2 F2). It reads wider only
+  through the fitted crease's own error (slice 2 F3, and PF2955 below). There is no certified
+  bound on the strip's exact width, so no width threshold is used.
+- **Gone with the strips:** `Placed`, `Beside`, `beside_cut`, `placed_beside` and
+  `crease_end_bridged` (faceface.rs), and `BooleanUnsupported::BesideCut` (error.rs; nothing
+  else gives it now). `OffEdge` carries the pair's faces in place of a whole `Section` copy.
+- **Results** (both-hands grooves over 9 turns; scx at 8a912ed51c (main) and this branch; the
+  pin's probe ba1011fe0d at sweep tolerance 1.5e-4):
+
+  | Foot | Main (PF2911 slice 2) | Branch | Pin |
+  |---|---|---|---|
+  | 1.2e-6 | builds (s 541.4760091960) | same | builds |
+  | 1.3e-6 | refuses `BesideCut` | refuses `ThinnerThanResolution` | builds (s 76, u 123 faces) |
+  | 1.37e-6 | builds the strip (66 / 92 faces, 4 undecided per op) | refuses `ThinnerThanResolution` | builds; the body fails the Full check (below) |
+  | 1.4e-6 | builds the strip | refuses `ThinnerThanResolution` | builds; the body fails the Full check (below) |
+  | 1.5e-6 | refuses `NonManifold` | same | builds |
+
+  The bores of slice 2 (4.3, 4.6), which refused `BesideCut`, place the same piece first. They
+  now refuse `ThinnerThanResolution` too (this was not run as an op case here).
+- **The pin's bodies.** The pin cannot save these bodies: `Body::to_record` refuses "an edge
+  curve with no B-spline form has no exact record". So they were checked the way PF2895 did
+  it. The branch was built with the refusal swapped for the along reading, which is the pin's
+  reading and main's fold before PF2895 (a local probe; not in the code). That build gives
+  subtract 541.4760091960 with 64 faces and union 829.0629197445 with 90 faces. The Full check
+  finds, per op, two `FacesCross` (one per hand) and nothing undecided:
+  - at 1.37e-6, depth lower bounds 1.00509e-5 against an allowance of 1e-5;
+  - at 1.4e-6, 1.00018e-5 and 1.01111e-5.
+  The pin's face counts (76 / 123) differ by its splitting. Its volumes (541.4774 / 829.0621)
+  differ by its sweep tolerance, as in slice 2. docs/12 `thread-end-beside-crease-faces-cross`.
+- **Tests.**
+  - `scx-make` `thread_both_hands::both_hands_refuse_a_section_proved_off_the_crease_it_follows`
+    is new. At feet 1.3e-6, 1.37e-6 and 1.4e-6 both ops refuse `ThinnerThanResolution`; at
+    1.5e-6 they refuse `NonManifold`. It takes 6 s in the test profile. It replaces
+    `both_hands_place_a_section_proved_off_the_edge_it_follows_beside_it`, which proved the
+    strips (volumes, Full check, 2 `EdgeAlongChain` + 2 `LoopsCross` undecided per op) and took
+    131 s.
+  - `scx-boolean` `vertex_ball::a_section_placed_beside_a_crease_stands_only_for_the_cut_it_runs_beside`
+    is removed on purpose. It proved `beside_cut`'s keep/drop/refuse table, and that function is
+    gone.
+  - `vertex_ball::a_piece_proved_off_its_edge_stands_beside_it_unless_the_other_face_lies_on_the_edges_face`
+    is unchanged; only its doc changed. It still covers `beside_its_edge`, which is now the
+    refusal's test.
+  - Rig `threads/` and `ladder/06-threads` (`SCX_RIG_ONLY=threads/`, 106 lines): identical
+    to `rig_count.txt`.
+- **Costs** (instructions:u for the op only: the op's run minus the operands-only run).
+  Release builds without debug assertions, one pinned P-core, best of 3, all on one host. Main
+  is 8a912ed51c; the pin is ba1011fe0d's probe at tolerance 1.5e-4.
+
+  | Op (9 turns) | Pin | Main | Branch |
+  |---|---|---|---|
+  | subtract, foot 1.3e-6 | 39008.5M (builds) | refuses `BesideCut` at 5352.2M | refuses at 5099.3M (-4.7%) |
+  | union, foot 1.3e-6 | 47141.3M (builds) | refuses `BesideCut` at 5352.3M | refuses at 5099.5M (-4.7%) |
+  | subtract, foot 1.37e-6 | 39239.1M (builds) | 12225.9M (strip) | refuses at 4146.5M |
+  | union, foot 1.37e-6 | 47364.6M (builds) | 12270.0M (strip) | refuses at 4144.9M |
+  | subtract, foot 1.4e-6 | 39161.0M (builds) | 10702.9M (strip) | refuses at 2619.1M |
+  | union, foot 1.4e-6 | 47294.6M (builds) | 10741.9M (strip) | refuses at 2615.4M |
+  | subtract, foot 1.5e-6 | 39228.7M (builds) | refuses `NonManifold` at 9160.0M | 9165.5M (+0.06%, noise) |
+  | union, foot 1.5e-6 | 47487.3M (builds) | refuses `NonManifold` at 9104.5M | 9103.9M |
+  | subtract, foot 1.2e-6 (built) | not run | 12070.2M | 12077.5M (+0.06%, noise) |
+  | union, foot 0 (built) | 42662.9M (slice 2's figure) | 9528.4M | 9528.8M |
+
+  The refusals at 1.37e-6 and 1.4e-6 cost less than main's builds there (main built the
+  strip). Main's refusal before PF2911 (4572.2M at 1.37e-6, slice 2) was on another host.
+
+retries: none (the refusal is decided from stage 3's coincidences; no fallback).
+slow-downs: none. Every refusal comes earlier than main's (the table above). Removed work: one
+`Section` copy per piece proved apart, `placed_beside`'s inversion, and the `beside_cut` scan
+over lying cuts.
+sampled: none new.
+solidcore bugs: `thread-end-beside-crease-faces-cross` (new, docs/12). The pin builds feet
+1.3e-6 to 1.5e-6. Its reading at 1.37e-6 and 1.4e-6 fails the Full check (`FacesCross`, above).
+pin-shape: none.
+
+## PF2955 as checked (12-11, area-thread-refuse-1): the both-hands crease's record is short of its distance from the exact crease
+
+- **Edge.** The 9-turn union of the two grooves has two flank-flank creases in z = 0:
+  - edges 289 and 340, each 9.9737 long, fitted NURBS;
+  - each records 2.4675e-6, `Basis::Sampled { owed: NetGap }` (row PF2656);
+  - their faces are screw-wall nets, each `NetProof::Certified` within 4.7761e-6 of its
+    definition.
+- **Exact crease.** By symmetry the crease lies in z = 0. There it is the planar spiral
+  `phi(r) = -+pi (0.375 + 2 (r - root) tan 30) / 1.5` (phi from +y toward -x), the crossing of
+  the right hand's flank `c0 - (r - root) tan 30 + 1.5 phi / 2 pi` with the left hand's mirror.
+  This was checked two ways on 20001 points of each edge:
+  - the nearest point of the closed-form spiral;
+  - a first-order solve from the perpendicular gaps to the two flank definitions (60.2 degrees
+    apart).
+  The two agree.
+- **Measured.** Each edge stands at most 4.7534e-6 from the exact crease (mean 4.18e-6) and
+  up to 4.6e-6 off the plane z = 0. That is above its record (2.4675e-6) at every sampled
+  point. The record holds the trace against the nets only. The rest is the nets' own gap from
+  their definitions (4.78e-6), which NetGap owes.
+  - The ~7.3e-6 in the review (strip width 1.0066e-5 less 2.74e-6) also includes the placed
+    section's own error. The crease alone is 4.75e-6 off.
+  - All of these are under the resolution (1e-5), so coincidence (max(res, acc)) reads the
+    same. But the record understates a measured error, which docs/09 forbids. It affects
+    every foot of this family, SolidCraft's foot-0 case included, and every both-hands or
+    crossing-flank union traced on screw-wall nets.
+- **Not fixed here.** One honest route is NetGap's own owed proof (1) and (2):
+  - add the procedural sides' certified net bound to the edge's record;
+  - add a certified lower bound of the crossing angle, because a net gap `eps` on each side
+    moves the crossing by up to `eps / sin(alpha / 2)`. Here that is about 2 eps = 9.5e-6, so
+    record <= 2.47e-6 + 9.5e-6 = 1.2e-5, which is over the resolution.
+  docs/09's `delta + max eps` (7.24e-6 here) covers the measured 4.75e-6 but is no bound at
+  this angle.
+  Either record would change the allowances that read the edge (the intersection gap sum, the
+  Full check's allowances) on every thread union that uses screw-wall nets. That is a
+  behaviour change across the thread corpus, not a record fix, so it goes to the coordinator
+  to decide. Nothing was changed.
