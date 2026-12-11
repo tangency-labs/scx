@@ -81787,3 +81787,158 @@ narrows a proved answer). slow-downs: 26766#2's op is 2.5x (58G to 146G, the gat
 bands that the unmeasured records skipped); `compact` pays two enclosed tangents per C0 joint
 of a branch; spline uses take a second gap search wherever the first bracket is wider than
 `zone / 64`. pin-shape: none. sampled: none. solidcore bugs: none.
+
+## PF2832 as built (12-06, area-offset-gate-crease-3-1): flat NURBS faces across a smooth joint are read as their planes
+
+scx-check's own routing (no pin route: the pin's offset checks have no certified face-pair test
+of this shape). `scx-check/src/cross.rs`, `flat`, `plane_box` and `flat_coincident`, called from
+`cross::pair` before the closed forms are asked; `scx_surface::RecognizeKinds::Plane` (new: the
+plane alone, `recognize`'s first kind).
+
+**The ruled design does not fit.** The ruling asked for a certified second-order band at G1
+shared edges between NURBS faces: the relative normal curvature across the edge proved
+one-signed and away from 0 with interval second derivatives, so the cells beside the edge
+decide. On rig 566 (the case the gate's share came from) the hot NURBS x NURBS pairs, (4,6),
+(6,8), (9,10), (10,11) and their twins in the Full check, are flat: `recognize_kinds` certifies
+faces 2-4, 6-11 and 13 as planes (deviation 1e-13 to 1e-10), each pair a straight piece beside
+the bend's flat side, the joint a straight angle. Their relative normal curvature is 0
+everywhere, so no such band can be proved. Tried and dropped (all same verdicts): wider smooth
+bands (95.4e9 -> 111.9e9), the tight `uv_enclosure` boxes (no change), the one-slanted tube
+widened to the crease reach (87.6e9 but more gate work). The coordinator ruled this slice in its
+place (12-06); the curvature band stays open below for real curved G1 joints.
+
+**The routing.** Where a shared edge is a smooth joint (`Fold::Apart { smooth: true }`) and the
+pair is not already asked of the closed forms, each face is read as a plane: its own surface
+where that is a plane; for a NURBS face, the plane `recognize_kinds(.., RecognizeKinds::Plane,
+..)` proves over its uv box (clipped to the net's domain, as `scx_bodyq` reads faces) within the
+face's recorded accuracy (the zone where none is recorded), with nothing owed. The deviation is
+the surface certificate's proved bound (`certificate::prove`, `Proof::Proved`), not a sample. A
+NURBS face's answer is kept for its later pairs. The two planes are asked of
+`analytic::intersect` over each face's box charted on its plane (`plane_box`: the enclosure of
+the face's points projected on the plane's axes, `Surface::along`), at the same reach the
+closed forms read for analytic pairs. Only `Intersection::Coincident` is taken: the pair then
+goes down the existing coincident rule (each face's unshared boundaries scored against the other
+face's `sd` on the faces' own surfaces; a piece of no width a touch). Any other answer, or a face
+not proved a plane, asks the pair as before.
+
+**Adversarial pass** (ways it could pass a pair that crosses):
+- *A face only nearly flat.* It is read as a plane only within its own recorded accuracy, with a
+  certified bound; a curved face (a cylinder's side as a net) is not flat (test).
+- *The planes chosen wrongly.* They choose the route only. Every score is on the faces' own
+  surfaces, so a wrong plane can only send a pair to a rule that then scores it.
+- *The faces overlapping in their common plane* (one folded back over the other). That joint is
+  a fold, not a smooth joint, so the route is not taken. Where it were taken, the overlapping
+  face's boundary lies inside the other and the coincident rule scores it past the allowance.
+- *The same region twice* (both faces bounded by the same edges). The coincident rule's existing
+  `Why::Enclosure` undecided applies.
+- *Tolerances.* No accuracy is raised and nothing is owed: the reach is the pair's allowance, as
+  for two analytic planes.
+- *Budget.* Recognition is charged to the pair's share; a pair it does not route is asked with
+  what is left. Only undecided -> decided can move.
+
+**Measured** (instructions:u, one pinned core, release with frame pointers, base 9d0a1e4667, both
+binaries built in one tree on one host; op/check split and gate share by `classify.py`; the
+"check" column is the rig's own Full check after the op.)
+
+| case | total before | total after | op before | op after | gate in op before | after | rig check before | after |
+|---|---|---|---|---|---|---|---|---|
+| 566 | 97.23e9 | 92.01e9 (-5.4%) | 51.13e9 | 42.98e9 (-16%) | 34.44e9 | 26.30e9 (-24%) | 45.33e9 | 48.24e9 (+6.4%) |
+| 4567 | 78.47e9 | 78.47e9 | 45.41e9 | 45.42e9 | 20.49e9 | 20.49e9 | 32.42e9 | 32.42e9 |
+| 1525 | 40.82e9 | 40.82e9 | 9.67e9 | 9.67e9 | 2.41e9 | 2.41e9 | 30.84e9 | 30.84e9 |
+
+566's rig check rose 2.9e9 while the gate fell 8.1e9: in the Full check the coincident rule's
+boundary scoring near the shared vertices costs more than the trace it replaces on some pairs
+(open item (b) below). 4567 and 1525 have no flat pair across a smooth joint: unchanged.
+
+Verdicts: every rig key holding "shell" (86 cases, 249 lines) lands
+identical to `rig_count.txt` under Prove and under Defer.
+
+Tests: `cross::tests::flat_nurbs_faces_across_a_smooth_joint_are_one_plane` (two coplanar NURBS
+sheets across a straight joint: each is flat, `flat_coincident` answers Coincident, and
+`faces_cross` is clean with nothing undecided; a cylinder's side as a net is not flat), and
+`scx-surface` `recognize::a_plane_alone_is_recognize_kept_to_planes` (`RecognizeKinds::Plane` is
+`recognize` kept to planes, to the bit, the same budget for a plane). Removed: none.
+
+**Open.**
+- (b) Per pair the remaining cost (80k to 120k units on 566) is the coincident rule's boundary
+  scoring near the shared vertices, where `sd` is near 0. Trimming it there is the next lever.
+- The ruled second-order curvature band for G1 joints between curved NURBS faces (relative
+  normal curvature one-signed and away from 0, interval second derivatives). No case in hand
+  needs it yet; keep it for one that does.
+- 4567's gate cost (non-shared NURBS outer x cavity pairs) is not touched by this routing.
+
+sampled: none (a certified plane bound; any other answer falls through). retries: none.
+slow-downs: one plane recognition per NURBS face in a pair with a smooth joint (`// perf:` in
+`cross::pair`), about 0.5e9 on 566 for all faces; 566's rig Full check +2.9e9 (+6.4%) against
+the gate's -8.1e9 (net -5.4%). solidcore bugs: none. pin-shape: none (scx's
+own routing).
+
+## PF2832 continuing boundaries as built (12-06, area-offset-gate-crease-4-1)
+
+Follows "PF2832 as built" above. That slice (flat NURBS faces read as their planes) failed CI:
+two scx-make tests went decided -> undecided (`FacesCross` `Why::Precision`, a bracket a hair
+over the allowance), `loft_connectors::a_guided_loft_has_the_walls_its_connectors_make_and_is_the_frustum`
+and `rechart::singular_subdivision_patches_take_exact_pole_charts_on_their_rim_thickened`. Ruled
+12-11 (coordinator): prove continuing boundaries in the coincident rule on the same branch, no
+fallback retry.
+
+**The cause.** Where one face's boundary runs on past a corner both faces use, along the other
+face's own edge, the coincident rule's two bounds tie at the allowance: `sd` is at most the
+distance to the corner, and a point that far from the corner neither scored within it nor proved
+off the surface. The search cut the piece down to the floats' precision and stopped undecided.
+
+**The proof** (`scx-check/src/cross.rs`, `Pair::beyond_flat`, `Pair::flat_bounds`, called from
+the piece scoring only for a piece scored against one face, `Target::Against`, still over the
+allowance). For a NURBS face read as its plane (the route above), a boundary piece farther from
+the shared corner than its own width is proved to have no nearest point of that face's surface
+inside the face: a nearest point inside the uv box lies on the surface's normal line through the
+point, and every cell of the uv box within reach of the piece is proved off that line across the
+plane (the face's certified normal angle and the cell's ranges), or outside the face
+(`Face::side_of_cell`). The piece's `sd` is then at most its distance from the surface, so a point
+scored at all scores within the allowance: the piece scores nothing. A nearer piece is cut finer
+first; every other piece is scored as before. At most `FLAT_CELLS` (400) cells per piece, a bound
+on work, not a tolerance. A NURBS face with a collapsed edge's use (a pole chart) is not read as
+its plane at all: its normal vanishes at the pole.
+
+**Adversarial pass.** *A piece that does cross the face:* it lies over the face, so some cell
+within reach holds the foot on the normal line inside the face and is not cleared; the piece is
+scored as before (test: a piece over `b` itself is not cleared). *A piece reaching the corner:*
+not cleared (test). *A face only nearly flat:* the normal angle is the certified bound of the
+face's own surface, not the plane's; the plane only chose the route. *Budget:* the cells are
+charged to the pair; out of cells leaves the piece scored as before. Only undecided -> decided
+may move.
+
+**Verdicts.** Every rig key holding "shell" (shell rig, plus 19685-hole-pattern) lands identical
+to `rig_count.txt` under Prove and under Defer (differing 0 and 0). The two scx-make tests pass
+again; `scx-check` 342 tests pass.
+
+**Measured** (instructions:u, one pinned core, release with frame pointers, the rig's case run
+alone; base = main 544a692d91, head = this branch, both binaries built in one tree on one
+host; op/check split and gate share by `classify.py` from a sampled profile, totals by `perf
+stat`. "check" is the rig's own Full check of the result.)
+
+| case | total before | total after | op before | op after | gate in op before | after | rig check before | after |
+|---|---|---|---|---|---|---|---|---|
+| 566 | 97.21e9 | 87.37e9 (-10.1%) | 51.09e9 | 42.97e9 (-15.9%) | 34.43e9 | 26.30e9 (-23.6%) | 45.31e9 | 42.43e9 (-6.4%) |
+| 4567 | 78.488e9 | 78.489e9 (+0.0003%) | 45.42e9 | 45.42e9 | 20.49e9 | 20.50e9 | 32.08e9 | 32.42e9 (split sampling; total +0.26e6) |
+| 1525 | 40.822e9 | 40.824e9 (+0.003%) | 9.67e9 | 9.67e9 | 2.41e9 | 2.41e9 | 30.85e9 | 30.85e9 |
+
+The first slice's +6.4% on 566's Full check (45.33e9 -> 48.24e9) is gone: with continuing
+boundaries proved, the check is now 6.4% below main (45.31e9 -> 42.43e9).
+
+**The pin on 566** (same host, release pin probe on the recorded body, `offset::shell_with` under
+`Contract::Closed` as SolidCraft calls it, open face 0, -0.5; best of 3; load-only run
+subtracted): op 50.03e9; its own `Body::check(All)` of the result 0.57e9 more. Volume 1299.48310,
+the rig's measured 1299.48234 to the same digits SolidCraft saved (truth 1299.48668). scx's op on
+566 is 42.97e9, 0.86x the pin's. scx's Full check (42.43e9) is a different, certified check and
+has no pin counterpart at that cost.
+
+Tests: `cross::tests::a_boundary_running_on_past_a_shared_corner_is_no_crossing` (two coplanar
+NURBS sheets; `a`'s bottom boundary running on past the shared corner along `b`'s edge is cleared
+by `beyond_flat`; a piece over `b` itself and one reaching the corner are not). Removed: none.
+
+sampled: none. retries: none (the proof is asked once per piece; a piece it does not clear is
+scored as before, the same route). slow-downs: up to 400 uv cells per piece still over the
+allowance against a flat-read face, and once per face its normal angle and its trims' lifts
+(`// perf:` at the call); measured net on 566 -10.1% total; 4567 +0.0003%, 1525 +0.003% (noise).
+solidcore bugs: none. pin-shape: none (scx's own routing).

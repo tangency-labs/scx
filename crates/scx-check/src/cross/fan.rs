@@ -1008,6 +1008,7 @@ mod tests {
             trims: Vec::new(),
             claim: 0.0,
             locals: core::cell::OnceCell::new(),
+            flat: [None, None],
         })
     }
 
