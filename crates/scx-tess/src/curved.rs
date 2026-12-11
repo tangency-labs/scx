@@ -873,6 +873,15 @@ pub(crate) fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
     if n > 0.0 { Point2::new(u / n, g.y) } else { g }
 }
 
+/// Whether the triangle `c` faces away from its surface at its [`middle`] (the bound's
+/// first test, [`crate::grid::OnFace::bound`]).
+fn faces_away(c: &Corners, surface: &Surface) -> bool {
+    let [a, b, cc] = c.at;
+    surface
+        .normal(middle(c.uv, c.pole), [Approach::Above; 2])
+        .is_some_and(|ns| (b - a).cross(cc - a).dot(ns.as_vec()) <= 0.0)
+}
+
 /// The mean of a triangle's corners off a pole, `None` when all are on one.
 #[allow(
     clippy::inline_always,
@@ -1974,6 +1983,8 @@ pub(crate) fn refine(
     // than a defect (PF2395).
     let mut clean: Option<Clean> = None;
     let mut cuts: Vec<[u32; 2]> = Vec::new();
+    // The crease sides folded triangles stand on, to halve ([`faces_away`]).
+    let mut halve: Vec<[u32; 2]> = Vec::new();
     // Read only of a face with a pole ([`along_ruling`]).
     let size = if s.pole.contains(&true) {
         s.at.iter().fold(0.0, |m: f64, p| {
@@ -2139,6 +2150,17 @@ pub(crate) fn refine(
                                 held = true;
                             }
                         }
+                        // A triangle folded over a crease's side stands on a chord that sags
+                        // more than its third corner is from the crease: its centroid would
+                        // only close in on the chord, so the side is halved (PF2880).
+                        if !held && !s.creases.is_empty() && faces_away(&c, surface) {
+                            for (p, q) in [(t0, t1), (t1, t2), (t2, t0)] {
+                                if s.creases.iter().any(|k| *k == [p, q] || *k == [q, p]) {
+                                    halve.push([p.min(q), p.max(q)]);
+                                    held = true;
+                                }
+                            }
+                        }
                         if !held {
                             added.push(centroid(c.uv));
                         }
@@ -2158,6 +2180,26 @@ pub(crate) fn refine(
                 s.splits
                     .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
                 break 'mesh;
+            }
+            if !halve.is_empty() {
+                halve.sort_unstable();
+                halve.dedup();
+                split(s, &halve, surface).ok_or_else(lost)?;
+                halve.clear();
+                live = None;
+                round += 1;
+                if round > ROUNDS {
+                    if let Some(c) = clean.take() {
+                        (tris, worst, leaning) = c;
+                        shaping = None;
+                        s.limit(crate::ShapeLimit::Points);
+                        break;
+                    }
+                    return Err(defect(TessDefect::Refinement {
+                        face: face_index(id),
+                    }));
+                }
+                continue;
             }
             if added.is_empty() {
                 if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
