@@ -95,6 +95,7 @@ mod tangent_block;
 mod tangent_node;
 mod tangent_tee;
 mod tangent_under;
+mod thin_at_the_zone;
 mod thin_lens;
 mod thin_wall;
 mod tilt_area;

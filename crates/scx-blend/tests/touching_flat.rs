@@ -202,7 +202,6 @@ fn rounds_as_derived(r: usize, scope: Scope) {
     }
     assert_eq!(report.class, Class::Solid, "r {r}");
     assert_eq!(out.faces().len(), faces + 6, "r {r}");
-    assert!(made.removed.is_empty(), "r {r}: {:?}", made.removed);
     let mut named: Vec<_> = made.made.iter().map(scx_blend::MadeFace::face).collect();
     named.sort_unstable();
     named.dedup();

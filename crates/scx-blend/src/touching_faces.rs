@@ -811,7 +811,6 @@ pub(crate) fn first(
         done,
         mut made,
         fills,
-        removed,
     } = blend_past_touching(&at, &asked, &inner, cx)?;
     work += done.report.work;
     // a face made along what the cut left of an asked edge names the asked edge
@@ -836,22 +835,11 @@ pub(crate) fn first(
             });
         }
     }
-    // an asked edge is removed where a larger round took all that the cut left of it
-    let mut gone: Vec<EdgeId> = Vec::new();
-    for &(_, e) in &of {
-        if !gone.contains(&e)
-            && of
-                .iter()
-                .filter(|&&(_, x)| x == e)
-                .all(|(p, _)| removed.contains(p))
-        {
-            gone.push(e);
-        }
-    }
     let changes = changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work);
-    Ok(Some(Blended {
-        removed: gone,
-        ..Blended::new(Done::new(done.body, changes, report), made, fills)
-    }))
+    Ok(Some(Blended::new(
+        Done::new(done.body, changes, report),
+        made,
+        fills,
+    )))
 }

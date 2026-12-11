@@ -55,3 +55,7 @@ rounded-rectangle sections, its rounded corners NURBS faces bent one way (PF1782
 `slab_pinched_on_a_cylinder.txt` (`tests/mend.rs`) is a cylinder of radius 10 cut by the planes
 `z = 0.3 x` and `z = 0.5 x + 2.003`, as scx's own `cylinder` and `block` subtract them: 0.003
 thick at `x = -10`, so the band's two ellipse edges run closer than their chords sag.
+
+`lofted_fuselage.txt` (`tests/nurbs.rs`, PF2823) is scx-make's loft through fourteen circles
+of radius 12 to 150 mm at stations 0 to 2000 mm along z, their centres rising 0 to 84 mm in y:
+a drone fuselage, one NURBS wall between two planar caps.

@@ -138,14 +138,14 @@ fn each_edge_alone_only_the_round_wider_than_its_faces_overflows() {
 /// `hooks_off_change_nothing`: the corner's three asks together name the R21 as overflowing,
 /// and one edge alone is never held back by overflow-first: R21 alone on x is built. (The
 /// pin's hooks-off run blends the three without the stop; scx has no hooks, its one call is
-/// `consumed.rs`'s `a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes`.)
+/// `consumed.rs`'s
+/// `a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried`.)
 #[test]
 fn several_asks_together_name_the_overflowing_round_and_one_alone_builds() {
     let (cube, [x, y, z]) = cube_corner();
     let asks = [round(x.clone(), 21.0), round(y, 5.0), round(z, 5.0)];
     assert_eq!(off_asks(&cube, &asks), [0]);
     let made = with_cx(|cx| blend(&cube, &[round(x, 21.0)], cx).unwrap());
-    assert!(made.removed.is_empty());
     assert!(vol(&made.done.body) < 8000.0);
 }
 
@@ -230,7 +230,6 @@ fn a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom() {
                 Ok::<_, InsertError>(made)
             });
             let made = got.unwrap_or_else(|e| panic!("r {r} x{n}: {e:?}"));
-            assert!(made.removed.is_empty(), "r {r} x{n}");
             let (v, want) = (vol(&made.done.body), rounded_plate_volume(r, h));
             assert!(
                 (v - want).abs() <= 1e-12 * want,

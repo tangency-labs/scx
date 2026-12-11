@@ -36,6 +36,8 @@
 //! its centroid as a new point and the face is triangulated again, at most [`ROUNDS`] times.
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 
 use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
@@ -52,7 +54,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
 
-use crate::cdt::{CdtError, Lenient, triangulate_as};
+use crate::cdt::{CdtError, Lenient, Triangulation};
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::ids::{edge_index, face_index};
 use crate::mesh::Mesh;
@@ -1902,6 +1904,22 @@ pub(crate) fn gather(
 /// A triangulation held to the chord: its triangles, its worst bound and its leaning triangles.
 type Clean = (Vec<[u32; 3]>, f64, Vec<[u32; 3]>);
 
+/// A face's triangulation kept from round to round of [`refine`] while a round only adds its
+/// centroids (row PF2823): the triangulation itself, the triangles read so far that passed with
+/// their readings, and the points placed.
+struct Live {
+    cdt: Triangulation,
+    /// Triangles, as the triangulation gives them, that passed the bound, with its reading.
+    passed: HashMap<(u32, u32, u32), Held, BuildHasherDefault<crate::shape::SideHasher>>,
+    /// The points placed, made the first round that adds any.
+    placed: Option<Placed>,
+    /// This round's triangles that passed, taken into `passed` once the round adds points (a
+    /// face done in one round keeps no map).
+    fresh: Vec<((u32, u32, u32), Held)>,
+    /// The boundary's sides ([`boundary_sides`]), read once: a round adds no segment.
+    boundary: Option<Vec<[u32; 2]>>,
+}
+
 /// Triangulates the gathered points `s` in the `uv` scaled by `scale`, adding the centroid
 /// of every triangle `bound` fails until all pass (each triangle's [`Corners::rim`] marked
 /// where `rims`), then, when `s` is shaped, the points of
@@ -1956,7 +1974,6 @@ pub(crate) fn refine(
     // than a defect (PF2395).
     let mut clean: Option<Clean> = None;
     let mut cuts: Vec<[u32; 2]> = Vec::new();
-    let mut boundary: Option<Vec<[u32; 2]>>;
     // Read only of a face with a pole ([`along_ruling`]).
     let size = if s.pole.contains(&true) {
         s.at.iter().fold(0.0, |m: f64, p| {
@@ -2006,13 +2023,23 @@ pub(crate) fn refine(
     // Every triangle held to the chord, then, when shaped, a round of shaping points and the
     // chord again, until a round adds none. Then the folds, and all of it again for the points
     // mending them moved.
+    // The triangulation of the points so far and what is known of its triangles, kept while
+    // a round only adds its centroids (row PF2823): a round then inserts its new points and
+    // reads only the triangles not read before. Anything else that changes the points (a
+    // lattice laid, a crease split, a shaping round, a fold mended) starts it again.
+    let mut live: Option<Live>;
     'mesh: loop {
+        live = None;
         loop {
             stop.check()?;
-            boundary = None;
-            s.xy.clear();
+            let held = live.as_ref().map_or(0, |l| l.cdt.len());
+            if live.is_none() {
+                s.xy.clear();
+            }
             s.xy.extend(
-                s.uv.iter()
+                s.uv.get(held..)
+                    .unwrap_or_default()
+                    .iter()
                     .map(|p| Point2::new(p.x * scale.0, p.y * scale.1)),
             );
             if u32::try_from(s.xy.len()).is_err() {
@@ -2021,7 +2048,23 @@ pub(crate) fn refine(
                     needed: s.xy.len() as f64,
                 }));
             }
-            tris = triangulate_as(&s.xy, &s.segments, s.lenient, budget).map_err(failed)?;
+            let l = match live.as_mut() {
+                Some(l) => {
+                    l.cdt
+                        .insert(s.xy.get(held..).unwrap_or_default(), budget)
+                        .map_err(failed)?;
+                    l
+                }
+                None => live.insert(Live {
+                    cdt: Triangulation::new(&s.xy, &s.segments, s.lenient, budget)
+                        .map_err(failed)?,
+                    passed: HashMap::default(),
+                    placed: None,
+                    fresh: Vec::new(),
+                    boundary: None,
+                }),
+            };
+            tris = l.cdt.triangles().map_err(failed)?;
             let mut added = Vec::new();
             worst = 0.0;
             leaning.clear();
@@ -2031,11 +2074,23 @@ pub(crate) fn refine(
             }
             tris.extend_from_slice(&s.fans);
             // The boundary's sides, where the bound reads them ([`Corners::rim`]).
-            let rim_sides = rims.then(|| boundary_sides(s));
+            if rims && l.boundary.is_none() {
+                l.boundary = Some(boundary_sides(s));
+            }
             for t in &tris {
+                // A triangle read in an earlier round of this triangulation passed then, and
+                // its reading is a function of its corners (and of the boundary's sides,
+                // which a round does not change).
+                let [t0, t1, t2] = *t;
+                if let Some(h) = l.passed.get(&(t0, t1, t2)) {
+                    worst = worst.max(h.sag);
+                    if h.leans {
+                        leaning.push(*t);
+                    }
+                    continue;
+                }
                 let mut c = corners(s, *t).ok_or_else(lost)?;
-                if let Some(on) = &rim_sides {
-                    let [t0, t1, t2] = *t;
+                if let Some(on) = l.boundary.as_ref().filter(|_| rims) {
                     for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
                         *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
                     }
@@ -2050,10 +2105,18 @@ pub(crate) fn refine(
                     .max((a - cc).length());
                 if longest <= zone {
                     worst = worst.max(longest);
+                    l.fresh.push((
+                        (t0, t1, t2),
+                        Held {
+                            sag: longest,
+                            leans: false,
+                        },
+                    ));
                     continue;
                 }
                 match bound(&c) {
                     Some(h) if !along_ruling(&c, longest, size, surface) => {
+                        l.fresh.push(((t0, t1, t2), h));
                         worst = worst.max(h.sag);
                         if h.leans {
                             leaning.push(*t);
@@ -2063,8 +2126,7 @@ pub(crate) fn refine(
                         // A boundary side that fails alone holds the triangle out whatever is
                         // put inside: it is cut instead of a point added.
                         let mut held = false;
-                        let on = boundary.get_or_insert_with(|| boundary_sides(s));
-                        let [t0, t1, t2] = *t;
+                        let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
                         for (i, j, p, q) in [(0, 1, t0, t1), (1, 2, t1, t2), (2, 0, t2, t0)] {
                             if on.binary_search(&[p.min(q), p.max(q)]).is_ok()
                                 && side(&c, i, j)
@@ -2098,6 +2160,7 @@ pub(crate) fn refine(
                 if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
                     break;
                 }
+                live = None;
                 round += 1;
                 if round > ROUNDS {
                     if let Some(c) = clean.take() {
@@ -2116,6 +2179,7 @@ pub(crate) fn refine(
             // in place of the centroids.
             if let Some(lay) = fallback.take() {
                 lay(s);
+                live = None;
                 round += 1;
                 continue;
             }
@@ -2136,7 +2200,8 @@ pub(crate) fn refine(
             // centroid: added again it would repeat it, and no point added mends the face, folded
             // against its boundary (the TESS TANGENT CUSP ruling, PF727). Decided where the
             // triangulation would have refused the repeated point.
-            let mut placed = Placed::of(s, scale);
+            l.passed.extend(l.fresh.drain(..));
+            let placed = l.placed.get_or_insert_with(|| Placed::of(s, scale));
             if !added.iter().all(|g| placed.add(*g)) {
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),
@@ -4012,8 +4077,7 @@ mod tests {
     /// time the loops run along it, and the triangles' area in `uv`.
     fn closed(s: &Points, tris: &[[u32; 3]]) -> (bool, f64) {
         let key = |a: u32, b: u32| (a.min(b), a.max(b));
-        let mut sides: std::collections::HashMap<(u32, u32), u32> =
-            std::collections::HashMap::default();
+        let mut sides: HashMap<(u32, u32), u32> = HashMap::default();
         let mut area = 0.0;
         for &[a, b, c] in tris {
             for (p, q) in [(a, b), (b, c), (c, a)] {
@@ -4022,8 +4086,7 @@ mod tests {
             let [pa, pb, pc] = [a, b, c].map(|i| s.uv[i as usize]);
             area += 0.5 * ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x));
         }
-        let mut runs: std::collections::HashMap<(u32, u32), u32> =
-            std::collections::HashMap::default();
+        let mut runs: HashMap<(u32, u32), u32> = HashMap::default();
         for &[a, b] in &s.segments {
             *runs.entry(key(a, b)).or_default() += 1;
         }
