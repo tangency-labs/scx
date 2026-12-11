@@ -88209,3 +88209,60 @@ SolidCraft PR #29456; the pin (ba1011fe0d) has the overshoot too.
 - Tests: PR's 10 `side_planes.rs` unit tests ported (`loft::rails::side_planes::tests`; `a_callers_planes_are_checked` not portable: `move_rail_station` not ported); PR's `tests/loft_rails.rs` half nose and half frustum ported (scx-make `loft_rails::a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom`, `a_half_frustum_along_two_straight_rails_is_exact`); `a_rail_with_no_nurbs_form_is_refused_as_a_rail_not_a_section_curve` not portable (scx rails are NURBS by type); engine test as scx-rig `ops::a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0`.
 - Cost (scx-make test profile, debug assertions on, instructions:u on one core, best of 3, op = probe minus empty probe 1.52M): half nose loft (Scale) main 361.5M, side planes only 397.6M (+10.0%), branch (with flat-wall planes) 402.7M (+11.4%). The kept stations differ from the turned ones, so the guided loop's certificate work differs; not split further. Pin not measured (the pin builds the overshooting body; #29456 is not in it).
 - retries: none (station_map chooses the kept or turned move up front from the geometry, the PR's own decision; nothing re-runs on failure). slow-downs: +11.4% on the half nose loft (above), `// perf:` at `station_map`. sampled: none. solidcore bugs: the pin's overshoot (fixed upstream by #29456). pin-shape: none.
+
+## PF2811 as built (12-06, blend-kink-3): a turn of two rounds on a shared support holds the rails' crossing exactly
+
+No pin route: the pin's turn corner takes the rails' first meeting off its own marched net
+(`first_meeting`), and its nets carry no station there. A fix row: no pin fn keys.
+
+**The crossing.** Where two rounds turn on a support they share (`CornerKind::Turn`, the roof
+ridge rounded down both slopes), `geom::turn_stations` finds where the two rails cross on that
+support (`trace::rails_cross`: Newton on the two runs' feet on the one face) and hands it to
+each run as a station (`Run::at_stations`). The net build (`scx-surface` `blend/net.rs`
+`stationed`) makes each station a cut, so each net's rail row passes through the crossing, and
+`turn.rs` `stepped_mitre` meets the two nets at `crossing()` instead of the tangential first
+meeting (4.4e-6 off on the LEAN roofs: a `sqrt(2 r delta)` kink in the mitre).
+
+**A station at a cut is that cut.** A station within the net's tolerance (by spine distance) of
+a cut already there is not inserted: the flat roof at seam -90 put the crossing at
+4.699912998905144 beside the trace's end knot 4.699912998905141, and the 3e-15 sliver span
+between them had a normal 0.05 off, so the mitre's march saw two tangent ends and declined.
+Derived from the net's own tolerance; no new constant.
+
+**A walk exits at the rim seed it met** (`scx-ssi` `general/march.rs` `walk`). A rim seed a
+chord of this walk met while still inside the extents (the seed within `NEAR` coincidences of
+the chord, the step's end short of the rim) is the walk's own: the exit at it ends the arc
+there, where it used to stop `Stalled` as at a seed some other walk had used. The symmetric
+roof r0.5 at seam -85 asked the check's intersector for a round against the other round's
+piece near the ridge corner; the walk met the corner seed 3e-5 short of the rim and stalled on
+its next step (check undecided). Other walks' used seeds still stall as before.
+
+**Results.** LEAN set (the btg review probe's roof families, 459 cases) against main e5c4faeb95:
+100 ERR->OK, 5 ERR->UND (asym r1 90.001; sym r1 150, 30, -60, 60: built, check undecided), 9
+volume moves (all ~1e-8 relative, the exact crossing), no OK->ERR, no OK->UND. 20176 r1.9#8
+builds and its Full check is clean (3 bodies checked: 3 clean, 0 warned; the face-3 pcurve vs
+edge 73 gap of 6.96e-6 no longer shows). scx-ssi tests (all binaries) and t_rig pass.
+
+**Measured** (instructions:u, one pinned core, best of 3, test profile (debug assertions on),
+the blend alone: the probe with the blend minus the probe building only the body; base = main
+e5c4faeb95, head = this branch, both in one tree):
+
+| case | main | branch |
+|---|---|---|
+| asym r1 seam 90 (no seam split) | 31720M | 30430M |
+| asym r1 seam -90 | 32666M | 28783M |
+| flat r1 seam -90 | 39696M | 40127M |
+| sym r1 seam 90 (both refuse) | 2922M | 2937M |
+| sym r1 seam 85 (main refuses) | 2894M | 24174M |
+| sym r0.5 seam -85 (main refuses) | 2734M | 20589M |
+
+Where both build, the blend costs the same or less. The LEAN test's wall time (471 s main vs
+796 s branch under load; 110.9 s vs 198.2 s earlier) is the 100 bodies main refuses early and
+the branch now builds and Full-checks. The pin cannot run these bodies (built in scx tests).
+
+**Not done, rows filed:** `edited_fine` / `BlendNet` rebuilds keep no stations; certified-net
+coarsening may merge a station knot away; group-joined runs drop stations (stations sit on the
+run's own spine).
+
+Check lines: sampled: none new. retries: none. slow-downs: none (table above). pin-shape: none.
+solidcore bugs: none new.
