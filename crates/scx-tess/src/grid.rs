@@ -187,8 +187,10 @@ pub(crate) struct Grid {
     /// The cells' cuts in `u` and `v`, ascending, from the box's edge to its edge.
     us: Vec<f64>,
     vs: Vec<f64>,
-    /// Each cell's bounds in the scaled `uv`, `u` fastest.
-    m: Vec<Bend>,
+    /// Each cell's bounds in the scaled `uv`, `u` fastest: set when the grid is built, or,
+    /// for a grid whose cells are bounded when asked ([`Cells::OnAsk`]), when first read
+    /// ([`Grid::cell`]); `None` for a cell read with no bound (only on such a grid).
+    m: Vec<OnceCell<Option<Bend>>>,
     /// Each cell's bounds met with its quarters' ([`Grid::fine`]), read when first asked, `u`
     /// fastest.
     fine: Vec<OnceCell<Bend>>,
@@ -203,8 +205,42 @@ pub(crate) struct Grid {
     /// lattice and the edges' steps only: no triangle is held to it.
     cap: Option<f64>,
     /// While the grid is built ([`Grid::on`]), the reads of a pole's grown boxes, each span
-    /// once a row ([`reach`], PF2626); `None` after.
+    /// once a row ([`reach`], PF2626); `None` after, but kept by a grid whose cells are
+    /// bounded when asked.
     reach: Memo,
+    /// What a cell not yet bounded is bounded from ([`Cells::OnAsk`]); `None` once every cell
+    /// is.
+    asked: Option<Box<Asked>>,
+}
+
+/// When a proved grid's cells are bounded ([`Grid::of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cells {
+    /// Every cell as the grid is built: a cell with no bound leaves the face with no grid.
+    /// A face's mesh reads every cell.
+    Eager,
+    /// A cell when it is first read (PF2886): an edge's steps read only the cells along it,
+    /// so sampling an edge of a large NURBS face bounds a strip of its cells, not all of
+    /// them. The same bounds, bit for bit, as [`Cells::Eager`] for every cell read. Where an
+    /// edge reads a cell with no bound ([`steps`] is `None`) it takes the grid bounded whole,
+    /// as before; a cell never read is never bounded, so a face whose unread cells have no
+    /// bound still gives its other edges their samples, where [`Cells::Eager`] gives it no
+    /// grid. For edges only.
+    OnAsk,
+}
+
+/// What [`Grid::cell`] bounds a cell from, as [`Grid::on`] would have.
+#[derive(Clone, Debug)]
+struct Asked {
+    /// The knot spans' bounds, `v` fastest, `nv` to a column.
+    spans: Vec<Bend>,
+    nv: usize,
+    /// How many cells each span is cut into, along `u` and along `v`.
+    parts_u: Vec<usize>,
+    parts_v: Vec<usize>,
+    /// The span each column and each row of cells lies in.
+    of_u: Vec<usize>,
+    of_v: Vec<usize>,
 }
 
 /// The NURBS net of `surface` over the box, and its gap from the surface: a NURBS surface is
@@ -1268,17 +1304,27 @@ fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Near> {
 pub(crate) struct Grids {
     faces: Vec<OnceCell<Option<Box<Grid>>>>,
     quality: Quality,
+    /// When a proved grid's cells are bounded.
+    cells: Cells,
     /// The longest side of a sampled grid's lattice in this body
     /// ([`crate::sampled::longest`]); unread for proved grids.
     most: f64,
 }
 
 impl Grids {
-    /// Proved grids ([`Grid::of`]) for the faces of `body`.
+    /// Proved grids ([`Grid::of`]) for the faces of `body`, every cell bounded as a grid is
+    /// built ([`Cells::Eager`]).
     pub(crate) fn new(body: &Brep) -> Self {
+        Self::proved(body, Cells::Eager)
+    }
+
+    /// Proved grids for the faces of `body`, each cell bounded as `cells` says: for edges
+    /// alone, [`Cells::OnAsk`].
+    pub(crate) fn proved(body: &Brep, cells: Cells) -> Self {
         Self {
             faces: vec![OnceCell::new(); body.face_slots()],
             quality: Quality::Proved,
+            cells,
             most: f64::INFINITY,
         }
     }
@@ -1293,6 +1339,7 @@ impl Grids {
         Self {
             faces: vec![OnceCell::new(); body.face_slots()],
             quality,
+            cells: Cells::Eager,
             most,
         }
     }
@@ -1310,7 +1357,7 @@ impl Grids {
             .get(face.id().index())?
             .get_or_init(|| {
                 match self.quality {
-                    Quality::Proved => Grid::of(face, spec),
+                    Quality::Proved => Grid::of(face, spec, self.cells),
                     Quality::Sampled => Grid::sampled(face, spec, self.most),
                 }
                 .map(Box::new)
@@ -1323,7 +1370,8 @@ impl Grid {
     /// The rules of the NURBS (or procedural) `face` under `spec`, or `None` when it has no
     /// bound: not a NURBS kind, no net over its box, second partials that cannot be
     /// enclosed, or, under an angle bound, first partials that may be parallel (a pole).
-    pub(crate) fn of(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
+    /// Its cells are bounded as `cells` says.
+    pub(crate) fn of(face: Face<'_>, spec: &TessSpec, cells: Cells) -> Option<Self> {
         let surface = face.surface();
         let (lo, hi) = face_box(face)?;
         // The bounds read the same net with its weights near one: the same to the bit but
@@ -1331,9 +1379,9 @@ impl Grid {
         if let Surface::Nurbs(n) = surface
             && let Some(Cow::Owned(near)) = n.weights_near_one()
         {
-            return Self::over_box(&Surface::Nurbs(Arc::new(near)), (lo, hi), spec);
+            return Self::over_box_as(&Surface::Nurbs(Arc::new(near)), (lo, hi), spec, cells);
         }
-        Self::over_box(surface, (lo, hi), spec)
+        Self::over_box_as(surface, (lo, hi), spec, cells)
     }
 
     /// The sampled rules of the NURBS (or procedural) `face` under `spec`, for a display mesh
@@ -1392,12 +1440,13 @@ impl Grid {
             apart: Apart::ZERO,
             us: vec![lo.x, hi.x],
             vs: vec![lo.y, hi.y],
-            m: vec![bend],
+            m: vec![OnceCell::from(Some(bend))],
             fine: vec![OnceCell::from(bend)],
             own: None,
             sampled: true,
             cap: (!flat).then(|| crate::sampled::side_cap(&b, spec, most)),
             reach: Memo::none(),
+            asked: None,
         };
         let widths = [((hi.x - lo.x) * scale.0, (hi.y - lo.y) * scale.1)];
         let aspect = grid.aspect_of(&[bend], &[f64::INFINITY], &widths, 1);
@@ -1405,8 +1454,20 @@ impl Grid {
         Some(grid)
     }
 
-    /// [`Grid::of`] a face on `surface` whose `uv` box is `[lo, hi]`.
-    fn over_box(surface: &Surface, (lo, hi): (Point2, Point2), spec: &TessSpec) -> Option<Self> {
+    /// [`Grid::of`] a face on `surface` whose `uv` box is `[lo, hi]`, every cell bounded.
+    #[cfg(test)]
+    fn over_box(surface: &Surface, box_: (Point2, Point2), spec: &TessSpec) -> Option<Self> {
+        Self::over_box_as(surface, box_, spec, Cells::Eager)
+    }
+
+    /// [`Grid::of`] a face on `surface` whose `uv` box is `[lo, hi]`, its cells bounded as
+    /// `cells` says.
+    fn over_box_as(
+        surface: &Surface,
+        (lo, hi): (Point2, Point2),
+        spec: &TessSpec,
+        cells: Cells,
+    ) -> Option<Self> {
         // A net is read past its cut as the copies of it there.
         let round = match surface {
             Surface::Nurbs(n) => unrolled(n, lo, hi),
@@ -1439,13 +1500,15 @@ impl Grid {
                     &c.net,
                     delta + c.gap,
                     Some(c.apart.plus(past.unwrap_or(Apart::ZERO))),
+                    cells,
                 )
             })
-            .or_else(|| Self::on(surface, spec, (lo, hi), net, delta, past))
+            .or_else(|| Self::on(surface, spec, (lo, hi), net, delta, past, cells))
     }
 
     /// [`Grid::of`] on `net`, within `delta` of the surface: the face's own, or one with its
-    /// spans merged or its copies past its cut, whose partials are within `apart` of it.
+    /// spans merged or its copies past its cut, whose partials are within `apart` of it. Its
+    /// cells are bounded as `cells` says.
     fn on(
         surface: &Surface,
         spec: &TessSpec,
@@ -1453,6 +1516,7 @@ impl Grid {
         net: &NurbsSurface<3>,
         mut delta: f64,
         apart: Option<Apart>,
+        cells: Cells,
     ) -> Option<Self> {
         let zone = spec.resolution().zone().mm();
         // Under an angle bound, a side of a net that is the face's own points (a NURBS face's,
@@ -1516,6 +1580,7 @@ impl Grid {
             sampled: false,
             cap: None,
             reach: if own { Memo::of(net) } else { Memo::none() },
+            asked: None,
         };
         // The spans' own bounds, then each span cut so a cell is about `CELL` lattice sides
         // across at that bound, and each cell bounded on its own.
@@ -1640,46 +1705,94 @@ impl Grid {
             parts.iter().enumerate().flat_map(of).collect()
         };
         let (of_u, of_v) = (owners(&parts_u), owners(&parts_v));
-        for (wv, &j) in grid.vs.windows(2).zip(&of_v) {
-            for (wu, &i) in grid.us.windows(2).zip(&of_u) {
-                let ([u0, u1], [v0, v1]) = (wu, wv) else {
-                    continue;
-                };
-                let span = *spans.get(i * nv + j)?;
-                // A span that is one cell has its bound.
-                let m = if parts_u.get(i) == Some(&1) && parts_v.get(j) == Some(&1) {
-                    span
-                } else {
-                    let (a, b) = (Point2::new(*u0, *v0), Point2::new(*u1, *v1));
-                    boxes.clear();
-                    grid.boxes(net, a, b, DEPTH, &mut boxes)?;
-                    largest(&boxes).min(span)
-                };
-                // A cell the lattice gives one point or none at its own bound keeps it: its
-                // quarters' bound, less, cannot give fewer. The steps along edges, creases
-                // and poles, and a triangle the cell's own bound fails, read its quarters
-                // when they first ask ([`Grid::fine`]), so they see what they saw before.
-                let side = grid.side(m);
-                let (su, sv) = grid.mesh;
-                let points =
-                    ((u1 - u0) * su / side).ceil() * ((v1 - v0) * sv / (ROW * side)).ceil();
-                if points <= 1.0 {
-                    grid.m.push(m);
-                    grid.fine.push(OnceCell::new());
-                } else {
-                    let m = grid.quartered(net, (*u0, *u1, *v0, *v1), m);
-                    grid.m.push(m);
-                    grid.fine.push(OnceCell::from(m));
-                }
-            }
+        let count = of_u.len() * of_v.len();
+        // The cells read the net the spans were bounded on: `read`, or the face's own.
+        let own_net = read.is_none().then(|| Box::new(net.clone()));
+        grid.read = read;
+        grid.own = own_net;
+        grid.m = (0..count).map(|_| OnceCell::new()).collect();
+        grid.fine = (0..count).map(|_| OnceCell::new()).collect();
+        grid.asked = Some(Box::new(Asked {
+            spans,
+            nv,
+            parts_u,
+            parts_v,
+            of_u,
+            of_v,
+        }));
+        if cells == Cells::OnAsk {
+            // The memo stays: a cell beside a pole bounded later reads it as the build would.
+            return Some(grid);
+        }
+        grid.bounded_whole()
+    }
+
+    /// The grid with every cell bounded, `u` fastest, as [`Cells::Eager`] gives it; `None`
+    /// where a cell has no bound.
+    fn bounded_whole(mut self) -> Option<Self> {
+        let mut boxes = Vec::new();
+        for k in 0..self.m.len() {
+            let m = match self.m.get(k).and_then(OnceCell::get) {
+                Some(&m) => m,
+                None => self.bound_cell(k, &mut boxes),
+            };
+            let _ = self.m.get_mut(k)?.set(m);
+            m?;
         }
         // The memo is held only while the grid is built: later reads are enclosed whole.
-        grid.reach = Memo::none();
-        if read.is_none() && grid.fine.iter().any(|f| f.get().is_none()) {
-            grid.own = Some(Box::new(net.clone()));
+        self.reach = Memo::none();
+        self.asked = None;
+        if self.read.is_some() || self.fine.iter().all(|f| f.get().is_some()) {
+            self.own = None;
         }
-        grid.read = read;
-        Some(grid)
+        Some(self)
+    }
+
+    /// Cell `k`'s bounds (`u` fastest), bounded when first read for a grid built with
+    /// [`Cells::OnAsk`]; `None` for no such cell or one with no bound.
+    fn cell(&self, k: usize) -> Option<Bend> {
+        *self
+            .m
+            .get(k)?
+            .get_or_init(|| self.bound_cell(k, &mut Vec::new()))
+    }
+
+    /// Cell `k`'s bounds, as [`Grid::on`] reads them: its span's where the span is one cell,
+    /// else its own boxes' met with the span's; then, where the lattice puts more than one
+    /// point in it at that bound, met with its quarters' ([`Grid::quartered`]). `None` where
+    /// a box has no bound.
+    fn bound_cell(&self, k: usize, boxes: &mut Vec<Part>) -> Option<Bend> {
+        let a = self.asked.as_deref()?;
+        let nu = self.us.len().checked_sub(1)?;
+        let (ci, cj) = (k % nu, k / nu);
+        let (i, j) = (*a.of_u.get(ci)?, *a.of_v.get(cj)?);
+        let (u0, u1) = (*self.us.get(ci)?, *self.us.get(ci + 1)?);
+        let (v0, v1) = (*self.vs.get(cj)?, *self.vs.get(cj + 1)?);
+        let span = *a.spans.get(i * a.nv + j)?;
+        let net = self.read.as_deref().or(self.own.as_deref())?;
+        // A span that is one cell has its bound.
+        let m = if a.parts_u.get(i) == Some(&1) && a.parts_v.get(j) == Some(&1) {
+            span
+        } else {
+            let (lo, hi) = (Point2::new(u0, v0), Point2::new(u1, v1));
+            boxes.clear();
+            self.boxes(net, lo, hi, DEPTH, boxes)?;
+            largest(boxes).min(span)
+        };
+        // A cell the lattice gives one point or none at its own bound keeps it: its
+        // quarters' bound, less, cannot give fewer. The steps along edges, creases
+        // and poles, and a triangle the cell's own bound fails, read its quarters
+        // when they first ask ([`Grid::fine`]), so they see what they saw before.
+        let side = self.side(m);
+        let (su, sv) = self.mesh;
+        let points = ((u1 - u0) * su / side).ceil() * ((v1 - v0) * sv / (ROW * side)).ceil();
+        if points <= 1.0 {
+            Some(m)
+        } else {
+            let m = self.quartered(net, (u0, u1, v0, v1), m);
+            let _ = self.fine.get(k)?.set(m);
+            Some(m)
+        }
     }
 
     /// No more than the cells [`Grid::on`] cuts the spans `us` by `vs` into, at whatever
@@ -1749,9 +1862,14 @@ impl Grid {
 
     /// Cell `(i, j)`'s bounds met with its quarters', read on first ask.
     fn fine(&self, i: usize, j: usize) -> Bend {
+        self.fine_cell(i, j).unwrap_or(Bend::NONE)
+    }
+
+    /// [`Grid::fine`], `None` for a cell with no bound ([`Cells::OnAsk`]).
+    fn fine_cell(&self, i: usize, j: usize) -> Option<Bend> {
         let nu = self.us.len().saturating_sub(1);
         let k = j * nu + i;
-        let m = self.m.get(k).copied().unwrap_or(Bend::NONE);
+        let m = self.cell(k)?;
         let (Some(cell), Some(&u0), Some(&u1), Some(&v0), Some(&v1)) = (
             self.fine.get(k),
             self.us.get(i),
@@ -1759,14 +1877,14 @@ impl Grid {
             self.vs.get(j),
             self.vs.get(j + 1),
         ) else {
-            return m;
+            return Some(m);
         };
-        *cell.get_or_init(|| {
+        Some(*cell.get_or_init(|| {
             self.read
                 .as_deref()
                 .or(self.own.as_deref())
                 .map_or(m, |net| self.quartered(net, (u0, u1, v0, v1), m))
-        })
+        }))
     }
 
     /// [`bend_over`] the box `[lo, hi]` under these rules.
@@ -1941,6 +2059,29 @@ impl Grid {
         (lo, hi)
     }
 
+    /// [`Grid::bend_at`], `None` where a cell read has no bound ([`Cells::OnAsk`]): an edge's
+    /// steps ([`piece_step`]).
+    fn bend_read(&self, lo: Point2, hi: Point2, grow: usize, fine: bool) -> Option<Bend> {
+        let (i0, i1) = Self::range(&self.us, lo.x, hi.x);
+        let (j0, j1) = Self::range(&self.vs, lo.y, hi.y);
+        let nu = self.us.len().saturating_sub(1);
+        let nv = self.vs.len().saturating_sub(1);
+        let (i0, i1) = (i0.saturating_sub(grow), (i1 + grow).min(nu));
+        let (j0, j1) = (j0.saturating_sub(grow), (j1 + grow).min(nv));
+        let mut out = Bend::ZERO;
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let m = if fine {
+                    self.fine_cell(i, j)?
+                } else {
+                    self.cell(j * nu + i)?
+                };
+                out = out.max(m);
+            }
+        }
+        Some(out)
+    }
+
     /// The largest bounds over the cells meeting the box `[lo, hi]`, `grow` more cells each
     /// way: their own, or met with their quarters' where `fine` ([`Grid::fine`]).
     fn bend_at(&self, lo: Point2, hi: Point2, grow: usize, fine: bool) -> Bend {
@@ -1956,7 +2097,7 @@ impl Grid {
                 let m = if fine {
                     self.fine(i, j)
                 } else {
-                    self.m.get(j * nu + i).copied().unwrap_or(Bend::NONE)
+                    self.cell(j * nu + i).unwrap_or(Bend::NONE)
                 };
                 out = out.max(m);
             }
@@ -2613,7 +2754,7 @@ impl Grid {
         let (su, sv) = self.mesh;
         let nu = self.us.len().saturating_sub(1);
         let nv = self.vs.len().saturating_sub(1);
-        let cell = |i: usize, j: usize| self.m.get(j * nu + i).copied().unwrap_or(Bend::ZERO);
+        let cell = |i: usize, j: usize| self.cell(j * nu + i).unwrap_or(Bend::ZERO);
         let gap = |xs: &[f64], a: usize, b: usize| match (xs.get(a), xs.get(b)) {
             (Some(&x), Some(&y)) => y - x,
             _ => 0.0,
@@ -2772,18 +2913,33 @@ fn cut(lo: f64, hi: f64) -> impl Iterator<Item = (f64, f64)> {
 /// it within `side` in the face's scaled `uv` there, from enclosures of its point and first
 /// derivative over it; infinite where the derivative is zero.
 fn piece_step(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64) -> f64 {
+    let at = |lo, hi| Some(grid.bend_at(lo, hi, 1, true));
+    piece_step_by(grid, curve, a, b, at).unwrap_or(f64::INFINITY)
+}
+
+/// [`piece_step`], `None` where a cell it reads has no bound ([`Cells::OnAsk`]).
+fn piece_step_read(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64) -> Option<f64> {
+    piece_step_by(grid, curve, a, b, |lo, hi| grid.bend_read(lo, hi, 1, true))
+}
+
+/// [`piece_step`] with the cells' bounds over a box read by `bend`.
+fn piece_step_by(
+    grid: &Grid,
+    curve: &scx_curve::Curve2,
+    a: f64,
+    b: f64,
+    bend: impl Fn(Point2, Point2) -> Option<Bend>,
+) -> Option<f64> {
     let (su, sv) = grid.mesh;
     let j = curve.enclose_jet_over(a, b);
     let [d] = j.d;
     let p = j.point;
-    let side = grid.side_or_span(grid.bend_at(
+    let side = grid.side_or_span(bend(
         Point2::new(p.x.lo, p.y.lo),
         Point2::new(p.x.hi, p.y.hi),
-        1,
-        true,
-    ));
+    )?);
     let q = hypot(d.x.mag() * su, d.y.mag() * sv) * (1.0 + 4.0 * f64::EPSILON);
-    if q > 0.0 { side / q } else { f64::INFINITY }
+    Some(if q > 0.0 { side / q } else { f64::INFINITY })
 }
 
 /// The segments a step of `most` asks for over `[a, b]`, unrounded.
@@ -2797,29 +2953,45 @@ fn asked(a: f64, b: f64, most: f64) -> f64 {
 /// steps ask for fewer in all. A face whose grid is fine only near one end of the edge asks
 /// for short segments only there. A part's step is the larger of its own and its piece's,
 /// both holding over it.
-pub(crate) fn steps(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> Vec<Step> {
+pub(crate) fn steps(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> Option<Vec<Step>> {
     let mut out = Vec::with_capacity(PIECES as usize);
     for (a, b) in cut(lo, hi) {
-        finer(grid, curve, a, b, piece_step(grid, curve, a, b), &mut out);
+        finer(
+            grid,
+            curve,
+            a,
+            b,
+            piece_step_read(grid, curve, a, b)?,
+            &mut out,
+        )?;
     }
-    out
+    Some(out)
 }
 
-/// `[a, b]` with step `most` to `out`, or its parts as [`steps`] cuts them.
-fn finer(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64, most: f64, out: &mut Vec<Step>) {
+/// `[a, b]` with step `most` to `out`, or its parts as [`steps`] cuts them; `None` where a
+/// cell read has no bound.
+fn finer(
+    grid: &Grid,
+    curve: &scx_curve::Curve2,
+    a: f64,
+    b: f64,
+    most: f64,
+    out: &mut Vec<Step>,
+) -> Option<()> {
     let whole = asked(a, b, most);
     if whole > f64::from(PIECES) {
-        let parts: Vec<(f64, f64, f64)> = cut(a, b)
-            .map(|(c, d)| (c, d, piece_step(grid, curve, c, d).max(most)))
-            .collect();
+        let parts = cut(a, b)
+            .map(|(c, d)| Some((c, d, piece_step_read(grid, curve, c, d)?.max(most))))
+            .collect::<Option<Vec<(f64, f64, f64)>>>()?;
         if parts.iter().map(|&(c, d, m)| asked(c, d, m)).sum::<f64>() < whole {
             for (c, d, m) in parts {
-                finer(grid, curve, c, d, m, out);
+                finer(grid, curve, c, d, m, out)?;
             }
-            return;
+            return Some(());
         }
     }
     out.push(Step { lo: a, hi: b, most });
+    Some(())
 }
 
 /// A cell row's boundary segments by height (PF2627): the row `[v0, v1]` cut into even bands,
@@ -3489,8 +3661,16 @@ mod tests {
             .unwrap();
         let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
         let grid = Grid::over_box(&surface, box_, &spec).expect("a bound");
-        let along = grid.m.iter().map(|b| b.r[1]).fold(0.0, f64::max);
-        let svv = grid.m.iter().map(|b| b.q[2]).fold(0.0, f64::max);
+        let along = grid
+            .m
+            .iter()
+            .map(|b| b.get().unwrap().unwrap().r[1])
+            .fold(0.0, f64::max);
+        let svv = grid
+            .m
+            .iter()
+            .map(|b| b.get().unwrap().unwrap().q[2])
+            .fold(0.0, f64::max);
         assert!(along < 1e-9, "turn rate along v {along}");
         assert!(svv > 1e-3, "|s_vv| {svv}");
     }
@@ -3517,7 +3697,7 @@ mod tests {
         // Every 16th cell, so the check stays quick.
         for k in (0..nu * nv).step_by(16) {
             let (i, j) = (k % nu, k / nu);
-            let own = grid.m[k];
+            let own = grid.m[k].get().unwrap().unwrap();
             let cell = (grid.us[i], grid.us[i + 1], grid.vs[j], grid.vs[j + 1]);
             let before = grid.quartered(net, cell, own);
             let read = grid.fine(i, j);
@@ -3662,7 +3842,7 @@ mod tests {
             .collect();
         narrow.m = (0..nv)
             .flat_map(|j| (0..nu * parts).map(move |i| (i / parts, j)))
-            .map(|(i, j)| wide.m[j * nu + i])
+            .map(|(i, j)| wide.m[j * nu + i].clone())
             .collect();
         let laid = |grid: &Grid| {
             let mut s = polygon(&surface, &RING);
@@ -3708,12 +3888,12 @@ mod tests {
             r: b.r.map(|x| 4.0 * x),
             ..b
         };
-        let m = grid.m.clone();
+        let m: Vec<Bend> = grid.m.iter().map(|b| b.get().unwrap().unwrap()).collect();
         grid.m = (0..nv * parts)
             .flat_map(|j| (0..nu).map(move |i| (i, j / parts)))
             .map(|(i, j)| {
                 let b = m[j * nu + i];
-                if i % 2 == 1 { more(b) } else { b }
+                OnceCell::from(Some(if i % 2 == 1 { more(b) } else { b }))
             })
             .collect();
         let mut s = polygon(&surface, &RING);
@@ -3795,12 +3975,16 @@ mod tests {
             apart: Apart::ZERO,
             us: vec![0.0, 1.0],
             vs: vec![0.0, 0.5, 1.0],
-            m: vec![Bend::ZERO; 2],
+            m: vec![
+                OnceCell::from(Some(Bend::ZERO)),
+                OnceCell::from(Some(Bend::ZERO)),
+            ],
             fine: vec![OnceCell::new(), OnceCell::new()],
             own: None,
             sampled: false,
             cap: None,
             reach: Memo::none(),
+            asked: None,
         };
         (surface, grid)
     }
@@ -3823,12 +4007,12 @@ mod tests {
             ..Bend::ZERO
         };
         grid.m = (0..cells)
-            .map(|i| if i == 0 { tight } else { Bend::ZERO })
+            .map(|i| OnceCell::from(Some(if i == 0 { tight } else { Bend::ZERO })))
             .collect();
         grid.fine = (0..cells).map(|_| OnceCell::new()).collect();
         let along = Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap());
         let least = step(&grid, &along, 0.0, 1.0);
-        let got = steps(&grid, &along, 0.0, 1.0);
+        let got = steps(&grid, &along, 0.0, 1.0).unwrap();
         assert_eq!(got.first().unwrap().lo, 0.0);
         assert_eq!(got.last().unwrap().hi, 1.0);
         for w in got.windows(2) {
@@ -3989,7 +4173,10 @@ mod tests {
                 assert!(*s >= l, "{top} {chord}: {s} under {l}");
             }
             assert_eq!(g.apart.twist.is_infinite(), unbounded, "{top} {chord}");
-            assert!(g.m.iter().all(|b| b.tilt > 0.0), "{top} {chord}");
+            assert!(
+                g.m.iter().all(|b| b.get().unwrap().unwrap().tilt > 0.0),
+                "{top} {chord}"
+            );
         }
         // Equal rows are charged nothing.
         let g = Grid::over_box(&round(0.0, 0.0), uv, &spec(0.1)).unwrap();
@@ -4164,5 +4351,113 @@ mod tests {
             }
             assert!(band.len() < near.len() / 4, "{y}: {}", band.len());
         }
+    }
+
+    /// The lines across `[lo, hi]` a pcurve might run along: each side, the two middles and
+    /// the two diagonals.
+    fn lines_across(lo: Point2, hi: Point2) -> Vec<Curve2> {
+        let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+        let line = |a: Point2, b: Point2| Curve2::Line(Line2::new(a, b - a).unwrap());
+        vec![
+            line(lo, Point2::new(hi.x, lo.y)),
+            line(Point2::new(hi.x, lo.y), hi),
+            line(hi, Point2::new(lo.x, hi.y)),
+            line(Point2::new(lo.x, hi.y), lo),
+            line(Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y)),
+            line(Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y)),
+            line(lo, hi),
+            line(Point2::new(lo.x, hi.y), Point2::new(hi.x, lo.y)),
+        ]
+    }
+
+    /// PF2886: a grid whose cells are bounded when read gives every pcurve the steps of the
+    /// grid bounded whole, bit for bit, reading only the cells along it; read whole, its cells
+    /// and their quarters are the eager grid's. On the round band (rational, many spans, under
+    /// the display angle) and a quarter cylinder run unevenly.
+    #[test]
+    fn cells_bounded_when_read_give_the_eager_grids_steps_and_bounds() {
+        let display = crate::MeshTolerance::display(0.0586)
+            .spec(58.6, Resolution::default())
+            .unwrap();
+        let chord = TessSpec::new(Length::from_mm(0.01), Resolution::default()).unwrap();
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        for (name, surface, spec) in [
+            ("band", Surface::Nurbs(Arc::new(round_band(64))), &display),
+            (
+                "cylinder",
+                quarter_cylinder(&[0.0, 5.0, 90.0, 100.0]),
+                &chord,
+            ),
+        ] {
+            let eager = Grid::over_box_as(&surface, (lo, hi), spec, Cells::Eager).unwrap();
+            let asked = Grid::over_box_as(&surface, (lo, hi), spec, Cells::OnAsk).unwrap();
+            assert!(eager.asked.is_none() && asked.asked.is_some(), "{name}");
+            assert_eq!(asked.us, eager.us, "{name}");
+            assert_eq!(asked.vs, eager.vs, "{name}");
+            let unread = asked.m.iter().filter(|c| c.get().is_none()).count();
+            assert_eq!(unread, asked.m.len(), "{name}: none bounded before a read");
+            for c in lines_across(lo, hi) {
+                let (a, b) = (
+                    steps(&eager, &c, 0.0, 1.0).unwrap(),
+                    steps(&asked, &c, 0.0, 1.0).unwrap(),
+                );
+                assert_eq!(format!("{a:?}"), format!("{b:?}"), "{name}");
+            }
+            // One side alone reads only the cells along it.
+            let side = Grid::over_box_as(&surface, (lo, hi), spec, Cells::OnAsk).unwrap();
+            let low = Curve2::Line(Line2::new(lo, Vec2::new(1.0, 0.0)).unwrap());
+            assert_eq!(
+                format!("{:?}", steps(&side, &low, 0.0, 1.0)),
+                format!("{:?}", steps(&eager, &low, 0.0, 1.0)),
+                "{name}"
+            );
+            let read = side.m.iter().filter(|c| c.get().is_some()).count();
+            assert!(
+                read < side.m.len(),
+                "{name}: {read} of {} read",
+                side.m.len()
+            );
+            let nu = asked.us.len() - 1;
+            for k in 0..asked.m.len() {
+                assert_eq!(
+                    format!("{:?}", asked.cell(k)),
+                    format!("{:?}", eager.cell(k)),
+                    "{name} cell {k}"
+                );
+                let (i, j) = (k % nu, k / nu);
+                assert_eq!(
+                    format!("{:?}", asked.fine(i, j)),
+                    format!("{:?}", eager.fine(i, j)),
+                    "{name} cell {k}"
+                );
+            }
+        }
+    }
+
+    /// PF2886: a cell with no bound refuses only the pcurves whose steps read it, and the whole
+    /// grid a mesh reads. One cell of the band's grid is given no bound (as a cell whose
+    /// enclosures all fail reads): a pcurve across it has no steps, one along the far side has
+    /// the eager grid's, and the grid bounded whole ([`Cells::Eager`], the mesh's) is none.
+    #[test]
+    fn a_cell_with_no_bound_refuses_only_the_pcurves_that_read_it() {
+        let spec = crate::MeshTolerance::display(0.0586)
+            .spec(58.6, Resolution::default())
+            .unwrap();
+        let surface = Surface::Nurbs(Arc::new(round_band(64)));
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let eager = Grid::over_box_as(&surface, (lo, hi), &spec, Cells::Eager).unwrap();
+        let mut asked = Grid::over_box_as(&surface, (lo, hi), &spec, Cells::OnAsk).unwrap();
+        // The cell at the box's low corner.
+        asked.m[0] = OnceCell::from(None);
+        let near = Curve2::Line(Line2::new(lo, Vec2::new(1.0, 0.0)).unwrap());
+        assert_eq!(steps(&asked, &near, 0.0, 1.0), None);
+        let far = Curve2::Line(Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap());
+        assert_eq!(
+            format!("{:?}", steps(&asked, &far, 0.0, 1.0)),
+            format!("{:?}", steps(&eager, &far, 0.0, 1.0))
+        );
+        assert!(asked.bounded_whole().is_none());
+        let whole = Grid::over_box_as(&surface, (lo, hi), &spec, Cells::OnAsk).unwrap();
+        assert!(whole.bounded_whole().is_some());
     }
 }
