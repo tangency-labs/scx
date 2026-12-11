@@ -87849,3 +87849,52 @@ The pin: no equivalent check (the work is scx-check's own), so no pin figure; th
 - slow-downs: one surface certificate per NURBS face of a pair the closed form proves one surface
   (`// perf:` at the site); +0.037% on 566, +0.015% on the pf2984 union test.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3010 as built (12-12)
+
+`scx_bodyq::contact`: a rod sunk a little into a plate (1.2e-5 to 1e-4 deep) answered interiors
+`Undecided`, not `Overlap`, analytic and NURBS alike (contact-review-1's side finding). Why: the
+boundaries cross at a shallow angle (sqrt(2 d / r) rad), so the witness's two outward normals are
+nearly opposite; `probe_beside` refuses back-to-back normals (|na + nb| < 0.1), and its steps
+(1e-3 to 1e-1 of the smaller body) overshoot the lens anyway (half width sqrt(2 r d)). The
+separation, cylinder and planar proofs are disjointness proofs and cannot succeed.
+
+Built: `deep_inside` after the probe, before the disjointness proofs. From the witness's uv on one
+face, Newton's steps on the height of that face along the other face's outward normal (at the
+point's foot on it) reach the deepest point under the other face (the normals opposite there; a
+ruled face steps along the gradient alone where its Hessian is singular to rounding); the point
+half way to its foot is the lens's middle. Tried from each side, the deeper candidate is
+classified in both bodies (`classify_point`, certified), so a candidate that misses proves
+nothing. Depths of `2 tol` or less are not tried: no point of such a lens is more than the
+coincidence from both boundaries, which the classification reads as on them.
+
+Probe grid (contact-review-1's zz_contact_adv: r 1e-3/1/1e3, origin and far out, tilt 0/+-1e-9/1e-6,
+sink 1.2e-5..1e-4, analytic and NURBS, both orders; 336 asks): Overlap 26 -> 177, Undecided 299 ->
+148, no Disjoint, same 11 Short (budget, unchanged). Every ask sunk 5e-5 or more is Overlap except
+r 1e3 tilt 1e-6, where the rod leaves the plate 12-100 mm from its end: the witness is on the end
+cap's edge (no single normal) and the deepest point is on the cap's edge, so its middle lies in the
+cap's plane; left undecided (follow-up). Sinks of 1.2e-5 and 2e-5 stay undecided by the 2 tol bound.
+
+The pin (ba1011fe0d, `meets` at 1e-9 + `interiors_disjoint`, analytic rod; the probe has no NURBS
+rod): meets true, interiors `None` (undecided) on every case tried (r 1e-3/1/1e3, sink 1.2e-5..1e-4,
+both orders). Beyond the pin; not a pin bug (undecided is allowed).
+
+Measured (instructions:u, op alone = run minus load-only run, best of 3, one pinned core, server
+release build, base = main 7018aa75c1):
+
+| case | main | branch | pin (meets + interiors_disjoint) |
+|---|---|---|---|
+| r 1 sink 5e-5 analytic, plate first | 15.44M (Undecided) | 14.48M (Overlap, -6.2%) | 11.93M (undecided) |
+| r 1 sink 5e-5 analytic, rod first | 15.44M | 14.47M (-6.2%) | 10.09M |
+| r 1e3 sink 1e-4 analytic, rod first | 15.38M | 14.43M (-6.2%) | 10.36M |
+| r 1 sink 5e-5 NURBS rod, plate first | 62.53M (Undecided) | 66.08M (Overlap, +5.7%) | no NURBS rod in the pin probe |
+| r 1 sink 1.2e-5 analytic (stays Undecided) | 15.44M | 15.46M (+0.10%) | 11.94M |
+| r 1 lying on the plate (PF2999, Disjoint) | 14.45M | 14.46M (+0.07%) | 7.37M |
+| same, NURBS rod, rod first | 37.13M | 37.19M (+0.17%) | - |
+
+- retries: none (one more candidate after the probe; each proof attempt is decided up front, no
+  answer is re-asked).
+- slow-downs: Newton steps (at most 7 jets + feet per side) on every touching ask that reaches the
+  interiors' touching path (+0.07..0.17% above); +5.7% on the NURBS sunk rod, which now pays two
+  classifications of the NURBS body to answer Overlap where main gave up undecided.
+- sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no pin function (beyond the pin).
