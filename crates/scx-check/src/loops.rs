@@ -31,7 +31,9 @@
 //!   theorem: two edges round a thin tube lie side by side in the frame's plane and apart
 //!   along its normal, row `PF1541`);
 //! - they leave a shared vertex with no chord of one along a chord of the other (the enclosed
-//!   derivatives' cross product or scalar product is clear of zero): they meet there only;
+//!   derivatives' cross product or scalar product is clear of zero): they meet there only.
+//!   An edge stopping at the vertex with zero speed exactly (a collapsed handle, row
+//!   `PF3223`) has its chords there read from its second derivative instead (`Piece::chord`);
 //! - `D` is clear of zero over the window, or is monotone with one sign at both ends;
 //! - `D` is monotone or bends one way, and the crossings that leaves are no deeper than the
 //!   allowance: the dip between two of them is within it (a tangent contact), or an edge
@@ -153,6 +155,9 @@ struct Bound<'a> {
     reach: f64,
     /// The derivative is continuous, so a second-order form holds over any piece.
     smooth: bool,
+    /// Whether the curve stops at each end with zero speed, exactly ([`Curve::stops_at`],
+    /// row `PF3223`): a piece from such an end has its chords read from `C''`.
+    stops: [bool; 2],
 }
 
 /// A piece of an edge: its box, its derivative's, and whether it holds the edge's ends.
@@ -162,6 +167,13 @@ struct Piece {
     hi: f64,
     p: Point3<Ivl>,
     d: Vec3<Ivl>,
+    /// A box holding a positive multiple of every chord of the piece, taken the edge's way:
+    /// `d`, or on a piece from an end where the edge stops with zero speed exactly, `C''`
+    /// over the piece (signed the edge's way): there `C'(t) = (t - e) M`, `M` in the hull of
+    /// `C''` between `e` and `t`, so a chord, the integral of `C'` over a run of one sign
+    /// of `t - e`, is a positive multiple of a mean of `M` (row `PF3223`: a collapsed handle
+    /// leaving a shared vertex, whose `d` holds zero there however fine the piece).
+    chord: Vec3<Ivl>,
     ends: [bool; 2],
     cuts: u32,
 }
@@ -170,11 +182,24 @@ impl Bound<'_> {
     fn piece(&self, lo: f64, hi: f64, ends: [bool; 2], cuts: u32) -> Piece {
         let j = self.spans.jet(lo, hi);
         let [d] = j.d;
+        let from = |k: usize| {
+            ends.get(k).copied().unwrap_or(false) && self.stops.get(k).copied().unwrap_or(false)
+        };
+        let chord = match (from(0), from(1)) {
+            (true, false) => self.spans.jet2(lo, hi).d[1],
+            (false, true) => {
+                let m = self.spans.jet2(lo, hi).d[1];
+                let zero = Ivl::from(0.0);
+                Vec3::new(zero - m.x, zero - m.y, zero - m.z)
+            }
+            _ => d,
+        };
         Piece {
             lo,
             hi,
             p: j.point,
             d,
+            chord,
             ends,
             cuts,
         }
@@ -770,11 +795,11 @@ impl Pair<'_, '_> {
     }
 
     /// The crossings of the two pieces, halved until each pair of parts is told.
-    fn search(&self, start: (Piece, Piece), budget: &mut Budget) -> Told {
+    fn search(&self, start: &(Piece, Piece), budget: &mut Budget) -> Told {
         let (a, b) = (self.a, self.b);
         let mut found: Vec<(Point3, Bracket, Over)> = Vec::new();
         let mut open: Option<(Point3, Why)> = None;
-        let mut stack = vec![start];
+        let mut stack = vec![*start];
         let mut used = 0;
         while let Some((pa, pb)) = stack.pop() {
             if gap(&pa.p, &pb.p) > self.allowed {
@@ -793,9 +818,9 @@ impl Pair<'_, '_> {
             }
             if let (Some((i, j)), 1) = (shared, joints) {
                 // Directed away from the vertex both have: no chord of one along the other's.
-                let d = pa.d.dot(pb.d);
+                let d = pa.chord.dot(pb.chord);
                 let against = if i == j { d.hi < 0.0 } else { d.lo > 0.0 };
-                if against || skew(pa.d, pb.d) {
+                if against || skew(pa.chord, pb.chord) {
                     continue;
                 }
             }
@@ -1143,6 +1168,7 @@ fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound
                 bx,
                 reach: reach(e.accuracy(), body.resolution()),
                 smooth: smooth(curve, lo, hi),
+                stops: [curve.stops_at(lo), curve.stops_at(hi)],
             };
             out.insert(e.id(), bound);
         }
@@ -1268,7 +1294,7 @@ fn two(
         out.undecided.push(starved(f, a, b, mm));
         return Ok(());
     }
-    report(f, &pair, pair.search((a.whole(), b.whole()), budget), out);
+    report(f, &pair, pair.search(&(a.whole(), b.whole()), budget), out);
     Ok(())
 }
 
@@ -1372,7 +1398,7 @@ fn own(
                 allowed
             },
         };
-        let (found, open) = pair.search((l, r), budget);
+        let (found, open) = pair.search(&(l, r), budget);
         all.0.extend(found);
         all.1 = all.1.or(open);
     }

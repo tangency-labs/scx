@@ -92376,3 +92376,441 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
 **Costs.** See the hand-back.
 
 Check lines: sampled: none. retries: none. slow-downs: none on cases main builds (one or two rails take the same code). Cases main refused now build at the costs given. pin-shape: none. solidcore bugs: none.
+## PF3059 as built (12-12, loft-wedge-1): a loft whose sections share a side is the wedge
+
+SolidCraft's T-156 (`a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge`): two 20 x 10 rectangles on XY and on XY turned 45 degrees about X, sharing their long side on the x axis. main returned `Defect(Finish(Geometry(EdgeTooShort)))`: the shared side's wall was written as a face of zero-length rulings. The pin fails too (`Status(1001)`, `bug:loft-wall-of-no-area-on-a-shared-side`), so this is beyond the pin, as the row asks; no pin function is ported (mapping lines: none).
+
+- `loft::flat` (two polygons, every wall flat, the polyhedron): a corner the two sections share is one corner of the body. A wall between two shared corners collapses onto the edge the caps share and has no face; a wall with one shared corner is the triangle on its other three. The polyhedron's own checks (closed, each directed edge once, no coincident corners) still decide the body.
+- The skin (`Plan::body`, `Flat::Solid`): `grid::met_columns` finds the joints where every section passes through one point (as the sheet's PF946 `met_inside`, which now calls the shared `grid::met_at`; it reads the whole line across only where its two ends meet within the zone). They become one vertex each (`Points::inner`). A wall whose net has every line across within the zone of one point (`Wall::collapsed`) has no face: its rows are one edge, which both caps use, a line where it is straight. `Cells::gone` names those columns, and `LoftFaces::walls`/`sources` leave them out (walls and sources stay index-aligned with each other). A wall collapsed in some bands of its column only, or a wall with no area that touches a shared corner, is `LoftRefusal::Folded` before the body is made.
+- Shared side of different lengths (20 x 10 and 15 x 10): the wall on the x axis has no area (it runs from (15, 0, 0) on to (20, 0, 0) and back): refused `Folded`. The pin builds it with that zero-area face, and its own check fails it (tests 3 and 4, zero-area loop). The true solid (618.71843353823, divergence theorem) needs the caps' sides split where the shorter one ends: a post-parity row (requested).
+- Tests (`sc_b13::loft`): the T-156 test un-ignored and made strict (built, Full clean, volume to 1e-9, 3 walls and 3 sources a section); `a_loft_between_half_discs_sharing_their_diameter_is_a_wedge_of_the_skin` (skin route, one wall left, `1/2 sin 45 * 4000/3`); `a_loft_between_triangles_sharing_one_corner_is_the_polyhedron_on_them` (vertex share only, closed-form volume; main refused `Polyhedron(Coincident)`, the pin builds it, 166.666666666667); `a_loft_between_rectangles_sharing_part_of_a_side_is_refused_by_name`. No tests removed. scx-make's `loft` (340) and `sheet` (119) filters and the lib `loft` tests (64) pass.
+- Costs, instructions:u, op only (run minus load-only run, best of 3, one core). scx: test profile (debug assertions on); pin: release probe of `solidcore_ops::sweep::loft(.., 1, true)`.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wedge (T-156) | 574,770 (Defect) | 570,851 (built) | 3,112,739 (Status 1001) |
+| half discs | 569,440 (Defect) | 1,315,881 (built) | 13,429,367 (Status 1001) |
+| triangles, one corner | 176,726 (refused Coincident) | 513,553 (built) | 45,669,959 (built) |
+| 20 x 10 to 15 x 10 | 585,160 (Defect) | 252,417 (refused Folded) | 3,546,827,175 (built, check fails) |
+| frustum, two squares (unchanged) | 1,045,057 | 1,049,185 (+0.39%) | 9,359,094 |
+| two circles (unchanged) | 4,678,484 | 4,682,010 (+0.08%) | 89,866,295 |
+| circle to square (unchanged) | 3,668,149 | 3,681,704 (+0.37%) | not measured (not in the pin probe) |
+
+- retries: none. sampled: none. pin-shape: none.
+- slow-downs: every solid skin loft evaluates the skin at both ends of each column line (two points a column; one iso only where they meet), and the flat route compares each pair of corners once: +0.08% to +0.39% on the three unchanged lofts above. Not run: case-cost (per gate batch, by the coordinator).
+- solidcore bugs: `loft-wall-of-no-area-on-a-shared-side` (new).
+## PF3059 review fixes as built (12-12, loft-wedge-2)
+
+The loft-review-1 review of the slice above (FIX, narrow): sections that share a corner or a side only to within the zone (0 < gap <= zone) built bodies the Full check flagged (half-disc wedge: `SurfaceFlaw NearlySingular` on the arc's wall; twisted squares sharing a corner: walls 0 and 1 `FacesCross`), where main had a Defect. No pin function is ported (mapping lines: none).
+
+- `grid::snapped_met`, in `Plan::body` for `Flat::Solid` with no apex, before `met_columns`: every line of the skin's net across the sections that is one point within the zone but not exactly one point is moved to one point. The point is the nearest to the line's mean on both caps' planes (their common line, `grid::on_both`), so that the first and last rows stay on their caps; where that point is farther than the zone from one of the line's points (caps at a small angle), the line's mean. Each control point moves by at most the zone, so the surface does too. The review's probe moved every line to its mean: that left the near-shared ends of the half disc's top arc row off its cap by up to d sin 45 / 2, and the cap's edge proof cost 275.7M instructions on the 1e-6 half-disc wedge (1.29M with the common-line point).
+- `LoftFaces::walls` doc: a collapsed wall is left out, so a face's position is no longer its wall's index; `sources` locates each face's segments. New `LoftFaces::collapsed: Vec<(usize, EdgeId)>`: each collapsed wall's index with the edge the caps share in its place (the flat route: the start cap's edge between the two shared corners; the skin: the collapsed column's row edge, `Cells::gone` now carries it), so that a pick of that wall carries to the edge (12-10 selection-intent rule). Every other loft route sets it empty. swap-time-solidcraft.md has the adapter line.
+- `scx-blend` `crease_trim` reads the chord wall as the last faces by position: it now declines (`None`, as for a loft that is not made) when the chord wall itself is listed in `collapsed` (a collapse of another wall leaves the last faces the chords').
+- Tests (`sc_b13::loft`): `half_discs_sharing_their_diameter_to_within_the_zone_are_the_wedge` (d 1e-9, 1e-6, 5e-6, along y and z: Full clean, one wall, `collapsed == [(0, e)]` with `e` on both caps, volume within d x 1000 mm^2 of `1/2 sin 45 * 4000/3`); `twisted_squares_sharing_a_corner_to_within_the_zone_are_the_ruled_solid` (d 0, 1e-9, 1e-6, 9e-6 along y: Full clean, volume against the ruled solid on the corners as given, by the divergence theorem with exact 2-point Gauss-Legendre over the bilinear walls); the T-156 and half-disc tests also check `collapsed` and the edge's caps. No tests removed.
+- Costs, instructions:u, op only (run minus load-only run, best of 3, one core, server lane). scx: test profile with debug assertions off; pin: release probe of `solidcore_ops::sweep::loft(.., 1, true)`. wedge-1 is the slice above (its tip rebased), branch this slice.
+
+| case | main | wedge-1 | branch | pin |
+|---|---|---|---|---|
+| rectangle wedge (T-156), d 0 | 551,456 (Defect) | 550,569 | 551,541 | 3,112,974 (Status 1001) |
+| rectangle wedge, d 1e-6 along y | 194,433 (refused Coincident) | 551,248 | 552,509 | 2,651,574,288 (built) |
+| half-disc wedge, d 0 | 533,116 (Defect) | 1,278,428 | 1,280,644 | 13,429,902 (Status 1001) |
+| half-disc wedge, d 1e-6 along y | 512,122 (Defect) | 1,718,354 (check flags) | 1,285,518 | 13,321,695 (Status 1001) |
+| twisted squares, d 0 | 558,210 (Defect) | 2,069,620 | 2,070,545 | 328,975,636 (built) |
+| twisted squares, d 1e-6 along y | 556,383 (Defect) | 2,479,782 (check flags) | 2,075,339 | 327,717,999 (built) |
+| frustum of squares (unchanged) | 1,002,829 | 1,006,544 | 1,006,290 (+0.35% on main) | not measured |
+| two circles (unchanged) | 4,597,051 | 4,600,589 | 4,603,418 (+0.14% on main) | not measured |
+
+- retries: none. The snap is a sub-zone net edit decided up front from the net; the choice between the common-line point and the mean is made from the geometry before anything is built, nothing is tried again.
+- slow-downs: the snap reads each net line of a solid skin loft once (no measurable change on wedge-1: 1,006,544 -> 1,006,290 and 4,600,589 -> 4,603,418); the slice above's +0.35% / +0.14% on main stand. Not run: case-cost (per gate batch, by the coordinator).
+- sampled: none. pin-shape: none. solidcore bugs: none new (`loft-wall-of-no-area-on-a-shared-side` stands; the pin builds the 1e-6 rectangle wedge, 707.1067104758694, and the twisted squares, 418.258151868904 at d 0, as scx does).
+
+## PF3039/PF3043 as built (12-06)
+
+**PF3039**, the stepped plate with a 1e-4 rad concave kink at the +y step's joints, its outline
+chamfered 0.5 top and bottom (SolidCraft `blend.rs::stepped_plate_outline_chamfers_after_step_moves_and_near_tangent_turns`,
+its last plate). Main refused `Mitre { Untraced at (978, 35, 66) }`. The kinked arc's circle is
+tangent to the line x = 978, so the plane chamfer of that line is tangent to the arc's cone
+chamfer along the generator at azimuth 0, through the cone's apex. The closed-form section
+(scx-ssi, through the apex) is that one tangent generator, and neither of the mitre's ends lies on
+it: the faces end at azimuth -1e-4 on the wall and about -8.6e-5 at the top rail, 2.3e-5 off the
+section (the reach). The march declined between the near-tangent surfaces. The two shared rails
+run within a hair of each other there, so their crossing is placed only to about the reach along
+them. Now `turn::on_generator` takes, before the section, a plane chamfer and a cone chamfer
+whose plane holds the cone's generator through the side point (both ends of it on the plane within
+`res.approx()`, and its far end on both shared rails within the reach): the mitre is that
+generator, on both surfaces within a certified bound that both its uses record (the plane misses
+the apex by about `r k^2` here, so the generator is not exact; see the review fixes below). This is decided from
+the ends and refuses nothing, so it is no retry. The pin builds the same case by a Turn, since 1e-4 is
+more than its `behind_deg` of 4e-5. Its trace fix (126d7d83ed: `surface_plane_curve` domain
+widening, with an `ignore_status` fallback) is not ported. scx needs no trace here.
+
+**PF3043**, a plate's bottom pocket whose side edges x = +-60 are clipped by R10 through bores
+(SolidCraft `blend_smlib.rs::a_pocket_edge_clipped_by_symmetric_through_bores_chamfers_both_sides`).
+Main refused `Unrolled { End at v11, Cap { vertex: v30 } }`. At the bore end (v30), the edge's
+end face is the bore's cylinder, and `curved_cap` ran the region on past it. The run-on crossed the
+bore and cut the plate beyond it, changing face 2, and `ran_past` refused it. Now `curved_cap`
+reads whether the edge runs outside the solid that the end face's surface bounds, and whether
+that surface ends every line of the region (`crease_end::EndWall::cut`, as at a vertex of four
+edges, rows PF1997 and PF2014). In that case it ends the round on the surface (`end_wall`): the
+region stops inside the bore and is taken less the bore's solid. Other curved end faces still
+run on. `end_wall` takes its `beside` face as an option, `None` here. The pin's fix
+(1e1f2bbb36, crease-trim stitch candidates split per entity) is its stitch's, which scx does not
+have.
+
+Truth:
+- PF3043 per side: `int_{7.5}^{8} (w - 7.5)(38 - sqrt(100 - w^2)) dw` = 3.973354857424 (the
+  wedge `0 <= u <= 0.5 - z` from y = 20 to the bore's wall, w = 8 - u). The test asserts it to
+  1e-6. The pin gives 3.973354857 for each side and 7.946709715 for both, valid.
+- PF3039: the test's closed forms within 2e-3 (the pin's tolerance; the kink moves the
+  outline's own length slightly).
+
+Tests:
+- Un-ignored: scx-blend `sc_ends::stepped_plate_outline_chamfers_through_a_near_tangent_kink`
+  (chained 65.937651589, explicit 81.770984922, both Full-clean; the closed forms with the
+  plate's five r 3 arcs and the kinked arc agree to 2e-3, and the pin's release probe gives the
+  same two volumes to 1e-9) and
+  `sc_smlib_blend::a_pocket_edge_clipped_by_symmetric_through_bores_chamfers_both_sides`
+  (each side 3.973354857 and both 7.946709715, against the closed form above).
+- New unit tests: `turn::generator_tests::{a_plane_chamfer_at_a_near_tangent_kink_meets_the_cone_chamfer_on_a_generator,
+  a_plane_through_the_apex_at_an_angle_meets_the_cone_on_the_side_points_generator}`.
+- scx-blend whole: 2320/2320. t_rig (`SCX_RIG_ONLY=fillets`): 10/10, no line moved. Removed: none.
+
+Costs (instructions:u, one pinned core, best of 3, op = run less load-only; scx test program
+with debug assertions off; pin release probe, one call per process, all on one host):
+
+| case | main | branch | pin | branch/pin |
+|---|---|---|---|---|
+| stepped plate, chained (26 edges) | 2268.1M, refused | 2413.1M | 9378.9M | 0.26x |
+| stepped plate, explicit (28 edges) | 2294.6M, refused | 2458.6M | 9518.2M | 0.26x |
+| pocket, -x side | 44.4M | 44.4M | 479.0M | 0.09x |
+| pocket, both sides | 43.8M, refused | 94.2M | 569.5M | 0.17x |
+
+The work added: in every two-chamfer mitre, one plane-and-cone match, plus, only where the
+plane holds the side point's generator, two rail feet. At a curved end face, one `EndWall::cut`
+(a few chord solves over the section's hull corners).
+
+Check lines: sampled: none. retries: none. `on_generator` and the end-wall route are decided
+from geometry before the section or the run-on, and neither refuses. slow-downs: none (pocket -x
+unchanged; the others were refused). pin-shape: none. solidcore bugs: none.
+
+### PF3039/PF3043 review fixes (12-06)
+
+Review chamfer-review-1 (F1, F2) and the coordinator's ruling "PF3039 generator rib".
+
+**F1, the generator's bound.** `turn::on_generator` now returns, with the line, a certified
+bound on its distance from both surfaces: the larger of its two ends' plane distances (a line's
+distance from a plane is affine along it), plus `max(1, t)` times the side point's distance from
+the cone (a cone is its own image under scaling about its apex, so the distance at
+`apex + t (x - apex)` is `t` times `x`'s), plus `rounding_of_copies` of the points' largest
+coordinate. `end_exact` takes it as `stands: Option<Length>` beside `marched`, and the rib
+carries it in `Rib::stands`, so `Insert` records it on both uses, as a traced rib's is. The
+section and the other closed forms pass `None` (exact). The kinked plate's four generator
+mitres now record bounds on both uses, within `res.approx()`.
+
+Tests: `turn::generator_tests::a_plane_chamfer_at_a_near_tangent_kink_meets_the_cone_chamfer_on_a_generator`
+asserts the bound (1.2e-8 < s <= approx, the generator standing `rho k^2 / 2 sqrt 2` off the
+tangent plane) and that nine points of the run lie within it of both surfaces; the second unit
+test asserts a bound under 1e-12 where the line lies on both. `sc_ends::stepped_plate_outline_chamfers_through_a_near_tangent_kink`
+now also reads the explicit chamfer's body: exactly four line edges on cone faces carry a use
+bound, each in (0, approx], the same on both uses. Removed: none.
+
+**F2, the kink sweep** (`stepped_plate(978, 978, k)`, chained, 26 edges; volume removed less
+`stepped_run`'s closed form; pin: removed volume, release probe):
+
+| k | main | branch | pin removed | branch removed |
+|---|---|---|---|---|
+| 1e-4 | refused Untraced | 6.48e-11 | 65.937651589 | 65.937651589138 |
+| 3e-4 | refused Untraced | 4.71e-11 | 65.937587230 | 65.937587229939 |
+| 1e-3 | refused Untraced | 7.40e-11 | 65.937362141 | 65.937362141052 |
+| 2e-3 | 7.50e-11 (march) | 2.35e-10 | 65.937041039 | 65.937041039266 |
+| 3e-3 | 1.95e-10 | 7.59e-10 | 65.936720470 | 65.936720471054 |
+| 4e-3 | 4.49e-10 | 1.80e-9 | 65.936400435 | 65.936400436029 |
+| 5e-3 | 8.34e-10 | 3.52e-9 | 65.936080931 | 65.936080933829 |
+| 6e-3 | 1.45e-9 | 1.45e-9 (same) | 65.935761959 | 65.935761959434 |
+
+With the bound recorded, the generator's excess over main's error at k 2e-3..5e-3 is about a
+quarter of the unrecorded figures in the review (e.g. 3.5e-9 against 2.4e-8 at 5e-3), at most
+2.8e-9 mm^3 from the pin's volume. Accepted per the ruling.
+
+**PF3043's route in existing tests (item 3 of the review).** `curved_cap`'s `end_wall` now
+builds five existing tests that main built by `run_on`, at their closed forms:
+`cylinder_end_overflow::{an_overflow_past_a_cylindrical_end_is_cut_by_the_cylinder_continued,
+an_overflow_of_a_cliff_past_a_cylindrical_end_is_cut_by_the_cylinder_continued,
+an_overflow_past_a_conical_end_is_cut_by_the_cone_continued,
+an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued}` and
+`crease_curved_end::a_crease_trimmed_round_ends_on_its_curved_end_face_as_the_pin`.
+A torus groove in place of the bores (major 8 or 6, minor 3, centred on the bore axes at
+z = 0, both pocket edges picked) takes `end_wall` and then refuses `Unrolled { .., Crowded }`
+where main refused `Cap`. The pin builds both (removed 7.572301624 and 8.397341812, valid): a
+parity gap that predates this branch (main refuses too), a PF row to be filed.
+
+**Costs** (instructions:u, one pinned core, best of 3; scx test program built with
+`-C debug-assertions=off`; pin release probe, one call per process; all on one host. Op =
+run less load-only. The five route tests are whole tests, main and branch: their setup is
+identical, so the difference is the ops'.)
+
+| case | main | branch | pin |
+|---|---|---|---|
+| kink 1e-4, op | 2214.0M refused | 2409.8M | 9054.4M |
+| kink 3e-4, op | 2232.8M refused | 2429.1M | 6378.7M |
+| kink 1e-3, op | 2225.3M refused | 2422.1M | 6519.8M |
+| kink 2e-3, op | 2441.6M | 2424.8M | 6733.9M |
+| kink 3e-3, op | 606.2M | 589.0M | 4874.3M |
+| kink 4e-3, op | 592.7M | 589.4M | 4809.6M |
+| kink 5e-3, op | 592.5M | 589.6M | 5449.3M |
+| kink 6e-3, op | 593.2M | 593.2M | 4868.3M |
+| torus 8/3 both, op | 282.2M refused | 39.7M refused | 4045.0M built |
+| torus 6/3 both, op | 260.3M refused | 32.1M refused | 4698.3M built |
+| cylindrical end (test) | 14300.1M | 15063.5M (+5.3%) | not measured |
+| cliff, cylindrical end (test) | 893.5M | 1280.9M (+43.4%) | not measured |
+| conical end (test) | 14320.3M | 15112.5M (+5.5%) | not measured |
+| toroidal end (test) | 23709.3M | 26120.4M (+10.2%) | not measured |
+| crease, curved end (test) | 977.6M | 1379.7M (+41.1%) | not measured |
+
+Every kink case is at most 0.36x the pin; the torus refusals cost less than main's (0.14x and
+0.12x). The five route tests are slower: `end_wall` and its cut replace the run-on there (a
+`// perf:` comment at `curved_cap`; SD row to be filed). Their pin bodies were not built in the
+probe (not measured).
+
+Check lines: sampled: none. retries: none (the generator and end-wall routes are chosen from
+geometry before the section or the run-on). slow-downs: the five route tests above, +5.3% to
++43.4% of the whole test; none elsewhere measured. pin-shape: none. solidcore bugs: none.
+## PF3223 as built (2026-12-06)
+
+A cubic whose end handle sits on its end point (zero speed at the tip, a font glyph's) is a region. `legs_turn_less_than_half` (scx-planar general.rs) skips zero legs wherever they are: the tangent at a collapsed end is the limit, the next non-zero leg (the derivative's first non-vanishing order), which the cone of the non-zero legs holds; only a curve of one point (no leg) is refused. `profiles::halves` keeps a cubic whole when the cut at the middle leaves the halves meeting tail to tail (a cusp, exactly where a collapsed handle appears at the cut), so a cusp stays refused as Turns. Tests: scx-planar `a_cubic_with_a_collapsed_handle_is_a_region_of_its_own_area`, `a_collapsed_handle_does_not_hide_a_half_turn`; scx-make `cubics_with_collapsed_handles_extrude_to_a_solid_of_the_loops_volume` (glyph bowl at a corner and smooth, end, start and both handles collapsed: class Solid, volume 3 x the loop's Green area). Left: the Full check still finds StartPoles/EndPoles at the zero-speed ends (the pin's tests 3 and 4, WR-668 passes only tangent faces) and leaves the tip edge's FacesTangent/RadialOrder/LoopsCross undecided: `the_collapsed_handle_bodies_check_clean` stays ignored.
+
+## PF3223 (glyph-handle-2) as built (2026-12-06), WIP
+
+The pin itself does not pass these bodies: its own body check (probe on the pin, straight extrude of the five loops, check All) fails tests 3, 13 and 14 on four of them (12 failures on the glyph bowl at a corner and smoothly, 4 on the end-collapsed cubic, 8 on the start-collapsed; the straight cubic with both handles collapsed passes). Solidcore later than the pin fixed it (tangency-labs/solidcraft#26442, solidcore merge ac50c85cb3, 12-10): a zero-speed end at a vertex of an edge that bounds a plane (not an edge planes alone hold) is accepted whatever the angle between the faces, still asking a non-vanishing `C''`, and its passed radius stretch is certified (`stretch_clears`). That fix is ported here in scx's form: `scx_curve::EndSupport` replaces `ShapeCheck::tangent_ends` (`Free`, `FacesTangent`, `BoundsPlane`); `scx_check::trims::bounds_plane` is the pin's `edge::bounds_plane`. Per the 12-12 ruling the planar rule is exact, with no threshold: the end leg zero exactly and the next leg not (the limit tangent is that leg), for the 3D curve (`ShapeCheck::zero_speed_end`) and the UV trim (`trims::exact_zero_leg`, whose stretch `certify_stretch` already certifies on the surface). The passed stretch of a planar end is proved to grow at least as `tol u / from` over all of `0..from` (`ShapeCheck::grows`, interval Horner on the end's Taylor series with `A(end) = 0` exact, from 0 on, no sliver left out), within the pin's `MAX_PIECES`/`MAX_HALVINGS`. A pair coincident only within the pin's zero, or a next leg that is zero too, still fails at a planar end. Ported tests (scx-curve `shape_check.rs`): `a_zero_speed_end_bounding_a_plane_passes` (the fix's `a_zero_speed_end_bounding_a_plane_is_no_kink`), `a_planar_end_still_finds_a_turn_inside_its_stretch` (`a_planar_boundary_reports_a_turn_inside_its_zero_speed_stretch`), `a_collapsed_glyph_handle_passes_at_a_planar_end` (`a_translated_collapsed_glyph_handle_clears_its_stretch`), plus `a_planar_end_needs_a_zero_leg_then_a_non_zero_one`; the fix's `a_surface_trim_reports_a_turn_inside_its_zero_speed_stretch` is covered by `certify_stretch` (not ported as a test: gap). scx-make `the_collapsed_handle_bodies_have_no_findings`: all five bodies' Full check finds nothing.
+
+Left: the tip edge (the vertical line where the walls' `S_u` vanishes along the whole edge) leaves FacesTangent (the leaving test reads no normal there, so the fold reads as tied), RadialOrder (Enclosure) and LoopsCross (Exhausted, each face's two edges at the tip vertex) undecided; `the_collapsed_handle_bodies_check_clean` stays ignored. Route: read those faces' leaving direction by the limit normal across the edge (`S_uu x S_v`, the same limit tangent as the curve's next leg), and separate edges at a zero-speed vertex by their limit tangents.
+
+Check lines: sampled: none new (a tangent end's stretch stays the pin's reading, owed TrimShape; a planar end's is certified). retries: none. slow-downs: not measured (WIP); the stretch certificate runs only at planar zero-speed ends. pin-shape: none. solidcore bugs: the pin's check fails a planar collapsed-handle end (fixed upstream after the pin; scx follows the fix).
+
+## PF3223 (glyph-handle-3) as built (2026-12-06), WIP
+
+The tip edge of the collapsed-handle bodies, where a wall's `S_u` vanishes along the whole edge. A **stall** (`scx_surface::Stall`, new module `stall.rs`) is a side of the domain along which the partial across it vanishes identically, read exactly from the definition: a NURBS net whose last two control columns at a clamped side are the same points with the same weights, or an extrusion whose NURBS generator has a zero end leg (`Surface::stalls`). Along it the normal has an exact limit from the domain's side, `sigma (S_uu x S_v)` (Taylor in `u`: `S_u(u0 + h, v) = h M`, `M` in the hull of `S_uu`), read pointwise (`Surface::stalled_normal`) and over a box reaching the side (`Surface::stalled_normal_over`, a positive multiple of every normal in the box); `Surface::stalled_turn` sizes the radial spread there (the face lies along `S_uu h^2 / 2`, so its tangent turns by about `|S_uuu| h / |S_uu|` within the reach). The checker reads a stalled use by it: the fold (`leavings_where`: the leaving direction exact, the bend unknown, so a tie stays tied) and the radial certificate (`radial::Edgewise`, its leg's normal over pieces `stalled_normal_over`). A zero-speed edge end (`scx_curve::Curve::stops_at`: a clamped NURBS end with the end leg zero and the next not, `scx_curve::exact_zero_leg`, moved from `scx_check::trims` so the trim and the edge read one rule) has the chords of a piece from it read from `C''` over the piece (`loops::Piece::chord`: `C'(t) = (t - e) M`, so a chord is a positive multiple of a mean of `C''`), which separates the two edges leaving the tip vertex (LoopsCross Exhausted before). No tolerance, no retry.
+
+Moved: `end`, `start` and `both` (one wall stalled along an edge) check clean under Full (FacesTangent, RadialOrder Enclosure and LoopsCross Exhausted gone): test `the_bodies_with_one_stalled_wall_check_clean`. Left: `corner` and `smooth`, where both walls stall along the tip edge, each leave one `SsiRefused` (Unresolved, size 5.6e-6) for the walls' pair at the tip edge's foot: the shared-corner ball (`cross::corner`) reads no plane or Hessian at a stalled foot, and its singular-foot route (`half_space`, PF2715) takes procedural faces only and needs the shared edge to single out a plane (a straight tip edge does not). Route proposed: take a stalled NURBS foot as singular too, with the plane through the shared edge normal to the difference of the two faces' limit leaving directions (they lie on opposite sides of it). `the_collapsed_handle_bodies_check_clean` stays ignored with that reason.
+
+Tests: scx-surface `stall::tests::a_collapsed_handles_wall_has_its_limit_normal_on_the_stalled_side` (net and extrusion: the stall read, the limit normal the arrival tangent turned, the inside normal's limit, the box a positive multiple), `a_handle_off_its_end_point_is_no_stall` (an ulp off is no stall); scx-curve `a_cubic_stops_where_its_end_handle_is_collapsed`; scx-make `the_bodies_with_one_stalled_wall_check_clean`. Removed on purpose: `the_collapsed_handle_bodies_have_no_findings` (glyph-handle-2's interim test; the clean-check tests assert nothing found and nothing undecided, a superset). Pin tests: none new (the pin's own check fails these bodies, docs/12 `check-planar-zero-speed-end`).
+
+Check lines: sampled: none. retries: none. slow-downs: `Curve::stops_at` once per boundary edge in the loop check (a knot and three point compares); `Surface::stalls` only where a use's normal is none; one `C''` enclosure per loop-check piece from a zero-speed end only; costs of the five bodies' check not measured (WIP). pin-shape: none. solidcore bugs: `check-planar-zero-speed-end` (docs/12).
+
+
+## PF3223 (glyph-handle-4) as built (2026-12-06)
+
+The rest of PF3223: `corner` and `smooth`, where both walls stall along the tip edge. glyph-handle-3 read their `SsiRefused` (Unresolved at the tip edge's foot) as the shared-corner ball's; probed, the ball is never asked there. The tip edge was not banded at all (no band laid, so the pair went whole to the general intersector, which refused at the tip: Unresolved near the foot on `corner`, Singular DegenerateForm mid-edge on `smooth`). The band's proof (`cross::band` module doc) reads `S_a(x, c_a + s) = S_a(x, c_a) + s alpha`, `alpha` the partial across; on a stalled side that partial vanishes along the side and `alpha` reaches zero, so no count proves. New "Stalled sides" reading: where the band's side is a stall of the face's domain (`Surface::stalls`, exact on the net), Taylor one order further gives `S_a(x, c_a + s) = S_a(x, c_a) + (s^2 / 2) alpha` with `alpha` in the enclosure of the second partial across over the piece (`Surface::swept_jet_over`), the same linear form with `s^2 / 2 >= 0` for `s`, so Cramer, the sided bound (`smooth`, the walls tangent along the edge) and the planar bound read it unchanged. Certified (interval enclosures), no tolerance, no retry, decided from the net before anything is asked.
+
+The approved corner-ball route (plane through the shared edge normal to the difference of the walls' limit leaving directions, sides proved over `half_space` cells; needed a second-order exit bound toward a stalled side too) was built and proved both balls on both bodies, but with the band in place no ball is needed and none is asked, so it is not kept (one implementation per behaviour; it can be rebuilt from this note if a stalled corner without a shared band appears).
+
+Moved: all five collapsed-handle bodies check clean under Full (`the_collapsed_handle_bodies_check_clean` un-ignored). Removed on purpose: `the_bodies_with_one_stalled_wall_check_clean` (glyph-handle-3's: `end`, `start`, `both` clean), a subset of the un-ignored test.
+
+Costs (Full check op only: check run minus build-only run, one process each, instructions:u, cpu_core + cpu_atom summed, best of 3, one core, release with debug-assertions off; pin probe `extrude` + `check(All)` on the same loops):
+
+| body | main | branch | pin |
+|---|---|---|---|
+| corner | region refused (Turns), 0.37M whole run | 9.859G | 6.910G (1.43x) |
+| smooth | region refused (Turns) | 0.579G | 6.963G (0.08x) |
+| end | region refused (Turns) | 0.061G | 3.470G |
+| start | region refused (Turns) | 0.071G | 3.459G |
+| both | 2.598M | 2.596M | 15.6M |
+| plain glyph bowl, no stall | 47.58M | 47.60M (+0.05%, noise) | 106.3M |
+
+The pin's own check fails four of the five (docs/12 `check-planar-zero-speed-end`). `corner`'s 9.9G is the general intersector on the walls' rest past the band (perf: `scx_ssi` survey/Iso solves, box-enclosure hashing): the stalled walls part only as `h^2` off the edge, so the asks beside the band stay close. Under 1.5x the pin; SD row suggested.
+
+Check lines: sampled: none. retries: none. slow-downs: one `Surface::stalls` read per band side (an exact control-point compare) and, on a stalled side only, a second-partial enclosure per band piece in place of the first; `corner` check 9.9G (1.43x pin), SD row suggested; ordinary body +0.05% (noise). pin-shape: none. solidcore bugs: `check-planar-zero-speed-end` (docs/12, unchanged).
+
+## PF3223 (glyph-handle-5) as built (2026-12-06)
+
+Review fix F1 of stall-review-1 (coordinator notes). The "Stalled sides" reading takes `S_a(x, c_a + s) = S_a(x, c_a) + (s^2 / 2) alpha` with `alpha` in the hull of the second partial across over the piece. That needs the first partial across continuous over the band: `swept_jet_over` hulls the parts' jets across a knot line, which keeps the first-order (mean value) form valid but not this one. At an across knot of multiplicity at least the degree (a C0 parameterisation of G1 geometry, as a font spline imported as one NURBS has) `S_u` jumps by `J`, and past the knot the true point carries an extra `(h - d) J` that no `(h^2 / 2) hull(S_uu)` holds. A band could be wide enough to cover such a knot (APART cut to WIDEST, a quarter of the box; the review's bands reached 0.11-0.25 of u).
+
+Built: `Surface::stall_reaches(stall, far)` (scx-surface `stall.rs`): whether no knot of the across axis strictly between the stalled side and `far` has multiplicity at least the degree (the net's knots across, or an extrusion's NURBS generator's; `false` for any other kind, none of which stalls). `cross::band::proved` reads a side as stalled only where it holds out to the band's far side, so such a band takes the first-order form, proves nothing, and its pair is asked whole, as on main. `Surface::stalled_normal_over` (the radial-order leg's normal box) gets the same guard, since its limit-normal form `S_u(u0 + h, v) = h M` rests on the same continuity; it returns `None` past such a knot (fails closed). A C1 knot (multiplicity `p - 1`) does not stop either: the integral form holds with the hull.
+
+The five glyph bodies are unchanged: their walls are single-span cubics (no inner knot), so `stall_reaches` is true and every band reads as before (`the_collapsed_handle_bodies_check_clean`, `cubics_with_collapsed_handles_extrude_to_a_solid_of_the_loops_volume`).
+
+Tests added: `stall::tests::a_stall_is_read_only_up_to_a_c0_knot_across` (net and extrusion: a triple knot at `u = 0.01` stops the stall at the knot, the stalled normal box past it is `None`; a double (C1) knot does not); `faces_cross_stalled_knot::a_crossing_past_a_c0_knot_by_a_stalled_tip_is_found` (scx-check: the review's three G1 triple-knot sheets, wall B stalled at the tip and curling across wall A past the knot within both bands, give one FacesCross each and nothing undecided; the same spans without the knot cross nothing and leave nothing undecided). Removed: none.
+
+Check lines: sampled: none. retries: none. slow-downs: one knot-vector scan per stalled band side and per stalled normal box (breakpoints of one axis, a few knots); no case measured changes route. pin-shape: none. solidcore bugs: none new.
+## PF3008 as built (12-06, rod-rim-1): a march exit predicted on a rim stretch ends at its touch
+
+**Cause.** `rim_curves::trace` was not what gave no answer: on the 7 seam-1 rod cases
+(`SEAMS[1]`, rod moved across the rim by `+1e-12` u/rt/tr, `-1e-10` u/rt, `+-1e-9` u) the sides'
+search found the two rim stretches and the two rim points at the rod's far end, `answer`
+marched the walls' sections from those points, and the march (`marched`, `Cut::Undecided`) was
+`Stalled` short of the rims' touches (`1.9e-5` short at `+1e-12`, `1.2e-4` at `+1e-9`;
+`Uncertified` `9e-5` short at `-1e-9`), so `rim_stretch` refused `Unresolved` at the touch.
+On the way in, every step that left the extent across the rim solved its exit on the edge
+(`Fix::Edge`), and every such solve failed: the rim is all intersection there (both rims
+within `1e-12..1e-9` of each other), so the edge's Newton system has no one point to fix
+(PF1685's remark that the exit "fixes no point of it", here not even converging). The step was
+halved below the resolution and the walk stalled. At `+1e-11` one solve happened to converge
+`1.4e-4` short of the touch, so that case built.
+
+**Change** (`scx-ssi` `general::march`, `March::along_exit`, called at the head of each step
+try). Where a step's predicted exit across an extent edge (not a seam) lies within `NEAR`
+coincidences of a curve of `along` at its own parameters on both surfaces (the test
+`along_node` applies to a solved exit), the exit is the curve's touch found by `stretch_touch`
+within the step `h` of that point, taken if it is ahead of the step's start within twice `h`
+and inside the extents; otherwise the step is solved as before. The arc then ends at the
+stretch node as a solved exit did (`along_end`). Decided from the prediction before the edge is
+solved, not after a failed solve: no retry. Only `rim_curves` passes `along` to the march, so
+nothing else can reach it.
+
+**Effect** (rod sweep cases, test profile). Built Full-clean (no violations, Full `list` empty,
+undecided as unmoved 4/5/6), volumes `1.16e-10` from the moved quadrature: seam 1 `+1e-12`
+u/rt/tr, `+1e-9` u/rt/tr (6 cases; on rs-5 `+1e-12` x3 and `+1e-9` u refused `Unresolved`, on
+main built with uv gaps / Full findings; `+1e-9` rt/tr: main `Imprint` / `ThinnerThanResolution`
+refusals). Still refused: `-1e-10` u/rt, `-1e-9` u (and `-1e-10` tr, `-1e-9` rt/tr): the section
+is now traced, but stage 4 leaves the top half of the stretch undecided (`UndecidedSpan` on the
+thread's face, mapped to `Nurbs AfterFoot` at the rod's edge 2): the piece runs from a merged
+point `3.5e-5` below the rim beside the touch at `x = 5.9` and its middle lies on the thread
+face's rim edge (cause not followed further). That is scx-boolean stage 4, not `rim_curves`:
+new row asked of the coordinator. Every other `rod_into_thread` and `sweep_screw` test and the whole scx-ssi
+program pass unchanged.
+
+**Cost** (op-only instructions:u, best of 3, one core, server lane, scx test profile with debug
+assertions on, so scx reads high against the pin's release; main / this / pin, pin probe at
+`rf0`, rod first for u): `+1e-12` u 3.03G (refused) / 9.28G / 3.95G, rt 3.03G / 9.30G / 2.65G,
+tr 3.03G / 9.27G / 3.98G; `+1e-9` u 3.62G / 10.15G / 4.13G, rt 3.61G / 9.92G / 2.94G, tr 3.71G /
+10.15G / 0.96G (pin refuses `Status(1001)`). Unchanged built cases: seam 1 `+1e-11` u 10.11G /
+10.04G; seam 0 `dx 0` u 8.22G / 8.21G; seam 0 `+1e-12` u 8.38G / 8.36G. Refused cases that now
+run further before refusing: `-1e-10` u 3.76G / 6.75G, rt 3.66G / 6.73G; `-1e-9` u 3.73G /
+6.73G (over main: they trace the section and refuse in stage 4).
+
+**Tests.** `rod_into_thread::a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches`
+(seam 1, `+1e-12` and `+1e-9`, four ops each: clean, Full list empty, volume within `1e-9` of
+the moved quadrature). No pin test applies (the pin has no such exit; its trace ends where it
+stops).
+
+retries: none (the route is chosen from the step's prediction before the edge solve; a solve
+is never retried by the other route). slow-downs: the built cases cost 2.3-3.4x the pin on the
+test profile (the rod's known cost, SD361); the 3 still-refused negative cases cost 1.8x main
+(they now reach stage 4); per step try that leaves an extent with a stretch passed, one
+inversion on each stretch and, where the prediction is on it, one `stretch_touch` scan (32
+evaluations plus a bisection). sampled: none new (the along reading's `Owed::BoundaryCurve` as
+before). solidcore bugs: none (the pin refuses `+1e-9` thread less rod with `Status(1001)`;
+not a wrong answer). pin-shape: none.
+
+## PF3008 review fix as built (12-06, rod-rim-2): a section arriving at a stretch's touch takes the stretch's tangent
+
+**Cause** (rodrim-review-1). `March::along_exit` takes the exit onto a rim stretch's touch from the step's
+linear prediction, up to twice `h` away. The arc's last vertex there (`along_end`) carried the tangent the
+last step started with (`fr.t * sign`). On `SEAMS[3]` with the rod moved `-1e-12`, the exit fires at
+`h = 7.98e-2`, `2.95e-2` short of the touch at `(5.9, 0.5, 0)`. The last span is long, and its end tangent
+is far off the section's, so certification failed. All four ops were refused `SsiPair Uncertified`, where
+the merge base built them Full-clean.
+
+**Change** (`scx-ssi` `general::march`). `stretch_touch` also returns the curve parameter of the touch.
+`along_node` returns an `AlongNode`, which carries the stretch curve's unit tangent there when a touch was
+found. `along_end` gives the arrival vertex that tangent, oriented by the way the walk arrives (`d`), in
+place of `d`. Nothing changes where no touch lies within the step: the vertex keeps `d`. The route is
+decided up front: no solve is retried, and no span is capped. Option (a) of the review (take the exit only
+within a reach decided at the stretch) was not needed, so it was not built.
+
+Also tried, and rejected: the null direction of the relative second fundamental form nearest `d`
+(`null_directions`, the branch directions at a crossing node). It put the four `SEAMS[3] -1e-12` cases and
+the four `+1e-11` cases back to `Uncertified`. Here the section meets the rim tangentially at the touch, so
+the stretch's own tangent is the section's limit tangent.
+
+**Census** (the review's 160 cases: seams 0-3; dx 0, +-1e-12, 1e-11, +-1e-10, +-1e-9, 1e-8, 1e-7; four ops;
+test profile). Against the merge base 527983e013, every built case still builds, except `SEAMS[1] +1e-7`.
+- `SEAMS[3]`: all 40 cases are identical to the base. `-1e-12` x4 is Full-clean again. `+1e-12` and `+1e-11`
+  build with a uv violation (viol 1), as on the base.
+- `SEAMS[1] +1e-12`, `+1e-10` and `+1e-9`, x4: `SsiPair Unresolved` -> Full-clean, volume at truth (as
+  rod-rim-1).
+- `SEAMS[1] +1e-7`, x4: built with Full findings (2-4) -> `SsiPair Uncertified`. This is a named refusal
+  (defect -> refusal, 12-12 ruling). The arrival tangent did not cure it. Its exits come from spans of
+  `9.4e-3` and `1.46e-2` at a point `(5.1, 0.5)` / `(5.24, 0.196)`. Left for a successor, (a) is the
+  candidate.
+- `SEAMS[1] +1e-8`, x4: `Unresolved` -> `Uncertified` (refused both ways). `-1e-10` x4: `Unresolved` ->
+  `Nurbs AfterFoot` (the stage-4 row rod-rim-1 asked for). `-1e-9` x4: back to `Unresolved`, as on the base
+  (rod-rim-1 had `AfterFoot`).
+- Seams 0 and 2: identical.
+
+**Cost** (op-only instructions:u, best of 3, one core, server lane, scx test profile with debug assertions
+on; base / rod-rim-1 / this / pin release probe; the pin's rod seam is fixed, rf0 for `SEAMS[1]`, rf2 for
+`SEAMS[3]`; scx `u` is thread first, the pin's `u` is rod first):
+- `SEAMS[3] -1e-12`: u 7.83G / 4.63G (refused) / 7.83G / 3.93G; rt 7.64G / 4.63G / 7.64G / 2.73G; tr 7.82G /
+  4.63G / 7.82G / 3.88G.
+- `SEAMS[3] +1e-11` u: 7.68G / 5.01G / 7.68G / 4.13G. `+1e-12` u: 7.21G / 4.62G / 7.20G / 4.67G.
+- `SEAMS[1]` built: `+1e-12` u 2.92G (refused) / 8.80G / 8.80G / 3.90G; `+1e-10` u 3.73G / 9.84G / 9.84G /
+  4.49G, rt 3.73G / 9.70G / 9.70G / 3.31G, tr 3.73G / 9.84G / 9.84G / 0.86G (the pin refuses
+  `Status(1001)`); `+1e-9` u 3.72G / 9.83G / 9.84G / 4.23G.
+- `SEAMS[1]` refused: `+1e-7` u 11.17G (built) / 6.17G / 6.17G / 20.11G (the pin builds), rt 10.90G / 6.18G /
+  6.17G / 18.55G; `+1e-8` u 3.68G / 6.21G / 6.22G / 6.32G (the pin builds); `-1e-9` u 3.84G / 6.36G / 3.95G /
+  7.69G (the pin builds).
+- Unchanged: seam 0 dx 0 u 7.77G / 7.75G / 7.76G / 3.58G.
+
+**Tests.** `rod_into_thread::a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches`
+now runs `SEAMS[1]` at `+1e-12`, `+1e-10` and `+1e-9`, and `SEAMS[3]` at `-1e-12`. Each runs four ops: clean,
+Full list empty, volume within `1e-9` of the moved quadrature. No pin test applies. All `rod_into_thread`
+tests (9) and the whole scx-ssi program (628) pass.
+
+retries: none. The tangent is chosen from whether a touch was found, before the vertex is made. The diff
+has no Err-driven fallback.
+slow-downs: none added on built cases (`SEAMS[3]` equals the base to 0.1%; `SEAMS[1]` equals rod-rim-1).
+Built cases against the pin are 2.0-2.9x on the test profile (the rod's known cost, SD361). Refused cases
+over the base: `SEAMS[1] +1e-8` 6.22G vs 3.68G (1.69x), carried from rod-rim-1. `-1e-9` u 3.95G vs 3.84G
+(1.03x). `-1e-10` was not re-measured (rod-rim-1: 1.8x, it reaches stage 4). Each touch found also costs one
+curve jet.
+sampled: none new. solidcore bugs: none. pin-shape: none. Ledger: no pin function (scx march).
+
+## PF3263 as built (12-06, foot-round-1): a ball standing still on a face the closed form does not read
+
+**Row.** SolidCraft's bulged bar and six-sided stem, the stem's six upright corners rounded 2,
+its foot's 14-edge chain rounded 2 (`sc::b5::rounds`, PF3036 follow-on). Main fails
+`Unsupported` at a station of edge 59: `Station { Undecided { t 0.05, residual None } }`. Edge
+59 is the foot's 0.1-long piece between the bar's spindle face (a procedural revolution) and a
+concave corner round of 2 (a cylinder). The pin refuses `TooLarge`, naming no size.
+
+**Why the station was undecided.** A ball of 2 inside a cylinder of 2 has its centre on the
+cylinder's axis: it touches the round along a whole circle. Every foot on that circle solves the
+station's system, so Newton finds no isolated root (no residual is read). The ball stands still
+along the edge. scx decides such a ball before the march only in the closed form
+(`closed::still`, the pin's `ball_zone_state` and `classify_ball_on_collapsed_offset`). That
+route reads both faces as quadrics, and the spindle face is not one, so the edge went to the
+march. The pin does the same: `ball_zone_state` is `Unclassified` when the other face's offset
+is not a quadric, and its trace then refuses the round `NoRoom` ("the fillet is larger than the
+faces beside its edges allow").
+
+**Change.** In `trace::run`, after the closed form declines an edge, a ball that stands still on
+a face as wide as it by the face's definition (`collapsed_face`, the same test
+`collapses_on_a_face` uses for the first-station route) is refused before the march as
+`TraceError::StandsStill { edge, face }` (kind Refused). It names no size, as the pin names none.
+No new tolerance: the test is `collapses_on_a_face`'s, to the trace tolerance.
+
+**Pin probe** (ba1011fe0d, SolidCraft's `kernel-solidcore` on the same body, release, one call a
+process): r 2 `TooLarge` (no size); r 1.99 fails (SMLib "Fillet Surface Computation Failure");
+r 1.9 builds (volume 132395.67357684375), r 1.5 builds (132385.5465254626).
+
+**Not built in scx either way (outside this row):** r 1.9999 fails `Rail SpineKink` on edge 51,
+r 1.99 `Station Undecided` on edge 49 (residual 0.0079), r 1.9 `Folds` on edge 59 at t 0. The pin
+builds 1.9 and 1.5. Rounds of 8 and 5 are refused `TooTight` naming `fits` 2.0, a size that is
+itself refused; the pin names none for 8 and 5 (its test asserts `named_fit == None`).
+
+**Tests.** `sc::b5::rounds::a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused`
+is un-ignored and checks the cause: `StandsStill` on one of the foot's edges, naming a cylinder of
+radius 2. It is the pin's own `fillet(&body, &chain, 2.0)` assertion. No test removed. Three
+`still_ball` tests whose rounds the march refused at a station now see `StandsStill` (refusal to
+named refusal; the pin refuses each): `an_open_end_at_the_still_ball_is_refused` (the chain
+joined at one end, the other's plane holding the centre: the closed form needs both ends
+joined), `a_still_ball_whose_circle_leaves_its_face_is_refused`, and
+`a_second_radius_off_the_first_is_no_still_ball` at a second radius within 1e-10 and 1e-7 of the
+first (as wide to the trace's tolerance, which the closed form reads to rounding); 1e-3 off still
+marches and refuses at a station, and 1e-12 still builds. The rest of the scx-blend program
+(1949 tests) passes unchanged. One count line moves: `fillets_bt`
+`9516-fillet-g2-cylinder-rim-full-top-width-r10#3` (a cylinder's top rim rounded to the full
+top width: the ball's centre on the axis) goes from unsupported `trace_station` (no Newton
+root) to refused `trace_stands_still`; the pin refuses it (status 1001). Blessed: a named
+refusal where the pin refuses.
+
+**Costs** (instructions:u, best of 3 on one pinned core, op = the round less a run whose round is
+refused at once for its size; scx test profile, debug assertions on; pin release):
+- r 2, refused: main 2.617G and 2.658G (two runs), branch 2.576G. The pin's op is 5.207G.
+- Built cases: one more `collapsed_face` read (a normal, a point and `round_of` per support) on
+  each edge that reaches the march; not measured on its own.
+
+Check lines: retries: none. sampled: none. slow-downs: the read above on each marched edge,
+not measured on its own. pin-shape: none. solidcore bugs: none (the pin refuses as scx now does;
+the round may be buildable as the ball's triangle, but neither kernel builds it).

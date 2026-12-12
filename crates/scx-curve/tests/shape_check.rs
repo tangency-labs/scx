@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use scx_curve::{
-    CubicCheck, CubicTest, Curve, ShapeCheck, ShapeTest, ShapeVerdict, check_cubic,
+    CubicCheck, CubicTest, Curve, EndSupport, ShapeCheck, ShapeTest, ShapeVerdict, check_cubic,
     unsmooth_corners,
 };
 use scx_num::Resolution;
@@ -23,9 +23,22 @@ fn curve(degree: usize, knots: &[f64], points: &[[f64; 3]]) -> Arc<NurbsCurve<3>
 }
 
 fn run_ends(c: Arc<NurbsCurve<3>>, tangent_ends: [bool; 2]) -> ShapeVerdict {
+    run_on(
+        c,
+        tangent_ends.map(|t| {
+            if t {
+                EndSupport::FacesTangent
+            } else {
+                EndSupport::Free
+            }
+        }),
+    )
+}
+
+fn run_on(c: Arc<NurbsCurve<3>>, ends: [EndSupport; 2]) -> ShapeVerdict {
     ShapeCheck {
         curve: c,
-        tangent_ends,
+        ends,
         res: Resolution::DEFAULT,
     }
     .run(&mut Budget::new(1 << 22), &Stop::new())
@@ -211,6 +224,137 @@ fn a_zero_speed_tangent_end_passes_tests_3_and_14() {
     assert_eq!(run_ends(c, [false, true]), ShapeVerdict::Passes);
 }
 
+/// A cubic stopped at its start (its first two control points the same point) inside a
+/// knot at `5e-5` (the pin's `zero_speed_end_curve`, its point `(0,0) (0,0) (1/3,0) (1,1)`
+/// with the knot inserted), and its mirror image stopped at its end.
+fn stopped_cubic(at_end: bool) -> Arc<NurbsCurve<3>> {
+    let a = 5e-5;
+    let p = [[0., 0., 0.], [0., 0., 0.], [1. / 3., 0., 0.], [1., 1., 0.]];
+    let lerp = |x: [f64; 3], y: [f64; 3]| {
+        [
+            (1.0 - a) * x[0] + a * y[0],
+            (1.0 - a) * x[1] + a * y[1],
+            0.0,
+        ]
+    };
+    let mut pts = vec![
+        p[0],
+        lerp(p[0], p[1]),
+        lerp(p[1], p[2]),
+        lerp(p[2], p[3]),
+        p[3],
+    ];
+    let mut knots = vec![0., 0., 0., 0., a, 1., 1., 1., 1.];
+    if at_end {
+        pts.reverse();
+        knots = knots.iter().rev().map(|u| 1.0 - u).collect();
+    }
+    curve(3, &knots, &pts)
+}
+
+/// Solidcore after tangency-labs/solidcraft#26442 (`a_zero_speed_end_bounding_a_plane_is_no_kink`):
+/// a zero-speed end at a vertex of an edge bounding a plane is no kink whatever the angle
+/// between the edge's faces: tests 3 (4) and 14 pass at the start (the end) of the stopped
+/// cubic. At the other end, or with no edge rule there, the pair still fails.
+#[test]
+fn a_zero_speed_end_bounding_a_plane_passes() {
+    use EndSupport::{BoundsPlane, Free};
+    let start = stopped_cubic(false);
+    assert_eq!(
+        run_on(Arc::clone(&start), [BoundsPlane, Free]),
+        ShapeVerdict::Passes
+    );
+    let v = run_on(Arc::clone(&start), [Free, BoundsPlane]);
+    assert_eq!(fails(v), Some(ShapeTest::StartPoles), "{v:?}");
+    let v = run_on(start, [Free; 2]);
+    assert_eq!(fails(v), Some(ShapeTest::StartPoles), "{v:?}");
+    let end = stopped_cubic(true);
+    assert_eq!(
+        run_on(Arc::clone(&end), [Free, BoundsPlane]),
+        ShapeVerdict::Passes
+    );
+    let v = run_on(end, [BoundsPlane, Free]);
+    assert_eq!(fails(v), Some(ShapeTest::EndPoles), "{v:?}");
+}
+
+/// The planar rule is exact: an end pair that coincides only within the pin's scaled zero
+/// (a tangent end's rule) still fails test 3 at a planar end, and so does an end whose next
+/// leg is zero too (`C''` vanishes there: no limit tangent from it, a stop, not a handle).
+#[test]
+fn a_planar_end_needs_a_zero_leg_then_a_non_zero_one() {
+    use EndSupport::{BoundsPlane, Free};
+    let near = curve(
+        3,
+        &TWO_CUBIC_SPANS,
+        &[
+            [0., 0., 0.],
+            [1e-17, 0., 0.],
+            [2., 1., 0.3],
+            [3., 1., 0.6],
+            [4., 0.5, 0.5],
+        ],
+    );
+    assert_eq!(
+        run_ends(Arc::clone(&near), [true, false]),
+        ShapeVerdict::Passes
+    );
+    let v = run_on(near, [BoundsPlane, Free]);
+    assert_eq!(fails(v), Some(ShapeTest::StartPoles), "{v:?}");
+    let stopped = curve(
+        3,
+        &TWO_CUBIC_SPANS,
+        &[
+            [0., 0., 0.],
+            [0., 0., 0.],
+            [0., 0., 0.],
+            [3., 1., 0.6],
+            [4., 0.5, 0.5],
+        ],
+    );
+    let v = run_on(stopped, [BoundsPlane, Free]);
+    assert_eq!(fails(v), Some(ShapeTest::StartPoles), "{v:?}");
+}
+
+/// Solidcore after tangency-labs/solidcraft#26442
+/// (`a_planar_boundary_reports_a_turn_inside_its_zero_speed_stretch`): the quintic
+/// `(t^2, t^3 - 2500 t^4 + 1995 t^5, 0)` stops at its start, but turns sharply of its own
+/// inside the stretch its zero-speed end would pass; at a planar end that turn is still
+/// found (test 14), where a tangent end's stretch, the pin's reading, passes it over.
+#[test]
+fn a_planar_end_still_finds_a_turn_inside_its_stretch() {
+    let c = curve(
+        5,
+        &[0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1.],
+        &[
+            [0., 0., 0.],
+            [0., 0., 0.],
+            [0.1, 0., 0.],
+            [0.3, 0.1, 0.],
+            [0.6, -499.6, 0.],
+            [1., -504., 0.],
+        ],
+    );
+    let v = run_on(c, [EndSupport::BoundsPlane, EndSupport::Free]);
+    assert_eq!(fails(v), Some(ShapeTest::Radius), "{v:?}");
+}
+
+/// Solidcore after tangency-labs/solidcraft#26442
+/// (`a_translated_collapsed_glyph_handle_clears_its_stretch`): the glyph's cubic into its tip,
+/// `(0,0) (6,0) (10,10) (10,10)`, at heights 0 and 3 (a cap's edge each): its stretch is
+/// proved far from the origin too, and it passes at a planar end.
+#[test]
+fn a_collapsed_glyph_handle_passes_at_a_planar_end() {
+    for z in [0.0, 3.0] {
+        let c = curve(
+            3,
+            &[0., 0., 0., 0., 1., 1., 1., 1.],
+            &[[0., 0., z], [6., 0., z], [10., 10., z], [10., 10., z]],
+        );
+        let v = run_on(c, [EndSupport::Free, EndSupport::BoundsPlane]);
+        assert_eq!(v, ShapeVerdict::Passes, "{z}");
+    }
+}
+
 /// Test 12 inside a run: the cubic `(0,0) (1,1) (0,1) (1,0)` has `C'(1/2) ∝ P3 + P2 - P1 - P0 =
 /// 0`, a cusp, here the second span after a straight one that meets it along its first leg
 /// (the knot 1 held three times, no kink there): the speed's least 0 at 1.5 fails test 12.
@@ -330,7 +474,7 @@ fn the_budget_and_the_stop_end_the_check() {
     );
     let check = ShapeCheck {
         curve: c,
-        tangent_ends: [false; 2],
+        ends: [EndSupport::Free; 2],
         res: Resolution::DEFAULT,
     };
     assert!(check.run(&mut Budget::new(1), &Stop::new()).is_err());
@@ -387,7 +531,7 @@ fn a_vertical_pair_over_close_knots_is_decided_in_bounded_work() {
     let mut budget = Budget::new(1 << 16);
     let all = ShapeCheck {
         curve: c,
-        tangent_ends: [false; 2],
+        ends: [EndSupport::Free; 2],
         res: Resolution::DEFAULT,
     }
     .failures(&mut budget, &Stop::new())
