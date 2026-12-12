@@ -88910,6 +88910,75 @@ within the runs' noise (+0.3%, -0.6%, -0.03%).
 - slow-downs: none measured (above); the second `near_form` build and its `// perf:` note are
   gone. A `NoClosedForm` circle now builds `near_form` (closed form, no feet) before a fit.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2782 as built (12-12, r20-both-1): a round as wide as its face beside an asked upright mitres
+
+**Ruling.** The owner's pick-warnings ruling (12-12): on the 50 x 50 x 20 block with the bottom
+front edge and the front-left upright picked, R20 (the block's height) rounds both, and the
+upright's round is not swallowed. The pin refuses there (status 1001, "Fillet Face Creation
+Error"), as scx did (`CornerSolve`, `Trim` on the upright).
+
+**Cause.** At r = H the long round's rail on the front face lies on the face's far edge, and
+the face is used up by the rail; row `PF835` (`trace/rest.rs`) keeps such a face traced on so
+that the blend takes it whole. With the upright asked too, their corner is a mitre on a face of
+no width: the upright's rail on it has no length below the mitre, and the corner refuses. Within
+the zone below H (H - 1e-6, H - 1e-9) the same corner built a strip edge shorter than the zone
+and failed at finish (`EdgeTooShort`). Just past H the round is off the face and the crease
+trim (row `PF1151`) builds the two single rounds' `A ∩ B`.
+
+**Change.** `rest::rests` reads a used-up face as off the face, as it reads a rail resting on
+another edge, where another asked edge of the face meets the rail's own edge at a vertex
+(`closed::Rims::is_asked`). The joint request then takes the route it takes just past H, so the
+body is continuous through H by construction. A lone round on a used-up face keeps PF835's
+reading.
+
+**Results.** All Full-clean and equal to the single rounds' `A ∩ B` (scx Boolean) and to the
+quadrature in `short_edge_mitre.rs`:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 50x50x20 R20 | refused CornerSolve | 44758.111294 | refused 1001 |
+| 50x50x20 R20 -1e-6 / +1e-6 | refused EdgeTooShort / 44758.110808 | 44758.111780 / 44758.110808 | |
+| 10x10x3 r3 | refused CornerSolve | 277.480084 | refused 1001 |
+| 10x10x3 r3 -1e-9 / -1e-6 | refused EdgeTooShort | 277.480084 / 277.480098 | |
+| 10 cube, top edges R10 + R5 (either order) | refused CornerSolve | 763.434976 | refused ("Fillet Face Creation Error") |
+| 10x10x1 corner, R1 / 0.8 / 0.6 | refused (room) | 96.520221550 (= A∩B∩C; 0.99: 95.520995684) | refused |
+
+The bottom round alone at R20 is 45707.963268, so the upright's round takes 949.85 more; the
+body has one cylinder along the front edge and one along the upright, as at R19.9 and R21.
+
+**Open (not this row).** Between the zone and about 3 zones below H (H - 1.2e-5 to H - 2e-5)
+the joint request still refuses at finish (`LoopOrientation` on the front face's strip), and
+at H - 1.5e-5 (10x10x3) it builds a body that checks Full-clean but whose volume is refused
+(`NoBox` on the front face). The same on main (this change reads only within the zone).
+Suggested row: a strip narrower than a few zones under a round beside an asked corner.
+
+**Tests.** `short_edge_mitre.rs`: `a_top_round_as_wide_as_the_front_face_mitres_with_the_upright`,
+`a_floor_round_as_high_as_the_block_mitres_with_the_upright` (A ∩ B, strictly less than the
+front round alone, one round face per edge, same round faces at R19.9 and R21),
+`the_mitre_is_continuous_through_the_height` (±1e-9, ±1e-6 on both blocks); the file's body
+check is now `Full`. Changed on purpose: `unequal_turn::a_mitre_that_does_not_fit_is_refused`
+(proved the pin's refusal of the cube's R10 + R5 mitre) became
+`a_mitre_at_the_faces_size_is_the_two_rounds_intersection` (it builds A ∩ B now);
+`setback_overlap::a_default_setback_past_its_room_is_refused_naming_the_room` keeps h 1.1's
+refusal and now expects h 1.0 to build A∩B∩C (it proved the refusal at 1.0 too). No pin test
+(the pin refuses all of these).
+
+**Measured** (instructions:u, one pinned core, best of 3, test profile with debug assertions
+off, the blend alone: the probe with the blend minus the probe building only the body; main =
+the branch with `rest.rs` reverted, one tree; pin = its release probe, `blend` alone):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 50x50x20 R19.9 | 23.58M | 23.58M | 100.97M |
+| 50x50x20 R20 | 65.28M (refused) | 94.39M | 39.18M (refused) |
+| 50x50x20 R21 | 95.35M | 95.37M | 113.23M (drops the upright) |
+| 10x10x3 r3 | 66.62M (refused) | 74.26M | not measured (refuses) |
+
+R20 now costs what R21 costs; the pin builds neither R20 nor (with the upright) R21.
+
+Check lines: sampled: none. retries: none. slow-downs: none (the cases that built before cost
+the same; the newly built cost their neighbours'). pin-shape: none. solidcore bugs:
+`overflowed-round-drops-an-asked-edge` updated (R20 now built).
 
 ## PF3011 as built (12-06, nurbs-domain-1/-2): a far cylinder's to_nurbs takes its box's rounding past the turn
 - Fix (nurbs-domain-1): `Cylinder::to_nurbs` passes the frame origin, radius and height as the scale of the rounding the uv box carries (`Reach::ArcsNear`, `Arcs::fits_near`, `bezier_near`, `point_slack` = 64 eps scale). A wall at offset 1e5 tilted 1e-9 ran 8.9e-12 past its turn and was refused `OutsideDomain`. Tests: `scx-testkit` bodies `far_tilted_cylinder_wall_converts_over_its_own_box`, `arcs` unit test. Cone, sphere and torus: row PF3020.
