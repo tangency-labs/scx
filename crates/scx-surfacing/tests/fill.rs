@@ -1103,6 +1103,26 @@ fn iso_through(
     let s = p.body.solid().unwrap().body.body().clone();
     assert!(open_edges(&s).is_empty());
     assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, faces));
+    // The record (PF3322): the general fill's jumps from order 2 are read at its stations, so
+    // its faces owe their proof (`Owed::IsoOrderJump`) at G2 and not below.
+    let iso = p
+        .hole
+        .iso
+        .unwrap_or_else(|| panic!("an iso fill carries what it reached"));
+    let owes = scx_brep::op::sampled_warnings(&s).iter().any(|w| {
+        w.kind
+            == scx_brep::op::WarningKind::Sampled {
+                owed: scx_num::cert::Owed::IsoOrderJump,
+            }
+    });
+    if continuity == Continuity::G2 {
+        assert!(owes, "G2 iso fill: jumps[2] is sampled");
+        assert!(iso.jumps[2].is_finite(), "{iso:?}");
+        assert!(iso.jumps[3..].iter().all(|&j| j == 0.0), "{iso:?}");
+    } else {
+        assert!(!owes, "below G2 no order-k jump is read");
+        assert!(iso.jumps.iter().all(|&j| j == 0.0), "{iso:?}");
+    }
     let gap = guides
         .iter()
         .map(|g| {

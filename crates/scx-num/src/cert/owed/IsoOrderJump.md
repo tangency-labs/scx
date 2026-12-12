@@ -1,5 +1,6 @@
-The order-k seam jumps of a G3 or G4 hole patch by the pin's general fill (row PF3029,
-`scx_repair::patch_loop` with `Continuity::G3`/`G4`, `Fill::Iso`). `scx_make::iso_fill` holds
+The order-k seam jumps of a G2, G3 or G4 hole patch by the pin's general fill (rows PF1848,
+PF3029, PF3322; `scx_repair::patch_loop` with `Continuity::G2`/`G3`/`G4`, `Fill::Iso`; at G2
+only `jumps[2]`). `scx_make::iso_fill` holds
 each neighbour's height jet to the order asked by its linkage rows and refines its space until
 the tangent planes, the points and an unfolded patch meet their tolerances; the orders past
 the tangent planes are held as tightly as the finest space allows and are not refused on a

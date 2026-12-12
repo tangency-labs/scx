@@ -93229,3 +93229,22 @@ profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7
 
 retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
 pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
+## PF3322 as built (12-06, iso-g2-tag-1): the G2 iso fill owes Owed::IsoOrderJump
+
+- **Why.** The general fill (`Fill::Iso`, PF1848) reads `jumps[2]` (the normal curvature across
+  each seam) at its stations from order 2, and holds nothing past the tangent planes to a proof.
+  PF3029 tagged only G3 and G4 (`past_g2`); a G2 iso hole (a crown, or points it holds) read
+  the same figure with no tag, against the record-sampled-fallbacks rule.
+- **Change.** `scx_repair::patch_loop`'s iso branch puts `Owed::IsoOrderJump` on `Placed::owed`
+  when `continuity.order() >= 2` (was `> 2`). `Hole::iso` was already carried at every
+  `Fill::Iso` hole. G0 and G1 iso holes read no order-k jump and owe nothing. The G2 matched
+  patch (`Fill::Matched`) owes nothing here (its own tag is `MatchedFill`).
+- **Docs.** `Continuity::G2` (scx-repair, scx-surfacing), `Hole::iso`, the module notes and
+  `cert/owed/IsoOrderJump.md` now say G2 to G4 (G2: `jumps[2]` only). docs/05 regenerated.
+- **Tests.** `iso_through` (scx-surfacing `tests/fill.rs`) now asserts `Hole::iso` and the tag:
+  G2 (box top through its guide, cylinder end in a ring) owes `IsoOrderJump` with finite
+  `jumps[2]` and zero past it; G0 callers owe nothing and read no jump.
+- sampled: `Owed::IsoOrderJump` at `patch_loop`'s iso branch now also on G2 iso fills (the two
+  PF1848 G2 cases land on it); no proof tried (the seam enclosure is PF3029's open slice).
+  retries: none. slow-downs: none (one tag on G2 iso holes); not measured. solidcore bugs:
+  none. pin-shape: none.
