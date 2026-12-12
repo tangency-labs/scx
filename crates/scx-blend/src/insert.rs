@@ -1421,6 +1421,12 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// faces', plus one unit per face inserted, and each setback corner's fill's
 /// ([`crate::setback_fill`]) plus one unit for its corner and one per fill face.
 ///
+/// An edge picked twice (in one ask, or in two asks of one size and section) is one pick (07
+/// §12 rule 5, row `PF3132`). A setback no geometry honours (off its edge, where its round
+/// only ends, or along an edge no ask blends and no turn reads) is left out up front and
+/// named by a [`WarningKind::PickNotHonoured`] warning on its edge (07 §12 rule 4; rows
+/// `PF3034`, `PF3126`, `PF3127`).
+///
 /// Splits of one surface that end where asked edges meet are taken out first, on a copy (row
 /// `PF898`): the result's changes tell the faces merged and the edges joined by it, and a
 /// joined edge's faces name the ask its surviving edge was in.
@@ -1447,6 +1453,8 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// # Errors
 ///
 /// - [`InsertError::OtherDocument`] for a body under another resolution than `cx.doc`'s.
+/// - [`InsertError::Plan`] naming a setback's edge ([`PlanError::Read`]) or vertex
+///   ([`PlanError::NoVertex`]) not in the body.
 /// - By name, with its row ([`InsertError::row`]): [`InsertError::Overflow`],
 ///   [`InsertError::Unrolled`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
 ///   [`InsertError::Crowded`], a wrap's link whose seam leaves its section plane
@@ -1471,9 +1479,27 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // an edge picked twice in one request is one pick (07 §12 rule 5, row `PF3132`); an edge
+    // asked at two sizes is still refused by the plan ([`PlanError::Twice`]). An ask left out
+    // whole renumbers the rest: the made faces and refusals name the asks as given.
+    let Some(once) = one_pick_each(asks) else {
+        return blend_picked_once(body, asks, opts, cx);
+    };
+    blend_picked_once(body, &once.asks, opts, cx)
+        .map(|made| once.made_as_given(made))
+        .map_err(|e| once.error_as_given(e))
+}
+
+/// [`blend_with`] on asks that pick each edge once.
+fn blend_picked_once(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // setbacks no geometry honours, read from the asks up front: the rest is blended as if
     // they were not asked, and each is named by a warning (row `PF3114`, 07 §12)
-    let (honoured, unhonoured) = unhonoured_setbacks(body, opts);
+    let (honoured, unhonoured) = unhonoured_setbacks(body, asks, opts, cx)?;
     let opts = honoured.as_ref().unwrap_or(opts);
     // rounds whose chain passes a vertex where two plane faces only touch: the round between
     // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
@@ -1489,35 +1515,290 @@ pub fn blend_with(
     Ok(made)
 }
 
+/// The asks of a request with each edge picked once ([`one_pick_each`]), and the given
+/// index of each.
+struct OnePickEach {
+    /// The asks kept, each with its edges picked once.
+    asks: Vec<BlendAsk>,
+    /// Each kept ask's index in the asks given.
+    given: Vec<usize>,
+}
+
+impl OnePickEach {
+    /// `made` with each face's ask the index the caller gave it (`MadeFace::ask`'s contract:
+    /// an index into the asks given).
+    fn made_as_given(&self, mut made: Blended) -> Blended {
+        for m in &mut made.made {
+            m.ask = self.given_of(m.ask);
+        }
+        made
+    }
+
+    /// `e` with each ask it names the index the caller gave it, the refusals it carries
+    /// (an [`InsertError::EndFaces`] pass's cause, a corner's Roll-over refusal) included.
+    fn error_as_given(&self, mut e: InsertError) -> InsertError {
+        self.as_given(&mut e);
+        e
+    }
+
+    /// [`Self::error_as_given`] in place.
+    fn as_given(&self, e: &mut InsertError) {
+        match e {
+            InsertError::Plan(
+                PlanError::NoEdges { ask }
+                | PlanError::SweptNotRound { ask }
+                | PlanError::Trace { ask, .. },
+            ) => *ask = self.given_of(*ask),
+            InsertError::BreaksThrough(b) => b.ask_as(|ask| self.given_of(ask)),
+            InsertError::EndFaces { cause, .. } => self.as_given(cause),
+            InsertError::RailsCross { rolled, .. }
+            | InsertError::MixedRounds { rolled, .. }
+            | InsertError::MixedOfFourEdges { rolled, .. } => {
+                if let Some(rolled) = rolled {
+                    self.as_given(rolled);
+                }
+            }
+            // `Swallowed`'s `Alone` is the refusal of a request of that one edge, its asks
+            // its own; the rest name edges, vertices and chains, not asks
+            _ => {}
+        }
+    }
+
+    /// Kept ask `ask`'s index in the asks given.
+    fn given_of(&self, ask: usize) -> usize {
+        self.given.get(ask).copied().unwrap_or(ask)
+    }
+}
+
+/// `asks` with each edge picked again in an equal ask (the same size and section, the same
+/// ask included) left out, and an ask whose every edge an earlier equal ask names left out
+/// with them: one pick, as 07 §12 rule 5 reads it (row `PF3132`; the pin refuses the repeat,
+/// `Error::Argument`). `None` where no pick repeats. An edge in two asks of different sizes
+/// or sections is two requests for one edge, kept for the plan to refuse
+/// ([`PlanError::Twice`]); an ask with no edge is kept for [`PlanError::NoEdges`].
+///
+/// A law ([`Size::Law`]) not yet placed is read along its own ask's chain from its `from`
+/// ([`crate::law_split`]), so two equal laws are one request only over the same edges: equal
+/// laws over different edge sets that share an edge give that edge two radii, kept for the
+/// plan to refuse ([`PlanError::Twice`]).
+fn one_pick_each(asks: &[BlendAsk]) -> Option<OnePickEach> {
+    let edge_set = |a: &BlendAsk| a.edges.iter().copied().collect::<BTreeSet<EdgeId>>();
+    let same = |a: &BlendAsk, b: &BlendAsk| {
+        a.size == b.size
+            && a.section == b.section
+            && (!matches!(a.size, crate::Size::Law(_)) || edge_set(a) == edge_set(b))
+    };
+    // each ask's edges less those an earlier pick of an equal ask (its own included) names
+    let kept: Vec<Vec<EdgeId>> = asks
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let earlier: Vec<&BlendAsk> = asks.iter().take(i).filter(|b| same(a, b)).collect();
+            let mut edges: Vec<EdgeId> = Vec::with_capacity(a.edges.len());
+            for &e in &a.edges {
+                if !edges.contains(&e) && !earlier.iter().any(|b| b.edges.contains(&e)) {
+                    edges.push(e);
+                }
+            }
+            edges
+        })
+        .collect();
+    if asks
+        .iter()
+        .zip(&kept)
+        .all(|(a, k)| a.edges.len() == k.len())
+    {
+        return None;
+    }
+    let (given, asks) = asks
+        .iter()
+        .zip(kept)
+        .enumerate()
+        .filter(|(_, (a, edges))| a.edges.is_empty() || !edges.is_empty())
+        .map(|(i, (a, edges))| {
+            let ask = BlendAsk {
+                edges,
+                size: a.size.clone(),
+                section: a.section,
+            };
+            (i, ask)
+        })
+        .unzip();
+    Some(OnePickEach { asks, given })
+}
+
 /// The setbacks of `opts` that no geometry honours, each as a
 /// [`WarningKind::PickNotHonoured`] warning on its edge, and `opts` without them (`None` where
-/// every setback is honoured): a setback whose vertex is no end of its edge
-/// ([`NotHonoured::SetbackOffItsEdge`], row `PF3034`), which no corner reads. Decided from
-/// the input alone, before anything is built: not a retry.
-fn unhonoured_setbacks(body: &Brep, opts: &BlendOptions) -> (Option<BlendOptions>, Vec<Warning>) {
-    let off = |s: &crate::SetBack| -> Option<VertexId> {
-        let v = s.vertex?;
-        let ends = body.edge(s.edge)?.ends();
-        (!ends.contains(&v)).then_some(v)
+/// every setback is honoured). Decided from the input and the plan of `asks` on `body`, before
+/// anything is built: not a retry.
+///
+/// - A setback whose vertex is no end of its edge ([`NotHonoured::SetbackOffItsEdge`], row
+///   `PF3034`): no corner reads it.
+/// - A setback along a blended edge at a vertex where its round only ends
+///   ([`NotHonoured::SetbackAtRoundEnd`], row `PF3126`): there is no corner to set back. The
+///   pin refuses the blend (`arguments_are_checked_before_the_kernel`, `PF1372`); scx builds
+///   the rest under the 12-12 pick-warnings ruling (docs/12 `setback-at-round-end-refused`).
+///   A setback naming no vertex is asked at both ends: one warning for each end where the
+///   round only ends, and the setback left out only where the round only ends at both (the
+///   other end's corner reads it as before).
+/// - A setback along an edge no ask blends ([`NotHonoured::SetbackOnEdgeNotBlended`], row
+///   `PF3127`), unless it is the sharp edge of a planned turn at the vertex it names (either
+///   end where it names none), which the turn's fill reads (row `PF933`).
+///
+/// The plan is read only where some setback's vertex is an end of its edge (or it names
+/// none).
+///
+/// # Errors
+///
+/// [`PlanError::Read`] ([`crate::TraceError::NoEdge`]) for a setback's edge not in the body
+/// and [`PlanError::NoVertex`] for its vertex not in the body: the caller's ids, refused;
+/// the plan's budget and stop.
+fn unhonoured_setbacks(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<(Option<BlendOptions>, Vec<Warning>), InsertError> {
+    if opts.setbacks.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    let mut ends = Vec::with_capacity(opts.setbacks.len());
+    for s in &opts.setbacks {
+        let Some(edge) = body.edge(s.edge) else {
+            return Err(InsertError::Plan(PlanError::Read {
+                edge: s.edge,
+                cause: crate::TraceError::NoEdge { edge: s.edge },
+            }));
+        };
+        if let Some(vertex) = s.vertex
+            && body.vertex(vertex).is_none()
+        {
+            return Err(InsertError::Plan(PlanError::NoVertex { vertex }));
+        }
+        ends.push(edge.ends());
+    }
+    let blended = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    let off = |s: &crate::SetBack, ends: &[VertexId; 2]| s.vertex.filter(|v| !ends.contains(v));
+    // perf: one plan of `asks` before the blend, only where a setback lies on its edge's ends
+    // (rows `PF3126`, `PF3127`; a setback naming no vertex of a blended edge since
+    // pickwarn-review-2); the blend plans again on its own body
+    let planned = opts
+        .setbacks
+        .iter()
+        .zip(&ends)
+        .any(|(s, ends)| off(s, ends).is_none());
+    // a law along a chain of edges (or of several pieces) is planned on its edges cut at its
+    // breaks, as the blend plans it (`crate::law_split`): uncut, its plan refuses
+    // (`SizeError::LawNotOnEdge`). The cut keeps each asked edge's id on its first piece;
+    // `back` reads the others as the edge they are part of.
+    // perf: where a setback is read against such a law, the cut is drafted twice, here and in
+    // the blend (rows `PF3126`, `PF3127`)
+    let cut = if planned {
+        // the blend's own cut refuses as this one does, on the body it is given
+        crate::law_split::cut(body, asks, cx).ok().flatten()
+    } else {
+        None
     };
+    let (plan_body, plan_asks) = match &cut {
+        Some(c) => (&c.body, c.asks.as_slice()),
+        None => (body, asks),
+    };
+    let asked_as = |e: &EdgeId| -> EdgeId {
+        cut.as_ref()
+            .and_then(|c| c.back.get(e).copied())
+            .unwrap_or(*e)
+    };
+    let plan = if planned {
+        let mut budget = cx.budget();
+        let tolerance = cx.doc.resolution().approx();
+        let plan = crate::plan::plan(plan_body, plan_asks, tolerance, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        match plan {
+            Ok(plan) => Some(plan),
+            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+                return Err(InsertError::Plan(e));
+            }
+            // the blend's own plan refuses as this one does, on the body it is given
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    // each setback's causes, and whether no geometry honours any of it (the setback is left
+    // out of the blend): a setback naming no vertex is asked at both ends of its edge, so it is
+    // named at each end where its round only ends, and left out only where both are such
+    let why = |s: &crate::SetBack, ends: &[VertexId; 2]| -> (Vec<NotHonoured>, bool) {
+        if let Some(vertex) = off(s, ends) {
+            return (vec![NotHonoured::SetbackOffItsEdge { vertex }], true);
+        }
+        let Some(plan) = plan.as_ref() else {
+            return (Vec::new(), false);
+        };
+        if blended(s.edge) {
+            let round_ends = |v: &VertexId| {
+                plan.corner(*v).is_some_and(|c| {
+                    matches!(c.kind(), CornerKind::End(_))
+                        && c.blended().iter().any(|e| asked_as(e) == s.edge)
+                })
+            };
+            let at: Vec<VertexId> = match s.vertex {
+                Some(v) => vec![v],
+                None if ends[0] == ends[1] => vec![ends[0]],
+                None => ends.to_vec(),
+            };
+            let whys: Vec<NotHonoured> = at
+                .iter()
+                .filter(|v| round_ends(v))
+                .map(|&vertex| NotHonoured::SetbackAtRoundEnd { vertex })
+                .collect();
+            let none_read = whys.len() == at.len();
+            (whys, none_read)
+        } else {
+            let read = |v: &VertexId| {
+                plan.corner(*v)
+                    .is_some_and(|c| c.kind() == CornerKind::Turn && c.others().contains(&s.edge))
+            };
+            let read = match s.vertex {
+                Some(v) => read(&v),
+                None => ends.iter().any(read),
+            };
+            if read {
+                (Vec::new(), false)
+            } else {
+                let why = NotHonoured::SetbackOnEdgeNotBlended { vertex: s.vertex };
+                (vec![why], true)
+            }
+        }
+    };
+    let whys: Vec<(Vec<NotHonoured>, bool)> = opts
+        .setbacks
+        .iter()
+        .zip(&ends)
+        .map(|(s, ends)| why(s, ends))
+        .collect();
     let warnings: Vec<Warning> = opts
         .setbacks
         .iter()
-        .filter_map(|s| {
-            off(s).map(|vertex| Warning {
+        .zip(&whys)
+        .flat_map(|(s, (whys, _))| {
+            whys.iter().map(|&why| Warning {
                 entity: Entity::Edge(s.edge),
-                kind: WarningKind::PickNotHonoured {
-                    why: NotHonoured::SetbackOffItsEdge { vertex },
-                },
+                kind: WarningKind::PickNotHonoured { why },
             })
         })
         .collect();
     if warnings.is_empty() {
-        return (None, warnings);
+        return Ok((None, warnings));
     }
     let mut kept = opts.clone();
-    kept.setbacks.retain(|s| off(s).is_none());
-    (Some(kept), warnings)
+    kept.setbacks = opts
+        .setbacks
+        .iter()
+        .zip(&whys)
+        .filter(|(_, (_, left_out))| !left_out)
+        .map(|(s, _)| *s)
+        .collect();
+    Ok((Some(kept), warnings))
 }
 
 /// [`blend_with`] past the cut of a round between touching faces: the pin's
@@ -13169,7 +13450,7 @@ impl Insert<'_> {
             else {
                 return Ok(false);
             };
-            let d = foot_on(&curve, &interval, q, budget, me.stop)?;
+            let d = piece_distance(&curve, &interval, q, budget, me.stop)?;
             Ok(d.is_some_and(|d| d <= me.reach))
         };
         let Ok(steps) = crate::chain::side_chain(self.body, x, v) else {
@@ -13297,7 +13578,9 @@ impl Insert<'_> {
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 return Ok(false);
             };
-            if foot_on(curve, interval, q, budget, self.stop)?.is_some_and(|d| d <= self.reach) {
+            if piece_distance(curve, interval, q, budget, self.stop)?
+                .is_some_and(|d| d <= self.reach)
+            {
                 return Ok(false);
             }
             let found = self.seam_steps_to(x, v, q, budget)?;
@@ -13386,7 +13669,7 @@ impl Insert<'_> {
             return Ok(false);
         };
         for n in self.verts.iter().filter(|n| n.at == key) {
-            if foot_on(&curve, &interval, n.point, budget, self.stop)?
+            if piece_distance(&curve, &interval, n.point, budget, self.stop)?
                 .is_some_and(|d| d <= self.reach)
             {
                 return Ok(true);
@@ -15132,6 +15415,19 @@ impl Insert<'_> {
                 });
                 hit.push(f);
             }
+            // row PF3151: a collapsed edge's ends are one point only where they still stand
+            // within the reach; an end re-ended since (a rib's end past the edge's other end)
+            // is not one vertex with the other, and merging them would leave a vertex as wide
+            // as the gap
+            if a != b {
+                let at = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
+                if !at(a)
+                    .zip(at(b))
+                    .is_some_and(|(pa, pb)| (pa - pb).length() <= self.reach)
+                {
+                    return Err(InsertError::Trim { edge: x, vertex: a });
+                }
+            }
             self.draft.remove_edge(x);
             turns.push(a);
             if a != b {
@@ -16606,6 +16902,29 @@ fn closed_wrap(curve: &Curve, interval: &Extent1d, at: f64, reach: f64) -> f64 {
     }
 }
 
+/// The distance from `p` to the piece of `curve` over `interval`: its foot there, or past
+/// either end the nearer end ([`Curve::foot_within`], row `PF1492`), so a point at an end
+/// of the piece is on it whichever way the foot's parameter rounds (row PF3145: on a closed
+/// conic a foot at the interval's start, its angle a rounding short of it, is wrapped a
+/// whole turn round and reads as outside; a mitred elbow's joint joined across a tube's
+/// seam over `[3 pi / 2, 5 pi / 2]`, its corner vertex at the start). A point past an end
+/// and beyond the reach of it stays off the piece. `None` where the curve cannot be
+/// inverted.
+///
+/// # Errors
+///
+/// [`invert_on`]'s.
+fn piece_distance(
+    curve: &Curve,
+    interval: &Extent1d,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    Ok(invert_on(curve, interval, p, budget, stop)?
+        .map(|inv| curve.foot_within(interval, p, inv).distance))
+}
+
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot
 /// lies outside it (or the curve cannot be inverted).
 ///
@@ -17002,6 +17321,62 @@ fn loop_order(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// pickwarn-review-2 FIX 1 (row PF3132): an ask left out renumbers the asks kept, and a
+    /// refusal carried inside another (an end-faces pass's cause, a corner's Roll-over
+    /// refusal) names the ask as given too, however deep.
+    #[test]
+    fn a_carried_refusal_names_the_ask_as_given() {
+        use super::{InsertError, OnePickEach, PlanError};
+        use scx_brep::{EdgeId, VertexId};
+        let once = OnePickEach {
+            asks: Vec::new(),
+            given: vec![0, 2],
+        };
+        let (vertex, edges) = (
+            VertexId::from_raw(0),
+            [EdgeId::from_raw(1), EdgeId::from_raw(2)],
+        );
+        let no_edges = |ask| Box::new(InsertError::Plan(PlanError::NoEdges { ask }));
+        let rolled = InsertError::RailsCross {
+            vertex,
+            edges,
+            rolled: Some(Box::new(InsertError::EndFaces {
+                vertex,
+                cause: no_edges(1),
+            })),
+        };
+        let InsertError::RailsCross {
+            rolled: Some(rolled),
+            ..
+        } = once.error_as_given(rolled)
+        else {
+            panic!("not RailsCross");
+        };
+        let InsertError::EndFaces { cause, .. } = *rolled else {
+            panic!("{rolled:?}");
+        };
+        assert_eq!(*cause, InsertError::Plan(PlanError::NoEdges { ask: 2 }));
+        for e in [
+            InsertError::MixedRounds {
+                vertex,
+                edges,
+                rolled: Some(no_edges(1)),
+            },
+            InsertError::MixedOfFourEdges {
+                vertex,
+                edges,
+                rolled: Some(no_edges(1)),
+            },
+        ] {
+            let (InsertError::MixedRounds { rolled, .. }
+            | InsertError::MixedOfFourEdges { rolled, .. }) = once.error_as_given(e)
+            else {
+                unreachable!()
+            };
+            assert_eq!(rolled, Some(no_edges(2)));
+        }
+    }
 
     /// Row PF2639 (SolidCraft's sliver rim, face 24): a roll-on piece's crossing end and
     /// join end, 1.70 mm apart, each with its run's bound there (1e-6 and 1e-11), stay two

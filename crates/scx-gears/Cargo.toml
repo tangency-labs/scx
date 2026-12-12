@@ -20,6 +20,8 @@ scx-surface = { path = "../scx-surface" }
 scx-teeth = { path = "../scx-teeth" }
 
 [dev-dependencies]
+# Where points lie against a splined body (SolidCraft port, PF3018 B29).
+scx-bodyq = { path = "../scx-bodyq" }
 scx-mass = { path = "../scx-mass" }
 
 [lints]

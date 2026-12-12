@@ -796,6 +796,27 @@ pub enum NotHonoured {
         /// The vertex the setback names.
         vertex: VertexId,
     },
+    /// A setback asked along the pick (a blended edge) at `vertex`, where its round only
+    /// ends: no blended edges meet there, so there is no corner to set back (row `PF3126`;
+    /// the pin refuses the blend, `PF1372`).
+    SetbackAtRoundEnd {
+        /// The vertex the setback names.
+        vertex: VertexId,
+    },
+    /// A setback asked along the pick, an edge no ask blends, at `vertex` (`None`: at either
+    /// end), where no corner reads it: a setback is read along a blended edge, or along the
+    /// sharp edge of a turn of two rounds (row `PF3127`).
+    SetbackOnEdgeNotBlended {
+        /// The vertex the setback names, if it names one.
+        vertex: Option<VertexId>,
+    },
+    /// The pick (a face) is asked to take the surface it already has: replacing it changes
+    /// nothing (row `PF3129`).
+    SurfaceUnchanged,
+    /// The pick (a face asked open) is not opened: the shell's walls just meet, its cavity
+    /// flat, a set of no volume, so the body less it is the body, returned as it was (row
+    /// `PF3129`, research 74 §93).
+    ShellWallsMeet,
 }
 
 /// How a feature thinner than the resolution left a result ([`Removed`]).

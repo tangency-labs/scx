@@ -134,6 +134,14 @@ pub struct BreaksThrough {
 }
 
 impl BreaksThrough {
+    /// This crossing with its round's ask read by `given` (an ask index of the asks given
+    /// where the blend ran on fewer, [`crate::blend_with`]).
+    pub(crate) fn ask_as(&mut self, given: impl FnOnce(usize) -> usize) {
+        if let Breaker::Round { ask, .. } = &mut self.by {
+            *ask = given(*ask);
+        }
+    }
+
     /// The new face that breaks through.
     #[must_use]
     pub const fn by(&self) -> Breaker {

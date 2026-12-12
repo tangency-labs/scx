@@ -41,7 +41,9 @@
 //!   `PF1908`, the pin's `refuse_folding_offset` over the face's `uv_domain`): a base
 //!   continued past its domain may bend tighter there than anywhere on the face (a patch
 //!   flat on a triangle, dipping past its hypotenuse, refused a wall the face allows). Past
-//!   the face's box the net is the definition to its bound, folded or not; a meet that lands
+//!   the face's box the net is the definition to its bound, folded or not, the definition
+//!   proved to exist there before the fit (its base's normal, row PF3139: a Ruled
+//!   continuation that turns back on itself is refused `Unbounded` up front); a meet that lands
 //!   there is not proved regular, as the pin's is not. Within the box the fold is proved over
 //!   the face's own part of it only (#20961, the pin's `TrimmedFace`, [`OnFace`]): a fill's
 //!   patch runs past its trimmed loop, where nothing holds its curvature.

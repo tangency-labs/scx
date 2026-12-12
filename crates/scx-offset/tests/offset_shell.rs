@@ -795,13 +795,26 @@ fn a_capsule_open_at_its_dome() {
 #[test]
 fn walls_that_just_meet_leave_the_body() {
     // 10 x 8 x 6 open at the top, wall 4: the walls at y = 0 and 8 meet in y = 4, the cavity
-    // is flat and the body less it is the body.
+    // is flat and the body less it is the body. The top, asked open, is not opened: named by
+    // a `PickNotHonoured` warning (row PF3129, 07 §12 rule 4), never dropped in silence.
     let m = block(10.0, 8.0, 6.0);
     let b = held(
         || shelled(&m.body, &[m.faces.top], -4.0).unwrap().body,
         480.0,
     );
     assert_eq!(counts(&b), [6, 12, 8]);
+    let done = shelled(&m.body, &[m.faces.top], -4.0).unwrap();
+    assert_eq!(
+        done.report.warnings,
+        [scx_brep::op::Warning {
+            entity: Entity::Face(m.faces.top),
+            kind: scx_brep::op::WarningKind::PickNotHonoured {
+                why: scx_brep::op::NotHonoured::ShellWallsMeet,
+            },
+        }]
+    );
+    let full = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full)).unwrap();
+    assert!(full.is_clean(), "{full:?}");
 }
 
 // ---- a dome open across its seam and pole, written directly (research 74 §94, CO14b) ----

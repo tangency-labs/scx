@@ -113,6 +113,76 @@ fn box_top_to_a_parallel_plane() {
     }
 }
 
+/// A face asked to take the surface it already has changes nothing: the rest is replaced as
+/// if it were not asked and it is named by a `PickNotHonoured` warning (row PF3129, 07 §12
+/// rule 4), never skipped in silence. Asked alone, the body comes back as it was, named.
+#[test]
+fn a_face_given_its_own_surface_is_named() {
+    let m = block();
+    let side = m.faces.sides[0];
+    let own = m.body.face(side).unwrap().surface().clone();
+    let named = |done: &Done<Replaced>| -> Vec<scx_brep::op::Warning> {
+        done.report
+            .warnings
+            .iter()
+            .copied()
+            .filter(|w| matches!(w.kind, scx_brep::op::WarningKind::PickNotHonoured { .. }))
+            .collect()
+    };
+    let want = [scx_brep::op::Warning {
+        entity: scx_brep::Entity::Face(side),
+        kind: scx_brep::op::WarningKind::PickNotHonoured {
+            why: scx_brep::op::NotHonoured::SurfaceUnchanged,
+        },
+    }];
+    let both = replace(
+        &m.body,
+        &[(m.faces.top, plane(13.0, 1.0)), (side, own.clone())],
+    )
+    .unwrap();
+    let top = replace(&m.body, &[(m.faces.top, plane(13.0, 1.0))]).unwrap();
+    assert_eq!(named(&both), want);
+    assert!(named(&top).is_empty());
+    close(vol(&both.body), vol(&top.body));
+    let full = with_cx(|cx| scx_check::check(&both.body, cx, Scope::Full)).unwrap();
+    assert!(full.is_clean(), "{full:?}");
+    let alone = replace(&m.body, &[(side, own)]).unwrap();
+    assert_eq!(named(&alone), want);
+    close(vol(&alone.body), 1000.0);
+}
+
+/// A face asked twice with one surface is one pick (row PF3132, 07 §12 rule 5): replaced
+/// as if asked once, and asked with its own surface twice it is named once. Asked with two
+/// surfaces it is two requests for one face: refused, `Repeated`.
+#[test]
+fn a_face_asked_twice_is_one_pick() {
+    let m = block();
+    let (top, side) = (m.faces.top, m.faces.sides[0]);
+    let own = m.body.face(side).unwrap().surface().clone();
+    let once = replace(&m.body, &[(top, plane(13.0, 1.0)), (side, own.clone())]).unwrap();
+    let twice = replace(
+        &m.body,
+        &[
+            (top, plane(13.0, 1.0)),
+            (side, own.clone()),
+            (top, plane(13.0, 1.0)),
+            (side, own),
+        ],
+    )
+    .unwrap();
+    assert_eq!(twice.report.warnings, once.report.warnings);
+    assert_eq!(vol(&twice.body), vol(&once.body));
+    let e = replace(&m.body, &[(top, plane(13.0, 1.0)), (top, plane(12.0, 1.0))]).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::Repeated { face }))
+                if face == top
+        ),
+        "{e:?}"
+    );
+}
+
 #[test]
 fn box_top_with_its_normal_turned_is_oriented_by_the_old_face() {
     let m = block();

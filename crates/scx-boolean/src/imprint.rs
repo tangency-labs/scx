@@ -1818,6 +1818,23 @@ impl Build<'_> {
                     }
                 }
             }
+            // A pole's own pcurve runs its whole collapsed line, the face's while it was
+            // whole. A cut that ends at the pole splits that line: each traced cycle there
+            // holds only the part between where it arrives and where it leaves, which the
+            // writer places from the uses either side (a net's pole by its collapsed side,
+            // `open_pole`). Given, the whole line would leave the cycle jumping along the
+            // side, PF2813's PoleNeedsEdge (PF3166: a reflected ellipsoid cut through its
+            // net's poles). A pole no cut reaches keeps its own pcurve.
+            let cut_at: BTreeSet<VertexId> = cuts
+                .iter()
+                .filter_map(|&c| self.geometry(c))
+                .flat_map(|g| g.ends)
+                .collect();
+            given.retain(|g| {
+                !poles
+                    .iter()
+                    .any(|(v, &(e, _))| e == g.edge && cut_at.contains(v))
+            });
             let boundary: Vec<(EdgeId, Sense)> = loops
                 .iter()
                 .flatten()

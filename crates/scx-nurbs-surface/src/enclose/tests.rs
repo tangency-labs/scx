@@ -1391,8 +1391,9 @@ fn jet_bits<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>) -> Vec<u64> {
 }
 
 /// `s`'s enclosures over `uv` of every form and order, each as bits (an `Err` as its debug
-/// text's bytes).
-fn every_form(s: &NurbsSurface<3>, uv: [Ivl; 2], about: About<3>) -> Vec<Vec<u64>> {
+/// text's bytes). With `fresh`, `s`'s memo is emptied before each form, so none reads what
+/// another kept (the middles or the boxes: [`Middles`]).
+fn every_form(s: &NurbsSurface<3>, uv: [Ivl; 2], about: About<3>, fresh: bool) -> Vec<Vec<u64>> {
     fn of<const N: usize>(r: Result<SurfaceJet<[Ivl; 3], N>>) -> Vec<u64> {
         match r {
             Ok(j) => jet_bits(&j),
@@ -1401,26 +1402,48 @@ fn every_form(s: &NurbsSurface<3>, uv: [Ivl; 2], about: About<3>) -> Vec<Vec<u64
     }
     let span = |axis, t: Ivl| s.knot_vector(axis).span(t.mid(), Approach::Above).unwrap();
     let sp = [span(ParamAxis::U, uv[0]), span(ParamAxis::V, uv[1])];
-    let e1 = s.expansion::<1>(sp, uv, about);
-    let e2 = s.expansion::<2>(sp, uv, about);
     let grown = uv.map(|t| Ivl::new(t.lo - 0.01, t.hi + 0.01));
-    vec![
-        of(s.partials_over::<0>(uv, 0, about)),
-        of(s.partials_over::<1>(uv, 0, about)),
-        of(s.partials_over::<2>(uv, 0, about)),
-        of(s.partials_over_continued::<2>(grown, 0, about)),
-        of(s.partials_over_piece::<1>(sp, uv, about)),
-        of(s.partials_over_piece::<4>(sp, uv, about)),
-        of(e1.clone().and_then(|e| e.partials_over(uv))),
-        of(e2.clone().and_then(|e| e.partials_over(uv))),
-        of(e2.and_then(|e| e.partials_over(uv.map(|t| Ivl::from(t.mid()))))),
-    ]
+    let middle = uv.map(|t| Ivl::from(t.mid()));
+    let forms: [&dyn Fn() -> Vec<u64>; 10] = [
+        &|| of(s.partials_over::<0>(uv, 0, about)),
+        &|| of(s.partials_over::<1>(uv, 0, about)),
+        &|| of(s.partials_over::<2>(uv, 0, about)),
+        &|| of(s.partials_over_continued::<2>(grown, 0, about)),
+        &|| of(s.partials_over_piece::<1>(sp, uv, about)),
+        &|| of(s.partials_over_piece::<4>(sp, uv, about)),
+        &|| {
+            of(s.expansion::<1>(sp, uv, about)
+                .and_then(|e| e.partials_over(uv)))
+        },
+        &|| {
+            of(s.expansion::<2>(sp, uv, about)
+                .and_then(|e| e.partials_over(uv)))
+        },
+        &|| {
+            of(s.expansion::<2>(sp, uv, about)
+                .and_then(|e| e.partials_over(middle)))
+        },
+        &|| {
+            of(s.expansion::<2>(sp, uv, about)
+                .and_then(|e| e.partials_over(grown)))
+        },
+    ];
+    forms
+        .iter()
+        .map(|form| {
+            if fresh {
+                *s.middles().held.lock().unwrap() = Held::default();
+            }
+            form()
+        })
+        .collect()
 }
 
-/// SD361: an enclosure through the surface's memo of middles ([`Middles`]), filled or not,
-/// shared by a clone or not, is the one a surface with an empty memo makes, bit for bit,
-/// for every form, order, box and point taken about; the pin's
-/// `the_memo_gives_the_fresh_enclosure_bit_for_bit`.
+/// SD361: an enclosure through the surface's memo of middles and of boxes ([`Middles`]),
+/// filled or not, shared by a clone or not, is the one a surface with an empty memo makes,
+/// bit for bit, for every form, order, box and point taken about; the pin's
+/// `the_memo_gives_the_fresh_enclosure_bit_for_bit`, and (slice 2) a box enclosed again,
+/// by the same form or another of the same order and middle, reads the jet it gave first.
 #[test]
 fn the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit() {
     for rational in [false, true] {
@@ -1436,26 +1459,35 @@ fn the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit() {
             for round in 0..2 {
                 for uv in boxes() {
                     for about in [About::Origin, About::Point(o), About::Middle] {
-                        let fresh = every_form(&build(&d), uv, about);
+                        let fresh = every_form(&build(&d), uv, about, true);
                         let held = if round == 0 { &kept } else { &shared };
-                        assert_eq!(every_form(held, uv, about), fresh, "{uv:?} {about:?}");
+                        assert_eq!(
+                            every_form(held, uv, about, false),
+                            fresh,
+                            "{uv:?} {about:?}"
+                        );
                     }
                 }
             }
-            let held = kept.middles().held.lock().unwrap().at.len();
-            assert!(held > 0, "the memo keeps the middles it summed");
+            let held = kept.middles().held.lock().unwrap();
+            assert!(!held.at.is_empty(), "the memo keeps the middles it summed");
+            assert!(
+                !held.boxes.is_empty(),
+                "the memo keeps the enclosures it took"
+            );
         }
     }
 }
 
-/// Past [`MIDDLES_CAP`] middles the memo is emptied and starts again: it never holds more,
-/// and what it gives is still the fresh enclosure.
+/// Past [`MIDDLES_CAP`] middles, or [`BOXES_CAP`] enclosures, that half of the memo is
+/// emptied and starts again: it never holds more, and what it gives is still the fresh
+/// enclosure.
 #[test]
 fn the_memo_of_middles_stays_within_its_cap() {
     let d = data(true, false);
     let (kept, fresh) = (build(&d), build(&d));
-    for k in 0..MIDDLES_CAP + 100 {
-        let x = (k as f64 + 0.5) / (MIDDLES_CAP + 100) as f64;
+    for k in 0..BOXES_CAP + 100 {
+        let x = (k as f64 + 0.5) / (BOXES_CAP + 100) as f64;
         let uv = [Ivl::new(x * 0.4, x * 0.4 + 0.01), Ivl::new(0.3, 0.35)];
         let a = kept.partials_over::<1>(uv, 0, About::Middle).unwrap();
         let b = fresh.partials_over::<1>(uv, 0, About::Middle).unwrap();
@@ -1463,6 +1495,8 @@ fn the_memo_of_middles_stays_within_its_cap() {
         // `fresh` is emptied each time: its memo never serves a later box.
         *fresh.middles().held.lock().unwrap() = Held::default();
     }
-    let held = kept.middles().held.lock().unwrap().at.len();
-    assert!(held <= MIDDLES_CAP && held > 0, "{held}");
+    let held = kept.middles().held.lock().unwrap();
+    let (middles, boxes) = (held.at.len(), held.boxes.len());
+    assert!(middles <= MIDDLES_CAP && middles > 0, "{middles}");
+    assert!(boxes <= BOXES_CAP && boxes > 0, "{boxes}");
 }

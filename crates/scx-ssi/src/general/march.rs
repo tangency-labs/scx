@@ -132,7 +132,9 @@
 //! no node end is kept with balls about the nodes that hold the others
 //! ([`Away`](super::Away), row PF2451): a crossing is then bounded tightly up to a ball
 //! about its node of a few resolutions.
-//! One unit of the budget is charged per span tested and per vertex solved. The
+//! One unit of the budget is charged per refinement pass, per span tested and per vertex
+//! solved; a knot cut that adds no vertex is taken at most once per end and line family of
+//! a span (row PF3168), so no pass repeats a cut that adds nothing forever. The
 //! [`Certificate`] holds the greatest bounds, plus the rounding of the points' size.
 //!
 //! # Through traced points

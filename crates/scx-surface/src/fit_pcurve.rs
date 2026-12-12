@@ -1937,6 +1937,12 @@ struct EdgeGap<'a> {
 /// The samples inside each span at which a round is first looked at.
 const SEEN: u32 = 16;
 
+/// The samples inside each knot span of a NURBS edge curve within a span about to be deferred
+/// ([`EdgeGap::seen_in_curve_spans`]): the pin's `TRIM_GAP_SPAN_SAMPLES` (`sampled_trim_gap`,
+/// `topology/edgeuse/p3.rs`), which samples each knot span of the trim and of a B-spline edge
+/// curve besides even pieces of the whole interval.
+const SEEN_PER_CURVE_SPAN: u32 = 4;
+
 impl EdgeGap<'_> {
     /// The largest distance seen at [`SEEN`] points inside `span` between the surface at
     /// the pcurve and the edge, less its rounding: a distance the span is known to reach;
@@ -1960,6 +1966,56 @@ impl EdgeGap<'_> {
             let d = (p - q).length();
             if d.is_finite() && d - point_rounding(p, q) > most.0 {
                 most = (d - point_rounding(p, q), t);
+            }
+        }
+        Ok(most)
+    }
+
+    /// The largest distance seen, as [`EdgeGap::seen`], at [`SEEN_PER_CURVE_SPAN`] points
+    /// inside each knot span of a NURBS edge curve within `span`; `0` where the curve is no
+    /// NURBS or has no knot inside `span` (the even samples see that span). Asked only of a
+    /// span about to state twice what was seen under [`Proofs::Defer`]: there the samples
+    /// stand in for the span's proof, and a fit's distance from its curve swings once or twice
+    /// in each of the curve's spans, so even samples of a fit span holding many of them step
+    /// past the peaks, as the pin's `sampled_trim_gap` says of its own samples (PF3140: a
+    /// one-span cubic pcurve of a crease met at stations, 26 curve spans under it, was seen
+    /// at `1.0e-4`, stated `2.0e-4` and stood `7.5e-4` off its edge between the samples).
+    // perf: under Defer, 4 points per knot span of a NURBS edge curve inside each span about
+    // to be deferred, each round.
+    fn seen_in_curve_spans(
+        &self,
+        pcurve: &Curve2,
+        span: &Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, PcurveFitError> {
+        let Curve::Nurbs(n) = self.curve else {
+            return Ok(0.0);
+        };
+        let (lo, hi) = (span.min(), span.max());
+        let mut breaks = vec![lo];
+        breaks.extend(n.knots().iter().copied().filter(|&k| lo < k && k < hi));
+        breaks.push(hi);
+        breaks.dedup();
+        if breaks.len() <= 2 {
+            return Ok(0.0);
+        }
+        stop.check().map_err(|_| PcurveFitError::Stopped)?;
+        let pieces = u64::try_from(breaks.len() - 1).unwrap_or(u64::MAX);
+        budget
+            .charge(pieces.saturating_mul(u64::from(SEEN_PER_CURVE_SPAN)))
+            .map_err(PcurveFitError::Exhausted)?;
+        let mut most = 0.0_f64;
+        for w in breaks.windows(2) {
+            let &[a, b] = w else { continue };
+            for i in 1..=SEEN_PER_CURVE_SPAN {
+                let s = (f64::from(i) - 0.5) / f64::from(SEEN_PER_CURVE_SPAN);
+                let t = a * (1.0 - s) + b * s;
+                let (p, q) = (self.surface.point(pcurve.point(t)), self.curve.point(t));
+                let d = (p - q).length();
+                if d.is_finite() {
+                    most = most.max(d - point_rounding(p, q));
+                }
             }
         }
         Ok(most)
@@ -2079,6 +2135,13 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             // and the proof skipped (the pin's `sampled_trim_raise_distance`, which leaves
             // `2 s`: MEASURED, not a bound). A span seen nearer the aim is proved as under
             // Prove, so no span is halved that Prove would not halve on its samples alone.
+            // A span about to be deferred is first looked at inside each knot span of the
+            // edge curve too ([`EdgeGap::seen_in_curve_spans`]), as the pin samples a trim.
+            let at = if self.defer && 2.0 * at <= within {
+                at.max(self.seen_in_curve_spans(&pcurve, span, budget, stop)?)
+            } else {
+                at
+            };
             if self.defer && 2.0 * at <= within {
                 self.deferred = true;
                 *slot = Certified {

@@ -292,3 +292,86 @@ fn the_mitre_is_continuous_through_the_height() {
         );
     }
 }
+
+/// The 50 x 50 x 20 block with its floor's front edge rounded at `r` and its left face's top
+/// edge at 5, two asks in one call (row `PF3151`): the body checked Full-clean, or the
+/// refusal.
+fn front_and_left_top(r: f64) -> Result<Brep, scx_blend::InsertError> {
+    let body = block(L50, H20);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(0.0, 0.5 * L50, H20), 5.0),
+    ];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)?.done.body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+    Ok(out)
+}
+
+/// [`front_and_left_top`]'s body by another route, for `r` from 15 to 20: the block less the
+/// floor round's section along the block, less the top round's along it, plus what both take
+/// (the top round's section at height `z` reaches `5 - sqrt(25 - (z - 15)^2)` in from the
+/// left, the floor round `r - sqrt(r^2 - (z - r)^2)` in from the front below `r`).
+fn front_and_left_top_by_parts(r: f64) -> f64 {
+    let corner = |s: f64| s * s * (1.0 - core::f64::consts::FRAC_PI_4);
+    let top = |z: f64| 5.0 - (25.0 - (z - 15.0) * (z - 15.0)).max(0.0).sqrt();
+    let floor = |z: f64| {
+        if z < r {
+            r - (r * r - (z - r) * (z - r)).max(0.0).sqrt()
+        } else {
+            0.0
+        }
+    };
+    let both = integral(|z| top(z) * floor(z), 15.0, r.min(H20));
+    L50 * L50 * H20 - L50 * corner(r) - L50 * corner(5.0) + both
+}
+
+/// Row `PF3151`: the floor round at the block's height uses up the front face, on which the
+/// left top edge's round ends. Main built a body with a vertex 5 wide there (the round's end
+/// was cut by the front face's plane, which the floor round takes whole); now within the zone
+/// of 20 the floor round is read off the face, as past 20, and the two build their single
+/// rounds' `A ∩ B`, continuous through 20 (45439.997400 at 20; the pin refuses there,
+/// `NotSolid`, and builds 45000.862785 at 21, as scx does).
+#[test]
+fn a_floor_round_as_high_as_the_block_meets_the_left_top_round_as_both_alone() {
+    for (r, pin) in [
+        (H20 - 1e-6, None),
+        (H20, None),
+        (21.0, Some(45_000.862_785)),
+    ] {
+        let v = volume_of(&front_and_left_top(r).unwrap_or_else(|e| panic!("r {r}: {e:?}")));
+        if r <= H20 {
+            let truth = front_and_left_top_by_parts(r);
+            assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
+        }
+        if let Some(pin) = pin {
+            assert!((v - pin).abs() < 1e-6, "r {r}: {v} != the pin's {pin}");
+        }
+    }
+    let at = volume_of(&front_and_left_top(H20).unwrap());
+    assert!((at - 45_439.997_400).abs() < 1e-6, "R20: {at}");
+    let past = volume_of(&front_and_left_top(H20 + 1e-6).unwrap());
+    assert!((past - at).abs() < 1e-3, "R20+1e-6: {past}, R20 {at}");
+}
+
+/// Row `PF3151`: short of the zone the front face keeps a strip under the floor round's rail
+/// narrower than the top round's end, which the end crosses: refused by name (`Trim`), as the
+/// pin refuses it (`TrimLeaks`), never built with a vertex as wide as the gap (main, from 2
+/// zones to 1 short of 20). Owed: the strip's corner itself (row suggested in 88).
+#[test]
+fn a_floor_round_just_short_of_the_height_refuses_the_left_top_round_by_name() {
+    for r in [19.9, H20 - 1e-4, H20 - 2e-5, H20 - 1.5e-5] {
+        match front_and_left_top(r) {
+            Err(scx_blend::InsertError::Trim { .. }) => {}
+            other => panic!("r {r}: {:?}", other.map(|b| b.faces().count())),
+        }
+    }
+}

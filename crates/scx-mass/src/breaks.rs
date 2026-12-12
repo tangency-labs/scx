@@ -8,10 +8,13 @@ use scx_curve::Curve2;
 use scx_curve::arcs::Arcs;
 use std::cmp::Ordering;
 
+use scx_num::domain::ParamDomain;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
+
+use crate::patch;
 
 /// A surface's parameter direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +23,8 @@ pub(crate) enum Dir {
     V,
 }
 
-/// The break lines of `s` across `dir` strictly inside `(lo, hi)`, in order.
+/// The break lines of `s` across `dir` strictly inside `(lo, hi)`, in order: a closed net's
+/// on each of its copies ([`net_lines`]).
 pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
     let domain = s.domain();
     let arcs = match (s, dir) {
@@ -31,14 +35,7 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
         (Surface::Sphere(_), Dir::V) => Some(Arcs::half()),
         (Surface::Torus(_), Dir::V) => domain.v.period().map(Arcs::turn),
         (Surface::Nurbs(_) | Surface::Procedural(_), _) => {
-            let Some(n) = crate::patch::net_of(s) else {
-                return Vec::new();
-            };
-            let axis = match dir {
-                Dir::U => ParamAxis::U,
-                Dir::V => ParamAxis::V,
-            };
-            return inside(n.knots(axis), lo, hi);
+            return net_lines(s, dir, (lo, hi), Lines::Breaks);
         }
         _ => None,
     };
@@ -51,18 +48,96 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
 /// ([`crate::face`]'s `Cell::read`), not from the net's span past it, whose derivatives
 /// jump where the knot is a crease.
 pub(crate) fn cell_lines(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
-    let Some(n) = crate::patch::net_of(s) else {
+    if patch::net_of(s).is_none() {
         return surface_breaks(s, dir, lo, hi);
+    }
+    net_lines(s, dir, (lo, hi), Lines::Cells)
+}
+
+/// Which of a net's knot lines [`net_lines`] gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lines {
+    /// Every knot strictly inside `(lo, hi)` ([`surface_breaks`]).
+    Breaks,
+    /// Every knot in `[lo, hi]` ([`cell_lines`]).
+    Cells,
+    /// The inner knots strictly inside `(lo, hi)`, no copy's end knots (the enclosure's
+    /// `rough` lines: an end span's formula continued past its end is as smooth as inside it).
+    Inner,
+}
+
+/// A net's knot lines across `dir` within `(lo, hi)` as `which` says, in order and distinct:
+/// on the net's own knots and, where the net closes along `dir` ([`patch::copies`]), on each
+/// copy a whole period over that meets the range (PF826). A face may lie whole periods off
+/// the net's knots: a turned wall's face read a period on (PF3016), or one about the seam
+/// that runs below its base, and its integrals are split on the copies' knots as on the net's
+/// own; else an inner integral runs across a copy's knot, where its rule's cuts change with
+/// the trim, and the outer rule meets a jump it cannot halve past (PF3133).
+///
+/// Two copies meet at an end knot, `last` of one a rounding off `first` of the next: it is
+/// taken once, the net's own where it is one of them, and otherwise the copy's nearer the net.
+/// A range over [`MAX_PATCHES`](crate::enclose::MAX_PATCHES) periods long is cut on the net's
+/// own knots only, as the enclosure bounds the patches a cell meets.
+pub(crate) fn net_lines(s: &Surface, dir: Dir, (lo, hi): (f64, f64), which: Lines) -> Vec<f64> {
+    let Some(n) = patch::net_of(s) else {
+        return Vec::new();
     };
     let axis = match dir {
         Dir::U => ParamAxis::U,
         Dir::V => ParamAxis::V,
     };
+    let knots = n.knots(axis);
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Vec::new();
+    };
+    let within = |x: f64| match which {
+        Lines::Cells => lo <= x && x <= hi,
+        Lines::Breaks | Lines::Inner => lo < x && x < hi,
+    };
     let mut out: Vec<f64> = Vec::new();
-    for &k in n.knots(axis) {
-        if lo <= k && k <= hi && out.last().is_none_or(|&l| l < k) {
+    for &k in knots {
+        let kept = which != Lines::Inner || (first < k && k < last);
+        if kept && within(k) && out.last().is_none_or(|&l| l < k) {
             out.push(k);
         }
+    }
+    let ParamDomain::Periodic { period, base, .. } = patch::copies(s, axis) else {
+        return out;
+    };
+    if !(period > 0.0 && (hi - lo) / period < crate::enclose::MAX_PATCHES as f64) {
+        return out;
+    }
+    let (m0, m1) = (
+        ((lo - base) / period).floor() - 1.0,
+        ((hi - base) / period).floor(),
+    );
+    if !(m0.is_finite() && m1.is_finite()) {
+        return out;
+    }
+    let own = out.len();
+    let mut m = m0;
+    while m <= m1 {
+        if m != 0.0 {
+            let at = m * period;
+            // A copy above the net's keeps its last end knot, one below its first: the end
+            // knot toward the net is the neighbour copy's.
+            let on_copy = |x: f64| match which {
+                Lines::Inner => first + at < x && x < last + at,
+                Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
+                Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
+            };
+            out.extend(
+                knots
+                    .iter()
+                    .map(|&k| k + at)
+                    .filter(|&x| on_copy(x) && within(x)),
+            );
+        }
+        m += 1.0;
+    }
+    if out.len() > own {
+        out.sort_by(f64::total_cmp);
+        out.dedup();
     }
     out
 }
@@ -190,17 +265,6 @@ fn joins(knots: &[f64], p: usize, lo: f64, hi: f64) -> Vec<(f64, usize)> {
         match out.last_mut() {
             Some((l, c)) if *l == k => *c = c.saturating_sub(1),
             _ => out.push((k, p.saturating_sub(1))),
-        }
-    }
-    out
-}
-
-/// The distinct values of the sorted `knots` strictly inside `(lo, hi)`.
-fn inside(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
-    let mut out: Vec<f64> = Vec::new();
-    for &k in knots {
-        if lo < k && k < hi && out.last().is_none_or(|&l| l < k) {
-            out.push(k);
         }
     }
     out
@@ -509,14 +573,6 @@ mod tests {
         let below = e((0.0, 1.0), (0.2499, 0.2499));
         assert_eq!(base_v(&s, &[below, top]), 0.2499);
         assert_eq!(base_v(&s, &[]), 0.0);
-    }
-
-    #[test]
-    fn knots_inside_are_distinct() {
-        assert_eq!(
-            inside(&[0.0, 0.0, 0.5, 0.5, 1.0, 2.0, 2.0], 0.0, 2.0),
-            vec![0.5, 1.0]
-        );
     }
 
     #[test]

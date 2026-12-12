@@ -708,9 +708,12 @@ pub fn classify(
         }
     };
     // a setback asked at this very vertex where the round only ends: there is no corner to set
-    // back, so it is refused, as the pin refuses it, never left unread (the pin's
-    // `arguments_are_checked_before_the_kernel`, PF1372). A setback with no vertex asks for
-    // whichever of its edge's ends are set back, so it is not read here.
+    // back. `crate::blend_with` takes such setbacks out up front from the plan of the asks on
+    // the body it is given and names each (row `PF3126`), so this is met only on a body a pass
+    // made (its plan differs) or where that plan refused: refused there, as the pin refuses
+    // it, never left unread (the pin's `arguments_are_checked_before_the_kernel`, PF1372). A
+    // setback with no vertex asks for whichever of its edge's ends are set back, so it is not
+    // read here.
     if let CornerKind::End(kind) = corner.kind()
         && blended.iter().any(|&e| {
             opts.setbacks

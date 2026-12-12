@@ -481,6 +481,7 @@ dependencies = [
 name = "scx-gears"
 version = "0.1.0"
 dependencies = [
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
@@ -622,6 +623,7 @@ name = "scx-mesh"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-curve",
@@ -883,6 +885,7 @@ dependencies = [
  "scx-check",
  "scx-curve",
  "scx-hlr",
+ "scx-local",
  "scx-make",
  "scx-mass",
  "scx-mesh",
@@ -951,6 +954,7 @@ dependencies = [
  "scx-repair",
  "scx-stitch",
  "scx-surface",
+ "scx-tess",
  "scx-testkit",
 ]
 

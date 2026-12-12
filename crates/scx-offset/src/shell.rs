@@ -73,7 +73,7 @@ use std::sync::Arc;
 use scx_boolean::{
     BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given, manifold,
 };
-use scx_brep::op::{Cx, Done, Report, record_owed};
+use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, record_owed};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin,
     LoopRecord, Origin, Origins, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
@@ -151,7 +151,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// docs). A negative thickness puts the wall inside the body (the usual hollow), a positive
 /// one outside it; `join` joins the wall's faces as [`offset_faces`](crate::offset_faces) does.
 ///
-/// The work in the report is the offset's.
+/// The work in the report is the offset's. Where the walls just meet (the cavity flat, no
+/// thicker than the zone) and some face is open, the body is returned as it was and each open
+/// face is named by a [`WarningKind::PickNotHonoured`] warning,
+/// [`NotHonoured::ShellWallsMeet`] (07 §12 rule 4, row `PF3129`).
 ///
 /// # Errors
 ///
@@ -430,11 +433,18 @@ pub(crate) fn hollow(
             if opened.is_empty() {
                 return Err(wall(OffsetError::Collapses { short }, thickness));
             }
-            return Ok(Done::new(
-                body.clone(),
-                Changes::default(),
-                Report::empty(0),
-            ));
+            // each face asked open is named: no geometry opens it (row `PF3129`)
+            let mut report = Report::empty(0);
+            report.warnings = opened
+                .iter()
+                .map(|&f| Warning {
+                    entity: Entity::Face(f),
+                    kind: WarningKind::PickNotHonoured {
+                        why: NotHonoured::ShellWallsMeet,
+                    },
+                })
+                .collect();
+            return Ok(Done::new(body.clone(), Changes::default(), report));
         }
         // The offsets change the topology (a wall sealing below an opening, a cone past
         // its apex): a body that is the intersection of its faces' sides is shelled in one
