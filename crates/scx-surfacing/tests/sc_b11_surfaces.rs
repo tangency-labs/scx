@@ -45,7 +45,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surfacing::bridge::{
-    BoundaryCurve, Bridged, ChainSide, CurveSource, blend_between, boundary_surface,
+    BoundaryCurve, BridgeError, Bridged, ChainSide, CurveSource, blend_between, boundary_surface,
 };
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -145,7 +145,6 @@ fn flat_at(b: &Brep, f: FaceId, z: f64, what: &str) {
 }
 
 #[test]
-#[ignore = "PF3065: a Coons patch with flat corners, not the plane face"]
 fn a_circle_of_four_tangent_arcs_is_its_flat_disc() {
     let c = p(0.0, 0.0, 2.0);
     let q = |k: f64| arc(c, 50.0, k * FRAC_PI_2, FRAC_PI_2);
@@ -189,13 +188,190 @@ fn stadium() -> (Brep, FaceId) {
 }
 
 #[test]
-#[ignore = "PF3065: a Coons patch with flat corners, not the plane face"]
 fn a_stadium_is_its_flat_face() {
     let (b, _) = stadium();
     let want = 80.0 + 25.0 * PI;
     let a = area_of(&b);
     assert!((a - want).abs() < 1e-9 * want, "area {a} vs {want}");
     clean_sheet(&b, "stadium");
+}
+
+/// #23407: three sides, one corner tangent: the half circle below `[0, 10]` on the x axis, the
+/// line up from its end `(10, 0)` to `(10, 8)` that runs on from it, the line back to the
+/// origin, and the side across from the half circle collapsed to the apex `(10, 8)`: the flat
+/// face of the loop, of area `40 + 12.5 pi`.
+#[test]
+fn a_three_sided_loop_with_a_tangent_corner_is_its_flat_face() {
+    let apex = BoundaryCurve {
+        source: CurveSource::Point(p(10.0, 8.0, 0.0)),
+        order: EndOrder::G0,
+        strength: 1.0,
+    };
+    let (b, f) = network(
+        &[arc(p(5.0, 0.0, 0.0), 5.0, PI, PI), apex],
+        &[
+            line(p(10.0, 8.0, 0.0), p(0.0, 0.0, 0.0)),
+            line(p(10.0, 0.0, 0.0), p(10.0, 8.0, 0.0)),
+        ],
+    );
+    let want = 40.0 + 12.5 * PI;
+    let a = area_of(&b);
+    assert!((a - want).abs() < 1e-9 * want, "area {a} vs {want}");
+    flat_at(&b, f, 0.0, "three sides");
+    clean_sheet(&b, "three sides");
+}
+
+/// #23407: the circle of four arcs with a line across it as well, from `a2` to `a4`. Only a
+/// network of its sides alone is its flat face (the region inside the loop would leave out any
+/// part of an inner curve that ran outside it): with the inner curve the flat corners are
+/// refused, naming an arc of each family and the corner they meet at.
+#[test]
+fn a_circle_with_a_curve_inside_is_refused_at_a_corner() {
+    let q = |k: f64| arc(p(0.0, 0.0, 0.0), 50.0, k * FRAC_PI_2, FRAC_PI_2);
+    let h = 50.0 / 2f64.sqrt();
+    let e = boundary_surface(
+        &[q(0.0), line(p(-h, h, 0.0), p(h, -h, 0.0)), q(2.0)],
+        &[q(1.0), q(3.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    let BridgeError::FlatCorner { u, v, at } = e else {
+        panic!("{e:?}");
+    };
+    assert!([0, 2].contains(&u) && [3, 4].contains(&v), "{e:?}");
+    let corners = [(50.0, 0.0), (0.0, 50.0), (-50.0, 0.0), (0.0, -50.0)];
+    assert!(
+        corners
+            .iter()
+            .any(|&(x, y)| at.distance(p(x, y, 0.0)) < 1e-9),
+        "{e:?}"
+    );
+}
+
+/// #23407: a loop out of any one plane with two tangent corners: the half circle in `z = 0`
+/// from the origin through `(5, -5, 0)` to `(10, 0, 0)`, quarter arcs of radius 8 rising from
+/// its ends in the planes `x = 0` and `x = 10` (each leaving along `+y`, the way the half circle
+/// runs there), and the line across their tops at `y = z = 8`. No surface through these sides
+/// has a corner the check accepts where a rise runs on into the half circle, and no plane holds
+/// them: refused, naming the half circle, a rise and the corner.
+#[test]
+fn a_loop_out_of_plane_with_tangent_corners_is_refused_at_a_corner() {
+    let rise = |x: f64| {
+        let f = Frame::new(p(x, 0.0, 8.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)).unwrap();
+        let c = Circle::new(f, Length::from_mm(8.0), Sense::Forward).unwrap();
+        side(Curve::Circle(c), -FRAC_PI_2, 0.0)
+    };
+    let e = boundary_surface(
+        &[
+            arc(p(5.0, 0.0, 0.0), 5.0, PI, PI),
+            line(p(0.0, 8.0, 8.0), p(10.0, 8.0, 8.0)),
+        ],
+        &[rise(0.0), rise(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    let BridgeError::FlatCorner { u, v, at } = e else {
+        panic!("{e:?}");
+    };
+    let named = (u, v, at.distance(p(0.0, 0.0, 0.0)) < 1e-9);
+    let other = (u, v, at.distance(p(10.0, 0.0, 0.0)) < 1e-9);
+    assert!(named == (0, 2, true) || other == (0, 3, true), "{e:?}");
+}
+
+/// The face's normal at the middle of its uv box (a sheet: the surface's own normal).
+fn normal_of(b: &Brep, f: FaceId) -> Vec3 {
+    let face = b.face(f).unwrap();
+    let e = face.uv_box().unwrap();
+    let (lo, hi) = (e.min(), e.max());
+    let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    face.surface()
+        .normal(mid, [Approach::Above; 2])
+        .unwrap()
+        .as_vec()
+}
+
+/// Whether a normal that is `-z` or `+z` (a face in a plane `z = c`) is `+z`.
+fn up(n: Vec3, what: &str) -> bool {
+    assert!(n.x.abs() < 1e-12 && n.y.abs() < 1e-12, "{what}: {n:?}");
+    n.z > 0.0
+}
+
+/// PF3065 review (A): the plane route's normal follows the patch route's, the right-hand rule
+/// about the loop `u0, v1, u1, v0` run from `u0` towards `v1`. The four corners of the circle
+/// of radius 50 joined by quarter arcs (tangent corners: the plane route) and by lines (square
+/// corners: the Coons patch), in three family orders: each order gives the disc and the square
+/// the same normal; the default order's is `-z`, as main's patch of the arcs had it.
+#[test]
+fn a_flat_loop_takes_the_normal_the_patch_of_its_sides_has() {
+    let q = |k: f64| arc(p(0.0, 0.0, 2.0), 50.0, k * FRAC_PI_2, FRAC_PI_2);
+    // quarter arc k runs from corner k to corner k + 1
+    let corner = |k: u32| match k % 4 {
+        0 => p(50.0, 0.0, 2.0),
+        1 => p(0.0, 50.0, 2.0),
+        2 => p(-50.0, 0.0, 2.0),
+        _ => p(0.0, -50.0, 2.0),
+    };
+    let l = |k: u32| line(corner(k), corner(k + 1));
+    let orders: [[u32; 4]; 3] = [[0, 2, 1, 3], [2, 0, 1, 3], [1, 3, 0, 2]];
+    let mut seen = Vec::new();
+    for [a, b, c, d] in orders {
+        let qa = |k: u32| q(f64::from(k));
+        let (disc, f) = network(&[qa(a), qa(b)], &[qa(c), qa(d)]);
+        assert!(matches!(disc.face(f).unwrap().surface(), Surface::Plane(_)));
+        let what = format!("order {a} {b} {c} {d}");
+        let nd = up(normal_of(&disc, f), &what);
+        let (square, g) = network(&[l(a), l(b)], &[l(c), l(d)]);
+        let ns = up(normal_of(&square, g), &what);
+        assert_eq!(nd, ns, "{what}: disc {nd}, square {ns}");
+        seen.push(nd);
+    }
+    assert_eq!(seen.first(), Some(&false), "the default order: {seen:?}");
+}
+
+/// PF3065 review (A): the three-sided loop with a tangent corner, its families swapped (the
+/// lines as the u-curves, the half circle and the apex as the v-curves): the loop runs from the
+/// first line towards the apex, clockwise seen from `+z`, so its normal is `-z`, as main's
+/// patch of these sides had it; as given (the half circle first) it runs counter-clockwise,
+/// `+z`.
+#[test]
+fn a_three_sided_loop_keeps_the_patch_normal_with_its_families_swapped() {
+    let apex = || BoundaryCurve {
+        source: CurveSource::Point(p(10.0, 8.0, 0.0)),
+        order: EndOrder::G0,
+        strength: 1.0,
+    };
+    let half = || arc(p(5.0, 0.0, 0.0), 5.0, PI, PI);
+    let lines = || {
+        [
+            line(p(10.0, 8.0, 0.0), p(0.0, 0.0, 0.0)),
+            line(p(10.0, 0.0, 0.0), p(10.0, 8.0, 0.0)),
+        ]
+    };
+    let want = 40.0 + 12.5 * PI;
+    let (b, f) = network(&lines(), &[half(), apex()]);
+    let a = area_of(&b);
+    assert!((a - want).abs() < 1e-9 * want, "area {a} vs {want}");
+    clean_sheet(&b, "swapped");
+    assert!(!up(normal_of(&b, f), "swapped"));
+    let (b, f) = network(&[half(), apex()], &lines());
+    assert!(up(normal_of(&b, f), "as given"));
+}
+
+/// PF3065 review (B): two half circles and one line across from a tangent corner are no loop:
+/// the plane route takes two curves each way, so the flat corner is refused as such, not as a
+/// plane region that does not close.
+#[test]
+fn two_curves_and_one_across_with_a_flat_corner_are_refused_at_the_corner() {
+    let e = boundary_surface(
+        &[
+            arc(p(5.0, 0.0, 3.0), 5.0, PI, PI),
+            arc(p(5.0, 8.0, 3.0), 5.0, PI, -PI),
+        ],
+        &[line(p(0.0, 0.0, 3.0), p(0.0, 8.0, 3.0))],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert!(matches!(e, BridgeError::FlatCorner { .. }), "{e:?}");
 }
 
 #[test]
@@ -215,7 +391,6 @@ fn off_face(b: &Brep, q: Point3) -> f64 {
 }
 
 #[test]
-#[ignore = "PF3066: the 270-degree patch fails the Full check at the arc's span joins"]
 fn arcs_past_a_quarter_turn_build_on_their_circle() {
     let r = 300.0;
     let tol = 1e-6;
