@@ -940,7 +940,6 @@ fn a_mapped_item_placed_by_an_operator_without_axis2_takes_the_standard_y() {
 /// The same test's fourth operator: `axis1` = +Y and no `axis2`, where the standard's +Y made
 /// orthogonal to `axis1` vanishes; SolidCraft takes `axis3` x `axis1`, the same quarter turn.
 #[test]
-#[ignore = "PF3206: axis1 along +Y with no axis2 leaves the item unplaced"]
 fn a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y() {
     placed_by_y_operators(&["('','',#5091,$,#5020,1.,#5092)"]);
 }
