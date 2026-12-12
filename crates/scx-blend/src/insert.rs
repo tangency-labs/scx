@@ -13169,7 +13169,7 @@ impl Insert<'_> {
             else {
                 return Ok(false);
             };
-            let d = foot_on(&curve, &interval, q, budget, me.stop)?;
+            let d = piece_distance(&curve, &interval, q, budget, me.stop)?;
             Ok(d.is_some_and(|d| d <= me.reach))
         };
         let Ok(steps) = crate::chain::side_chain(self.body, x, v) else {
@@ -13297,7 +13297,9 @@ impl Insert<'_> {
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 return Ok(false);
             };
-            if foot_on(curve, interval, q, budget, self.stop)?.is_some_and(|d| d <= self.reach) {
+            if piece_distance(curve, interval, q, budget, self.stop)?
+                .is_some_and(|d| d <= self.reach)
+            {
                 return Ok(false);
             }
             let found = self.seam_steps_to(x, v, q, budget)?;
@@ -13386,7 +13388,7 @@ impl Insert<'_> {
             return Ok(false);
         };
         for n in self.verts.iter().filter(|n| n.at == key) {
-            if foot_on(&curve, &interval, n.point, budget, self.stop)?
+            if piece_distance(&curve, &interval, n.point, budget, self.stop)?
                 .is_some_and(|d| d <= self.reach)
             {
                 return Ok(true);
@@ -16604,6 +16606,29 @@ fn closed_wrap(curve: &Curve, interval: &Extent1d, at: f64, reach: f64) -> f64 {
     } else {
         at
     }
+}
+
+/// The distance from `p` to the piece of `curve` over `interval`: its foot there, or past
+/// either end the nearer end ([`Curve::foot_within`], row `PF1492`), so a point at an end
+/// of the piece is on it whichever way the foot's parameter rounds (row PF3145: on a closed
+/// conic a foot at the interval's start, its angle a rounding short of it, is wrapped a
+/// whole turn round and reads as outside; a mitred elbow's joint joined across a tube's
+/// seam over `[3 pi / 2, 5 pi / 2]`, its corner vertex at the start). A point past an end
+/// and beyond the reach of it stays off the piece. `None` where the curve cannot be
+/// inverted.
+///
+/// # Errors
+///
+/// [`invert_on`]'s.
+fn piece_distance(
+    curve: &Curve,
+    interval: &Extent1d,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    Ok(invert_on(curve, interval, p, budget, stop)?
+        .map(|inv| curve.foot_within(interval, p, inv).distance))
 }
 
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot
