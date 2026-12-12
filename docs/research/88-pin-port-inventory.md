@@ -88606,3 +88606,122 @@ notes (pick-warn-1 audit); the further sites are follow-up rows.
   1235637be3 40.824M (built, setbacks unread), branch 40.838M (+0.03%). The pin refuses the case (not measured).
 - sampled: none. solidcore bugs: `setback-off-its-edge-refused` (differs on purpose, by ruling).
   pin-shape: none.
+
+## PF2899 as built (12-12, area-near-balls-1-1): a circle off its sphere's meridian past the tolerance takes it at its certified gap
+
+Two r5 balls, centres 5.623e-6 apart along (1,1,1)/sqrt3 (and (1,-1,1)/sqrt3), refused every
+Boolean with `no_exact_pcurve` on main. The SSI reads the balls as one surface within the
+tolerance (`coaxial::spheres`), and the imprint writes A's seam on B. The seam stands within the
+tolerance (`approx`, 5e-6) of B at every sample (4.6e-6), so it is not `NotOnSurface`; its
+nearest exact form, B's meridian at the same parameter, stands the centres' distance off it
+(5.623e-6), past the tolerance and past `NEAR` (1e-6) of the radius, so the exact writer has no
+form (`NoClosedForm`). The writer went straight to the fit, which ran into B's pole (the seam
+passes 4.6e-6 from B's axis) and halved to subnormal spans with no finite bound
+(`FitCause::Missed`, 37.6G instructions before the refusal). From 1e-6 to 9.9e-6 along and square
+to the axes, and at 7e-6 and 8e-6 aslant, the same pair built: below 5e-6 the exact writer's near
+meridian holds at the tolerance; past about 6.1e-6 the seam is `NotOnSurface` and the projection
+writer's form is taken. 5.623e-6 aslant fell between the two.
+
+- `scx-brep` `pcurve.rs`, the fitting writer: a circle whose exact form is `NoClosedForm` is asked
+  of the projection writer (`Fitter::projected`) before the fit, as a curve off the surface is
+  (PF46). Any other curve's projection has no form the exact writer did not try, so only circles.
+- `Fitter::projected`: where `pcurve_of_projection` reads a circle's form `Inexact` against the
+  feet (its last step, the near form for a circle the chart cannot carry), that near form
+  (`scx_surface::near_form` at the sum) is taken, accepted only on its certified gap within the
+  edge's reach plus the zone, as every projected form is. The meridian's gap here is
+  5.623e-6 (bracket 5.6229995e-6..5.6230005e-6 against the sum 2e-5).
+- Result: union and intersection one ball (1 face), contract-clean and Full-clean, volume the
+  ball's (the closed-form lens differs by the sub-resolution crescent `pi R^2 d - pi d^3/12`,
+  4.4e-4); the difference refused `ThinnerThanResolution`, as at every other sub-resolution
+  distance. The pin: union and intersection one ball, valid; difference none (empty). The
+  difference's refusal against the pin's empty result is the existing sub-resolution behaviour,
+  not changed here.
+
+**Tests.** `scx-boolean` `close_balls::balls_a_hair_apart_aslant_build_as_one_ball`: both aslant
+directions, all three ops. No pin test (a sweep case from PF2882). Pre-existing scx-brep pcurve
+tests (43) pass.
+
+**Measured** (instructions:u, op alone = op run minus balls-only run, best of 3, one pinned core,
+main box; scx: test profile, debug assertions on, base f110db41d4 vs this branch, both binaries
+from one tree; pin: release probe, one call per process):
+
+| case (5.623e-6 along (1,1,1)/sqrt3) | main | branch | pin |
+|---|---|---|---|
+| union | 37,646,789,382 (refused) | 28,749,036 | 4.117e9 |
+| intersect | 37,646,789,421 (refused) | 28,774,882 | 4.122e9 |
+| subtract | 37,646,789,336 (refused) | 26,715,513 (refused, ThinnerThanResolution) | 3.638e9 (empty) |
+
+- retries: one shape to rule on. `Fitter::projected` takes the near form when
+  `pcurve_of_projection` returns `Inexact` for a circle: the same near form the projection
+  reads last, accepted on its certified gap instead of on the feet. Not the pin's retry and no
+  Owed tag; declared for the coordinator's ruling. The writer's ladder (exact, projected, fit)
+  is PF46's; the cause list it routes to `projected` widens by circles with `NoClosedForm`.
+- slow-downs: a circle with no closed form now asks `pcurve_of_projection` (9 samples and their
+  feet) before a fit; the near form is made a second time where `Inexact` (`// perf:` at the
+  site). Not measured on cases other than these; case-cost per gate batch.
+- sampled: none. solidcore bugs: none. pin-shape: none.
+- Left (not this row): (0.6,0.8,0) at 5.623e-6 refuses `imprint_loops` (A's seam passes within
+  the tolerance of B's axis inside its interval: `CrossesPole` from the writer, mapped to a
+  defect; the pin builds one ball); 1.2e-5 along x `Defect(Build)` and aslant `LooseSpan` (the pin
+  builds aslant as one ball, valid); PF2898 (1.778e-5 along x) not started.
+
+## PF2899 after near-review-1 (12-12, area-near-balls-2-1): the near circle picked from the cause up front
+
+near-review-1 (verdict FIX) found the first build's `Err(Inexact) if Circle => near_form` arm in
+`Fitter::projected` reached past PF2899: PF46's `NotOnSurface` path calls `projected` too, and
+there the `Inexact` can come from the chart form (the near form never tried). Its function-level
+repro: a 45 degree cone of radius 1 and a coaxial circle of radius `1 + d` at the reference
+height, `d` 9e-6 and 1.4e-5 at resolution 5e-6. On main that circle is `NotOnSurface` and goes
+projection -> none -> fit; the first build took the cone's parallel instead, recording the
+radial `d` (1.4e-5, over the edge's reach) where the normal distance is `d cos 45`.
+
+- `scx-brep` `pcurve.rs`, the fitting writer: the form to certify is picked from the exact
+  writer's cause up front. `NotOnSurface`: `Fitter::projected` (PF46, as on main). `NoClosedForm`
+  on a circle: the new `Fitter::near`, which takes `scx_surface::near_form` at D10's sum (the
+  edge's reach plus the zone) directly. Anything else, or no form certified within the sum: the
+  fit, as on main.
+- `Fitter::projected` is as on main (`pcurve_of_projection(..).ok()?`); its certification is now
+  `Fitter::certified`, shared with `near` (one implementation; behaviour unchanged). The second
+  `near_form` build and its `// perf:` note are gone, and no `Err` is caught to pick a method.
+
+**Tests.** `scx-brep` `pcurve::a_circle_off_a_cone_is_not_taken_for_its_parallel`: the
+reviewer's repro through `Draft::fitted_loops`; the use is fitted (`fits > 0`, not the parallel's
+exact form), its bound at least the normal distance and below the radial `d`. On the first
+build it fails. `close_balls::balls_a_hair_apart_aslant_build_as_one_ball` still passes.
+
+**Probes** (scx-boolean test profile, debug assertions on, server lane; main d50df61062, the first
+build 5a98a82377 and this branch, three binaries from one tree; 198 lines): r5 ball pairs along
+x, -x, y, z, (1,1,1), (1,-1,1), (-1,-1,-1) at d 1e-6..2e-5 (7 values); a ball of radius 5 on the
+tube circle of a torus (20, 5), offset along x, y and (1,1,1) by 1e-6..1.2e-5; a ball inscribed in
+a 45 degree cone (radius 20, apex at 20), radius off by 0, 3e-6, 9e-6, 1.3e-5, and 4e-6 off
+axis. All three ops each.
+- This branch and the first build agree on every line: the near circle is reached in every
+  PF2899 case from `NoClosedForm`, not only through the chart's `Inexact`.
+- Main to this branch, as near-review-1 found: balls (1,1,1), (1,-1,1) at 5.623e-6 and 6e-6, and
+  (-1,-1,-1) at 6e-6: union and intersection one ball, contract- and Full-clean, the ball's
+  volume; subtract `ThinnerThanResolution` (all `no_exact_pcurve` on main). Torus y 5e-6: union
+  built (one face, Full-clean, 9869.604401089364; the pin 9869.604401089357), intersect
+  `Defect(Build)` (PF3109, unchanged by this fix), subtract `ThinnerThanResolution`. Balls +-x
+  1.2e-5: `Defect(Build)` / `Defect(Trace)` -> `Defect(Loops)` (cheaper, near-review-1's table).
+- Cone cases identical on main and branch (3e-6, 9e-6 and off-axis refuse `imprint_loops`; 0
+  and 1.3e-5 build). PF3109 is not changed by this fix.
+
+**Measured** (instructions:u, op alone = op run minus balls-only run, best of 3, pinned core,
+summing every PMU line, server lane; scx test profile with debug assertions on; pin release
+probe, one call per process), 5.623e-6 along (1,1,1)/sqrt3:
+
+| op | main | first build | this branch | pin |
+|---|---|---|---|---|
+| union | 37,605,081,347 (refused) | 32,292,580 | 32,391,934 | 4,219,635,639 |
+| intersect | 37,604,683,906 (refused) | 30,857,030 | 30,686,357 | 4,230,912,720 |
+| subtract | 38,951,148,731 (refused) | 30,207,916 (refused) | 30,199,486 (refused, ThinnerThanResolution) | 3,739,102,578 (empty) |
+
+The branch skips the projection the first build asked before the near form; the difference is
+within the runs' noise (+0.3%, -0.6%, -0.03%).
+
+- retries: none. The route is picked from the cause before any form is built; no `Err` is
+  caught to choose a method (near-review-1 point 5). A near form not certified within the sum
+  goes to the fit, as PF46's projected form does on main.
+- slow-downs: none measured (above); the second `near_form` build and its `// perf:` note are
+  gone. A `NoClosedForm` circle now builds `near_form` (closed form, no feet) before a fit.
+- sampled: none. solidcore bugs: none. pin-shape: none.

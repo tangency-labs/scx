@@ -2369,3 +2369,64 @@ fn a_given_exact_form_keeps_its_certified_record() {
         assert_eq!(again.bound.unwrap().acc.length().mm(), by_net, "{other:?}");
     }
 }
+
+/// A circle off a cone square to its axis (coaxial, radius `1 + d` at the reference height of
+/// a 45 degree cone of radius 1) is off the surface (`NotOnSurface`, its normal distance
+/// `d cos 45`): the fitting writer takes PF46's route, the projection's exact form or else a
+/// fit, never the cone's parallel at that height, whose gap is the radial `d`, `1 / cos 45`
+/// more than the normal distance (near-review-1's repro of PF2899's first build, where the
+/// parallel came in after the chart's projection read `Inexact`). The near circle is picked
+/// only for a circle with no closed form on the surface, from that cause up front.
+#[test]
+fn a_circle_off_a_cone_is_not_taken_for_its_parallel() {
+    let doc = Document::with_resolution(Resolution::new(mm(5e-6)).unwrap());
+    let cone =
+        Surface::Cone(Cone::new(Frame::WORLD, mm(1.0), core::f64::consts::FRAC_PI_4, FWD).unwrap());
+    for d in [9e-6, 1.4e-5] {
+        let (mut dr, _) = solid();
+        let ring = Curve::Circle(Circle::new(Frame::WORLD, mm(1.0 + d), FWD).unwrap());
+        let v = vertex(&mut dr, ring.point(0.0));
+        let e = edge(&mut dr, ring, span(0.0, TAU), [v, v]);
+        // A band up to the parallel at height 1 (radius 2), closed by a seam ruling.
+        let up = Frame::new(
+            Point3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let top = Curve::Circle(Circle::new(up, mm(2.0), FWD).unwrap());
+        let w = vertex(&mut dr, top.point(0.0));
+        let t = edge(&mut dr, top, span(0.0, TAU), [w, w]);
+        let (p, q) = (Point3::new(1.0 + d, 0.0, 0.0), Point3::new(2.0, 0.0, 1.0));
+        let len = (q - p).length();
+        let seam = Curve::Line(Line::new(p, (q - p) / len).unwrap());
+        let s = edge(&mut dr, seam, span(0.0, len), [v, w]);
+        // Recorded 1.5e-5 off, so the reach and the zone sum to 2e-5, past both offsets.
+        for x in [e, s] {
+            dr.edge_mut(x).unwrap().accuracy = Accuracy::new(mm(1.5e-5)).map(|acc| {
+                let basis = Basis::Measured;
+                Arc::new(Recorded { acc, basis })
+            });
+        }
+        let got = dr.fitted_loops(
+            &cone,
+            &[vec![(e, FWD), (s, FWD), (t, REV), (s, REV)]],
+            &[],
+            &doc,
+            scx_brep::op::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let (_, fitted) = got.unwrap_or_else(|err| panic!("{d}: {err:?}"));
+        let f = *fitted
+            .iter()
+            .find(|f| f.edge == e)
+            .unwrap_or_else(|| panic!("{d}: {fitted:?}"));
+        // Fitted (the parallel is an exact form, no fits: the first build took it at the
+        // radial gap, 9.05e-6 at d 9e-6), no closer than the normal distance, within the sum.
+        assert!(f.fits > 0, "{d}: {f:?}");
+        let normal = d * core::f64::consts::FRAC_1_SQRT_2;
+        assert!(f.bound >= normal * (1.0 - 1e-6), "{d}: {f:?}");
+        assert!(f.bound <= 2e-5, "{d}: {f:?}");
+    }
+}
