@@ -92934,3 +92934,61 @@ refused at once for its size; scx test profile, debug assertions on; pin release
 Check lines: retries: none. sampled: none. slow-downs: the read above on each marched edge,
 not measured on its own. pin-shape: none. solidcore bugs: none (the pin refuses as scx now does;
 the round may be buildable as the ball's triangle, but neither kernel builds it).
+
+## PF3165 F20 slice 5 as built (12-06)
+
+Branch `area-hell-f20-5`. Ruling 12-12 asked for the pin's own decision (`ProcessRollOver`'s
+classification of the rail against its face after the join) in place of hell-f20-3's half-reach
+bound on the lift past a turned joint. Brief option (3) taken, narrowed: no lift, and no code change;
+the test data and tests ship alone.
+
+**Why the pin's decision cannot replace the bound.** The pin does not separate hell.sc F20 from
+the peg rows; it joins both.
+- hell.sc F20: the c1 links' rails roll onto F6 before V78/V79 (`rolled_faces`);
+  `join::rolled_sides` takes the c1|F6 seam out of `between`, and `calc_join_section` solves
+  one section in the vertex plane: 3 faces.
+- `report-peg-concave-round-then-front-round-r2#3` and `report-peg-concave-round-r3-then-front-round-r1-5#3`:
+  the pin's recorded counts are (10, 22, 14) on both, one face fewer than scx's (11, 26, 16). The
+  extra face is scx's roll-on piece (`BL47b`), already recorded as the standing difference PF842
+  (PF840 as built: "the round down the end arc is two faces of one canal surface ... the pin has
+  one"). So at the peg's joint the pin also builds no roll-on piece.
+- Lifted with no bound (hell-review-1, `HELL_K=1e9`), scx gives the peg (10, 23, 14), the pin's
+  face count, but the run on past the join (2.02 mm at r 2) builds a face 1.98 off its envelope
+  (rails 0.69 off their supports): the difftest contract fails on both rows.
+- hell-f20-4's probe: both the hell and the peg run-ons have both rails inside their faces'
+  domains at every station, so the rail's classification against its face (the pin's
+  `curve_on_classify` in `test_roll_over_with_ops`, `Recovery::segments`) is `Inside` on both.
+
+So a port of the pin's classification lifts the peg too, and with today's run-on that builds a
+wrong face. The fix that matches the pin is the run-on itself on the peg (PF842, the roll-on
+piece joined to the next run), not a gate; until then the lift does not ship.
+
+**Built.**
+- No kernel change. hell-f20-3's `Run::folds` / `LinkAsk::route` (a retrace keeps the fold route
+  its first trace chose) was meant to ship alone, but without the lift it breaks F20: main builds
+  it (+5 faces, Full clean), with the retention alone F20 refuses "a loop of the face does not
+  close" (face 47). The retention only belongs with the lift (it fixed link 124's retrace there),
+  so it waits with it.
+- `crates/scx-blend/tests/data/hell_before_f20.txt` (the hell.sc body before F20, scx record) and
+  `tests/hell_rim_chamfer.rs`:
+  - `f20_chamfers_the_rim_with_a_roll_on_piece_at_each_turned_joint` (runs): +5 faces, +12 edges,
+    +7 vertices, Full clean, volume within 1e-9 of the pin's (main 106769.219633, pin
+    106769.219588).
+  - `f20_chamfers_the_rim_in_three_faces_as_the_pin`: ignored under PF3165 (the lift).
+  - `f21_rounds_the_chamfers_inner_rim_as_the_pin`: ignored; on today's F20 the march along edge
+    130 stalls at t 0.843 (JoinUncrossed on the lifted F20).
+- Not carried: all of hell-f20-3/-4's trace change (`Run::folds`, `LinkAsk::crossed`, the third
+  trace past a turned joint, the 0.5 bound).
+
+**Next.** The lift needs the peg's run on past the join to build on its envelope (PF842's roll-on
+piece joined to the next run) first; then lift at every turned joint where `crossing_ball` proves
+the crossing (the pin's rolled side), with `Run::folds`, and both peg rows move to the pin's
+(10, 22, 14).
+
+**Cost** (instructions:u, one core): no kernel change, so main = branch. F20 op alone: pin 19.8G
+(release probe, best of 3: 26.59G with F20 less 6.81G load only), scx main/branch 19.74G (test
+profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7.05G, F20 runs
+26.59-27.92G.
+
+retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
+pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
