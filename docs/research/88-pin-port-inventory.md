@@ -89446,3 +89446,33 @@ edges through the sphere's poles; scx's op there is 9.6x the pin's (test profile
 
 Check lines: sampled: none new (the moves grow existing Sampled/Certified-path bounds, no new
 site). retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.
+
+## PF3055 review fix as built (12-06, area-roll-ball-2): a moved curve grows every record of it
+
+roll-review-1 found `Stated::grown` grew only the distance bound when `shut` and the node and
+rim joins move the 3D curve. The pcurves stay where they were, so the pcurve residual
+`|S(p(t)) - C(t)|` (the edge's `Claim::PcurveOnSurface` record) and the PF2656 definitions
+(`Stated::definitions`, the arc's `Definitions`) must grow by the move too, as PF2118's
+`past_speck` already did. Now `Stated::grown` is gone; `shut` and both joins use
+`Stated::moved` (rounded up, unchanged for a zero move) and grow the arc's definitions by the
+same gap (`moved_defs`; the joins compute `joint_gap` once). past_speck's bounds now round up.
+
+Exposure: on the suite the one certified loop shut across a real gap (seam_hair's
+`a_tilted_cut_just_off_a_tubes_seam_gives_the_closed_form_solid`, gap 5.0e-6, on_surface
+[2.5e-6, 3.2e-6], no definitions) drops its pcurves (`[None, Some(!closes)]`), so no record
+read changes there; the new unit test shows the bound on such a loop's kept pcurves.
+
+Test: `faceface::speck_tests::a_loop_shut_across_a_gap_states_the_move_in_its_pcurve_records`
+(a certified loop on z = 0 shut across 5e-6: the residual reaches ~5e-6, past the old 1e-9
+record, and each record, the definitions boxes included, covers the moved curve). t_rig
+`SCX_RIG_ONLY=booleans/`: 491 lines, identical to rig_count.txt.
+
+Costs (instructions:u, one pinned core, main box; scx whole test, test profile with debug
+assertions, best of 4, load-only 0.003G; pin op only, release probe, one call per process,
+best of 3): ball 2e-4 inside the roll (PF3055) main 57.745G (fails Full), PF3055 61.000G,
+this fix 61.000G (runs spread 61.0-63.4G on both); seam_hair tilted cut PF3055 16.176G, this
+fix 16.800G best of 3 (the same spread; the change is a few additions per closed arc). Pin op
+on the ball: 2.467G (2.732G less 0.265G load).
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (constant work per moved
+arc). pin-shape: none. solidcore bugs: none.
