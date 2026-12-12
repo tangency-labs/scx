@@ -91534,6 +91534,34 @@ inversion that reads no foot is still "not on it"; budget and stop still pass th
 - Flips: 0. The whole scx-blend program (2315 tests) passes unchanged; `t_rig` (10 tests, `rig_corpus_progress` gate included) passes with no line moved.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 - slow-downs: one `foot_within` call (two curve evaluations) only for a foot outside the interval; none for an inside one.
+## PF3239 rim-cost-1 slice 1 as built (12-12)
+
+rod_into_thread seam 0 u: the one general pair (rod cylinder x screw NURBS wall) is answered by
+`rim_curves::trace` (PF693). Profile (instructions:u, LBR, release, debug assertions off) of
+its 3.85G: rims 0.96G, march 0.35G, `Candidates::leave_found` 0.65G (of it `runs_near`'s curve
+hulls 0.42G), `settled` over the rest 1.82G (`Survey::edges` 1.15G, `race` 0.38G, `meet`
+0.17G). The search of the rest: 2 starts marched to 2 curves, 2 stretches; leave_found turns
+19 pairs into 495 pairs away from them, `plans_beside` examines them into 412 plans (29
+Monotone, 383 NoCritical) with no seed, node or set-aside pair: it finds nothing, and the
+answer is the marched curves and the stretches.
+
+Built: `rim_curves::CurveBoxes` keeps each curve's boxes over the ranges `runs_near` halves
+it into (11140 boxes asked, 300 distinct). A box is a function of the curve and the range's
+bits, so answers and budget charges are unchanged (test
+`kept_curve_boxes_answer_as_fresh_ones`). Record bytes identical on seams 0-3.
+
+| case (union, rod first) | main 0cdcd5c88b | branch | pin |
+|---|---|---|---|
+| seam 0 | 7.431G | 6.969G | 2.275G |
+| seam 1 | 7.951G | 7.446G | 1.939G (rf1) |
+| seam 2 | 7.564G | 7.382G | 2.372G (rf2) |
+| seam 3 | 7.050G | 6.599G | - |
+
+op-only instructions:u, best of 3, one P-core, release with debug assertions off; pin by its
+release probe. Main here includes PF3007 (rim-stretch-5), which added about 0.7G on seams
+0-2 against 55317d7991 (6.695G / 7.165G / 6.736G / 8.389G before it).
+
+retries: none. slow-downs: none. sampled: none new. pin-shape: none.
 
 ## PF3044, PF3046, PF3047 as built (12-06)
 

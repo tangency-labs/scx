@@ -1059,3 +1059,36 @@ fn a_start_on_both_patches_sides_is_marched_last() {
         assert_eq!(b.contact(), Contact::Transversal);
     });
 }
+
+/// Row PF3239: a curve's boxes kept across regions answer each region as boxes made afresh,
+/// with the same stretch and the same charge, so the search of the rest decides as before.
+#[test]
+fn kept_curve_boxes_answer_as_fresh_ones() {
+    use super::super::rim_curves::{CurveBoxes, runs_near};
+    let line = scx_curve::Curve::Line(
+        scx_curve::Line::through(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 2.0, 0.5)).unwrap(),
+    );
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let region = |x: f64| {
+        scx_num::extent3d::Extent3d::from_bounds(x, 2.0 * x - 0.1, 0.0, x + 0.05, 2.0 * x, 1.0)
+            .unwrap()
+    };
+    let mut kept = CurveBoxes::new(&line);
+    for x in [0.1, 0.3, 0.31, 0.7, 0.3, 2.0, 0.1] {
+        let at = region(x);
+        let (mut b1, mut b2) = (Budget::unlimited(), Budget::unlimited());
+        let again = runs_near(&mut kept, over, &at, 1e-9, &mut b1, &Stop::new()).unwrap();
+        let fresh = runs_near(
+            &mut CurveBoxes::new(&line),
+            over,
+            &at,
+            1e-9,
+            &mut b2,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(again, fresh, "{x}");
+        assert_eq!(b1.used(), b2.used(), "{x}");
+        assert_eq!(again.is_some(), x < 1.0, "{x}");
+    }
+}
