@@ -92738,3 +92738,62 @@ over the base: `SEAMS[1] +1e-8` 6.22G vs 3.68G (1.69x), carried from rod-rim-1. 
 (1.03x). `-1e-10` was not re-measured (rod-rim-1: 1.8x, it reaches stage 4). Each touch found also costs one
 curve jet.
 sampled: none new. solidcore bugs: none. pin-shape: none. Ledger: no pin function (scx march).
+
+## PF3263 as built (12-06, foot-round-1): a ball standing still on a face the closed form does not read
+
+**Row.** SolidCraft's bulged bar and six-sided stem, the stem's six upright corners rounded 2,
+its foot's 14-edge chain rounded 2 (`sc::b5::rounds`, PF3036 follow-on). Main fails
+`Unsupported` at a station of edge 59: `Station { Undecided { t 0.05, residual None } }`. Edge
+59 is the foot's 0.1-long piece between the bar's spindle face (a procedural revolution) and a
+concave corner round of 2 (a cylinder). The pin refuses `TooLarge`, naming no size.
+
+**Why the station was undecided.** A ball of 2 inside a cylinder of 2 has its centre on the
+cylinder's axis: it touches the round along a whole circle. Every foot on that circle solves the
+station's system, so Newton finds no isolated root (no residual is read). The ball stands still
+along the edge. scx decides such a ball before the march only in the closed form
+(`closed::still`, the pin's `ball_zone_state` and `classify_ball_on_collapsed_offset`). That
+route reads both faces as quadrics, and the spindle face is not one, so the edge went to the
+march. The pin does the same: `ball_zone_state` is `Unclassified` when the other face's offset
+is not a quadric, and its trace then refuses the round `NoRoom` ("the fillet is larger than the
+faces beside its edges allow").
+
+**Change.** In `trace::run`, after the closed form declines an edge, a ball that stands still on
+a face as wide as it by the face's definition (`collapsed_face`, the same test
+`collapses_on_a_face` uses for the first-station route) is refused before the march as
+`TraceError::StandsStill { edge, face }` (kind Refused). It names no size, as the pin names none.
+No new tolerance: the test is `collapses_on_a_face`'s, to the trace tolerance.
+
+**Pin probe** (ba1011fe0d, SolidCraft's `kernel-solidcore` on the same body, release, one call a
+process): r 2 `TooLarge` (no size); r 1.99 fails (SMLib "Fillet Surface Computation Failure");
+r 1.9 builds (volume 132395.67357684375), r 1.5 builds (132385.5465254626).
+
+**Not built in scx either way (outside this row):** r 1.9999 fails `Rail SpineKink` on edge 51,
+r 1.99 `Station Undecided` on edge 49 (residual 0.0079), r 1.9 `Folds` on edge 59 at t 0. The pin
+builds 1.9 and 1.5. Rounds of 8 and 5 are refused `TooTight` naming `fits` 2.0, a size that is
+itself refused; the pin names none for 8 and 5 (its test asserts `named_fit == None`).
+
+**Tests.** `sc::b5::rounds::a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused`
+is un-ignored and checks the cause: `StandsStill` on one of the foot's edges, naming a cylinder of
+radius 2. It is the pin's own `fillet(&body, &chain, 2.0)` assertion. No test removed. Three
+`still_ball` tests whose rounds the march refused at a station now see `StandsStill` (refusal to
+named refusal; the pin refuses each): `an_open_end_at_the_still_ball_is_refused` (the chain
+joined at one end, the other's plane holding the centre: the closed form needs both ends
+joined), `a_still_ball_whose_circle_leaves_its_face_is_refused`, and
+`a_second_radius_off_the_first_is_no_still_ball` at a second radius within 1e-10 and 1e-7 of the
+first (as wide to the trace's tolerance, which the closed form reads to rounding); 1e-3 off still
+marches and refuses at a station, and 1e-12 still builds. The rest of the scx-blend program
+(1949 tests) passes unchanged. One count line moves: `fillets_bt`
+`9516-fillet-g2-cylinder-rim-full-top-width-r10#3` (a cylinder's top rim rounded to the full
+top width: the ball's centre on the axis) goes from unsupported `trace_station` (no Newton
+root) to refused `trace_stands_still`; the pin refuses it (status 1001). Blessed: a named
+refusal where the pin refuses.
+
+**Costs** (instructions:u, best of 3 on one pinned core, op = the round less a run whose round is
+refused at once for its size; scx test profile, debug assertions on; pin release):
+- r 2, refused: main 2.617G and 2.658G (two runs), branch 2.576G. The pin's op is 5.207G.
+- Built cases: one more `collapsed_face` read (a normal, a point and `round_of` per support) on
+  each edge that reaches the march; not measured on its own.
+
+Check lines: retries: none. sampled: none. slow-downs: the read above on each marched edge,
+not measured on its own. pin-shape: none. solidcore bugs: none (the pin refuses as scx now does;
+the round may be buildable as the ball's triangle, but neither kernel builds it).
