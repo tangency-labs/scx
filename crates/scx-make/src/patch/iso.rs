@@ -1627,7 +1627,7 @@ impl Quilt {
     fn one(work: &[Side], extra: &[Vec<f64>; 2], degree: usize) -> Result<Quilt, PatchError> {
         // Three sides: the side up `u = 0` collapses to the loop's first corner (a pole).
         let (s0, s1, s2, left) = match work {
-            [s0, s1, s2, s3] => (s0, s1, s2, unit(&s3.work.reversed())?),
+            [s0, s1, s2, s3] => (s0, s1, s2, s3.back()?),
             [s0, s1, s2] => {
                 let pole = *s0
                     .work
@@ -1638,12 +1638,7 @@ impl Quilt {
             }
             _ => return Err(defect("three or four sides")),
         };
-        let rows = [
-            s0.work.clone(),
-            s1.work.clone(),
-            unit(&s2.work.reversed())?,
-            left,
-        ];
+        let rows = [s0.work.clone(), s1.work.clone(), s2.back()?, left];
         let mut patch = Patch::start(&rows, extra, degree)?;
         patch.pole = work.len() == 3;
         // The free points: the inside, numbered with the shorter direction fastest (the

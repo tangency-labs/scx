@@ -84,7 +84,9 @@
 //! angle ([`scx_make::PatchUnsupported::IsoShort`]), as the pin refuses both. The orders
 //! past the tangent planes are held best-effort, as tightly as the fill's finest space allows,
 //! not refused on a miss (as the pin): what they reached is reported in [`Hole::iso`] (the
-//! pin's `PatchReport`), sampled at the stations (`Owed::IsoOrderJump`).
+//! pin's `PatchReport`), sampled at the stations (`Owed::IsoOrderJump`). The same holds for
+//! a G2 loop the general fill takes (a crown or points, rows PF1848, PF3322): its
+//! `jumps[2]` is read at the stations and owed likewise. The matched G2 patch owes none.
 //!
 //! **Through points** ([`patch_loop`]'s `points`, row PF1797, the pin's general fill's
 //! `PatchSpec::points`): with any point the loop is filled by the same matched fill at the
@@ -238,8 +240,9 @@ pub struct Hole {
     /// proved: `jumps[k]` for k = 2 up to the order asked ([`Continuity::order`]; zero past
     /// it) and `normal_excess` are read at the fill's stations, and past G2 the fill does not
     /// refuse a miss, so the patch's faces owe their proof
-    /// ([`Owed::IsoOrderJump`](scx_num::cert::Owed::IsoOrderJump), G3 and G4). An Ok on a G3
-    /// or G4 request is not itself the claim: these figures are. `None` for other fills.
+    /// ([`Owed::IsoOrderJump`](scx_num::cert::Owed::IsoOrderJump), G2 to G4: at G2 `jumps[2]`
+    /// is read the same way). An Ok on a G2 (iso), G3 or G4 request is not itself the claim:
+    /// these figures are. `None` for other fills.
     pub iso: Option<IsoAchieved>,
 }
 
@@ -283,7 +286,9 @@ pub enum Continuity {
     /// Tangent planes: the patch made tangent to each neighbour.
     G1,
     /// The pin's matched fill: one height field G1 and G2 to each neighbour at its stations,
-    /// clear of the loop's corners, within stated tolerances; else refused.
+    /// clear of the loop's corners, within stated tolerances; else refused. Where the general
+    /// fill takes the loop instead ([`Fill::Iso`]: a crown, or points it holds), `jumps[2]`
+    /// is read at its stations and reported in [`Hole::iso`] (sampled, `Owed::IsoOrderJump`).
     G2,
     /// The curvature's rate of change too: the pin's general fill, each neighbour's height
     /// jet to order three held best-effort at its stations, as tightly as the finest space
@@ -945,7 +950,7 @@ struct Placed {
     /// Coons), [`Owed::HeightFieldRoute`] for the sampled route decision, and
     /// [`Owed::PinRetry`] where the n-sided patch was made after the height field refused
     /// (the pin's `patch_loop` fallback to its general fill, RD88); on an isoparametric fill
-    /// asked G3 or G4, [`Owed::IsoOrderJump`] for its seams' order-k jumps.
+    /// asked G2, G3 or G4, [`Owed::IsoOrderJump`] for its seams' order-k jumps.
     owed: Vec<Owed>,
 }
 
@@ -1734,9 +1739,9 @@ fn place_matched(
         // (`jumps`, `normal_excess_deg`). Past G2 nothing else bounds the orders asked: the
         // fill holds them as tightly as its finest space allows and does not refuse a miss
         // (the pin's `fill_iso.rs:1461`), so the faces owe the order-k jumps' proof.
-        // sampled: G3 and G4's order-k seam jumps are read at the stations (Owed::IsoOrderJump)
+        // sampled: G2 to G4's order-k seam jumps are read at the stations (Owed::IsoOrderJump)
         let achieved = made.faces.achieved;
-        let owed = if past_g2 {
+        let owed = if continuity.order() >= 2 {
             vec![Owed::IsoOrderJump]
         } else {
             Vec::new()

@@ -8,9 +8,9 @@
 //! - **WR-537** (pin tests `wr_537_pin_a_hair_off_a_seam.rs`, `fork_577f7be_hair_off_pin_seam.rs`):
 //!   a 40 x 40 x 10 plate less an r 3 hole, intersected with a pin of the hole's radius. On the
 //!   hole's axis the intersection is empty. A micrometre off, with both seams at one angle (the
-//!   seams 1e-6 apart), the two share a crescent at most 1e-6 thick: scx refuses it as
-//!   thinner than the resolution, where the pin answers empty (docs/12
-//!   `thin-lens-intersection-empty`, the same class; the ruled design).
+//!   seams 1e-6 apart), the two share a crescent at most 1e-6 thick, thinner than the
+//!   resolution: gone (Brett 12-12, PF3173), so the intersection is empty as the pin answers,
+//!   named by a removal warning and recorded over the crescent's closed form.
 //! - **#24933** (pin `solidcore-ops` test `a_tilted_extrusion_cuts_the_tube_just_off_its_seam`):
 //!   a tube (r 6 to 12, 9 long along x) less a tilted r 2.5 extrusion cut close to the tube's
 //!   seam, over offsets of 0 to 30 micrometres and two seam angles of the cutter. The pin's
@@ -27,8 +27,8 @@
     clippy::indexing_slicing
 )]
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
@@ -67,14 +67,19 @@ fn volume(b: &Brep) -> f64 {
 
 /// `a op b`, its contract checked unless it is empty: the body, or why there is none.
 fn op(a: &Brep, b: &Brep, o: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
+    op_done(a, b, o, doc).map(|d| d.body)
+}
+
+/// As [`op`], with the report.
+fn op_done(a: &Brep, b: &Brep, o: BooleanOp, doc: Document) -> Result<Done<NoItems>, BooleanError> {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = boolean(a, b, o, &mut cx)?.body;
-    if body.faces().count() > 0 {
-        scx_check::contract(&body, &mut cx, Contacts::Refused)
+    let done = boolean(a, b, o, &mut cx)?;
+    if done.body.faces().count() > 0 {
+        scx_check::contract(&done.body, &mut cx, Contacts::Refused)
             .unwrap_or_else(|e| panic!("{o:?}: contract {e:?}"));
     }
-    Ok(body)
+    Ok(done)
 }
 
 fn solids(b: &Brep) -> usize {
@@ -83,7 +88,7 @@ fn solids(b: &Brep) -> usize {
 
 /// The plate with its r 3 hole, intersected with a pin of the hole's radius `off` along x
 /// from the hole's axis, the pin's seam at the hole's.
-fn plate_and_pin(off: f64) -> Result<Brep, BooleanError> {
+fn plate_and_pin(off: f64) -> Result<Done<NoItems>, BooleanError> {
     let doc = Document::default();
     let plate = block(
         &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
@@ -109,29 +114,24 @@ fn plate_and_pin(off: f64) -> Result<Brep, BooleanError> {
     )
     .unwrap()
     .body;
-    op(&holed, &pin, BooleanOp::Intersect, doc)
+    op_done(&holed, &pin, BooleanOp::Intersect, doc)
 }
 
 #[test]
 fn a_pin_on_its_holes_axis_shares_nothing_with_the_plate() {
     let b = plate_and_pin(0.0).unwrap();
-    assert_eq!(b.faces().count(), 0);
+    assert_eq!(b.body.faces().count(), 0);
+    assert_eq!(crate::x::removed_named(&b), 0);
 }
 
 /// A micrometre off, the plate and the pin share a crescent at most 1e-6 thick, under the
-/// resolution: scx refuses it as a solid thinner than the resolution, where the pin answers
-/// empty (docs/12 `thin-lens-intersection-empty`, the same class).
+/// resolution: gone (PF3173), the intersection empty as the pin answers, named, and recorded
+/// with a bound no less than the crescent's `10 x 2 r |off|` (over-read by `off³ / r`).
 #[test]
 fn a_pin_a_hair_off_its_holes_seam_is_a_crescent_thinner_than_the_resolution() {
-    for off in [1e-6, -1e-6] {
-        let e = plate_and_pin(off).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
-            ),
-            "off {off}: {e:?}"
-        );
+    for off in [1e-6_f64, -1e-6] {
+        let got = plate_and_pin(off).unwrap_or_else(|e| panic!("off {off}: {e:?}"));
+        crate::x::gone(&got, 10.0 * 2.0 * 3.0 * off.abs(), &format!("off {off}"));
     }
 }
 

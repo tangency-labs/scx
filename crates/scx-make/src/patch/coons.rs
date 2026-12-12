@@ -97,10 +97,7 @@ fn patch(
         return Err(defect("four sides"));
     };
     let (b, r) = (&s0.work, &s1.work);
-    let (t, l) = (
-        super::unit(&s2.work.reversed())?,
-        super::unit(&s3.work.reversed())?,
-    );
+    let (t, l) = (s2.back()?, s3.back()?);
     let w = match wall {
         Some(tol) => plane_of(b, r, &t, &l, tol)?,
         None => None,

@@ -575,12 +575,27 @@ fn selected(
                     .filter(|&&(s, _)| s != side)
                     .map(|&(_, g)| g)
                     .collect();
+                // perf: one corner read per face across a dropped piece (its edges' ends;
+                // thin-review-2: a lump or body removed whole needs its offset proved).
+                let zone = ops.a.resolution().zone().mm();
+                let off = m.draft.face(f).map_or_default(|piece| {
+                    across
+                        .iter()
+                        .filter_map(|&g| {
+                            let face = ops.of(side.other()).face(g)?;
+                            let bound =
+                                crate::guard::piece_within_plane(face.surface(), piece, zone)?;
+                            Some((g, bound))
+                        })
+                        .collect()
+                });
                 dropped.push(crate::guard::Dropped {
                     side,
                     of,
                     across,
                     solid,
                     edges,
+                    off,
                 });
             }
             if let Some((pair, area)) = mouth {
@@ -733,6 +748,7 @@ fn selected(
         });
     }
     let sheets = crate::guard::sheets(
+        ops,
         &dropped,
         &thin,
         m.draft
@@ -750,6 +766,55 @@ fn selected(
             how: lens.how,
             area: lens.area,
             bound: lens.area * ops.a.resolution().zone().mm(),
+        });
+    }
+    // PF3173 (Brett 12-12, sub-resolution geometry is gone): each pair at which the guard
+    // read a solid lost, thinner than the resolution with no kept face of its kind, is left
+    // out of the result. Its pieces no film or lens above named already are named
+    // (Removal::Opened: a solid between two voids), and the result records it: the solid
+    // lies between the pair's two faces, so its area is at most the smaller face's (each
+    // bounded over its uv box, [`crate::removed::area_over`]) and its volume that times the
+    // zone (the ruling's (d)). A pair all of whose pieces a film or lens above named is
+    // recorded there already; one with a piece not yet named (a face in two pairs, one a
+    // film's) is recorded here, its unnamed pieces named.
+    // PF3319 (Brett 12-12, ruling (b)): each pair whose wall the guard proved under the
+    // resolution along a tangent section is built pinched to an edge of four fins (D5); the
+    // pair's kept pieces beside the pinch are named and the result records it as the lost
+    // pairs are, area at most the smaller face's, bound that times the zone.
+    let zone = ops.a.resolution().zone().mm();
+    let lost = thin.lost.iter().map(|f| (f, false));
+    let pinched = thin.pinched.iter().map(|f| (f, true));
+    for (faces, pinch) in lost.chain(pinched) {
+        let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
+        let pieces: Vec<FaceId> = [Side::A, Side::B]
+            .into_iter()
+            .zip(*faces)
+            .flat_map(|key| m.pieces.get(&key).into_iter().flatten().copied())
+            .filter(|p| kept.contains_key(p) == pinch)
+            .collect();
+        if !pieces.is_empty() && pieces.iter().all(named) {
+            continue;
+        }
+        let pieces: Vec<FaceId> = pieces.into_iter().filter(|p| !named(p)).collect();
+        let area = [ops.a.face(faces[0]), ops.b.face(faces[1])]
+            .into_iter()
+            .map(|f| {
+                f.and_then(|f| f.uv_box().map(|b| (f, b)))
+                    .map_or(f64::INFINITY, |(f, b)| {
+                        crate::removed::area_over(f.surface(), b)
+                    })
+            })
+            .fold(f64::INFINITY, f64::min);
+        warnings.extend(pieces.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Opened,
+            },
+        }));
+        m.draft.note_removed(Removed {
+            how: Removal::Opened,
+            area,
+            bound: area * zone,
         });
     }
     let keeps = |faces: [FaceId; 2]| {

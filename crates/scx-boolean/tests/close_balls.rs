@@ -16,7 +16,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -99,7 +99,8 @@ fn balls_a_little_apart_along_and_aslant_their_axes_are_built() {
 /// answer, which `scx_check::contract` does not take, as it takes no empty body).
 ///
 /// At 1e-11 the lens the balls share is 9.95e-12 deep and about 1.4e-5 wide, the same object
-/// as the 3e-11 lens PF2748 refuses: the intersection is refused `ThinnerThanResolution`.
+/// as the 3e-11 lens PF2748 refused: thinner than the resolution, it is gone (Brett 12-12,
+/// PF3173), the intersection empty, named and recorded over the lens's closed form.
 /// The feet are closed forms, exact to about 5e-14 here (PF2924); the guard's old numeric
 /// zero, `EPS_REL` of the faces' size (the pin's `SM_EFF_ZERO`, 1e-11 at size 10), read the
 /// lens as a touch and returned the empty result.
@@ -109,7 +110,7 @@ fn balls_a_little_apart_along_and_aslant_their_axes_are_built() {
 /// Full-clean. The pin refuses all three (`triangle_decomposition`: legs
 /// shorter than the base).
 #[test]
-fn a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty() {
+fn a_ball_resting_a_hair_into_a_pole_loses_its_lens_and_touching_it_is_empty() {
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
     let c = Point3::new(0.0, 0.0, R);
     for (at, d, exact) in [
@@ -126,16 +127,8 @@ fn a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty() {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let got = boolean(&a, &b, op, &mut cx);
             if op == BooleanOp::Intersect && !exact {
-                assert!(
-                    matches!(
-                        got,
-                        Err(BooleanError::Refused(
-                            BooleanRefusal::ThinnerThanResolution { .. }
-                        ))
-                    ),
-                    "{at:?} {op:?}: {:?}",
-                    got.as_ref().err().map(BooleanError::name)
-                );
+                let done = got.unwrap_or_else(|e| panic!("{at:?} {op:?}: {}", e.name()));
+                crate::x::gone(&done, want(op, d), &format!("{at:?} {op:?}"));
                 continue;
             }
             let done = got.unwrap_or_else(|e| panic!("{at:?} {op:?}: {}", e.name()));
@@ -184,7 +177,8 @@ fn a_ball_resting_a_hair_into_a_pole_is_refused_and_touching_it_is_empty() {
 /// PF2899: centres 5.623e-6 apart aslant the axes, under the resolution (1e-5): the balls are
 /// one surface within the tolerance (`scx_ssi` reads them coincident), so the union and the
 /// intersection are one ball, as from 1e-6 to 9.9e-6 along and square to the axes, and the
-/// difference, a crescent at most 5.623e-6 thick, is refused `ThinnerThanResolution` as there.
+/// difference, a crescent at most 5.623e-6 thick, is gone (PF3173): empty, named and recorded
+/// over its volume, under `pi R^2 d`.
 /// The pin builds the union and the intersection as one ball too.
 ///
 /// A's seam stands within the tolerance of B at every sample (4.6e-6) but 5.623e-6 off B's
@@ -206,16 +200,8 @@ fn balls_a_hair_apart_aslant_build_as_one_ball() {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let got = boolean(&a, &b, op, &mut cx);
             if op == BooleanOp::Subtract {
-                assert!(
-                    matches!(
-                        got,
-                        Err(BooleanError::Refused(
-                            BooleanRefusal::ThinnerThanResolution { .. }
-                        ))
-                    ),
-                    "{dir:?} {op:?}: {:?}",
-                    got.as_ref().err().map(BooleanError::name)
-                );
+                let done = got.unwrap_or_else(|e| panic!("{dir:?} {op:?}: {}", e.name()));
+                crate::x::gone(&done, PI * R * R * d, &format!("{dir:?} {op:?}"));
                 continue;
             }
             let done = got.unwrap_or_else(|e| panic!("{dir:?} {op:?}: {}", e.name()));

@@ -28,10 +28,12 @@
 //!   axis: `k2 = 1 / 2 - 1 / 7`. There the ball's seam and the torus's seam meridian both run
 //!   through the touch, which stage 4 dropped as their stage-3 point, losing the lens unread.
 //! - Alone, with no first lump to keep the result's solid, a lens of crossed rods at any
-//!   angle, or of the ball at the torus's inner equator, is all the intersection is: refused
-//!   `ThinnerThanResolution` (Brett's sub-resolution ruling (c), PF2748), as square-crossed
-//!   rods and the outer equator were; apart by a hair, the intersection is empty. United or
-//!   one less the other, the inner-equator ball builds the closed forms' volumes.
+//!   angle, or of the ball at the torus's inner equator, is all the intersection is: gone
+//!   (Brett 12-12, PF3173; refused `ThinnerThanResolution` under the 12-10 ruling's (c) until
+//!   then), so the intersection is empty, the lens named and recorded with a bound covering
+//!   its volume, to second order half its footprint times `h`; apart by a hair, the
+//!   intersection is empty and nothing is named. United or one less the other, the
+//!   inner-equator ball builds the closed forms' volumes.
 //! - Standing `h` apart (no lens), or overlapping past the resolution (the lens built),
 //!   nothing is recorded.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -40,7 +42,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
+use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -305,18 +307,18 @@ fn a_lens_left_out_where_a_ball_dips_into_a_torus_from_its_hole_is_recorded() {
     }
 }
 
-fn refused_thin(a: &Brep, b: &Brep, tag: &str) {
+/// `a ∩ b` is a lens alone, gone (PF3173): empty, named, recorded over `lost`.
+fn lens_gone(a: &Brep, b: &Brep, lost: f64, tag: &str) {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    match boolean(a, b, BooleanOp::Intersect, &mut cx) {
-        Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })) => {}
-        other => panic!("{tag}: {:?}", other.map(|d| d.body.faces().count())),
-    }
+    let done =
+        boolean(a, b, BooleanOp::Intersect, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    crate::x::gone(&done, lost, tag);
 }
 
 #[test]
-fn a_lens_alone_is_refused_at_any_crossing_or_from_the_hole() {
+fn a_lens_alone_is_gone_at_any_crossing_or_from_the_hole() {
     let (ra, rb) = (3.0, 2.0);
     let part = rod([-10.0, 0.0, 0.0], Vec3::X, ra, 20.0);
     for deg in [10.0_f64, 30.0, 45.0, 60.0, 90.0] {
@@ -326,7 +328,9 @@ fn a_lens_alone_is_refused_at_any_crossing_or_from_the_hole() {
             let o = [-10.0 * along.x, -10.0 * along.y, ra + rb - h];
             let tool = rod(o, along, rb, 20.0);
             if h > 0.0 {
-                refused_thin(&part, &tool, &format!("rods {deg} {h}"));
+                // The footprint `2 pi h sqrt(ra rb) / sin t`, the lens half that times `h`.
+                let area = 2.0 * PI * h * (ra * rb).sqrt() / t.sin();
+                lens_gone(&part, &tool, 0.5 * area * h, &format!("rods {deg} {h}"));
             } else {
                 let done = run_raw(&part, &tool);
                 assert_eq!(done, 0, "rods {deg} {h}");
@@ -347,7 +351,9 @@ fn a_lens_alone_is_refused_at_any_crossing_or_from_the_hole() {
             .body;
             let tag = format!("inner {x:?} {h}");
             if h > 0.0 {
-                refused_thin(&ring(), &b, &tag);
+                let (k1, k2) = (1.0 / rb + 1.0 / 3.0, 1.0 / rb - 1.0 / 7.0);
+                let area = 2.0 * PI * h / (k1 * k2).sqrt();
+                lens_gone(&ring(), &b, 0.5 * area * h, &tag);
             } else {
                 assert_eq!(run_raw(&ring(), &b), 0, "{tag}");
             }

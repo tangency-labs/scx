@@ -1493,25 +1493,31 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     match blend_given(body, asks, opts, cx) {
-        Err(refused @ InsertError::TooLarge { .. }) => {
-            Err(fit_named_if_built(body, asks, opts, refused, cx))
-        }
+        Err(
+            refused @ (InsertError::TooLarge { .. }
+            | InsertError::Plan(PlanError::Trace {
+                cause: crate::TraceError::TooTight { .. },
+                ..
+            })),
+        ) => Err(fit_named_if_built(body, asks, opts, refused, cx)),
         made => made,
     }
 }
 
 /// The pin's `blend_impl` around a refusal as too large (#27797): where every ask is of
 /// one size, a radius, a chord width or an equal chamfer's distance (the sizes a fit is
-/// named in), and `refused` names a fit under it, the blend is built once with every ask at
-/// that fit (the same options). Where it builds, `refused` stands; where it is refused,
-/// `refused` names no size (`fits` 0), keeping its edge and site. Any other refusal is
-/// `refused` as it is. A stop or an exhausted budget of the build is the answer.
+/// named in), and `refused` names a fit under it ([`named_fit`]), the blend is built once
+/// with every ask at that fit (the same options). Where it builds, `refused` stands; where
+/// it is refused for any cause (a ball standing still at the fit included, row `PF3315`),
+/// `refused` names no size ([`unnamed`]), keeping its edge, face and site. Any other
+/// refusal is `refused` as it is. A stop or an exhausted budget of the build is the answer.
 ///
 /// Not a retry: the answer is always the refusal; the build only decides whether the size
 /// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
 /// search").
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
-// measured in the PF3038 slice report.
+// measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
+// on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G).
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1519,9 +1525,6 @@ fn fit_named_if_built(
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
-    let InsertError::TooLarge { edge, fits, site } = refused else {
-        return refused;
-    };
     // the ask's size and the fit's word: a radius, a chord width or a distance
     let one = |s: &crate::Size| match s {
         crate::Size::Radius(l) => Some((0, l.mm())),
@@ -1531,6 +1534,9 @@ fn fit_named_if_built(
     };
     let first = asks.first().and_then(|a| one(&a.size));
     let Some((_, asked)) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first)) else {
+        return refused;
+    };
+    let Some(fits) = named_fit(&refused, asked) else {
         return refused;
     };
     if !(fits.is_finite() && fits > 0.0 && fits < asked) {
@@ -1551,11 +1557,64 @@ fn fit_named_if_built(
     match blend_given(body, &each, opts, cx) {
         Ok(_) => refused,
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => e,
-        Err(_) => InsertError::TooLarge {
+        Err(_) => unnamed(refused),
+    }
+}
+
+/// The size `refused` names in the ask's own size, `asked`: a refusal as too large names
+/// its fit; a face curving tighter than the ball's offset off it
+/// ([`crate::TraceError::TooTight`], the pin's `TooLarge` "the rolling ball does not fit a
+/// face it rolls on") names the largest offset, read in the ask's size by the ratio of the
+/// asked size to the refused offset (a round's offset is its radius; an equal chamfer's
+/// distance per offset is kept at the wedge, as [`ends_past_side_fit`] reads it). `None` for
+/// any other refusal.
+fn named_fit(refused: &InsertError, asked: f64) -> Option<f64> {
+    match *refused {
+        InsertError::TooLarge { fits, .. } => Some(fits),
+        InsertError::Plan(PlanError::Trace {
+            cause: crate::TraceError::TooTight { offset, fits, .. },
+            ..
+        }) => (offset > 0.0).then(|| {
+            if offset == asked {
+                fits
+            } else {
+                fits * asked / offset
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// `refused` naming no size: its fit 0, its edge, face and site kept ([`named_fit`]'s
+/// refusals; any other as it is).
+fn unnamed(refused: InsertError) -> InsertError {
+    match refused {
+        InsertError::TooLarge { edge, site, .. } => InsertError::TooLarge {
             edge,
             fits: 0.0,
             site,
         },
+        InsertError::Plan(PlanError::Trace {
+            ask,
+            cause:
+                crate::TraceError::TooTight {
+                    edge,
+                    face,
+                    offset,
+                    sampled,
+                    ..
+                },
+        }) => InsertError::Plan(PlanError::Trace {
+            ask,
+            cause: crate::TraceError::TooTight {
+                edge,
+                face,
+                offset,
+                fits: 0.0,
+                sampled,
+            },
+        }),
+        refused => refused,
     }
 }
 

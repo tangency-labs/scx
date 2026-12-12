@@ -8,7 +8,12 @@
 //! nothing with the Boolean, checked against an exact rational calculation on the same
 //! twelve planes (each face polygon clipped by the other block's planes in fractions):
 //! intersection 505.725990701643, union 505.731830949693 (`data/boxes_a_hair_apart.py`).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 // The operands' geometry and the truth the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
@@ -114,12 +119,51 @@ fn turned_a_hair_the_union_and_the_common_are_exact() {
     }
 }
 
+/// The axis-aligned box at `o` of size `s` less the one at `p` of size `t`: its volume and
+/// its thickness, the most it stands past the other on any side (the difference is slabs on
+/// those sides).
+fn box_less(o: [f64; 3], s: [f64; 3], p: [f64; 3], t: [f64; 3]) -> (f64, f64) {
+    let span = |i: usize| (s[i].min(p[i] + t[i] - o[i]) - (p[i] - o[i]).max(0.0)).max(0.0);
+    let common = span(0) * span(1) * span(2);
+    let thick = (0..3)
+        .flat_map(|i| [p[i] - o[i], (o[i] + s[i]) - (p[i] + t[i])])
+        .fold(0.0_f64, f64::max);
+    (s.iter().product::<f64>() - common, thick)
+}
+
+/// `x - y` for blocks whose difference is `exact` mm³ of slabs at most `thick` thick: under
+/// the resolution it is gone (Brett 12-12, PF3173): empty, named and recorded with a bound no
+/// less than `exact`, as the pin answers empty but unnamed. At or past it (the 12-10 ruling's
+/// (e): nothing at or above the resolution is removed) it stays refused
+/// `ThinnerThanResolution`, its cells all slabs the faces' coincidence reads as one.
+fn difference(x: &Brep, y: &Brep, exact: f64, thick: f64, tag: &str) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = boolean(x, y, BooleanOp::Subtract, &mut cx);
+    // At the resolution to the float (the c9bc and dbdf slabs, 1e-5 to 1e-15) is at it.
+    if thick < doc.resolution().zone().mm() * (1.0 - 1e-9) {
+        let done = got.unwrap_or_else(|e| panic!("{tag} ({thick}): {e:?}"));
+        crate::x::gone(&done, exact, tag);
+    } else {
+        let e = got.map(|_| ()).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
+            ),
+            "{tag} ({thick}): {e:?}"
+        );
+    }
+}
+
 /// Two axis-aligned blocks whose faces lie 1e-10 to 1e-5 apart, some exactly at the
 /// resolution (brep-conformance `near-coincident-boxes-c9bc03df1c67d591` and `-dbdf7af7224bb68e`,
 /// `PF941`). An edge of one hits the other's near face past its corner, by just over the
 /// reach: no contact, not a defect. The union and the common in either order come back as
 /// one block, within the resolution over the area of the truth (the intervals' overlap).
-/// Their differences, slabs thinner than the resolution, are refused (`ThinnerThanResolution`).
+/// Their differences, slabs no thicker than the resolution, are gone where under it
+/// ([`difference`]).
 #[test]
 fn blocks_a_hair_apart_unite_and_meet_within_the_resolution() {
     let cases: [([f64; 3], [f64; 3], [f64; 3]); 2] = [
@@ -175,19 +219,12 @@ fn blocks_a_hair_apart_unite_and_meet_within_the_resolution() {
                     "{op:?}: {v} against {want}"
                 );
             }
-            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let e = boolean(x, y, BooleanOp::Subtract, &mut cx)
-                .map(|_| ())
-                .unwrap_err();
-            assert!(
-                matches!(
-                    e,
-                    BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
-                ),
-                "{e:?}"
-            );
         }
+        let o = [0.0; 3];
+        let (v, t) = box_less(o, sa, ob, sb);
+        difference(&a, &b, v, t, "a less b");
+        let (v, t) = box_less(ob, sb, o, sa);
+        difference(&b, &a, v, t, "b less a");
     }
 }
 
@@ -202,16 +239,17 @@ fn blocks_a_hair_apart_unite_and_meet_within_the_resolution() {
 /// (`points::coincident_corners`), and the union and the common in either order come back as
 /// one block within the resolution over the area of the truth (common 62.70198839028115, union
 /// 62.70215507700043, the intervals' overlap), as `blocks_a_hair_apart_unite_and_meet_within_
-/// the_resolution` holds; the differences, slabs thinner than the resolution, are refused
-/// (`ThinnerThanResolution`). solidcore returns the first operand for the union and the common,
-/// within the same bound, and empty differences (docs/12 `boxes-a-hair-apart-difference-empty`).
+/// the_resolution` holds; the differences, slabs thinner than the resolution, are gone
+/// ([`difference`], PF3173). solidcore returns the first operand for the union and the
+/// common, within the same bound, and empty differences.
 ///
 /// fc7e (`PF1574`, PF1179): its y faces, 1.0000000000126e-5 apart, are within the one
 /// coincidence reach (the resolution plus the rounding of copies at the blocks' size), so the
 /// pair stage reads them coincident, as b2a6's (before PF1179 they were apart, and one corner
 /// of four was snapped onto its end by rounding: `Trace`). The union and the common in either
-/// order come back within the resolution over the area of the truth; both differences, slabs
-/// thinner than the resolution, are refused (`ThinnerThanResolution`).
+/// order come back within the resolution over the area of the truth; its differences are
+/// slabs as thick as its y gap, past the resolution by rounding, so not removed: refused
+/// (`ThinnerThanResolution`, [`difference`]).
 #[test]
 fn blocks_apart_by_the_resolution_itself() {
     let b2a6 = (
@@ -269,15 +307,11 @@ fn blocks_apart_by_the_resolution_itself() {
                 "b2a6 {op:?}: {v} against {want}"
             );
         }
-        let e = run(x, y, BooleanOp::Subtract).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
-            ),
-            "b2a6 difference: {e:?}"
-        );
     }
+    let (v, t) = box_less([0.0; 3], sa, ob, sb);
+    difference(&a, &b, v, t, "b2a6 a less b");
+    let (v, t) = box_less(ob, sb, [0.0; 3], sa);
+    difference(&b, &a, v, t, "b2a6 b less a");
     let (sa, ob, sb) = fc7e;
     let (a, b) = (blk([0.0; 3], sa), blk(ob, sb));
     let area = 2.0 * (sa[0] * sa[1] + sa[1] * sa[2] + sa[0] * sa[2]);
@@ -294,22 +328,10 @@ fn blocks_apart_by_the_resolution_itself() {
             );
         }
     }
-    let e = run(&a, &b, BooleanOp::Subtract).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
-        ),
-        "fc7e a less b: {e:?}"
-    );
-    let e = run(&b, &a, BooleanOp::Subtract).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
-        ),
-        "fc7e b less a: {e:?}"
-    );
+    let (v, t) = box_less([0.0; 3], sa, ob, sb);
+    difference(&a, &b, v, t, "fc7e a less b");
+    let (v, t) = box_less(ob, sb, [0.0; 3], sa);
+    difference(&b, &a, v, t, "fc7e b less a");
 }
 
 /// A block less a smaller block inside it whose top lies a hair under the block's top

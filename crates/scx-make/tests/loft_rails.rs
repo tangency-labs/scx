@@ -20,6 +20,7 @@ use scx_brep::{Brep, Document};
 use scx_make::RailFit;
 use scx_make::loft::{
     Loft, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, Section, WireAt, loft_rails,
+    loft_rails_to_point,
 };
 use scx_make::{Made, MakeError};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -770,4 +771,267 @@ fn a_half_frustum_along_two_straight_rails_is_exact() {
     assert!(on(&plane_walls(&m), Vec3::X, 0.0), "no flat side on x = 0");
     let (x, _) = reach(&m.body);
     assert!(x[0].abs() <= 1e-12, "{}", x[0]);
+}
+
+/// The polyline through `points` as a degree-1 curve, its knots the points' indices.
+fn polyline(points: &[[f64; 3]]) -> NurbsCurve<3> {
+    let n = points.len();
+    let mut knots = vec![0.0];
+    knots.extend((0..n).map(|i| i as f64));
+    knots.push((n - 1) as f64);
+    NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None).unwrap()
+}
+
+/// The closed polygon through `points`, in order.
+fn polygon(points: &[(f64, f64)]) -> Vec<Segment> {
+    let n = points.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1))
+        })
+        .collect()
+}
+
+fn to_point(
+    section: &[Segment],
+    apex: Point3,
+    rails: &[NurbsCurve<3>],
+    tolerance: f64,
+) -> Result<Made<LoftFaces>, LoftError> {
+    match loft_rails_to_point(
+        &Section::new(level(0.0), section.to_vec()),
+        apex,
+        rails,
+        RailFit::Scale,
+        tol(tolerance),
+        &mut PlainCx::new().cx(&fine()),
+    ) {
+        Ok(m) => Ok(m),
+        Err(MakeError::Loft(e)) => Err(e),
+        Err(other) => panic!("not a loft error: {other:?}"),
+    }
+}
+
+fn volume_of(b: &Brep) -> f64 {
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap()).with_about(Point3::ORIGIN);
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+/// Whether `e` is the warp's fold refusal between the rails `pair` (either order).
+fn folds(e: &LoftError, pair: Option<[usize; 2]>) -> bool {
+    match e {
+        LoftError::Refused(LoftRefusal::StationFolds { at, rails, .. }) => {
+            (0.0..=1.0).contains(at)
+                && pair.is_none_or(|[a, b]| *rails == [a, b] || *rails == [b, a])
+        }
+        _ => false,
+    }
+}
+
+// `PF3317` (helix-review-1): rails that cross between the section and the apex fold the warped
+// stations. Two opposite corners' rails meet on the axis at z = 10 and swap sides above it, so
+// the stations above turn inside out (main built it, volume the signed 1500 - 500); two
+// neighbours swap sides, so the stations above are bowties. Each is refused by name before
+// the warp, with no body.
+#[test]
+fn rails_that_cross_on_to_the_apex_refuse_the_folded_station() {
+    let apex = Point3::new(0.0, 0.0, 30.0);
+    let straight = |x: f64, y: f64| polyline(&[[10.0 * x, 10.0 * y, 0.0], [0.0, 0.0, 30.0]]);
+    // through the axis at z = 10, on to the far side and back to the apex
+    let across = |x: f64, y: f64| {
+        polyline(&[
+            [10.0 * x, 10.0 * y, 0.0],
+            [0.0, 0.0, 10.0],
+            [-5.0 * x, -5.0 * y, 20.0],
+            [0.0, 0.0, 30.0],
+        ])
+    };
+    let e = to_point(
+        &square(10.0),
+        apex,
+        &[
+            across(-1.0, -1.0),
+            straight(1.0, -1.0),
+            across(1.0, 1.0),
+            straight(-1.0, 1.0),
+        ],
+        2e-3,
+    )
+    .unwrap_err();
+    assert!(folds(&e, None), "{e:?}");
+    assert_eq!(e.name(), "loft_station_folds");
+    // neighbours swapping sides: they meet at (0, 6.7, 13.3)
+    let swap = |x: f64| {
+        polyline(&[
+            [10.0 * x, -10.0, 0.0],
+            [-5.0 * x, -5.0, 20.0],
+            [0.0, 0.0, 30.0],
+        ])
+    };
+    let e = to_point(
+        &square(10.0),
+        apex,
+        &[
+            swap(-1.0),
+            swap(1.0),
+            straight(1.0, 1.0),
+            straight(-1.0, 1.0),
+        ],
+        2e-3,
+    )
+    .unwrap_err();
+    assert!(folds(&e, None), "{e:?}");
+}
+
+// `PF3317` on `loft_rails` (three or more rails between two sections): rails that leave and
+// reach each section at their own corners but swap sides between, two opposite ones bowing
+// past the axis (quadratics whose middles, at z = 20, are at the other's side), turn the
+// middle stations inside out: refused by name. Rails whose places move round the sections
+// are another matter: two diagonals of the front wall cross on it, and the box is the loft
+// they guide (built, its volume 16000, as main); opposite corners' straight rails through
+// the axis stay main's RailsInLine (the middle station's guided points meet).
+#[test]
+fn rails_that_cross_between_sections_refuse_the_folded_station() {
+    let sections = [
+        Section::new(level(0.0), square(10.0)),
+        Section::new(level(40.0), square(10.0)),
+    ];
+    let up = |x: f64, y: f64| bezier(vec![[10.0 * x, 10.0 * y, 0.0], [10.0 * x, 10.0 * y, 40.0]]);
+    // at z = 20 the quadratic is at (-5 x, -5 y)
+    let bow = |x: f64, y: f64| {
+        bezier(vec![
+            [10.0 * x, 10.0 * y, 0.0],
+            [-20.0 * x, -20.0 * y, 20.0],
+            [10.0 * x, 10.0 * y, 40.0],
+        ])
+    };
+    let e = railed(
+        &sections,
+        &[bow(-1.0, -1.0), up(1.0, -1.0), bow(1.0, 1.0), up(-1.0, 1.0)],
+        1e-3,
+    )
+    .unwrap_err();
+    assert!(folds(&e, None), "{e:?}");
+    assert_eq!(e.name(), "loft_station_folds");
+    // the front wall's diagonals: the box
+    let swap = |x: f64| bezier(vec![[10.0 * x, -10.0, 0.0], [-10.0 * x, -10.0, 40.0]]);
+    let m = railed(
+        &sections,
+        &[swap(-1.0), swap(1.0), up(1.0, 1.0), up(-1.0, 1.0)],
+        1e-3,
+    )
+    .unwrap();
+    assert_valid(&m.body);
+    let v = volume_of(&m.body);
+    assert!((v - 16000.0).abs() <= 1e-6 * 16000.0, "{v}");
+    let over = |x: f64, y: f64| {
+        bezier(vec![
+            [10.0 * x, 10.0 * y, 0.0],
+            [-10.0 * x, -10.0 * y, 40.0],
+        ])
+    };
+    let e = railed(
+        &sections,
+        &[
+            over(-1.0, -1.0),
+            up(1.0, -1.0),
+            over(1.0, 1.0),
+            up(-1.0, 1.0),
+        ],
+        1e-3,
+    )
+    .unwrap_err();
+    assert_eq!(e, LoftError::Refused(LoftRefusal::RailsInLine { span: 0 }));
+}
+
+// `PF3317`'s built side (helix-review-1's probes): rails that do not cross keep building, the
+// stations' shapes kept, concave ones too. A five-point star (outer 10, inner 4) on straight
+// rails at all ten corners to the apex 30 above: `A h / 3`, `A = 5 R r sin(pi / 5)`; an L
+// with a rail at its reflex corner, `400 x 30 / 3`; sixteen rails round a circle of 20, the
+// cone `4000 pi`.
+#[test]
+fn rails_that_keep_their_order_still_build_concave_stations() {
+    let apex = Point3::new(0.0, 0.0, 30.0);
+    let to_apex = |(x, y): (f64, f64)| polyline(&[[x, y, 0.0], [0.0, 0.0, 30.0]]);
+    let star: Vec<(f64, f64)> = (0..10_u32)
+        .map(|i| {
+            let r = if i % 2 == 0 { 10.0 } else { 4.0 };
+            let (s, c) = fmath::sin_cos(core::f64::consts::PI * f64::from(i) / 5.0);
+            (r * c, r * s)
+        })
+        .collect();
+    let rails: Vec<NurbsCurve<3>> = star.iter().copied().map(to_apex).collect();
+    let m = to_point(&polygon(&star), apex, &rails, 2e-3).unwrap();
+    assert_valid(&m.body);
+    let area = 5.0 * 10.0 * 4.0 * fmath::sin(core::f64::consts::PI / 5.0);
+    let (v, want) = (volume_of(&m.body), area * 10.0);
+    assert!((v - want).abs() <= 1e-6 * want, "star {v} vs {want}");
+    // the L (area 400), its reflex corner under the apex carrying a rail
+    let l = [
+        (-10.0, -10.0),
+        (20.0, -10.0),
+        (20.0, 0.0),
+        (0.0, 0.0),
+        (0.0, 10.0),
+        (-10.0, 10.0),
+    ];
+    let rails: Vec<NurbsCurve<3>> = [l[0], l[1], l[3], l[5]]
+        .into_iter()
+        .map(|(x, y)| polyline(&[[x, y, 0.0], [0.0, 0.0, 30.0]]))
+        .collect();
+    let m = to_point(&polygon(&l), apex, &rails, 2e-3).unwrap();
+    assert_valid(&m.body);
+    let (v, want) = (volume_of(&m.body), 4000.0);
+    assert!((v - want).abs() <= 1e-6 * want, "L {v} vs {want}");
+    // sixteen rails round the circle: the cone
+    let rails: Vec<NurbsCurve<3>> = (0..16_u32)
+        .map(|i| {
+            let (s, c) = fmath::sin_cos(core::f64::consts::TAU * f64::from(i) / 16.0);
+            to_apex((20.0 * c, 20.0 * s))
+        })
+        .collect();
+    let m = to_point(&circle(20.0), apex, &rails, 2e-3).unwrap();
+    assert_valid(&m.body);
+    let (v, want) = (volume_of(&m.body), 4000.0 * core::f64::consts::PI);
+    assert!((v - want).abs() <= 1e-6 * want, "cone {v} vs {want}");
+}
+
+// helix-review-1's two odd causes: a rail ending 0.5 off the apex is refused as missing it
+// (it read RailsTooClose); one ending 1e-3 off (past the resolution, within the tolerance) is
+// held through the apex and the move recorded (it built with nothing held).
+#[test]
+fn a_rail_off_the_apex_is_held_within_the_tolerance_and_refused_past_it() {
+    let apex = Point3::new(0.0, 0.0, 30.0);
+    let corner = |x: f64, y: f64, end: [f64; 3]| polyline(&[[10.0 * x, 10.0 * y, 0.0], end]);
+    let rails = |d: f64| {
+        vec![
+            corner(1.0, 1.0, [d, 0.0, 30.0]),
+            corner(-1.0, 1.0, [0.0, 0.0, 30.0]),
+            corner(-1.0, -1.0, [0.0, 0.0, 30.0]),
+            corner(1.0, -1.0, [0.0, 0.0, 30.0]),
+        ]
+    };
+    let e = to_point(&square(10.0), apex, &rails(0.5), 2e-3).unwrap_err();
+    assert_eq!(e, LoftError::Refused(LoftRefusal::OffApex { rail: 0 }));
+    assert_eq!(e.name(), "loft_rail_off_apex");
+    let m = to_point(&square(10.0), apex, &rails(1e-3), 2e-3).unwrap();
+    assert_valid(&m.body);
+    let held = &m.faces.certificate.held;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!((held[0].rail, held[0].section), (0, 1));
+    assert!((held[0].moved - 1e-3).abs() <= 1e-12, "{held:?}");
+    let (v, want) = (volume_of(&m.body), 4000.0);
+    assert!((v - want).abs() <= 1e-3 * want, "{v} vs {want}");
+    // on the apex: nothing held
+    let m = to_point(&square(10.0), apex, &rails(0.0), 2e-3).unwrap();
+    assert!(m.faces.certificate.held.is_empty());
 }
