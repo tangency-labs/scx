@@ -49,7 +49,6 @@ fn rounded_half_torus(rho: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "PF3064: the round refuses Loop beside the notch"]
 fn a_notched_half_torus_rounds_its_flat_face_loops() {
     let (cx, cy): (f64, f64) = (37.988_125_118_5, 0.949_921_038_509);
     // the notch's innermost point on the flat face, 0.95 in from the rim along its centre's ray
@@ -119,6 +118,16 @@ fn a_notched_half_torus_rounds_its_flat_face_loops() {
             );
         }
         let v = vol(&b);
+        // the pin's volumes for the same picks (its blend with the fix set SolidCraft runs)
+        let pin = if with_notch {
+            18_885.024_122_443_81
+        } else {
+            18_885.392_334_473_68
+        };
+        assert!(
+            (v - pin).abs() < 1e-9 * pin,
+            "notch {with_notch}: volume {v}, the pin's {pin}"
+        );
         assert!(
             v < whole && v > whole - notch,
             "notch {with_notch}: volume {v}, the rounded half torus {whole} less up to {notch}"
