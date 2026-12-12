@@ -72,7 +72,7 @@
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47#9 built truth pin=refused -
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47#6 failed - pin=refused blend_corner_solve
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8#5 built - pin=built -
-19949-fillet-stem-foot-over-narrow-corner-rounds-r8#8 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 8 off it at the edge: an offset below 2.000000000001385 fits)
+19949-fillet-stem-foot-over-narrow-corner-rounds-r8#8 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 8 off it at the edge; no size shown to build is named)
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#5 built - pin=built -
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 failed - pin=built blend_trim
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#5 built - pin=built -

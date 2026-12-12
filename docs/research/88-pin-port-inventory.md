@@ -93022,6 +93022,10 @@ the floor), `ball_wider::a_ball_wider_than_a_trough_s_tube_is_refused_naming_no_
 (was `..._naming_the_bore_s_radius`; 3.5 and 5 named 3: the ball of 3 stands on the axis). The pin
 has no test of these three bodies; its rule gives the same answers wherever its build at the face's
 radius is refused. No test removed. The whole scx-blend program passes (2334).
+Two fillet count lines move (blessed alone): `fillets_bt`
+`19949-fillet-stem-foot-over-narrow-corner-rounds-r8#8` (this body) and `fillets`
+`every-fillet-after-fillet-curvature-front-then-side-r3#3` (named 1.81, which is refused when
+built) stay refused `trace_too_tight`, as the pin refuses them, now naming no size.
 
 **Costs** (instructions:u, best of 3 on one pinned core, op = the round less a run that builds
 the body only; scx test profile, debug assertions on, one host; pin release probe of SolidCraft's
