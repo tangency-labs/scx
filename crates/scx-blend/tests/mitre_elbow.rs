@@ -38,8 +38,14 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
-/// The legs' length from the mitre, along their axes.
-const LEG: f64 = 30.0;
+/// The legs' length from the mitre along their axes, for tubes of radius `r`: three radii
+/// (30 at `r` 10). A leg must run past the joint, which reaches `k r` (`k = tan(b / 2)`) from
+/// the mitre's centre along each axis: a shorter one ends inside the joint, and its end cap
+/// cuts the joint, leaving another body (row PF3170: at a fixed 30, `r` 40 bent `pi / 2`
+/// was cut so, and refused `MixedOfFourEdges` at the cap's corner).
+fn leg(r: f64) -> f64 {
+    3.0 * r
+}
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -74,8 +80,13 @@ pub(crate) fn elbow_of(tube: Tube, r: f64, bend: f64, seam_a: f64, seam_b: f64) 
     let (hs, hc) = fmath::sin_cos(0.5 * bend);
     let m = Vec3::new(hs, 0.0, hc);
     let side = Vec3::new(-hc, 0.0, hs);
-    let far = 200.0;
-    let height = LEG + 3.0 * r;
+    let far = f64::max(200.0, 10.0 * r);
+    let leg = leg(r);
+    assert!(
+        fmath::tan(0.5 * bend) * r < leg,
+        "r {r} bend {bend}: the joint reaches past the legs"
+    );
+    let height = leg + 3.0 * r;
     // the tube from `o` along `z`, its seam toward `x`
     let cylinder = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| match tube {
         Tube::Made => {
@@ -108,7 +119,7 @@ pub(crate) fn elbow_of(tube: Tube, r: f64, bend: f64, seam_a: f64, seam_b: f64) 
     };
     let (sa, ca) = fmath::sin_cos(seam_a);
     let (sb, cb) = fmath::sin_cos(seam_b);
-    let a = cylinder([0.0, 0.0, -LEG], [0.0, 0.0, 1.0], [ca, sa, 0.0]);
+    let a = cylinder([0.0, 0.0, -leg], [0.0, 0.0, 1.0], [ca, sa, 0.0]);
     let b = cylinder(
         [-3.0 * r * s, 0.0, -3.0 * r * c],
         [s, 0.0, c],
@@ -224,6 +235,35 @@ pub(crate) fn truth(r: f64, bend: f64, rho: f64) -> f64 {
 /// [`truth`] with only the halves `rounded` (convex, concave) rounded: the convex half's lens
 /// taken off, the concave half's added, each alone (the module docs).
 pub(crate) fn truth_halves(r: f64, bend: f64, rho: f64, rounded: [bool; 2]) -> f64 {
+    let [convex, concave] = rounded;
+    let off = if convex {
+        lens(r, bend, rho, Fill::Round, 1.0)
+    } else {
+        0.0
+    };
+    let on = if concave {
+        lens(r, bend, rho, Fill::Round, -1.0)
+    } else {
+        0.0
+    };
+    2.0 * PI * r * r * leg(r) - off + on
+}
+
+/// What fills a lens between the rails of the round of radius `rho`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fill {
+    /// The round: the pipe of radius `rho` about the ball centres' ellipse.
+    Round,
+    /// The chord between the round's rails: at each station the straight line from the rail
+    /// on A to the rail on B, a ruled face.
+    Chord,
+}
+
+/// The volume of the lens on the convex (`sign` 1) or concave (-1) half of the joint of the
+/// elbow of radius `r` and bend `bend`, between the faces and the `fill` of the round of
+/// radius `rho` (the module docs): by the divergence theorem over its strip on A, its strip on
+/// B (`2 r^2 k rho` each, closed form) and the fill's patch, by Gauss's rule.
+pub(crate) fn lens(r: f64, bend: f64, rho: f64, fill: Fill, sign: f64) -> f64 {
     let k = fmath::tan(0.5 * bend);
     let (hs, hc) = fmath::sin_cos(0.5 * bend);
     let m = Vec3::new(hs, 0.0, hc);
@@ -233,43 +273,54 @@ pub(crate) fn truth_halves(r: f64, bend: f64, rho: f64, rounded: [bool; 2]) -> f
             .map(move |&(x, w)| (0.5 * (b - a) * x + 0.5 * (b + a), 0.5 * (b - a) * w))
     };
     let mirror = |u: Vec3| u - m * (2.0 * m.dot(u));
-    // the lens on the convex (`sign` 1) or concave (-1) half: the pipe's point at the angle
-    // `t` round A and the share `p` from A's normal to B's, `c(t) + sign rho u(t, p)`, with
-    // its two partial derivatives and the unit normal `u`
-    let lens = |sign: f64| {
-        let big = r - sign * rho;
-        let (from, to) = if sign > 0.0 {
-            (FRAC_PI_2, 3.0 * FRAC_PI_2)
-        } else {
-            (-FRAC_PI_2, FRAC_PI_2)
-        };
-        let mut pipe = 0.0;
-        for (t, wt) in on(from, to) {
-            let (st, ct) = fmath::sin_cos(t);
-            let c = Vec3::new(big * ct, big * st, -k * big * ct);
-            let c_t = Vec3::new(-big * st, big * ct, k * big * st);
-            let (ua, ua_t) = (Vec3::new(ct, st, 0.0), Vec3::new(-st, ct, 0.0));
-            let (ub, ub_t) = (mirror(ua), mirror(ua_t));
-            for (p, wp) in on(0.0, 1.0) {
-                let w = ua * (1.0 - p) + ub * p;
-                let len = w.length();
-                let u = w / len;
-                // the derivative of w / |w| along w': (w' - u (u . w')) / |w|
-                let unit = |dw: Vec3| (dw - u * u.dot(dw)) / len;
-                let s = c + u * (sign * rho);
-                let s_t = c_t + unit(ua_t * (1.0 - p) + ub_t * p) * (sign * rho);
-                let s_p = unit(ub - ua) * (sign * rho);
-                let area = s_t.cross(s_p).length();
-                pipe += wt * wp * (-sign) * s.dot(u) * area;
-            }
-        }
-        let strips = sign * 2.0 * (2.0 * r * r * k * rho);
-        (pipe + strips) / 3.0
+    // the fill's point at the angle `t` round A and the share `p` from A's rail to B's, with its
+    // two partial derivatives; the round's normal `u` there orients the patch (the pipe:
+    // `c(t) + sign rho u(t, p)`, u from A's normal to B's; the chord: the line between the
+    // pipe's ends)
+    let big = r - sign * rho;
+    let (from, to) = if sign > 0.0 {
+        (FRAC_PI_2, 3.0 * FRAC_PI_2)
+    } else {
+        (-FRAC_PI_2, FRAC_PI_2)
     };
-    let [convex, concave] = rounded;
-    let off = if convex { lens(1.0) } else { 0.0 };
-    let on = if concave { lens(-1.0) } else { 0.0 };
-    2.0 * PI * r * r * LEG - off + on
+    let mut patch = 0.0;
+    for (t, wt) in on(from, to) {
+        let (st, ct) = fmath::sin_cos(t);
+        let c = Vec3::new(big * ct, big * st, -k * big * ct);
+        let c_t = Vec3::new(-big * st, big * ct, k * big * st);
+        let (ua, ua_t) = (Vec3::new(ct, st, 0.0), Vec3::new(-st, ct, 0.0));
+        let (ub, ub_t) = (mirror(ua), mirror(ua_t));
+        for (p, wp) in on(0.0, 1.0) {
+            let w = ua * (1.0 - p) + ub * p;
+            let len = w.length();
+            let u = w / len;
+            let (s, s_t, s_p) = match fill {
+                Fill::Round => {
+                    // the derivative of w / |w| along w': (w' - u (u . w')) / |w|
+                    let unit = |dw: Vec3| (dw - u * u.dot(dw)) / len;
+                    (
+                        c + u * (sign * rho),
+                        c_t + unit(ua_t * (1.0 - p) + ub_t * p) * (sign * rho),
+                        unit(ub - ua) * (sign * rho),
+                    )
+                }
+                Fill::Chord => {
+                    let (ra, rb) = (c + ua * (sign * rho), c + ub * (sign * rho));
+                    let (ra_t, rb_t) = (c_t + ua_t * (sign * rho), c_t + ub_t * (sign * rho));
+                    (
+                        ra * (1.0 - p) + rb * p,
+                        ra_t * (1.0 - p) + rb_t * p,
+                        rb - ra,
+                    )
+                }
+            };
+            let n = s_t.cross(s_p);
+            let n = if n.dot(u) < 0.0 { -n } else { n };
+            patch += wt * wp * (-sign) * s.dot(n);
+        }
+    }
+    let strips = sign * 2.0 * (2.0 * r * r * k * rho);
+    (patch + strips) / 3.0
 }
 
 /// The truth helper against the probe's independent script (complex-step derivatives,
@@ -345,6 +396,29 @@ fn a_joint_is_cut_at_its_tangent_points_wherever_its_seams_lie() {
         assert!(
             (v - t).abs() < 1e-7,
             "bend {bend} rho {rho} seams {seams:?}: {v} against {t}"
+        );
+    }
+}
+
+/// Row PF3170: a SolidCraft-sized elbow, `r` 40 bent `pi / 2` (the pin's #27115 elbow), its
+/// whole joint rounded at `r / 10` and `r / 8` with the seams together at the inner point and
+/// at the tangent points: each builds solid with the truth's volume. The joint is cut where its
+/// crease turns over and the two lenses meet there as at `r` 10. (On 12-12 these were refused
+/// `MixedOfFourEdges` only because legs of a fixed 30 ended inside the joint: [`leg`].)
+#[test]
+fn a_solidcraft_sized_elbows_joint_rounds_to_two_lenses() {
+    let (r, b) = (40.0, FRAC_PI_2);
+    for (rho, seams) in [
+        (4.0, [0.0, 0.0]),
+        (5.0, [0.0, 0.0]),
+        (5.0, [FRAC_PI_2, FRAC_PI_2]),
+    ] {
+        let body = elbow(r, b, seams[0], seams[1]);
+        let (_, v) = rounded(&body, b, rho);
+        let t = truth(r, b, rho);
+        assert!(
+            (v - t).abs() < 1e-12 * t,
+            "rho {rho} seams {seams:?}: {v} against {t}"
         );
     }
 }

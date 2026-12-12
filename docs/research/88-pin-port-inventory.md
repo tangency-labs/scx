@@ -89510,8 +89510,8 @@ an end and beyond reach of it stays off. The pin's route here (`blend_corner::en
 the vertex placed by `intersect::curve_class::p7::onto_seam`, ledger: not-needed, replaced by these insert
 functions) decides on-edge with an SMLib parameter tolerance; scx needs none.
 - Truth: the round's volume is the elbow's plus the concave half's lens (`mitre_elbow::truth_halves` at
-  R 40, rho 5), 804516.160876625; scx 804516.160876606 (1.9e-8). The chamfer adds 166.666666 (between 0 and
-  the round's lens, 268.442). Both one made face, Full-clean (class Solid, no findings).
+  R 40, rho 5), 804516.160876625; scx 804516.160876606 (1.9e-8). The chamfer adds 166.666666 (exactly the chord
+  lens of a 2.5 ball, as the pin; not a bound by the round's lens: PF3171 below). Both one made face, Full-clean (class Solid, no findings).
 - Tests: `elbow_record::the_inner_half_of_solidcrafts_elbow_rounds_as_one_face`, `..._chamfers_as_one_face`
   (the record body as `tests/data/mitred_elbow_753.txt`, 4 KB; one body for both calls).
 - Pin: the record body does not read on the pin through STEP (no pcurves); the pin's own elbow test is
@@ -90264,6 +90264,47 @@ dome's cost is not from it (not bisected; 729 not measured).
 Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, one side
 1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.
 
+## PF3170 + PF3171 as built (12-06, area-elbow-1-1): the R 40 elbow, and what an Equal chamfer holds on a varying wedge
+
+**PF3170 (R 40 elbow refused `MixedOfFourEdges`): a test-helper fault, not a kernel gap.** `mitre_elbow::elbow_of` made
+legs of a fixed 30 from the mitre. The joint reaches `k r` from the mitre's centre along each axis (`k = tan(b / 2)`),
+40 at `r` 40 bent `pi / 2`, so leg A's end cap cut the joint: another body, with vertices where the cap's circle meets
+the mitre (pin: `(30, +-26.46, -30)`). The refused vertex was that cap corner, a real four-edge vertex with a convex
+and a concave round, which `MixedOfFourEdges` refuses as the pin's `MIXED_CORNER_OF_FOUR_EDGES` does. On the same
+short-legged body the pin refuses the concave half too (`Fillet Solver Error: Unable to Process Rollover`). With legs
+long enough every layout of the review's probe builds: `r` 40, bend `pi / 2`, seams `(0, 0)`, `(pi/2, -pi/2)`,
+`(pi/2, pi/2)`, `(-pi/2, -pi/2)`; inner, outer, both halves and the whole joint; rho 4 and 5 (32 of 32 built on
+main's code). The pin on the proper elbow (`r` 40, legs `4 r`, its boolean then its crease cut, `split_edges_at`):
+each half alone builds, rho 4 / 5: inner +172.054248081 / +268.441557637, outer -174.067457625 / -272.373607527; both
+halves in one call refused (`EdgeFacesTangent` / `CornerEdgesNotComputed` / `NoRoom` by seam layout), which scx
+builds (beyond the pin there; the halves' sum is the truth). Change: legs are `leg(r) = 3 r` (30 at `r` 10, so every
+`r` 10 test and truth is unchanged), the half-space blocks `max(200, 10 r)`, and `elbow_of` asserts `k r < leg`.
+Test `mitre_elbow::a_solidcraft_sized_elbows_joint_rounds_to_two_lenses`: whole joint, `r` 40, rho 4 and 5, seams
+together and at the tangent points; solid, volume = `truth` to 1e-12 relative.
+
+**PF3171 (Equal chamfer 2.5 adds 500/3): the setbacks are not held, and the pin's chamfer is the same.** Both
+kernels build the inner half's chamfer as the chord of the round of radius `2.5 tan(wedge / 2)` read at the
+chain's middle, where the wedge is `pi - b` (radius 2.5 at a right bend): scx's fixed-offset chamfer (80 "BL54 as
+built", the pin's `two_offsets.rs` convention; `DefSize::Setbacks` is used only in BL54c's stationwise case).
+- Measured on the built body: the rail on tube A lies `2.5 k |cos t|` down A's generator from the joint's point at
+  `t` (to 1e-6 at every sampled point), so the setback is 2.5 at the middle only and falls to nothing at the tangent
+  points. A chamfer holding 2.5 there cannot exist: the wedge opens to a straight angle and the ball whose chord it is
+  grows without bound; it would also not end at the tangent vertices as one face.
+- Truth: `mitre_elbow::lens` now takes a `Fill` (`Round`, or `Chord`: the ruled face between the round's rails), by
+  the divergence theorem over the two strips (closed form) and the fill's patch (Gauss-Legendre 48 x 48). The chord
+  lens of a 2.5 ball at `r` 40 is 166.66666666667 (a numpy check of the same integral: 166.666666666675; 666.666666
+  at rho 5), scx's chamfer 166.666666, the pin's 166.666666666 (concave) and -166.666666666 (convex).
+- Test `elbow_record::the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face` now asserts the volume against that
+  chord truth to 1e-12 relative and the rail's form on A, replacing the bound "fills less than the round's lens" (it
+  held here, but is not a truth: the round's leg `rho cot(beta / 2)` falls below 2.5 past wedge 126.9 deg). The
+  `scx_blend::size` module docs said a chamfer of distances holds its setbacks wherever the wedge varies; they now say
+  what the code does (the BL54 fixed offsets; held setbacks only in BL54c's case). The PF3145 section's wording above
+  is corrected to match.
+- Removed: none (the chamfer test's bound is replaced by the exact truth; its other assertions stay).
+- Pin costs (instructions:u, one P-core, best of 3, probe incl. the volume and check after the op; the elbow alone
+  1386.4e6): r 5 inner round 3364.9e6 (op ~1978e6), chamfer 2.5 inner 2588.8e6 (op ~1202e6), r 5 outer round
+  3586.1e6 (op ~2200e6). scx: no kernel code changed (size.rs docs only), so main = branch; scx's op not measured.
+- retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none. Ledger: no pin function.
 ## PF3224 + PF3225 as built (12-06)
 
 Input refusals found by SolidCraft tests (PF3018 B30); no pin op for the first, the pin's `region_place` for the second.
