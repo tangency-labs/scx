@@ -34,7 +34,7 @@
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
@@ -2127,16 +2127,30 @@ pub(crate) fn side_face_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool 
 /// round of one radius whose spines lie in one plane off a shared plane support, crossing
 /// there, and whose two rails beside the sharp edge leave their supports at one point on
 /// both rounds, within four tolerances and the runs' bound. Read at the route, off the
-/// plan's traces; the solve checks the same ends again.
+/// plan's traces; the solve checks the same ends again. Not where the torus's band on the
+/// shared support has no length between this turn's crossing and the one at its edge's other
+/// end ([`band_vanishes`], row `PF3164`, `SD380`): no mitre there leaves the band a face.
 pub(crate) fn plane_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    plane_crossing(body, plan, corner).is_some_and(|here| !band_vanishes(body, plan, &here))
+}
+
+/// [`plane_turn`]'s turn as read at the route: the vertex, the torus's edge and form, and
+/// where the two spines cross (on the plane `r` off the shared support).
+struct PlaneCrossing {
+    vertex: VertexId,
+    edge: EdgeId,
+    ring: Ring,
+    point: Point3,
+}
+
+/// The turn at `corner` as [`plane_turn`] routes it, before its band is read; `None` where
+/// it is not [`plane_mitre`]'s.
+fn plane_crossing(body: &Brep, plan: &Plan, corner: &Corner) -> Option<PlaneCrossing> {
     let v = corner.vertex();
     let ([a, b], [s]) = (corner.blended(), corner.others()) else {
-        return false;
+        return None;
     };
-    let (Some(at), Some(sharp)) = (body.vertex(v).map(scx_brep::Vertex::point), body.edge(*s))
-    else {
-        return false;
-    };
+    let (at, sharp) = (body.vertex(v)?.point(), body.edge(*s)?);
     let beside: Vec<_> = sharp.fins().map(|f| f.face).collect();
     let mut bound = 0.0_f64;
     let mut ends = Vec::with_capacity(2);
@@ -2144,18 +2158,18 @@ pub(crate) fn plane_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let mut shared = Vec::with_capacity(2);
     for e in [*a, *b] {
         let Some(run) = run_of(plan, e) else {
-            return false;
+            return None;
         };
         exact.push(run.exact());
         bound = bound.max(run.bound());
         let Some(j) = run.faces().iter().position(|f| beside.contains(f)) else {
-            return false;
+            return None;
         };
         let Some(end) = foot_at(body, run, j, v, at) else {
-            return false;
+            return None;
         };
         let Some(&other) = run.faces().get(1 - j) else {
-            return false;
+            return None;
         };
         shared.push(other);
         ends.push(end);
@@ -2164,23 +2178,74 @@ pub(crate) fn plane_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let reach = 4.0 * tol + bound;
     let ([fa, fb], [pa, pb], [ea, eb]) = (shared.as_slice(), ends.as_slice(), exact.as_slice())
     else {
-        return false;
+        return None;
     };
-    let Some(face) = body.face(*fa).filter(|_| fa == fb) else {
-        return false;
-    };
-    let Some((cyl, tor, plane, _)) = plane_pair([ea.as_ref(), eb.as_ref()], face.surface()) else {
-        return false;
-    };
-    let Some(spines) = Spines::of(&cyl, &tor, &plane, tol) else {
-        return false;
-    };
+    let face = body.face(*fa).filter(|_| fa == fb)?;
+    let (cyl, ring, plane, i) = plane_pair([ea.as_ref(), eb.as_ref()], face.surface())?;
+    let spines = Spines::of(&cyl, &ring, &plane, tol)?;
     let p = *pa + (*pb - *pa) * 0.5;
-    (*pa - *pb).length() <= reach
-        && spines
-            .crossing(at)
-            .and_then(|xc| spines.lift(xc, p, reach))
-            .is_some()
+    if !((*pa - *pb).length() <= reach) {
+        return None;
+    }
+    let xc = spines.crossing(at)?;
+    spines.lift(xc, p, reach)?;
+    Some(PlaneCrossing {
+        vertex: v,
+        edge: if i == 0 { *b } else { *a },
+        ring,
+        point: spines.origin + spines.x * xc,
+    })
+}
+
+/// Whether the torus's band on the shared support at `here` vanishes (row `PF3164`, `SD380`):
+/// the other end of its edge is a [`plane_turn`] too, of the same torus, and along the edge
+/// the two crossings of the spines, where the band's rail ends at either turn, leave it no
+/// more than the tolerance between them (an arc shorter than the rounds allow: each side's
+/// round takes the whole band). Read about the torus's axis, in the edge's own sense from
+/// `here`'s end. Exact in the form read: the crossings are the spines' closed-form ones, as
+/// [`plane_mitre`] builds them. `false` where the other end is no such turn: a band that
+/// runs on (tangent into the next round, or ended otherwise) is not judged here.
+fn band_vanishes(body: &Brep, plan: &Plan, here: &PlaneCrossing) -> bool {
+    let Some(edge) = body.edge(here.edge) else {
+        return false;
+    };
+    let [s, t] = edge.ends();
+    let far = if s == here.vertex { t } else { s };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return false;
+    };
+    let there = plan
+        .corners()
+        .iter()
+        .find(|c| c.vertex() == far && far != here.vertex)
+        .and_then(|c| plane_crossing(body, plan, c))
+        .filter(|x| x.edge == here.edge);
+    let (Some(there), Some(near), Some(away)) = (
+        there,
+        body.vertex(here.vertex).map(scx_brep::Vertex::point),
+        body.vertex(far).map(scx_brep::Vertex::point),
+    ) else {
+        return false;
+    };
+    let (o, x, y) = (
+        here.ring.frame.origin(),
+        here.ring.frame.x().as_vec(),
+        here.ring.frame.y().as_vec(),
+    );
+    let angle = |p: Point3| fmath::atan2((p - o).dot(y), (p - o).dot(x));
+    let turn = |d: f64| d.rem_euclid(TAU);
+    let wrap = |d: f64| (d + core::f64::consts::PI).rem_euclid(TAU) - core::f64::consts::PI;
+    let (a0, a1) = (angle(near), angle(away));
+    let mid = angle(curve.point(interval.mid()));
+    // the edge's sense about the axis from `here`'s end, and its sweep
+    let (sense, sweep) = if turn(mid - a0) < turn(a1 - a0) {
+        (1.0, turn(a1 - a0))
+    } else {
+        (-1.0, turn(a0 - a1))
+    };
+    let from = wrap(sense * (angle(here.point) - a0));
+    let to = sweep + wrap(sense * (angle(there.point) - a1));
+    !((to - from) * here.ring.major > body.resolution().approx().mm())
 }
 
 /// Solves the turn mitre at `v` of a cylinder and a torus round on one plane support, `[a,
