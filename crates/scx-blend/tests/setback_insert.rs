@@ -27,8 +27,8 @@ use scx_blend::{
     ScaleFound, ScaleGrid, SetBack, SetbackError, SetbackWhy, Size, TooShortWhy, blend_with,
     g1_scale, plan, setback_fill, setback_hole,
 };
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -468,12 +468,14 @@ fn asked_setbacks_too_short_for_a_convex_fill_name_the_scale_that_builds() {
 }
 
 /// A setback asked at a vertex where its one round only ends (the block's corner, the x edge
-/// alone rounded or chamfered) has no corner to set back: refused as the caller's argument,
-/// however long, as the pin refuses it (`arguments_are_checked_before_the_kernel`, PF1372),
-/// never left unread. A setback with no vertex is read only where a corner is set back, so
-/// the same round with one builds.
+/// alone rounded or chamfered) has no corner to set back. The pin refuses it as the caller's
+/// argument (`arguments_are_checked_before_the_kernel`, PF1372); under the 12-12
+/// pick-warnings ruling (row PF3126) scx builds the blend as if it were not asked, however
+/// long, and names it ([`NotHonoured::SetbackAtRoundEnd`]), never leaving it unread in
+/// silence. A setback with no vertex is read only where a corner is set back, so the same
+/// round with one builds.
 #[test]
-fn a_setback_where_its_round_only_ends_is_refused() {
+fn a_setback_where_its_round_only_ends_is_named_and_the_round_built() {
     let body = block();
     let [x, _, _] = corner_edges(&body);
     let corner = body
@@ -495,20 +497,26 @@ fn a_setback_where_its_round_only_ends_is_refused() {
             }],
             ..BlendOptions::default()
         };
-        let err = run(&body, core::slice::from_ref(&a), &at).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                InsertError::ViaSetback {
-                    vertex,
-                    why: SetbackWhy::AtEnd,
-                    ..
-                } if vertex == corner
-            ),
-            "{err:?}"
+        let made = run(&body, core::slice::from_ref(&a), &at).unwrap();
+        sound(&made.done.body);
+        let named: Vec<_> = made
+            .done
+            .report
+            .warnings
+            .iter()
+            .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+            .collect();
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].entity, Entity::Edge(x));
+        assert_eq!(
+            named[0].kind,
+            WarningKind::PickNotHonoured {
+                why: NotHonoured::SetbackAtRoundEnd { vertex: corner }
+            }
         );
-        assert_eq!(err.kind(), ErrorKind::Refused);
-        assert_eq!(err.row(), None);
+        let plain = run(&body, core::slice::from_ref(&a), &BlendOptions::default()).unwrap();
+        let (v, w) = (vol(&made.done.body), vol(&plain.done.body));
+        assert!((v - w).abs() < 1e-9 * w, "{v} vs {w}");
     }
     let anywhere = BlendOptions {
         setbacks: vec![SetBack {
