@@ -3231,3 +3231,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: built as picked once, no warning (nothing is left unhonoured). An edge asked at two different sizes or sections is two requests for one edge and stays refused (`PlanError::Twice`), as in the pin. Two equal radius laws over different edge sets are two requests too (a law is read along its own ask's chain), so an edge they share stays refused. An ask left out whole as a repeat keeps the caller's indices on the made faces and refusals. `replace_faces` reads a face asked twice with one surface as one pick and refuses it with two (`ReplaceRefusal::Repeated`).
 - Evidence: research 88, "PF3126 PF3127 PF3132 pick warnings slice 2 as built".
 - Seen: current pin.
+
+### `cross-shell-crossing-unchecked`
+
+**A pin bug: the pin builds a blend face that crosses another shell of the same body, and its full check calls the result valid.**
+
+- Input: SolidCraft's `square_and_circular_tubes` (an open 80 mm square tube and a separate circular tube of radius 15 about (35, 35), both 10 high, one sheet body), the square tube's corner edge at (0, 0, 5) chamfered equally (scx's `sc_sides::a_corner_chamfer_beside_a_separate_circular_tube_names_no_size_that_breaks_through`, row `PF3038`).
+- Truth: the chamfer's plane `x + y = d` meets the circular tube once `d > 70 - 15√2` (48.79, the distance from (35, 35) to the plane less 15). Past that, the chamfer face crosses the tube's faces away from any edge they share, so the body crosses itself. No such body is valid.
+- solidcore (ba1011fe0d, probe of `solidcore_ops::blend`): at 85 it refuses `TooLarge { size: 79.99, why: RailLeavesFace, builds: true }`. It builds 79.99, 60 and 50, and `CheckLevel::All` calls each one valid.
+- scx: 79.99 is refused as `BreaksThrough` (the room check, row `BL40`), and 48 builds. At 85 scx builds the fit 79.99 once, as the pin does (#27797). That build is refused, so the refusal names no size (`fits` 0).
+- Evidence: research 88, "PF3038 fit named only where it builds as built".
+- Seen: current pin.

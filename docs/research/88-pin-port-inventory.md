@@ -91534,6 +91534,50 @@ inversion that reads no foot is still "not on it"; budget and stop still pass th
 - Flips: 0. The whole scx-blend program (2315 tests) passes unchanged; `t_rig` (10 tests, `rig_corpus_progress` gate included) passes with no line moved.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 - slow-downs: one `foot_within` call (two curve evaluations) only for a foot outside the interval; none for an inside one.
+
+## PF3036 as built (12-12, tangent-chain-1): a spindle revolution's normal field
+
+SolidCraft's bulged bar is the whole turn of an arc of 92.5 about a point 70 from the axis,
+on the far side of the axis from the arc: the lemon of a spindle torus. scx keeps it as a
+procedural revolution, since `Torus` holds only ring tori. scx-bodyq's normal field
+(`along::Field::of`, read by `tangent_all_along`, `convex_at` and the other closed-form
+readers) had no case for a procedural surface, and a revolution has no exact net to read
+through its pcurves. So every edge on the bar's face was `Unsupported(Nurbs)`, and the stem
+foot's tangent chain stopped after 1 edge with 2 left undecided.
+
+- `Field::spindle`: a revolution that `Revolution::spindle` reads as one part of a spindle
+  torus gets the torus's closed-form field, built from the view's frame. On the apple the
+  major radius is `R`. On the lemon it is `-R`: the tube centre is across the axis. The
+  foot, implicit polynomial and bends are the torus's, and all of them hold for a signed
+  major radius. The sign of the natural normal is read once from `Procedural::normal`
+  against `n0` at the generator's middle. The two vectors are parallel there, so a unit dot
+  product within 0.5 of +1 or -1 picks the sign, and any other value gives no field. That
+  is one up-front read, not a fallback. The torus's sizes come from the view, which rounds
+  the centre's distance from the axis once (about 1e-14 mm). The edge points the field is
+  read at lie off the surface by their recorded accuracy, which is far larger.
+- The pin reads the face through SMLib's NURBS evaluation at the use's pcurve point
+  (`edge_turn::convex_at` / `face_use_normal`, after `give_trims`). scx reads the exact
+  definition by enclosure, so it does not follow the pin's route here. The case: the pin's
+  route needs a net that scx's revolution does not have, and the closed form is exact.
+- Result: the foot's chain gives all 14 edges, as the pin does, with none undecided.
+  Rounds of 8 and 5 on it are refused, as the pin refuses them.
+- Tests:
+  - `sc::b5::rounds::a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming_it`
+    is un-ignored and checks the chain and r 8 and 5.
+  - New: `the_bulged_bar_s_rims_are_read_on_its_spindle_face`. Both rims are NotTangent at
+    acos(30/92.5) and Convex.
+  - The pin's r = 2 check is a separate ignored test,
+    `a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused`. It is held
+    for PF3263: the trace stops `Undecided` at a station on the foot's 0.1-long piece on the
+    bar's face, where the pin answers TooLarge.
+- Check lines:
+  - retries: none.
+  - sampled: none.
+  - slow-downs: one extra `normal` and `point` evaluation each time a spindle revolution's
+    field is built. Before this change such a face was refused, so there is no "before"
+    cost to compare.
+  - pin-shape: none.
+  - solidcore bugs: none.
 ## PF3239 rim-cost-1 slice 1 as built (12-12)
 
 rod_into_thread seam 0 u: the one general pair (rod cylinder x screw NURBS wall) is answered by
@@ -91785,3 +91829,140 @@ Built:
 Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none new (docs/12
 `overflowed-round-drops-an-asked-edge` extended). slow-downs: the Carry path does main's work plus a face scan per taken edge
 (see the cost table in the slice report). Drop skips the carry.
+## PF3185 + PF3187 as built (12-06, r20-band-1): a used-up face's own far edge; a leaving round beside a concave one
+
+**PF3185 case.** The 50 x 50 x 20 block, its floor front edge rounded at R and its top front
+edge at 5, two asks in one call. At 20 and 20 - 1e-6 main refused (`BandsCross`); 20 + 1e-6
+built the two rounds one after the other (45271.506423). The pin refuses all three (`NoRoom`)
+and builds the same body one round after the other (45271.506899 at 20).
+
+**Change.** `rest::rests` (rows `PF2782`, `PF3151`) reads the used-up front face as off the
+face also where the face's own far edge (an edge of the face at one of its far vertices) is
+asked: that round has no face to stand on either. The joint request takes the route it takes
+past 20: the floor round goes first (`overflow_first`, row `PF1271`) and the top round rounds
+the edge it leaves, between the top and the floor round's cylinder. Values (scx = the pin's
+one-after-the-other build = a closed form by Green's theorem over the section, in
+`short_edge_mitre.rs`):
+
+| R | main | branch | closed form | pin joint | pin one after the other |
+|---|---|---|---|---|---|
+| 19.9 | BandsCross | BandsCross | | NoRoom | 45319.016469 |
+| 20 - 1e-6 | BandsCross | 45271.507375 | 45271.507375 | NoRoom | 45271.507375 |
+| 20 | BandsCross | 45271.506899 | 45271.506899 | NoRoom | 45271.506899 |
+| 20 + 1e-6 | 45271.506423 | same | 45271.506423 | NoRoom | 45271.506423 |
+
+**PF3187 case.** The block less a notch x < 10, z > 10 through its depth (front face
+L-shaped, reflex vertex (10, 0, 10)), floor front edge at R and the notch's inner (concave)
+edge at 2. Short of 20 the floor round's rail leaves the front face where it drops to 10;
+the crease trim that ends it takes regions of one bend only and refused the concave inner
+round (`Unrolled`, `Concave`). The pin refuses too (`TooLarge`, 9.99, `RailLeavesFace`). Both
+kernels build the two one after the other, equal in either order.
+
+**Change.** `overflow_first` also leads with the convex chains, together, where a convex
+chain's rail leaves its face across a sharp edge (`Overflow::Leaves`, not smooth) and the plan
+holds concave chains with no vertex in common with any convex chain; the concave rounds round
+what the convex ones leave. Decided from the plan before anything is built (no retry): the
+crease trim would refuse such a mix by its first check. A first form that led with the leaving
+chain alone split a full round from its other half (`touching_rails`
+`a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds`, `EdgesOverlap`); all convex
+chains go first together instead.
+
+| R | main | branch | scx / pin one after the other (both orders) | pin joint |
+|---|---|---|---|---|
+| 10 | 43969.911184 | same | 43969.911184 / | |
+| 15 | Unrolled Concave | 42642.167619 | 42642.167619 / | |
+| 19.9 | Unrolled Concave | 40876.227422 | 40876.227422 / 40876.227422 | TooLarge 9.99 |
+| 19.999 | Unrolled Concave | 40835.978554 | 40835.978554 / | TooLarge |
+| 20 - 1e-6 | 40835.571494 | same | 40835.571494 / 40835.571494 | TooLarge |
+| 20 | 40835.571087 | same | 40835.571087 / 40835.571087 | TooLarge |
+
+**Tests** (`short_edge_mitre.rs`): `a_floor_round_as_high_as_the_block_with_the_top_front_round_goes_first`
+(20 - 1e-6, 20, 20 + 1e-6 against the closed form and the pin's one-after-the-other build),
+`a_floor_round_leaving_a_notched_front_goes_before_the_notch_round` (19.9, 20 - 1e-6, 20
+against the pin's one-after-the-other build). No pin test (the pin refuses both joints).
+
+**PF3186 (not built: design question).** FF with TF past 20: at 20 + 1e-6 the top front edge
+lives on beside the floor round's rail (`left_of`) and is rounded where it is (the
+one-after-the-other body); from about a zone past 20 the floor round takes it away whole and
+`carry_swallowed` (row `PF2798`) carries its round alone (`A ∩ B`): 20.1 gives 45421.382515
+(`A ∩ B`) where one after the other gives 45223.787847 (the pin's the same; the pin's joint
+drops TF: 45664.936014). With LT too: 45165.146022 vs 44972.279908 (pin joint 45397.000039).
+Proposal in the hand-back.
+
+**Measured** (instructions:u, one core, best of 3, the blend alone: run minus the run
+building only the body and picks; scx test profile with debug assertions on, one tree, main =
+the branch's two source files reverted; pin = its release probe, `blend` alone):
+
+| case | main | branch | pin joint | pin one after the other |
+|---|---|---|---|---|
+| FF20 + TF5 | 66.7M (BandsCross) | 96.2M (built) | 31.5M (NoRoom) | 179.6M |
+| FF19.9 + TF5 | 21.38M (BandsCross) | 21.38M (same) | | |
+| FF20+1e-6 + TF5 | 77.4M | 76.8M | | |
+| notch FF19.9 + inner 2 | 10.4M (Unrolled) | 1313.8M (built) | 107.5M (TooLarge) | 274.6M |
+| notch FF20 + inner 2 | 1388.2M | 1388.2M | | |
+| notch FF10 + inner 2 | 106.3M | 106.3M | | |
+
+Slow-downs: the notch at 19.9 now builds by the two-pass route main already takes at 20
+(1388M there), 4.8x the pin's one-after-the-other build (the pin refuses the joint ask); the
+cost is that route's, unchanged by this row (suggested SD row). FF20 + TF5 builds at 0.54x the
+pin's one-after-the-other. Retries: none (the route is chosen from the plan before anything is
+built). Sampled: none. Pin-shape: none.
+
+## PF3185 review fix as built (12-06, r20-fix-1): the far edge counts only along the whole rail
+
+Review r20-review-1 (verdict FIX, narrow): PF3185's clause in `rest::rests` read a used-up face
+as off wherever its own far edge was asked, also where that edge runs beside only part of the
+rail. On the 50 x 50 x 20 block less a notch `x < 10, z > nz` (N10, N15) the front face is
+L-shaped and used up at R in [20 - zone, 20], and the tall part's top front edge (TFhi, `x`
+10..50) lies along the rail; asking it moved main's below-H route to the past-H one, which
+refused `PastSideEdge` (N15 TFhi5 / TFhi8, N10 TFhi8) or built the one-after-the-other body
+(N10 TFhi3 / TFhi5, N15 TFhi3) where main built `A ∩ B`.
+
+Fix: in `meets_asked` the face's own edge at a far vertex counts only where it covers the rail,
+`(at_end == of_face) || (of_face && !at_end && covers())`, with `covers` true when the edge's end
+points, read along `d` from the middle, reach `min(from, to) + zone` and `max(from, to) - zone`.
+Two dot products per asked far edge of a used-up face.
+
+Results (scx, Full-clean): all 12 notched cases (N10 / N15, TFhi 3 / 5 / 8, R 20 - 1e-6 and 20)
+build `A ∩ B` (scx Boolean of the single rounds, equal to 1e-11) and equal main's values;
+N15 FF20 + TFhi5 43022.554195. The pin refuses these joint asks (`NoRoom`) and refuses one after
+the other too. The plain-block PF3185 cases are unchanged (FF20 + TF5 45271.506899, = closed form
+and the pin's one-after-the-other build). PF3187 is untouched.
+
+Test: short_edge_mitre
+`a_stepped_front_upper_edge_with_the_floor_round_at_the_height_builds_a_and_b` (12 cases);
+the PF3185 and PF3187 tests unchanged.
+
+Cost, op-only instructions:u, best of 3 (scx: test profile, debug assertions on, one pinned
+core; pin: release probe, one pinned core, other host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| plain FF20 + TF5 | 66.69M (refuses BandsCross) | 96.21M (builds) | joint 31.54M (refuses NoRoom); one after the other 179.6M (builds) |
+| N15 FF20 + TFhi5 | 183.58M (builds) | 183.64M (builds, +0.03%) | joint 202.91M (refuses NoRoom) |
+
+Check lines: retries: none. sampled: none. slow-downs: two dot products per asked far edge of a
+used-up face (+0.03% on N15 FF20 + TFhi5). pin-shape: none. solidcore bugs: none.
+## PF3038 fit named only where it builds as built (12-12, fit-name-1)
+
+**Row.** A chamfer of 85 on the square tube's corner edge, beside a separate circular tube in the same sheet body (SolidCraft's `square_and_circular_tubes`), was refused `TooLarge` naming 79.99 (the rails leaving the walls). 79.99 is itself refused `BreaksThrough`: the plane `x + y = d` meets the circular tube once `d > 70 - 15√2` (48.79).
+
+**The pin's rule (#27797, `solidcore_ops::blend::blend_impl`).** When a blend of one size is refused as too large, the pin builds the kernel's estimate once, at the same options. It names the estimate only where that build succeeds; otherwise it names no size (0). The ledger mapped #27797 as "refusal wording only". That was wrong: it changes which size is named. Pin probe (ba1011fe0d, `solidcore_ops::blend` on the same sheet): at 85 the pin answers `TooLarge { size: 79.99, why: RailLeavesFace, builds: true }`, and it builds 79.99, 60, 50 and 48, each called valid by `CheckLevel::All`. Its check misses the chamfer face crossing the other shell (docs/12 `cross-shell-crossing-unchecked`).
+
+**Change.** `scx_blend::blend_with` now runs the blend (`insert::blend_given`, the old body). A `TooLarge` result goes to `insert::fit_named_if_built`, under the pin's conditions:
+- every ask is of one size: a radius, a chord width or an equal chamfer's distance;
+- the fit is under that size.
+When both hold, the blend is built once with every ask at the fit. Where that build succeeds, the refusal stands. Where it is refused, the refusal names no size (`fits` 0, edge and site kept). A stop or an exhausted budget from that build is the answer. A Roll-over's first pass (`rollover::cusp`) calls `blend_given`, as the pin's passes call `blend_impl_in`. `with_estimated_sizes` is not needed: no scx caller searches sizes. `InsertError::TooLarge`'s Display names no size at 0.
+
+**Fits that change** (whole scx-blend program run on the branch; the other 2319 tests pass unchanged):
+- `sc_sides::a_corner_chamfer_beside_a_separate_circular_tube_names_no_size_that_breaks_through` (was the ignored `..._names_a_distance_that_builds`): 85 now names none. 79.99 is refused `BreaksThrough`, 48 builds.
+- `chamfer_sides_chain::facing_sides_of_two_notches_are_still_checked`: the fit 0.665 is refused `BandsCross` when built, so none is named. It was 0 < fits < 1.
+- `knife_chamfer::the_limit_holds_with_the_wall_split_along_its_length`: the limit less the margin (184.023) is refused `Unrolled` when built (the rail rolls onto the split's other face), so none is named. The pin's test reads the limit function alone and does not build it.
+
+No test removed.
+
+**Costs.** instructions:u on one pinned core, best of 3, op = run less load-only. scx: test profile (debug assertions on). Pin: release probe on another host, one call per process.
+- Chamfer 85 refused: main 22.16M, branch 40.19M (1.81x: the one verification build at 79.99). The pin takes 178.60M, so the branch is 0.23x the pin. The pin pays the same build: its 79.99 build alone is 100.70M.
+- Built cases are untouched (the new code runs only on a `TooLarge` refusal).
+
+Check lines: sampled: none. retries: none (the verification build always ends in the refusal; it only decides whether the size is named, as the pin's #27797 build does; declared here and at the site). slow-downs: every one-size `TooLarge` refusal pays one blend more, the pin's own (refusal 22.16M -> 40.19M here; the site has a `// perf:` comment). pin-shape: none. solidcore bugs: `cross-shell-crossing-unchecked`.
