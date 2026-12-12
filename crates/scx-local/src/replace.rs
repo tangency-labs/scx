@@ -2715,20 +2715,10 @@ impl Work<'_, '_> {
         let Some(new) = self.new.get(&g).cloned() else {
             return Ok(());
         };
-        // The face's vertices, then its edges' middles: a face whose every vertex is a pole
-        // (one face revolved from the axis back to it, row PF3015) has no normal at any of
-        // them, its edges' middles do. A middle is made only where no point before it decided.
-        let corners = face.uses().map(|u| u.start().point());
-        let middles = face
-            .uses()
-            .filter_map(|u| match &u.edge().geometry().shape {
-                EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
-                EdgeShape::Collapsed => None,
-            });
         match faces_alike(
             face.surface(),
             &new,
-            corners.chain(middles),
+            side_points(face),
             self.budget,
             self.stop,
         )? {
@@ -4461,6 +4451,30 @@ pub(crate) fn run_holding(c: &Curve, a: f64, b: f64, m: f64, tol: f64) -> (f64, 
 /// is a few times the sag (a Bezier top's came to 2x the ask): asked the whole tolerance it
 /// certified 1e-5 against a bar of 5e-6, asked a quarter it is within the bar.
 const TRACE_ASK: f64 = 0.25;
+
+/// The points a face's side is read at ([`faces_alike`]): its vertices, then its edges'
+/// middles. A vertex at a collapsed edge is a pole of the face's surface, and of the surface
+/// that replaces it: a normal read there is `S_u x S_v` with one partial at rounding size, so
+/// its direction is noise and may point either way (shell-review-1 F1: a revolved nose whose
+/// offset pole stands a cut's gap off the axis). Such a vertex is skipped. A face whose every
+/// vertex is a pole (one face revolved from the axis back to it, row PF3015) is decided at
+/// its edges' middles. A middle is made only where no point before it decided.
+pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
+    let collapsed = |e: &EdgeShape| matches!(e, EdgeShape::Collapsed);
+    let corners = face
+        .uses()
+        .filter(move |u| {
+            !collapsed(&u.edge().geometry().shape) && !collapsed(&u.prev().edge().geometry().shape)
+        })
+        .map(|u| u.start().point());
+    let middles = face
+        .uses()
+        .filter_map(|u| match &u.edge().geometry().shape {
+            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            EdgeShape::Collapsed => None,
+        });
+    corners.chain(middles)
+}
 
 /// Below this cosine the old and new normals, or an edge's old and new runs, are taken as
 /// square to each other.

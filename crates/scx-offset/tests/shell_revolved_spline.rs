@@ -42,22 +42,31 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-/// The Bezier and the axis back, turned about the profile's `y` axis.
-fn spindle() -> Brep {
+/// Raises a Bezier's degree by one (`Segment::bezier` takes degree 4 and up).
+fn elevate(p: &[Point2]) -> Vec<Point2> {
+    let n = p.len() - 1;
+    let mut q = vec![p[0]];
+    for i in 1..=n {
+        let a = i as f64 / (n + 1) as f64;
+        q.push(Point2::new(
+            a * p[i - 1].x + (1.0 - a) * p[i].x,
+            a * p[i - 1].y + (1.0 - a) * p[i].y,
+        ));
+    }
+    q.push(p[n]);
+    q
+}
+
+/// The Bezier through `pts`, from the axis back to it, and the axis back, turned about the
+/// profile's `y` axis.
+fn revolved(pts: &[(f64, f64)]) -> Brep {
     let d = Document::default();
-    let pts = [
-        (0.0, 0.0),
-        (10.0, 0.0),
-        (24.0, 30.0),
-        (26.0, 90.0),
-        (10.0, 150.0),
-        (0.0, 180.0),
-    ]
-    .map(|(x, y)| Point2::new(x, y));
-    let profile = vec![
-        Segment::bezier(&pts).unwrap(),
-        Segment::line(Point2::new(0.0, 180.0), Point2::new(0.0, 0.0)),
-    ];
+    let mut pts: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+    while pts.len() < 5 {
+        pts = elevate(&pts);
+    }
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
+    let profile = vec![Segment::bezier(&pts).unwrap(), Segment::line(last, first)];
     let frame = Frame::new(
         Point3::ORIGIN,
         Vec3::new(0.0, -1.0, 0.0),
@@ -70,17 +79,25 @@ fn spindle() -> Brep {
         .body
 }
 
-#[test]
-fn a_body_revolved_from_one_spline_from_the_axis_back_to_it_shells() {
-    let b = spindle();
+/// The pin PR's spindle.
+fn spindle() -> Brep {
+    revolved(&[
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (24.0, 30.0),
+        (26.0, 90.0),
+        (10.0, 150.0),
+        (0.0, 180.0),
+    ])
+}
+
+/// Shells `b` closed inward by each wall and checks the walls' volumes against `want`, two
+/// faces, Full check Solid.
+fn shells_to(b: &Brep, walls: &[(f64, f64)]) {
     assert_eq!(b.faces().len(), 1);
-    // The body, pi ∫ r^2 dy along the Bezier (the pin PR's 114905.08514808).
-    let body = vol(&b);
-    assert!((body - 114_905.085_148_08).abs() <= 1e-9 * body, "{body}");
-    assert!(PI * 26.0 * 26.0 * 180.0 > body);
-    for (wall, want) in [(2.0, 28_161.276_840_144_725), (0.5, 7_487.506_530_504_761)] {
-        let made = with_cx(|cx| shell(&b, &[], Length::from_mm(-wall), Join::Extend, cx))
-            .unwrap()
+    for &(wall, want) in walls {
+        let made = with_cx(|cx| shell(b, &[], Length::from_mm(-wall), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("wall {wall}: {e:?}"))
             .body;
         let v = vol(&made);
         assert!(
@@ -92,4 +109,60 @@ fn a_body_revolved_from_one_spline_from_the_axis_back_to_it_shells() {
         let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap().class);
         assert_eq!(class, Class::Solid, "wall {wall}");
     }
+}
+
+#[test]
+fn a_body_revolved_from_one_spline_from_the_axis_back_to_it_shells() {
+    let b = spindle();
+    assert_eq!(b.faces().len(), 1);
+    // The body, pi ∫ r^2 dy along the Bezier (the pin PR's 114905.08514808).
+    let body = vol(&b);
+    assert!((body - 114_905.085_148_08).abs() <= 1e-9 * body, "{body}");
+    assert!(PI * 26.0 * 26.0 * 180.0 > body);
+    shells_to(
+        &b,
+        &[(2.0, 28_161.276_840_144_725), (0.5, 7_487.506_530_504_761)],
+    );
+}
+
+// shell-review-1 F1: the side of a new surface is never read at a pole. Each of these was
+// reversed inside out when the side was read at the tip, where the cut offset's pole stands
+// a cut's gap off the axis and its normal is noise. The walls are the body less the cavity,
+// `pi ∫ r^2 dy` by Gauss-Legendre quadrature (20 points x 3000 panels) on the exact offset.
+
+/// The spindle with a blunter nose, `P1 = (20, 0)`.
+#[test]
+fn a_blunt_nosed_spindle_shells_with_its_side_read_off_the_poles() {
+    let b = revolved(&[
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (24.0, 30.0),
+        (26.0, 90.0),
+        (10.0, 150.0),
+        (0.0, 180.0),
+    ]);
+    shells_to(&b, &[(2.0, 31_505.005_073_504), (3.0, 45_459.759_136_817)]);
+}
+
+/// A degree-7 spindle with a waist.
+#[test]
+fn a_waisted_spindle_shells_with_its_side_read_off_the_poles() {
+    let b = revolved(&[
+        (0.0, 0.0),
+        (12.0, 0.0),
+        (12.0, 40.0),
+        (2.0, 70.0),
+        (2.0, 110.0),
+        (12.0, 140.0),
+        (12.0, 170.0),
+        (0.0, 180.0),
+    ]);
+    shells_to(&b, &[(1.0, 7_334.181_581_384)]);
+}
+
+/// A lemon, a cubic from a sharp apex to a sharp apex: its offset is cut short of both.
+#[test]
+fn a_lemon_from_an_apex_to_an_apex_shells() {
+    let b = revolved(&[(0.0, 0.0), (20.0, 40.0), (20.0, 140.0), (0.0, 180.0)]);
+    shells_to(&b, &[(2.0, 22_079.756_993_221), (0.5, 5_951.157_518_711)]);
 }

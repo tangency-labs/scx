@@ -88571,3 +88571,47 @@ by `shell_revolved_spline` (the same profile; the case revolves about x). No tes
   decide, which refused before). Costs in the slice report.
 - sampled: none. solidcore bugs: the pin refuses the case (status 1001), fixed post-pin in #28697;
   no docs/12 entry (a pin gap with an upstream fix). pin-shape: none.
+
+## PF3015 after shell-review-1 (12-06, shell-spline-2): a face's side is never read at a pole
+
+shell-review-1 F1: `Work::orient` read the new surface's side at the face's vertices before its
+edges' middles. At the tip of a revolved spline the old surface's foot is its pole and the new
+one's is the cut offset's pole, which stands a cut's gap off the axis: both return a normal,
+`S_u x S_v` with `S_u` at rounding size, whose direction is noise. On the blunt-nosed spindle
+(P1 = (20, 0)) walls 2 and 3 and the waisted degree-7 spindle wall 1 it read -1 and reversed the
+face, and Finish raised `Defect(Finish(Orientation(Inward)))` where main refused `WallTooThin`.
+The PR's spindle passed only because its `S_u` there is exactly zero.
+
+Fix: one helper, `scx_local::replace::side_points`, gives the points a face's side is read at:
+its vertices, skipping any at a collapsed edge (a pole of the face's surface and of the surface
+replacing it), then its edges' middles. `Work::orient` and the seam step's `lens` (which read
+`faces_alike` at the vertices too) both use it. No new constant.
+
+**Results** (scx-offset `shell_revolved_spline`, Full check `Solid`, 2 faces; truth: the body less
+the cavity, Gauss-Legendre 20 x 3000 panels on the exact offset, the reviewer's script):
+
+| case | wall | main | before (99d600b6a4) | now | truth |
+|---|---|---|---|---|---|
+| blunt_nose | 2 | WallTooThin | Defect (Inward) | Solid, within 1e-8 | 31505.005073504 |
+| blunt_nose | 3 | WallTooThin | Defect (Inward) | Solid, within 1e-8 | 45459.759136817 |
+| waist_tip | 1 | WallTooThin | Defect (Inward) | Solid, within 1e-8 | 7334.181581384 |
+| lemon `(0,0)(20,40)(20,140)(0,180)` | 2 / 0.5 | NoNormal | Solid | Solid, within 1e-8 | 22079.756993221 / 5951.157518711 |
+
+**Cost** (instructions:u, one pinned core, best of 3, op = run minus load-only run; scx test
+profile, debug assertions on):
+
+| case | main | before | now | pin |
+|---|---|---|---|---|
+| spindle wall 2 | 0.327G WallTooThin | 61.010G | 61.010G (-0.46M) | refuses (status 1001, shell-spline-1) |
+| blunt_nose wall 2 | 0.327G WallTooThin | 47.547G Defect | 57.446G Solid | not run |
+| blunt_nose wall 3 | 0.327G WallTooThin | 47.489G Defect | 53.061G Solid | not run |
+| waist_tip wall 1 | 5.847G WallTooThin | 138.015G Defect | 156.264G Solid | not run |
+
+**Tests.** Added to `shell_revolved_spline`: `a_blunt_nosed_spindle_shells_with_its_side_read_off_the_poles`
+(walls 2, 3), `a_waisted_spindle_shells_with_its_side_read_off_the_poles` (wall 1),
+`a_lemon_from_an_apex_to_an_apex_shells` (walls 2, 0.5). No tests removed.
+
+- retries: none (the skipped vertices are not read; the middles are further points of one ordered read).
+- slow-downs: none on cases that built before (the spindle reads two fewer feet); the three cases
+  above went from a Defect to a body, which costs the rest of the shell.
+- sampled: none. solidcore bugs: none new. pin-shape: none.
