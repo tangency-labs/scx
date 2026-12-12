@@ -615,18 +615,49 @@ pub(crate) fn halves(seg: Segment, depth: u32, out: &mut Vec<Segment>) {
             if depth > 0 && !crate::general::cubic_turns_less_than_half(&seg) =>
         {
             let (a, b) = split([start, c1, c2, end], 0.5);
+            // a cusp cut at the middle leaves the parts meeting tail to tail: kept whole
+            if cusp_between(&a, &b) {
+                out.push(seg);
+                return;
+            }
             for [p0, p1, p2, p3] in [a, b] {
                 halves(Segment::cubic(p0, p1, p2, p3), depth - 1, out);
             }
         }
         Segment::Bezier(b) if depth > 0 && !crate::general::cubic_turns_less_than_half(&seg) => {
-            halves(sub_bezier(&b, 0.0, 0.5), depth - 1, out);
-            halves(sub_bezier(&b, 0.5, 1.0), depth - 1, out);
+            let (lo, hi) = (sub_bezier(&b, 0.0, 0.5), sub_bezier(&b, 0.5, 1.0));
+            if let (Segment::Bezier(l), Segment::Bezier(h)) = (&lo, &hi)
+                && cusp_between(l.controls(), h.controls())
+            {
+                out.push(seg);
+                return;
+            }
+            halves(lo, depth - 1, out);
+            halves(hi, depth - 1, out);
         }
         // Past HALVINGS a part still turning a half turn or more is kept unsplit: a looser
         // bound only (no other route is tried), and the Region reading it refuses it by
         // name (Degenerate::Turns), as it refuses any such general segment.
         _ => out.push(seg),
+    }
+}
+
+/// Whether the two halves of one curve, `a` then `b` (their control points), meet at a cusp:
+/// the tangent leaving `a`'s end, its last non-zero leg (a handle collapsed on the joint is
+/// no direction, the limit being the next leg), runs against the tangent leaving `b`'s start.
+/// The halves of a curve that is smooth there share that direction; the tangent of the whole
+/// reverses only where its derivative vanishes, which a collapsed handle at the cut shows and
+/// an unhalved cubic cannot hide (PF3223). A cusp is no region's corner and stays refused.
+fn cusp_between(a: &[Point2], b: &[Point2]) -> bool {
+    let leg = |w: &[Point2]| match w {
+        [p, q] if p != q => Some((q.x - p.x, q.y - p.y)),
+        _ => None,
+    };
+    let before = a.windows(2).rev().find_map(leg);
+    let after = b.windows(2).find_map(leg);
+    match (before, after) {
+        (Some(t), Some(u)) => t.0 * u.0 + t.1 * u.1 <= 0.0,
+        _ => true,
     }
 }
 

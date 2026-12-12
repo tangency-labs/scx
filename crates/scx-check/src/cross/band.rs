@@ -107,6 +107,21 @@
 //! allowance and its round's image on the edge: certified at 3.3e-6, the band proves at 16
 //! pieces). A side already within its cap keeps its record unmeasured.
 //!
+//! **Stalled sides** (row `PF3223`: a font glyph's walls at its tip, raised on cubics whose
+//! handle is collapsed on the tip). Where the band's side is a side of the face's domain
+//! along which the partial across vanishes identically ([`Surface::stalls`], read exactly
+//! from the net), the first-order step above has `alpha` reaching zero and proves nothing.
+//! Taylor's theorem one order further does: with `S_a`'s partial across zero on the side,
+//! coordinate by coordinate `S_a(x, c_a + s) = S_a(x, c_a) + (s^2 / 2) alpha` with `alpha`
+//! in the enclosure of the second partial across over the piece (the same sign on either
+//! side, `s^2 >= 0`). That is the form above with `s^2 / 2 >= 0` in place of `s`, so every
+//! rule below reads such a piece's second partial as its `alpha` unchanged, and its bound
+//! `k |alpha|` is the point's distance from `S_a(x, c_a)` as before. The form needs the
+//! first partial across continuous over the band: a knot across of multiplicity at least the
+//! degree strictly between the side and the band's far side (a G1 spline imported as one
+//! NURBS, C0 in its parameter) breaks it, and such a band is not read as stalled
+//! ([`Surface::stall_reaches`], stall-review-1 F1); its pair is asked whole.
+//!
 //! **Short edges** (row `PF1503`). A face's box side can run past the shared edge (a wall
 //! whose top side is the round's edge and, beyond its end, another edge on the same line).
 //! There the band is cut along the side to the edge's stretch, the pcurve's enclosure, where
@@ -361,6 +376,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Bound;
@@ -2042,6 +2058,21 @@ fn proved(
                 continue;
             }
         };
+        // A band whose side stalls (module doc, "Stalled sides", row `PF3223`): its pieces
+        // read the second partial across in place of the first.
+        let axis = if band.across == 0 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        // Only out to a far side with no C0 knot across between (`Surface::stall_reaches`):
+        // past one the second-order form does not hold, and the pair is asked whole.
+        let stalled = surface.stalls().into_iter().any(|st| {
+            st.across == axis
+                && st.at == band.side
+                && st.above != band.high
+                && surface.stall_reaches(st, band.far())
+        });
         let along_of = |t0: f64, t1: f64| {
             let p = pcurve.enclose_over(t0, t1);
             if band.across == 0 { p.y } else { p.x }
@@ -2164,6 +2195,10 @@ fn proved(
             // `Surface::along` on each). Not where no pair reads it (`floored`).
             let across = if floored {
                 None
+            } else if stalled {
+                // perf: one second-partial enclosure a piece, only on a stalled side.
+                let j = surface.swept_jet_over(uv)?;
+                Some(if band.across == 0 { j.suu } else { j.svv })
             } else {
                 let form = surface.along_form(uv)?;
                 let mut d = [Ivl::from(0.0); 3];

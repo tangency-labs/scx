@@ -975,6 +975,104 @@ fn a_cubic_whose_legs_span_past_a_half_turn_is_still_refused() {
     );
 }
 
+/// The signed area of the closed loop of cubics `q` (Green's theorem, Simpson over the
+/// degree-five integrand of each, exact to rounding at this many steps).
+fn cubic_loop_area(q: &[[Point2; 4]]) -> f64 {
+    let n = 2000_u32;
+    let h = 1.0 / f64::from(n);
+    q.iter()
+        .map(|c| {
+            let f = |s: f64| {
+                let (pt, d) = bezier(*c, s);
+                0.5 * (pt.x * d.y - pt.y * d.x)
+            };
+            let mut sum = f(0.0) + f(1.0);
+            for i in 1..n {
+                sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(f64::from(i) * h);
+            }
+            sum * h / 3.0
+        })
+        .sum()
+}
+
+fn is_turns(e: &PlanarError) -> bool {
+    matches!(
+        e,
+        PlanarError::Degenerate {
+            why: Degenerate::Turns,
+            ..
+        }
+    )
+}
+
+/// PF3223: a cubic whose end handle sits on its end point (a font glyph's, zero speed at the
+/// tip) has its tangent there in the limit, the next non-zero leg (the derivative's first
+/// non-vanishing order); the half-turn proof reads it so, wherever the zero leg is: at the
+/// end, at the start, at both ends, or at the joint of two cubics meeting at a corner or
+/// smoothly. Each region has the cubics' own area and classifies by it.
+#[test]
+fn a_cubic_with_a_collapsed_handle_is_a_region_of_its_own_area() {
+    let (a, tip, z) = (p(0.0, 0.0), p(10.0, 10.0), p(0.0, 20.0));
+    for (name, cubics) in [
+        // the glyph bowl: both handles at the tip, meeting at a corner and smoothly
+        (
+            "corner",
+            vec![[a, p(6.0, 0.0), tip, tip], [tip, tip, p(6.0, 20.0), z]],
+        ),
+        (
+            "smooth",
+            vec![[a, p(10.0, 0.0), tip, tip], [tip, tip, p(10.0, 20.0), z]],
+        ),
+        // one cubic with its end handle collapsed, or its start handle
+        ("end", vec![[a, p(12.0, 2.0), p(8.0, 18.0), p(8.0, 18.0)]]),
+        ("start", vec![[a, a, p(12.0, 18.0), p(8.0, 18.0)]]),
+        // both handles collapsed: the line from start to end
+        ("both", vec![[a, a, p(8.0, 18.0), p(8.0, 18.0)]]),
+    ] {
+        let mut outer: Vec<Segment> = cubics
+            .iter()
+            .map(|&[s, c1, c2, e]| Segment::cubic(s, c1, c2, e))
+            .collect();
+        let end = cubics.last().map_or(a, |c| c[3]);
+        let want = if end == z {
+            outer.push(Segment::line(z, a));
+            cubic_loop_area(&cubics)
+        } else {
+            let back = p(-5.0, end.y);
+            outer.push(Segment::line(end, back));
+            outer.push(Segment::line(back, a));
+            let closed = [
+                cubics.as_slice(),
+                &[[end, end, back, back], [back, back, a, a]],
+            ]
+            .concat();
+            cubic_loop_area(&closed)
+        };
+        let r = Region::new(outer, vec![], res(1e-9)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            (r.area().abs() - want.abs()).abs() < 1e-8 * want.abs(),
+            "{name}: {} vs {want}",
+            r.area()
+        );
+    }
+}
+
+/// PF3223: a collapsed handle does not hide a turn. The tangent's cone is the non-zero legs',
+/// so the two legs left (the other end collapsed) running against each other, a half turn,
+/// stay refused whichever end the collapsed one is at.
+#[test]
+fn a_collapsed_handle_does_not_hide_a_half_turn() {
+    let (a, back, down) = (p(0.0, 0.0), p(-2.0, 0.0), p(0.0, -1.0));
+    for cubic in [
+        Segment::cubic(a, p(2.0, 0.0), back, back),
+        Segment::cubic(a, a, p(2.0, 0.0), back),
+    ] {
+        let outer = vec![cubic, Segment::line(back, down), Segment::line(down, a)];
+        let e = Region::new(outer, vec![], res(1e-9)).unwrap_err();
+        assert!(is_turns(&e), "{e}");
+    }
+}
+
 /// PF1722: an arc's rational quadratic pieces (the rows a taper rules a closing-cut arc's
 /// wall between, and the parameter its certificate reads): one piece a quarter turn of
 /// sweep or less, then one more each further quarter (a half circle two, so no piece

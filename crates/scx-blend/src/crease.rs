@@ -2948,7 +2948,7 @@ fn end_cut(
                                 Some(Surface::Plane(_))
                             );
                             if !flat {
-                                return end_wall(body, r, v, at, g, other);
+                                return end_wall(body, r, v, at, g, Some(other));
                             }
                             plane_cap(r, v, at, g, n).map(|c| Cut {
                                 beside: curved.then_some(other),
@@ -3243,17 +3243,17 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
 /// region along the edge, then less the solid that surface bounds, or kept inside it, as the
 /// edge runs outside or inside it ([`crate::crease_end`], in [`region`]). The section's hull
 /// is the triangle of the edge and the feet, widened on a wall support by the wall's bulge
-/// as [`region`]'s slab is. The other end face `other` must be left whole
-/// ([`Cut::beside`]). Only a straight round of one section is taken, on a cylinder, cone,
-/// sphere or torus (on its tube's outer half); another surface, or a surface that does not
-/// end every line of the region, is `None` (the end is crowded, as before).
+/// as [`region`]'s slab is. The other end face `other`, where there is one, must be left
+/// whole ([`Cut::beside`]). Only a straight round of one section is taken, on a cylinder,
+/// cone, sphere or torus (on its tube's outer half); another surface, or a surface that does
+/// not end every line of the region, is `None` (the end is crowded, as before).
 fn end_wall(
     body: &Brep,
     r: &Round,
     v: VertexId,
     at: Point3,
     g: FaceId,
-    other: FaceId,
+    other: Option<FaceId>,
 ) -> Option<Cut> {
     let s = body.face(g).map(scx_brep::Face::surface)?;
     if r.turned.is_some() || r.taper.is_some() {
@@ -3285,7 +3285,7 @@ fn end_wall(
         gap: None,
         crossing: None,
         wall: None,
-        beside: Some(other),
+        beside: other,
         end_wall: Some(wall),
     })
 }
@@ -3533,6 +3533,12 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
 /// tangency-labs/smlib@db4a655); the Boolean's cut on `g` is that section, exact where `g`
 /// is. Either way the run-on is taken only where every edge at `v` is convex (the body lies
 /// behind `g` there, checked by the caller) and changes no face past `g` ([`ran_past`]).
+///
+/// Where the edge runs outside the solid `g`'s surface bounds and that surface ends every
+/// line of the region (a hole's wall: a pocket's edge clipped by a through bore, row
+/// `PF3043`), the body lies all around that solid, so a run-on would cross it and cut the
+/// body beyond. The round ends on the surface there instead, as at a vertex of four edges:
+/// the region stops inside the solid and is taken less it ([`end_wall`]).
 /// (`_plan`, `_es` and `_tol` are its caller's, kept so the call in `end_cut` is unchanged.)
 #[allow(clippy::too_many_arguments)]
 fn curved_cap(
@@ -3545,6 +3551,15 @@ fn curved_cap(
     g: FaceId,
     _tol: f64,
 ) -> Check<Cut> {
+    // perf: end_wall is asked first at every curved end, and now builds five cases main ran
+    // on (`cylinder_end_overflow`'s four, `crease_curved_end`'s pin case): their whole tests
+    // cost 5% to 43% more (+0.39G to +2.41G instructions, docs/research/88 PF3039/PF3043
+    // review fixes); SD row to be filed
+    if let Some(cut) = end_wall(body, r, v, at, g, None)
+        && cut.end_wall.is_some_and(|w| !w.inside)
+    {
+        return Ok(cut);
+    }
     run_on(r, body, v, at, g)
 }
 
