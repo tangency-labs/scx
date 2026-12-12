@@ -250,7 +250,7 @@ fn walls(
             let curved = if flat[0] { ends[1] } else { ends[0] };
             let normals = ends.map(|f| {
                 if f == curved {
-                    tangent_outward(body, f, v)
+                    tangent_outward(body, f, v, side_on(body, others, supports, f))
                 } else {
                     outward(body, f)
                 }
@@ -272,19 +272,44 @@ fn walls(
     }
 }
 
+/// The edge of `others` between the end face `f` and a support: its side edge.
+fn side_on(body: &Brep, others: &[EdgeId], supports: [FaceId; 2], f: FaceId) -> Option<EdgeId> {
+    others.iter().copied().find(|&y| {
+        body.edge(y).is_some_and(|y| {
+            y.fins().any(|fin| fin.face == f) && y.fins().any(|fin| supports.contains(&fin.face))
+        })
+    })
+}
+
 /// The unit outward normal of the curved face `f` at its vertex `v` (away from the solid): its
 /// surface's normal at the vertex's foot on it. `None` where the foot is not found.
-fn tangent_outward(body: &Brep, f: FaceId, v: VertexId) -> Option<Vec3> {
+///
+/// **At a cone's apex** (row PF3160: an earlier chamfer's cone ending at the vertex) the
+/// surface has no normal, and the normal is the one the face has as it reaches the vertex
+/// along its side edge `side`: every curve on a cone that reaches the apex does so along a
+/// ruling, and the cone's normal is the same at every point of a ruling past the apex, so the
+/// ruling the side edge leaves along gives it, read at a point of that ruling one edge chord
+/// from the apex. `None` with no side edge.
+fn tangent_outward(body: &Brep, f: FaceId, v: VertexId, side: Option<EdgeId>) -> Option<Vec3> {
     let face = body.face(f)?;
     let at = body.vertex(v)?.point();
     let s = face.surface();
+    let tol = body.resolution().approx().mm();
     // perf: one inversion, only at a crowded end beside a curved end face (row LB54)
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let near = match s {
+        Surface::Cone(c) if (c.pole().point - at).length() <= tol => {
+            let g = body.edge(side?)?;
+            let chord = (g.end().point() - g.start().point()).length();
+            at + leaving(body, g.id(), v)? * chord
+        }
+        _ => at,
+    };
     let foot = s
-        .invert(at, None, None, &mut budget, &stop)
+        .invert(near, None, None, &mut budget, &stop)
         .ok()?
         .into_foot();
-    if (s.point(foot.at) - at).length() > body.resolution().approx().mm() {
+    if (s.point(foot.at) - near).length() > tol {
         return None;
     }
     let n = s.normal(foot.at, [Approach::Above; 2])?.as_vec();
@@ -352,13 +377,17 @@ pub(crate) fn end_plane(
     let normals = [normals[0]?, normals[1]?];
     let mut sharp = [false; 2];
     for (((s, side), n), sharp) in supports.into_iter().zip(sides).zip(normals).zip(&mut sharp) {
-        let across = corner::into_face(body, s, side, v).ok()?.dot(n);
-        let cliff = match bend {
-            Bend::Convex => across > 0.0,
-            Bend::Concave => across < 0.0,
-        };
         let on = outward(body, s)?;
         *sharp = on.cross(n).length() > corner::PIN_TANGENCY_SIN;
+        // a side within the pin's tangency bends as the round does (the doc's "one cliff"),
+        // whatever the sign of its near-zero bend: a tangent side reads zero, its sign the
+        // rounding's (row PF3160)
+        let across = corner::into_face(body, s, side, v).ok()?.dot(n);
+        let cliff = !*sharp
+            || match bend {
+                Bend::Convex => across > 0.0,
+                Bend::Concave => across < 0.0,
+            };
         if !(cliff && (*sharp || on.dot(n) > 0.0)) {
             return None;
         }
@@ -1112,8 +1141,48 @@ impl Triangle {
                     .collect();
                 self.apart(&on)
             }
+            Surface::Cone(k) => self.apex_clear(k, uv),
             _ => false,
         }
+    }
+
+    /// Whether a cone whose apex is the triangle's vertex misses the open triangle (row
+    /// PF3160: an earlier chamfer's cone ending at the vertex). A plane through a cone's apex
+    /// meets the cone in that point and in none, one or two of its rulings, each a half-line
+    /// from the apex on the face's nappe, and such a half-line misses the open triangle where
+    /// it leaves the vertex outside the triangle's corner ([`Self::apart`] of a segment of it
+    /// reaching past the triangle). `false` for a cone whose apex is elsewhere.
+    fn apex_clear(&self, k: &scx_surface::Cone, uv: Option<Extent2d>) -> bool {
+        let apex = k.pole().point;
+        let Some(uv) = uv else { return false };
+        if (apex - self.o).length() > self.tol {
+            return false;
+        }
+        // the nappe's axis, from the apex toward the face
+        let z = Vec3::from(k.frame().z());
+        let z = if (k.point(uv.mid()) - apex).dot(z) < 0.0 {
+            -z
+        } else {
+            z
+        };
+        let Some(along) = (z - self.n * z.dot(self.n)).normalized() else {
+            // the plane square to the axis meets the cone at the apex only
+            return true;
+        };
+        let along = along.as_vec();
+        let c = fmath::cos(k.half_angle().abs()) / (z - self.n * z.dot(self.n)).length();
+        if c > 1.0 + ALONG {
+            return true;
+        }
+        let across = self.n.cross(along) * (1.0 - c * c).max(0.0).sqrt();
+        let reach = 2.0
+            * self
+                .feet
+                .iter()
+                .fold(0.0_f64, |m, &q| m.max((q - self.o).length()));
+        [along * c + across, along * c - across]
+            .iter()
+            .all(|&d| self.apart(&[[0.0, 0.0], self.flat(self.o + d * reach)]))
     }
 
     /// Whether face `f` misses the open triangle, decided over cells of its uv box (row

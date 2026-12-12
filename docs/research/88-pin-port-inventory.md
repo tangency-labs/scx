@@ -89354,3 +89354,37 @@ slow-downs: none measured (table above; the memo's lookup and copy on a miss add
 noise on the refusals and on block u cylinder and sphere - block); peak RSS about +4 to 5 MB, rough.
 pin-shape: none (the pin's memo is a net's or a thread's; here it is the surface's, used by every
 enclosure). solidcore bugs: none.
+
+## PF3160 as built (12-12, bl14g-1): a chamfer ending at an earlier chamfer's cone apex
+
+- SolidCraft's hell.sc feature 16 (an equal chamfer of 2.043 on a 2.896 line edge where a top z = 41 meets a 45-degree
+  chamfer face) was refused `blend_via_setback` (row BL14g, crowded End(OnEndFace)). Each end of the edge is the apex
+  of one of the earlier chamfer's cones: the vertex has the apex's collapsed seam (already left out of the corner's
+  others by `others_at`, PF1369) and four other edges, the end faces being that cone, a plane between and the side
+  plane at the edge's end. Feature 17 (a round of 6.1 on the new chamfer's foot) failed with it.
+- The pin (ba1011fe0d) builds both: it closes each end on the side plane's plane (`finish_nx1_end`), cutting the
+  support past the cone and leaving the apex vertex as it was. That is `free_cap::end_plane`'s cap, which scx reached
+  and refused for two reasons:
+  - `tangent_outward` read the cone's normal at its apex, where there is none. Now, at a cone's apex, it reads the
+    normal along the ruling that the side edge leaves on. Every curve on a cone reaches the apex along a ruling, and
+    the normal is the same all along a ruling past the apex, so this is exact.
+  - The side edge from the support into the cone is tangent, so its bend read zero with the sign of the rounding, and
+    the cliff test refused it. A side within the pin's tangency now counts as bending as the round does. That is what
+    `end_plane`'s doc already said: one cliff, the other smooth.
+- The cap's proof (`clear`) then could not clear the cone: its apex is the triangle's corner, so the cell proof never
+  ends. New closed form `Triangle::apex_clear`: a plane through a cone's apex meets the cone in the apex and in none,
+  one or two rulings. Each is a half-line from the corner, and it misses the open triangle where it leaves the corner
+  outside the triangle's wedge (`apart` of a segment of it).
+- Truth, closed form (section area times its length between the end planes y = ±(Y0 + 41 - z)): F16 adds
+  2.851713218877, scx 2.851713218857, pin 2.851713218857. F17 adds 0.258298331003, scx 0.258298331013, pin
+  0.258298330984. Both are Full-clean solids; the pin's counts are 40/88/50 and 41/91/52.
+- Test: tests/apex_end_chamfer.rs on the model before feature 16 (tests/data/apex_end_chamfer.txt, from SolidCraft's
+  record). It builds both, checks both Full-clean, and checks both volumes against the closed form to 2e-9 of the body.
+- Cost, op only (blend only, no checks; instructions:u on one pinned core, best of 3, the model's load subtracted):
+  - Main: 91.0e6 to refuse F16.
+  - Branch: F16 92.3e6, F17 5.8e6.
+  - Pin (release probe): F16 348e6, F17 1525e6.
+  The new work runs only at a crowded end beside a curved end face: one edge lookup and an inversion near the apex,
+  and a closed form for a cone in the cap's proof in place of its cells. The smooth-side change adds no work.
+- retries: none. slow-downs: none (F16 92.3e6 builds where main refused in 91.0e6). sampled: none. pin-shape: none.
+  solidcore bugs: none.
