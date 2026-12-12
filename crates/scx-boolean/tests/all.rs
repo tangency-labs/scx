@@ -75,6 +75,7 @@ mod rim_touch_hole;
 mod ring_union;
 mod run_along;
 mod same_body;
+mod sc_b8;
 mod seam_hair;
 mod seam_past_top;
 mod seam_slits;

@@ -48,6 +48,7 @@ mod projection_budget;
 mod recognition;
 mod region_boolean;
 mod region_sources;
+mod sc_region_boolean;
 mod segment_curve;
 mod segment_piece;
 mod sketch_projection;
