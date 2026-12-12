@@ -52,6 +52,7 @@ mod rise;
 mod round_face;
 mod round_joint;
 mod sc_b27_spheres;
+mod sc_b28_seams;
 mod sc_body_queries;
 mod section_nearest;
 mod sheet_seams;
