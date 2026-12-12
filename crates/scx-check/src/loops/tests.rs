@@ -133,6 +133,7 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
         bx: Curve::enclose_over(curve, lo, hi),
         reach: same,
         smooth: false,
+        stops: [false; 2],
     };
     let surface = Surface::Plane(Plane::new(Placed::WORLD));
     let (a, b) = (bound(a), bound(b));

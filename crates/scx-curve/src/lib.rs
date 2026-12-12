@@ -93,7 +93,7 @@ pub use cubic::{
     CubicCheck, CubicError, CubicPiece, CubicStanding, CubicTest, Undecided, check_cubic,
     cubic_chord_bound, cubic_pieces, cubic_standing,
 };
-pub use curve::{Curve, Curve2};
+pub use curve::{Curve, Curve2, exact_zero_leg};
 pub use deform::{DeformError, Deformed, EndTangent, EndTarget};
 pub use edit::ParamShift;
 pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
@@ -111,7 +111,7 @@ pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
 pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 pub use shape_check::{
-    COSINE_TOL, INNER_POLE_ZONE, ShapeCheck, ShapeTest, ShapeVerdict, unsmooth_corners,
+    COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest, ShapeVerdict, unsmooth_corners,
     zero_speed_stretch,
 };
 pub use sharp_ends::{SHARP_END_CUTS, sharp_end_cut, split_sharp_ends};

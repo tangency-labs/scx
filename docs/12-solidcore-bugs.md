@@ -3242,3 +3242,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 79.99 is refused as `BreaksThrough` (the room check, row `BL40`), and 48 builds. At 85 scx builds the fit 79.99 once, as the pin does (#27797). That build is refused, so the refusal names no size (`fits` 0).
 - Evidence: research 88, "PF3038 fit named only where it builds as built".
 - Seen: current pin.
+
+### `check-planar-zero-speed-end`
+
+**A pin bug, fixed in solidcore after the pin: the pin's body check fails a cap whose outline has a collapsed handle (a zero-speed end) at a vertex of an edge that bounds the cap's plane.**
+
+- Input: a loop of cubics with a handle collapsed on its end point (a font glyph's bowl, at a corner and smoothly; a cubic collapsed at its end, its start, both), extruded straight by 3 (SolidCraft's `a_glyph_whose_cubics_have_collapsed_handles_extrudes`; scx's `sc_b28_tess.rs` `the_collapsed_handle_bodies_check_clean`, row `PF3223`).
+- Truth: the outline is a planar region bounded by smooth arcs; the zero-speed end has a limit tangent (the next control leg), so the cap is no kink and the solid is valid, of volume 3 x the loop's Green area.
+- solidcore (ba1011fe0d): its full check fails tests 3, 13 and 14 on four of the five bodies (the straight cubic with both handles collapsed passes). Fixed later in solidcore (tangency-labs/solidcraft#26442): a zero-speed end at a vertex of an edge that bounds a plane is accepted whatever the faces' angle.
+- scx: follows the later fix exactly (no threshold: the end leg zero and the next not, `scx_curve::EndSupport::BoundsPlane`), and reads the walls' stalled side by its exact limit normal (`scx_surface::Stall`) and the zero-speed edges at the tip vertex by their second derivative (`Curve::stops_at`): all five bodies check clean.
+- Evidence: research 88, "PF3223 (glyph-handle-2) as built" and "PF3223 (glyph-handle-3) as built".
+- Seen: pin ba1011fe0d.
