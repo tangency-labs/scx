@@ -3265,3 +3265,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: follows the later fix exactly (no threshold: the end leg zero and the next not, `scx_curve::EndSupport::BoundsPlane`), and reads the walls' stalled side by its exact limit normal (`scx_surface::Stall`) and the zero-speed edges at the tip vertex by their second derivative (`Curve::stops_at`): all five bodies check clean.
 - Evidence: research 88, "PF3223 (glyph-handle-2) as built" and "PF3223 (glyph-handle-3) as built".
 - Seen: pin ba1011fe0d.
+
+### `loft-rails-crossing-fold`
+
+**A pin bug: rails that cross between two sections fold the warped stations, and the pin builds the folded loft as a solid.**
+
+- Input: two squares of half-side 10 at z = 0 and 40, four rails, two straight up the corners (10, -10) and (-10, 10) and two quadratics from the other two corners bowing past the axis to the opposite side at z = 20 and back to their own corners (scx's `loft_rails::rails_that_cross_between_sections_refuse_the_folded_station`, row `PF3317`).
+- Truth: the two bowed rails are mirror images through the axis, so they meet on it at one height. A wall through all four rails has to pass that point twice, and the stations between the crossings run round the four rails the other way. No valid solid has these rails on its wall, so the loft should be refused.
+- solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::railed::loft_rails`, tolerance 1e-3): built, volume 6158.4.
+- scx: refused with `LoftRefusal::StationFolds` before the warp. main built it with volume 0 and a clean Full check, the upper stations inside out. Two other cases match the pin. The front wall's two diagonals cross on the wall itself: that loft is the box (16000), built by both. Straight rails from opposite corners through the axis are refused by both, as rails in line.
+- Evidence: research 88, "PF3317 (rail-cross-1) as built".
+- Seen: pin ba1011fe0d.

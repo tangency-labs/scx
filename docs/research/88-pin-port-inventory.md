@@ -93229,3 +93229,23 @@ profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7
 
 retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
 pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
+
+## PF3317 (rail-cross-1) as built (12-06): crossing rails refuse the folded station
+
+- `scx_make::loft::warp::warp_station` now checks each station before it warps it (`folded`). The rails' points (targets) are taken in the order of their guided `u` round the station and seen in the station's plane. They must make a polygon of the guided polygon's shape: the same pairs of sides meet (exact `orient2d` on the projected points, so none for a simple guided polygon), and it turns the same way at its lowest corner (one exact `orient2d`, not the sign of a rounded area). Otherwise the warp is refused with `LoftRefusal::StationFolds { span, at, rails }` (`loft_station_folds`). `rails` holds the leading rails of the first two sides that meet, or one rail twice for the corner that turns the other way. A guided polygon with no decided turn is left to the warp's existing `RailsInLine` / `RailsTooClose` refusals. The check covers both `loft_rails` (three or more rails) and `loft_rails_to_point`. It costs O(n^2) for n <= 16 rails per station.
+- `loft_rails_to_point`: a rail's end is now met at the apex the way a section is met. Within the resolution it meets it. Within the tolerance it is held, recorded as `RailHeld { section: sections' count }` with the anchor's nudge `apex - end`. Past both it is refused as `LoftRefusal::OffApex { rail }` (`loft_rail_off_apex`). The review's 0.5-off rail read `RailsTooClose`, and the 1e-3-off rail built with nothing held.
+- Cases (scx main / branch / pin):
+  - to-point, opposite rails through the axis at z = 10: built 1111.1 / StationFolds / no such pin op.
+  - to-point, neighbours swapping: built / StationFolds / no pin op.
+  - loft_rails bowed opposite rails: built 0 / StationFolds / built 6158.4. Truth: no valid body (docs/12 `loft-rails-crossing-fold`).
+  - front-wall diagonals: 16000 / 16000 / 16000.
+  - straight opposite rails: RailsInLine / RailsInLine / rails in line.
+- Rails whose `u` moves round the sections (the diagonals) are not refused. The guided points move with them, so the targets keep the guided order. That loft is the right body.
+- Tests: `loft_rails::rails_that_cross_on_to_the_apex_refuse_the_folded_station`, `rails_that_cross_between_sections_refuse_the_folded_station`, `rails_that_keep_their_order_still_build_concave_stations` (star with 10 rails, L with a reflex-corner rail, cone with 16 rails), and `a_rail_off_the_apex_is_held_within_the_tolerance_and_refused_past_it`. The 415 loft tests and 175 helix/sc_b14/sc_b15/rail tests in scx-make and scx-paths pass.
+- Cost: instructions:u, test profile (debug assertions on), best of 3 on one core, main -> branch:
+  - four rails to the apex: 11.953M -> 11.957M;
+  - four bulging rails: 601.16M -> 602.40M (+0.2%, whole test);
+  - six rails on the frustum: 30.092M -> 30.095M;
+  - empty run: 2.132M -> 2.134M.
+  The pin's `loft_rails` op on the bulging case takes 233.3M (release, op only). scx's op alone was not isolated, and this slice does not change the scx/pin ratio.
+- retries: none. sampled: none. pin-shape: none.
