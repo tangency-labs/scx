@@ -2666,11 +2666,6 @@ fn edge_bound(
         return None;
     }
     let band = sides[0].max(sides[1]);
-    // The mean-value segment of `2 band` from a point over the band to its trim point stays
-    // out of the seam disc only past `seam + 2 band` (row `PF2643`): within the inner disc.
-    if m.seam > 0.0 && (m.seam + 2.0 * band) * (1.0 + 4.0 * f64::EPSILON) >= m.inner {
-        return None;
-    }
     // The band's bound from the faces' slope bounds `sqrt(1 + G^2)` (module doc, "A shared
     // edge decides its own band"): within `acc` of `E` in the plane and, read on face `f`
     // whose trim lies within `t_f` of `E`, `t_f + (acc + t_f) G_f` along `n`; the lesser.
@@ -2681,7 +2676,8 @@ fn edge_bound(
     // module doc, "A pole face beside a shared edge"). A pole face's term is read along a
     // path over its region between the segment's ends, at most `path` times its length (1
     // over the segment itself); where none is proved its term is not taken, and with no
-    // face's term, the band is not read.
+    // face's term, the band is not read. A face's segment that may enter the seam disc gives
+    // no term either ([`clear_of_seam`], row `PF2643`).
     let path = |f: usize, len: f64| match m.pole_regions.get(f) {
         Some(Some(p)) => p.path(own, len, m.inner, m.r),
         Some(None) => Some(1.0),
@@ -2693,7 +2689,8 @@ fn edge_bound(
             .zip(slopes)
             .zip(m.face_gaps)
             .enumerate()
-            .filter_map(|(f, x)| Some((path(f, 2.0 * band + 2.0 * x.1)?, x)))
+            .filter(|(_, x)| clear_of_seam(m.seam, m.inner, band, x.1))
+            .filter_map(|(f, x)| Some((path(f, segment(band, x.1))?, x)))
             .map(|(k, ((&t, slope), fg))| face_term(t, band, k, slope, fg))
             .fold(f64::INFINITY, f64::min);
         let mut b = m
@@ -2709,7 +2706,7 @@ fn edge_bound(
                 .zip(slopes)
                 .zip(m.face_gaps)
                 .enumerate()
-                .filter_map(|(f, x)| Some((path(f, 2.0 * wide + 2.0 * x.1)?, x)))
+                .filter_map(|(f, x)| Some((path(f, segment(wide, x.1))?, x)))
                 .map(|(k, ((&t, slope), fg))| face_term(t, wide, k, slope, fg))
                 .fold(f64::INFINITY, f64::min);
             let half = 0.5 * ((end - m.v).length() + m.gap);
@@ -2718,6 +2715,22 @@ fn edge_bound(
         (b <= m.allowed).then_some(b)
     };
     bound(slopes)
+}
+
+/// The longest mean-value segment [`face_term`] rests on, from a point over a band `band`
+/// wide to its trim point, on a face as evaluated within `fg` of the surface it is read on
+/// (row `PF2654`): `band + t + 2 fg` with the trim within `t <= band` of the edge.
+fn segment(band: f64, fg: f64) -> f64 {
+    2.0 * band + 2.0 * fg
+}
+
+/// Whether a face's mean-value segment ([`segment`]) stays out of the seam disc, of radius
+/// `seam` about `V'` (zero without a seam), with every point over the band within the inner
+/// disc of radius `inner`: only past `seam` plus the segment's length (row `PF2643`). The
+/// segment of a face as evaluated within `fg` of its pole factor's surface is up to `2 fg`
+/// longer than the band's (row `PF3136`).
+fn clear_of_seam(seam: f64, inner: f64, band: f64, fg: f64) -> bool {
+    seam <= 0.0 || (seam + segment(band, fg)) * (1.0 + 4.0 * f64::EPSILON) < inner
 }
 
 /// One face's term in [`edge_bound`]: the height along `n` of a point over a band `band` wide
@@ -7994,7 +8007,7 @@ mod tests {
         let mut wide = Dirs::none();
         wide.arc(fmath::atan2(w.dot(e2), w.dot(e1)), 0.0);
         wide.arc(fmath::atan2(e2.y, e1.y), 5.5);
-        let Some(k) = region.path(&wide, 2.0 * band + 2.0 * fg, inner, r) else {
+        let Some(k) = region.path(&wide, segment(band, fg), inner, r) else {
             panic!("a path through the pole is proved")
         };
         assert!(k > core::f64::consts::SQRT_2, "{k}");
@@ -8854,5 +8867,24 @@ mod tests {
             vanishing_touch(&body, faces, surfaces, [&near[0], &near[1]], 1e-9),
             None
         );
+    }
+
+    /// Row PF3136: a pole face read within `fg > 0` of its factor's surface has a mean-value
+    /// segment up to `2 fg` longer than the band's, so the seam disc guard takes it: a band
+    /// clear of the disc by its own `2 band` but not by `2 band + 2 fg` gives that face no
+    /// term, while a regular face (`fg = 0`) beside it still does; with no seam every face
+    /// is clear.
+    #[test]
+    fn a_pole_face_s_gap_keeps_its_band_segment_out_of_the_seam_disc() {
+        let (seam, inner, band, fg) = (0.01_f64, 0.0125_f64, 1e-3_f64, 4e-4_f64);
+        // `seam + 2 band` = 0.012 < 0.0125 <= `seam + 2 band + 2 fg` = 0.0128
+        assert!(clear_of_seam(seam, inner, band, 0.0));
+        assert!(!clear_of_seam(seam, inner, band, fg));
+        assert_eq!(segment(band, fg), 2.0 * band + 2.0 * fg);
+        // the worst segment's far end, `seam + segment`, is what the inner disc must hold
+        let far = seam + segment(band, fg);
+        assert!(clear_of_seam(seam, far * (1.0 + 1e-9), band, fg));
+        assert!(!clear_of_seam(seam, far, band, fg));
+        assert!(clear_of_seam(0.0, inner, band, 1.0));
     }
 }
