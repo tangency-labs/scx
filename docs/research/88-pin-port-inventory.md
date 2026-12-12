@@ -90086,3 +90086,67 @@ dome's cost is not from it (not bisected; 729 not measured).
 
 Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, one side
 1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.
+
+
+## PF3220 hole-gap-1 as built (12-06): a hole's run-on stops at the material its datum sits in
+
+`scx_prismatic::hole` carried its tool back behind the datum plane across the body's whole box,
+so on a body with an air gap behind the datum it drilled the material across the gap (SolidCraft's
+`plates_sketch_normal_into_the_gap_drills_the_plate_it_touches`: 678.58 removed against the closed
+form 207.35; `sketch_floating_in_the_gap_touching_neither_still_drills_down`: 785.40 against
+314.16). The pin has no hole feature; the rule follows SolidCraft's `hole_run_on` (#10695): only
+the material the datum sits in is the hole's to cut behind the datum plane.
+
+**The rule** (`hole.rs` module doc). Where the body's faces' certified ranges along the axis
+reach no more than the resolution zone behind the datum plane, the run-on reaches across the box
+as before (no Boolean). Otherwise the body is met with the run-on's column (the first wall's
+cylinder over the box's reach behind the plane) in one Intersect, and the lumps are read: those
+holding the datum's origin (in or on their boundary) are the entry, drilled; all others are kept.
+No kept lump: the box's reach, as before. Else the run-on ends halfway between the entry's top
+and the kept lumps' lowest point, both from the faces' certified ranges
+(`scx_bodyq::face_range_along`, now shared with `scx_boolean`'s interference, which had the same
+code privately). With no entry lump and kept material within two zones of the plane (a wall
+standing on the entry face beside the hole), the tool starts on the datum plane. Kept material
+at or below the entry's top is `CutCause::RunOnBlocked` (refused); SolidCraft cuts such material
+out of its tools instead (not built). New causes: `CutCause::RunOnBlocked`, `CutCause::Query`.
+
+**Not done, against SolidCraft.** (a) An entry lump that re-enters within the column (material
+connected to the entry around the axis, as a wall joining two plates inside the column) is
+drilled whole; SolidCraft reads `entry_lump_reentry` (Sampled) and keeps the upper part.
+(b) SolidCraft also requires the body to lie just ahead of the entry point (the hole enters
+material there); here a datum on a face pointing out of the material still takes the lump behind
+it as its entry, as main did. (c) Kept material below the entry's top is refused, not cut out of
+the tool. (d) The countersink's tool starts at the datum plane (no run-on), as on main.
+
+**Tests.** `sc_b25_hole.rs`: the two PF3220 tests un-ignored; added
+`plates_sketch_normal_away_from_the_gap_drills_the_plate_it_touches` (SolidCraft's, same file),
+`a_wall_standing_on_the_entry_face_beside_the_hole_is_left`,
+`a_datum_inside_the_plate_runs_on_to_its_face_and_no_further`,
+`material_no_plane_parts_from_the_entry_is_refused`. No tests removed. scx-prismatic's 85 tests
+pass; scx-boolean's interference tests (24) pass.
+
+**Cost** (instructions:u, whole test process, best of 3, one core, test profile; main
+977f45afa5 vs branch). The pin has no hole feature, so there is no pin figure.
+
+| test | main | branch | ratio |
+|---|---|---|---|
+| cuts a_simple_hole_removes_a_cylinder | 191.17M | 191.43M | 1.0013 |
+| cuts a_counterbore_is_two_cylinders | 445.30M | 445.54M | 1.0005 |
+| cuts a_countersink_is_a_frustum_over_a_cylinder | 458.83M | 458.83M | 1.0000 |
+| cuts a_slanted_hole_removes_an_oblique_cylinder | 120.60M | 128.69M | 1.0670 |
+| cuts a_hole_along_a_cylinders_axis_leaves_a_tube | 258.21M | 258.50M | 1.0011 |
+| pattern a_row_of_holes_removes_n_cylinders_and_n_times_the_faces | 349.11M | 349.65M | 1.0015 |
+| pattern a_circle_of_holes_fills_the_turn | 510.21M | 511.10M | 1.0017 |
+| sc_b25 a_hole_measures_its_depth_from_the_entry_face_by_default | 43.08M | 43.17M | 1.0021 |
+| sc_b25 two_separate_bodies_sketch_touching_one_drills_it_not_the_far_one | 45.26M | 45.34M | 1.0017 |
+| sc_b25 plates_sketch_normal_into_the_gap (main: wrong result) | 128.88M | 96.30M | 0.747 |
+| sc_b25 sketch_floating_in_the_gap (main: wrong result) | 94.72M | 62.91M | 0.664 |
+
+The slanted hole's tilted entry face rises behind the datum plane, so it pays the column
+Intersect: +8.09M over its two hole calls, about 4.0M per hole (op-only not separated). Holes whose
+body lies wholly ahead of the datum pay one range read per face (+0.05% to +0.2% of the test).
+
+Check lines: sampled: none (the ranges are certified; the origin's classification is exact
+within coincidence). retries: none. slow-downs: one Intersect per hole whose body reaches behind
+its datum plane (`// perf:` at `hole.rs::run_on`), +6.7% on the slanted-hole test; +0.05% to
++0.2% elsewhere. pin-shape: none (no pin hole). solidcore bugs: none.

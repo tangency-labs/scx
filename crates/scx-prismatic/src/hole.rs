@@ -5,17 +5,43 @@
 //! The hole is measured from a datum plane: `at`'s origin, its `z` axis pointing into the
 //! material along the hole's axis. Diameters and depths are measured from that plane. The
 //! tool is the hole's profile (radius, height along the axis) revolved about the axis. It is
-//! carried back behind the datum plane to start outside the body (as far as the body's box
-//! reaches along the axis) by continuing its first wall, the counterbore's cylinder or the
-//! countersink's cone. So the hole meets the entry surface wherever that is, a face tilted
-//! to the axis or a curved one included, and the diameters are those on the datum plane. A
-//! datum plane inside the body therefore gives that wall continued up to the surface.
+//! carried back behind the datum plane (its run-on) by continuing its first wall, the
+//! counterbore's cylinder or the plain hole's, so the hole meets the entry surface wherever
+//! that is, a face tilted to the axis or a curved one included, and the diameters are those
+//! on the datum plane. A datum plane inside the body therefore gives that wall continued up to
+//! the surface. (The countersink's cone starts at the datum plane.)
+//!
+//! **How far the run-on goes** (PF3220; SolidCraft's `hole_run_on`, #10695). Only the
+//! material the datum sits in is the hole's to cut behind the datum plane, not material
+//! across air. Where the body reaches no further than the resolution behind the plane (its
+//! faces' certified ranges along the axis say so), the run-on reaches across the body's box,
+//! as before, at no extra cost. Otherwise the body is met with the run-on's column (the first
+//! wall's cylinder over the box's reach behind the plane) in one Boolean, and the column's
+//! lumps are read:
+//!
+//! - an *entry* lump holds the datum's origin (in it or on its boundary): the material the
+//!   datum sits in, or the entry face's own rise about the axis where that face is tilted or
+//!   curved. It is drilled;
+//! - every other lump is not the hole's (a plate across a gap, a body floating over the
+//!   entry face, a wall beside the hole standing on that face). It is kept.
+//!
+//! With no kept lump the run-on reaches across the box. Otherwise it ends halfway between the
+//! highest entry point and the lowest kept one (heights along the axis behind the plane, from
+//! the faces' certified ranges, so the entry is wholly inside the tool and the kept lumps
+//! wholly outside it); with no entry lump and a kept lump nearer than two resolution zones, it
+//! ends on the datum plane. Kept material at or below the entry's top cannot be parted from it
+//! by a plane across the axis: [`CutCause::RunOnBlocked`]. SolidCraft cuts such material out
+//! of its tools instead; that is not built here.
 
-use scx_boolean::NoItems;
-use scx_brep::Brep;
+use std::collections::BTreeSet;
+
+use scx_bodyq::{PointClass, classify_point, face_range_along};
+use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
+use scx_brep::{Brep, Entity, Face, FaceSide, RegionId};
 use scx_make::{Turn, revolve};
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_planar::{Region, Segment};
@@ -244,8 +270,9 @@ pub fn hole(body: &Brep, hole: &Hole, cx: &mut Cx<'_>) -> Result<Featured<NoItem
     subtract(Feature::Hole, body, &t, cx)
 }
 
-/// The hole's tool against `body`: the revolved profile, reaching across `body`'s box along
-/// the axis. [`hole`] subtracts it; a pattern unites many.
+/// The hole's tool against `body`: the revolved profile, run on behind the datum plane as
+/// the module says and, for a through hole, reaching across `body`'s box ahead of it.
+/// [`hole`] subtracts it; a pattern unites many.
 pub(crate) fn tool(body: &Brep, hole: &Hole, cx: &mut Cx<'_>) -> Result<Brep, CutError> {
     let f = Feature::Hole;
     let floor = cx.doc.resolution().zone().mm();
@@ -255,6 +282,20 @@ pub(crate) fn tool(body: &Brep, hole: &Hole, cx: &mut Cx<'_>) -> Result<Brep, Cu
         Depth::Through => (ahead, false),
     };
     let points = profile(hole.shape, lead, end, blind, floor)?;
+    // The first wall's radius, where the tool runs on behind the datum plane.
+    let points = match points.get(1) {
+        Some(&(wall, h)) if h < 0.0 => {
+            let lead = run_on(body, &hole.at, wall, lead, floor, cx)?;
+            profile(hole.shape, lead, end, blind, floor)?
+        }
+        _ => points,
+    };
+    revolved(&points, &hole.at, cx)
+}
+
+/// The tool of `points` (radius, height along `at`'s z axis) revolved about that axis.
+fn revolved(points: &[(f64, f64)], at: &Frame, cx: &mut Cx<'_>) -> Result<Brep, CutError> {
+    let f = Feature::Hole;
     let segments = points
         .iter()
         .zip(points.iter().cycle().skip(1))
@@ -264,10 +305,110 @@ pub(crate) fn tool(body: &Brep, hole: &Hole, cx: &mut Cx<'_>) -> Result<Brep, Cu
         .map_err(|e| fail(f, Stage::Make, CutCause::Make(e.into())))?;
     // The revolve turns about its frame's y axis in its x, y plane: y is the hole's axis and
     // x the seam, so z is x cross y, the hole's y axis reversed.
-    let (x, y) = (*hole.at.x(), hole.at.y());
-    let place = Frame::new(hole.at.origin(), Vec3::from(-y), x)
+    let (x, y) = (*at.x(), at.y());
+    let place = Frame::new(at.origin(), Vec3::from(-y), x)
         .ok_or_else(|| fail(f, Stage::Params, CutCause::Frame))?;
     revolve(&region, &place, Turn::Full, cx)
         .map(|made| made.body)
         .map_err(|e| fail(f, Stage::Make, CutCause::Make(e)))
+}
+
+/// How far the tool runs on behind the datum plane `at` (see the module): `lead`, the reach
+/// across `body`'s box, where nothing but the datum's own material lies behind the plane
+/// within the first wall's `radius`; else halfway from the entry's top to the kept material's
+/// lowest point. `zone` is the resolution's.
+fn run_on(
+    body: &Brep,
+    at: &Frame,
+    radius: f64,
+    lead: f64,
+    zone: f64,
+    cx: &mut Cx<'_>,
+) -> Result<f64, CutError> {
+    let f = Feature::Hole;
+    let query = |e| fail(f, Stage::Make, CutCause::Query(e));
+    // Heights behind the plane: along -z, from the plane.
+    let back = -at.z().as_vec();
+    let base = back.dot(at.origin().to_vec());
+    let behind = |face: Face<'_>| face_range_along(face, back).map(|r| r - Ivl::from(base));
+    let mut reach = f64::NEG_INFINITY;
+    for face in body.faces() {
+        reach = reach.max(behind(face).map_err(query)?.hi);
+    }
+    if reach <= zone {
+        return Ok(lead);
+    }
+    // perf: one Boolean of the body with the run-on's column, and a range read per face of
+    // the result, on every hole whose body reaches behind its datum plane (PF3220).
+    let column = revolved(
+        &[(0.0, -lead), (radius, -lead), (radius, 0.0), (0.0, 0.0)],
+        at,
+        cx,
+    )?;
+    let met = boolean(body, &column, BooleanOp::Intersect, cx)
+        .map_err(|e| fail(f, Stage::Make, CutCause::Boolean(e)))?
+        .body;
+    let mut budget = cx.budget();
+    let mut entry: BTreeSet<RegionId> =
+        match classify_point(&met, at.origin(), &mut budget, cx.stop).map_err(query)? {
+            PointClass::In(r) => BTreeSet::from([r]),
+            PointClass::On(e) => lumps_at(&met, e),
+            // A class this crate does not read places the origin in no lump.
+            _ => BTreeSet::new(),
+        };
+    entry.retain(|&r| met.lumps().any(|l| l == r));
+    let (mut top, mut low) = (0.0_f64, f64::INFINITY);
+    for lump in met.lumps() {
+        let Some(region) = met.region(lump) else {
+            continue;
+        };
+        let mut span: Option<Ivl> = None;
+        for shell in region.shells() {
+            for (face, _) in shell.faces() {
+                let r = behind(face).map_err(query)?;
+                span = Some(span.map_or(r, |s| Ivl::new(s.lo.min(r.lo), s.hi.max(r.hi))));
+            }
+        }
+        let Some(span) = span else { continue };
+        if entry.contains(&lump) {
+            top = top.max(span.hi);
+        } else {
+            low = low.min(span.lo);
+        }
+    }
+    if !low.is_finite() {
+        return Ok(lead);
+    }
+    if low - top > 2.0 * zone {
+        Ok(0.5 * (top + low))
+    } else if entry.is_empty() {
+        Ok(0.0)
+    } else {
+        Err(fail(f, Stage::Make, CutCause::RunOnBlocked))
+    }
+}
+
+/// The lumps of `body` with `e` on their boundary.
+fn lumps_at(body: &Brep, e: Entity) -> BTreeSet<RegionId> {
+    let faces: Vec<_> = match e {
+        Entity::Face(x) => vec![x],
+        Entity::Edge(x) => body
+            .edge(x)
+            .into_iter()
+            .flat_map(|x| x.fins().map(|fin| fin.face))
+            .collect(),
+        Entity::Vertex(x) => body
+            .vertex(x)
+            .into_iter()
+            .flat_map(scx_brep::Vertex::edges)
+            .flat_map(|x| x.fins().map(|fin| fin.face))
+            .collect(),
+        _ => Vec::new(),
+    };
+    faces
+        .into_iter()
+        .filter_map(|x| body.face(x))
+        .flat_map(|face| [FaceSide::Front, FaceSide::Back].map(|side| face.shell(side).region()))
+        .map(scx_brep::Region::id)
+        .collect()
 }

@@ -102,6 +102,10 @@
 //! **Rise in a column** (row `LP3-B`). [`face_rise`] reads how far a face rises along an axis
 //! inside a cylinder about it, and [`material_reentry`] where material comes back above a
 //! point after air: the pin's `face_rise`, Sampled.
+//!
+//! **Range along a direction.** [`face_range_along`] is a certified interval of `d . p` over a
+//! face (its surface's interval range met with its box), for proofs that a face, a lump or a
+//! body lies on one side of a plane.
 
 mod along;
 mod betti;
@@ -141,6 +145,7 @@ mod pick;
 mod pick_at;
 mod pick_points;
 mod project;
+mod range_along;
 mod rays;
 mod reach;
 mod reads;
@@ -228,6 +233,7 @@ pub use pick::{RayPicked, pick};
 pub use pick_at::{Picked, pick_at};
 pub use pick_points::{PickRule, PointPicks, Tie, pick_by_points};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
+pub use range_along::face_range_along;
 pub use rays::RAYS;
 pub use reach::Near;
 pub use reads::{

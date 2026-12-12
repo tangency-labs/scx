@@ -48,7 +48,8 @@
 
 use scx_bodyq::{
     BodyqError, BodyqUnsupported, Contact as Met, ContactError, Flush, FlushDoubt, Interiors,
-    PointClass, Witness, classify_point, closest_to_point, contact, flush_contact,
+    PointClass, Witness, classify_point, closest_to_point, contact, face_range_along,
+    flush_contact,
 };
 use scx_brep::op::{Cx, Proofs};
 use scx_brep::{Brep, Document, FaceId, Operand, Region};
@@ -419,13 +420,6 @@ fn box_distance(bx: Extent3d, p: Point3) -> f64 {
     .length()
 }
 
-/// The range of `bx` along `d`, rounded outward.
-fn box_along(bx: Extent3d, d: Vec3) -> Ivl {
-    let (lo, hi) = (bx.min(), bx.max());
-    let part = |c: f64, a: f64, b: f64| Ivl::from(c) * Ivl::new(a, b);
-    part(d.x, lo.x, hi.x) + part(d.y, lo.y, hi.y) + part(d.z, lo.z, hi.z)
-}
-
 /// The least push of `b` along a candidate direction that leaves the operands' certified
 /// ranges apart: an upper bound on the depth.
 fn least_push(
@@ -471,26 +465,18 @@ fn least_push(
     Ok(least.max(0.0))
 }
 
-/// `body`'s certified range along `d`: the hull of its faces' surfaces' ranges over their
-/// uv boxes, a unit per face.
+/// `body`'s certified range along `d`: the hull of its faces' ranges
+/// ([`face_range_along`]), a unit per face.
 fn range(body: &Brep, side: Side, d: Vec3, budget: &mut Budget) -> Result<Ivl, BooleanError> {
     let mut out: Option<Ivl> = None;
     for face in body.faces() {
         budget.charge(1)?;
-        let no_box = BooleanError::Defect(BooleanDefect::NoFaceBox {
-            operand: side.operand(),
-            face: face.id(),
-        });
-        let uv = face.uv_box().ok_or(no_box)?;
-        let mut r = face.surface().range_along(d, uv).ok_or(no_box)?;
-        // The face's box seen along `d` also holds it, and is the tighter on a curved face
-        // whose enclosure is loose (a sphere's, by about a third of its radius).
-        if let Some(bx) = face.bounding_box() {
-            let s = box_along(bx, d);
-            if s.lo <= r.hi && r.lo <= s.hi {
-                r = Ivl::new(r.lo.max(s.lo), r.hi.min(s.hi));
-            }
-        }
+        let r = face_range_along(face, d).map_err(|_| {
+            BooleanError::Defect(BooleanDefect::NoFaceBox {
+                operand: side.operand(),
+                face: face.id(),
+            })
+        })?;
         out = Some(out.map_or(r, |o| Ivl::new(o.lo.min(r.lo), o.hi.max(r.hi))));
     }
     out.ok_or_else(|| refused(InterferenceRefusal::NotSolid(side.operand())))
