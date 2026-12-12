@@ -88398,6 +88398,95 @@ Full-clean, no assumption).
 - Test: holed_block_reblend now asserts the edge-67 NotTangent answer (in (1e-8, 3e-8)), so PF3022 moves it on purpose;
   its comment no longer says the proof does not decide.
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3013 as built (12-06, area-thicken-rim-1): a plane sheet's ellipse rim thickens
+
+SolidCraft's gate-748 weld tests (a spot, a ring and an oval, a seam arc, each on a sheet tilted
+off the axes) thicken a plane sheet an upright tube cut: its rim is an `Ellipse`. `thicken`
+refused it (`Unsupported(Sheet(Wall))`): a rim on a plane, sphere or cylinder that is not a line
+or circle got a plane wall where the rim and its normals lie in one, else a ruled wall, which
+`spline_rim::rules` takes only on a line or a NURBS curve.
+
+**Built.** On a plane every up is the plane's one normal, so an ellipse rim's wall is the ellipse
+slid along it: `Wall::Extruded`, the procedural `Extrusion` of the rim's own curve (as
+`scx_make::sweep_selected` walls a slid conic), along the up direction or against it (whichever
+turns its front away from the material, read from the rim's tangent at its middle), over the
+two layers' heights. The layer images were already exact (`certified_image`: the ellipse moved by
+the plane's one vector, at its own parameter); the wall's loops get their pcurves from
+`exact_loops` (the conic's rims are `AngleLine2`s, a ruling a `Line2`). Every wall is exact; no
+fit, no sample. NURBS rims (an ellipse or a cubic drawn on the plane) keep their ruled walls,
+which on a plane are the exact extrusion too (the image is the rim translated, same knots and
+weights).
+
+**Not built** (still `Wall`): a parabola or hyperbola rim on a plane (`Extrusion` refuses those
+generators; a plane cut by a cone parallel to a ruling or the axis), and a rational NURBS rim
+whose end weights differ (`rules`); neither is in SolidCraft's cases.
+
+**Tests** (`scx-offset` `thicken_plane_rim`): an upright tube's disc, the square it notches and
+the half ellipse it leaves, an oval of two ellipse arcs (NURBS rims) and a rim of a line, a cubic
+and an ellipse arc, each on a plane tilted 5 and 35 degrees, each side up, thickened out 0.03
+and 1.5, in 0.03 and 0.7, and both ways 0.4 + 0.25: Solid, Full-clean, the face count, and the
+volume `A t` to 1e-8 with `A` in closed form (Green's theorem with three Gauss points for the
+cubic). No pin test (the pin's thicken is SMLib's `shell_brep_full`; it has no case of a plane
+sheet with an ellipse rim).
+
+**Pin's answer** on the same inputs (a 40 x 40 square on the plane tilted 5 degrees, trimmed by
+the corpus's radius-10 tube, thickened 0.03 out; a pin probe built the square's record by hand
+and trimmed it with `trim_sheet`): the disc builds 9.460778879886606 (truth `pi 100 / cos 5deg x
+0.03` = 9.46078); the notched square builds (9 faces, 43.26727); 35 degrees, the half ellipse and
+the thickness in all build. scx builds the same volumes (to 1e-8 in the tests).
+
+**Measured** (instructions:u, one pinned core, best of 3; scx in the dev profile with debug
+assertions off on one host, the pin's release probe on another; the op is the run minus the run
+that stops after the trim):
+
+| case | main (refuses `Sheet(Wall)`) | branch (builds) | pin (builds) |
+|---|---|---|---|
+| disc, 5 deg, out 0.03 | 0.017e6 | 1.004e6 | 7.18e9 |
+| notched square, 5 deg, out 0.03 | 0.036e6 | 1.145e6 | 1.39e9 |
+
+- retries: none. slow-downs: none (the cases built were refused; no other case reaches the arm).
+- sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3013 after thicken-review-1 (12-06, area-thicken-rim-2): a closed ellipse rim's wall is one whole turn
+
+The review (`thicken-review-1`) tilted the sheet about a general axis (normal `(0.31, -0.42,
+0.85)`, either side, the tube upright at `(3, 1)`): the trim then gives the closed ellipse rim
+the interval `2 pi` plus or minus one ulp, not `[pi, 3 pi]` as about `y`. Over `2 pi + ulp`
+`Extrusion::new` refused the range as past one turn (`Unsupported(Sheet(Wall))`); over
+`2 pi - ulp` the wall built with a bounded, not periodic, `u`, and `exact_loops` could not close
+the loop round its seam (`Defect(Pcurve(LoopOpen))`, a gap of one period).
+
+**Built.** A wall chain with `Ends::Seam` and an `Extruded` wall is one closed ellipse edge, a
+whole turn by the topology. `thicken` now states its extrusion's range as exactly one turn from
+the rim's start, `[a, a + 2 pi]` (`a + 2 pi` as computed), and `scx_surface::procedural`'s
+`conic_range` reads that statement (`max == min + 2 pi`, an exact comparison, no tolerance) as
+the whole turn `[lo, lo + 1]` of the quarter-arc parameter from `a`'s; `Profile::domain` makes a
+conic range that is exactly `[lo, lo + 1]` periodic wherever it starts (before, only whole
+quarter arcs at both ends were), and `conic_fits` lets a record's such range rebuild to the bit.
+A first try that kept the quarter-arc ends (`[k pi/2, k pi/2 + 2 pi]`, the seam off the rim's
+vertex) left the rim edge running past the domain's end, and the exact pcurve writer found no
+`AngleLine2` (`NeedsFit`); the seam must be at the rim's start. A turn read from two angles a
+rounding apart is still refused past a turn and bounded short of one (unit test).
+
+**Tests** (`thicken_plane_rim`): a disc, a square with an ellipse hole and a ring of two ellipse
+rims, each on the generally tilted plane, each side up, thickened the five ways: Solid,
+Full-clean, face count, volume `A t` to 1e-8 with `A = pi r^2 / |n_z|`. `scx-surface`
+`procedural::tests::a_whole_turn_from_any_angle_is_periodic`: `[a, a + 2 pi]` from five angles is
+periodic of period 1, closes at the seam and rebuilds from its record; one ulp past is `Range`,
+one short is bounded. Each general-tilt case refused on the parent tip (the review's runs).
+
+- retries: none. slow-downs: not measured: the added work is one float comparison per conic
+  profile built and per domain read; the cases it changes were refusals.
+- sampled: none. solidcore bugs: none (pin not run; its thicken is SMLib's). pin-shape: none.
+- Behaviour change elsewhere: any caller that passes a conic `[a, a + 2 pi]` with `a` off the
+  quarter arcs now gets a periodic surface (before: refused or bounded one ulp short).
+
+**Other closed-conic callers of `Extrusion::new`** pass an edge's interval straight through and
+could meet the same `2 pi +/- ulp` on a closed edge (not reproduced): `scx_make::sweep_selected::slid_surface` (a closed circle
+or ellipse edge slid out of its plane) and `scx_local::replace::step::slid_wall` (a rail).
+`scx_boolean::curve_sweep::extruded` cuts the span at whole quarter arcs and does not.
+`scx_local::extend` extrudes a planar offset (NURBS). Not changed here (outside this row).
 ## PF3016 as built (12-12, coil-cut-1): a block on a plane through a coil's axis cuts it
 
 A coil (a screw sweep of a circle, `scx_make::screw`) cut by a block whose face lies on a plane
