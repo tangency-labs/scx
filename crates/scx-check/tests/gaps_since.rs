@@ -35,7 +35,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_testkit::bodies::{Kind, generate};
 
-fn finish(d: Draft) -> Brep {
+pub(crate) fn finish(d: Draft) -> Brep {
     d.finish(&Document::default())
         .map_err(|u| u.cause)
         .unwrap()
@@ -48,7 +48,7 @@ fn snap(x: f64, to: f64) -> f64 {
 
 /// The cavity with every face the NURBS image of its surface over its uv box, degree
 /// raised once each way.
-fn nurbs_cavity() -> Brep {
+pub(crate) fn nurbs_cavity() -> Brep {
     let body = finish(generate(Kind::Cavity, 0, 1).unwrap().draft);
     let swaps: Vec<(FaceId, Surface)> = body
         .faces()
@@ -189,7 +189,7 @@ fn same_as_feature(b: &Brep, base: &Brep, want: &BTreeSet<EdgeId>, planted: bool
 }
 
 /// The face's first use's pcurve bumped `off` across itself, inward, at one knot; its edge.
-fn bump_use(d: &mut Draft, f: FaceId, off: f64) -> EdgeId {
+pub(crate) fn bump_use(d: &mut Draft, f: FaceId, off: f64) -> EdgeId {
     let rec = d.face_mut(f).unwrap();
     let Surface::Nurbs(n) = &rec.surface else {
         panic!("a NURBS face")
