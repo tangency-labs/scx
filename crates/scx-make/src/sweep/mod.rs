@@ -65,7 +65,7 @@ mod merged;
 pub(crate) use cornered::stitched_face;
 mod gap;
 mod placed;
-pub use placed::{carry_back, re_origin, re_origin_chain};
+pub use placed::{carry_back, re_origin, re_origin_chain, square_chain};
 mod ends;
 pub(crate) mod rail;
 pub mod skin;
