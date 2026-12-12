@@ -91534,6 +91534,50 @@ inversion that reads no foot is still "not on it"; budget and stop still pass th
 - Flips: 0. The whole scx-blend program (2315 tests) passes unchanged; `t_rig` (10 tests, `rig_corpus_progress` gate included) passes with no line moved.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 - slow-downs: one `foot_within` call (two curve evaluations) only for a foot outside the interval; none for an inside one.
+
+## PF3036 as built (12-12, tangent-chain-1): a spindle revolution's normal field
+
+SolidCraft's bulged bar is the whole turn of an arc of 92.5 about a point 70 from the axis,
+on the far side of the axis from the arc: the lemon of a spindle torus. scx keeps it as a
+procedural revolution, since `Torus` holds only ring tori. scx-bodyq's normal field
+(`along::Field::of`, read by `tangent_all_along`, `convex_at` and the other closed-form
+readers) had no case for a procedural surface, and a revolution has no exact net to read
+through its pcurves. So every edge on the bar's face was `Unsupported(Nurbs)`, and the stem
+foot's tangent chain stopped after 1 edge with 2 left undecided.
+
+- `Field::spindle`: a revolution that `Revolution::spindle` reads as one part of a spindle
+  torus gets the torus's closed-form field, built from the view's frame. On the apple the
+  major radius is `R`. On the lemon it is `-R`: the tube centre is across the axis. The
+  foot, implicit polynomial and bends are the torus's, and all of them hold for a signed
+  major radius. The sign of the natural normal is read once from `Procedural::normal`
+  against `n0` at the generator's middle. The two vectors are parallel there, so a unit dot
+  product within 0.5 of +1 or -1 picks the sign, and any other value gives no field. That
+  is one up-front read, not a fallback. The torus's sizes come from the view, which rounds
+  the centre's distance from the axis once (about 1e-14 mm). The edge points the field is
+  read at lie off the surface by their recorded accuracy, which is far larger.
+- The pin reads the face through SMLib's NURBS evaluation at the use's pcurve point
+  (`edge_turn::convex_at` / `face_use_normal`, after `give_trims`). scx reads the exact
+  definition by enclosure, so it does not follow the pin's route here. The case: the pin's
+  route needs a net that scx's revolution does not have, and the closed form is exact.
+- Result: the foot's chain gives all 14 edges, as the pin does, with none undecided.
+  Rounds of 8 and 5 on it are refused, as the pin refuses them.
+- Tests:
+  - `sc::b5::rounds::a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming_it`
+    is un-ignored and checks the chain and r 8 and 5.
+  - New: `the_bulged_bar_s_rims_are_read_on_its_spindle_face`. Both rims are NotTangent at
+    acos(30/92.5) and Convex.
+  - The pin's r = 2 check is a separate ignored test,
+    `a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused`. It is held
+    for PF3263: the trace stops `Undecided` at a station on the foot's 0.1-long piece on the
+    bar's face, where the pin answers TooLarge.
+- Check lines:
+  - retries: none.
+  - sampled: none.
+  - slow-downs: one extra `normal` and `point` evaluation each time a spindle revolution's
+    field is built. Before this change such a face was refused, so there is no "before"
+    cost to compare.
+  - pin-shape: none.
+  - solidcore bugs: none.
 ## PF3239 rim-cost-1 slice 1 as built (12-12)
 
 rod_into_thread seam 0 u: the one general pair (rod cylinder x screw NURBS wall) is answered by
