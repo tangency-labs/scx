@@ -55,7 +55,7 @@ use scx_ssi::general::OnSurface;
 use scx_surface::blend::{ExactRound, Section, Size};
 use scx_surface::{
     Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveError, PcurveFit,
-    PcurveFitError, Plane, Surface, SurfaceError, SurfaceKind, Torus, fit_pcurve, pcurve_of,
+    PcurveFitError, Plane, Surface, SurfaceError, SurfaceKind, fit_pcurve, pcurve_of,
 };
 
 use crate::corner::{At, CornerError};
@@ -1848,21 +1848,23 @@ impl Spines {
     /// The spines of `cyl` and `tor` on the plane support `plane`, where both lie in the
     /// plane `r` off it on one side, within `tol` (a distance; an angle over the spines'
     /// size). `None` otherwise.
-    fn of(cyl: &Cylinder, tor: &Torus, plane: &Plane, tol: f64) -> Option<Self> {
+    fn of(cyl: &Cylinder, tor: &Ring, plane: &Plane, tol: f64) -> Option<Self> {
         let r = cyl.radius().mm();
-        let major = tor.major().mm();
+        let major = tor.major;
         let n = plane.frame().z().as_vec();
         let po = plane.frame().origin();
         let (co, d) = (cyl.frame().origin(), cyl.frame().z().as_vec());
-        let (to, k) = (tor.frame().origin(), tor.frame().z().as_vec());
+        let (to, k) = (tor.frame.origin(), tor.frame.z().as_vec());
         let angle = tol / r.max(major).max(1.0);
         let (hc, ht) = ((co - po).dot(n), (to - po).dot(n));
-        let fits = (tor.minor().mm() - r).abs() <= tol
+        let fits = (tor.minor - r).abs() <= tol
             && d.dot(n).abs() <= angle
             && k.cross(n).length() <= angle
             && (hc - ht).abs() <= tol
             && (hc.abs() - r).abs() <= tol
-            && major > r;
+            // a spindle torus too (`major <= r`, the pin's #17511: a round of 8 on an arc of
+            // radius 10): the lift keeps to its apple, off the axis ([`Self::lift`])
+            && major > 0.0;
         if !fits {
             return None;
         }
@@ -1918,9 +1920,21 @@ impl Spines {
         if !(end > 0.0 && end < core::f64::consts::PI) {
             return None;
         }
+        // on the spine circle's inner side the foot's radius `major - r sin t` falls as the
+        // balls turn: it must stay off the axis over the whole lift, where the torus is still
+        // the round's own sheet (a ring torus's tube never reaches it; a spindle torus's does)
+        let sides = (py.signum(), (rho - self.major).signum());
+        let most = if end < core::f64::consts::FRAC_PI_2 {
+            delta
+        } else {
+            self.r
+        };
+        if sides.1 < 0.0 && !(self.major - most > 0.0) {
+            return None;
+        }
         Some(Lift {
             spines: *self,
-            sides: (py.signum(), (rho - self.major).signum()),
+            sides,
             branch: (xc - cx).signum(),
             domain: Extent1d::new(0.0, end)?,
         })
@@ -1971,19 +1985,84 @@ impl CurveFn<3> for Lift {
     }
 }
 
-/// The cylinder, torus and plane of a turn of two rounds on one plane support (row
-/// `BL54d`): `exact` the rounds' forms in the corner's order, `shared` the support both
-/// rails reach; with the cylinder's index.
+/// A round about an axis as [`Spines`] reads it: its centre circle (the frame's origin its
+/// centre, z the axis; `major` its radius) and the ball's radius `minor`. A ring torus's
+/// ([`ExactRound::Torus`]) or a spindle torus's apple band ([`ExactRound::Spindle`], the
+/// centre circle nearer the axis than the ball: a round on an arc shorter than its
+/// diameter, the pin's #17511) alike: the mitre needs only the circle and the radius.
+#[derive(Debug, Clone, Copy)]
+struct Ring {
+    frame: Frame,
+    major: f64,
+    minor: f64,
+}
+
+impl Ring {
+    fn of(round: &ExactRound) -> Option<Self> {
+        match round {
+            ExactRound::Torus(t) => Some(Self {
+                frame: *t.frame(),
+                major: t.major().mm(),
+                minor: t.minor().mm(),
+            }),
+            ExactRound::Spindle(k) => Some(Self {
+                frame: *k.frame(),
+                major: k.major().mm(),
+                minor: k.minor().mm(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The round face `f` is in closed form: its exact form, or, for a spindle band (row
+/// `PF1080b`, which keeps its face on its exact revolution net, so `exact` is `None`), its
+/// blend's spindle round, read from the net's definition where the net is unplaced.
+pub(crate) fn round_of(f: &BlendFace) -> Option<ExactRound> {
+    if let Some(e) = &f.exact {
+        return Some(e.clone());
+    }
+    let Surface::Procedural(p) = &f.surface else {
+        return None;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return None;
+    };
+    if *b.place() != scx_num::math::Affine::IDENTITY {
+        return None;
+    }
+    b.base()
+        .blend()
+        .exact()
+        .filter(|e| matches!(e, ExactRound::Spindle(_)))
+}
+
+/// Whether faces `[a, b]` are a cylinder round and a spindle band (row `PF3164`, the pin's
+/// #17511: a round on an arc shorter than its diameter), [`plane_mitre`]'s pair once they
+/// share a plane support.
+pub(crate) fn cylinder_and_spindle(
+    all: &mut [Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<bool, CornerError> {
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let spindle = |f: &BlendFace| f.exact.is_none() && round_of(f).is_some();
+    let cylinder = |f: &BlendFace| matches!(f.exact, Some(ExactRound::Cylinder(_)));
+    Ok((cylinder(fa) && spindle(fb)) || (spindle(fa) && cylinder(fb)))
+}
+
+/// The cylinder, round about an axis ([`Ring`]) and plane of a turn of two rounds on one
+/// plane support (row `BL54d`): `exact` the rounds' forms in the corner's order, `shared`
+/// the support both rails reach; with the cylinder's index.
 fn plane_pair(
     exact: [Option<&ExactRound>; 2],
     shared: &Surface,
-) -> Option<(Cylinder, Torus, Plane, usize)> {
+) -> Option<(Cylinder, Ring, Plane, usize)> {
     let Surface::Plane(plane) = shared else {
         return None;
     };
     match exact {
-        [Some(ExactRound::Cylinder(c)), Some(ExactRound::Torus(t))] => Some((*c, *t, *plane, 0)),
-        [Some(ExactRound::Torus(t)), Some(ExactRound::Cylinder(c))] => Some((*c, *t, *plane, 1)),
+        [Some(ExactRound::Cylinder(c)), Some(t)] => Some((*c, Ring::of(t)?, *plane, 0)),
+        [Some(t), Some(ExactRound::Cylinder(c))] => Some((*c, Ring::of(t)?, *plane, 1)),
         _ => None,
     }
 }
@@ -2136,9 +2215,9 @@ pub(crate) fn plane_mitre(
         return Err(CornerError::Faces);
     };
     let support = body.face(a0.face).ok_or(CornerError::Faces)?;
+    let (ra, rb) = (round_of(fa), round_of(fb));
     let (cyl, tor, plane, _) =
-        plane_pair([fa.exact.as_ref(), fb.exact.as_ref()], support.surface())
-            .ok_or(CornerError::Shape)?;
+        plane_pair([ra.as_ref(), rb.as_ref()], support.surface()).ok_or(CornerError::Shape)?;
     let tol = res.approx().mm();
     let spines = Spines::of(&cyl, &tor, &plane, tol).ok_or(CornerError::Shape)?;
     let end = |r: &FaceRail, k: usize| {
@@ -2222,10 +2301,17 @@ fn end_exact(
     } else {
         (p, q)
     };
-    // each rail's end: the shared ones at the crossing, the side ones at the side point
+    // each rail's end: the shared ones at the crossing, the side ones at the side point; a
+    // net face's (a spindle band, row `PF3164`) within its run, as [`net_mitre`] ends one
+    let (net_a, net_b) = (fa.exact.is_none(), fb.exact.is_none());
     let mut ts = Vec::with_capacity(4);
-    for (rail, p) in [(a0, c), (a1, x), (b0, c), (b1, x)] {
-        let (t, d) = if exact_runs_on(rail) {
+    for (rail, p, net) in [
+        (a0, c, net_a),
+        (a1, x, net_a),
+        (b0, c, net_b),
+        (b1, x, net_b),
+    ] {
+        let (t, d) = if !net && exact_runs_on(rail) {
             curve_foot(&rail.curve, p, budget, stop)?
         } else {
             rail_foot(rail, p, budget, stop)?
@@ -2251,10 +2337,15 @@ fn end_exact(
             .get_mut(at.0)
             .and_then(|f| f.get_mut(at.1))
             .ok_or(CornerError::Faces)?;
-        let (edge, surface) = (f.edge, f.surface.clone());
+        let (edge, surface, net) = (f.edge, f.surface.clone(), f.exact.is_none());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
         for (rail, t) in [(shared, ts[0]), (side, ts[1])] {
+            if net {
+                // the pcurve on a net is its `v` row whatever the run ([`trim`])
+                trim(body, rail, at.2, t, res, edge)?;
+                continue;
+            }
             if exact_runs_on(rail) {
                 run_on_to(body, rail, at.2, t, res, edge)?;
             } else {
@@ -2275,6 +2366,8 @@ fn end_exact(
                 stands: None,
                 standoff: None,
             },
+            // a net face's rib fitted on its net, as [`net_mitre`]'s ([`rib_on_net`])
+            None if net => rib_on_net(f, curve, over, res, budget, stop)?,
             None => crate::corner::rib_on(f, curve, over, res)?,
         };
         if let Some(e) = f.ends.get_mut(at.2) {
@@ -4470,7 +4563,7 @@ mod tests {
     #[test]
     fn the_mitre_is_at_the_radius_from_both_spines_and_its_fit_is_certified() {
         let (cyl, tor, plane) = d_top();
-        let spines = Spines::of(&cyl, &tor, &plane, 1e-9).unwrap();
+        let spines = Spines::of(&cyl, &ring(&tor), &plane, 1e-9).unwrap();
         let xc = spines.crossing(Point3::new(4.0, 0.0, 10.0)).unwrap();
         assert!((xc - 14.0_f64.sqrt()).abs() < 1e-12);
         let side = Point3::new(4.0, 0.0, 10.0 - R);
@@ -4570,7 +4663,37 @@ mod tests {
             Sense::Forward,
         )
         .unwrap();
-        assert!(Spines::of(&cyl, &tor, &plane, 1e-9).is_none());
+        assert!(Spines::of(&cyl, &ring(&tor), &plane, 1e-9).is_none());
+    }
+
+    /// A spindle torus round (row `PF3164`, the pin's #17511): its centre circle, of radius
+    /// 0.2 about `(0, 0.6)`, nearer its axis than the ball (`R` 0.5). A lift whose foot stays
+    /// inside the circle, 0.1 in at most, keeps off the axis and is the mitre; one that runs
+    /// below the spines' plane brings the foot `R` in, past the axis, and is no lift.
+    #[test]
+    fn a_spindle_lift_inside_its_circle_stays_off_the_axis() {
+        let (cyl, _, plane) = d_top();
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let spindle = super::Ring {
+            frame: Frame::new(Point3::new(0.0, 0.6, 10.0 - R), z, x).unwrap(),
+            major: 0.2,
+            minor: R,
+        };
+        let spines = Spines::of(&cyl, &spindle, &plane, 1e-9).unwrap();
+        let xc = spines.crossing(Point3::new(0.2, 0.5, 10.0)).unwrap();
+        // the foot 0.1 off the cylinder's spine and 0.1 inside the circle
+        let up = (R * R - 0.01_f64).sqrt();
+        let above = Point3::new(0.1, 0.6, 10.0 - R + up);
+        let lift = spines.lift(xc, above, 1e-9).unwrap();
+        let [px, py, pz] = lift.eval(lift.domain.max());
+        assert!((Point3::new(px, py, pz) - above).length() < 1e-12);
+        let below = Point3::new(0.1, 0.6, 10.0 - R - up);
+        assert!(spines.lift(xc, below, 1e-9).is_none());
+    }
+
+    fn ring(t: &Torus) -> super::Ring {
+        super::Ring::of(&scx_surface::blend::ExactRound::Torus(*t)).unwrap()
     }
 }
 

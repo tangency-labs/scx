@@ -91589,3 +91589,46 @@ release builds of a local probe on each side. One call per process on the pin.
 
 Check lines: sampled: none. retries: none. slow-downs: none (no kernel change). pin-shape:
 none. solidcore bugs: none.
+
+## PF3164 as built (12-06, area-arc-side-1): a round on an arc shorter than its diameter turns into the next side
+
+The pin's #17511 (`a_round_on_an_arc_shorter_than_its_diameter_meets_the_next_side_at_its_own_crossing`,
+pin test `pt-93fc87e4bfd7c7e7`): a prism 10 high on (0,0), (30,0), (30,20), a quarter circle of
+radius 10 about (20,20) to (20,30), (0,24), its five top edges rounded 8. The arc's round is a
+spindle band (centre circle radius 2 < ball 8, row `PF1080b`: `ExactRound::Spindle`, its face kept
+on its exact revolution net, `exact` `None`). scx refused it `NotPlanar` (row `BL14g`): the
+`BL54d` plane turn read only a ring torus.
+
+- **Route.** `turn::plane_pair` now takes a `turn::Ring` (centre circle and ball radius) from a
+  ring torus or a spindle band; `Spines::of` reads the ring. `turn::round_of` gives a face's
+  closed-form round, a spindle band's read from its net's blend where the net is unplaced.
+  `corner::mitre` sends a cylinder round and a spindle band on one plane support whose side rails
+  leave at one point (`turn::cylinder_and_spindle`) to `turn::plane_mitre`, before the
+  analytic-and-net branch (which refused `NotNet`). Where their side rails leave apart, nothing
+  changes.
+- **The net face's end.** `end_exact` ends a net face's rails within their run (`trim`, its
+  pcurve on the net the `v` row whatever the run) and fits its rib on the net (`rib_on_net`), as
+  `net_mitre` ends a net; exact faces are unchanged.
+- **The spindle's pole.** `Spines::lift` refuses a lift on the inner side of the centre circle
+  whose foot would reach the axis over the lift (`major - max r sin t > 0`), so the mitre never
+  samples across the spindle's apex (its curve formula holds only off the axis). On this case the
+  lift is on the outer side (foot radius 2 + 8 sin t, from 2 to 10): the band's face and the
+  mitre stay at radius 2 or more from the axis; the apex (`z = 2 + sqrt(60)`) is not on the face.
+  Unit test `turn::tests::a_spindle_lift_inside_its_circle_stays_off_the_axis` covers both sides
+  of the guard.
+- **Truth.** The profile is convex and every top edge is rounded 8, so the section at height
+  `2 + 8 sin p` is the profile set in by `d = 8 (1 - cos p)` (lines moved in, the arc's radius
+  `10 - d`, the arc's offset ending at its crossing with the side's): a polygon plus one circular
+  segment, exact; the volume is that area's integral over `p` (smooth; Simpson, 2000 and 200000
+  panels agree to 7e-11) plus the 2 below the rounds: 6846.9845616344. The pin builds
+  6846.98456163456 with 12 faces. scx builds within 1e-9 of the closed form, 12 faces, Full clean
+  with no findings, the vertex at the arc-side crossing and none at the far crossing, in three
+  edge orders (`tests/arc_side_turn.rs`).
+- **Count files.** `fillets_pin_tests`: `pt-93fc87e4bfd7c7e7#0` setback NotPlanar -> `built sampled
+  owed=RailBand` (the pin's band-clearance samples, an existing site, as 55 other rows of the file).
+- Check lines: retries: none (the new mitre branch is a route chosen up front from the faces'
+  forms and the side ends; no fallback). slow-downs: none known: the case was refused on main; the
+  added work is one `Blend::exact` per spindle-band face at the corner (an analysis, not a march).
+  sampled: none new (RailBand is the existing band check). pin-shape: none. solidcore bugs: none.
+- Ledger: `p2::rails_crossing` and `p2::second_order_rail_guess` (replaced) note #17511's
+  nearest crossing is `turn::Spines::crossing`, now for spindle bands too.
