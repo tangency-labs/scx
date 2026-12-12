@@ -278,6 +278,102 @@ fn a_loop_out_of_plane_with_tangent_corners_is_refused_at_a_corner() {
     assert!(named == (0, 2, true) || other == (0, 3, true), "{e:?}");
 }
 
+/// The face's normal at the middle of its uv box (a sheet: the surface's own normal).
+fn normal_of(b: &Brep, f: FaceId) -> Vec3 {
+    let face = b.face(f).unwrap();
+    let e = face.uv_box().unwrap();
+    let (lo, hi) = (e.min(), e.max());
+    let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    face.surface()
+        .normal(mid, [Approach::Above; 2])
+        .unwrap()
+        .as_vec()
+}
+
+/// Whether a normal that is `-z` or `+z` (a face in a plane `z = c`) is `+z`.
+fn up(n: Vec3, what: &str) -> bool {
+    assert!(n.x.abs() < 1e-12 && n.y.abs() < 1e-12, "{what}: {n:?}");
+    n.z > 0.0
+}
+
+/// PF3065 review (A): the plane route's normal follows the patch route's, the right-hand rule
+/// about the loop `u0, v1, u1, v0` run from `u0` towards `v1`. The four corners of the circle
+/// of radius 50 joined by quarter arcs (tangent corners: the plane route) and by lines (square
+/// corners: the Coons patch), in three family orders: each order gives the disc and the square
+/// the same normal; the default order's is `-z`, as main's patch of the arcs had it.
+#[test]
+fn a_flat_loop_takes_the_normal_the_patch_of_its_sides_has() {
+    let q = |k: f64| arc(p(0.0, 0.0, 2.0), 50.0, k * FRAC_PI_2, FRAC_PI_2);
+    // quarter arc k runs from corner k to corner k + 1
+    let corner = |k: u32| match k % 4 {
+        0 => p(50.0, 0.0, 2.0),
+        1 => p(0.0, 50.0, 2.0),
+        2 => p(-50.0, 0.0, 2.0),
+        _ => p(0.0, -50.0, 2.0),
+    };
+    let l = |k: u32| line(corner(k), corner(k + 1));
+    let orders: [[u32; 4]; 3] = [[0, 2, 1, 3], [2, 0, 1, 3], [1, 3, 0, 2]];
+    let mut seen = Vec::new();
+    for [a, b, c, d] in orders {
+        let qa = |k: u32| q(f64::from(k));
+        let (disc, f) = network(&[qa(a), qa(b)], &[qa(c), qa(d)]);
+        assert!(matches!(disc.face(f).unwrap().surface(), Surface::Plane(_)));
+        let what = format!("order {a} {b} {c} {d}");
+        let nd = up(normal_of(&disc, f), &what);
+        let (square, g) = network(&[l(a), l(b)], &[l(c), l(d)]);
+        let ns = up(normal_of(&square, g), &what);
+        assert_eq!(nd, ns, "{what}: disc {nd}, square {ns}");
+        seen.push(nd);
+    }
+    assert_eq!(seen.first(), Some(&false), "the default order: {seen:?}");
+}
+
+/// PF3065 review (A): the three-sided loop with a tangent corner, its families swapped (the
+/// lines as the u-curves, the half circle and the apex as the v-curves): the loop runs from the
+/// first line towards the apex, clockwise seen from `+z`, so its normal is `-z`, as main's
+/// patch of these sides had it; as given (the half circle first) it runs counter-clockwise,
+/// `+z`.
+#[test]
+fn a_three_sided_loop_keeps_the_patch_normal_with_its_families_swapped() {
+    let apex = || BoundaryCurve {
+        source: CurveSource::Point(p(10.0, 8.0, 0.0)),
+        order: EndOrder::G0,
+        strength: 1.0,
+    };
+    let half = || arc(p(5.0, 0.0, 0.0), 5.0, PI, PI);
+    let lines = || {
+        [
+            line(p(10.0, 8.0, 0.0), p(0.0, 0.0, 0.0)),
+            line(p(10.0, 0.0, 0.0), p(10.0, 8.0, 0.0)),
+        ]
+    };
+    let want = 40.0 + 12.5 * PI;
+    let (b, f) = network(&lines(), &[half(), apex()]);
+    let a = area_of(&b);
+    assert!((a - want).abs() < 1e-9 * want, "area {a} vs {want}");
+    clean_sheet(&b, "swapped");
+    assert!(!up(normal_of(&b, f), "swapped"));
+    let (b, f) = network(&[half(), apex()], &lines());
+    assert!(up(normal_of(&b, f), "as given"));
+}
+
+/// PF3065 review (B): two half circles and one line across from a tangent corner are no loop:
+/// the plane route takes two curves each way, so the flat corner is refused as such, not as a
+/// plane region that does not close.
+#[test]
+fn two_curves_and_one_across_with_a_flat_corner_are_refused_at_the_corner() {
+    let e = boundary_surface(
+        &[
+            arc(p(5.0, 0.0, 3.0), 5.0, PI, PI),
+            arc(p(5.0, 8.0, 3.0), 5.0, PI, -PI),
+        ],
+        &[line(p(0.0, 0.0, 3.0), p(0.0, 8.0, 3.0))],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert!(matches!(e, BridgeError::FlatCorner { .. }), "{e:?}");
+}
+
 #[test]
 fn coplanar_sketch_curves_give_a_plane() {
     let (b, f) = stadium();

@@ -1149,11 +1149,16 @@ fn flat_corner<'s>(
 }
 
 /// The face of a network with a flat corner (`corner`, from [`flat_corner`]): where the network
-/// is only its boundary (at most two curves each way, no curve inside) and its curves lie in one
-/// plane, the plane region they bound ([`region_of_curves`], [`scx_make::sheet`]), exact: every
-/// curve lies in the plane, so the network's surface is that region whatever its corners
-/// (SolidCraft's `flat_loop`, #23407). Any other network with such a corner has no surface here:
-/// no four-sided surface through those sides has a corner the check accepts.
+/// is only its boundary (two curves each way, a side collapsed to a point allowed, no curve
+/// inside) and its curves lie in one plane, the plane region they bound ([`region_of_curves`],
+/// [`scx_make::sheet`]), exact: every curve lies in the plane, so the network's surface is that
+/// region whatever its corners (SolidCraft's `flat_loop`, #23407). Any other network with such a
+/// corner has no surface here: no four-sided surface through those sides has a corner the check
+/// accepts.
+///
+/// The face's normal is the one the patch route gives the same sides: the right-hand rule about
+/// the loop `u0, v1, u1, v0` run from `u0` towards `v1`, as the patch maker orders it
+/// ([`loop_runs`]), so a network's normal does not turn over with whether a corner is tangent.
 fn flat_loop(
     us: &[PatchSide],
     vs: &[PatchSide],
@@ -1161,23 +1166,30 @@ fn flat_loop(
     cx: &mut Cx<'_>,
 ) -> Result<Made<BoundaryFace>, BridgeError> {
     let refused = BridgeError::FlatCorner { u, v, at };
-    if us.len() > 2 || vs.len() > 2 {
+    let ([u0, u1], [v0, v1]) = (us, vs) else {
         return Err(refused);
-    }
+    };
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
+    let sides = [u0, v1, u1, v0];
+    let runs = loop_runs(&sides, zone).ok_or_else(|| refused.clone())?;
     // a side collapsed to a point (the apex of a three-sided loop) is no piece: the sides
-    // beside it meet there
-    let pieces: Vec<(Curve, Extent1d)> = us
-        .iter()
-        .chain(vs)
-        .filter(|s| {
-            let (a, b) = (s.interval.min(), s.interval.max());
-            s.curve.point(a).distance(s.curve.point(b)) > zone
-                || s.curve.point(0.5 * (a + b)).distance(s.curve.point(a)) > zone
-        })
-        .map(|s| (s.curve.clone(), s.interval))
-        .collect();
+    // beside it meet there. The first piece is run the way the loop runs: the region's frame
+    // takes its normal by the right-hand rule about the first piece's loop.
+    let mut pieces: Vec<(Curve, Extent1d)> = Vec::with_capacity(sides.len());
+    for (s, forward) in sides.iter().zip(runs) {
+        if is_point(s, zone) {
+            continue;
+        }
+        let piece = if pieces.is_empty() && !forward {
+            let back = Extent1d::new(-s.interval.max(), -s.interval.min())
+                .ok_or_else(|| refused.clone())?;
+            (s.curve.reversed(), back)
+        } else {
+            (s.curve.clone(), s.interval)
+        };
+        pieces.push(piece);
+    }
     let refs: Vec<(&Curve, Extent1d)> = pieces.iter().map(|(c, e)| (c, *e)).collect();
     if !matches!(plane_of(&refs, zone), Ok(Some(_))) {
         return Err(refused);
@@ -1198,6 +1210,46 @@ fn flat_loop(
             basis: None,
         },
     })
+}
+
+/// A side collapsed to a point within the `zone`: its ends and its middle meet.
+fn is_point(s: &PatchSide, zone: f64) -> bool {
+    let (a, b) = (s.interval.min(), s.interval.max());
+    s.curve.point(a).distance(s.curve.point(b)) <= zone
+        && s.curve.point(0.5 * (a + b)).distance(s.curve.point(a)) <= zone
+}
+
+/// Whether each of the loop's `sides` is run as it is given (`true`) or the other way, as the
+/// patch maker chains them (`scx_make::coons`): the first runs towards an end of the second,
+/// each next one on from where the one before it ends. `None` where an end meets nothing within
+/// the `zone` (the loop does not close).
+fn loop_runs(sides: &[&PatchSide; 4], zone: f64) -> Option<[bool; 4]> {
+    let ends = |s: &PatchSide| {
+        [
+            s.curve.point(s.interval.min()),
+            s.curve.point(s.interval.max()),
+        ]
+    };
+    let [first, second, ..] = *sides;
+    let ([a0, a1], [b0, b1]) = (ends(first), ends(second));
+    let near = |q: Point3| q.distance(b0).min(q.distance(b1));
+    let first_runs = near(a1) <= zone;
+    if !first_runs && near(a0) > zone {
+        return None;
+    }
+    let mut prev = if first_runs { a1 } else { a0 };
+    let mut runs = [first_runs; 4];
+    for (s, run) in sides.iter().zip(runs.iter_mut()).skip(1) {
+        let [p, q] = ends(s);
+        if p.distance(prev) <= zone {
+            (*run, prev) = (true, q);
+        } else if q.distance(prev) <= zone {
+            (*run, prev) = (false, p);
+        } else {
+            return None;
+        }
+    }
+    Some(runs)
 }
 
 /// A network with a first or last curve held G1 or G2 (`scx_make::gordon_across`, row
