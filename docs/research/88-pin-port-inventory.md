@@ -89408,3 +89408,63 @@ enclosure). solidcore bugs: none.
 ## PF3206 step-axis-1 as built (12-06)
 
 `scx_step` `products.rs::operator`: where `axis2` (or +Y) leaves no Y after being made square to `axis3` and `axis1`, Y is `Z` x `X`, as the pin's `solidcore-step` `read.rs::operator_axes` takes it (the standard's `second_proj_axis` derives none). An operator with `axis1` along +Y and no `axis2` now places the item (a quarter turn about Z). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y` (was ignored, PF3206). docs/12 entry `step-operator-axis1-without-axis2`. Retries: none. Slow-downs: none (a cross product on a path that used to return `None`). Sampled: none. Pin-shape: none.
+
+## check-undecided-1 slice 1 as built (12-12): corner balls on long cells (PF3033; PF3031, PF3032, PF3035 left)
+
+- One probe per row (which pair, which decider, why):
+  - PF3033 (setback 3.5595 corner): the fill's faces 9/10/11 share no edge and meet only at vertices on the box's
+    faces (e.g. V23 (36.860125, 30, 16.860125)); each is refused `Unresolved` about 5e-6 from its vertex. The corner
+    ball there was Open: `corner::local` found no graph over the plane. The chart box's graph held, but its
+    boundary passes through the foot (a patch corner), so the domain path grows the cells; the near cells are 15
+    times longer in `u` (4.4e-3 by 2.9e-4), and `domain_growth` counted the growth in the shorter side (109 cells)
+    and `graph_domain` grew each axis by that many of its own cells: `u` by 0.48 (to -0.025..1.48), where the
+    continuation is no graph.
+  - PF3031 (notched half ring, R 100 and 500): notch round (17, 18) against the rim round (19), sharing the mitre
+    edge, which has no band proved (`banded` gave none), so the pair is asked whole and refuses `Unresolved` 2.9e-4
+    from the mitre's end on the flat face (V16, V19), where both rounds roll on the flat face and close to one
+    tangent plane. No ball is tried there: a shared-edge vertex gets one only at a tube's dropped run, a short
+    band or a pole. Tried, it was Open for the same anisotropic growth (cells 1.1e-7 by 1e-4; at R 500 the growth
+    counted in the shorter side passed `MOST_GROWTH`).
+  - PF3032 (arc part rounded in turn): `FacesCross` at the allowance (upper 1.55e-4) between two round faces 11/12
+    at the end of a shared edge with no band; decided only with a ball there, as PF3031.
+  - PF3035 (G2 patch, set back 8): a different cause, not fixed. Cylinder rounds 6/7/8 against the NURBS patch 15,
+    one shared edge each, no band proved and no ball: the whole boxes are asked and refused `Unresolved` over a
+    0.02-0.04 cell along the G2 joint (e.g. (52.005, 35.007, 20)), where the faces part at third order, so the
+    coincident strip is ~0.04 wide. Needs a band proof for a G2 joint (or the patch's recorded contact); stays
+    ignored (crates/scx-surfacing/tests/sc_corner_fill.rs).
+- Built (scx-check `cross::corner`): `domain_growth` counts the growth in the longer side of a cell (and so caps it
+  there), and `graph_domain` grows both axes by the one uv distance chosen plus `LEAST_GROWTH` cells of each axis.
+  The least singular value bounds the stretch along either axis from below, so one uv distance suffices on both; on
+  square cells nothing changes. Still a choice of method: `covers` proves what the grown polygon holds.
+- Tried and backed out: a ball at each end of a shared edge with no proved band (`unbanded_end`, the bands' premise
+  "at other vertices the bands decide the joint" fails there). With the growth change it decided PF3031 (both radii)
+  and PF3032 (2 -> 0 and 1 -> 0 undecided), but CI failed two tests that were clean before:
+  `touching_flat::a_flat_touching_a_cone_s_rim_rounds_with_it_at_middle_radii` (r 11: ball face 30 against rounds
+  29/31 across smooth edges 53/54) and `t_fillets::a_round_foot_beside_a_shallow_edge_checks_clean_on_narrow_tubes`.
+  In the first, the two balls' holes on the sphere face leave a strip 2.2e-4 wide in `u` (0.31537..0.31559) along
+  the tangent joint, and its ask refuses `Unresolved` (cell 1e-5) at a point 0.031 from a proved ball's centre,
+  inside its radius 0.050: asked whole, the intersector resolved the tangent joint. So PF3031/PF3032 need either the
+  ball only where the joint is a crease (a mitre, not a smooth joint), or holes that do not leave a sliver along a
+  tangent joint; left to the rows with these findings.
+- Tests: `sc::b5::setback`'s volume test now asserts `full_clean` (was `no_findings`); new unit test
+  `cross::corner::tests::a_domain_growth_on_long_cells_is_counted_in_the_longer_side`. Removed on purpose (now
+  covered by the volume test that builds the same body and asserts the same clean Full check):
+  `sc::b5::setback::a_corner_set_back_at_the_least_that_builds_checks_clean` (the row's ignored repro). PF3031's and
+  PF3032's ignored repros stay.
+- Cost, instructions:u, one pinned core, best of 3, test profile, base main e51ffa7719 vs branch; "build" = the
+  bodies made (blend runs its room check through `faces_cross_pairs`), "check" = the Full check alone (build+check
+  less build):
+
+| case | base build | branch build | base check | branch check | undecided base -> branch |
+|---|---|---|---|---|---|
+| half ring R 100 | 2.195e9 | 2.195e9 | 8.987e9 | 8.987e9 | 2 -> 2 |
+| half ring R 500 | 11.593e9 | 11.593e9 | 18.608e9 | 13.978e9 (-25%) | 2 -> 2 |
+| setback 3.5595 | 9.484e9 | 9.484e9 | 62.093e9 | 46.844e9 (-25%) | 3 -> 0 |
+| arc then front | 16.965e9 | 16.965e9 | 37.659e9 | 37.661e9 | 1 -> 1 |
+| front then arc | 17.759e9 | 17.759e9 | 38.881e9 | 38.883e9 | 1 -> 1 |
+| rig booleans/4431 (t_rig, check-heavy; base b7693e96cf) | 92.954e9 | 94.451e9 (+1.61%) | | | |
+
+- The pin: these are SolidCraft tests on the pin's validity (empty there); the pin's recorder has no case for them,
+  so no pin check figure. Not measured: the pin's op on these cases.
+- retries: none. slow-downs: rig booleans/4431 +1.61% (more corner balls hold on long cells, their holes cut); `// perf:` at the site. Corpus case-cost not run (per gate batch, coordinator). sampled: none.
+  pin-shape: none. solidcore bugs: none.
