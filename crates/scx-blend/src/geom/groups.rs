@@ -114,7 +114,10 @@ pub(super) fn shared(
     let taken: Vec<bool> = out.iter().map(Option::is_some).collect();
     let free =
         |i: usize| !taken.get(i).copied().unwrap_or(true) && items.get(i).is_some_and(eligible);
-    for path in paths(body, items, free) {
+    for path in paths(body, items, free)
+        .into_iter()
+        .filter_map(|p| led_by_radial(items, p))
+    {
         if let Some(faces) = group(body, items, &path, tol, fit, res, budget, stop)? {
             for (m, f) in path.iter().zip(faces) {
                 if let Some(slot) = out.get_mut(m.item) {
@@ -124,6 +127,33 @@ pub(super) fn shared(
         }
     }
     Ok(out)
+}
+
+/// `path` read so that a member with a radial end section (row `PF2362`) leads it, or as it
+/// is where none has one; `None` where a member other than the lead has one. Such a run is on
+/// its centre curve, not its edge, and ends on the radial plane: as the group's first member
+/// the joined run is marched on from its own run, its spine and ends kept; as a later member
+/// it would be read on its edge through the joined spine's maps, and its face would end on
+/// the joined spine's section, off the radial joint's ball (20176's link 22, row PF2811).
+fn led_by_radial(items: &[Item<'_>], path: Vec<Member>) -> Option<Vec<Member>> {
+    let radial = |m: &Member| {
+        items
+            .get(m.item)
+            .is_some_and(|it| it.run.radial(0) || it.run.radial(1))
+    };
+    let path = if path.iter().skip(1).any(radial) && path.first().is_some_and(|m| !radial(m)) {
+        path.into_iter()
+            .rev()
+            .map(|m| Member {
+                item: m.item,
+                from: m.to,
+                to: m.from,
+            })
+            .collect()
+    } else {
+        path
+    };
+    (!path.iter().skip(1).any(radial)).then_some(path)
 }
 
 /// A member of a group: its item, and its end toward the member before (none for the first).

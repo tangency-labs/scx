@@ -128,7 +128,14 @@ pub(super) fn joint_sections(
         };
         let (joins, beside) = super::link_context(body, chain, k, *link)?;
         // an end the link across may roll onto keeps its edge's plane
-        let rolled = super::rolls_onto(body, chain, e, joins, beside, size_of(e).scale().mm());
+        let rolled = super::rolls_onto(
+            body,
+            chain,
+            e,
+            (joins, beside),
+            [None; 2],
+            size_of(e).scale().mm(),
+        );
         for end in 0..2 {
             if rolled.get(end).copied().unwrap_or(true) {
                 continue;
@@ -149,7 +156,14 @@ pub(super) fn joint_sections(
             let Some(xend) = (0..2).find(|&i| jx.get(i).copied().flatten() == Some(*v)) else {
                 continue;
             };
-            let xrolled = super::rolls_onto(body, chain, *x, jx, bx, size_of(*x).scale().mm());
+            let xrolled = super::rolls_onto(
+                body,
+                chain,
+                *x,
+                (jx, bx),
+                [None; 2],
+                size_of(*x).scale().mm(),
+            );
             if xrolled.get(xend).copied().unwrap_or(true) || !wall_kind(body, *x, e) {
                 continue;
             }
