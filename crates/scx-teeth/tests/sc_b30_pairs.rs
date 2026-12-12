@@ -189,8 +189,9 @@ fn an_outline_that_is_open_or_not_simple_is_refused() {
     // the same, with the joint between two sides missing instead
     let mut missed = square.clone();
     missed[1] = Segment::line(p(1.0, 0.0), p(1.0, 0.5));
-    // a bow tie crosses itself at (0.5, 0.5)
-    let bow = loop_of(&[[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]);
+    // a bow tie crosses itself at (1.5, 0.5); its area is not zero, so it is the crossing
+    // that is named
+    let bow = loop_of(&[[0.0, 0.0], [3.0, 1.0], [2.0, 0.0], [0.0, 2.0]]);
     // a loop with a spur doubled back along its own side touches itself
     let spur = loop_of(&[[0.0, 0.0], [2.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
     for (what, segments, refusal) in [

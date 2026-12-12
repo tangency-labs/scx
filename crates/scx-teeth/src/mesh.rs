@@ -34,7 +34,7 @@ use scx_num::trig::Trig;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_nurbs::fit::CurveFn;
-use scx_planar::{PlanarError, Polycurve, Segment, loop_orientation};
+use scx_planar::{PlanarError, Polycurve, Segment, loop_orientation, without_short};
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, refused};
 use crate::outline::{Outline, Piece, Side};
@@ -587,7 +587,8 @@ impl Body {
     /// [`TeethRefusal::OutlineNoArea`] for a loop whose signed area is not proved above or
     /// below zero (a loop of two points); [`TeethRefusal::OutlineClockwise`] for a loop that
     /// runs clockwise; [`TeethRefusal::OutlineOpen`] for a loop whose end is further than the
-    /// default resolution from its start (or a joint that misses);
+    /// default resolution from its start (or a joint that misses; a segment no longer than the
+    /// resolution is left out of the check);
     /// [`TeethRefusal::OutlineNotSimple`] for one that crosses or touches itself;
     /// [`TeethRefusal::OutlineInvalid`] for another fault `scx_planar::Polycurve::new` names.
     pub fn from_segments(loop_: &[Segment], material: Material) -> Result<Self, TeethError> {
@@ -600,12 +601,14 @@ impl Body {
         }
         // Closed and simple, by scx-planar's own loop check (the default resolution): the
         // crossing and touching tests are its, not a second copy.
-        match Polycurve::new(loop_.to_vec(), Resolution::DEFAULT) {
+        // A segment no longer than the resolution (a repeated point) is no fault of the
+        // outline, and the planar check refuses one: the check reads the loop without them.
+        let res = Resolution::DEFAULT;
+        match Polycurve::new(without_short(loop_.to_vec(), res.zone().mm()), res) {
             Ok(chain) if !chain.closed() => return Err(refused(TeethRefusal::OutlineOpen)),
-            Ok(_) => {}
+            // An empty loop encloses no area: named below.
+            Ok(_) | Err(PlanarError::Empty { .. }) => {}
             Err(PlanarError::Open { .. }) => return Err(refused(TeethRefusal::OutlineOpen)),
-            // A loop that doubles back on itself (two points) encloses no area: named below.
-            Err(PlanarError::Empty { .. }) => {}
             Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. }) => {
                 if loop_orientation(loop_).is_none() {
                     return Err(refused(TeethRefusal::OutlineNoArea));
