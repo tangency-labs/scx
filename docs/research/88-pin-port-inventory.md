@@ -91737,3 +91737,45 @@ the short-arc refusal slow-down (SD380).
 - Check lines: retries: none (the band test chooses the route up front; no fallback). sampled:
   none. pin-shape: none. solidcore bugs: none (the pin's Mitre refusal of V3a/V3 is a pin limit,
   not a wrong answer).
+
+
+## PF3045 as built (12-06, area-swallow-pick-1): a picked edge another round of the blend takes whole is named; carry or drop is one option
+
+The owner's 12-12 ruling (rulings.md, "a picked edge another round removes"): R25 on edge a of the 20 mm cube (along y
+at x = z = 20) with R2 on edge b (along x at y = 0, z = 20) should give the pin's body plus a warning, while "the R21
+case" should be satisfied. Facts found, for the owner's choice (the coordinator's interim ruling keeps the carry):
+- The 6th face is not a stray. It is row `PF2798`'s carry (`carry_swallowed`): the passes' body ∩ (cube with R2 on b alone).
+  The R round's circle is about (x, z) = (20 - r, 20 - r), so it reaches the top at x = 20 - r. Edge b is taken whole
+  exactly from r = 20 (at 20 only the point x = 0 is left). Under 20 the piece of b over x < 20 - r lives on, and the
+  rounds go together with no warning. There is no radius past 20 at which part of b survives on this cube.
+- The carry takes what R2's region keeps inside the R body: by closed form, 4.023 (R19, the joint ask), 3.248 (R20),
+  2.486 (R21), 1.796 (R22), 0.768 (R24), 0.442 (R25). scx builds each to 1e-9 (probe: R19 6446.551628, R20
+  6279.937037, R21 6105.043384, R25 5350.571075; R alone 6450.574740, 6283.185307, 6107.529370, 5351.013290). So the
+  carry is continuous through 20, and the drop jumps by 3.248 there.
+- gate 758's "R21 case" (R21 on the cube's x edge with R5 on both uprights, `consumed.rs`) has the same topology. Each
+  upright lies on a face the R21 takes whole and on one that survives, and each is taken whole too. The carry takes 54.41
+  there (6053.122712 against the pin's 6107.529370). No geometric test separates the two cases. Only the amount carried
+  differs.
+- The pin (ba1011fe0d, `blend_with_turns`, mitred) on the same cube: R19 6446.551628 (= scx), R20 refused (status
+  1001, "Fillet Face Creation Error"; scx builds it, 6279.937037), R21 6107.529370 and R25 5351.013290, b `dropped`
+  (5 faces). That is R alone.
+
+Built:
+- `NotHonoured::TakenByRound { by }` (scx-brep `op.rs`): the warning on each asked edge that a wider round of the
+  same request, going first, takes whole. `by` is the first lead asked edge that shares with it a face the lead took
+  whole. It is given in both arms, at both sites, `overflow_first` and `saddle_first` (`taken_whole`, `settle_swallowed`
+  in insert.rs).
+- `BlendOptions::taken_whole: TakenWhole { Carry (default), Drop }` (scx-blend `corner.rs`): the one decision point.
+  Carry is PF2798's `carry_swallowed`, unchanged. Drop is the pin's body (its `dropped`).
+- Tests: `sc_corner_rounds::a_round_past_both_faces_takes_the_round_beside_it` (un-ignored; the default and both arms:
+  Carry 6 faces at closed form less `b_taken_beside(25)`, Drop 5 faces at the pin's closed form, the warning either way,
+  Full-clean), `sc_corner_rounds::the_round_beside_is_taken_whole_from_twenty` (R19 and R19.99 together, no warning, at
+  A ∩ B; R20.01, 20.5, 21, 22 and 24.9 both arms with the warning), `consumed::edges_a_wider_round_takes_whole_are_named_carried_or_left_out`
+  (R21 + R5 + R5: Carry 6053.122712 / 7 faces, Drop 6107.529370 / 5 faces, both uprights named, taken by x).
+- Switching the default to Drop (Brett's (A)) changes only `TakenWhole`'s `#[default]`. The expectations that would then
+  move are the carry tests in consumed.rs (the R21 cube, the boss, the plate F1) and the default-arm lines above.
+  short_edge_mitre (PF2689) does not take this route: it asks both edges in one ask, which `overflow_first` does not split.
+
+Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none new (docs/12
+`overflowed-round-drops-an-asked-edge` extended). slow-downs: Carry is unchanged plus a face scan per taken edge.
+Drop is cheaper than main (no carry).

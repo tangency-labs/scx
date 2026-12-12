@@ -29,8 +29,10 @@ use crate::sc::b4::base::{block, chain, cut, faces, full_clean, p3, plane_xy, vo
 use crate::sc::b4::{
     fillet_radii, fillet_turn, inside, kink, later_round, on_face, outside, pick, strips,
 };
-use scx_blend::TurnChoice;
+use scx_blend::{BlendOptions, Blended, TakenWhole, TurnChoice};
 use scx_brep::Brep;
+use scx_brep::Entity;
+use scx_brep::op::{NotHonoured, Warning, WarningKind};
 use scx_num::vector3d::Point3;
 
 /// SolidCraft's `fillet`: mitred turns.
@@ -356,23 +358,161 @@ fn corners_refuse_what_they_cannot_build() {
     assert_eq!(pick(&bx, p3(500.0, 0.0, 0.0), 1e-3), None);
 }
 
-/// SolidCraft `blend_corner.rs::corners_refuse_what_they_cannot_build`, its R25: R25 on edge a
-/// overflows both its faces and takes the top, with R2's edge b, leaving R25's section alone,
-/// `20 (g(√600) - g(5) - 5 (√600 - 5))` with `g(t) = (t √(625 - t²) + 625 asin(t/25)) / 2`.
+/// The 20 mm cube's edge `a` rounded `r` alone: its section, the square less what lies
+/// outside the circle of radius `r` about `(x, z) = (c, c)`, `c = 20 - r`, times 20. Past
+/// 20 the circle meets neither the top nor the side (it reaches them at `c < 0`): the section
+/// is `c x1 + G(√(r² - c²)) - G(-c)` from `x = 0` to where the circle meets the floor, `x1 =
+/// c + √(r² - c²)`, with `G(u) = (u √(r² - u²) + r² asin(u/r)) / 2`; under 20 it is the
+/// square less the round's `r² (1 - π/4)`.
+fn edge_a_alone(r: f64) -> f64 {
+    if r <= 20.0 {
+        return 20.0 * (400.0 - r * r * (1.0 - FRAC_PI_4));
+    }
+    let c = 20.0 - r;
+    let g = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * scx_num::fmath::asin(u / r));
+    let w = (r * r - c * c).sqrt();
+    20.0 * (c * (c + w) + g(w) - g(-c))
+}
+
+/// What edge `b`'s R2 alone takes away that edge `a`'s round at `r` leaves (the two single
+/// rounds' intersection is [`edge_a_alone`] less this): over the height `z` from 18 up to
+/// where `a`'s circle leaves the band (`20`, or `z1 = c + √(r² - c²)` past 20), the R2's
+/// width `2 - √(4 - (z - 18)²)` in `y` times the length `x < c + √(r² - (z - c)²)` the
+/// round at `r` keeps. Both factors are smooth on the band (the first's square root has its
+/// branch point at `z = 16`), each piece by Gauss-Legendre.
+fn b_taken_beside(r: f64) -> f64 {
+    let c = 20.0 - r;
+    let top = if r > 20.0 {
+        c + (r * r - c * c).sqrt()
+    } else {
+        20.0
+    };
+    let f = |z: f64| {
+        let wy = 2.0 - (4.0 - (z - 18.0) * (z - 18.0)).max(0.0).sqrt();
+        let xa = (c + (r * r - (z - c) * (z - c)).max(0.0).sqrt()).clamp(0.0, 20.0);
+        wy * xa
+    };
+    let (nodes, panels) = (crate::knife_tip_loop::gauss_legendre(24), 64);
+    let step = (top - 18.0) / f64::from(panels);
+    (0..panels)
+        .map(|k| {
+            let mid = 18.0 + step * (f64::from(k) + 0.5);
+            nodes
+                .iter()
+                .map(|&(t, w)| 0.5 * step * w * f(mid + 0.5 * step * t))
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+/// Edge `a` at `r` and edge `b` at R2 in one blend, mitred, what becomes of a pick taken
+/// away whole `taken`.
+fn a_and_b(bx: &Brep, r: f64, taken: TakenWhole) -> Blended {
+    let (a, b) = (setup().1, setup().2);
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        taken_whole: taken,
+        ..BlendOptions::default()
+    };
+    let asks = [
+        crate::sc::b4::base::round_ask(vec![crate::sc::b4::base::edge_at(bx, a)], r),
+        crate::sc::b4::base::round_ask(vec![crate::sc::b4::base::edge_at(bx, b)], 2.0),
+    ];
+    crate::sc::b4::base::with_cx(|cx| scx_blend::blend_with(bx, &asks, &opts, cx)).unwrap()
+}
+
+/// The warning that edge b was taken away whole by edge a's round.
+fn taken_by_a(bx: &Brep) -> Warning {
+    let (_, a, b, _) = setup();
+    Warning {
+        entity: Entity::Edge(crate::sc::b4::base::edge_at(bx, b)),
+        kind: WarningKind::PickNotHonoured {
+            why: NotHonoured::TakenByRound {
+                by: Some(crate::sc::b4::base::edge_at(bx, a)),
+            },
+        },
+    }
+}
+
+/// SolidCraft `blend_corner.rs::corners_refuse_what_they_cannot_build`, its R25 (row
+/// `PF3045`): R25 on edge a overflows both its faces and takes the top, with R2's edge b,
+/// whole. Left out ([`TakenWhole::Drop`]), the result is R25's section alone, the pin's
+/// `20 (g(√600) - g(5) - 5 (√600 - 5))` with `g(t) = (t √(625 - t²) + 625 asin(t/25)) / 2`
+/// ([`edge_a_alone`]), five faces; carried ([`TakenWhole::Carry`], the default, row
+/// `PF2798`), the intersection of the single rounds, R2 taking the 0.442 mm³ R25 leaves of
+/// its region ([`b_taken_beside`]), a sixth face. Either way, Full-clean, and the pick is
+/// named by a warning: taken by edge a's round.
 #[test]
-#[ignore = "PF3045: scx removes 0.442 mm³ more than R25 alone (a 6th face) where R25 takes R2's edge"]
 fn a_round_past_both_faces_takes_the_round_beside_it() {
     let (bx, a, b, _) = setup();
     let g = |t: f64| 0.5 * (t * (625.0 - t * t).sqrt() + 625.0 * scx_num::fmath::asin(t / 25.0));
     let w = 600f64.sqrt();
     let want = 20.0 * (g(w) - g(5.0) - 5.0 * (w - 5.0));
+    assert!((edge_a_alone(25.0) - want).abs() < 1e-12 * want);
     let r = fillet_radii(&bx, &[(a, 25.0), (b, 2.0)]).unwrap();
     full_clean(&r, "R25 and R2");
+    let carried = want - b_taken_beside(25.0);
     assert!(
-        (vol(&r) - want).abs() < 1e-9 * want,
-        "{} vs {want}",
+        (vol(&r) - carried).abs() < 1e-9 * want,
+        "{} vs {carried}",
         vol(&r)
     );
+    assert_eq!(faces(&r), 6);
+    for (taken, v, n) in [(TakenWhole::Carry, carried, 6), (TakenWhole::Drop, want, 5)] {
+        let got = a_and_b(&bx, 25.0, taken);
+        let out = &got.done.body;
+        full_clean(out, "R25 and R2");
+        assert!(
+            (vol(out) - v).abs() < 1e-9 * want,
+            "{taken:?}: {} vs {v}",
+            vol(out)
+        );
+        assert_eq!(faces(out), n, "{taken:?}");
+        assert_eq!(got.done.report.warnings, vec![taken_by_a(&bx)], "{taken:?}");
+    }
+}
+
+/// Row `PF3045`: edge b is taken away whole exactly from R = 20 (the round's circle about
+/// `(20 - r, 20 - r)` reaches the top at `x = 20 - r`, so under 20 the piece of b over `x <
+/// 20 - r` lives on). Just under, at R19 and R19.99, the two rounds go together (no warning)
+/// and build the intersection of the single rounds; just over, at R20.01 and on to R24.9,
+/// b is taken whole and named, carried to that same intersection (continuous through 20,
+/// where it takes 3.248 mm³) or left out, R alone.
+#[test]
+fn the_round_beside_is_taken_whole_from_twenty() {
+    let (bx, ..) = setup();
+    for r in [19.0, 19.99] {
+        let got = a_and_b(&bx, r, TakenWhole::Drop);
+        let out = &got.done.body;
+        full_clean(out, "under 20");
+        let want = edge_a_alone(r) - b_taken_beside(r);
+        assert!(
+            (vol(out) - want).abs() < 1e-9 * want,
+            "R{r}: {} vs {want}",
+            vol(out)
+        );
+        assert!(got.done.report.warnings.is_empty(), "R{r}");
+    }
+    for r in [20.01, 20.5, 21.0, 22.0, 24.9] {
+        for (taken, v) in [
+            (TakenWhole::Carry, edge_a_alone(r) - b_taken_beside(r)),
+            (TakenWhole::Drop, edge_a_alone(r)),
+        ] {
+            let got = a_and_b(&bx, r, taken);
+            let out = &got.done.body;
+            full_clean(out, "over 20");
+            assert!(
+                (vol(out) - v).abs() < 1e-9 * v,
+                "R{r} {taken:?}: {} vs {v}",
+                vol(out)
+            );
+            assert_eq!(
+                got.done.report.warnings,
+                vec![taken_by_a(&bx)],
+                "R{r} {taken:?}"
+            );
+        }
+    }
 }
 
 /// The pocket SolidCraft lofts between the rectangle [20, 80] x [4, 50] at z = 30 and

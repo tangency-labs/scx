@@ -637,6 +637,54 @@ fn a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried() 
     }
 }
 
+/// Row `PF3045`, the two choices for an asked edge a wider round takes away whole on the
+/// cube corner of [`a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried`]
+/// (R21 on x, R5 on the y and z uprights): carried (the default, row `PF2798`) to the
+/// intersection of the single rounds, or left out to R21 alone, the pin's body and
+/// SolidCraft's expectation (6107.529). Either way each upright is named by a warning, taken
+/// by the R21 on x.
+#[test]
+fn edges_a_wider_round_takes_whole_are_named_carried_or_left_out() {
+    use scx_blend::{BlendOptions, TakenWhole};
+    use scx_brep::Entity;
+    use scx_brep::op::{NotHonoured, Warning, WarningKind};
+    let (cube, [x, y, z]) = cube_corner();
+    let asks = [
+        round(x.clone(), 21.0),
+        round(y.clone(), 5.0),
+        round(z.clone(), 5.0),
+    ];
+    let mut want: Vec<Warning> = [&y, &z]
+        .iter()
+        .map(|e| Warning {
+            entity: Entity::Edge(e[0]),
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::TakenByRound { by: Some(x[0]) },
+            },
+        })
+        .collect();
+    want.sort();
+    for (taken, v, n) in [
+        (TakenWhole::Carry, carried(5.0, 2.0), 7),
+        (TakenWhole::Drop, r21_corner().0, 5),
+    ] {
+        let opts = BlendOptions {
+            taken_whole: taken,
+            ..BlendOptions::default()
+        };
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = scx_blend::blend_with(&cube, &asks, &opts, &mut cx).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        full(out);
+        close(vol(out), v);
+        assert_eq!(out.faces().len(), n, "{taken:?}");
+        assert_eq!(got.done.report.warnings, want, "{taken:?}");
+    }
+}
+
 /// Row `PF1271`, what is left blended after: the pin's
 /// `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`, its notch left
 /// out. A boss r4 stands on the cube's top at (12, 12), 3 tall, its top rim asked at r0.3
