@@ -3497,6 +3497,17 @@ fn lattice(
         Kind::Ruled { r0, slope, slant } => {
             let Some(e) = rules.spacing([lo.y, hi.y]) else {
                 cone_rows(rules, r0, slope, lo.y, hi.y, &mut rows);
+                // A cone with rows of its own, shaped to a smallest angle: rows about
+                // isometric instead ([`cylinder_rows`], at its wider rim), the triangulation
+                // shaping ends near. The cone's rows are far apart (a radius ratio between
+                // them), right for the chord alone, but a node shaping asks on its seam then
+                // lies between two of them and is fanned to many points of each by triangles
+                // over several steps in `u`, past the chord; each round's centroids run a front
+                // round the face, past its rounds (PF3167). Between rows a step apart a node
+                // is joined to its neighbours only.
+                if s.shape.is_some() && !rows.is_empty() {
+                    return cylinder_rows(rules, surface, lo, hi, scale, s);
+                }
                 for row in &mut rows {
                     row.2 = wide(row.2, row.1);
                 }

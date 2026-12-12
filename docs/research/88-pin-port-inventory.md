@@ -90043,6 +90043,52 @@ Check lines: sampled: none. retries: none (a held lock computes afresh: the same
 retry). slow-downs: none in instructions; peak RSS +28 to +34 MB on seams 0 to 2 and +13 MB on
 seam 3 (the kept jets). pin-shape: none (beyond the pin). solidcore bugs: none. Ledger: no pin
 function (beyond the pin).
+
+## PF3167 as built (12-12)
+
+A frustum of radii 10 and 5, 10 or 12 high, meshed under a smallest angle (0.35 rad or 25
+degrees) at chords 0.001 and 0.01 was refused `Defect(Refinement)` on its cone face since
+PF2851 (23cf15cff9), still so after PF1101. Cause, traced per round: the first run's shaping
+asks the seam (one 11.2 mm segment) halved; in the next run the chord loop of `refine` holds
+the face in `uv` before shaping, and the seam's middle lies between two of the cone's rows
+(`cone_rows`, laid a radius ratio of 1.25 apart, 2.7 mm here, right for the chord alone). The
+node is fanned to many points of each row by triangles over several steps in `u`, which sag
+past the chord; each round's centroids make the next ones, a front running round the face
+about 0.015 of a turn a round, and the 32 rounds run out. Before PF2851 the rounds were
+flipped in space from the first, which hid it.
+
+Fix (`curved::lattice`): a cone face with rows of its own that is shaped lays `cylinder_rows`
+instead (about isometric, each row's step the one its wider rim allows), the triangulation
+shaping ends near; a seam node there is joined to its neighbours only. Cones without rows
+(rims within the ratio, apexes), cylinders, other surfaces and every unshaped mesh are
+unchanged. Rows through the seam's nodes (the pin's lines on its boundary's own nodes) were
+tried first: they mesh 0.35 rad, but every seam halving adds a full row round the face, and
+at 25 degrees the seam is halved every round, so the face grew to 251k points (Points limit,
+unshaped). Not taken.
+
+| case (frustum 10 to 5) | before PF2851 (544a692d91) | main | branch | pin |
+|---|---|---|---|---|
+| h10 chord 0.001, 0.35 rad | 41,976 tris, 27.09G | refused, 0.90G | 33,142 tris, 4.50G | 18,722 tris, 2.08G op |
+| h12 chord 0.01, 0.35 rad | 5,156 tris, 2.56G | refused, 0.23G | 3,928 tris, 0.40G | 4,674 tris, 0.56G op |
+| h10 chord 0.001, 25 deg | 51,030 tris unshaped (0.219 rad), 50.12G | refused, 0.92G | 33,532 tris, 4.56G | 20,460 tris, 4.94G op |
+| h12 chord 0.01, 25 deg | 6,232 tris, 4.54G | refused, 0.24G | 3,998 tris, 0.48G | 5,130 tris, 0.63G op |
+
+scx: instructions:u of the whole test process (one `plan`), test profile with debug
+assertions, best of 3, one pinned core, server lane; pin: release probe, op only (mesh less
+load), best of 3. Every branch mesh is fully shaped (smallest corner 0.3503-0.4447 rad).
+The finer 0.35 rad case is 2.16x the pin (with debug assertions on; scx's mesh has 1.8x the
+pin's triangles, the isometric rows at the wider rim over the whole face); the others are
+under the pin.
+
+Test: `curved::a_frustum_shaped_to_a_smallest_angle_meshes_within_the_chord` (both heights,
+both angles: every check of the module, no face unmeshed or unshaped, no corner under the
+angle, no more triangles than before the regression). scx-tess's tests all pass.
+
+SolidCraft's test 699 (a railed loft between rounded rectangles, "4 face(s) don't mesh") was
+not checked here: its faces are NURBS, not cones, so this fix may not reach it.
+
+Check lines: sampled: none. retries: none. slow-downs: the finer 0.35 rad case 2.16x the pin
+(was refused on main). pin-shape: none. solidcore bugs: none.
 ## PF3168 as built (12-06, area-march-hang-2-1): certify's refinement cannot repeat a cut that adds no vertex
 
 Report: union #94 (FinRootFairingJoin, a NURBS-NURBS fairing union) of SolidCraft's aircraft
