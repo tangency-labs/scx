@@ -269,3 +269,173 @@ fn box_40() -> (Brep, [Point3; 3], Point3) {
         p3(40.0, 30.0, 20.0),
     )
 }
+
+/// The warnings of `done` that name a pick not honoured, as (entity, why).
+fn not_honoured(done: &scx_blend::Blended) -> Vec<(Entity, NotHonoured)> {
+    done.done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::PickNotHonoured { why } => Some((w.entity, why)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The pin's `arguments_are_checked_before_the_kernel` setback (PF1372): the box's edge along x
+/// at (30, 40, 20) alone rounded 5 (or chamfered 1), set back 8 at its end (60, 40, 20), where
+/// the round only ends. No corner is set back there, so no geometry honours the setback: the
+/// pin refuses the blend; scx builds it as if the setback were not asked and names the
+/// setback (row PF3126, the 12-12 pick-warnings ruling; docs/12
+/// `setback-at-round-end-refused`). The same volume as the blend without it, Full clean.
+#[test]
+fn a_setback_where_its_round_only_ends_builds_the_round_and_names_it() {
+    let b = box_60();
+    let edge = edges_at(&b, &[p3(30.0, 40.0, 20.0)]);
+    let end = vertex_at(&b, p3(60.0, 40.0, 20.0));
+    let opts = BlendOptions {
+        setbacks: vec![SetBack {
+            edge: edge[0],
+            vertex: Some(end),
+            distance: mm(8.0),
+        }],
+        ..BlendOptions::default()
+    };
+    for (ask, what) in [
+        (round_ask(edge.clone(), 5.0), "round"),
+        (super::chamfer_ask(edge.clone(), 1.0), "chamfer"),
+    ] {
+        let asks = [ask];
+        let out = with_cx(|cx| scx_blend::blend_with(&b, &asks, &opts, cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(
+            not_honoured(&out),
+            [(
+                Entity::Edge(edge[0]),
+                NotHonoured::SetbackAtRoundEnd { vertex: end }
+            )],
+            "{what}"
+        );
+        let plain = with_cx(|cx| scx_blend::blend(&b, &asks, cx)).unwrap();
+        assert!(not_honoured(&plain).is_empty(), "{what}");
+        let (v, w) = (vol(&out.done.body), vol(&plain.done.body));
+        assert!((v - w).abs() <= 1e-9 * w, "{what}: {v} vs {w}");
+        full_clean(&out.done.body, what);
+    }
+}
+
+/// A setback along an edge no ask blends (row PF3127): the box's edge along x at
+/// (30, 40, 20) rounded 5, a setback of 8 asked along the sharp edge along z at
+/// (60, 40, 10), at their shared vertex (60, 40, 20), where the round only ends. No corner
+/// reads it: the round is built as without it and the setback named. Its edge or vertex not
+/// in the body is the caller's to fix: refused by name.
+#[test]
+fn a_setback_on_an_edge_no_ask_blends_is_named() {
+    let b = box_60();
+    let [x, z] = [p3(30.0, 40.0, 20.0), p3(60.0, 40.0, 10.0)].map(|q| super::edge_at(&b, q));
+    let corner = vertex_at(&b, p3(60.0, 40.0, 20.0));
+    let asks = [round_ask(vec![x], 5.0)];
+    let plain = with_cx(|cx| scx_blend::blend(&b, &asks, cx)).unwrap();
+    for vertex in [Some(corner), None] {
+        let opts = BlendOptions {
+            setbacks: vec![SetBack {
+                edge: z,
+                vertex,
+                distance: mm(8.0),
+            }],
+            ..BlendOptions::default()
+        };
+        let out = with_cx(|cx| scx_blend::blend_with(&b, &asks, &opts, cx))
+            .unwrap_or_else(|e| panic!("{vertex:?}: {e:?}"));
+        assert_eq!(
+            not_honoured(&out),
+            [(
+                Entity::Edge(z),
+                NotHonoured::SetbackOnEdgeNotBlended { vertex }
+            )]
+        );
+        let (v, w) = (vol(&out.done.body), vol(&plain.done.body));
+        assert!((v - w).abs() <= 1e-9 * w, "{vertex:?}: {v} vs {w}");
+        full_clean(&out.done.body, "setback on the sharp edge");
+    }
+    // ids not in the body: the round's own new edge and vertex
+    let new_edge = plain
+        .done
+        .body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .find(|&e| b.edge(e).is_none())
+        .unwrap();
+    let new_vertex = plain
+        .done
+        .body
+        .vertices()
+        .map(scx_brep::Vertex::id)
+        .find(|&v| b.vertex(v).is_none())
+        .unwrap();
+    for s in [
+        SetBack {
+            edge: new_edge,
+            vertex: None,
+            distance: mm(8.0),
+        },
+        SetBack {
+            edge: x,
+            vertex: Some(new_vertex),
+            distance: mm(8.0),
+        },
+    ] {
+        let opts = BlendOptions {
+            setbacks: vec![s],
+            ..BlendOptions::default()
+        };
+        let e = with_cx(|cx| scx_blend::blend_with(&b, &asks, &opts, cx)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Refused, "{e:?}");
+    }
+}
+
+/// An edge picked twice in one request is one pick (07 §12 rule 5, row PF3132; the pin
+/// refuses the repeat): the box's three edges at (60, 40, 20) rounded 5 with one picked
+/// again, in the same ask or in a second ask of the same size, build as picked once, with
+/// no warning. Picked at two sizes it is two requests for one edge, still refused
+/// (`PlanError::Twice`).
+#[test]
+fn an_edge_picked_twice_is_one_pick() {
+    let b = box_60();
+    let edges = edges_at(&b, &corner_edges());
+    let once = with_cx(|cx| scx_blend::blend(&b, &[round_ask(edges.clone(), 5.0)], cx)).unwrap();
+    let mut again = edges.clone();
+    again.push(edges[1]);
+    for asks in [
+        vec![round_ask(again, 5.0)],
+        vec![
+            round_ask(edges.clone(), 5.0),
+            round_ask(vec![edges[1]], 5.0),
+        ],
+    ] {
+        let out = with_cx(|cx| scx_blend::blend(&b, &asks, cx)).unwrap();
+        assert_eq!(out.done.report.warnings, once.done.report.warnings);
+        assert_eq!(vol(&out.done.body), vol(&once.done.body));
+        assert_eq!(
+            out.done.body.faces().count(),
+            once.done.body.faces().count()
+        );
+        full_clean(&out.done.body, "picked twice");
+    }
+    let e = with_cx(|cx| {
+        scx_blend::blend(
+            &b,
+            &[
+                round_ask(edges.clone(), 5.0),
+                round_ask(vec![edges[1]], 4.0),
+            ],
+            cx,
+        )
+    })
+    .unwrap_err();
+    assert!(
+        matches!(e, InsertError::Plan(scx_blend::PlanError::Twice { edge }) if edge == edges[1]),
+        "{e:?}"
+    );
+}

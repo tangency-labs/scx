@@ -21,7 +21,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, RimConeError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, RimConeError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -288,17 +288,20 @@ fn a_threaded_rims_chamfer_that_runs_off_the_top_face_is_refused() {
     );
 }
 
-/// A rim's edge picked twice is refused as the blend refuses any edge asked twice, before the
-/// cone (the pin's `a_threaded_rims_edge_picked_twice_is_refused`); picked once it builds.
+/// A rim's edge picked twice is one pick (07 §12 rule 5, row `PF3132`): it builds as picked
+/// once. The pin refuses the repeat (`a_threaded_rims_edge_picked_twice_is_refused`); scx
+/// differs on purpose (docs/12 `edge-picked-twice-refused`).
 #[test]
-fn a_threaded_rims_edge_picked_twice_is_refused() {
+fn a_threaded_rims_edge_picked_twice_is_one_pick() {
     let threaded = cut(&plain_rod(), &rod_groove());
     let picked = crest(&threaded, 6.0, HEIGHT);
-    assert!(matches!(
-        chamfer(&threaded, vec![picked, picked], 0.3),
-        Err(InsertError::Plan(PlanError::Twice { .. }))
-    ));
-    assert!(chamfer(&threaded, vec![picked], 0.3).is_ok());
+    let twice = chamfer(&threaded, vec![picked, picked], 0.3).unwrap();
+    let once = chamfer(&threaded, vec![picked], 0.3).unwrap();
+    assert_eq!(
+        twice.done.body.faces().count(),
+        once.done.body.faces().count()
+    );
+    assert_eq!(twice.done.report.warnings, once.done.report.warnings);
 }
 
 /// A plain rod's rim and a plain bore's are each one whole circle that no thread crosses: no

@@ -913,7 +913,7 @@ pt-88593053d7927aec#0 built sampled pin=built owed=RibTrace
 pt-889bae22f333cd98#0 refused - pin=refused blend_too_large
 pt-88a10d773d5febc5#0 built - pin=built -
 pt-892e7565262982d0#0 built - pin=built -
-pt-893970ef12d60e5d#0 refused - pin=refused blend_via_setback: AtEnd
+pt-893970ef12d60e5d#0 built - pin=refused -
 pt-89577b2d9fea4f7f#0 built - pin=built -
 pt-899cc6b30c6958c3#0 built - pin=built -
 pt-89d944fe3bfe54ea#0 refused - pin=refused blend_too_small
@@ -1314,7 +1314,7 @@ pt-c319487178737e87#0 built - pin=built -
 pt-c39a7a3898ae6bd5#0 built sampled pin=built owed=RibTrace
 pt-c3abb0247f71e13d#0 built - pin=built -
 pt-c3b33a00610429ae#0 built - pin=built -
-pt-c3b777803ff423a7#0 refused - pin=refused blend_via_setback: AtEnd
+pt-c3b777803ff423a7#0 built - pin=refused -
 pt-c4344db353273337#0 built - pin=built -
 pt-c45ef9e263027033#0 built - pin=built -
 pt-c478b03b15783862#0 built - pin=built -

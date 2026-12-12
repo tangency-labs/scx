@@ -113,6 +113,44 @@ fn box_top_to_a_parallel_plane() {
     }
 }
 
+/// A face asked to take the surface it already has changes nothing: the rest is replaced as
+/// if it were not asked and it is named by a `PickNotHonoured` warning (row PF3129, 07 §12
+/// rule 4), never skipped in silence. Asked alone, the body comes back as it was, named.
+#[test]
+fn a_face_given_its_own_surface_is_named() {
+    let m = block();
+    let side = m.faces.sides[0];
+    let own = m.body.face(side).unwrap().surface().clone();
+    let named = |done: &Done<Replaced>| -> Vec<scx_brep::op::Warning> {
+        done.report
+            .warnings
+            .iter()
+            .copied()
+            .filter(|w| matches!(w.kind, scx_brep::op::WarningKind::PickNotHonoured { .. }))
+            .collect()
+    };
+    let want = [scx_brep::op::Warning {
+        entity: scx_brep::Entity::Face(side),
+        kind: scx_brep::op::WarningKind::PickNotHonoured {
+            why: scx_brep::op::NotHonoured::SurfaceUnchanged,
+        },
+    }];
+    let both = replace(
+        &m.body,
+        &[(m.faces.top, plane(13.0, 1.0)), (side, own.clone())],
+    )
+    .unwrap();
+    let top = replace(&m.body, &[(m.faces.top, plane(13.0, 1.0))]).unwrap();
+    assert_eq!(named(&both), want);
+    assert!(named(&top).is_empty());
+    close(vol(&both.body), vol(&top.body));
+    let full = with_cx(|cx| scx_check::check(&both.body, cx, Scope::Full)).unwrap();
+    assert!(full.is_clean(), "{full:?}");
+    let alone = replace(&m.body, &[(side, own)]).unwrap();
+    assert_eq!(named(&alone), want);
+    close(vol(&alone.body), 1000.0);
+}
+
 #[test]
 fn box_top_with_its_normal_turned_is_oriented_by_the_old_face() {
     let m = block();

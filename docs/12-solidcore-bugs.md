@@ -3196,4 +3196,25 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the standard derives no Y here, so any right-angled completion is a choice; `axis3` x `axis1` is the one that keeps the frame right-handed (a quarter turn about Z, as `axis1` = +Y with `axis2` = -X gives).
 - solidcore (ba1011fe0d, `solidcore-step` `read.rs::operator_axes`): `Y` = `Z` x `X` where nothing is left of `axis2` (or of +Y).
 - scx: the same fallback in `scx-step` `products.rs::operator` (row PF3206; before it, the item was left unplaced). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y`.
+
+### `setback-at-round-end-refused`
+
+**Differs on purpose (the owner's 12-12 pick-warnings ruling), not a pin bug: a setback asked at a vertex where its round only ends refuses the whole blend in the pin; scx builds the blend and names the setback.**
+
+- Input: one edge of a block rounded (or chamfered) alone, with a setback asked along it at one of its ends, where no other blended edge meets it (the pin's `arguments_are_checked_before_the_kernel` calls `pt-893970ef12d60e5d` and `pt-c3b777803ff423a7`; scx's `setback_insert::a_setback_where_its_round_only_ends_is_named_and_the_round_built` and `sc::b5::setback::a_setback_where_its_round_only_ends_builds_the_round_and_names_it`; rows `PF1372`, `PF3126`).
+- Truth: a setback sets back a corner where blended edges meet; where the round only ends there is no corner, so no geometry honours it, and the blend without it is the request less that setback.
+- solidcore (ba1011fe0d): refused (`CornerRefused` for a round, "a chamfer's corners are bevelled: they take no setback" for a chamfer).
+- scx: from `PF1372` to `PF3126` refused as the pin (`SetbackWhy::AtEnd`); now the blend built as without the setback (same volume, Full clean), the setback named by `WarningKind::PickNotHonoured { why: NotHonoured::SetbackAtRoundEnd }` on its edge (07 §12 rule 4).
+- Evidence: research 88, "PF3126 PF3127 PF3132 pick warnings slice 2 as built".
+- Seen: current pin.
+
+### `edge-picked-twice-refused`
+
+**Differs on purpose (07 §12 rule 5, row `PF3132`), not a pin bug: an edge picked twice in one blend refuses it in the pin; scx reads it as one pick.**
+
+- Input: a blend whose edges name one edge twice, in one ask or in two asks of the same size and section (the pin's `a_threaded_rims_edge_picked_twice_is_refused`, scx's `threaded_rim::a_threaded_rims_edge_picked_twice_is_one_pick` and `sc::b5::setback::an_edge_picked_twice_is_one_pick`).
+- Truth: the same entity picked twice is one request; the blend of the edge picked once is that request.
+- solidcore (ba1011fe0d): refused (`Error::Argument`).
+- scx: built as picked once, no warning (nothing is left unhonoured). An edge asked at two different sizes or sections is two requests for one edge and stays refused (`PlanError::Twice`), as in the pin.
+- Evidence: research 88, "PF3126 PF3127 PF3132 pick warnings slice 2 as built".
 - Seen: current pin.

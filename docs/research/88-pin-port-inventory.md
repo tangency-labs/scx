@@ -89681,3 +89681,59 @@ on the ball: 2.467G (2.732G less 0.265G load).
 
 Check lines: sampled: none. retries: none. slow-downs: none measured (constant work per moved
 arc). pin-shape: none. solidcore bugs: none.
+## PF3126 PF3127 PF3129 PF3132 pick warnings slice 2 as built (12-12, area-pick-warn-2)
+
+Follow-ups of the pick-warn-1 audit under Brett's 12-12 pick-warnings ruling (07 §12 rules 4 and 5).
+New `scx_brep::op::NotHonoured` causes: `SetbackAtRoundEnd { vertex }`, `SetbackOnEdgeNotBlended { vertex }`,
+`SurfaceUnchanged`, `ShellWallsMeet`.
+
+- PF3126 (scx-blend `blend_with`, `unhonoured_setbacks`): a setback along a blended edge at a vertex where the
+  plan of the asks on the body has an End corner of that edge (its round only ends) is left out up front and
+  named `SetbackAtRoundEnd` on its edge; the blend is built as without it. Reverses the PF1372 pin-parity
+  refusal (`SetbackWhy::AtEnd`; the pin's `arguments_are_checked_before_the_kernel`): docs/12
+  `setback-at-round-end-refused`. `classify`'s AtEnd refusal stays for a body a pass made, or where the up-front
+  plan refused (the blend's own plan then refuses as before): no silent drop either way. Count file: the pin
+  test calls `pt-893970ef12d60e5d#0` (round) and `pt-c3b777803ff423a7#0` (chamfer) move refused -> built (pin
+  refused).
+- PF3127 (same function): a setback naming an edge or vertex not in the body is refused (`PlanError::Read` with
+  `TraceError::NoEdge`, `PlanError::NoVertex`); before, it was never read. A setback along an edge no ask blends
+  is named `SetbackOnEdgeNotBlended` and left out, unless it is the sharp edge of a planned Turn at the vertex
+  it names (either end where it names none), which the turn's fill reads (PF933). Left out, it also no longer
+  turns off the routes that skip any blend with setbacks (own_splits, past_ends, rim_cone, touching_faces).
+- PF3132 (`one_pick_each`): an edge picked twice in one ask, or in two asks of the same size and section, is
+  one pick (no warning); an ask all of whose edges an earlier equal ask names is left out. An edge in two asks
+  of different sizes or sections stays `PlanError::Twice`. The pin refuses every repeat (`Error::Argument`):
+  docs/12 `edge-picked-twice-refused`. The rig already dropped repeats, so no count row moves.
+- PF3129: scx-local `replace_faces` names each face asked to take the surface it has (`SurfaceUnchanged`;
+  the replacement already skipped it in silence); scx-offset `shell` where the walls just meet and some face
+  is open returns the body as before and now names each open face (`ShellWallsMeet`).
+- Not done: PF3128 (offset_faces' extinct-branch, empty-lens and collapsed-round drops). The drops are decided
+  inside `joined` and `by_shell::dropping`, and the same path serves the shell's cavity, whose faces are no
+  picks (07 §12 rule 5); several wrappers on the way (`revolved::carry`'s rest, `drop::offset_dropped`) rebuild
+  the report as `Report::empty(work)`, dropping warnings. Needs the gone faces carried out of `Gated` to
+  `offset_faces` alone; left for a follow-up slice. Other setback reads still unhonoured in silence, found on
+  the way (not converted): a setback at a Join or Bridge corner, a setback with no vertex on an asked edge
+  neither of whose ends is a set-back corner, a setback at a turn built swept.
+
+Costs: op alone (probe run less load-only run), instructions:u, best of 3, one pinned core; scx from
+the dev profile with debug assertions off, the pin's release probe (`solidcore_ops::blend`, a per-vertex
+setback). Block 60 x 40 x 20, x edge at (30, 40, 20), corner (60, 40, 20), setback 8:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| round x, setback at its end (PF3126) | refused 10.301M | built 11.993M (+1.3% on the plain round) | refused 1.020M |
+| chamfer x 1, setback at its end | refused 10.608M | built 11.778M | refused (no setback on a chamfer), below noise |
+| round x, setback on sharp z (PF3127) | built 11.838M (unread) | built 11.993M (+1.3%) | not expressible (pin setbacks name a vertex) |
+| round x, plain | 11.843M | 11.843M (+0.00%) | 4.775M |
+| three edges set back 8 (honoured) | 2615.47M | 2615.68M (+0.008%) | 7242.54M |
+| three edges, plain | 40.573M | 40.577M (+0.01%) | 7.454M |
+| three edges, y picked twice (PF3132) | refused 0.358M | built 40.578M | refused 1.196M |
+
+- retries: none. The setbacks and repeats are filtered from the input before the blend; the up-front plan
+  decides, the blend is built once.
+- slow-downs: one plan of the asks before the blend where a setback names a vertex of a blended edge or names
+  an edge no ask blends (`// perf:` at the site): +0.15M (+1.3%) on a one-edge round, +0.21M (+0.008%) on the
+  set-back corner. The repeat scan: under 0.01%. Refused-before cases now build (their cost is the build's).
+  replace/shell: one surface comparison per asked face, an allocation per open face (not measured; no geometry).
+- sampled: none. solidcore bugs: `setback-at-round-end-refused`, `edge-picked-twice-refused` (differ on
+  purpose, by ruling). pin-shape: none.
