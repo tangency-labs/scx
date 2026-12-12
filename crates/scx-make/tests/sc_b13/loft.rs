@@ -1,0 +1,385 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft's `solid.loft` tests as [`loft`], [`loft_capped_loops`] (ring sections: the app
+//! lofts a ring's outer loop and its hole together) and [`loft_centerline`]. Truths: frusta
+//! and the solids between them, the torus a circle swept round an arc makes (a loft through
+//! circles on the arc stays within the tolerance SolidCraft holds it to), Booleans with
+//! closed-form parts, and the Full check.
+
+use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+use scx_boolean::BooleanOp;
+use scx_brep::Brep;
+use scx_curve::{Circle, Curve};
+use scx_make::loft::{Loft, Section, loft, loft_capped_loops, loft_centerline};
+use scx_make::{PatchSide, Path, Piece, Span};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector3d::UnitVec3;
+use scx_planar::Segment;
+use scx_surface::Surface;
+
+use super::{
+    arc3, bbox, block, circle, clean, cylinder, doc, frame, mm, op, p2, p3, region, rel, solids,
+    v3, volume, with_cx,
+};
+
+fn lofted(sections: &[Section]) -> Brep {
+    super::body(with_cx(|cx| loft(sections, &Loft::new(), cx)), "loft")
+}
+
+/// A circle of radius `r` about the z axis at height `z`, as a loft section.
+fn round(r: f64, z: f64) -> Section {
+    Section::new(
+        frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        circle([0.0, 0.0], r),
+    )
+}
+
+/// The ring section of radii `outer` and `inner` about the z axis at height `z`: its outer
+/// circle and its hole, as [`loft_capped_loops`] takes them.
+fn ring(outer: f64, inner: f64, z: f64) -> Vec<Vec<PatchSide>> {
+    let c = |r: f64, sense: Sense| {
+        let f = frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        vec![PatchSide::new(
+            Curve::Circle(Circle::new(f, mm(r), sense).unwrap()),
+            Extent1d::new(0.0, TAU).unwrap(),
+        )]
+    };
+    vec![c(outer, Sense::Forward), c(inner, Sense::Reversed)]
+}
+
+fn ring_loft(sections: &[Vec<Vec<PatchSide>>]) -> Brep {
+    super::body(
+        with_cx(|cx| loft_capped_loops(sections, 1, cx)),
+        "ring loft",
+    )
+}
+
+/// SolidCraft `a_loft_between_round_faces_of_two_bodies_is_the_frustum_between_them`
+/// (`crates/engine/src/cmd/features_more_tests.rs`, #17066): from the top of a cylinder of
+/// radius 25 (z = 10) to the bottom of one of radius 10 standing 10 above it (z = 20), the loft
+/// is the frustum `pi 10 / 3 (25^2 + 25 * 10 + 10^2)`; joined to the lower cylinder it adds
+/// `pi 25^2 10`. The faces SolidCraft picks are these circles.
+#[test]
+fn a_loft_between_round_faces_of_two_bodies_is_the_frustum_between_them() {
+    let frustum = PI * 10.0 / 3.0 * (625.0 + 250.0 + 100.0);
+    let neck = lofted(&[round(25.0, 10.0), round(10.0, 20.0)]);
+    clean(&neck, "neck");
+    assert!(rel(volume(&neck), frustum) < 1e-9, "{}", volume(&neck));
+    let low = cylinder([0.0, 0.0, 0.0], 25.0, 10.0);
+    let joined = op(&low, &neck, BooleanOp::Union);
+    clean(&joined, "joined");
+    assert_eq!(solids(&joined), 1);
+    let want = PI * 625.0 * 10.0 + frustum;
+    assert!(rel(volume(&joined), want) < 1e-9, "{}", volume(&joined));
+}
+
+/// SolidCraft `loft_intersect_that_trims_one_edge_changes_the_body`
+/// (`crates/engine/src/cmd/features_more_tests.rs`, #443): a cylinder of radius 35 and height
+/// 10 intersected with the loft from a circle of radius 45 at z = -1 to one of 33 at z = 11,
+/// the cone `r = 44 - z`, which takes a 1 mm chamfer off the top edge: radius 35 up to z = 9,
+/// then the frustum to 34 at z = 10, one face of the loft's wall.
+#[test]
+fn loft_intersect_that_trims_one_edge_changes_the_body() {
+    let body = cylinder([0.0, 0.0, 0.0], 35.0, 10.0);
+    let cone = lofted(&[round(45.0, -1.0), round(33.0, 11.0)]);
+    let cut = op(&body, &cone, BooleanOp::Intersect);
+    clean(&cut, "chamfered");
+    let want = PI * (35.0 * 35.0 * 9.0 + (35.0 * 35.0 + 35.0 * 34.0 + 34.0 * 34.0) / 3.0);
+    assert!(rel(volume(&cut), want) < 1e-9, "{} vs {want}", volume(&cut));
+    // The chamfer is one face, neither flat nor the cylinder: the loft's wall, which scx keeps
+    // as the ruled surface it built (SolidCraft reads it back as a cone).
+    let band = cut
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
+        .count();
+    assert_eq!(band, 1);
+}
+
+/// SolidCraft `a_ring_loft_joins_cuts_and_intersects_without_filling_the_hole`
+/// (`crates/engine/src/tests/loft_ring.rs`, #2435): the ring of radii 20 and 12 lofted from
+/// z = 0 to z = 20 against the 50 x 50 x 10 block at z -5..5: joined it adds the ring's 15
+/// above the block, cut it takes the 5 inside, intersected it is that 5; the hole stays
+/// open each way.
+#[test]
+fn a_ring_loft_joins_cuts_and_intersects_without_filling_the_hole() {
+    let tube = ring_loft(&[ring(20.0, 12.0, 0.0), ring(20.0, 12.0, 20.0)]);
+    clean(&tube, "ring loft");
+    let area = PI * (400.0 - 144.0);
+    assert!(rel(volume(&tube), area * 20.0) < 1e-9);
+    let stock = block([-25.0, -25.0, -5.0], [50.0, 50.0, 10.0]);
+    for (which, want) in [
+        (BooleanOp::Union, 25000.0 + area * 15.0),
+        (BooleanOp::Subtract, 25000.0 - area * 5.0),
+        (BooleanOp::Intersect, area * 5.0),
+    ] {
+        let b = op(&stock, &tube, which);
+        clean(&b, "ring and block");
+        assert!(rel(volume(&b), want) < 1e-9, "{which:?}: {}", volume(&b));
+    }
+}
+
+/// SolidCraft `tapered_ring_loft_reproduction` (`crates/engine/src/tests/loft_ring.rs`, the
+/// script `examples/regressions/loft_rings.json`, #2435): from radii 20 and 12 at z = 0 to 14
+/// and 8 at z = 30, the outer frustum less the inner,
+/// `pi 30 / 3 ((20^2 + 20 * 14 + 14^2) - (12^2 + 12 * 8 + 8^2)) = 5720 pi`.
+#[test]
+fn tapered_ring_loft_reproduction() {
+    let b = ring_loft(&[ring(20.0, 12.0, 0.0), ring(14.0, 8.0, 30.0)]);
+    clean(&b, "tapered ring");
+    let want = PI * 30.0 / 3.0 * ((400.0 + 280.0 + 196.0) - (144.0 + 96.0 + 64.0));
+    assert!(rel(volume(&b), want) < 1e-9, "{}", volume(&b));
+}
+
+/// SolidCraft `lofting_rings_without_profiles_pairs_the_holes`
+/// (`crates/engine/tests/unit/cmd/ring_default_tests.rs`, #14395): rings of radii 10 and 5 at
+/// z = 0 and 20 loft to the pipe `pi (10^2 - 5^2) 20`; the app's default of taking each
+/// sketch's ring with its hole is the loft through both loops.
+#[test]
+fn lofting_rings_without_profiles_pairs_the_holes() {
+    let b = ring_loft(&[ring(10.0, 5.0, 0.0), ring(10.0, 5.0, 20.0)]);
+    clean(&b, "pipe");
+    assert!(rel(volume(&b), PI * 75.0 * 20.0) < 1e-9, "{}", volume(&b));
+}
+
+/// SolidCraft `circles_on_one_plane_lofted_along_a_half_circle_make_half_a_torus`
+/// (`crates/engine/tests/unit/cmd/loft_centerline_tests.rs`, #20229): circles of radius 5 at
+/// (20, 0, 0) and (-20, 0, 0), both in the plane y = 0, lofted along the half circle of radius
+/// 20 between their middles (two arcs): half the torus, `pi 5^2 * pi 20 = 500 pi^2`, within
+/// 1e-3. The plain loft has nothing to build between sections in one plane and is refused.
+/// The app's listing of the centerline's curves either way round is its own.
+#[test]
+fn circles_on_one_plane_lofted_along_a_half_circle_make_half_a_torus() {
+    let section = |x: f64| {
+        Section::new(
+            frame([x, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+            circle([0.0, 0.0], 5.0),
+        )
+    };
+    let sections = [section(20.0), section(-20.0)];
+    assert!(with_cx(|cx| loft(&sections, &Loft::new(), cx)).is_err());
+    let z = UnitVec3::checked(scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let arc = |from: [f64; 3]| Piece::Arc {
+        centre: p3(0.0, 0.0, 0.0),
+        axis: z,
+        start: p3(from[0], from[1], from[2]),
+        angle: PI / 2.0,
+    };
+    let path = Path::new(
+        &[arc([20.0, 0.0, 0.0]), arc([0.0, 20.0, 0.0])],
+        doc().resolution(),
+    )
+    .unwrap();
+    let bend = super::body(with_cx(|cx| loft_centerline(&sections, &path, cx)), "bend");
+    clean(&bend, "bend");
+    let want = 500.0 * PI * PI;
+    assert!(
+        rel(volume(&bend), want) < 1e-3,
+        "{} vs {want}",
+        volume(&bend)
+    );
+}
+
+/// SolidCraft `a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge`
+/// (`crates/engine/tests/unit/loft_sheet_tests.rs`, T-156): two 20 x 10 rectangles on planes 45
+/// degrees apart that share a long side on the planes' common line (the x axis) loft to the
+/// ruled wedge `20 * 1/2 * 10 * 10 * sin 45`, or are refused by name (SolidCraft's bare "SMLib
+/// failed (status 1001)" was the bug).
+#[test]
+#[ignore = "PF3059: scx returns Defect EdgeTooShort, not the wedge or a named refusal"]
+fn a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge() {
+    let rect = |f: Frame| Section::new(f, super::rect([0.0, 0.0], [20.0, 10.0]));
+    let a = rect(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    // XY turned 45 degrees about X.
+    let b = rect(frame(
+        [0.0; 3],
+        [0.0, -FRAC_1_SQRT_2, FRAC_1_SQRT_2],
+        [1.0, 0.0, 0.0],
+    ));
+    match with_cx(|cx| loft(&[a, b], &Loft::new(), cx)) {
+        Ok(m) => {
+            clean(&m.body, "wedge");
+            let want = 20.0 * 0.5 * 10.0 * 10.0 * FRAC_1_SQRT_2;
+            assert!(rel(volume(&m.body), want) < 1e-9, "{}", volume(&m.body));
+        }
+        Err(e) => assert!(
+            matches!(
+                e,
+                scx_make::MakeError::Loft(scx_make::loft::LoftError::Refused(_))
+            ),
+            "{e:?}"
+        ),
+    }
+}
+
+/// `sections` circles of radius `radius` centred on an arc of radius `path` about Z turning
+/// `angle`, in planes square to it, with one more `over` past each end along the tangent:
+/// SolidCraft's `tube` of `crates/engine/src/tests/loft_spacing.rs`.
+fn spaced_tube(radius: f64, path: f64, angle: f64, sections: usize, over: f64) -> Brep {
+    let mut stations: Vec<[f64; 4]> = (0..sections)
+        .map(|i| {
+            let t = angle * i as f64 / (sections - 1) as f64;
+            [path * t.cos(), path * t.sin(), -t.sin(), t.cos()]
+        })
+        .collect();
+    if over > 0.0 {
+        let (a, b) = (stations[0], stations[sections - 1]);
+        stations.insert(0, [a[0] - over * a[2], a[1] - over * a[3], a[2], a[3]]);
+        stations.push([b[0] + over * b[2], b[1] + over * b[3], b[2], b[3]]);
+    }
+    let list: Vec<Section> = stations
+        .iter()
+        .map(|&[x, y, tx, ty]| {
+            // The app's sketch: x along Z, y = (ty, -tx, 0); its normal is the tangent.
+            Section::new(
+                frame([x, y, 0.0], [tx, ty, 0.0], [0.0, 0.0, 1.0]),
+                circle([0.0, 0.0], radius),
+            )
+        })
+        .collect();
+    lofted(&list)
+}
+
+/// SolidCraft `a_bore_with_a_short_overrun_stays_inside_its_tube`
+/// (`crates/engine/src/tests/loft_spacing.rs`): 14 circles of radius 18 on a quarter arc of
+/// radius 100 and one more 5 past each end: the bore stays within its radius of the arc's
+/// plane (it used to reach z = 88) and is the torus quarter and the two straight runs,
+/// `pi 18^2 (100 pi / 2 + 10)`, within 2e-3.
+#[test]
+fn a_bore_with_a_short_overrun_stays_inside_its_tube() {
+    let b = spaced_tube(18.0, 100.0, PI / 2.0, 14, 5.0);
+    clean(&b, "bore");
+    let [lo, hi] = bbox(&b);
+    assert!(
+        hi[2] < 18.0 + 0.1 && lo[2] > -18.0 - 0.1,
+        "z {} to {}",
+        lo[2],
+        hi[2]
+    );
+    let want = PI * 18.0 * 18.0 * (100.0 * PI / 2.0 + 10.0);
+    assert!(rel(volume(&b), want) < 2e-3, "{} vs {want}", volume(&b));
+}
+
+/// SolidCraft `a_hollow_elbow_is_cut_for_any_number_of_sections`
+/// (`crates/engine/src/tests/loft_spacing.rs`): an elbow of radius 30 lofted round an arc of 100
+/// through 5 to 14 sections, less the bore of radius 18 (5 past each end), is one body, the
+/// torus part `pi (30^2 - 18^2) 100 angle` within 3e-3 for each count.
+#[test]
+fn a_hollow_elbow_is_cut_for_any_number_of_sections() {
+    for (degrees, sections) in [
+        (60.0, 5),
+        (60.0, 7),
+        (90.0, 10),
+        (90.0, 14),
+        (120.0, 7),
+        (120.0, 13),
+    ] {
+        let angle = f64::to_radians(degrees);
+        let outer = spaced_tube(30.0, 100.0, angle, sections, 0.0);
+        let inner = spaced_tube(18.0, 100.0, angle, sections, 5.0);
+        let hollow = op(&outer, &inner, BooleanOp::Subtract);
+        clean(&hollow, "hollow elbow");
+        assert_eq!(solids(&hollow), 1, "{degrees} degrees, {sections} sections");
+        let want = PI * (900.0 - 324.0) * 100.0 * angle;
+        assert!(
+            rel(volume(&hollow), want) < 3e-3,
+            "{degrees} degrees, {sections} sections: {} vs {want}",
+            volume(&hollow)
+        );
+    }
+}
+
+/// The bend of `flush_join_loft.rs`: radius 300, turning 20 degrees.
+const BEND: f64 = 300.0;
+const TURN: f64 = 20.0 * PI / 180.0;
+
+/// Sketch coordinates to nine decimals, as a design's own are (`flush_join_loft.rs`'s `r9`).
+fn r9(x: f64) -> f64 {
+    (x * 1e9).round() / 1e9
+}
+
+/// The section plane at bend angle `a`, `over` along the axis past it: x up (Z), y across.
+fn bend_plane(a: f64, over: f64) -> Frame {
+    let (tx, ty) = (a.cos(), a.sin());
+    frame(
+        [
+            r9(BEND * a.sin() + over * tx),
+            r9(BEND * (1.0 - a.cos()) + over * ty),
+            0.0,
+        ],
+        [tx, ty, 0.0],
+        [0.0, 0.0, 1.0],
+    )
+}
+
+/// The half annulus above z = 0 between `r_in` and `r_out`, in a bend plane's coordinates.
+fn half_annulus(r_in: f64, r_out: f64) -> Vec<Segment> {
+    let (ri, ro) = (r9(r_in), r9(r_out));
+    vec![
+        arc3([0.0, -ro], [ro, 0.0], [0.0, ro]),
+        Segment::line(p2(0.0, ro), p2(0.0, ri)),
+        arc3([0.0, ri], [ri, 0.0], [0.0, -ri]),
+        Segment::line(p2(0.0, -ri), p2(0.0, -ro)),
+    ]
+}
+
+/// SolidCraft `a_flange_flush_with_the_end_of_a_bent_tapered_tube_joins`
+/// (`crates/engine/src/tests/flush_join_loft.rs`, #1391): a half tube lofted through three
+/// sections along a bend of 300 turning 20 degrees, its bore growing from 60 to 75 (wall 6),
+/// and a flange (3 into the wall, 25 beyond it, 8 thick) extruded back from the tube's end
+/// plane and joined: its front face is coplanar with the tube's end face, whose neighbours
+/// are the loft's curved, leaning walls ("Union: no result" in SolidCraft). The reference is
+/// the same flange standing 2 past the end plane, less what it adds beyond that plane (the
+/// half annulus 2 deep): the flush join is that within 3e-4, one clean body with nothing
+/// past the end plane (its vertices, within the resolution).
+#[test]
+fn a_flange_flush_with_the_end_of_a_bent_tapered_tube_joins() {
+    let (r0, r1, wall) = (60.0, 75.0, 6.0);
+    let sections: Vec<Section> = (0..3)
+        .map(|i| {
+            let t = f64::from(i) / 2.0;
+            let r_in = r0 + (r1 - r0) * t;
+            Section::new(bend_plane(TURN * t, 0.0), half_annulus(r_in, r_in + wall))
+        })
+        .collect();
+    let tube = lofted(&sections);
+    clean(&tube, "tube");
+    let (r_in, r_out) = (r1 + 3.0, r1 + wall + 25.0);
+    let joined = |over: f64| {
+        let f = bend_plane(TURN, over);
+        let flange = super::body(
+            with_cx(|cx| {
+                scx_make::extrude(
+                    &region(half_annulus(r_in, r_out), vec![]),
+                    &f,
+                    Span::new(mm(-(8.0 + over)), mm(0.0)),
+                    cx,
+                )
+            }),
+            "flange",
+        );
+        op(&tube, &flange, BooleanOp::Union)
+    };
+    let footprint = PI / 2.0 * (r_out * r_out - r_in * r_in);
+    let reference = volume(&joined(2.0)) - 2.0 * footprint;
+    let flush = joined(0.0);
+    clean(&flush, "flush join");
+    assert_eq!(solids(&flush), 1);
+    let v = volume(&flush);
+    assert!(rel(v, reference) < 3e-4, "{v} against {reference}");
+    let (o, n) = (
+        v3(BEND * TURN.sin(), BEND * (1.0 - TURN.cos()), 0.0),
+        v3(TURN.cos(), TURN.sin(), 0.0),
+    );
+    let beyond = flush
+        .vertices()
+        .map(|v| {
+            let q = v.point() - scx_num::vector3d::Point3::ORIGIN - o;
+            q.dot(n)
+        })
+        .fold(f64::MIN, f64::max);
+    assert!(
+        beyond < 1e-6,
+        "the join reaches {beyond} past the end plane"
+    );
+}

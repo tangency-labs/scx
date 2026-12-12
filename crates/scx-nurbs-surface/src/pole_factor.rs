@@ -969,6 +969,39 @@ impl PoleFactor {
         v.is_finite().then_some(v)
     }
 
+    /// `P + (λ / λ_c) P_c` enclosed over a box `uv` of the band, in the frame's `e1`, `e2` (row
+    /// `PF2998`): along each along line the plane offset is `λ P`, whose partial across is
+    /// `λ_c (P + (λ / λ_c) P_c)`, so this is the direction of the along line's projection to
+    /// the plane, up to `λ_c`'s sign ([`PoleFactor::radial_over`] is its dot product with `P`).
+    /// `P` and `P_c` are widened by their slack ([`PoleFactor::slack`]). `None` where the box is
+    /// not the band's, or the factor's partials are not enclosed there.
+    #[must_use]
+    pub fn line_tangent_over(&self, uv: [Ivl; 2], side: [Approach; 2]) -> Option<[Ivl; 2]> {
+        if !self.holds(uv, side) || self.slope == 0.0 {
+            return None;
+        }
+        let Slack {
+            e0p,
+            plane: [eup, evp],
+            ..
+        } = self.slacks()?;
+        let j = self
+            .factor
+            .partials_over::<1>(uv, 0, crate::About::Middle)
+            .ok()?;
+        let (r, rc, ec, c) = match self.across {
+            ParamAxis::U => (j.get(0, 0)?, j.get(1, 0)?, eup, uv[0]),
+            ParamAxis::V => (j.get(0, 0)?, j.get(0, 1)?, evp, uv[1]),
+        };
+        let pm = |x: Ivl, e: f64| Ivl::checked(x.lo - e, x.hi + e);
+        let k = c - Ivl::from(self.end);
+        let q = [
+            pm(r[0], e0p) + k * pm(rc[0], ec),
+            pm(r[1], e0p) + k * pm(rc[1], ec),
+        ];
+        q.iter().all(|x| x.is_finite()).then_some(q)
+    }
+
     /// [`PoleFactor::slack`] and the partials' slack along `u` and `v`
     /// ([`PoleFactor::reduced_over`]): the moved coefficients' differences over a knot span
     /// give the numerator's derivative within `2 p residual / L` (`p` the degree, `L` the

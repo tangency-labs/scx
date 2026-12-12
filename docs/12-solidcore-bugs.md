@@ -3163,3 +3163,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: no built body off the truth (every built volume within 1e-8 of the moved quadrature); the band is refused by name, or built with uv gaps and full-check findings, as recorded on PF3002 (rule 2 is the fix being designed). Tests: `crates/scx-make/tests/rod_into_thread.rs` (unmoved and 1e-14 moves).
 - Evidence: research 88, "PF3002 rule 1 as built"; the sweep tables in the coordinator's PF3002 notes (rod-nudge-2).
 - Seen: current pin.
+
+### `setback-off-its-edge-refused`
+
+**Differs on purpose (the owner's 12-12 pick-warnings ruling), not a pin bug: a setback naming a vertex its edge does not end at refuses the whole blend in the pin; scx builds the rest and names the setback.**
+
+- Input: the 60 x 40 x 20 block's three edges at (60, 40, 20) rounded 5, each with a setback of 8 at the vertex (0, 0, 0), an end of none of them (SolidCraft's `fillet_setback_tests.rs::a_setback_off_the_rounded_corner_is_refused`; row `PF3034`).
+- Truth: no corner of those edges is at (0, 0, 0), so no geometry honours the setbacks; the rounds alone are the blend asked less the setbacks.
+- solidcore (ba1011fe0d, through SolidCraft's test): refused.
+- scx: the rounds built as without the setbacks (same volume, Full clean), each setback named by `WarningKind::PickNotHonoured { why: NotHonoured::SetbackOffItsEdge }` on its edge (07 §12 rule 4); before row `PF3114` scx built the same body and said nothing. Tests: `crates/scx-blend/tests/sc/b5/setback.rs`.
+- Evidence: research 88, "PF3114 pick warnings slice 1 as built".
+- Seen: current pin.
