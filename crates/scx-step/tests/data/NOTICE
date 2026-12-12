@@ -23,3 +23,22 @@ directory tests/step-regressions/, at the pin ba1011fe0d (the pin's test
 faces_smaller_than_a_coarse_tolerance_read). It is written by hand, entity by entity (its
 FILE_DESCRIPTION says "three faces smaller than the file uncertainty"); none comes from another
 program. Copyright (c) 2026 SolidCraft contributors, licensed MIT OR Apache-2.0.
+
+bent_strip_micrometre_cuts.step, block_bore_rim_edge_without_curve.step,
+block_edge_off_its_face.step, cylinder_rim_off_its_wall.step, cylinder_spline_rims.step,
+grooved_shaft_one_cylinder_face.step, grooved_shaft_without_outer_bound.step,
+hole_round_revolved.step, rod_cross_hole_rim_off_curve_start.step,
+rounded_disc_cut_vertices_off.step, thread_crest_band.step and tube_fitted_edge_seam_vertex.step
+are copied unchanged from https://github.com/tangency-labs/solidcraft, directory
+tests/step-regressions/, at commit 3ca17ff6e45a3e8ff2edf3d32d89cb0100654e27 (PF3018 batch B18).
+Each is written entity by entity from formulas or by hand, or exported by SolidCraft itself (its
+FILE_NAME says which); none comes from another program. Copyright (c) 2026 SolidCraft
+contributors, licensed MIT OR Apache-2.0.
+
+stepped_block_plain.step, stepped_block_lens.step and stepped_block_wide_lens.step are copied
+unchanged from the same directory at the same commit. They are synthetic, written by a script
+from formulas, and dedicated to the public domain (CC0, their FILE_DESCRIPTION says so).
+
+washer.step and cylinder_placed.step are copied unchanged from the same repository and commit,
+directory tests/step-conformance/, written by that suite's generator from formulas. Copyright (c)
+2026 SolidCraft contributors, licensed MIT OR Apache-2.0.
