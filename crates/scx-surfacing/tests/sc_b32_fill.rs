@@ -8,7 +8,8 @@
 //! height above the cylinder integrated over the polygon, the heights read by rays down onto
 //! the patched body (midpoint sums on a 32 and a 64 grid, the bound twice their difference
 //! plus SolidCraft's own margins); the hole is the rim's own edges; refusals are named. The
-//! pin's fill of such a rim is one face; scx's is the n-sided patch, a face per side.
+//! pin's fill of such a rim is one face, its height field over the rim's plane; scx's too,
+//! but for a convex square, which takes the Coons patch (row PF3248).
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -66,14 +67,33 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
+/// The cutting cylinder along y: its radius and its axis's height.
+#[derive(Clone, Copy)]
+struct Tool {
+    r: f64,
+    z: f64,
+}
+
+/// SolidCraft's tool: radius 40 at z = 50.
+const SC: Tool = Tool { r: 40.0, z: 50.0 };
+
+/// A steep tool (fill-review-1): radius 20 at z = 20.5, so a rim reaching x = +-19.95 climbs
+/// from 0.5 to about 19.1 within the prism's 20.
+const STEEP: Tool = Tool { r: 20.0, z: 20.5 };
+
 /// SolidCraft's `cut_height`: the cutting cylinder's underside over `x`.
-fn cut_height(x: f64) -> f64 {
-    50.0 - (1600.0 - x * x).sqrt()
+fn cut_height(tool: Tool, x: f64) -> f64 {
+    tool.z - (tool.r * tool.r - x * x).sqrt()
 }
 
 /// SolidCraft's `cup`: the cut prism, the same less its cut top (a sheet), and a point on
 /// each rim edge (the polygon sides' middles in plan, at the cut's height).
 fn cup(corners: &[[f64; 2]]) -> (Brep, Brep, Vec<Point3>) {
+    cup_under(SC, corners)
+}
+
+/// [`cup`] cut by `tool`.
+fn cup_under(tool: Tool, corners: &[[f64; 2]]) -> (Brep, Brep, Vec<Point3>) {
     let d = Document::default();
     let n = corners.len();
     let q = |k: usize| Point2::new(corners[k % n][0], corners[k % n][1]);
@@ -89,11 +109,11 @@ fn cup(corners: &[[f64; 2]]) -> (Brep, Brep, Vec<Point3>) {
     })
     .unwrap()
     .body;
-    let axis = Frame::new(Point3::new(0.0, -60.0, 50.0), Vec3::Y, Vec3::X).unwrap();
-    let tool = with_cx(|cx| scx_make::cylinder(&axis, mm(40.0), mm(120.0), cx))
+    let axis = Frame::new(Point3::new(0.0, -60.0, tool.z), Vec3::Y, Vec3::X).unwrap();
+    let cutter = with_cx(|cx| scx_make::cylinder(&axis, mm(tool.r), mm(120.0), cx))
         .unwrap()
         .body;
-    let solid = with_cx(|cx| boolean(&prism, &tool, BooleanOp::Subtract, cx))
+    let solid = with_cx(|cx| boolean(&prism, &cutter, BooleanOp::Subtract, cx))
         .unwrap()
         .body;
     let top: Vec<FaceId> = solid
@@ -110,7 +130,7 @@ fn cup(corners: &[[f64; 2]]) -> (Brep, Brep, Vec<Point3>) {
         .map(|k| {
             let (a, b) = (q(k), q(k + 1));
             let (x, y) = (0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
-            Point3::new(x, y, cut_height(x))
+            Point3::new(x, y, cut_height(tool, x))
         })
         .collect();
     (solid, open, rim)
@@ -160,7 +180,7 @@ fn top_over(b: &Brep, x: f64, y: f64) -> f64 {
 
 /// The volume over the cylinder of `b`'s top: the midpoint sum on an `n` x `n` grid over the
 /// polygon's box of the height of the top above the cut.
-fn gained(b: &Brep, corners: &[[f64; 2]], n: usize) -> f64 {
+fn gained(tool: Tool, b: &Brep, corners: &[[f64; 2]], n: usize) -> f64 {
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for c in corners {
         for k in 0..2 {
@@ -174,7 +194,7 @@ fn gained(b: &Brep, corners: &[[f64; 2]], n: usize) -> f64 {
         for j in 0..n {
             let (x, y) = (lo[0] + (i as f64 + 0.5) * dx, lo[1] + (j as f64 + 0.5) * dy);
             if inside(corners, x, y) {
-                sum += top_over(b, x, y) - cut_height(x);
+                sum += top_over(b, x, y) - cut_height(tool, x);
             }
         }
     }
@@ -184,6 +204,11 @@ fn gained(b: &Brep, corners: &[[f64; 2]], n: usize) -> f64 {
 /// The patched cup is a Full-clean solid, its hole the rim's own `n` edges, and its volume
 /// the cut prism's and the fill's gain over the cylinder.
 fn check_volume(name: &str, solid: &Brep, p: &Patch, corners: &[[f64; 2]]) {
+    check_volume_under(SC, name, solid, p, corners);
+}
+
+/// [`check_volume`] for a cup cut by `tool`.
+fn check_volume_under(tool: Tool, name: &str, solid: &Brep, p: &Patch, corners: &[[f64; 2]]) {
     let b = p.body.solid().expect("a solid").body.body();
     let r = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
     assert_eq!(r.class, scx_check::Class::Solid, "{name}: {r:?}");
@@ -193,7 +218,7 @@ fn check_volume(name: &str, solid: &Brep, p: &Patch, corners: &[[f64; 2]]) {
         corners.len(),
         "{name}: the rim's own edges"
     );
-    let (coarse, fine) = (gained(b, corners, 32), gained(b, corners, 64));
+    let (coarse, fine) = (gained(tool, b, corners, 32), gained(tool, b, corners, 64));
     let want = vol(solid) + fine;
     let got = vol(b);
     let bound = 2.0 * (fine - coarse).abs() + 1e-3 * fine.abs() + 5e-5 * want;
@@ -251,35 +276,111 @@ fn concave_rims_fill_and_close_the_cup() {
     }
 }
 
-/// SolidCraft's `concave_rims_fill_with_one_face`, its dart.
+/// SolidCraft's `concave_rims_fill_with_one_face`, its dart: the n-sided patch about its
+/// middles' mean folded over the reflex corner (the mean lies outside the rim), Full-clean
+/// but 2.8 over the volume its top bounds (row PF3248); the rim stands as a height field over
+/// its plane and is that field, one face, as the pin's `patch_edges` fills it.
 #[test]
-#[ignore = "PF3248: the dart's patched cup is Full-clean but 2.8 over the volume its top bounds"]
 fn a_concave_dart_rim_fills_and_closes_the_cup() {
     let corners = [[-10.0, 0.0], [15.0, -12.0], [3.0, 0.0], [15.0, 12.0]];
     let (solid, open, rim) = cup(&corners);
-    check_volume("dart", &solid, &patch(&open, &rim), &corners);
+    let p = patch(&open, &rim);
+    assert_eq!(
+        (p.hole.fill, p.hole.faces.len()),
+        (Fill::Matched, 1),
+        "the height field"
+    );
+    check_volume("dart", &solid, &p, &corners);
 }
 
 /// SolidCraft's `imported_edges_whose_vertices_are_off_their_curves_fill`: the cup's vertices
-/// moved 2e-5 off their curves, each recorded to 1e-4 as a file states it, fill as before.
+/// moved 2e-5 off their curves, each recorded to 1e-4 as a file states it, fill as before
+/// (row PF3247): the pentagon by its height field, and the convex square, which takes the
+/// Coons patch, joined at the hole's corners within each vertex's recorded reach (it
+/// refused `Defect(Draft)` when its corners were matched within the zone).
 #[test]
-#[ignore = "PF3247: the fill of a rim with vertices off their curves fails with a Draft defect"]
 fn imported_edges_whose_vertices_are_off_their_curves_fill() {
-    let corners = regular(5, 0.3);
-    let (solid, open, rim) = cup(&corners);
-    let doc = Document::default();
-    let mut d = open.edit();
-    let ids: Vec<_> = open.vertices().map(scx_brep::Vertex::id).collect();
-    for v in ids {
-        let r = d.vertex_mut(v).unwrap();
-        r.point.x += 2e-5;
-        r.accuracy = Some(Arc::new(Recorded {
-            acc: Accuracy::new(mm(1e-4)).unwrap(),
-            basis: Basis::Stated,
-        }));
+    for (n, fill) in [(5, Fill::Matched), (4, Fill::Coons)] {
+        let corners = regular(n, 0.3);
+        let (solid, open, rim) = cup(&corners);
+        let doc = Document::default();
+        let mut d = open.edit();
+        let ids: Vec<_> = open.vertices().map(scx_brep::Vertex::id).collect();
+        for v in ids {
+            let r = d.vertex_mut(v).unwrap();
+            r.point.x += 2e-5;
+            r.accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(mm(1e-4)).unwrap(),
+                basis: Basis::Stated,
+            }));
+        }
+        let moved = d.finish(&doc).unwrap().0;
+        let p = patch(&moved, &rim);
+        assert_eq!(p.hole.fill, fill, "{n} sides");
+        check_volume(&format!("imported {n}"), &solid, &p, &corners);
     }
-    let moved = d.finish(&doc).unwrap().0;
-    check_volume("imported", &solid, &patch(&moved, &rim), &corners);
+}
+
+/// Whether `b` records `owed` on some entity.
+fn owes(b: &Brep, owed: scx_num::cert::Owed) -> bool {
+    let kind = scx_brep::op::WarningKind::Sampled { owed };
+    scx_brep::op::sampled_warnings(b)
+        .iter()
+        .any(|w| w.kind == kind)
+}
+
+/// fill-review-1's steep rims (fill-gap-2): a convex hexagon steep at both ends, and a
+/// heptagon with a short (0.015) side, under the steep tool. Each stands as a height field
+/// over its plane, but no grid of that field meets the loop (`MatchShort`, the field 0.027 and
+/// 0.018 off it): the pin's `patch_loop` then takes its general fill, and scx the n-sided
+/// patch, the pin's own retry (RD88, `Owed::PinRetry` on the result). Both build Full-clean,
+/// their volume the cut prism's and the gain, as main built them (the pin builds the hexagon).
+/// The route decision is sampled (`Owed::HeightFieldRoute`). The dart under SolidCraft's tool
+/// takes the field itself and owes no retry.
+#[test]
+fn steep_rims_the_height_field_misses_take_the_n_sided_patch() {
+    use scx_num::cert::Owed;
+    let rims: [(&str, Vec<[f64; 2]>); 2] = [
+        (
+            "steep both ends",
+            vec![
+                [-19.95, -4.0],
+                [0.0, -6.0],
+                [19.95, -4.0],
+                [19.95, 4.0],
+                [0.0, 6.0],
+                [-19.95, 4.0],
+            ],
+        ),
+        (
+            "short side steep",
+            vec![
+                [-19.95, -4.0],
+                [0.0, -6.0],
+                [19.95, -4.0],
+                [19.95, 4.0],
+                [0.0, 6.0],
+                [-0.015, 6.0],
+                [-19.95, 4.0],
+            ],
+        ),
+    ];
+    for (name, corners) in rims {
+        let (solid, open, rim) = cup_under(STEEP, &corners);
+        let p = patch(&open, &rim);
+        assert_eq!(p.hole.fill, Fill::NSided, "{name}");
+        let b = p.body.solid().expect("a solid").body.body();
+        assert!(owes(b, Owed::PinRetry), "{name}: the pin's retry recorded");
+        assert!(owes(b, Owed::HeightFieldRoute), "{name}: the route sampled");
+        check_volume_under(STEEP, name, &solid, &p, &corners);
+    }
+    let corners = [[-10.0, 0.0], [15.0, -12.0], [3.0, 0.0], [15.0, 12.0]];
+    let (_, open, rim) = cup(&corners);
+    let p = patch(&open, &rim);
+    let b = p.body.solid().expect("a solid").body.body();
+    assert_eq!(p.hole.fill, Fill::Matched);
+    assert!(!owes(b, Owed::PinRetry), "the dart's field is no retry");
+    assert!(owes(b, Owed::HeightFieldRoute), "the dart's route sampled");
 }
 
 /// SolidCraft's `open_partial_or_hostile_picks_are_refused`, with the hostile points of

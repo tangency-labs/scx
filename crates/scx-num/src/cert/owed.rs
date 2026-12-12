@@ -116,4 +116,5 @@ owed_kinds! {
     OffsetFit = 187, "offset_fit", "solidcore::offset::construction::sheets::sampled_offset";
     PartedSampled = 188, "parted_sampled", "none";
     BridgeGap = 189, "bridge_gap", "none";
+    HeightFieldRoute = 190, "height_field_route", "crates/geom/src/fill.rs::check_projectable";
 }

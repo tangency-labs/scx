@@ -206,9 +206,13 @@ fn the_ball_corner_at_g0_g1_and_g2() {
     let open = open_edges(&b);
     assert_eq!(open.len(), 3);
     let picked = |edges: &[EdgeId], c| with_cx(|cx| patch_loop(&b, edges, c, &[], 0.0, cx));
-    // Asked G0 the hole is the n-sided patch, made with no regard to the cylinders.
+    // Asked G0 the hole is its height field over its plane (the pin's `fill_loop`, row
+    // PF3248), made with no regard to the cylinders.
     let plain = picked(&open, repair::Continuity::G0).unwrap();
-    assert_eq!(plain.holes[0].fill, Fill::NSided);
+    assert_eq!(
+        (plain.holes[0].fill, plain.holes[0].faces.len()),
+        (Fill::Matched, 1)
+    );
     assert!(plain.holes[0].jumps.is_empty());
     let p = picked(&open, repair::Continuity::G1).unwrap();
     let s = &p.done.body;

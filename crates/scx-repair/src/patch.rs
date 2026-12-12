@@ -18,9 +18,14 @@
 //! else changes; the neighbours need not be planes (a cylinder's cap is a plane face on its
 //! circle).
 //!
-//! **MK11's patch.** Any other loop is filled by MK11's: four sides by [`scx_make::coons`]
-//! ([`Fill::Coons`]) when their corners are convex, other four-sided loops and three or five
-//! to 64 by [`scx_make::n_sided`] ([`Fill::NSided`]); its refusals (one or two sides, a
+//! **The height field and MK11's patch.** Any other loop is filled as follows: four sides by
+//! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex; any other loop that
+//! stands as a height field over its plane by that field, the matched fill at G0
+//! ([`Fill::Matched`], the pin's `fill::fill_loop`, which the pin's `patch_edges` takes for
+//! every loop off a plane; row PF3248: the n-sided patch about its middles' mean folds over
+//! a reflex corner); the rest, three to 64 sides, by [`scx_make::n_sided`] ([`Fill::NSided`],
+//! where the pin's general fill takes them), decided from the loop before any fill. The
+//! n-sided patch's refusals (one or two sides, a
 //! parabola or a hyperbola) are [`PatchCause::Patch`]. Neighbours are not
 //! extended, as in the pin. The patch is joined in place, not stitched: its corners are the
 //! hole's vertices (each within the zone, the constructor's corner moves included); each
@@ -137,7 +142,9 @@ use scx_brep::op::PlainCx;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
-use scx_brep::op::{Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind};
+use scx_brep::op::{
+    Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind, record_owed, sampled_warnings,
+};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Given,
     LoopRecord, Origin, RegionId, ShellRecord, UseGeom, VertexId,
@@ -155,7 +162,7 @@ use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -726,6 +733,16 @@ fn patch(
             holes: Vec::new(),
         });
     };
+    // The notes below are recorded on the result (`record_owed`), the pin's retry first so
+    // that it takes a free edge before the sampled debts.
+    let mark = cx.scratch.owed_mark();
+    for (_, _, p) in &placed {
+        for &o in &p.owed {
+            for &f in &p.faces {
+                cx.scratch.owe(o, Some(Entity::Face(f)));
+            }
+        }
+    }
     // sampled: the matched fill's checks are read at its stations (Owed::MatchedFill)
     for (_, _, p) in &placed {
         if p.fill == Fill::Matched {
@@ -777,6 +794,14 @@ fn patch(
         .chain(warnings)
         .collect();
     let raised: Vec<Raise> = own_raised.into_iter().chain(raised).collect();
+    let mut result = result;
+    let mut warnings = warnings;
+    if let Some(w) = record_owed(&mut result, cx.scratch, mark) {
+        warnings.extend(w);
+        warnings.extend(sampled_warnings(&result));
+        warnings.sort();
+        warnings.dedup();
+    }
     let mut holes = Vec::with_capacity(placed.len());
     for (item, edges, p) in placed {
         let at = budget.used();
@@ -871,6 +896,11 @@ struct Placed {
     raised: Vec<Raise>,
     /// A matched fill's figures.
     matched: Option<Matched>,
+    /// What the patch's faces owe beyond its fill's own: on a plain G0 loop off a plane (not
+    /// Coons), [`Owed::HeightFieldRoute`] for the sampled route decision, and
+    /// [`Owed::PinRetry`] where the n-sided patch was made after the height field refused
+    /// (the pin's `patch_loop` fallback to its general fill, RD88).
+    owed: Vec<Owed>,
 }
 
 /// Why one hole was not placed.
@@ -1122,6 +1152,7 @@ fn place(
             jumps: Vec::new(),
             raised: Vec::new(),
             matched: None,
+            owed: Vec::new(),
         });
     }
     // The plain crown (G0, no points): the pin's crowned height field (`fill::fill_loop`'s
@@ -1154,6 +1185,47 @@ fn place(
     let four = <&[PatchSide; 4]>::try_from(patch.as_slice())
         .ok()
         .filter(|_| plain && convex_corners(&sides));
+    // Any other plain G0 loop (no points, no crown: both taken above) that stands as a height
+    // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248); the
+    // n-sided patch below only where it does not, decided before any fill.
+    // Owed::PinRetry, the pin's own retry (`kernel::fill::patch_loop`): a loop that passes the height-field
+    // test but whose field misses the loop at every grid (MatchShort, a steep rim), or is
+    // found no height field at a denser round (NotHeightField), takes the n-sided patch, the
+    // stand-in for the pin's `general_fill` (`Err(SplineError::Unsupported(_)) if crown ==
+    // 0.0`), owing Owed::PinRetry on its faces (RD88, removal PF3278). Nothing is drafted before the fill
+    // refuses, so the patch starts from the same draft.
+    // sampled: the route (height field or n-sided patch) is the height-field test's answer at
+    // its stations (Owed::HeightFieldRoute), owed by either patch.
+    let mut owed = Vec::new();
+    if plain && four.is_none() {
+        owed.push(Owed::HeightFieldRoute);
+        match place_matched(
+            body,
+            t,
+            runs,
+            face_sides,
+            rim.is_some(),
+            asked,
+            doc,
+            budget,
+            stop,
+        ) {
+            Ok(Some(mut placed)) => {
+                placed.owed = owed;
+                return Ok(placed);
+            }
+            Ok(None) => {}
+            Err(Fail::Item(PatchCause::Patch {
+                cause:
+                    PatchError::Unsupported(
+                        scx_make::PatchUnsupported::MatchShort { .. }
+                        | scx_make::PatchUnsupported::NotHeightField,
+                    ),
+                ..
+            })) => owed.insert(0, Owed::PinRetry),
+            Err(e) => return Err(e),
+        }
+    }
     let made = if let Some(four) = four {
         PlainCx::metered(budget, &doc, stop, |cx| coons(four, cx))
             .map(|m| (m.body, Fill::Coons, Vec::new(), Vec::new()))
@@ -1204,6 +1276,7 @@ fn place(
         jumps,
         raised: Vec::new(),
         matched: None,
+        owed,
     })
 }
 
@@ -1492,12 +1565,23 @@ fn place_matched(
     // patch_edges against the pin's patch_edges_report: see research 88 "ledger-fill-1
     // slice 1".
     let g0_points = continuity == Continuity::G0 && !points.is_empty();
+    // The plain G0 fill (no points, no crown): the pin's `patch_edges` fills every loop off a
+    // plane by its height field over the loop's plane (`fill::fill_loop`); the matched fill
+    // at G0 is that field. Where the loop stands as one it is taken (row PF3248: an n-sided
+    // patch about the middles' mean folds over a reflex corner, the dart's centre lying
+    // outside the rim); where it does not, the caller's n-sided patch, decided from the loop
+    // before any fill (the pin refuses such a loop).
+    let plain = continuity == Continuity::G0 && points.is_empty() && crown == 0.0;
+    if plain && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))? {
+        return Ok(None);
+    }
     'general: {
-        if !(crowned
-            || g0_points
-            || ((!g2 || !points.is_empty())
-                && !stands_as_height_field(n, &mut stations)
-                    .map_err(|e| failed(e, edges.clone()))?))
+        if plain
+            || !(crowned
+                || g0_points
+                || ((!g2 || !points.is_empty())
+                    && !stands_as_height_field(n, &mut stations)
+                        .map_err(|e| failed(e, edges.clone()))?))
         {
             break 'general;
         }
@@ -1620,6 +1704,7 @@ fn place_matched(
             jumps: Vec::new(),
             raised: Vec::new(),
             matched: None,
+            owed: Vec::new(),
         }));
     }
     // The largest curvature beside the loop, at the first round's stations (G2 only).
@@ -1789,6 +1874,7 @@ fn place_matched(
             spans: fill.spans,
             stations: fill.stations,
         }),
+        owed: Vec::new(),
     }))
 }
 
@@ -1930,6 +2016,7 @@ fn place_on(
         jumps: Vec::new(),
         raised,
         matched: None,
+        owed: Vec::new(),
     })
 }
 
@@ -1989,15 +2076,15 @@ struct Border {
     with: bool,
 }
 
-/// The sheet's vertices at the hole's corners (each within `zone` of exactly one), its
-/// border edges with their runs, and its middles by side.
+/// The sheet's vertices at the hole's corners (each within its reach of exactly one,
+/// [`corner_vertices`]), its border edges with their runs, and its middles by side.
 fn borders(
     body: &Brep,
     s: &Sheet<'_>,
     m: &Brep,
-    zone: f64,
+    res: Resolution,
 ) -> Result<(BTreeMap<VertexId, VertexId>, Vec<Border>), Fail> {
-    let corner = corner_vertices(body, s, m, zone)?;
+    let corner = corner_vertices(body, s, m, res)?;
     // An n-sided patch's middle of side `i`: its inner edge `i`'s end that is not the centre.
     let mut middle: BTreeMap<VertexId, usize> = BTreeMap::new();
     for (i, j) in s.inner.iter().enumerate() {
@@ -2065,19 +2152,23 @@ fn borders(
     Ok((corner, out))
 }
 
-/// The sheet's vertices at the hole's corners: each within `zone` of exactly one run's
-/// start.
+/// The sheet's vertices at the hole's corners: each within the reach of exactly one run's
+/// start. The sheet's corners are its sides' curve ends; a hole vertex stands within its
+/// reach of those ends (its recorded accuracy, at least the zone: finish's rule, 09 §3), so
+/// a vertex an imported file states to 1e-4 that sits 2e-5 off its curves is still that
+/// corner (row PF3247), and a vertex recording nothing is matched within the zone as before.
 fn corner_vertices(
     body: &Brep,
     s: &Sheet<'_>,
     m: &Brep,
-    zone: f64,
+    res: Resolution,
 ) -> Result<BTreeMap<VertexId, VertexId>, Fail> {
     let mut corner: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     for v in m.vertices() {
         let mut near = s.runs.iter().filter(|r| {
-            body.vertex(r.start)
-                .is_some_and(|b| (b.point() - v.point()).length() <= zone)
+            body.vertex(r.start).is_some_and(|b| {
+                (b.point() - v.point()).length() <= scx_brep::need::reach(b.accuracy(), res)
+            })
         });
         if let Some(r) = near.next() {
             if near.next().is_some() {
@@ -2146,14 +2237,14 @@ fn join_in(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<FaceId>, Vec<Join>), Fail> {
-    let zone = doc.resolution().zone().mm();
+    let res = doc.resolution();
     let edges: Vec<EdgeId> = s.runs.iter().map(|r| r.edge).collect();
     let (corner, mut border) = match &s.pieces {
         Some(p) => (
-            corner_vertices(body, s, &s.brep, zone)?,
+            corner_vertices(body, s, &s.brep, res)?,
             piece_borders(&s.brep, p)?,
         ),
-        None => borders(body, s, &s.brep, zone)?,
+        None => borders(body, s, &s.brep, res)?,
     };
     // A sheet that runs the hole the wrong way is turned over; its ids are kept.
     let turned;
@@ -2163,7 +2254,7 @@ fn join_in(
         turned = d.finish(&doc).map_err(|_| defect())?.0;
         border = match &s.pieces {
             Some(p) => piece_borders(&turned, p)?,
-            None => borders(body, s, &turned, zone)?.1,
+            None => borders(body, s, &turned, res)?.1,
         };
         &turned
     } else {
