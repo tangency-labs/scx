@@ -395,8 +395,8 @@ pub(super) fn cylinder(
         // the origin (1e-11 over 30 mm) moves it past the tolerance while the plane stays
         // within 1e-9 of the generator.
         let ends = [delta(v0), delta(v1)];
-        let thin = ends[0].signum() == ends[1].signum()
-            && ends.iter().all(|dl| (s * (r - dl.abs())).abs() <= tol);
+        let one_side = ends[0].signum() == ends[1].signum();
+        let thin = one_side && ends.iter().all(|dl| (s * (r - dl.abs())).abs() <= tol);
         let tangent = |found: &mut Found| {
             let deepest = scale(e_r, dm.signum());
             let dir =
@@ -408,14 +408,22 @@ pub(super) fn cylinder(
             tangent(found)?;
             return Some(());
         }
-        if ends.iter().all(|dl| dl.abs() > r) {
-            // Both ends miss and one stands past the tolerance (else `thin`): the miss is
-            // linear in `v` on one side of the axis, so the plane misses the cylinder over the
-            // whole height, and nowhere is it within the tolerance of the generator from end to
-            // end. No section: the depth rule's tangent line would stand past the tolerance at
-            // the far end (PF3259: a hole leaning 1e-6 away from a block's side, 1e-6 off it at
-            // the bottom and 1.1e-5 at the top, read as one tangent line over the whole height,
-            // `Defect(LooseSection)`).
+        if one_side && ends.iter().all(|&dl| half(dl) <= tol) {
+            // Both ends on one side of the axis, each missing the cylinder or dipping into it
+            // by a chord no wider than the tolerance (half-width `sqrt(2 r depth)` at most
+            // `tol`: no mouth the resolution can tell from a touch), and one standing off it
+            // past the tolerance (else `thin`). The depth is linear in `v` there, so between
+            // the ends the plane dips no deeper than at them, and nowhere is it within the
+            // tolerance of the generator from end to end. No section: the depth rule's tangent
+            // line would stand past the tolerance at the far end (PF3259: a hole leaning 1e-6
+            // away from a block's side, 1e-6 off it at the bottom and 1.1e-5 at the top, read
+            // as one tangent line over the whole height, `Defect(LooseSection)`). An end is
+            // judged by its chord, not by `|delta| > r`, so an end tangent to within rounding
+            // or a tilt's second-order bulge reads alike on both sides of tangency (PF3288: the
+            // pivot at the block's bottom, r 1 at -2e-6, the bottom 2e-12 into the hole, fell
+            // to the half-widths below and read the tangent line, `Defect(LooseSection)`).
+            // A deeper dip, whose chord is wider than the tolerance, is a mouth: its crossings
+            // stand (the conic below).
             return Some(());
         }
         let hm = half(dm);
@@ -450,9 +458,9 @@ pub(super) fn cylinder(
     Some(())
 }
 
-/// Whether [`cylinder`] reads `plane` over `pe` against `k` over `se` within `tol` as a touch:
-/// one tangent line, by the depth rule.
-pub(super) fn cylinder_touch(
+/// Whether [`cylinder`] reads `plane` over `pe` against `k` over `se` within `tol` as crossing:
+/// a transversal curve, or no closed form. Not a tangent line or no section.
+pub(super) fn cylinder_crosses(
     k: &Cylinder,
     se: &Extent2d,
     plane: &Plane,
@@ -462,8 +470,8 @@ pub(super) fn cylinder_touch(
     let span = heights(&Axes::new(k.frame(), k.sense()), plane, pe);
     let mut found = Found::default();
     let (n, p0) = (*plane.frame().z(), plane.frame().origin());
-    cylinder(k, se, n, p0, span, tol, &mut found).is_some()
-        && found.raws.iter().any(|raw| raw.contact == Tangent)
+    cylinder(k, se, n, p0, span, tol, &mut found).is_none()
+        || found.raws.iter().any(|raw| raw.contact == Transversal)
 }
 
 /// The axes' `x` and `y` turned into the plane of unit normal `n` (a plane all but square to

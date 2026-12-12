@@ -2860,13 +2860,7 @@ fn way<'a>(
     match p.exact_net() {
         Some(n) => Way::Net(n, None),
         // Through the net, widened by its bound inside its box.
-        None => Way::Net(
-            p.net(),
-            Some(nurbs::NetPad {
-                bound: p.bound(),
-                box_: p.net().domain(),
-            }),
-        ),
+        None => Way::Net(p.net(), Some(nurbs::NetPad::of(p))),
     }
 }
 

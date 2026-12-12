@@ -932,6 +932,23 @@ struct Side {
 }
 
 impl Side {
+    /// The working curve run the other way, on `[0, 1]`, its ends the work's swapped: the
+    /// rail's reversal (exact, [`NurbsCurve::reversed`]) put on `[0, 1]` in standard form,
+    /// one rounding of its knots, as every other side's. Reversing the working curve instead
+    /// rounds a knot twice (onto `[0, 1]`, then back onto it), so a side run the other way
+    /// round the loop from its opposite, on the same knots (the two arcs of a patch between
+    /// heights), came back a rounding off them: the compatible pair then held both knots, a
+    /// span of no length between them, which the check reads as a crease and an inner pole
+    /// (row PF3066).
+    fn back(&self) -> Result<NurbsCurve<4>, PatchError> {
+        let pts = self.work.points();
+        let (Some(&start), Some(&end)) = (pts.first(), pts.last()) else {
+            return Err(defect("a curve without points"));
+        };
+        let (back, _) = standard(&unit(&homogeneous(&self.rail.reversed())?)?)?;
+        with_ends(&back, end, start)
+    }
+
     /// The rail's parameter at the working parameter `s`.
     fn rail_at(&self, s: f64) -> f64 {
         let d = self.rail.domain();

@@ -1145,7 +1145,11 @@ fn an_interior_row_of_its_net_is_bounded_by_the_row_there() {
     )
     .unwrap();
     assert_eq!((b.exceeds(1e-6), budget.used()), (Some(false), 0));
-    let pad = |box_| nurbs::NetPad { bound: 1e-7, box_ };
+    let pad = |box_| nurbs::NetPad {
+        bound: 1e-7,
+        box_,
+        periods: [None; 2],
+    };
     let inside = pad(n.domain());
     let g = nurbs::iso_row_gap(n, &p, &row, span, Some(inside)).unwrap();
     assert!((1e-7..=1e-7 + 1e-12).contains(&g), "{g}");
@@ -4016,4 +4020,60 @@ fn a_nurbs_arc_on_a_cylinder_is_decided_within_a_zone_in_few_points() {
             budget.used()
         );
     }
+}
+
+/// Row PF3075: a coil's wall (a circle screwed about an axis, closed in `v`) read through its
+/// net. The net and the definition share the period in `v`, so a pcurve a whole period below
+/// the net's box (a section round the wire, unwrapped across its seam) is bounded as the same
+/// pcurve inside it is; before, it was off the box and unbounded.
+#[test]
+fn a_pcurve_a_period_past_a_closed_wall_net_is_bounded_as_inside() {
+    use crate::{Procedural, RadialLaw, Screw, Sweep};
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    let frame = Frame::new(Point3::new(20.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+    let wire = Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
+    // a held zero law: the wall is read through its net (row PF1756)
+    let screw = Screw::new(
+        Point3::ORIGIN,
+        Vec3::Z,
+        4.0,
+        over(0.0, TAU),
+        Some(RadialLaw::new(Vec3::X, vec![0.0], vec![0.0]).unwrap()),
+        Resolution::DEFAULT,
+    )
+    .unwrap();
+    let sweep = Sweep::new(&wire, over(0.0, TAU), screw).unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let Surface::Procedural(q) = &s else {
+        unreachable!()
+    };
+    assert!(!q.gap_by_definition());
+    assert_eq!(nurbs::NetPad::of(q).periods, [None, Some(1.0)]);
+    let o = over(0.0, 1.0);
+    let line =
+        |v0: f64| Curve2::Line(Line2::new(Point2::new(2.0, v0), Vec2::new(0.5, 0.1)).unwrap());
+    let inside = line(0.3);
+    let below = line(0.3 - 1.0);
+    let edge =
+        Curve::Line(Line::through(s.point(inside.point(0.0)), s.point(inside.point(1.0))).unwrap());
+    let gap = |p: &Curve2| {
+        pcurve_edge_gap(
+            &s,
+            p,
+            &edge,
+            &o,
+            Aim::Width(1e-4),
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (a, b) = (gap(&inside), gap(&below));
+    assert!(a.upper.is_finite() && a.upper > 0.0, "{a:?}");
+    assert!(b.upper.is_finite(), "{b:?}");
+    assert!(
+        (a.upper - b.upper).abs() <= 1e-4 && (a.lower - b.lower).abs() <= 1e-4,
+        "{a:?} {b:?}"
+    );
 }

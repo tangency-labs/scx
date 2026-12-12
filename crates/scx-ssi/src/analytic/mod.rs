@@ -600,20 +600,23 @@ pub fn opened(
     }
 }
 
-/// Whether the plane section reads `plane` over `pe` as touching the cylinder `k` over `ke`
-/// along one tangent line within `tol` (the depth rule: the plane within `tol` of the
-/// cylinder's generator over the whole height where both faces lie), as [`intersect`] does for
-/// the pair. A line edge in such a plane that dips into the cylinder by less than the
-/// tolerance touches it there (the touch strip); elsewhere it crosses it.
+/// Whether the plane section reads `plane` over `pe` as crossing the cylinder `k` over `ke`
+/// within `tol`, as [`intersect`] does for the pair: lines, a conic, or a section it does not
+/// close (the general intersector's). Not where it reads one tangent line (the depth rule: the
+/// plane within `tol` of the cylinder's generator over the whole height where both faces lie)
+/// or nothing (apart, or no deeper than `tol` into the cylinder over that height and off it past
+/// `tol` at one end, PF3288). A line edge in a plane that does not cross the cylinder and dips
+/// into it by less than the tolerance touches it there (the touch strip); elsewhere it crosses
+/// it.
 #[must_use]
-pub fn plane_touches_cylinder(
+pub fn plane_crosses_cylinder(
     k: &Cylinder,
     ke: &Extent2d,
     plane: &Plane,
     pe: &Extent2d,
     tol: Length,
 ) -> bool {
-    section::cylinder_touch(k, ke, plane, pe, tol.mm())
+    section::cylinder_crosses(k, ke, plane, pe, tol.mm())
 }
 
 /// The section of `s` over `se` by `plane` over `pe` (module docs), within `tol`'s zone:
