@@ -33,7 +33,7 @@ use scx_num::jet::Jet2;
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_nurbs::fit::CurveFn;
-use scx_planar::Segment;
+use scx_planar::{Segment, loop_orientation};
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, refused};
 use crate::outline::{Outline, Piece, Side};
@@ -112,6 +112,26 @@ impl Shape {
             }
             _ => return Err(TeethError::Segment(s.kind())),
         })
+    }
+
+    /// Whether every number of a line or an arc is finite (the other shapes are built from
+    /// checked numbers).
+    fn is_finite(&self) -> bool {
+        match *self {
+            Self::Line { from, to } => from.iter().chain(&to).all(|v| v.is_finite()),
+            Self::Arc {
+                centre,
+                v0,
+                sweep,
+                end,
+            } => centre
+                .iter()
+                .chain(&v0)
+                .chain(&end)
+                .chain(&[sweep])
+                .all(|v| v.is_finite()),
+            _ => true,
+        }
     }
 
     /// The arc about `centre` from `start` to `end`, counter-clockwise for [`Sense::Forward`].
@@ -561,12 +581,28 @@ impl Body {
     ///
     /// # Errors
     /// [`TeethError::Segment`] for a segment other than a line, an arc or a circle (the
-    /// pieces' enclosures read those three), naming the first such kind.
+    /// pieces' enclosures read those three), naming the first such kind;
+    /// [`TeethRefusal::OutlineNotFinite`] for a coordinate that is not finite;
+    /// [`TeethRefusal::OutlineNoArea`] for a loop whose signed area is not proved above or
+    /// below zero (a loop of two points); [`TeethRefusal::OutlineClockwise`] for a loop that
+    /// runs clockwise.
     pub fn from_segments(loop_: &[Segment], material: Material) -> Result<Self, TeethError> {
-        let items = loop_
+        let shapes = loop_
             .iter()
-            .map(|s| Ok(Placed::new(Shape::of_segment(s)?, [1.0, 0.0])))
+            .map(Shape::of_segment)
             .collect::<Result<Vec<_>, TeethError>>()?;
+        if !shapes.iter().all(Shape::is_finite) {
+            return Err(refused(TeethRefusal::OutlineNotFinite));
+        }
+        match loop_orientation(loop_) {
+            Some(true) => {}
+            Some(false) => return Err(refused(TeethRefusal::OutlineClockwise)),
+            None => return Err(refused(TeethRefusal::OutlineNoArea)),
+        }
+        let items = shapes
+            .into_iter()
+            .map(|s| Placed::new(s, [1.0, 0.0]))
+            .collect::<Vec<_>>();
         let n = items.len();
         Ok(Self::from_items(items, material, 1, n))
     }

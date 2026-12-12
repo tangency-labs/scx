@@ -43,11 +43,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Polycurve, Segment};
 use scx_repair::Fill;
-use scx_stitch::{Want, stitch};
+use scx_stitch::{Want, open_edges, stitch};
 use scx_surfacing::bridge::{
     Boundary, BoundaryCurve, Bridged, CurveSource, boundary_patch, boundary_surface,
 };
-use scx_surfacing::fill::{FillCause, PatchSpec, patch_edges};
+use scx_surfacing::fill::{FillCause, Filled, PatchSpec, patch_edges};
 use scx_surfacing::{FeatureError, Stage};
 use scx_tess::{TessSpec, tessellate};
 
@@ -75,16 +75,13 @@ fn total_area(b: &Brep) -> f64 {
     .value
 }
 
-/// An L of two lines (corners `c`) swept from z = 0 to 5.
-fn l_wall(c: [[f64; 2]; 3]) -> Brep {
-    let chain = Polycurve::new(
-        vec![
-            Segment::line(p2(c[0][0], c[0][1]), p2(c[1][0], c[1][1])),
-            Segment::line(p2(c[1][0], c[1][1]), p2(c[2][0], c[2][1])),
-        ],
-        Resolution::DEFAULT,
-    )
-    .unwrap();
+/// A wall of lines through the corners `c`, swept from z = 0 to 5.
+fn wall(c: &[[f64; 2]]) -> Brep {
+    let segments = c
+        .windows(2)
+        .map(|w| Segment::line(p2(w[0][0], w[0][1]), p2(w[1][0], w[1][1])))
+        .collect();
+    let chain = Polycurve::new(segments, Resolution::DEFAULT).unwrap();
     let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
     extrude_sheet(
         &chain,
@@ -96,59 +93,105 @@ fn l_wall(c: [[f64; 2]; 3]) -> Brep {
     .body
 }
 
-#[test]
-#[ignore = "PF3221: patch_edges on a stitched sheet tube breaks the exit contract (FaceNotBounding)"]
-fn a_loop_across_two_surfaces_follows_edges_that_moved_within_the_picks_reach() {
-    let first = l_wall([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
-    let second = l_wall([[10.0, 10.0], [0.0, 10.0], [0.0, 0.0]]);
-    let spec = PatchSpec::default();
-    let square = |walls: [&Brep; 2], at: &[Point3]| {
-        let d = doc();
-        let sewn = stitch(&walls, Want::Sheets, &mut PlainCx::new().cx(&d))
-            .unwrap()
-            .done
-            .body;
-        let patched = patch_edges(&sewn, at, &spec, &mut PlainCx::new().cx(&d))
-            .unwrap_or_else(|e| panic!("patch: {e:?}"));
-        let body = patched.featured.body.body();
-        assert_eq!(patched.hole.fill, Fill::Plane, "the square's plane");
-        assert_eq!(patched.hole.edges.len(), 4, "the four top edges");
-        assert_eq!(patched.hole.faces.len(), 1, "one face");
-        // the walls' 200 and the square's 100
-        assert!(
-            (total_area(body) - 300.0).abs() < 1e-8,
-            "area {}",
-            total_area(body)
-        );
-        assert_eq!(body.faces().len(), 5);
-    };
-    let moved = [
-        Point3::new(5.0, 0.3, 5.0),
-        Point3::new(9.7, 5.0, 5.0),
-        Point3::new(5.0, 9.7, 5.0),
-        Point3::new(0.3, 5.0, 5.0),
-    ];
-    square([&first, &second], &moved);
-    // the same loop with the other wall first, and picked on the edges themselves
-    square([&second, &first], &moved);
-    let on = [
-        Point3::new(5.0, 0.0, 5.0),
-        Point3::new(10.0, 5.0, 5.0),
-        Point3::new(5.0, 10.0, 5.0),
-        Point3::new(0.0, 5.0, 5.0),
-    ];
-    square([&first, &second], &on);
-    // a pick 1 from the nearest edge is past the reach of every wall: refused by name
-    let d = doc();
-    let sewn = stitch(&[&first, &second], Want::Sheets, &mut PlainCx::new().cx(&d))
+/// The walls stitched as the pin sews them for the fill: one sheet tube, open at both ends.
+fn tube(walls: &[&Brep], d: Document) -> Brep {
+    let sewn = stitch(walls, Want::Sheets, &mut PlainCx::new().cx(&d))
         .unwrap()
         .done
         .body;
+    assert_eq!(sewn.faces().len(), 4, "the square tube's four walls");
+    assert_eq!(open_edges(&sewn).len(), 8, "two open loops of four");
+    sewn
+}
+
+/// The square loop of `walls`' tube picked at `at` patched by its plane, of area 100: the
+/// tube stays a sheet (the walls' 200 and the lid's 100, five faces) with the other loop's
+/// four edges still open.
+fn lid(walls: &[&Brep], at: &[Point3]) -> Brep {
+    let d = doc();
+    let sewn = tube(walls, d);
+    let patched = patch_edges(&sewn, at, &PatchSpec::default(), &mut PlainCx::new().cx(&d))
+        .unwrap_or_else(|e| panic!("patch: {e:?}"));
+    assert_eq!(patched.hole.fill, Fill::Plane, "the square's plane");
+    assert_eq!(patched.hole.edges.len(), 4, "the four edges of the loop");
+    assert_eq!(patched.hole.faces.len(), 1, "one face");
+    let Filled::Sheet(done) = patched.body else {
+        panic!("a tube with one end left open is a sheet");
+    };
+    let body = done.body;
+    assert!(
+        (total_area(&body) - 300.0).abs() < 1e-8,
+        "area {}",
+        total_area(&body)
+    );
+    assert_eq!(body.faces().len(), 5);
+    assert_eq!(open_edges(&body).len(), 4, "the other loop");
+    body
+}
+
+/// SolidCraft's `a_loop_across_two_surfaces_follows_edges_that_moved_within_the_picks_reach`
+/// (row PF3221): picks 0.3 inside the square, within the reach (0.05 of the tube's 15), and
+/// on its edges, either wall first, top loop or bottom loop; a tube of three walls; both
+/// ends in turn close a solid of volume 500; a pick 1 from every edge is refused by name.
+#[test]
+fn a_loop_across_two_surfaces_follows_edges_that_moved_within_the_picks_reach() {
+    let first = wall(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
+    let second = wall(&[[10.0, 10.0], [0.0, 10.0], [0.0, 0.0]]);
+    let at = |z: f64, inset: f64| {
+        [
+            Point3::new(5.0, inset, z),
+            Point3::new(10.0 - inset, 5.0, z),
+            Point3::new(5.0, 10.0 - inset, z),
+            Point3::new(inset, 5.0, z),
+        ]
+    };
+    let moved = at(5.0, 0.3);
+    lid(&[&first, &second], &moved);
+    // the same loop with the other wall first, and picked on the edges themselves
+    lid(&[&second, &first], &moved);
+    lid(&[&first, &second], &at(5.0, 0.0));
+    // the other loop, at the bottom
+    lid(&[&first, &second], &at(0.0, 0.3));
+    lid(&[&second, &first], &at(0.0, 0.0));
+    // a tube of three walls: the L and two single walls
+    let third = wall(&[[10.0, 10.0], [0.0, 10.0]]);
+    let fourth = wall(&[[0.0, 10.0], [0.0, 0.0]]);
+    lid(&[&first, &third, &fourth], &moved);
+    lid(&[&fourth, &first, &third], &at(0.0, 0.3));
+    // the capped tube's other end closes it: a solid, the box 10 x 10 x 5
+    let d = doc();
+    let capped = lid(&[&first, &second], &moved);
+    let closed = patch_edges(
+        &capped,
+        &at(0.0, 0.3),
+        &PatchSpec::default(),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap_or_else(|e| panic!("close: {e:?}"));
+    let solid = closed
+        .body
+        .solid()
+        .expect("the last hole closed is a solid");
+    let v = solid.body.volume();
+    assert!(v.lo <= 500.0 && 500.0 <= v.hi, "{v:?}");
+    assert!(
+        (total_area(solid.body.body()) - 400.0).abs() < 1e-8,
+        "area {}",
+        total_area(solid.body.body())
+    );
+    // a pick 1 from the nearest edge is past the reach of every wall: refused by name
+    let sewn = tube(&[&first, &second], d);
     let far = [Point3::new(5.0, 1.0, 5.0), moved[1], moved[2], moved[3]];
-    let refused = patch_edges(&sewn, &far, &spec, &mut PlainCx::new().cx(&d)).unwrap_err();
+    let refused = patch_edges(
+        &sewn,
+        &far,
+        &PatchSpec::default(),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap_err();
     match refused {
         FeatureError::Op { step, cause } => {
-            assert_eq!(step.stage, Stage::Select, "{step:?}");
+            assert_eq!(step.stage, Stage::Params, "{step:?}");
             assert!(
                 matches!(cause, FillCause::NoEdgeAt { at } if (at.x - 5.0).abs() < 1e-12 && (at.y - 1.0).abs() < 1e-12),
                 "{cause:?}"
