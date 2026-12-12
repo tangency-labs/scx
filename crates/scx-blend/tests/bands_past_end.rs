@@ -10,7 +10,9 @@
 //! `28 < x < 30`, past the edge's end. A drill of radius 0.1 through the part at
 //! `(29, 15.6)`, inside that strip past the end, has its top rim rounded 0.05 with it: the
 //! rim's rail lies in the band, so the pair is refused before the build (the pin: `NoRoom`),
-//! and each round alone builds. A drill at `(27, 15.6)`, outside the strip, builds with it.
+//! and each round alone builds. At radius 1 the rails cross instead (the rail `x = 29` runs
+//! through the drill) and the pair is crease-trimmed, where the pin refuses. A drill at
+//! `(27, 15.6)`, outside the strip, builds with it.
 
 #![allow(
     clippy::unwrap_used,
@@ -127,29 +129,45 @@ fn class(b: &Brep) -> Class {
     with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
 }
 
-/// The drill's rim inside the `x = 30` edge's round's band past its end is refused with it,
-/// at radius 2 by the band test and at radius 1 where its rail meets the drill, as the pin
-/// refuses both (`NoRoom`); each alone builds.
+/// The drill's rim inside the `x = 30` edge's round's band past its end is refused with it
+/// at radius 2 by the band test, as the pin refuses (`NoRoom`); each alone builds.
 #[test]
 fn a_rim_inside_a_rounds_band_past_its_edges_end_is_refused_with_it() {
     let part = drilled(29.0, 15.6, 0.1);
     let edge = edge_at(&part, [30.0, -10.0, 25.0]);
     let rim = edge_at(&part, [29.0, 15.7, 25.0]);
-    for r in [2.0, 1.0] {
-        let err = round(&[edge, rim], &[r, 0.05], &part)
-            .expect_err(&format!("round {r} with the rim is built"));
-        // At radius 1 the rail is the line `x = 29` through the drill: it rolls into the
-        // hole before any band is read, refused there.
-        if r == 2.0 {
-            assert!(
-                matches!(err, InsertError::BandsCross { .. }),
-                "round {r}: {err:?}"
-            );
-        }
-        let alone = round(&[edge], &[r], &part).unwrap_or_else(|e| panic!("round {r}: {e:?}"));
-        assert_eq!(class(&alone), Class::Solid, "round {r}");
-    }
+    let err = round(&[edge, rim], &[2.0, 0.05], &part).expect_err("round 2 with the rim is built");
+    assert!(matches!(err, InsertError::BandsCross { .. }), "{err:?}");
+    let alone = round(&[edge], &[2.0], &part).unwrap();
+    assert_eq!(class(&alone), Class::Solid);
     let alone = round(&[rim], &[0.05], &part).unwrap();
+    assert_eq!(class(&alone), Class::Solid);
+}
+
+/// At radius 1 the round's rail, the line `x = 29`, runs through the drill and crosses the
+/// rim's rail (the circle of radius 0.15) on the top face: the pair is crease-trimmed, each
+/// round taking off what it takes alone and what both take once (the body is the two single
+/// rounds' intersection, as at a mitre, PF2689), where the pin refuses (`NoRoom`). Full clean,
+/// in either order, at the volume built with no kernel figure: the part and the round alone
+/// from the pin's closed form of #18563 (`mitred_sphere_block_volume`) less the drill, the
+/// rim alone by Pappus, and the volume both take off (the rim's spandrel above the round's
+/// cylinder `z = 24 + sqrt(1 - (x - 29)^2)`, `4.400877e-5`) by quadrature:
+/// `59819.533745902`. Main refused it only because a far cylinder's `to_nurbs` read its
+/// box's rounding past the turn as outside its domain (PF3011).
+#[test]
+fn a_rim_whose_rail_crosses_a_rounds_rail_past_its_edges_end_is_crease_trimmed() {
+    let part = drilled(29.0, 15.6, 0.1);
+    let edge = edge_at(&part, [30.0, -10.0, 25.0]);
+    let rim = edge_at(&part, [29.0, 15.7, 25.0]);
+    let truth = 59_819.533_745_902;
+    for (edges, sizes) in [([edge, rim], [1.0, 0.05]), ([rim, edge], [0.05, 1.0])] {
+        let got = round(&edges, &sizes, &part).unwrap();
+        let full = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+        assert!(full.is_clean(), "{full:?}");
+        assert_eq!(full.class, Class::Solid);
+        assert!((vol(&got) - truth).abs() <= 1e-11 * truth, "{}", vol(&got));
+    }
+    let alone = round(&[edge], &[1.0], &part).unwrap();
     assert_eq!(class(&alone), Class::Solid);
 }
 

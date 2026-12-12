@@ -36,6 +36,9 @@ pub(crate) enum Reach {
     AtMost(f64),
     /// The arcs: at most one period of a turn, or inside the half turn's `[0, 1]`.
     Arcs(Arcs),
+    /// The arcs of a parameter that is a length, along points whose coordinates are as large
+    /// as the second value: the ends may also run past by the rounding of those coordinates.
+    ArcsNear(Arcs, f64),
 }
 
 /// One direction of the image: its degree, knots and control values `(c, s, w)`. A length
@@ -62,11 +65,16 @@ impl Dir {
             Reach::AtLeast(a) if lo < a => return Err(outside()),
             Reach::AtMost(a) if hi > a => return Err(outside()),
             Reach::Any | Reach::AtLeast(_) | Reach::AtMost(_) => {}
-            Reach::Arcs(arcs) => {
-                if !arcs.fits(lo, hi) {
+            Reach::Arcs(arcs) | Reach::ArcsNear(arcs, _) => {
+                let near = if let Reach::ArcsNear(_, scale) = reach {
+                    scale
+                } else {
+                    0.0
+                };
+                if !arcs.fits_near(lo, hi, near) {
                     return Err(outside());
                 }
-                let (knots, ctrl) = arcs.bezier(lo, hi);
+                let (knots, ctrl) = arcs.bezier_near(lo, hi, near);
                 return Ok(Self {
                     degree: 2,
                     knots,
