@@ -311,7 +311,7 @@ fn a_lofts_sides_and_caps() {
     ];
     let m = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc())).unwrap();
     let f = &m.faces;
-    let roles = Roles::skinned(&f.walls, &[f.start], &[f.end]).unwrap();
+    let roles = Roles::skinned(&f.walls, f.start.as_slice(), f.end.as_slice()).unwrap();
     partitions(&m.body, &roles);
     assert_eq!(f.walls.len(), 4);
     for j in 0..4 {
