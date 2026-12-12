@@ -90043,6 +90043,62 @@ Check lines: sampled: none. retries: none (a held lock computes afresh: the same
 retry). slow-downs: none in instructions; peak RSS +28 to +34 MB on seams 0 to 2 and +13 MB on
 seam 3 (the kept jets). pin-shape: none (beyond the pin). solidcore bugs: none. Ledger: no pin
 function (beyond the pin).
+## PF3140 as built (12-06, area-pcurve-off-2): a deferred pcurve span is sampled in each knot span of its edge
+
+SolidCraft's shell (-0.8 mm, Fast) of its moved form (18/36/20) built 36/72/40 that failed
+Full: `PcurveOffEdge` on the 16 creases between the offset faces 18..35, gap about 7.5e-4
+against a recorded use bound 2.04e-4. Each crease is met at stations (`Owed::CreaseStations`,
+record 7.65e-4; it lies on its faces within 7.2e-7), and it runs 26 knot spans in its first
+eighth (80 knots). Its pcurve was fitted under `Proofs::Defer` as one cubic span; the 16 even
+samples of that span (`EdgeGap::seen`) fell near the zeros of the pcurve's swing in parameter
+and saw 1.02e-4, so the span stated `2 s` = 2.04e-4 (the pin's `sampled_trim_raise_distance`)
+and skipped its proof. The bound was the fit's own (`Fitter::fit`, `fit.deferred`), not
+`given_bound`, and the pcurve was fitted against the station curve: `join` hands the station
+curve to the replacement as the given edge curve, and the pcurves are written on the draft
+after it, so nothing was written before the curve was replaced. The fault was the samples.
+The pin's `sampled_trim_gap` samples 4 points in each knot span of the trim and of a B-spline
+edge curve (`TRIM_GAP_SPAN_SAMPLES`) as well as even pieces; scx's port had only the even
+samples of each fit span (the ledger row said so: "left: the pin's knot-span sample
+placement").
+
+Now (fit_pcurve.rs): a span about to be deferred is first looked at in each knot span of a
+NURBS edge curve inside it, at 4 points each (`EdgeGap::seen_in_curve_spans`,
+`SEEN_PER_CURVE_SPAN` = the pin's constant); the larger of the two sights decides, so the
+crease's span is proved and halved as under Prove. Under Prove nothing changes (the samples
+only rank spans there). No tolerance changed, no retry. The shell now builds 36/72/40, Full
+finds nothing; vol 13779.530079 (Defer) and 13779.529991 (Prove, unchanged from main, rel
+6.4e-9). No independent volume: as a check, area 17697.03 x 0.8 = 14157.6 less 13779.5 gives a
+mean curvature integral of ~591 (mean |H| ~0.033/mm), plausible for the form's curvatures
+(at most 0.147/mm, sampled on a 201 x 201 grid of each face).
+
+The 16 undecided (`SsiRefused` between the two faces of each of the 16 creases, Untraced,
+Unresolved at a region ~8e-6, one Singular DegenerateForm) are the same under Defer and
+Prove, before and after: the check's general intersection of two offset faces that meet at a
+vanishing angle towards the creases' tangent ends (why the creases are met at stations,
+PF1511). That is why Prove gave Warned rather than Clean. The ~70 s under Prove is the
+shell's Prove pcurve fits (592G instructions in the test profile), not this.
+
+The pin refuses this shell, "not supported yet: an offset surface's normal is its base's only
+where it does not fold" (333.5G instructions). No fold found: the largest principal
+curvature over the input faces (sampled, 201 x 201 per face) is 0.147/mm, a radius 6.8 mm
+against the 0.8 mm offset. Recorded as a pin limitation, not a solidcore bug.
+
+Tests: `scx-surface` `fit_pcurve::tests::a_deferred_fit_samples_inside_each_knot_span_of_its_edge`
+(a line on a plane whose parameter swings 16 times, zero at the 16 even samples; main states
+2.4e-4, reaches 1.12e-3); `scx-offset` `shell_moved_crease::a_crease_met_at_stations_gets_a_pcurve_that_states_what_it_reaches`
+(crease 73 and face 18 cut to the pcurve's uv box, 26 KB; main states 2.04e-4, reaches
+7.6e-4). The shell itself (259 KB record) is not in the suite. Removed: none.
+
+Costs (instructions:u, one pinned core; scx op only, test profile (debug assertions
+on), load-only 0.042G subtracted, best of 3; pin release probe, its body through STEP, op only,
+load-only 0.811G subtracted): Defer main 117.433G (invalid body) -> branch 126.882G (+8.0%,
+valid); Prove main 592.397G -> branch 592.451G (noise); pin 333.53G (refuses).
+
+retries: none. slow-downs: +8.0% on this shell under Defer (the crease spans are now proved
+and halved); every deferred fit pays 4 samples per edge-curve knot span inside each span about
+to be deferred, each round (`// perf:` at the site); Prove unchanged. sampled: none new (the
+Defer statement is the pin's sampled method, as before). pin-shape: none. solidcore bugs: none
+(the pin's refusal is an unsupported case).
 
 ## PF3167 as built (12-12)
 
