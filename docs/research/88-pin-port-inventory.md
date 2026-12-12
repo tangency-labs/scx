@@ -92359,3 +92359,20 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3070 + PF3071 as built (12-06, area-helix-1): a loft to a point on up to sixteen rails, of any segments
+
+**The pin's app (SolidCraft `kernel-solidcore`, `helix::loft_to_point_with_rails` and `loft_rails::railed_to_point`, #20985, `MAX_LOFT_RAILS`).** A loft from one planar loop to an apex takes 1 to 16 guide rails. One or two rails size the stations by the fit; three or more warp each station onto the rails, after the section's curves are refined for the warp (`refined_for_rails`). The loop's pieces may be any curves the loft takes, cubics included. The solidcore pin's own entry (SMLib route) takes one or two rails; SolidCraft's later code takes sixteen, and the B14 test batch (PF3018) restates its tests.
+
+**Change.**
+- `scx_make::loft::loft_rails_to_point` takes 1 to `MAX_RAILS` (16) rails, the bound `loft_rails` already has. For three or more rails it refines the plan's curves to `WARP_SPANS.max(rails)` and re-skins the plain loft, exactly as `loft_rails_within` does between sections. `Railed`'s stations already warp for three or more rails, so no new station code.
+- `scx_paths::loft_to_point_with_rails` bounds the rails by `MAX_RAILS`, not 2. It no longer refuses segments other than lines, arcs and circles: that filter belongs to the plain `loft_to_point`'s convex hull, and the railed loft has no hull step. `HelixCause::Segment` stays for the plain entry.
+
+**Tests.** No test removed.
+- Un-ignored in `scx-paths/tests/sc_b14.rs`: `four_rails_to_the_apex_of_a_pyramid` (4000), `four_curved_rails_to_the_apex_shape_every_station` (6400), `three_rails_up_a_cone_leave_the_cone` (4000 pi) and `a_spline_profile_follows_a_straight_rail_to_the_apex` (2880). Each now also checks Full clean.
+- Added `scx-make/tests/sc_b15/loft_rails.rs::four_rails_to_the_apex_of_a_pyramid`, on the constructor (4000 to 1e-6).
+- `scx-paths/tests/helix.rs::rails_are_checked_by_cause`: 17 rails is `Rails`. Three rails from one point are now the loft's own refusal (`Make`, kind Refused), where before the count was. `sc_b14::three_rails_two_from_one_point_are_refused` still passes, now by the loft's `RailsMeet`.
+
+**Costs.** See the hand-back.
+
+Check lines: sampled: none. retries: none. slow-downs: none on cases main builds (one or two rails take the same code). Cases main refused now build at the costs given. pin-shape: none. solidcore bugs: none.
