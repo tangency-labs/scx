@@ -815,6 +815,8 @@ fn selected(
             how: Removal::Opened,
             area,
             bound: area * zone,
+        });
+    }
 
     // PF3006: each sliver a traced section along a face's side stands in for (the side taken
     // as the curve, the surfaces' crossing a hair beside it), left out of the result as
