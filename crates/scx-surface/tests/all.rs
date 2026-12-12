@@ -51,6 +51,7 @@ mod project;
 mod recognize;
 mod ruled_strip;
 mod same_revolution;
+mod sc_b12_geodesic;
 mod seam_moved_extrusion;
 mod second_partials;
 mod skinned;
