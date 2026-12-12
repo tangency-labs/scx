@@ -93183,3 +93183,54 @@ profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7
 
 retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
 pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
+## PF3037 + PF3030 as built (12-06, blend-pick-1)
+
+**PF3037: the fit past both faces.** An L bracket's inside bend (both inside faces 35 long)
+rounded 36 was refused `Unrolled { why: OffFace }` naming nothing: `blend_turned` sized only the
+edges whose rail rolls over a smooth edge (`FitScope::Rolled`, the pin's
+`refuse_rollover_past_its_fit`, #16016), and here the ball rolls on the wall's sharp top edge
+(`on_edge::roll`). The pin refuses it `TooLarge { 34.99, RailLeavesFace }`, its
+`note_fit_on_its_faces` of every edge. The scope is now `FitScope::OffKept`: the rolled edges'
+least where some asked edge rolls over (as before), else every edge's (`faces_fit` keeps both
+leasts in one pass; `edge_bound` reports whether the edge rolled). The bracket now names 34.99
+(the pin's figure: the faces' 35 less the pin's fit margin, 1000 of the edge's accuracies), and a
+round of 34.99 builds Full-clean; 35 itself builds (the truth's largest). The stepped bar's
+concave 8 (WR-631, `rails_off_faces`) now names 2.99, the pin's figure read 12-12 (its test doc
+said `ConcaveOverflow`; the current pin says `TooLarge 2.99 RailLeavesFace`).
+
+**PF3030: the notched pin.** The rim and the notch's three edges rounded 0.05 failed
+`CornerSolve { Trim }` at the notch's inner corner: Auto chose the swept turn there (convex
+rounds, concave upright), and the rim round's mitre at the side edge's far end crosses the side
+round's rail on the top 0.0600 back from the rim, past the 0.0564 edge's other end, so the swept
+section's trim had no rail left. `short_round` bounds the far corner's reach by the radius, true
+for a square line beside it, not for the rim's curved rail. The pin builds it because its Auto
+falls back to the mitre after the swept build fails (`blend_impl_in`, "a round shorter than its
+radius between a swept turn and a mitre"); scx decides that up front:
+`corner::swept::mitred_past` reads the far mitre's crossing on the shared plane in closed form
+(the rails `r tan(beta / 2)` in from their edges; a line and a line or a circle about the
+plane's normal, both rounds of one bend, the far end holding exactly one other round on that
+face) and refuses the swept turn `ShortRound` where it lies at or before the turn's section
+(within the approximation tolerance). For a square line it reduces to `short_round`'s rule.
+Every corner is then mitred: 14 faces, as the pin; removed 0.0017080 (pin 0.0017062, the closed
+form's 0.0017122 within its 1 %), Full-clean, bit-identical to every turn mitred.
+
+**Tests.** Un-ignored `sc::b5::rounds::a_small_round_on_a_long_pin_is_not_refused_as_crossed`
+and `sc_sides::an_l_bracket_inside_bend_past_both_faces_names_the_radius_that_fits` (now 34.99 and
+a round of it builds). New `sc::b5::rounds::a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto`.
+Re-expected (not removed): `edge_contact::an_l_bracket_past_both_faces_is_refused` (Unrolled
+OffFace -> TooLarge 34.99) and `rails_off_faces::a_concave_round_past_both_rims_is_refused`
+(Unrolled OffFace on the wall -> TooLarge 2.99), both the pin's answers; the helper
+`face_on_plane_x` they used went with the old expectation.
+
+**Cost** (instructions:u, op alone, one core, best of 3; scx test profile with debug
+assertions off, the pin's probe release; one host): the bracket at 36 (refused both sides):
+main 2.18 M, branch 10.52 M (4.8x main: the faces' fit is now read to name the size), pin
+176.2 M. The notched pin (main refused at the corner, 126.8 M): branch builds in 513.8 M, pin
+7163.5 M (0.07x). `mitred_past` adds a closed-form read per swept-classified round (not
+measured alone).
+
+Check lines: sampled: none new (the faces' fit is the existing `FIT_BASIS` sampled fit).
+retries: none (the scope and the swept refusal are decided before any build). slow-downs: the
+bracket's refusal 2.18 M -> 10.52 M (named fit); `mitred_past` per swept turn, not measured.
+pin-shape: none.
+solidcore bugs: none.
