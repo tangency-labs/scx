@@ -213,8 +213,67 @@ impl Field {
                     minor: t.minor().mm(),
                 },
             ),
+            Surface::Procedural(p) => return Self::spindle(p),
             _ => return None,
         })
+    }
+
+    /// The field of a procedural revolution that is one part of a spindle torus
+    /// ([`Revolution::spindle`](scx_surface::Revolution::spindle): its generator a circle
+    /// whose plane holds the axis and which crosses the axis, the whole generator on one side
+    /// of it), and the sign of the surface's natural normal against `n0`: the torus's field
+    /// with the tube centre the circle's, `R` from the axis on the generator's side (the
+    /// apple) or across it (the lemon, a negative major radius); `None` for any other
+    /// procedural surface. The torus's sizes are the circle's as the view reads them (its
+    /// centre's distance from the axis rounded once); the edge points the field is read at
+    /// lie off the surface by their own accuracy, far more than that rounding.
+    ///
+    /// The sign is the natural normal's (`S_u x S_v`, [`Procedural::normal`]) against `n0`
+    /// at the generator's middle on the turn's start: the two are parallel there, so their
+    /// unit dot product is 1 or -1 up to the roundings of two evaluations; one further than
+    /// half from either (a generator that does not point there) gives no field.
+    fn spindle(p: &scx_surface::Procedural) -> Option<(Self, f64)> {
+        let scx_surface::Definition::Revolution(r) = p.definition() else {
+            return None;
+        };
+        let view = r.spindle()?;
+        let major = match view.generator_part()? {
+            scx_surface::TorusPart::Apple => view.major().mm(),
+            scx_surface::TorusPart::Lemon => -view.major().mm(),
+        };
+        let frame = view.frame();
+        let field = Self {
+            o: frame.origin() - scx_num::vector3d::Point3::ORIGIN,
+            x: *frame.x(),
+            y: *frame.y(),
+            z: *frame.z(),
+            shape: Shape::Torus {
+                major,
+                minor: view.minor().mm(),
+            },
+            sign: 1.0,
+        };
+        let range = r.range();
+        let uv = scx_num::vector2d::Point2::new(0.0, 0.5 * (range.min() + range.max()));
+        let natural = p.normal(uv, [Approach::Above; 2])?.as_vec();
+        let at = p.point(uv) - scx_num::vector3d::Point3::ORIGIN;
+        let n0 = field.foot::<Ivl>(lift(at))?.n0;
+        let dot = Vec3::new(n0.x.mid(), n0.y.mid(), n0.z.mid()).dot(natural);
+        let sense = if dot > 0.5 {
+            1.0
+        } else if dot < -0.5 {
+            -1.0
+        } else {
+            return None;
+        };
+        // the frame's z times the sense, as every other field holds it
+        Some((
+            Self {
+                z: field.z * sense,
+                ..field
+            },
+            sense,
+        ))
     }
 
     /// Whether every rotation about the line through `o` along `z` maps the field to itself,

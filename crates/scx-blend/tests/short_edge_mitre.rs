@@ -479,3 +479,231 @@ fn a_floor_round_a_zone_short_of_the_height_refuses_the_corner_by_name() {
         assert!((got - v).abs() < 1e-5, "r {r}: {got} != {v}");
     }
 }
+
+/// The 50 x 50 x 20 block with its floor's front edge rounded at `r` and its top front edge at
+/// 5, two asks in one call (row `PF3185`): the body checked Full-clean, or the refusal.
+fn front_and_top_front(r: f64) -> Result<Brep, scx_blend::InsertError> {
+    let body = block(L50, H20);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(0.5 * L50, 0.0, H20), 5.0),
+    ];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)?.done.body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+    Ok(out)
+}
+
+/// [`front_and_top_front`]'s body one round after the other, in closed form, for `r` within a
+/// little of the height: the floor round first (section `r^2 (1 - pi/4)`), then the top round
+/// on the edge it leaves between the top and the floor round's cylinder (or the strip of the
+/// front face above it). Its ball (radius 5, centre 5 under the top) lies `r - 5` from the
+/// cylinder's axis, so it touches the cylinder, not the strip; the section it takes is bounded
+/// by the top, the strip, the cylinder's arc and the ball's arc, its area by Green's theorem
+/// (`(y dz - z dy) / 2` round the boundary, exact on lines and arcs).
+fn front_then_top_front(r: f64) -> f64 {
+    let seg = |a: (f64, f64), b: (f64, f64)| 0.5 * (a.0 * b.1 - b.0 * a.1);
+    let arc = |c: (f64, f64), s: f64, a: f64, b: f64| {
+        0.5 * (s * s * (b - a)
+            + s * (c.0 * (fmath::sin(b) - fmath::sin(a)) - c.1 * (fmath::cos(b) - fmath::cos(a))))
+    };
+    let axis = (r, r);
+    let ball = (
+        r - ((r - 5.0) * (r - 5.0) - (15.0 - r) * (15.0 - r)).sqrt(),
+        15.0,
+    );
+    let q = (ball.0, H20);
+    // the ball's foot on the cylinder, on the ray from the axis through its centre
+    let k = r / (r - 5.0);
+    let t = (
+        axis.0 + (ball.0 - axis.0) * k,
+        axis.1 + (ball.1 - axis.1) * k,
+    );
+    let at = |c: (f64, f64), p: (f64, f64)| fmath::atan2(p.1 - c.1, p.0 - c.0);
+    let to_pi = |a: f64| {
+        if a < 0.0 {
+            a + core::f64::consts::TAU
+        } else {
+            a
+        }
+    };
+    let mut area = 0.0;
+    let start = if r < H20 {
+        // the strip of the front face above the cylinder
+        area += seg(q, (0.0, H20)) + seg((0.0, H20), (0.0, r));
+        (0.0, r)
+    } else {
+        let y0 = r - (r * r - (r - H20) * (r - H20)).sqrt();
+        area += seg(q, (y0, H20));
+        (y0, H20)
+    };
+    area += arc(axis, r, to_pi(at(axis, start)), to_pi(at(axis, t)));
+    area += arc(ball, 5.0, to_pi(at(ball, t)), at(ball, q));
+    let front = r * r * (1.0 - core::f64::consts::FRAC_PI_4);
+    L50 * L50 * H20 - L50 * front - L50 * area.abs()
+}
+
+/// Row `PF3185`: the floor round at the block's height uses up the front face, whose top edge
+/// is asked too. Main refused it (`BandsCross`) at 20 and 20 - 1e-6, where 20 + 1e-6 builds
+/// the two one after the other; the pin refuses all three (`NoRoom`) and builds the same body
+/// one after the other (45271.506899 at 20). Now within the zone of 20 the floor round is read
+/// off the face, as past 20, and the floor round goes first: the body one round after the
+/// other, continuous through 20.
+#[test]
+fn a_floor_round_as_high_as_the_block_with_the_top_front_round_goes_first() {
+    for (r, pin) in [
+        (H20 - 1e-6, 45_271.507_375),
+        (H20, 45_271.506_899),
+        (H20 + 1e-6, 45_271.506_423),
+    ] {
+        let v = volume_of(&front_and_top_front(r).unwrap_or_else(|e| panic!("r {r}: {e:?}")));
+        let truth = front_then_top_front(r);
+        assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
+        assert!(
+            (v - pin).abs() < 1e-6,
+            "r {r}: {v} != the pin's one after the other {pin}"
+        );
+    }
+}
+
+/// The 50 x 50 x 20 block less a notch 10 x 10 along its top left (its front face L-shaped,
+/// the reflex vertex at (10, 0, 10)), its floor's front edge rounded at `r` and the notch's
+/// inner edge at 2, two asks in one call (row `PF3187`): the body checked Full-clean.
+fn notched_front_and_inner(r: f64) -> Brep {
+    let body = notched(10.0);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(10.0, 0.5 * L50, 10.0), 2.0),
+    ];
+    let out = blend(&body, &asks, &mut cx)
+        .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+    out
+}
+
+/// Row `PF3187`: on the notched block the floor round leaves the front face where the face
+/// drops to the notch's floor, and the notch's inner edge, concave, is asked too: the crease
+/// trim that ends the floor round takes rounds of one bend only, so main refused it
+/// (`Unrolled`, `Concave`) short of 20, and the pin refuses it too (`TooLarge`, 9.99). Now the
+/// floor round goes first and the inner round rounds what it leaves: the body the two build
+/// one after the other, in either order, in scx and in the pin (40876.227422 at 19.9),
+/// continuous with 20 (40835.571087, built before as the two one after the other).
+#[test]
+fn a_floor_round_leaving_a_notched_front_goes_before_the_notch_round() {
+    for (r, pin) in [
+        (19.9, 40_876.227_422),
+        (H20 - 1e-6, 40_835.571_494),
+        (H20, 40_835.571_087),
+    ] {
+        let v = volume_of(&notched_front_and_inner(r));
+        assert!(
+            (v - pin).abs() < 1e-6,
+            "r {r}: {v} != the pin's one after the other {pin}"
+        );
+    }
+}
+
+/// The 50 x 50 x 20 block less a notch `x < 10, z > nz` through the depth: its front face
+/// L-shaped, the tall part's top front edge running `x` 10..50 at the height.
+fn notched(nz: f64) -> Brep {
+    let frame = Frame::new(
+        Point3::new(-1.0, -1.0, nz),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let notch = made::block(&frame, [11.0, 52.0, H20 + 1.0 - nz].map(mm), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_boolean::boolean(
+        &block(L50, H20),
+        &notch,
+        scx_boolean::BooleanOp::Subtract,
+        &mut cx,
+    )
+    .unwrap()
+    .body
+}
+
+/// [`notched`]'s block with its floor front edge rounded at `r` and the tall part's top front
+/// edge at `t` (row `PF3185`'s stepped front), two asks in one call: the body checked
+/// Full-clean.
+fn notched_rounds(nz: f64, r: f64, t: f64) -> Brep {
+    let body = notched(nz);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(30.0, 0.0, H20), t),
+    ];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)
+        .unwrap_or_else(|e| panic!("nz {nz} r {r} t {t}: {e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.list.is_empty(),
+        "nz {nz} r {r} t {t}: {:?}",
+        found.list
+    );
+    out
+}
+
+/// Row `PF3185`'s narrowing (review r20-review-1): on the notched block the front face is
+/// L-shaped and, at the height, used up, and the tall part's top front edge, its own far
+/// edge, is asked; but that edge runs over only part of the rail (`x` 10..50), so the face
+/// keeps the rest beside it and is not read as off. The joint ask builds the two single
+/// rounds' `A ∩ B` (by scx Boolean, equal to 1e-11), as before `PF3185`, where reading it off
+/// refused `PastSideEdge` (fits 4.0 / 6.67) or built the one-after-the-other body. The pin
+/// refuses these joint asks (`NoRoom`), and one after the other too.
+#[test]
+fn a_stepped_front_upper_edge_with_the_floor_round_at_the_height_builds_a_and_b() {
+    for (nz, t, r, a_and_b) in [
+        (10.0, 3.0, H20 - 1e-6, 40_722.181_793),
+        (10.0, 3.0, H20, 40_722.181_390),
+        (10.0, 5.0, H20 - 1e-6, 40_598.815_065),
+        (10.0, 5.0, H20, 40_598.814_668),
+        (10.0, 8.0, H20 - 1e-6, 40_310.347_450),
+        (10.0, 8.0, H20, 40_310.347_065),
+        (15.0, 3.0, H20 - 1e-6, 43_145.921_335),
+        (15.0, 3.0, H20, 43_145.920_917),
+        (15.0, 5.0, H20 - 1e-6, 43_022.554_607),
+        (15.0, 5.0, H20, 43_022.554_195),
+        (15.0, 8.0, H20 - 1e-6, 42_734.086_993),
+        (15.0, 8.0, H20, 42_734.086_592),
+    ] {
+        let v = volume_of(&notched_rounds(nz, r, t));
+        assert!(
+            (v - a_and_b).abs() < 1e-6,
+            "nz {nz} t {t} r {r}: {v} != A and B {a_and_b}"
+        );
+    }
+}

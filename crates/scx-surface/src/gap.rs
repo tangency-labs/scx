@@ -87,6 +87,7 @@ use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::{CurveJet, Jet2, chord, norm, square as sq, vector_bound, vector_bound_kinked};
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::span_tree::{SpanBox, span_box};
@@ -2557,6 +2558,57 @@ impl PcurveField<'_> {
 fn curve_jet_finite<const K: usize>(c: &CurveJet<K, Ivl>) -> bool {
     let v = |x: Ivl, y: Ivl, z: Ivl| x.is_finite() && y.is_finite() && z.is_finite();
     v(c.point.x, c.point.y, c.point.z) && c.d.iter().all(|d| v(d.x, d.y, d.z))
+}
+
+/// Samples [`pcurve_seen_gap`] takes inside each span between the knots of the curve and its
+/// pcurve, as the fit's span certificate does (`EdgeGap::seen`).
+const SEEN_PER_SPAN: u32 = 16;
+
+/// Spans [`pcurve_seen_gap`] reads at most; past it the caller proves the gap instead.
+const SEEN_SPANS: usize = 512;
+
+/// The largest same-parameter distance `|S(p(t)) - C(t)|` seen at [`SEEN_PER_SPAN`] points
+/// inside each span of `over` between the knots of `curve` and `pcurve` (the pin's
+/// `sampled_trim_gap` measures a trim the same way). A distance the pcurve's image is known
+/// to reach, never a bound: a caller decides a route up front from it (scx-brep's fitting
+/// writer under `Proofs::Defer`, scx-check's screen of a deferred record), and anything it
+/// cannot settle is proved by [`pcurve_edge_gap`]. `None` for a distance not finite or more
+/// than [`SEEN_SPANS`] spans.
+#[must_use]
+pub fn pcurve_seen_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+) -> Option<Length> {
+    let (lo, hi) = (over.min(), over.max());
+    let mut breaks = vec![lo, hi];
+    if let Curve::Nurbs(n) = curve {
+        breaks.extend(n.knots().iter().copied());
+    }
+    if let Curve2::Nurbs(n) = pcurve {
+        breaks.extend(n.knots().iter().copied());
+    }
+    breaks.retain(|&k| k >= lo && k <= hi);
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    if breaks.len() > SEEN_SPANS + 1 {
+        return None;
+    }
+    let mut most = 0.0_f64;
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        for i in 1..=SEEN_PER_SPAN {
+            let s = (f64::from(i) - 0.5) / f64::from(SEEN_PER_SPAN);
+            let t = a * (1.0 - s) + b * s;
+            let d = (surface.point(pcurve.point(t)) - curve.point(t)).length();
+            if !d.is_finite() {
+                return None;
+            }
+            most = most.max(d);
+        }
+    }
+    Some(Length::from_mm(most))
 }
 
 /// The largest distance `|S(p(t)) - C(t)|` over `over` between a pcurve's image on
