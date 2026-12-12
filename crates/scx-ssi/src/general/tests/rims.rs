@@ -21,7 +21,7 @@ use scx_surface::{Contact, Surface};
 
 use super::super::loops::Side;
 use super::super::rims::{
-    Bends, Kind, Rims, Stretch, are_parallel, is_even, is_long, is_near, rims,
+    Bends, Kind, Rims, Stretch, are_parallel, is_even, is_long, is_near, normal, rims, sides_touch,
 };
 use super::{frame, mm, tpipe};
 use crate::SsiError;
@@ -646,4 +646,90 @@ fn a_sheet_that_folds_back_through_a_shared_side_meets_it_at_a_point() {
             "{p:?}"
         );
     });
+}
+
+/// A fan whose side `u = 0` is one point (a pole, as a weld bead's root end at a part's corner
+/// vertex), resting with that pole on a floor's side and rising off the floor everywhere else
+/// (row PF3007): no rim stretch, proved by `sides_touch` from the pole side's control points
+/// ([`rims`] reads no stretch on a point side), though the fan has no normal along its pole
+/// side, so its pieces there have no normal cone and are never decided by their angle.
+#[test]
+fn a_pole_on_the_other_patch_s_side_holds_no_rim_stretch() {
+    let (a, b) = ([-1.0, -1.0, 1.0], [1.0, -1.0, 1.0]);
+    for f in &frames() {
+        let fan = patch(f, [0.0, 1.0], [0.0, 1.0], |i, j| {
+            let (u, v) = (line([0.0, 1.0], i), line([0.0, 1.0], j));
+            [0, 1, 2].map(|k| u * ((1.0 - v) * a[k] + v * b[k]))
+        });
+        let floor = floor(f, [-2.0, 2.0], [-2.0, 0.0], 0.0);
+        assert!(normal(&fan.0, Point2::new(0.0, 0.5)).is_none());
+        assert!(normal(&fan.0, Point2::new(0.5, 0.5)).is_some());
+        let touch = |p: &Patch, q: &Patch| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            sides_touch([&p.0, &q.0], [&p.1, &q.1], TOL, &mut budget, &stop)
+                .unwrap()
+                .is_some()
+        };
+        assert!(!touch(&fan, &floor));
+        assert!(!touch(&floor, &fan));
+    }
+}
+
+/// A floor and a sheet that share the floor's side `y = 0`, the sheet leaving it tangent at
+/// `x = 0` and at a slant past it: only the shared sides may hold a rim stretch with a touch
+/// (row PF3007), so `sides_touch` names them and no other, in either order.
+#[test]
+fn only_the_sides_that_may_hold_a_rim_stretch_are_named() {
+    for f in &frames() {
+        let floor = floor(f, [0.0, 10.0], [0.0, 4.0], 0.0);
+        let h = [0.0, 1.0, 1.0];
+        let sheet = patch(f, [0.0, 10.0], [0.0, 1.0], |i, j| {
+            let k = [0.0, 1.0, 2.0][j];
+            [line([0.0, 10.0], i), -k, k * h[i]]
+        });
+        for (p, q) in [(&floor, &sheet), (&sheet, &floor)] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let on = sides_touch([&p.0, &q.0], [&p.1, &q.1], TOL, &mut budget, &stop).unwrap();
+            // [`SIDES`]' order: ULow, VLow, UHigh, VHigh.
+            let v_low = [false, true, false, false];
+            assert_eq!(on, Some([v_low, v_low]));
+        }
+    }
+}
+
+/// A bilinear floor whose straight side runs along a biquadratic wall's straight foot and on
+/// past its corner: the side is read as the line it is, so its stretch along the foot is
+/// decided before any search (row PF3007, the pin's line intersector; pf87's block edge on
+/// the loft's top side).
+#[test]
+fn a_straight_side_along_a_straight_rim_is_decided() {
+    for f in &frames() {
+        let flat = bilinear(f, [-4.0, 14.0], [0.0, 4.0]);
+        let wall = wall(f, [0.0, 10.0], [0.0, 3.0]);
+        for pair in [[&flat, &wall], [&wall, &flat]] {
+            let r = ask(pair[0], pair[1]);
+            assert!(r.undecided.is_empty(), "{:?}", r.undecided);
+            let [s] = &r.stretches[..] else {
+                panic!("{r:?}");
+            };
+            assert_eq!(s.on.1, Side::VLow);
+        }
+    }
+}
+
+/// The flat bilinear patch over `x` and `y` at `z = 0`: degree 1 both ways, its sides
+/// two-point lines.
+fn bilinear(f: &Frame, x: [f64; 2], y: [f64; 2]) -> Patch {
+    let kv = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let points = (0..4)
+        .map(|k| {
+            let p = place(f, [x[k / 2], y[k % 2], 0.0]);
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    let n = NurbsSurface::new(kv(x), kv(y), Net::new(2, 2, points).unwrap(), None).unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        Extent2d::from_bounds(x[0], y[0], x[1], y[1]).unwrap(),
+    )
 }

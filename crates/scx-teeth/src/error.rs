@@ -6,7 +6,7 @@ use core::fmt;
 
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
-use scx_planar::SegmentKind;
+use scx_planar::{PlanarError, SegmentKind};
 
 /// Why teeth could not be made.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -279,6 +279,21 @@ pub enum TeethRefusal {
     OutlineNoArea,
     /// An outline given as segments runs clockwise: a part's outline is counter-clockwise.
     OutlineClockwise,
+    /// An outline given as segments does not close: the last segment ends further than the
+    /// resolution ([`scx_num::units::Resolution::DEFAULT`]) from where the first starts, or a
+    /// joint between consecutive segments misses.
+    OutlineOpen,
+    /// An outline given as segments is not simple: two of its segments cross, or come within
+    /// the resolution of each other away from a shared joint.
+    OutlineNotSimple,
+    /// An outline given as segments has a segment [`scx_planar::Region::new`] would refuse
+    /// for itself (a coordinate out of range, a segment shorter than the resolution, a whole
+    /// circle in a loop with others): the planar cause is named.
+    OutlineInvalid(PlanarError),
+    /// A part is turned or placed by an angle that is not finite.
+    AngleNotFinite,
+    /// A part is placed with its axis at a point with a coordinate that is not finite.
+    AxisNotFinite,
 }
 
 impl fmt::Display for Quantity {
@@ -404,6 +419,13 @@ impl fmt::Display for TeethRefusal {
             }
             Self::OutlineNoArea => f.write_str("the outline encloses no area"),
             Self::OutlineClockwise => f.write_str("the outline runs clockwise"),
+            Self::OutlineOpen => f.write_str("the outline does not close"),
+            Self::OutlineNotSimple => f.write_str("the outline crosses or touches itself"),
+            Self::OutlineInvalid(e) => write!(f, "the outline has an invalid segment: {e}"),
+            Self::AngleNotFinite => f.write_str("the angle is not finite"),
+            Self::AxisNotFinite => {
+                f.write_str("the axis point has a coordinate that is not finite")
+            }
         }
     }
 }

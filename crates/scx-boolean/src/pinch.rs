@@ -84,15 +84,38 @@ pub fn order_fins(
     if !free && e.fins().len() % 2 == 1 {
         return Err(defect());
     }
-    draft.order_fins(edge, zone).map_err(|cause| match cause {
+    draft
+        .order_fins(edge, zone)
+        .map_err(|cause| fin_order(edge, cause))
+}
+
+/// The fins of `edge` in the radial order [`order_fins`] would put them in, read without
+/// moving them (a sector's faces, read before the build: [`crate::mouth::sole_links`]).
+///
+/// # Errors
+///
+/// As [`order_fins`]: [`BooleanUnsupported::NonManifold`] for bends that tie, else a defect.
+pub(crate) fn radial_order(
+    draft: &Draft,
+    edge: EdgeId,
+    zone: f64,
+) -> Result<Vec<Fin>, BooleanError> {
+    draft
+        .radial_order(edge, zone)
+        .map_err(|cause| fin_order(edge, cause))
+}
+
+/// The Boolean's error for a radial order not proved at `edge`.
+const fn fin_order(edge: EdgeId, cause: FinOrderError) -> BooleanError {
+    match cause {
         FinOrderError::Tied { .. } => non_manifold(Entity::Edge(edge)),
         _ => defect(),
-    })
+    }
 }
 
 /// The face side a fin's sector comes after, turning about the edge: a forward use's
 /// front, a reversed use's back (as scx-brep's structure check reads it).
-const fn after(sense: Sense) -> usize {
+pub(crate) const fn after(sense: Sense) -> usize {
     match sense {
         Sense::Forward => 0,
         Sense::Reversed => 1,

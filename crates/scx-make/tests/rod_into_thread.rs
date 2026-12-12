@@ -263,6 +263,36 @@ fn a_rod_moved_by_ulps_across_gives_the_same_answers() {
     }
 }
 
+/// PF3007: the rod moved across the rim (`x`) by `1e-13..1e-11`, so that its end circle and the
+/// thread's start rim stand that far apart. The rod's wall and the screw wall cross along the
+/// rims, at up to 16 degrees, but touch at the rims' two points on `y = 0.5`, and the move
+/// opens each touch into a near-node the survey and march traced through as crossing curves
+/// with bounds of millimetres (`ToIntersection` 5.2 mm at `1e-11`), which the stages after
+/// built into uv gaps and wrong trims, or refused at the imprint. The rims' stretch, a side of
+/// one wall within the coincidence of the other with the touch on it, is the curve there
+/// (`scx_ssi` `rim_curves::rim_stretch`): each answer builds clean, at the moved rod's volume.
+#[test]
+fn a_rod_moved_across_the_rim_reads_the_rim() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    for (k, dx) in [(0, 1e-11), (0, 1e-12), (0, -1e-13), (1, 1e-11), (3, -1e-13)] {
+        let common = overlap_at([dx, 0.0]);
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Union, false, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let got = run_nudged(op, a_is_thread, SEAMS[k], [dx, 0.0]);
+            clean(&got);
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-8,
+                "seams {k} dx {dx} {op:?} thread first {a_is_thread}: {v} vs {truth}"
+            );
+        }
+    }
+}
+
 /// The rod's and the thread's common volume by quadrature, apart from the kernel: for each
 /// `(x, z)` the rod holds `y` within `sqrt(0.16 - (x - 5.5)^2)` of `0.5`, the thread (the
 /// point turned back by its angle `t = atan2(-z, x)` about the y axis, risen `t / pi` at
@@ -271,28 +301,7 @@ fn a_rod_moved_by_ulps_across_gives_the_same_answers() {
 /// rod's sides) and `z` by adaptive Gauss-Kronrod. Converged to `1e-15` between a
 /// `1e-11` and a `1e-12` inner tolerance.
 fn overlap() -> f64 {
-    let (r0, c) = (0.4_f64, 5.5_f64);
-    let length = |x: f64, z: f64| -> f64 {
-        let hr = r0 * r0 - (x - c) * (x - c);
-        let r = fmath::hypot(x, z);
-        let ht = r0 * r0 - (r - c) * (r - c);
-        if hr <= 0.0 || ht <= 0.0 {
-            return 0.0;
-        }
-        let (hr, ht) = (hr.sqrt(), ht.sqrt());
-        let rise = fmath::atan2(-z, x) / PI;
-        (hr.min(rise + ht) - (-hr).max(rise - ht)).max(0.0)
-    };
-    let inner = |z: f64| {
-        adapt(
-            &|p: f64| length(c + r0 * fmath::sin(p), z) * r0 * fmath::cos(p),
-            -PI / 2.0,
-            PI / 2.0,
-            1e-12,
-            0,
-        )
-    };
-    adapt(&inner, -1.0, 0.0, 1e-10, 0)
+    overlap_at([0.0; 2])
 }
 
 /// Adaptive 7-15 Gauss-Kronrod over `[a, b]` to `tol`, halved at most 40 times.
@@ -403,4 +412,32 @@ fn the_touching_sections_hold_their_record_of_the_true_walls() {
         assert!(screw <= acc && rod <= acc, "{screw:e} {rod:e} vs {acc:e}");
     }
     assert_eq!(seen, 2);
+}
+
+/// [`overlap`] with the rod moved by `d` (`[dx, dy]`): the rod's centre at
+/// `(5.5 + dx, 0.5 + dy)`.
+fn overlap_at(d: [f64; 2]) -> f64 {
+    let (r0, c) = (0.4_f64, 5.5_f64);
+    let (cr, yr) = (c + d[0], 0.5 + d[1]);
+    let length = |x: f64, z: f64| -> f64 {
+        let hr = r0 * r0 - (x - cr) * (x - cr);
+        let r = fmath::hypot(x, z);
+        let ht = r0 * r0 - (r - c) * (r - c);
+        if hr <= 0.0 || ht <= 0.0 {
+            return 0.0;
+        }
+        let (hr, ht) = (hr.sqrt(), ht.sqrt());
+        let rise = 0.5 + fmath::atan2(-z, x) / PI;
+        ((yr + hr).min(rise + ht) - (yr - hr).max(rise - ht)).max(0.0)
+    };
+    let inner = |z: f64| {
+        adapt(
+            &|p: f64| length(cr + r0 * fmath::sin(p), z) * r0 * fmath::cos(p),
+            -PI / 2.0,
+            PI / 2.0,
+            1e-12,
+            0,
+        )
+    };
+    adapt(&inner, -1.0, 0.0, 1e-10, 0)
 }

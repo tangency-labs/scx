@@ -479,7 +479,9 @@ fn selected(
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
     // drops, read before it goes.
     let mut dropped: Vec<crate::guard::Dropped> = Vec::new();
-    // PF2786: each piece left out of a wall opened at a pinch, read before it goes.
+    // PF2786: each piece left out of a wall opened at a pinch, read before it goes. A
+    // union's mouth closes a crevice between two solids instead (PF2957).
+    let unites = crate::mouth::Pinch::of(rule).is_some_and(crate::mouth::Pinch::unites);
     let mut mouth_pieces: Vec<([FaceId; 2], Side, FaceId, f64)> = Vec::new();
     // Each draft edge's faces, by operand face: a piece on the other side's face shares its
     // edges with that face's pieces (its partner among the pair it is a copy of).
@@ -553,7 +555,16 @@ fn selected(
                 },
             );
         } else {
-            if let (Class::On { .. }, Some(sides)) = (c, sides) {
+            // PF3189: a piece of a wall opened at a pinch is dropped as a coincident pair's
+            // is, whether stage 5 read it as lying on the other face or not: a hole tilted a
+            // hair into a wall's side passes the plane, so the piece between its mouth's
+            // lines is not `On`, and the split the opening made went unseen.
+            let mouth = crate::mouth::opened_piece(ff, &m, side, of, f);
+            let solid = match (c, sides) {
+                (Class::On { .. }, Some(sides)) => Some((rule.solid)(sides[0])),
+                _ => mouth.filter(|_| !unites).map(|_| false),
+            };
+            if let Some(solid) = solid {
                 let edges: Vec<EdgeId> = m
                     .draft
                     .face(f)
@@ -568,11 +579,11 @@ fn selected(
                     side,
                     of,
                     across,
-                    solid: (rule.solid)(sides[0]),
+                    solid,
                     edges,
                 });
             }
-            if let Some((pair, area)) = crate::mouth::opened_piece(ff, &m, side, of, f) {
+            if let Some((pair, area)) = mouth {
                 mouth_pieces.push((pair, side, f, area));
             }
             m.draft.remove_face(f);
@@ -607,7 +618,7 @@ fn selected(
     // mouth's edges the selection leaves out are named, and the result records their area
     // and its bound on the volume, as a film's. A union's mouth closes a crevice between two
     // solids instead (PF2957), recorded as closed.
-    let how = if crate::mouth::Pinch::of(rule).is_some_and(crate::mouth::Pinch::unites) {
+    let how = if unites {
         Removal::Closed
     } else {
         Removal::Opened
@@ -666,6 +677,16 @@ fn selected(
             .iter()
             .filter_map(|&[pa, pb]| Some([cls.owner.get(&pa)?.1, cls.owner.get(&pb)?.1])),
     );
+    // PF3189: a wall opened at a pinch is held to the result's connectivity as a coincident
+    // pair's is, never as a lone piece's: its mouth was cut because the wall lies within the
+    // zone, and an opening that leaves two solids sharing nothing is a body split (Brett's
+    // sub-resolution ruling (c)), as the untilted touch's is. A hole tilted a hair away from
+    // a wall's side lies on it as a lone piece would, and was held only against a lump
+    // removed whole. (A union's mouth closes a crevice, held as before.)
+    if !unites {
+        held.extend(ff.opened.iter().copied());
+        thin.walls.extend(ff.opened.iter().copied());
+    }
     // PF2867: a lone piece's film is held too, but only against a lump or shell it removes
     // whole ([`crate::guard::Sheet::lone`]).
     for film in &left_out {

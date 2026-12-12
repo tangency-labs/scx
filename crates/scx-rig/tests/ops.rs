@@ -2125,12 +2125,21 @@ fn tanh_sinh(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 /// `[max(c, R - r), R + r]`, read by the tanh-sinh rule. The coils are moved up `r + 0.1`,
 /// clear of the block's floor. Main measured the first coil's part 1.6e-9 off (14.62519028
 /// against 14.62519025), and gave up on others.
+///
+/// PF3163: a plane `x = R + r - 1e-3` cuts a lens of about 5e-6 off each turn. The
+/// placement's volume sign of a lens padded it by its net's distance from the sweep over
+/// the whole tube's area (6.6e-3 on the first such coil), so the sign never showed
+/// (`SignUndecided`); the pad now reads the lens face's own uv box.
 #[test]
 fn a_coil_cut_by_a_plane_through_its_tube_measures() {
     for (big_r, r, pitch, turns, c) in [
         (5.0, 0.8, 4.0, 2.0, 4.6_f64),
         (2.5, 0.3, 1.5, 4.0, 2.35),
         (1.0, 0.9, 2.0, 2.0, 0.55),
+        // PF3163: x = R + r - 1e-3 cuts a lens of about 5e-6 off each turn's tube
+        (4.0, 0.5, 4.0, 2.0, 4.499),
+        (5.0, 0.8, 4.0, 2.0, 5.799),
+        (2.5, 0.3, 1.5, 4.0, 2.799),
     ] {
         let tube = go(
             "transform",
@@ -2163,6 +2172,79 @@ fn a_coil_cut_by_a_plane_through_its_tube_measures() {
                 "{at} {op}: {v} against {want}"
             );
         }
+    }
+}
+
+/// coil-sign-2 (PF3163 review): the certified enclosures of a coil cut through its tube hold
+/// the volume. The cut faces run across the tube's profile seam (the outer equator, the net's
+/// cut at `v = 0`), and the enclosure read a cell across the cut as one patch, the first
+/// span's formula continued below `v = 0` instead of the last span's copy: the net's
+/// enclosure missed by up to 3.2e-4 (`x >= 4.25`), and with PF3163's face-tight pad so did
+/// the certified one. A closed net's cuts are now lines the cells split on.
+///
+/// Each row: `enclose_net_volume` (the nets read, no pad; within 1e-9 relative of the
+/// definition on these bodies, far inside its width) and `enclose_volume` (padded for the
+/// nets' gap, `io4`) both hold the truth. Truth as
+/// [`a_coil_cut_by_a_plane_through_its_tube_measures`]; the whole tube `pi r^2 R Theta`.
+#[test]
+fn a_coil_s_certified_volume_holds_where_a_plane_cuts_its_seam() {
+    for (big_r, r, pitch, turns, c) in [
+        (4.0, 0.5, 4.0, 2.0, None::<f64>),
+        (4.0, 0.5, 4.0, 2.0, Some(4.45)),
+        (4.0, 0.5, 4.0, 2.0, Some(4.25)),
+        (4.0, 0.5, 4.0, 1.0, Some(4.25)),
+        (2.5, 0.3, 1.5, 4.0, Some(2.799)),
+        (4.0, 0.5, 4.0, 2.0, Some(4.499)),
+        (4.0, 0.5, 4.0, 2.0, Some(3.75)),
+    ] {
+        let tube = go(
+            "transform",
+            &format!(
+                r#"{{"matrix": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, {:?}, 1]]}}"#,
+                r + 0.1
+            ),
+            &[&coil(big_r, r, pitch, turns)],
+        )
+        .unwrap();
+        let at = format!("R {big_r} r {r} pitch {pitch} turns {turns} x >= {c:?}");
+        let (b, want) = match c {
+            None => (tube, PI * r * r * big_r * TAU * turns),
+            Some(c) => {
+                let inside = turns
+                    * tanh_sinh(
+                        |rho| {
+                            let d = rho - big_r;
+                            4.0 * rho
+                                * scx_num::fmath::acos(c / rho)
+                                * (r * r - d * d).max(0.0).sqrt()
+                        },
+                        c.max(big_r - r),
+                        big_r + r,
+                    );
+                let cube = block([c, -30.0], [30.0, 30.0]);
+                let b = go("boolean", r#"{"op": "intersect"}"#, &[&cube, &tube])
+                    .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                (b, inside)
+            }
+        };
+        let net =
+            scx_mass::enclose_net_volume(&b, 1e-4 * want, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+        assert!(
+            net.lo <= want && want <= net.hi,
+            "{at}: nets [{}, {}] against {want}",
+            net.lo,
+            net.hi
+        );
+        let padded =
+            scx_mass::enclose_volume(&b, 5e-2 * want, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+        assert!(
+            padded.lo <= want && want <= padded.hi,
+            "{at}: padded [{}, {}] against {want}",
+            padded.lo,
+            padded.hi
+        );
     }
 }
 

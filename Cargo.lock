@@ -488,6 +488,7 @@ dependencies = [
  "scx-make",
  "scx-mass",
  "scx-num",
+ "scx-offset",
  "scx-planar",
  "scx-record",
  "scx-surface",

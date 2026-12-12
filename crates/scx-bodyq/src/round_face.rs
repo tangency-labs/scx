@@ -612,6 +612,89 @@ pub enum Band {
     Absent,
 }
 
+/// The seat's cylinder of a radius, as a face's surface is told to lie on it: a cylinder of
+/// that radius whose axis is the seat's within coincidence over the seat's length.
+struct OnCylinder {
+    k: Vec3,
+    o: Point3,
+    room: f64,
+    radius: f64,
+    near: Near,
+    axis_reach: Near,
+}
+
+impl OnCylinder {
+    fn new(seat: &SeatFrame, radius: f64, near: &Near) -> Result<Self, BodyqError> {
+        let radius = radius_of(radius)?;
+        let room = radius_of(seat.room)?;
+        let o = seat.plane.origin();
+        finite_point(o)?;
+        Ok(Self {
+            k: seat.plane.z().as_vec(),
+            o,
+            room,
+            radius,
+            near: *near,
+            axis_reach: near.over(scx_num::units::Length::from_mm(room))?,
+        })
+    }
+
+    /// How far a line through `p` along `dir` leans from the axis, and how far `p` is from it.
+    fn off_axis(&self, p: Point3, dir: Vec3) -> (f64, f64) {
+        let d = p - self.o;
+        (
+            dir.cross(self.k).length(),
+            (d - self.k * d.dot(self.k)).length(),
+        )
+    }
+
+    fn holds(&self, s: &Surface) -> bool {
+        match s {
+            Surface::Cylinder(c) => {
+                let (lean, off) = self.off_axis(c.frame().origin(), c.frame().z().as_vec());
+                self.axis_reach.within(lean * self.room)
+                    && self.near.within(off)
+                    && self.near.within(c.radius().mm() - self.radius)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The faces of `body` that make the round face of radius `radius` on the seat: each lies
+/// on the seat's cylinder (as [`whole_band`] reads it) and every vertex of it lies within the
+/// seat's stretch, from the free end to its length, within coincidence. Another face on the
+/// same cylinder past the stretch (beyond a groove) is not one of them.
+///
+/// # Errors
+///
+/// Refused for a radius not finite and above zero, or a seat whose length is not above zero.
+pub fn band_faces(
+    body: &Brep,
+    seat: &SeatFrame,
+    radius: f64,
+    near: &Near,
+) -> Result<Vec<FaceId>, BodyqError> {
+    let on = OnCylinder::new(seat, radius, near)?;
+    let c = near.coincidence().mm();
+    let sign = seat.inward.sign();
+    let within = |p: Point3| {
+        let h = (p - on.o).dot(on.k) * sign;
+        h >= -c && h <= on.room + c
+    };
+    Ok(body
+        .faces()
+        .filter(|f| on.holds(f.surface()))
+        .filter(|f| {
+            f.uses().all(|u| {
+                let e = u.edge();
+                within(e.start().point()) && within(e.end().point())
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect())
+}
+
 /// Whether the round face of radius `radius` on the seat is a whole band of `body`.
 ///
 /// A face lies on the seat's cylinder when it is a cylinder of that radius whose axis is the
@@ -628,25 +711,10 @@ pub fn whole_band(
     radius: f64,
     near: &Near,
 ) -> Result<Band, BodyqError> {
-    let radius = radius_of(radius)?;
-    let room = radius_of(seat.room)?;
-    let k = seat.plane.z().as_vec();
-    let o = seat.plane.origin();
-    finite_point(o)?;
-    let axis_reach = near.over(scx_num::units::Length::from_mm(room))?;
-    let off_axis = |p: Point3, dir: Vec3| -> (f64, f64) {
-        let d = p - o;
-        (dir.cross(k).length(), (d - k * d.dot(k)).length())
-    };
-    let on_cylinder = |s: &Surface| match s {
-        Surface::Cylinder(c) => {
-            let (lean, off) = off_axis(c.frame().origin(), c.frame().z().as_vec());
-            axis_reach.within(lean * room)
-                && near.within(off)
-                && near.within(c.radius().mm() - radius)
-        }
-        _ => false,
-    };
+    let on = OnCylinder::new(seat, radius, near)?;
+    let (k, o, radius) = (on.k, on.o, on.radius);
+    let off_axis = |p: Point3, dir: Vec3| on.off_axis(p, dir);
+    let on_cylinder = |s: &Surface| on.holds(s);
     let mut undecided = None;
     let mut any = false;
     for face in body.faces() {
