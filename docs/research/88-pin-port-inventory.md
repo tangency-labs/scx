@@ -89044,3 +89044,32 @@ sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
   round and its neighbours (not measured apart).
 - retries: none. slow-downs: holed block refusal 0.807e9 -> 28.200e9 (runs further toward building; below the pin's
   63.74e9). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3022 after drop-review-1 (12-12, drop-tangent-2): only a tangent section's rails are read by definition
+
+- Review finding (FIX): `drop::collapsing` read an edge as tangent by definition also where the face across was a
+  stored blend listing the dropped face as a support, whatever its section. A chamfer (`Section::Chord`) lists its
+  supports too, but its foot is a crease. Now `drop::tangent_supports` gives a face's stored supports only for a
+  circle, conic or smooth section (tangent to the supports at any size); a chord, or any other section, gives none,
+  so that edge is proved as on main and a convex end still sets `convex_end` and runs `in_a_corner`. The dropped
+  face itself was already limited to a circular constant round (`whole`).
+- Each face's stored-blend read is kept once per `collapsing` call (a map by face) instead of redone for every edge
+  and neighbour. Measured neutral on both cases below (within noise).
+- Test: `drop::tests::a_chamfer_on_a_collapsing_round_is_not_read_tangent_by_definition`, the review's repro (block
+  30x20x10 with a cubic back wall, back top rim edge 7 rounded R1 = face 6 on supports {2, 4}, then edges 14 and 4
+  chamfered 0.1): chamfer face 9 has stored supports {1, 6} but no tangent supports; round 6 keeps {2, 4}.
+- Unchanged answers: holed block shell -2 still refuses `BlendSideUnextended{face 11, extension_not_exact}` (PF2431);
+  cubic-back rim round R1 shell -2 builds, cavity 3007.6627367034 (pin 3007.6627056704, 1.0e-8 rel).
+- Cost, op only (shell, instructions:u, one pinned core, best of 3, both counters summed, scx tests with
+  debug-assertions off, the pin's release probe; all on one host):
+
+| case | main a29b2aa48d | PF3022 as reviewed 5a3dc71b0a | branch | pin ba1011fe0d |
+|---|---|---|---|---|
+| holed block shell -2 | 0.810e9 (refuses Chain) | 21.886e9 | 21.884e9 (refuses PF2431) | 60.54e9 (builds) |
+| cubic-back rim R1 shell -2 | 7.522e9 | 7.456e9 | 7.448e9 (builds) | 9.480e9 (builds) |
+
+- retries: none. slow-downs: holed block refusal 0.810e9 -> 21.884e9 (declared with PF3022: the drop now succeeds and
+  the shell runs further before refusing; 0.36x the pin's build). sampled: none. pin-shape: none. solidcore bugs:
+  none.
+- Not changed here: scx-local `identify` route 1 and `motion.rs` read `stored_supports` for every section (the same
+  chord caveat, predating PF3022), left as they are.
