@@ -78,7 +78,8 @@ pub enum RoleError {
         /// The role it has.
         had: Role,
     },
-    /// The role is already held by a face.
+    /// The role is already held by a face. A cap role ([`Role::Cap`]) is exempt: it holds every
+    /// face of the cap.
     RoleTwice {
         /// The role.
         role: Role,
@@ -119,7 +120,9 @@ impl fmt::Display for RoleError {
 
 impl core::error::Error for RoleError {}
 
-/// The roles of a maker's faces: each face at most one role, each role at most one face.
+/// The roles of a maker's faces: each face at most one role, each role at most one face except a
+/// cap's, which holds every face of the cap (a lone bend's cap has one face per side, a union
+/// can split a cap: PF3238). A pick on any piece of a cap is a pick of the cap.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Roles {
     by_face: BTreeMap<FaceId, Role>,
@@ -147,23 +150,25 @@ impl Roles {
         if let Some(&had) = self.by_face.get(&face) {
             return Err(RoleError::FaceTwice { face, had });
         }
-        if let Some(had) = self.face(role) {
-            return Err(RoleError::RoleTwice { role, had });
+        if !matches!(role, Role::Cap(_)) {
+            if let Some(&had) = self.holders(role).first() {
+                return Err(RoleError::RoleTwice { role, had });
+            }
         }
         self.by_face.insert(face, role);
         Ok(())
     }
 
     /// An extrusion's roles, or a revolution whose walls are whole: the wall of each segment,
-    /// `walls[loop][segment]`, and the caps (a full turn has none).
+    /// `walls[loop][segment]`, and every face of each cap (a full turn has none).
     ///
     /// # Errors
     ///
     /// [`RoleError`] if an id repeats.
     pub fn walls(
         walls: &[Vec<FaceId>],
-        start: Option<FaceId>,
-        end: Option<FaceId>,
+        start: &[FaceId],
+        end: &[FaceId],
     ) -> Result<Self, RoleError> {
         let whole: Vec<Vec<SegmentFaces>> = walls
             .iter()
@@ -173,15 +178,15 @@ impl Roles {
     }
 
     /// A sweep's roles: `walls[piece][loop][segment]`, where a segment on an arc piece's axis
-    /// has no face there, and the caps (a closed path has none).
+    /// has no face there, and every face of each cap (a closed path has none).
     ///
     /// # Errors
     ///
     /// [`RoleError`] if an id repeats.
     pub fn swept(
         walls: &[Vec<Vec<SegmentFaces>>],
-        start: Option<FaceId>,
-        end: Option<FaceId>,
+        start: &[FaceId],
+        end: &[FaceId],
     ) -> Result<Self, RoleError> {
         let mut r = Self::new();
         for (piece, lps) in walls.iter().enumerate() {
@@ -218,8 +223,8 @@ impl Roles {
     /// [`RoleError`] if an id repeats.
     pub fn revolved(
         walls: &[Vec<SegmentFaces>],
-        start: Option<FaceId>,
-        end: Option<FaceId>,
+        start: &[FaceId],
+        end: &[FaceId],
     ) -> Result<Self, RoleError> {
         let mut r = Self::new();
         r.piece_walls(0, walls)?;
@@ -235,8 +240,8 @@ impl Roles {
     /// [`RoleError`] if an id repeats.
     pub fn skinned(
         sides: &[FaceId],
-        start: Option<FaceId>,
-        end: Option<FaceId>,
+        start: &[FaceId],
+        end: &[FaceId],
     ) -> Result<Self, RoleError> {
         let mut r = Self::new();
         for (j, &f) in sides.iter().enumerate() {
@@ -246,11 +251,11 @@ impl Roles {
         Ok(r)
     }
 
-    fn caps(&mut self, start: Option<FaceId>, end: Option<FaceId>) -> Result<(), RoleError> {
-        if let Some(f) = start {
+    fn caps(&mut self, start: &[FaceId], end: &[FaceId]) -> Result<(), RoleError> {
+        for &f in start {
             self.insert(f, Role::Cap(End::Start))?;
         }
-        if let Some(f) = end {
+        for &f in end {
             self.insert(f, Role::Cap(End::Finish))?;
         }
         Ok(())
@@ -262,12 +267,28 @@ impl Roles {
         self.by_face.get(&face).copied()
     }
 
-    /// The face that has `role`.
+    /// The face that has `role`: `None` if none has it, or if a cap's several faces do (read
+    /// those with [`Roles::faces`]).
     #[must_use]
     pub fn face(&self, role: Role) -> Option<FaceId> {
+        match self.holders(role)[..] {
+            [f] => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Every face that has `role`, by face id: one for a wall or a side, every face of a cap
+    /// (none for a closed path's or a full turn's).
+    #[must_use]
+    pub fn faces(&self, role: Role) -> Vec<FaceId> {
+        self.holders(role)
+    }
+
+    fn holders(&self, role: Role) -> Vec<FaceId> {
         self.by_face
             .iter()
-            .find_map(|(&f, &r)| (r == role).then_some(f))
+            .filter_map(|(&f, &r)| (r == role).then_some(f))
+            .collect()
     }
 
     /// How many faces have a role.
