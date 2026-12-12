@@ -1536,3 +1536,175 @@ fn a_rod_s_side_by_a_tangent_plane_sheet() {
     });
     assert!(on_ruling);
 }
+
+// ---------------------------------------------------------------------------------------
+// SolidCraft's Split Face tests (PF3018 batch B9), from `crates/kernel-solidcore/src/
+// splitface.rs`: the faces SolidCraft picks cut by the tool its sketch or pick makes (a line
+// drawn edge-on and swept along the view is a plane, a picked cylinder's side its cylinder),
+// each piece against its closed form.
+
+/// The faces of `b` that are not planes.
+fn curved_faces(b: &Brep) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// SolidCraft's `plane_splits_a_box_top` (`splitface.rs`): the top of a `10 x 20 x 30` box
+/// split by the plane `x = 4`: seven faces, the top in 80 and 120, the volume and the sides as
+/// they were. A later cut works on the split body: a hole of radius 2 through it at
+/// `(5, 10)` leaves `6000 - 4 pi 30`.
+#[test]
+fn sc_plane_splits_a_box_top() {
+    let body = cuboid([0.0; 3], [10.0, 20.0, 30.0], Document::default());
+    let top = face_at(&body, 2, 30.0);
+    let x = plane([4.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let done = cut(&body, &[top], &[Tool::Surface(&x)]).unwrap();
+    covers(&body, &[top], &done);
+    assert_eq!(done.body.faces().len(), 7);
+    same(&piece_areas(&done, top), &[80.0, 120.0]);
+    let total: f64 = done.body.faces().map(|f| area(&done.body, f.id())).sum();
+    close(total, 2.0 * (200.0 + 300.0 + 600.0));
+    let pin = cylinder(
+        &frame([5.0, 10.0, -1.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(2.0),
+        Length::from_mm(40.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let holed =
+        run(|cx| scx_boolean::boolean(&done.body, &pin, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    close(volume(&holed), 6000.0 - PI * 4.0 * 30.0);
+}
+
+/// SolidCraft's `sketch_curve_splits_a_cylinder_side_and_a_circle_splits_a_top`
+/// (`splitface.rs`): a cylinder of radius 10, 20 tall. A line across it at `z = 5` drawn in the
+/// front view and swept along the view is the plane `z = 5`: the side (one face round the
+/// whole turn) splits into a quarter and three quarters of `400 pi`. A smaller cylinder's side
+/// (radius 4) splits the top into a disc of `16 pi` and a ring of `84 pi`. The volume stays.
+#[test]
+fn sc_sketch_curve_splits_a_cylinder_side_and_a_circle_splits_a_top() {
+    let doc = Document::default();
+    let c = cylinder(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(10.0),
+        Length::from_mm(20.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let [side] = curved_faces(&c)[..] else {
+        panic!("one side")
+    };
+    let z5 = plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]);
+    let done = cut(&c, &[side], &[Tool::Surface(&z5)]).unwrap();
+    covers(&c, &[side], &done);
+    same(&piece_areas(&done, side), &[100.0 * PI, 300.0 * PI]);
+    let top = face_at(&c, 2, 20.0);
+    let pin = Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(4.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let done = cut(&c, &[top], &[Tool::Surface(&pin)]).unwrap();
+    covers(&c, &[top], &done);
+    same(&piece_areas(&done, top), &[16.0 * PI, 84.0 * PI]);
+}
+
+/// SolidCraft's `plane_through_a_hole_splits_the_face` (`splitface.rs`): a `40 x 30 x 10`
+/// plate with a hole of radius 5 through `(20, 15)`, its top split by the plane `x = 20`
+/// through the hole: two pieces of `(1200 - 25 pi) / 2`, each holding half the hole's rim.
+#[test]
+fn sc_plane_through_a_hole_splits_the_face() {
+    let doc = Document::default();
+    let plate = cuboid([0.0; 3], [40.0, 30.0, 10.0], doc);
+    let pin = cylinder(
+        &frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        Length::from_mm(12.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let b = run(|cx| scx_boolean::boolean(&plate, &pin, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top = face_at(&b, 2, 10.0);
+    let x = plane([20.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let done = cut(&b, &[top], &[Tool::Surface(&x)]).unwrap();
+    covers(&b, &[top], &done);
+    let half = (1200.0 - PI * 25.0) / 2.0;
+    same(&piece_areas(&done, top), &[half, half]);
+}
+
+/// SolidCraft's `a_turned_wall_splits_and_its_pieces_keep_its_side` (`splitface.rs`, #13640): a
+/// wall over `y = 0`, `x` and `z` in `[0, 10]`, facing `-y` and turned to face `+y`, split by the
+/// plane `x = 5`: two halves of 50, each facing as the wall it came from.
+#[test]
+fn sc_a_turned_wall_splits_and_its_pieces_keep_its_side() {
+    let x = plane([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+        [0.0, 0.0, 10.0],
+    ];
+    for turned in [false, true] {
+        let mut c = corners;
+        let mut n = [0.0, -1.0, 0.0];
+        if turned {
+            c.reverse();
+            n = [0.0, 1.0, 0.0];
+        }
+        let (w, faces) = sheet(&[(&c, n)], Document::default());
+        let done = cut(&w, &faces, &[Tool::Surface(&x)]).unwrap();
+        assert_eq!(done.body.faces().len(), 2, "turned {turned}");
+        same(&piece_areas(&done, faces[0]), &[50.0, 50.0]);
+        for f in done.body.faces() {
+            let Surface::Plane(p) = f.surface() else {
+                panic!("a plane")
+            };
+            let z = p.frame().z();
+            assert!(
+                (z.x - n[0]).abs() < 1e-12 && (z.y - n[1]).abs() < 1e-12,
+                "turned {turned}: {z:?}"
+            );
+        }
+    }
+}
+
+/// SolidCraft's `a_tool_that_misses_is_an_error` (`splitface.rs`) and the misses half of
+/// `sketch_arc_splits_exactly_and_misses_are_named`: the kernel answers a tool that misses an
+/// asked face by leaving that face as it was (the pin's `None`, SolidCraft's error naming the
+/// face is its own), and refuses a face the body lacks. Asked the `x = 10` side and the top of
+/// a `10 x 20 x 30` box, the plane `z = 10` splits the side and leaves the top alone.
+#[test]
+fn sc_a_tool_that_misses_is_an_error() {
+    let body = cuboid([0.0; 3], [10.0, 20.0, 30.0], Document::default());
+    let far = plane([50.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let first = all_faces(&body)[0];
+    let done = cut(&body, &[first], &[Tool::Surface(&far)]).unwrap();
+    assert!(done.changes.is_empty());
+    let missing = FaceId::from_raw(99);
+    let xy = plane([0.0; 3], [0.0, 0.0, 1.0]);
+    assert_eq!(
+        cut(&body, &[missing], &[Tool::Surface(&xy)]).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotBodyFace(missing)))
+    );
+    let (side, top) = (face_at(&body, 0, 10.0), face_at(&body, 2, 30.0));
+    let mid = plane([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+    let done = cut(&body, &[side, top], &[Tool::Surface(&mid)]).unwrap();
+    same(&piece_areas(&done, side), &[200.0, 400.0]);
+    assert!(
+        done.changes.faces.split_of(top).is_none(),
+        "the top is missed"
+    );
+    same(&piece_areas(&done, top), &[200.0]);
+}

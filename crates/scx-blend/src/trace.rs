@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
@@ -219,6 +219,10 @@ pub struct Run {
     /// Per end, where that plane is the one the run's cone and the other link's meet on, the
     /// common conic both end on (row `PF1982`, [`Run::cones_meet`]).
     cones: [Option<Conic>; 2],
+    /// Per end, whether it takes a radial section (row `PF2362`, [`Run::radial`]).
+    radial: [bool; 2],
+    /// The spine parameters its net takes an exact station at ([`Run::stations`]).
+    stations: Vec<f64>,
 }
 
 impl Run {
@@ -501,6 +505,28 @@ impl Run {
         if let Some(slot) = self.cones.get_mut(end) {
             *slot = cones;
         }
+    }
+
+    /// Whether end `end` takes a radial section in place of its edge's plane (row `PF2362`,
+    /// [`radial::joint_sections`]): the run is then on the centre curve, its spine not the
+    /// edge's, so a group's joined spine (read on the members' edges) does not carry it.
+    #[must_use]
+    pub(crate) fn radial(&self, end: usize) -> bool {
+        self.radial.get(end).copied().unwrap_or(false)
+    }
+
+    /// The spine parameters, inside the run, where its net takes the exact station (row
+    /// PF2811): at a turn of two rounds on a support they share, where the two rails cross
+    /// on it ([`rails_cross`]). The mitre of the two rounds ends there, on both nets.
+    #[must_use]
+    pub(crate) fn stations(&self) -> &[f64] {
+        &self.stations
+    }
+
+    /// The run with its net's exact stations at `stations` ([`Run::stations`]).
+    #[must_use]
+    pub(crate) fn at_stations(self, stations: Vec<f64>) -> Self {
+        Self { stations, ..self }
     }
 
     /// Whether the run is joined at `v` to its chain's next link.
@@ -1189,18 +1215,21 @@ fn trace_links(
     let own_past: Vec<FaceId> = past_link
         .and_then(|e| body.edge(e))
         .map_or_else(Vec::new, |edge| edge.fins().map(|f| f.face).collect());
+    let sections_of = |e: EdgeId| {
+        links
+            .iter()
+            .position(|l| l.edge() == e)
+            .and_then(|k| sections.get(k))
+            .copied()
+            .unwrap_or([None; 2])
+    };
     let ask_of = |e: EdgeId,
                   m: crate::chain::Measured,
                   joins: [Option<VertexId>; 2],
                   beside: [Option<EdgeId>; 2],
                   across: [bool; 2]| LinkAsk {
         cornered: chain.is_cornered(),
-        sections: links
-            .iter()
-            .position(|l| l.edge() == e)
-            .and_then(|k| sections.get(k))
-            .copied()
-            .unwrap_or([None; 2]),
+        sections: sections_of(e),
         spined: [false; 2],
         waits: [false; 2],
         on_beside: [false; 2],
@@ -1210,7 +1239,14 @@ fn trace_links(
         m,
         joins,
         beside,
-        rolled: rolls_onto(body, chain, e, joins, beside, size_of(e).scale().mm()),
+        rolled: rolls_onto(
+            body,
+            chain,
+            e,
+            (joins, beside),
+            sections_of(e),
+            size_of(e).scale().mm(),
+        ),
         size: size_of(e),
         section,
         tol: tolerance.mm(),
@@ -1490,7 +1526,10 @@ fn trace_links(
             };
             // a turned joint: the two links share one section only where their spines join
             // into one ([`spine_past`]), else the joint stays the turned one above
-            if turned && on.is_none() {
+            // a link on its centre curve (a radial end elsewhere, row PF2811) holds the
+            // section on its own spine, marched on past this join ([`rolls_onto`])
+            let centred_to = (on_radial(jt, 0) || on_radial(jt, 1)) && !on_radial(jt, te);
+            if turned && on.is_none() && !centred_to {
                 break;
             }
             let held = match &on {
@@ -1578,6 +1617,13 @@ fn trace_links(
             r.cut_at(se, frame, v)?;
         }
     }
+    // row PF2362: the ends that took a radial section, for the groups (a run on the centre
+    // curve is not read through a joined spine, `geom::groups`)
+    for (r, s) in runs.iter_mut().zip(&sections) {
+        for (slot, plane) in r.radial.iter_mut().zip(s) {
+            *slot = plane.is_some();
+        }
+    }
     Ok(Trace {
         runs,
         restarted,
@@ -1594,14 +1640,23 @@ fn trace_links(
 /// seam its rail would cross, the pin's `join::rolled_sides`), and that seam leans toward
 /// the link across ([`leans_toward`]), so the link across's rail meets it before the joint.
 /// Whether a rail does cross it is read after the trace ([`centre::crossing_ball`]).
+///
+/// A link with a radial end section (`sections`, row `PF2362`) runs on its centre curve, which
+/// is marched on past a join only where it rolls: at its other end, a joint the chain turns
+/// at is read as one that does not (row PF2811). The link across's rail may cross onto this
+/// link's face there too (20176 r1.9's link 9 onto link 12's face), and the section that holds
+/// its ball at the crossing lies past the join on this link's centre curve, where the edge's
+/// spine continued along the link across (`spine_past`) is not this link's spine. An end that
+/// is itself radial ends on its radial plane and never rolls.
 fn rolls_onto(
     body: &Brep,
     chain: &Chain,
     e: EdgeId,
-    joins: [Option<VertexId>; 2],
-    beside: [Option<EdgeId>; 2],
+    (joins, beside): Context,
+    sections: [Option<radial::EndPlane>; 2],
     size: f64,
 ) -> [bool; 2] {
+    let centred = sections.iter().any(Option::is_some);
     let faces_of = |x: EdgeId| -> Vec<FaceId> {
         body.edge(x)
             .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
@@ -1611,7 +1666,10 @@ fn rolls_onto(
         let (Some(Some(v)), Some(Some(b))) = (joins.get(j), beside.get(j)) else {
             return false;
         };
-        if chain.turns_at(*v) || *b == e {
+        if (chain.turns_at(*v) && !centred)
+            || *b == e
+            || sections.get(j).is_some_and(Option::is_some)
+        {
             return false;
         }
         let theirs = faces_of(*b);
@@ -2300,7 +2358,14 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 m,
                 joins,
                 beside,
-                rolled: rolls_onto(body, chain, link.edge(), joins, beside, size.scale().mm()),
+                rolled: rolls_onto(
+                    body,
+                    chain,
+                    link.edge(),
+                    (joins, beside),
+                    [None; 2],
+                    size.scale().mm(),
+                ),
                 size,
                 section,
                 tol: self.tolerance.mm(),
@@ -3330,7 +3395,8 @@ fn run<R: Reach>(
     let mut supports = Vec::with_capacity(2);
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
-    let seam_face = seam_crossed(body, e, reading.faces);
+    let seam_face = seam_crossed(body, e, reading.faces)
+        .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()));
     // the edge's ends its run goes on past (row PF1602)
     let open_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
         .into_iter()
@@ -3755,6 +3821,8 @@ fn run<R: Reach>(
                 retried: None,
                 join_cuts: [None; 2],
                 cones: [None; 2],
+                radial: [false; 2],
+                stations: Vec::new(),
             }));
         }
     }
@@ -5057,6 +5125,8 @@ fn march_run<R: Reach>(
         retried: None,
         join_cuts: [None; 2],
         cones: [None; 2],
+        radial: [false; 2],
+        stations: Vec::new(),
     }))
 }
 
@@ -5111,6 +5181,99 @@ fn vanishing(
     }
     Ok(out)
 }
+
+/// The most Newton steps [`rails_cross`] takes.
+const CROSS_STEPS: usize = 32;
+
+/// Where the exact rails of runs `a` and `b` (each with its edge's end at their turn) cross
+/// on the one support they share (row PF2811): the spine parameters `[ta, tb]` whose
+/// stations' feet there are one point, to rounding. Newton on the two parameters from the
+/// edges' ends, each foot the station's ([`Blend::station_from`], seeded from the traced
+/// rail), its derivative along `t` by a central difference. `None` where the runs share no
+/// one support, a station is not solved, the steps leave either run's spans, or the feet do
+/// not meet within the rounding of their point: the nets then take no station there.
+///
+/// # Errors
+///
+/// [`Exhausted`] where the budget runs out.
+pub(crate) fn rails_cross(
+    body: &Brep,
+    [(a, ea), (b, eb)]: [(&Run, usize); 2],
+    budget: &mut Budget,
+) -> Result<Option<[f64; 2]>, Exhausted> {
+    let shared: Vec<FaceId> = a
+        .faces()
+        .into_iter()
+        .filter(|f| b.faces().contains(f))
+        .collect();
+    let &[f] = shared.as_slice() else {
+        return Ok(None);
+    };
+    let (Some(ia), Some(ib)) = (
+        a.faces().iter().position(|&x| x == f),
+        b.faces().iter().position(|&x| x == f),
+    ) else {
+        return Ok(None);
+    };
+    let span = |r: &Run| Some([r.spans().first()?.t()[0], r.spans().last()?.t()[1]]);
+    let (Some(sa), Some(sb)) = (span(a), span(b)) else {
+        return Ok(None);
+    };
+    let foot = |r: &Run, i: usize, t: f64| -> Option<Point3> {
+        let blend = r.blend();
+        let seed = blend.supports().each_ref().map(|s| s.rail().point(t));
+        blend.station_from(t, seed).ok()?.feet().get(i).copied()
+    };
+    let end_of = |r: &Run, end: usize| {
+        curve_of(body, r.edge())
+            .ok()
+            .and_then(|(_, t)| t.get(end).copied())
+    };
+    let (Some(ta0), Some(tb0)) = (end_of(a, ea), end_of(b, eb)) else {
+        return Ok(None);
+    };
+    let [mut ta, mut tb] = [ta0, tb0];
+    for _ in 0..CROSS_STEPS {
+        budget.charge(1)?;
+        let (Some(pa), Some(pb)) = (foot(a, ia, ta), foot(b, ib, tb)) else {
+            return Ok(None);
+        };
+        let r = pa - pb;
+        if r.length() <= ROUNDING_FEET * (1.0 + pa.to_vec().length()) {
+            return Ok(Some([ta, tb]));
+        }
+        let slope = |run: &Run, i: usize, t: f64| -> Option<Vec3> {
+            let h = DIFF_STEP * (1.0 + t.abs());
+            let (lo, hi) = (foot(run, i, t - h)?, foot(run, i, t + h)?);
+            Some((hi - lo) * (0.5 / h))
+        };
+        let (Some(da), Some(db)) = (slope(a, ia, ta), slope(b, ib, tb)) else {
+            return Ok(None);
+        };
+        // least squares of `da x - db y = -r`
+        let (aa, ab, bb) = (da.dot(da), -da.dot(db), db.dot(db));
+        let (ga, gb) = (-da.dot(r), db.dot(r));
+        let det = aa * bb - ab * ab;
+        if !(det > 0.0) {
+            return Ok(None);
+        }
+        ta += (ga * bb - gb * ab) / det;
+        tb += (aa * gb - ab * ga) / det;
+        let inside = |t: f64, [lo, hi]: [f64; 2]| t > lo && t < hi;
+        if !(inside(ta, sa) && inside(tb, sb)) {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
+/// The rounding of a point two stations' feet share, per unit of `1 + |p|` ([`rails_cross`]):
+/// sixteen units in the last place of each coordinate, the solve's own residual.
+const ROUNDING_FEET: f64 = 16.0 * f64::EPSILON;
+
+/// The central difference step of [`rails_cross`]'s slopes, per unit of `1 + |t|`: the cube
+/// root of the unit roundoff, which balances its truncation and rounding errors.
+const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 
 /// Whether the faces of `e` meet tangentially at its parameter `t`: each face's direction
 /// into it lies in the other's tangent plane, and the two run on into each other (the
@@ -6103,6 +6266,54 @@ fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
                 let d = face.surface().domain();
                 d.u.period().is_none() && d.v.period().is_none()
             })
+    })
+}
+
+/// The face of `faces` whose own seam meets `e` at a joined end and is crossed by `e`'s rail
+/// before the joint (row PF2742): a NURBS face with no period that closes exactly along one
+/// axis ([`unroll::closed_axis`]), whose loop holding `e` holds another edge twice (the face's
+/// cut along its closing), and that edge ends at one of `e`'s joined vertices leaning back
+/// along `e` there ([`leans_toward`] `e`, at the blend's `size`). Then the rail beside `e` on
+/// that face, standing off its edge by about `size`, meets the cut before the joint and runs
+/// on across it to the joint's section (20176's stem foot: links 14 and 22, each on the side
+/// its end's cut leans to). The link across, which the cut leans away from, meets it past the
+/// joint, which its run does not reach. A cut square to the chain at the joint (a drum's side
+/// seam under its rim's joint, a roof's seam under its ridge) is met by both rails at the
+/// joint's own section, within the zone: there is nothing to cross, and the face keeps its own
+/// surface. Topology, the surface's kind, its exact closing and the tangents at the joint
+/// only, decided before the march.
+fn seam_at_joint(
+    body: &Brep,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    joins: [Option<VertexId>; 2],
+    size: f64,
+) -> Option<FaceId> {
+    faces.into_iter().find(|&f| {
+        body.face(f).is_some_and(|face| {
+            let d = face.surface().domain();
+            let Surface::Nurbs(n) = face.surface() else {
+                return false;
+            };
+            d.u.period().is_none()
+                && d.v.period().is_none()
+                && unroll::closed_axis(n).is_some()
+                && face.loops().any(|lp| {
+                    let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
+                    lp.uses().any(|u| u.record().edge == e)
+                        && lp.uses().any(|u| {
+                            let x = u.record().edge;
+                            x != e
+                                && twice(x)
+                                && body.edge(x).is_some_and(|xe| {
+                                    joins.iter().flatten().any(|v| {
+                                        (*v == xe.start().id() || *v == xe.end().id())
+                                            && leans_toward(body, x, e, *v, size)
+                                    })
+                                })
+                        })
+                })
+        })
     })
 }
 

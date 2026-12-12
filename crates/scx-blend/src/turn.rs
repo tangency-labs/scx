@@ -3962,6 +3962,20 @@ pub(crate) fn stepped_mitre(
     if shared && !once {
         return Err(apart(n_one.curve.point(from), low));
     }
+    // row PF2811: on the shared support `p` is where the two rails cross, read off the rails
+    // themselves: the net's rail meets the other face there tangentially (the face touches
+    // the support along its own rail), so a meeting `delta` off moves `p` by about
+    // `sqrt(2 r delta)`, and the seam's tangent close there kinks. The rails cross
+    // transversally, each net holding the exact crossing as a station (`geom::turn_stations`)
+    let (tp, p) = if shared {
+        let (c, gap) = crossing(&n_one, &e_one, p, budget, stop)?;
+        if !(gap <= res.zone().mm()) {
+            return Err(CornerError::Apart { gap });
+        }
+        (rail_foot(&n_one, c, budget, stop)?.0, c)
+    } else {
+        (tp, p)
+    };
     let (te, d) = rail_foot(&e_one, p, budget, stop)?;
     if !(d <= if shared { res.zone().mm() } else { reach }) {
         return Err(CornerError::Apart { gap: d });

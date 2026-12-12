@@ -121,12 +121,20 @@ fn edge_at(b: &Brep, q: [f64; 3]) -> EdgeId {
 
 /// `b` with `edges` rounded R 4.
 fn rounded(b: &Brep, edges: Vec<EdgeId>) -> Brep {
-    let ask = BlendAsk {
-        edges,
-        size: Size::Radius(mm(4.0)),
-        section: Section::Circle,
-    };
-    let out = with_cx(|cx| blend(b, &[ask], cx)).unwrap().done.body;
+    rounded_at(b, vec![(edges, 4.0)])
+}
+
+/// `b` with each ask's edges rounded at its radius, the asks in one blend.
+fn rounded_at(b: &Brep, asks: Vec<(Vec<EdgeId>, f64)>) -> Brep {
+    let asks: Vec<BlendAsk> = asks
+        .into_iter()
+        .map(|(edges, r)| BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        })
+        .collect();
+    let out = with_cx(|cx| blend(b, &asks, cx)).unwrap().done.body;
     assert_eq!(class(&out), Class::Solid);
     out
 }
@@ -242,4 +250,31 @@ fn a_gusset_bracket_with_both_root_rounds_drafts_with_its_wall_round() {
         (13, 157_677.486_297_161_64),
         "both, with the wall round",
     );
+}
+
+/// Case 2 with root rounds of unequal radii (row `PF2807`), each its own ask: both rounds
+/// follow the planar walls, each made again at its own radius on the drafted edges. The pin
+/// builds each (its probe at pin ba1011fe0d: 13 faces, volumes below, 1e-9).
+#[test]
+fn a_gusset_bracket_with_unequal_root_rounds_drafts_its_planar_walls() {
+    let sharp = bracket();
+    let (be, we) = (edge_at(&sharp, BASE_ROOT), edge_at(&sharp, WALL_ROOT));
+    let d = drafted(&sharp, false);
+    let (bd, wd) = (
+        edge_at(&d, post(BASE_ROOT, false)),
+        edge_at(&d, post(WALL_ROOT, true)),
+    );
+    for (rb, rw, pin) in [
+        (6.0, 2.0, 157_606.245_681_241_9),
+        (2.0, 6.0, 157_646.131_509_365_0),
+        (3.0, 4.0, 157_413.788_650_427_4),
+        (4.0, 3.5, 157_453.476_758_134_4),
+    ] {
+        let got = drafted(
+            &rounded_at(&sharp, vec![(vec![be], rb), (vec![we], rw)]),
+            false,
+        );
+        let want = rounded_at(&d, vec![(vec![bd], rb), (vec![wd], rw)]);
+        same(&got, &want, (13, pin), &format!("rb {rb} rw {rw}"));
+    }
 }

@@ -21,7 +21,7 @@ use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
 
-use crate::{Brep, Changes, Document, EdgeId, Entity, FaceId};
+use crate::{Brep, Changes, Document, EdgeId, Entity, FaceId, VertexId};
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
 /// had (row `PF1686`). Faces the operation itself brought onto one surface merge either way;
@@ -773,6 +773,28 @@ pub enum WarningKind {
     FeatureRemoved {
         /// How it was left out.
         how: Removal,
+    },
+    /// The entity is a pick of the operation's ask (an entity of the operand, its id kept in
+    /// the result where it survives) that no geometry honours: the operation built the rest
+    /// of the ask, as if the pick had not been made, and says so here (12-12 pick-warnings
+    /// ruling, 07 §12, row `PF3114`). Always reported; the body is valid all the same (the
+    /// warning never covers an invalid body). A pick the operation removes or replaces is not
+    /// this: its intent carries to the geometry in its place (07 §12 rule 2).
+    PickNotHonoured {
+        /// Why no geometry honours it.
+        why: NotHonoured,
+    },
+}
+
+/// Why a pick is not honoured ([`WarningKind::PickNotHonoured`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum NotHonoured {
+    /// A setback asked along the pick (a blended edge) at `vertex`, which is no end of that
+    /// edge: there is no corner of the edge there to set back (row `PF3034`).
+    SetbackOffItsEdge {
+        /// The vertex the setback names.
+        vertex: VertexId,
     },
 }
 

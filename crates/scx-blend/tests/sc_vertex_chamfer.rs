@@ -12,48 +12,15 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{VertexChamfer, VertexChamferRefusal, VertexCut, vertex_chamfers};
+use scx_blend::{VertexChamfer, VertexChamferRefusal, vertex_chamfers};
 use scx_brep::Brep;
-use scx_num::vector3d::{Point3, Vec3};
 
-use crate::sc::{block, cut, p3, rel, sound, vertex_at, vol, with_cx};
+use crate::sc::{block, cut, p3, rel, sound, vertex_at, vertex_cut_tool, vol};
 
 const BLOCK: f64 = 40.0 * 30.0 * 10.0;
 
 fn the_block() -> Brep {
     block([0.0; 3], [40.0, 30.0, 10.0])
-}
-
-/// The point on the three planes `(n, d)`, `n . p = d`, by Cramer's rule.
-fn meet(planes: [(Vec3, f64); 3]) -> Point3 {
-    let [(a, da), (b, db), (c, dc)] = planes;
-    let det = a.dot(b.cross(c));
-    let p = (b.cross(c) * da + c.cross(a) * db + a.cross(b) * dc) * (1.0 / det);
-    Point3::new(p.x, p.y, p.z)
-}
-
-/// The cut's tool as a body: the tetrahedron of its four half-spaces, each face's ring
-/// turned so its normal is the half-space's outward one.
-fn tool(c: &VertexCut) -> Brep {
-    let planes: Vec<(Vec3, f64)> = c.tool.iter().map(|(n, d)| (**n, *d)).collect();
-    // corner j lies on every plane but j
-    let corners: Vec<Point3> = (0..4)
-        .map(|j| {
-            let o: Vec<(Vec3, f64)> = (0..4).filter(|&i| i != j).map(|i| planes[i]).collect();
-            meet([o[0], o[1], o[2]])
-        })
-        .collect();
-    let rings: Vec<Vec<usize>> = (0..4)
-        .map(|i| {
-            let mut r: Vec<usize> = (0..4).filter(|&j| j != i).collect();
-            let n = (corners[r[1]] - corners[r[0]]).cross(corners[r[2]] - corners[r[0]]);
-            if n.dot(planes[i].0) < 0.0 {
-                r.swap(1, 2);
-            }
-            r
-        })
-        .collect();
-    with_cx(|cx| scx_make::polyhedron(&corners, &rings, cx).unwrap().body)
 }
 
 /// SolidCraft's `solid.vertex_chamfer`: the corners' cuts, each tool cut from the body.
@@ -69,7 +36,7 @@ fn chamfered(b: &Brep, asks: &[([f64; 3], [f64; 3])]) -> Result<Brep, VertexCham
     let mut out = b.clone();
     for c in &cuts {
         let before = vol(&out);
-        out = cut(&out, &tool(c));
+        out = cut(&out, &vertex_cut_tool(c));
         // the cut takes the corner's tetrahedron alone
         assert!(
             (before - vol(&out) - c.volume).abs() < 1e-9 * BLOCK,
