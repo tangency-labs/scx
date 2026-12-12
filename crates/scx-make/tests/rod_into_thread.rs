@@ -293,6 +293,40 @@ fn a_rod_moved_across_the_rim_reads_the_rim() {
     }
 }
 
+/// PF3008: the rod seamed aslant ([`SEAMS`]' second) and moved across the rim by `1e-12` or
+/// `1e-9`. The walls' sections run up into the rims' touches, where the rim is all
+/// intersection: every exit the march solved on the rim there failed (its Newton system has
+/// no one point to fix along a rim that lies on both walls) and the walk stalled short of
+/// the touch, so the pair was refused `Unresolved`. A step whose predicted exit lies on the
+/// rim's stretch ends at the stretch's touch (`March::along_exit`): each answer builds clean
+/// with no Full finding, at the moved rod's volume.
+#[test]
+fn a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    for dx in [1e-12, 1e-9] {
+        let common = overlap_at([dx, 0.0]);
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Union, false, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let got = run_nudged(op, a_is_thread, SEAMS[1], [dx, 0.0]);
+            clean(&got);
+            let doc = Document::default();
+            let mut cx = PlainCx::new();
+            let full = scx_check::check(&got, &mut cx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(full.list.is_empty(), "dx {dx} {op:?}: {:?}", full.list);
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-9,
+                "dx {dx} {op:?} thread first {a_is_thread}: {v} vs {truth}"
+            );
+        }
+    }
+}
+
 /// The rod's and the thread's common volume by quadrature, apart from the kernel: for each
 /// `(x, z)` the rod holds `y` within `sqrt(0.16 - (x - 5.5)^2)` of `0.5`, the thread (the
 /// point turned back by its angle `t = atan2(-z, x)` about the y axis, risen `t / pi` at

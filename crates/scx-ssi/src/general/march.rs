@@ -61,7 +61,10 @@
 //!   `Stalled` (it has left the curve it was on). A curve the answer already holds along the
 //!   rim ([`Along`], a stretch of one patch's side on the other) is as certain as a seed: an
 //!   exit within four coincidences of it, at its own parameters on both surfaces, ends there
-//!   at a [`NodeKind::Stretch`] node, where the caller splits the stretch;
+//!   at a [`NodeKind::Stretch`] node, where the caller splits the stretch. A step whose
+//!   predicted exit already lies on such a curve ends at its touch, not solved on the edge
+//!   (`March::along_exit`, PF3008): the rim is all intersection there, so the edge solve
+//!   fixes no point of it;
 //! - at a periodic seam (an extent edge whose two sides are one curve of points): the arc is
 //!   cut at a [`NodeKind::Seam`] node and continues from the other side;
 //! - at a node ([`CriticalKind::Node`](super::CriticalKind::Node)): when the node is within
@@ -2132,6 +2135,80 @@ impl March<'_, '_> {
         Ok(at(self, 0.5 * (lo + hi)).map(|(st, _)| st))
     }
 
+    /// The exit of a step of `h` from `st` across an extent edge that a curve of
+    /// [`Self::along`] holds there: the point of the curve where the surfaces touch
+    /// ([`Self::stretch_touch`]) within `h` of the step's predicted exit, decided before the
+    /// edge is solved. Where the rim is all intersection the solve on the edge fixes no
+    /// point of it (PF1685) and its Newton system is singular there (PF3008: a rod moved
+    /// `1e-12` across a thread's rim, every exit solve the walk tried on its way in failed
+    /// and it stalled `1.9e-5` short of the touch). Taken only where the predicted exit lies
+    /// within [`NEAR`] coincidences of the curve at its own parameters on both surfaces, as
+    /// [`Self::along_node`] takes a solved exit, and the touch is ahead of `st` within the
+    /// step's travel (twice `h`) and inside the extents. `None` otherwise: the step is solved
+    /// as any other.
+    fn along_exit(
+        &mut self,
+        st: &State,
+        fr: &Frame,
+        sign: f64,
+        h: f64,
+    ) -> Result<Option<(State, ExtentEdge)>, SsiError> {
+        if self.along.is_empty() {
+            return Ok(None);
+        }
+        let dir = fr.t * sign;
+        let [va, vb] = fr.vel;
+        let [ua, ub] = st.uv;
+        let pred = [ua + va * (h * sign), ub + vb * (h * sign)];
+        let touched =
+            |k: usize, axis: usize, at: f64| self.touches(st, k, axis, at == self.side(k).lo(axis));
+        let Some((k, axis, _, lam)) = self.first_edge(&st.uv, &pred, touched) else {
+            return Ok(None);
+        };
+        if self.side(k).seam.get(axis).copied().unwrap_or(false) {
+            return Ok(None);
+        }
+        let [pa, pb] = pred;
+        let guess = [ua + (pa - ua) * lam, ub + (pb - ub) * lam];
+        let Some(at) = guess.get(k).map(|&uv| self.side(k).s.point(uv)) else {
+            return Ok(None);
+        };
+        for a in self.along {
+            let f = match a
+                .curve
+                .invert_within(at, Some(&a.over), self.budget, self.stop)
+            {
+                Ok(f) => f.into_foot(),
+                Err(CurveError::Exhausted(x)) => return Err(x.into()),
+                Err(CurveError::Stopped) => return Err(SsiError::Stopped),
+                Err(_) => continue,
+            };
+            if f.distance > NEAR * self.tol {
+                continue;
+            }
+            let sheet = a
+                .pcurves
+                .iter()
+                .zip(&guess)
+                .enumerate()
+                .all(|(j, (pc, uv))| {
+                    let d = pc.point(f.at) - *uv;
+                    d.x.abs() <= self.uv_tol(st, j, 0) && d.y.abs() <= self.uv_tol(st, j, 1)
+                });
+            if !sheet {
+                continue;
+            }
+            let Some(t) = self.stretch_touch(a, f.at, h)? else {
+                continue;
+            };
+            let d = t.p - st.p;
+            if d.length() <= 2.0 * h && d.dot(dir) > 0.0 && self.inside(&t.uv) {
+                return Ok(Some((t, (k, axis))));
+            }
+        }
+        Ok(None)
+    }
+
     /// The arcs from node `n` along `d`.
     fn leave_node(&mut self, n: usize, d: Vec3) -> Result<Vec<Run>, SsiError> {
         let Some(node) = self.nodes.get(n) else {
@@ -2569,6 +2646,9 @@ impl March<'_, '_> {
                         .is_none_or(core::cmp::Ordering::is_lt)
                     {
                         return Err(stalled(st.p, h));
+                    }
+                    if let Some((t, edge)) = self.along_exit(&st, &fr, sign, h)? {
+                        break (t, Some(edge));
                     }
                     match self.step(&st, &fr, sign, h) {
                         Some(r) if !self.seed_beside(&st, &fr, &r.0, sign) => break r,
@@ -3404,6 +3484,9 @@ fn assemble(
 
 /// A vertex of a branch through traced points: the point, its uv on each surface, its unit
 /// tangent and the uv velocities of that tangent (the tangent curve pass, `tangent`).
+/// An extent edge: the surface (0 or 1) and the axis across it.
+type ExtentEdge = (usize, usize);
+
 pub(super) type Through = (Point3, [Point2; 2], Vec3, [Vec2; 2]);
 
 /// The branch on the points `pts` (a closed one ends at its first point again), assembled as
