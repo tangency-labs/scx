@@ -89910,3 +89910,44 @@ Check lines: sampled: none. retries: none (a held lock computes afresh: the same
 retry). slow-downs: none in instructions; peak RSS +28 to +34 MB on seams 0 to 2 and +13 MB on
 seam 3 (the kept jets). pin-shape: none (beyond the pin). solidcore bugs: none. Ledger: no pin
 function (beyond the pin).
+## PF3168 as built (12-06, area-march-hang-2-1): certify's refinement cannot repeat a cut that adds no vertex
+
+Report: union #94 (FinRootFairingJoin, a NURBS-NURBS fairing union) of SolidCraft's aircraft
+design spun in `March::certify` at gate 753, 99.4% self time there, with an unlimited budget.
+At gate 736 it built.
+
+Replay: the operands captured at gate 731 (step 1 and step 2 of the union) build on all three
+trees, with no certify loop reaching 64 passes: 736 26/29 faces (146 s each), 753 26/29
+(101-103 s), main 26/29 (109-112 s). The hang is in the operands SolidCraft hands scx at 753,
+which differ from those captures; fresh captures are asked for. The cause is not confirmed.
+
+What can make the loop endless: `certify` ends only on a pass with no cut. Three arms of the
+knot cut set `cut` without adding a vertex: an end within the resolution of the cut is put on
+the line (`set_coord`, either end), and an end already on another knot line is re-solved on
+both lines (`on_both_lines`, PF2521, which moves the two free coordinates). Where something
+moves that end off the line again (the re-solve of a neighbouring span's cut, two knots of one
+family closer than the resolution, the closed branch's first/last copy), the same span is cut
+in every pass with no new vertex, and the budget is charged only per span tested.
+
+Guard: `Span::snapped`, one bit per end and line family (2 ends x 2 surfaces x 2 axes). A cut
+of that kind is taken once per bit (`Span::snap`); a second one is a failed cut, as when the
+corrector finds no vertex on the line: `knots` cleared and the span split instead (bounded by
+`MAX_DEPTH` and the resolution). A cut that adds a vertex makes spans with clean bits
+(`Span::fresh`). Each pass also charges one budget unit. No tolerance changed, no retry.
+
+Test: `march::certify::tests::a_span_takes_a_cut_without_a_vertex_once_per_end_and_line_family`
+(the bookkeeping: eight distinct cuts taken, each only once, fresh spans clean). A certify run
+driven into the loop needs the 753 operands (two-face extract to follow with them).
+
+Costs on the 731 captures (instructions:u, one pinned core, dev profile probe, one call per
+process): step 1 main 1274.78G, branch 1269.83G; step 2 main 1256.41G, branch 1251.57G (the
+main binary is a4e53f8142, the branch's base aebe9fd07d; scx-ssi is the same in both, so the
+-0.4% is from other crates; the guard's own work is a bit test per no-vertex cut). Same faces
+(26, 29). The pin: not run on these operands (no pin record of them); PF2824 has the pin at
+276 s on the union.
+
+Checks: scx-ssi whole program 624/624; clippy -p scx-ssi -D warnings; t_rig
+`SCX_RIG_ONLY=booleans/` as blessed.
+
+Check lines: sampled: none. retries: none (a failed cut's split is the existing route).
+slow-downs: one budget unit per pass. pin-shape: none. solidcore bugs: none.

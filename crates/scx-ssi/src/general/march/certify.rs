@@ -561,9 +561,9 @@ impl March<'_, '_> {
                                 if let Some((first, w)) = joined {
                                     let Some(next) = s.snap(usize::from(!first), k, axis) else {
                                         // A second such cut of this end in this family
-                                    // did not hold: the cut failed (`Span::snap`).
-                                    out_s.push(Span { knots: false, ..*s });
-                                    continue;
+                                        // did not hold: the cut failed (`Span::snap`).
+                                        out_s.push(Span { knots: false, ..*s });
+                                        continue;
                                     };
                                     if first {
                                         if let Some(l) = out_v.last_mut() {
