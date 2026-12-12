@@ -3347,6 +3347,26 @@ fn rail_breaks(
     breaks
 }
 
+/// Whether `q` lies within `reach` of the piece of `curve` over `interval`: a foot past the
+/// piece's end is the nearer end's ([`Curve::foot_within`], row `PF3169`), the rule of
+/// `insert`'s `piece_distance`. A curve that cannot be inverted holds nothing.
+fn within_reach(
+    curve: &Curve,
+    interval: &Extent1d,
+    q: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeomError> {
+    match curve.invert_within(q, Some(interval), budget, stop) {
+        Ok(inv) => Ok(curve.foot_within(interval, q, inv).distance <= reach),
+        Err(CurveError::Exhausted(e)) => Err(GeomError::Exhausted(e)),
+        Err(CurveError::Stopped) => Err(GeomError::Stopped),
+        // none read: not on it
+        Err(_) => Ok(false),
+    }
+}
+
 struct Ctx<'a> {
     body: &'a Brep,
     run: &'a Run,
@@ -3985,7 +4005,9 @@ impl Ctx<'_> {
         Ok(at)
     }
 
-    /// Whether `q`'s foot on edge `x` lies on it within `reach`.
+    /// Whether `q` lies within `reach` of edge `x`'s piece: a foot past the piece's end is
+    /// the nearer end's ([`Curve::foot_within`], the rule of `insert`'s `piece_distance`,
+    /// row `PF3169`), so a point at an end is on the edge whichever way its foot rounds.
     fn foot_within(
         &self,
         x: EdgeId,
@@ -3998,13 +4020,7 @@ impl Ctx<'_> {
         else {
             return Ok(false);
         };
-        match curve.invert_within(q, Some(interval), budget, self.stop) {
-            Ok(scx_curve::Inversion::Inside(i)) => Ok(i.distance <= reach),
-            Err(CurveError::Exhausted(e)) => Err(GeomError::Exhausted(e)),
-            Err(CurveError::Stopped) => Err(GeomError::Stopped),
-            // a foot outside the edge, or none read: not on it
-            Ok(_) | Err(_) => Ok(false),
-        }
+        within_reach(curve, interval, q, reach, budget, self.stop)
     }
 
     fn on_round(
@@ -8227,7 +8243,9 @@ pub(crate) struct NearestRun<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Off, Projected, leaves_at, nearest_run, padded, padded_in_period, projected};
+    use super::{
+        Off, Projected, leaves_at, nearest_run, padded, padded_in_period, projected, within_reach,
+    };
     use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
@@ -8239,6 +8257,31 @@ mod tests {
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// A point just past an edge's end, within reach of it, is on the edge (the BL33 rule,
+    /// row PF3169: its foot is the nearer end's); one beyond reach, or past the other end, is
+    /// not. The inside-the-interval test this replaced read the first as off the edge.
+    #[test]
+    fn a_point_past_an_edges_end_within_reach_is_on_the_edge() {
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let on = |x: f64| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            within_reach(
+                &line,
+                &over,
+                Point3::new(x, 0.0, 0.0),
+                REACH,
+                &mut budget,
+                &stop,
+            )
+        };
+        assert!(on(0.5).unwrap());
+        assert!(on(1.0 + 0.5 * REACH).unwrap());
+        assert!(on(-0.5 * REACH).unwrap());
+        assert!(!on(1.0 + 2.0 * REACH).unwrap());
+        assert!(!on(-2.0 * REACH).unwrap());
+    }
 
     /// A rim round's rails box padded past a turn of its torus is padded only to the turn,
     /// evenly each side, so the box keeps a NURBS image (PF1556: 16654#12's long round, u
