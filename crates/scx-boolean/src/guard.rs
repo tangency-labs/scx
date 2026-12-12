@@ -13,8 +13,8 @@
 //!   (e)). A sliver that joins solid on one side (a union's
 //!   neck, a subtraction's dimple) is within the resolution of the result and passes; so does
 //!   a void sliver (a gap closed within the resolution). At a tangent section the sliver is
-//!   refused where its solid is kept elsewhere (ruling (b), open): a wall between two voids, thinner than
-//!   the resolution along the line, is closed there into an edge of four fins, a body
+//!   refused where its solid is kept elsewhere (ruling (b), Brett 12-12: to be built valid
+//!   with a warning, PF3319): a wall between two voids, thinner than the resolution along the line, is closed there into an edge of four fins, a body
 //!   touching itself where the exact one is a manifold wall (a tube bored a micron from its
 //!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). Surfaces
 //!   tangent within rounding (a wall of nothing) build the four-fin edge as D5 has it. Faces stage 4 found coincident over a
@@ -227,13 +227,15 @@ pub(crate) fn thin_at_contacts(
             // PF3173 (Brett 12-12): a solid of a kind no kept face bounds, proved thinner than
             // the resolution, is gone: the result is built without it and records it. At a
             // tangent section or a lying edge whose solid is kept elsewhere it is a wall
-            // pinched to an edge of four fins (`PF506`, ruling (b), open), and one not proved
-            // under the resolution may be at or past it (ruling (e)): both stay refused.
+            // pinched to an edge of four fins (`PF506`, ruling (b): to be built valid with a
+            // warning, PF3319), and one not proved under the resolution may be at or past it
+            // (ruling (e)): both stay refused here.
             Reading::Lost { kind, depth } => {
                 // A coincident pair's solid lies between the faces wherever they overlap, not
                 // only where asked: its depth is the pair's proved film bound (none proved:
                 // not shown under the resolution, refused).
-                let depth = if matches!(asked, Asked::Point) && paired.contains(&faces) {
+                // An edge lying inside its coincident partner (`pair`) reads the same film.
+                let depth = if (matches!(asked, Asked::Point) || pair) && paired.contains(&faces) {
                     pair_depth(ops, faces)
                 } else {
                     depth
@@ -261,7 +263,12 @@ pub(crate) fn thin_at_contacts(
             Some((faces, Reading::Film { owner, bound })) => thin.film(faces, owner, bound),
             Some((faces, _)) => return Err(thinner(faces)),
         }
-        if let Some(faces) = dipped_corner(ops, ff, l, rule, labels, budget, stop)? {
+        // The lump's depth is proved at the edge's ends (a line on a plane): gone only under
+        // the resolution, else refused (ruling (e)), as a lost sliver at a contact.
+        if let Some((faces, depth)) = dipped_corner(ops, ff, l, rule, labels, budget, stop)? {
+            if depth >= zone {
+                return Err(thinner(faces));
+            }
             thin.lose(faces);
         }
     }
@@ -500,7 +507,10 @@ fn thinner(faces: [FaceId; 2]) -> BooleanError {
 /// it, an intersection's) the build answers empty there, a lump removed whole: gone, as
 /// the pin answers (Brett 12-12, `PF3173`; the strip cubes below the collapse offsets, the
 /// corner of the turned cube 1e-7 to 5e-7 inside the other's face), recorded by the build
-/// ([`Thin::lost`]).
+/// ([`Thin::lost`]), where the depth is proved under the zone: the pair with the lump's
+/// depth, the largest of the lying piece's ends' heights under the face's plane with their
+/// rounding (a line's height over a plane is affine along it, so largest at an end); infinite
+/// for an edge that is not a line, whose deepest point is not proved (thin-review-2).
 ///
 /// An edge beside a face that is the face's coincident partner, on the face within
 /// rounding, not convex, with a face beside it falling away from the face (its material
@@ -521,7 +531,7 @@ fn dipped_corner(
     labels: Labels<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[FaceId; 2]>, BooleanError> {
+) -> Result<Option<([FaceId; 2], f64)>, BooleanError> {
     let defect = || BooleanError::Defect(BooleanDefect::Build);
     let (own, other) = (ops.of(l.side), ops.of(l.side.other()));
     let edge = own.edge(l.edge).ok_or_else(defect)?;
@@ -634,28 +644,77 @@ fn dipped_corner(
     // with a lump the selection would lose (PF2867).
     let convex = scx_bodyq::convex_at_param(own, l.edge, t, PARALLEL_ANGLE_RAD)
         .is_ok_and(|c| c == scx_bodyq::Convexity::Convex);
-    Ok(convex.then(|| pair(f0)))
+    if !convex {
+        return Ok(None);
+    }
+    // The lump's depth: the lying piece's ends' heights under the face's plane, the most of
+    // them with their rounding (thin-review-2: read at the middle alone it missed a tilted
+    // edge's deeper end).
+    let deepest = match (curve, face.surface()) {
+        (scx_curve::Curve::Line(_), Surface::Plane(p)) => {
+            let (o, pn) = (p.frame().origin(), p.frame().z().as_vec());
+            let side = pn.dot(up);
+            let own_face = own.face(f0).ok_or_else(defect)?;
+            [l.t.min(), l.t.max()]
+                .into_iter()
+                .map(|t| {
+                    let q = curve.point(t);
+                    (o - q).dot(pn) * side + feet_rounding([face, own_face], q)
+                })
+                .fold(depth, f64::max)
+        }
+        _ => f64::INFINITY,
+    };
+    Ok(Some((pair(f0), deepest)))
 }
 
 /// How far the planar face `f` stands from the plane `of` at most, with rounding, where that
 /// is proved under `zone` (the resolution) everywhere: a planar face's distance from a plane
-/// is affine on it, so it is largest at a corner of its boundary; every boundary edge a line,
-/// each end read. `None` at or past the zone (nothing at or above the resolution is removed,
-/// Brett's sub-resolution ruling (e)), and for any other surface or edge.
+/// is affine on it, so it is largest at a corner of its boundary; every boundary edge a line
+/// (a straight NURBS curve too, [`scx_curve::Curve::as_line`]), each end read. `None` at or
+/// past the zone (nothing at or above the resolution is removed, Brett's sub-resolution
+/// ruling (e)), and for any other surface or edge.
 fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
-    let (Surface::Plane(p), Surface::Plane(_)) = (of, f.surface()) else {
+    let edges = f
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| Some(u.edge().shape()));
+    plane_off(of, f.surface(), edges, zone)
+}
+
+/// [`within_plane`] for a face of the Boolean's draft (a piece the selection drops,
+/// thin-review-2: its offset proved where it lies, not over its operand face's extent); an
+/// edge the draft does not hold yet is not proved.
+pub(crate) fn piece_within_plane(
+    of: &Surface,
+    f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
+    zone: f64,
+) -> Option<f64> {
+    let edges = f
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| u.edge().and_then(scx_brep::Edge::shape));
+    plane_off(of, f.surface(), edges, zone)
+}
+
+/// The most the planar `surface`, bounded by `edges`, stands off the plane `of`, read at the
+/// edges' ends, with rounding, where under `zone` ([`within_plane`]).
+fn plane_off<'e>(
+    of: &Surface,
+    surface: &Surface,
+    edges: impl Iterator<Item = Option<&'e EdgeShape>>,
+    zone: f64,
+) -> Option<f64> {
+    let (Surface::Plane(p), Surface::Plane(_)) = (of, surface) else {
         return None;
     };
     let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
     let (mut far, mut reach) = (0.0_f64, 0.0_f64);
-    for u in f.loops().flat_map(scx_brep::Loop::uses) {
-        let EdgeShape::Curve {
-            curve: scx_curve::Curve::Line(line),
-            interval,
-        } = u.edge().shape()
-        else {
+    for shape in edges {
+        let Some(EdgeShape::Curve { curve, interval }) = shape else {
             return None;
         };
+        let line = curve.as_line()?;
         for t in [interval.min(), interval.max()] {
             let q = line.point(t);
             far = far.max((q - o).dot(n).abs());
@@ -1046,6 +1105,9 @@ pub(crate) struct Dropped {
     pub(crate) across: BTreeSet<FaceId>,
     pub(crate) solid: bool,
     pub(crate) edges: Vec<EdgeId>,
+    /// For each face of `across` (the other side's) whose plane the piece is proved to lie
+    /// under the zone of, that offset ([`piece_within_plane`]; thin-review-2).
+    pub(crate) off: BTreeMap<FaceId, f64>,
 }
 
 impl Dropped {
@@ -1065,13 +1127,18 @@ impl Dropped {
 /// one of its pairs, named in a refusal; `beside` the kept faces along its outline, the edges
 /// its pieces use once (an edge between two of its pieces, or a seam, is inside it); for a
 /// closed sheet, which uses no edge once, the kept faces at any of its edges (PF3189).
-/// `lone` where every piece of it is on pairs of [`Thin::lone`] alone.
+/// `lone` where every piece of it is on pairs of [`Thin::lone`] alone. `proved` where every
+/// piece of it lies on a pair whose offset is proved under the zone (a film's bound, else the
+/// piece's own corners' heights over the other face's plane, [`Dropped::off`], else the
+/// pair's [`pair_depth`]): only such a sheet may remove a lump or a body whole
+/// (thin-review-2; Brett's ruling (e), nothing at or above the resolution is removed).
 #[derive(Debug)]
 pub(crate) struct Sheet {
     pub(crate) faces: [FaceId; 2],
     pub(crate) wall: bool,
     pub(crate) beside: BTreeSet<FaceId>,
     pub(crate) lone: bool,
+    pub(crate) proved: bool,
 }
 
 /// The sheets the build drops: the `dropped` pieces of the pairs `thin` read a wall on with
@@ -1079,6 +1146,7 @@ pub(crate) struct Sheet {
 /// the edges they share; each with the faces of the draft (`uses`, each face's edges: the
 /// kept ones, after the selection) along its outline. Nothing for a build that drops none.
 pub(crate) fn sheets(
+    ops: Operands<'_>,
     dropped: &[Dropped],
     thin: &Thin,
     uses: impl Iterator<Item = (FaceId, Vec<EdgeId>)>,
@@ -1112,6 +1180,8 @@ pub(crate) fn sheets(
         let mut todo = vec![first];
         let mut faces = None;
         let mut lone = true;
+        let mut proved = true;
+        let zone = ops.a.resolution().zone().mm();
         while let Some(i) = todo.pop() {
             let Some(d) = dropped.get(i) else {
                 continue;
@@ -1120,6 +1190,22 @@ pub(crate) fn sheets(
             if faces.is_none() {
                 faces = pairs.iter().find(|&&p| d.on(p)).copied();
             }
+            // perf: a film's bound, else one pair_depth per pair of a dropped piece (a few
+            // corner reads; only builds that drop a sheet).
+            proved &= pairs.iter().filter(|&&p| d.on(p)).any(|&p| {
+                let other = match d.side {
+                    Side::A => p[1],
+                    Side::B => p[0],
+                };
+                let bound = thin
+                    .films
+                    .iter()
+                    .find(|f| f.faces == p)
+                    .map(|f| f.bound)
+                    .or_else(|| d.off.get(&other).copied())
+                    .unwrap_or_else(|| pair_depth(ops, p));
+                bound < zone
+            });
             lone &= pairs
                 .iter()
                 .filter(|&&p| d.on(p))
@@ -1153,6 +1239,7 @@ pub(crate) fn sheets(
                     wall,
                     beside: BTreeSet::new(),
                     lone,
+                    proved,
                 },
                 outline,
             ));
@@ -1209,12 +1296,15 @@ pub(crate) fn welds_held(
 /// none, and it was a void shell of its own, closed. By Brett's 12-12 ruling (PF3173,
 /// amending the 12-10 ruling's (c)) geometry thinner than the resolution is gone: a lump or a
 /// whole body removed (an empty result: the strip cubes' wedge, intersected, as the pin
-/// answers) and a void shell closed are the answer, named where the build left them out. A
-/// body split by a wall's opening stays refused `ThinnerThanResolution`: the untilted touch
-/// it matches builds four fins if kept (ruling (b), open), and a tilted one built Full not
-/// clean (PF3189). A lone piece's sheet ([`Sheet::lone`], `PF2867`) is never held: beside
-/// two solids it stays as built (the pin's grooved-target wedge cuts, #22878/#21931, keep a
-/// groove sliver on the wedge's plane, the cut two leftovers).
+/// answers) and a void shell closed are the answer, named where the build left them out,
+/// where the sheet is proved under the zone ([`Sheet::proved`]; ruling (e): nothing at or
+/// above the resolution is removed, and a recorded accuracy does not widen it,
+/// thin-review-2); an unproved one is refused. A body split by a wall's opening stays
+/// refused `ThinnerThanResolution` here (Brett 12-12 ruling (b): to be built, PF3319). A lone
+/// piece's sheet
+/// ([`Sheet::lone`], `PF2867`) beside two solids stays as built (the pin's grooved-target
+/// wedge cuts, #22878/#21931, keep a groove sliver on the wedge's plane, the cut two
+/// leftovers).
 ///
 /// A face beside a sheet that a later stage collapsed as a lens or a strip is read as the
 /// face across that took its place (`live`), one of its own shell, so with the same regions
@@ -1229,13 +1319,18 @@ pub(crate) fn sheets_held(
     live: impl Fn(FaceId) -> FaceId,
     sheets: &[Sheet],
 ) -> Result<(), BooleanError> {
-    // An empty result splits nothing: every sheet in it went with the rest.
-    if body.faces().next().is_none() {
-        return Ok(());
-    }
-    for sheet in sheets.iter().filter(|s| s.wall && !s.lone) {
+    // An empty result splits nothing: every sheet in it went with the rest, a body removed
+    // whole, which only a sheet proved under the zone may remove (thin-review-2).
+    let empty = body.faces().next().is_none();
+    for sheet in sheets.iter().filter(|s| s.wall) {
         let refused =
             || BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces: sheet.faces });
+        if empty {
+            if !sheet.proved {
+                return Err(refused());
+            }
+            continue;
+        }
         let mut regions = BTreeSet::new();
         for &f in &sheet.beside {
             let face = body.face(live(f)).ok_or_else(refused)?;
@@ -1246,7 +1341,10 @@ pub(crate) fn sheets_held(
                 }
             }
         }
-        if regions.len() > 1 {
+        // A lump removed whole needs its sheet proved under the zone; a split (two or more)
+        // is refused, but for a lone piece's sheet, which stays as built.
+        let removes = regions.is_empty() && !sheet.proved;
+        if removes || (regions.len() > 1 && !sheet.lone) {
             return Err(refused());
         }
     }

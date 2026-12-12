@@ -9,10 +9,12 @@
 //! Brett's 12-12 ruling (PF3173, "sub-resolution geometry is gone") it does not exist: the
 //! intersection is empty, as the pin returns it, named by a removal warning and recorded with
 //! a bound covering the wedge's closed form (refused `ThinnerThanResolution` from `PF2748`
-//! to PF3173, under the 12-10 ruling's (c)). So it is where the wedge's faces are read as
-//! one strip, with straight NURBS edges (the wedge's pieces read as lone pieces, `PF2867`),
-//! and below the collapse offsets (d 1e-7 to 5e-7), where B's corner edge is read as lying
-//! on A's face and dipping through it (`PF2867`).
+//! to PF3173, under the 12-10 ruling's (c)), wherever the wedge is proved under the zone
+//! (thin-review-2: the dropped pieces' corners over the other face's plane, or the lump's
+//! depth at a dipped edge's ends; a recorded accuracy does not widen the resolution). So it
+//! is below the collapse offsets (d 1e-7 to 5e-7), where B's corner edge is read as lying on
+//! A's face and dipping through it (`PF2867`). With straight NURBS edges the wedge's pieces
+//! are read as lone pieces (`PF2867`) with no such bound: refused.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -459,10 +461,12 @@ fn nurbs_lines(body: &Brep) -> Brep {
 /// stands at the reach itself, and a NURBS curve's hull points carry their enclosure's
 /// rounding, so the strip test cannot prove the corner within the reach (the pin's strict
 /// bound alike); the line's ends are exact and it passes. The intersection, the wedge alone,
-/// is gone (PF3173; the pin: empty): the wedge's pieces are read as lone pieces lying on the
-/// other cube's faces, not a strip (`PF2867`).
+/// is refused `ThinnerThanResolution` (the pin: empty): the wedge's pieces are read as lone
+/// pieces lying on the other cube's faces, not a strip (`PF2867`), and no bound under the
+/// zone is proved for them, so the wedge is not shown under the resolution (thin-review-2:
+/// only a proved bound removes, ruling (e)).
 #[test]
-fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid_and_lose_the_intersection() {
+fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid_and_refuse_the_intersection() {
     let mut failed = Vec::new();
     for d in [9.99e-6, 9e-6, 5e-6, 2e-6] {
         let (a, b) = (nurbs_lines(&a_box(SIDE)), nurbs_lines(&b_box(d)));
@@ -480,8 +484,12 @@ fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid_and_lose_the_interse
                 }
             }
         }
-        if let Some(e) = wedge_gone(&a, &b, overlap(d)) {
-            failed.push(format!("d {d}: {e}"));
+        match intersect(&a, &b) {
+            Err(e) if e.contains("ThinnerThanResolution") => {}
+            other => failed.push(format!(
+                "d {d}: intersection {:?}",
+                other.map(|d| counts(&d.body))
+            )),
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

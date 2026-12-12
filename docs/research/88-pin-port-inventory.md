@@ -92962,8 +92962,9 @@ is gone" (amends 12-10 (c)).
     `strip_plane_cylinder` (the cap under the coincidence): the thin common part gone over its closed form.
   - `thin_wall`: the cylinder wall is gone; the cone wall stays refused: `film_bound` has no cone-cone bound, so
     the film is not proved under the resolution (12-10 (e)). Row asked for.
-- **Still refused (no ruling):** clause (b) sites, four-fin pinch, pinched corner, welds, lens collapse, body split;
-  the seam sliver of #25023 (`seam_hair`, PF1115).
+- **Still refused on this commit:** clause (b) sites, four-fin pinch, pinched corner, welds, lens collapse, body
+  split (Brett ruled 12-12: build valid with a warning; PF3319, "PF3319 thin-res-3 as built"); the seam sliver of
+  #25023 (`seam_hair`, PF1115).
 - **docs/12:** `boxes-a-hair-apart-difference-empty` and `sub-resolution-lump-refused-where-the-pin-empties`
   retired to "Looked at and not bugs"; `thin-lens-intersection-empty` and `slanted-rods-hair-overlap-sm-err`
   updated (scx empty and named).
@@ -92984,3 +92985,4 @@ is gone" (amends 12-10 (c)).
   pin's own tests of the same cases are not cost-probed).
 - retries: none. slow-downs: the rises above, the build run on past the guard for an answer main refused.
   sampled: none. solidcore bugs: two entries retired, two updated. pin-shape: none.
+

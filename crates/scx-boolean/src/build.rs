@@ -575,12 +575,27 @@ fn selected(
                     .filter(|&&(s, _)| s != side)
                     .map(|&(_, g)| g)
                     .collect();
+                // perf: one corner read per face across a dropped piece (its edges' ends;
+                // thin-review-2: a lump or body removed whole needs its offset proved).
+                let zone = ops.a.resolution().zone().mm();
+                let off = m.draft.face(f).map_or_default(|piece| {
+                    across
+                        .iter()
+                        .filter_map(|&g| {
+                            let face = ops.of(side.other()).face(g)?;
+                            let bound =
+                                crate::guard::piece_within_plane(face.surface(), piece, zone)?;
+                            Some((g, bound))
+                        })
+                        .collect()
+                });
                 dropped.push(crate::guard::Dropped {
                     side,
                     of,
                     across,
                     solid,
                     edges,
+                    off,
                 });
             }
             if let Some((pair, area)) = mouth {
@@ -733,6 +748,7 @@ fn selected(
         });
     }
     let sheets = crate::guard::sheets(
+        ops,
         &dropped,
         &thin,
         m.draft
@@ -758,22 +774,22 @@ fn selected(
     // (Removal::Opened: a solid between two voids), and the result records it: the solid
     // lies between the pair's two faces, so its area is at most the smaller face's (each
     // bounded over its uv box, [`crate::removed::area_over`]) and its volume that times the
-    // zone (the ruling's (d)). A pair whose pieces a film or lens above named is recorded
-    // there already.
+    // zone (the ruling's (d)). A pair all of whose pieces a film or lens above named is
+    // recorded there already; one with a piece not yet named (a face in two pairs, one a
+    // film's) is recorded here, its unnamed pieces named.
     let zone = ops.a.resolution().zone().mm();
     for faces in &thin.lost {
+        let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
         let pieces: Vec<FaceId> = [Side::A, Side::B]
             .into_iter()
             .zip(*faces)
             .flat_map(|key| m.pieces.get(&key).into_iter().flatten().copied())
             .filter(|p| !kept.contains_key(p))
             .collect();
-        if pieces
-            .iter()
-            .any(|&p| warnings.iter().any(|w| w.entity == Entity::Face(p)))
-        {
+        if !pieces.is_empty() && pieces.iter().all(named) {
             continue;
         }
+        let pieces: Vec<FaceId> = pieces.into_iter().filter(|p| !named(p)).collect();
         let area = [ops.a.face(faces[0]), ops.b.face(faces[1])]
             .into_iter()
             .map(|f| {
