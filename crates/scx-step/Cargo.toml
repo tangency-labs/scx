@@ -45,6 +45,10 @@ scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 # The result relations (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["relations"] }
+# SolidCraft's STEP tests (PF3018 B17): a rounded box read back joins a plate, and bodies read
+# back mesh closed.
+scx-blend = { path = "../scx-blend" }
+scx-tess = { path = "../scx-tess" }
 
 [lints]
 workspace = true
