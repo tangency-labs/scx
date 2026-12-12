@@ -216,6 +216,7 @@ mod rounds_off_a_seam_or_knot;
 mod run_on;
 mod run_out;
 mod sc;
+mod sc_b11_notched_torus;
 mod sc_blend_fit;
 mod sc_chain;
 mod sc_chamfer_sides;

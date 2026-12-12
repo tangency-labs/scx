@@ -42,6 +42,17 @@ const TAN_PI_8: f64 = 0.414_213_562_373_095_05;
 /// takes an extent this near a period for the whole turn.
 const TURN_ULPS: f64 = 64.0;
 
+/// The most of one arc's length that the rounding of far points ([`Arcs::point_slack`]) may
+/// take past a turn or a break. Past a break the end runs on by the arc before it, whose
+/// formula runs at 0.9 of the circle's angular rate there: while the overrun is this small
+/// against the arc it leaves the circle's angle by a tenth of the overrun, inside the
+/// points' own rounding. Uncapped, a cylinder r `1e-6` at `1e8` (64 ulps of the coordinates
+/// most of a quarter) merged a sliver of 0.4 rad, 0.47 r off, or turned a weight negative
+/// (domain-review-1, which saw the merge stay at the coordinates' rounding up to about a
+/// thousandth of a quarter). A rounding larger than this against the arc is not a rounding
+/// of it: the box is refused, or opens its own span, as without the points' scale.
+const NEAR_ARC_PART: f64 = 1e-3;
+
 /// The cosine and sine of each arc's middle angle, for the four arcs of a turn from angle 0.
 const TURN_MIDS: [(f64, f64); 4] = [
     (FRAC_1_SQRT_2, FRAC_1_SQRT_2),
@@ -620,11 +631,38 @@ impl Arcs {
     /// `-180 .. 180` landing an ulp long, is the whole turn), or inside the half turn's
     /// `[0, 1]`.
     pub fn fits(self, lo: f64, hi: f64) -> bool {
+        self.fits_near(lo, hi, 0.0)
+    }
+
+    /// [`Arcs::fits`] for a parameter that is a length along points whose coordinates are as
+    /// large as `scale` (the same unit): the ends may also carry the rounding of those
+    /// coordinates ([`Arcs::point_slack`], at most [`NEAR_ARC_PART`] of one arc).
+    pub fn fits_near(self, lo: f64, hi: f64, scale: f64) -> bool {
         if self.is_turn() {
-            hi - lo <= self.length() + self.slack(lo, hi)
+            hi - lo <= self.length() + self.slack(lo, hi).max(self.near_slack(scale))
         } else {
             0.0 <= lo && hi <= self.length()
         }
+    }
+
+    /// The rounding of points whose coordinates are as large as `scale`, [`TURN_ULPS`]
+    /// ulps of it: far above the ulps of a range's own size when the surface sits far from
+    /// the origin (a face's uv box on a cylinder at `1e5` runs `1e-11` past its turn, where
+    /// the turn is `6e-3`; PF3011). Zero for a `scale` that is not finite and positive.
+    #[must_use]
+    pub fn point_slack(scale: f64) -> f64 {
+        let slack = TURN_ULPS * f64::EPSILON * scale;
+        if slack.is_finite() && slack > 0.0 {
+            slack
+        } else {
+            0.0
+        }
+    }
+
+    /// The rounding of points as large as `scale` that a range's ends may carry past a turn
+    /// or a break: [`Arcs::point_slack`], at most [`NEAR_ARC_PART`] of one arc.
+    fn near_slack(self, scale: f64) -> f64 {
+        Self::point_slack(scale).min(NEAR_ARC_PART * self.span)
     }
 
     /// `(cos, sin)` at the break where span `k` starts, exactly: a quarter turn from the
@@ -671,13 +709,19 @@ impl Arcs {
     /// `lo < hi`, both finite and inside one copy of the direction's domain (checked by the
     /// caller): at most five spans.
     pub fn bezier(self, lo: f64, hi: f64) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
+        self.bezier_near(lo, hi, 0.0)
+    }
+
+    /// [`Arcs::bezier`] for ends that may carry also the rounding of points whose
+    /// coordinates are as large as `scale` ([`Arcs::fits_near`]).
+    pub fn bezier_near(self, lo: f64, hi: f64, scale: f64) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
         // The single arc has no break: its one span reaches past any end.
         let edge = |k: i64| match self.sweep {
             Sweep::Mobius if k <= 0 => f64::NEG_INFINITY,
             Sweep::Mobius => f64::INFINITY,
             Sweep::Turn | Sweep::Half => self.start_of(k),
         };
-        let slack = self.slack(lo, hi);
+        let slack = self.slack(lo, hi).max(self.near_slack(scale));
         let mut first = self.piece(lo, Approach::Above).k;
         let mut last = self.piece(hi, Approach::Below).k.max(first);
         if last > first && hi - edge(last) <= slack {
@@ -987,6 +1031,25 @@ mod tests {
                 "{a:?}: {m1} {r1} {m2} {r2}"
             );
         }
+    }
+
+    /// PF3011: a turn of `6e-3` on points at `2e5` is run past by `9e-12` at the start, the
+    /// rounding of those points' coordinates: with their scale it fits, in four spans with no
+    /// sliver, and without it the range is still refused; a larger overrun is refused too.
+    #[test]
+    fn a_turn_run_past_by_its_points_rounding_fits_near_them() {
+        let a = Arcs::turn(2.0 * core::f64::consts::PI * 1e-3);
+        let (lo, hi) = (-8.885766254740359e-12, a.length());
+        assert!(!a.fits(lo, hi));
+        assert!(a.fits_near(lo, hi, 2e5));
+        assert!(!a.fits_near(lo, hi, 0.0));
+        assert!(!a.fits_near(-1e-8, hi, 2e5));
+        // However far the points, their rounding is at most a thousandth of a quarter.
+        assert!(!a.fits_near(-1.6e-6, hi, 1e30));
+        assert!(a.fits_near(-1.5e-6, hi, 1e30));
+        assert_eq!(a.bezier_near(lo, hi, 2e5).1.len(), 9);
+        assert_eq!(Arcs::point_slack(f64::NAN), 0.0);
+        assert_eq!(Arcs::point_slack(-1.0), 0.0);
     }
 
     /// Row PF1062: a face's range on a turn that runs a few ulps past it at each end (a

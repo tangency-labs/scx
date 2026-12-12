@@ -85,8 +85,9 @@ struct Collapse {
 /// A strip that passes its spread test but whose `across` does not cover its footprint
 /// refuses the op, [`BooleanRefusal::ThinnerThanResolution`] naming the strip's and
 /// `across`'s operand faces (see [`collapse`]); so does a crevice ([`crevice`]) left at the
-/// end that is no strip, or whose collapse did not write (ruled 12-10: an Ok body that fails
-/// the full check is never returned), and a face whose seam split ([`seam_split`]) could not
+/// end that is no strip, or whose collapse did not write, or that lies within its walls' own
+/// records (PF3115) (ruled 12-10: an Ok body that fails the full check is never returned),
+/// and a face whose seam split ([`seam_split`]) could not
 /// be turned off it or whose collapse after the turn fails.
 ///
 /// A face split by a seam's end ([`seam_split`]) that reads as a lens across the split
@@ -200,8 +201,9 @@ pub(crate) fn lenses(
     // returned. One no collapse touched is left as the op built it before this pass (a plain
     // shank's slit through its plate, the full check clean on main), unless a third face
     // pinches it ([`Crevice::pinched`]: refused, as while the lens over it was
-    // collapsed at the summed bar before PF2788, not built wrong). Read once more as the
-    // draft now stands before refusing.
+    // collapsed at the summed bar before PF2788, not built wrong), or it lies within its
+    // walls' own records ([`Crevice::within_records`], PF3115: the same widening, from the
+    // band rims' bounds). Read once more as the draft now stands before refusing.
     let touched: BTreeSet<EdgeId> = raised
         .iter()
         .filter_map(|r| match r.entity {
@@ -220,7 +222,8 @@ pub(crate) fn lenses(
             .flat_map(|l| &l.uses)
             .any(|u| touched.contains(&u.edge));
         if operand_faces(m, f, across).is_some()
-            && crevice(m, f, &reaches, doc, budget, stop).is_some_and(|c| raised_here || c.pinched)
+            && crevice(m, f, &reaches, doc, budget, stop)
+                .is_some_and(|c| raised_here || c.pinched || c.within_records)
         {
             return Err(refused(m, f, across));
         }
@@ -1290,6 +1293,10 @@ struct Crevice {
     /// surface of `across` all along (a drill or a slot cutting the shank at the crevice's
     /// end). Refused ([`lenses`]): kept, its walls are built crossing.
     pinched: bool,
+    /// Whether the face, at or above the bar, lies within the two faces' own records of
+    /// `across` (PF3115, [`walls_records`]): one place with it as the full check reads the
+    /// pair. Refused ([`lenses`]): kept, its walls are read as crossing.
+    within_records: bool,
 }
 
 /// The face across edge `e` from face `f`: `e`'s other face where it has two fins, one on
@@ -1573,21 +1580,60 @@ fn crevice(
             .iter()
             .any(|&(e, g)| g < zone && other(m, e, f).is_some_and(third))
             || beside_fold(m, across, f, &shared, &third, zone, budget, stop)?);
+    // At or above the bar but within the walls' own records (PF3115): the seated screw's
+    // union 1.0001e-5 to 1.0145e-5 off its hole, its crevice at most that wide, while the
+    // shank's wall carries its band rims' bounds of up to 1.0152e-5. The full check reads
+    // the two walls within that as one place and the crevice as them crossing
+    // (`FacesCross`, depth up to the crevice's breadth); kept, the body fails it.
+    let within_records = above && spread < walls_records(m, [f, across]);
     match (above, strip) {
         // At or above the resolution somewhere a strip is a face of the result (clause (e)),
-        // and so is any other crevice but a pinched one: no crevice, built as it stands.
-        (true, Some(_)) => None,
-        (true, None) => pinched.then_some(Crevice {
+        // and so is any other crevice but a pinched one or one within its walls' records:
+        // no crevice, built as it stands.
+        (true, _) => (pinched || within_records).then_some(Crevice {
             across,
             strip: None,
             pinched,
+            within_records,
         }),
         (false, strip) => Some(Crevice {
             across,
             strip,
             pinched,
+            within_records,
         }),
     }
+}
+
+/// The widest record the full check reads two walls `[f, across]` of a crevice against
+/// (`scx_check`'s pair coincidence, PF3115): each face's accuracy (a use's bound past its
+/// edge's own record, [`scx_brep::Face::accuracy`]) and the records of `f`'s rim, its edges
+/// and their end vertices, which all lie by `across`. Zero where none is recorded.
+fn walls_records(m: &Imprint, [f, across]: [FaceId; 2]) -> f64 {
+    let acc = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+    let mut worst = 0.0_f64;
+    for (g, rim) in [(f, true), (across, false)] {
+        let Some(face) = m.draft.face(g) else {
+            continue;
+        };
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let Some(e) = m.draft.edge(u.edge) else {
+                continue;
+            };
+            let held = acc(e.geometry().accuracy.as_deref());
+            let bound = acc(u.bound.as_deref());
+            if bound > held {
+                worst = worst.max(bound);
+            }
+            if rim {
+                worst = worst.max(held);
+                for v in e.geometry().ends {
+                    worst = worst.max(acc(m.draft.vertex(v).and_then(scx_brep::Vertex::accuracy)));
+                }
+            }
+        }
+    }
+    worst
 }
 
 /// Whether an edge of `across` on a third face (`third`: a slot's wall) runs within the

@@ -2060,3 +2060,98 @@ fn a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0() {
     assert_eq!(v, scx_rig::check::Verdict::Clean);
     close(volume(&whole), 2.0 * volume(&half));
 }
+
+/// The coil: a screw sweep about z of the circle of radius `r` about `(big_r, 0, 0)` in the
+/// xz plane, `turns` turns rising `pitch` a turn (SolidCraft's coil feature).
+fn coil(big_r: f64, r: f64, pitch: f64, turns: f64) -> Brep {
+    let section = format!(
+        r#"{{"arc": {{"axis": [0.0, 1.0, 0.0], "center": [{big_r:?}, 0.0, 0.0], "radius": {r:?},
+        "reference": [1.0, 0.0, 0.0], "start": 0.0, "end": {TAU:?}}}}}"#
+    );
+    let p = format!(
+        r#"{{"direction": [0.0, 0.0, 1.0], "origin": [0.0, 0.0, 0.0], "pitch": {pitch:?},
+        "tolerance": 0.001, "turns": {turns:?}, "profile": [{section}]}}"#
+    );
+    go("screw_sweep", &p, &[]).unwrap()
+}
+
+/// The box `[lo, hi] x [0, 10]` in z.
+fn block(lo: [f64; 2], hi: [f64; 2]) -> Brep {
+    let p = [
+        [lo[0], lo[1]],
+        [hi[0], lo[1]],
+        [hi[0], hi[1]],
+        [lo[0], hi[1]],
+    ];
+    let profile: Vec<String> = (0..4)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % 4]);
+            line([a[0], a[1], 0.0], [b[0], b[1], 0.0])
+        })
+        .collect();
+    go("extrude", &extrude(&profile, 10.0), &[]).unwrap()
+}
+
+/// PF3016 (gate 748, SolidCraft's coil cut): a block with a face on a plane through the
+/// coil's axis (x = 0, y = 0 or both) less the coil, and the two's common part; and a block
+/// round the whole coil. The plane cuts the tube in its profile circle, a closed section from
+/// the tube's seam round to it, whose pcurve on the tube's procedural wall runs down from the
+/// seam; the fit held it on the seam and refused (`Unsupported(nurbs)`). The y = 0 face also
+/// holds both ends' discs.
+///
+/// Truth: a screw motion of a profile in a plane through the axis sweeps `x dA dtheta`, so
+/// the coil over `Theta` radians is `pi r^2 R Theta`; the block's floor z = 0 cuts off the
+/// start's lower half disc as the profile rises, `(2 pi R / pitch) (2 r^3 / 3)` (with
+/// `r < pitch / 4` that stays in the block's first quarter turn). The pin builds each, its
+/// volumes off by its coil's sweep tolerance (the first coil's quarter 4.410808 against
+/// 4.411203).
+/// SolidCraft's check keeps each: Full check finds nothing, and leaves the pairs of a
+/// procedural face it cannot read undecided, as it does on the block round the coil, which
+/// main builds too.
+#[test]
+fn a_block_on_a_plane_through_a_coil_s_axis_cuts_it() {
+    use scx_rig::check::Verdict;
+    for (big_r, r, pitch, turns) in [
+        (4.0, 0.5, 4.0, 1.0),
+        (3.0, 0.4, 3.0, 2.0),
+        (6.0, 1.0, 5.0, 1.0),
+    ] {
+        let tube = coil(big_r, r, pitch, turns);
+        let floor = TAU * big_r / pitch * 2.0 * r * r * r / 3.0;
+        // Each block: its corners and the angle of each turn it holds.
+        for (lo, hi, held) in [
+            ([0.0, 0.0], [10.0, 10.0], FRAC_PI_2),
+            ([0.0, -10.0], [10.0, 10.0], PI),
+            ([-10.0, 0.0], [10.0, 10.0], PI),
+            ([-10.0, -10.0], [10.0, 10.0], TAU),
+        ] {
+            let block_volume = (hi[0] - lo[0]) * (hi[1] - lo[1]) * 10.0;
+            let inside = PI * r * r * big_r * held * turns - floor;
+            let at = format!("R {big_r} r {r} pitch {pitch} turns {turns} block {lo:?} {hi:?}");
+            for (op, want) in [("subtract", block_volume - inside), ("intersect", inside)] {
+                let cube = block(lo, hi);
+                let b = go("boolean", &format!(r#"{{"op": "{op}"}}"#), &[&cube, &tube])
+                    .unwrap_or_else(|e| panic!("{at} {op}: {e:?}"));
+                let v = volume(&b);
+                assert!(
+                    (v - want).abs() <= 1e-9 * want,
+                    "{at} {op}: {v} against {want}"
+                );
+                let doc = Document::default();
+                let verdict = scx_rig::check::verdict(&b, &mut PlainCx::new().cx(&doc)).unwrap();
+                assert!(
+                    matches!(
+                        verdict,
+                        Verdict::Clean
+                            | Verdict::Warned {
+                                non_manifold: 0,
+                                exhausted: false,
+                                ..
+                            }
+                    ),
+                    "{at} {op}: {verdict:?}"
+                );
+            }
+        }
+    }
+}
