@@ -50,6 +50,7 @@ mod region_boolean;
 mod region_sources;
 mod sc_b10_free_form;
 mod sc_b13_fit;
+mod sc_b30_place;
 mod sc_region_boolean;
 mod segment_curve;
 mod segment_piece;
