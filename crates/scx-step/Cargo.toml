@@ -37,6 +37,8 @@ scx-hlr = { path = "../scx-hlr" }
 # SP3 (74 §64): the writer's tests make bodies with the constructors and read the file back.
 scx-make = { path = "../scx-make" }
 scx-boolean = { path = "../scx-boolean" }
+# An imported face untrimmed (SolidCraft port, B23).
+scx-local = { path = "../scx-local" }
 # The tight box of a read body (the pin's disc-with-a-flat test).
 scx-bodyq = { path = "../scx-bodyq" }
 # SP5 (74 §67): lofts give the freeform bodies the B-spline tests write and read back.
