@@ -5,12 +5,13 @@ use std::collections::BTreeSet;
 
 use scx_p21::product::{self, ItemKind};
 use scx_p21::units::Units;
-use scx_p21::{Exchange, protocol};
+use scx_p21::{Exchange, Instance, Param, protocol};
 
 use crate::error::StepError;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::skeleton::{self, ShellPlan};
+use crate::tessellated;
 use crate::units::{self, Resolved, UnitsFault};
 
 /// What the caller decides about a read.
@@ -130,8 +131,10 @@ pub struct ImportedBody {
     pub name: String,
     /// Solid or sheet.
     pub kind: SolidOrSheet,
-    /// The first representation (entity id, in id order) that lists it.
-    pub representation: u64,
+    /// The first representation (entity id, in id order) that lists it; `None` for a body of
+    /// the file's unlisted topology (a file whose topology no representation lists, read in
+    /// its one geometric representation context).
+    pub representation: Option<u64>,
     /// The units and uncertainty of that representation's context.
     pub context: Resolved,
     /// Its shells: a solid's outer shell first, then its voids.
@@ -178,7 +181,67 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         .collect();
     let mut assumed = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {
+        let context = units::resolve(ex, ctx, opts.assume_units).map_err(|f| match f {
+            UnitsFault::Missing(missing) => match representation {
+                Some(representation) => StepError::NoUnits {
+                    representation,
+                    missing,
+                },
+                None => match ctx {
+                    Some(context) => StepError::UnlistedNoUnits { context, missing },
+                    None => StepError::UnlistedContext {
+                        contexts: Vec::new(),
+                    },
+                },
+            },
+            // Only a context names units, so only one can name two: `ctx` is that context.
+            UnitsFault::Conflicting(which) => StepError::ConflictingUnits {
+                context: ctx.or(representation).unwrap_or_default(),
+                which,
+            },
+        })?;
+        if context.assumed.any() {
+            assumed.push(AssumedUnits {
+                representation,
+                units: context.units,
+                which: context.assumed,
+            });
+        }
+        if context.several_uncertainties {
+            warnings.push(ImportWarning::SeveralUncertainties { representation });
+        }
+        Ok::<_, StepError>(context)
+    };
+    // One body's plan into `bodies`, or its fault into `skipped`.
+    let mut plan =
+        |entity: u64, name: &str, representation: Option<u64>, context: Resolved, planned| {
+            match planned {
+                Ok((kind, shells)) => bodies.push(ImportedBody {
+                    entity,
+                    name: name.to_owned(),
+                    kind,
+                    representation,
+                    context,
+                    shells,
+                    proved_to: opts.proved_to,
+                }),
+                Err(e) => skipped.push(Skipped {
+                    entity,
+                    why: SkipReason::Malformed(Box::new(e)),
+                }),
+            }
+        };
+    // Whether a representation the products reach lists something read as a body: a body,
+    // or a tessellated item (read by `tessellated`). Only a file whose representations list
+    // none is read from its unlisted topology (below).
+    let mut lists_any = false;
     for rep in &products.representations {
+        lists_any |= rep.items.iter().any(|i| match &i.kind {
+            ItemKind::Body(_) => true,
+            ItemKind::Other(name) => tessellated::is_name(name),
+            _ => false,
+        });
         let listed: Vec<_> = rep
             .items
             .iter()
@@ -190,43 +253,42 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         if listed.is_empty() {
             continue;
         }
-        let context = units::resolve(ex, rep.context, opts.assume_units).map_err(|f| match f {
-            UnitsFault::Missing(missing) => StepError::NoUnits {
-                representation: rep.entity,
-                missing,
-            },
-            UnitsFault::Conflicting(which) => StepError::ConflictingUnits {
-                context: rep.context.unwrap_or(rep.entity),
-                which,
-            },
-        })?;
-        if context.assumed.any() {
-            assumed.push(AssumedUnits {
-                representation: rep.entity,
-                units: context.units,
-                which: context.assumed,
-            });
-        }
-        if context.several_uncertainties {
-            warnings.push(ImportWarning::SeveralUncertainties {
-                representation: rep.entity,
-            });
-        }
+        let context = resolve(Some(rep.entity), rep.context)?;
         for (item, kind) in listed {
-            match skeleton::body(ex, item.entity, kind) {
-                Ok((shape, shells)) => bodies.push(ImportedBody {
-                    entity: item.entity,
-                    name: item.name.clone(),
-                    kind: shape,
-                    representation: rep.entity,
-                    context,
-                    shells,
-                    proved_to: opts.proved_to,
-                }),
-                Err(e) => skipped.push(Skipped {
-                    entity: item.entity,
-                    why: SkipReason::Malformed(Box::new(e)),
-                }),
+            let planned = skeleton::body(ex, item.entity, kind);
+            plan(item.entity, &item.name, Some(rep.entity), context, planned);
+        }
+    }
+    // The pin reads unlisted topology only when nothing is planned (its `with_selection_mode`),
+    // and it plans the bodies and tessellated items of every representation, also one no
+    // product reaches (its `loose` pass), as `tessellated` reads them: so a file is read from
+    // its unlisted topology only when no representation at all lists one. The whole-file scan
+    // runs only when the products' representations list none.
+    if !lists_any && !any_representation_lists_a_body(ex) {
+        let roots = skeleton::unlisted(ex);
+        if !roots.is_empty() {
+            // The file's topology is listed by no representation: it is read in the file's
+            // one 3D geometric representation context, the only one that can be its units
+            // (a 2D draughting context beside it holds no topology). With several, which one
+            // is not said, so the read refuses; with none, only assumed units read it.
+            let contexts: Vec<u64> = ex
+                .instances()
+                .filter(|(_, e)| is_3d_context(e))
+                .map(|(id, _)| id)
+                .collect();
+            if contexts.len() > 1 {
+                return Err(StepError::UnlistedContext { contexts });
+            }
+            let context = resolve(None, contexts.first().copied())?;
+            for (id, kind) in roots {
+                let name = ex
+                    .get(id)
+                    .and_then(|e| e.params().first())
+                    .and_then(Param::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let planned = skeleton::unlisted_body(ex, id, kind);
+                plan(id, &name, None, context, planned);
             }
         }
     }
@@ -254,4 +316,29 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             raised: Vec::new(),
         },
     })
+}
+
+/// Whether any representation entity of the file, reached by a product or not, lists a body or
+/// a tessellated item (the pin's `rd.reps`, every representation, with `is_solid_item` or
+/// `tessellated::is_item` items).
+fn any_representation_lists_a_body(ex: &Exchange) -> bool {
+    ex.instances().any(|(_, e)| {
+        product::representation_params(e)
+            .and_then(|p| p.get(1))
+            .and_then(Param::as_list)
+            .is_some_and(|items| {
+                items.iter().filter_map(Param::as_ref_id).any(|i| {
+                    ex.get(i).is_some_and(|ie| {
+                        product::body_kind(ie.name()).is_some() || tessellated::is_item(ie)
+                    })
+                })
+            })
+    })
+}
+
+/// Whether an instance is a geometric representation context of three dimensions, or one
+/// whose dimension is not a number (counted, so the read never guesses past it).
+fn is_3d_context(e: &Instance) -> bool {
+    e.record("GEOMETRIC_REPRESENTATION_CONTEXT")
+        .is_some_and(|p| p.last().and_then(Param::as_i64).is_none_or(|d| d == 3))
 }

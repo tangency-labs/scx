@@ -88262,6 +88262,94 @@ SolidCraft PR #29456; the pin (ba1011fe0d) has the overshoot too.
 - Cost (scx-make test profile, debug assertions on, instructions:u on one core, best of 3, op = probe minus empty probe 1.52M): half nose loft (Scale) main 361.5M, side planes only 397.6M (+10.0%), branch (with flat-wall planes) 402.7M (+11.4%). The kept stations differ from the turned ones, so the guided loop's certificate work differs; not split further. Pin not measured (the pin builds the overshooting body; #29456 is not in it).
 - retries: none (station_map chooses the kept or turned move up front from the geometry, the PR's own decision; nothing re-runs on failure). slow-downs: +11.4% on the half nose loft (above), `// perf:` at `station_map`. sampled: none. solidcore bugs: the pin's overshoot (fixed upstream by #29456). pin-shape: none.
 
+## PF3017 as built (12-12): STEP topology no representation lists
+
+SolidCraft gate 748 item 14 (case 2): a file whose one `OPEN_SHELL` no representation lists read
+as no bodies (`ImportWarning::NoBodies`); the pin reads it. The pin's route (kernel-solidcore
+`step_in` `with_selection_mode`, the `UNLISTED` representation, and solidcore-step
+`topology::roots`): when nothing is planned from the file's representations, the file's unlisted
+topology is read in the file's one geometric representation context, if it has exactly one.
+
+Ported to `scx_step::read` in one path, decided up front: a file that lists no body (nor a
+tessellated item) in any representation is read from `skeleton::unlisted`, the pin's `roots`
+(solids and surface models no entity refers to, then shells no solid, model or shell lists,
+then faces no shell lists, id order within each; a style, layer or invisibility reference does
+not count). A solid or model is planned as when listed; a shell on its own is a sheet of that
+shell; a face on its own a sheet of that face (`skeleton::unlisted_body`, the pin's
+`item_shells`/`shell_faces` branches for a shell or face item). The bodies carry
+`ImportedBody::representation == None` (was `u64`; the pin's sentinel `u64::MAX` is not
+ported), and so do `AssumedUnits` and `ImportWarning::SeveralUncertainties` for them.
+
+Differs from the pin by name, not by result: with several 3D contexts the pin reads in default
+units (millimetres, no stated uncertainty); scx refuses `StepError::UnlistedContext { contexts }`
+(`unlisted_context`), since which context the numbers are in is not said. With none, the pin
+takes its defaults; scx reads only with `ReadOptions::assume_units` (reported in
+`ImportReport::assumed`), else the same refusal with no contexts. With one context that names
+no units, scx refuses `StepError::UnlistedNoUnits { context, missing }` (`unlisted_no_units`),
+the unlisted parallel of a listed representation's `NoUnits` (after step-review-1).
+
+**Tests** (scx-step `tests/analytic.rs`):
+- `an_open_shell_no_representation_lists_is_a_sheet_of_it`: the triage cases 1-3; case 2
+  reads as one sheet with no representation, builds Full-clean with area 100 and the same
+  counts as case 1 (listed in a surface model).
+- `a_face_no_shell_lists_is_a_one_face_sheet`: ported from the pin's test of that name
+  (`FACE_SURFACE` triangle of `POLY_LOOP` bound, area 31.5), plain and styled on a layer.
+- `a_solid_no_representation_lists_is_read_unless_a_body_is_listed`: a bare
+  `MANIFOLD_SOLID_BREP` reads as a solid (volume 6000, Full-clean); a stray face beside a
+  listed solid stays out (the pin reads unlisted topology only when nothing is planned).
+- `unlisted_topology_needs_the_files_one_context`: two contexts refuse by name; none refuses
+  unless units are assumed, and then the assumption is reported.
+- `synthetic.rs`: three assertions re-typed to `Some(50)` for the `Option` fields.
+
+**Measured** (instructions:u, one pinned core, release (debug assertions off), import = parse,
+read and build of the file's bodies, op = import run minus file-load run, best of 3; scx base
+7018aa75c1; the pin's `step_import_unchecked` on the same files):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 1: one-face `OPEN_SHELL` in a surface model | 584,142 (built) | 583,213 (built, -0.2%) | 5,889,510 |
+| 2: the same shell, listed by no representation | 247,851 (no bodies) | 587,908 (built) | 5,945,070 |
+
+Case 2 now builds at about the cost of case 1 (0.10x the pin). The unlisted scan runs only for
+a file that lists no body; a file that lists one pays one pass over its representations' items.
+
+- retries: none. slow-downs: none (case 2 goes from no bodies to built; case 1 unchanged).
+- sampled: none. solidcore bugs: none. pin-shape: none (the pin's `u64::MAX` representation
+  sentinel is replaced by `representation: None`).
+
+### PF3017 after step-review-1 (12-12)
+
+step-review-1 (coord verdict FIX) found two faults; both fixed, plus its optional point:
+- **Loose tessellated representation read twice.** `lists_any` looked only at the
+  representations the products reach, while `tessellated::tessellated` reads every
+  representation's tessellated items, as the pin plans them in its `loose` pass. A bare
+  `FACE_SURFACE` beside a `TESSELLATED_SHAPE_REPRESENTATION` no product uses read as one body and
+  one mesh; the pin reads the mesh only. Now the unlisted read also needs no representation
+  entity at all (`scx_p21::product::representation_params`, the pin's `representation`) to list
+  a body (`body_kind`, the pin's `is_solid_item`) or a tessellated item
+  (`read::any_representation_lists_a_body`). That whole-file scan runs only when the products'
+  representations list nothing, so a listed file pays nothing more.
+- **One context without units refused as "no context".** It now refuses
+  `UnlistedNoUnits { context, missing }`, naming the context and what it lacks.
+- **2D context beside the 3D one** (optional): only 3D contexts count
+  (`GEOMETRIC_REPRESENTATION_CONTEXT` dimension 3, or a dimension that is not an integer, so the
+  read never guesses past one). The pin counts every context and reads such a file in default
+  units; scx reads it in the 3D context's units, which are the only ones the topology can be in.
+  Same result where the 3D context is in millimetres, more correct otherwise.
+
+Tests (scx-step `tests/analytic.rs`): `a_loose_tessellated_representation_keeps_unlisted_topology_out`
+(the review's probe B: no bodies, one mesh #101 of #102; without the mesh the face reads),
+`unlisted_topology_in_a_context_without_units_names_the_context` (probe A: `UnlistedNoUnits
+{ context: 2 }`, length and angle missing; assumed units read it),
+`a_2d_context_beside_the_3d_one_does_not_hide_its_units` (probe D: one sheet, area 31.5,
+Full-clean, no assumption).
+
+- retries: none. slow-downs: none on files that list a body (the new scan is behind
+  `!lists_any`); a file that lists nothing pays one more pass over its instances (not measured
+  separately; it is linear and smaller than `skeleton::unlisted`'s own pass).
+- sampled: none. solidcore bugs: none (the 2D-context difference is the pin reading in default
+  units when one 3D context states them; recorded here, not a pin bug of consequence on the
+  corpus). pin-shape: none.
 ## PF2475 as built (12-12, middle-enclose-2): closed without a new form
 
 - The case PF2475 was for no longer needs it. On main (d4a96b1259) the shell drop's tangency proof on the holed block
