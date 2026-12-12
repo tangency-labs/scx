@@ -92992,3 +92992,43 @@ profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7
 
 retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
 pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
+
+## PF3315 as built (12-06, fit-name-2): a face too tight for the ball names its fit only where it builds
+
+**Case.** SolidCraft's bulged bar and six-sided stem (`sc::b5::rounds::stem_on_bar`), its foot
+rounded 8 or 5: scx refused `TooTight` naming `fits` 2.0 (the narrow concave corner round's
+radius), and a round of 2 is itself refused (`StandsStill`, PF3263). That broke PF3038's rule (a
+named fit must build). The pin's refusal there is `TooLarge` "the rolling ball does not fit a face
+it rolls on"; its `blend_impl` (#27797) builds the estimate 2 once, the build is refused, and it
+names no size (its test asserts `named_fit == None` for 8 and 5).
+
+**Change.** `scx_blend::blend_with` sends a `Plan(Trace { cause: TooTight })` refusal, as well as
+`TooLarge`, to `insert::fit_named_if_built`. `insert::named_fit` reads the size a refusal names in
+the ask's own size (a `TooTight` fit by the ratio of the asked size to the refused offset: a
+round's offset is its radius; an equal chamfer's, as `ends_past_side_fit` reads it). Under the
+PF3038 conditions (every ask of one size, the fit under it) the blend is built once at that fit;
+refused for any cause, `insert::unnamed` returns the refusal with `fits` 0, keeping its edge, face,
+offset and basis. `TraceError::TooTight`'s Display names no size at 0. A fit that builds below the
+narrow round (the pin builds 1.9 and 1.5) is not searched for: neither kernel searches, and scx
+refuses 1.9 (PF3314).
+
+**Tests.** `sc::b5::rounds::a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming_it`
+(its helper `foot_round_refused`) now reads a named `TooTight` fit as a named size that must
+build: 8 and 5 name none. Re-expected, each now also checking that the ball as wide as the face is
+refused: `ball_wider::a_ball_wider_than_a_bowl_is_refused_naming_no_size` (was
+`..._naming_the_bowl_s_radius`; 4.5 and 6 named 4: a ball of 4 is the bowl itself and never meets
+the floor), `ball_wider::a_ball_wider_than_a_trough_s_tube_is_refused_naming_no_size` (was
+`..._naming_the_tube`; 2.5 named 2, the tube itself), `ball_wider::a_ball_wider_than_a_bore_is_refused_naming_no_size`
+(was `..._naming_the_bore_s_radius`; 3.5 and 5 named 3: the ball of 3 stands on the axis). The pin
+has no test of these three bodies; its rule gives the same answers wherever its build at the face's
+radius is refused. No test removed. The whole scx-blend program passes (2334).
+
+**Costs** (instructions:u, best of 3 on one pinned core, op = the round less a run that builds
+the body only; scx test profile, debug assertions on, one host; pin release probe of SolidCraft's
+`kernel-solidcore`, one call a process, another host):
+- r 8, refused: main 9.916G, branch 13.197G (1.33x: the one build at 2). The pin's op is 10.95G.
+- r 5, refused: main 9.676G, branch 12.948G (1.34x). The pin's op is 10.95G.
+
+Check lines: retries: none (the build always ends in the refusal; it only decides whether the size
+is named, the pin's own #27797 build). sampled: none. slow-downs: one blend more on a one-size
+`TooTight` refusal (above; the site's `// perf:` comment). pin-shape: none. solidcore bugs: none.

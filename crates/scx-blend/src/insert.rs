@@ -1516,7 +1516,8 @@ pub fn blend_with(
 /// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
 /// search").
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
-// measured in the PF3038 slice report.
+// measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
+// on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G).
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
