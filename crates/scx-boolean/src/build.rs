@@ -1000,13 +1000,16 @@ fn selected(
     // A touch inside a face (stage 4 records no other) where both faces keep a piece: the
     // result meets itself at that point, a lone vertex in the face. Written before edges
     // are joined, so a vertex an edge was cut at for the touch stays.
-    if !ff.touches.is_empty() {
+    // PF3336: so is an edge or vertex of one side touching the inside of a face of the
+    // other at a merged point alone (`FaceFace::edge_touches`).
+    if !ff.touches.is_empty() || !ff.edge_touches.is_empty() {
         let live: Vec<(FaceId, Side, FaceId)> = kept
             .iter()
             .filter(|(f, _)| m.draft.face(**f).is_some())
             .map(|(&f, k)| (f, k.side, k.of))
             .collect();
         cells::touches(&mut m, &ff.touches, &live, budget, stop)?;
+        cells::touches(&mut m, &ff.edge_touches, &live, budget, stop)?;
     }
     join_edges(ops, &mut m, &joinable, doc, budget, stop)?;
     vertices(&mut m);

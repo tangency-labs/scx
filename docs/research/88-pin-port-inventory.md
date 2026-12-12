@@ -93589,3 +93589,57 @@ no record. None removed. retries: none. slow-downs: 65 stations per crossing str
 a point and a first jet each), measured above. sampled: rim_curves.rs `Pair::strip` / faceface.rs, `Owed::RimStripWidth`,
 lands on every crossing rim stretch standing off its wall at all (y+-1e-7 band, PF3007's x moves); proof owed: an enclosure of the signed separation across the side. pin-shape: none.
 solidcore bugs: none (the pin keeps no removed record). Not yet: the wedge opening at larger moves (slice 2).
+
+## PF3336 as built (12-06, point-touch-1): an edge touching the inside of a face at one point
+
+Row PF3336 (tier S, tilt-review-1 F1, Brett's 12-12 clause (b)). A block 20 x 20 x 10 and a
+cylinder of radius 2, length 10, axis (1, 0, a) from x 5, its end circle's lowest point on
+the block's top (exactly, or within the coincidence: tilt-review-1's dips). The cylinder
+rests on the top at one point of its end rim and leans up away from it. The union came back
+as the two operands untouched (9 faces, 15 edges, 10 vertices), two shells meeting at a
+point neither holds: Full `ShellsTouch` at the rim point. The pin builds two solids sharing
+one vertex, the rim cut there and an isolated vertex inside the top (9 faces, 16 edges, 11
+vertices, check clean); its subtractions keep the operand alone and its intersection is
+empty. That is also the truth: the solids meet at the one point.
+
+- **Cause.** No face pair has a section at the point: the cap's plane meets the top along a
+  line that leaves the disc there, and the side wall's section ends at the rim. Stage 2 reads
+  the rim's tangent hit on the top and stage 3 makes the merged point (the rim's edge on one
+  side, the top's inside on the other), but only a pair's touch (`FaceFace::touches`) gives
+  the top a lone vertex (`cells::touches`, BO25). The rim was cut at the point and joined back.
+- **Fix.** `faceface::edge_touches`: each merged point that one side holds as a face alone and
+  the other as an edge or a vertex, and that no pair's touch names, is a touch for the build
+  (`FaceFace::edge_touches`, one per face of the other side there), read by `cells::touches`
+  as a pair's touch is: where both sides keep a piece, a point loop in the face side's piece,
+  the other side's boundary already through the vertex. Only the build reads the new list, so
+  the mouth, guard and lens passes are as before. An exact contact removes nothing: no warning.
+  scx's body is 9 faces, 17 edges (the lone vertex's collapsed edge), 11 vertices, Full clean
+  (the lone vertex is not pinched, so no `VertexNotManifold` as at two blocks' corners, PF3050).
+- **Probe** (block and cylinder, a in {2e-6, 1e-5, 1e-3, 1e-1, 0.5}, the rim's lowest point
+  exact or at tilt-review-1's dips, U/S/I both orders; and #22582's box and cylinder whose
+  cap rim touches the box's top edge, three seams): 28 unions go from Full NOT (ShellsTouch)
+  to Full clean at the closed-form volume; nothing else changes.
+- **Left, follow-up rows suggested** (all the same on main):
+  - a = 1e-3, exact touch: Full still finds `ShellsTouch` between the side wall and the top
+    1.4e-4 from the shared vertex, where the infinite wall's conic with the top passes 5e-6
+    outside the wall's rim (within the allowance), past the vertex's reach. The near band of
+    a tangent point is wider than the check's vertex reach; the pin's check passes.
+  - a = 2e-6 with the rim 1e-10 under the top: `TouchSpread` in every operation; the pin
+    builds it (9, 16, 11, clean).
+  - #22582's union with the cylinder's seam through the touch, block first: `ShellsTouch`
+    4.9e-3 along the box edge, where the coplanar cap hugs the edge within the allowance, as
+    well as the recorded `VertexNotManifold`.
+- **Tests:** new `tests/point_touch.rs`: the union at seven leans and lifts, both orders (two
+  solids, closed-form volume, one lone vertex at the touch, no warning or removal, Full clean);
+  subtract both ways and intersect both orders (the operand alone or empty, Full clean). No
+  pin test covers this pair (the pin's #22582 test is the intersect of the rim-point pair,
+  already empty in scx). No test removed.
+- **Costs** (one host, test build with debug-assertions off, instructions:u op only = op run
+  less load-only run, medians of 7; the test harness makes runs bimodal by about 0.7M, so
+  medians, not best): a = 2e-6 exact: main 2.84M (wrong body), branch 3.01M (+0.17M, the lone
+  vertex built); a = 0.1 exact (already built on main): 2.96M, the same within the noise. Pin
+  (release, op only, best of 3): 48.13M on a = 2e-6.
+- retries: none. sampled: none. slow-downs: +0.17M (+6%) on the cases that now build their
+  vertex; otherwise one pass over the merged points per Boolean, and one foot on the face per
+  new touch where both sides keep a piece. pin-shape: none.
+  solidcore bugs: none.

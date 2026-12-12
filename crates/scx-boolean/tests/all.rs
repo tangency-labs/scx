@@ -64,6 +64,7 @@ mod pin_in_hole;
 mod pm14_boolean;
 mod pocket_corner_hole;
 mod pocket_on_cutter;
+mod point_touch;
 mod pole_ball_union;
 mod pole_on_rims;
 mod radial_tie;

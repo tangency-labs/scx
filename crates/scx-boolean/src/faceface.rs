@@ -360,6 +360,10 @@ pub(crate) struct FaceFace {
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
     pub(crate) strips: Vec<([FaceId; 2], general::Strip)>,
+    /// Where an edge or a vertex of one side touches the inside of a face of the other at a
+    /// merged point no pair's touch names ([`edge_touches`], PF3336): for the build alone to
+    /// hold as a lone vertex in that face where both sides keep a piece there.
+    pub(crate) edge_touches: Vec<Touch>,
 }
 
 impl FaceFace {
@@ -3825,10 +3829,70 @@ fn stage(
         }
     }
     crate::seam_strip::seam_strips(ops, &mut found.points, &mut out, budget, stop)?;
+    out.edge_touches = edge_touches(ops, &found.points, &out.touches);
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());
     Ok(out)
+}
+
+/// The merged points where an edge or a vertex of one side touches the other side inside a
+/// face, and no pair's touch names the point (PF3336): stage 3 holds the point on one side
+/// as a face alone, on the other as an edge or a vertex. A cylinder's end circle resting on
+/// a block's top at one point, tilted up from it, is one: no pair's section passes there
+/// (the cap's plane meets the top along a line that leaves the disc at the point, the
+/// side wall's section ends there), so the point is held by stage 3 alone. One touch for
+/// each face of the other side at its edge or vertex, so the build finds the one it keeps;
+/// the face side holds it as the pin's isolated vertex (a lone vertex, D5, BO25), the other
+/// side's boundary passes through it already.
+// perf: one pass over the merged points, a face list per edge or vertex point; no geometry.
+fn edge_touches(ops: Operands<'_>, points: &[Point], touches: &[Touch]) -> Vec<Touch> {
+    let mut out = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        if touches.iter().any(|t| t.point == Some(i)) {
+            continue;
+        }
+        for side in Side::BOTH {
+            let (mine, theirs) = match side {
+                Side::A => (&p.on[0], &p.on[1]),
+                Side::B => (&p.on[1], &p.on[0]),
+            };
+            let [On::Face { face, .. }] = mine.as_slice() else {
+                continue;
+            };
+            let body = ops.of(side.other());
+            let mut walls: Vec<FaceId> = theirs
+                .iter()
+                .flat_map(|o| match *o {
+                    On::Edge { edge, .. } => body
+                        .edge(edge)
+                        .into_iter()
+                        .flat_map(|e| e.fins().map(|fin| fin.face))
+                        .collect::<Vec<_>>(),
+                    On::Vertex(v) => body
+                        .vertex(v)
+                        .into_iter()
+                        .flat_map(scx_brep::Vertex::edges)
+                        .flat_map(|e| e.fins().map(|fin| fin.face))
+                        .collect(),
+                    On::Face { .. } => Vec::new(),
+                })
+                .collect();
+            walls.sort_unstable();
+            walls.dedup();
+            for g in walls {
+                out.push(Touch {
+                    faces: match side {
+                        Side::A => [*face, g],
+                        Side::B => [g, *face],
+                    },
+                    at: p.at,
+                    point: Some(i),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The general intersector's answers in one [`stage`], each with what it was asked and the
