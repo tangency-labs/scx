@@ -1414,6 +1414,45 @@ fn a_chain_along_a_free_form_path_is_one_sheet() {
     near(area, 20.0, 1e-12, "exact mitred band");
 }
 
+/// PF3058: a chain of lines in a plane that holds the path's start tangent, on the line where
+/// that plane meets the plane square to the path, is the same points drawn square
+/// (`scx_make::square_chain`, as the exact sweep takes it, kc-make8): along a free-form path
+/// it sweeps the sheet the square drawing sweeps (main refused it `Refusal::Placement`, the
+/// plane holding the tangent). Along a straight span and up a bent one, the two drawings give
+/// the same band.
+#[test]
+fn a_line_in_a_plane_holding_the_path_s_tangent_sweeps_as_drawn_square() {
+    let straight = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 1.0),
+            p3(0.0, 0.0, 7.0),
+            p3(0.0, 0.0, 10.0),
+        ])
+        .unwrap(),
+    ]);
+    let bent = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 3.0),
+            p3(0.0, 2.0, 6.0),
+            p3(0.0, 4.0, 9.0),
+        ])
+        .unwrap(),
+    ]);
+    let square = plane(Point3::ORIGIN, Vec3::Z);
+    // the plane through x and the start's tangent z: the line along x lies where it meets
+    // the square plane
+    let holding = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    for (path, what) in [(&straight, "straight"), (&bent, "bent")] {
+        let (drawn, basis, area) = sheet_of(&strip(1.0), &holding, path);
+        let (_, _, want) = sheet_of(&strip(1.0), &square, path);
+        assert_eq!(basis, SAMPLED, "{what}");
+        assert_eq!(drawn.faces().count(), 1, "{what}");
+        near(area, want, 1e-12, what);
+    }
+}
+
 /// KC-18 item 4: a chain by shape laws along one smooth run, as SolidCraft's
 /// `sweep_sheet_with` takes a `SweepControl`: a line 2 long scaled to 2 at the end of a path
 /// 10 long sweeps a trapezoid of area 30, along a straight span on the skin (Sampled) and up a
@@ -2658,4 +2697,89 @@ fn a_circle_along_three_joined_tangent_3d_arcs_is_a_tube() {
         "volume",
     );
     solid(&body);
+}
+
+/// PF3158 (sweep-review-1): an L-chain, a leg across the path and a leg along it, in a plane a
+/// hair (1e-10) off holding the path's start tangent. Carried rigidly, the leg along the path
+/// sweeps a wall 1e-10 wide, an edge at the kernel's zone, not a face (it built a sheet that
+/// failed the Full check, area `L + 1e-9`). Refused as the plane holding the tangent exactly
+/// is: `Refusal::Placement` along a straight free-form span, `LawFault::Crossing` along a line
+/// (the exact sweep's walls). In the same plane a line across the path, through its start or
+/// half a unit along it, still builds its band of area `2 L`, and the L in a plane leaning
+/// 30 degrees builds its two walls, `L (1 + |y x t|)`, Full-clean.
+#[test]
+fn an_l_chain_a_hair_off_holding_the_tangent_is_refused() {
+    let chain = |pts: &[(f64, f64)]| {
+        scx_planar::Polycurve::new(
+            pts.windows(2)
+                .map(|w| Segment::line(Point2::new(w[0].0, w[0].1), Point2::new(w[1].0, w[1].1)))
+                .collect(),
+            doc().resolution(),
+        )
+        .unwrap()
+    };
+    let ell = chain(&[(-1.0, 0.0), (0.0, 0.0), (0.0, -1.0)]);
+    let across = chain(&[(-1.0, 0.0), (1.0, 0.0)]);
+    let off = chain(&[(-1.0, 0.5), (1.0, 0.5)]);
+    // the plane's y runs along +Z to 1e-10; a plane leaning 30 degrees from holding it
+    let hair = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -1.0, 1e-10), Vec3::X).unwrap();
+    let (s, c) = (0.5, 0.75_f64.sqrt());
+    let leaning = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -c, s), Vec3::X).unwrap();
+    let straight = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 10.0 / 3.0),
+            p3(0.0, 0.0, 20.0 / 3.0),
+            p3(0.0, 0.0, 10.0),
+        ])
+        .unwrap(),
+    ]);
+    let line = PointPath::polyline(vec![p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 5.0)]);
+    let open = |chain: &scx_planar::Polycurve, plane: &Frame, path: &PointPath| {
+        run(|cx| {
+            sweep_point_path_open(
+                chain,
+                plane,
+                path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|_| ())
+        })
+    };
+    let e = open(&ell, &hair, &straight).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
+        ),
+        "straight: {e:?}"
+    );
+    let e = open(&ell, &hair, &line).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Law(
+                scx_make::LawFault::Crossing {
+                    stop: scx_make::Stop::At(0.0)
+                }
+            )))
+        ),
+        "line: {e:?}"
+    );
+    for (path, length, what) in [(&straight, 10.0, "straight"), (&line, 5.0, "line")] {
+        for (band, name) in [(&across, "across"), (&off, "off")] {
+            let (.., area) = sheet_of(band, &hair, path);
+            near(area, 2.0 * length, 1e-9, &format!("{what} {name}"));
+        }
+        let wide = leaning.y().as_vec().cross(Vec3::Z).length();
+        let (.., area) = sheet_of(&ell, &leaning, path);
+        near(
+            area,
+            length * (1.0 + wide),
+            1e-9,
+            &format!("{what} leaning L"),
+        );
+    }
 }

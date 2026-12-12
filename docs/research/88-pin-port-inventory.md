@@ -89198,6 +89198,56 @@ check, so there is no pin figure. Removed: none. retries: none. slow-downs: none
 sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
 
 
+## PF3058 as built (12-06): a radial line swept round a closed wavy spline
+
+SolidCraft's `a_single_face_sheet_that_crosses_the_body_splits_it` (#18891, PF3018 B9) sweeps
+the line `(15, 0)-(25, 0)` of the plane `z = 9` round the closed Catmull-Rom spline through
+`(20, 0, 9)`, `(d, d, 4)`, `(0, 20, 9)`, ... and splits the cube `18..22 x -2..2 x 7..11` by
+it. scx refused the sweep `Refusal::Placement { tilt: 1.414 }`: the plane holds the path's
+start tangent (`y`), and the free-form route carries a profile not square to the path only
+along a smooth open path (PF2693).
+
+How the pin carries it: SolidCraft's `swept_sheet` hands the chain's 3D curves to SMLib's
+sweep (`Brep::sweep` -> `prepare_curve_sweep` -> `create_sweep_scale`), which places the
+curves as drawn in the start frame and carries them by the frame chain, its closing turn
+spread evenly (`create_b_vectors_closing`, #18117). A curve has no plane there, so a line
+lying in a plane that holds the tangent is no special case to it.
+
+Here: a chain of lines in a plane holding the start tangent, on the line where that plane
+meets the plane square to the path, is the same points drawn square. `scx_make` already
+redraws such a chain for the exact sweep (kc-make8, `placed::squared`); that rule is now
+`scx_make::square_chain`, taking the path's start `(at, t)`, and `squared` reads the start
+off a path of lines and arcs and calls it. `scx_paths::path_sweep::swept` calls it for a chain
+by the plain frame, decided up front, after `re_origin_chain`. The chain is then a square
+profile, carried round the closed path as any square profile is (frame spread to close,
+`close`, one `loft_sheet`). One implementation of the rule; nothing new in the skin.
+
+Not done: an oblique profile (one whose plane does not hold its own line, e.g. a circle or arc
+tilted from the path) round a closed path still refuses `Placement`. Porting it needs the
+lean rule (`Walk::lean`) and the self-clearance proof (`scx_make::Stretches`) to take the
+spread closing turn (`omega` about the tangent: a point `w` crosses its carried plane at
+`a + Omega . (w x n)`, `|.| <= (kappa + |omega| sqrt(1 - a^2)) |w|`) and the seam's two
+neighbouring stretches; suggested as a P row.
+
+Truth (`crates/scx-paths/tests/sc_b9_wavy.rs`, un-ignored): one face; split front/back one
+region each, Full-clean solids; under the wall 30.587077587 (scx) vs 30.5870775 by an
+independent quadrature (rotation-minimising frame by double reflection over 480 000 steps of
+the exact centripetal spans, 20-point Gauss-Legendre in `x` and `y` split at the seam; 40 000
+steps 30.5870761, 160 000 30.5870774); the pin's split gives 30.587084918 / 33.412915082
+(its skin 7.4e-6 off). New test `a_line_in_a_plane_holding_the_path_s_tangent_sweeps_as_drawn_square`
+(scx-paths path_sweep): along a straight and a bent span the line drawn in the plane through
+`x` and the tangent sweeps the same band as drawn square (main: `Placement`).
+
+Cost (instructions:u, one P-core, best of 3, release builds, op = sweep run minus load-only
+run, one call per process): main refuses at 38.0M; branch builds at 4426.5M; the pin's
+`sweep_sheet_point_path_with` 583.8M. Branch is 7.58x the pin. The time is the free-form
+skin's existing arc-length walk (`Walk::at` -> `SpaceBezier::param_along`: 60 bisection steps
+of `length_between`, each splitting the span with allocations; ~75% of the op), the same for
+any closed free-form path; this slice adds only `square_chain` (a few vector products). SD
+row suggested (a cached or Newton arc-length inverse). Removed: none. retries: none.
+slow-downs: the case now builds at 7.58x the pin (above). sampled: none new (the skin is
+`Owed::PathSkin` as before). solidcore bugs: none (the pin's 7.4e-6 is within its skin's
+sampling). pin-shape: none.
 
 ## PF3022 as built (12-12, drop-tangent-1): the drop reads a stored round's rails by its definition
 
@@ -89408,3 +89458,226 @@ scx-rig `a_coil_cut_by_a_plane_through_its_tube_measures`; scx-check (above). Re
 `net_lines`; the new patch test covers its case: distinct knots strictly inside). retries: none.
 slow-downs: none (the measured volume op costs 4.7-18x less than main on these cases); not
 measured: PF3136 (one comparison). sampled: none. solidcore bugs: none. pin-shape: none.
+## PF3145 as built (12-12, elbow-trim-1): a corner vertex at the start of a joined closed-conic edge
+
+SolidCraft's mitred elbow (gate-753 record 13: tubes of radius 40 mitred on `x + z = 80`, the joint cut at
+its crease turns `(0, +-40, 80)`) refused its inner half's r 5 round (Mitre) and 2.5 chamfer (Auto) as
+`Trim { edge 16, vertex 13 }`. Cause: the blend's seam joins make the outer half one ellipse edge over
+`[3 pi / 2, 5 pi / 2]` from vertex 12 to vertex 13. At the vanishing corner 12 the insert asked whether the
+rails' common end (the vertex's point) lies on that edge (`reend_across_seams`): the ellipse's foot there
+came out a rounding short of `3 pi / 2`, and `scx_curve`'s periodic placement wraps it a whole turn round
+(`10.9956`), outside the interval. The point read as off the edge, the side chain was followed across the
+bare vertex 13 to the inner half, and edge 16 was removed; at corner 13 it was gone, hence the Trim.
+Fix: the three "does this point lie on the edge within the reach" tests of the insert (`seam_steps_to`,
+`reend_across_seams`, `crossed_at`) read the distance to the edge's piece (`piece_distance`:
+`Curve::foot_within`, the nearer end for a foot past the piece, row PF1492) instead of requiring the foot
+inside the interval. A point at an end is on the piece whichever way its foot's angle rounds; a point past
+an end and beyond reach of it stays off. The pin's route here (`blend_corner::end::side_edgeuse_across_seam_vertex`,
+the vertex placed by `intersect::curve_class::p7::onto_seam`, ledger: not-needed, replaced by these insert
+functions) decides on-edge with an SMLib parameter tolerance; scx needs none.
+- Truth: the round's volume is the elbow's plus the concave half's lens (`mitre_elbow::truth_halves` at
+  R 40, rho 5), 804516.160876625; scx 804516.160876606 (1.9e-8). The chamfer adds 166.666666 (between 0 and
+  the round's lens, 268.442). Both one made face, Full-clean (class Solid, no findings).
+- Tests: `elbow_record::the_inner_half_of_solidcrafts_elbow_rounds_as_one_face`, `..._chamfers_as_one_face`
+  (the record body as `tests/data/mitred_elbow_753.txt`, 4 KB; one body for both calls).
+- Pin: the record body does not read on the pin through STEP (no pcurves); the pin's own elbow test is
+  ported (PF2274, `elbow_halves`), its tubes' seams placed so the foot rounded inside.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+- slow-downs: the fix adds at most two curve evaluations per outside foot in those three tests.
+
+## area-pcurve-off-1 slice 1 as built (PF3142, 12-06): rail through hairline knots
+
+A second round (r4, edge 7, Defer, MitreFirst) laid after a first round (r5, edge 1) on the
+spline-wall slab failed Full with PcurveOffEdge on edge 16 (the second round's rail on the
+spline wall), gap about 2.4e-4. The edge curve lies on the wall (within 2.5e-7), but its
+pcurve, the `NetFeet::rail` Hermite (PF2940), was off by 8e-6 in u around t = 1.5. The traced
+rail had two knots 7.5e-15 apart at its seed. `rail_breaks` merged them into one node but
+took that node's Above derivative from the hairline span between them (0.8824 against 0.8857
+past it). `rail_breaks` now returns `RailBreak { t, below, above }`. A merged node keeps its
+first knot as the place and reads its Below derivative before the merged knots and its Above
+derivative past them, the same at a node merged into the end. Under Defer the 64-station
+`sampled_gap` on the support missed the bump. That is the pin's sampled method and is
+unchanged. Prove was already Full-clean on main.
+
+Test: `round_on_earlier_round` (scx-blend, data `round_on_earlier_round.txt`, the 6.4 KB
+first-round body). It checks Defer and Prove: both rounds Full-clean, 8/18/12 after the
+second round, and the volumes. On main the Defer test fails with PcurveOffEdge on edge 16
+face 2. The unit test for nodes a hair apart now expects the below/above reads.
+
+Volumes: the slab is 12000. scx gives 11525.316988 after the first round and 11221.519859
+after the second (Prove). An independent integral that continues the wall's spline past its
+last knot by its last polynomial piece gives 11525.316992 / 11221.519867. Continuing it by
+the end tangent gives 11525.292192 / 11221.486912, and the pin's first round (11525.292191)
+matches that. The 0.025 difference (2.2e-6 relative) comes from how the support surface is
+extended, not from an error. The pin cannot read the second-round body, so there is no pin
+figure for it.
+
+Cost: same count of jet reads per node as before, so no added work. Not measured by
+instruction count. Removed: none. retries: none. slow-downs: none. sampled: none new (the
+Defer support check is the pin's 64-station sample, unchanged). solidcore bugs: none.
+pin-shape: none.
+## PF3206 step-axis-1 as built (12-06)
+
+`scx_step` `products.rs::operator`: where `axis2` (or +Y) leaves no Y after being made square to `axis3` and `axis1`, Y is `Z` x `X`, as the pin's `solidcore-step` `read.rs::operator_axes` takes it (the standard's `second_proj_axis` derives none). An operator with `axis1` along +Y and no `axis2` now places the item (a quarter turn about Z). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y` (was ignored, PF3206). docs/12 entry `step-operator-axis1-without-axis2`. Retries: none. Slow-downs: none (a cross product on a path that used to return `None`). Sampled: none. Pin-shape: none.
+
+## PF3139 as built (12-06, offset-fold-1): a continuation that turns back is refused before the fit
+
+SolidCraft's folding form wall (records-753 item 3: six faces, face 0 a 19 x 19 bicubic) shelled
+6.825178 mm in under `Proofs::Prove` ran past 300 s in face 0's certified offset fit. Cause: no
+face's Natural continuation is proved (`keeps_normal`), so the face's base runs on Ruled by the
+pin's one margin. That ruled continuation turns back on itself past two sides (its normal flips
+across the lines v = 0.04 and v = 0.96 in the u margin, and u = 0.035 and u = 0.96 in the v margin).
+There `B + d N` has no definition. The fit's cells across those lines never get a finite enclosure,
+and each pass halves them again (8 x 8 to 468 x 468 cells by pass 9, at about 120 s), always
+outside the face's box. Given time, it would have ended `ProceduralError::Unbounded`. A margin
+fold is not the cause: PF1908 tests build with folds in the margin.
+
+Fix (scx-surface `procedural/offset.rs`, "The box past the face"): under `Prove`,
+`Offset::capped` on a net base proves the base's normal nonzero over the fit box `over`, past the
+fold check's box `regular`, before the fit. Pieces on a pole's band are left out, since the
+factor gives the normal there. The proof uses `Surface::normal_unproved_in`, the search of
+`normal_proved_over`, which now names its first unproved piece. Where some piece stays unproved
+after 8 splits, the offset is refused `Unbounded` at that cell, the same cause the fit would end
+with. The route is decided from the geometry, once, with no retry. `Defer` is unchanged.
+
+The pin refuses the same call in 14.3 s, in `query::normal::exact_of`: "an offset surface's
+normal is its base's only where it does not fold". That is a capability limit of its certified
+normal query, not a fold proof, so there is no pin function to port and no ledger key moves.
+
+Test: `folding_form_wall` (scx-offset). At -12 mm the shell is refused `WallTooThin`, room
+7.184398, as before. At -6.825178 mm face 0 is refused `Unbounded` at a cell outside [0, 1]^2.
+No time is asserted; the runner times it: 0.6 s in the test profile, was more than 300 s. The
+scx-offset tests (803) pass, and t_rig shell/ passes.
+
+Cost (instructions:u, one pinned core, best of 3, test profile, debug assertions on):
+
+- PF3139 case: main does not return in 300 s; the branch takes 17.366G (whole test, including
+  the record read). The pin takes 14.3 s release (wall; not counted).
+- Added work on faces whose fit box runs past the face:
+  - offset_nurbs `a_nurbs_top_moves_out...`: 115.605G before, 115.628G after (+0.02%);
+  - shell_open_nurbs_face `deep_dip`: 36.597G before, 36.608G after (+0.03%);
+  - railed_loft_shell `the_pins_railed_loft...`: 202.92G before, 202.97G after (+0.02%).
+
+Retries: none. Slow-downs: the proof pass over the fit box, at most +0.03% on the cases above
+(`// perf:` at the call). Sampled: none. Solidcore bugs: none (the pin's refusal is a capability
+limit, worded as a fold). Pin-shape: none.
+## PF3158 as built (12-12, sweep-l-1): a wall that collapses to an edge is refused, not built failing Full
+
+**The defect.** A profile carried rigidly from where it lies (an oblique open chain along lines,
+kc-make6; an oblique plain profile along a smooth open free-form path, PF2693) in a plane a hair
+off holding the path's start tangent passed both walls' tests: they ask only that the plane be
+carried across itself past its rounding (`along::one_way`, `gamma(8)`; `Walk::lean`, the same),
+and a plane 1e-10 off holding is. An L-chain (-1, 0)-(0, 0)-(0, -1) there has its second leg
+along the path to 1e-10, so its wall is a strip 1e-10 wide, below the zone: the sweep built a
+two-face sheet (area `L + 1e-9`) that failed the Full check, along the straight spline and along
+the line alike (sweep-review-1's probes).
+
+**The rule.** `scx_make::collapsed_wall`: a line segment of the section whose placed direction
+`e` has `|e x t| <= zone` for a straight piece of direction `t` sweeps a wall within the zone of
+an edge. The carry keeps every profile direction's angle to the tangent (the rotation-minimising
+frame turns about the binormal; a corner's turn takes `t1` onto `t2`), so the width is the same on
+every straight piece. The exact route (`walls.rs`, oblique sections) asks it on each line piece
+with the section placed there and refuses `LawFault::Crossing` at that piece, as the plane
+holding the line exactly is refused (`one_way`); arc pieces revolve such a segment into a real
+wall (kc-make8's bent chain round the quarter turn) and are not asked. The skin route asks it at
+the start in `Walk::lean` and refuses `Refusal::Placement`, as the plane holding the tangent
+exactly is; on a curved span the bend rule read through the lean (`reach / |n . t0|`) passes
+only where the span's turn keeps the same wall within the zone too, so the start decides. No
+tolerance raised: the zone is the document's.
+
+**Results.** straight/L and line/L (plane y = (0, 1e-10, 1)): built failing Full on main, now
+`Placement` and `Crossing { At(0) }`. The same plane's line across the path (through the start,
+and half a unit along it) builds as before, `2 L` Full-clean; the L in a plane leaning 30 degrees
+builds as before, `L (1 + |y x t|)`. On a bent free-form path the near-holding L now refuses
+`Placement` at the start where it refused `Crossing` from the bend rule (same input refused, the
+name changes). The pin (SolidCraft's `sweep_sheet_point_path_with`) builds the straight case as
+one face of area 10, dropping the leg with no error, and refuses the line case (SMLib status
+1001): docs/12 `sheet-sweep-drops-leg-along-path`.
+
+**Costs** (instructions:u, best of 3 to 5, one P-core, the op alone: the run less the load-only
+run; scx release probe, debug assertions off; pin through SolidCraft's adapter, release):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| straight L, 1e-10 off holding | 169.8M (built, fails Full) | 0.23M (refused) | 10.81M (built, leg dropped) |
+| line L, 1e-10 off holding | 0.12M (built, fails Full) | under noise (refused) | 0.38M (refused) |
+| line across, same plane (built) | 0.09M | 0.09M | n/m |
+| straight across, same plane (built) | 137.5M | 137.5M (+1k) | 9.0M |
+| straight L leaning 30 (built) | 169.8M | 169.8M (+7k) | 22.2M |
+
+The built cases' 15x and 7.6x against the pin are the existing free-form skin (SD373), not this
+row's. Tests: `crates/scx-paths/tests/path_sweep.rs`
+`an_l_chain_a_hair_off_holding_the_tangent_is_refused` (both routes refused, controls built
+Full-clean at their closed forms). The stale module doc of `path_sweep.rs` (a plane holding the
+tangent "is `Refusal::Placement`") now names the squared chain (PF3058) and this rule.
+
+Check lines: sampled: none. retries: none. slow-downs: none (+1k and +7k instructions on the built
+controls, under noise). pin-shape: none. solidcore bugs: `sheet-sweep-drops-leg-along-path`.
+
+## PF3055 as built (12-06, area-roll-ball-1): a joined loop is closed to the bit at its longer end leg
+
+A half roll (r 48 to 50 about z, y >= 0, z 0 to 40) less a ball r 6 centred 2e-4 inside its
+outside face built one solid with the exact removed volume (215.764986193, 4.6e-13 rel) but
+Full found a CurveShape Kink on the ball's edge at t 37.7076. The edge's loop is two field
+arcs joined at the sphere's two seam nodes: one loose arc refitted by the sampled span test
+(`scx_ssi::general::refit`, its ends solved onto the intersection) and one taken as traced
+(its ends the nodes' chord points), 3.1e-7 apart at each node. `Found::traced` joined them at
+one node (dropping the second arc's first control point for the first's last) and marked the
+loop closed with its ends still 3.1e-7 apart; `turned` then cut the loop at the sphere's seam
+vertex, 1.3e-5 along the refitted arc, and kept the head's start at the tail's end, so the
+short piece's first control point moved by the gap: a 4 degree turn over its first leg.
+
+Now (faceface.rs `shut`): every arc read closed after the joins is closed to the bit as
+`loop_of` closes one, by moving the end control point whose leg is the longer onto the other
+(a move of `g` turns a leg of length `l` by at most `g / l`). Every move is stated: the node
+and rim joins grow the joined arc's stated distance bound and sampled deviation by the joint
+gap (`joint_gap`), and the closure by the closing gap (the curve moves by at most the gap, a
+convex combination of control points). Both moves went unrecorded before. The edge's record
+goes 4.78e-6 -> 5.41e-6 (Sampled TracedSpan, as before).
+
+Costs (instructions:u, op only, best of 3, one pinned core, main box; scx from the test
+profile with debug assertions on; pin release probe, one call per process, its half roll
+built as tube r50 - r48 cut by a box):
+
+| case (ball centre from axis) | main | branch | pin |
+|---|---|---|---|
+| 50 - 2e-4 (PF3055, now Full-clean) | 3.282G | 3.180G | 2.377G (builds, valid) |
+| 50 - 1e-4 | 1.622G | 1.620G | 2.335G |
+| 50 (PF3054, still 2 RadialOrder undecided) | 24.434G | 24.434G | 2.551G |
+
+Test: `sc_sheet_cuts::a_ball_just_inside_a_rolls_face_is_cut_alike` un-ignored. PF3054 not
+reached (time box): its two RadialOrder pairs (Exhausted) sit 0.06 before each end of the two
+edges through the sphere's poles; scx's op there is 9.6x the pin's (test profile).
+
+Check lines: sampled: none new (the moves grow existing Sampled/Certified-path bounds, no new
+site). retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.
+
+## PF3055 review fix as built (12-06, area-roll-ball-2): a moved curve grows every record of it
+
+roll-review-1 found `Stated::grown` grew only the distance bound when `shut` and the node and
+rim joins move the 3D curve. The pcurves stay where they were, so the pcurve residual
+`|S(p(t)) - C(t)|` (the edge's `Claim::PcurveOnSurface` record) and the PF2656 definitions
+(`Stated::definitions`, the arc's `Definitions`) must grow by the move too, as PF2118's
+`past_speck` already did. Now `Stated::grown` is gone; `shut` and both joins use
+`Stated::moved` (rounded up, unchanged for a zero move) and grow the arc's definitions by the
+same gap (`moved_defs`; the joins compute `joint_gap` once). past_speck's bounds now round up.
+
+Exposure: on the suite the one certified loop shut across a real gap (seam_hair's
+`a_tilted_cut_just_off_a_tubes_seam_gives_the_closed_form_solid`, gap 5.0e-6, on_surface
+[2.5e-6, 3.2e-6], no definitions) drops its pcurves (`[None, Some(!closes)]`), so no record
+read changes there; the new unit test shows the bound on such a loop's kept pcurves.
+
+Test: `faceface::speck_tests::a_loop_shut_across_a_gap_states_the_move_in_its_pcurve_records`
+(a certified loop on z = 0 shut across 5e-6: the residual reaches ~5e-6, past the old 1e-9
+record, and each record, the definitions boxes included, covers the moved curve). t_rig
+`SCX_RIG_ONLY=booleans/`: 491 lines, identical to rig_count.txt.
+
+Costs (instructions:u, one pinned core, main box; scx whole test, test profile with debug
+assertions, best of 4, load-only 0.003G; pin op only, release probe, one call per process,
+best of 3): ball 2e-4 inside the roll (PF3055) main 57.745G (fails Full), PF3055 61.000G,
+this fix 61.000G (runs spread 61.0-63.4G on both); seam_hair tilted cut PF3055 16.176G, this
+fix 16.800G best of 3 (the same spread; the change is a few additions per closed arc). Pin op
+on the ball: 2.467G (2.732G less 0.265G load).
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (constant work per moved
+arc). pin-shape: none. solidcore bugs: none.

@@ -7,6 +7,14 @@
 //! makes it; the body a `4 x 4 x 4` cube astride the spline's start. Truth: exact counts (one
 //! face, one region each side) and each side a closed solid checking clean, the two filling
 //! the cube.
+//!
+//! The wall is the line carried rigidly by the path's rotation-minimising frame (its closing
+//! turn spread evenly, here none: the path is symmetric), so the volume of the cube under it
+//! is 30.5870775 by an independent quadrature (the frame by double reflection over 480 000
+//! steps along the spline's exact centripetal spans, the wall's height over a 20-point
+//! Gauss-Legendre grid in `x` and `y`, split at the seam `y = 0`; 30.5870761 at 40 000 steps,
+//! 30.5870774 at 160 000). The pin's split gives 30.587084918 and 33.412915082, its skin
+//! 7.4e-6 off.
 #![allow(
     missing_docs,
     clippy::unwrap_used,
@@ -30,6 +38,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_paths::{PathPiece, PointPath, sweep_point_path_open};
 use scx_planar::{Polycurve, Segment};
 
+/// The volume of the cube under the wall (module docs).
+const UNDER: f64 = 30.587_077_5;
+
 fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -38,7 +49,6 @@ fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 #[test]
-#[ignore = "PF3058: a radial line swept round the closed wavy spline is refused (Placement)"]
 fn a_single_face_sheet_that_crosses_the_body_splits_it() {
     let d = 20.0 / SQRT_2;
     let p = Point3::new;
@@ -100,15 +110,19 @@ fn a_single_face_sheet_that_crosses_the_body_splits_it() {
         )
         .unwrap();
         assert_eq!((sides.front.len(), sides.back.len()), (1, 1), "two parts");
-        let mut total = 0.0;
+        let mut volumes = Vec::new();
         for r in sides.front.iter().chain(&sides.back) {
             let (part, _) = sides.done.body.part(&[*r], &doc).unwrap();
             let found = scx_check::check(&part, cx, Scope::Full).unwrap();
             assert!(found.is_clean(), "{r:?}: {found:?}");
             assert_eq!(found.class, Class::Solid, "{r:?}");
-            total += region_volume(&part);
+            volumes.push(region_volume(&part));
         }
+        let total: f64 = volumes.iter().sum();
         assert!((total - 64.0).abs() < 1e-6, "{total}");
+        // the side under the wall against the quadrature (module docs)
+        let under = volumes.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((under - UNDER).abs() < 1e-6, "{volumes:?}");
     });
 }
 

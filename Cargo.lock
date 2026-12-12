@@ -883,6 +883,7 @@ dependencies = [
  "scx-check",
  "scx-curve",
  "scx-hlr",
+ "scx-local",
  "scx-make",
  "scx-mass",
  "scx-mesh",

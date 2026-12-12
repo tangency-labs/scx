@@ -49,6 +49,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`near-touch-union-two-lumps`](#near-touch-union-two-lumps): the union of two balls that barely overlap comes back as two separate balls.
 - [`sub-resolution-lump-refused-where-the-pin-empties`](#sub-resolution-lump-refused-where-the-pin-empties): the intersection of two cubes that share only a wedge thinner than the resolution comes back empty (scx refuses it on purpose).
+- [`step-operator-axis1-without-axis2`](#step-operator-axis1-without-axis2): a STEP transformation operator with `axis1` along +Y and no `axis2` is indeterminate in the standard; scx takes the pin's `axis3` x `axis1` so the item is placed.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
@@ -89,6 +90,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
+- [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
 
 **Wrong intersections, projections and sections**
 
@@ -1039,6 +1041,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe of `solidcore_ops::surface_cvs::move_face_cvs`): its fold test (`face_spline_sheet`, the normal at a 5 by 5 grid of the box) misses the fold, so every edit builds and its check passes; raising the reflex corner gives -7.733333333 at t = 1.7 and -8.266666667 at t = 1.8 (the closed form's magnitude, the wrong sign).
 - scx: the patch's normal at each corner of its net is decided from three net points (`scx_make::editable` `corner_faces_away`); a corner facing away by more than the zone refuses `EditableUnsupported::Folds` without sampling. Tests: `crates/scx-make/tests/editable_sheet.rs` `a_shallow_dart_whose_patch_folds_at_its_reflex_corner_is_refused`, `crates/scx-local/tests/net_edit_plane.rs` `a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds`.
 - Evidence: research 88, "PF2987 review fixes as built".
+- Seen: current pin.
+
+### `sheet-sweep-drops-leg-along-path`
+
+**An L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.**
+
+- Input: SolidCraft's `sweep_sheet_point_path_with`, the chain (-1, 0)-(0, 0)-(0, -1) on the plane through the origin with x = X and y = (0, 1e-10, 1) (normalised), along the spline through (0, 0, 0), (0, 0, 5), (0, 0, 10) (straight, length 10); row `PF3158`.
+- Truth: the first leg, square to the path, sweeps a band of area 10; the second leg runs along the path to 1e-10, so its wall is a strip 1e-10 wide from z = -1 to z = 10 (area 1.1e-9, closed form): an edge at any tolerance, not a face, and a part of the asked sheet that no valid sheet can hold (its stretch below z = 0 is a dangling edge).
+- solidcore (ba1011fe0d, probe through SolidCraft's adapter): one face, area 10.000000000, its check passing: the second leg is gone, and nothing says so. Along the polyline (0, 0, 0)-(0, 0, 5) the same chain is refused (SMLib status 1001).
+- scx: refused by name, as the plane holding the path exactly is: `Refusal::Placement` along the spline, `LawFault::Crossing` along the line (`scx_make::collapsed_wall`); before PF3158 it built a two-face sheet with the 1e-10 strip that failed the Full check. Tests: `crates/scx-paths/tests/path_sweep.rs` `an_l_chain_a_hair_off_holding_the_tangent_is_refused`.
+- Evidence: research 88, "PF3158 as built".
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
@@ -3173,4 +3186,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ba1011fe0d, through SolidCraft's test): refused.
 - scx: the rounds built as without the setbacks (same volume, Full clean), each setback named by `WarningKind::PickNotHonoured { why: NotHonoured::SetbackOffItsEdge }` on its edge (07 §12 rule 4); before row `PF3114` scx built the same body and said nothing. Tests: `crates/scx-blend/tests/sc/b5/setback.rs`.
 - Evidence: research 88, "PF3114 pick warnings slice 1 as built".
+- Seen: current pin.
+
+### `step-operator-axis1-without-axis2`
+
+**A pin-parity convention, not a pin bug: a `CARTESIAN_TRANSFORMATION_OPERATOR_3D` with `axis1` along +Y and no `axis2` has no Y in ISO 10303-42 (`second_proj_axis` takes +Y made orthogonal to `axis3` and `axis1`, which vanishes); both readers take `axis3` x `axis1`.**
+
+- Input: a mapped item placed by `('','',#axis1,$,#origin,1.,#axis3)` with `axis1` = +Y and `axis3` = +Z (SolidCraft-derived `sc_b18_step.rs`, `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y`).
+- Truth: the standard derives no Y here, so any right-angled completion is a choice; `axis3` x `axis1` is the one that keeps the frame right-handed (a quarter turn about Z, as `axis1` = +Y with `axis2` = -X gives).
+- solidcore (ba1011fe0d, `solidcore-step` `read.rs::operator_axes`): `Y` = `Z` x `X` where nothing is left of `axis2` (or of +Y).
+- scx: the same fallback in `scx-step` `products.rs::operator` (row PF3206; before it, the item was left unplaced). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y`.
 - Seen: current pin.
