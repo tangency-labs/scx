@@ -90933,3 +90933,16 @@ Follows PF3224 + PF3225, which listed these three gaps. No pin op for any of the
 
 Check lines: sampled: none. retries: none. slow-downs: none (added scans: two `is_finite` checks per `placed`/`turned`; per `from_segments` one `without_short` pass and one `Polycurve::new`, which is box-tree `O(n log n)` pair tests, once per part build; `near` two `is_finite` checks). pin-shape: none. solidcore bugs: none.
 
+## PF3169 as built (12-12, foot-within-1): geom's `foot_within` reads the BL33 rule
+
+`Ctx::foot_within` (scx-blend `geom.rs`, used by `across_end_seams` to decide whether the rails' end lies on a side edge
+or on the steps' edges beyond it) still required the foot inside the edge's interval. PF3145 had moved the three
+on-edge tests of `insert.rs` to `Curve::foot_within(interval, q, inv).distance <= reach` (a foot past an end is the
+nearer end's); geom now does the same, through one free function `within_reach` (testable without a `Ctx`). A point at
+an edge's end is on the edge whichever way its foot's angle rounds; a point past an end beyond reach stays off. An
+inversion that reads no foot is still "not on it"; budget and stop still pass through.
+- Tests: `geom::tests::a_point_past_an_edges_end_within_reach_is_on_the_edge` (a line over `[0, 1]`: a point
+  `0.5 reach` past either end is on it, which the old inside-the-interval test read as off; `2 reach` past is off).
+- Flips: 0. The whole scx-blend program (2315 tests) passes unchanged; `t_rig` (10 tests, `rig_corpus_progress` gate included) passes with no line moved.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+- slow-downs: one `foot_within` call (two curve evaluations) only for a foot outside the interval; none for an inside one.
