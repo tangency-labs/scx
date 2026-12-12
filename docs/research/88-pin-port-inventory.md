@@ -88508,6 +88508,10 @@ debug assertions off on one host, the pin's release probe on another (instructio
 - sampled: `scx-boolean/src/build.rs` `record_bridged`, `Owed::BridgeGap`, on every bridged span (the pocket's four
   sub-resolution shortfalls, the moved-side repros, rod sweep cases rule 1 bridges). solidcore bugs: none new.
   pin-shape: none.
+
+## PF3050 as built (12-06)
+
+No kernel change (coordinator ruling 12-12, option A). The union of cubes touching only at a corner builds two solids, 12 faces, volume 2000, one shared vertex; Full lists exactly `VertexNotManifold { pieces: 2 }` there, as docs/12 `check-passes-non-manifold-vertex` records. The ported SolidCraft test `sc_b8::history::cubes_touching_at_a_vertex_unite_into_two_solids` is re-expected to that and un-ignored. Splitting the vertex as the pin does fails scx's Full check another way (VerticesWithinCoincidence, ShellsTouch). Probes of the same pair and of a 4-cube on its corner touching a block's face interior and edge, and a 45-degree cube whose edge lies on a face: intersect is empty and subtract leaves the block (Full-clean) in every case; the edge contacts build a 4-fin radial edge, Full-clean; the corner on an edge lists the same one VertexNotManifold; the corner on a face interior is held by a point loop in the face and Full lists nothing, since `structure::pinched` skips collapsed uses (inconsistent with the corner-on-corner and corner-on-edge cases; row suggested to the coordinator).
 ## PF2811 as built (12-06, blend-kink-3): a turn of two rounds on a shared support holds the rails' crossing exactly
 
 No pin route: the pin's turn corner takes the rails' first meeting off its own marched net
