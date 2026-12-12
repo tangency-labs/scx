@@ -641,7 +641,6 @@ fn stepped_plate_outline_chamfers_after_step_moves_and_near_tangent_turns() {
 /// (its last plate): with a concave kink of 1e-4 radian at the +y step's joints, which forces
 /// a mitred turn between plane and curved chamfers, the same ([`stepped_run`]).
 #[test]
-#[ignore = "PF3039: the chained chamfer's mitre at the kinked step joint (978, 35, 66) is untraced"]
 fn stepped_plate_outline_chamfers_through_a_near_tangent_kink() {
     let (kinked, all, perim) = stepped_plate(978.0, 978.0, 1.0e-4);
     stepped_run(&kinked, &all, perim, "kinked", 2e-3);

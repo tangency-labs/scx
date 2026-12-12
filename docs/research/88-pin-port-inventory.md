@@ -92359,3 +92359,71 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3039/PF3043 as built (12-06)
+
+**PF3039**, the stepped plate with a 1e-4 rad concave kink at the +y step's joints, its outline
+chamfered 0.5 top and bottom (SolidCraft `blend.rs::stepped_plate_outline_chamfers_after_step_moves_and_near_tangent_turns`,
+its last plate). Main refused `Mitre { Untraced at (978, 35, 66) }`. The kinked arc's circle is
+tangent to the line x = 978, so the plane chamfer of that line is tangent to the arc's cone
+chamfer along the generator at azimuth 0, through the cone's apex. The closed-form section
+(scx-ssi, through the apex) is that one tangent generator, and neither of the mitre's ends lies on
+it: the faces end at azimuth -1e-4 on the wall and about -8.6e-5 at the top rail, 2.3e-5 off the
+section (the reach). The march declined between the near-tangent surfaces. The two shared rails
+run within a hair of each other there, so their crossing is placed only to about the reach along
+them. Now `turn::on_generator` takes, before the section, a plane chamfer and a cone chamfer
+whose plane holds the cone's generator through the side point (both ends of it on the plane within
+`res.approx()`, and its far end on both shared rails within the reach): the mitre is that
+generator, exact (a line through the apex and a cone point lies on the cone). This is decided from
+the ends and refuses nothing, so it is no retry. The pin builds the same case by a Turn, since 1e-4 is
+more than its `behind_deg` of 4e-5. Its trace fix (126d7d83ed: `surface_plane_curve` domain
+widening, with an `ignore_status` fallback) is not ported. scx needs no trace here.
+
+**PF3043**, a plate's bottom pocket whose side edges x = +-60 are clipped by R10 through bores
+(SolidCraft `blend_smlib.rs::a_pocket_edge_clipped_by_symmetric_through_bores_chamfers_both_sides`).
+Main refused `Unrolled { End at v11, Cap { vertex: v30 } }`. At the bore end (v30), the edge's
+end face is the bore's cylinder, and `curved_cap` ran the region on past it. The run-on crossed the
+bore and cut the plate beyond it, changing face 2, and `ran_past` refused it. Now `curved_cap`
+reads whether the edge runs outside the solid that the end face's surface bounds, and whether
+that surface ends every line of the region (`crease_end::EndWall::cut`, as at a vertex of four
+edges, rows PF1997 and PF2014). In that case it ends the round on the surface (`end_wall`): the
+region stops inside the bore and is taken less the bore's solid. Other curved end faces still
+run on. `end_wall` takes its `beside` face as an option, `None` here. The pin's fix
+(1e1f2bbb36, crease-trim stitch candidates split per entity) is its stitch's, which scx does not
+have.
+
+Truth:
+- PF3043 per side: `int_{7.5}^{8} (w - 7.5)(38 - sqrt(100 - w^2)) dw` = 3.973354857424 (the
+  wedge `0 <= u <= 0.5 - z` from y = 20 to the bore's wall, w = 8 - u). The test asserts it to
+  1e-6. The pin gives 3.973354857 for each side and 7.946709715 for both, valid.
+- PF3039: the test's closed forms within 2e-3 (the pin's tolerance; the kink moves the
+  outline's own length slightly).
+
+Tests:
+- Un-ignored: scx-blend `sc_ends::stepped_plate_outline_chamfers_through_a_near_tangent_kink`
+  (chained 65.937651589, explicit 81.770984922, both Full-clean; the closed forms with the
+  plate's five r 3 arcs and the kinked arc agree to 2e-3, and the pin's release probe gives the
+  same two volumes to 1e-9) and
+  `sc_smlib_blend::a_pocket_edge_clipped_by_symmetric_through_bores_chamfers_both_sides`
+  (each side 3.973354857 and both 7.946709715, against the closed form above).
+- New unit tests: `turn::generator_tests::{a_plane_chamfer_at_a_near_tangent_kink_meets_the_cone_chamfer_on_a_generator,
+  a_plane_through_the_apex_at_an_angle_meets_the_cone_on_the_side_points_generator}`.
+- scx-blend whole: 2320/2320. t_rig (`SCX_RIG_ONLY=fillets`): 10/10, no line moved. Removed: none.
+
+Costs (instructions:u, one pinned core, best of 3, op = run less load-only; scx test program
+with debug assertions off; pin release probe, one call per process, all on one host):
+
+| case | main | branch | pin | branch/pin |
+|---|---|---|---|---|
+| stepped plate, chained (26 edges) | 2268.1M, refused | 2413.1M | 9378.9M | 0.26x |
+| stepped plate, explicit (28 edges) | 2294.6M, refused | 2458.6M | 9518.2M | 0.26x |
+| pocket, -x side | 44.4M | 44.4M | 479.0M | 0.09x |
+| pocket, both sides | 43.8M, refused | 94.2M | 569.5M | 0.17x |
+
+The work added: in every two-chamfer mitre, one plane-and-cone match, plus, only where the
+plane holds the side point's generator, two rail feet. At a curved end face, one `EndWall::cut`
+(a few chord solves over the section's hull corners).
+
+Check lines: sampled: none. retries: none. `on_generator` and the end-wall route are decided
+from geometry before the section or the run-on, and neither refuses. slow-downs: none (pocket -x
+unchanged; the others were refused). pin-shape: none. solidcore bugs: none.

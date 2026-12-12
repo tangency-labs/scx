@@ -2488,6 +2488,71 @@ fn section(
     Ok(Some((curve, over)))
 }
 
+/// The section of a plane chamfer and a cone chamfer at the side point `x` where the plane
+/// passes through the cone's apex: the cone's generator through `x`, from `x` to where it
+/// crosses the two faces' rails on their shared support (`shared`), near the crossing `c`
+/// of those rails. A line through the apex and a point of the cone lies on the cone; it
+/// is taken where both its ends lie on the plane within the resolution's approximation
+/// tolerance (the plane is flat, so the line between them is too) and its far end on both
+/// shared rails within `reach`. Decided from the ends before any intersector is asked.
+///
+/// The plane through the apex meets the cone in two generators. Where a plane chamfer meets
+/// a cone chamfer at a near-tangent kink of their edges (row PF3039, SolidCraft's stepped
+/// plate with a 1e-4 rad kink), they are nearly one, the plane tangent to the cone along a
+/// generator just past the joint: the analytic section is that tangent generator, which
+/// neither end lies on, and the two shared rails run within a hair of each other, so their
+/// crossing `c` is placed only to about `reach` along them. The generator through `x` meets
+/// both of them within the tolerance, and is the mitre.
+///
+/// `None` where the faces are not a plane and a cone, or the generator does not end so.
+///
+/// # Errors
+///
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`] from the rails' feet.
+fn on_generator(
+    f: [&BlendFace; 2],
+    shared: [&FaceRail; 2],
+    [x, c]: [Point3; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Curve, Extent1d)>, CornerError> {
+    let plane = f.iter().find_map(|g| match &g.surface {
+        Surface::Plane(p) => Some(p),
+        _ => None,
+    });
+    let cone = f.iter().find_map(|g| match &g.surface {
+        Surface::Cone(k) => Some(k),
+        _ => None,
+    });
+    let (Some(plane), Some(cone)) = (plane, cone) else {
+        return Ok(None);
+    };
+    let apex = cone.pole().point;
+    let Ok(line) = Line::through(apex, x) else {
+        return Ok(None);
+    };
+    // the point of the generator nearest the crossing, on x's side of the apex
+    let d = line.direction();
+    let tc = (c - apex).dot(d) / d.dot(d);
+    let end = line.point(tc);
+    let tol = res.approx().mm();
+    if !(tc > 0.0 && plane.closest(x).distance() <= tol && plane.closest(end).distance() <= tol) {
+        return Ok(None);
+    }
+    for rail in shared {
+        let (_, gap) = rail_foot(rail, end, budget, stop)?;
+        if !(gap <= reach) {
+            return Ok(None);
+        }
+    }
+    let Some(over) = Extent1d::new(tc.min(1.0), tc.max(1.0)).filter(|o| o.length() > 0.0) else {
+        return Ok(None);
+    };
+    Ok(Some((Curve::Line(line), over)))
+}
+
 /// Whether the run `over` of `curve`, in the plane of the chamfer face `f` and between its
 /// rails at its two ends, meets a circular rail of it further than `reach` from both.
 fn meets_ring(
@@ -2647,10 +2712,19 @@ pub(crate) fn exact_mitre(
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
     }
-    if let (Some(ea), Some(eb)) = (&fa.exact, &fb.exact)
-        && chamfered([ea, eb])
-        && let Some((curve, over)) = section([fa, fb], [x, c], reach, res, budget, stop)?
-    {
+    let chamfers = matches!((&fa.exact, &fb.exact), (Some(ea), Some(eb)) if chamfered([ea, eb]));
+    // two chamfers: a plane through a cone's apex on the generator through the side point
+    // ([`on_generator`], decided from the ends, refusing nothing: no retry), else their
+    // closed-form section
+    let found = if chamfers {
+        match on_generator([fa, fb], [a0, b0], [x, c], reach, res, budget, stop)? {
+            Some(g) => Some(g),
+            None => section([fa, fb], [x, c], reach, res, budget, stop)?,
+        }
+    } else {
+        None
+    };
+    if let Some((curve, over)) = found {
         return end_exact(
             body,
             all,
@@ -5208,5 +5282,164 @@ mod side_turn_tests {
         assert_eq!(at0.y_interval(), d.y_interval());
         let at1 = toward_end(&d, 1, 0.25).unwrap();
         assert_eq!(at1.x_interval(), Extent1d::new(0.0, 8.25).unwrap());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod generator_tests {
+    //! Row `PF3039`: a plane chamfer and a cone chamfer whose edges meet at a near-tangent
+    //! kink meet on the cone's generator through the side point ([`on_generator`]).
+
+    use core::f64::consts::FRAC_PI_4;
+
+    use scx_brep::{EdgeId, FaceId, VertexId};
+    use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cone, Plane, Surface};
+
+    use super::{BlendFace, FaceEnd, FaceRail, on_generator};
+
+    /// A rail along `curve` over `over` (its pcurves placeholders: only the curve is read).
+    fn rail(curve: Curve, over: Extent1d) -> FaceRail {
+        let flat = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        FaceRail {
+            face: FaceId::from_raw(0),
+            curve,
+            over,
+            on_blend: flat.clone(),
+            on_support: flat,
+            closed_form: true,
+            bound: None,
+            pole: false,
+        }
+    }
+
+    /// A face on `surface` with its shared rail `shared` (the other a copy).
+    fn face(surface: Surface, shared: FaceRail) -> BlendFace {
+        let end = FaceEnd::Corner {
+            vertex: VertexId::from_raw(0),
+        };
+        BlendFace {
+            edge: EdgeId::from_raw(0),
+            surface,
+            exact: None,
+            proof: None,
+            sampled: None,
+            rails: [shared.clone(), shared],
+            ends: [end.clone(), end],
+            turned: [None, None],
+            ends_owed: [[None; 2]; 2],
+            against: false,
+            plane_group: None,
+        }
+    }
+
+    fn z_frame(z: f64) -> Frame {
+        Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    }
+
+    /// The point of the 45 degree cone `rho = 3 + z` at azimuth `a` and height `z`.
+    fn on_cone(a: f64, z: f64) -> Point3 {
+        let rho = 3.0 + z;
+        Point3::new(rho * fmath::cos(a), rho * fmath::sin(a), z)
+    }
+
+    /// The cone chamfer `rho = 3 + z` (its top rail the circle of radius 3.5 at `z = 0.5`) and
+    /// the plane chamfer through the cone's apex and its generator at azimuth 0, turned about
+    /// that generator by `tilt` (its top rail where it meets `z = 0.5`).
+    fn pair(tilt: f64) -> [BlendFace; 2] {
+        let cone = Cone::new(
+            z_frame(0.0),
+            Length::from_mm(3.0),
+            FRAC_PI_4,
+            Sense::Forward,
+        )
+        .unwrap();
+        let circle = Circle::new(z_frame(0.5), Length::from_mm(3.5), Sense::Forward).unwrap();
+        let top = rail(Curve::Circle(circle), Extent1d::new(-1.0, 1.0).unwrap());
+        let apex = Point3::new(0.0, 0.0, -3.0);
+        let along = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+        let side = Vec3::new(0.0, 1.0, 0.0);
+        let n = along.cross(side) * fmath::cos(tilt) + side * fmath::sin(tilt);
+        let plane = Plane::new(Frame::new(apex, n, along).unwrap());
+        // the plane's top rail: through its point at height 0.5 on the generator, along the
+        // plane's direction square to z there
+        let p = apex + along * (3.5 * core::f64::consts::SQRT_2);
+        let dir = n.cross(Vec3::new(0.0, 0.0, 1.0));
+        let line = rail(
+            Curve::Line(Line::new(p, dir).unwrap()),
+            Extent1d::new(-5.0, 5.0).unwrap(),
+        );
+        [
+            face(Surface::Plane(plane), line),
+            face(Surface::Cone(cone), top),
+        ]
+    }
+
+    fn generator(f: &[BlendFace; 2], ends: [Point3; 2]) -> Option<(Curve, Extent1d)> {
+        on_generator(
+            [&f[0], &f[1]],
+            [&f[0].rails[0], &f[1].rails[0]],
+            ends,
+            2.3e-5,
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// The stepped plate's joint: the plane tangent to the cone along its generator at
+    /// azimuth 0, the cone chamfer's face ending at azimuth -1e-4, its side point there on
+    /// the wall (`z = 0`), and the shared rails' crossing placed 3e-5 off along them (their
+    /// crossing is that ill-conditioned). The mitre is the generator through the side point,
+    /// up to the top rails.
+    #[test]
+    fn a_plane_chamfer_at_a_near_tangent_kink_meets_the_cone_chamfer_on_a_generator() {
+        let f = pair(0.0);
+        let x = on_cone(-1.0e-4, 0.0);
+        let c = Point3::new(3.5, -3.0e-5, 0.5);
+        let (curve, over) = generator(&f, [x, c]).unwrap();
+        let Curve::Line(_) = curve else {
+            panic!("{curve:?}")
+        };
+        let ends = [over.min(), over.max()].map(|t| curve.point(t));
+        assert!(ends.iter().any(|p| (*p - x).length() < 1e-12), "{ends:?}");
+        let top = on_cone(-1.0e-4, 0.5);
+        // the crossing read square onto the generator: within its own offset of the top rail
+        assert!(ends.iter().any(|p| (*p - top).length() < 1e-7), "{ends:?}");
+    }
+
+    /// A plane through the apex at a real angle to the cone meets it in two generators, at
+    /// azimuths 0 and `-2 atan(sqrt 2 tan t)` for the turn `t`: on the second, the side
+    /// point's, the mitre is that generator up to the rails' crossing. A side point off
+    /// the plane (a cone point away from the generator) is no such mitre.
+    #[test]
+    fn a_plane_through_the_apex_at_an_angle_meets_the_cone_on_the_side_points_generator() {
+        let t: f64 = 0.3;
+        let f = pair(t);
+        let a = -2.0 * fmath::atan(core::f64::consts::SQRT_2 * fmath::tan(t));
+        let (x, c) = (on_cone(a, 0.0), on_cone(a, 0.5));
+        let (curve, over) = generator(&f, [x, c]).unwrap();
+        let ends = [over.min(), over.max()].map(|t| curve.point(t));
+        assert!(ends.iter().any(|p| (*p - x).length() < 1e-12), "{ends:?}");
+        assert!(ends.iter().any(|p| (*p - c).length() < 1e-9), "{ends:?}");
+        let f = pair(0.0);
+        assert!(generator(&f, [on_cone(-0.3, 0.0), on_cone(-0.3, 0.5)]).is_none());
+        // two planes are not a plane and a cone
+        let two = [f[0].clone(), f[0].clone()];
+        assert!(generator(&two, [on_cone(0.0, 0.0), on_cone(0.0, 0.5)]).is_none());
     }
 }
