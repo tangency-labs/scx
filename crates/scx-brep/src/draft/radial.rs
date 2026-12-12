@@ -110,15 +110,21 @@ impl Draft {
     ///
     /// [`FinOrderError`]; the fins are then left as they were.
     pub fn order_fins(&mut self, edge: EdgeId, zone: f64) -> Result<(), FinOrderError> {
-        let order = self.radial(edge, zone)?;
+        let order = self.radial_order(edge, zone)?;
         self.adjacency_mut(edge)
             .ok_or(FinOrderError::Malformed { edge })?
             .fins = order;
         Ok(())
     }
 
-    /// The fins of `edge` in radial order.
-    fn radial(&self, edge: EdgeId, zone: f64) -> Result<Vec<Fin>, FinOrderError> {
+    /// The fins of `edge` in radial order (see the module), read without moving them: what
+    /// [`Draft::order_fins`] would put there, for a caller that reads the sectors about an
+    /// edge before it builds.
+    ///
+    /// # Errors
+    ///
+    /// [`FinOrderError`], as [`Draft::order_fins`].
+    pub fn radial_order(&self, edge: EdgeId, zone: f64) -> Result<Vec<Fin>, FinOrderError> {
         let malformed = || FinOrderError::Malformed { edge };
         let tied = || FinOrderError::Tied { edge };
         let e = self.edge(edge).ok_or_else(malformed)?;

@@ -513,9 +513,12 @@ fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
 /// whose line is the sole link between the material either side of it, read on the first
 /// pass's arrangement `m`, `cls` (`PF3057`, ruling B of 12-12). The pieces the selection
 /// `pinch` keeps (a solid cell on one side, a void on the other, as [`Labels::sides`] reads
-/// each) are joined across every edge but the touches' lines; a line whose kept pieces then
-/// lie in two or more parts was the only thing joining them (a disc tangent to a block's side
-/// from inside, cut through it, leaves two posts meeting only along that line). Its wall is
+/// each) are joined across every edge but the touches' lines, and across each line's
+/// material sectors (two fins with material between them bound one piece of material, so
+/// two voids inside one solid meeting along the line are one part, F1 of linemeet-review-1);
+/// a line whose kept pieces then lie in two or more parts was the only thing joining them (a
+/// disc tangent to a block's side from inside, cut through it, leaves two posts meeting only
+/// along that line, each material sector between one post's fins). Its wall is
 /// no wall of the result: the two solids share the line, the edge of four fins (D5). A line
 /// with the material joined round it elsewhere (a hole at a wall's end) is not named, and its
 /// wall is opened (PF2786).
@@ -524,11 +527,13 @@ fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
 /// (a ring touched at two places) are each named. A piece a coincident pair's copy stands for
 /// is not joined (its copy is), which reads no more joins than the build keeps.
 ///
-/// Its work is one pass over the draft's faces and their uses.
+/// Its work is one pass over the draft's faces and their uses, and where a line parts the
+/// pieces across edges, the radial order of each touch line's fins.
 ///
 /// # Errors
 ///
-/// [`BooleanError::Defect`] for a piece whose operand face is missing.
+/// [`BooleanError::Defect`] for a piece whose operand face is missing;
+/// [`crate::pinch::radial_order`]'s errors at a touch line (as the build's own order there).
 pub(crate) fn sole_links(
     ops: Operands<'_>,
     ff: &FaceFace,
@@ -555,27 +560,30 @@ pub(crate) fn sole_links(
                 .map(|&pair| (e, pair))
         })
         .collect();
-    let mut kept: BTreeSet<FaceId> = BTreeSet::new();
+    // Each kept piece, with its material side (0 its front, 1 its back).
+    let mut kept: BTreeMap<FaceId, usize> = BTreeMap::new();
     for (&f, &(side, of)) in &cls.owner {
         let Some(&c) = cls.class.get(&f) else {
             continue;
         };
         let back = material_back(ops.of(side), of)?;
-        if Labels::PLAIN
-            .sides(ops, side, of, c, back)?
-            .is_some_and(|[front, behind]| pinch.solid(front) != pinch.solid(behind))
+        if let Some([front, behind]) = Labels::PLAIN.sides(ops, side, of, c, back)?
+            && pinch.solid(front) != pinch.solid(behind)
         {
-            kept.insert(f);
+            kept.insert(f, usize::from(pinch.solid(behind)));
         }
     }
     let at: BTreeMap<scx_brep::EdgeId, Vec<FaceId>> = fins
         .into_iter()
         .map(|(e, on)| {
-            let mine = on.into_iter().map(|(f, _)| f).filter(|f| kept.contains(f));
+            let mine = on
+                .into_iter()
+                .map(|(f, _)| f)
+                .filter(|f| kept.contains_key(f));
             (e, mine.collect())
         })
         .collect();
-    let mut parts = crate::classify::Joins::new(kept.iter().copied());
+    let mut parts = crate::classify::Joins::new(kept.keys().copied());
     for (e, faces) in &at {
         if lines.contains_key(e) {
             continue;
@@ -586,19 +594,53 @@ pub(crate) fn sole_links(
             }
         }
     }
-    let mut named = BTreeSet::new();
-    for (e, &pair) in &lines {
-        let roots: BTreeSet<FaceId> = at
-            .get(e)
+    let parted = |parts: &mut crate::classify::Joins| -> BTreeSet<[FaceId; 2]> {
+        let mut named = BTreeSet::new();
+        for (e, &pair) in &lines {
+            let roots: BTreeSet<FaceId> = at
+                .get(e)
+                .into_iter()
+                .flatten()
+                .map(|&f| parts.root(f))
+                .collect();
+            if roots.len() > 1 {
+                named.insert(pair);
+            }
+        }
+        named
+    };
+    let named = parted(&mut parts);
+    if named.is_empty() {
+        return Ok(named);
+    }
+    // The parts so far are pieces joined across edges: shells, not material. Two closed
+    // voids inside one solid that meet along a line (a rod touching a cavity's face along
+    // its whole width) are two parts, though the material round them is one. A sector of
+    // space between two kept fins at a line that is material on both is one piece of it:
+    // the two faces bound one material, so join them (`PF3057` F1, linemeet-review-1).
+    // A line between two solids leaves a material sector on each side of it, each between
+    // the fins of one solid, and still parts them.
+    // perf: the radial order of each touch line's fins, only where a line parts the
+    // pieces.
+    let zone = ops.a.resolution().zone().mm();
+    for &e in lines.keys() {
+        let mine: Vec<scx_brep::Fin> = crate::pinch::radial_order(&m.draft, e, zone)?
             .into_iter()
-            .flatten()
-            .map(|&f| parts.root(f))
+            .filter(|fin| kept.contains_key(&fin.face))
             .collect();
-        if roots.len() > 1 {
-            named.insert(pair);
+        for (i, fin) in mine.iter().enumerate() {
+            let Some(next) = mine.get((i + 1) % mine.len()) else {
+                continue;
+            };
+            let material = |f: FaceId, side: usize| kept.get(&f) == Some(&side);
+            if material(fin.face, crate::pinch::after(fin.sense))
+                && material(next.face, 1 - crate::pinch::after(next.sense))
+            {
+                parts.join(fin.face, next.face);
+            }
         }
     }
-    Ok(named)
+    Ok(parted(&mut parts))
 }
 
 /// Drops from `ff` each edge stage 4 read as lying on a face of the other side where that

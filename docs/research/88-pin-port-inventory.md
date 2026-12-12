@@ -90283,8 +90283,12 @@ two shells sharing one edge of four fins, nothing opened, exact volume, Full cle
   affine along the axis, so this covers the whole line. Such pairs are listed in
   `FaceFace::touching`. Stages 5 and 6 run on that four-fin arrangement. `sole_links` then reads
   it: the pieces the selection keeps (`Labels::sides` against the pinch's solid cells) are joined
-  across every draft edge except the touch lines. A line whose kept pieces then lie in two or
-  more parts is a sole link. A touch line is any edge between a piece of the pair's plane face and
+  across every draft edge except the touch lines. Where a line then parts them, they are also
+  joined across each of its material sectors: in the line's radial order (`pinch::radial_order`,
+  the build's own rule, read without moving the fins), two kept fins with material between them
+  bound one piece of material. This makes the parts pieces of material, not shells: two closed
+  voids inside one solid that meet along the line (F1 below) are one part. A line whose kept
+  pieces still lie in two or more parts is a sole link. A touch line is any edge between a piece of the pair's plane face and
   a piece of its cylinder face, so a line that lies on the cylinder's seam is found too.
 - Where every touch is a sole link, the first pass is the answer. Otherwise
   `Interference::links` names the sole links, and stages 4 to 6 run again: the named pairs keep
@@ -90293,9 +90297,14 @@ two shells sharing one edge of four fins, nothing opened, exact volume, Full cle
 - Every touch line is left out at once. Three lines that together part three pieces all stay four
   fins (a hole touching a wall's end, top and bottom). Read one at a time, the end line would be
   opened and the corners would lose a 0.02 mm strip. Keeping all three is the exact result and the
-  pin's answer.
-- Not changed: a touch within the resolution that is not exact (a hair short, a tilt) still opens,
-  and still refuses a split (ruling (c)). A union's crevice (PF2957) and a ball's point are not
+  pin's answer. Judging the lines together is ruled accepted (rulings.md, 12-12 "ruling B as
+  built"): two lines that only together part the material (a disc tangent to two sides, the
+  corner held only by the two lines; a hole tangent to top and bottom) both stay four fins,
+  exact, order-free and Full clean, an extension of ruling B from the single wall.
+- Not changed: a touch within the resolution that is not exact (a hair short, a tilt) still opens
+  as on main. Such an opening that splits the body is refused for a hair short (ruling (c)), but
+  a plate hole tilted 1e-7 rad builds the split through its opened mouth, two regions, Full not
+  clean, on main too (PF3189, not this row). A union's crevice (PF2957) and a ball's point are not
   read. Where the wall is not the sole link, an exact touch opens as before (PF2786/PF2887).
 
 **Tests**:
@@ -90345,3 +90354,48 @@ Check lines:
 - solidcore bugs: none. docs/12 `sub-resolution-wall-pinched-to-four-fins` now says the exact
   sole-link touch is built as solidcore builds it.
 - pin-shape: none.
+
+### F1 fix (12-06, area-line-meet-3, linemeet-review-1): parts are material, not shells
+
+linemeet-review-1 found that `sole_links` joined kept pieces only across edges, so its parts were
+shells. Two closed voids inside one solid that meet along a full-width exact line were two parts,
+and the line was named and kept as four fins. The material round them is one solid joined all
+round, so ruling B opens the wall, as main does. The two cases:
+- p22: a block 40x40x20 less a cavity x 10..20, y 10..30, z 5..15, less a closed rod r 2 along
+  y from (22, 10, 10), 20 long, touching the cavity's side x = 20 along its whole width;
+- p23: a block 40x40x20 less a box void x 10..20, y 10..30, z 5..10, less a closed rod r 2
+  along y from (15, 10, 12), 20 long, lying on the void's top along its whole width.
+
+Fix: where the edge joins leave a line parting the pieces, `sole_links` also reads the line's
+radial order (`pinch::radial_order`, a read-only form of the build's `order_fins`, one rule:
+`Draft::radial_order` in scx-brep, which `order_fins` now calls) and joins each pair of kept fins
+with material between them. A material sector is one piece of material, so the cavity's and the
+rod's pieces join through it. Between two solids each material sector lies between one solid's
+own fins, so every sole link stays named (posts, cradle, #10702, holder, p01, p14, p20 unchanged).
+Bends that tie refuse `NonManifold` as the build would at that edge.
+
+Tests: new `thin_at_the_zone::two_closed_voids_meeting_along_a_full_width_line_open_the_wall_between_them`
+(p22, p23: opened, bound covers the rod's `80 pi`, one solid, no four-fin edge, contract under
+`Contacts::Refused`); it fails on line-meet-2 at the contract. Whole scx-boolean suite 1155 pass.
+SolidCraft holder (PF3052) still 2 solids, one four-fin edge, V 24908.949746355.
+
+Cost: instructions:u, Boolean op only (N=1 less N=0 in one test binary), debug assertions off, one
+pinned core, best of 3, same host. Pin: release probe, op run less load-only run, one call per
+process.
+
+| case | main | line-meet-2 | branch | pin |
+|---|---|---|---|---|
+| p22 rod touching a cavity's side (opens) | 19.12M | 5.42M four fins (wrong) | 20.40M (+6.7%) | 222.96M |
+| p23 rod on a void's top (opens) | 21.64M | 5.45M four fins (wrong) | 22.90M (+5.8%) | 225.08M |
+| plate #10702 (sole link) | 15.11M refused | 7.81M | 7.82M (+0.1%) | 618.79M |
+| wall less hole tangent to its end (opens) | 13.06M | 15.20M | 15.20M (+16.4%) | 172.95M |
+| block less rod touching its top (opens) | 10.89M | 11.35M | 11.35M (+4.1%) | 216.01M |
+
+The radial order is read only where a line parts the pieces across edges (named so far), so
+touches already joined elsewhere pay nothing more; p22/p23 pay stages 4 to 6 twice as every
+opened exact touch does (`// perf:` in `boolean::meet`, `mouth::sole_links`).
+
+Check lines: retries none; slow-downs as the table (opened exact touches +4 to +16% over main,
+from line-meet-2's second pass; the radial order +0.1% on a sole link); sampled none; solidcore
+bugs none (the pin builds p22/p23 at the exact volume, its form not read; ruling B opens them as main
+does); pin-shape none; mapping none (no pin function).
