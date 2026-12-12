@@ -641,10 +641,11 @@ fn a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried() 
 /// cube corner of [`a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried`]
 /// (R21 on x, R5 on the y and z uprights): carried (the default, row `PF2798`) to the
 /// intersection of the single rounds, or left out to R21 alone, the pin's body and
-/// SolidCraft's expectation (6107.529). Either way each upright is named by a warning, taken
-/// by the R21 on x.
+/// SolidCraft's expectation (6107.529). Carried, each upright's round still takes its part
+/// (54.41 between them), so nothing is said; left out, each is named by a warning, taken by
+/// the R21 on x.
 #[test]
-fn edges_a_wider_round_takes_whole_are_named_carried_or_left_out() {
+fn edges_a_wider_round_takes_whole_are_carried_or_left_out_and_named() {
     use scx_blend::{BlendOptions, TakenWhole};
     use scx_brep::Entity;
     use scx_brep::op::{NotHonoured, Warning, WarningKind};
@@ -664,9 +665,9 @@ fn edges_a_wider_round_takes_whole_are_named_carried_or_left_out() {
         })
         .collect();
     want.sort();
-    for (taken, v, n) in [
-        (TakenWhole::Carry, carried(5.0, 2.0), 7),
-        (TakenWhole::Drop, r21_corner().0, 5),
+    for (taken, v, n, named) in [
+        (TakenWhole::Carry, carried(5.0, 2.0), 7, Vec::new()),
+        (TakenWhole::Drop, r21_corner().0, 5, want.clone()),
     ] {
         let opts = BlendOptions {
             taken_whole: taken,
@@ -681,7 +682,7 @@ fn edges_a_wider_round_takes_whole_are_named_carried_or_left_out() {
         full(out);
         close(vol(out), v);
         assert_eq!(out.faces().len(), n, "{taken:?}");
-        assert_eq!(got.done.report.warnings, want, "{taken:?}");
+        assert_eq!(got.done.report.warnings, named, "{taken:?}");
     }
 }
 

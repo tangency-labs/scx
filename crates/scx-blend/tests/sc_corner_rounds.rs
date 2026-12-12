@@ -387,6 +387,9 @@ fn b_taken_beside(r: f64) -> f64 {
     } else {
         20.0
     };
+    if top <= 18.0 {
+        return 0.0;
+    }
     let f = |z: f64| {
         let wy = 2.0 - (4.0 - (z - 18.0) * (z - 18.0)).max(0.0).sqrt();
         let xa = (c + (r * r - (z - c) * (z - c)).max(0.0).sqrt()).clamp(0.0, 20.0);
@@ -405,23 +408,26 @@ fn b_taken_beside(r: f64) -> f64 {
         .sum()
 }
 
-/// Edge `a` at `r` and edge `b` at R2 in one blend, mitred, what becomes of a pick taken
-/// away whole `taken`.
-fn a_and_b(bx: &Brep, r: f64, taken: TakenWhole) -> Blended {
-    let (a, b) = (setup().1, setup().2);
+/// Edge `a` at `r` and edge `b` at R2 in one blend, mitred, asked in that order or (`b_first`)
+/// the other, what becomes of a pick taken away whole `taken`.
+fn a_and_b(bx: &Brep, r: f64, b_first: bool, taken: TakenWhole) -> Blended {
+    let (_, a, b, _) = setup();
     let opts = BlendOptions {
         turn: TurnChoice::Mitre,
         taken_whole: taken,
         ..BlendOptions::default()
     };
-    let asks = [
+    let mut asks = vec![
         crate::sc::b4::base::round_ask(vec![crate::sc::b4::base::edge_at(bx, a)], r),
         crate::sc::b4::base::round_ask(vec![crate::sc::b4::base::edge_at(bx, b)], 2.0),
     ];
+    if b_first {
+        asks.reverse();
+    }
     crate::sc::b4::base::with_cx(|cx| scx_blend::blend_with(bx, &asks, &opts, cx)).unwrap()
 }
 
-/// The warning that edge b was taken away whole by edge a's round.
+/// The warning that edge b was taken away whole by edge a's round and its own adds nothing.
 fn taken_by_a(bx: &Brep) -> Warning {
     let (_, a, b, _) = setup();
     Warning {
@@ -434,14 +440,40 @@ fn taken_by_a(bx: &Brep) -> Warning {
     }
 }
 
+/// [`a_and_b`] in both ask orders: Full-clean, of volume `v` (to `1e-9` relative), `n` faces
+/// and, by `named`, the warning that b was taken by a's round (else none).
+fn a_and_b_give(bx: &Brep, r: f64, taken: TakenWhole, v: f64, n: Option<usize>, named: bool) {
+    let want = if named {
+        vec![taken_by_a(bx)]
+    } else {
+        Vec::new()
+    };
+    for b_first in [false, true] {
+        let got = a_and_b(bx, r, b_first, taken);
+        let out = &got.done.body;
+        let what = format!("R{r} {taken:?} b first {b_first}");
+        full_clean(out, &what);
+        assert!(
+            (vol(out) - v).abs() < 1e-9 * v,
+            "{what}: {} vs {v}",
+            vol(out)
+        );
+        if let Some(n) = n {
+            assert_eq!(faces(out), n, "{what}");
+        }
+        assert_eq!(got.done.report.warnings, want, "{what}");
+    }
+}
+
 /// SolidCraft `blend_corner.rs::corners_refuse_what_they_cannot_build`, its R25 (row
 /// `PF3045`): R25 on edge a overflows both its faces and takes the top, with R2's edge b,
-/// whole. Left out ([`TakenWhole::Drop`]), the result is R25's section alone, the pin's
-/// `20 (g(√600) - g(5) - 5 (√600 - 5))` with `g(t) = (t √(625 - t²) + 625 asin(t/25)) / 2`
-/// ([`edge_a_alone`]), five faces; carried ([`TakenWhole::Carry`], the default, row
-/// `PF2798`), the intersection of the single rounds, R2 taking the 0.442 mm³ R25 leaves of
-/// its region ([`b_taken_beside`]), a sixth face. Either way, Full-clean, and the pick is
-/// named by a warning: taken by edge a's round.
+/// whole. By the owner's rule (12-12: each edge rounded alone, the results intersected; a
+/// warning where a round contributes nothing) R2 still takes the 0.442 mm³ of its region
+/// that R25 leaves ([`b_taken_beside`]), carried (row `PF2798`, [`TakenWhole::Carry`], the
+/// default): six faces, no warning. SolidCraft's `fillet_radii` builds the same. Left out
+/// ([`TakenWhole::Drop`]) it is the pin's body, R25's section alone, `20 (g(√600) - g(5) -
+/// 5 (√600 - 5))` with `g(t) = (t √(625 - t²) + 625 asin(t/25)) / 2` ([`edge_a_alone`]),
+/// five faces, b named. Both ask orders.
 #[test]
 fn a_round_past_both_faces_takes_the_round_beside_it() {
     let (bx, a, b, _) = setup();
@@ -449,70 +481,55 @@ fn a_round_past_both_faces_takes_the_round_beside_it() {
     let w = 600f64.sqrt();
     let want = 20.0 * (g(w) - g(5.0) - 5.0 * (w - 5.0));
     assert!((edge_a_alone(25.0) - want).abs() < 1e-12 * want);
+    let carried = want - b_taken_beside(25.0);
+    assert!((want - carried - 0.442_214_8).abs() < 1e-6);
     let r = fillet_radii(&bx, &[(a, 25.0), (b, 2.0)]).unwrap();
     full_clean(&r, "R25 and R2");
-    let carried = want - b_taken_beside(25.0);
     assert!(
         (vol(&r) - carried).abs() < 1e-9 * want,
         "{} vs {carried}",
         vol(&r)
     );
     assert_eq!(faces(&r), 6);
-    for (taken, v, n) in [(TakenWhole::Carry, carried, 6), (TakenWhole::Drop, want, 5)] {
-        let got = a_and_b(&bx, 25.0, taken);
-        let out = &got.done.body;
-        full_clean(out, "R25 and R2");
-        assert!(
-            (vol(out) - v).abs() < 1e-9 * want,
-            "{taken:?}: {} vs {v}",
-            vol(out)
-        );
-        assert_eq!(faces(out), n, "{taken:?}");
-        assert_eq!(got.done.report.warnings, vec![taken_by_a(&bx)], "{taken:?}");
-    }
+    a_and_b_give(&bx, 25.0, TakenWhole::Carry, carried, Some(6), false);
+    a_and_b_give(&bx, 25.0, TakenWhole::Drop, want, Some(5), true);
 }
 
 /// Row `PF3045`: edge b is taken away whole exactly from R = 20 (the round's circle about
 /// `(20 - r, 20 - r)` reaches the top at `x = 20 - r`, so under 20 the piece of b over `x <
-/// 20 - r` lives on). Just under, at R19 and R19.99, the two rounds go together (no warning)
-/// and build the intersection of the single rounds; just over, at R20.01 and on to R24.9,
-/// b is taken whole and named, carried to that same intersection (continuous through 20,
-/// where it takes 3.248 mm³) or left out, R alone.
+/// 20 - r` lives on). Just under, at R19 and R19.99, the two rounds go together and build
+/// the intersection of the single rounds. Just over, at R20.01 and on to R30, b is taken
+/// whole and carried to that same intersection (continuous through 20, where R2 takes
+/// 3.248 mm³), with no warning: R2 still takes something, at R30 0.0004 mm³ (a sliver up to
+/// 0.02 wide, far above the resolution). From `22 + √80` (30.944, where the circle meets
+/// `x = 0` at the band's foot `z = 18`) R2's region lies wholly in what the round takes:
+/// at R31 the body is the round alone and b is named. Just short of it the sliver R2 would
+/// take is thinner than the resolution: 1.4e-5 wide at R30.92, built (six faces, no
+/// warning), 4.9e-6 at R30.93, not made (the round alone, its volume within 2.1e-11 of the
+/// intersection's) and b named. Left out, every size past 20 is the round alone with b
+/// named. Both ask orders.
 #[test]
 fn the_round_beside_is_taken_whole_from_twenty() {
     let (bx, ..) = setup();
     for r in [19.0, 19.99] {
-        let got = a_and_b(&bx, r, TakenWhole::Drop);
-        let out = &got.done.body;
-        full_clean(out, "under 20");
-        let want = edge_a_alone(r) - b_taken_beside(r);
-        assert!(
-            (vol(out) - want).abs() < 1e-9 * want,
-            "R{r}: {} vs {want}",
-            vol(out)
-        );
-        assert!(got.done.report.warnings.is_empty(), "R{r}");
+        let v = edge_a_alone(r) - b_taken_beside(r);
+        a_and_b_give(&bx, r, TakenWhole::Carry, v, None, false);
+        a_and_b_give(&bx, r, TakenWhole::Drop, v, None, false);
     }
-    for r in [20.01, 20.5, 21.0, 22.0, 24.9] {
-        for (taken, v) in [
-            (TakenWhole::Carry, edge_a_alone(r) - b_taken_beside(r)),
-            (TakenWhole::Drop, edge_a_alone(r)),
-        ] {
-            let got = a_and_b(&bx, r, taken);
-            let out = &got.done.body;
-            full_clean(out, "over 20");
-            assert!(
-                (vol(out) - v).abs() < 1e-9 * v,
-                "R{r} {taken:?}: {} vs {v}",
-                vol(out)
-            );
-            assert_eq!(
-                got.done.report.warnings,
-                vec![taken_by_a(&bx)],
-                "R{r} {taken:?}"
-            );
-        }
+    for r in [20.01, 20.5, 21.0, 22.0, 24.9, 30.0, 30.92] {
+        let v = edge_a_alone(r) - b_taken_beside(r);
+        a_and_b_give(&bx, r, TakenWhole::Carry, v, Some(6), false);
+        a_and_b_give(&bx, r, TakenWhole::Drop, edge_a_alone(r), Some(5), true);
     }
+    let edge = 22.0 + 80f64.sqrt();
+    assert!(b_taken_beside(edge + 1e-9) <= 0.0);
+    assert!(b_taken_beside(30.0) > 3e-4 && b_taken_beside(30.0) < 5e-4);
+    for taken in [TakenWhole::Carry, TakenWhole::Drop] {
+        a_and_b_give(&bx, 31.0, taken, edge_a_alone(31.0), Some(5), true);
+    }
+    let v = edge_a_alone(30.93);
+    assert!(b_taken_beside(30.93) < 1e-10);
+    a_and_b_give(&bx, 30.93, TakenWhole::Carry, v, Some(5), true);
 }
 
 /// The pocket SolidCraft lofts between the rectangle [20, 80] x [4, 50] at z = 30 and

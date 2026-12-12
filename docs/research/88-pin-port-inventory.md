@@ -91739,11 +91739,11 @@ the short-arc refusal slow-down (SD380).
   not a wrong answer).
 
 
-## PF3045 as built (12-06, area-swallow-pick-1): a picked edge another round of the blend takes whole is named; carry or drop is one option
+## PF3045 as built (12-06, area-swallow-pick-1): a picked edge another round of the blend takes whole is carried, and named where it adds nothing
 
 The owner's 12-12 ruling (rulings.md, "a picked edge another round removes"): R25 on edge a of the 20 mm cube (along y
 at x = z = 20) with R2 on edge b (along x at y = 0, z = 20) should give the pin's body plus a warning, while "the R21
-case" should be satisfied. Facts found, for the owner's choice (the coordinator's interim ruling keeps the carry):
+case" should be satisfied. Facts found, which Brett has seen. His answer: each edge rounded alone and the results ANDed (the carry), with a warning only where a smaller round contributes nothing:
 - The 6th face is not a stray. It is row `PF2798`'s carry (`carry_swallowed`): the passes' body ∩ (cube with R2 on b alone).
   The R round's circle is about (x, z) = (20 - r, 20 - r), so it reaches the top at x = 20 - r. Edge b is taken whole
   exactly from r = 20 (at 20 only the point x = 0 is left). Under 20 the piece of b over x < 20 - r lives on, and the
@@ -91761,21 +91761,27 @@ case" should be satisfied. Facts found, for the owner's choice (the coordinator'
   (5 faces). That is R alone.
 
 Built:
-- `NotHonoured::TakenByRound { by }` (scx-brep `op.rs`): the warning on each asked edge that a wider round of the
-  same request, going first, takes whole. `by` is the first lead asked edge that shares with it a face the lead took
-  whole. It is given in both arms, at both sites, `overflow_first` and `saddle_first` (`taken_whole`, `settle_swallowed`
-  in insert.rs).
-- `BlendOptions::taken_whole: TakenWhole { Carry (default), Drop }` (scx-blend `corner.rs`): the one decision point.
-  Carry is PF2798's `carry_swallowed`, unchanged. Drop is the pin's body (its `dropped`).
-- Tests: `sc_corner_rounds::a_round_past_both_faces_takes_the_round_beside_it` (un-ignored; the default and both arms:
-  Carry 6 faces at closed form less `b_taken_beside(25)`, Drop 5 faces at the pin's closed form, the warning either way,
-  Full-clean), `sc_corner_rounds::the_round_beside_is_taken_whole_from_twenty` (R19 and R19.99 together, no warning, at
-  A ∩ B; R20.01, 20.5, 21, 22 and 24.9 both arms with the warning), `consumed::edges_a_wider_round_takes_whole_are_named_carried_or_left_out`
-  (R21 + R5 + R5: Carry 6053.122712 / 7 faces, Drop 6107.529370 / 5 faces, both uprights named, taken by x).
-- Switching the default to Drop (Brett's (A)) changes only `TakenWhole`'s `#[default]`. The expectations that would then
-  move are the carry tests in consumed.rs (the R21 cube, the boss, the plate F1) and the default-arm lines above.
-  short_edge_mitre (PF2689) does not take this route: it asks both edges in one ask, which `overflow_first` does not split.
+- `NotHonoured::TakenByRound { by }` (scx-brep `op.rs`) is the warning on an asked edge that a wider round of the same
+  request, going first, takes whole, and whose own round adds nothing to the result. `by` is the first lead asked edge
+  that shares with it a face the lead took whole. "Adds nothing" is read exactly: no face of its round alone survives in
+  the carry's Boolean (`carry_swallowed` now returns those edges; `settle_swallowed` and `taken_whole` in insert.rs, at
+  both sites, `overflow_first` and `saddle_first`).
+- On the cube, R2 adds something up to r = 22 + sqrt(80) = 30.944, where R's circle meets x = 0 at the band's foot z = 18.
+  Near there the sliver gets thinner than the resolution: 2.0e-2 wide (3.8e-4 mm3) at R30, 1.4e-5 at R30.92 (built, 6
+  faces), 4.9e-6 at R30.93 (not made: the Boolean sees the two cylinders within the resolution there and makes no face, so
+  there is no `removed` record, only the TakenByRound warning; volume within 2.1e-11 of the intersection). R31: the round
+  alone and the warning.
+- `BlendOptions::taken_whole: TakenWhole { Carry (default), Drop }` (scx-blend `corner.rs`). Carry is PF2798's carry,
+  unchanged except for the warning. Drop is the pin's body (its `dropped`), with every taken pick named. It is kept for
+  comparison only and costs nothing on the Carry path (one match).
+- Tests: `sc_corner_rounds::a_round_past_both_faces_takes_the_round_beside_it` (un-ignored: R25 Carry 6 faces, 5350.571075,
+  no warning; Drop 5 faces, the pin's 5351.013290, named; both ask orders; Full-clean),
+  `sc_corner_rounds::the_round_beside_is_taken_whole_from_twenty` (R19 and R19.99 together at A ∩ B; R20.01 to R30.92
+  carried with no warning; R30.93 and R31 the round alone, named; Drop named everywhere past 20; both orders),
+  `consumed::edges_a_wider_round_takes_whole_are_carried_or_left_out_and_named` (R21 + R5 + R5: Carry 6053.122712 / 7
+  faces, no warning; Drop 6107.529370 / 5 faces, both uprights named). consumed.rs's other expectations and
+  short_edge_mitre (PF2689) are unchanged. short_edge_mitre asks both edges in one ask, which `overflow_first` does not split.
 
 Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none new (docs/12
-`overflowed-round-drops-an-asked-edge` extended). slow-downs: Carry is unchanged plus a face scan per taken edge.
-Drop is cheaper than main (no carry).
+`overflowed-round-drops-an-asked-edge` extended). slow-downs: the Carry path does main's work plus a face scan per taken edge
+(see the cost table in the slice report). Drop skips the carry.

@@ -5377,12 +5377,15 @@ fn overflow_first(
     settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
 }
 
-/// Row `PF3045` (the owner's 12-12 ruling on a picked edge another round removes, for
-/// review): the asked edges `swallowed` (each with its ask's place in `asks`) that an earlier
-/// pass of this blend took away whole, settled into `built`, the passes' blend of `body`, as
-/// [`BlendOptions::taken_whole`] says: carried ([`TakenWhole::Carry`], [`carry_swallowed`])
-/// or left out ([`TakenWhole::Drop`], the pin's body). Either way each is named by its
-/// warning of `taken` ([`taken_whole`]).
+/// Row `PF3045` (the owner's 12-12 ruling on a picked edge another round removes: each edge
+/// rounded alone, the results intersected; warn where a round contributes nothing): the
+/// asked edges `swallowed` (each with its ask's place in `asks`) that an earlier pass of this
+/// blend took away whole, settled into `built`, the passes' blend of `body`, as
+/// [`BlendOptions::taken_whole`] says. Carried ([`TakenWhole::Carry`], [`carry_swallowed`]),
+/// a pick is named by its warning of `taken` ([`taken_whole`]) only where its round alone
+/// left no face in the result: it takes nothing from what the passes built, or only what
+/// is thinner than the resolution (removed by the Boolean, which names it). Left out
+/// ([`TakenWhole::Drop`], the pin's body), every one is named.
 ///
 /// # Errors
 ///
@@ -5398,12 +5401,19 @@ fn settle_swallowed(
     built: Blended,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let mut out = match opts.taken_whole {
-        TakenWhole::Carry => carry_swallowed(body, plan, asks, opts, swallowed, built, cx)?,
-        TakenWhole::Drop => built,
+    let (mut out, named) = match opts.taken_whole {
+        TakenWhole::Carry => {
+            let (out, empty) = carry_swallowed(body, plan, asks, opts, swallowed, built, cx)?;
+            let named: Vec<Warning> = taken
+                .into_iter()
+                .filter(|w| matches!(w.entity, Entity::Edge(e) if empty.contains(&e)))
+                .collect();
+            (out, named)
+        }
+        TakenWhole::Drop => (built, taken),
     };
     let warnings = &mut out.done.report.warnings;
-    warnings.extend(taken);
+    warnings.extend(named);
     warnings.sort();
     warnings.dedup();
     Ok(out)
@@ -5458,6 +5468,8 @@ fn taken_whole(
 /// first built and then taken away (two Booleans). The carried round's faces are named by
 /// its ask and that ask's chain in `plan`; the faces the passes made are carried through.
 ///
+/// Also gives the swallowed edges whose round left no face in the result (row `PF3045`).
+///
 /// Not a retry: the passes' body is kept, and each carried round is added work decided by
 /// what the passes took away. The route (one Boolean or two) is chosen up front from the
 /// plan's bends.
@@ -5478,7 +5490,9 @@ fn carry_swallowed(
     swallowed: &[(usize, EdgeId)],
     built: Blended,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
+) -> Result<(Blended, Vec<EdgeId>), InsertError> {
+    // the swallowed edges whose round left no face in the result (row PF3045)
+    let mut empty = Vec::new();
     let refuse = |edge: EdgeId, why: SwallowedWhy| InsertError::Swallowed {
         edge,
         cause: Box::new(why),
@@ -5683,6 +5697,9 @@ fn carry_swallowed(
         };
         let mapped = crate::keep_features::operand_origins(cut.changes.clone(), of_tool);
         crate::keep_features::carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        if carried.is_empty() {
+            empty.push(edge);
+        }
         made.extend(carried);
         fills.extend(carried_fills);
         changes = changes.then(mapped, &cut.body, |o| o);
@@ -5690,7 +5707,10 @@ fn carry_swallowed(
     }
     made.sort_by_key(|m| m.chain);
     let report = reported(&at, work);
-    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+    Ok((
+        Blended::new(Done::new(at, changes, report), made, fills),
+        empty,
+    ))
 }
 
 /// What a first pass `done` left of the edge `e` of the body it was run on: the edge itself
