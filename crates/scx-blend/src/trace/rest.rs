@@ -9,7 +9,12 @@
 //! the edge.
 //!
 //! A face that the rail uses up, with nothing left beside it either, is not read so: the
-//! blend takes such a face whole. A face that runs on past the rail's ends along the edge is
+//! blend takes such a face whole. Except where another asked edge of the face meets the
+//! rail's own edge at a vertex (row `PF2782`: a block's front edge rounded at the block's
+//! height with the upright at its corner): the other round stands on the face too, and their
+//! corner, a mitre, has no room on a face of no width (the upright's rail there would have
+//! none). The round is read as off the face, as just past that size, so the two build the
+//! same body on either side of it (the two single rounds' `A ∩ B`). A face that runs on past the rail's ends along the edge is
 //! not used up, however narrow across (row `PF989`: an L-shaped face, the wall's front above
 //! the base's).
 //!
@@ -49,6 +54,7 @@ pub(super) fn rests(
     tracer: &Tracer<'_>,
     middle: &crate::chain::Reading,
     feet: [Point3; 2],
+    rims: &crate::closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<usize>, TraceError> {
@@ -90,7 +96,19 @@ pub(super) fn rests(
                     })
             })
         });
-        if used_up {
+        // row PF2782: another asked edge of the face at one of this edge's vertices
+        let ends = edge.ends();
+        let meets_asked = || {
+            f.uses().any(|u| {
+                let x = u.record().edge;
+                x != tracer.edge
+                    && rims.is_asked(x)
+                    && body
+                        .edge(x)
+                        .is_some_and(|o| o.ends().iter().any(|v| ends.contains(v)))
+            })
+        };
+        if used_up && !meets_asked() {
             continue;
         }
         for u in f.uses() {
