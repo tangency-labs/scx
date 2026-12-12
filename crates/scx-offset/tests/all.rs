@@ -81,6 +81,7 @@ mod ruled_extension;
 mod sc_b11;
 mod sc_b11_offset_tools;
 mod sc_b11_shells;
+mod sc_b17_shell;
 mod sc_blend_record_shell;
 mod sc_hollowed_rim;
 mod shell_corner_lobes;
