@@ -18,7 +18,7 @@ use core::f64::consts::PI;
 use scx_boolean::BooleanOp;
 use scx_brep::Brep;
 
-use crate::sc::b10::{box_solid, cylinder, rel, sound, sphere, try_run, vol};
+use crate::sc::b10::{box_solid, cylinder, rel, shells, sound, sphere, try_run, vol};
 
 /// SolidCraft's relative volume tolerance for its invariants (`fuzz::boolean_case`'s 0.2 %).
 const REL: f64 = 2e-3;
@@ -311,17 +311,32 @@ fn cylinders_touching_along_a_line_are_scale_invariant() {
 }
 
 /// The strict half of SolidCraft's `cylinders_touching_along_a_line_are_scale_invariant`: each
-/// result sound under the full check. The union is built as two shells the check finds
-/// touching (`ShellsTouch` along the contact line), where boxes touching along an edge are
-/// joined there ([`edge_only_box_contact_is_scale_invariant`]).
+/// result sound under the full check. The touch line ends inside both walls (the cylinders are
+/// offset 2.5 along their axes, the seams off the line), so the union slits each wall along
+/// it (PF3056): two solids sharing one edge of four fins, as boxes touching along an edge
+/// share theirs ([`edge_only_box_contact_is_scale_invariant`]), at every scale and either way
+/// round.
 #[test]
-#[ignore = "PF3056: union of cylinders tangent along a line: Full check ShellsTouch"]
 fn cylinders_touching_along_a_line_are_sound() {
     let (a, b) = touching_cylinders();
-    identity(a, b);
-    for k in [100.0, 1000.0] {
-        scale(a, b, k);
-        scale(b, a, k);
+    let v = 2.0 * PI * 7.5 * 7.5 * 25.0;
+    for k in [1.0, 100.0, 1000.0] {
+        for (x, y) in [(a, b), (b, a)] {
+            // the volumes against scale 1's (inclusion-exclusion is the test above's)
+            if k > 1.0 {
+                scale_checked(x, y, k, false);
+            }
+            let (kx, ky) = (x.scaled(k).body(), y.scaled(k).body());
+            let what = format!("{x:?} with {y:?} at scale {k}");
+            for op in [BooleanOp::Intersect, BooleanOp::Subtract] {
+                run(&kx, &ky, op, &what);
+            }
+            let u = try_run(&kx, &ky, BooleanOp::Union).unwrap();
+            sound(&what, &u);
+            let fours = u.edges().filter(|e| e.fins().len() == 4).count();
+            assert_eq!((shells(&u), fours), (2, 1), "{what}");
+            assert!(rel(vol(&u), v * k * k * k) < 1e-9, "{what}: {}", vol(&u));
+        }
     }
 }
 

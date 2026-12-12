@@ -838,30 +838,39 @@ fn selected(
         if s.contact != analytic::Contact::Tangent || !keeps(s.faces) {
             continue;
         }
-        for (k, (side, of)) in [Side::A, Side::B].into_iter().zip(s.faces).enumerate() {
-            if let Some(p) = loses(&m, e, side, of, budget, stop)? {
-                // The contact is in the result only where a kept piece of the other face
-                // runs along the line: where every piece beside it was dropped (the line
-                // lies under the other solid), the face passes over it and nothing is lost.
-                let (other, other_of) = if k == 0 {
-                    (Side::B, s.faces[1])
-                } else {
-                    (Side::A, s.faces[0])
-                };
-                let uses = kept.iter().any(|(f, kp)| {
-                    (kp.side, kp.of) == (other, other_of)
+        // Each face's piece the line ends inside, read on both sides before either is slit:
+        // where the line ends inside both faces (two cylinders side by side, offset along
+        // their axes: PF3056), neither piece holds it yet.
+        let [fa, fb] = s.faces;
+        let (lose_a, lose_b) = (
+            loses(&m, e, Side::A, fa, budget, stop)?,
+            loses(&m, e, Side::B, fb, budget, stop)?,
+        );
+        // The contact is in the result only where a kept piece of a face runs along the
+        // line, holding it as an edge or across it: where every piece beside it was dropped
+        // (the line lies under the other solid), the other face passes over it and nothing
+        // is lost.
+        let along = |lose: Option<FaceId>, side: Side, of: FaceId| {
+            lose.is_some_and(|p| kept.contains_key(&p))
+                || kept.iter().any(|(f, kp)| {
+                    (kp.side, kp.of) == (side, of)
                         && m.draft
                             .face(*f)
                             .is_some_and(|fc| fc.uses().any(|u| u.record().edge == e))
-                });
-                if !uses {
-                    continue;
-                }
-                if !slit(&mut m, e, p, doc, budget, stop)? {
-                    return lost(of);
-                }
-                slits.push((e, p, of, side));
+                })
+        };
+        let (along_a, along_b) = (along(lose_a, Side::A, fa), along(lose_b, Side::B, fb));
+        for (lose, side, of, other_along) in [
+            (lose_a, Side::A, fa, along_b),
+            (lose_b, Side::B, fb, along_a),
+        ] {
+            let (Some(p), true) = (lose, other_along) else {
+                continue;
+            };
+            if !slit(&mut m, e, p, doc, budget, stop)? {
+                return lost(of);
             }
+            slits.push((e, p, of, side));
         }
     }
     for (i, l) in ff.lying.iter().enumerate() {

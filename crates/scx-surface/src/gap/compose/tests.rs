@@ -551,6 +551,7 @@ fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
     let pad = NetPad {
         bound: 1e-5,
         box_: n.domain(),
+        periods: [None; 2],
     };
     let gap = |kept| {
         let f = PcurveOnNurbs {

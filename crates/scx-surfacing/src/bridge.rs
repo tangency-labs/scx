@@ -40,6 +40,7 @@ use core::fmt;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
+use scx_curve::plane_of::plane_of;
 use scx_make::{
     AcrossFace, BlendError, Blended, EndOrder, Made, MakeError, PatchError, PatchSide,
     SectionFrame, SheetBlendError, nurbs_sheet, section_blend, section_blend_closed,
@@ -50,9 +51,12 @@ use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_nurbs_surface::NurbsSurface;
+use scx_planar::{CurveRegionsError, region_of_curves};
 use scx_stitch::{StitchError, Want, stitch};
+use scx_surface::partials_flat;
 
 /// The most stations a boundary of a patch may carry (the pin's `MAX_SAMPLES`).
 pub const MAX_SAMPLES: usize = 512;
@@ -145,6 +149,20 @@ pub enum BridgeError {
         /// The curve.
         curve: usize,
     },
+    /// A boundary u-curve and a boundary v-curve of a network meet tangent to each other at
+    /// `at`, so a surface through them has its two directions parallel there (a flat corner,
+    /// which the check refuses: the pin's `Bad Surf FlatCorner`), and the network is not a
+    /// loop of curves in one plane, whose face is the plane region inside it.
+    FlatCorner {
+        /// The u-curve.
+        u: usize,
+        /// The v-curve (the u-curves counted first).
+        v: usize,
+        /// The corner.
+        at: Point3,
+    },
+    /// The plane loop of a network with a flat corner bounds no region.
+    Region(CurveRegionsError),
     /// The input is valid and this build does not make it; names the pin's case.
     Unsupported(BridgeUnsupported),
     /// The frames of an edge chain were refused.
@@ -185,6 +203,7 @@ impl BridgeError {
             Self::Make(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
             Self::Fit(e) => e.kind(),
+            Self::Region(e) => e.kind(),
             _ => ErrorKind::Refused,
         }
     }
@@ -256,6 +275,14 @@ impl fmt::Display for BridgeError {
             Self::StrengthUnheld { .. } => {
                 f.write_str("a tangent strength applies only to a curve held G1 or G2")
             }
+            Self::FlatCorner { at, .. } => write!(
+                f,
+                "two sides meet tangent to each other at ({}, {}, {}), so the surface's two \
+                 directions run parallel there; give sides that meet at an angle at every \
+                 corner, or a loop of curves in one plane",
+                at.x, at.y, at.z
+            ),
+            Self::Region(e) => write!(f, "the plane loop: {e}"),
             Self::Unsupported(u) => write!(f, "not built: {u}"),
             Self::Frames(e) => write!(f, "the chain's frames: {e}"),
             Self::Blend(e) => write!(f, "the blend: {e}"),
@@ -1059,6 +1086,9 @@ pub fn boundary_surface(
         .enumerate()
         .map(|(k, c)| side_of(u.len() + k, c, *doc))
         .collect::<Result<_, _>>()?;
+    if let Some(corner) = flat_corner(&us, &vs, doc.resolution().zone().mm()) {
+        return flat_loop(&us, &vs, corner, cx);
+    }
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
         let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];
         let m = scx_make::coons(&sides, cx).map_err(BridgeError::Patch)?;
@@ -1072,6 +1102,154 @@ pub fn boundary_surface(
         body: m.body,
         faces: plain(m.faces.face),
     })
+}
+
+/// Where a boundary u-curve and a boundary v-curve of a network meet tangent to each other: a
+/// corner of the network's patch, whose two partials there are the two curves' tangents (each
+/// side runs over the patch's whole parameter, so its derivative is the curve's times its
+/// interval's length). The first corner whose partials make it flat by the surface check's own
+/// test ([`partials_flat`], the pin's `Bad Surf FlatCorner`), decided from the sides before any
+/// surface is built: its u-curve and v-curve (the u-curves counted first) and its point. Ends
+/// meet within the `zone`; a side collapsed to a point has no tangent, so no corner of it is
+/// flat.
+fn flat_corner<'s>(
+    us: &'s [PatchSide],
+    vs: &'s [PatchSide],
+    zone: f64,
+) -> Option<(usize, usize, Point3)> {
+    let ends = |s: &PatchSide| {
+        let (t0, t1) = (s.interval.min(), s.interval.max());
+        let len = t1 - t0;
+        [(t0, Approach::Above), (t1, Approach::Below)].map(|(t, side)| {
+            let j = s.curve.jet::<1>(t, side);
+            (j.point, j.d[0] * len)
+        })
+    };
+    // each family's first and last curve (one, for a family of one), by index
+    let boundary = |cs: &'s [PatchSide], at: usize| -> Vec<(usize, &'s PatchSide)> {
+        let last = cs.len().saturating_sub(1);
+        cs.iter()
+            .enumerate()
+            .filter(|(k, _)| *k == 0 || *k == last)
+            .map(|(k, s)| (at + k, s))
+            .collect()
+    };
+    for (iu, su) in boundary(us, 0) {
+        for (iv, sv) in boundary(vs, us.len()) {
+            for (pu, du) in ends(su) {
+                for (pv, dv) in ends(sv) {
+                    if pu.distance(pv) <= zone && partials_flat(du, dv) {
+                        return Some((iu, iv, pu));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The face of a network with a flat corner (`corner`, from [`flat_corner`]): where the network
+/// is only its boundary (two curves each way, a side collapsed to a point allowed, no curve
+/// inside) and its curves lie in one plane, the plane region they bound ([`region_of_curves`],
+/// [`scx_make::sheet`]), exact: every curve lies in the plane, so the network's surface is that
+/// region whatever its corners (SolidCraft's `flat_loop`, #23407). Any other network with such a
+/// corner has no surface here: no four-sided surface through those sides has a corner the check
+/// accepts.
+///
+/// The face's normal is the one the patch route gives the same sides: the right-hand rule about
+/// the loop `u0, v1, u1, v0` run from `u0` towards `v1`, as the patch maker orders it
+/// ([`loop_runs`]), so a network's normal does not turn over with whether a corner is tangent.
+fn flat_loop(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    (u, v, at): (usize, usize, Point3),
+    cx: &mut Cx<'_>,
+) -> Result<Made<BoundaryFace>, BridgeError> {
+    let refused = BridgeError::FlatCorner { u, v, at };
+    let ([u0, u1], [v0, v1]) = (us, vs) else {
+        return Err(refused);
+    };
+    let doc = *cx.doc;
+    let zone = doc.resolution().zone().mm();
+    let sides = [u0, v1, u1, v0];
+    let runs = loop_runs(&sides, zone).ok_or_else(|| refused.clone())?;
+    // a side collapsed to a point (the apex of a three-sided loop) is no piece: the sides
+    // beside it meet there. The first piece is run the way the loop runs: the region's frame
+    // takes its normal by the right-hand rule about the first piece's loop.
+    let mut pieces: Vec<(Curve, Extent1d)> = Vec::with_capacity(sides.len());
+    for (s, forward) in sides.iter().zip(runs) {
+        if is_point(s, zone) {
+            continue;
+        }
+        let piece = if pieces.is_empty() && !forward {
+            let back = Extent1d::new(-s.interval.max(), -s.interval.min())
+                .ok_or_else(|| refused.clone())?;
+            (s.curve.reversed(), back)
+        } else {
+            (s.curve.clone(), s.interval)
+        };
+        pieces.push(piece);
+    }
+    let refs: Vec<(&Curve, Extent1d)> = pieces.iter().map(|(c, e)| (c, *e)).collect();
+    if !matches!(plane_of(&refs, zone), Ok(Some(_))) {
+        return Err(refused);
+    }
+    let found = region_of_curves(&pieces, doc.resolution(), &mut cx.budget(), cx.stop)
+        .map_err(BridgeError::Region)?;
+    let [one] = found.regions.as_slice() else {
+        return Err(refused);
+    };
+    let m = scx_make::sheet(core::slice::from_ref(&one.region), &found.frame, cx)?;
+    let [face] = m.faces.faces.as_slice() else {
+        return Err(refused);
+    };
+    Ok(Made {
+        body: m.body,
+        faces: BoundaryFace {
+            face: *face,
+            basis: None,
+        },
+    })
+}
+
+/// A side collapsed to a point within the `zone`: its ends and its middle meet.
+fn is_point(s: &PatchSide, zone: f64) -> bool {
+    let (a, b) = (s.interval.min(), s.interval.max());
+    s.curve.point(a).distance(s.curve.point(b)) <= zone
+        && s.curve.point(0.5 * (a + b)).distance(s.curve.point(a)) <= zone
+}
+
+/// Whether each of the loop's `sides` is run as it is given (`true`) or the other way, as the
+/// patch maker chains them (`scx_make::coons`): the first runs towards an end of the second,
+/// each next one on from where the one before it ends. `None` where an end meets nothing within
+/// the `zone` (the loop does not close).
+fn loop_runs(sides: &[&PatchSide; 4], zone: f64) -> Option<[bool; 4]> {
+    let ends = |s: &PatchSide| {
+        [
+            s.curve.point(s.interval.min()),
+            s.curve.point(s.interval.max()),
+        ]
+    };
+    let [first, second, ..] = *sides;
+    let ([a0, a1], [b0, b1]) = (ends(first), ends(second));
+    let near = |q: Point3| q.distance(b0).min(q.distance(b1));
+    let first_runs = near(a1) <= zone;
+    if !first_runs && near(a0) > zone {
+        return None;
+    }
+    let mut prev = if first_runs { a1 } else { a0 };
+    let mut runs = [first_runs; 4];
+    for (s, run) in sides.iter().zip(runs.iter_mut()).skip(1) {
+        let [p, q] = ends(s);
+        if p.distance(prev) <= zone {
+            (*run, prev) = (true, q);
+        } else if q.distance(prev) <= zone {
+            (*run, prev) = (false, p);
+        } else {
+            return None;
+        }
+    }
+    Some(runs)
 }
 
 /// A network with a first or last curve held G1 or G2 (`scx_make::gordon_across`, row
