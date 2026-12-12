@@ -88228,12 +88228,13 @@ shell; a face on its own a sheet of that face (`skeleton::unlisted_body`, the pi
 `ImportedBody::representation == None` (was `u64`; the pin's sentinel `u64::MAX` is not
 ported), and so do `AssumedUnits` and `ImportWarning::SeveralUncertainties` for them.
 
-Differs from the pin by name, not by result: with several contexts the pin reads in default
+Differs from the pin by name, not by result: with several 3D contexts the pin reads in default
 units (millimetres, no stated uncertainty); scx refuses `StepError::UnlistedContext { contexts }`
 (`unlisted_context`), since which context the numbers are in is not said. With none, the pin
 takes its defaults; scx reads only with `ReadOptions::assume_units` (reported in
-`ImportReport::assumed`), else the same refusal with no contexts, as a listed representation
-whose context names no units is `NoUnits`.
+`ImportReport::assumed`), else the same refusal with no contexts. With one context that names
+no units, scx refuses `StepError::UnlistedNoUnits { context, missing }` (`unlisted_no_units`),
+the unlisted parallel of a listed representation's `NoUnits` (after step-review-1).
 
 **Tests** (scx-step `tests/analytic.rs`):
 - `an_open_shell_no_representation_lists_is_a_sheet_of_it`: the triage cases 1-3; case 2
@@ -88263,3 +88264,37 @@ a file that lists no body; a file that lists one pays one pass over its represen
 - retries: none. slow-downs: none (case 2 goes from no bodies to built; case 1 unchanged).
 - sampled: none. solidcore bugs: none. pin-shape: none (the pin's `u64::MAX` representation
   sentinel is replaced by `representation: None`).
+
+### PF3017 after step-review-1 (12-12)
+
+step-review-1 (coord verdict FIX) found two faults; both fixed, plus its optional point:
+- **Loose tessellated representation read twice.** `lists_any` looked only at the
+  representations the products reach, while `tessellated::tessellated` reads every
+  representation's tessellated items, as the pin plans them in its `loose` pass. A bare
+  `FACE_SURFACE` beside a `TESSELLATED_SHAPE_REPRESENTATION` no product uses read as one body and
+  one mesh; the pin reads the mesh only. Now the unlisted read also needs no representation
+  entity at all (`scx_p21::product::representation_params`, the pin's `representation`) to list
+  a body (`body_kind`, the pin's `is_solid_item`) or a tessellated item
+  (`read::any_representation_lists_a_body`). That whole-file scan runs only when the products'
+  representations list nothing, so a listed file pays nothing more.
+- **One context without units refused as "no context".** It now refuses
+  `UnlistedNoUnits { context, missing }`, naming the context and what it lacks.
+- **2D context beside the 3D one** (optional): only 3D contexts count
+  (`GEOMETRIC_REPRESENTATION_CONTEXT` dimension 3, or a dimension that is not an integer, so the
+  read never guesses past one). The pin counts every context and reads such a file in default
+  units; scx reads it in the 3D context's units, which are the only ones the topology can be in.
+  Same result where the 3D context is in millimetres, more correct otherwise.
+
+Tests (scx-step `tests/analytic.rs`): `a_loose_tessellated_representation_keeps_unlisted_topology_out`
+(the review's probe B: no bodies, one mesh #101 of #102; without the mesh the face reads),
+`unlisted_topology_in_a_context_without_units_names_the_context` (probe A: `UnlistedNoUnits
+{ context: 2 }`, length and angle missing; assumed units read it),
+`a_2d_context_beside_the_3d_one_does_not_hide_its_units` (probe D: one sheet, area 31.5,
+Full-clean, no assumption).
+
+- retries: none. slow-downs: none on files that list a body (the new scan is behind
+  `!lists_any`); a file that lists nothing pays one more pass over its instances (not measured
+  separately; it is linear and smaller than `skeleton::unlisted`'s own pass).
+- sampled: none. solidcore bugs: none (the 2D-context difference is the pin reading in default
+  units when one 3D context states them; recorded here, not a pin bug of consequence on the
+  corpus). pin-shape: none.

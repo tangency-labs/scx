@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use scx_p21::product::{self, ItemKind};
 use scx_p21::units::Units;
-use scx_p21::{Exchange, protocol};
+use scx_p21::{Exchange, Instance, Param, protocol};
 
 use crate::error::StepError;
 use crate::products::{self, Lengths, ProductTree};
@@ -188,8 +188,11 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                     representation,
                     missing,
                 },
-                None => StepError::UnlistedContext {
-                    contexts: Vec::new(),
+                None => match ctx {
+                    Some(context) => StepError::UnlistedNoUnits { context, missing },
+                    None => StepError::UnlistedContext {
+                        contexts: Vec::new(),
+                    },
                 },
             },
             // Only a context names units, so only one can name two: `ctx` is that context.
@@ -229,9 +232,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 }),
             }
         };
-    // Whether any representation lists something read as a body: a body, or a tessellated
-    // item (read by `tessellated`). Only a file that lists none is read from its unlisted
-    // topology, as the pin does (its `with_selection_mode`, when nothing is planned).
+    // Whether a representation the products reach lists something read as a body: a body,
+    // or a tessellated item (read by `tessellated`). Only a file whose representations list
+    // none is read from its unlisted topology (below).
     let mut lists_any = false;
     for rep in &products.representations {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
@@ -256,16 +259,21 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             plan(item.entity, &item.name, Some(rep.entity), context, planned);
         }
     }
-    if !lists_any {
+    // The pin reads unlisted topology only when nothing is planned (its `with_selection_mode`),
+    // and it plans the bodies and tessellated items of every representation, also one no
+    // product reaches (its `loose` pass), as `tessellated` reads them: so a file is read from
+    // its unlisted topology only when no representation at all lists one. The whole-file scan
+    // runs only when the products' representations list none.
+    if !lists_any && !any_representation_lists_a_body(ex) {
         let roots = skeleton::unlisted(ex);
         if !roots.is_empty() {
             // The file's topology is listed by no representation: it is read in the file's
-            // one geometric representation context, the only one that can be its units.
-            // With several, which one is not said, so the read refuses; with none, only
-            // assumed units read it.
+            // one 3D geometric representation context, the only one that can be its units
+            // (a 2D draughting context beside it holds no topology). With several, which one
+            // is not said, so the read refuses; with none, only assumed units read it.
             let contexts: Vec<u64> = ex
                 .instances()
-                .filter(|(_, e)| e.has("GEOMETRIC_REPRESENTATION_CONTEXT"))
+                .filter(|(_, e)| is_3d_context(e))
                 .map(|(id, _)| id)
                 .collect();
             if contexts.len() > 1 {
@@ -276,7 +284,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 let name = ex
                     .get(id)
                     .and_then(|e| e.params().first())
-                    .and_then(scx_p21::Param::as_str)
+                    .and_then(Param::as_str)
                     .unwrap_or_default()
                     .to_owned();
                 let planned = skeleton::unlisted_body(ex, id, kind);
@@ -308,4 +316,29 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             raised: Vec::new(),
         },
     })
+}
+
+/// Whether any representation entity of the file, reached by a product or not, lists a body or
+/// a tessellated item (the pin's `rd.reps`, every representation, with `is_solid_item` or
+/// `tessellated::is_item` items).
+fn any_representation_lists_a_body(ex: &Exchange) -> bool {
+    ex.instances().any(|(_, e)| {
+        product::representation_params(e)
+            .and_then(|p| p.get(1))
+            .and_then(Param::as_list)
+            .is_some_and(|items| {
+                items.iter().filter_map(Param::as_ref_id).any(|i| {
+                    ex.get(i).is_some_and(|ie| {
+                        product::body_kind(ie.name()).is_some() || tessellated::is_item(ie)
+                    })
+                })
+            })
+    })
+}
+
+/// Whether an instance is a geometric representation context of three dimensions, or one
+/// whose dimension is not a number (counted, so the read never guesses past it).
+fn is_3d_context(e: &Instance) -> bool {
+    e.record("GEOMETRIC_REPRESENTATION_CONTEXT")
+        .is_some_and(|p| p.last().and_then(Param::as_i64).is_none_or(|d| d == 3))
 }

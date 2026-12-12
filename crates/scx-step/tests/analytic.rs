@@ -4674,3 +4674,91 @@ fn unlisted_topology_needs_the_files_one_context() {
     assert_eq!(r.report.assumed.len(), 1);
     assert_eq!(r.report.assumed[0].representation, None);
 }
+
+/// The bare `FACE_SURFACE` triangle of the pin's `a_face_no_shell_lists_is_a_one_face_sheet`
+/// (#3-#12), with `context` before it.
+fn bare_triangle(context: &str) -> String {
+    format!(
+        "{context}#3=CARTESIAN_POINT('',(0.,0.,0.));\n#4=CARTESIAN_POINT('',(9.,0.,0.));\n\
+         #5=CARTESIAN_POINT('',(0.,7.,0.));\n#6=POLY_LOOP('',(#3,#4,#5));\n\
+         #7=FACE_OUTER_BOUND('',#6,.T.);\n#8=DIRECTION('',(0.,0.,1.));\n\
+         #9=DIRECTION('',(1.,0.,0.));\n#10=AXIS2_PLACEMENT_3D('',#3,#8,#9);\n\
+         #11=PLANE('',#10);\n#12=FACE_SURFACE('',(#7),#11,.T.);\n"
+    )
+}
+
+/// A millimetre and radian 3D context, #2 (with its units #1 and #20).
+const MM_CONTEXT: &str = "#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+    #20=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));\n\
+    #2=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#20)) \
+    REPRESENTATION_CONTEXT('model','3D'));\n";
+
+/// A tessellated item listed by a representation no product uses is still a listed item (the
+/// pin plans it in its `loose` pass, and `tessellated` reads it), so the file's unlisted face
+/// beside it is not read: one mesh, not a mesh and a sheet (step-review-1 FIX 1).
+#[test]
+fn a_loose_tessellated_representation_keeps_unlisted_topology_out() {
+    let mesh = "#100=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));\n\
+                #101=TRIANGULATED_FACE('',#100,0,(),$,(),((1,2,3)));\n\
+                #102=TESSELLATED_SHAPE_REPRESENTATION('',(#101),#2);\n";
+    let ex = exchange(&format!("{}{mesh}", bare_triangle(MM_CONTEXT)));
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    assert!(
+        r.bodies.is_empty(),
+        "{:?}",
+        r.bodies.iter().map(|b| b.entity).collect::<Vec<_>>()
+    );
+    let tess =
+        scx_step::tessellated::tessellated(&ex, &ReadOptions::default(), &Document::default());
+    assert_eq!(tess.len(), 1);
+    assert_eq!((tess[0].entity, tess[0].representation), (101, 102));
+    // Without the mesh the face is read.
+    let r = read(
+        &exchange(&bare_triangle(MM_CONTEXT)),
+        &ReadOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(r.bodies.len(), 1);
+}
+
+/// Unlisted topology in a file whose one context names no units is refused naming that
+/// context and what it lacks, not as a file with no context (step-review-1 FIX 2); assumed
+/// units read it.
+#[test]
+fn unlisted_topology_in_a_context_without_units_names_the_context() {
+    let t = bare_triangle(
+        "#2=(GEOMETRIC_REPRESENTATION_CONTEXT(3) REPRESENTATION_CONTEXT('model','3D'));\n",
+    );
+    let e = read(&exchange(&t), &ReadOptions::default()).unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            scx_step::StepError::UnlistedNoUnits { context: 2, missing }
+                if missing.length && missing.angle
+        ),
+        "{e:?}"
+    );
+    assert_eq!(
+        (e.name(), e.kind()),
+        ("unlisted_no_units", scx_num::error::ErrorKind::Refused)
+    );
+    assert!(e.to_string().contains("context #2 names no"), "{e}");
+    let mm = scx_p21::units::Units::default();
+    let r = read(&exchange(&t), &ReadOptions::default().assuming_units(mm)).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    assert_eq!(r.report.assumed[0].representation, None);
+}
+
+/// A 2D draughting context beside the one 3D context holds no topology: unlisted topology is
+/// read in the 3D one (its millimetres), not refused as a file of two contexts.
+#[test]
+fn a_2d_context_beside_the_3d_one_does_not_hide_its_units() {
+    let draw = "#30=(GEOMETRIC_REPRESENTATION_CONTEXT(2) REPRESENTATION_CONTEXT('draw','2D'));\n";
+    let ex = exchange(&format!("{}{draw}", bare_triangle(MM_CONTEXT)));
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    assert!(r.report.assumed.is_empty());
+    let b = built(&ex);
+    full_clean(&b);
+    near(sheet_area(&b), 31.5);
+}
