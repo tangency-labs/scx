@@ -1,0 +1,692 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft's draft tests of batch B24 (row PF3018, SolidCraft 3ca17ff6e4), restated on
+//! [`draft_faces`]: each held to its closed form (or exact counts, or a named refusal), every
+//! built body to the full check. SolidCraft's picks are points on faces ([`face_at`]); its
+//! angle is scx's (positive turns the face's outward normal toward the pull, so a side leans
+//! in going along it).
+//!
+//! Not restated: SolidCraft's refusal of a zero angle (scx's draft at angle 0 hands the body
+//! back, checked here), its face names across the operation (an app record), and its
+//! `Rigor::Fast` run (scx has one rigor).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::{FRAC_PI_2, PI};
+
+use scx_bodyq::closest_to_point;
+use scx_brep::op::Done;
+use scx_brep::{Brep, EdgeId, Entity, FaceId};
+use scx_local::{DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal};
+use scx_make::{Span, extrude_joined};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3};
+use scx_offset::{OffsetError, draft_faces};
+use scx_planar::spline::{Closure, fit_beziers};
+use scx_planar::{Region, Segment, Sense};
+use scx_surface::Plane;
+
+use crate::sc_b12::{
+    at, block, counts, cut, cylinder, extrude_in, extrude_xy, face_at, faces_at, fillet, frame, mm,
+    offset_at, p2, polygon, rel, shelled, solid_shells, sound, vol, with_cx,
+};
+
+const DEG: f64 = PI / 180.0;
+
+/// The plane through `o` with normal `n`.
+fn neutral(o: [f64; 3], n: [f64; 3]) -> Plane {
+    let hint = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    Plane::new(frame(o, n, hint))
+}
+
+/// The plane `z = h`.
+fn level(h: f64) -> Plane {
+    neutral([0.0, 0.0, h], [0.0, 0.0, 1.0])
+}
+
+/// SolidCraft's `solid.draft`: the faces at `picks` drafted by `angle` radians about their
+/// trace on `n`, pulled along `pull`.
+fn draft_at(
+    b: &Brep,
+    picks: &[[f64; 3]],
+    n: &Plane,
+    pull: UnitVec3,
+    angle: f64,
+) -> Result<Done<Drafted>, OffsetError> {
+    let faces = faces_at(b, picks);
+    with_cx(|cx| draft_faces(b, &faces, n, pull, angle, cx))
+}
+
+/// [`draft_at`], which must build a body that passes the full check.
+fn drafted(case: &str, b: &Brep, picks: &[[f64; 3]], n: &Plane, angle: f64) -> Brep {
+    let done =
+        draft_at(b, picks, n, UnitVec3::Z, angle).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+    sound(case, &done.body);
+    done.body
+}
+
+/// `∫ (a + 2 z t)(b + 2 z t) dz` over `0..h`: a rectangle `a x b` whose sides move out by
+/// `z t` (in for a negative `t`).
+fn grown_rectangle(a: f64, b: f64, h: f64, t: f64) -> f64 {
+    h * (a * b + t * h * (a + b) + 4.0 * t * t * h * h / 3.0)
+}
+
+/// The frustum of a cone `h` high between radii `r0` and `r1`.
+fn frustum(h: f64, r0: f64, r1: f64) -> f64 {
+    PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1)
+}
+
+fn local_refusal(r: Result<Done<Drafted>, OffsetError>) -> LocalError {
+    match r {
+        Err(OffsetError::Local(e)) => e,
+        other => panic!("not a local refusal: {:?}", other.map(|d| d.report.work)),
+    }
+}
+
+/// `a_cylinder_drafted_until_it_closes_is_refused_with_the_reason`
+/// (`engine/src/cmd/features_more_tests.rs`) and
+/// `draft_cylinder_closing_below_top_is_refused_with_reason`
+/// (`kernel-solidcore/src/modify_history_tests.rs`), #22807: an Ø20 x 100 cylinder drafted 6
+/// degrees about its base closes to its apex at `10 / tan 6 = 95.14 < 100`: refused, naming the
+/// wall whose top would lie past the new cone's apex. At 5 degrees (apex 114.3) it is the
+/// frustum.
+#[test]
+fn a_cylinder_drafted_until_it_closes_is_refused_naming_the_cone() {
+    let rod = cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 100.0);
+    let wall = face_at(&rod, [10.0, 0.0, 50.0]);
+    let e = local_refusal(draft_at(
+        &rod,
+        &[[10.0, 0.0, 50.0]],
+        &level(0.0),
+        UnitVec3::Z,
+        6.0 * DEG,
+    ));
+    assert!(
+        matches!(
+            e,
+            LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::ConePastApex { face }))
+                if face == wall
+        ),
+        "{e:?}"
+    );
+    let b = drafted("5 deg", &rod, &[[10.0, 0.0, 50.0]], &level(0.0), 5.0 * DEG);
+    let want = frustum(100.0, 10.0, 10.0 - 100.0 * fmath::tan(5.0 * DEG));
+    assert!(rel(vol(&b), want) < 1e-9, "{} vs {want}", vol(&b));
+}
+
+/// `a_draft_angle_of_zero_is_refused_naming_the_angles_a_draft_takes`
+/// (`engine/src/cmd/features_more_tests.rs`): a right angle is refused by name; a zero angle
+/// (SolidCraft refuses it in the command; scx's draft hands the body back, its 8000 mm3
+/// unchanged), and the smallest angle either side of zero still drafts the 20 mm block's wall
+/// at `x = 0` about its foot: `8000 -+ 20^3 tan(a) / 2`.
+#[test]
+fn a_draft_angle_of_zero_or_a_right_angle_moves_nothing_and_the_least_angle_drafts() {
+    let pick = [[0.0, 10.0, 10.0]];
+    let b = block([0.0; 3], [20.0; 3]);
+    for a in [FRAC_PI_2, -FRAC_PI_2] {
+        let e = local_refusal(draft_at(&b, &pick, &level(0.0), UnitVec3::Z, a));
+        assert!(
+            matches!(
+                e,
+                LocalError::Refused(LocalRefusal::Draft(DraftRefusal::AngleOutOfRange))
+            ),
+            "{a}: {e:?}"
+        );
+    }
+    for a in [0.0, -0.0] {
+        let same = draft_at(&b, &pick, &level(0.0), UnitVec3::Z, a).unwrap();
+        assert_eq!(vol(&same.body), vol(&b), "{a}");
+        assert_eq!(same.report.work, 0, "{a}");
+    }
+    for deg in [1e-4, -1e-4] {
+        let a = deg * DEG;
+        let d = drafted("least", &b, &pick, &level(0.0), a);
+        let want = 8000.0 - 4000.0 * fmath::tan(a);
+        assert!(
+            (vol(&d) - want).abs() < 1e-9,
+            "{deg}: {} vs {want}",
+            vol(&d)
+        );
+        assert!((vol(&d) - 8000.0).abs() > 1e-3, "{deg}: {}", vol(&d));
+    }
+}
+
+/// `a_draft_past_where_a_short_walls_sides_meet_ends_the_wall_in_a_point`
+/// (`engine/src/cmd/features_more_tests.rs`), #1126: a teardrop (a circle of radius 20 and its
+/// two tangents from `(0, 40)`, cut by a wall 10 wide at `y = 40 - h`, `h = 5 sqrt 3`) 36 high;
+/// the wall drafted 15 degrees about its top closes its bottom edge at depth `h / tan 15 < 36`,
+/// adding `900 sqrt 3 - 125 / (2 - sqrt 3)` (SolidCraft's derivation in its doc). Still 6
+/// faces, 12 edges and 8 vertices: the sides meet along a new edge where the wall's bottom was.
+#[test]
+fn a_draft_past_where_a_short_walls_sides_meet_ends_the_wall_in_a_point() {
+    let r3 = 3.0_f64.sqrt();
+    let (wall, tangent) = (40.0 - 5.0 * r3, 10.0 * r3);
+    let mut outer = polygon(&[[tangent, 10.0], [5.0, wall], [-5.0, wall], [-tangent, 10.0]]);
+    outer.pop();
+    outer.push(Segment::arc(
+        p2(0.0, 0.0),
+        p2(-tangent, 10.0),
+        p2(tangent, 10.0),
+        Sense::Forward,
+    ));
+    let drop = extrude_xy(outer, 0.0, 36.0);
+    let outline = 375.0 * r3 + 800.0 * PI / 3.0;
+    assert!(rel(vol(&drop), 36.0 * outline) < 1e-9, "{}", vol(&drop));
+    let top = neutral([0.0, 0.0, 36.0], [0.0, 0.0, 1.0]);
+    let d = drafted("teardrop", &drop, &[[0.0, wall, 18.0]], &top, 15.0 * DEG);
+    let want = 36.0 * outline + 900.0 * r3 - 125.0 / (2.0 - r3);
+    assert!(rel(vol(&d), want) < 1e-9, "{} vs {want}", vol(&d));
+    assert_eq!(solid_shells(&d), 1);
+    assert_eq!(counts(&d), [6, 12, 8]);
+}
+
+/// `a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid`
+/// (`engine/src/cmd/features_more_tests.rs`), #30176: a block's four sides drafted `atan 0.8`
+/// about the bottom lean in 0.8 a unit of height. On 40 x 40 x 25 they meet in a point at the
+/// top: the pyramid `40^2 25 / 3`, 5 faces, 8 edges, 5 vertices. On 60 x 40 they meet in a
+/// ridge 20 long: `40 20 25 / 2 + 40^2 25 / 3`, 5 faces, 9 edges, 6 vertices.
+#[test]
+#[ignore = "PF3214: four sides meeting in an apex refuse GapDoesNotClose"]
+fn a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid() {
+    pyramid(40.0, 40.0 * 40.0 * 25.0 / 3.0, [5, 8, 5]);
+}
+
+/// The 60 x 40 case of [`a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid`]: the
+/// sides meet in a ridge 20 long.
+#[test]
+#[ignore = "PF3214: four sides meeting in a ridge refuse GapDoesNotClose"]
+fn a_draft_whose_sides_meet_in_a_ridge_at_the_top_makes_a_roof() {
+    pyramid(
+        60.0,
+        40.0 * 20.0 * 25.0 / 2.0 + 40.0 * 40.0 * 25.0 / 3.0,
+        [5, 9, 6],
+    );
+}
+
+/// A `length` x 40 x 25 block's four sides drafted `atan 0.8` about the bottom.
+fn pyramid(length: f64, want: f64, n: [usize; 3]) {
+    let b = block([0.0; 3], [length, 40.0, 25.0]);
+    let sides = [
+        [0.0, 20.0, 12.5],
+        [length, 20.0, 12.5],
+        [length / 2.0, 0.0, 12.5],
+        [length / 2.0, 40.0, 12.5],
+    ];
+    let d = drafted(
+        &format!("{length}"),
+        &b,
+        &sides,
+        &level(0.0),
+        fmath::atan(0.8),
+    );
+    assert!(rel(vol(&d), want) < 1e-9, "{length}: {} vs {want}", vol(&d));
+    assert_eq!(solid_shells(&d), 1, "{length}");
+    assert_eq!(counts(&d), n, "{length}");
+}
+
+/// `a_spline_sides_draft_narrows_each_section_by_its_inward_offset`
+/// (`engine/src/cmd/features_more_tests.rs`), #22809: a closed spline through eight points
+/// extruded 20 and its side drafted 3 degrees about the bottom: the section at `z` is the
+/// outline moved in by `d = z tan 3`, whose area is `A0 - L d + pi d^2` (Green's theorem; `d`
+/// stays under the outline's least radius of curvature), so
+/// `V = A0 H - L t H^2 / 2 + pi t^2 H^3 / 3` with `A0`, `L` read off the straight extrusion.
+/// SolidCraft's spline gives 36140.077 mm3; still three faces.
+#[test]
+fn a_spline_sides_draft_narrows_each_section_by_its_inward_offset() {
+    let pts = [
+        [30.0, 0.0],
+        [20.0, 15.0],
+        [0.0, 20.0],
+        [-20.0, 15.0],
+        [-30.0, 0.0],
+        [-20.0, -15.0],
+        [0.0, -20.0],
+        [20.0, -15.0],
+        [30.0, 0.0],
+    ];
+    let pts: Vec<Point2> = pts.iter().map(|q| p2(q[0], q[1])).collect();
+    let pieces: Vec<Segment> = fit_beziers(&pts, Closure::Closed)
+        .unwrap()
+        .into_iter()
+        .map(|[a, b, c, d]| Segment::cubic(a, b, c, d))
+        .collect();
+    let joins = vec![vec![true; pieces.len()]];
+    let h = 20.0;
+    let part = with_cx(|cx| {
+        let region = Region::new(pieces, Vec::new(), cx.doc.resolution()).unwrap();
+        extrude_joined(
+            &region,
+            &joins,
+            &at([0.0; 3]),
+            Span::new(mm(0.0), mm(h)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    assert_eq!(part.faces().len(), 3);
+    let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+    let m = |b: &Brep| {
+        mass(
+            b,
+            &spec,
+            &mut scx_brep::op::Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let before = m(&part);
+    let a0 = before.volume / h;
+    let l = (before.area - 2.0 * a0) / h;
+    let t = fmath::tan(3.0 * DEG);
+    let want = a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+    assert!((want - 36140.077).abs() < 1e-3, "{want}");
+    let d = drafted(
+        "spline",
+        &part,
+        &[[30.0, 0.0, 10.0]],
+        &level(0.0),
+        3.0 * DEG,
+    );
+    assert!(rel(m(&d).volume, want) < 1e-9, "{} vs {want}", m(&d).volume);
+    assert_eq!((solid_shells(&d), d.faces().len()), (1, 3));
+}
+
+/// `draft_on_a_cylinder_side_makes_a_frustum` (`engine/src/tests.rs`), #547: a cylinder's side
+/// drafted 5 degrees about its base is the frustum from radius 10 to `10 - 20 tan 5`.
+#[test]
+fn draft_on_a_cylinder_side_makes_a_frustum() {
+    let rod = cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 20.0);
+    let d = drafted(
+        "frustum",
+        &rod,
+        &[[10.0, 0.0, 10.0]],
+        &level(0.0),
+        5.0 * DEG,
+    );
+    let want = frustum(20.0, 10.0, 10.0 - 20.0 * fmath::tan(5.0 * DEG));
+    assert!(rel(vol(&d), want) < 1e-9, "{} vs {want}", vol(&d));
+}
+
+/// `a_top_face_ending_in_a_tangent_tip_drafts_and_offsets`
+/// (`kernel-solidcore/src/modify_history_tests.rs`): a 1 mm plate 31.785 x 3.05 whose far end
+/// is an R4.65 arc tangent to its long side at `(31.785, 3.05)`, so its top ends in a tip that
+/// thins as `d^2 / 2R`. Its top drafted 10 degrees about its line on `y = w`, pull `+y`, rises
+/// `(w - y) tan 10`: the plate's area plus `tan 10` times the outline's moment about `y = w`.
+/// Its top moved up 0.2: 1.2 times the area.
+#[test]
+fn a_top_face_ending_in_a_tangent_tip_drafts_and_offsets() {
+    let (l, w, r) = (31.785_f64, 3.05_f64, 4.65_f64);
+    let c = w - r;
+    let h = (r * r - c * c).sqrt();
+    let outer = vec![
+        Segment::line(p2(0.0, 0.0), p2(l - h, 0.0)),
+        Segment::arc(p2(l, c), p2(l - h, 0.0), p2(l, w), Sense::Reversed),
+        Segment::line(p2(l, w), p2(0.0, w)),
+        Segment::line(p2(0.0, w), p2(0.0, 0.0)),
+    ];
+    let plate = extrude_xy(outer, 0.0, 1.0);
+    // The outline is 0 <= x <= l - sqrt(r^2 - (y - c)^2) over 0 <= y <= w: its area and its
+    // moment about y = w, from the antiderivatives of sqrt(r^2 - t^2) and t sqrt(r^2 - t^2).
+    let s = |t: f64| 0.5 * (t * (r * r - t * t).sqrt() + r * r * fmath::asin(t / r));
+    let ts = |t: f64| -fmath::powf(r * r - t * t, 1.5) / 3.0;
+    let area = l * w - (s(w - c) - s(-c));
+    let moment = l * w * w / 2.0 - ((w - c) * (s(w - c) - s(-c)) - (ts(w - c) - ts(-c)));
+    assert!(rel(vol(&plate), area) < 1e-12, "{} vs {area}", vol(&plate));
+    let top = [0.4 * l, w / 2.0, 1.0];
+    let hinge = neutral([0.0, w, 0.0], [0.0, 1.0, 0.0]);
+    let done = draft_at(&plate, &[top], &hinge, UnitVec3::Y, 10.0 * DEG).unwrap();
+    sound("drafted", &done.body);
+    let exact = area + fmath::tan(10.0 * DEG) * moment;
+    assert!(
+        rel(vol(&done.body), exact) < 1e-9,
+        "{} vs {exact}",
+        vol(&done.body)
+    );
+    let moved = offset_at(&plate, &[(top, 0.2)]).unwrap();
+    sound("moved", &moved);
+    assert!(
+        rel(vol(&moved), 1.2 * area) < 1e-9,
+        "{} vs {}",
+        vol(&moved),
+        1.2 * area
+    );
+}
+
+/// `draft_tilts_a_side_and_keeps_its_name` (`kernel-solidcore/src/modify_history_tests.rs`):
+/// the 40 x 30 x 20 block's side at `x = 40` drafted 5 degrees about the bottom leans in
+/// `20 tan 5` at the top: a wedge `20 (20 tan 5) / 2 x 30` comes off, the face keeping its id
+/// among six. A rod r 5 x 10 drafts to the frustum to `5 - 10 tan 5`. The top, across the pull,
+/// is refused by name.
+#[test]
+fn draft_tilts_a_side_and_keeps_its_id() {
+    let b = block([0.0; 3], [40.0, 30.0, 20.0]);
+    let side = face_at(&b, [40.0, 15.0, 10.0]);
+    let t = fmath::tan(5.0 * DEG);
+    let done = draft_at(
+        &b,
+        &[[40.0, 15.0, 10.0]],
+        &level(0.0),
+        UnitVec3::Z,
+        5.0 * DEG,
+    )
+    .unwrap();
+    sound("block", &done.body);
+    let want = 24000.0 - 0.5 * 20.0 * 20.0 * t * 30.0;
+    assert!(
+        rel(vol(&done.body), want) < 1e-12,
+        "{} vs {want}",
+        vol(&done.body)
+    );
+    assert_eq!(done.body.faces().len(), 6);
+    assert!(done.body.face(side).is_some());
+    assert!(done.changes.faces.created.is_empty() && done.changes.faces.removed.is_empty());
+    let rod = cylinder([0.0; 3], [0.0, 0.0, 1.0], 5.0, 10.0);
+    let f = drafted("rod", &rod, &[[5.0, 0.0, 5.0]], &level(0.0), 5.0 * DEG);
+    let want = frustum(10.0, 5.0, 5.0 - 10.0 * t);
+    assert!(rel(vol(&f), want) < 1e-9, "{} vs {want}", vol(&f));
+    let top = face_at(&b, [20.0, 15.0, 20.0]);
+    let e = local_refusal(draft_at(
+        &b,
+        &[[20.0, 15.0, 20.0]],
+        &level(0.0),
+        UnitVec3::Z,
+        5.0 * DEG,
+    ));
+    assert!(
+        matches!(
+            e,
+            LocalError::Refused(LocalRefusal::Draft(DraftRefusal::PlaneAcrossPull { face }))
+                if face == top
+        ),
+        "{e:?}"
+    );
+}
+
+/// The ring of `kernel-solidcore/src/modify_history_tests.rs`'s `thin_ring`: radii 50 and 25,
+/// `h` high.
+fn thin_ring(h: f64) -> Brep {
+    extrude_in(
+        &at([0.0; 3]),
+        vec![Segment::circle(p2(0.0, 0.0), 50.0, Sense::Forward)],
+        vec![vec![Segment::circle(p2(0.0, 0.0), 25.0, Sense::Reversed)]],
+        0.0,
+        h,
+    )
+}
+
+/// `shell_and_draft_on_a_thin_ring_take_the_outer_wall_and_not_the_bottom`
+/// (`kernel-solidcore/src/modify_history_tests.rs`): a ring 0.1 high picked on its outer wall.
+/// Shelled 0.02 open there, the skins of the top, bottom and bore are left:
+/// `pi (50^2 - 25^2) h - pi (50^2 - 25.02^2)(h - 0.04)`. Drafted 5 degrees about the bottom,
+/// the outer wall leans in to `50 - h tan 5`: the frustum less the bore.
+#[test]
+fn shell_and_draft_on_a_thin_ring_take_the_outer_wall_and_not_the_bottom() {
+    let h = 0.1;
+    let ring = thin_ring(h);
+    let outer = [50.0, 0.0, h / 2.0];
+    let t = 0.02;
+    let s = shelled(&ring, &[outer], t).unwrap();
+    sound("shell", &s);
+    let want = PI * (2500.0 - 625.0) * h - PI * (2500.0 - (25.0 + t) * (25.0 + t)) * (h - 2.0 * t);
+    assert!(rel(vol(&s), want) < 1e-9, "shell: {} vs {want}", vol(&s));
+    let d = drafted("draft", &ring, &[outer], &level(0.0), 5.0 * DEG);
+    let want = frustum(h, 50.0, 50.0 - h * fmath::tan(5.0 * DEG)) - PI * 625.0 * h;
+    assert!(rel(vol(&d), want) < 1e-9, "draft: {} vs {want}", vol(&d));
+}
+
+/// The four walls of a pocket 30 x 20 x 10 in the top of an 80 x 60 x 25 block, from `x = 25`,
+/// `y = 20`.
+const POCKET_WALLS: [[f64; 3]; 4] = [
+    [25.0, 30.0, 20.0],
+    [40.0, 20.0, 20.0],
+    [55.0, 30.0, 20.0],
+    [40.0, 40.0, 20.0],
+];
+
+/// `draft_of_a_pocket_on_a_body_with_a_far_rounded_edge` (`kernel-solidcore/src/tests.rs`): a
+/// round r 2 on the block's bottom edge along `y = 0` does not stop the pocket's walls drafting
+/// 5 degrees about the top: the pocket narrows going down, `30 - 2 s t` by `20 - 2 s t` at depth
+/// `s`, and the round takes `(r^2 - pi r^2 / 4) 80`. Every face survives.
+#[test]
+fn draft_of_a_pocket_on_a_body_with_a_far_rounded_edge() {
+    let b = cut(
+        &block([0.0; 3], [80.0, 60.0, 25.0]),
+        &block([25.0, 20.0, 15.0], [30.0, 20.0, 15.0]),
+    );
+    let r = 2.0;
+    let b = fillet(&b, &[[40.0, 0.0, 0.0]], r);
+    let before = b.faces().len();
+    let d = drafted("pocket", &b, &POCKET_WALLS, &level(25.0), 5.0 * DEG);
+    let pocket = grown_rectangle(30.0, 20.0, 10.0, -fmath::tan(5.0 * DEG));
+    let want = 80.0 * 60.0 * 25.0 - (r * r - PI * r * r / 4.0) * 80.0 - pocket;
+    assert!(rel(vol(&d), want) < 1e-9, "{} vs {want}", vol(&d));
+    assert_eq!(
+        d.faces().len(),
+        before,
+        "the round and every other face survive"
+    );
+}
+
+/// `draft_of_a_round_ended_pocket` (`kernel-solidcore/src/tests.rs`): the pocket is a slot, two
+/// lines 30 long and half circles r 10, 10 deep; its walls drafted 5 degrees about the top
+/// narrow it by `e = s t` at depth `s`: `30 (20 - 2 e) + pi (10 - e)^2`, integrated.
+#[test]
+fn draft_of_a_round_ended_pocket() {
+    let slot = vec![
+        Segment::line(p2(25.0, 20.0), p2(55.0, 20.0)),
+        Segment::arc(
+            p2(55.0, 30.0),
+            p2(55.0, 20.0),
+            p2(55.0, 40.0),
+            Sense::Forward,
+        ),
+        Segment::line(p2(55.0, 40.0), p2(25.0, 40.0)),
+        Segment::arc(
+            p2(25.0, 30.0),
+            p2(25.0, 40.0),
+            p2(25.0, 20.0),
+            Sense::Forward,
+        ),
+    ];
+    let b = cut(
+        &block([0.0; 3], [80.0, 60.0, 25.0]),
+        &extrude_xy(slot, 15.0, 30.0),
+    );
+    let walls = [
+        [15.0, 30.0, 20.0],
+        [40.0, 20.0, 20.0],
+        [65.0, 30.0, 20.0],
+        [40.0, 40.0, 20.0],
+    ];
+    let d = drafted("slot", &b, &walls, &level(25.0), 5.0 * DEG);
+    let t = fmath::tan(5.0 * DEG);
+    let pocket =
+        30.0 * (200.0 - 100.0 * t) + PI * (1000.0 - fmath::powi(10.0 - 10.0 * t, 3)) / (3.0 * t);
+    let want = 80.0 * 60.0 * 25.0 - pocket;
+    assert!(rel(vol(&d), want) < 1e-9, "{} vs {want}", vol(&d));
+}
+
+/// `draft_of_a_round_hole_from_one_pick` (`kernel-solidcore/src/tests.rs`), #547: one pick drafts
+/// the whole round wall of a hole r 10 through a 60 x 60 x 25 block; drafted 5 degrees about the
+/// top it narrows going down to `10 - 25 tan 5`.
+#[test]
+fn draft_of_a_round_hole_from_one_pick() {
+    let b = cut(
+        &block([0.0; 3], [60.0, 60.0, 25.0]),
+        &cylinder([30.0, 30.0, -1.0], [0.0, 0.0, 1.0], 10.0, 27.0),
+    );
+    let d = drafted("hole", &b, &[[40.0, 30.0, 12.5]], &level(25.0), 5.0 * DEG);
+    let want = 60.0 * 60.0 * 25.0 - frustum(25.0, 10.0, 10.0 - 25.0 * fmath::tan(5.0 * DEG));
+    assert!(rel(vol(&d), want) < 1e-9, "{} vs {want}", vol(&d));
+}
+
+/// `draft_of_arc_slightly_past_semicircle` (`kernel-solidcore/src/tests.rs`), #25712: a 10 x 20
+/// slot (lines 20 long, ends r 5) drawn with its arcs' ends about 1e-11 off their circles,
+/// extruded 8 and drafted 1 degree in about the bottom:
+/// `2 L h (R - h t / 2) + pi h (R^2 - R h t + h^2 t^2 / 3)`.
+#[test]
+fn draft_of_arc_slightly_past_semicircle() {
+    let (q1, q2) = (p2(5.0, -10.0), p2(5.0, 10.0));
+    let q3 = p2(-4.999_999_999_993_383, 9.999_999_999_985_83);
+    let q4 = p2(-4.999_999_999_988_708, -10.000_000_000_020_03);
+    let outer = vec![
+        Segment::line(q1, q2),
+        Segment::arc(p2(0.0, 10.0), q2, q3, Sense::Forward),
+        Segment::line(q3, q4),
+        Segment::arc(p2(0.0, -10.0), q4, q1, Sense::Forward),
+    ];
+    let pad = extrude_xy(outer, -4.0, 4.0);
+    let walls = [
+        [5.0, 0.0, 0.0],
+        [-5.0, 0.0, 0.0],
+        [0.0, 15.0, 0.0],
+        [0.0, -15.0, 0.0],
+    ];
+    let d = drafted("slot", &pad, &walls, &level(-4.0), 1.0 * DEG);
+    let (h, r, l, t) = (8.0, 5.0, 20.0, fmath::tan(1.0 * DEG));
+    let want = 2.0 * l * h * (r - 0.5 * h * t) + PI * h * (r * r - r * h * t + h * h * t * t / 3.0);
+    assert!(rel(vol(&d), want) < 1e-9, "got {}, want {want}", vol(&d));
+}
+
+/// The face or edge of `b` nearest `q`, which must be within `reach` of it (SolidCraft's picks
+/// given to two decimals).
+fn nearest(b: &Brep, q: [f64; 3], faces: bool, reach: f64) -> Entity {
+    let fs: Vec<FaceId> = if faces {
+        b.faces().map(scx_brep::Face::id).collect()
+    } else {
+        Vec::new()
+    };
+    let es: Vec<EdgeId> = if faces {
+        Vec::new()
+    } else {
+        b.edges().map(scx_brep::Edge::id).collect()
+    };
+    let p = Point3::new(q[0], q[1], q[2]);
+    let near = closest_to_point(b, &fs, &es, p, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap();
+    assert!(near.distance.mm() < reach, "nothing at {q:?}: {near:?}");
+    near.member
+}
+
+/// `fillet_drafted_plane_meets_drafted_cylinder` (`kernel-solidcore/src/tests.rs`), #25714: a
+/// disc r 50 x 16 along y and a web on it, the disc's rim and the web's slanted side drafted 1.5
+/// degrees about `y = -8` pulling `+y`; the concave edge where they meet (a drafted plane on a
+/// cone of the same draft) rounded at 2, 5, 10 and 19.05: each passes the full check and adds
+/// more than the one before.
+#[test]
+#[ignore = "PF3215: the round of a drafted plane on a drafted cone fails RibTrace Uncertified"]
+fn fillet_drafted_plane_meets_drafted_cylinder() {
+    let disk = cylinder([0.0, -8.0, 0.0], [0.0, 1.0, 0.0], 50.0, 16.0);
+    let xz = frame([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    // The frame's y axis is -z: its outline (0, -30), (30, -30), (10, -100), (0, -100) is
+    // (0, 30), (30, 30), (10, 100), (0, 100) in x and z.
+    let web = extrude_in(
+        &xz,
+        polygon(&[[0.0, -30.0], [30.0, -30.0], [10.0, -100.0], [0.0, -100.0]]),
+        Vec::new(),
+        -1.6,
+        1.6,
+    );
+    let part = crate::sc_b12::union(&disk, &web);
+    let picks = [[35.14, 1.92, 35.57], [26.02, 0.04, 43.93]];
+    let faces: Vec<FaceId> = picks
+        .iter()
+        .map(|&q| match nearest(&part, q, true, 1e-2) {
+            Entity::Face(f) => f,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let hinge = neutral([0.0, -8.0, 0.0], [0.0, 1.0, 0.0]);
+    let drafted = with_cx(|cx| draft_faces(&part, &faces, &hinge, UnitVec3::Y, 1.5 * DEG, cx))
+        .unwrap()
+        .body;
+    sound("drafted", &drafted);
+    // The pick is on the edge before the draft; drafted about y = -8 it lies 8 tan 1.5 (0.21)
+    // off it at y = 0.
+    let edge = match nearest(&drafted, [26.45, 0.0, 42.43], false, 0.25) {
+        Entity::Edge(e) => e,
+        other => panic!("{other:?}"),
+    };
+    let mut prev = vol(&drafted);
+    for r in [2.0, 5.0, 10.0, 19.05] {
+        let ask = scx_blend::BlendAsk {
+            edges: vec![edge],
+            size: scx_blend::Size::Radius(mm(r)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let b = with_cx(|cx| scx_blend::blend(&drafted, &[ask], cx))
+            .unwrap_or_else(|e| panic!("R={r}: {e:?}"))
+            .done
+            .body;
+        sound(&format!("R={r}"), &b);
+        let v = vol(&b);
+        assert!(
+            v > prev,
+            "concave fillet R={r} must add volume: {v} <= {prev}"
+        );
+        prev = v;
+    }
+}
+
+/// `polyhedra_shell_and_draft` (`kernel-solidcore/src/tests.rs`): a 50 x 40 x 30 block shelled 2
+/// open at the top: `60000 - 46 36 28`, 11 faces; its two end sides drafted 5 degrees in about
+/// the bottom: a trapezoid prism, `40 30 (50 + 50 - 2 t) / 2`, `t = 30 tan 5`; the tetrahedron
+/// of the axes' planes and `x + y + z = 6`: 36; a cylinder r 5 x 5 shelled 1 open at the top:
+/// `pi (25 5 - 16 4)`.
+#[test]
+fn polyhedra_shell_and_draft() {
+    let b = block([0.0; 3], [50.0, 40.0, 30.0]);
+    let s = shelled(&b, &[[25.0, 20.0, 30.0]], 2.0).unwrap();
+    sound("shell", &s);
+    assert!(
+        rel(vol(&s), 60000.0 - 46.0 * 36.0 * 28.0) < 1e-12,
+        "{}",
+        vol(&s)
+    );
+    assert_eq!(s.faces().len(), 11);
+    let d = drafted(
+        "draft",
+        &b,
+        &[[0.0, 20.0, 15.0], [50.0, 20.0, 15.0]],
+        &level(0.0),
+        5.0 * DEG,
+    );
+    let t = 30.0 * fmath::tan(5.0 * DEG);
+    let want = 40.0 * 30.0 * (100.0 - 2.0 * t) / 2.0;
+    assert!(rel(vol(&d), want) < 1e-12, "{} vs {want}", vol(&d));
+    let corners = [
+        Point3::ORIGIN,
+        Point3::new(6.0, 0.0, 0.0),
+        Point3::new(0.0, 6.0, 0.0),
+        Point3::new(0.0, 0.0, 6.0),
+    ];
+    let rings: [[usize; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+    let tet = with_cx(|cx| scx_make::polyhedron(&corners, &rings, cx))
+        .unwrap()
+        .body;
+    sound("tetrahedron", &tet);
+    assert!(rel(vol(&tet), 36.0) < 1e-12, "{}", vol(&tet));
+    let cup = shelled(
+        &cylinder([0.0; 3], [0.0, 0.0, 1.0], 5.0, 5.0),
+        &[[0.0, 0.0, 5.0]],
+        1.0,
+    )
+    .unwrap();
+    sound("cup", &cup);
+    let want = PI * (25.0 * 5.0 - 16.0 * 4.0);
+    assert!(rel(vol(&cup), want) < 1e-9, "cup: {} vs {want}", vol(&cup));
+}

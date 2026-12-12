@@ -40,6 +40,9 @@ scx-boolean = { path = "../scx-boolean" }
 # A round written and read back (SolidCraft's #3212 test, PF3018), and rounds on bodies read
 # back (B17, B19).
 scx-blend = { path = "../scx-blend" }
+
+# An imported face untrimmed (SolidCraft port, B23).
+scx-local = { path = "../scx-local" }
 # The tight box of a read body (the pin's disc-with-a-flat test).
 scx-bodyq = { path = "../scx-bodyq" }
 # SolidCraft's STEP tests (PF3018 B17, B19): bodies read back mesh closed.

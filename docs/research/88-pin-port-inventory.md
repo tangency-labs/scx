@@ -89198,6 +89198,56 @@ check, so there is no pin figure. Removed: none. retries: none. slow-downs: none
 sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
 
 
+## PF3058 as built (12-06): a radial line swept round a closed wavy spline
+
+SolidCraft's `a_single_face_sheet_that_crosses_the_body_splits_it` (#18891, PF3018 B9) sweeps
+the line `(15, 0)-(25, 0)` of the plane `z = 9` round the closed Catmull-Rom spline through
+`(20, 0, 9)`, `(d, d, 4)`, `(0, 20, 9)`, ... and splits the cube `18..22 x -2..2 x 7..11` by
+it. scx refused the sweep `Refusal::Placement { tilt: 1.414 }`: the plane holds the path's
+start tangent (`y`), and the free-form route carries a profile not square to the path only
+along a smooth open path (PF2693).
+
+How the pin carries it: SolidCraft's `swept_sheet` hands the chain's 3D curves to SMLib's
+sweep (`Brep::sweep` -> `prepare_curve_sweep` -> `create_sweep_scale`), which places the
+curves as drawn in the start frame and carries them by the frame chain, its closing turn
+spread evenly (`create_b_vectors_closing`, #18117). A curve has no plane there, so a line
+lying in a plane that holds the tangent is no special case to it.
+
+Here: a chain of lines in a plane holding the start tangent, on the line where that plane
+meets the plane square to the path, is the same points drawn square. `scx_make` already
+redraws such a chain for the exact sweep (kc-make8, `placed::squared`); that rule is now
+`scx_make::square_chain`, taking the path's start `(at, t)`, and `squared` reads the start
+off a path of lines and arcs and calls it. `scx_paths::path_sweep::swept` calls it for a chain
+by the plain frame, decided up front, after `re_origin_chain`. The chain is then a square
+profile, carried round the closed path as any square profile is (frame spread to close,
+`close`, one `loft_sheet`). One implementation of the rule; nothing new in the skin.
+
+Not done: an oblique profile (one whose plane does not hold its own line, e.g. a circle or arc
+tilted from the path) round a closed path still refuses `Placement`. Porting it needs the
+lean rule (`Walk::lean`) and the self-clearance proof (`scx_make::Stretches`) to take the
+spread closing turn (`omega` about the tangent: a point `w` crosses its carried plane at
+`a + Omega . (w x n)`, `|.| <= (kappa + |omega| sqrt(1 - a^2)) |w|`) and the seam's two
+neighbouring stretches; suggested as a P row.
+
+Truth (`crates/scx-paths/tests/sc_b9_wavy.rs`, un-ignored): one face; split front/back one
+region each, Full-clean solids; under the wall 30.587077587 (scx) vs 30.5870775 by an
+independent quadrature (rotation-minimising frame by double reflection over 480 000 steps of
+the exact centripetal spans, 20-point Gauss-Legendre in `x` and `y` split at the seam; 40 000
+steps 30.5870761, 160 000 30.5870774); the pin's split gives 30.587084918 / 33.412915082
+(its skin 7.4e-6 off). New test `a_line_in_a_plane_holding_the_path_s_tangent_sweeps_as_drawn_square`
+(scx-paths path_sweep): along a straight and a bent span the line drawn in the plane through
+`x` and the tangent sweeps the same band as drawn square (main: `Placement`).
+
+Cost (instructions:u, one P-core, best of 3, release builds, op = sweep run minus load-only
+run, one call per process): main refuses at 38.0M; branch builds at 4426.5M; the pin's
+`sweep_sheet_point_path_with` 583.8M. Branch is 7.58x the pin. The time is the free-form
+skin's existing arc-length walk (`Walk::at` -> `SpaceBezier::param_along`: 60 bisection steps
+of `length_between`, each splitting the span with allocations; ~75% of the op), the same for
+any closed free-form path; this slice adds only `square_chain` (a few vector products). SD
+row suggested (a cached or Newton arc-length inverse). Removed: none. retries: none.
+slow-downs: the case now builds at 7.58x the pin (above). sampled: none new (the skin is
+`Owed::PathSkin` as before). solidcore bugs: none (the pin's 7.4e-6 is within its skin's
+sampling). pin-shape: none.
 
 ## PF3022 as built (12-12, drop-tangent-1): the drop reads a stored round's rails by its definition
 
@@ -89380,3 +89430,38 @@ functions) decides on-edge with an SMLib parameter tolerance; scx needs none.
   ported (PF2274, `elbow_halves`), its tubes' seams placed so the foot rounded inside.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 - slow-downs: the fix adds at most two curve evaluations per outside foot in those three tests.
+
+## area-pcurve-off-1 slice 1 as built (PF3142, 12-06): rail through hairline knots
+
+A second round (r4, edge 7, Defer, MitreFirst) laid after a first round (r5, edge 1) on the
+spline-wall slab failed Full with PcurveOffEdge on edge 16 (the second round's rail on the
+spline wall), gap about 2.4e-4. The edge curve lies on the wall (within 2.5e-7), but its
+pcurve, the `NetFeet::rail` Hermite (PF2940), was off by 8e-6 in u around t = 1.5. The traced
+rail had two knots 7.5e-15 apart at its seed. `rail_breaks` merged them into one node but
+took that node's Above derivative from the hairline span between them (0.8824 against 0.8857
+past it). `rail_breaks` now returns `RailBreak { t, below, above }`. A merged node keeps its
+first knot as the place and reads its Below derivative before the merged knots and its Above
+derivative past them, the same at a node merged into the end. Under Defer the 64-station
+`sampled_gap` on the support missed the bump. That is the pin's sampled method and is
+unchanged. Prove was already Full-clean on main.
+
+Test: `round_on_earlier_round` (scx-blend, data `round_on_earlier_round.txt`, the 6.4 KB
+first-round body). It checks Defer and Prove: both rounds Full-clean, 8/18/12 after the
+second round, and the volumes. On main the Defer test fails with PcurveOffEdge on edge 16
+face 2. The unit test for nodes a hair apart now expects the below/above reads.
+
+Volumes: the slab is 12000. scx gives 11525.316988 after the first round and 11221.519859
+after the second (Prove). An independent integral that continues the wall's spline past its
+last knot by its last polynomial piece gives 11525.316992 / 11221.519867. Continuing it by
+the end tangent gives 11525.292192 / 11221.486912, and the pin's first round (11525.292191)
+matches that. The 0.025 difference (2.2e-6 relative) comes from how the support surface is
+extended, not from an error. The pin cannot read the second-round body, so there is no pin
+figure for it.
+
+Cost: same count of jet reads per node as before, so no added work. Not measured by
+instruction count. Removed: none. retries: none. slow-downs: none. sampled: none new (the
+Defer support check is the pin's 64-station sample, unchanged). solidcore bugs: none.
+pin-shape: none.
+## PF3206 step-axis-1 as built (12-06)
+
+`scx_step` `products.rs::operator`: where `axis2` (or +Y) leaves no Y after being made square to `axis3` and `axis1`, Y is `Z` x `X`, as the pin's `solidcore-step` `read.rs::operator_axes` takes it (the standard's `second_proj_axis` derives none). An operator with `axis1` along +Y and no `axis2` now places the item (a quarter turn about Z). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y` (was ignored, PF3206). docs/12 entry `step-operator-axis1-without-axis2`. Retries: none. Slow-downs: none (a cross product on a path that used to return `None`). Sampled: none. Pin-shape: none.

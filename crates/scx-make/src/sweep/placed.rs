@@ -92,12 +92,32 @@ pub fn carry_back(
     }
 }
 
-/// The chain `chain` in `plane` drawn again in the frame square to `path` at its start, where
-/// `plane` stands at the start (within `zone`), holds the start's tangent `t` (its normal
-/// square to it by the frames' G1 rule) and the chain is lines on the line where the two
-/// planes meet: the same points, so the same sheet, as SolidCraft sweeps it (kc-make8: the
-/// line `(0, 0)-(10, 0)` in the plane through `x` and the path's direction builds what it
-/// builds square to the path). The new frame's `x` runs along that line, its sense
+/// The chain `chain` in `plane` drawn again in the frame square to `path` at its start:
+/// [`square_chain`] at the start of `path`'s first piece ([`start_of`]). `None` for a path
+/// starting on a helix piece, or as [`square_chain`].
+///
+/// # Errors
+///
+/// [`square_chain`]'s.
+pub(super) fn squared(
+    chain: &Polycurve,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<Option<(Polycurve, Frame)>, MakeError> {
+    match start_of(path) {
+        Some(start) => square_chain(chain, plane, start, zone),
+        None => Ok(None),
+    }
+}
+
+/// The chain `chain` in `plane` drawn again in the frame square to a path at its start
+/// `(at, t)` (`t` the unit tangent), where `plane` stands at the start (within `zone`), holds
+/// the start's tangent (its normal square to it by the frames' G1 rule) and the chain is
+/// lines on the line where the two planes meet: the same points, so the same sheet, as
+/// SolidCraft sweeps it (kc-make8: the line `(0, 0)-(10, 0)` in the plane through `x` and
+/// the path's direction builds what it builds square to the path; PF3058: the same along a
+/// free-form path, `scx_paths`). The new frame's `x` runs along that line, its sense
 /// `plane`'s `x` (else `y`) where that has a part along it. `None` for any other chain or
 /// plane.
 ///
@@ -105,10 +125,10 @@ pub fn carry_back(
 ///
 /// The chain's refusal of the moved segments ([`MakeError::Refused`]), or a
 /// [`Defect::PlaneFrame`].
-pub(super) fn squared(
+pub fn square_chain(
     chain: &Polycurve,
     plane: &Frame,
-    path: &Path,
+    (at, t): (Point3, Vec3),
     zone: f64,
 ) -> Result<Option<(Polycurve, Frame)>, MakeError> {
     // lines only, decided first
@@ -119,9 +139,6 @@ pub(super) fn squared(
     {
         return Ok(None);
     }
-    let Some((at, t)) = start_of(path) else {
-        return Ok(None);
-    };
     let n = plane.z().as_vec();
     if plane.origin().distance(at) > zone || n.dot(t).abs() > G1_TANGENTS {
         return Ok(None);

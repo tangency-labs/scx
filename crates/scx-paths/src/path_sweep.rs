@@ -112,6 +112,12 @@
 //!   `scx_make::sweep_open` (exact); otherwise each run's walls are one `loft_sheet` through the
 //!   run's sections, and the runs' sheets are stitched at their mitres into one sheet. Along a
 //!   closed path the band closes on its seam; along an open one its two end rims are free edges.
+//!   A chain of lines in a plane holding the path's start tangent, on the line where that
+//!   plane meets the plane square to the path, is the same points drawn square, by the plain
+//!   frame (`scx_make::square_chain`, as the exact sweep takes it, kc-make8; PF3058): so it
+//!   is carried as a square profile is, round a closed path too (SolidCraft's radial line
+//!   round a closed wavy spline), where its plane would otherwise refuse it
+//!   (`Refusal::Placement`).
 //!
 //! - **Joined runs** ([`sweep_point_path_joined`], [`sweep_point_path_open_joined`], PF2618,
 //!   the pin's `sweep_whole_sides` and `sweep_sheet_point_path_whole_curves`): along lines and
@@ -539,6 +545,29 @@ fn swept(
             }
         }
         (None, _) => (profile, plane),
+    };
+    // A chain of lines on the line where its plane, holding the path's direction at the
+    // start, meets the plane square to it is the same points drawn square, as the exact
+    // sweep takes it (`scx_make::square_chain`, kc-make8; PF3058): by the plain frame, decided
+    // up front, so it is carried as a square profile is (round a closed path too).
+    let squared;
+    let (profile, plane) = match (profile, frame) {
+        (Carried::Chain(chain), PathFrame::Shaped(shape)) if *shape == Shape::PLAIN => {
+            let start = segs
+                .first()
+                .and_then(|s| Some((s.start(), s.tangents()?.0.normalized()?.as_vec())));
+            match start {
+                Some(start) => match scx_make::square_chain(chain, plane, start, zone)? {
+                    Some(moved) => {
+                        squared = moved;
+                        (Carried::Chain(&squared.0), &squared.1)
+                    }
+                    None => (profile, plane),
+                },
+                None => (profile, plane),
+            }
+        }
+        _ => (profile, plane),
     };
     let free = segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
     // A region by shape laws square to the path, drawn part way along a path of lines and
