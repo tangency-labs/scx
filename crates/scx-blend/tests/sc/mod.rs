@@ -32,6 +32,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::blend::Section;
 
+pub mod b4;
+
 pub use scx_blend::Chamfer;
 
 /// SolidCraft's primitive cylinders' seam angle from their frame's x axis (its kernel's
