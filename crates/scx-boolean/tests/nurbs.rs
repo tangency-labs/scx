@@ -1596,3 +1596,56 @@ fn a_rim_lying_on_a_half_turn_net_read_round_its_whole_turn_spans_only_the_wall(
         assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
     }
 }
+
+/// PF3166 (SolidCraft's weld tack, a regression since PF2813): a unit ball taken by a
+/// reflected affine to an ellipsoid is a net whose poles are collapsed sides, and here
+/// the poles lie on the cutting planes (z = 0). A traced loop that meets the pole there
+/// meets its pole's line only between where it arrives and leaves, written so (no jump along
+/// the side); each cut builds at its closed-form volume (the pin's too). SolidCraft's cut
+/// (one side) is Full-clean. Both sides and the half dome leave Full's face pair of the net
+/// and the plane through its poles undecided (an SSI the check's survey does not resolve,
+/// row PF3166 follow-up; at gate 729 both sides was undecided too, the half clean), with no
+/// violation.
+#[test]
+fn a_reflected_ellipsoid_cut_through_its_net_poles_gives_them_edges() {
+    let doc = Document::default();
+    let (l, r) = (20.0, 20.0 / 2.25);
+    let unit = ball([0.0; 3], 1.0, doc);
+    // SolidCraft's dome: x to the path (+y) by L/2, y into the part (+z) by r, z to the
+    // side (-x) by r: a reflection, so the ball's poles land at x = -+r on z = 0.
+    let map = Affine::from_axes(
+        Vec3::new(0.0, l / 2.0, 0.0),
+        Vec3::new(0.0, 0.0, r),
+        Vec3::new(-r, 0.0, 0.0),
+        Point3::new(0.0, 0.0, 0.0),
+    );
+    let mut d = unit.edit();
+    d.transform(&map, &doc).unwrap();
+    let dome = d.finish(&doc).unwrap().0;
+    assert!(
+        dome.faces()
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_))),
+        "the reflected ball is a net"
+    );
+    let (a, b) = (r, l / 2.0);
+    let whole = 4.0 / 3.0 * PI * a * b * r;
+    // The slab z in [-8, 0] of the ellipsoid, x^2/a^2 + y^2/b^2 + z^2/r^2 <= 1.
+    let slab = PI * a * b * (8.0 - 512.0 / (3.0 * r * r));
+    let left = cuboid([-50.0, -30.0, -8.0], [0.0, 30.0, 0.0], doc);
+    let right = cuboid([0.0, -30.0, -8.0], [50.0, 30.0, 0.0], doc);
+    let below = cuboid([-50.0, -30.0, -30.0], [50.0, 30.0, 0.0], doc);
+    let once = run(&dome, &left, BooleanOp::Subtract, doc).unwrap();
+    let twice = run(&once, &right, BooleanOp::Subtract, doc).unwrap();
+    let half = run(&dome, &below, BooleanOp::Subtract, doc).unwrap();
+    full(&once);
+    for (what, body, want) in [
+        ("one side", &once, whole - slab / 2.0),
+        ("both sides", &twice, whole - slab),
+        ("half a dome", &half, whole / 2.0),
+    ] {
+        let found = full_found(body);
+        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+        let v = volume(body).unwrap();
+        assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
+    }
+}

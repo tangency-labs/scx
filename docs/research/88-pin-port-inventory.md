@@ -90043,3 +90043,46 @@ Check lines: sampled: none. retries: none (a held lock computes afresh: the same
 retry). slow-downs: none in instructions; peak RSS +28 to +34 MB on seams 0 to 2 and +13 MB on
 seam 3 (the kept jets). pin-shape: none (beyond the pin). solidcore bugs: none. Ledger: no pin
 function (beyond the pin).
+## PF3166 as built (12-06, area-pole-edge-1): a traced cycle meets a net's pole only between where it arrives and leaves
+
+SolidCraft's weld tack (gist753 item 18) cuts an ellipsoid made from a unit ball by a reflected
+affine: a NURBS net whose poles are collapsed sides, both on the cutting plane z = 0, with the
+seam in that plane too. Since PF2813 (a joint along a net's collapsed side is at a pole) the
+Boolean refused it, Defect(Loops), from the pcurve writer's PoleNeedsEdge. Bisected to merge
+08fd48961b, commit 669e90ac87.
+
+Cause: the north pole's collapsed edge was already in both traced cycles (`pole_use`), but on a
+NURBS face the trace hands the writer each boundary piece's own pcurve, the pole's included:
+its whole collapsed line, the face's while it was whole. A cut ending at the pole splits that
+line, so the cycle arriving there by the cut jumped along the side to the given line's start.
+
+- scx-boolean `imprint` (the trace branch of a face's pieces): a pole a live cut ends at gets
+  no given pcurve; the writer places its use from the uses either side. A pole no cut reaches
+  keeps its own pcurve, as before.
+- scx-brep `pcurve::place_items`: a collapsed use whose pole line has no period in the loop
+  as placed (a closed net, `net_pole` Some, written in a traced cycle whose seam is not placed
+  as a period) now takes `open_pole`'s certified step along the side, as a net's open pole
+  already did, instead of a point. Other surfaces and periodic loops are unchanged (open_pole
+  is NURBS-only and declines a period).
+
+Results (volumes against the closed form; pin release probe the same within 1e-11 relative):
+one side (SolidCraft's cut, box [-50,0]x[-30,30]x[-8,0]) 2494.243569842682, Full-clean, as
+gate 729; both sides 1678.825743310930, Full undecided (SsiRefused Unresolved, net face vs
+plane z = 0), 729 undecided too (another pair); half dome (box below z = 0) 1654.830698187217,
+Full undecided (SsiRefused Unresolved, net vs plane, size 10: the whole pair), 729 clean.
+No violation anywhere. Main refuses all three. The undecided pair is the check's SSI survey on
+a net whose singular corners (the poles) lie on the plane, the PF3007 singular-corner family
+in scx-ssi; a follow-up row is asked for.
+
+Test: `scx-boolean nurbs::a_reflected_ellipsoid_cut_through_its_net_poles_gives_them_edges`.
+No pin PR tests to port (a regression of scx's own PF2813).
+
+Costs (instructions:u, one pinned core, best of 3; scx test profile with debug
+assertions, op = run less load-only 3.9M; pin release probe, one call per process, op = run
+less load 1322.7M): one side scx 2141.6M, pin 1162.7M (1.84x); half dome scx 4037.7M, pin
+154.2M (26.2x). Main refuses both, so no main figure for a build. The work this change adds is
+one certified collapsed-line test per pole use placed (`NurbsSurface::collapsed`); the half
+dome's cost is not from it (not bisected; 729 not measured).
+
+Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, one side
+1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.

@@ -1187,11 +1187,14 @@ fn place_items(
                         let dv = toward(gap, period, sign) / f64::from(run);
                         (Some(Vec2::new(0.0, dv)), Some((gap, period)))
                     }
-                    (None, _) => (
+                    // No period along the pole's line: a net's collapsed side, or a net
+                    // that closes round its pole written in a loop whose seam is not placed
+                    // as a period (a traced piece of a closed net, PF3166), has no turn to
+                    // choose, only the step along the side ([`open_pole`], certified).
+                    _ => (
                         open_pole(surface, start, target, item.end_budget, periods, run),
                         None,
                     ),
-                    _ => (None, None),
                 };
                 // A lone pass whose ends meet at one angle is the whole turn ([`toward`]) on
                 // one edge both ways (a seam or a slit run to the pole, out and back: one
