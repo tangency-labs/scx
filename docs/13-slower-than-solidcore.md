@@ -19,6 +19,29 @@ Each entry gives:
 
 ## Entries
 
+### A rod run into a round thread's first part (SD361, rod_into_thread, scx-ssi via scx-boolean, 2026-12-06)
+
+scx `area-enclosure-memo-1` against solidcore ba1011fe0d and scx main 87f1211431: user-mode
+instructions on one pinned core, op only (the probe building the bodies subtracted), release
+probes; scx 7 runs min (its counts vary run to run by up to 1.1G on one binary, same results),
+the pin best of 3. Figures and the probes: docs/research/88, "SD361 enclosure memo slice 1".
+
+| case | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| seam 0, rod u thread | 2.20e9 | 14.64e9 | 12.54e9 | 5.7 |
+| seam 0, thread - rod | 2.54e9 | 14.71e9 | 12.67e9 | 5.0 |
+| seam 2, rod - thread | 1.86e9 | 14.02e9 | 12.12e9 | 6.5 |
+| seam 3, rod u thread | 2.28e9 | 14.30e9 | 14.11e9 | 6.2 |
+
+Where it goes: about 85% in the face-face intersections, most under `scx_ssi` `rim_curves::trace`
+and `Survey::edges` solves, whose Krawczyk tests enclose the NURBS net of the screw wall (rod-profile-1,
+12-11). Tried: the pin's memo of the pieces' middle sums (`MiddleMemo`), now each surface's
+(`Middles`): 13 to 14% off seams 0 to 2, 1% off seam 3. Left (estimates): the Taylor sums and
+quotient over a box asked again (3.8x repeats, 309k calls on 82k boxes on seam 0) by a memo of the
+result by box, beyond the pin; seam 3's profile, not yet taken.
+
+**Follow-up:** SD361 stays open (coordinator).
+
 ### An arc of a flattish ellipse asked a loose length width (SD355, PF2976, scx-curve, 2026-12-11)
 
 scx `area-ellipse-len-1` against solidcore ba1011fe0d and scx main 753df04e: user-mode instructions on one pinned core, op only (a load-only run subtracted). scx: `Curve::length_bracket` on `Curve::Ellipse` in the test profile with debug assertions off; the pin: a release probe calling `Curve::length_bound` on an `Ellipse` arc of the same angle.
@@ -1198,11 +1221,11 @@ The scx tests also build the bead that fits; the pin's refuse it. So the hole an
 
 ### A line solved again against a face it was just solved against (certified-line-memo, area-surface slice 23, 2026-12-05)
 
-The pin keeps, per thread, the enclosure middles of the last eight NURBS nets its certified line solves enclosed (`certified_line::shared_memo`, `NetMemo`, `LineNet::partials`), keyed by every word of the net. The next line an operation solves against the same face takes the middles the last solve computed. The answers are the same bit for bit; only the work differs. scx's `scx_surface::nurbs_hits::intersect` encloses each box afresh, so an operation that shoots many lines at one face (picking, point-in-body, a ray per vertex) does that enclosure work again for each line.
+The pin keeps, per thread, the enclosure middles of the last eight NURBS nets its certified line solves enclosed (`certified_line::shared_memo`, `NetMemo`, `LineNet::partials`), keyed by every word of the net. The next line an operation solves against the same face takes the middles the last solve computed. The answers are the same bit for bit; only the work differs.
 
-Not measured: no corpus case has been split into line solves on one face. The memo was set by the pin's own profile, so the work saved there is likely real for many lines on one face. No scx kernel crate keeps a thread-local cache, so the likely scx form is a memo the caller holds over one face's lines; that is a design choice for the speed row.
+2026-12-06 (SD361, enclosure-memo-1): every NURBS enclosure in scx now reads its piece's middle sums from the memo the surface holds (`scx_nurbs_surface` `Middles`), so lines shot at one face share them as the pin's do, with no thread-local state. Not measured on a line-solve case (none in the corpus is split into line solves on one face); the entry can go once one is.
 
-**Follow-up:** post-parity (coordinator 12-05). Ledger keys `certified_line::shared_memo`, `<NetMemo as Clone>::clone` and `LineNet::partials` stay not-ported until then.
+**Follow-up:** none beyond the measurement. Ledger keys `certified_line::shared_memo`, `<NetMemo as Clone>::clone` and `LineNet::partials` are replaced by `Middles`.
 
 ### b27 partial roll-over march certification (blend-exec4 slice 1, 2026-12-05)
 
