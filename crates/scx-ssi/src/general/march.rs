@@ -2432,6 +2432,8 @@ impl March<'_, '_> {
         let mut steps = 0_usize;
         // The seam the walk was last moved across, until it takes a step inside.
         let mut crossed: Option<(usize, usize)> = None;
+        // The rim seeds this walk's chords met inside the extents (row PF2811).
+        let mut met: Vec<usize> = Vec::new();
         loop {
             if steps >= MAX_WALK_STEPS {
                 return Err(stalled(st.p, last_h.unwrap_or(0.0)));
@@ -2632,6 +2634,9 @@ impl March<'_, '_> {
                 if exit.is_some() && s.rim.is_some() {
                     continue;
                 }
+                if s.rim.is_some() {
+                    met.push(i);
+                }
                 self.use_seed(i);
             }
             match exit {
@@ -2726,7 +2731,11 @@ impl March<'_, '_> {
                     let Some(s) = self.seeds.get(i) else {
                         return Err(stalled(next.p, h));
                     };
-                    if s.used {
+                    // A rim seed a chord of this walk met while still inside the extents
+                    // (the seed within `NEAR` coincidences of the chord, the step's end short
+                    // of the rim) is this walk's own: the exit at it ends the arc there
+                    // (row PF2811: a ridge mitre's ask stalled 3e-5 short of its corner seed).
+                    if s.used && !met.contains(&i) {
                         return Err(stalled(s.point, h));
                     }
                     self.use_seed(i);

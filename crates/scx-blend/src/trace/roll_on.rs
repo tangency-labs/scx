@@ -669,6 +669,8 @@ fn march_piece(
             retried: run.retried(),
             join_cuts: [None; 2],
             cones: [None; 2],
+            radial: [false; 2],
+            stations: Vec::new(),
         },
         whole: free || gone.is_none(),
         left: gone,

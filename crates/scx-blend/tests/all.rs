@@ -229,6 +229,7 @@ mod sc_past_rim;
 mod sc_sides;
 mod sc_size;
 mod sc_vertex_chamfer;
+mod seam_at_joint;
 mod seam_band;
 mod seam_neighbour;
 mod seam_run_on_fans;
