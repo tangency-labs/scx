@@ -992,7 +992,8 @@ impl Dropped {
 /// sub-resolution ruling (c)): a wall thinner than the resolution between two voids
 /// (`wall`), or a gap thinner than it between two solids, collapsed onto the pair. `faces` is
 /// one of its pairs, named in a refusal; `beside` the kept faces along its outline, the edges
-/// its pieces use once (an edge between two of its pieces, or a seam, is inside it).
+/// its pieces use once (an edge between two of its pieces, or a seam, is inside it); for a
+/// closed sheet, which uses no edge once, the kept faces at any of its edges (PF3189).
 /// `lone` where every piece of it is on pairs of [`Thin::lone`] alone.
 #[derive(Debug)]
 pub(crate) struct Sheet {
@@ -1061,11 +1062,19 @@ pub(crate) fn sheets(
                 }
             }
         }
-        let outline = uses_of
-            .into_iter()
-            .filter(|&(_, n)| n == 1)
-            .map(|(e, _)| e)
+        // A sheet with no edge used once is closed: a wall opened at a pinch whose pieces on
+        // both faces are dropped (a hole's flat end within the zone of a bore, PF3189). Its
+        // neighbours are the kept faces at its edges, where the mouth's lines meet them.
+        let once: BTreeSet<EdgeId> = uses_of
+            .iter()
+            .filter(|&(_, &n)| n == 1)
+            .map(|(&e, _)| e)
             .collect();
+        let outline = if once.is_empty() {
+            uses_of.into_keys().collect()
+        } else {
+            once
+        };
         if let Some(faces) = faces {
             sheets.push((
                 Sheet {

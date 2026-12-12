@@ -91397,6 +91397,70 @@ Check lines: sampled: none. retries: none (`pole_side` reads `boundary_collapsed
 "not a pole" and keeps the Held route, decided before the fit; `pole_limit`'s error is a
 refusal, PoleTangent). slow-downs: none measured (both cases cheaper). pin-shape: none.
 solidcore bugs: none.
+## PF3189 as built (12-06, area-tilt-split-1): a hole tilted a hair at a block's side is refused as the touch is
+
+**Before.** linemeet-review-1's p10: a block 31 x 29 x 10 less a disc of radius 25 about
+(18.5, 4), tangent to the back side y = 29, cut through, leaves two posts meeting along a
+line; scx refuses it `ThinnerThanResolution` (ruling B of 12-12 keeps that until PF3057's
+four fins). Tilted 1e-7 rad about x the same cut built the two posts apart through an opened
+mouth, 2 solid regions, Full not clean (2 findings), for either lean and any pivot height.
+
+**Ruling applied.** Brett's 12-10 sub-resolution ruling (a): the tilted hole stands off or
+passes the side by at most 1.1e-6, a tenth of the zone, so it is the same place as the
+touch, and gets the touch's answer; (c): an opening may not split the body. So the tilted
+cut refuses `ThinnerThanResolution` on the same pair, as the untilted and the hole moved
+1e-7 either way (p15a/b) already did. When PF3057 builds the touch as four fins, the tilted
+cut still refuses (the mouth's `exact_line_touch` takes exact touches only); reading a
+sub-resolution tilt as the touch there is a later step (asked of the coordinator).
+
+**Cause.** The guard holds a wall the build drops to the result's connectivity (PF2784)
+only through pieces stage 5 reads as lying on the other face (`Class::On`) on pairs it
+knows as walls. Leaning into the side, the hole passes the plane, so the side's piece
+between the mouth's lines is classed `Out`: it was dropped and recorded as opened but never
+held. Leaning away, the piece is `On` but its pair is no coincident pair, so it was read as
+a lone piece (PF2867), held only against a lump removed whole.
+
+**Fix** (`scx-boolean` `build.rs`, `guard.rs`). In a subtraction or intersection (not a
+union, whose mouth closes a crevice), every piece `mouth::opened_piece` names is a dropped
+wall piece whatever its class, and every opened pair is a held wall (`thin.walls`, `held`),
+never lone. A sheet whose pieces use every edge twice (a hole's flat end within the zone of
+a bore: the end's piece and the bore's pieces between the lines all dropped) reads its
+neighbours at all its edges, where the mouth's lines meet the kept faces; before, such a
+sheet had none and would refuse (`drum::a_hole_whose_flat_end_touches_the_bore_...` caught
+it). No new route, no retry: the same guard on more of what the build already dropped.
+
+**Pin** (ba1011fe0d, solidcore_ops probe, `check(All)`): the touch, and the hole moved
+1e-7 either way, build two posts at an edge of four fins, valid. Tilted 1e-7 and 1e-6 into
+the side it builds a body failing its own check (vertex tolerance, ValidatePointers):
+`bug:tilted-touch-cut-fails-check` (new). Tilted 1e-7 away: 8 faces, valid. Tilted 1e-5:
+valid two posts.
+
+**Left (not this row).** Tilts of 1e-6 (lean over the plate 5e-6, half the zone, so no
+mouth): into the side scx builds the exact two posts with one Full finding; away it fails
+`Defect(LooseSection)` on main and branch alike. Both are within the zone of the touch too;
+rows asked of the coordinator.
+
+**Tests.** New `tilted_touch_split.rs` `a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is`:
+seven tilts (+-1e-7, +-4e-7, pivots at z -11, -1, 0, 5) all `ThinnerThanResolution`. The
+whole scx-boolean suite (1155) passes; none removed or re-expected. No pin test (the case is
+linemeet-review-1's).
+
+**Cost** (instructions:u per op, 20 ops less none, best of 3, one core, one host; scx test
+profile, debug assertions on; the pin release, one call per process less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| tilted 1e-7 into the side | 28.40 M built (Full not clean) | 28.41 M refused (+0.06%) | 7484.6 M built, check fails |
+| tilted 1e-7 away | 25.96 M built (2 regions) | 25.95 M refused (-0.03%) | 461.9 M built |
+| untilted touch | 13.70 M refused | 13.69 M refused (same) | 84.7 M built, four fins |
+| PF2937 wall-end hole (opened, no split) | 9.99 M | 10.01 M (+0.19%) | not run |
+
+The refusal comes at the end, after the build, as the untilted touch's does (the guard reads
+the built body). The wall-end hole pays the sheet check on its now-held mouth piece.
+
+Check lines: sampled: none. retries: none. slow-downs: +0.19% on an opened mouth that does
+not split (the held sheet's region read); refusals within noise of main. pin-shape: none.
+solidcore bugs: `tilted-touch-cut-fails-check`. Ledger: no pin function (scx's own guard).
 
 ## PF3235 as built (12-12, bad-input-2): bad input refused by name at entry
 
