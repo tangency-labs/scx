@@ -752,6 +752,52 @@ fn selected(
             bound: lens.area * ops.a.resolution().zone().mm(),
         });
     }
+    // PF3006: each sliver a traced section along a face's side stands in for (the side taken
+    // as the curve, the surfaces' crossing a hair beside it), left out of the result as
+    // thinner than the resolution: the kept pieces of its two faces beside it are named
+    // (every kept piece of them where no uv box holds it), and the result records its area
+    // with the bound area x zone. Opened or closed as a mouth's is (a union closes it). A pair
+    // with no kept piece of either face leaves nothing out along it.
+    for (faces, strip) in &ff.strips {
+        let of_pair: Vec<(FaceId, usize)> = kept
+            .iter()
+            .filter_map(|(&p, k)| {
+                [(Side::A, faces[0]), (Side::B, faces[1])]
+                    .iter()
+                    .position(|&key| (k.side, k.of) == key)
+                    .map(|i| (p, i))
+            })
+            .collect();
+        if of_pair.is_empty() {
+            continue;
+        }
+        let holding: Vec<FaceId> = of_pair
+            .iter()
+            .filter(|&&(p, i)| {
+                let uv = strip.uv.get(i).copied();
+                m.draft
+                    .face(p)
+                    .and_then(scx_brep::Face::uv_box)
+                    .zip(uv)
+                    .is_some_and(|(b, uv)| b.contains_point(uv, 0.0))
+            })
+            .map(|&(p, _)| p)
+            .collect();
+        let named = if holding.is_empty() {
+            of_pair.iter().map(|&(p, _)| p).collect()
+        } else {
+            holding
+        };
+        warnings.extend(named.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved { how },
+        }));
+        m.draft.note_removed(Removed {
+            how,
+            area: strip.area,
+            bound: strip.area * ops.a.resolution().zone().mm(),
+        });
+    }
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()

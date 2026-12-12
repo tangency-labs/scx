@@ -8,7 +8,7 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Removal, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::{Screw, ScrewAxis, cylinder, screw};
 use scx_mass::RelAccuracy;
@@ -99,12 +99,17 @@ fn run_seamed(op: BooleanOp, a_is_thread: bool, seams: ([f64; 2], [f64; 3])) -> 
 }
 
 /// [`run_seamed`] with the rod moved by `d` (`[dx, dy]`).
-fn run_nudged(
+fn run_nudged(op: BooleanOp, a_is_thread: bool, seams: ([f64; 2], [f64; 3]), d: [f64; 2]) -> Brep {
+    run_nudged_warned(op, a_is_thread, seams, d).0
+}
+
+/// [`run_nudged`]'s body with its report's warnings.
+fn run_nudged_warned(
     op: BooleanOp,
     a_is_thread: bool,
     (seam, rod_x): ([f64; 2], [f64; 3]),
     d: [f64; 2],
-) -> Brep {
+) -> (Brep, Vec<Warning>) {
     let doc = Document::default();
     let (wound, rod) = bodies(doc, seam, rod_x, d);
     let (a, b) = if a_is_thread {
@@ -116,9 +121,8 @@ fn run_nudged(
     let stop = Stop::new();
     let settings = Settings::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(a, b, op, &mut cx)
-        .unwrap_or_else(|e| panic!("{e:?}"))
-        .body
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{e:?}"));
+    (done.body, done.report.warnings)
 }
 
 /// The joints a body may leave apart in uv: none, but where three faces meet at a vertex
@@ -168,6 +172,9 @@ fn a_rod_run_into_a_threads_first_part_unites() {
     clean(&got);
     let (v, pin) = (volume(&got), 8.718_155_909_254_792);
     assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
+    // PF3006: the rims meet the walls where they cross but for rounding (`1.8e-15` apart, under
+    // the rounding of that distance's computation): no sliver is left out.
+    assert!(got.removed().is_empty(), "{:?}", got.removed());
 }
 
 /// The rod less the thread builds, contract-clean, at the overlap's quadrature
@@ -342,8 +349,13 @@ fn a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches() {
 /// far more than the pin's factor of 100 (`size_ratio`), so it was no stretch and the survey
 /// refused the pair `Unresolved` at the touch. Read as the stretch it is (docs/12
 /// `solidcore-ratio-drops-proven-stretch`), each answer builds clean with no Full finding, at
-/// the moved rod's volume less the wedge between the rim and the walls' true section, `1.2e-10`
-/// (thinner than the resolution).
+/// the moved rod's volume within `1e-9` (the kernel reads `1.15e-10` over the quadrature here
+/// as it does with the rod not moved at all: that is no wedge).
+///
+/// PF3006: the wedge between the rim, taken as the section, and the walls' true section
+/// (`|d| / 0.058 = 1.7e-6` deep, at most `|d|` thick: `d^2 L / (2 alpha)`, about `2e-13`) is
+/// left out as thinner than the resolution, so each body records it removed (opened, or
+/// closed by the union) with a bound of at least that, and the report names a face beside it.
 #[test]
 fn a_rod_moved_up_along_the_rim_reads_its_proven_stretch() {
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
@@ -355,7 +367,7 @@ fn a_rod_moved_up_along_the_rim_reads_its_proven_stretch() {
             (BooleanOp::Subtract, false, rod - common),
             (BooleanOp::Subtract, true, thread - common),
         ] {
-            let got = run_nudged(op, a_is_thread, SEAMS[k], [0.0, dy]);
+            let (got, warnings) = run_nudged_warned(op, a_is_thread, SEAMS[k], [0.0, dy]);
             clean(&got);
             let doc = Document::default();
             let mut cx = PlainCx::new();
@@ -366,6 +378,28 @@ fn a_rod_moved_up_along_the_rim_reads_its_proven_stretch() {
             assert!(
                 (v - truth).abs() <= 1e-9,
                 "seams {k} {op:?} thread first {a_is_thread}: {v} vs {truth}"
+            );
+            let how = if op == BooleanOp::Union {
+                Removal::Closed
+            } else {
+                Removal::Opened
+            };
+            let removed = got.removed();
+            assert!(!removed.is_empty(), "seams {k} {op:?}: no wedge recorded");
+            for r in removed {
+                assert_eq!(r.how, how, "seams {k} {op:?}");
+                // At the touch the walls close at no rate, so the width there is the face's
+                // span (a true bound, loose: area up to the side's length x the span).
+                assert!(
+                    r.bound >= 2e-13 && r.bound <= 1e-4,
+                    "seams {k} {op:?}: {r:?}"
+                );
+            }
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.kind == WarningKind::FeatureRemoved { how }),
+                "seams {k} {op:?}: {warnings:?}"
             );
         }
     }

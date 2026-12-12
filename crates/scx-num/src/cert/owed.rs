@@ -118,4 +118,5 @@ owed_kinds! {
     BridgeGap = 189, "bridge_gap", "none";
     HeightFieldRoute = 190, "height_field_route", "crates/geom/src/fill.rs::check_projectable";
     IsoOrderJump = 191, "iso_order_jump", "crates/geom/src/fill_iso.rs::measure";
+    RimStripWidth = 192, "rim_strip_width", "none";
 }

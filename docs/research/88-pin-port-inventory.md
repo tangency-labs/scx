@@ -93233,3 +93233,38 @@ sampled: none new (stretches stay under their existing tags). solidcore bugs: `s
 gap (were dropped after two feet); not measured in instructions (wall time on the band's y-1e-7 cases, clean on both,
 is lower on the branch, 430-660 ms vs 600-880 ms, test profile, 6-way parallel).
 Ledger: p3.rs `find_boundary_start_points_under` stays as it is (the size_ratio line is a recorded difference).
+
+## PF3006 (wedge-open-4) slice 1 as built (12-06): the wedge a rim stretch stands in for is recorded removed
+
+**Change.** `scx_ssi` `general::rim_curves::Pair::strip`: for each crossing stretch the along reading answers with
+(the side taken as the curve), the sliver between the side and the surfaces' true crossing beside it is measured
+at the touch reading's 65 stations: the side's normal distance `d` from the other surface over the rate the walls
+close across the side (the other normal along the own patch's cross-side derivative), at most the patch's span
+there. Where any station stands off by more than the rounding of that distance's own computation
+(`gamma(8) x (|p| + |q|)`; the rim reading has no exact-coincidence test to reuse and no other threshold is taken,
+coordinator 12-12; without it the touch station reads rounding over rounding, the whole patch), the answer carries a `Strip` (new
+`Traced::strips`: area = chord length x widest station, a uv on each surface). `scx_boolean` carries them per face
+pair (`FaceFace::strips`) and the build records each as `Brep::removed` (Opened, or Closed in a union, as a mouth's),
+bound = area x zone, with `FeatureRemoved` on the kept pieces beside it; the pair owes the new
+`Owed::RimStripWidth` (192; sampled stations, first order, no pin twin).
+
+**Numbers** (rod moved `y + 1e-7`, seams 0, 1, 3, all ops): d at the rim `1.0e-7`, width `1.855e-6` (= `|d| / 0.058`,
+wedge-open-1's prediction) away from the touch. At the touch station the walls close at no rate (tangent) while the
+rim still stands `~1e-12` off, so the first-order width there is the cap, the face's span: the record reads area
+`1.88` (the side's length x span 1), bound `1.9e-5`: a true upper bound, loose by about 1e8. Open (for a ruling): a
+second-order width at a tangent station (`2d / (rate + sqrt(rate^2 + 2 kappa d))` with a certified relative curvature),
+which would bring it to about `4.7e-11`. The wedge itself is about
+`d^2 L / (2 alpha) = 2e-13`. **The `1.15e-10` the y+-1e-7 bodies read over the moved quadrature is not the wedge:** the
+rod not moved at all (dx = 0, census k0) reads `1.158e-10` too; it is the kernel-vs-quadrature baseline of this
+pair. The unmoved rod (rims `1.8e-15` apart, under the rounding `~1e-14`) records nothing.
+
+**Cost** (instructions:u, whole test program run of one test, one pinned core, test profile, best of 3, base eca22d85a vs
+head): unmoved union `7.905e9 -> 7.907e9` (+0.02%), y+1e-7 test (9 ops) `1.00908e11 -> 1.00937e11` (+0.03%),
+x-moves test `1.64583e11 -> 1.64627e11` (+0.03%). Pin not measured on these (time box).
+
+Tests: `rod_into_thread::a_rod_moved_up_along_the_rim_reads_its_proven_stretch` now also asserts the removed record
+(how, bound in `[2e-13, 1e-4]`) and a `FeatureRemoved` warning; `a_rod_run_into_a_threads_first_part_unites` asserts
+no record. None removed. retries: none. slow-downs: 65 stations per crossing stretch in the along reading (a normal,
+a point and a first jet each), measured above. sampled: rim_curves.rs `Pair::strip` / faceface.rs, `Owed::RimStripWidth`,
+lands on every crossing rim stretch standing off its wall at all (y+-1e-7 band, PF3007's x moves); proof owed: an enclosure of the signed separation across the side. pin-shape: none.
+solidcore bugs: none (the pin keeps no removed record). Not yet: the wedge opening at larger moves (slice 2).
