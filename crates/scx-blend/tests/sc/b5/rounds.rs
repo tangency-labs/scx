@@ -595,11 +595,20 @@ fn a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused() {
 }
 
 /// A round of `r` on the foot of [`stem_on_bar`] refused as too large, naming a size under the
-/// narrow round's 2 that builds, or refused outright.
+/// narrow round's 2 that builds, or refused outright, naming no size. A face curving tighter
+/// than the ball names its fit only where the round builds at it (row PF3315): the narrow
+/// round's own 2 stands still (row PF3263), so no size is named, as the pin names none.
 fn foot_round_refused(body: &Brep, foot: &[scx_brep::EdgeId], r: f64) {
+    use scx_blend::{PlanError, TraceError};
     let ask = round_ask(foot.to_vec(), r);
     match blend(body, &[ask]) {
-        Err(InsertError::TooLarge { fits, .. }) if fits > 0.0 => {
+        Err(
+            InsertError::TooLarge { fits, .. }
+            | InsertError::Plan(PlanError::Trace {
+                cause: TraceError::TooTight { fits, .. },
+                ..
+            }),
+        ) if fits > 0.0 => {
             assert!(
                 fits < 2.0,
                 "r {r}: names {fits}, not under the narrow round's 2"
