@@ -479,7 +479,9 @@ fn selected(
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
     // drops, read before it goes.
     let mut dropped: Vec<crate::guard::Dropped> = Vec::new();
-    // PF2786: each piece left out of a wall opened at a pinch, read before it goes.
+    // PF2786: each piece left out of a wall opened at a pinch, read before it goes. A
+    // union's mouth closes a crevice between two solids instead (PF2957).
+    let unites = crate::mouth::Pinch::of(rule).is_some_and(crate::mouth::Pinch::unites);
     let mut mouth_pieces: Vec<([FaceId; 2], Side, FaceId, f64)> = Vec::new();
     // Each draft edge's faces, by operand face: a piece on the other side's face shares its
     // edges with that face's pieces (its partner among the pair it is a copy of).
@@ -553,7 +555,16 @@ fn selected(
                 },
             );
         } else {
-            if let (Class::On { .. }, Some(sides)) = (c, sides) {
+            // PF3189: a piece of a wall opened at a pinch is dropped as a coincident pair's
+            // is, whether stage 5 read it as lying on the other face or not: a hole tilted a
+            // hair into a wall's side passes the plane, so the piece between its mouth's
+            // lines is not `On`, and the split the opening made went unseen.
+            let mouth = crate::mouth::opened_piece(ff, &m, side, of, f);
+            let solid = match (c, sides) {
+                (Class::On { .. }, Some(sides)) => Some((rule.solid)(sides[0])),
+                _ => mouth.filter(|_| !unites).map(|_| false),
+            };
+            if let Some(solid) = solid {
                 let edges: Vec<EdgeId> = m
                     .draft
                     .face(f)
@@ -568,11 +579,11 @@ fn selected(
                     side,
                     of,
                     across,
-                    solid: (rule.solid)(sides[0]),
+                    solid,
                     edges,
                 });
             }
-            if let Some((pair, area)) = crate::mouth::opened_piece(ff, &m, side, of, f) {
+            if let Some((pair, area)) = mouth {
                 mouth_pieces.push((pair, side, f, area));
             }
             m.draft.remove_face(f);
@@ -607,7 +618,7 @@ fn selected(
     // mouth's edges the selection leaves out are named, and the result records their area
     // and its bound on the volume, as a film's. A union's mouth closes a crevice between two
     // solids instead (PF2957), recorded as closed.
-    let how = if crate::mouth::Pinch::of(rule).is_some_and(crate::mouth::Pinch::unites) {
+    let how = if unites {
         Removal::Closed
     } else {
         Removal::Opened
@@ -666,6 +677,16 @@ fn selected(
             .iter()
             .filter_map(|&[pa, pb]| Some([cls.owner.get(&pa)?.1, cls.owner.get(&pb)?.1])),
     );
+    // PF3189: a wall opened at a pinch is held to the result's connectivity as a coincident
+    // pair's is, never as a lone piece's: its mouth was cut because the wall lies within the
+    // zone, and an opening that leaves two solids sharing nothing is a body split (Brett's
+    // sub-resolution ruling (c)), as the untilted touch's is. A hole tilted a hair away from
+    // a wall's side lies on it as a lone piece would, and was held only against a lump
+    // removed whole. (A union's mouth closes a crevice, held as before.)
+    if !unites {
+        held.extend(ff.opened.iter().copied());
+        thin.walls.extend(ff.opened.iter().copied());
+    }
     // PF2867: a lone piece's film is held too, but only against a lump or shell it removes
     // whole ([`crate::guard::Sheet::lone`]).
     for film in &left_out {
@@ -1319,16 +1340,15 @@ fn merge(
 
 /// Whether the surfaces of two kept faces' operand faces coincide over their uv boxes.
 ///
-/// The closed form is asked both ways round and both must answer coincident, so the merge
-/// does not depend on which face is met first. For two planes the closed form tests the
-/// first box alone against the second plane (`section::plane_plane`): two planes a hair
-/// apart in angle are one over a short face's box and apart over a long one's (PF2592, a
-/// sweep's run carried 0.008 mm past a corner of 2.3e-5 rad beside the next run's 30 mm
-/// wall, 6.9e-4 mm off at its far end), and one merged face would be written on the
-/// survivor's plane and miss the other's far edge. The closed form's own answer stays as it
-/// is: its intersection callers (the thin-lens guard of `thin_lens`) read a coincidence over
-/// the first box. Every other kind answers alike either way round (PF2605 made the cone
-/// pair's one-cone test independent of the order), so for them the second ask only confirms.
+/// The merge does not depend on which face is met first. For two planes the closed form
+/// (`section::plane_plane`) finds them one place where either face's box lies on the other
+/// plane (PF3191), so each box is also tested on the other plane: two planes a hair apart in
+/// angle are one over a short face's box and apart over a long one's (PF2592, a sweep's run
+/// carried 0.008 mm past a corner of 2.3e-5 rad beside the next run's 30 mm wall, 6.9e-4 mm
+/// off at its far end), and one merged face would be written on the survivor's plane and
+/// miss the other's far edge. Every other kind is asked both ways round and both must answer
+/// coincident (PF2605 made the cone pair's one-cone test independent of the order), so for
+/// them the second ask only confirms.
 ///
 /// # Errors
 ///
@@ -1342,13 +1362,42 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     };
     let (s0, s1, a0, a1) = (f0.surface(), f1.surface(), f0.accuracy(), f1.accuracy());
     let coincident = |x| matches!(x, Closed::Solved(Intersection::Coincident(_)));
-    // Both ways round, so the answer does not hang on which face is met first: two planes'
-    // closed form reads only the first face's box against the other plane (PF2592), and a
-    // merge needs each box on the other surface. perf: a second closed form per pair of
-    // faces met across an edge, asked only when the first finds them coincident (cached per
-    // operand-face pair).
-    Ok(coincident(ops.closed_form([s0, s1], [&u0, &u1], a0, a1)?)
-        && coincident(ops.closed_form([s1, s0], [&u1, &u0], a1, a0)?))
+    if !coincident(ops.closed_form([s0, s1], [&u0, &u1], a0, a1)?) {
+        return Ok(false);
+    }
+    // Two planes: the closed form finds them one place where either face's box lies on the
+    // other plane, as two faces meeting are one place wherever they overlap (PF3191). A merge
+    // writes both faces on one plane, so it needs each box on the other plane (PF2592: a
+    // 0.008 mm lead wall 2.3e-5 rad off a 30 mm wall, 6.9e-4 mm apart at its far edge, stays
+    // two faces). perf: eight corner heights per pair of plane faces found coincident.
+    if let (Surface::Plane(p0), Surface::Plane(p1)) = (s0, s1) {
+        let tol = ops.closed_form_tol(a0, a1)?;
+        return Ok(box_on(p0, &u0, p1, tol) && box_on(p1, &u1, p0, tol));
+    }
+    // Other kinds both ways round, so the answer does not hang on which face is met first.
+    // perf: a second closed form per pair of faces met across an edge, asked only when the
+    // first finds them coincident (cached per operand-face pair).
+    Ok(coincident(ops.closed_form([s1, s0], [&u1, &u0], a1, a0)?))
+}
+
+/// Whether the plane face over `ke` on `k` lies within `tol` of `other` (strictly, as the
+/// closed form reads it, Brett's 12-10 ruling clause (e)): its box's corners bound its
+/// height off `other`, which is affine.
+fn box_on(
+    k: &scx_surface::Plane,
+    ke: &scx_num::extent2d::Extent2d,
+    other: &scx_surface::Plane,
+    tol: f64,
+) -> bool {
+    let (n, o) = (*other.frame().z(), other.frame().origin());
+    [
+        (ke.x_min(), ke.y_min()),
+        (ke.x_max(), ke.y_min()),
+        (ke.x_min(), ke.y_max()),
+        (ke.x_max(), ke.y_max()),
+    ]
+    .iter()
+    .all(|&(u, v)| n.dot(k.point(Point2::new(u, v)) - o).abs() < tol)
 }
 
 /// Whether the loops of the flat NURBS face `f` can be written on `plane`, without the

@@ -91,6 +91,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 - [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
+- [`tilted-touch-cut-fails-check`](#tilted-touch-cut-fails-check): a hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.
 
 **Wrong intersections, projections and sections**
 
@@ -265,6 +266,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 
 ## Wrong solids
+
+### `tilted-touch-cut-fails-check`
+
+**A hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.**
+
+- Input: a block 31 x 29 x 10 less a cylinder of radius 25, 12 long from (18.5, 4, -1), its axis (0, sin t, cos t), t = 1e-7 and 1e-6 (the hole tangent to the back side y = 29 at t = 0, tilted into it; linemeet-review-1 p10, row `PF3189`).
+- Truth: the hole passes the side by t (z + 1) at height z, 1e-7 to 1.1e-6 over the block, so the exact cut is two posts apart; every point of the block's side moves less than the resolution (1e-5) from the untilted touch, which leaves the two posts meeting along the line x = 18.5, y = 29. Either answer bounds no vertex further than the tilt from the exact one; a body whose own check fails is neither.
+- solidcore (ba1011fe0d, probe through solidcore_ops, `boolean` then `check(All)`): built, 10 faces, check fails `SmBrep::Test #82 Tolerance: Vertex tolerance is too wide to excuse by clearance (offset=0.0297, tolerance=0.02)` (t = 1e-6: offset 0.0283) and `AssertValid skipped: ValidatePointers failed`. Untilted, moved 1e-7 either way, or tilted 1e-5: built and valid. Tilted -1e-7 (away): built, 8 faces, valid. The tilted op costs 7.48 G instructions against 84.7 M untilted.
+- scx: tilted by up to a tenth of the zone, refused `ThinnerThanResolution`, as the untilted touch is (Brett's 12-10 sub-resolution ruling (a) and (c); the touch itself stays refused until the four-fin answer, `PF3057`). Before `PF3189` it built the two posts apart through an opened mouth, Full not clean. Test: `crates/scx-boolean/tests/tilted_touch_split.rs`.
+- Evidence: research 88, "PF3189 as built".
+- Seen: current pin.
 
 ### `edge-sweep-overlaps-its-own-face`
 

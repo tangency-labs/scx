@@ -90859,6 +90859,54 @@ Check lines: sampled: none. retries: none (one decision from the result's open e
 repair's own test). slow-downs: +0.7% on the tube case against main's refusal; the open-edge scan
 on closing patches, not measured alone. pin-shape: none. solidcore bugs: none. Ledger: no pin
 function (the pin's entry is SolidCraft's adapter `patch_edges_across`, not in the ledger).
+## near-touch-1 (PF3191, PF3230) as built (12-06)
+
+**PF3191.** The block `[-2,2]^2 x [0,1]` united with a pin (r 0.07, h 0.14) hanging from
+its bottom face, the pin's axis tilted `t` about x: for `t` 1e-5, 3e-5 and 1e-4 main gave
+`Defect(Build)` (pinch `link`: a sector between a material and a void shell). The second pin
+of the original probe (touching the first along a line) does not matter; the block and the
+tilted pin alone fail. Cause: scx-ssi `analytic::section::plane_plane` read two planes as one
+place only from the first face's uv-box corners. Those of the block's face stand up to
+`2 sin t` off the cap's plane, so stage 4 cut a crossing chord through the cap, and the two
+sub-resolution wedges between cap and face became a lens shell the build could not link.
+Fix: the other face's corners are also read against the first plane. The gap is affine, so if
+either face's extent lies within `tol` of the other's plane, the faces are one place wherever
+they meet. The answer no longer depends on which operand comes first. At 1e-5 and 3e-5 the
+union is one solid of 10 faces with the summed volume, as the pin builds (16.004310265120832,
+10 faces). At 1e-4 the pin cuts the chord (11 faces); scx fuses the cap, since it lies at most
+7e-6 off the face (Brett's 12-10 ruling (a)). At 1e-3 (above the resolution) both cut it; scx's
+short rim arc at the chord's ends keeps an edge of four fins, as on main (PF3241).
+
+**PF3230.** scx-bodyq `past_end` placed its probe rings exactly one coincidence off the faces
+it must miss. Rounding put the ring's top 9.9999999996e-6 under the collar's top (one place)
+while its hole stood 1e-5 off the shaft (two). The corner chained 1.41e-5 diagonally, the
+collar's top kept an edge of one fin and the Boolean gave `Defect(Build)`. The pin's
+Boolean also fails that exact ring (status 1001); its own probe is different. Ruled 12-12
+(coordinator, for review): the probes of `past_end`, `stands_over` and `beside_clear` stand off
+`STAND_OFF` = 2 coincidences, clear of the resolution's edge (clause (f)). `RIDGE`/`BESIDE`
+multiples stay at one. The SolidCraft test `past_end_reads_a_shoulder_below_and_a_free_end_above`
+is un-ignored and passes. The Boolean defect on the exact 1x ring is PF3237.
+
+Tests: scx-boolean `near_touch_tilt` (3: tilts under the resolution in both orders, 1e-3
+past it, the two-pin case); scx-make `sc_b29_threads::past_end_reads_a_shoulder_below_and_a_free_end_above`
+un-ignored. No pin PR tests (not a pin port). Checks run: scx-ssi + scx-bodyq programs
+(1290 pass), t_rig (10 pass, no line worse).
+
+Costs (instructions:u, one pinned core, best of 3, op = run less load-only; scx release
+probe; pin release probe, one call per process):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| block U pin tilted 1e-5 | 3.07M Defect(Build) | 2.43M built | 276.7M built |
+| block U pin tilted 3e-5 | Defect(Build) | 2.43M built | 278.6M built |
+| block+pin U tilted pin 1e-5 | 8.13M Defect(Build) | 8.16M built | 766.7M built |
+| block+pin U tilted pin 3e-5 | Defect(Build) | 8.17M built | 759.8M built |
+| collared shaft ∩ probe ring at 2 coincidences | (ring at 1: Defect) | 3.68M built | 714.7M built |
+
+The change adds four dot products per plane-plane pair that the first face's corners do not
+settle. Check lines: sampled: none. retries: none. slow-downs: none. pin-shape: none.
+solidcore bugs: none (the pin's status 1001 on the exact 1x ring is PF3237's refusal, not
+a wrong answer).
 ## PF3007 as built (12-06, rim-stretch-1): a rim stretch with a touch on it is read along the rim, decided before the survey
 
 **Gap.** A rod moved across a thread's start rim (`scx-make` `rod_into_thread`, `x` moves
@@ -91397,6 +91445,70 @@ Check lines: sampled: none. retries: none (`pole_side` reads `boundary_collapsed
 "not a pole" and keeps the Held route, decided before the fit; `pole_limit`'s error is a
 refusal, PoleTangent). slow-downs: none measured (both cases cheaper). pin-shape: none.
 solidcore bugs: none.
+## PF3189 as built (12-06, area-tilt-split-1): a hole tilted a hair at a block's side is refused as the touch is
+
+**Before.** linemeet-review-1's p10: a block 31 x 29 x 10 less a disc of radius 25 about
+(18.5, 4), tangent to the back side y = 29, cut through, leaves two posts meeting along a
+line; scx refuses it `ThinnerThanResolution` (ruling B of 12-12 keeps that until PF3057's
+four fins). Tilted 1e-7 rad about x the same cut built the two posts apart through an opened
+mouth, 2 solid regions, Full not clean (2 findings), for either lean and any pivot height.
+
+**Ruling applied.** Brett's 12-10 sub-resolution ruling (a): the tilted hole stands off or
+passes the side by at most 1.1e-6, a tenth of the zone, so it is the same place as the
+touch, and gets the touch's answer; (c): an opening may not split the body. So the tilted
+cut refuses `ThinnerThanResolution` on the same pair, as the untilted and the hole moved
+1e-7 either way (p15a/b) already did. When PF3057 builds the touch as four fins, the tilted
+cut still refuses (the mouth's `exact_line_touch` takes exact touches only); reading a
+sub-resolution tilt as the touch there is a later step (asked of the coordinator).
+
+**Cause.** The guard holds a wall the build drops to the result's connectivity (PF2784)
+only through pieces stage 5 reads as lying on the other face (`Class::On`) on pairs it
+knows as walls. Leaning into the side, the hole passes the plane, so the side's piece
+between the mouth's lines is classed `Out`: it was dropped and recorded as opened but never
+held. Leaning away, the piece is `On` but its pair is no coincident pair, so it was read as
+a lone piece (PF2867), held only against a lump removed whole.
+
+**Fix** (`scx-boolean` `build.rs`, `guard.rs`). In a subtraction or intersection (not a
+union, whose mouth closes a crevice), every piece `mouth::opened_piece` names is a dropped
+wall piece whatever its class, and every opened pair is a held wall (`thin.walls`, `held`),
+never lone. A sheet whose pieces use every edge twice (a hole's flat end within the zone of
+a bore: the end's piece and the bore's pieces between the lines all dropped) reads its
+neighbours at all its edges, where the mouth's lines meet the kept faces; before, such a
+sheet had none and would refuse (`drum::a_hole_whose_flat_end_touches_the_bore_...` caught
+it). No new route, no retry: the same guard on more of what the build already dropped.
+
+**Pin** (ba1011fe0d, solidcore_ops probe, `check(All)`): the touch, and the hole moved
+1e-7 either way, build two posts at an edge of four fins, valid. Tilted 1e-7 and 1e-6 into
+the side it builds a body failing its own check (vertex tolerance, ValidatePointers):
+`bug:tilted-touch-cut-fails-check` (new). Tilted 1e-7 away: 8 faces, valid. Tilted 1e-5:
+valid two posts.
+
+**Left (not this row).** Tilts of 1e-6 (lean over the plate 5e-6, half the zone, so no
+mouth): into the side scx builds the exact two posts with one Full finding; away it fails
+`Defect(LooseSection)` on main and branch alike. Both are within the zone of the touch too;
+rows asked of the coordinator.
+
+**Tests.** New `tilted_touch_split.rs` `a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is`:
+seven tilts (+-1e-7, +-4e-7, pivots at z -11, -1, 0, 5) all `ThinnerThanResolution`. The
+whole scx-boolean suite (1155) passes; none removed or re-expected. No pin test (the case is
+linemeet-review-1's).
+
+**Cost** (instructions:u per op, 20 ops less none, best of 3, one core, one host; scx test
+profile, debug assertions on; the pin release, one call per process less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| tilted 1e-7 into the side | 28.40 M built (Full not clean) | 28.41 M refused (+0.06%) | 7484.6 M built, check fails |
+| tilted 1e-7 away | 25.96 M built (2 regions) | 25.95 M refused (-0.03%) | 461.9 M built |
+| untilted touch | 13.70 M refused | 13.69 M refused (same) | 84.7 M built, four fins |
+| PF2937 wall-end hole (opened, no split) | 9.99 M | 10.01 M (+0.19%) | not run |
+
+The refusal comes at the end, after the build, as the untilted touch's does (the guard reads
+the built body). The wall-end hole pays the sheet check on its now-held mouth piece.
+
+Check lines: sampled: none. retries: none. slow-downs: +0.19% on an opened mouth that does
+not split (the held sheet's region read); refusals within noise of main. pin-shape: none.
+solidcore bugs: `tilted-touch-cut-fails-check`. Ledger: no pin function (scx's own guard).
 
 ## PF3235 as built (12-12, bad-input-2): bad input refused by name at entry
 
@@ -91450,3 +91562,58 @@ release probe. Main here includes PF3007 (rim-stretch-5), which added about 0.7G
 0-2 against 55317d7991 (6.695G / 7.165G / 6.736G / 8.389G before it).
 
 retries: none. slow-downs: none. sampled: none new. pin-shape: none.
+
+## PF3044, PF3046, PF3047 as built (12-06)
+
+Rows: SolidCraft batch B4 (PF3018), three rounds meeting at an earlier round's mitre corner:
+an R3 upright after two R2 mitred rounds at a cube's corner (PF3044), an R3 upright after
+R2 bottom rounds on a 25 x 25 x 10 box (PF3046), and Auto uprights after the mitred top loop
+of an L block (PF3047). Test-only slice: no kernel change.
+
+**Cause.** Not the kernel. The ported tests asked scx for a blend of the rounded body as it
+is. SolidCraft never asks the kernel that at such a corner. Its adapter keeps a record of
+the rounds that made a body (`kernel-solidcore/src/blend_corner.rs`: `Rounds`,
+`later_corners`). A later round reaching a corner where earlier rounds meet in a mitre is
+blended again in one blend of the body before them (`blend_smlib::reblend`), with every
+round's edges at their own radii and each feature's turn choice and time order as an
+`EdgeTurn` group. scx's one blend with `BlendOptions::edge_turns` (row PF1268) builds all
+three as the pin does:
+- PF3044 torus: 10 faces, 7928.743041424566. The pin gives 7928.743041424567 and the
+  Pappus closed form gives 7928.743041424566.
+- PF3046 R3 upright: 12 faces, 6148.853654091105. The pin gives 6148.853654091110. The
+  closed form agrees to 9e-13. The torus corner is the R2 section swept a quarter turn about
+  the R3 axis. Each of the three mitred corners removes `2 r³ M` less than the full-length
+  rounds do (`M = 5/6 - π/4`), so the volume is
+  `6250 - 10 R² A - (100 - 2R) r² A + 6 r³ M - (π/2)(R r² A - r³ M)`.
+- PF3047 L block, step 2: 16 faces, 6642.047167406843. The pin gives 6642.047167406846 and
+  the closed form gives 6642.047.
+
+The rows also said scx refuses PF3046's reference (all five rounds in one blend). That is no
+longer true on main: it builds 12 faces at the same volume. A blend of the mitred cube as it
+is (PF3044) builds 9 faces, Full clean, with the R3 round ending on the R2 rounds at a
+67-degree crease. The R3 ball cannot roll on onto R2 rounds. The pin's kernel was not run on
+that question, which SolidCraft does not ask.
+
+**Change.** `tests/sc/b4.rs::later_round`: SolidCraft's reblend, one blend of the base with
+each feature's edges as one ask and `EdgeTurn`s in time order. The default turn is the later
+round's choice, as in `reblend`. Rewritten tests:
+- `three_rounds_at_a_corner_torus` and `issue1557_connected_r3_keeps_its_radius`: un-ignored.
+  The second now also checks the closed form to 1e-11 and the 12 faces.
+- `reblend_preserves_earlier_turn_choice_and_history`: un-ignored. Every later round is a
+  reblend of the L block (or the box) with all rounds so far.
+
+Tests that pass with the as-is blend are unchanged: the sphere corner, R0.5 and R1 uprights,
+and the four-corner volume. The record and `later_corners` itself (which rounds, from which
+level, the mitre seam pick refused unless a new edge of its radius meets it, the history
+rebased) stay in SolidCraft's adapter. They are app state over the kernel's one blend. No
+test removed.
+
+**Costs.** Instructions:u on one pinned core, best of 3, op = run less load-only. Main box,
+release builds of a local probe on each side. One call per process on the pin.
+- torus: scx 128.3M, pin 435.4M (0.29x).
+- R3 upright: scx 157.2M, pin 465.2M (0.34x).
+- L block step 2: scx 84.7M, pin 326.6M (0.26x).
+- Main and branch are the same code (test-only).
+
+Check lines: sampled: none. retries: none. slow-downs: none (no kernel change). pin-shape:
+none. solidcore bugs: none.

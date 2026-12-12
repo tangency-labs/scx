@@ -69,6 +69,38 @@ pub fn fillet_radii(b: &Brep, picks: &[(Point3, f64)]) -> Result<Brep, InsertErr
     blend_turn(b, &asks, TurnChoice::Mitre).map(|m| m.done.body)
 }
 
+/// One fillet feature of [`later_round`]: its picks on the base body, its radius and its turn
+/// choice.
+pub type Round<'a> = (&'a [Point3], f64, TurnChoice);
+
+/// SolidCraft's later round at a corner where earlier rounds meet in a mitre (its
+/// `blend_corner::later_corners` and `blend_smlib::reblend`): the rounds are blended again in
+/// one blend of `base`, the body before the earliest of them, each feature's edges at its own
+/// radius with its own turn choice and its place in time as its group (the earliest `0`, the
+/// later round last), so earlier rounds keep their turns where they formed a corner
+/// ([`scx_blend::EdgeTurn`]). Turns no edge rules take the later round's choice. SolidCraft keeps
+/// the record of which rounds made a body and on what; the kernel's part is this one blend. A
+/// mitre's seam picked with the later round names no edge of its own and is left out.
+pub fn later_round(base: &Brep, rounds: &[Round<'_>]) -> Result<Brep, InsertError> {
+    let mut asks = Vec::with_capacity(rounds.len());
+    let mut edge_turns = Vec::new();
+    for (group, &(picks, r, turn)) in (0_u32..).zip(rounds) {
+        let edges = edges_at(base, picks);
+        edge_turns.extend(
+            edges
+                .iter()
+                .map(|&e| scx_blend::EdgeTurn::new(e, turn, group)),
+        );
+        asks.push(round_ask(edges, r));
+    }
+    let opts = BlendOptions {
+        turn: rounds.last().map_or(TurnChoice::Mitre, |r| r.2),
+        edge_turns,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| scx_blend::blend_with(base, &asks, &opts, cx)).map(|m| m.done.body)
+}
+
 /// The face of edge `e` whose outward normal at the edge's middle points higher (larger `z`):
 /// SolidCraft's first face of `chamfer_sides` (the top of a box's top edge, the wall of a
 /// cylinder's bottom rim), and the other.
