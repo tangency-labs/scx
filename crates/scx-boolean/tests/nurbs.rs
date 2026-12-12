@@ -1649,3 +1649,118 @@ fn a_reflected_ellipsoid_cut_through_its_net_poles_gives_them_edges() {
         assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
     }
 }
+
+/// The half-space n.x >= d (n unit) as a block 200 on a side.
+fn halfspace(n: [f64; 3], d: f64, doc: Document) -> Brep {
+    let n = Vec3::new(n[0], n[1], n[2]);
+    let x = if n.y.abs() < 0.9 {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    }
+    .cross(n);
+    let x = x * (1.0 / x.length());
+    let y = n.cross(x);
+    let s = 200.0;
+    let o = Point3::new(n.x * d, n.y * d, n.z * d) - x * (s / 2.0) - y * (s / 2.0);
+    made::block(&Frame::new(o, n, x).unwrap(), [mm(s); 3], &doc)
+        .unwrap()
+        .body
+}
+
+/// The unit ball's ellipsoid image under the linear map whose columns are `cols`.
+fn ellipsoid(cols: [[f64; 3]; 3], doc: Document) -> Brep {
+    let v = |c: [f64; 3]| Vec3::new(c[0], c[1], c[2]);
+    let map = Affine::from_axes(
+        v(cols[0]),
+        v(cols[1]),
+        v(cols[2]),
+        Point3::new(0.0, 0.0, 0.0),
+    );
+    let mut d = ball([0.0; 3], 1.0, doc).edit();
+    d.transform(&map, &doc).unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// What is left of the axis-aligned ellipsoid of semi-axes `s` after the half-space
+/// n.x >= d (n unit) is taken away: the whole less the cap past the plane.
+fn left_after(s: [f64; 3], n: [f64; 3], d: f64) -> f64 {
+    let m = n
+        .iter()
+        .zip(s)
+        .map(|(n, s)| (n * s) * (n * s))
+        .sum::<f64>()
+        .sqrt();
+    let h = (d / m).clamp(-1.0, 1.0);
+    let cap = PI * (1.0 - h) * (1.0 - h) * (2.0 + h) / 3.0;
+    s[0] * s[1] * s[2] * (4.0 / 3.0 * PI - cap)
+}
+
+/// PF3192: a plane tilted through one pole of a net (a ball's NURBS twin, and SolidCraft's
+/// reflected weld-tack ellipsoid) ends its section at the pole. The section's pcurve on the
+/// net takes the limit of the curve's coordinate along the pole there (the iso line leaving
+/// the pole along the curve), not the walk's next sample's, which stood 6e-3 off in `u` and
+/// left the fit wobbling into a Full `TrimShape` Sharp at the pole end. Each cut is at its
+/// closed-form volume with no Full violation; the twin's is Full-clean. The ellipsoids keep
+/// the undecided items they had before (radial order and SSI pairs at the pole, PF3188's
+/// family), which this does not reach.
+#[test]
+fn a_plane_tilted_through_a_net_pole_ends_its_pcurve_at_the_curves_limit() {
+    let doc = Document::default();
+    let s2 = std::f64::consts::FRAC_1_SQRT_2;
+    let r = 20.0 / 2.25;
+    let twin = all(&ball([0.0; 3], 1.0, doc));
+    let weld = ellipsoid([[0.0, 10.0, 0.0], [0.0, 0.0, r], [-r, 0.0, 0.0]], doc);
+    let seam_up = ellipsoid([[0.0, 0.0, r], [0.0, 10.0, 0.0], [-r, 0.0, 0.0]], doc);
+    let steep = r / 1.04_f64.sqrt();
+    let e = [r, 10.0, r];
+    for (what, body, axes, n, d, clean) in [
+        (
+            "twin, y + z through north",
+            &twin,
+            [1.0; 3],
+            [0.0, 1.0, 1.0],
+            s2,
+            true,
+        ),
+        (
+            "weld, x + z through +x",
+            &weld,
+            e,
+            [1.0, 0.0, 1.0],
+            r * s2,
+            false,
+        ),
+        (
+            "weld, steep through +x",
+            &weld,
+            e,
+            [1.0, 0.0, 0.2],
+            steep,
+            false,
+        ),
+        (
+            "seam up, x + y through +x",
+            &seam_up,
+            e,
+            [1.0, 1.0, 0.0],
+            r * s2,
+            false,
+        ),
+    ] {
+        let n: [f64; 3] = n;
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let n = n.map(|c| c / len);
+        let cut = run(body, &halfspace(n, d, doc), BooleanOp::Subtract, doc)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let found = full_found(&cut);
+        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+        assert!(
+            !clean || found.undecided.is_empty(),
+            "{what}: {:?}",
+            found.undecided
+        );
+        let (v, want) = (volume(&cut).unwrap(), left_after(axes, n, d));
+        assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} want {want}");
+    }
+}
