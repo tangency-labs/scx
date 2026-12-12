@@ -90859,7 +90859,483 @@ Check lines: sampled: none. retries: none (one decision from the result's open e
 repair's own test). slow-downs: +0.7% on the tube case against main's refusal; the open-edge scan
 on closing patches, not measured alone. pin-shape: none. solidcore bugs: none. Ledger: no pin
 function (the pin's entry is SolidCraft's adapter `patch_edges_across`, not in the ledger).
+## PF3007 as built (12-06, rim-stretch-1): a rim stretch with a touch on it is read along the rim, decided before the survey
 
+**Gap.** A rod moved across a thread's start rim (`scx-make` `rod_into_thread`, `x` moves
+`1e-13..1e-9`): the rod's end circle and the thread's rim stand `|d|` apart, both walls cross
+along them at up to 16 degrees, and touch at the rims' two points on `y = 0.5`. The move opens each
+touch into a near-node. The sampled general path (`intersect_sampled`) traced the cylinder /
+screw-wall pair by the survey and march as two crossing curves that run along the rim and turn
+down through the near-node, certified `ToIntersection` 5.2 mm (on-surface 0.117 mm) at `1e-11`;
+the stages after built them into uv gaps, `CurveShape`/`TrimShape` findings, or refused at the
+imprint. Unmoved, the survey refuses that pair at the touch and the pin's order (fitted form,
+then the sides' step `rim_curves`) answers it.
+
+**Fix (scx-ssi `general::moved`, `rim_curves::rim_stretch`).** Before the survey, a sampled
+call reads the pair's sides: where some side box of one patch is within the coincidence of a
+side box of the other (`rims::sides_meet`, certified boxes, a cheap gate), the sides' stretches
+are found (`rims`), and the pair is a rim stretch when a crossing stretch lies on a side of the
+other patch too (its middle and the touch on the other extent's boundary: two rims within the
+coincidence) and its normals come within the pin's 5 degree seed test at one of 65 stations (a
+touch on the rim). Such a pair is answered by the along reading (`rim_curves`: the stretches
+are the curves, the leaving curves marched from the touches), never marched as crossing curves;
+where that reading gives no answer the pair is refused `Unresolved` at the touch (PF3008's
+cases, `1e-10..1e-9`), not marched. Every other pair goes on to the survey as before. Decided from
+the sides alone, up front; no retry, no fallback.
+
+**Effect** (rod sweep, 4 seams x 3 ops x `x` moves `+-1e-13..+-1e-9`, 120 cases; B clean, Bd
+built with uv gaps or Full findings, R refused): main 12/54/54 -> 27/35/58 (the rod-touch-1
+probe that rerouted on a loose bound: 30/32/58). Built volumes within 1.19e-10 of the moved
+quadrature. 23 cases move: 11 Bd -> B, 4 R -> B, 8 Bd -> R (SEAMS[0] -1e-11 rt; SEAMS[1]
+-1e-11 all ops, +1e-12 all ops, +1e-9 u: the along reading gives no answer there, PF3008).
+`y` moves (120): unchanged, case by case. Pin on the same `x` band: 36 B / 18 Bd / 18 R.
+
+**Tests.** `rod_into_thread::a_rod_moved_across_the_rim_reads_the_rim` (seams 0, 1, 3; `x`
+`1e-11`, `1e-12`, `-1e-13`; union in both operand orders and both subtractions: clean, volume
+at the moved quadrature to 1e-8). `rim_curves::a_proved_answer_is_kept` re-stated: the answer
+is the proved one to the bit; the cost is equal where no sides meet (the T pipe) and higher
+where they do (the wall through the floor pays the sides' reading). Sweep tests stay on the
+scratch branch (`rod-nudge-2`, ignored).
+
+retries: none (the route is chosen from the sides before the survey; the along reading's
+`None` is refused, not marched). slow-downs: every sampled boolean pair whose side boxes meet pays
+`rims` (and the closed forms' images) before the survey. The rod (seam 0, op-only
+instructions, release): union unmoved 15.2G -> 21.2G (+39%), `x` 1e-12 15.2G -> 21.3G, the
+subtractions alike; at 1e-11 main refused (1.8G) or built with gaps (3.9G), the branch builds
+clean at 21.6G. The pin: 2.2-2.7G. Six pairs reach the reading; all six pass the box gate
+(about 1 ms in all), two are rim stretches, the other four pay the sides' search (about 45% of
+the op's time) and go on to the survey. `a_proved_answer_is_kept`'s wall/floor: 181 -> 241
+budget units. A cheaper test that a side lies along the other patch, or the found sides kept
+for the later `rim_curves` step, would take most of it back (follow-up SD row). sampled: the touch is read
+at stations and the stretches are a search's ranges; the answer owes `Owed::BoundaryCurve` as
+`rim_curves` always has. solidcore bugs: none new. pin-shape: none.
+
+## PF3007 rework (12-06, rim-stretch-2): a certified side test first, the sides read once, a touch is parallel normals
+
+rim-stretch-1's up-front reading (above) ran the sides' search (`rims`, with the closed forms'
+images) for every sampled pair whose side boxes met. Its CI run was cancelled at the time limit
+(rig 1340 s against main's 150-200 s, difftest 2718 s against 470-600 s, tests 1390 s against
+770-900 s; `rig_saves_are_stable` past 690 s against main's 110-130 s), two difftest cases ran out
+of budget (`pin_tests/pt-0145b3fe570ea50f#0`, `booleans/13462-rod-cut-by-two-counter-wound-channel-coils#16`)
+and sweeps case 561 changed route. Three changes:
+
+1. **A certified test before the sides' search** (`rims::sides_touch`, replaces `sides_meet`).
+   Each side of one patch against each side of the other, as strips `EFF_ZERO_SQRT` of the
+   extent wide (the reach within which `touching` reads a point as on the rim). A pair of pieces
+   is dropped where its boxes (`box_over`) are apart by more than the coincidence, or where its
+   normal cones (`normal_cone_over`) cannot hold normals parallel by the pin's limit
+   (`are_parallel`, `SAME`) either way round. A piece pair not proved apart is halved along the
+   side, 8 times at most; one still not proved apart then sends the pair to the sides' search.
+   A `false` is proved. The test runs on the images, so it holds of what `rims` reads.
+2. **The sides read once.** What `rim_stretch` read of a pair that holds no rim stretch (the
+   images, and the sides where it searched them) is kept and handed to `rim_curves::trace` (the
+   pin's later boundary-curve step), which no longer searches them a second time.
+3. **A touch is parallel normals** (`Pair::touching`). At a station on both rims the normals are
+   parallel by the pin's limit (`are_parallel`), or the normals' cross product (which lies along
+   the stretch) reverses between two stations, so they are parallel in between. rim-stretch-1 read
+   "within 5 degrees" (the pin's seed test), and that also caught two walls that cross at a small
+   angle all along a shared rim and are never parallel: sweeps 561 (a coil's wall and its start
+   face extruded) is answered by the survey again, as on main. The rod's walls are parallel at
+   the touch: the angle runs 0..3.3 degrees along the rim, and the cross product reverses there.
+   This is still decided up front, from the sides, before the survey.
+
+**Effect.** `rod_into_thread` (all 8 tests, including `a_rod_moved_across_the_rim_reads_the_rim`)
+passes. sweeps 561 is `built truth+pin pin=built` again (no owed). 13462#16 and the pin-tests
+progress (pt-0145b3fe570ea50f#0) match their count files. The local rig run for coil cases (10
+tests) passes, with `rig_saves_are_stable` at 76 s. The 120-case rod sweep was not rerun (its
+tests stay on the scratch branch).
+
+**Cost** (op-only instructions:u, release, one core, best of 3, seam 0; main / rim-stretch-1 / this / pin):
+
+| move | op | main | rs-1 | rs-2 | pin |
+|---|---|---|---|---|---|
+| 0 | union | 14.19G | 20.25G | 14.12G | 3.51G |
+| 0 | thread - rod | 14.72G | 20.78G | 14.66G | 3.85G |
+| 0 | rod - thread | 14.19G | 20.24G | 14.12G | 2.34G |
+| 1e-12 | union | 14.61G | 20.58G | 14.45G | 3.82G |
+| 1e-12 | thread - rod | 15.18G | 20.88G | 14.76G | 3.99G |
+| 1e-12 | rod - thread | 14.73G | 20.69G | 15.07G | 2.75G |
+| 1e-11 | union | 3.98G (gaps) | 21.81G | 15.44G | 4.21G |
+| 1e-11 | thread - rod | 1.84G (refused) | 22.18G | 15.75G | 0.87G (refused, status 1001) |
+| 1e-11 | rod - thread | 3.98G (gaps) | 21.91G | 15.02G | 3.00G |
+
+The plane caps against the screw wall (two of the six pairs, about 0.4 s each in rs-1) are now
+proved apart by their normal cones before any search. The `a_proved_answer_is_kept` pairs pay
+16 budget units (each side against each side, proved apart at once): wall and floor 181 -> 197
+(rs-1: 241). scx against the pin on this case (about 4x unmoved) is as on main; it is not
+added here.
+
+retries: none. The route is chosen from the sides before the survey; `sides_touch` decides it
+by a bound, and the along reading's `None` is refused, not marched. slow-downs: every sampled
+pair now makes the closed forms' NURBS images (`image`) and runs `sides_touch` (at least 16
+box/cone pairs) before the survey. Pairs whose sides may touch pay `rims` up front (kept for
+`trace`, so it is not paid twice). On the rod this is under main's cost unmoved, +2.3% (14.73G -> 15.07G) at
+`1e-12` rod - thread. The corpora were not measured (that is the coordinator's per-gate case-cost).
+`// perf:` at the site in `general::moved`. sampled: unchanged from rim-stretch-1
+(`Owed::BoundaryCurve`; the touch is read at stations). solidcore bugs: none new. pin-shape: none.
+
+## PF3007 rim-stretch-3 (12-06, superseded below): runs on the sides, the singular corner, and the slow-down history
+
+**Slow-down history.** rim-stretch-2 (`d3889a2ccf`) passed CI with the tests job at 1370 s (main
+640-880 s). Per test, CI seconds against two main runs (`5a2d97fd19`, `159d969cf6`):
+`scx-weld` corners `a_leaning_wall_written_as_nurbs_is_flat_only_within_the_fit` 0.5 -> 757.9,
+`a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut` 0.3 -> 381.5,
+`a_leaning_wall_written_as_nurbs_wraps_as_its_plane` 0.3 -> 380.1; `scx-make` sweep_screw
+`slanted_rods_screwed_have_the_pins_volumes` 13.0 -> 122.9, `a_slanted_rod_screwed_has_the_flux_volume`
+2.0 -> 23.4, `a_block_bored_beside_the_axis_screwed_has_its_swept_volume` 6.7 -> 11.0; `scx-offset`
+pf87_shells `a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds` 8.8 -> 90.8; `scx-blend`
+`end_section::a_law_or_curvature_round_under_the_lip` 12.9 -> 41.2, `sc_g2::g2_fillet_refuses_sections_crossing_a_cap_hole`
+8.2 -> 26.5, `keep_features::a_law_round_meets_a_hole_and_a_boss_where_an_edge_grazes_its_end_arc` 6.0 -> 10.5;
+`scx-boolean` `pf1793::a_g2_round_less_the_body_it_was_carried_on_is_the_round_s_material` 1.4 -> 18.2.
+
+**Which pair pays, and why** (a timing probe in `rim_stretch`, test profile, one test at a time
+on one host). In every slow test the time is the sides' search (`rims`) run up front for pairs
+that `sides_touch` passed and that hold no rim stretch with a touch (the reading then finds no
+touch and the survey answers them, as on main): slanted rods 84 such pairs, `rims` 56.6 s of the
+test's 62.0 s (7 pairs are touches); flux rod 17 pairs, 10.0 of 11.0 s; pf87 8 pairs, 42.6 of
+46.6 s; end_section 4 pairs, 13.2 s; sc_g2 6 pairs, 7.7 s; pf1793 2 pairs, 7.8 s. Most of these
+pairs pass `sides_touch` because their sides cross at a point (two rims crossing, a shared
+corner) where some piece pair is undecided after 8 halvings. The weld tests are one pair each: a
+NURBS bead piece (its normal vanishes at its parameter corner (0, 1), at the part's corner vertex
+(0, 0, 0)) against the wall plane's image. The bead's root side lies on the plane along its whole
+length (an overlap `[0, 1]`, under 1 ms); the plane image's `ULow` side against the bead then runs
+`intersect_curve_ranged` for over 150 s (235 s in all for `rims` on this pair; not finished when
+killed). Main never searches this pair's sides (its survey answers it).
+
+**Change 1: runs.** `sides_touch` now marks, per pair of side strips, which of each side's 256
+pieces meet the other side (boxes within the coincidence), and counts a meeting piece pair only
+where its piece lies in a row of at least three marked pieces on its side, or the other's on the
+other side: a stretch longer than 1/100 of its side (`is_long`, the pin's) meets at least three
+of 256 pieces, so a side that meets the other only at points holds no stretch, proved. The
+parallel/crossing verdicts are then read only on such pieces.
+
+**Change 2: the singular corner (12-12 ruling).** Past the 8 halvings, a piece pair still
+undecided where a piece has no normal cone is split toward that piece's extent corner where the
+normal may vanish (`normal_over` at the corner holds zero), the other half kept beside it; the
+corner is decided by its certified box against the other piece's box: apart by more than the
+coincidence, the halving goes on until the corner's piece is apart; within, it stays a possible
+touch. A piece with no cone for any other reason stays a possible touch (`toward_corners`).
+
+**Effect** (same probe, test profile, one host, seconds; main `e51ffa7719` / rs-2 / this):
+slanted rods 5.1 / 62.0 / 14.5 (59 pairs search, 9.1 s; the same 7 touches); flux rod 1.25 /
+11.0 / 1.7; pf87 3.6 / 46.6 / 47.9 (8 pairs still search, 43.6 s: their rims run along each
+other and some piece is undecided); end_section 4.4 / 18.7 / 11.2; sc_g2 2.9 / 11.1 / 5.5; pf1793
+0.5 / 8.5 / 1.3; weld wraps_as_its_plane 0.3 (CI) / over 280 / over 130 (killed, in `rims`). The
+weld corner is at (0, 0, 0), on the plane (the bead's root ends at the part's corner vertex), so
+under the ruling it stays a possible touch and the pair still pays the search. Not back to main
+within 10%; WIP. The 120-case rod sweep and the boolean case-cost were not rerun.
+
+retries: none (route chosen from certified boxes and cones before the survey). slow-downs: as in
+the table above, all still over main: the up-front `rims` on pairs with a long meeting run and an
+undecided piece; the weld pair's `intersect_curve_ranged` (over 150 s for one side) is a cost in
+`rims` itself that main's later `rim_curves::trace` would pay too if it reached that pair.
+sampled: unchanged (`Owed::BoundaryCurve`). solidcore bugs: none. pin-shape: none.
+
+## PF3007 rim-stretch-4 (12-06, superseded below): pole sides, exact pieces, the weld corner confined
+
+**Changes** (`general::rims::sides_touch`). (1) A side whose control points' box is a point
+(`is_point`: point-sized to `EFF_ZERO` scaled by its distance from the origin, as the pin's
+`is_ncrv_degenerate`; the old test read the box's largest coordinate and so missed every pole
+away from the origin, in `rims` too) marks no run: `rims` reads no stretch on it. (2) The side
+pieces are tracked as exact indices as the strips are halved; reading them back from the
+coordinates rounded a piece's end up and joined two meeting pieces into a run of four. (3) The
+weld corner (12-12 ruling, option (a)): past the halvings a piece that holds its extent's
+singular corner, within the coincidence of the other piece, confines a touch to itself (one
+256th of the side, shorter than `is_long`'s 1/100), so it counts no parallel normals; a piece
+ending within four of its lengths of the corner (`NEAR_CORNER`) is halved further, so its
+neighbours are decided by their own cones. New test
+`rims::a_pole_on_the_other_patch_s_side_holds_no_rim_stretch` (a fan's pole on a floor's side,
+every test frame; it caught the origin-only pole test).
+
+**Which step decides** (timing probe, removed). pf87: 8 pairs pass `sides_touch` on real runs
+(a run of 192-256 pieces where the loft wall is proved parallel to the block face, G1, and
+pieces proved crossing). Of the sides' search, one side (the block image's top edge lying along
+the loft's top rim) takes 4.3-4.9 s per pair in `intersect_curve_ranged` (perf: Bernstein
+subdivision, `Bernstein2::mul_within`, surface `homogeneous`, interval products) and ends
+undecided; the others take about 1 ms. With a side undecided the result is discarded and the
+survey answers, as on main, so the touch read never runs; the expensive side is the last one
+searched, so stopping at the first undecided side saves nothing. Slanted rods: one pair costs
+4.8 s in the same way; the other pairs are cheap. So the remaining cost is the search itself on
+a near-tangent rim, not `sides_touch` passing pairs it should refuse.
+
+**Effect** (test profile, one host, one test at a time, seconds; main `aebe9fd07d` / this):
+weld wraps_as_its_plane 0.15 / 0.19 (rs-3 over 130); flux rod 0.98 / 0.97; slanted rods 5.9 /
+10.4; pf87 3.35 / 32.3; end_section 3.1 / 5.1; sc_g2 1.6 / 2.8; pf1793 0.41 / 0.78. Not within
+10% of main: pf87, slanted rods, end_section, sc_g2, pf1793 stay over (perf note at the site).
+
+**Rod sweep** (120 cases, `x` moves, scratch test; main `aebe9fd07d` / this): every built case
+now carries undecided Full findings on main too, so none is clean; built 68 / 63, refused 52 /
+57. 9 cases move: 2 refused -> built (seam 0 `+1e-11` u, tr; main `Unsupported(Nurbs)` at the
+imprint), 7 built -> refused `Unresolved` at the touch (seam 1 `+1e-12` all ops, `-1e-10` u/rt,
+`+-1e-9` u; on main each had uv gaps, edge-off findings or a volume off by 5.7e-10, PF3008's
+cases). Built volumes within 1.17e-10 of the moved quadrature.
+
+**Cost** (rod, op-only instructions:u, release, one core, best of 3; main / this / pin): seam 0
+`dx 0` u rod 12.15G / 12.48G / 3.51G, s thread 12.95G / 12.71G / 3.85G, s rod 12.47G / 12.51G /
+2.34G; `dx 1e-12` u rod 15.01G / 12.75G / 3.95G; `dx 1e-11` u rod 3.81G / 13.38G / 4.18G (main
+reroutes there). Boolean case-cost not run (12-06 COMPUTE ruling: coordinator's hourly run).
+
+retries: none. slow-downs: pf87 ~10x, slanted rods 1.8x, end_section 1.6x, sc_g2 1.7x, pf1793
+1.9x over main, all the up-front sides' search on near-tangent rims (`// perf:` in
+`rim_curves::rim_stretch`). sampled: unchanged (`Owed::BoundaryCurve`). solidcore bugs: none.
+pin-shape: none.
+
+## PF3007 rim-stretch-5 (12-06): a straight side read as its line, the sides that may hold one searched first
+
+The two rim-stretch-3/4 sections above were work in progress; this section is the row as built
+on top of them.
+
+**Why pf87 paid seconds.** The side the search left undecided after 3.4-4.9 s per pair (8 pairs)
+was the block image's top edge, a two-point degree-1 NURBS line, against the loft's outer wall,
+whose top side is straight (degree 2) and which the edge runs along and on past its corner.
+`intersect_curve_ranged` decides exactly that case before any search (PF1856,
+`nurbs_hits::rim::along_straight_side`, from the side's control points), but only for a
+`Curve::Line`: `rims` handed every side over as a NURBS curve, so the Bernstein search cut the
+near-tangent run to pieces and gave up. The pin hands a line to its line intersector (the
+`is_line` reading in `nurbs_hits`).
+
+**Changes** (`scx-ssi` `general::rims`, `general::rim_curves::rim_stretch`).
+
+1. `Work::search` searches a straight side (`Curve::as_line`, by the same parameter) as the
+   line it is; the rim keeps its NURBS curve for every other step (the stretch's curve, its ends,
+   the crossings; handing the line on as the stretch's curve broke the weld corner, an unbounded
+   domain downstream). This is the certified up-front test of the ruling's option (1) for
+   straight sides: the side lies along the other patch's straight side, proved from its control
+   points, with no curve search. With the side decided, the 8 pf87 pairs are rim stretches with a
+   touch (the plane tangent to the wall at the loft corner) and are answered by the along reading;
+   the result is main's to the bit (joined volume 103444.797638470307, common 2612.601048244198,
+   22 faces on both).
+2. `sides_touch` returns the sides (`SideSet`) that lie in some pair of sides that may hold a
+   rim stretch with a touch, not a yes/no: a side left out is proved in no such pair. `rim_stretch`
+   searches only those sides first (`rims_on`); where they hold no rim stretch with a touch, the
+   pair holds none (a touch's stretch lies on a side in such a pair), and the survey answers as
+   before, the other sides left for `trace` if it is reached. Where they hold one, every side is
+   read (`rims`) as the along reading needs, so those sides are searched twice on rim-stretch
+   pairs (about 3 ms a side on the rod, under 1 ms on pf87).
+
+Tried and dropped (no gain measured): counting a parallel and a crossing verdict together only
+within one pair of runs of marked pieces (sound, but every slow pair's verdicts already share a
+run).
+
+**Effect** (test profile, server lane, one test at a time, best of two, seconds; main `9eda520d70`
+/ rim-stretch-4 / this): weld wraps_as_its_plane 0.15 / 0.19 / 0.18; slanted rods 4.74 / 10.4 /
+6.0; flux rod 0.75 / 0.97 / 0.95; pf87 3.37 / 32.3 / 3.54; end_section 3.31 / 5.1 / 3.70; sc_g2
+1.54 / 2.8 / 1.85; pf1793 0.40 / 0.78 / 0.80. The rim-stretch-4 column is its own run on an
+older main (`aebe9fd07d`: 0.15, 5.9, 0.98, 3.35, 3.1, 1.6, 0.41). Still over main by more than
+10%: slanted rods (+27%), flux rod (+26%), sc_g2 (+20%), end_section (+12%), pf1793 (2x); pf87
+is within 5%.
+
+**What is left.** The remaining cost is the search of candidate sides on pairs that hold no rim
+stretch: a run along a shared rim where both normals agree (a G1 or G2 join: pf1793's G2 round
+on the face it was carried on, a Coincident stretch; end_section's law round under the lip) or
+where they part only at a corner. `sides_touch` cannot prove such a run free of parallel
+normals: each piece's cone is wider than the pin's parallel limit (`acos(1 - SAME)`) long
+before the halvings stop, so every piece is undecided and counts as both. The test that would
+part them compares the two normals at corresponding points of the run (their angle as one
+function along it), not each side's cone alone; that is the next step, not built here. The time
+per test (probe): pf1793 0.41 s in one pair's sides (the whole test on main: 0.40 s), sc_g2
+0.28 s, slanted rods 1.38 s over 54 pairs, flux rod 0.18 s. `sides_touch` itself: 0.35 s over
+154 pairs on the slanted rods, under 10 ms elsewhere.
+
+**Rod sweep** (120 cases, `x` moves, scratch test): case by case the same as rim-stretch-4, class
+and volume difference or refusal (63 built with findings, 57 refused; built volumes within
+1.17e-10 of the moved quadrature). rim-stretch-4 against main: 2 refused -> built, 7 built ->
+refused `Unresolved` at the touch (PF3008's cases); see that section.
+
+**Tests.** `rims::only_the_sides_that_may_hold_a_rim_stretch_are_named` (a floor and a sheet
+leaving its side tangent at one end: `sides_touch` names the two shared sides only, either order,
+both frames); `rims::a_straight_side_along_a_straight_rim_is_decided` (a bilinear floor's side
+along a biquadratic wall's foot and past both its corners: one stretch, every side decided).
+pf87's test covers the case end to end and its time.
+
+retries: none (the route is chosen up front from certified boxes, cones and control points; the
+candidate sides' answer decides, it is not retried). slow-downs: as in the effect table, all the
+up-front search of candidate sides on G1/G2 runs; `// perf:` at the site in
+`rim_curves::rim_stretch`. sampled: unchanged (`Owed::BoundaryCurve`). solidcore bugs: none.
+pin-shape: none.
+
+## coil-sign-1 as built (PF3163, 12-06)
+
+**Cause.** The 9 `mass_unsupported` results of coil-review-1 (a coil cut by `x = R + r - 1e-3`)
+are `SignUndecided` from the placement's `volume_sign` of a lens shell (pinch.rs, after
+`extreme::extreme` gives none). The enclosure itself refined fine: on (R 4, r .5, pitch 4, two
+turns) it held the lens at [1.4786346e-6, 1.4786347e-6] (1e-13 wide) when it hit the cell cap,
+131072 cells. What held zero was the net pad `net_pad` adds for a procedural face read through
+its net (io4): weight x a bound on the net's area x `Procedural::bound`, the area taken over the
+net's **whole domain**. The lens's face is a sliver of one turn's tube, but it carried the pad of
+the whole two-turn tube, 6.6e-3 (the "+-3e-3" of coil-mass-1's note; +-6.9e-2 on R 10). Not a
+refinement stop at `u = 2 pi k`: the other lens shells (the turn-0 ones, and the 0.75-turn
+coil's) were decided before the enclosure (pinch.rs `supported` / `by_component` /
+`extreme::extreme`); only the `k >= 1` lens reached the enclosure, which the pad could never
+decide (one enclosure call on the R 4 coil before the fix, three after).
+
+**Fix (scx-mass enclose.rs).** `net_pad` reads each procedural face's net over the face's own uv
+box (`Face::uv_box`, an enclosure of its region) instead of the whole domain: new
+`region_box`. Along a direction with a period the box is kept as it lies (copies over or across
+the cut; `NurbsSurface::partials_over_copies` reads it on the domain); along one without, it is
+kept to the domain; no box, or a box missing the domain, reads the whole domain as before. The
+argument is the old one restricted to the face: every point of the net is within the bound of
+the definition, so the region between the face's part of the net and its part of the definition
+holds at most its area x bound. Never wider than before (a sub-box of the domain). The lens's
+pad is now 2.2e-8 (was 6.6e-3) and its sign is decided in 246 cells. No tolerance changed, no
+retry.
+
+Truth: as PF3133's test (tanh-sinh of the screw-motion formula over whole turns). Pin (ba1011fe0d)
+builds every case: R4 two turns intersect 9.421980335e-6, R5 two turns 1.3531784e-5, R2.5 four
+turns 1.1511605e-5 (off by its sweep tolerance); scx within the test's 1e-9 relative.
+
+Costs, the Boolean op alone (instructions:u, best of 3, one core; scx: test build with debug
+assertions off, the run minus the run that builds the inputs only; pin: release probe, the same;
+neither measures the result's volume):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| R4 r.5 2 turns x 4.499 intersect | 251,196M SignUndecided | 2,993M | 990M (3.0x) |
+| R4 subtract | 2,549M | 2,549M | 986M (2.6x) |
+| R5 r.8 2 turns x 5.799 intersect | 262,395M SignUndecided | 3,159M | 1,117M (2.8x) |
+| R5 subtract | 2,736M | 2,736M | 1,113M (2.5x) |
+| R2.5 r.3 4 turns x 2.799 intersect | 149,341M SignUndecided | 5,001M | 5,676M (0.88x) |
+| R2.5 subtract | 4,133M | 4,133M | 5,657M (0.73x) |
+
+The refusals cost 50-83x the build: the enclosure ran to the cell cap (131072 cells) against a
+pad it could never pass. Subtract (no lens shell to sign) is unchanged. Over 1.5x the pin on the
+R4 and R5 coils, but by the same factor as subtract, where this change does no work: the excess
+is the coil Boolean's own (declared in coil-cut-1's section), not the signs, which add about
+0.44G (three sign enclosures of 246-650 cells).
+
+Tests: scx-mass `enclose::tests::a_net_pad_reads_the_face_s_own_box`; scx-rig
+`a_coil_cut_by_a_plane_through_its_tube_measures` gains three coils at `x = R + r - 1e-3`
+(intersect and subtract). retries: none. slow-downs: none (see costs). sampled: none.
+solidcore bugs: none. pin-shape: none.
+
+## coil-sign-2 as built (PF3163 review fix, 12-06)
+
+The review of coil-sign-1 (PF3163) found certified enclosures that miss the truth on coils cut
+through the tube. Its guess was a missing term for the side wall along the face's trims. The
+argument below shows no such term is owed. The misses came from a reading bug that main has
+too: a cell across a closed net's cut was read with the end span's formula continued past it.
+
+**Why no trim term is owed.** The enclosure sums the flux of `F = (0, 0, z - z0)` (`div F = 1`)
+through each face, through a strip from `S(p(t))` to the edge's `C(t)` along each trim
+(`p` is the face's pcurve), and through a cap at each corner. A procedural face read through
+its net `N` puts `N` in place of `S` in its face term *and in its strips*. For one such face
+over its region `D`, the net reading minus the definition reading is the flux through
+`N(D) - S(D) + strip(N(p) -> C) - strip(S(p) -> C)`. This chain is closed: both readings end
+on the same edge curves. Take `H(tau, u, v) = S + tau (N - S)` over `[0, 1] x D`. Then
+`N(D) - S(D) = boundary(H) + W`, where `W` is the ruled wall from `S(p)` to `N(p)`. So the
+difference splits into two closed chains:
+1. `boundary(H)`: its flux is the signed volume of `H`, at most
+   `bound x int_D |H_u x H_v|`. This is net_pad's area x bound term (io4, IO4-3).
+2. `W + strip(N(p) -> C) - strip(S(p) -> C)`: the boundary of the prism swept along the trim
+   by the triangles `(S(p(t)), N(p(t)), C(t))`. Its flux is that prism's volume, at most
+   `1/2 bound sup|C - S(p)| x Lambda`, where `Lambda` bounds the triangles' speed along `t`
+   integrated over the trim.
+
+The wall term the review expected, `|F| x bound x trim length`, is first order. It appears
+only if the strips are read against `S` while the face is read as `N`. The enclosure reads
+both as `N`, so the wall cancels exactly, and term 2 is second order in the gaps. On the
+R4 r.5 two-turn coil: `bound` = 4.72e-6 (sampled max of `|N - S|` over each face's uv box
+4.720e-6), `|C - S(p)|` <= 4.78e-6 (the edges lie on the net: `|N(p) - C|` <= 8.8e-8),
+trims about 13 long. Term 2 is about 1.5e-10 there, against measured misses of 1.2e-5 to
+3.2e-4.
+
+**What the misses were.** The probe moved the profile's seam. The same coil was swept with
+the section's reference at the outer equator (as the tests do, so the net's cut `v = 0`
+runs through every cut face), at the inner equator, and at the top. The cut body
+`x >= 4.25` gave these net enclosures (no pad), with truth 0.5443967813:
+
+| seam | `enclose_net_volume` |
+|---|---|
+| outer (cut faces straddle `v = 0`) | [0.5447090057, 0.5447184217], misses by 3.1e-4 |
+| inner | [0.5443966696, 0.5443968930], holds |
+| top | [0.5443967306, 0.5443968320], holds |
+
+The face, the bound and the area are the same in all three. Only the net's cut moves. The
+enclosure splits cells into patches on `rough` lines (`net_lines(.., Lines::Inner)`), which
+left out every end knot, a closed net's copies' ends included: "an end span's formula
+continued past its end is as smooth as inside it". That holds at a bounded end. It is false
+at a closed net's cut, where the next copy's first span follows, not the last span
+continued. A cell over `v` in [-0.16, 0.16] was one patch. `patch::own_copy` reads a
+straddling range "as given", so the cell read the first span's polynomial continued below
+`v = 0`. The strips read `N(p)` on the right copy, so the chain no longer closed. The
+reader is main's (PF3133's `net_lines`), so main's net enclosures of such faces were off as
+well. Main's whole-domain pad (6.6e-3) hid the error.
+
+**Fix (scx-mass breaks.rs).** With `Lines::Inner`, along a direction where the surface is
+closed (`patch::copies`), `net_lines` also gives the cuts `base + m period` that the range
+passes by more than a rounding (`cuts_within`; the rounding is `ParamDomain::up_to_cut`'s
+scale, so a range that merely ends at a cut is not split). Each patch then lies on one copy,
+and `own_copy` moves it onto the net's own knots.
+
+**region_box (enclose.rs), review item 2.** Periodicity is now decided by
+`patch::copies(surface, axis)`, the integrand's rule, not by `net.period`. Along such a
+direction the box is kept as it lies only when the net has the period and the box is under
+a period wide. Otherwise the whole period is used, so the pad is never wider than the
+whole-domain pad. Along any other direction the box is kept to the domain when it leaves it
+by at most a rounding, and is the whole domain when it leaves by more. The doc no longer
+claims "never wider than before" for wide periodic boxes: those now read one period.
+
+**After the fix:** the review's table, intersect with `x >= c`. Truth is the PF3133 formula;
+the whole tube is `pi r^2 R Theta`.
+
+| body | truth | `enclose_net_volume` (1e-9 rel asked) | `enclose_volume` (padded) |
+|---|---|---|---|
+| R4 r.5 p4 T2 tube | 39.478417604 | [39.478417590, 39.478417618] holds | holds |
+| R4 T2 x >= 4.45 | 2.3211393220e-2 | [2.3211379731e-2, 2.3211406705e-2] holds | holds |
+| R4 T2 x >= 4.25 | 0.54439678132 | [0.54439129313, 0.54440226344] holds | holds |
+| R4 T1 x >= 4.25 | 0.27219839066 | [0.27219781844, 0.27219896314] holds | holds |
+| R2.5 r.3 p1.5 T4 x >= 2.799 | 1.1511612303e-5 | [1.1511611608e-5, 1.1511612995e-5] holds | holds |
+| R4 T2 x >= 4.499 (lens) | 9.4219852012e-6 | [9.4219851978e-6, 9.4219852045e-6] holds | holds |
+| R4 T2 x >= 3.75 | 4.0105013599 | [4.0102859829, 4.0107171097] holds | holds |
+
+Before the fix, the net enclosures of the lens rows missed (x >= 4.499 by 2.0e-7, about 9x
+the face pad) and so did the padded ones (x >= 4.45, 4.25, T1 4.25, 2.799). Every row holds
+now. The net reading is within 1e-9 relative of the definition on these bodies.
+
+**Open (for review).** Two parts of the io4 argument are not in `net_pad`, as before this
+slice:
+- term 2, the prism along the trims: second order, about 1.5e-10 on these coils. A
+  certified `Lambda` (pcurve image speed on both readings) is not computed anywhere today.
+- the area term's `|H_u|`, `|H_v|`, which are bounded by the net's partials only, not
+  `max(|S_u|, |N_u|)`.
+
+Both are IO4-3's. A row is suggested to the coordinator.
+
+**Costs.** The Boolean op alone, measured as in coil-sign-1 (instructions:u, best of 3, one
+core; scx is a test build with debug assertions off, the op run minus the inputs-only run;
+the pin figures are coil-sign-1's release probe on the same pin). Main refuses all three
+(`SignUndecided`, coil-sign-1's figures).
+
+| case | main | coil-sign-1 | coil-sign-2 | pin |
+|---|---|---|---|---|
+| R4 r.5 2 turns x 4.499 intersect | 251,196M refused | 2,992M | 3,059M (+2.2%) | 990M (3.09x) |
+| R5 r.8 2 turns x 5.799 intersect | 262,395M refused | 3,158M | 3,222M (+2.0%) | 1,117M (2.88x) |
+| R2.5 r.3 4 turns x 2.799 intersect | 149,341M refused | 5,003M | 5,132M (+2.6%) | 5,676M (0.90x) |
+
+The 2.0-2.6% over coil-sign-1 is the extra patches. A cell across the seam is now read as
+two patches, one on each copy, so a cell holds more patches and the enclosure takes more
+cells. The R4 and R5 coils stay over 1.5x the pin by the coil Boolean's own excess (see
+coil-sign-1). Subtract was not measured: no lens shell, but it may meet the split too.
+
+Tests: scx-rig `a_coil_s_certified_volume_holds_where_a_plane_cuts_its_seam` (every row
+above; both enclosures hold the truth; about 18 s); scx-mass
+`breaks::tests::a_closed_net_s_cuts_are_lines_where_a_range_runs_past_them`;
+`enclose::tests::a_net_pad_reads_the_face_s_own_box` gains a box leaving `v` by more than a
+rounding and a box over a period wide in `u`. The case where `copies` is periodic but the
+net has no period is not unit-tested: no such net was found (the reviewer's probe saw none).
+retries: none. slow-downs: the op +2.0 to +2.6% over coil-sign-1 on the three PF3163
+cases (above); subtract and the corpora not measured (case-cost runs per gate batch).
+sampled: none. solidcore bugs: none. pin-shape: none.
+## gear-spline port slice 1 as built (12-06, area-gear-spline-1-1): PF3227, PF3228, PF3229
+
+The pin's shaft-spline rebuild (SolidCraft `doc/src/eval_shaft_spline.rs` `cut_shaft`, `cut_bore`, `move_round_face`, `grow_stretch`, `own_chamfer`, `chamfer_tool`; `feature-shaft-spline/src/ops/round_face.rs` probe answers) ported into `scx_gears::shaft_spline` over scx-bodyq's existing `round_face` readings.
+
+- **Ends read off the part** (`scx_gears::round_end::Reading`): the pin's probe answer (a ring or disc extruded over its stretch, intersected with a copy of the part, its exact box in the seat's frame). An end that cannot be read is shut, as the pin's. The reading's `end` comes from `tight_body_box`, an outer box that encloses a plane end by the edges' tolerance (1.00001 for a 1 mm chamfer); a tool stopping there leaves a 1e-5 sliver (`imprint_loops` defect). `exact_end` takes the height of the part's own plane face square to the axis where it lies within two coincidences inside the reading (the pin reads exact bounds).
+- **PF3229** (blind bore): the plug starts on the face's own end where something stands past it (`near.open` false), from `-(run_out + margin)` past an open end; it runs out through an open far end where the teeth run the whole face. 39302.316 / 37112.543 exact from the bottom and the mouth.
+- **PF3227** (resize; FE4's `size_mismatch` refusal removed, the `SizeMismatch` cause with it): turned down by one ring over the whole face (on past open ends by `run_past`); built up by `scx_offset::offset_faces` (`Join::Extend`) of the faces on the round face over the seat's stretch (`scx_bodyq::band_faces`, new; `whole_band` now shares its cylinder test), so holes, keyways and flats stay open; where a larger part stands next to an end within the growth (`stands_over`), the face grows on its own stretch (`grow_block` intersect, offset, union with the rest). A plain chamfer on an end is built up square and cut again at its own size.
+- **PF3228**: the spline's own end chamfer (shaft) and entry chamfer (bore) are cut before the spaces, on each open end the teeth run out of: `scx_teeth::section::{chamfer_section, chamfer_plane}` revolved a full turn from the plan's seam angle. `Unbuilt::Chamfer` removed; a section that reaches the axis or leaves no corner is `SplineCause::Chamfer(ChamferRefusal)`.
+- Not ported here (still refused or out of the rows): a bore wider than the hub's tips stays `BoreTooWide` (the pin fills it with a sleeve or moves the bore's face in: a follow-up row); the cutter's rounded ends stay `Unbuilt::Cutter`; the pin's KeptChange cache (app-level rebuild cache) is not needed.
+- pin-shape: the pin moves the one face at the stored pick; scx moves every face on the round face's cylinder over the seat's stretch (a split band moves whole). Same result on every test body.
 ## PF3192 as built (12-06, area-pole-trim-1): a section's pcurve on a net ends at a pole on the curve's limit
 
 A plane tilted through one pole of a NURBS net (the unit ball's NURBS twin less the half-space
@@ -90985,3 +91461,28 @@ the built body). The wall-end hole pays the sheet check on its now-held mouth pi
 Check lines: sampled: none. retries: none. slow-downs: +0.19% on an opened mouth that does
 not split (the held sheet's region read); refusals within noise of main. pin-shape: none.
 solidcore bugs: `tilted-touch-cut-fails-check`. Ledger: no pin function (scx's own guard).
+
+## PF3235 as built (12-12, bad-input-2): bad input refused by name at entry
+
+Follows PF3224 + PF3225, which listed these three gaps. No pin op for any of them.
+
+- `scx_teeth::mesh::Body::placed` and `Body::turned` now return `Result<Self, TeethError>`: `TeethRefusal::AngleNotFinite` for an infinite or NaN angle, `TeethRefusal::AxisNotFinite` for a placed axis point with an infinite or NaN coordinate (the angle is named first). The axis of `placed` is a position, so the origin is valid: there is no zero-axis refusal to make. `gap` still refuses a finite place too far to measure (`MAX, MAX`). Callers (`Pair::gap_at`, `gap_with_hub_turned`, `master_spline`) propagate with `?`.
+- `Body::from_segments` also refuses a loop that does not close or is not simple, by reading `scx_planar::Polycurve::new` at `Resolution::DEFAULT` (the crossing and touching tests are scx-planar's, no second copy): `OutlineOpen` (the last segment ends beyond the resolution from the first's start, or a joint misses), `OutlineNotSimple` (`Crossing` or `Touching`), `OutlineInvalid(PlanarError)` for any other fault the planar check names (coordinate out of range, a whole circle with others). Segments no longer than the resolution (a repeated point, SolidCraft's `a_corner_at_a_repeated_point...`) are left out of that check with `scx_planar::without_short`, and stay in the part. A loop of net zero area (two points, a bow tie with equal lobes) is still `OutlineNoArea`, named first.
+- `scx_planar::tidy::near` returns `Result<bool, NearError>`: `PointNotFinite`, `ToleranceNotFinite` (both before any budget is charged) and `Exhausted`. It answered `Ok(false)` for these before. No caller outside the module's tests.
+- Tests: `sc_b30_pairs::a_part_turned_or_placed_by_what_is_not_a_number_is_refused`, `sc_b30_pairs::an_outline_that_is_open_or_not_simple_is_refused`, `tidy::tests::near_refuses_a_point_or_tolerance_that_is_not_finite` (every piece kind, spent budget still names the input). Changed: `pair::parts_not_at_a_finite_place_are_refused_by_the_measurement` (the five non-finite places now refuse at `placed`; the finite far place still refuses in `gap`), `sc_b30_pairs` bodies test (its NaN `placed` then `gap` check moved to the new test).
+
+Check lines: sampled: none. retries: none. slow-downs: none (added scans: two `is_finite` checks per `placed`/`turned`; per `from_segments` one `without_short` pass and one `Polycurve::new`, which is box-tree `O(n log n)` pair tests, once per part build; `near` two `is_finite` checks). pin-shape: none. solidcore bugs: none.
+
+## PF3169 as built (12-12, foot-within-1): geom's `foot_within` reads the BL33 rule
+
+`Ctx::foot_within` (scx-blend `geom.rs`, used by `across_end_seams` to decide whether the rails' end lies on a side edge
+or on the steps' edges beyond it) still required the foot inside the edge's interval. PF3145 had moved the three
+on-edge tests of `insert.rs` to `Curve::foot_within(interval, q, inv).distance <= reach` (a foot past an end is the
+nearer end's); geom now does the same, through one free function `within_reach` (testable without a `Ctx`). A point at
+an edge's end is on the edge whichever way its foot's angle rounds; a point past an end beyond reach stays off. An
+inversion that reads no foot is still "not on it"; budget and stop still pass through.
+- Tests: `geom::tests::a_point_past_an_edges_end_within_reach_is_on_the_edge` (a line over `[0, 1]`: a point
+  `0.5 reach` past either end is on it, which the old inside-the-interval test read as off; `2 reach` past is off).
+- Flips: 0. The whole scx-blend program (2315 tests) passes unchanged; `t_rig` (10 tests, `rig_corpus_progress` gate included) passes with no line moved.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+- slow-downs: one `foot_within` call (two curve evaluations) only for a foot outside the interval; none for an inside one.

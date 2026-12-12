@@ -280,41 +280,65 @@ fn moved(
     );
     let local =
         local::Local::of(a, ae, b, be).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
-    let mut here = |a: &Surface, b: &Surface| match intersect_here(
-        a, ae, b, be, acc, gaps, res, within, budget, stop,
-    ) {
-        Ok(t) => Ok((t, None)),
-        Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
-        Err(e) if sampled => {
-            // The pin's order: two NURBS patches traced against an implicit form fitted to
-            // one of them (`intersect_bodies` with its forms), then the curves along the
-            // sides with the marcher's, then its tangent curve pass where the march refused
-            // at a valley, a stall or an undecided pair.
-            let tangent = matches!(
-                e,
-                SsiError::Untraced { .. }
-                    | SsiError::Singular { .. }
-                    | SsiError::Unresolved { .. }
-                    | SsiError::Stalled { .. }
-            );
-            // A fitted form is sampled (a side proved planar is the field side up front, row
-            // PF2114, and never comes here).
-            if let Some(t) =
-                algebraic::trace([a, b], [ae, be], acc, res, within, tangent, budget, stop)?
-            {
-                return Ok((t, Some(Owed::FittedForm)));
+    let mut here = |a: &Surface, b: &Surface| {
+        // A rim stretch with a touch on it is answered by the along reading, decided before
+        // the survey from the sides alone (row PF3007, `rim_curves::rim_stretch`): never
+        // traced as crossing curves through the touch's near-node. Where the along reading
+        // gives no answer the pair is refused there, not marched. What it read of a pair that
+        // holds none is kept for the along reading below.
+        // perf: a pair whose sides may touch (`rims::sides_touch`, certified boxes and normal
+        // cones) pays the search of those sides before the survey, rim stretch or not; every
+        // sampled pair pays the closed forms' images and that test (PF3007's declared cost).
+        let mut kept = None;
+        if sampled {
+            match rim_curves::rim_stretch([a, b], [ae, be], acc, res, budget, stop)? {
+                Ok(Ok((t, owed))) => return Ok((t, Some(owed))),
+                Ok(Err(at)) => {
+                    return Err(SsiError::Unresolved {
+                        at,
+                        size: res.zone(),
+                    });
+                }
+                Err(sides) => kept = Some(sides),
             }
-            if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
-                return Ok((t, Some(owed)));
-            }
-            if tangent
-                && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
-            {
-                return Ok((t, Some(owed)));
-            }
-            Err(e)
         }
-        Err(e) => Err(e),
+        match intersect_here(a, ae, b, be, acc, gaps, res, within, budget, stop) {
+            Ok(t) => Ok((t, None)),
+            Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
+            Err(e) if sampled => {
+                // The pin's order: two NURBS patches traced against an implicit form fitted to
+                // one of them (`intersect_bodies` with its forms), then the curves along the
+                // sides with the marcher's, then its tangent curve pass where the march refused
+                // at a valley, a stall or an undecided pair.
+                let tangent = matches!(
+                    e,
+                    SsiError::Untraced { .. }
+                        | SsiError::Singular { .. }
+                        | SsiError::Unresolved { .. }
+                        | SsiError::Stalled { .. }
+                );
+                // A fitted form is sampled (a side proved planar is the field side up front, row
+                // PF2114, and never comes here).
+                if let Some(t) =
+                    algebraic::trace([a, b], [ae, be], acc, res, within, tangent, budget, stop)?
+                {
+                    return Ok((t, Some(Owed::FittedForm)));
+                }
+                if let Some((t, owed)) =
+                    rim_curves::trace([a, b], [ae, be], acc, res, kept, budget, stop)?
+                {
+                    return Ok((t, Some(owed)));
+                }
+                if tangent
+                    && let Some((t, owed)) =
+                        tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
+                {
+                    return Ok((t, Some(owed)));
+                }
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
     };
     // Each branch's runs of short spans collapsed where it is finished, before any consumer
     // writes it (PF2150, `compact`).

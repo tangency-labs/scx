@@ -6,10 +6,8 @@
 //! outline's area the planar layer's own) and by where points lie against the body
 //! ([`classify_point`], exact on the faces).
 //!
-//! What SolidCraft does past the cut is not built here and is held by `#[ignore]` against a
-//! PF row: a spline of another size than the shaft (the pin turns the shaft down or builds it
-//! up; scx refuses `size_mismatch`, FE4 as ruled 11-30) and the spline's own end and entry
-//! chamfers (`Unbuilt::Chamfer`). SolidCraft's `a_chamfer_second_distance_or_angle_is_kept_on_the_feature_and_changed_by_an_edit`
+//! A spline of another size than the shaft turns the shaft down or builds it up first, and the
+//! spline's own end and entry chamfers are cut (PF3227, PF3228). SolidCraft's `a_chamfer_second_distance_or_angle_is_kept_on_the_feature_and_changed_by_an_edit`
 //! is the app's stored feature values through an edit: not ported.
 #![allow(
     clippy::unwrap_used,
@@ -25,7 +23,7 @@ use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_gears::{Fit, Place, Seat, Spline, SplineCause, Unbuilt, shaft_spline, spline_body};
+use scx_gears::{Fit, Place, Seat, Spline, shaft_spline, spline_body};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -334,7 +332,6 @@ fn a_shaft_along_x_is_cut_as_one_along_z() {
 /// ring 40 high whose 22 mm bore is plugged from the bottom to z = 15; the cut takes the
 /// hub's opening less the bore over the length, from the bore's bottom or its mouth.
 #[test]
-#[ignore = "PF3229: teeth started at a blind bore's bottom cut 131.53 mm3 more than their length takes (into the floor); from the mouth they cut exactly"]
 fn teeth_that_start_at_the_blind_bottom_of_a_bore_cut_exactly_their_length() {
     let blank_volume = PI * (20.0 * 20.0 - 11.0 * 11.0) * 40.0 + PI * 11.0 * 11.0 * 15.0;
     let blank = combine(
@@ -394,10 +391,8 @@ fn openings(b: &Brep) -> Brep {
 
 /// SolidCraft `what_opens_in_a_shaft_stays_open_when_the_spline_resizes_it`: shafts of 24
 /// and 32 mm with a hole across, a keyway and a flat take the 28 mm spline; cut before or
-/// after the spline, the same solid. scx refuses a spline of another size than the shaft
-/// (`size_mismatch`, FE4).
+/// after the spline, the same solid.
 #[test]
-#[ignore = "PF3227: shaft_spline refuses a spline of another size than its shaft (size_mismatch); the pin turns the shaft down or builds it up"]
 fn what_opens_in_a_shaft_stays_open_when_the_spline_resizes_it() {
     for radius in [12.0, 16.0] {
         let n = plain();
@@ -419,7 +414,6 @@ fn what_opens_in_a_shaft_stays_open_when_the_spline_resizes_it() {
 /// SolidCraft `a_shaft_grows_past_the_collar_next_to_it_and_what_opens_in_it_stays_open`: a
 /// 24 mm shaft on a 32 mm collar takes a 34 mm spline and grows past the collar.
 #[test]
-#[ignore = "PF3227: shaft_spline refuses a spline of another size than its shaft (size_mismatch); the pin builds the shaft up past the collar"]
 fn a_shaft_grows_past_the_collar_next_to_it_and_what_opens_in_it_stays_open() {
     let blank = combine(
         &up(0.0, 12.0, 60.0),
@@ -441,21 +435,37 @@ fn a_shaft_grows_past_the_collar_next_to_it_and_what_opens_in_it_stays_open() {
 
 /// SolidCraft `a_chamfer_on_the_far_end_survives_the_shaft_being_resized`: the 28 mm shaft
 /// with a 1 mm chamfer on its far end takes splines of 26, 30 and 28 mm; the chamfer stays.
-/// Here only the resize is held (the shaft takes the spline's size); the chamfer on the far
-/// end is the PF row's to add once the resize is built.
+/// The chamfer on the far end (z 59 to 60) keeps its 1 mm: the body is the chamfered blank
+/// with the ring outside the major circle taken off and the spline cut.
 #[test]
-#[ignore = "PF3227: shaft_spline refuses a spline of another size than its shaft (size_mismatch); the pin resizes the shaft and keeps its far-end chamfer"]
 fn a_chamfer_on_the_far_end_survives_the_shaft_being_resized() {
-    let blank = up(0.0, 14.0, 60.0);
+    // The 28 mm shaft, 59 high, with a 1 mm chamfer up to z = 60.
+    let cap = scx_make::cone(
+        &Frame::new(Point3::new(0.0, 0.0, 59.0), Vec3::Z, Vec3::X).unwrap(),
+        [Length::from_mm(14.0), Length::from_mm(13.0)],
+        Length::from_mm(1.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let blank = combine(&up(0.0, 14.0, 59.0), &cap, BooleanOp::Union);
     for major in [26.0, 30.0, 28.0] {
         let n = straight(Some(major), 23.0, 6.0, 20.0);
         let b = cut(
             &blank,
             &n,
-            &Place::Shaft(seat_z(14.0, 0.0, 60.0, 55.0, None)),
+            &Place::Shaft(seat_z(14.0, 0.0, 59.0, 5.0, None)),
         );
-        assert!(!material_at(&b, major / 2.0 + 0.2, 0.0, 30.0), "{major}");
-        assert!(material_at(&b, major / 2.0 - 0.2, 0.0, 30.0), "{major}");
+        let r = major / 2.0;
+        assert!(!material_at(&b, r + 0.2, 0.0, 30.0), "{major}");
+        assert!(material_at(&b, r - 0.2, 0.0, 30.0), "{major}");
+        // The chamfer keeps its size: at z = 59.8 its surface is 0.8 in from the shaft's.
+        assert!(!material_at(&b, r - 0.6, 0.0, 59.8), "{major}: the chamfer");
+        assert!(material_at(&b, r - 1.0, 0.0, 59.8), "{major}: the chamfer");
+        assert!(
+            material_at(&b, r - 0.2, 0.0, 58.5),
+            "{major}: below the chamfer"
+        );
     }
 }
 
@@ -466,21 +476,10 @@ fn end_chamfer(size: f64) -> Chamfer {
     }
 }
 
-fn unbuilt_chamfer(e: &scx_gears::FeatureError<SplineCause>) -> bool {
-    matches!(
-        e,
-        scx_gears::FeatureError::Op {
-            cause: SplineCause::Unbuilt(Unbuilt::Chamfer),
-            ..
-        }
-    )
-}
-
 /// SolidCraft `teeth_the_whole_length_take_the_end_chamfer_at_both_ends_and_follow_the_count`:
 /// a 30 mm shaft splined its whole length with a 1 mm end chamfer takes metal off past the
 /// plain cut, with 6 and with 8 teeth.
 #[test]
-#[ignore = "PF3228: shaft_spline does not build the spline's own end and entry chamfers (Unbuilt::Chamfer); the pin cuts them on every tooth"]
 fn teeth_the_whole_length_take_the_end_chamfer_at_both_ends_and_follow_the_count() {
     let blank = up(0.0, 14.0, 30.0);
     for (teeth, width) in [(6, 6.0), (8, 4.0)] {
@@ -509,7 +508,6 @@ fn teeth_the_whole_length_take_the_end_chamfer_at_both_ends_and_follow_the_count
 /// 22 in a ring 30 high, cut from the top for 20 mm with a 1 mm entry chamfer, loses metal
 /// past the plain cut.
 #[test]
-#[ignore = "PF3228: shaft_spline does not build the spline's own end and entry chamfers (Unbuilt::Chamfer); the pin cuts them on every tooth"]
 fn an_entry_chamfer_is_cut_only_where_the_teeth_run_out_of_the_bore() {
     let hub = ring(20.0, 11.0, 30.0);
     let n = SplineNumbers {
@@ -520,24 +518,4 @@ fn an_entry_chamfer_is_cut_only_where_the_teeth_run_out_of_the_bore() {
     let opening = area(&plain(), true);
     let uncut = PI * (20.0 * 20.0 - 11.0 * 11.0) * 30.0 - (opening - PI * 11.0 * 11.0) * 20.0;
     assert!(volume(&b) < uncut - 1e-3);
-}
-
-/// Today's answer for the two chamfer rows above, so that a change is seen: the chamfer is
-/// refused by name, never cut wrongly or dropped.
-#[test]
-fn the_splines_own_chamfers_are_refused_by_name() {
-    let n = SplineNumbers {
-        end_chamfer: Some(end_chamfer(1.0)),
-        ..straight(Some(28.0), 23.0, 6.0, 30.0)
-    };
-    let e = run(|cx| {
-        shaft_spline(
-            &up(0.0, 14.0, 30.0),
-            &Spline { numbers: n },
-            Place::Shaft(seat_z(14.0, 0.0, 30.0, 25.0, None)),
-            cx,
-        )
-    })
-    .unwrap_err();
-    assert!(unbuilt_chamfer(&e), "{e}");
 }

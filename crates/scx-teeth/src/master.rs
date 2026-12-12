@@ -327,8 +327,8 @@ pub fn master_spline(pair: &Pair, form: Form, angle: f64) -> Result<MasterSpline
     let placement = placement(teeth, form, angle)?;
     let (mut keyed, shaft_arc, hub_arc) = master_pair(pair, form, placement.tooth)?;
     let turn = placement.turn;
-    keyed.first.body = keyed.first.body.turned(turn);
-    keyed.second.body = keyed.second.body.turned(turn);
+    keyed.first.body = keyed.first.body.turned(turn)?;
+    keyed.second.body = keyed.second.body.turned(turn)?;
     let moved = |s: Span| Span {
         radius: s.radius,
         start: s.start + turn,
