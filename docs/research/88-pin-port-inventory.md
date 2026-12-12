@@ -90558,3 +90558,57 @@ Check lines: sampled: none. retries: none (one decision from the result's open e
 repair's own test). slow-downs: +0.7% on the tube case against main's refusal; the open-edge scan
 on closing patches, not measured alone. pin-shape: none. solidcore bugs: none. Ledger: no pin
 function (the pin's entry is SolidCraft's adapter `patch_edges_across`, not in the ledger).
+
+## coil-sign-1 as built (PF3163, 12-06)
+
+**Cause.** The 9 `mass_unsupported` results of coil-review-1 (a coil cut by `x = R + r - 1e-3`)
+are `SignUndecided` from the placement's `volume_sign` of a lens shell (pinch.rs, after
+`extreme::extreme` gives none). The enclosure itself refined fine: on (R 4, r .5, pitch 4, two
+turns) it held the lens at [1.4786346e-6, 1.4786347e-6] (1e-13 wide) when it hit the cell cap,
+131072 cells. What held zero was the net pad `net_pad` adds for a procedural face read through
+its net (io4): weight x a bound on the net's area x `Procedural::bound`, the area taken over the
+net's **whole domain**. The lens's face is a sliver of one turn's tube, but it carried the pad of
+the whole two-turn tube, 6.6e-3 (the "+-3e-3" of coil-mass-1's note; +-6.9e-2 on R 10). Not a
+refinement stop at `u = 2 pi k`: the other lens shells (the turn-0 ones, and the 0.75-turn
+coil's) were decided before the enclosure (pinch.rs `supported` / `by_component` /
+`extreme::extreme`); only the `k >= 1` lens reached the enclosure, which the pad could never
+decide (one enclosure call on the R 4 coil before the fix, three after).
+
+**Fix (scx-mass enclose.rs).** `net_pad` reads each procedural face's net over the face's own uv
+box (`Face::uv_box`, an enclosure of its region) instead of the whole domain: new
+`region_box`. Along a direction with a period the box is kept as it lies (copies over or across
+the cut; `NurbsSurface::partials_over_copies` reads it on the domain); along one without, it is
+kept to the domain; no box, or a box missing the domain, reads the whole domain as before. The
+argument is the old one restricted to the face: every point of the net is within the bound of
+the definition, so the region between the face's part of the net and its part of the definition
+holds at most its area x bound. Never wider than before (a sub-box of the domain). The lens's
+pad is now 2.2e-8 (was 6.6e-3) and its sign is decided in 246 cells. No tolerance changed, no
+retry.
+
+Truth: as PF3133's test (tanh-sinh of the screw-motion formula over whole turns). Pin (ba1011fe0d)
+builds every case: R4 two turns intersect 9.421980335e-6, R5 two turns 1.3531784e-5, R2.5 four
+turns 1.1511605e-5 (off by its sweep tolerance); scx within the test's 1e-9 relative.
+
+Costs, the Boolean op alone (instructions:u, best of 3, one core; scx: test build with debug
+assertions off, the run minus the run that builds the inputs only; pin: release probe, the same;
+neither measures the result's volume):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| R4 r.5 2 turns x 4.499 intersect | 251,196M SignUndecided | 2,993M | 990M (3.0x) |
+| R4 subtract | 2,549M | 2,549M | 986M (2.6x) |
+| R5 r.8 2 turns x 5.799 intersect | 262,395M SignUndecided | 3,159M | 1,117M (2.8x) |
+| R5 subtract | 2,736M | 2,736M | 1,113M (2.5x) |
+| R2.5 r.3 4 turns x 2.799 intersect | 149,341M SignUndecided | 5,001M | 5,676M (0.88x) |
+| R2.5 subtract | 4,133M | 4,133M | 5,657M (0.73x) |
+
+The refusals cost 50-83x the build: the enclosure ran to the cell cap (131072 cells) against a
+pad it could never pass. Subtract (no lens shell to sign) is unchanged. Over 1.5x the pin on the
+R4 and R5 coils, but by the same factor as subtract, where this change does no work: the excess
+is the coil Boolean's own (declared in coil-cut-1's section), not the signs, which add about
+0.44G (three sign enclosures of 246-650 cells).
+
+Tests: scx-mass `enclose::tests::a_net_pad_reads_the_face_s_own_box`; scx-rig
+`a_coil_cut_by_a_plane_through_its_tube_measures` gains three coils at `x = R + r - 1e-3`
+(intersect and subtract). retries: none. slow-downs: none (see costs). sampled: none.
+solidcore bugs: none. pin-shape: none.
