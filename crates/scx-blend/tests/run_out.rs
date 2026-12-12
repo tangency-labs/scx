@@ -960,6 +960,42 @@ fn a_rail_leaving_partway_onto_a_round_is_too_large() {
     }
 }
 
+/// [`a_rail_leaving_partway_onto_a_round_is_too_large`]'s prism, its left bottom edge (whose
+/// rail rolls over onto the slanted round) asked at 3 with the left top and back top edges,
+/// whose rails do not roll: the refusal names the rolled edge's fit alone, as the pin's
+/// `refuse_rollover_past_its_fit` does; the edges that do not roll are not sized (PF3037
+/// review: sized only where no asked edge rolls).
+#[test]
+fn a_rolled_rail_among_plain_rounds_names_its_own_fit() {
+    let prism = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(8.0, 0.0)),
+            Segment::line(q(8.0, 0.0), q(4.0, 10.0)),
+            Segment::line(q(4.0, 10.0), q(0.0, 10.0)),
+            Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        10.0,
+    );
+    let ask = |b: &Brep, at: &[Point3], r: f64| BlendAsk {
+        edges: at.iter().map(|&a| edge_at(b, a)).collect(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let b = run(&prism, &[ask(&prism, &[p(6.0, 5.0, 0.0)], 2.0)])
+        .unwrap()
+        .done
+        .body;
+    let rolled = edge_at(&b, p(0.0, 5.0, 0.0));
+    let at = [p(0.0, 5.0, 0.0), p(0.0, 5.0, 10.0), p(2.0, 10.0, 10.0)];
+    let refused = run(&b, &[ask(&b, &at, 3.0)]).unwrap_err();
+    let InsertError::TooLarge { edge, fits, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(edge, rolled);
+    assert!((fits - 1.835_934_081_546_210_8).abs() <= 1e-8, "{fits}");
+}
+
 /// The bar `x` from -60 to a cubic end in `y` 0..10, `z` 0..8, under a wall `z` 8..16: the
 /// cubic from `(40 - dx, 0)` to `(40, 10)`, its inner control points a third and two thirds
 /// along the chord and `bow` off it to the chord's right.

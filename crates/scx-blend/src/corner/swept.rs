@@ -235,6 +235,38 @@ pub(crate) fn classify(
     corner: &Corner,
     auto: bool,
 ) -> Result<(), SweptRefusal> {
+    let (common, radius) = turn(body, plan, asks, corner, auto)?;
+    let v = corner.vertex();
+    let tol = body.resolution().approx().mm();
+    for &e in corner.blended() {
+        if let Some(length) = short_round(body, plan, asks, e, v, radius.mm() + tol) {
+            return Err(SweptRefusal::ShortRound {
+                edge: e,
+                length: Length::from_mm(length),
+            });
+        }
+        // the far corner's mitre on the shared face reaching back past this turn's section
+        // (a notch's side edge 0.0564 long ending on a pin's rim, whose round's rail on the
+        // top runs 0.06 back along it at r 0.05: PF3030)
+        if let Some(length) = mitred_past(body, plan, asks, e, v, common, auto) {
+            return Err(SweptRefusal::ShortRound {
+                edge: e,
+                length: Length::from_mm(length),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// [`classify`] up to its rounds' far ends: the turn's own refusals, in the pin's order, and
+/// where it passes them its shared face and radius.
+fn turn(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    auto: bool,
+) -> Result<(FaceId, Length), SweptRefusal> {
     let v = corner.vertex();
     let &[e1, e2] = corner.blended() else {
         return Err(SweptRefusal::OneRound);
@@ -336,24 +368,22 @@ pub(crate) fn classify(
             arc: Length::from_mm(arc),
         });
     }
-    for e in [e1, e2] {
-        if let Some(length) = short_round(body, plan, asks, e, v, radius.mm() + tol) {
-            return Err(SweptRefusal::ShortRound {
-                edge: e,
-                length: Length::from_mm(length),
-            });
-        }
-        // the far corner's mitre on the shared face reaching back past this turn's section
-        // (a notch's side edge 0.0564 long ending on a pin's rim, whose round's rail on the
-        // top runs 0.06 back along it at r 0.05: PF3030)
-        if let Some(length) = mitred_past(body, plan, asks, e, v, common, tol) {
-            return Err(SweptRefusal::ShortRound {
-                edge: e,
-                length: Length::from_mm(length),
-            });
-        }
-    }
-    Ok(())
+    Ok((common, radius))
+}
+
+/// Whether the corner of `plan` at `v` is a swept turn ([`turn`] and [`short_round`] pass
+/// it), read without its own far ends' mitres (which would read this corner again).
+fn sweeps(body: &Brep, plan: &Plan, asks: &[BlendAsk], v: scx_brep::VertexId, auto: bool) -> bool {
+    let Some(corner) = plan.corners().iter().find(|c| c.vertex() == v) else {
+        return false;
+    };
+    let tol = body.resolution().approx().mm();
+    turn(body, plan, asks, corner, auto).is_ok_and(|(_, radius)| {
+        corner
+            .blended()
+            .iter()
+            .all(|&e| short_round(body, plan, asks, e, v, radius.mm() + tol).is_none())
+    })
 }
 
 /// The length of line round `e` from `v` where the mitre at its far end crosses its rail
@@ -365,7 +395,8 @@ pub(crate) fn classify(
 /// circle about the plane's normal, both rounds of one bend: the rails lie on the plane
 /// `w = r tan(beta / 2)` in from their edges (`beta` the angle between the edge's faces'
 /// outward normals), a line and a line or a circle. `None` where the far end is no such
-/// mitre, or the crossing is past the section.
+/// mitre (a swept turn there, [`sweeps`], ends on its own section), or the crossing is past
+/// the section.
 fn mitred_past(
     body: &Brep,
     plan: &Plan,
@@ -373,8 +404,9 @@ fn mitred_past(
     e: EdgeId,
     v: scx_brep::VertexId,
     common: FaceId,
-    tol: f64,
+    auto: bool,
 ) -> Option<f64> {
+    let tol = body.resolution().approx().mm();
     let edge = body.edge(e)?;
     if !matches!(edge.shape(), EdgeShape::Curve { curve, .. } if curve.as_line().is_some()) {
         return None;
@@ -398,6 +430,7 @@ fn mitred_past(
     if others.next().is_some()
         || !faces_of(body, o).contains(&common)
         || bend_of(plan, o) != bend_of(plan, e)
+        || sweeps(body, plan, asks, far, auto)
     {
         return None;
     }
@@ -455,9 +488,12 @@ fn mitred_past(
         EdgeShape::Curve { curve, .. } if curve.as_line().is_some() => {
             let (mo, wo) = rail(o, far)?;
             // `o`'s rail: its line moved `wo` along `mo` (square to it in the plane); `e`'s
-            // crosses it where their offsets along `mo` agree
+            // crosses it where their offsets along `mo` agree. The rails are read to within
+            // `tol`, so the crossing is placed to within `tol / |k|` along `e`: rails parallel
+            // within the tolerance over the edge's length (as [`classify`] reads square within
+            // the tolerance over the radius) have no crossing on it that the reading decides
             let k = d.dot(mo);
-            if !(k.abs() > 1e-12) {
+            if !(k.abs() * length > tol) {
                 return None;
             }
             (z + mo * wo - p).dot(mo) / k
