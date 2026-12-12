@@ -81,6 +81,7 @@ mod sc_b10_props;
 mod sc_b11_booleans;
 mod sc_b12_pinch;
 mod sc_b22_shelled_joins;
+mod sc_b27_cup;
 mod sc_b8;
 mod sc_b9_bores;
 mod sc_cuts;
