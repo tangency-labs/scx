@@ -90558,3 +90558,65 @@ Check lines: sampled: none. retries: none (one decision from the result's open e
 repair's own test). slow-downs: +0.7% on the tube case against main's refusal; the open-edge scan
 on closing patches, not measured alone. pin-shape: none. solidcore bugs: none. Ledger: no pin
 function (the pin's entry is SolidCraft's adapter `patch_edges_across`, not in the ledger).
+
+## PF3192 as built (12-06, area-pole-trim-1): a section's pcurve on a net ends at a pole on the curve's limit
+
+A plane tilted through one pole of a NURBS net (the unit ball's NURBS twin less the half-space
+y + z >= 1; SolidCraft's reflected weld-tack ellipsoid cut by planes through one pole) built
+at its closed-form volume since PF3166, with one Full violation: `TrimShape { Sharp, Sampled }`
+on the section edge's pcurve on the net, near its end at the pole (twin 6.57e-5 against 7.22e-5;
+weld 1.43e-5 against 7.47e-5). pole-review-1 found the cause in the traced pcurve, not in the
+pole segment PF3166 writes.
+
+Which side was wrong: the pcurve. The section's true pcurve is smooth at the pole (on the
+twin, u = atan2(y, x) / 2pi along a curve leaving the pole along +x: u -> 0 linearly). The fit
+on a NURBS face (`fit_pcurve::InverseSource::walk`) gave an end on a collapsed side the next
+dense sample's coordinate along the side (`Held`, PF2312's form of the pin's
+`straighten_pole`), 1/63 of the curve in: u = 0.0062 at the pole where the limit is 0. That
+is first order off the curve, and the least-squares fit through it oscillated (control points
+u = 0.0062, -0.0045, 0.0021, -0.0003, ... over the last 3e-3 of v), which the check reads,
+correctly, as a sharp turn its image bound cannot clear. The check's tangent-end allowance is
+not involved (the end has no zero-speed stretch) and stays as it is.
+
+The fix (scx-surface `fit_pcurve`): where an end's foot lies on a side of the net that is one
+point within the fit's tol (`NurbsSurface::boundary_collapsed`) and the curve's point is
+within tol of it (`InverseSource::pole_side`), the end takes the curve's limit there: the
+parameter along the side whose iso line leaves the pole along the curve's tangent into the
+interval (`NurbsSurface::pole_param_toward`, ties to the walk's next sample's copy;
+`InverseSource::pole_limit`). This is the NURBS face's form of the chart's `limit_u` (an
+analytic sphere's end on its pole already took the azimuth of the tangent), and of the pin's
+traced pole ends (`StepBackFromSingularity` with `pole_singular_parameter`); the pin
+straightens a span (`near_pole_polygon` / `straighten_pole`) only where its Hermite polygon
+leaves the domain. No limit (no iso line leaves along the curve) is `PcurveFitError::PoleTangent`,
+as on the chart. `Held` still covers the walk's step at the end (feet in the band where the
+side is one point within tol take their warm start's coordinate) and an iso line collapsed
+within tol away from a side (PF2216, PF2312, PF2868 keep their routes; their tests pass).
+
+Results (volume against the closed form; Full):
+- twin, y + z >= 1/sqrt2 through the north pole: 3.945596326625854 -> Full-clean (was one
+  TrimShape violation). Pin release probe: 3.945596326626421 (closed form 3.945596326625848).
+- weld ellipsoid, x + z through +x pole: no violation (was TrimShape 1.43e-5); its undecided
+  RadialOrder Exhausted stays (it had 1 before).
+- weld, steep (x + 0.2 z) through +x: no violation (was TrimShape 9.24e-5); undecided as before.
+- seam-up ellipsoid, x + y through +x: no violation (was TrimShape 5.97e-5); undecided as before.
+The fitted pcurve on the twin drops from 65 control points with graded knots at both ends to
+a plain fit (first control point (1.8e-10, 1), then (0.0082, 0.967)).
+
+Test: `scx-boolean nurbs::a_plane_tilted_through_a_net_pole_ends_its_pcurve_at_the_curves_limit`
+(twin Full-clean; three ellipsoid cuts with no violation; volumes to 1e-9). No pin PR tests to
+port (an scx fit defect). The PF3166 test is unchanged: its half dome's undecided is PF3188.
+
+Costs (instructions:u, one pinned core, best of 3, op = run less load-only; scx release
+build of the scx-boolean test program, the Boolean alone; pin release probe, one call per
+process, op = run less load 145.9M):
+- twin T2: main 345.5M, branch 218.7M (0.63x main), pin 127.3M (branch 1.72x the pin, main was
+  2.71x). The fit is cheaper: no graded knots at the pole ends.
+- weld, x + z through +x: main 4717.5M, branch 4644.3M (0.98x). Pin not measured (time box;
+  the weld's map is a reflection, which the pin probe would build by a negative scale).
+The work added is one `boundary_collapsed` and one `pole_param_toward` per fit end whose foot
+is on a collapsed iso line.
+
+Check lines: sampled: none. retries: none (`pole_side` reads `boundary_collapsed`'s error as
+"not a pole" and keeps the Held route, decided before the fit; `pole_limit`'s error is a
+refusal, PoleTangent). slow-downs: none measured (both cases cheaper). pin-shape: none.
+solidcore bugs: none.
