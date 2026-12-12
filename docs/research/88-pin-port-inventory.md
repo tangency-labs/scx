@@ -88629,6 +88629,48 @@ run's own spine).
 Check lines: sampled: none new. retries: none. slow-downs: none (table above). pin-shape: none.
 solidcore bugs: none new.
 
+## PF3115 as built (12-06, area-screw-facescross-1): a crevice within its walls' own records is refused
+
+The seated screw's union (`seated`, the pin's #24064) 1.0001e-5 to 1.01e-5 off its hole, both orders, shank seams 0, 1
+and pi/2 rad, returned Ok with 12 faces that the full check failed: `FacesCross` between the hole wall's strip and the
+shank's wall at the crevice's mouth (0, 1.5, -3), depth 0.02-0.47 against an allowance of 1.0145e-5 to 1.0153e-5.
+
+Cause: the crevice is at most `d` wide, at or above the resolution, so `build/lens.rs` `crevice` kept it (clause (e),
+PF2788): its bar is the edges' reaches (the zone here). The shank's wall carries its band rims' use bounds (edges along
+the hole's rim on the plate's bottom, 1.0145e-5 to 1.0153e-5, past their edges' own 1.00000005e-5 records), which are
+that face's accuracy. The full check reads the pair within `coincident(res, face accuracies, records near)`, so the
+two walls, `d` apart, are one place, and the kept crevice reads as them crossing. Not PF2995/PF3101 (line-join-6):
+that branch closes crevices of cylinders touching along one line (`mouth.rs`, scx-ssi `section/mouth.rs`); this union's
+walls cross along two lines with bands between, and the crevice is decided in `lens.rs`, which it does not touch.
+
+Fix: `crevice` also reads `walls_records`: the two faces' accuracies (a use's bound past its edge's own record) and the
+records of the crevice face's rim (edges and end vertices). A crevice at or above the bar but with its proved spread
+under that is `Crevice::within_records`; `lenses` refuses it at the end as `ThinnerThanResolution`, as it does a
+crevice a collapse raised an edge of (the same widening). A strip in that range is refused, not collapsed (the
+collapse's bar stays the reaches). The pin refuses all of these (`NotSolid`, 1.0001e-5 to 1.05e-5).
+
+Results, union in both orders: d 1.00001e-5, 1.0001e-5, 1.001e-5, 1.01e-5 refused on every seam (main: Ok, Full
+fails); plate first, 1.014e-5 and 1.015e-5 seams 0 and pi/2 built and Full clean, seam 1 refused (its records are 1.0153e-5);
+1.0145e-5 refused on every seam; 1.02e-5, 1.05e-5, 1.1e-5 built, Full clean, as on main. Where `d` crosses the
+records the answer follows them: each answer agrees with the full check at that `d`.
+
+Tests: `interference::a_screw_off_its_hole_within_its_walls_records_is_refused_as_thinner_than_the_resolution`
+(1.0001e-5, 1.001e-5, 1.01e-5 refused, seams 0, 1, pi/2, both orders; 1.05e-5 built Full clean and to contract, made
+seam, both orders). No pin test (the pin has no such case). None removed. scx-boolean's whole test program passes.
+
+Cost, instructions:u, op alone (op run less operands-only run), best of 3, one pinned core; scx test profile
+(optimized, debug assertions on) on one host, the pin's release probe on another:
+
+| case (plate + screw, made seam) | main 783fcf056e | branch | pin ba1011fe0d |
+|---|---|---|---|
+| d 1.0001e-5 | 1034.55M (Ok, Full fails) | 1032.06M (refused) | 3907.38M (refused NotSolid) |
+| d 1.01e-5 | 925.24M (Ok, Full fails) | 922.73M (refused) | 3910.48M (refused NotSolid) |
+| d 1.05e-5 | 817.16M (built) | 817.17M (built) | 5002.89M (refused NotSolid) |
+
+- retries: none. slow-downs: none measured (one pass over the crevice face's and its across face's uses, per face
+  `crevice` reads that far).
+- sampled: none. solidcore bugs: none new (the pin refuses 1.05e-5, which is a valid crevice above its records; scx
+  builds it as on main). pin-shape: none.
 ## PF3114 pick warnings slice 1 as built (12-12)
 
 Brett's 12-12 pick-warnings ruling (with the 12-10 selection intent rule, 07 §12): a multi-pick feature
