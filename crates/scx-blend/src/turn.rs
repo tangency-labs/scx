@@ -2157,20 +2157,12 @@ fn plane_crossing(body: &Brep, plan: &Plan, corner: &Corner) -> Option<PlaneCros
     let mut exact = Vec::with_capacity(2);
     let mut shared = Vec::with_capacity(2);
     for e in [*a, *b] {
-        let Some(run) = run_of(plan, e) else {
-            return None;
-        };
+        let run = run_of(plan, e)?;
         exact.push(run.exact());
         bound = bound.max(run.bound());
-        let Some(j) = run.faces().iter().position(|f| beside.contains(f)) else {
-            return None;
-        };
-        let Some(end) = foot_at(body, run, j, v, at) else {
-            return None;
-        };
-        let Some(&other) = run.faces().get(1 - j) else {
-            return None;
-        };
+        let j = run.faces().iter().position(|f| beside.contains(f))?;
+        let end = foot_at(body, run, j, v, at)?;
+        let &other = run.faces().get(1 - j)?;
         shared.push(other);
         ends.push(end);
     }
