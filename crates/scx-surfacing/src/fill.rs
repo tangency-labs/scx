@@ -19,8 +19,10 @@
 //! refusal where no grid meets its tolerances). Points to pass through, at G0, G1 or G2, go
 //! to the same matched fill (row PF1797, [`scx_make::fill_matched`]): one height field over
 //! the loop's plane through each point within the fill's tolerance, else a typed refusal.
-//! The body is proved at the exit ([`crate::exit_since`]), so the patch must close the
-//! body's last hole.
+//! A patch that closes the body's last hole gives a solid, proved at the exit
+//! ([`crate::exit_since`]); one that leaves open edges (a sheet tube capped at one end, a
+//! rim patched alone) gives the sheet, as the pin does, unproved: a sheet has no contract
+//! ([`Filled`], row PF3221).
 //!
 //! A crown at G1 or G2 takes the pin's general fill whatever the loop ([`scx_make::iso_fill`],
 //! PF1848), crowned along its own normals clear of the rows its sides hold; at G0 through
@@ -34,9 +36,10 @@
 //! orders that differ edge to edge.
 
 use core::fmt;
+use std::borrow::Cow;
 
-use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_brep::op::{Cx, Done, Outcome, Report};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape};
 use scx_check::Contacts;
 use scx_curve::CurveError;
 use scx_curve::Inversion;
@@ -44,6 +47,7 @@ use scx_make::{PatchError, PatchUnsupported};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_repair::{Hole, PatchCause, RepairCause, RepairDefect, RepairError, patch_loop};
+use scx_stitch::open_edges;
 
 use crate::error::Feature;
 use crate::error::{Caused, FeatureError, Stage, StepName};
@@ -260,10 +264,65 @@ impl std::error::Error for FillCause {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Patch {
-    /// The body, proved; its changes name the patch's faces as made.
-    pub featured: Featured<PatchCause>,
+    /// The body; its changes name the patch's faces as made.
+    pub body: Filled,
     /// The hole: its edges in loop order, the fill, the faces and the joins measured.
     pub hole: Hole,
+}
+
+/// What a patch made of the body ([`patch_edges`]).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Filled {
+    /// The patch closed the body's last hole: a solid, proved at the exit.
+    Solid(Featured<PatchCause>),
+    /// Open edges are left: a sheet, as a stitch of sheets returns it (records consistent,
+    /// no contract: a sheet bounds no material). A sheet with another hole (a tube capped at
+    /// one end), or a rim patched alone.
+    Sheet(Done<PatchCause>),
+}
+
+impl Filled {
+    /// The solid, when the patch closed the body.
+    #[must_use]
+    pub const fn solid(&self) -> Option<&Featured<PatchCause>> {
+        match self {
+            Self::Solid(f) => Some(f),
+            Self::Sheet(_) => None,
+        }
+    }
+
+    /// The report.
+    #[must_use]
+    pub const fn report(&self) -> &Report<PatchCause> {
+        match self {
+            Self::Solid(f) => &f.report,
+            Self::Sheet(d) => &d.report,
+        }
+    }
+}
+
+impl Outcome for Filled {
+    fn body(&self) -> &Brep {
+        match self {
+            Self::Solid(f) => f.body.body(),
+            Self::Sheet(d) => &d.body,
+        }
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        match self {
+            Self::Solid(f) => Cow::Borrowed(&f.changes),
+            Self::Sheet(d) => Cow::Borrowed(&d.changes),
+        }
+    }
+
+    fn into_body(self) -> Brep {
+        match self {
+            Self::Solid(f) => f.body.into_body(),
+            Self::Sheet(d) => d.body,
+        }
+    }
 }
 
 type Error = FeatureError<FillCause>;
@@ -287,7 +346,7 @@ fn fail(stage: Stage, cause: FillCause) -> Error {
 /// unsupported [`FillCause::Order`] and [`FillCause::MixedOrders`]; at [`Stage::Select`], [`FillCause::Nearest`]; at [`Stage::Make`],
 /// [`FillCause::Patch`] with [`scx_repair::patch_loop`]'s causes, and the unsupported
 /// [`FillCause::ThroughPoints`] for points on a loop the matched fill cannot take; the
-/// contract at the exit.
+/// contract at the exit when the patch closes the body.
 pub fn patch_edges(
     body: &Brep,
     at: &[Point3],
@@ -357,8 +416,22 @@ pub fn patch_edges(
             FillCause::Patch(RepairError::Defect(RepairDefect::Draft)),
         )
     })?;
-    let featured = exit_since(Feature::Fill, body, patched.done, cx, Contacts::Refused)?;
-    Ok(Patch { featured, hole })
+    // The repair closed the body (its closing stitch oriented it as a solid) exactly when
+    // no open edge is left: its own test, read once. Only a closed body has a contract to
+    // prove; a sheet with a hole left, or a rim's patch alone, is returned as the pin returns
+    // it (row PF3221).
+    let body = if open_edges(&patched.done.body).is_empty() {
+        Filled::Solid(exit_since(
+            Feature::Fill,
+            body,
+            patched.done,
+            cx,
+            Contacts::Refused,
+        )?)
+    } else {
+        Filled::Sheet(patched.done)
+    };
+    Ok(Patch { body, hole })
 }
 
 /// Whether the matched fill refused the loop as no height field, or a face beside it as

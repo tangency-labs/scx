@@ -43,7 +43,7 @@ use scx_repair::{self as repair, Fill, PatchCause, RepairCause, RepairError, pat
 use scx_stitch::open_edges;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
-use scx_surfacing::fill::{Continuity, FillCause, MAX_FILL_POINTS, PatchSpec, patch_edges};
+use scx_surfacing::fill::{Continuity, FillCause, Filled, MAX_FILL_POINTS, PatchSpec, patch_edges};
 use scx_surfacing::{FeatureError, Stage};
 use scx_testkit::bodies::made::{Span, extrude};
 
@@ -127,7 +127,7 @@ fn a_box_less_its_top_is_patched_by_picks_near_its_edges() {
         .collect();
     at.push(middles[0]);
     let p = with_cx(|cx| patch_edges(&b, &at, &PatchSpec::default(), cx)).unwrap();
-    let s = p.featured.body.body();
+    let s = p.body.solid().unwrap().body.body();
     assert_eq!(s.faces().count(), 6);
     assert!((vol(s) - 6000.0).abs() < 1e-6, "{}", vol(s));
     assert_eq!((p.hole.fill, p.hole.edges.len()), (Fill::Plane, 4));
@@ -170,7 +170,7 @@ fn a_ball_corner_is_patched_tangent_to_its_rounds() {
         ..PatchSpec::default()
     };
     let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
-    let s = p.featured.body.body();
+    let s = p.body.solid().unwrap().body.body();
     // The corner stands as a height field over its plane: the matched fill with its tangent
     // rows (row PF1792), one face.
     assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Matched, 1));
@@ -417,6 +417,27 @@ fn picks_that_are_not_one_open_loop_fail_at_the_patch() {
         ),
         "{c:?}"
     );
+}
+
+/// A loop of a solid's edges (the block's top rim, row PF2701) is patched alone: the result is
+/// the one-face sheet the pin's `patch_edges` gives, returned as a sheet, its four edges open
+/// (row PF3221: no solid contract on a sheet).
+#[test]
+fn a_solids_rim_gives_its_patch_alone_as_a_sheet() {
+    let solid = block();
+    let at = [
+        Point3::new(5.0, 0.0, 30.0),
+        Point3::new(10.0, 10.0, 30.0),
+        Point3::new(5.0, 20.0, 30.0),
+        Point3::new(0.0, 10.0, 30.0),
+    ];
+    let p = with_cx(|cx| patch_edges(&solid, &at, &PatchSpec::default(), cx)).unwrap();
+    assert_eq!(p.hole.fill, Fill::Plane);
+    let Filled::Sheet(done) = &p.body else {
+        panic!("a rim's patch is a sheet");
+    };
+    assert_eq!(done.body.faces().len(), 1);
+    assert_eq!(open_edges(&done.body).len(), 4);
 }
 
 /// Row KC-5: [`scx_surfacing::patches::patch_sheet`] (SolidCraft's `tspline_sheet` /
@@ -697,13 +718,22 @@ fn off_face(b: &Brep, face: FaceId, p: Point3) -> f64 {
 /// foot. The patch and its figures.
 fn through(b: &Brep, at: &[Point3], spec: &PatchSpec) -> (Brep, FaceId, repair::Matched) {
     let p = with_cx(|cx| patch_edges(b, at, spec, cx)).unwrap();
-    let s = p.featured.body.body().clone();
+    let s = p.body.solid().unwrap().body.body().clone();
     assert!(open_edges(&s).is_empty());
     assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Matched, 1));
     let m = p.hole.matched.unwrap();
     eprintln!("through {} points: {m:?}", spec.points.len());
     assert!(m.points <= m.tol && m.deviation <= m.tol, "{m:?}");
-    let face = p.featured.body.body().faces().last().unwrap().id();
+    let face = p
+        .body
+        .solid()
+        .unwrap()
+        .body
+        .body()
+        .faces()
+        .last()
+        .unwrap()
+        .id();
     for q in &spec.points {
         let d = off_face(&s, face, *q);
         assert!(d <= m.tol, "{q:?} is {d} off the patch");
@@ -759,7 +789,7 @@ fn a_form_surface_box_top_g1_passes_through_its_guide() {
         ..PatchSpec::default()
     };
     let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
-    let s = p.featured.body.body().clone();
+    let s = p.body.solid().unwrap().body.body().clone();
     assert!(open_edges(&s).is_empty());
     assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, 1));
     let face = p.hole.faces[0];
@@ -910,7 +940,7 @@ fn a_cylinder_end_g1_passes_through_4_guides_in_a_ring() {
         ..PatchSpec::default()
     };
     let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
-    let s = p.featured.body.body().clone();
+    let s = p.body.solid().unwrap().body.body().clone();
     assert!(open_edges(&s).is_empty());
     assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, 5));
     let gap = ring
@@ -1046,7 +1076,7 @@ fn iso_through(
         ..PatchSpec::default()
     };
     let p = with_cx(|cx| patch_edges(b, at, &spec, cx)).unwrap();
-    let s = p.featured.body.body().clone();
+    let s = p.body.solid().unwrap().body.body().clone();
     assert!(open_edges(&s).is_empty());
     assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, faces));
     let gap = guides
@@ -1095,7 +1125,7 @@ fn a_cylinder_end_g2_passes_through_4_guides_in_a_ring() {
 /// `faces` faces), the body closed. The hole and the body's volume.
 fn crowned(b: &Brep, at: &[Point3], spec: &PatchSpec, faces: usize) -> (repair::Hole, f64) {
     let p = with_cx(|cx| patch_edges(b, at, spec, cx)).unwrap();
-    let s = p.featured.body.body().clone();
+    let s = p.body.solid().unwrap().body.body().clone();
     assert!(open_edges(&s).is_empty());
     assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, faces));
     let v = vol(&s);
@@ -1354,7 +1384,7 @@ fn a_top_with_a_side_of_two_edges_takes_one_patch() {
         ..PatchSpec::default()
     };
     let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
-    let s = p.featured.body.body().clone();
+    let s = p.body.solid().unwrap().body.body().clone();
     assert!(open_edges(&s).is_empty());
     assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, 1));
     assert_eq!(p.hole.edges.len(), 5);
@@ -1421,7 +1451,7 @@ fn a_hexagon_top_split_at_a_spoke_crowned_is_the_plain_hexagons() {
     let mut volumes = Vec::new();
     for (b, at) in [top_of(&corners), split_hexagon_top(0.5)] {
         let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
-        let s = p.featured.body.body().clone();
+        let s = p.body.solid().unwrap().body.body().clone();
         assert!(open_edges(&s).is_empty());
         assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, 6));
         assert_eq!(p.hole.edges.len(), at.len());
@@ -1518,7 +1548,7 @@ fn tops_g1_with_no_guide_are_the_pins_general_fill() {
     };
     for (name, (b, at), faces, pin, rel) in cases {
         let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
-        let s = p.featured.body.body().clone();
+        let s = p.body.solid().unwrap().body.body().clone();
         assert!(open_edges(&s).is_empty(), "{name}");
         assert_eq!(
             (p.hole.fill, p.hole.faces.len()),

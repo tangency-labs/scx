@@ -229,7 +229,7 @@ fn a_corner_of_three_rounds_patched_g2_meets_the_curvature() {
         m.angle <= m.angle_tol && m.curvature <= m.curvature_tol,
         "{m:?}"
     );
-    assert!(open_edges(p.featured.body.body()).is_empty());
+    assert!(open_edges(p.body.solid().unwrap().body.body()).is_empty());
 }
 
 /// The same corner patched G3: the patch also meets the curvature's rate of change, which the
@@ -242,7 +242,10 @@ fn a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_doe
     for g in [fill::Continuity::G3, fill::Continuity::G4] {
         let p = with_cx(|cx| patch_edges(&open, &hole, &spec(g), cx))
             .unwrap_or_else(|e| panic!("{g}: {e:?}"));
-        assert!(open_edges(p.featured.body.body()).is_empty(), "{g}");
+        assert!(
+            open_edges(p.body.solid().unwrap().body.body()).is_empty(),
+            "{g}"
+        );
     }
     // A closed box's top edges lie between two faces: there is no one face to meet G3.
     let b = block([10.0, 10.0, 10.0]);
