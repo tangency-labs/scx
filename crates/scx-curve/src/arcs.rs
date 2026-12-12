@@ -43,10 +43,13 @@ const TAN_PI_8: f64 = 0.414_213_562_373_095_05;
 const TURN_ULPS: f64 = 64.0;
 
 /// The most of one arc's length that the rounding of far points ([`Arcs::point_slack`]) may
-/// take past a turn or a break. Past a break the end runs on by the arc before it, whose
-/// formula runs at 0.9 of the circle's angular rate there: while the overrun is this small
-/// against the arc it leaves the circle's angle by a tenth of the overrun, inside the
-/// points' own rounding. Uncapped, a cylinder r `1e-6` at `1e8` (64 ulps of the coordinates
+/// take past a turn or a break. Past a break the end runs on by the arc before it. The next
+/// arc's formula (the one `cos_sin`, and so the surface's own point, reads there) leaves the
+/// break at the same rate, so the two differ only by their curvature in the parameter:
+/// `0.336 d^2 / r` at an overrun `d`, that is `0.53 (d / span) d`. At this cap that is
+/// `5.3e-4 d`, under `0.034` ulps of the points' coordinates (`d` is at most 64 of them),
+/// and the merged arc's weights stay above `0.828`. The gap reaches one ulp near `3e-2` of
+/// a quarter (domain-review-2). Uncapped, a cylinder r `1e-6` at `1e8` (64 ulps of the coordinates
 /// most of a quarter) merged a sliver of 0.4 rad, 0.47 r off, or turned a weight negative
 /// (domain-review-1, which saw the merge stay at the coordinates' rounding up to about a
 /// thousandth of a quarter). A rounding larger than this against the arc is not a rounding

@@ -89465,6 +89465,48 @@ pin-shape: none.
 ## PF3206 step-axis-1 as built (12-06)
 
 `scx_step` `products.rs::operator`: where `axis2` (or +Y) leaves no Y after being made square to `axis3` and `axis1`, Y is `Z` x `X`, as the pin's `solidcore-step` `read.rs::operator_axes` takes it (the standard's `second_proj_axis` derives none). An operator with `axis1` along +Y and no `axis2` now places the item (a quarter turn about Z). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y` (was ignored, PF3206). docs/12 entry `step-operator-axis1-without-axis2`. Retries: none. Slow-downs: none (a cross product on a path that used to return `None`). Sampled: none. Pin-shape: none.
+
+## PF3139 as built (12-06, offset-fold-1): a continuation that turns back is refused before the fit
+
+SolidCraft's folding form wall (records-753 item 3: six faces, face 0 a 19 x 19 bicubic) shelled
+6.825178 mm in under `Proofs::Prove` ran past 300 s in face 0's certified offset fit. Cause: no
+face's Natural continuation is proved (`keeps_normal`), so the face's base runs on Ruled by the
+pin's one margin. That ruled continuation turns back on itself past two sides (its normal flips
+across the lines v = 0.04 and v = 0.96 in the u margin, and u = 0.035 and u = 0.96 in the v margin).
+There `B + d N` has no definition. The fit's cells across those lines never get a finite enclosure,
+and each pass halves them again (8 x 8 to 468 x 468 cells by pass 9, at about 120 s), always
+outside the face's box. Given time, it would have ended `ProceduralError::Unbounded`. A margin
+fold is not the cause: PF1908 tests build with folds in the margin.
+
+Fix (scx-surface `procedural/offset.rs`, "The box past the face"): under `Prove`,
+`Offset::capped` on a net base proves the base's normal nonzero over the fit box `over`, past the
+fold check's box `regular`, before the fit. Pieces on a pole's band are left out, since the
+factor gives the normal there. The proof uses `Surface::normal_unproved_in`, the search of
+`normal_proved_over`, which now names its first unproved piece. Where some piece stays unproved
+after 8 splits, the offset is refused `Unbounded` at that cell, the same cause the fit would end
+with. The route is decided from the geometry, once, with no retry. `Defer` is unchanged.
+
+The pin refuses the same call in 14.3 s, in `query::normal::exact_of`: "an offset surface's
+normal is its base's only where it does not fold". That is a capability limit of its certified
+normal query, not a fold proof, so there is no pin function to port and no ledger key moves.
+
+Test: `folding_form_wall` (scx-offset). At -12 mm the shell is refused `WallTooThin`, room
+7.184398, as before. At -6.825178 mm face 0 is refused `Unbounded` at a cell outside [0, 1]^2.
+No time is asserted; the runner times it: 0.6 s in the test profile, was more than 300 s. The
+scx-offset tests (803) pass, and t_rig shell/ passes.
+
+Cost (instructions:u, one pinned core, best of 3, test profile, debug assertions on):
+
+- PF3139 case: main does not return in 300 s; the branch takes 17.366G (whole test, including
+  the record read). The pin takes 14.3 s release (wall; not counted).
+- Added work on faces whose fit box runs past the face:
+  - offset_nurbs `a_nurbs_top_moves_out...`: 115.605G before, 115.628G after (+0.02%);
+  - shell_open_nurbs_face `deep_dip`: 36.597G before, 36.608G after (+0.03%);
+  - railed_loft_shell `the_pins_railed_loft...`: 202.92G before, 202.97G after (+0.02%).
+
+Retries: none. Slow-downs: the proof pass over the fit box, at most +0.03% on the cases above
+(`// perf:` at the call). Sampled: none. Solidcore bugs: none (the pin's refusal is a capability
+limit, worded as a fold). Pin-shape: none.
 ## PF3158 as built (12-12, sweep-l-1): a wall that collapses to an edge is refused, not built failing Full
 
 **The defect.** A profile carried rigidly from where it lies (an oblique open chain along lines,
