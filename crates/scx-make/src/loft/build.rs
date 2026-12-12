@@ -324,7 +324,8 @@ pub struct LoftCertificate {
 pub struct RailHeld {
     /// Which rail.
     pub rail: usize,
-    /// Which section, in loft order.
+    /// Which section, in loft order; for a loft to a point, the sections' count is the apex,
+    /// where a rail's end is held through it.
     pub section: usize,
     /// The distance (mm) from the rail's crossing of the section's plane (or, for a section
     /// in space, its nearest point) to the section's nearest point, through which it is held.

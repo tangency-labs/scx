@@ -24,6 +24,10 @@
 //! [`WARP_SPANS`] spans or one per rail, whichever is more, the curve's points and parameters
 //! unchanged.
 
+use core::cmp::Ordering;
+
+use scx_num::predicates::orient2d;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 
@@ -66,7 +70,9 @@ pub(super) fn with_points(
 ///
 /// # Errors
 ///
-/// [`LoftRefusal::RailsInLine`] when the guided points lie along one line, and
+/// [`LoftRefusal::RailsInLine`] when the guided points lie along one line,
+/// [`LoftRefusal::StationFolds`] when the rails' points, taken in the guided points' order,
+/// fold the station ([`folded`]; `at` is the station's place across `span`), and
 /// [`LoftRefusal::RailsTooClose`] when the field's solve is singular; the curve's defects.
 pub(super) fn warp_station(
     station: &NurbsCurve<3>,
@@ -74,7 +80,7 @@ pub(super) fn warp_station(
     targets: &[Point3],
     normal: Vec3,
     size: f64,
-    span: usize,
+    (span, at): (usize, f64),
 ) -> Result<NurbsCurve<3>, LoftError> {
     let guided: Vec<Point3> = us
         .iter()
@@ -97,6 +103,14 @@ pub(super) fn warp_station(
         .ok_or(LoftError::Refused(LoftRefusal::RailsInLine { span }))?
         .as_vec();
     let e2 = normal.cross(e1);
+    // Decided before the warp: rails that cross fold the station whatever the field does.
+    if let Some(rails) = folded(&guided, targets, us, e1, e2) {
+        return Err(LoftError::Refused(LoftRefusal::StationFolds {
+            span,
+            at,
+            rails,
+        }));
+    }
     // Least squares for the images U, V of e1, e2: q - q_mid ~ s U + t V.
     let (mut ss, mut st, mut tt) = (0.0, 0.0, 0.0);
     let (mut bs, mut bt) = (Vec3::ZERO, Vec3::ZERO);
@@ -179,6 +193,138 @@ pub(super) fn warp_station(
         *p += d;
     }
     with_points(station, &moved)
+}
+
+/// Whether the rails' points `targets` fold the station: taken in the order of their guided
+/// points `guided` round the station (by `us`, the guided `u`), and seen in the station's plane
+/// (the directions `e1`, `e2`), they must make a polygon of the guided polygon's shape: the
+/// same pairs of its sides meet (none, for a simple guided polygon: so the targets' polygon is
+/// simple too) and it turns the same way. Rails that cross between sections break this (PF3317):
+/// two that swap places turn the station inside out, two neighbours that swap cross its sides
+/// into a bowtie, and the warp, which moves the station through the targets whatever their
+/// order, would build a wrong body that passes the body check.
+///
+/// `Some(rails)` when it folds: the rails leading the first two sides that meet in one polygon
+/// and not the other, or the rail at the targets' turning corner where they turn the other way
+/// (or not at all) (both entries that rail). `None` when it keeps its shape, and also when the
+/// guided polygon itself has no turn to keep (its corner collinear), which the warp's own
+/// [`LoftRefusal::RailsInLine`] and [`LoftRefusal::RailsTooClose`] meet.
+///
+/// Every side is read by [`orient2d`], exact on the points as projected; the turn is the one
+/// at the lowest (then leftmost) corner, where a simple polygon turns its own way, so no sign
+/// hangs on a rounded area. At most [`MAX_RAILS`](super::MAX_RAILS) rails: `O(n^2)` pairs.
+fn folded(
+    guided: &[Point3],
+    targets: &[Point3],
+    us: &[f64],
+    e1: Vec3,
+    e2: Vec3,
+) -> Option<[usize; 2]> {
+    let mut order: Vec<usize> = (0..us.len().min(guided.len()).min(targets.len())).collect();
+    order.sort_by(|&i, &j| {
+        let (a, b) = (us.get(i).copied(), us.get(j).copied());
+        a.zip(b).map_or(Ordering::Equal, |(a, b)| a.total_cmp(&b))
+    });
+    let flat = |ps: &[Point3]| -> Vec<Point2> {
+        let o = ps.first().copied().unwrap_or(Point3::ORIGIN);
+        order
+            .iter()
+            .filter_map(|&i| ps.get(i))
+            .map(|p| {
+                let d = *p - o;
+                Point2::new(d.dot(e1), d.dot(e2))
+            })
+            .collect()
+    };
+    let (g, t) = (flat(guided), flat(targets));
+    let rail = |k: usize| order.get(k).copied().unwrap_or(k);
+    let turn_g = turn(&g)?;
+    let (meet_g, meet_t) = (meetings(&g), meetings(&t));
+    if let Some(&(a, b)) = meet_t
+        .iter()
+        .find(|m| !meet_g.contains(m))
+        .or_else(|| meet_g.iter().find(|m| !meet_t.contains(m)))
+    {
+        return Some([rail(a), rail(b)]);
+    }
+    match turn(&t) {
+        Some((_, s)) if s == turn_g.1 => None,
+        Some((k, _)) => Some([rail(k), rail(k)]),
+        None => {
+            let k = rail(lowest(&t));
+            Some([k, k])
+        }
+    }
+}
+
+/// The index of the lowest (then leftmost) point of `ps`.
+fn lowest(ps: &[Point2]) -> usize {
+    (0..ps.len())
+        .min_by(|&i, &j| {
+            let (a, b) = (ps.get(i), ps.get(j));
+            a.zip(b).map_or(Ordering::Equal, |(a, b)| {
+                a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
+            })
+        })
+        .unwrap_or(0)
+}
+
+/// The polygon `ps`'s turn at its lowest corner ([`lowest`]): the corner and the sign of
+/// [`orient2d`] there, `None` where the corner is collinear with its neighbours (or there are
+/// under three points).
+fn turn(ps: &[Point2]) -> Option<(usize, Ordering)> {
+    let n = ps.len();
+    if n < 3 {
+        return None;
+    }
+    let k = lowest(ps);
+    let (a, b, c) = (ps.get((k + n - 1) % n)?, ps.get(k)?, ps.get((k + 1) % n)?);
+    match orient2d(*a, *b, *c) {
+        Ordering::Equal => None,
+        s => Some((k, s)),
+    }
+}
+
+/// The pairs `(i, j)`, `i < j`, of the closed polygon `ps`'s sides (side `i` from point `i` to
+/// the next) that meet: two not neighbours that share a point, and two neighbours that lie
+/// back along each other.
+fn meetings(ps: &[Point2]) -> Vec<(usize, usize)> {
+    let n = ps.len();
+    let side = |i: usize| Some((*ps.get(i)?, *ps.get((i + 1) % n)?));
+    let mut out = Vec::new();
+    for i in 0..n {
+        let Some((a, b)) = side(i) else { continue };
+        for j in i + 1..n {
+            let Some((c, d)) = side(j) else { continue };
+            let neighbours = j == i + 1 || (i == 0 && j + 1 == n);
+            let meet = if neighbours {
+                // the shared point and the two far ends
+                let (p, q, r) = if j == i + 1 { (a, b, d) } else { (c, a, b) };
+                orient2d(p, q, r) == Ordering::Equal && (r - q).dot(q - p) <= 0.0
+            } else {
+                segments_meet(a, b, c, d)
+            };
+            if meet {
+                out.push((i, j));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the segments `ab` and `cd` share a point (exact on the points, [`orient2d`]).
+fn segments_meet(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
+    let (o1, o2) = (orient2d(a, b, c), orient2d(a, b, d));
+    let (o3, o4) = (orient2d(c, d, a), orient2d(c, d, b));
+    let within = |p: Point2, q: Point2, r: Point2| {
+        q.x >= p.x.min(r.x) && q.x <= p.x.max(r.x) && q.y >= p.y.min(r.y) && q.y <= p.y.max(r.y)
+    };
+    let zero = Ordering::Equal;
+    (o1 != o2 && o3 != o4 && o1 != zero && o2 != zero && o3 != zero && o4 != zero)
+        || (o1 == zero && within(a, c, b))
+        || (o2 == zero && within(a, d, b))
+        || (o3 == zero && within(c, a, d))
+        || (o4 == zero && within(c, b, d))
 }
 
 /// For each control point of the station (`points`, on `station`'s knots), the smooth joint
