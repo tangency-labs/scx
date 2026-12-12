@@ -92382,3 +92382,26 @@ Tests: scx-surface `stall::tests::a_collapsed_handles_wall_has_its_limit_normal_
 
 Check lines: sampled: none. retries: none. slow-downs: `Curve::stops_at` once per boundary edge in the loop check (a knot and three point compares); `Surface::stalls` only where a use's normal is none; one `C''` enclosure per loop-check piece from a zero-speed end only; costs of the five bodies' check not measured (WIP). pin-shape: none. solidcore bugs: `check-planar-zero-speed-end` (docs/12).
 
+
+## PF3223 (glyph-handle-4) as built (2026-12-06)
+
+The rest of PF3223: `corner` and `smooth`, where both walls stall along the tip edge. glyph-handle-3 read their `SsiRefused` (Unresolved at the tip edge's foot) as the shared-corner ball's; probed, the ball is never asked there. The tip edge was not banded at all (no band laid, so the pair went whole to the general intersector, which refused at the tip: Unresolved near the foot on `corner`, Singular DegenerateForm mid-edge on `smooth`). The band's proof (`cross::band` module doc) reads `S_a(x, c_a + s) = S_a(x, c_a) + s alpha`, `alpha` the partial across; on a stalled side that partial vanishes along the side and `alpha` reaches zero, so no count proves. New "Stalled sides" reading: where the band's side is a stall of the face's domain (`Surface::stalls`, exact on the net), Taylor one order further gives `S_a(x, c_a + s) = S_a(x, c_a) + (s^2 / 2) alpha` with `alpha` in the enclosure of the second partial across over the piece (`Surface::swept_jet_over`), the same linear form with `s^2 / 2 >= 0` for `s`, so Cramer, the sided bound (`smooth`, the walls tangent along the edge) and the planar bound read it unchanged. Certified (interval enclosures), no tolerance, no retry, decided from the net before anything is asked.
+
+The approved corner-ball route (plane through the shared edge normal to the difference of the walls' limit leaving directions, sides proved over `half_space` cells; needed a second-order exit bound toward a stalled side too) was built and proved both balls on both bodies, but with the band in place no ball is needed and none is asked, so it is not kept (one implementation per behaviour; it can be rebuilt from this note if a stalled corner without a shared band appears).
+
+Moved: all five collapsed-handle bodies check clean under Full (`the_collapsed_handle_bodies_check_clean` un-ignored). Removed on purpose: `the_bodies_with_one_stalled_wall_check_clean` (glyph-handle-3's: `end`, `start`, `both` clean), a subset of the un-ignored test.
+
+Costs (Full check op only: check run minus build-only run, one process each, instructions:u, cpu_core + cpu_atom summed, best of 3, one core, release with debug-assertions off; pin probe `extrude` + `check(All)` on the same loops):
+
+| body | main | branch | pin |
+|---|---|---|---|
+| corner | region refused (Turns), 0.37M whole run | 9.859G | 6.910G (1.43x) |
+| smooth | region refused (Turns) | 0.579G | 6.963G (0.08x) |
+| end | region refused (Turns) | 0.061G | 3.470G |
+| start | region refused (Turns) | 0.071G | 3.459G |
+| both | 2.598M | 2.596M | 15.6M |
+| plain glyph bowl, no stall | 47.58M | 47.60M (+0.05%, noise) | 106.3M |
+
+The pin's own check fails four of the five (docs/12 `check-planar-zero-speed-end`). `corner`'s 9.9G is the general intersector on the walls' rest past the band (perf: `scx_ssi` survey/Iso solves, box-enclosure hashing): the stalled walls part only as `h^2` off the edge, so the asks beside the band stay close. Under 1.5x the pin; SD row suggested.
+
+Check lines: sampled: none. retries: none. slow-downs: one `Surface::stalls` read per band side (an exact control-point compare) and, on a stalled side only, a second-partial enclosure per band piece in place of the first; `corner` check 9.9G (1.43x pin), SD row suggested; ordinary body +0.05% (noise). pin-shape: none. solidcore bugs: `check-planar-zero-speed-end` (docs/12, unchanged).
