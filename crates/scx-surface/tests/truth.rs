@@ -1233,3 +1233,52 @@ fn a_whole_turn_window_a_rounding_past_a_turn_builds_on_the_cone() {
         }
     }
 }
+
+/// domain-review-1 (PF3011): the coordinates' rounding a far cylinder's box may carry past
+/// its turn or a break is at most a thousandth of a quarter arc. A cylinder r `1e-6` at
+/// `1e8`, where 64 ulps of the coordinates are most of a quarter: a box `0.226` of a turn
+/// past it is refused, and boxes running a quarter or a half past by 32 and 63 ulps of the
+/// coordinates build with their own spans, on the cylinder to the coordinates' rounding
+/// (the merged sliver carried a span 0.4 rad on, 0.47 r off, or turned a weight negative).
+#[test]
+fn a_far_thin_cylinder_takes_no_more_than_a_sliver_of_its_arc_as_rounding() {
+    let f = Frame::new(
+        Point3::new(1e8, -1e8, 1e8),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let r = 1e-6;
+    let cyl = Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+    let (turn, h) = (2.0 * PI * r, 1e-6);
+    let q = 0.25 * turn;
+    let eps_far = f64::EPSILON * (1e8 + r + h);
+
+    let past = Extent2d::from_bounds(-7.1e-7, 0.0, turn + 7.1e-7, h).unwrap();
+    assert!(matches!(
+        cyl.to_nurbs(&past),
+        Err(SurfaceError::OutsideDomain { .. })
+    ));
+
+    for m in [32.0, 63.0] {
+        for (u0, u1, knots) in [
+            (0.0, q + m * eps_far, 8),
+            (0.3 * q, 2.0 * q + m * eps_far, 10),
+        ] {
+            let over = Extent2d::from_bounds(u0, 0.0, u1, h).unwrap();
+            let n = cyl
+                .to_nurbs(&over)
+                .unwrap_or_else(|e| panic!("m {m} [{u0:e}, {u1:e}]: {e:?}"));
+            assert_eq!(n.knots(ParamAxis::U).len(), knots, "m {m} [{u0:e}, {u1:e}]");
+            for i in 0..=16 {
+                let uv = Point2::new(u0 + (u1 - u0) * f64::from(i) / 16.0, h);
+                let on = n.point([uv.x, uv.y], [Approach::Above; 2]).unwrap();
+                let gap = (Point3::from_array(on) - cyl.point(uv)).length();
+                assert!(
+                    gap <= 2.0 * eps_far,
+                    "m {m} [{u0:e}, {u1:e}] at {uv:?}: {gap:e}"
+                );
+            }
+        }
+    }
+}

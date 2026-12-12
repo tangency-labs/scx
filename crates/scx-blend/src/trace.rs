@@ -3667,7 +3667,7 @@ fn run<R: Reach>(
         ];
     }
     if law.is_none()
-        && let Some(k) = rest::rests(&tracer, &reading, nears, budget, stop)?
+        && let Some(k) = rest::rests(&tracer, &reading, nears, rims, budget, stop)?
         && let Some(face) = reading.faces.get(k)
     {
         return Err(TraceError::StartsOutside {

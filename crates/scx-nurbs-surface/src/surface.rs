@@ -14,6 +14,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_nurbs::{Approach, KnotVector};
 
+use crate::enclose::Middles;
 use crate::hull::Kept;
 use crate::patch_tree::PatchTree;
 use crate::{Net, NetCause, NurbsSurfaceError, Result, WeightCause};
@@ -128,6 +129,9 @@ pub struct NurbsSurface<const D: usize> {
     /// The certified hulls of the Bézier patches, built on first use
     /// ([`NurbsSurface::hulls`], a surface in three dimensions); a clone shares them.
     hulls: OnceLock<Option<Arc<Kept>>>,
+    /// The homogeneous partials at the middles of the boxes enclosed, by piece and middle
+    /// ([`Middles`]), made on first use; a clone shares them.
+    middles: OnceLock<Arc<Middles>>,
 }
 
 /// A knot line of one direction as a range reads it ([`NurbsSurface::knot_lines`]).
@@ -152,10 +156,11 @@ impl<const D: usize> PartialEq for NurbsSurface<D> {
     }
 }
 
-// The patch tree and the hulls are caches: the surface prints as it did before it had them.
+// The patch tree, the hulls and the middles are caches: the surface prints as it did before
+// it had them.
 #[expect(
     clippy::missing_fields_in_debug,
-    reason = "the patch tree and the hulls are caches, not the surface"
+    reason = "the patch tree, the hulls and the middles are caches, not the surface"
 )]
 impl<const D: usize> fmt::Debug for NurbsSurface<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -208,6 +213,7 @@ impl<const D: usize> NurbsSurface<D> {
             period: [None; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
+            middles: OnceLock::new(),
         })
     }
 
@@ -235,6 +241,7 @@ impl<const D: usize> NurbsSurface<D> {
             period: [None; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
+            middles: OnceLock::new(),
         })
     }
 
@@ -255,12 +262,19 @@ impl<const D: usize> NurbsSurface<D> {
             period: [None; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
+            middles: OnceLock::new(),
         }
     }
 
     /// The cell of the surface's patch tree ([`NurbsSurface::patch_tree`]).
     pub(crate) const fn patch_tree_cell(&self) -> &OnceLock<Arc<PatchTree<D>>> {
         &self.patch_tree
+    }
+
+    /// The surface's memo of the homogeneous partials at the middles of the boxes enclosed
+    /// ([`Middles`]), made on first use.
+    pub(crate) fn middles(&self) -> &Middles {
+        self.middles.get_or_init(Arc::default)
     }
 
     /// The cell of the surface's hulls ([`NurbsSurface::hulls`]).
@@ -494,6 +508,7 @@ impl<const D: usize> NurbsSurface<D> {
                 period: self.period,
                 patch_tree: OnceLock::new(),
                 hulls: OnceLock::new(),
+                middles: OnceLock::new(),
             })
         })
     }

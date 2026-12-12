@@ -297,6 +297,11 @@ impl<'a> Rims<'a> {
         self
     }
 
+    /// Whether `e` is one of the plan's asked edges.
+    pub(crate) fn is_asked(&self, e: EdgeId) -> bool {
+        self.asked.contains(&e)
+    }
+
     /// Whether an asked edge other than `own` ends at `v`: the chain runs on there into
     /// another blended edge's round (the pin's `end_runs_on`).
     fn runs_on(&self, v: VertexId, own: EdgeId) -> bool {

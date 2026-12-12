@@ -46,9 +46,13 @@
 //! | none: a span index is trusted, a box is not checked | [`EnclosureCause::NotAPiece`], [`EnclosureCause::BoxNotFinite`] |
 //! | `SectionNotProved(FaceWeightPositive)` | [`EnclosureCause::WeightsNotPositive`], `Unsupported` (a smaller box may prove them) |
 //! | `ders_basis`'s `p!/(p-k)!` as a double | the same double while it is exact (below 2^53, every degree the pin allows), an outward interval past it |
+//! | `MiddleMemo`, `partials_over_piece_memo`, `over_box_memo` (a net's memo, a thread's `SHARED_MEMOS` across solves) | `Middles`, held by the surface and used by every enclosure: the same bits (SD361) |
 //!
 //! The scratch the tables need is sized by the degrees (research 66 §4.1, `OpenNURBS`'s one
 //! buffer): on the stack up to degree 7 each way in three dimensions, on the heap past it.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
@@ -442,24 +446,23 @@ impl<const D: usize> NurbsSurface<D> {
         self.taylor::<N>(lay, hm, at, flat, uv, (o, add_back), bases, pows)
     }
 
-    /// `H^(a,b)(m)` at `at` into `hm` (`lay.hm` long, zero), less `o w` where `about` names
-    /// a point `o`; `bases` (`lay.bases()` long, zero) is scratch. The orders summed are every
-    /// one in a direction across a box, `N` in one `flat` (one point wide at `at`). The point
-    /// subtracted, and whether it is added back.
+    /// `H^(a,b)(m)` at `at` into `hm` (`lay.hm` long, zero), before any point is subtracted
+    /// ([`NurbsSurface::homogeneous`]); `bases` (`lay.bases()` long, zero) is scratch. A
+    /// polynomial surface sums its weight at `(0, 0)` only for `middle`.
     #[allow(
         clippy::too_many_arguments,
         reason = "the two halves of one enclosure share its scratch"
     )]
-    fn homogeneous<const N: usize>(
+    fn sums<const N: usize>(
         &self,
         [ku, kv]: [usize; 2],
         [um, vm]: [f64; 2],
         [flat_u, flat_v]: [bool; 2],
-        about: About<D>,
+        middle: bool,
         lay: Layout,
         bases: &mut [Ivl],
         hm: &mut [Ivl],
-    ) -> (Option<[f64; D]>, bool) {
+    ) {
         let (p, q) = (lay.p, lay.q);
         let (nu, rest) = bases.split_at_mut(lay.nu);
         let (nv, work) = rest.split_at_mut(lay.nv);
@@ -476,8 +479,6 @@ impl<const D: usize> NurbsSurface<D> {
         // (D + 1) + e]`, summed one direction at a time (`work` is free after the bases).
         let st = D + 1;
         let rational = self.weighted_points().zip(self.weights());
-        // A polynomial surface's weight sum is needed only for the middle's point.
-        let middle = matches!(about, About::Middle);
         let want_w = |a: usize, b: usize| rational.is_some() || (middle && a == 0 && b == 0);
         let net = |i: usize, j: usize| {
             let (row, col) = (ku + i - p, kv + j - q);
@@ -567,6 +568,53 @@ impl<const D: usize> NurbsSurface<D> {
                     }
                 }
             }
+        }
+    }
+
+    /// `H^(a,b)(m)` at `at` into `hm` (`lay.hm` long, zero), less `o w` where `about` names
+    /// a point `o`; `bases` (`lay.bases()` long, zero) is scratch. The orders summed are every
+    /// one in a direction across a box, `N` in one `flat` (one point wide at `at`). The point
+    /// subtracted, and whether it is added back.
+    ///
+    /// The sums before the point is subtracted ([`NurbsSurface::sums`]) are read from the
+    /// surface's [`Middles`] where they hold them, and kept there otherwise: they read the
+    /// net, the spans, the middle's bits, the orders, the direction summed first and whether
+    /// a polynomial's weight is summed, all in the key, so a table kept is the one summed
+    /// afresh, bit for bit.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the two halves of one enclosure share its scratch"
+    )]
+    fn homogeneous<const N: usize>(
+        &self,
+        span: [usize; 2],
+        at: [f64; 2],
+        flat: [bool; 2],
+        about: About<D>,
+        lay: Layout,
+        bases: &mut [Ivl],
+        hm: &mut [Ivl],
+    ) -> (Option<[f64; D]>, bool) {
+        let (p, q) = (lay.p, lay.q);
+        let [flat_u, flat_v] = flat;
+        // The orders of `H` the Taylor sum reads: every one across a box, `N` along a point.
+        let ou = if flat_u { p.min(N) } else { p };
+        let ov = if flat_v { q.min(N) } else { q };
+        let st = D + 1;
+        let rational = self.weighted_points().zip(self.weights());
+        // A polynomial surface's weight sum is needed only for the middle's point.
+        let middle = matches!(about, About::Middle);
+        let key = MiddleKey {
+            span,
+            at: at.map(f64::to_bits),
+            orders: [ou, ov],
+            flat,
+            weight: rational.is_none() && middle,
+        };
+        let middles = self.middles();
+        if !middles.read(&key, hm) {
+            self.sums::<N>(span, at, flat, middle, lay, bases, hm);
+            middles.keep(key, hm);
         }
 
         // The point the quotient is taken about, and whether it is added back.
@@ -804,6 +852,91 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
                 pows,
             )
         })
+    }
+}
+
+/// The homogeneous partials `H^(a,b)` at the middles of the boxes a surface's enclosures
+/// took, before any point is subtracted, by piece and middle: the pin's `MiddleMemo`
+/// (`geom::nurbs_enclosure`, `partials_over_piece_memo`), held by the surface
+/// ([`NurbsSurface::middles`]) rather than by a thread. A solve encloses one box at its
+/// middle and over itself, and again in later passes (a rim's trace, a survey's edges, a
+/// march's certificate), all about one middle; the sums are the larger part of an
+/// enclosure's work, and here they are taken once per middle.
+///
+/// A table read from here is the one [`NurbsSurface::sums`] would write again, bit for bit:
+/// the sums read only the net (a surface's net never changes, and a clone that shares the
+/// memo has the same net), the spans, the middle's bits, the orders summed, which direction
+/// is summed first (by which is one point wide) and whether a polynomial surface sums its
+/// weight, and each of these is in the key. So an enclosure is the same with the memo or
+/// without it, and what is decided with it is unchanged.
+///
+/// Past [`MIDDLES_CAP`] tables the memo is emptied and starts again (the pin's policy and
+/// bound); nothing iterates the map, so its order reaches no result. The map sits behind an uncontended lock so the surface stays `Sync`; a held lock
+/// sums afresh and keeps nothing.
+#[derive(Debug, Default)]
+pub(crate) struct Middles {
+    held: Mutex<Held>,
+}
+
+/// The tables a [`Middles`] holds: each key's start in one buffer, every table of a surface
+/// the same length (its degrees' and dimension's), so keeping one moves no other and
+/// emptying the memo keeps the buffer.
+#[derive(Debug, Default)]
+struct Held {
+    at: HashMap<MiddleKey, usize>,
+    tables: Vec<Ivl>,
+}
+
+/// What [`NurbsSurface::sums`] reads besides the net ([`Middles`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MiddleKey {
+    /// The piece's spans, u then v.
+    span: [usize; 2],
+    /// The middle's bits, u then v.
+    at: [u64; 2],
+    /// The highest order summed in u and in v.
+    orders: [usize; 2],
+    /// The directions one point wide at the middle (which sets the direction summed first).
+    flat: [bool; 2],
+    /// A polynomial surface's weight summed at `(0, 0)` ([`About::Middle`]).
+    weight: bool,
+}
+
+/// The most tables a [`Middles`] holds: the pin's `MIDDLE_MEMO_CAP`, `1 << 11` (a
+/// biquadratic piece's table in three dimensions is 576 bytes, a bicubic one's 1 KiB).
+const MIDDLES_CAP: usize = 1 << 11;
+
+impl Middles {
+    /// Copies the table kept for `key` into `hm`; `false` when none is kept (or the lock is
+    /// held), and `hm` is untouched.
+    fn read(&self, key: &MiddleKey, hm: &mut [Ivl]) -> bool {
+        let Ok(held) = self.held.try_lock() else {
+            return false;
+        };
+        let table = held
+            .at
+            .get(key)
+            .and_then(|&at| held.tables.get(at..at + hm.len()));
+        match table {
+            Some(t) => {
+                hm.copy_from_slice(t);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Keeps `hm` for `key`, the memo emptied first when it holds [`MIDDLES_CAP`].
+    fn keep(&self, key: MiddleKey, hm: &[Ivl]) {
+        if let Ok(mut held) = self.held.try_lock() {
+            if held.at.len() >= MIDDLES_CAP {
+                held.at.clear();
+                held.tables.clear();
+            }
+            let at = held.tables.len();
+            held.tables.extend_from_slice(hm);
+            held.at.insert(key, at);
+        }
     }
 }
 

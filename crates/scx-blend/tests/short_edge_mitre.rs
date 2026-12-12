@@ -21,6 +21,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
@@ -30,18 +31,22 @@ use crate::knife_tip_loop::gauss_legendre;
 const H: f64 = 3.0;
 const L: f64 = 10.0;
 
+/// The 50 x 50 x 20 block's height and side (row `PF2782`).
+const H20: f64 = 20.0;
+const L50: f64 = 50.0;
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-fn block() -> Brep {
+fn block(l: f64, h: f64) -> Brep {
     let frame = Frame::new(
         Point3::ORIGIN,
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    made::block(&frame, [L, L, H].map(mm), &Document::default())
+    made::block(&frame, [l, l, h].map(mm), &Document::default())
         .unwrap()
         .body
 }
@@ -58,14 +63,47 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
         .id()
 }
 
-/// The block with its top-front edge and its front-left upright rounded at `r`: its volume,
-/// the body checked clean.
+/// The 10 x 10 x 3 block with its top-front edge and its front-left upright rounded at `r`:
+/// its volume, the body checked clean.
 fn rounded(r: f64) -> f64 {
-    let body = block();
-    let edges = vec![
-        edge_at(&body, Point3::new(0.5 * L, 0.0, H)),
-        edge_at(&body, Point3::new(0.0, 0.0, 0.5 * H)),
-    ];
+    rounded_on(L, H, H, r)
+}
+
+/// The `l` x `l` x `h` block with its front edge at height `z` (its top or its floor) and its
+/// front-left upright rounded at `r` in one ask: its volume, the body checked Full-clean.
+fn rounded_on(l: f64, h: f64, z: f64, r: f64) -> f64 {
+    volume_of(&round_on(l, h, z, r, Pick::Both))
+}
+
+/// Which of the two edges an ask picks.
+#[derive(Clone, Copy)]
+enum Pick {
+    /// The front edge alone.
+    Front,
+    /// Both, in one ask.
+    Both,
+}
+
+fn volume_of(out: &Brep) -> f64 {
+    volume(
+        out,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The `l` x `l` x `h` block with its front edge at height `z` (and, by `pick`, its front-left
+/// upright) rounded at `r` in one ask: the body, checked Full-clean.
+fn round_on(l: f64, h: f64, z: f64, r: f64, pick: Pick) -> Brep {
+    let body = block(l, h);
+    let mut edges = vec![edge_at(&body, Point3::new(0.5 * l, 0.0, z))];
+    if let Pick::Both = pick {
+        edges.push(edge_at(&body, Point3::new(0.0, 0.0, 0.5 * h)));
+    }
     let asks = [BlendAsk {
         edges,
         size: Size::Radius(mm(r)),
@@ -76,17 +114,35 @@ fn rounded(r: f64) -> f64 {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = blend(&body, &asks, &mut cx).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
     let out = &done.done.body;
-    let found = scx_check::check(out, &mut cx, scx_check::Scope::Import).unwrap();
+    let found = scx_check::check(out, &mut cx, scx_check::Scope::Full).unwrap();
     assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
-    volume(
-        out,
-        RelAccuracy::new(1e-9).unwrap(),
-        &mut Scratch::new(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .value
+    out.clone()
+}
+
+/// The body's faces by kind: planes, cylinders of radius `r` along the front edge (x) and
+/// along the upright (z); any other face fails.
+fn kinds(body: &Brep, r: f64) -> [usize; 3] {
+    let mut n = [0; 3];
+    for f in body.faces() {
+        let slot = match f.surface() {
+            Surface::Plane(_) => 0,
+            Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9 => {
+                let z = Vec3::from(c.frame().z());
+                if (z.x.abs() - 1.0).abs() < 1e-12 {
+                    1
+                } else if (z.z.abs() - 1.0).abs() < 1e-12 {
+                    2
+                } else {
+                    panic!("r {r}: a cylinder along {z:?}")
+                }
+            }
+            other => panic!("r {r}: a face on {other:?}"),
+        };
+        if let Some(k) = n.get_mut(slot) {
+            *k += 1;
+        }
+    }
+    n
 }
 
 /// `f` over `[a, b]` by composite Gauss-Legendre.
@@ -112,13 +168,19 @@ fn integral(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 /// round's depth is integrated over `z` in closed form (`f`); over `x` the substitution
 /// `x = r (1 - cos t)` takes both square roots' ends smooth.
 fn mitred(r: f64) -> f64 {
+    mitred_on(L, H, r)
+}
+
+/// [`mitred`] on the `l` x `l` x `h` block; the floor's front edge with the upright is the
+/// same body mirrored top to bottom.
+fn mitred_on(l: f64, h: f64, r: f64) -> f64 {
     use core::f64::consts::FRAC_PI_2;
     let f = |u: f64| {
         let u = u.clamp(-r, r);
         r * u - 0.5 * (u * (r * r - u * u).max(0.0).sqrt() + r * r * fmath::asin(u / r))
     };
     // the top round's depth from `z0` up to the top
-    let top = |z0: f64| f(r) - f(z0.max(H - r) - (H - r));
+    let top = |z0: f64| f(r) - f(z0.max(h - r) - (h - r));
     let upright = |x: f64| {
         if x <= r {
             r - (r * r - (x - r) * (x - r)).max(0.0).sqrt()
@@ -128,18 +190,18 @@ fn mitred(r: f64) -> f64 {
     };
     // the area taken at `x`: the upright below the mitre, the top round above it
     let taken = |x: f64| {
-        let c = (H - x).clamp(0.0, H);
+        let c = (h - x).clamp(0.0, h);
         upright(x) * c + top(c)
     };
     let in_t = |t: f64| taken(r * (1.0 - fmath::cos(t))) * r * fmath::sin(t);
-    let mut gone = if H < r {
-        let th = fmath::acos(1.0 - H / r);
+    let mut gone = if h < r {
+        let th = fmath::acos(1.0 - h / r);
         integral(in_t, 0.0, th) + integral(in_t, th, FRAC_PI_2)
     } else {
-        integral(in_t, 0.0, FRAC_PI_2) + integral(taken, r, H)
+        integral(in_t, 0.0, FRAC_PI_2) + integral(taken, r, h)
     };
-    gone += integral(taken, r.max(H), L);
-    L * L * H - gone
+    gone += integral(taken, r.max(h), l);
+    l * l * h - gone
 }
 
 /// Below 3 the front face keeps a strip under the top round and the two rounds meet at a
@@ -165,5 +227,68 @@ fn an_upright_shorter_than_its_round_mitres_into_the_top_round_past_the_floor() 
     for r in [3.5, 4.0, 5.0] {
         let (v, truth) = (rounded(r), mitred(r));
         assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
+    }
+}
+
+/// Row `PF2782` (the owner's pick-warnings ruling, 12-12): at `r` = the block's height the
+/// top round's rail on the front face is the floor's front edge, and the mitre meets the floor
+/// on the upright's rail there, which has no length below it. Both picks are honoured: the
+/// body is the two single rounds' `A ∩ B`, 277.480084 (the pin refuses, its code 1001, and so
+/// did scx, `CornerSolve`/`Trim`), and the other route's.
+#[test]
+fn a_top_round_as_wide_as_the_front_face_mitres_with_the_upright() {
+    let (v, truth) = (rounded(H), mitred(H));
+    assert!(
+        (v - 277.480_084).abs() < 1e-6,
+        "r 3: {v} != A ∩ B 277.480084"
+    );
+    assert!((v - truth).abs() < 1e-6, "r 3: {v} != {truth}");
+}
+
+/// Row `PF2782`: the 50 x 50 x 20 block's floor front edge and its front-left upright, both
+/// rounded at 20, the block's height: `A ∩ B` of the single rounds, 44758.111294, and the
+/// other route's (the floor's edge is the top's mirrored). The upright's pick is honoured,
+/// not swallowed (the owner, 12-12): the body is the floor round's alone less the upright's
+/// round, 45707.963268 less 949.85, and the left side carries a round face along the
+/// upright, as at R19.9 and R21 either side of the cliff, with the same faces.
+#[test]
+fn a_floor_round_as_high_as_the_block_mitres_with_the_upright() {
+    let both = round_on(L50, H20, 0.0, H20, Pick::Both);
+    let (v, truth) = (volume_of(&both), mitred_on(L50, H20, H20));
+    assert!(
+        (v - 44_758.111_294).abs() < 1e-5,
+        "R20: {v} != A ∩ B 44758.111294"
+    );
+    assert!((v - truth).abs() < 1e-6 * truth, "R20: {v} != {truth}");
+    let alone = volume_of(&round_on(L50, H20, 0.0, H20, Pick::Front));
+    assert!(
+        (alone - 45_707.963_268).abs() < 1e-5,
+        "R20 front alone: {alone}"
+    );
+    assert!(v < alone - 900.0, "R20: {v}, the front round alone {alone}");
+    let at = kinds(&both, H20);
+    assert_eq!(at[1], 1, "R20: one round along the front edge: {at:?}");
+    assert_eq!(at[2], 1, "R20: one round along the upright: {at:?}");
+    for r in [19.9, 21.0] {
+        let k = kinds(&round_on(L50, H20, 0.0, r, Pick::Both), r);
+        assert_eq!(k[1..], at[1..], "R{r} rounds {k:?}, R20's {at:?}");
+    }
+}
+
+/// Row `PF2782`: the joint round is continuous through `r` = the height: within the zone
+/// short of it (the rail resting on the floor's edge, read off the face) and just past it
+/// (the round off the front face, row `PF1151`) each builds the other route's body.
+#[test]
+fn the_mitre_is_continuous_through_the_height() {
+    for d in [-1e-6, -1e-9, 1e-9, 1e-6] {
+        let r = H + d;
+        let (v, truth) = (rounded(r), mitred(r));
+        assert!((v - truth).abs() < 1e-6, "r 3{d:+e}: {v} != {truth}");
+        let r = H20 + d;
+        let (v, truth) = (rounded_on(L50, H20, 0.0, r), mitred_on(L50, H20, r));
+        assert!(
+            (v - truth).abs() < 1e-6 * truth,
+            "R20{d:+e}: {v} != {truth}"
+        );
     }
 }

@@ -88651,6 +88651,112 @@ debug assertions off on one host, the pin's release probe on another (instructio
   sub-resolution shortfalls, the moved-side repros, rod sweep cases rule 1 bridges). solidcore bugs: none new.
   pin-shape: none.
 
+## PF3015 as built (12-06, shell-spline-1): a body revolved from one spline from the axis back to it shells
+
+SolidCraft's gate-748 item 10: the degree-5 Bezier `(0,0), (10,0), (24,30), (26,90), (10,150),
+(0,180)` revolved a whole turn as one face (a nose on the axis at one end, a sharp tip at the
+other), shelled closed at walls 2 and 0.5. Main refused both (`offset_wall_too_thin`); the pin
+refuses too (status 1001). The fix is post-pin #28697: where the offset generator meets the axis
+more than once, the crossings within the approximation tolerance of an end (the nose's offset)
+cut nothing, the others cut it into stretches, and the one stretch on the generatrix's side is
+kept.
+
+**Port.** scx already cut an apex's inward offset at its crossing (`Meridian::cut_at_axis`, the
+pin's WR-343 trim), but bracketed the crossing between the apex and the first break or the other
+end where the offset radius `ρ~ > 0`, proved monotone over that whole bracket. A one-span
+generator whose other end is a pole has neither: the nose's offset lies on the axis
+(`ρ~ = 0`), and the radius is not monotone over the bulge. The bracket's far side is now found
+by a walk out from the apex over the pieces between breaks, nearest first, each taken whole and
+bisected only where its enclosure does not prove `ρ~' = λ ρ'` of the sign leaving the apex; it
+stops at the first proved piece whose far end has `ρ~ > 0`. Where every piece of the old route
+was proved whole the bracket is the old one; where one needed bisecting, the walk may stop at a
+sub-piece's end nearer the apex, the same crossing, its float bisection free to end an ulp apart.
+The same walk cuts a generator from an apex to an
+apex short of both (the pin's three stretches, the middle kept).
+
+The cut offset then met a second gap: `scx_local::replace`'s `orient` reads the new surface's
+side at the face's vertices, and here both vertices are poles where neither surface has a
+normal (`ReplaceUnsupported::Orientation`). It now reads the face's vertices, then its edges'
+middles (made lazily, only when no vertex decided): the seam's middle decides. Faces any vertex
+decided read exactly as before.
+
+Mapping: pin `surface::surf_of_revolution::p2::generatrix_side_between_crossings` (post-pin, not
+in the ledger) and its branch in `SurfOfRevolution::create_offset_surface` -> scx
+`scx_surface::procedural::revolved::Meridian::cut_at_axis` (whole: the nose's crossing is the
+pole the walk never reaches; several stretches on the generatrix's side leave the bracket
+unproved, `Undecided`, or no positive end, `CrossesAxis`, where the pin keeps the curve and
+fails later).
+
+**Results** (scx-offset `shell_revolved_spline`, Full check `Solid`, 2 faces):
+
+| wall | truth (pin PR, quadrature 1e-13) | scx | rel | pin (post-fix) |
+|---|---|---|---|---|
+| 2 | 28161.276840145 | 28161.276844732 | 1.6e-10 | 28161.277024 (6.5e-9) |
+| 0.5 | 7487.506530505 | 7487.506534251 | 5.0e-10 | 7487.506731 (2.7e-8) |
+
+**Tests.** Ported: the pin's unit test `issue_28696_offset_from_axis_to_axis_cut_at_second_crossing`
+as scx-surface `an_offset_from_the_axis_back_to_it_is_cut_at_its_second_crossing` (inward: ends
+`(0,0,1)` and the crossing `z = 5.62746`, every point the exact offset within the bound; outward
+the tip's offset leaves the axis, a ball's cap, which scx's revolution offset refuses by name,
+`Apex`, where the pin's runs on: asserted); the pin's regression
+`shell_a_body_revolved_from_one_spline_from_the_axis_back_to_it` as scx-offset
+`shell_revolved_spline` (both walls to 1e-8, two faces, Full `Solid`). Added:
+`an_offset_from_apex_to_apex_is_cut_short_of_both`. The pin's kernel case file
+`shell/28696-shell-spline-revolved-nose-to-tip` is post-pin (not in the pin's case set): covered
+by `shell_revolved_spline` (the same profile; the case revolves about x). No tests removed.
+
+- retries: none (the walk is one search over pieces; a bisected piece is a stated subdivision
+  bound by `MAX_PIECES`, as the old bracket proof; the edge middles are further candidate points
+  of one ordered read, not a second attempt).
+- slow-downs: none on cases that built before (the walk proves the same pieces in the same order
+  where the old bracket was proved whole; edge middles are made only where every vertex failed to
+  decide, which refused before). Costs in the slice report.
+- sampled: none. solidcore bugs: the pin refuses the case (status 1001), fixed post-pin in #28697;
+  no docs/12 entry (a pin gap with an upstream fix). pin-shape: none.
+
+## PF3015 after shell-review-1 (12-06, shell-spline-2): a face's side is never read at a pole
+
+shell-review-1 F1: `Work::orient` read the new surface's side at the face's vertices before its
+edges' middles. At the tip of a revolved spline the old surface's foot is its pole and the new
+one's is the cut offset's pole, which stands a cut's gap off the axis: both return a normal,
+`S_u x S_v` with `S_u` at rounding size, whose direction is noise. On the blunt-nosed spindle
+(P1 = (20, 0)) walls 2 and 3 and the waisted degree-7 spindle wall 1 it read -1 and reversed the
+face, and Finish raised `Defect(Finish(Orientation(Inward)))` where main refused `WallTooThin`.
+The PR's spindle passed only because its `S_u` there is exactly zero.
+
+Fix: one helper, `scx_local::replace::side_points`, gives the points a face's side is read at:
+its vertices, skipping any at a collapsed edge (a pole of the face's surface and of the surface
+replacing it), then its edges' middles. `Work::orient` and the seam step's `lens` (which read
+`faces_alike` at the vertices too) both use it. No new constant.
+
+**Results** (scx-offset `shell_revolved_spline`, Full check `Solid`, 2 faces; truth: the body less
+the cavity, Gauss-Legendre 20 x 3000 panels on the exact offset, the reviewer's script):
+
+| case | wall | main | before (99d600b6a4) | now | truth |
+|---|---|---|---|---|---|
+| blunt_nose | 2 | WallTooThin | Defect (Inward) | Solid, within 1e-8 | 31505.005073504 |
+| blunt_nose | 3 | WallTooThin | Defect (Inward) | Solid, within 1e-8 | 45459.759136817 |
+| waist_tip | 1 | WallTooThin | Defect (Inward) | Solid, within 1e-8 | 7334.181581384 |
+| lemon `(0,0)(20,40)(20,140)(0,180)` | 2 / 0.5 | NoNormal | Solid | Solid, within 1e-8 | 22079.756993221 / 5951.157518711 |
+
+**Cost** (instructions:u, one pinned core, best of 3, op = run minus load-only run; scx test
+profile, debug assertions on):
+
+| case | main | before | now | pin |
+|---|---|---|---|---|
+| spindle wall 2 | 0.327G WallTooThin | 61.010G | 61.010G (-0.46M) | refuses (status 1001, shell-spline-1) |
+| blunt_nose wall 2 | 0.327G WallTooThin | 47.547G Defect | 57.446G Solid | not run |
+| blunt_nose wall 3 | 0.327G WallTooThin | 47.489G Defect | 53.061G Solid | not run |
+| waist_tip wall 1 | 5.847G WallTooThin | 138.015G Defect | 156.264G Solid | not run |
+
+**Tests.** Added to `shell_revolved_spline`: `a_blunt_nosed_spindle_shells_with_its_side_read_off_the_poles`
+(walls 2, 3), `a_waisted_spindle_shells_with_its_side_read_off_the_poles` (wall 1),
+`a_lemon_from_an_apex_to_an_apex_shells` (walls 2, 0.5). No tests removed.
+
+- retries: none (the skipped vertices are not read; the middles are further points of one ordered read).
+- slow-downs: none on cases that built before (the spindle reads two fewer feet); the three cases
+  above went from a Defect to a body, which costs the rest of the shell.
+- sampled: none. solidcore bugs: none new. pin-shape: none.
 
 ## PF3050 as built (12-06)
 
@@ -88910,7 +89016,84 @@ within the runs' noise (+0.3%, -0.6%, -0.03%).
 - slow-downs: none measured (above); the second `near_form` build and its `// perf:` note are
   gone. A `NoClosedForm` circle now builds `near_form` (closed form, no feet) before a fit.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2782 as built (12-12, r20-both-1): a round as wide as its face beside an asked upright mitres
 
+**Ruling.** The owner's pick-warnings ruling (12-12): on the 50 x 50 x 20 block with the bottom
+front edge and the front-left upright picked, R20 (the block's height) rounds both, and the
+upright's round is not swallowed. The pin refuses there (status 1001, "Fillet Face Creation
+Error"), as scx did (`CornerSolve`, `Trim` on the upright).
+
+**Cause.** At r = H the long round's rail on the front face lies on the face's far edge, and
+the face is used up by the rail; row `PF835` (`trace/rest.rs`) keeps such a face traced on so
+that the blend takes it whole. With the upright asked too, their corner is a mitre on a face of
+no width: the upright's rail on it has no length below the mitre, and the corner refuses. Within
+the zone below H (H - 1e-6, H - 1e-9) the same corner built a strip edge shorter than the zone
+and failed at finish (`EdgeTooShort`). Just past H the round is off the face and the crease
+trim (row `PF1151`) builds the two single rounds' `A ∩ B`.
+
+**Change.** `rest::rests` reads a used-up face as off the face, as it reads a rail resting on
+another edge, where another asked edge of the face meets the rail's own edge at a vertex
+(`closed::Rims::is_asked`). The joint request then takes the route it takes just past H, so the
+body is continuous through H by construction. A lone round on a used-up face keeps PF835's
+reading.
+
+**Results.** All Full-clean and equal to the single rounds' `A ∩ B` (scx Boolean) and to the
+quadrature in `short_edge_mitre.rs`:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 50x50x20 R20 | refused CornerSolve | 44758.111294 | refused 1001 |
+| 50x50x20 R20 -1e-6 / +1e-6 | refused EdgeTooShort / 44758.110808 | 44758.111780 / 44758.110808 | |
+| 10x10x3 r3 | refused CornerSolve | 277.480084 | refused 1001 |
+| 10x10x3 r3 -1e-9 / -1e-6 | refused EdgeTooShort | 277.480084 / 277.480098 | |
+| 10 cube, top edges R10 + R5 (either order) | refused CornerSolve | 763.434976 | refused ("Fillet Face Creation Error") |
+| 10x10x1 corner, R1 / 0.8 / 0.6 | refused (room) | 96.520221550 (= A∩B∩C; 0.99: 95.520995684) | refused |
+
+The bottom round alone at R20 is 45707.963268, so the upright's round takes 949.85 more; the
+body has one cylinder along the front edge and one along the upright, as at R19.9 and R21.
+
+**Open (not this row).** Between the zone and about 3 zones below H (H - 1.2e-5 to H - 2e-5)
+the joint request still refuses at finish (`LoopOrientation` on the front face's strip), and
+at H - 1.5e-5 (10x10x3) it builds a body that checks Full-clean but whose volume is refused
+(`NoBox` on the front face). The same on main (this change reads only within the zone).
+Suggested row: a strip narrower than a few zones under a round beside an asked corner.
+
+**Tests.** `short_edge_mitre.rs`: `a_top_round_as_wide_as_the_front_face_mitres_with_the_upright`,
+`a_floor_round_as_high_as_the_block_mitres_with_the_upright` (A ∩ B, strictly less than the
+front round alone, one round face per edge, same round faces at R19.9 and R21),
+`the_mitre_is_continuous_through_the_height` (±1e-9, ±1e-6 on both blocks); the file's body
+check is now `Full`. Changed on purpose: `unequal_turn::a_mitre_that_does_not_fit_is_refused`
+(proved the pin's refusal of the cube's R10 + R5 mitre) became
+`a_mitre_at_the_faces_size_is_the_two_rounds_intersection` (it builds A ∩ B now);
+`setback_overlap::a_default_setback_past_its_room_is_refused_naming_the_room` keeps h 1.1's
+refusal and now expects h 1.0 to build A∩B∩C (it proved the refusal at 1.0 too). No pin test
+(the pin refuses all of these).
+
+**Measured** (instructions:u, one pinned core, best of 3, test profile with debug assertions
+off, the blend alone: the probe with the blend minus the probe building only the body; main =
+the branch with `rest.rs` reverted, one tree; pin = its release probe, `blend` alone):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 50x50x20 R19.9 | 23.58M | 23.58M | 100.97M |
+| 50x50x20 R20 | 65.28M (refused) | 94.39M | 39.18M (refused) |
+| 50x50x20 R21 | 95.35M | 95.37M | 113.23M (drops the upright) |
+| 10x10x3 r3 | 66.62M (refused) | 74.26M | not measured (refuses) |
+
+R20 now costs what R21 costs; the pin builds neither R20 nor (with the upright) R21.
+
+Check lines: sampled: none. retries: none. slow-downs: none (the cases that built before cost
+the same; the newly built cost their neighbours'). pin-shape: none. solidcore bugs:
+`overflowed-round-drops-an-asked-edge` updated (R20 now built).
+
+## PF3011 as built (12-06, nurbs-domain-1/-2): a far cylinder's to_nurbs takes its box's rounding past the turn
+- Fix (nurbs-domain-1): `Cylinder::to_nurbs` passes the frame origin, radius and height as the scale of the rounding the uv box carries (`Reach::ArcsNear`, `Arcs::fits_near`, `bezier_near`, `point_slack` = 64 eps scale). A wall at offset 1e5 tilted 1e-9 ran 8.9e-12 past its turn and was refused `OutsideDomain`. Tests: `scx-testkit` bodies `far_tilted_cylinder_wall_converts_over_its_own_box`, `arcs` unit test. Cone, sphere and torus: row PF3020.
+- Case moved (nurbs-domain-2): `bands_past_end` round r 1 with the drill's rim. Main refused it (Boolean `Unsupported`, Cylinder x Torus uncertified at (29, 15.75, 25): the round's cylinder, framed far along y, read its box's rounding as outside its domain). The branch builds it. The pin refuses `NoRoom`. The rails cross on the top face (the line x = 29 runs through the drill), so the pair goes to the crease trim, as `bug:crossing-bands-refused-ridge-valid`: the body is the two single rounds' intersection.
+- Shown correct before it was kept (coordinator ruling 12-12): Full check clean in either order; volume 59819.533745902016 against a truth with no kernel figure, 59819.533745902001 (the part and the round alone from the pin's #18563 closed form `mitred_sphere_block_volume` less the drill, the rim alone by Pappus 3.747440e-4, what both take off 4.400877e-5 by quadrature). The pin probe builds each alone at scx's volumes (59819.534076637217, 59826.190379379877). A rolling ball on the round's cylinder would give 59819.533666335 (removal 4.103018e-4 against the ridge's 3.307e-4): a different answer, not this design's; noted in docs/12.
+- Tests: `a_rim_inside_a_rounds_band_past_its_edges_end_is_refused_with_it` keeps r 2 (BandsCross) and drops its r 1 leg (it expected a refusal, on purpose); new `a_rim_whose_rail_crosses_a_rounds_rail_past_its_edges_end_is_crease_trimmed` (r 1, both orders, Full clean, truth to 1e-11).
+- Cost (instructions:u, one core, best of 3, op = probe minus load-only probe; scx: scx-blend test profile, debug assertions on; pin: release probe): blend case main 1487.2M (refused), branch 2723.7M (built), pin 581.3M (refused `NoRoom`); far cylinder to_nurbs main ~0 (refused at once), branch 9.4k (built), pin: no matching op located (the pin has no to_nurbs over a box; scx's conversion is scx design, research 63 D4), not measured.
+- retries: none. slow-downs: the blend case builds where main refused: 1487.2M -> 2723.7M (1.83x main, 4.69x the pin's refusal), work a built case does; the far cylinder op 0 -> 9.4k. sampled: none. pin-shape: none.
+- After domain-review-1 (nurbs-domain-2, 12-12): the coordinates' rounding is capped at a thousandth of one quarter arc (the reviewer's harmless bound; a millionth refused a grid wall, r 1e-3 at 2e7 running 2.5e-9 past) (`NEAR_ARC_PART`, `Arcs::near_slack`, in both `fits_near` and `bezier_near`). Uncapped, 64 ulps of `|origin| + r + |h|` had no bound against the arc: a cylinder r 1e-6 at (1e8, -1e8, 1e8) admitted a box 0.226 of a turn past, and `bezier_near` merged a 0.4 rad "sliver" (end error 0.47 r, or `BadWeights NotPositive` for [0.3q, 2q + 63 eps far]), all of which main built or refused correctly. With the cap those boxes build as on main (own spans, on the cylinder to the coordinates' rounding) and the 0.226-turn box is refused. The PF3011 overrun (8.9e-12 against a cap of 1.6e-6) and the wall grid are unaffected. Tests: scx-surface `a_far_thin_cylinder_takes_no_more_than_a_sliver_of_its_arc_as_rounding` (the reviewer's repro), the arcs unit test gains the cap, and the testkit wall grid gains offsets 1e3 and 1e7 (both signs). retries: none. slow-downs: one `min` per to_nurbs call. sampled: none. pin-shape: none.
 ## cone-segment-3 slice 1 as built (PF2998, 12-06)
 
 Proof gap in scx-check's corner ball, from PF2704 (no pin counterpart: solidcore has no such
@@ -89065,3 +89248,159 @@ row suggested (a cached or Newton arc-length inverse). Removed: none. retries: n
 slow-downs: the case now builds at 7.58x the pin (above). sampled: none new (the skin is
 `Owed::PathSkin` as before). solidcore bugs: none (the pin's 7.4e-6 is within its skin's
 sampling). pin-shape: none.
+
+## PF3022 as built (12-12, drop-tangent-1): the drop reads a stored round's rails by its definition
+
+- The shell drop (scx-offset `drop::collapsing`) proved every edge of a dropped round tangent on the faces' geometry,
+  within TANGENT_ANGLE 1e-8. A blend face carries its fitted net, whose normal is off the round it stands for by the
+  fit: on the holed block (PF2414) round 27's net makes [2.6726e-8, 2.7089e-8] rad with round 11 across edge 67, so
+  nothing dropped and the shell refused `Blend{face 14, Chain}`.
+- Now an edge from a dropped face to a support of its stored blend definition (or from a dropped face that is a
+  support of a stored round across) is tangent by that definition, read up front: `scx_local::blend::stored_supports`
+  (BL19's first route, already what scx-local's identify and move_faces read), made `pub`. No proof runs on those
+  edges; every other edge is proved as before. No constant changed, no net accuracy added.
+- `stored` (scx-local blend.rs) now also matches a support given as a neighbouring blend face's net: round 27 rolls
+  between the cap 9 and round 11, and its blend reads round 11 as `Surface::Nurbs` of round 11's placed net, while the
+  face carries `Surface::Procedural` whose `exact_net` is that net (the same points). `on_support` is plain equality
+  or that net equality. Rounds 27, 29, 35, 37 of the holed block are now stored rounds (supports {9, 11}, {9, 12},
+  {8, 11}, {8, 12}); before they were not identified by definition at all.
+- Moved: holed block shell -2 from `Blend{face 14, Chain}` to `Local(Unsupported(Delete(BlendSideUnextended{face 11,
+  "extension_not_exact"})))`, the PF2431 refusal its test comment predicted. Truth (pin ba1011fe0d builds it: round
+  5425.8630851739, shell 3641.1700656855, cavity 1784.6930194884) is still not reached; next is PF2431.
+- Test: holed_block_reblend asserts the new refusal, that round 27's stored supports are [9, 11], and keeps the net's
+  NotTangent bracket on edge 67 (the reason the definition is read). Targeted runs pass: scx-offset offset_drop /
+  offset_shell / shell_* / repin_shells / holed_block (188), scx-local blend / motion / move / round (152).
+- Cost, op only (shell, instructions:u, one pinned core, best of 3, debug-assertions off): main 0.807e9
+  (refuses Chain), branch 28.200e9 (refuses at PF2431's extension, 35x main: the drop now succeeds and the shell runs
+  the dropped-body offset and band closure before refusing), pin 63.74e9 (builds, release probe). The drop itself does
+  less proving (no tangency proof on rails); `stored_supports` adds a surface comparison per face use of the dropped
+  round and its neighbours (not measured apart).
+- retries: none. slow-downs: holed block refusal 0.807e9 -> 28.200e9 (runs further toward building; below the pin's
+  63.74e9). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3022 after drop-review-1 (12-12, drop-tangent-2): only a tangent section's rails are read by definition
+
+- Review finding (FIX): `drop::collapsing` read an edge as tangent by definition also where the face across was a
+  stored blend listing the dropped face as a support, whatever its section. A chamfer (`Section::Chord`) lists its
+  supports too, but its foot is a crease. Now `drop::tangent_supports` gives a face's stored supports only for a
+  circle, conic or smooth section (tangent to the supports at any size); a chord, or any other section, gives none,
+  so that edge is proved as on main and a convex end still sets `convex_end` and runs `in_a_corner`. The dropped
+  face itself was already limited to a circular constant round (`whole`).
+- Each face's stored-blend read is kept once per `collapsing` call (a map by face) instead of redone for every edge
+  and neighbour. Measured neutral on both cases below (within noise).
+- Test: `drop::tests::a_chamfer_on_a_collapsing_round_is_not_read_tangent_by_definition`, the review's repro (block
+  30x20x10 with a cubic back wall, back top rim edge 7 rounded R1 = face 6 on supports {2, 4}, then edges 14 and 4
+  chamfered 0.1): chamfer face 9 has stored supports {1, 6} but no tangent supports; round 6 keeps {2, 4}.
+- Unchanged answers: holed block shell -2 still refuses `BlendSideUnextended{face 11, extension_not_exact}` (PF2431);
+  cubic-back rim round R1 shell -2 builds, cavity 3007.6627367034 (pin 3007.6627056704, 1.0e-8 rel).
+- Cost, op only (shell, instructions:u, one pinned core, best of 3, both counters summed, scx tests with
+  debug-assertions off, the pin's release probe; all on one host):
+
+| case | main a29b2aa48d | PF3022 as reviewed 5a3dc71b0a | branch | pin ba1011fe0d |
+|---|---|---|---|---|
+| holed block shell -2 | 0.810e9 (refuses Chain) | 21.886e9 | 21.884e9 (refuses PF2431) | 60.54e9 (builds) |
+| cubic-back rim R1 shell -2 | 7.522e9 | 7.456e9 | 7.448e9 (builds) | 9.480e9 (builds) |
+
+- retries: none. slow-downs: holed block refusal 0.810e9 -> 21.884e9 (declared with PF3022: the drop now succeeds and
+  the shell runs further before refusing; 0.36x the pin's build). sampled: none. pin-shape: none. solidcore bugs:
+  none.
+- Not changed here: scx-local `identify` route 1 and `motion.rs` read `stored_supports` for every section (the same
+  chord caveat, predating PF3022), left as they are.
+
+## SD361 enclosure memo slice 1 as built (12-06, enclosure-memo-1): each NURBS surface keeps its pieces' middle sums
+
+**What the pin does.** `geom::nurbs_enclosure::partials_over_piece_memo` takes the homogeneous
+point derivatives at a piece's middle (`middle_derivatives`) from a `MiddleMemo` keyed by the spans
+and the middle's bits, and keeps them there otherwise (#24608); the memo is a net's
+(`query::curve_surface_gap::NetSurface`) or a thread's, across the line solves on one net
+(`certified_line::shared_memo`, the last eight nets, keyed by every word of the net). Cap `1 << 11`
+tables, emptied when full.
+
+**What scx does now.** `NurbsSurface` holds `Middles` (`OnceLock<Arc<Middles>>`, made on first use,
+shared by a clone as the patch tree and the hulls are). `NurbsSurface::homogeneous` reads the table
+before any point is subtracted from it, or sums it (`NurbsSurface::sums`, the old body) and keeps it.
+Every enclosure goes through it: `partials_over_piece`, `partials_over`, `partials_over_continued`,
+`partials_over_copies` and `expansion`, so every caller (SSI solves, rim traces, survey edges, march
+certificates, line hits, gap bounds) shares one memo per surface, where the pin threads a memo
+through two call sites. No thread-local or global state: the memo is the surface's, behind an
+uncontended lock (`try_lock`; a held lock sums afresh and keeps nothing). The key is everything the
+sums read besides the net: the spans, the middle's bits, the orders summed in each direction (`N`
+along a one-point direction), which directions are one point wide (that sets the direction summed
+first, so the bits) and whether a polynomial surface sums its weight (`About::Middle`). A surface's
+net never changes after it is built, and a clone shares its net. So a table read from the memo is
+the one the sums would write, bit for bit. The point subtracted (`About::Point`, `About::Middle`) is
+applied after, as before. The pin's cap and policy: `1 << 11` tables per surface, emptied when
+full. The tables sit in one buffer with a `HashMap` of starts (a first `BTreeMap` of boxed tables
+cost 3.7% more on the spindle refusal, all in node moves and allocation). Nothing iterates the map.
+
+**Repeat rate (step 1, side-channel instrumentation, not committed).** On `rod_into_thread` seam 0,
+rod united into the thread: 124,394 middle sums (`homogeneous`, from `expansion` and `piece`), 37,446
+distinct (3.3x). With the pin's cap per surface, 49% are read from the memo (64% with no cap; 50 to
+53% for LRU or two generations at caps 1024 to 8192, so the pin's policy stays). The Taylor sums and
+quotient (`taylor`): 308,952 calls on 82,147 distinct boxes (3.8x), of which `Expansion::partials_over`
+is 251,706 calls on 55,080 boxes (4.6x), mostly `scx_surface::patch::Near::jet1` from
+`scx_ssi` `rim_curves::trace` and `Survey::edges` solves. Those are not memoised here (the pin does
+not; a follow-up below).
+
+**Results: the same bits.** Every case below gives the same `scx_record::encode` bytes (FNV-1a hash
+compared) on main and branch; the refusals give the same error. New unit tests:
+`the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit` (every form and order, ten boxes with
+point and knot-crossing ones, `About::Origin`/`Point`/`Middle`, polynomial and rational, near and
+far, filled memo and a clone's shared memo, against a surface with an empty memo, bit for bit: the
+pin's `the_memo_gives_the_fresh_enclosure_bit_for_bit`) and `the_memo_of_middles_stays_within_its_cap`.
+The scx-boolean, scx-offset and scx-nurbs-surface test programs pass.
+
+**Measured** (instructions:u, one pinned core of the main box, release probes, op only: the probe
+running the op minus the probe building the bodies only, 7 runs each, min / median; base = main
+87f1211431, head = this branch, both built in one tree; peak RSS of the op run). scx's counts vary
+run to run by up to 1.1G on one binary (single thread; the results are the same each run): min and
+median are both given. The pin: `enclosure-memo-1-pinprobe` (`screw_sweep_with`, `extrude`,
+`boolean`), best of 3, op only; the pin's probe has no aslant-rod seam, so seam 1 (the rod aslant) is
+compared with the pin's seam 0.
+
+| case | pin | scx main min / med | scx branch min / med | branch vs main (min) | branch / pin (min) | peak RSS MB main / branch |
+|---|---|---|---|---|---|---|
+| seam 0 rod u thread | 2.198 | 14.635 / 14.696 | 12.535 / 12.629 | -14.3% | 5.7 | 22 / 26 |
+| seam 0 thread - rod | 2.544 | 14.713 / 15.259 | 12.671 / 13.176 | -13.9% | 5.0 | 21 / 26 |
+| seam 0 rod - thread | 2.181 | 14.711 / 14.729 | 12.621 / 12.624 | -14.2% | 5.8 | 22 / 26 |
+| seam 0 rod n thread | 2.263 | 14.181 / 14.667 | 12.145 / 12.594 | -14.4% | 5.4 | 22 / 26 |
+| seam 1 rod u thread | (2.198) | 14.962 / 15.507 | 12.951 / 13.394 | -13.4% | 5.9 | 21 / 26 |
+| seam 1 thread - rod | (2.544) | 15.462 / 15.993 | 13.929 / 13.968 | -9.9% | 5.5 | 21 / 26 |
+| seam 1 rod - thread | (2.181) | 14.961 / 14.962 | 12.945 / 12.954 | -13.5% | 5.9 | 21 / 26 |
+| seam 1 rod n thread | (2.263) | 14.956 / 15.520 | 12.940 / 12.943 | -13.5% | 5.7 | 21 / 27 |
+| seam 2 (top) rod u thread | 1.946 | 14.034 / 14.527 | 12.132 / 12.577 | -13.6% | 6.2 | 22 / 26 |
+| seam 2 thread - rod | 2.201 | 14.543 / 15.069 | 12.634 / 13.119 | -13.1% | 5.7 | 21 / 26 |
+| seam 2 rod - thread | 1.855 | 14.023 / 14.025 | 12.119 / 12.587 | -13.6% | 6.5 | 21 / 26 |
+| seam 2 rod n thread | n/m | 14.021 / 14.021 | 12.120 / 12.122 | -13.6% | | 22 / 26 |
+| seam 3 (x 5.1) rod u thread | 2.284 | 14.296 / 14.299 | 14.108 / 14.647 | -1.3% | 6.2 | 40 / 44 |
+| seam 3 thread - rod | 2.456 | 14.749 / 15.308 | 14.643 / 15.203 | -0.7% | 6.0 | 41 / 45 |
+| seam 3 rod - thread | 2.271 | 14.287 / 14.289 | 14.100 / 14.609 | -1.3% | 6.2 | 40 / 44 |
+| seam 3 rod n thread | n/m | 14.284 / 14.790 | 14.096 / 14.553 | -1.3% | | 41 / 44 |
+| block u cylinder (no NURBS) | n/m | 0.003 / 0.005 | 0.003 / 0.005 | 0 | | 10 / 13 |
+| sphere - block | n/m | 0.009 / 0.012 | 0.009 / 0.009 | 0 | | 10 / 14 |
+| spindle shell wall 2 (refused, `WallTooThin`) | refuses | 0.340 / 0.341 | 0.339 / 0.339 | -0.3% | | 14 / 18 |
+| spindle shell wall 0.5 (refused) | refuses | 1.878 / 1.884 | 1.867 / 1.873 | -0.6% | | 13 / 20 |
+
+(G instructions; n/m: not measured. The pin's intersect variants were not in its probe for seams
+2 and 3.) Peak RSS grows by about 4 to 5 MB on these cases (the tables, up to 2048 per surface, 576
+bytes each for the thread's biquadratic net, 1152 for the spindle's degree 5 by 2), but the same
+binary's peak RSS varies by about 3 MB from run to run (block u cylinder, which encloses no NURBS:
+10.5 MB here, 13.1 MB in an earlier run), so the figures are rough.
+
+**Where the rest goes.** After the memo, rod_into_thread is still 5.0 to 6.5x the pin. The Taylor
+sums and quotient over boxes asked again (3.8x repeats, above) are the next lever: a memo of an
+enclosure's result by box would read the same bits, but it is beyond the pin, so it is a follow-up
+row (asked of the coordinator). Seam 3's cases gain only 1%: its work lies elsewhere (not profiled
+here).
+
+**Ledger.** `MiddleMemo::clone`, `middle_derivatives`, `partials_over_piece_memo`, `over_box_memo`,
+`nurbs_partials_over_box_about_memo` -> ported (`Middles`, `NurbsSurface::sums`,
+`NurbsSurface::homogeneous`); `certified_line::shared_memo`, `<NetMemo as Clone>::clone`,
+`LineNet::partials` -> replaced by the surface's `Middles` (no thread-local memo: a line solved
+against a face again reads the middles the last solve on that surface kept).
+
+Check lines: sampled: none. retries: none (a held lock sums afresh: the same bits, not a retry).
+slow-downs: none measured (table above; the memo's lookup and copy on a miss add work, under the
+noise on the refusals and on block u cylinder and sphere - block); peak RSS about +4 to 5 MB, rough.
+pin-shape: none (the pin's memo is a net's or a thread's; here it is the surface's, used by every
+enclosure). solidcore bugs: none.
