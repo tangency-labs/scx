@@ -15,11 +15,12 @@
 //! |---|---|
 //! | `bridge::bridge`, `bridge::section`, `third_derivative` | [`boundary_patch`] over [`scx_make::section_blend`] (replaced by scx design, MK12: the skin along the stations, `Edge::Held` Hermite ends, instead of a cubic through each station's cross-section Bézier) |
 //! | `bridge::Frame` | [`scx_make::SectionFrame`] |
-//! | `bridge::frames`, `frames_across`, `frames_on`, `Support`, `shape` | [`scx_make::section_frames`] and [`scx_make::section_frames_outward`] (duplicate: the frame reading exists in `MK12b`) |
+//! | `bridge::frames`, `frames_across`, `frames_on`, `Support`, `shape` | [`scx_make::section_frames`] (`Leave::Along`), [`scx_make::section_frames_across`] (`Leave::Across`, the unaligned blend's) and [`scx_make::section_frames_outward`] (duplicate: the frame reading exists in `MK12b`) |
 //! | `bridge::chain`, `ChainLine` stations | the caller's `EdgeId` chain, [`scx_make::section_frames`] stations (the pin picked edges by points: app level) |
 //! | `bridge::pair_with` | `pair` (private): the pin's pairing rule over stations |
 //! | `bridge::support_faces` (a face per edge) | [`scx_make::section_frames`]'s one support face bounding every chain edge (partial: a chain along several faces is Open) |
 //! | `bridge::blend_between` | [`blend_between`] and [`stitch_blend`] |
+//! | `bridge::bridge_round` (closed) | [`scx_make::section_blend_closed`]: the periodic cubic along closed chains (#3458) |
 //! | `bridge::boundary_gap` | [`Between::through`]: the certified miss of the stations, not the pin's sampled distance to the chain (partial) |
 //! | `boundary::boundary_patch`, `check_input`, `boundary_length` | [`boundary_patch`] (whole) |
 //! | `loft_blend::loft_blend` | [`loft_blend`] over [`scx_make::section_blend`] (replaced by scx design: interior sections are interpolated by the skin, not given finite-difference rows) |
@@ -41,7 +42,8 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_make::{
     AcrossFace, BlendError, Blended, EndOrder, Made, MakeError, PatchError, PatchSide,
-    SectionFrame, SheetBlendError, nurbs_sheet, section_blend, section_frames,
+    SectionFrame, SheetBlendError, nurbs_sheet, section_blend, section_blend_closed,
+    section_frames, section_frames_across,
 };
 
 use scx_num::cert::Basis;
@@ -453,7 +455,9 @@ pub struct ChainSide<'a> {
     /// What the blend holds against the body's face along the chain.
     pub order: EndOrder,
     /// A point the blend leaves towards on this side (the pin's `align`): the direction is
-    /// from the chain's middle to it. `None`: towards the other chain's middle.
+    /// from the chain's middle to it, projected into the support face. `None`: square to the
+    /// chain in the support face, on the side of the other chain's middle (the pin's
+    /// unaligned blend), so the blend carries the face on past its edge.
     pub align: Option<Point3>,
     /// A point on the chain where the stations start (the pin's `seam`).
     pub seam: Option<Point3>,
@@ -603,11 +607,15 @@ fn pair(
 
 /// A blend between two chains of edges of two bodies (the pin's `blend_between`): each side
 /// leaves the face its chain bounds, repeating that face up to its requested continuity, and
-/// the two sides blend station to station. The direction each side leaves in is towards the
-/// other chain's middle (or towards its `align` point), projected into the support face's
-/// tangent plane, which must hold at least [`MIN_IN_PLANE`] of it. Two closed chains pair
-/// from their seams, or by the pairing that keeps the blend from twisting; a closed chain
-/// does not blend to an open one.
+/// the two sides blend station to station. Each side leaves its face square to the chain, on
+/// the side towards the other chain's middle ([`scx_make::section_frames_across`]), so the
+/// blend carries the face on past its edge and its ends meet faces that run square to the
+/// chains without a corner; a side given an `align` point leaves towards it instead, projected
+/// into the face ([`scx_make::section_frames`]). The support face's tangent plane must hold at
+/// least [`MIN_IN_PLANE`] of the direction towards the other chain (or the `align` point).
+/// Two closed chains pair from their seams, or by the pairing that keeps the blend from
+/// twisting, and their blend is closed along the chains without a crease at its seam
+/// ([`scx_make::section_blend_closed`]); a closed chain does not blend to an open one.
 ///
 /// The stations are even in arc length along each chain; a closed chain's seam and pairing
 /// are chosen among them (the pin refines the start continuously between stations).
@@ -661,8 +669,12 @@ pub fn blend_between(
             }
         };
     let (la, lb) = (leave_of(ma, mb, a.align)?, leave_of(mb, ma, b.align)?);
-    let fa = section_frames(a.body, a.chain, la, samples, MIN_IN_PLANE)?;
-    let fb = section_frames(b.body, b.chain, lb, samples, MIN_IN_PLANE)?;
+    // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
+    let frames = |s: &ChainSide<'_>, leave: Vec3| match s.align {
+        Some(_) => section_frames(s.body, s.chain, leave, samples, MIN_IN_PLANE),
+        None => section_frames_across(s.body, s.chain, leave, samples, MIN_IN_PLANE),
+    };
+    let (fa, fb) = (frames(a, la)?, frames(b, lb)?);
     let (start_a, back_a) = match (a.seam, closed) {
         (Some(p), true) => (nearest(&fa, p), false),
         (Some(p), false) => (0, nearest(&fa, p) > fa.len() / 2),
@@ -671,7 +683,11 @@ pub fn blend_between(
     let fa = arranged(&fa, closed, start_a, back_a);
     let fb = pair(&fa, &fb, closed, b.seam);
     let orders = [a.order, b.order];
-    let blended = section_blend(&[fa, fb], orders, crown)?;
+    let blended = if closed {
+        section_blend_closed(&[fa, fb], orders, crown)?
+    } else {
+        section_blend(&[fa, fb], orders, crown)?
+    };
     Ok(Between {
         blend: sheet(blended, cx),
         closed,

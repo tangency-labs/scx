@@ -91617,3 +91617,41 @@ release builds of a local probe on each side. One call per process on the pin.
 
 Check lines: sampled: none. retries: none. slow-downs: none (no kernel change). pin-shape:
 none. solidcore bugs: none.
+
+## PF3048 + PF3049 as built (12-06, area-bridge-square-1): the unaligned blend leaves square, a ring blend has no seam crease
+
+Both from SolidCraft's `bridge_tests.rs` (PF3018 B4); the pin here is SolidCraft's `kernel-solidcore` `bridge.rs`
+(no `pin_fn_ledger.tsv` keys: the file is not in the ledger).
+
+- **PF3048.** The pin's `blend_between` reads its frames with `Leave::Across` when `align` is not given: at each
+  station the support face's direction square to the chain (`n x t`), turned to the side of the direction towards
+  the other chain's middle; `Leave::Along` (that direction projected into the face) only with `align`. Its doc and
+  SolidCraft's API say the same: "Each side leaves its face square to the chain ... `align` sets the direction each
+  side leaves in instead". scx read every side `Along`, so the offset boxes' blend leaned 16.70 deg off square. The
+  default was wrong, not the doc: new `scx_make::section_frames_across` (one body with `section_frames`, a private
+  `Leave` choice; the support face is chosen the same way, by how much of the direction its plane keeps), used by
+  `scx_surfacing::bridge::blend_between` for each side with `align: None`. `ChainSide::align`'s doc now says so.
+  Callers: only scx-surfacing tests (`bridge.rs`, `sc_b11_surfaces.rs`, `sc_b11_blend_shell.rs`), all pass
+  unchanged; for coaxial rims and facing straight edges the two readings agree.
+- **PF3049.** The pin's `bridge_round` fits every control layer along closed chains with
+  `CurveN::interpolate_closed` (the kernel's `spline_interpolation::closed_curve`, #3458): the periodic cubic,
+  derivatives equal at both ends. New `scx_make::section_blend_closed` (one body with `section_blend`, a private
+  `Along` choice): along `v` each section and each derivative column an end holds is
+  `scx_nurbs::fit::interpolate_periodic` (already the port of `closed_curve`) through every station but the last;
+  all columns share its knots (they depend on the parameters only; a mismatch is a Defect). A section whose last
+  station is not exactly its first is refused, `BlendRefusal::NotClosed` (`blend_not_closed`). `blend_between` uses
+  it when the chains are closed. Seam: one point bit for bit, normals' sine under 1e-10 at G0/G1/G2 (was 1.33e-3).
+- Tests: un-ignored `bridge.rs::a_blend_leaves_each_face_square_to_its_rim` (< 1e-6 deg) and
+  `a_blend_between_closed_rims_has_no_crease_along_its_seam`; new `scx-make` `blend::tests::a_closed_blend_runs_on_across_its_seam`
+  (stations held, first and second v-derivatives equal at the seam at every u, the open fit creases, NotClosed refused).
+  Pin tests: SolidCraft `a_blend_leaves_each_face_square_to_its_rim` and `a_blend_between_closed_rims_has_no_crease_along_its_seam`
+  ported (the two above); `a_blend_between_closed_rims_lines_their_seams_up`, `a_picked_seam_sets_where_a_closed_blend_starts`,
+  `a_blend_between_offset_strips_is_the_cubic_hermite_strip` already covered (scx `bridge.rs` tests of the same names /
+  `a_g1_blend_leaves_each_top_face_flat_and_meets_halfway`).
+- Cost (instructions:u, one P-core, release, op = op run minus load-only run, medians of 6; the harness noise is about
+  0.1M): offset boxes unaligned G1, 9 stations: main 0.70M, branch 0.73M, pin 10.26M. Closed rims R15/R25 G1 crown
+  (3, 2.43), 41 stations: main 14.43M, branch 14.51M (+0.6%: four 40-point periodic solves instead of open fits), pin 88.04M.
+
+Check lines: sampled: none. retries: none (the Along/Across and Open/Closed choices are made up front from `align`
+and the chains' closure). slow-downs: ring blend +0.6% (periodic solves, dense O(m^3) in the stations, the pin's own
+method); square unchanged within noise. pin-shape: none. solidcore bugs: none (scx differed from the pin; the pin is right).
