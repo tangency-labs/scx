@@ -89408,3 +89408,94 @@ enclosure). solidcore bugs: none.
 ## PF3206 step-axis-1 as built (12-06)
 
 `scx_step` `products.rs::operator`: where `axis2` (or +Y) leaves no Y after being made square to `axis3` and `axis1`, Y is `Z` x `X`, as the pin's `solidcore-step` `read.rs::operator_axes` takes it (the standard's `second_proj_axis` derives none). An operator with `axis1` along +Y and no `axis2` now places the item (a quarter turn about Z). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y` (was ignored, PF3206). docs/12 entry `step-operator-axis1-without-axis2`. Retries: none. Slow-downs: none (a cross product on a path that used to return `None`). Sampled: none. Pin-shape: none.
+## PF3151 as built (12-06, r20-next-1): a round ending on a face another round uses up
+
+**Case.** The 50 x 50 x 20 block, its floor's front edge rounded at R and its left face's
+top edge at 5, two asks in one call. From about two zones short of 20 up to 20 main returned
+Ok with a body that fails Full: a vertex 5 wide at the front-left top corner
+(`WideVertex`, `VerticesWithinCoincidence`, `EdgesOverlap`), volume `NoBox`.
+
+**Cause.** At R = 20 the floor round uses up the front face and takes it whole (row `PF835`),
+but the top round ends on that face: its end is cut by the front face's plane, which is
+gone, so its rib from (0, 0, 15) to (5, 0, 20) has nothing to end on. In the insert the
+upright's remnant above the floor round's rail is shorter than the reach and collapses
+(`Insert::reend`, row BL33), and `Insert::consume` merged its two ends after the rib had
+re-ended one of them 5 below the other: one vertex standing for points 5 apart.
+
+**Change.** (1) `rest::rests` (row `PF2782`'s reading) also reads the used-up face as off the
+face where an asked edge off the face ends at one of the face's other vertices: that round
+ends on the face, and its end has no room there either. The joint request takes the route it
+takes past 20 (the crease trim, row `PF1151`), so it builds the single rounds' `A ∩ B`,
+continuous through 20. An asked edge off the face at the rail's own vertices (the floor's
+left edge) is not read so: that case already built `A ∩ B` (r20-review-1). (2)
+`Insert::consume` refuses a collapsed edge whose two ends no longer stand within the reach
+(`Trim`, naming the edge and vertex) instead of merging them. That turns the band two zones
+to one zone short of 20 from an Ok-invalid body into the `Trim` refusal scx and the pin
+already give below it.
+
+**Results** (volumes; truth = the block less both rounds' sections plus what both take,
+integrated in `short_edge_mitre.rs`, and scx Boolean `A ∩ B`):
+
+| R | main | branch | A ∩ B / truth | pin |
+|---|---|---|---|---|
+| 19.9, 19.99, 19.9999, 19.99995 | refused Trim | refused Trim | 45482.782950 (19.9) | refused TrimLeaks (19.9, 19.99) |
+| 19.99998, 19.999985, 19.999988 | Ok, fails Full (vertex 4.99998 wide) | refused Trim | | refused NotSolid (19.99999) |
+| 19.99999 | Ok, fails Full | 45440.001689 | 45440.001689 | refused NotSolid |
+| 20 - 1e-6 | Ok, fails Full | 45439.997829 | 45439.997829 | |
+| 20 | Ok, fails Full | 45439.997400 | 45439.997400 (truth 45439.9974000769) | refused NotSolid |
+| 20 + 1e-6 | 45439.996971 | same | same | refused NotSolid (20.00001) |
+| 21 | 45000.862785 | same | same | 45000.862785 |
+
+Also at 20 +- 1e-6 with the top edge at 2 and at 10: built, Full-clean, equal to `A ∩ B`.
+
+**Open (not this row).** Below the zone the joint request still refuses (`Trim`) where
+`A ∩ B` exists (45482.78 at 19.9): the top round's end crosses the floor round's rail on the
+front face's strip. The pin refuses too (`TrimLeaks`). Suggested row.
+
+**Tests** (`short_edge_mitre.rs`):
+`a_floor_round_as_high_as_the_block_meets_the_left_top_round_as_both_alone` (20 - 1e-6 and 20
+against the integral, 21 against the pin, 20 + 1e-6 continuous with 20),
+`a_floor_round_just_short_of_the_height_refuses_the_left_top_round_by_name` (19.9, 20 - 1e-4,
+20 - 2e-5, 20 - 1.5e-5 refuse `Trim`). No pin test (the pin refuses these). scx-blend's whole
+test program and rig `fillets/` pass locally.
+
+**Measured** (instructions:u, one core, best of 3, the blend alone: run minus the run
+building only the body; scx test profile with debug assertions on, one tree, main = the
+branch's two files reverted; pin = its release probe, `blend` alone):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| R20 + top R5 | 69.9M (Ok, invalid) | 2204.3M (built) | 113.2M (refused) |
+| R21 + top R5 | 2236.5M | 2236.3M | 1387.3M |
+| R19.99998 + top R5 | 24.4M (Ok, invalid) | 25.9M (refused) | |
+| three-edge corner R19.9 | 90.7M | 92.4M | 695.5M |
+| three-edge corner R20 | 261.4M | 261.4M | 36.5M (refused) |
+
+Slow-downs: R20 now takes the crease-trim route it takes past 20, 1.59x the pin's R21 build
+(the pin refuses R20); 19.99998 refuses through the existing refusal naming (`bands_fit`,
+`faces_fit`), 1.5M (+6%) over main's invalid build. `rests` scans the used-up face's
+vertices' edges only when the face is used up. Retries: none. Sampled: none. Pin-shape:
+none.
+
+## PF3152 findings (12-06, r20-next-1): the three-edge corner at the cliff
+
+50 x 50 x 20 block, floor front edge at R, the front-left upright and the floor's left edge
+at 5, one call (volumes; A∩B∩C by scx Boolean):
+
+| R | scx (main = branch) | A∩B∩C | pin |
+|---|---|---|---|
+| 19.9 | 45430.458847 setback fill (10 faces) | 45525.485359 | 45430.458847 |
+| 19.99 | 45392.143988 fill | 45487.780221 | 45392.143988 |
+| 19.999 | 45388.302941 fill | 45484.000166 | 45388.302941 |
+| 19.9999 / 19.99995 | 45387.918741 / 45387.897396 fill | 45483.622065 | refused NoRoom |
+| 19.99998 .. 19.999988 | refused LoopOrientation | | refused NoRoom |
+| 19.99999 .. 20.000001 | A∩B∩C (8 faces) | equal | refused NoRoom (to 20.00001) |
+| 21, 22, 24, 30 | A∩B∩C | equal | 21: 45080.309517, upright dropped |
+| 25 | 43225.051578 | 43153.844851 | 43165.883404, upright dropped |
+
+The fill converges to about 45387.88 at 20 and the A∩B∩C body is 95.7 more there: a jump of
+0.2% at the cliff, on main as on the branch. The fill matches the pin to 1e-9 wherever both
+build. Past 20 the pin drops the upright (its round has no face left), which the owner's
+12-12 ruling rejects. R = 25 exactly (= 20 + the small radius) builds a Full-clean body 71.2
+over A∩B∩C while 24.999999 and 25.000001 equal it: a wrong result on main too (suggested
+row). Ruling question in the hand-back.
