@@ -5244,19 +5244,55 @@ fn overflow_first(
     // an ask goes first when a chain off its face holds one of its edges: a chain links
     // asks of one size and section that run on into each other (row `PF1299`, #10843: a
     // plate's top outline asked one edge per ask is one chain, named by its first ask)
-    let lead_of = |i: usize| {
-        plan.overflows().iter().any(|o| match *o {
-            Overflow::Off { chain, .. } => plan.chains().get(chain).is_some_and(|c| {
-                c.ask() == i
-                    || asks.get(i).is_some_and(|a| {
-                        c.chain()
-                            .links()
-                            .iter()
-                            .any(|l| a.edges.contains(&l.edge()))
-                    })
-            }),
-            _ => false,
+    // row PF3187: where a convex chain's rail leaves its face across a sharp edge and the plan
+    // also holds concave chains, none with a vertex in common with a convex one, the convex
+    // chains go first, together. The crease trim that ends such a rail takes the rounds as
+    // regions of one bend only (a mix is refused, `RollWhy::Concave`); the concave rounds,
+    // apart from them, round what they leave, as the two build one after the other in either
+    // order (a notched block's floor front edge just short of its height, with the notch's
+    // inner edge)
+    let ends_of = |c: &crate::plan::Planned| -> Vec<VertexId> {
+        c.chain()
+            .links()
+            .iter()
+            .filter_map(|l| body.edge(l.edge()))
+            .flat_map(|e| e.ends().to_vec())
+            .collect()
+    };
+    let (concave, convex): (Vec<&crate::plan::Planned>, Vec<&crate::plan::Planned>) = plan
+        .chains()
+        .iter()
+        .partition(|c| c.bend() == Bend::Concave);
+    let apart = || {
+        let held: Vec<VertexId> = concave.iter().flat_map(|c| ends_of(c)).collect();
+        convex
+            .iter()
+            .all(|c| ends_of(c).iter().all(|v| !held.contains(v)))
+    };
+    let convex_first = !concave.is_empty()
+        && plan.overflows().iter().any(|o| {
+            matches!(o, Overflow::Leaves { chain, leave, .. }
+                if !leave.smooth()
+                    && plan.chains().get(*chain).is_some_and(|c| c.bend() == Bend::Convex))
         })
+        && apart();
+    let holds = |c: &crate::plan::Planned, i: usize| {
+        c.ask() == i
+            || asks.get(i).is_some_and(|a| {
+                c.chain()
+                    .links()
+                    .iter()
+                    .any(|l| a.edges.contains(&l.edge()))
+            })
+    };
+    let lead_of = |i: usize| {
+        (convex_first && convex.iter().any(|c| holds(c, i)))
+            || plan.overflows().iter().any(|o| match *o {
+                Overflow::Off { chain, .. } => {
+                    plan.chains().get(chain).is_some_and(|c| holds(c, i))
+                }
+                _ => false,
+            })
     };
     let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
     if !first.contains(&true) || !first.contains(&false) {

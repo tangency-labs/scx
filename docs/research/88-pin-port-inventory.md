@@ -91737,3 +91737,82 @@ the short-arc refusal slow-down (SD380).
 - Check lines: retries: none (the band test chooses the route up front; no fallback). sampled:
   none. pin-shape: none. solidcore bugs: none (the pin's Mitre refusal of V3a/V3 is a pin limit,
   not a wrong answer).
+
+## PF3185 + PF3187 as built (12-06, r20-band-1): a used-up face's own far edge; a leaving round beside a concave one
+
+**PF3185 case.** The 50 x 50 x 20 block, its floor front edge rounded at R and its top front
+edge at 5, two asks in one call. At 20 and 20 - 1e-6 main refused (`BandsCross`); 20 + 1e-6
+built the two rounds one after the other (45271.506423). The pin refuses all three (`NoRoom`)
+and builds the same body one round after the other (45271.506899 at 20).
+
+**Change.** `rest::rests` (rows `PF2782`, `PF3151`) reads the used-up front face as off the
+face also where the face's own far edge (an edge of the face at one of its far vertices) is
+asked: that round has no face to stand on either. The joint request takes the route it takes
+past 20: the floor round goes first (`overflow_first`, row `PF1271`) and the top round rounds
+the edge it leaves, between the top and the floor round's cylinder. Values (scx = the pin's
+one-after-the-other build = a closed form by Green's theorem over the section, in
+`short_edge_mitre.rs`):
+
+| R | main | branch | closed form | pin joint | pin one after the other |
+|---|---|---|---|---|---|
+| 19.9 | BandsCross | BandsCross | | NoRoom | 45319.016469 |
+| 20 - 1e-6 | BandsCross | 45271.507375 | 45271.507375 | NoRoom | 45271.507375 |
+| 20 | BandsCross | 45271.506899 | 45271.506899 | NoRoom | 45271.506899 |
+| 20 + 1e-6 | 45271.506423 | same | 45271.506423 | NoRoom | 45271.506423 |
+
+**PF3187 case.** The block less a notch x < 10, z > 10 through its depth (front face
+L-shaped, reflex vertex (10, 0, 10)), floor front edge at R and the notch's inner (concave)
+edge at 2. Short of 20 the floor round's rail leaves the front face where it drops to 10;
+the crease trim that ends it takes regions of one bend only and refused the concave inner
+round (`Unrolled`, `Concave`). The pin refuses too (`TooLarge`, 9.99, `RailLeavesFace`). Both
+kernels build the two one after the other, equal in either order.
+
+**Change.** `overflow_first` also leads with the convex chains, together, where a convex
+chain's rail leaves its face across a sharp edge (`Overflow::Leaves`, not smooth) and the plan
+holds concave chains with no vertex in common with any convex chain; the concave rounds round
+what the convex ones leave. Decided from the plan before anything is built (no retry): the
+crease trim would refuse such a mix by its first check. A first form that led with the leaving
+chain alone split a full round from its other half (`touching_rails`
+`a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds`, `EdgesOverlap`); all convex
+chains go first together instead.
+
+| R | main | branch | scx / pin one after the other (both orders) | pin joint |
+|---|---|---|---|---|
+| 10 | 43969.911184 | same | 43969.911184 / | |
+| 15 | Unrolled Concave | 42642.167619 | 42642.167619 / | |
+| 19.9 | Unrolled Concave | 40876.227422 | 40876.227422 / 40876.227422 | TooLarge 9.99 |
+| 19.999 | Unrolled Concave | 40835.978554 | 40835.978554 / | TooLarge |
+| 20 - 1e-6 | 40835.571494 | same | 40835.571494 / 40835.571494 | TooLarge |
+| 20 | 40835.571087 | same | 40835.571087 / 40835.571087 | TooLarge |
+
+**Tests** (`short_edge_mitre.rs`): `a_floor_round_as_high_as_the_block_with_the_top_front_round_goes_first`
+(20 - 1e-6, 20, 20 + 1e-6 against the closed form and the pin's one-after-the-other build),
+`a_floor_round_leaving_a_notched_front_goes_before_the_notch_round` (19.9, 20 - 1e-6, 20
+against the pin's one-after-the-other build). No pin test (the pin refuses both joints).
+
+**PF3186 (not built: design question).** FF with TF past 20: at 20 + 1e-6 the top front edge
+lives on beside the floor round's rail (`left_of`) and is rounded where it is (the
+one-after-the-other body); from about a zone past 20 the floor round takes it away whole and
+`carry_swallowed` (row `PF2798`) carries its round alone (`A ∩ B`): 20.1 gives 45421.382515
+(`A ∩ B`) where one after the other gives 45223.787847 (the pin's the same; the pin's joint
+drops TF: 45664.936014). With LT too: 45165.146022 vs 44972.279908 (pin joint 45397.000039).
+Proposal in the hand-back.
+
+**Measured** (instructions:u, one core, best of 3, the blend alone: run minus the run
+building only the body and picks; scx test profile with debug assertions on, one tree, main =
+the branch's two source files reverted; pin = its release probe, `blend` alone):
+
+| case | main | branch | pin joint | pin one after the other |
+|---|---|---|---|---|
+| FF20 + TF5 | 66.7M (BandsCross) | 96.2M (built) | 31.5M (NoRoom) | 179.6M |
+| FF19.9 + TF5 | 21.38M (BandsCross) | 21.38M (same) | | |
+| FF20+1e-6 + TF5 | 77.4M | 76.8M | | |
+| notch FF19.9 + inner 2 | 10.4M (Unrolled) | 1313.8M (built) | 107.5M (TooLarge) | 274.6M |
+| notch FF20 + inner 2 | 1388.2M | 1388.2M | | |
+| notch FF10 + inner 2 | 106.3M | 106.3M | | |
+
+Slow-downs: the notch at 19.9 now builds by the two-pass route main already takes at 20
+(1388M there), 4.8x the pin's one-after-the-other build (the pin refuses the joint ask); the
+cost is that route's, unchanged by this row (suggested SD row). FF20 + TF5 builds at 0.54x the
+pin's one-after-the-other. Retries: none (the route is chosen from the plan before anything is
+built). Sampled: none. Pin-shape: none.

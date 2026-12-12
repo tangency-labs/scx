@@ -17,7 +17,9 @@
 //! same body on either side of it (the two single rounds' `A ∩ B`). So too where an asked
 //! edge off the face ends at one of the face's far vertices (row `PF3151`: the block's floor
 //! front edge at its height with the left face's top edge): that round ends on the face, and
-//! its end there has no room either. A face that runs on past the rail's ends along the edge
+//! its end there has no room either; and where the face's own far edge is asked (row
+//! `PF3185`: the floor front edge at the height with the top front edge), whose round has no
+//! face to stand on. A face that runs on past the rail's ends along the edge
 //! is not used up, however narrow across (row `PF989`: an L-shaped face, the wall's front
 //! above the base's).
 //!
@@ -101,7 +103,7 @@ pub(super) fn rests(
         });
         // row PF2782: another asked edge of the face at one of this edge's vertices; row
         // PF3151: or an asked edge off the face at one of the face's other vertices, whose
-        // round ends on the face
+        // round ends on the face; row PF3185: or the face's own edge there (its far edge)
         let ends = edge.ends();
         let meets_asked = || {
             f.uses().any(|u| {
@@ -111,10 +113,11 @@ pub(super) fn rests(
                 e.ends().iter().filter_map(|v| body.vertex(*v)).any(|v| {
                     v.edges().any(|o| {
                         let x = o.id();
-                        // of the face at this edge's vertex, or off the face at another
+                        // of the face at this edge's vertex, or any at another (row PF3185:
+                        // the face's own far edge, whose round has no room either)
                         x != tracer.edge
                             && rims.is_asked(x)
-                            && (ends.contains(&v.id()) == f.uses().any(|w| w.record().edge == x))
+                            && (!ends.contains(&v.id()) || f.uses().any(|w| w.record().edge == x))
                     })
                 })
             })
