@@ -23,7 +23,8 @@
 //!
 //! - [`SectionBlendDefinition`] keeps what a [`section_blend`](crate::section_blend) was
 //!   built from and the motions applied since, so the surface can be rebuilt and recertified.
-//! - [`point_frames`], [`section_frames`], [`section_frames_outward`] and
+//! - [`point_frames`], [`section_frames`], [`section_frames_across`],
+//!   [`section_frames_outward`] and
 //!   [`open_section_turns`] make the sections a blend takes: from points, or from a chain of
 //!   a body's edges with the derivatives of the face the blend leaves.
 //! - [`blend_edges`] is the blend between an edge of one sheet and an edge of another, a
@@ -45,7 +46,9 @@ pub use definition::SectionBlendDefinition;
 pub use edges::{BlendSide, EdgeBlend, Seam, SeamGap, blend_edges};
 pub use error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported};
 pub use fillet::{Contact, Fillet, FilletSheets, Round, fillet_sheets};
-pub use frames::{open_section_turns, point_frames, section_frames, section_frames_outward};
+pub use frames::{
+    open_section_turns, point_frames, section_frames, section_frames_across, section_frames_outward,
+};
 
 #[cfg(test)]
 mod tests;

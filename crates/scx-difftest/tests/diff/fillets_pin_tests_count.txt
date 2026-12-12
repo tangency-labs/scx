@@ -973,7 +973,7 @@ pt-934c89221ac0d3a9#0 built - pin=built -
 pt-935cc54abb8b0857#0 built - pin=built -
 pt-93bc1bbe5cfcc755#0 built - pin=refused -
 pt-93c8cb20ea20bcd1#0 built - pin=built - differs=1e-3
-pt-93fc87e4bfd7c7e7#0 setback - pin=built NotPlanar
+pt-93fc87e4bfd7c7e7#0 built sampled pin=built owed=RailBand
 pt-940c46a7b9dee13d#0 built sampled pin=built owed=RibTangentEnd
 pt-943d237ce58ecd78#0 built - pin=built -
 pt-947b016076118752#0 built - pin=built -

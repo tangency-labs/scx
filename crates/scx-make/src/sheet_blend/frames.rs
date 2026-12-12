@@ -180,6 +180,51 @@ pub fn section_frames(
     stations: usize,
     min_in_plane: f64,
 ) -> Result<Vec<SectionFrame>, SheetBlendError> {
+    frames_leaving(body, chain, leave, stations, min_in_plane, Leave::Along)
+}
+
+/// The frames of a section that is the edge chain `chain` of `body`, leaving the support face
+/// square to the chain on the side `toward` points to (the pin's `Leave::Across`): as
+/// [`section_frames`], with the leave direction at each station the face's direction across
+/// the chain (`n x t`, `n` the face's normal and `t` the chain's tangent there) turned to keep
+/// the side of `toward`'s projection into the tangent plane. A blend through these frames
+/// carries the face on past its edge and meets faces that run square to the chain without a
+/// corner, wherever the other side stands along the chain.
+///
+/// The support face is chosen as [`section_frames`] chooses it, by how much of `toward` its
+/// tangent plane keeps.
+///
+/// # Errors
+///
+/// As [`section_frames`], with [`SheetBlendRefusal::NoSupport`] also where the chain runs
+/// along the support face's normal (no direction across it) at a station.
+pub fn section_frames_across(
+    body: &Brep,
+    chain: &[EdgeId],
+    toward: Vec3,
+    stations: usize,
+    min_in_plane: f64,
+) -> Result<Vec<SectionFrame>, SheetBlendError> {
+    frames_leaving(body, chain, toward, stations, min_in_plane, Leave::Across)
+}
+
+/// How a chain's frames leave their support face: along the given direction projected into
+/// the tangent plane, or square to the chain on that direction's side (the pin's
+/// `bridge::Leave`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leave {
+    Along,
+    Across,
+}
+
+fn frames_leaving(
+    body: &Brep,
+    chain: &[EdgeId],
+    leave: Vec3,
+    stations: usize,
+    min_in_plane: f64,
+    how: Leave,
+) -> Result<Vec<SectionFrame>, SheetBlendError> {
     if stations < MIN_STATIONS {
         return Err(refused(SheetBlendRefusal::Stations { count: stations }));
     }
@@ -247,10 +292,41 @@ pub fn section_frames(
                     why: "a support face",
                 })?
             };
-            let (surface, uv, _) = walk.on_face(body, face, s)?;
-            frame_at(surface, uv, s.p, leave)
+            let (surface, uv, tangent) = walk.on_face(body, face, s)?;
+            let w = match how {
+                Leave::Along => leave,
+                Leave::Across => across(surface, uv, tangent, leave)?,
+            };
+            frame_at(surface, uv, s.p, w)
         })
         .collect()
+}
+
+/// The direction square to an edge running along `tangent` at `uv` in the surface's tangent
+/// plane, on the side `toward` (projected into that plane) points to (the pin's
+/// `frames_on` across reading). `toward` normal to the surface, or a tangent along the normal,
+/// has no such side or direction.
+fn across(
+    surface: &Surface,
+    uv: Point2,
+    tangent: Vec3,
+    toward: Vec3,
+) -> Result<Vec3, SheetBlendError> {
+    let n = Vec3::from(
+        surface
+            .normal(uv, [Approach::Above; 2])
+            .ok_or(refused(SheetBlendRefusal::NoSupport))?,
+    );
+    let towards = (toward - n * toward.dot(n))
+        .normalized()
+        .map(Vec3::from)
+        .ok_or(refused(SheetBlendRefusal::NoSupport))?;
+    let out = tangent
+        .cross(n)
+        .normalized()
+        .map(Vec3::from)
+        .ok_or(refused(SheetBlendRefusal::NoSupport))?;
+    Ok(if out.dot(towards) < 0.0 { -out } else { out })
 }
 
 /// The frames of a section that is the edge chain `chain` of `body`, leaving the support face

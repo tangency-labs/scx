@@ -4,6 +4,7 @@
 
 mod acute_mitre_seam;
 mod apex_end_chamfer;
+mod arc_side_turn;
 mod arc_upright_turn;
 mod arm_foot_corner;
 mod ball_regular;

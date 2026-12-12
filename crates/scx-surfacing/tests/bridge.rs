@@ -2917,7 +2917,7 @@ fn off_square(a: &Brep, b: &Brep, align: [Option<Point3>; 2]) -> f64 {
 /// so the blend's ends run on from the boxes' side faces without a corner. Its aligned half is
 /// [`a_blend_aligned_along_the_chord_leaves_along_it`].
 #[test]
-#[ignore = "PF3048: scx's unaligned blend leaves 16.70° off square (towards the other rim's middle)"]
+
 fn a_blend_leaves_each_face_square_to_its_rim() {
     let (a, b) = offset_boxes();
     let square = off_square(&a, &b, [None, None]);
@@ -2952,7 +2952,7 @@ fn a_blend_aligned_along_the_chord_leaves_along_it() {
 /// face's two sides of its seam are one point (within rounding) and one tangent plane (the sine of the angle
 /// between their normals under 1e-10).
 #[test]
-#[ignore = "PF3049: scx's closed ring blend creases 1.33e-3 rad along its seam"]
+
 fn a_blend_between_closed_rims_has_no_crease_along_its_seam() {
     let high = tube(40.0, 15.0, 20.0, v(1.0, 0.0, 0.0));
     let low = tube(-20.0, 25.0, 20.0, v(1.0, 0.0, 0.0));

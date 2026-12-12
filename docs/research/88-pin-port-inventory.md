@@ -91578,3 +91578,206 @@ foot's tangent chain stopped after 1 edge with 2 left undecided.
     cost to compare.
   - pin-shape: none.
   - solidcore bugs: none.
+## PF3239 rim-cost-1 slice 1 as built (12-12)
+
+rod_into_thread seam 0 u: the one general pair (rod cylinder x screw NURBS wall) is answered by
+`rim_curves::trace` (PF693). Profile (instructions:u, LBR, release, debug assertions off) of
+its 3.85G: rims 0.96G, march 0.35G, `Candidates::leave_found` 0.65G (of it `runs_near`'s curve
+hulls 0.42G), `settled` over the rest 1.82G (`Survey::edges` 1.15G, `race` 0.38G, `meet`
+0.17G). The search of the rest: 2 starts marched to 2 curves, 2 stretches; leave_found turns
+19 pairs into 495 pairs away from them, `plans_beside` examines them into 412 plans (29
+Monotone, 383 NoCritical) with no seed, node or set-aside pair: it finds nothing, and the
+answer is the marched curves and the stretches.
+
+Built: `rim_curves::CurveBoxes` keeps each curve's boxes over the ranges `runs_near` halves
+it into (11140 boxes asked, 300 distinct). A box is a function of the curve and the range's
+bits, so answers and budget charges are unchanged (test
+`kept_curve_boxes_answer_as_fresh_ones`). Record bytes identical on seams 0-3.
+
+| case (union, rod first) | main 0cdcd5c88b | branch | pin |
+|---|---|---|---|
+| seam 0 | 7.431G | 6.969G | 2.275G |
+| seam 1 | 7.951G | 7.446G | 1.939G (rf1) |
+| seam 2 | 7.564G | 7.382G | 2.372G (rf2) |
+| seam 3 | 7.050G | 6.599G | - |
+
+op-only instructions:u, best of 3, one P-core, release with debug assertions off; pin by its
+release probe. Main here includes PF3007 (rim-stretch-5), which added about 0.7G on seams
+0-2 against 55317d7991 (6.695G / 7.165G / 6.736G / 8.389G before it).
+
+retries: none. slow-downs: none. sampled: none new. pin-shape: none.
+
+## PF3044, PF3046, PF3047 as built (12-06)
+
+Rows: SolidCraft batch B4 (PF3018), three rounds meeting at an earlier round's mitre corner:
+an R3 upright after two R2 mitred rounds at a cube's corner (PF3044), an R3 upright after
+R2 bottom rounds on a 25 x 25 x 10 box (PF3046), and Auto uprights after the mitred top loop
+of an L block (PF3047). Test-only slice: no kernel change.
+
+**Cause.** Not the kernel. The ported tests asked scx for a blend of the rounded body as it
+is. SolidCraft never asks the kernel that at such a corner. Its adapter keeps a record of
+the rounds that made a body (`kernel-solidcore/src/blend_corner.rs`: `Rounds`,
+`later_corners`). A later round reaching a corner where earlier rounds meet in a mitre is
+blended again in one blend of the body before them (`blend_smlib::reblend`), with every
+round's edges at their own radii and each feature's turn choice and time order as an
+`EdgeTurn` group. scx's one blend with `BlendOptions::edge_turns` (row PF1268) builds all
+three as the pin does:
+- PF3044 torus: 10 faces, 7928.743041424566. The pin gives 7928.743041424567 and the
+  Pappus closed form gives 7928.743041424566.
+- PF3046 R3 upright: 12 faces, 6148.853654091105. The pin gives 6148.853654091110. The
+  closed form agrees to 9e-13. The torus corner is the R2 section swept a quarter turn about
+  the R3 axis. Each of the three mitred corners removes `2 r³ M` less than the full-length
+  rounds do (`M = 5/6 - π/4`), so the volume is
+  `6250 - 10 R² A - (100 - 2R) r² A + 6 r³ M - (π/2)(R r² A - r³ M)`.
+- PF3047 L block, step 2: 16 faces, 6642.047167406843. The pin gives 6642.047167406846 and
+  the closed form gives 6642.047.
+
+The rows also said scx refuses PF3046's reference (all five rounds in one blend). That is no
+longer true on main: it builds 12 faces at the same volume. A blend of the mitred cube as it
+is (PF3044) builds 9 faces, Full clean, with the R3 round ending on the R2 rounds at a
+67-degree crease. The R3 ball cannot roll on onto R2 rounds. The pin's kernel was not run on
+that question, which SolidCraft does not ask.
+
+**Change.** `tests/sc/b4.rs::later_round`: SolidCraft's reblend, one blend of the base with
+each feature's edges as one ask and `EdgeTurn`s in time order. The default turn is the later
+round's choice, as in `reblend`. Rewritten tests:
+- `three_rounds_at_a_corner_torus` and `issue1557_connected_r3_keeps_its_radius`: un-ignored.
+  The second now also checks the closed form to 1e-11 and the 12 faces.
+- `reblend_preserves_earlier_turn_choice_and_history`: un-ignored. Every later round is a
+  reblend of the L block (or the box) with all rounds so far.
+
+Tests that pass with the as-is blend are unchanged: the sphere corner, R0.5 and R1 uprights,
+and the four-corner volume. The record and `later_corners` itself (which rounds, from which
+level, the mitre seam pick refused unless a new edge of its radius meets it, the history
+rebased) stay in SolidCraft's adapter. They are app state over the kernel's one blend. No
+test removed.
+
+**Costs.** Instructions:u on one pinned core, best of 3, op = run less load-only. Main box,
+release builds of a local probe on each side. One call per process on the pin.
+- torus: scx 128.3M, pin 435.4M (0.29x).
+- R3 upright: scx 157.2M, pin 465.2M (0.34x).
+- L block step 2: scx 84.7M, pin 326.6M (0.26x).
+- Main and branch are the same code (test-only).
+
+Check lines: sampled: none. retries: none. slow-downs: none (no kernel change). pin-shape:
+none. solidcore bugs: none.
+
+## PF3048 + PF3049 as built (12-06, area-bridge-square-1): the unaligned blend leaves square, a ring blend has no seam crease
+
+Both from SolidCraft's `bridge_tests.rs` (PF3018 B4); the pin here is SolidCraft's `kernel-solidcore` `bridge.rs`
+(no `pin_fn_ledger.tsv` keys: the file is not in the ledger).
+
+- **PF3048.** The pin's `blend_between` reads its frames with `Leave::Across` when `align` is not given: at each
+  station the support face's direction square to the chain (`n x t`), turned to the side of the direction towards
+  the other chain's middle; `Leave::Along` (that direction projected into the face) only with `align`. Its doc and
+  SolidCraft's API say the same: "Each side leaves its face square to the chain ... `align` sets the direction each
+  side leaves in instead". scx read every side `Along`, so the offset boxes' blend leaned 16.70 deg off square. The
+  default was wrong, not the doc: new `scx_make::section_frames_across` (one body with `section_frames`, a private
+  `Leave` choice; the support face is chosen the same way, by how much of the direction its plane keeps), used by
+  `scx_surfacing::bridge::blend_between` for each side with `align: None`. `ChainSide::align`'s doc now says so.
+  Callers: only scx-surfacing tests (`bridge.rs`, `sc_b11_surfaces.rs`, `sc_b11_blend_shell.rs`), all pass
+  unchanged; for coaxial rims and facing straight edges the two readings agree.
+- **PF3049.** The pin's `bridge_round` fits every control layer along closed chains with
+  `CurveN::interpolate_closed` (the kernel's `spline_interpolation::closed_curve`, #3458): the periodic cubic,
+  derivatives equal at both ends. New `scx_make::section_blend_closed` (one body with `section_blend`, a private
+  `Along` choice): along `v` each section and each derivative column an end holds is
+  `scx_nurbs::fit::interpolate_periodic` (already the port of `closed_curve`) through every station but the last;
+  all columns share its knots (they depend on the parameters only; a mismatch is a Defect). A section whose last
+  station is not exactly its first is refused, `BlendRefusal::NotClosed` (`blend_not_closed`). `blend_between` uses
+  it when the chains are closed. Seam: one point bit for bit, normals' sine under 1e-10 at G0/G1/G2 (was 1.33e-3).
+- Tests: un-ignored `bridge.rs::a_blend_leaves_each_face_square_to_its_rim` (< 1e-6 deg) and
+  `a_blend_between_closed_rims_has_no_crease_along_its_seam`; new `scx-make` `blend::tests::a_closed_blend_runs_on_across_its_seam`
+  (stations held, first and second v-derivatives equal at the seam at every u, the open fit creases, NotClosed refused).
+  Pin tests: SolidCraft `a_blend_leaves_each_face_square_to_its_rim` and `a_blend_between_closed_rims_has_no_crease_along_its_seam`
+  ported (the two above); `a_blend_between_closed_rims_lines_their_seams_up`, `a_picked_seam_sets_where_a_closed_blend_starts`,
+  `a_blend_between_offset_strips_is_the_cubic_hermite_strip` already covered (scx `bridge.rs` tests of the same names /
+  `a_g1_blend_leaves_each_top_face_flat_and_meets_halfway`).
+- Cost (instructions:u, one P-core, release, op = op run minus load-only run, medians of 6; the harness noise is about
+  0.1M): offset boxes unaligned G1, 9 stations: main 0.70M, branch 0.73M, pin 10.26M. Closed rims R15/R25 G1 crown
+  (3, 2.43), 41 stations: main 14.43M, branch 14.51M (+0.6%: four 40-point periodic solves instead of open fits), pin 88.04M.
+
+Check lines: sampled: none. retries: none (the Along/Across and Open/Closed choices are made up front from `align`
+and the chains' closure). slow-downs: ring blend +0.6% (periodic solves, dense O(m^3) in the stations, the pin's own
+method); square unchanged within noise. pin-shape: none. solidcore bugs: none (scx differed from the pin; the pin is right).
+## PF3164 as built (12-06, area-arc-side-1): a round on an arc shorter than its diameter turns into the next side
+
+The pin's #17511 (`a_round_on_an_arc_shorter_than_its_diameter_meets_the_next_side_at_its_own_crossing`,
+pin test `pt-93fc87e4bfd7c7e7`): a prism 10 high on (0,0), (30,0), (30,20), a quarter circle of
+radius 10 about (20,20) to (20,30), (0,24), its five top edges rounded 8. The arc's round is a
+spindle band (centre circle radius 2 < ball 8, row `PF1080b`: `ExactRound::Spindle`, its face kept
+on its exact revolution net, `exact` `None`). scx refused it `NotPlanar` (row `BL14g`): the
+`BL54d` plane turn read only a ring torus.
+
+- **Route.** `turn::plane_pair` now takes a `turn::Ring` (centre circle and ball radius) from a
+  ring torus or a spindle band; `Spines::of` reads the ring. `turn::round_of` gives a face's
+  closed-form round, a spindle band's read from its net's blend where the net is unplaced.
+  `corner::mitre` sends a cylinder round and a spindle band on one plane support whose side rails
+  leave at one point (`turn::cylinder_and_spindle`) to `turn::plane_mitre`, before the
+  analytic-and-net branch (which refused `NotNet`). Where their side rails leave apart, nothing
+  changes.
+- **The net face's end.** `end_exact` ends a net face's rails within their run (`trim`, its
+  pcurve on the net the `v` row whatever the run) and fits its rib on the net (`rib_on_net`), as
+  `net_mitre` ends a net; exact faces are unchanged.
+- **The spindle's pole.** `Spines::lift` refuses a lift on the inner side of the centre circle
+  whose foot would reach the axis over the lift (`major - max r sin t > 0`), so the mitre never
+  samples across the spindle's apex (its curve formula holds only off the axis). On this case the
+  lift is on the outer side (foot radius 2 + 8 sin t, from 2 to 10): the band's face and the
+  mitre stay at radius 2 or more from the axis; the apex (`z = 2 + sqrt(60)`) is not on the face.
+  Unit test `turn::tests::a_spindle_lift_inside_its_circle_stays_off_the_axis` covers both sides
+  of the guard.
+- **Truth.** The profile is convex and every top edge is rounded 8, so the section at height
+  `2 + 8 sin p` is the profile set in by `d = 8 (1 - cos p)` (lines moved in, the arc's radius
+  `10 - d`, the arc's offset ending at its crossing with the side's): a polygon plus one circular
+  segment, exact; the volume is that area's integral over `p` (smooth; Simpson, 2000 and 200000
+  panels agree to 7e-11) plus the 2 below the rounds: 6846.9845616344. The pin builds
+  6846.98456163456 with 12 faces. scx builds within 1e-9 of the closed form, 12 faces, Full clean
+  with no findings, the vertex at the arc-side crossing and none at the far crossing, in three
+  edge orders (`tests/arc_side_turn.rs`).
+- **Count files.** `fillets_pin_tests`: `pt-93fc87e4bfd7c7e7#0` setback NotPlanar -> `built sampled
+  owed=RailBand` (the pin's band-clearance samples, an existing site, as 55 other rows of the file).
+- Check lines: retries: none (the new mitre branch is a route chosen up front from the faces'
+  forms and the side ends; no fallback). slow-downs: none known: the case was refused on main; the
+  added work is one `Blend::exact` per spindle-band face at the corner (an analysis, not a march).
+  sampled: none new (RailBand is the existing band check). pin-shape: none. solidcore bugs: none.
+- Ledger: `p2::rails_crossing` and `p2::second_order_rail_guess` (replaced) note #17511's
+  nearest crossing is `turn::Spines::crossing`, now for spindle bands too.
+
+## PF3164 review fix and PF3253 as built (12-06, area-arc-side-2)
+
+arcside-review-1 asked for two things before PF3164 merges: the V3a/V3 "wrong result" (PF3253) and
+the short-arc refusal slow-down (SD380).
+
+- **PF3253 is not a wrong result.** V3a (arc r10 about (20,20) from -15 to 90 deg, a 16 deg
+  *concave* corner at its start, top edges R8) and V3 (the same start, a convex corner at 100 deg)
+  were judged against the mitred offset. scx's default turn is `Auto` (PF505: the pin's default is
+  `Mitre`, scx's departs on purpose, `bug:mitred-round-turn`), and at a concave side edge between
+  convex rounds `Auto` sweeps the turn: a horn torus about the upright edge, the 13th face. The
+  pin under `Turn::Auto` builds the same body: V3a 7349.464331342682 (scx main and branch
+  7349.464331342683), V3 6850.898708839622 (branch 6850.898708694651). The closed form with the
+  swept turn (each offset ends square to its element at the concave vertex, an arc of radius `d`
+  about the vertex joins them) gives 7349.464331342710 and 6850.898708839435. Under `Mitre` the
+  pin refuses both ("Fillet Surface Computation Failure"); scx builds the mitre: V3a
+  7349.401601816481, V3 6850.835979168449, against the mitred closed form 7349.401602754 and
+  6850.835980251 (1.3e-10 and 1.6e-10 relative, the spindle builds' known bias, within the tests'
+  1e-9 bar), Full clean. The review compared scx's `Auto` body with the pin's `Mitre` refusal and
+  the mitred truth. PF3253 closes with no kernel change.
+- **SD380 fixed.** The plane turn's route (`turn::plane_turn`) now reads the crossing at the torus
+  edge's other end too (`turn::band_vanishes`): where both ends of the torus's edge are plane
+  turns of the same torus and the two spines' crossings, read about its axis in the edge's sense,
+  leave its band no more than the approximation tolerance, the turn is not the plane mitre's and
+  the route refuses as main did (`ViaSetback NotPlanar`), before any corner is built. Exact in the
+  closed-form crossings `plane_mitre` builds on. Elsewhere (the far end tangent, a swept turn,
+  another route) nothing is judged. V7 (30..60 R8), V7b (30..60 R6), V7c (40..50 R6) under `Auto`
+  and `Mitre`: `NotPlanar` again, at main's cost (table below). The pin refuses all three (failed
+  fillet surface; V7b `TooLarge` 3.83 `BandsOverlap`).
+- **Probes (18, both turn choices).** Every case builds or refuses as the review's table under
+  `Auto` except V7/V7b/V7c (now main's `NotPlanar`); under `Mitre` the same, with V3a 12 faces
+  7349.401601816 and V3/V3m 6850.83597917 (mitred truth). Probe: `probe_arcside.rs` with a turn
+  switch (not committed).
+- **Tests.** `arc_side_turn::a_concave_corner_at_the_arcs_start_is_swept_under_auto_and_mitred_under_mitre`
+  (V3 against both closed forms, faces 13 / 12, Full clean; the swept closed form equals the pin's
+  Auto body) and `a_short_arc_whose_band_vanishes_between_two_turns_is_refused_at_the_route` (V7,
+  V7b, V7c under both choices). No test removed.
+- Check lines: retries: none (the band test chooses the route up front; no fallback). sampled:
+  none. pin-shape: none. solidcore bugs: none (the pin's Mitre refusal of V3a/V3 is a pin limit,
+  not a wrong answer).
