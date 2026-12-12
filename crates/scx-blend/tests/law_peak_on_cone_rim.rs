@@ -348,3 +348,36 @@ fn a_law_minimum_on_a_rim_s_seam_keeps_the_corner_ball_s_zone() {
     law_corner_zone_is_the_union_s(30.0, 0.0, peak_halfway);
     law_corner_zone_is_the_union_s(30.0, 0.5, dip_halfway);
 }
+
+/// SolidCraft's `a_variable_round_peaking_halfway_round_a_cone_rim_builds_at_every_height`
+/// (`crates/engine/src/tests.rs`, PF3018 batch B1): the peaking law at every height the app
+/// test runs, 30, 300 and 1000. Each builds, checks as a solid and under the contract, takes
+/// off more than the constant round of 0.07 and less than the one of 0.14 (closed forms), and
+/// has six faces: the cone's three, the round's two and the law corner's ball. SolidCraft
+/// expects five, the pin's count, which loses the corner ball's zone on the seam
+/// (`law-corner-at-seam-zone-lost` in docs/12; truth is the union of balls, six).
+#[test]
+fn a_variable_round_peaking_halfway_round_a_cone_rim_builds_at_every_height() {
+    for h in [30.0, 300.0, 1000.0] {
+        let (body, rim, from) = cone(h);
+        let before = vol(&body);
+        let constant = |r: f64| before - core::f64::consts::TAU * section_moment(h, r);
+        let (v07, v14) = (constant(0.07), constant(0.14));
+        let law = EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::RollingBall,
+            1,
+            &[0.0, 0.0, 0.5, 1.0, 1.0],
+            &[mm(0.07), mm(0.14), mm(0.07)],
+            from,
+        )
+        .unwrap();
+        let out = rounded(&body, rim, Size::law(law));
+        let v = vol(&out);
+        assert!(
+            v14 < v && v < v07,
+            "height {h}: {v} not between {v14} and {v07}"
+        );
+        assert_eq!(out.faces().count(), 6, "height {h}");
+    }
+}

@@ -325,7 +325,10 @@ fn the_r3_corner_set_back_3_57_refuses_on_the_angle_and_3_8_builds() {
 /// each patched G2 on the body the last patch returned. The eighth patch closes the body and
 /// its orienting stitch decides the volume sign: a closed solid of 12 + 6 + 8 faces. It
 /// differs from the rolling ball's rounded block (closed form below) only inside the eight
-/// corners' 3 mm cubes, so its volume lies within 8 x 27 of that block's.
+/// corners' 3 mm cubes, so its volume lies within 8 x 27 of that block's. This is also
+/// SolidCraft's `a_box_with_every_edge_rounded_has_eight_g2_corners`
+/// (`crates/kernel-solidcore/src/corner_g2_tests.rs`, PF3018 batch B1), whose Full check is
+/// [`g2_corner_patches_check_full_clean`].
 #[test]
 fn eight_small_corners_patched_close_a_solid() {
     let (_, body) = eight_corners([30.0, 20.0, 10.0], 2.0, 3.0);
@@ -426,4 +429,203 @@ fn curvature_rounds_patched_g2_close_a_solid() {
     let (v, round) = (vol(&body), vol(&solid(Section::Circle)));
     assert!(v < 60.0 * 40.0 * 20.0, "{v}");
     assert!((v - round).abs() < 7.5 * 7.5 * 7.5, "{v} {round}");
+}
+
+/// The import check finds `body` a solid.
+fn solid(body: &Brep) {
+    let doc = Document::default();
+    let found =
+        scx_check::check(body, &mut PlainCx::new().cx(&doc), scx_check::Scope::Import).unwrap();
+    assert_eq!(found.class, scx_check::Class::Solid, "{found:?}");
+}
+
+/// The Full check finds nothing in `body`, a solid.
+fn full_clean(body: &Brep) {
+    let doc = Document::default();
+    let full =
+        scx_check::check(body, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    assert_eq!(full.class, scx_check::Class::Solid, "{full:?}");
+    assert!(
+        full.list.is_empty() && full.undecided.is_empty(),
+        "{full:?}"
+    );
+}
+
+/// SolidCraft's `the_box_corner_g2_patch_is_a_closed_solid_curvature_continuous_to_its_neighbours`
+/// (`crates/kernel-solidcore/src/corner_g2_tests.rs`, PF3018 batch B1): the 60 x 40 x 20
+/// block's corner rounded r 5, set back the default 7.5 (1.5 r) at the corner's vertex and
+/// patched G2: one closed solid of the block's six faces, the three rounds and the patch
+/// (10; its Full check is [`g2_corner_patches_check_full_clean`]; that it stays within the
+/// block is [`the_box_corner_g2_patch_stays_inside_the_box`]). The app test's curvature-jump
+/// survey of the patch's seams clear of the hole's corners is the pin's own station
+/// sampling; scx-blend's `g2_corner_truth` proves its corner fills' seams G2 instead.
+#[test]
+fn the_box_corner_g2_patch_is_a_closed_solid_curvature_continuous_to_its_neighbours() {
+    let doc = Document::default();
+    let (sheet, hole) = open_corner_at([60.0, 40.0, 20.0], 5.0, [7.5; 3], true);
+    let p = patch_loop(
+        &sheet,
+        &hole,
+        Continuity::G2,
+        &[],
+        0.0,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let body = &p.done.body;
+    assert!(open_edges(body).is_empty());
+    assert_eq!(body.faces().count(), 10);
+    solid(body);
+}
+
+/// SolidCraft's `a_concave_corner_takes_the_g2_patch_too` (`crates/kernel-solidcore/src/
+/// corner_g2_tests.rs`, PF3018 batch B1): the 60 x 40 x 20 block less the block from
+/// `(40, 20, 10)` to `(70, 50, 30)`, its notch's three concave edges at `(40, 20, 10)` rounded
+/// r 5, set back 7.5 at that vertex and patched G2: one closed solid (its Full check is
+/// [`g2_corner_patches_check_full_clean`]) with the faces the rolling ball's corner has (the
+/// same blend, not set back).
+#[test]
+fn a_concave_corner_takes_the_g2_patch_too() {
+    let doc = Document::default();
+    let cx = || PlainCx::new();
+    let a = scx_make::block(
+        &Frame::WORLD,
+        [60.0, 40.0, 20.0].map(mm),
+        &mut cx().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let at = Frame::new(
+        Point3::new(40.0, 20.0, 10.0),
+        scx_num::vector3d::Vec3::Z,
+        scx_num::vector3d::Vec3::X,
+    )
+    .unwrap();
+    let b = scx_make::block(&at, [30.0, 30.0, 20.0].map(mm), &mut cx().cx(&doc))
+        .unwrap()
+        .body;
+    let notched =
+        scx_boolean::boolean(&a, &b, scx_boolean::BooleanOp::Subtract, &mut cx().cx(&doc))
+            .unwrap()
+            .body;
+    let edge_at = |p: Point3| {
+        notched
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - p).length() < 1e-6
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let es = vec![
+        edge_at(Point3::new(50.0, 20.0, 10.0)),
+        edge_at(Point3::new(40.0, 30.0, 10.0)),
+        edge_at(Point3::new(40.0, 20.0, 15.0)),
+    ];
+    let corner = notched
+        .vertices()
+        .find(|v| (v.point() - Point3::new(40.0, 20.0, 10.0)).length() < 1e-9)
+        .map(scx_brep::Vertex::id);
+    let ask = scx_blend::BlendAsk {
+        edges: es.clone(),
+        size: scx_blend::Size::Radius(mm(5.0)),
+        section: Section::Circle,
+    };
+    let ball = scx_blend::blend_with(
+        &notched,
+        std::slice::from_ref(&ask),
+        &scx_blend::BlendOptions::default(),
+        &mut cx().cx(&doc),
+    )
+    .unwrap()
+    .done
+    .body;
+    let opts = scx_blend::BlendOptions {
+        setbacks: es
+            .iter()
+            .map(|&edge| scx_blend::SetBack {
+                edge,
+                vertex: corner,
+                distance: mm(7.5),
+            })
+            .collect(),
+        ..scx_blend::BlendOptions::default()
+    };
+    let o = scx_blend::blend_open(&notched, &[ask], &opts, &mut cx().cx(&doc)).unwrap();
+    assert_eq!(o.holes.len(), 1);
+    let hole: Vec<EdgeId> = o.holes[0].edges.iter().map(|x| x.edge).collect();
+    let p = patch_loop(
+        &o.done.body,
+        &hole,
+        Continuity::G2,
+        &[],
+        0.0,
+        &mut cx().cx(&doc),
+    )
+    .unwrap();
+    let g2 = &p.done.body;
+    assert!(open_edges(g2).is_empty());
+    solid(g2);
+    assert_eq!(g2.faces().count(), ball.faces().count());
+}
+
+/// The Full check of SolidCraft's G2 corner bodies (PF3018 batch B1: the eight corners of
+/// [`eight_small_corners_patched_close_a_solid`] and the box corner; the concave corner's
+/// patch is left the same way), which the pin finds clean: scx leaves the patch's pairs with the rounds it meets undecided
+/// (`SsiRefused` `Unresolved` along the shared, G2 edges).
+#[test]
+#[ignore = "PF2861: Full leaves a G2 corner patch's pairs with its rounds undecided"]
+fn g2_corner_patches_check_full_clean() {
+    let (_, eight) = eight_corners([30.0, 20.0, 10.0], 2.0, 3.0);
+    full_clean(&eight);
+    let doc = Document::default();
+    let (sheet, hole) = open_corner_at([60.0, 40.0, 20.0], 5.0, [7.5; 3], true);
+    let p = patch_loop(
+        &sheet,
+        &hole,
+        Continuity::G2,
+        &[],
+        0.0,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    full_clean(&p.done.body);
+}
+
+/// The box corner of [`the_box_corner_g2_patch_is_a_closed_solid_curvature_continuous_to_its_neighbours`]
+/// stays within the block (SolidCraft's bound, 1e-6): the body is convex and the patch meets
+/// each plane tangentially, so the box of its points is the block's. scx's patch reaches
+/// about 7e-6 past `z = 20` (2.3e-6 past `y = 40`) inside its trim, as at the long setbacks.
+#[test]
+#[ignore = "PF2211: the matched G2 fill bulges past the box planes (7e-6 at setback 7.5)"]
+fn the_box_corner_g2_patch_stays_inside_the_box() {
+    let doc = Document::default();
+    let (sheet, hole) = open_corner_at([60.0, 40.0, 20.0], 5.0, [7.5; 3], true);
+    let p = patch_loop(
+        &sheet,
+        &hole,
+        Continuity::G2,
+        &[],
+        0.0,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let body = &p.done.body;
+    let region = body.regions().find(|r| r.is_solid()).unwrap().id();
+    let b = scx_bodyq::tight_boxes(
+        body,
+        scx_brep::Entity::Region(region),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .inner;
+    let (lo, hi) = (b.min(), b.max());
+    assert!(
+        (lo - Point3::ORIGIN).length() < 1e-6
+            && (hi - Point3::new(60.0, 40.0, 20.0)).length() < 1e-6,
+        "{b:?}"
+    );
 }

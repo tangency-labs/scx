@@ -2535,3 +2535,127 @@ fn an_oblique_chain_is_cut_where_the_path_s_curvature_jumps() {
         }
     }
 }
+
+/// SolidCraft's `a_helical_rail_twists_a_square` (`crates/kernel-solidcore/src/
+/// sweep_rails_tests.rs`, PF3018 batch B1): a 10 x 10 square swept 40 up the z axis with a
+/// rail from its corner `(5, 5)` turning a quarter turn about the path at the corner's radius
+/// (a 201-point polyline on the helix), fitted by scale, is the square twisted a quarter turn:
+/// every section is the square turned, so the volume stays 4000 (to the polyline's chords,
+/// 2e-3), halfway up its corners stand on the axes (the box reaches `5 sqrt 2`), and the edge
+/// up from `(5, 5, 0)` ends at `(-5, 5, 40)`, none at `(5, 5, 40)`.
+#[test]
+fn a_helical_rail_twists_a_square() {
+    let r = 50f64.sqrt();
+    let rail: Vec<Point3> = (0..=200)
+        .map(|i| {
+            let u = f64::from(i) / 200.0;
+            let a = PI / 4.0 + u * PI / 2.0;
+            p3(r * fmath::cos(a), r * fmath::sin(a), 40.0 * u)
+        })
+        .collect();
+    let path = PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 40.0),
+        ])],
+    };
+    let region = Region::new(square(5.0), vec![], doc().resolution()).unwrap();
+    let (b, ..) = railed(
+        &region,
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &path,
+        &Rails::One(polyline_rail(&rail)),
+        RailFit::Scale,
+    )
+    .unwrap();
+    solid(&b);
+    near(volume(&b), 4000.0, 2e-3, "volume");
+    // the box's x and y reach, over points along the edges (the corners' paths)
+    let (mut mx, mut my) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for e in b.edges() {
+        if let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() {
+            for i in 0..=400 {
+                let q = curve.point(interval.min() + interval.length() * f64::from(i) / 400.0);
+                mx = mx.max(q.x);
+                my = my.max(q.y);
+            }
+        }
+    }
+    assert!((mx - r).abs() < 0.05 && (my - r).abs() < 0.05, "{mx} {my}");
+    let ends: Vec<(Point3, Point3)> = b
+        .edges()
+        .filter_map(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => {
+                Some((curve.point(interval.min()), curve.point(interval.max())))
+            }
+            scx_brep::EdgeShape::Collapsed => None,
+        })
+        .collect();
+    let joins = |p: Point3, q: Point3| {
+        ends.iter().any(|&(a, b)| {
+            ((a - p).length() < 1e-3 && (b - q).length() < 1e-3)
+                || ((a - q).length() < 1e-3 && (b - p).length() < 1e-3)
+        })
+    };
+    assert!(joins(p3(5.0, 5.0, 0.0), p3(-5.0, 5.0, 40.0)), "{ends:?}");
+    assert!(!joins(p3(5.0, 5.0, 0.0), p3(5.0, 5.0, 40.0)));
+}
+
+/// Case 1 of SolidCraft's `sweep_pipe_along_contiguous_tangent_3d_arcs_in_different_planes`
+/// (`crates/kernel-solidcore/src/tests.rs`, PF3018 batch B1; its case 2 is
+/// [`a_circle_along_tangent_3d_arcs_with_a_tiny_rounded_bridge_is_a_tube`]): a radius 3 pipe
+/// along three directly joined exact arcs of bend radius 50 (53, 60 and 45 degrees), each
+/// in a plane square to the last's: a clean solid of volume `pi r^2 50 (53 + 60 + 45)` degrees
+/// in radians (the app's bound 1e-3; the walls are exact, so 1e-6).
+#[test]
+fn a_circle_along_three_joined_tangent_3d_arcs_is_a_tube() {
+    let (bend_r, pipe_r) = (50.0_f64, 3.0_f64);
+    let (ang1, ang2, ang3) = (53f64.to_radians(), 60f64.to_radians(), 45f64.to_radians());
+    let p1_end = p3(
+        bend_r * fmath::sin(ang1),
+        bend_r * (1.0 - fmath::cos(ang1)),
+        0.0,
+    );
+    let t1 = Vec3::new(fmath::cos(ang1), fmath::sin(ang1), 0.0);
+    let n2 = Vec3::Z;
+    let p2_end =
+        p1_end + t1 * (bend_r * fmath::sin(ang2)) + n2 * (bend_r * (1.0 - fmath::cos(ang2)));
+    let t2 = t1 * fmath::cos(ang2) + n2 * fmath::sin(ang2);
+    let n3 = Vec3::new(-fmath::sin(ang1), fmath::cos(ang1), 0.0);
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            PathSeg::Arc {
+                a: Point3::ORIGIN,
+                centre: p3(0.0, bend_r, 0.0),
+                axis: Vec3::Z,
+                angle: ang1,
+            },
+            PathSeg::Arc {
+                a: p1_end,
+                centre: p1_end + n2 * bend_r,
+                axis: t1.cross(n2),
+                angle: ang2,
+            },
+            PathSeg::Arc {
+                a: p2_end,
+                centre: p2_end + n3 * bend_r,
+                axis: t2.cross(n3),
+                angle: ang3,
+            },
+        ])],
+    };
+    let got = sweep(
+        &circle(pipe_r),
+        &plane(Point3::ORIGIN, Vec3::X),
+        &path,
+        Shape::PLAIN,
+    );
+    let (body, ..) = got.unwrap();
+    near(
+        volume(&body),
+        PI * pipe_r * pipe_r * bend_r * (ang1 + ang2 + ang3),
+        1e-6,
+        "volume",
+    );
+    solid(&body);
+}
