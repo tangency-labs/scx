@@ -90274,3 +90274,43 @@ Input refusals found by SolidCraft tests (PF3018 B30); no pin op for the first, 
 - Not fixed, listed: `Body::placed` / `Body::turned` take a non-finite angle or axis and build (`gap` refuses it later, tested); `Body::from_segments` does not check the loop closes or is simple; `scx_planar::tidy::near` answers `Ok(false)` for a non-finite point or tolerance instead of refusing.
 
 Check lines: sampled: none. retries: none. slow-downs: none (input checks only; one finiteness scan and one orientation per `from_segments`, one `is_finite` pair per `classify`). pin-shape: none. solidcore bugs: none.
+## PF3221 as built (12-06, tube-lid-1): a patch that leaves open edges returns the sheet
+
+**Cause.** `scx_surfacing::fill::patch_edges` ran the solid contract (`exit_since`) on every
+result. `scx_repair::patch_loop` already patched one loop of a sheet with two open loops (the
+stitched tube of SolidCraft's `a_loop_across_two_surfaces_...`) correctly, the lid joined in
+place and the other loop left open; the contract's test 2 then refused the sheet as
+`FaceNotBounding{face 0}` (a sheet bounds no material). The box less its top passed because its
+patch closes the last hole. Loop orientation, the loop picked and the stitch's shared edges
+were all right.
+
+**Fix.** `Patch::body` is now `Filled`: `Solid(Featured)` when the patch closed the body, proved
+at the exit as before, and `Sheet(Done)` otherwise, records finished but no contract, as the
+stitch of sheets and the bridges return sheets. The choice reads the repair's own closing test
+(no open edge left, the same test that sends the body to the orienting stitch), once, on the
+result: no route is tried and dropped. The same path now returns a solid's rim patched alone
+(PF2701) as its one-face sheet, which also failed at the contract before. Callers read
+`patch.body.solid()` (the solid) or `Outcome::body` (either).
+
+**Tests.** `sc_b26::a_loop_across_two_surfaces_follows_edges_that_moved_within_the_picks_reach`
+un-ignored and widened: top loop with picks 0.3 inside and on the edges, either wall first; the
+bottom loop; a tube of three walls (an L and two single walls); both ends in turn close the
+10 x 10 x 5 box (a proved solid, volume enclosure holds 500, area 400); the far pick is refused
+as `NoEdgeAt` at `Stage::Params` (the ported test said `Select`; `nearest_edge` raises it at
+Params as documented). Each tube result: a sheet, plane fill, 4 edges, 1 face, area 300, 5
+faces, 4 edges still open. New `fill::a_solids_rim_gives_its_patch_alone_as_a_sheet`. Existing
+fill tests read `body.solid()`; no test removed. The pin's own test (SolidCraft's adapter
+`patch_edges_across`) returns the lid alone (area 100); scx returns the walls with the lid
+(area 300), the result the row names as truth.
+
+**Cost** (instructions:u, one core, best of 3; scx from the test profile, debug assertions on;
+the pin's probe release): stitch + `patch_edges` on the tube's top loop, run minus stitch-only
+run. main 0.333 M (refused at the contract), branch 0.335 M (built, +0.7%), pin
+(`patch_edges_across`, its own stitch included, plus `measure` of the lid) 21.47 M. A body the
+patch closes pays one `open_edges` scan more before the contract (linear in edges; not measured
+alone).
+
+Check lines: sampled: none. retries: none (one decision from the result's open edges, the
+repair's own test). slow-downs: +0.7% on the tube case against main's refusal; the open-edge scan
+on closing patches, not measured alone. pin-shape: none. solidcore bugs: none. Ledger: no pin
+function (the pin's entry is SolidCraft's adapter `patch_edges_across`, not in the ledger).
