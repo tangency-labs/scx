@@ -116,6 +116,7 @@ mod sc_join_bezier;
 mod sc_join_spans;
 mod sc_loft_rounded_corner;
 mod sc_perforated;
+mod sc_revolve_shell;
 mod sc_round_pads;
 mod sc_section_blend;
 mod sc_sheets_and_sides;

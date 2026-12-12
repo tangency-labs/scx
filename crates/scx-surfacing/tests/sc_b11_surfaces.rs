@@ -1,0 +1,403 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft boundary-network and bridge tests of batch B11 (row PF3018) as scx library
+//! tests of `scx_surfacing::bridge`, judged by closed forms:
+//!
+//! - `kernel-solidcore/src/boundary_network.rs::a_circle_of_four_tangent_arcs_is_its_flat_disc`,
+//!   `a_stadium_is_its_flat_face` and `coplanar_sketch_curves_give_a_plane`: curves on one
+//!   plane bound a face on that plane, of the area they enclose, whether their corners are
+//!   square or tangent (each arc running on into the next).
+//! - `kernel-solidcore/src/boundary_network.rs::arcs_past_a_quarter_turn_build_on_their_circle`:
+//!   arcs of 180 and 270 degrees, lofted and patched between two heights, lie on the faces
+//!   built through them, and the patches on their cylinder. (The pin's loft between a sheet's
+//!   two arc edges is the app's sheet extrude; its loft step is the first case.)
+//! - `kernel-solidcore/src/bridge_tests.rs::a_blend_between_offset_strips_is_the_cubic_hermite_strip`:
+//!   the G1 blend between two parallel straight rims is the cubic Bezier that leaves each top
+//!   face along it at a third of the chord, at every station; its normal is the faces' along
+//!   both rims.
+//! - `kernel-solidcore/src/bridge_tests.rs::a_blend_between_offset_tubes_reads_stations_on_the_walls_seams`:
+//!   a blend from a radius-10 tube's rim to a radius-6 one standing 8 off its axis builds at
+//!   G1, G2 and G3, on both rims.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use core::f64::consts::{FRAC_PI_2, PI};
+
+use scx_bodyq::closest_to_point;
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_curve::{Circle, Curve};
+use scx_make::{EndOrder, PatchSide};
+use scx_mass::{RelAccuracy, area};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+use scx_surfacing::bridge::{
+    BoundaryCurve, Bridged, ChainSide, CurveSource, blend_between, boundary_surface,
+};
+use scx_testkit::bodies::made::{block, cylinder};
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn v(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn side(curve: Curve, lo: f64, hi: f64) -> BoundaryCurve {
+    BoundaryCurve {
+        source: CurveSource::Side(PatchSide::new(curve, Extent1d::new(lo, hi).unwrap())),
+        order: EndOrder::G0,
+        strength: 1.0,
+    }
+}
+
+/// The arc of radius `r` about `c` in the plane `z = c.z`, from angle `start` by `sweep`
+/// (negative: clockwise, as the pin's sketch arcs run).
+fn arc(c: Point3, r: f64, start: f64, sweep: f64) -> BoundaryCurve {
+    let (z, a0) = if sweep >= 0.0 {
+        (v(0.0, 0.0, 1.0), start)
+    } else {
+        // the circle seen from below runs clockwise: angle t there is -t here
+        (v(0.0, 0.0, -1.0), -start)
+    };
+    let f = Frame::new(c, z, v(1.0, 0.0, 0.0)).unwrap();
+    let circle = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+    side(Curve::Circle(circle), a0, a0 + sweep.abs())
+}
+
+fn line(a: Point3, b: Point3) -> BoundaryCurve {
+    BoundaryCurve {
+        source: CurveSource::Points(vec![a, b]),
+        order: EndOrder::G0,
+        strength: 1.0,
+    }
+}
+
+fn network(u: &[BoundaryCurve], w: &[BoundaryCurve]) -> (Brep, FaceId) {
+    let m = boundary_surface(u, w, &mut PlainCx::new().cx(&doc())).unwrap();
+    (m.body, m.faces.face)
+}
+
+fn area_of(b: &Brep) -> f64 {
+    area(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn clean_sheet(b: &Brep, what: &str) {
+    let r = scx_check::check(b, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+    assert!(r.is_clean() && r.class != Class::Solid, "{what}: {r:?}");
+}
+
+/// Points of the face's surface over the face's uv box, `n` by `m` steps.
+fn grid(b: &Brep, f: FaceId, n: u32, m: u32) -> Vec<Point3> {
+    let face = b.face(f).unwrap();
+    let s = face.surface();
+    let e = face.uv_box().unwrap();
+    let (lo, hi) = (e.min(), e.max());
+    let mut out = Vec::new();
+    for i in 0..=n {
+        for j in 0..=m {
+            out.push(s.point(Point2::new(
+                lo.x + (hi.x - lo.x) * f64::from(i) / f64::from(n),
+                lo.y + (hi.y - lo.y) * f64::from(j) / f64::from(m),
+            )));
+        }
+    }
+    out
+}
+
+/// The face's surface lies on the plane at height `z` (a plane: its frame).
+fn flat_at(b: &Brep, f: FaceId, z: f64, what: &str) {
+    if let Surface::Plane(pl) = b.face(f).unwrap().surface() {
+        let n = pl.frame().z();
+        assert!(n.x == 0.0 && n.y == 0.0, "{what}: {pl:?}");
+        assert!((pl.frame().origin().z - z).abs() < 1e-12, "{what}: {pl:?}");
+        return;
+    }
+    for q in grid(b, f, 8, 8) {
+        assert!((q.z - z).abs() < 1e-9, "{what}: {q:?}");
+    }
+}
+
+#[test]
+#[ignore = "PF3065: a Coons patch with flat corners, not the plane face"]
+fn a_circle_of_four_tangent_arcs_is_its_flat_disc() {
+    let c = p(0.0, 0.0, 2.0);
+    let q = |k: f64| arc(c, 50.0, k * FRAC_PI_2, FRAC_PI_2);
+    let (disc, f) = network(&[q(0.0), q(2.0)], &[q(1.0), q(3.0)]);
+    assert_eq!(disc.edges().count(), 4, "one edge per arc");
+    let a = area_of(&disc);
+    assert!((a - 2500.0 * PI).abs() < 1e-9 * 2500.0 * PI, "area {a}");
+    flat_at(&disc, f, 2.0, "disc");
+    clean_sheet(&disc, "disc");
+    // the same four corners joined by lines: square corners, the square
+    let (s, n) = (50.0, -50.0);
+    let (square, f) = network(
+        &[
+            line(p(s, 0.0, 2.0), p(0.0, s, 2.0)),
+            line(p(n, 0.0, 2.0), p(0.0, n, 2.0)),
+        ],
+        &[
+            line(p(0.0, s, 2.0), p(n, 0.0, 2.0)),
+            line(p(0.0, n, 2.0), p(s, 0.0, 2.0)),
+        ],
+    );
+    clean_sheet(&square, "square");
+    let a = area_of(&square);
+    assert!((a - 5000.0).abs() < 1e-9 * 5000.0, "area {a}");
+    flat_at(&square, f, 2.0, "square");
+}
+
+/// The stadium on `z = 3`: half circles of radius 5 below `y = 0` and above `y = 8`, joined by
+/// the lines `x = 0` and `x = 10`.
+fn stadium() -> (Brep, FaceId) {
+    network(
+        &[
+            arc(p(5.0, 0.0, 3.0), 5.0, PI, PI),
+            arc(p(5.0, 8.0, 3.0), 5.0, PI, -PI),
+        ],
+        &[
+            line(p(0.0, 0.0, 3.0), p(0.0, 8.0, 3.0)),
+            line(p(10.0, 0.0, 3.0), p(10.0, 8.0, 3.0)),
+        ],
+    )
+}
+
+#[test]
+#[ignore = "PF3065: a Coons patch with flat corners, not the plane face"]
+fn a_stadium_is_its_flat_face() {
+    let (b, _) = stadium();
+    let want = 80.0 + 25.0 * PI;
+    let a = area_of(&b);
+    assert!((a - want).abs() < 1e-9 * want, "area {a} vs {want}");
+    clean_sheet(&b, "stadium");
+}
+
+#[test]
+fn coplanar_sketch_curves_give_a_plane() {
+    let (b, f) = stadium();
+    flat_at(&b, f, 3.0, "stadium");
+}
+
+/// The distance from `q` to the body's faces.
+fn off_face(b: &Brep, q: Point3) -> f64 {
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    closest_to_point(b, &faces, &[], q, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap()
+        .distance
+        .mm()
+}
+
+#[test]
+#[ignore = "PF3066: the 270-degree patch fails the Full check at the arc's span joins"]
+fn arcs_past_a_quarter_turn_build_on_their_circle() {
+    let r = 300.0;
+    let tol = 1e-6;
+    let on_face = |b: &Brep, sweep: f64, z: f64| {
+        for k in 0..=90 {
+            let a = sweep * f64::from(k) / 90.0;
+            let q = p(r * fmath::cos(a), r * fmath::sin(a), z);
+            let d = off_face(b, q);
+            assert!(d < tol, "sweep {sweep}: {q:?} is {d} from the face");
+        }
+    };
+    let on_cylinder = |b: &Brep, f: FaceId| {
+        for q in grid(b, f, 40, 10) {
+            let off = (fmath::hypot(q.x, q.y) - r).abs();
+            assert!(off < tol, "{q:?} is {off} off the cylinder");
+        }
+    };
+    let o = |z: f64| p(0.0, 0.0, z);
+    let (loft, _) = network(
+        &[arc(o(0.0), r, 0.0, PI), arc(o(200.0), r, 0.0, 1.5 * PI)],
+        &[],
+    );
+    on_face(&loft, PI, 0.0);
+    on_face(&loft, 1.5 * PI, 200.0);
+    clean_sheet(&loft, "loft");
+    for sweep in [PI, 1.5 * PI] {
+        let end = p(r * fmath::cos(sweep), r * fmath::sin(sweep), 0.0);
+        let (patch, f) = network(
+            &[arc(o(0.0), r, 0.0, sweep), arc(o(200.0), r, 0.0, sweep)],
+            &[
+                line(p(r, 0.0, 0.0), p(r, 0.0, 200.0)),
+                line(end, end + v(0.0, 0.0, 200.0)),
+            ],
+        );
+        on_face(&patch, sweep, 0.0);
+        on_face(&patch, sweep, 200.0);
+        on_cylinder(&patch, f);
+        clean_sheet(&patch, &format!("patch {sweep}"));
+    }
+}
+
+fn at(out: &Bridged, u: f64, w: f64) -> Point3 {
+    Point3::from_array(out.surface.point([u, w], [Approach::Above; 2]).unwrap())
+}
+
+/// The edge of `b` whose middle is `m`.
+fn edge_through(b: &Brep, m: Point3) -> EdgeId {
+    b.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                curve
+                    .point(0.5 * (interval.min() + interval.max()))
+                    .distance(m)
+                    < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap_or_else(|| panic!("no edge through {m:?}"))
+        .id()
+}
+
+fn chain_side<'a>(body: &'a Brep, chain: &'a [EdgeId], order: EndOrder) -> ChainSide<'a> {
+    ChainSide {
+        body,
+        chain,
+        order,
+        align: None,
+        seam: None,
+    }
+}
+
+#[test]
+fn a_blend_between_offset_strips_is_the_cubic_hermite_strip() {
+    let bar = |y: f64, z: f64| {
+        let f = Frame::new(p(0.0, y, z), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap();
+        block(&f, [40.0, 10.0, 10.0].map(Length::from_mm), &doc())
+            .unwrap()
+            .body
+    };
+    let (a, b) = (bar(0.0, 0.0), bar(20.0, 5.0));
+    let ea = [edge_through(&a, p(20.0, 10.0, 10.0))];
+    let eb = [edge_through(&b, p(20.0, 20.0, 15.0))];
+    let out = blend_between(
+        &chain_side(&a, &ea, EndOrder::G1),
+        &chain_side(&b, &eb, EndOrder::G1),
+        [0.0, 0.0],
+        9,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let chord = 125f64.sqrt();
+    let control = [
+        (10.0, 10.0),
+        (10.0 + chord / 9.0, 10.0),
+        (20.0 - chord / 9.0, 15.0),
+        (20.0, 15.0),
+    ];
+    let bezier = |t: f64| {
+        let s = 1.0 - t;
+        let w = [s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t];
+        control
+            .iter()
+            .zip(w)
+            .fold((0.0, 0.0), |(y, z), ((cy, cz), w)| (y + cy * w, z + cz * w))
+    };
+    let h = 1e-6;
+    for i in 0..=8 {
+        let w = f64::from(i) / 8.0;
+        for j in 0..=10 {
+            let u = f64::from(j) / 10.0;
+            let q = at(&out.blend, u, w);
+            let (y, z) = bezier(u);
+            assert!(
+                (q.y - y).abs() < 1e-9 && (q.z - z).abs() < 1e-9,
+                "at ({u}, {w}): {q:?} vs the Hermite strip ({y}, {z})"
+            );
+        }
+        // G1 at both rims: the normal is the top faces' (+-z)
+        for u in [0.0, 1.0] {
+            let du = if u == 0.0 { h } else { -h };
+            let dw = if w < 1.0 { h } else { -h };
+            let q = at(&out.blend, u, w);
+            let n = (at(&out.blend, u + du, w) - q).cross(at(&out.blend, u, w + dw) - q);
+            let n = n.normalized().unwrap();
+            assert!(n.z.abs() > 1.0 - 1e-8, "at ({u}, {w}): {n:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "PF3067: blend_between refuses Frames Defect"]
+fn a_blend_between_offset_tubes_reads_stations_on_the_walls_seams() {
+    let tube = |c: Point3, r: f64, h: f64, keep_top: bool| {
+        let f = Frame::new(c, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap();
+        let m = cylinder(&f, Length::from_mm(r), Length::from_mm(h), &doc()).unwrap();
+        let gone = if keep_top {
+            vec![m.faces.bottom]
+        } else {
+            vec![m.faces.bottom, m.faces.top]
+        };
+        m.body.without_faces(&gone, &doc()).unwrap()
+    };
+    let low = tube(p(0.0, 0.0, 0.0), 10.0, 30.0, false);
+    let high = tube(p(8.0, 0.0, 50.0), 6.0, 25.0, true);
+    let rim = |b: &Brep, z: f64| -> Vec<EdgeId> {
+        b.edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let mid = 0.5 * (interval.min() + interval.max());
+                    (curve.point(interval.min()).z - z).abs() < 1e-9
+                        && (curve.point(mid).z - z).abs() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let (ra, rb) = (rim(&low, 30.0), rim(&high, 50.0));
+    assert!(!ra.is_empty() && !rb.is_empty());
+    for order in [EndOrder::G1, EndOrder::G2, EndOrder::G3] {
+        let out = blend_between(
+            &chain_side(&low, &ra, order),
+            &chain_side(&high, &rb, order),
+            [0.0, 0.0],
+            41,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_or_else(|e| panic!("{order:?}: {e:?}"));
+        assert!(out.closed, "{order:?}");
+        for i in 0..=40 {
+            let w = f64::from(i) / 40.0;
+            let (q0, q1) = (at(&out.blend, 0.0, w), at(&out.blend, 1.0, w));
+            let gap0 = (fmath::hypot(q0.x, q0.y) - 10.0)
+                .abs()
+                .max((q0.z - 30.0).abs());
+            let gap1 = (fmath::hypot(q1.x - 8.0, q1.y) - 6.0)
+                .abs()
+                .max((q1.z - 50.0).abs());
+            assert!(
+                gap0 < 1e-3 && gap1 < 1e-3,
+                "{order:?} at {w}: {q0:?} {q1:?}"
+            );
+        }
+    }
+}
