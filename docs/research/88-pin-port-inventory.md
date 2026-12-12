@@ -92254,3 +92254,63 @@ Check lines: sampled: none. retries: none (the verification build always ends in
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3008 as built (12-06, rod-rim-1): a march exit predicted on a rim stretch ends at its touch
+
+**Cause.** `rim_curves::trace` was not what gave no answer: on the 7 seam-1 rod cases
+(`SEAMS[1]`, rod moved across the rim by `+1e-12` u/rt/tr, `-1e-10` u/rt, `+-1e-9` u) the sides'
+search found the two rim stretches and the two rim points at the rod's far end, `answer`
+marched the walls' sections from those points, and the march (`marched`, `Cut::Undecided`) was
+`Stalled` short of the rims' touches (`1.9e-5` short at `+1e-12`, `1.2e-4` at `+1e-9`;
+`Uncertified` `9e-5` short at `-1e-9`), so `rim_stretch` refused `Unresolved` at the touch.
+On the way in, every step that left the extent across the rim solved its exit on the edge
+(`Fix::Edge`), and every such solve failed: the rim is all intersection there (both rims
+within `1e-12..1e-9` of each other), so the edge's Newton system has no one point to fix
+(PF1685's remark that the exit "fixes no point of it", here not even converging). The step was
+halved below the resolution and the walk stalled. At `+1e-11` one solve happened to converge
+`1.4e-4` short of the touch, so that case built.
+
+**Change** (`scx-ssi` `general::march`, `March::along_exit`, called at the head of each step
+try). Where a step's predicted exit across an extent edge (not a seam) lies within `NEAR`
+coincidences of a curve of `along` at its own parameters on both surfaces (the test
+`along_node` applies to a solved exit), the exit is the curve's touch found by `stretch_touch`
+within the step `h` of that point, taken if it is ahead of the step's start within twice `h`
+and inside the extents; otherwise the step is solved as before. The arc then ends at the
+stretch node as a solved exit did (`along_end`). Decided from the prediction before the edge is
+solved, not after a failed solve: no retry. Only `rim_curves` passes `along` to the march, so
+nothing else can reach it.
+
+**Effect** (rod sweep cases, test profile). Built Full-clean (no violations, Full `list` empty,
+undecided as unmoved 4/5/6), volumes `1.16e-10` from the moved quadrature: seam 1 `+1e-12`
+u/rt/tr, `+1e-9` u/rt/tr (6 cases; on rs-5 `+1e-12` x3 and `+1e-9` u refused `Unresolved`, on
+main built with uv gaps / Full findings; `+1e-9` rt/tr: main `Imprint` / `ThinnerThanResolution`
+refusals). Still refused: `-1e-10` u/rt, `-1e-9` u (and `-1e-10` tr, `-1e-9` rt/tr): the section
+is now traced, but stage 4 leaves the top half of the stretch undecided (`UndecidedSpan` on the
+thread's face, mapped to `Nurbs AfterFoot` at the rod's edge 2): the piece runs from a merged
+point `3.5e-5` below the rim beside the touch at `x = 5.9` and its middle lies on the thread
+face's rim edge (cause not followed further). That is scx-boolean stage 4, not `rim_curves`:
+new row asked of the coordinator. Every other `rod_into_thread` and `sweep_screw` test and the whole scx-ssi
+program pass unchanged.
+
+**Cost** (op-only instructions:u, best of 3, one core, server lane, scx test profile with debug
+assertions on, so scx reads high against the pin's release; main / this / pin, pin probe at
+`rf0`, rod first for u): `+1e-12` u 3.03G (refused) / 9.28G / 3.95G, rt 3.03G / 9.30G / 2.65G,
+tr 3.03G / 9.27G / 3.98G; `+1e-9` u 3.62G / 10.15G / 4.13G, rt 3.61G / 9.92G / 2.94G, tr 3.71G /
+10.15G / 0.96G (pin refuses `Status(1001)`). Unchanged built cases: seam 1 `+1e-11` u 10.11G /
+10.04G; seam 0 `dx 0` u 8.22G / 8.21G; seam 0 `+1e-12` u 8.38G / 8.36G. Refused cases that now
+run further before refusing: `-1e-10` u 3.76G / 6.75G, rt 3.66G / 6.73G; `-1e-9` u 3.73G /
+6.73G (over main: they trace the section and refuse in stage 4).
+
+**Tests.** `rod_into_thread::a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches`
+(seam 1, `+1e-12` and `+1e-9`, four ops each: clean, Full list empty, volume within `1e-9` of
+the moved quadrature). No pin test applies (the pin has no such exit; its trace ends where it
+stops).
+
+retries: none (the route is chosen from the step's prediction before the edge solve; a solve
+is never retried by the other route). slow-downs: the built cases cost 2.3-3.4x the pin on the
+test profile (the rod's known cost, SD361); the 3 still-refused negative cases cost 1.8x main
+(they now reach stage 4); per step try that leaves an extent with a stretch passed, one
+inversion on each stretch and, where the prediction is on it, one `stretch_touch` scan (32
+evaluations plus a bisection). sampled: none new (the along reading's `Owed::BoundaryCurve` as
+before). solidcore bugs: none (the pin refuses `+1e-9` thread less rod with `Status(1001)`;
+not a wrong answer). pin-shape: none.
