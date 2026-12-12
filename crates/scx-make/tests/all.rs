@@ -127,6 +127,7 @@ mod sc_b28_tess;
 mod sc_b29_threads;
 mod sc_b30_make;
 mod sc_b31;
+mod sc_b32_make;
 mod sc_b33_crease;
 mod sc_b33_make;
 mod sc_b9_curves;
