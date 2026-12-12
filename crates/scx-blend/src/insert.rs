@@ -1480,9 +1480,23 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // an edge picked twice in one request is one pick (07 §12 rule 5, row `PF3132`); an edge
-    // asked at two sizes is still refused by the plan ([`PlanError::Twice`])
-    let once = one_pick_each(asks);
-    let asks = once.as_deref().unwrap_or(asks);
+    // asked at two sizes is still refused by the plan ([`PlanError::Twice`]). An ask left out
+    // whole renumbers the rest: the made faces and refusals name the asks as given.
+    let Some(once) = one_pick_each(asks) else {
+        return blend_picked_once(body, asks, opts, cx);
+    };
+    blend_picked_once(body, &once.asks, opts, cx)
+        .map(|made| once.made_as_given(made))
+        .map_err(|e| once.error_as_given(e))
+}
+
+/// [`blend_with`] on asks that pick each edge once.
+fn blend_picked_once(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // setbacks no geometry honours, read from the asks up front: the rest is blended as if
     // they were not asked, and each is named by a warning (row `PF3114`, 07 §12)
     let (honoured, unhonoured) = unhonoured_setbacks(body, asks, opts, cx)?;
@@ -1501,14 +1515,70 @@ pub fn blend_with(
     Ok(made)
 }
 
+/// The asks of a request with each edge picked once ([`one_pick_each`]), and the given
+/// index of each.
+struct OnePickEach {
+    /// The asks kept, each with its edges picked once.
+    asks: Vec<BlendAsk>,
+    /// Each kept ask's index in the asks given.
+    given: Vec<usize>,
+}
+
+impl OnePickEach {
+    /// `made` with each face's ask the index the caller gave it (`MadeFace::ask`'s contract:
+    /// an index into the asks given).
+    fn made_as_given(&self, mut made: Blended) -> Blended {
+        for m in &mut made.made {
+            m.ask = self.given_of(m.ask);
+        }
+        made
+    }
+
+    /// `e` with the ask it names the index the caller gave it.
+    fn error_as_given(&self, e: InsertError) -> InsertError {
+        let p = match e {
+            InsertError::Plan(p) => p,
+            e => return e,
+        };
+        InsertError::Plan(match p {
+            PlanError::NoEdges { ask } => PlanError::NoEdges {
+                ask: self.given_of(ask),
+            },
+            PlanError::SweptNotRound { ask } => PlanError::SweptNotRound {
+                ask: self.given_of(ask),
+            },
+            PlanError::Trace { ask, cause } => PlanError::Trace {
+                ask: self.given_of(ask),
+                cause,
+            },
+            p => p,
+        })
+    }
+
+    /// Kept ask `ask`'s index in the asks given.
+    fn given_of(&self, ask: usize) -> usize {
+        self.given.get(ask).copied().unwrap_or(ask)
+    }
+}
+
 /// `asks` with each edge picked again in an equal ask (the same size and section, the same
 /// ask included) left out, and an ask whose every edge an earlier equal ask names left out
 /// with them: one pick, as 07 §12 rule 5 reads it (row `PF3132`; the pin refuses the repeat,
 /// `Error::Argument`). `None` where no pick repeats. An edge in two asks of different sizes
 /// or sections is two requests for one edge, kept for the plan to refuse
 /// ([`PlanError::Twice`]); an ask with no edge is kept for [`PlanError::NoEdges`].
-fn one_pick_each(asks: &[BlendAsk]) -> Option<Vec<BlendAsk>> {
-    let same = |a: &BlendAsk, b: &BlendAsk| a.size == b.size && a.section == b.section;
+///
+/// A law ([`Size::Law`]) not yet placed is read along its own ask's chain from its `from`
+/// ([`crate::law_split`]), so two equal laws are one request only over the same edges: equal
+/// laws over different edge sets that share an edge give that edge two radii, kept for the
+/// plan to refuse ([`PlanError::Twice`]).
+fn one_pick_each(asks: &[BlendAsk]) -> Option<OnePickEach> {
+    let edge_set = |a: &BlendAsk| a.edges.iter().copied().collect::<BTreeSet<EdgeId>>();
+    let same = |a: &BlendAsk, b: &BlendAsk| {
+        a.size == b.size
+            && a.section == b.section
+            && (!matches!(a.size, crate::Size::Law(_)) || edge_set(a) == edge_set(b))
+    };
     // each ask's edges less those an earlier pick of an equal ask (its own included) names
     let kept: Vec<Vec<EdgeId>> = asks
         .iter()
@@ -1531,17 +1601,21 @@ fn one_pick_each(asks: &[BlendAsk]) -> Option<Vec<BlendAsk>> {
     {
         return None;
     }
-    Some(
-        asks.iter()
-            .zip(kept)
-            .filter(|(a, edges)| a.edges.is_empty() || !edges.is_empty())
-            .map(|(a, edges)| BlendAsk {
+    let (given, asks) = asks
+        .iter()
+        .zip(kept)
+        .enumerate()
+        .filter(|(_, (a, edges))| a.edges.is_empty() || !edges.is_empty())
+        .map(|(i, (a, edges))| {
+            let ask = BlendAsk {
                 edges,
                 size: a.size.clone(),
                 section: a.section,
-            })
-            .collect(),
-    )
+            };
+            (i, ask)
+        })
+        .unzip();
+    Some(OnePickEach { asks, given })
 }
 
 /// The setbacks of `opts` that no geometry honours, each as a
@@ -1601,10 +1675,31 @@ fn unhonoured_setbacks(
         .iter()
         .zip(&ends)
         .any(|(s, ends)| off(s, ends).is_none() && (!blended(s.edge) || s.vertex.is_some()));
+    // a law along a chain of edges (or of several pieces) is planned on its edges cut at its
+    // breaks, as the blend plans it (`crate::law_split`): uncut, its plan refuses
+    // (`SizeError::LawNotOnEdge`). The cut keeps each asked edge's id on its first piece;
+    // `back` reads the others as the edge they are part of.
+    // perf: where a setback is read against such a law, the cut is drafted twice, here and in
+    // the blend (rows `PF3126`, `PF3127`)
+    let cut = if planned {
+        // the blend's own cut refuses as this one does, on the body it is given
+        crate::law_split::cut(body, asks, cx).ok().flatten()
+    } else {
+        None
+    };
+    let (plan_body, plan_asks) = match &cut {
+        Some(c) => (&c.body, c.asks.as_slice()),
+        None => (body, asks),
+    };
+    let asked_as = |e: &EdgeId| -> EdgeId {
+        cut.as_ref()
+            .and_then(|c| c.back.get(e).copied())
+            .unwrap_or(*e)
+    };
     let plan = if planned {
         let mut budget = cx.budget();
         let tolerance = cx.doc.resolution().approx();
-        let plan = crate::plan::plan(body, asks, tolerance, &mut budget, cx.stop);
+        let plan = crate::plan::plan(plan_body, plan_asks, tolerance, &mut budget, cx.stop);
         cx.scratch.note_charged(budget.used());
         match plan {
             Ok(plan) => Some(plan),
@@ -1625,8 +1720,9 @@ fn unhonoured_setbacks(
         if blended(s.edge) {
             let vertex = s.vertex?;
             let c = plan.corner(vertex)?;
-            (matches!(c.kind(), CornerKind::End(_)) && c.blended().contains(&s.edge))
-                .then_some(NotHonoured::SetbackAtRoundEnd { vertex })
+            (matches!(c.kind(), CornerKind::End(_))
+                && c.blended().iter().any(|e| asked_as(e) == s.edge))
+            .then_some(NotHonoured::SetbackAtRoundEnd { vertex })
         } else {
             let read = |v: &VertexId| {
                 plan.corner(*v)

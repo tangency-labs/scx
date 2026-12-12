@@ -302,6 +302,7 @@ fn a_threaded_rims_edge_picked_twice_is_one_pick() {
         once.done.body.faces().count()
     );
     assert_eq!(twice.done.report.warnings, once.done.report.warnings);
+    assert_eq!(vol(&twice.done.body), vol(&once.done.body));
 }
 
 /// A plain rod's rim and a plain bore's are each one whole circle that no thread crosses: no

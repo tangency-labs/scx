@@ -279,6 +279,36 @@ pub enum ReplaceUnsupported {
     },
 }
 
+/// `with` with each face's repeats left out (`None` where no face repeats): a face asked
+/// again with the same surface is one pick (07 §12 rule 5, row `PF3132`).
+///
+/// # Errors
+///
+/// [`ReplaceRefusal::Repeated`] for a face asked with two surfaces.
+fn once_each(with: &[(FaceId, Surface)]) -> Result<Option<Vec<(FaceId, Surface)>>, LocalError> {
+    let mut first: BTreeMap<FaceId, &Surface> = BTreeMap::new();
+    let mut repeats = false;
+    for (f, s) in with {
+        match first.get(f) {
+            None => {
+                first.insert(*f, s);
+            }
+            Some(&t) if t == s => repeats = true,
+            Some(_) => return Err(ReplaceRefusal::Repeated { face: *f }.into()),
+        }
+    }
+    if !repeats {
+        return Ok(None);
+    }
+    let mut seen = BTreeSet::new();
+    Ok(Some(
+        with.iter()
+            .filter(|(f, _)| seen.insert(*f))
+            .cloned()
+            .collect(),
+    ))
+}
+
 /// `body` with each `(face, surface)` of `with` on its new surface and the body closed
 /// around them (module docs). A pair whose surface is the face's own is no change; with no
 /// change the body comes back as it was. Each such pair's face is named by a
@@ -299,7 +329,9 @@ pub enum ReplaceUnsupported {
 ///
 /// [`LocalRefusal::OtherDocument`] for a body finished under another resolution than
 /// `cx.doc`'s, [`LocalRefusal::NoFace`] for a face the body does not hold, and
-/// [`LocalRefusal::Replace`] for an input that cannot be closed ([`ReplaceRefusal`]);
+/// [`LocalRefusal::Replace`] for an input that cannot be closed ([`ReplaceRefusal`]), a face
+/// asked with two surfaces among them ([`ReplaceRefusal::Repeated`]; asked twice with one
+/// surface it is one pick);
 /// [`LocalCause::Replace`](crate::LocalCause::Replace) for surfaces, edges or contacts not
 /// built yet ([`ReplaceUnsupported`]); a [`LocalDefect`] when a stage's own postcondition
 /// failed; [`LocalError::Stopped`] when the stop flag was set.
@@ -308,6 +340,10 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    // a face asked twice with one surface is one pick (07 §12 rule 5, row `PF3132`); with two
+    // surfaces it is refused
+    let once = once_each(with)?;
+    let with = once.as_deref().unwrap_or(with);
     let (done, touched) = replace_judged(
         body,
         with,

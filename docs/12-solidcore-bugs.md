@@ -3215,6 +3215,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a blend whose edges name one edge twice, in one ask or in two asks of the same size and section (the pin's `a_threaded_rims_edge_picked_twice_is_refused`, scx's `threaded_rim::a_threaded_rims_edge_picked_twice_is_one_pick` and `sc::b5::setback::an_edge_picked_twice_is_one_pick`).
 - Truth: the same entity picked twice is one request; the blend of the edge picked once is that request.
 - solidcore (ba1011fe0d): refused (`Error::Argument`).
-- scx: built as picked once, no warning (nothing is left unhonoured). An edge asked at two different sizes or sections is two requests for one edge and stays refused (`PlanError::Twice`), as in the pin.
+- scx: built as picked once, no warning (nothing is left unhonoured). An edge asked at two different sizes or sections is two requests for one edge and stays refused (`PlanError::Twice`), as in the pin. Two equal radius laws over different edge sets are two requests too (a law is read along its own ask's chain), so an edge they share stays refused. An ask left out whole as a repeat keeps the caller's indices on the made faces and refusals. `replace_faces` reads a face asked twice with one surface as one pick and refuses it with two (`ReplaceRefusal::Repeated`).
 - Evidence: research 88, "PF3126 PF3127 PF3132 pick warnings slice 2 as built".
 - Seen: current pin.

@@ -439,3 +439,162 @@ fn an_edge_picked_twice_is_one_pick() {
         "{e:?}"
     );
 }
+
+/// The 60 × 40 × 20 box with its top back edge along x (y = 40, z = 20) split at x = 20:
+/// the body, that edge's two pieces from x = 0 and its vertices at x = 0, 20 and 60.
+fn box_60_split() -> (Brep, [scx_brep::EdgeId; 2], [VertexId; 3]) {
+    let b = box_60();
+    let e = super::edge_at(&b, p3(30.0, 40.0, 20.0));
+    let scx_brep::EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape().clone() else {
+        panic!("no curve");
+    };
+    let [a, c] = [interval.min(), interval.max()].map(|t| curve.point(t).x);
+    let t = interval.min() + (20.0 - a) / (c - a) * interval.length();
+    let mut draft = b.into_draft();
+    draft.split_edge(e, t).unwrap();
+    let (s, _) = draft.finish(&scx_brep::Document::default()).unwrap();
+    let pieces = [p3(10.0, 40.0, 20.0), p3(40.0, 40.0, 20.0)].map(|q| super::edge_at(&s, q));
+    let ends = [0.0, 20.0, 60.0].map(|x| vertex_at(&s, p3(x, 40.0, 20.0)));
+    (s, pieces, ends)
+}
+
+/// A round of `from`'s radius law 2 -> 4 (a cross-section law) along `edges`.
+fn law_ask(edges: Vec<scx_brep::EdgeId>, from: VertexId) -> scx_blend::BlendAsk {
+    use scx_surface::blend::{LawRound, Measure, Section};
+    let law = scx_blend::EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &[mm(2.0), mm(4.0)],
+        from,
+    )
+    .unwrap();
+    scx_blend::BlendAsk {
+        edges,
+        size: scx_blend::Size::law(law),
+        section: Section::Circle,
+    }
+}
+
+/// Two equal radius laws are one request only over the same edges (row PF3132, review of
+/// pick-warn-2): a law is read along its own ask's chain from its `from`, so the law 2 -> 4
+/// from (60, 40, 20) over both pieces of the split edge and the same law over the far piece
+/// alone ask two radii of that piece. Still refused as an edge asked twice, never one of
+/// them left out (the first alone has volume 47879.82, the second 47919.88). The same law
+/// over the same pieces, in either order, is one pick.
+#[test]
+fn equal_laws_over_different_edges_are_two_requests() {
+    let (b, [e1, e2], [_, _, far]) = box_60_split();
+    let e = with_cx(|cx| {
+        scx_blend::blend(
+            &b,
+            &[law_ask(vec![e1, e2], far), law_ask(vec![e2], far)],
+            cx,
+        )
+    })
+    .unwrap_err();
+    assert!(
+        matches!(e, InsertError::Plan(scx_blend::PlanError::Twice { edge }) if edge == e2),
+        "{e:?}"
+    );
+    let once = with_cx(|cx| scx_blend::blend(&b, &[law_ask(vec![e1, e2], far)], cx)).unwrap();
+    let twice = with_cx(|cx| {
+        scx_blend::blend(
+            &b,
+            &[law_ask(vec![e1, e2], far), law_ask(vec![e2, e1], far)],
+            cx,
+        )
+    })
+    .unwrap();
+    assert_eq!(vol(&twice.done.body), vol(&once.done.body));
+    assert_eq!(twice.done.report.warnings, once.done.report.warnings);
+    full_clean(&twice.done.body, "law picked twice");
+}
+
+/// An ask left out whole as a repeat does not renumber the rest (row PF3132, review of
+/// pick-warn-2): `MadeFace::ask` and a refusal's ask are indices into the asks given. Asks
+/// [R5 x, R5 x, R3 y]: y's faces answer ask 2; [R5 x, R5 x, no edges]: the empty ask is ask
+/// 2.
+#[test]
+fn an_ask_left_out_keeps_the_callers_indices() {
+    let b = box_60();
+    let [x, y] = [p3(30.0, 40.0, 20.0), p3(60.0, 20.0, 20.0)].map(|q| super::edge_at(&b, q));
+    let asks = [
+        round_ask(vec![x], 5.0),
+        round_ask(vec![x], 5.0),
+        round_ask(vec![y], 3.0),
+    ];
+    let out = with_cx(|cx| scx_blend::blend(&b, &asks, cx)).unwrap();
+    let asked: Vec<(scx_brep::EdgeId, usize)> =
+        out.made.iter().map(|m| (m.edge(), m.ask())).collect();
+    assert!(
+        asked.contains(&(x, 0)) && asked.contains(&(y, 2)),
+        "{asked:?}"
+    );
+    assert!(
+        asked
+            .iter()
+            .all(|&(e, a)| (e == x && a == 0) || (e == y && a == 2)),
+        "{asked:?}"
+    );
+    let e = with_cx(|cx| {
+        scx_blend::blend(
+            &b,
+            &[
+                round_ask(vec![x], 5.0),
+                round_ask(vec![x], 5.0),
+                round_ask(vec![], 3.0),
+            ],
+            cx,
+        )
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::Plan(scx_blend::PlanError::NoEdges { ask: 2 })
+        ),
+        "{e:?}"
+    );
+}
+
+/// A law along a chain of two edges is planned on its edges as the blend cuts them (review
+/// of pick-warn-2, rows PF3126, PF3127): the law 2 -> 4 from (60, 40, 20) over both pieces
+/// of the split edge, with a setback at the round's end (0, 40, 20) on the near piece, or
+/// along the unblended z edge at (60, 40, 20), builds the round as without it and names
+/// the setback (before: refused `ViaSetback`, or built with the setback dropped unnamed).
+#[test]
+fn a_setback_against_a_law_along_a_chain_is_named() {
+    let (b, [e1, e2], [near, _, far]) = box_60_split();
+    let z = super::edge_at(&b, p3(60.0, 40.0, 10.0));
+    let asks = [law_ask(vec![e1, e2], far)];
+    let plain = with_cx(|cx| scx_blend::blend(&b, &asks, cx)).unwrap();
+    for (setback, why) in [
+        (
+            SetBack {
+                edge: e1,
+                vertex: Some(near),
+                distance: mm(6.0),
+            },
+            NotHonoured::SetbackAtRoundEnd { vertex: near },
+        ),
+        (
+            SetBack {
+                edge: z,
+                vertex: Some(far),
+                distance: mm(6.0),
+            },
+            NotHonoured::SetbackOnEdgeNotBlended { vertex: Some(far) },
+        ),
+    ] {
+        let opts = BlendOptions {
+            setbacks: vec![setback],
+            ..BlendOptions::default()
+        };
+        let out = with_cx(|cx| scx_blend::blend_with(&b, &asks, &opts, cx))
+            .unwrap_or_else(|e| panic!("{why:?}: {e:?}"));
+        assert_eq!(not_honoured(&out), [(Entity::Edge(setback.edge), why)]);
+        let (v, w) = (vol(&out.done.body), vol(&plain.done.body));
+        assert!((v - w).abs() <= 1e-9 * w, "{why:?}: {v} vs {w}");
+        full_clean(&out.done.body, "setback against a chain law");
+    }
+}

@@ -89737,3 +89737,46 @@ setback). Block 60 x 40 x 20, x edge at (30, 40, 20), corner (60, 40, 20), setba
   replace/shell: one surface comparison per asked face, an allocation per open face (not measured; no geometry).
 - sampled: none. solidcore bugs: `setback-at-round-end-refused`, `edge-picked-twice-refused` (differ on
   purpose, by ruling). pin-shape: none.
+
+## PF3126 PF3127 PF3132 pick warnings slice 3 as built (12-12, area-pick-warn-3)
+
+Fixes from the read-only review of slice 2 (verdict FIX):
+
+- PF3132 laws (`one_pick_each`): an unplaced radius law is read along its own ask's chain from its `from`, so two
+  equal laws are one request only over the same edge set. Over different sets that share an edge they stay
+  `PlanError::Twice` (before: the second was silently left out). Repro: box 60 x 40 x 20, top back x edge split
+  at x = 20, law 2 -> 4 from (60, 40, 20) over [e1, e2] plus the same law over [e2]
+  (`sc::b5::setback::equal_laws_over_different_edges_are_two_requests`).
+- PF3132 indices: an ask left out whole renumbered the rest. `blend_with` now keeps each kept ask's given index
+  (`OnePickEach`) and maps `MadeFace::ask` and the refusals that name an ask (`PlanError::NoEdges`,
+  `SweptNotRound`, `Trace`) back to the caller's (`an_ask_left_out_keeps_the_callers_indices`: [R5 x, R5 x, R3 y]
+  gives y's faces ask 2; [R5 x, R5 x, no edges] refuses NoEdges { ask: 2 }).
+- PF3126/PF3127 on a chain law: `unhonoured_setbacks` plans on the body and asks as `law_split::cut` leaves them
+  (the cut keeps each asked edge's id on its first piece; its `back` map reads the other pieces), so a law along a
+  chain of edges is planned at all (uncut it refuses `LawNotOnEdge`). A setback at the chain round's end is named
+  `SetbackAtRoundEnd` (before: refused `ViaSetback ... AtEnd`); one on an unblended edge is named
+  `SetbackOnEdgeNotBlended` (before: dropped unnamed). Test `a_setback_against_a_law_along_a_chain_is_named`.
+  A cut that refuses leaves the decision to the blend, whose own cut refuses the same way.
+- `threaded_rim::a_threaded_rims_edge_picked_twice_is_one_pick` also asserts the volume equals the single pick's.
+- scx-local `replace_faces`: a face listed twice with one surface is one pick (`once_each`; one
+  `SurfaceUnchanged` warning, not two); with two surfaces it is refused `ReplaceRefusal::Repeated`
+  (`replace::a_face_asked_twice_is_one_pick`).
+
+Costs: op alone (probe run less input-only run), instructions:u, best of 3, one pinned core. scx from the test
+profile with debug assertions off; the pin's release probe (`solidcore_ops::blend`). Main is 0a740b6a83.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| two equal laws over [e1, e2] and [e2] | refused 0.119M | refused 0.122M (+0.003M) | not expressible (`fillet_variable` takes one edge) |
+| chain law [e1, e2], plain | 637.688M | 637.688M | not expressible |
+| chain law, setback at the round's end | refused 46.534M | built 684.200M | not expressible (no setbacks on a law) |
+| chain law, setback on unblended z | built 637.629M (setback dropped unnamed) | built 684.201M (+7.3%) | not expressible |
+| [R5 x, R5 x, R3 y] | refused 0.283M | built 44.297M | refused 1.116M |
+| [R5 x, R3 y] | 44.273M | 44.283M | built 1109.5M |
+
+- retries: none. The cut and plan before the blend decide which setbacks are read; the blend runs once.
+- slow-downs: where a setback is read against a law placed along a chain (or of several pieces), the law cut is
+  drafted twice, here and in the blend, plus one plan (`// perf:` at the site): +46.6M (+7.3%) on the chain law
+  with a setback on z. The repeat scan's law edge-set comparison: +0.003M on a refused law repeat. replace: one
+  map of the asked faces (not measured; no geometry).
+- sampled: none. solidcore bugs: `edge-picked-twice-refused` amended (laws, indices, replace). pin-shape: none.

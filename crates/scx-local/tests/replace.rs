@@ -151,6 +151,38 @@ fn a_face_given_its_own_surface_is_named() {
     close(vol(&alone.body), 1000.0);
 }
 
+/// A face asked twice with one surface is one pick (row PF3132, 07 §12 rule 5): replaced
+/// as if asked once, and asked with its own surface twice it is named once. Asked with two
+/// surfaces it is two requests for one face: refused, `Repeated`.
+#[test]
+fn a_face_asked_twice_is_one_pick() {
+    let m = block();
+    let (top, side) = (m.faces.top, m.faces.sides[0]);
+    let own = m.body.face(side).unwrap().surface().clone();
+    let once = replace(&m.body, &[(top, plane(13.0, 1.0)), (side, own.clone())]).unwrap();
+    let twice = replace(
+        &m.body,
+        &[
+            (top, plane(13.0, 1.0)),
+            (side, own.clone()),
+            (top, plane(13.0, 1.0)),
+            (side, own),
+        ],
+    )
+    .unwrap();
+    assert_eq!(twice.report.warnings, once.report.warnings);
+    assert_eq!(vol(&twice.body), vol(&once.body));
+    let e = replace(&m.body, &[(top, plane(13.0, 1.0)), (top, plane(12.0, 1.0))]).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::Repeated { face }))
+                if face == top
+        ),
+        "{e:?}"
+    );
+}
+
 #[test]
 fn box_top_with_its_normal_turned_is_oriented_by_the_old_face() {
     let m = block();
