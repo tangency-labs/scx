@@ -91737,3 +91737,24 @@ the short-arc refusal slow-down (SD380).
 - Check lines: retries: none (the band test chooses the route up front; no fallback). sampled:
   none. pin-shape: none. solidcore bugs: none (the pin's Mitre refusal of V3a/V3 is a pin limit,
   not a wrong answer).
+
+## PF3067 as built (12-06, area-tube-bridge-1): the blend between offset tubes builds at G1, G2 and G3
+
+SolidCraft's `bridge_tests.rs::a_blend_between_offset_tubes_reads_stations_on_the_walls_seams` (PF3018 B11): the top rim
+(z 30) of an open tube r10 about z blended to the bottom rim (z 50) of a tube r6 about (8, 0), 41 stations. scx refused it
+`Frames(Defect "no outgoing span is consistent")` when the row was filed. It builds on main since PF3048: the unaligned
+side now leaves across the rim (`scx_make::section_frames_across`), square to the chain in the wall, so the leave
+direction is the wall's axis to rounding and `frame_at`'s outgoing side settles at once; the frame along the direction
+towards the other rim's middle (the old `Along` reading) is what flipped sides there. No code change in this slice: the
+ignored test is un-ignored.
+
+- Tests: `sc_b11_surfaces.rs::a_blend_between_offset_tubes_reads_stations_on_the_walls_seams` un-ignored (G1, G2, G3; both
+  rims within 1e-3 at every station). Pin test ported (that test). The pin's one-sided `gap < 1e-3` reads the whole
+  boundary row; scx reads the stations, which the blend passes through (`Between::through`): coverage between the
+  stations is PF3068's question (the boundary gap).
+- Pin (`kernel-solidcore` `blend_between`, release probe, instructions:u, one P-core, op = run minus load-only run): builds
+  at G1/G2/G3 with boundary gap 1.137e-4; 89.27M / 90.26M / 90.39M.
+- scx (test profile, debug assertions on, the test minus an empty run): 55.99M for all three orders together
+  (both tubes built, 2 x 41 frames, three blends), about 0.21x the pin's three ops.
+
+Check lines: sampled: none. retries: none. slow-downs: none (no code change). pin-shape: none. solidcore bugs: none.
