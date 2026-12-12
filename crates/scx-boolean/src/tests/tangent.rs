@@ -176,6 +176,22 @@ fn parallel_cylinders_touching_along_part_of_a_ruling_unite_at_one_edge() {
 }
 
 #[test]
+fn parallel_cylinders_touching_inside_both_walls_unite_at_one_edge() {
+    // PF3056: offset by 2.5 along the axis, the seams a quarter turn off the ruling, so the
+    // touch ends inside both walls and neither holds it as an edge: the union slits both
+    // along it, one edge of four fins (before, neither was slit and the two solids touched
+    // inside their faces). The other operations keep one side.
+    let doc = Document::default();
+    let v = PI * 4.0 * 10.0;
+    let l = cyl([0.0; 3], Z, Y, 2.0, 10.0, doc);
+    let r = cyl([4.0, 0.0, 2.5], Z, Y, 2.0, 10.0, doc);
+    let want = [built(2.0 * v, 1), built(v, 0), built(0.0, 0), built(v, 0)];
+    case("offset cylinders, seams off the ruling", &l, &r, want, doc);
+    let joined = result(&r, &l, UNION, doc);
+    assert_eq!(joined.edges().filter(|e| e.fins().len() == 4).count(), 1);
+}
+
+#[test]
 fn a_cylinder_inside_a_bigger_one_touches_its_wall_from_within() {
     // r = 2 in r = 3, the axes 1 apart: the larger less the smaller is a wall meeting
     // itself along the ruling, bending apart (curvatures 1/3 and 1/2 on one side).

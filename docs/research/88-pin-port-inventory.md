@@ -92359,3 +92359,60 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3056 as built (12-06, area-tangent-touch-1): a tangent line inside both walls is slit in both
+
+Row PF3056 (tier S, PF3018 B10). Two cylinders r 7.5 along y, side by side (axes at x 0 and
+x 15), the second 2.5 further along: they touch along x = 7.5, z = 0, y 2.5..25, and the line
+ends inside both walls (SolidCraft's seams lie 0.6131 rad off the frame x, away from the line).
+The union came back as the two operands untouched, two shells the full check finds touching
+(`ShellsTouch` on the walls along the line, and on each wall against the other's cap rim near
+the line's ends). Boxes touching along an edge pass because both hold the edge already. The
+pin builds one body of two solids sharing the line (6 faces, 8 edges, 5 vertices, volume
+`2 pi 7.5^2 25`, check clean). That is also the truth: they meet only along the line.
+
+- **Cause** (`build`, the BO31b slit pass). Stage 4's closed form for parallel cylinders
+  answers the exact tangent line (no new tolerance; `analytic::quadric::parallel`). A tangent
+  section that ends inside a face is dropped by the face's trace as a dangling cut, and the
+  slit pass puts it back: it slits a side's piece only where a kept piece of the other face
+  already uses the line as an edge. Where the line ends inside both faces, neither piece holds
+  it yet, so neither was slit and the contact was lost.
+- **Fix.** Both sides' pieces that lose the line are read first. A side is slit where the
+  other face runs along the line in the result: a kept piece of it uses the line, or the kept
+  piece the line crosses (the one about to be slit). Both walls are now slit along the line,
+  one edge of four fins, ordered by bend as before (`pinch::order_fins`), Full clean at 1x,
+  100x and 1000x either way round. Only the case where both sides lose the line changes:
+  where one side holds it (its seam on the line) or the other side's piece beside it was
+  dropped, the pass reads as before.
+- **Cylinder and plane.** A cylinder tangent to a plane along a line inside both faces is a
+  union crevice, closed by the mouth before the build (PF2957), and a line on a box's edge
+  (`cylinder_resting_on_a_box_edge_is_scale_invariant`) is held by the box's edge: neither
+  reaches the changed branch, and both pass unchanged.
+
+**Tests**:
+- Un-ignored: `sc_b10_props::cylinders_touching_along_a_line_are_sound`, now also two shells
+  and one four-fin edge on each union, the closed-form volume, at 1x, 100x and 1000x, either
+  way round; inclusion-exclusion stays in `..._are_scale_invariant`.
+- New: `tests::tangent::parallel_cylinders_touching_inside_both_walls_unite_at_one_edge` (r 2,
+  seams a quarter turn off the ruling; all four operations' volumes and four-fin counts).
+- No test removed.
+- CI time: the un-ignored test is about 2 minutes of one core, nearly all the full check of the
+  tangent union (1.7 s at 1x, 18-20 s at 100x, 30-45 s at 1000x on the main box, test profile;
+  the Boolean itself is under 1 ms). The check is slow along a tangent contact's band; SD row
+  suggested.
+
+**Cost**: instructions:u, the union alone (op run less operand-only run), release build (no
+debug assertions), one pinned P-core, best of 3, same host. Main is `527983e013`; the pin is
+`ba1011fe0d` (its probe: the same cylinders along z, either order).
+
+| case | main | branch | pin |
+|---|---|---|---|
+| union, order a b | 3.262M built, Full ShellsTouch x3 | 3.435M built, Full clean (+5.3%) | 75.10M |
+| union, order b a | 3.263M built, Full ShellsTouch x3 | 3.440M built, Full clean (+5.4%) | 57.06M |
+
+The added 0.17M is the two slits and the four-fin edge's ordering: work main skipped by
+losing the contact. No refused case is touched.
+
+Check lines: retries: none. slow-downs: +5.3% on the case above (a non-clean build made
+clean); the full check's cost on tangent unions (test time, not the op). sampled: none.
+pin-shape: none. solidcore bugs: none.
