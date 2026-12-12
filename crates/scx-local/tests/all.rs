@@ -28,6 +28,7 @@ mod replace;
 mod round_on_curved;
 mod round_walls;
 mod sc_b11_matched_face;
+mod sc_b21_delete;
 mod seam_step;
 mod src_c_local;
 mod subdivide;
