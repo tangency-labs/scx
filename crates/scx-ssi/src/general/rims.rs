@@ -15,12 +15,15 @@
 //!
 //! - it is longer than 1/100 of the side ([`is_long`]); a shorter one is a point, at the end
 //!   nearer the other patch unless the start is on that patch's own side;
-//! - the distances from the other patch at its two ends are within a factor of 100 of each
-//!   other, each read as at least `EFF_ZERO` ([`is_even`]): a side that leaves the patch at a
-//!   slant is no stretch;
 //! - its middle is on no stretch found before;
 //! - it has a pcurve on each patch whose image is within the tolerance of it, at every
 //!   parameter. That distance is computed ([`pcurve_edge_gap`]), never assumed.
+//!
+//! The pin also drops a range whose ends' distances from the other patch differ by more than
+//! a factor of 100 (`find_boundary_start_points_under`'s `size_ratio`), reading a side that
+//! leaves the patch at a slant as no stretch. Here the pcurves' gap proves the whole range,
+//! ends included, within the tolerance: it lies on the patch however uneven its ends are, so
+//! the ratio is not read (docs/12 `solidcore-ratio-drops-proven-stretch`, row PF3006).
 //!
 //! An end that is no corner of its side is where the side crosses the other patch's side
 //! ([`Curve::meetings`]), not where it has gone past that by the tolerance.
@@ -702,31 +705,6 @@ impl Patch<'_> {
     }
 }
 
-/// Whether the side, over a range of it within the tolerance of the other patch, leaves
-/// that patch from its nearer end by bending rather than at a slant: its slope off the
-/// patch's tangent plane at that end, over the range's length, is at most half the
-/// farther end's distance. A side that slants away rises that whole distance at its
-/// first slope; one that leaves from a tangency, as a parabola does, rises more than half
-/// of it by its curvature. Such a range is a stretch however uneven its ends' distances
-/// are: the pin's deviation ratio reads a side at its approximation tolerance, where the
-/// range of a tangency is one touch point.
-fn leaves_tangent(rim: &Rim, over: Extent1d, feet: [(Point2, f64); 2]) -> bool {
-    let [(q0, d0), (q1, d1)] = feet;
-    let (t, q) = if d0 <= d1 {
-        (over.min(), q0)
-    } else {
-        (over.max(), q1)
-    };
-    let (Some(dir), Some(n)) = (
-        rim.curve.tangent_dir(t, Approach::Above),
-        normal(rim.other.s, q),
-    ) else {
-        return false;
-    };
-    let length = (rim.curve.point(over.max()) - rim.curve.point(over.min())).length();
-    dir.as_vec().dot(n).abs() * length <= 0.5 * d0.max(d1)
-}
-
 /// `uv` with the held parameter `c` and the running one `t`.
 const fn on_side(axis: ParamAxis, c: f64, t: f64) -> Point2 {
     match axis {
@@ -1111,15 +1089,15 @@ impl Work<'_> {
         Ok(out.into_iter().map(|(x, _)| x).collect())
     }
 
-    /// A long range as a [`Stretch`], where it is one, its ends already placed.
+    /// A long range as a [`Stretch`], where it is one, its ends already placed. Its ends'
+    /// distances from the other patch are not compared (the pin's `size_ratio`, module docs):
+    /// the pcurves' gap ([`Self::reach`], [`Self::other_pcurve`]) proves the whole range within
+    /// the tolerance, or the range is no stretch.
     fn one_stretch(&mut self, rim: &Rim, over: Extent1d) -> Result<(), Cut> {
         let [p0, p1] = [over.min(), over.max()].map(|t| rim.curve.point(t));
         let mid = rim.curve.point(over.mid());
-        let (q0, d0) = self.foot(rim.other, p0)?;
-        let (q1, d1) = self.foot(rim.other, p1)?;
-        if !is_even(d0, d1) && !leaves_tangent(rim, over, [(q0, d0), (q1, d1)]) {
-            return Ok(());
-        }
+        let (q0, _) = self.foot(rim.other, p0)?;
+        let (q1, _) = self.foot(rim.other, p1)?;
         if on_stretch(mid, &self.out.stretches, self.tol, self.budget, self.stop)? {
             return Ok(());
         }
@@ -1395,13 +1373,6 @@ fn along(axis: ParamAxis, c: f64) -> Option<Curve2> {
 /// Whether a range is long enough for a stretch: more than 1/100 of its side.
 pub(super) fn is_long(over: &Extent1d, side: &Extent1d) -> bool {
     over.length() > side.length() / 100.0
-}
-
-/// Whether the distances at a range's ends are within a factor of 100, each read as at least
-/// `EFF_ZERO`.
-pub(super) fn is_even(start: f64, end: f64) -> bool {
-    let ratio = start.max(EFF_ZERO) / end.max(EFF_ZERO);
-    (0.01..=100.0).contains(&ratio)
 }
 
 /// Whether a stretch's distance from a surface is within the tolerance.
