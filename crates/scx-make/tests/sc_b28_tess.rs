@@ -376,6 +376,39 @@ fn the_collapsed_handle_bodies_check_clean() {
     assert!(left.is_empty(), "{left:#?}");
 }
 
+/// Row `PF3293`: the `corner` bowl with both tip handles moved 1e-6 along their legs, so no
+/// end stalls. Its four tip-side edges' radius falls to 3.0e-5 mm just before the tip, below
+/// test 14's 1.4e-3 (as the pin's check reads it, `CurveCusp`): the Full check names those
+/// four `CurveShape { test: Radius }` and nothing else, where it ran for over ten minutes
+/// before (the radius search split to the float beside the near-stalled end).
+#[test]
+fn a_bowl_whose_tip_handles_stop_just_short_names_the_tight_radius() {
+    let (a, tip, z) = (p2(0.0, 0.0), p2(10.0, 10.0), p2(0.0, 20.0));
+    let (c1, c2) = (p2(6.0, 0.0), p2(6.0, 20.0));
+    let d = 1e-6;
+    let toward = |from: Point2, to: Point2| {
+        let (x, y) = (to.x - from.x, to.y - from.y);
+        let l = (x * x + y * y).sqrt();
+        p2(tip.x + d * x / l, tip.y + d * y / l)
+    };
+    let cubics = [[a, c1, toward(tip, c1), tip], [tip, toward(tip, c2), c2, z]];
+    let (b, _) = extruded_collapsed_loop("near-stall corner", &cubics, &[]);
+    let r = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
+    assert!(r.undecided.is_empty(), "{:?}", r.undecided);
+    assert_eq!(r.list.len(), 4, "{:?}", r.list);
+    assert!(
+        r.list.iter().all(|f| matches!(
+            f,
+            scx_check::Finding::CurveShape {
+                test: scx_curve::ShapeTest::Radius,
+                ..
+            }
+        )),
+        "{:?}",
+        r.list
+    );
+}
+
 /// The counter-clockwise rounded rectangle `w` by `h` with corner radius `r`, centred on the
 /// origin.
 fn rounded(w: f64, h: f64, r: f64) -> Vec<Segment> {
