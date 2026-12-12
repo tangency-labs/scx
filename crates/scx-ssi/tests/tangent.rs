@@ -310,6 +310,45 @@ fn cylinder_under_a_plane_that_leans_off_it_past_the_tolerance_misses_it() {
     }
 }
 
+/// Cylinder r = 1 about x under a plane face 4 wide, `z = -1 - g + a x`, tangent to it at
+/// x = -2 to within rounding (`g = -2a`, moved by a few ulps of the plane's height either way,
+/// or dipping 2e-13 into the cylinder, a chord of 6e-7 under the tolerance) and leaning off it
+/// to `1.6 TOL` at x = 2. Nowhere is the plane within the tolerance of the generator from end
+/// to end, and nowhere does it cut the cylinder by a chord wider than the tolerance: no
+/// section, whichever side of tangency the near end falls. Each end is judged by its chord
+/// (PF3288): judged by whether it passes the radius, an end a hair inside the cylinder fell to
+/// the half-widths and read one tangent line over the whole face, `1.6 TOL` off the plane at
+/// its far end (the pivot-0 tilted holes, `Defect(LooseSection)`). Dipping `0.5 TOL` in at
+/// x = -2, a chord of 2e-3, the plane cuts a mouth, and there is a section.
+#[test]
+fn cylinder_under_a_plane_tangent_within_rounding_at_one_end_misses_it() {
+    let c = cylinder(
+        frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+        1.0,
+        Sense::Forward,
+        [0.0, TAU],
+        [-2.0, 2.0],
+    );
+    let near = (-4..=4).map(|k| f64::from(k) * 1e-16).chain([2e-13]);
+    for (dip, empty) in near.map(|d| (d, true)).chain([(0.5 * TOL, false)]) {
+        let (g, a) = (0.8 * TOL - dip, -0.4 * TOL);
+        let pl = plane_side(
+            frame(p(0.0, 0.0, -1.0 - g), v(-a, 0.0, 1.0), v(1.0, 0.0, a)),
+            [-2.0, 2.0],
+            [-2.0, 2.0],
+        );
+        for (f, x, y) in [("closed", &c, &pl), ("swapped", &pl, &c)] {
+            let form = (f, (&x.surface, x.extent), (&y.surface, y.extent));
+            let (r, _) = ask(&form);
+            assert_eq!(
+                matches!(r, Ok(Answer::Closed(Intersection::Empty))),
+                empty,
+                "dip {dip:e} {f}: {r:?}"
+            );
+        }
+    }
+}
+
 /// Cylinder r = 1 about x, 20 long, on a plane face 4 wide, `z = -1 + a x` for x in -2 to 2,
 /// `a` = 2e-7: over the plane face the plane stands within 4e-7 of the generator, under the
 /// tolerance, so the depth rule answers one tangent line there, though over the cylinder's
