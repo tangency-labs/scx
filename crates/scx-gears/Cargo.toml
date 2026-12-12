@@ -9,19 +9,19 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
+scx-offset = { path = "../scx-offset" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 scx-surface = { path = "../scx-surface" }
 scx-teeth = { path = "../scx-teeth" }
 
 [dev-dependencies]
-# Where points lie against a splined body (SolidCraft port, PF3018 B29).
-scx-bodyq = { path = "../scx-bodyq" }
 scx-mass = { path = "../scx-mass" }
 
 [lints]

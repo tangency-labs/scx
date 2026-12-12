@@ -250,8 +250,8 @@ pub use recognize::{
 pub use rise::{Rise, face_rise, material_reentry};
 pub use round_face::{
     BESIDE, Band, End, Extent, GrowBlock, Inward, Met, Probe, RIDGE, SAME_SIZE, SLOPE_TIE,
-    SeatFrame, beside_clear, extent, extent_in, far_end, grow_block, into_seat, past_end,
-    stands_over, whole_band,
+    SeatFrame, band_faces, beside_clear, extent, extent_in, far_end, grow_block, into_seat,
+    past_end, stands_over, whole_band,
 };
 pub use round_joint::{
     CircleJoints, Conic2, Coverage, Ellipse3, JointBands, JointCircle, PlaneCylinder,
