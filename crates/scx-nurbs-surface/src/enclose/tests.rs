@@ -1376,3 +1376,93 @@ fn a_range_just_below_a_copys_cut_lists_the_cut() {
     let at: Vec<f64> = s.knot_lines(ParamAxis::U, 3.3, 3.6).map(|l| l.at).collect();
     assert_eq!(at, vec![4.0 * 0.7 + 0.525, 5.0 * 0.7], "{at:?}");
 }
+
+/// Every bit of every partial of `j`, `a + b <= N`.
+fn jet_bits<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>) -> Vec<u64> {
+    let mut out = Vec::new();
+    for a in 0..=N {
+        for b in 0..=N - a {
+            for x in j.get(a, b).unwrap() {
+                out.extend([x.lo.to_bits(), x.hi.to_bits()]);
+            }
+        }
+    }
+    out
+}
+
+/// `s`'s enclosures over `uv` of every form and order, each as bits (an `Err` as its debug
+/// text's bytes).
+fn every_form(s: &NurbsSurface<3>, uv: [Ivl; 2], about: About<3>) -> Vec<Vec<u64>> {
+    fn of<const N: usize>(r: Result<SurfaceJet<[Ivl; 3], N>>) -> Vec<u64> {
+        match r {
+            Ok(j) => jet_bits(&j),
+            Err(e) => format!("{e:?}").bytes().map(u64::from).collect(),
+        }
+    }
+    let span = |axis, t: Ivl| s.knot_vector(axis).span(t.mid(), Approach::Above).unwrap();
+    let sp = [span(ParamAxis::U, uv[0]), span(ParamAxis::V, uv[1])];
+    let e1 = s.expansion::<1>(sp, uv, about);
+    let e2 = s.expansion::<2>(sp, uv, about);
+    let grown = uv.map(|t| Ivl::new(t.lo - 0.01, t.hi + 0.01));
+    vec![
+        of(s.partials_over::<0>(uv, 0, about)),
+        of(s.partials_over::<1>(uv, 0, about)),
+        of(s.partials_over::<2>(uv, 0, about)),
+        of(s.partials_over_continued::<2>(grown, 0, about)),
+        of(s.partials_over_piece::<1>(sp, uv, about)),
+        of(s.partials_over_piece::<4>(sp, uv, about)),
+        of(e1.clone().and_then(|e| e.partials_over(uv))),
+        of(e2.clone().and_then(|e| e.partials_over(uv))),
+        of(e2.and_then(|e| e.partials_over(uv.map(|t| Ivl::from(t.mid()))))),
+    ]
+}
+
+/// SD361: an enclosure through the surface's memo of middles ([`Middles`]), filled or not,
+/// shared by a clone or not, is the one a surface with an empty memo makes, bit for bit,
+/// for every form, order, box and point taken about; the pin's
+/// `the_memo_gives_the_fresh_enclosure_bit_for_bit`.
+#[test]
+fn the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit() {
+    for rational in [false, true] {
+        for far in [false, true] {
+            let d = data(rational, far);
+            let kept = build(&d);
+            let shared = kept.clone();
+            let o = if far {
+                [1000.5, -998.0, 1.0]
+            } else {
+                [0.5, 2.0, 1.0]
+            };
+            for round in 0..2 {
+                for uv in boxes() {
+                    for about in [About::Origin, About::Point(o), About::Middle] {
+                        let fresh = every_form(&build(&d), uv, about);
+                        let held = if round == 0 { &kept } else { &shared };
+                        assert_eq!(every_form(held, uv, about), fresh, "{uv:?} {about:?}");
+                    }
+                }
+            }
+            let held = kept.middles().held.lock().unwrap().at.len();
+            assert!(held > 0, "the memo keeps the middles it summed");
+        }
+    }
+}
+
+/// Past [`MIDDLES_CAP`] middles the memo is emptied and starts again: it never holds more,
+/// and what it gives is still the fresh enclosure.
+#[test]
+fn the_memo_of_middles_stays_within_its_cap() {
+    let d = data(true, false);
+    let (kept, fresh) = (build(&d), build(&d));
+    for k in 0..MIDDLES_CAP + 100 {
+        let x = (k as f64 + 0.5) / (MIDDLES_CAP + 100) as f64;
+        let uv = [Ivl::new(x * 0.4, x * 0.4 + 0.01), Ivl::new(0.3, 0.35)];
+        let a = kept.partials_over::<1>(uv, 0, About::Middle).unwrap();
+        let b = fresh.partials_over::<1>(uv, 0, About::Middle).unwrap();
+        assert_eq!(jet_bits(&a), jet_bits(&b));
+        // `fresh` is emptied each time: its memo never serves a later box.
+        *fresh.middles().held.lock().unwrap() = Held::default();
+    }
+    let held = kept.middles().held.lock().unwrap().at.len();
+    assert!(held <= MIDDLES_CAP && held > 0, "{held}");
+}
