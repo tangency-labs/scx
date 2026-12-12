@@ -23,8 +23,10 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::Scope;
 use scx_mass::{Estimate, RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::units::Length;
 use scx_offset::{Join, shell};
+use scx_tess::MeshTolerance;
 
 fn loft(doc: Document) -> Brep {
     scx_record::read_text(
@@ -45,6 +47,34 @@ fn pin_loft(doc: Document) -> Brep {
         scx_record::Limits::default(),
     )
     .unwrap()
+}
+
+/// Every face of `b` meshes under its proved bounds: at a hundredth of its size (1 mm here,
+/// SolidCraft's check that every face meshes), chord alone and under a smallest angle of
+/// 0.35 rad, and at a hundredth of a millimetre under that angle (row PF3190).
+fn meshes_whole(b: &Brep) {
+    let size = scx_tess::extent(b);
+    for (chord, least) in [(1.0, None), (1.0, Some(0.35)), (0.01, Some(0.35))] {
+        let mut spec = MeshTolerance::chord(chord)
+            .spec(size, b.resolution())
+            .unwrap();
+        if let Some(a) = least {
+            spec = spec.with_min_angle(a).unwrap();
+        }
+        let (plan, _) = scx_tess::display_plan(
+            b,
+            &spec,
+            Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            plan.is_whole(),
+            "chord {chord}, angle {least:?}: {:?}",
+            plan.unmeshed
+        );
+    }
 }
 
 fn vol(b: &Brep) -> Estimate {
@@ -70,7 +100,9 @@ const TRUTH: f64 = 444_254.741_767_1 - 380_542.597_954_1;
 /// The shell builds as SolidCraft asks: 19 faces, clean to `Scope::Import` (Full by hand, see
 /// the file's perf note), its volume the independent [`TRUTH`] to the integration's error
 /// plus the resolution's zone over the shell's area (each offset face may stand off its exact
-/// offset by the zone).
+/// offset by the zone). Every face meshes ([`meshes_whole`]): the four corners' offsets were
+/// left out (PF3190), their edges with the walls beside them fitted within the zone of a
+/// crease of their nets and wandering across it.
 #[test]
 fn a_railed_loft_shells_two_millimetres_with_its_top_open() {
     let doc = Document::default();
@@ -89,6 +121,7 @@ fn a_railed_loft_shells_two_millimetres_with_its_top_open() {
     assert_eq!(made.faces().count(), 19);
     let found = scx_check::check(&made, &mut PlainCx::new().cx(&doc), Scope::Import).unwrap();
     assert!(found.is_clean(), "{found:?}");
+    meshes_whole(&made);
     let shell_area = area(
         &made,
         RelAccuracy::new(1e-4).unwrap(),
@@ -137,6 +170,7 @@ fn the_pins_railed_loft_shells_two_millimetres_with_its_top_open() {
     assert_eq!(made.faces().count(), 19);
     let found = scx_check::check(&made, &mut PlainCx::new().cx(&doc), Scope::Import).unwrap();
     assert!(found.is_clean(), "{found:?}");
+    meshes_whole(&made);
     let shell_area = area(
         &made,
         RelAccuracy::new(1e-4).unwrap(),

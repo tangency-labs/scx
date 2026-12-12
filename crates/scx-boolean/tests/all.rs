@@ -84,6 +84,8 @@ mod sc_b22_shelled_joins;
 mod sc_b27_cup;
 mod sc_b28_tess;
 mod sc_b30_band;
+mod sc_b31_split;
+mod sc_b31_tess;
 mod sc_b8;
 mod sc_b9_bores;
 mod sc_cuts;

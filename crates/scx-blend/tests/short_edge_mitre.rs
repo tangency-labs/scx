@@ -375,3 +375,107 @@ fn a_floor_round_just_short_of_the_height_refuses_the_left_top_round_by_name() {
         }
     }
 }
+
+/// The 50 x 50 x 20 block with its floor's front edge rounded at `r` and, at 5 each, the
+/// floor's left edge and (with `upright`) the front-left upright, one ask each, in one call
+/// (rows `PF3152`, `PF3176`): the body checked Full-clean.
+fn floor_corner(r: f64, upright: bool) -> Brep {
+    let body = block(L50, H20);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let mut asks = vec![
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(0.0, 0.5 * L50, 0.0), 5.0),
+    ];
+    if upright {
+        asks.push(ask(Point3::new(0.0, 0.0, 0.5 * H20), 5.0));
+    }
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)
+        .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+    out
+}
+
+/// [`floor_corner`]'s body without the upright, for `r` past the height, by another route: the
+/// block less the floor round's section (clipped by the top) along the block, less the left
+/// floor round's, plus what both take (the left round's section at height `z` below 5 reaches
+/// `5 - sqrt(25 - (z - 5)^2)` in from the left, the floor round's
+/// `r - sqrt(r^2 - (z - r)^2)` in from the front).
+fn floor_corner_by_parts(r: f64) -> f64 {
+    let left = |z: f64| 5.0 - (25.0 - (z - 5.0) * (z - 5.0)).max(0.0).sqrt();
+    let floor = |z: f64| r - (r * r - (z - r) * (z - r)).max(0.0).sqrt();
+    // both sections end in a square root at the floor: `z = u^2` takes it smooth
+    let smooth = |f: &dyn Fn(f64) -> f64, b: f64| integral(|u| 2.0 * u * f(u * u), 0.0, b.sqrt());
+    let front = smooth(&floor, H20);
+    let side = 25.0 * (1.0 - core::f64::consts::FRAC_PI_4);
+    let both = smooth(&|z| left(z) * floor(z), 5.0);
+    L50 * L50 * H20 - L50 * front - L50 * side + both
+}
+
+/// Row `PF3176`: at `r = 25`, five times the left floor round, the left round's rail on the
+/// left face stops where the trace's reach ends, on the floor round's arc there, (0, 10, 5),
+/// and the arc's circle runs through (0, 40, 5), where the run-out scan starts: main took that
+/// one by the sign of a rounding and built a Full-clean body 71.2 too large, from about 1e-13
+/// either side of 25. Now the rail ends where it stopped, continuous with 25 +- 1e-6 and equal
+/// to the integral (43165.883404 at 25, the pin's too). With the upright, the three-edge corner
+/// keeps its single rounds' `A ∩ B ∩ C` (43153.844851 at 25), as either side.
+#[test]
+fn a_floor_round_five_times_the_left_floor_round_ends_it_on_its_arc() {
+    for r in [25.0 - 1e-6, 25.0 - 1e-13, 25.0, 25.0 + 1e-14, 25.0 + 1e-6] {
+        let v = volume_of(&floor_corner(r, false));
+        let truth = floor_corner_by_parts(r);
+        assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
+    }
+    let at = volume_of(&floor_corner(25.0, false));
+    assert!((at - 43_165.883_404).abs() < 1e-6, "R25: {at} != the pin's");
+    for (r, abc) in [(25.0 - 1e-13, 43_153.844_851), (25.0, 43_153.844_851)] {
+        let v = volume_of(&floor_corner(r, true));
+        assert!((v - abc).abs() < 1e-5, "r {r} three edges: {v} != {abc}");
+    }
+}
+
+/// Row `PF3177`: a zone or two short of the height, the floor round leaves the front face a
+/// strip whose short side, the upright round's rail, collapses to one point while the
+/// upright's round keeps a piece as narrow beside it: main left the front face a loop of one
+/// edge of no area (`LoopOrientation` at check, from 2e-5 to 1e-5 short of 20). Refused by
+/// name (`Consumed`), as the pin refuses the band (`NoRoom`, 1e-4 short of 20 to 1e-5 past);
+/// either side builds its single rounds' `A ∩ B ∩ C` where it did. Owed: the band's corner.
+#[test]
+fn a_floor_round_a_zone_short_of_the_height_refuses_the_corner_by_name() {
+    let three = |r: f64| {
+        let body = block(L50, H20);
+        let ask = |at: Point3, r: f64| BlendAsk {
+            edges: vec![edge_at(&body, at)],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let asks = [
+            ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+            ask(Point3::new(0.0, 0.5 * L50, 0.0), 5.0),
+            ask(Point3::new(0.0, 0.0, 0.5 * H20), 5.0),
+        ];
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(&body, &asks, &mut cx).map(|d| d.done.body)
+    };
+    for r in [H20 - 2e-5, H20 - 1.5e-5, H20 - 1.2e-5] {
+        match three(r) {
+            Err(scx_blend::InsertError::Consumed { .. }) => {}
+            other => panic!("r {r}: {:?}", other.map(|b| b.faces().count())),
+        }
+    }
+    for (r, v) in [(H20 - 3e-5, 45_387.888_858), (H20 - 1e-5, 45_483.584_254)] {
+        let got = volume_of(&floor_corner(r, true));
+        assert!((got - v).abs() < 1e-5, "r {r}: {got} != {v}");
+    }
+}

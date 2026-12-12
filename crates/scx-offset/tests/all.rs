@@ -95,6 +95,7 @@ mod shell_drilled_tip;
 mod shell_gist_1207;
 mod shell_holes_through_rim;
 mod shell_keeps_splits;
+mod shell_moved_crease;
 mod shell_open_features;
 mod shell_open_nurbs_face;
 mod shell_open_smooth;

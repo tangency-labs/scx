@@ -437,6 +437,23 @@ fn crossing_owing(
         Some((c, i)) => (c.as_ref(), i),
         None => (curve, interval),
     };
+    // row PF3176: a rail whose trace stopped on `e_k` itself, its point there within the
+    // tolerance (and the edge's accuracy) of the edge inside its interval, crosses it there,
+    // as a foot within that tolerance of its face's boundary edge is on it (the trace's
+    // grazing rule, ruling 12-08). The scan below reads that stop's side by rounding alone,
+    // and where `e_k` turns back over the run its window's mirror end lies on the curve too:
+    // the front edge of a 50 x 50 x 20 block rounded 25 beside the left floor edge rounded 5
+    // stops the left rail at (0, 10, 5) on the round's arc, whose circle passes through the
+    // scan's start (0, 40, 5), which the scan took by the sign of a rounding. The pin solves
+    // the crossing from guesses on the edge itself (`calc_rail_int_edgeuse`).
+    let tol = body.resolution().approx().mm() + crate::chain::accuracy(body, ek);
+    let stopped = s.surface().point(s.rail().point(reached));
+    match curve.invert_within(stopped, Some(interval), budget, stop) {
+        Ok(Inversion::Inside(f)) if f.distance <= tol => return Ok((reached, false)),
+        Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(Missed::Stopped),
+        _ => {}
+    }
     let side = |t: f64, budget: &mut Budget| side(s, curve, t, budget, stop);
     let at = |i: usize| start + (reached - start) * (i as f64 / SCAN as f64);
     let first = (start, side(start, budget)?.ok_or(Missed::NoCrossing)?);

@@ -78,6 +78,9 @@ pub enum PlanarError {
         /// The first such segment.
         at: SegmentRef,
     },
+    /// A point to place ([`Region::classify`](crate::Region::classify)) has a coordinate
+    /// that is infinite or NaN: there is no place for it.
+    PointNotFinite,
     /// A coordinate is outside `[1e-100, 1e9]` in magnitude (and not 0), where the exact
     /// orientation test would lose exactness to underflow or the resolution would drown in
     /// rounding.
@@ -159,6 +162,7 @@ impl PlanarError {
         match self {
             Self::Undecided { .. } | Self::Pinched { .. } => ErrorKind::Unsupported,
             Self::NotFinite { .. }
+            | Self::PointNotFinite
             | Self::OutOfRange { .. }
             | Self::Empty { .. }
             | Self::CircleWithOthers { .. }
@@ -176,6 +180,7 @@ impl PlanarError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NotFinite { .. } => "NotFinite",
+            Self::PointNotFinite => "PointNotFinite",
             Self::OutOfRange { .. } => "OutOfRange",
             Self::Empty { .. } => "Empty",
             Self::CircleWithOthers { .. } => "CircleWithOthers",
@@ -217,6 +222,7 @@ impl fmt::Display for PlanarError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFinite { at } => write!(f, "{at} has a non-finite coordinate"),
+            Self::PointNotFinite => f.write_str("the point has a non-finite coordinate"),
             Self::OutOfRange { at } => write!(f, "{at} has a coordinate out of range"),
             Self::Empty { in_loop } => write!(f, "{in_loop} has no segments"),
             Self::CircleWithOthers { at } => {

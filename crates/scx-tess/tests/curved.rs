@@ -244,9 +244,13 @@ fn samples(a: Point3, b: Point3, c: Point3) -> Vec<Point3> {
 
 /// Every check of the module doc, on one body at one chord.
 fn check(case: &Case, chord: f64) {
+    check_spec(case, chord, &spec(chord));
+}
+
+/// [`check`] under the spec `s`, of chord `chord`.
+fn check_spec(case: &Case, chord: f64, s: &TessSpec) {
     let name = format!("{} at {chord}", case.name);
-    let s = spec(chord);
-    let mesh = mesh_of(&case.body, &s);
+    let mesh = mesh_of(&case.body, s);
     let m = adapt(&mesh);
     let horn = case.name.ends_with("horn torus");
     // A horn torus's pole is the tip of two needles (the surface there is `rho = z^2 / 2R`):
@@ -551,6 +555,53 @@ fn a_torus_is_meshed_for_the_turn_of_its_normal() {
             }
             let count = mesh.triangles.len();
             assert!(count <= most, "{degrees}: {count} triangles, over {most}");
+        }
+    }
+}
+
+/// PF3167 (a regression of PF2851's): a frustum of radii 10 and 5, 10 and 12 high, shaped to a
+/// smallest angle of 0.35 rad or 25 degrees (SolidCraft's STL save of a cone and its exchange
+/// contract) was refused, `Defect(Refinement)`: shaping asked a node on the seam, which lay
+/// between the cone's far-apart rows, and the chord's rounds ran a front round the face. Each
+/// meshes, passes every check of the module, and is shaped: no face named unshaped and no
+/// triangle sharper than the angle, in fewer triangles than before the regression (41,976 and
+/// 5,156 at 0.35 rad; at 25 degrees the finer one was left unshaped in 51,030).
+#[test]
+fn a_frustum_shaped_to_a_smallest_angle_meshes_within_the_chord() {
+    let d = Document::default();
+    let (r0, r1) = (10.0, 5.0);
+    for (h, chord, most) in [(10.0, 0.001, 42_000), (12.0, 0.01, 5_200)] {
+        let slant = sqrt(h * h + (r1 - r0) * (r1 - r0));
+        let case = Case {
+            name: format!("frustum 10 to 5, {h} high"),
+            body: cone(&at(), [mm(r0), mm(r1)], mm(h), &d).unwrap().body,
+            volume: PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1),
+            area: PI * (r0 + r1) * slant + PI * (r0 * r0 + r1 * r1),
+        };
+        for min in [0.35, 25.0_f64.to_radians()] {
+            let shaped = spec(chord).with_min_angle(min).unwrap();
+            check_spec(&case, chord, &shaped);
+            let (mesh, stats) =
+                scx_tess::plan(&case.body, &shaped, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+            let name = format!("{} at {chord}, {min} rad", case.name);
+            assert!(
+                stats.unmeshed.is_empty() && stats.unshaped.is_empty(),
+                "{name}: {stats:?}"
+            );
+            let count = mesh.triangles.len();
+            assert!(count <= most, "{name}: {count} triangles, over {most}");
+            for t in &mesh.triangles {
+                let p = t.map(|i| mesh.positions[i as usize]);
+                for k in 0..3 {
+                    let (u, v) = (p[(k + 1) % 3] - p[k], p[(k + 2) % 3] - p[k]);
+                    let angle = scx_num::fmath::atan2(u.cross(v).length(), u.dot(v));
+                    assert!(
+                        angle >= min * (1.0 - 1e-9),
+                        "{name}: a corner of {angle} rad"
+                    );
+                }
+            }
         }
     }
 }

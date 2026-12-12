@@ -3782,6 +3782,8 @@ fn stage(
     // point was made would miss it, and the answer would hang on the pairs' order. A pass
     // that makes no point is the answer; only cases that reach `edge_end` pay the second.
     let mut seeds: Vec<EdgeEnd> = Vec::new();
+    // The second pass asks the general intersector what the first asked (SD361 slice 3).
+    let mut asked = Asked::default();
     let (mut out, added, spreads) = loop {
         let (mut added, mut spreads) = (Vec::new(), Vec::new());
         let (out, made) = pairs(
@@ -3790,6 +3792,7 @@ fn stage(
             (&mut added, &mut spreads),
             &seeds,
             sampled,
+            &mut asked,
             budget,
             stop,
         )?;
@@ -3819,6 +3822,70 @@ fn stage(
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());
     Ok(out)
+}
+
+/// The general intersector's answers in one [`stage`], each with what it was asked and the
+/// units it charged (SD361 slice 3). A seeded second pass asks every pair it reaches what the
+/// first pass asked (the seeds change how the curves are cut, not the question), so it reads
+/// the answer kept: the same answer, bit for bit, with the same units charged. Where the
+/// budget left is short of those units the pair is asked afresh, so a budget that runs out
+/// runs out where it did; an error is never kept (it ends the stage). Nothing iterates the
+/// answers but the lookup; a stage holds one per pair traced.
+#[derive(Default)]
+struct Asked {
+    kept: Vec<(Ask, u64, (Traced, Option<Owed>))>,
+}
+
+/// The arguments of one general intersection: the face pair, the surfaces and windows it
+/// reads, and the rest of the call ([`Route`]).
+#[derive(Clone, PartialEq)]
+struct Ask {
+    faces: [FaceId; 2],
+    surfaces: [Surface; 2],
+    windows: [Extent2d; 2],
+    acc: [Accuracy; 2],
+    route: Route,
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+}
+
+/// Which general intersection a pair is asked.
+#[derive(Clone, Copy, PartialEq)]
+enum Route {
+    /// [`general::intersect_read`], through nets standing off their faces by these gaps.
+    Read([Length; 2]),
+    /// [`general::intersect_sampled`].
+    Sampled,
+    /// [`general::intersect`].
+    Proved,
+}
+
+impl Asked {
+    /// The answer to `ask`: the one kept when the same was asked before in this stage (its
+    /// units charged again), else `call`'s, kept.
+    fn answer(
+        &mut self,
+        ask: Ask,
+        budget: &mut Budget,
+        stop: &Stop,
+        call: impl FnOnce(&mut Budget) -> Result<(Traced, Option<Owed>), SsiError>,
+    ) -> Result<(Traced, Option<Owed>), SsiError> {
+        if let Some((_, used, answer)) = self
+            .kept
+            .iter()
+            .find(|(k, used, _)| *k == ask && *used <= budget.remaining())
+        {
+            budget.charge(*used)?;
+            stop.check()?;
+            return Ok(answer.clone());
+        }
+        let before = budget.used();
+        let answer = call(budget)?;
+        self.kept
+            .push((ask, budget.used().saturating_sub(before), answer.clone()));
+        Ok(answer)
+    }
 }
 
 /// What the general intersector reads for `o` over its uv box `uv`, and the gap that adds
@@ -3899,6 +3966,7 @@ fn pairs(
     (added, spreads): (&mut Vec<Point>, &mut Vec<(usize, f64)>),
     seeds: &[EdgeEnd],
     sampled: bool,
+    asked: &mut Asked,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(FaceFace, Vec<EdgeEnd>), BooleanError> {
@@ -4123,27 +4191,37 @@ fn pairs(
                 // gap too, where that is a bound.
                 let read = matches!(ta.0, Cow::Owned(_)) || matches!(tb.0, Cow::Owned(_));
                 let gaps = [gap_of(sa, &ta), gap_of(sb, &tb)];
-                let (traced, owed) = match gaps {
-                    [ga, gb] if read && ga.certified && gb.certified => general::intersect_read(
-                        na,
-                        &wa,
-                        nb,
-                        &wb,
-                        acc,
-                        [Length::from_mm(ga.gap), Length::from_mm(gb.gap)],
-                        res,
-                        within,
-                        sampled,
-                        budget,
-                        stop,
-                    ),
-                    _ if sampled => {
-                        general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                let route = match gaps {
+                    [ga, gb] if read && ga.certified && gb.certified => {
+                        Route::Read([Length::from_mm(ga.gap), Length::from_mm(gb.gap)])
                     }
-                    _ => general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                        .map(|t| (t, None)),
-                }
-                .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
+                    _ if sampled => Route::Sampled,
+                    _ => Route::Proved,
+                };
+                let ask = Ask {
+                    faces: [fa, fb],
+                    surfaces: [na.clone(), nb.clone()],
+                    windows: [wa, wb],
+                    acc,
+                    route,
+                    res,
+                    within,
+                    sampled,
+                };
+                let (traced, owed) = asked
+                    .answer(ask, budget, stop, |budget| match route {
+                        Route::Read(gaps) => general::intersect_read(
+                            na, &wa, nb, &wb, acc, gaps, res, within, sampled, budget, stop,
+                        ),
+                        Route::Sampled => general::intersect_sampled(
+                            na, &wa, nb, &wb, acc, res, within, budget, stop,
+                        ),
+                        Route::Proved => {
+                            general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                                .map(|t| (t, None))
+                        }
+                    })
+                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
                 // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
                 // built from the answer as a sampled answer's proof is.
@@ -8375,5 +8453,80 @@ mod line_sphere_tests {
             line_sphere_roots(Point3::new(-2.0, 0.0, 1.0 - 1e-9), Vec3::X, c, 1.0).unwrap();
         let half = (1.0_f64 - (1.0 - 1e-9) * (1.0 - 1e-9)).sqrt();
         assert!((lo.mid() - (2.0 - half)).abs() < 1e-12 && (hi.mid() - (2.0 + half)).abs() < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod asked_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::FaceId;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length, Resolution};
+    use scx_num::vector2d::Point2;
+    use scx_ssi::SsiError;
+    use scx_ssi::general::Traced;
+    use scx_surface::{Plane, Surface};
+
+    use super::{Ask, Asked, Route};
+
+    fn ask(within: f64) -> Ask {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let window = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)).unwrap();
+        Ask {
+            faces: [FaceId::from_raw(0), FaceId::from_raw(1)],
+            surfaces: [plane.clone(), plane],
+            windows: [window, window],
+            acc: [Accuracy::ZERO; 2],
+            route: Route::Proved,
+            res: Resolution::new(Length::from_mm(1e-5)).unwrap(),
+            within: Length::from_mm(within),
+            sampled: false,
+        }
+    }
+
+    /// An answer that charges `units` and counts its calls.
+    fn traced(
+        calls: &mut u32,
+        units: u64,
+        budget: &mut Budget,
+    ) -> Result<(Traced, Option<scx_num::cert::Owed>), SsiError> {
+        *calls += 1;
+        budget.charge(units)?;
+        Ok((Traced::default(), None))
+    }
+
+    /// SD361 slice 3: the same question asked twice in one stage is answered once; the
+    /// second ask reads the kept answer and charges the units the first charged. Another
+    /// question, or a budget short of those units, is asked afresh.
+    #[test]
+    fn a_question_asked_again_reads_the_kept_answer_at_the_same_charge() {
+        let (stop, mut asked, mut calls) = (Stop::new(), Asked::default(), 0);
+        let mut budget = Budget::new(100);
+        let first = asked
+            .answer(ask(1e-5), &mut budget, &stop, |b| traced(&mut calls, 30, b))
+            .unwrap();
+        assert_eq!((calls, budget.used()), (1, 30));
+        let again = asked
+            .answer(ask(1e-5), &mut budget, &stop, |b| traced(&mut calls, 30, b))
+            .unwrap();
+        assert_eq!(again, first);
+        assert_eq!((calls, budget.used()), (1, 60));
+        // Another question: asked.
+        asked
+            .answer(ask(2e-5), &mut budget, &stop, |b| traced(&mut calls, 30, b))
+            .unwrap();
+        assert_eq!((calls, budget.used()), (2, 90));
+        // 10 units left, 30 kept: asked afresh, and it runs out where it would have.
+        let short = asked.answer(ask(1e-5), &mut budget, &stop, |b| traced(&mut calls, 30, b));
+        assert!(matches!(short, Err(SsiError::Budget(_))), "{short:?}");
+        assert_eq!(calls, 3);
+        // A stop set before a kept answer is read: stopped.
+        let mut budget = Budget::new(100);
+        stop.set();
+        let stopped = asked.answer(ask(1e-5), &mut budget, &stop, |b| traced(&mut calls, 30, b));
+        assert!(matches!(stopped, Err(SsiError::Stopped)), "{stopped:?}");
     }
 }

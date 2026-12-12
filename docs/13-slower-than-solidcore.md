@@ -54,6 +54,27 @@ surface's memo keeps each box's enclosure too (beyond the pin), the same bits. 1
 Still 4.2 to 5.7x the pin: the target of 2x needs work outside the enclosures (not profiled on this
 slice).
 
+Slice 3 (12-12, `area-memo-3-1`, PF3155, against scx main 4327dca851, same probes, the pin's probe
+rebuilt; profile and figures in docs/research/88 "SD361 slice 3 as built"). The profile put 79% of
+seam 0 in the general intersector (8.1e9 against the pin's 0.85e9 in its tracer) and 11% in the
+trim gap bounds (1.1e9, the pin's 1.0e9). Half of the intersector's work was a second stage pass
+asking each face pair the same question again (the pass PF1124's edge-end seeds start); the stage
+now keeps each pair's answer and reads it there, charging the same units: the same bits, 32 to 36%
+off every case, peak RSS 5 MB lower:
+
+| case | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| seam 0, rod u thread | 2.20e9 | 10.25e9 | 6.97e9 | 3.2 |
+| seam 0, thread - rod | 2.63e9 | 11.28e9 | 7.22e9 | 2.7 |
+| seam 2, rod u thread | 1.87e9 | 10.29e9 | 6.74e9 | 3.6 |
+| seam 3, rod u thread | 2.37e9 | 13.46e9 | 8.67e9 | 3.7 |
+
+Left: the intersector is still 4.9e9 against the pin's 0.85e9, in `rims::Work::search`
+(curve-surface hits of the rims, 1.6e9), `Survey::edges` (edge root solves, 1.1e9; 3% of them
+repeat a solve of the same survey), the march's certification (0.55e9) and the
+rest of the survey (0.9e9). The pin traces this contact with its tangent tracer and no
+certified survey; closing the gap is a design change, not a memo (coordinator row).
+
 **Follow-up:** SD361 stays open (coordinator).
 
 ### An arc of a flattish ellipse asked a loose length width (SD355, PF2976, scx-curve, 2026-12-11)

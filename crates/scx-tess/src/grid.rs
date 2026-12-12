@@ -2438,7 +2438,8 @@ impl Grid {
 
     /// Keeps each crease as edges of the triangulation, so no triangle crosses one and each
     /// triangle's box holds one side's partials: the boundary points within [`SNAP`] of the
-    /// box's span across a crease moved onto it (the edges are sampled at the crossings), a
+    /// box's span across a crease, or whose foot on it is their place in space to the
+    /// resolution zone, moved onto it (the edges are sampled at the crossings), a
     /// pole's line cut where a crease meets it, then each stretch of the crease inside the
     /// face cut at the cells' lines and the lattice side, its pieces given as segments twice
     /// (a slit: the region's parity does not see it). Marks the face's normals sided.
@@ -2457,9 +2458,22 @@ impl Grid {
                 ParamAxis::V => self.hi.y - self.lo.y,
             };
             let tol = SNAP * span;
-            for p in &mut s.uv {
-                if (c.across(*p) - c.at).abs() <= tol {
-                    *p = c.point(c.along(*p));
+            for (((p, at), mesh), pole) in s.uv.iter_mut().zip(&s.at).zip(&s.mesh).zip(&s.pole) {
+                if c.across(*p) == c.at {
+                    continue;
+                }
+                let foot = c.point(c.along(*p));
+                // A boundary point whose foot on the crease is its own place to the zone is
+                // that foot, one point to the body (PF3190): an edge fitted along a crease
+                // wanders across it within the zone, and left off it the slivers between
+                // the crease's stretches and the edge's samples fold whatever is added. Not
+                // a point on a pole's line, which is one place all along it.
+                let near = (c.across(*p) - c.at).abs() <= tol
+                    || (mesh.is_some()
+                        && !*pole
+                        && (surface.point(foot) - *at).length() <= self.zone);
+                if near {
+                    *p = foot;
                 }
             }
         }

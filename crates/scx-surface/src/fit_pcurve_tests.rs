@@ -267,6 +267,54 @@ fn a_fit_under_defer_states_twice_what_it_saw_and_skips_the_proof() {
     assert!(to_truth <= within, "{to_truth}");
 }
 
+/// PF3140: under `Proofs::Defer` a fit span holding many knot spans of the edge curve is also
+/// sampled inside each of them, as the pin's `sampled_trim_gap` samples each knot span of a
+/// B-spline edge curve. The edge lies on the plane `z = 0` along `x`, but its parameter runs
+/// `10 t + a sin(32 pi t)`: 16 swings, each zero at the 16 even samples of a one-span fit. On
+/// main the one-span cubic `x = 10 t` was seen at the rounding, stated deferred, and stood `a`
+/// off its edge between the samples (the shell of SolidCraft's moved form, whose crease met at
+/// stations, 26 knot spans under one cubic pcurve, was stated `2.0e-4` and stood `7.5e-4` off).
+/// Truth: each span's stated bound is at least the same-parameter gap it reaches at 2000
+/// points, and the fit's gap is within the aim.
+#[test]
+fn a_deferred_fit_samples_inside_each_knot_span_of_its_edge() {
+    let plane = Surface::Plane(Plane::new(world()));
+    let a = 1e-3;
+    let wavy = |t: f64| {
+        [
+            10.0 * t + a * fmath::sin(32.0 * core::f64::consts::PI * t),
+            0.0,
+            0.0,
+        ]
+    };
+    let edge = through(wavy, 0.0, 1.0, 256);
+    let over = span(0.0, 1.0);
+    let within = 2e-3;
+    let mut budget = Budget::unlimited();
+    let aim = PcurveAim::within(within).with_proofs(Proofs::Defer);
+    let fit = spline_pcurve(
+        &edge,
+        &plane,
+        over,
+        aim,
+        res(1e-9),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    let pc = fit.curve();
+    for s in &fit.spans {
+        let (seen, _) = sampled(&plane, &pc, &edge, |t| point(wavy(t)), s.span, 2000);
+        assert!(seen <= s.bound, "{:?} {seen} {}", s.span, s.bound);
+    }
+    let (to_edge, _) = sampled(&plane, &pc, &edge, |t| point(wavy(t)), over, 2000);
+    assert!(
+        fit.bound <= within && to_edge <= within,
+        "{} {to_edge}",
+        fit.bound
+    );
+}
+
 /// PF1762: the uv a fit follows visits a spline's knots as `on_chart` does (PF1732). A lead
 /// screw's crest of 220 and 281 turns (pitch 1.5875, radius 8.5), over the 64 samples alone,
 /// has steps of 7/8 of a turn that read as 1/8 back, and the lift's band was refused. The
