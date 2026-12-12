@@ -786,3 +786,27 @@ fn the_same_ask_gives_the_same_answer() {
     assert!(!one.changes.faces.is_empty());
     assert!(one.report.work > 0);
 }
+
+/// SolidCraft's `several_curves_cut_regions` (`crates/kernel-solidcore/src/surface_trim.rs`,
+/// PF3018 batch B9): a `10 x 10` square cut by two lines sketched 5 above it at `x = 3` and
+/// `x = 7` (running past it), dropped onto it. A side of one curve is no answer for two, so a
+/// point picks each region: the middle strip keeps 40 as one face, the two outer strips 60 as
+/// two.
+#[test]
+fn several_curves_cut_regions() {
+    let sq = polygons(&[(
+        &[
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    )]);
+    let lines = vec![
+        vec![line([3.0, -5.0, 5.0], [3.0, 15.0, 5.0])],
+        vec![line([7.0, -5.0, 5.0], [7.0, 15.0, 5.0])],
+    ];
+    kept(&sq, &lines, &[[5.0, 5.0, 0.0]], 40.0, 1);
+    kept(&sq, &lines, &[[1.0, 5.0, 0.0], [9.0, 5.0, 0.0]], 60.0, 2);
+}

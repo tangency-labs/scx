@@ -1387,3 +1387,229 @@ fn a_sheet_touching_the_body_from_outside_does_not_divide() {
     );
     assert_eq!(by_rectangle(&roofed, &tool).unwrap_err(), refused);
 }
+
+// ---------------------------------------------------------------------------------------
+// SolidCraft's Split Body tests (PF3018 batch B9), from `crates/kernel-solidcore/src/
+// splitface.rs` and `split_cone_tests.rs`: the kernel's part of each, a body split by a
+// surface or by a sheet, judged against closed forms. Which faces of a picked sheet SolidCraft
+// cuts with (the face extended, the smooth run, the whole sheet) is its own rule: here each
+// candidate is cut by and judged.
+
+/// The wall over the segment `a` to `b` (in x, y) from `z0` to `z1`, anticlockwise about its
+/// normal `(b - a) x z`, or about the opposite when `turned`.
+fn wall(a: [f64; 2], b: [f64; 2], [z0, z1]: [f64; 2], turned: bool) -> ([[f64; 3]; 4], [f64; 3]) {
+    let mut c = [
+        [a[0], a[1], z0],
+        [b[0], b[1], z0],
+        [b[0], b[1], z1],
+        [a[0], a[1], z1],
+    ];
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let mut n = [dy, -dx, 0.0];
+    if turned {
+        c.reverse();
+        n = n.map(|x| -x);
+    }
+    (c, n)
+}
+
+/// A sheet of walls along the polyline `pts` from `z0` to `z1`, and its faces in order.
+fn walls(pts: &[[f64; 2]], z: [f64; 2], turned: bool) -> (Brep, Vec<FaceId>) {
+    let polys: Vec<([[f64; 3]; 4], [f64; 3])> = pts
+        .windows(2)
+        .map(|w| wall(w[0], w[1], z, turned))
+        .collect();
+    let refs: Vec<(&[[f64; 3]], [f64; 3])> = polys.iter().map(|(c, n)| (&c[..], *n)).collect();
+    sheet(&refs, Document::default())
+}
+
+/// SolidCraft's `split_body_by_plane_and_by_a_face` (`splitface.rs`): a `10 x 20 x 30` box by
+/// the plane `x = 4` (2400 and 3600); a `40 x 30 x 10` plate with a hole of radius 5 through
+/// its middle by the plane through the hole (two halves of `(12000 - 250 pi) / 2`); the box by
+/// the side of a cylinder of radius 4 about `(5, 10)` along z (the core `16 pi 30` and the
+/// rest); and a plane that misses gives the body back whole on one side. Every side a closed
+/// solid that checks clean.
+#[test]
+fn sc_split_body_by_plane_and_by_a_face() {
+    let doc = Document::default();
+    let b = cuboid([0.0; 3], [10.0, 20.0, 30.0], doc);
+    let s = by_plane(&b, [4.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    sound(&b, &s);
+    closed_parts(&s);
+    close(side_volume(&s.done.body, &s.back), 2400.0);
+    close(side_volume(&s.done.body, &s.front), 3600.0);
+
+    let plate = cuboid([0.0; 3], [40.0, 30.0, 10.0], doc);
+    let pin = cylinder(
+        &frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        Length::from_mm(12.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let holed = run(|cx| boolean(&plate, &pin, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let s = by_plane(&holed, [20.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    sound(&holed, &s);
+    closed_parts(&s);
+    let half = (12000.0 - PI * 250.0) / 2.0;
+    assert_eq!((s.front.len(), s.back.len()), (1, 1));
+    close(side_volume(&s.done.body, &s.back), half);
+    close(side_volume(&s.done.body, &s.front), half);
+
+    let side = cylinder_along([5.0, 10.0, -5.0], [0.0, 0.0, 1.0], 4.0, Sense::Forward);
+    let s = cut(&b, &Tool::Surface(&side)).unwrap();
+    sound(&b, &s);
+    closed_parts(&s);
+    let core = PI * 16.0 * 30.0;
+    close(side_volume(&s.done.body, &s.back), core);
+    close(side_volume(&s.done.body, &s.front), 6000.0 - core);
+
+    let s = by_plane(&b, [50.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    sound(&b, &s);
+    assert_eq!((s.front.len(), s.back.len()), (0, 1), "the body back whole");
+}
+
+/// SolidCraft's `a_turned_tool_sheet_splits_a_body_with_its_sides_swapped` (`splitface.rs`,
+/// #13640): the `10 x 20 x 30` box split by a wall at `x = 4` reaching past it on every side
+/// comes apart into 2400 behind the wall's face and 3600 in front; by the same wall turned
+/// over, the sides swap.
+#[test]
+fn sc_a_turned_tool_sheet_splits_a_body_with_its_sides_swapped() {
+    let b = cuboid([0.0; 3], [10.0, 20.0, 30.0], Document::default());
+    for (turned, front, back) in [(false, 2400.0, 3600.0), (true, 3600.0, 2400.0)] {
+        let (w, faces) = walls(&[[4.0, 25.0], [4.0, -5.0]], [-5.0, 35.0], turned);
+        let s = cut(
+            &b,
+            &Tool::Sheet {
+                sheet: &w,
+                facing: faces[0],
+            },
+        )
+        .unwrap();
+        sound(&b, &s);
+        closed_parts(&s);
+        close(side_volume(&s.done.body, &s.front), front);
+        close(side_volume(&s.done.body, &s.back), back);
+    }
+}
+
+/// SolidCraft's `a_whole_surface_body_splits_where_it_cuts_and_leaves_what_it_misses`
+/// (`splitface.rs`, #13303): a sheet bent along `x = 5` (the line `y = 5` from `x = -3`, then
+/// rising 1 in 2 to `(13, 9)`, from `z = -5` to 15) cuts the cube `0..10` into
+/// `10 (25 + 25 + 6.25) = 562.5` under it and 437.5 over it, closed solids. A flat sheet at
+/// `y = 5` ending at `x = 5` inside the cube only nicks it, and one at `y = 20` misses it: both
+/// are refused as not dividing (SolidCraft leaves the body alone on either). A solid is no
+/// sheet.
+#[test]
+fn sc_a_whole_surface_body_splits_where_it_cuts_and_leaves_what_it_misses() {
+    let doc = Document::default();
+    let cube = cuboid([0.0; 3], [10.0; 3], doc);
+    let (bent, faces) = walls(&[[-3.0, 5.0], [5.0, 5.0], [13.0, 9.0]], [-5.0, 15.0], false);
+    for &facing in &faces {
+        let s = cut(
+            &cube,
+            &Tool::Sheet {
+                sheet: &bent,
+                facing,
+            },
+        )
+        .unwrap();
+        sound(&cube, &s);
+        closed_parts(&s);
+        // The walls' normals point to -y: under the sheet is in front.
+        close(side_volume(&s.done.body, &s.front), 562.5);
+        close(side_volume(&s.done.body, &s.back), 437.5);
+    }
+    let refused = BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide));
+    for line in [[[-3.0, 5.0], [5.0, 5.0]], [[-3.0, 20.0], [13.0, 20.0]]] {
+        let (s, faces) = walls(&line, [-5.0, 15.0], false);
+        let got = cut(
+            &cube,
+            &Tool::Sheet {
+                sheet: &s,
+                facing: faces[0],
+            },
+        );
+        assert_eq!(got.unwrap_err(), refused, "{line:?}");
+    }
+    let other = cuboid([0.0; 3], [10.0; 3], doc);
+    let f = other.faces().next().unwrap().id();
+    assert_eq!(
+        cut(
+            &cube,
+            &Tool::Sheet {
+                sheet: &other,
+                facing: f
+            }
+        )
+        .unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotSheet))
+    );
+}
+
+/// SolidCraft's `a_face_of_a_creased_sheet_that_cuts_through_alone_keeps_its_cut`
+/// (`splitface.rs`, #17250): a sheet along `y = 5` from `x = -3` to 5, then rising 1 in 50
+/// (a crease of about 1.15 degrees) to `x = 13`, from `z = -5` to 15. The first face's plane
+/// extended (what SolidCraft cuts with) halves the cube `0..10`: 500 and 500. The whole sheet
+/// leaves `10 (25 + 25 + 0.25) = 502.5` under it.
+#[test]
+fn sc_a_face_of_a_creased_sheet_that_cuts_through_alone_keeps_its_cut() {
+    let cube = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let s = by_plane(&cube, [0.0, 5.0, 0.0], [0.0, -1.0, 0.0]);
+    sound(&cube, &s);
+    closed_parts(&s);
+    close(side_volume(&s.done.body, &s.front), 500.0);
+    close(side_volume(&s.done.body, &s.back), 500.0);
+    let (creased, faces) = walls(
+        &[[-3.0, 5.0], [5.0, 5.0], [13.0, 5.16]],
+        [-5.0, 15.0],
+        false,
+    );
+    assert_eq!(faces.len(), 2);
+    let s = cut(
+        &cube,
+        &Tool::Sheet {
+            sheet: &creased,
+            facing: faces[0],
+        },
+    )
+    .unwrap();
+    sound(&cube, &s);
+    closed_parts(&s);
+    close(side_volume(&s.done.body, &s.front), 502.5);
+    close(side_volume(&s.done.body, &s.back), 497.5);
+}
+
+/// SolidCraft's `a_box_splits_by_a_cone_narrowing_along_its_axis` (`crates/kernel-solidcore/
+/// src/split_cone_tests.rs`, #13917): the box `[-20, 20]^2 x [0, 30]` split by the side of a
+/// circle of radius 10 at `z = -5` extruded 40 up with a taper of 0.15 radians, widening and
+/// narrowing (a negative half-angle, which SMLib's split tool refused). The part inside is
+/// the frustum over `z` in `[0, 30]`: `pi / (3k) ((10 + 35k)^3 - (10 + 5k)^3)` for
+/// `k = tan(taper)`, the rest the box less it; both closed solids.
+#[test]
+fn sc_a_box_splits_by_a_cone_narrowing_along_its_axis() {
+    let b = cuboid([-20.0, -20.0, 0.0], [20.0, 20.0, 30.0], Document::default());
+    for taper in [0.15f64, -0.15] {
+        let cone = Surface::Cone(
+            Cone::new(
+                frame([0.0, 0.0, -5.0], [0.0, 0.0, 1.0]),
+                Length::from_mm(10.0),
+                taper,
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let s = cut(&b, &Tool::Surface(&cone)).unwrap_or_else(|e| panic!("taper {taper}: {e:?}"));
+        sound(&b, &s);
+        closed_parts(&s);
+        assert_eq!((s.back.len(), s.front.len()), (1, 1), "taper {taper}");
+        let k = scx_num::fmath::tan(taper);
+        let cube = |x: f64| x * x * x;
+        let inside = PI / (3.0 * k) * (cube(10.0 + 35.0 * k) - cube(10.0 + 5.0 * k));
+        close(side_volume(&s.done.body, &s.back), inside);
+        close(side_volume(&s.done.body, &s.front), 48000.0 - inside);
+    }
+}
