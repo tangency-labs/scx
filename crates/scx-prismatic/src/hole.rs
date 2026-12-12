@@ -25,9 +25,11 @@
 //!   curved. It is drilled;
 //! - where the origin lies in the body's air (the axis of a hole already drilled), a lump
 //!   whose face on the datum plane closes round the origin (the origin is in that face's
-//!   opening) is the entry too: the material the datum would sit in. A datum on the floor of
-//!   a narrower pocket sits on the body, not in its air, so the pocket's ring is kept, as a
-//!   slot's walls are;
+//!   opening) and reaches the first wall all round (its outline is the column's cap circle) is
+//!   the entry too: the material the datum would sit in but for a narrower hole. A datum on
+//!   the floor of a narrower pocket sits on the body, not in its air, so the pocket's ring is
+//!   kept, as a slot's walls are; so is a tube standing on the plane that stops short of the
+//!   first wall, whatever lies ahead of the datum;
 //! - every other lump is not the hole's (a plate across a gap, a body floating over the
 //!   entry face, a wall beside the hole standing on that face). It is kept.
 //!
@@ -53,7 +55,8 @@ use scx_bodyq::{
 };
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Entity, Face, FaceSide, RegionId};
+use scx_brep::{Brep, EdgeShape, Entity, Face, FaceSide, RegionId};
+use scx_curve::Curve;
 use scx_make::{Turn, revolve};
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
@@ -432,7 +435,7 @@ fn run_on(
         // The origin is in no lump. If it is in the body's air and material on the datum
         // plane closes round it (the axis of a hole already drilled), that material is the
         // datum's: see the module.
-        entry = enclosing(body, &met, at, zone, cx)?;
+        entry = enclosing(body, &met, at, radius, zone, cx)?;
         (top, low) = parted(&entry);
     }
     if !low.is_finite() {
@@ -450,11 +453,14 @@ fn run_on(
 /// The lumps of `met` (the body met with the run-on's column) that close round the datum's
 /// origin on the datum plane, where that origin lies in `body`'s air: a lump with a face on
 /// the plane (within the resolution's `zone` of it) whose outline holds the origin, so the
-/// origin is in one of that face's openings. Empty where the origin is in or on `body`.
+/// origin is in one of that face's openings, and whose outline is the column's cap circle
+/// (every outer edge a circle of the first wall's `radius` about the axis), so the face
+/// reaches the first wall all round. Empty where the origin is in or on `body`.
 fn enclosing(
     body: &Brep,
     met: &Brep,
     at: &Frame,
+    radius: f64,
     zone: f64,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<RegionId>, CutError> {
@@ -483,6 +489,12 @@ fn enclosing(
                 if r.lo < -zone || r.hi > zone {
                     continue;
                 }
+                // A tube or a boss standing on the plane that stops short of the first wall
+                // is not the material the datum would sit in: material ahead of the datum
+                // decides nothing about it (PF3220 review 2: E2b, E3).
+                if !reaches_wall(face, at, radius, zone) {
+                    continue;
+                }
                 let held = point_within_face_outline(met, face.id(), o, tol, &mut budget, cx.stop)
                     .map_err(query)?;
                 if held.is_some() {
@@ -493,6 +505,33 @@ fn enclosing(
         }
     }
     Ok(found)
+}
+
+/// Whether `face`'s outer loop is the column's cap: every edge of it a circle of the first
+/// wall's `radius` about the datum's axis (within `zone`), so the face reaches the wall all
+/// round.
+fn reaches_wall(face: Face<'_>, at: &Frame, radius: f64, zone: f64) -> bool {
+    let Some(outer) = face.loops().next() else {
+        return false;
+    };
+    let (o, n) = (at.origin().to_vec(), at.z().as_vec());
+    let mut any = false;
+    for u in outer.uses() {
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = u.edge().shape()
+        else {
+            return false;
+        };
+        let d = c.frame().origin().to_vec() - o;
+        let off_axis = (d - n * d.dot(n)).length();
+        if (c.radius().mm() - radius).abs() > zone || off_axis > zone || d.dot(n).abs() > zone {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// The lumps of `body` with `e` on their boundary.

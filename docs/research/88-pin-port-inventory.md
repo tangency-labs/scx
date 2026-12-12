@@ -90213,3 +90213,45 @@ the zone). retries: none (the second classification is against the body, chosen 
 origin in no lump, not a retry of a failed read). slow-downs: +0.30% step floor, +0.11% bossed
 plate, +6.66% slanted test (unchanged from hole-gap-1); the drilled-axis reads, not measured.
 pin-shape: none (no pin hole). solidcore bugs: none.
+
+## PF3220 hole-gap-3 as built (12-12): the enclosing entry must reach the first wall
+
+Fix after holegap-review-2 (FIX, narrow), same row, on hole-gap-2. Only the enclosing-entry rule
+changes. A lump counts as enclosing the datum's origin only if its face on the datum plane holds
+the origin in an opening *and* that face's outer loop is the column's cap: every edge a circle of
+the first wall's radius about the axis (within the zone; `hole.rs::reaches_wall`). The face then
+reaches the first wall all round, so the datum "would sit in material but for a narrower hole".
+A tube or boss standing on the plane that stops short of the wall is beside the hole and kept.
+`scx-curve` moves from dev-dependency to dependency of scx-prismatic (the edge curve is read).
+
+Probe table of holegap-review-2 (volume removed; main = 54edc9ddfd, tip = hole-gap-2 64f742aebb,
+new = this commit; main and tip values are the review's, new is rerun):
+
+| probe | main | tip | new | note |
+|---|---|---|---|---|
+| A12 / E6 | 212.058 | 212.058 | 212.058 | closed form, unchanged |
+| A12c | 233.263 | 233.263 | 233.263 | closed form, unchanged |
+| E1a / E1b | 694.292 / 537.212 | same | same | ring filled to the wall, unchanged |
+| E2a | 298.451 | 235.619 | 235.619 | tube kept, unchanged |
+| E2b | 277.246 | 277.246 | 214.414 | tube was drilled on tip; now E2a's rule |
+| E3 | 287.246 | ERR run_on_blocked | 214.414 | refusal gone, as hole-gap-1 |
+| E3n | 308.451 | 235.619 | 235.619 | unchanged |
+| E4 | 2230.531 | 2230.531 | 2230.531 | unchanged |
+| E5 / E5b | 212.058 / 212.059 | same | same | unchanged |
+
+Every other probe of the table equals the review's tip column.
+
+**Tests** (`sc_b25_hole.rs`): added
+`a_tube_on_the_datum_that_stops_short_of_the_first_wall_is_kept` (E2a, E2b and E3, each at its
+closed form, the tube standing, the plate drilled; E3 is the refusal that must not return). The
+hole-gap-2 tests are unchanged and pass (13 in the file). No tests removed.
+
+**Cost** (instructions:u, best of 5, one core, server lane, test profile; per hole of 3; main
+54edc9ddfd vs this tip; the pin has no hole feature). Step floor: 10.25M vs 10.24M. Plate with 24
+bosses: 77.3M-78.7M vs 78.2M; the body-only baseline alone is bimodal (543M or 567M), larger than
+the difference, so no change is measurable. The new test runs only where the origin is in no lump
+and kept material is within two zones of the plane; neither cost case reaches it. Where it runs
+it adds one outer-loop read per datum-plane face holding the origin (not measured separately).
+
+Check lines: sampled: none. retries: none. slow-downs: none beyond hole-gap-2's. pin-shape: none
+(no pin hole). solidcore bugs: none.

@@ -381,6 +381,88 @@ fn a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise() {
     assert!(!solid_at(&b, [22.5, 15.0, 15.0]));
 }
 
+/// A cylinder of radius `r` and height `h` from `(x, y, z)` up.
+fn tube_cyl(x: f64, y: f64, z: f64, r: f64, h: f64) -> Brep {
+    let at = frame([x, y, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    run(|cx| scx_make::cylinder(&at, Length::from_mm(r), Length::from_mm(h), cx))
+        .unwrap()
+        .body
+}
+
+fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    run(|cx| boolean(a, b, op, cx)).unwrap().body
+}
+
+/// A 40 x 30 x 10 plate with a Ø5 tube (bore Ø3, blind at the plate top) standing at (20, 15)
+/// from z = 10 to 15; with `pilot`, a Ø3 hole also drilled up from below the plate on the
+/// same axis (material ahead of a datum at the plate top, none behind it); with `post`, a
+/// post beside the tube, inside a Ø10 column, standing on the plate.
+fn tube_on_plate(pilot: bool, post: bool) -> Brep {
+    let plate = cuboid([0.0; 3], [40.0, 30.0, 10.0]);
+    let tube = combine(
+        &plate,
+        &tube_cyl(20.0, 15.0, 9.0, 2.5, 6.0),
+        BooleanOp::Union,
+    );
+    let mut b = combine(
+        &tube,
+        &tube_cyl(20.0, 15.0, 10.0, 1.5, 6.0),
+        BooleanOp::Subtract,
+    );
+    if pilot {
+        b = combine(
+            &b,
+            &tube_cyl(20.0, 15.0, -1.0, 1.5, 12.0),
+            BooleanOp::Subtract,
+        );
+    }
+    if post {
+        b = combine(
+            &b,
+            &cuboid([23.5, 14.0, 9.0], [1.0, 2.0, 6.0]),
+            BooleanOp::Union,
+        );
+    }
+    b
+}
+
+/// PF3220 (hole-gap-3, review 2 E2a, E2b, E3): a Ø10 hole 3 deep from a datum at the plate's
+/// top, on the axis of a Ø5 tube standing there. The tube's ring (Ø3 to Ø5) on the datum plane
+/// stops short of the first wall (Ø10), so it is not the material the datum would sit in: it
+/// is beside the hole and stays. That holds without a pilot below the datum (E2a, `pi 25 3`
+/// taken from the plate), with one (E2b, `pi (25 - 2.25) 3`: the pilot's share is already
+/// gone), and with a post standing beside the tube (E3, which an entry rule that took the
+/// tube as the entry refused as `RunOnBlocked`).
+#[test]
+fn a_tube_on_the_datum_that_stops_short_of_the_first_wall_is_kept() {
+    let h = Hole {
+        at: down(20.0, 15.0, 10.0),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(3.0),
+    };
+    let plain = tube_on_plate(false, false);
+    let b = drilled(&plain, &h);
+    sound("E2a", &b);
+    near(vol(&plain) - vol(&b), PI * 25.0 * 3.0, "E2a removed");
+    assert!(solid_at(&b, [20.0, 17.0, 12.0]), "E2a: the tube stands");
+
+    for (name, post) in [("E2b", false), ("E3", true)] {
+        let body = tube_on_plate(true, post);
+        let b = drilled(&body, &h);
+        sound(name, &b);
+        near(
+            vol(&body) - vol(&b),
+            PI * (25.0 - 2.25) * 3.0,
+            &format!("{name} removed"),
+        );
+        assert!(solid_at(&b, [20.0, 17.0, 12.0]), "{name}: the tube stands");
+        assert!(
+            !solid_at(&b, [22.0, 18.5, 8.0]),
+            "{name}: the plate is drilled"
+        );
+    }
+}
+
 /// SolidCraft's `two_separate_bodies_sketch_touching_one_drills_it_not_the_far_one`: two
 /// 40 x 40 x 6 boxes, the lower from z = 0 and the upper from z = 14. A Ø10 hole 9 deep down
 /// from the lower one's top face drills through it (`pi 25 6`); the upper body is not drilled.
