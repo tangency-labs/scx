@@ -31,6 +31,8 @@ scx-surface = { path = "../scx-surface" }
 [dev-dependencies]
 # The fill's G1 truth is a block rounded by scx-blend less one ball corner (PT32).
 scx-blend = { path = "../scx-blend" }
+# The fill's seams read as height jets to order four (row PF3029).
+scx-forms = { path = "../scx-forms" }
 scx-mass = { path = "../scx-mass" }
 # SolidCraft's blend between two cylinders, shelled (row PF3018, batch B11).
 scx-offset = { path = "../scx-offset" }

@@ -3174,4 +3174,82 @@ mod tests {
         let fresh = cur.fresh();
         assert!(fresh.snap(0, 1, 0).is_some() && fresh.depth == 3 && fresh.knots);
     }
+
+    /// PF3168: two knot lines of one family closer than the resolution, the branch crossing
+    /// both. The cut at the first puts a vertex on it; the span after crosses the second
+    /// within the resolution of that vertex, so the cut snaps the vertex's parameter onto the
+    /// second line (no vertex of its own, and two lines of one family never meet, so it is not
+    /// re-solved on both); the span before then crosses the first line again and snaps it
+    /// back. Before PF3168 the two spans put the vertex back and forth in every pass and the
+    /// refinement never ended (union #94 of the aircraft design, surface b's u knot lines
+    /// 0.07235008485 and 0.07235004906). Each such cut is now taken once per span end and
+    /// line family, and every pass is charged, so certify ends well within a small budget.
+    #[test]
+    fn two_knot_lines_of_one_family_within_the_resolution_do_not_ping_pong() {
+        let (a, se, _, _) = ball_and_roof();
+        let z0 = 1.25_f64.sqrt();
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let (lo, hi) = (-2.0, 2.0);
+        for d in [1e-9_f64, 2e-8, 3.6e-8] {
+            let (x1, x2) = (h, h + d);
+            let (k1, k2) = ((x1 - lo) / (hi - lo), (x2 - lo) / (hi - lo));
+            let u = KnotVector::new(1, vec![0.0, 0.0, k1, k2, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let mut points = Vec::new();
+            for x in [lo, x1, x2, hi] {
+                for y in [lo, hi] {
+                    points.push([x, y, z0]);
+                }
+            }
+            let plane = NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None).unwrap();
+            let re = plane.domain();
+            let b = Surface::Nurbs(Arc::new(plane));
+            let mut setup = scx_num::budget::Budget::unlimited();
+            let stop = scx_num::budget::Stop::new();
+            let pts: Vec<([Point2; 2], Point3)> = [15.0_f64, 75.0]
+                .iter()
+                .map(|deg| {
+                    let th = deg.to_radians();
+                    let p = Point3::new(scx_num::fmath::cos(th), scx_num::fmath::sin(th), z0);
+                    let ua = a
+                        .invert(p, None, Some(&se), &mut setup, &stop)
+                        .unwrap()
+                        .into_foot()
+                        .at;
+                    let ub = Point2::new((p.x - lo) / (hi - lo), (p.y - lo) / (hi - lo));
+                    ([ua, ub], p)
+                })
+                .collect();
+            let (tol, res) = (1e-6, 1e-7);
+            let mut budget = scx_num::budget::Budget::new(10_000);
+            let mut m = March::new(
+                [&a, &b],
+                [&se, &re],
+                &[],
+                tol,
+                res,
+                None,
+                &mut budget,
+                &stop,
+            );
+            let vs = verts(&m, &pts);
+            // Before PF3168 every gap here spent the whole budget (`Budget(Exhausted)`).
+            let got = m.certify(vs, false);
+            drop(m);
+            let (out, _) = got.unwrap_or_else(|e| panic!("d {d:e}: {e:?}"));
+            assert!(budget.used() <= 1_000, "d {d:e}: used {}", budget.used());
+            // The branch is the unit circle at z0; no two vertices within the resolution.
+            for w in &out {
+                let r = scx_num::fmath::hypot(w.p.x, w.p.y);
+                assert!(
+                    (r - 1.0).abs() <= tol && (w.p.z - z0).abs() <= tol,
+                    "d {d:e}: {w:?}"
+                );
+            }
+            for pair in out.windows(2) {
+                let len = (pair[1].p - pair[0].p).length();
+                assert!(len > res, "d {d:e}: a span of {len:e}");
+            }
+        }
+    }
 }

@@ -46,7 +46,7 @@ use super::build::{LoftCertificate, MAX_DEGREE, corners_checked, skin_between, s
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, one_point};
+use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, met_at, one_point};
 use super::leave::{Leave, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
@@ -1892,9 +1892,8 @@ fn met_inside(
     let mut met = Vec::new();
     for j in first..pieces {
         let u = s.domain().x_min() + j as f64;
-        let at = points_of(&s.iso(ParamAxis::U, u)?);
-        if one_point(&at, zone) {
-            met.push((u, mean(&at)));
+        if let Some(p) = met_at(s, u, zone)? {
+            met.push((u, p));
         }
     }
     Ok(met)

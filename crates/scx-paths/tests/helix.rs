@@ -1162,11 +1162,21 @@ fn a_rail_along_a_generator_keeps_the_cone() {
 #[test]
 fn rails_are_checked_by_cause() {
     let circle = [Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward)];
-    let three = vec![vec![p3(10.0, 0.0, 0.0), p3(0.0, 0.0, 30.0)]; 3];
+    // More than the loft's sixteen rails (SolidCraft's `MAX_LOFT_RAILS`) is the cause; three
+    // from one point of the loop are the loft's own refusal (they cannot be told apart there).
+    let around = |k: usize| {
+        let (s, c) = scx_num::fmath::sin_cos(TAU * k as f64 / 17.0);
+        vec![p3(10.0 * c, 10.0 * s, 0.0), p3(0.0, 0.0, 30.0)]
+    };
+    let seventeen: Vec<Vec<Point3>> = (0..17).map(around).collect();
     assert_eq!(
-        railed(&circle, (0.0, 0.0, 30.0), &three).unwrap_err(),
+        railed(&circle, (0.0, 0.0, 30.0), &seventeen).unwrap_err(),
         HelixCause::Rails
     );
+    let three = vec![vec![p3(10.0, 0.0, 0.0), p3(0.0, 0.0, 30.0)]; 3];
+    let e = railed(&circle, (0.0, 0.0, 30.0), &three).unwrap_err();
+    assert!(matches!(e, HelixCause::Make(_)), "{e:?}");
+    assert_eq!(Caused::kind(&e), scx_num::error::ErrorKind::Refused);
     let dup = vec![vec![p3(10.0, 0.0, 0.0), p3(10.0, 0.0, 0.0)]];
     assert_eq!(
         railed(&circle, (0.0, 0.0, 30.0), &dup).unwrap_err(),

@@ -71,7 +71,11 @@ pub(super) enum Flat {
     Sheet(f64),
     /// A skin solid's: as [`Flat::Sheet`], but a wall that would be refused there stays its
     /// piece of the skin (the pin's `flat_walls_as_planes` leaves a wall with no clear side its
-    /// B-spline).
+    /// B-spline). Where the sections share a curve (PF3059), its wall, whole columns of the
+    /// grid, collapses onto it ([`Cells::gone`]); a wall with no area that only touches a
+    /// point the sections share is [`LoftRefusal::Folded`] (the sections run along each other
+    /// there, and the wall is no face of a solid), as is a wall collapsed in some bands of its
+    /// column only.
     Solid(f64),
 }
 
@@ -91,8 +95,12 @@ pub(super) struct Cells {
     /// Column after column, each from the first band to the last.
     pub(super) faces: Vec<FaceId>,
     /// The first row's edges and the last's (none at a tip, and none for the last when it is
-    /// the first), column after column.
+    /// the first), column after column. A collapsed column's edge is in both.
     pub(super) rows: [Vec<EdgeId>; 2],
+    /// The columns collapsed onto the curve their sections share ([`Flat::Solid`], PF3059),
+    /// each with the edge of its rows, which the caps share: they have no faces, and are left
+    /// out of `faces`.
+    pub(super) gone: Vec<(usize, EdgeId)>,
 }
 
 /// A plane cap on a skin's first or last row: a point of its plane, its normal out of the
@@ -162,6 +170,11 @@ struct Wall {
     plane: Option<Plane>,
     /// The sides that run straight, in the order `v0`, `u1`, `v1`, `u0`.
     straight: [bool; 4],
+    /// A solid's wall whose rows are one curve (PF3059): every line of its net across the
+    /// sections is one point within the zone, so the wall is within the zone of its first row
+    /// (its weights are positive, and it is in their hull). It has no face; its rows are one
+    /// edge, which the caps on either side share.
+    collapsed: bool,
 }
 
 impl Grid<'_> {
@@ -255,20 +268,29 @@ impl Grid<'_> {
         let is_line = |beside: [Option<(usize, usize, usize)>; 2]| {
             beside.into_iter().flatten().all(|(j, i, side)| {
                 walls.get(j * bands + i).is_some_and(|w| {
-                    w.plane.is_some() && w.straight.get(side).copied().unwrap_or(false)
+                    (w.plane.is_some() || w.collapsed)
+                        && w.straight.get(side).copied().unwrap_or(false)
                 })
             })
         };
         let mut along: Vec<Vec<Option<EdgeId>>> = vec![Vec::with_capacity(n); levels];
         let mut across: Vec<Vec<Option<EdgeId>>> = Vec::with_capacity(lines);
+        let mut gone = Vec::new();
         for (j, &u) in self.us.iter().enumerate().take(lines) {
             if let Some(&next) = self.us.get(j + 1) {
                 let on = span(u, next)?;
+                // A collapsed column's rows are its first row's edge.
+                let collapsed = walls.get(j * bands).is_some_and(|w| w.collapsed);
+                let mut first: Option<EdgeId> = None;
                 for (i, (row, made)) in rows.iter().zip(&mut along).enumerate() {
                     let Some(row) = row else {
                         made.push(None);
                         continue;
                     };
+                    if let (true, Some(e)) = (collapsed, first) {
+                        made.push(Some(e));
+                        continue;
+                    }
                     let ends = [corner(j, i)?, corner(j + 1, i)?];
                     let below = match i.checked_sub(1) {
                         None if self.across => Some(((j + n - shift % n) % n, bands - 1)),
@@ -281,7 +303,12 @@ impl Grid<'_> {
                     } else {
                         (Curve::Nurbs(Arc::clone(row)), on)
                     };
-                    made.push(Some(asm.edge(curve.0, curve.1, ends)?));
+                    let e = asm.edge(curve.0, curve.1, ends)?;
+                    if collapsed && first.is_none() {
+                        gone.push((j, e));
+                    }
+                    first = first.or(Some(e));
+                    made.push(Some(e));
                 }
             }
             if column_point(j).is_some() {
@@ -314,6 +341,9 @@ impl Grid<'_> {
                     return Err(bad());
                 };
                 let wall = wall(j, i)?;
+                if wall.collapsed {
+                    continue;
+                }
                 let row = |i: usize| {
                     let (j, i) = on(j, i);
                     let made = along.get(i % levels).ok_or(bad())?;
@@ -398,6 +428,7 @@ impl Grid<'_> {
         Ok(Cells {
             faces,
             rows: [row(0), row(bands)],
+            gone,
         })
     }
 
@@ -429,6 +460,7 @@ impl Grid<'_> {
                     skin,
                     plane: None,
                     straight: [false; 4],
+                    collapsed: false,
                 };
                 let (zone, solid) = match self.flat {
                     Flat::Skin => (None, false),
@@ -438,6 +470,12 @@ impl Grid<'_> {
                 if let Some(zone) = zone {
                     let refused = |r| MakeError::from(LoftError::Refused(r));
                     let sides = wall.sides();
+                    if solid && wall.is_collapsed(zone) {
+                        wall.collapsed = true;
+                        wall.straight = sides.each_ref().map(|s| straight(s, zone));
+                        out.push(wall);
+                        continue;
+                    }
                     let declared = [
                         i == 0 && self.points.rows[0].is_some(),
                         self.column_is_point(j + 1),
@@ -455,9 +493,15 @@ impl Grid<'_> {
                     let closed =
                         (self.round && self.us.len() == 2) || (self.across && self.vs.len() == 2);
                     if !closed && !meets {
-                        // A solid's folded wall keeps the skin: `flatten` set no plane.
-                        let folded = wall.flatten(&sides, zone).is_err();
-                        if folded && !solid {
+                        // A solid's folded wall keeps the skin: `flatten` set no plane, but for
+                        // one with no area at a point the sections share (PF3059).
+                        let inner = |k: usize| self.points.inner.iter().any(|&(m, _)| m == k);
+                        let touches = inner(j)
+                            || inner(j + 1)
+                            || (self.round && inner(0) && j + 2 == self.us.len());
+                        let folded = wall.flatten(&sides, zone);
+                        let no_area = matches!(folded, Err(Folded::NoArea));
+                        if folded.is_err() && (!solid || (no_area && touches)) {
                             return Err(refused(LoftRefusal::Folded { at: [u0, v0] }));
                         }
                     }
@@ -465,14 +509,135 @@ impl Grid<'_> {
                 out.push(wall);
             }
         }
+        // A column collapsed in some bands only would leave a face with no area beside one.
+        let bands = self.vs.len().saturating_sub(1).max(1);
+        for (j, column) in out.chunks(bands).enumerate() {
+            if column.iter().any(|w| w.collapsed) && !column.iter().all(|w| w.collapsed) {
+                let at = [self.us.get(j).copied().unwrap_or(0.0), 0.0];
+                return Err(LoftError::Refused(LoftRefusal::Folded { at }).into());
+            }
+        }
         Ok(out)
     }
 }
 
-/// A flat wall whose sides cross, or that has no area.
-struct Folded;
+/// The joints of a skin where every section passes through one point, as their index in `us`
+/// with the point: each of `us` but a non-round skin's ends (`points`' columns there). The
+/// skin is collapsed on a point there, and its faces meet at that vertex only, as the pin's
+/// skin splits a sheet there (PF946); in a solid they are the corners the sections share
+/// (PF3059).
+pub(super) fn met_columns(
+    skin: &NurbsSurface<3>,
+    us: &[f64],
+    round: bool,
+    zone: f64,
+) -> Result<Vec<(usize, Point3)>, LoftError> {
+    let last = us.len().saturating_sub(1);
+    let mut met = Vec::new();
+    for (j, &u) in us.iter().enumerate() {
+        if (!round && j == 0) || j == last {
+            continue;
+        }
+        if let Some(p) = met_at(skin, u, zone)? {
+            met.push((j, p));
+        }
+    }
+    Ok(met)
+}
+
+/// The point the skin's line across the sections at `u` is collapsed on within `zone`, if it
+/// is. Only where its ends meet within `zone` is the line read whole.
+pub(super) fn met_at(
+    skin: &NurbsSurface<3>,
+    u: f64,
+    zone: f64,
+) -> Result<Option<Point3>, LoftError> {
+    let dom = skin.domain();
+    let side = [Approach::Above; 2];
+    let [a, b] = [dom.y_min(), dom.y_max()].map(|v| skin.point([u, v], side));
+    if Point3::from_array(a?).distance(Point3::from_array(b?)) > zone {
+        return Ok(None);
+    }
+    let at: Vec<Point3> = skin
+        .iso(ParamAxis::U, u)?
+        .points()
+        .iter()
+        .map(|&p| Point3::from_array(p))
+        .collect();
+    Ok(one_point(&at, zone).then(|| mean(&at)))
+}
+
+/// `skin` with every line of its net across the sections that is one point within `zone`, but
+/// not exactly one point, moved to one point; `None` when no line moves. A solid's walls meet
+/// where the sections share a corner or a side (PF3059) only to within the zone, and a wall
+/// collapsed there ([`Wall::is_collapsed`]), or meeting the others at a corner
+/// ([`met_columns`]), must be so exactly, else the faces beside it keep a sliver of the gap
+/// (near-singular, or crossing within it). The point is the nearest to the line's mean on both
+/// `caps` (each a point of the cap's plane and its normal), the planes' common line, so that
+/// the skin's first and last rows stay on their caps; where that point is farther than `zone`
+/// from one of the line's points (planes at a small angle), the mean, which is within `zone`
+/// of each. Each control point moves by at most `zone`, so the surface does too (positive
+/// weights, the convex hull): a sub-zone net edit, decided from the net up front, not a retry.
+pub(super) fn snapped_met(
+    skin: &NurbsSurface<3>,
+    caps: [(Point3, Vec3); 2],
+    zone: f64,
+) -> Result<Option<NurbsSurface<3>>, LoftError> {
+    let mut net = skin.points().clone();
+    let mut moved = false;
+    for i in 0..net.nrows() {
+        let Some(line) = net.row_mut(i) else {
+            continue;
+        };
+        let at: Vec<Point3> = line.iter().map(|&p| Point3::from_array(p)).collect();
+        if one_point(&at, zone) && at.first().is_some_and(|a| at.iter().any(|p| p != a)) {
+            let m = mean(&at);
+            let to = on_both(m, caps)
+                .filter(|q| at.iter().all(|p| p.distance(*q) <= zone))
+                .unwrap_or(m);
+            line.fill(to.to_array());
+            moved = true;
+        }
+    }
+    if !moved {
+        return Ok(None);
+    }
+    Ok(Some(skin.with_points(net)?))
+}
+
+/// The point nearest `m` on both planes (each a point and a normal), `m + a n0 + b n1` with
+/// `a` and `b` from the 2 x 2 normal equations; `None` for parallel planes.
+fn on_both(m: Point3, [(o0, n0), (o1, n1)]: [(Point3, Vec3); 2]) -> Option<Point3> {
+    let (h0, h1) = ((o0 - m).dot(n0), (o1 - m).dot(n1));
+    let (g00, g01, g11) = (n0.dot(n0), n0.dot(n1), n1.dot(n1));
+    let det = g00 * g11 - g01 * g01;
+    if det.is_nan() || det <= 0.0 {
+        return None;
+    }
+    let (a, b) = ((h0 * g11 - h1 * g01) / det, (h1 * g00 - h0 * g01) / det);
+    let q = m + n0 * a + n1 * b;
+    q.is_finite().then_some(q)
+}
+
+/// Why a flat wall takes no plane: it has no area, or its sides cross.
+enum Folded {
+    NoArea,
+    Crossed,
+}
 
 impl Wall {
+    /// Whether every line of the net across the sections is one point within `zone`
+    /// ([`Wall::collapsed`]).
+    fn is_collapsed(&self, zone: f64) -> bool {
+        let net = self.skin.points();
+        (0..net.nrows()).all(|i| {
+            net.row(i).is_some_and(|r| {
+                let at: Vec<Point3> = r.iter().map(|&p| Point3::from_array(p)).collect();
+                one_point(&at, zone)
+            })
+        })
+    }
+
     /// The control points of the four sides round the wall: `v0`, `u1`, `v1`, `u0`, each the
     /// way the loop runs.
     fn sides(&self) -> [Vec<Point3>; 4] {
@@ -520,7 +685,7 @@ impl Wall {
                 .unwrap_or(twice)
         };
         let Some(normal) = across.normalized().map(Vec3::from) else {
-            return Err(Folded);
+            return Err(Folded::NoArea);
         };
         if all().any(|p| (p - middle).dot(normal).abs() > zone) {
             return Ok(());
@@ -531,13 +696,16 @@ impl Wall {
             .filter_map(|s| Some(*s.last()? - *s.first()?))
             .max_by(longer)
         else {
-            return Err(Folded);
+            return Err(Folded::NoArea);
         };
-        let quad = self.straight.iter().all(|&s| s);
-        if !area || (quad && crosses(&corners, normal)) {
-            return Err(Folded);
+        if !area {
+            return Err(Folded::NoArea);
         }
-        let frame = Frame::new(middle, normal, x).ok_or(Folded)?;
+        let quad = self.straight.iter().all(|&s| s);
+        if quad && crosses(&corners, normal) {
+            return Err(Folded::Crossed);
+        }
+        let frame = Frame::new(middle, normal, x).ok_or(Folded::NoArea)?;
         self.plane = Some(Plane::new(frame));
         Ok(())
     }

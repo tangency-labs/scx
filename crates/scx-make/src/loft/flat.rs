@@ -47,15 +47,42 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
     if n < 3 || top.len() != n {
         return Ok(None);
     }
-    let corners: Vec<Point3> = bottom.iter().chain(&top).copied().collect();
-    let wall = |j: usize| [j, (j + 1) % n, n + (j + 1) % n, n + j];
-    // A wall flat within the zone and with an area; the rings' volume gives their sense.
+    // A corner the two sections share (PF3059): its ruling has no length, so it is one corner
+    // of the body. A wall between two shared corners collapses onto the edge the caps share and
+    // has no face; one with a shared corner is the triangle on its other three.
+    let met: Vec<bool> = bottom
+        .iter()
+        .zip(&top)
+        .map(|(a, b)| a.distance(*b) <= zone)
+        .collect();
+    let mut corners: Vec<Point3> = bottom.clone();
+    let mut up = Vec::with_capacity(n);
+    for (j, (&p, &shared)) in top.iter().zip(&met).enumerate() {
+        if shared {
+            up.push(j);
+        } else {
+            up.push(corners.len());
+            corners.push(p);
+        }
+    }
+    let above = |j: usize| up.get(j % n).copied().unwrap_or(j % n);
+    let wall = |j: usize| {
+        let mut ring = vec![j, (j + 1) % n, above(j + 1), above(j)];
+        ring.dedup();
+        if ring.len() > 1 && ring.first() == ring.last() {
+            ring.pop();
+        }
+        ring
+    };
+    // The walls kept, by index: a collapsed one is left out of the faces and the sources.
+    let kept: Vec<usize> = (0..n).filter(|&j| wall(j).len() >= 3).collect();
+    // A flat wall with an area; the rings' volume gives their sense.
     let mut six_volume = 0.0;
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(n + 2);
     rings.push((0..n).rev().collect());
-    rings.push((n..2 * n).collect());
-    rings.extend((0..n).map(|j| wall(j).to_vec()));
-    let mean = centroid(&corners, &(0..2 * n).collect::<Vec<_>>());
+    rings.push(up.clone());
+    rings.extend(kept.iter().map(|&j| wall(j)));
+    let mean = centroid(&corners, &(0..corners.len()).collect::<Vec<_>>());
     for (k, ring) in rings.iter().enumerate() {
         let c = centroid(&corners, ring);
         let mut twice = Vec3::new(0.0, 0.0, 0.0);
@@ -98,13 +125,39 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
     let (Some(&start), Some(&end)) = (faces.first(), faces.get(1)) else {
         return Ok(None);
     };
+    // A collapsed wall's pick carries to the start cap's edge between its two shared corners.
+    let cap_uses = || {
+        made.body
+            .face(start)
+            .into_iter()
+            .flat_map(scx_brep::Face::loops)
+            .flat_map(scx_brep::Loop::uses)
+    };
+    let mut collapsed = Vec::new();
+    for j in (0..n).filter(|j| !kept.contains(j)) {
+        let (Some(&a), Some(&b)) = (corners.get(j), corners.get((j + 1) % n)) else {
+            return Ok(None);
+        };
+        let Some(e) = cap_uses().find(|u| {
+            let [p, q] = [u.start().point(), u.end().point()];
+            (p == a && q == b) || (p == b && q == a)
+        }) else {
+            return Ok(None);
+        };
+        collapsed.push((j, e.edge().id()));
+    }
     Ok(Some(Made {
         body: made.body,
         faces: LoftFaces {
             start: Some(start),
             end: Some(end),
             walls: faces.get(2..).unwrap_or_default().to_vec(),
-            sources: plan.sources.clone(),
+            sources: plan
+                .sources
+                .iter()
+                .map(|walls| kept.iter().filter_map(|&j| walls.get(j).cloned()).collect())
+                .collect(),
+            collapsed,
             // The sections are the caps' own edges, exactly.
             certificate: LoftCertificate {
                 through: 0.0,

@@ -887,6 +887,50 @@ impl Curve {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Zero>> {
+        self.zeros_in(over, prop, tol, false, budget, stop)
+    }
+
+    /// [`Curve::property_zeros`] up to the first place, in increasing order, where `F` is
+    /// proved positive: for a caller to whom that is the answer (the curve check's test 14,
+    /// [`crate::ShapeCheck`], where `F > 0` is a radius below its tolerance). The search
+    /// walks `over` in increasing order, so everything before the piece it is in is decided.
+    /// Where a piece that does not separate its zeros (its slope's enclosure holds zero) reads
+    /// `F > 0` at its middle, the search ends there with a last [`Zero::At`]: the crossing
+    /// between the piece's start and its middle, halved to adjacent floats as the search's
+    /// own crossings are, where `F` is proved negative at that start; else the middle itself.
+    /// A range with no such reading is searched whole, as [`Curve::property_zeros`].
+    ///
+    /// Row `PF3293`: beside a speed that falls near zero (a cubic whose end handle stops
+    /// 1e-9 short of its end point) the radius is a quotient of near-parallel partials, so
+    /// its enclosure over a piece loses to cancellation at every width and holds zero; the
+    /// search then split to the float without end, over a stretch where the radius is well
+    /// below its tolerance at every point read.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::property_zeros`].
+    pub fn property_zeros_to_positive(
+        &self,
+        over: Extent1d,
+        prop: Property,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Zero>> {
+        self.zeros_in(over, prop, tol, true, budget, stop)
+    }
+
+    /// [`Curve::property_zeros`], ending at the first middle read positive where
+    /// `to_positive` ([`Curve::property_zeros_to_positive`]).
+    fn zeros_in(
+        &self,
+        over: Extent1d,
+        prop: Property,
+        tol: f64,
+        to_positive: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Zero>> {
         let tol = tolerance(tol)?;
         if !prop.sizes_finite() {
             return Err(PropertyError::Tolerance { tol: f64::NAN });
@@ -905,14 +949,18 @@ impl Curve {
         let n = cuts.len().saturating_sub(1);
         for (i, w) in cuts.windows(2).enumerate() {
             let [a, b] = *w else { continue };
-            s.piece(
+            let ended = s.piece(
                 a,
                 b,
                 [true, !(closes && i + 1 == n)],
+                to_positive,
                 budget,
                 stop,
                 &mut out,
             )?;
+            if ended {
+                break;
+            }
         }
         Ok(joined(out))
     }
@@ -1055,16 +1103,20 @@ impl Curve {
 
 impl Search<'_> {
     /// The zeros in the piece `[a, b]` (inside one break), into `out`; its ends are asked as
-    /// zeros to rounding ([`Self::end_zeros`]) where `ends` says.
+    /// zeros to rounding ([`Self::end_zeros`]) where `ends` says. With `to_positive`, ends
+    /// at the first middle read positive ([`Curve::property_zeros_to_positive`]) and answers
+    /// `true`.
+    #[allow(clippy::too_many_arguments)]
     fn piece(
         &self,
         a: f64,
         b: f64,
         ends: [bool; 2],
+        to_positive: bool,
         budget: &mut Budget,
         stop: &Stop,
         out: &mut Vec<Zero>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let first = out.len();
         // Right halves wait under left ones, so the zeros come out in order.
         let mut stack = vec![(a, b)];
@@ -1090,6 +1142,19 @@ impl Search<'_> {
                 continue;
             }
             let mid = 0.5 * lo + 0.5 * hi;
+            if to_positive && e.touch.is_none() && lo < mid && mid < hi {
+                // perf: one more reading a piece that does not separate its zeros.
+                let m = self.at_ivl(mid, a, b);
+                if m.f.lo > 0.0 {
+                    let t = if self.at_ivl(lo, a, b).f.hi < 0.0 {
+                        self.crossing(lo, mid, a, b, false)
+                    } else {
+                        mid
+                    };
+                    out.push(Zero::At(t));
+                    return Ok(true);
+                }
+            }
             let within = match e.touch {
                 Some(g) => g.hi <= self.tol * self.tol,
                 None => inside(e.f) || inside(self.centred(&e, lo, mid, hi, a, b)),
@@ -1106,7 +1171,7 @@ impl Search<'_> {
             stack.push((lo, mid));
         }
         self.end_zeros(a, b, ends, first, out);
-        Ok(())
+        Ok(false)
     }
 
     /// The ends of the piece `[a, b]` that are zeros to rounding but were not found, added to
