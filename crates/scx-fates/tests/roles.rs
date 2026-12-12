@@ -280,7 +280,11 @@ fn a_sweeps_walls_by_piece_and_its_caps() {
                 .collect()
         })
         .collect();
-    let roles = Roles::swept(&pieces, f.start, f.end).unwrap();
+    // one face for each cap here (`Roles` holds one face per role)
+    let (&[start], &[end]) = (f.start.as_slice(), f.end.as_slice()) else {
+        panic!("{:?} {:?}", f.start, f.end);
+    };
+    let roles = Roles::swept(&pieces, Some(start), Some(end)).unwrap();
     partitions(&m.body, &roles);
     near(
         span(&m.body, roles.face(Role::Cap(End::Start)).unwrap(), Axis::Z),

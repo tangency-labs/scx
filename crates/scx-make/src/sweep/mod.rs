@@ -1023,7 +1023,7 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// profile in the bisecting plane stretched along the turn. An open chain's two ends each sweep
 /// an edge along every piece, the sheet's free boundary with the profile at the path's two
 /// ends; a closed chain sweeps a tube open at both ends (or round a closed path, a ring).
-/// [`SweepFaces::start`] and [`SweepFaces::end`] are `None`; [`SweepFaces::walls`] has the one
+/// [`SweepFaces::start`] and [`SweepFaces::end`] are empty; [`SweepFaces::walls`] has the one
 /// loop, each segment at its index as given.
 ///
 /// SolidCraft sweeps each smooth run of the path on its own, extended past each corner, cuts
@@ -1281,8 +1281,8 @@ fn screwed(
     Ok(Some(Made {
         body: made.body,
         faces: SweepFaces {
-            start: Some(start),
-            end: Some(end),
+            start: vec![start],
+            end: vec![end],
             walls: vec![walls],
             corners: Vec::new(),
             basis: made.faces.basis,

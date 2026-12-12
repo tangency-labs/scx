@@ -80,7 +80,7 @@ fn swept(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> (Brep, SweepFa
     let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
     assert_eq!(found.class, Class::Sheet);
-    assert_eq!((m.faces.start, m.faces.end), (None, None));
+    assert!(m.faces.start.is_empty() && m.faces.end.is_empty());
     (m.body, m.faces)
 }
 
@@ -100,7 +100,7 @@ fn swept_procedural(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> (Br
     let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
     assert!(found.list.is_empty(), "{found:?}");
     assert_eq!(found.class, Class::Sheet);
-    assert_eq!((m.faces.start, m.faces.end), (None, None));
+    assert!(m.faces.start.is_empty() && m.faces.end.is_empty());
     (m.body, m.faces)
 }
 
@@ -641,7 +641,7 @@ fn swept_by(
     let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
     assert!(found.list.is_empty(), "{found:?}");
     assert_eq!(found.class, Class::Sheet);
-    assert_eq!((m.faces.start, m.faces.end), (None, None));
+    assert!(m.faces.start.is_empty() && m.faces.end.is_empty());
     (m.body, m.faces)
 }
 

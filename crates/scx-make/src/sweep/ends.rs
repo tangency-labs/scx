@@ -227,8 +227,8 @@ fn carried(
         walls.push(piece);
     }
     Ok(SweepFaces {
-        start: head.start.and_then(first),
-        end: tail.end.and_then(second),
+        start: head.start.iter().filter_map(|&f| first(f)).collect(),
+        end: tail.end.iter().filter_map(|&g| second(g)).collect(),
         walls,
         corners: Vec::new(),
         basis: None,

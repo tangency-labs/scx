@@ -391,8 +391,8 @@ fn chain_sheet(
     Ok(Made {
         body: sheet.body,
         faces: SweepFaces {
-            start: None,
-            end: None,
+            start: Vec::new(),
+            end: Vec::new(),
             walls: vec![vec![walls]],
             corners: Vec::new(),
             basis: Some(Basis::Sampled {
@@ -520,8 +520,8 @@ fn tubes(
     Ok(Made {
         body,
         faces: SweepFaces {
-            start,
-            end,
+            start: start.into_iter().collect(),
+            end: end.into_iter().collect(),
             walls: vec![walls],
             corners: Vec::new(),
             basis: Some(Basis::Sampled {

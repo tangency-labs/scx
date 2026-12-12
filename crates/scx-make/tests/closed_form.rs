@@ -944,12 +944,12 @@ fn cornered_tubes_keep_area_and_perimeter_times_length() {
                 assert_eq!(on(end, t2), sections, "{label}: end");
                 assert_cap_at(
                     &m.body,
-                    m.faces.start.unwrap(),
+                    *m.faces.start.first().unwrap(),
                     Point3::ORIGIN,
                     v3(0.0, 0.0, 1.0),
                     &label,
                 );
-                assert_cap_at(&m.body, m.faces.end.unwrap(), end, t2, &label);
+                assert_cap_at(&m.body, *m.faces.end.first().unwrap(), end, t2, &label);
             }
         }
     }
@@ -1018,12 +1018,18 @@ fn the_caps_of_a_sweep_stand_at_the_paths_stations() {
         }
         assert_cap_at(
             &m.body,
-            m.faces.start.unwrap(),
+            *m.faces.start.first().unwrap(),
             Point3::ORIGIN,
             v3(0.0, 0.0, 1.0),
             name,
         );
-        assert_cap_at(&m.body, m.faces.end.unwrap(), end, v3(1.0, 0.0, 0.0), name);
+        assert_cap_at(
+            &m.body,
+            *m.faces.end.first().unwrap(),
+            end,
+            v3(1.0, 0.0, 0.0),
+            name,
+        );
         // Pappus about the bend: the quarter turn's centroid path is rho, so the pieces'
         // volumes are A l1, A rho pi / 2 and A l2; the walls' P times the same lengths, and
         // two caps.
