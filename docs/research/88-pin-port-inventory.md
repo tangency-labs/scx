@@ -89510,8 +89510,8 @@ an end and beyond reach of it stays off. The pin's route here (`blend_corner::en
 the vertex placed by `intersect::curve_class::p7::onto_seam`, ledger: not-needed, replaced by these insert
 functions) decides on-edge with an SMLib parameter tolerance; scx needs none.
 - Truth: the round's volume is the elbow's plus the concave half's lens (`mitre_elbow::truth_halves` at
-  R 40, rho 5), 804516.160876625; scx 804516.160876606 (1.9e-8). The chamfer adds 166.666666 (between 0 and
-  the round's lens, 268.442). Both one made face, Full-clean (class Solid, no findings).
+  R 40, rho 5), 804516.160876625; scx 804516.160876606 (1.9e-8). The chamfer adds 166.666666 (exactly the chord
+  lens of a 2.5 ball, as the pin; not a bound by the round's lens: PF3171 below). Both one made face, Full-clean (class Solid, no findings).
 - Tests: `elbow_record::the_inner_half_of_solidcrafts_elbow_rounds_as_one_face`, `..._chamfers_as_one_face`
   (the record body as `tests/data/mitred_elbow_753.txt`, 4 KB; one body for both calls).
 - Pin: the record body does not read on the pin through STEP (no pcurves); the pin's own elbow test is
@@ -90347,3 +90347,140 @@ Check lines: sampled: none. retries: none (a short budget asks afresh: no failur
 slow-downs: none measured; a stage without a second pass pays one clone and comparison per traced
 pair (not measured). pin-shape: none (beyond the pin). solidcore bugs: none. Ledger: no pin
 function (beyond the pin).
+## PF3190 as built (12-12)
+
+SolidCraft's test 699 (`shell_regressions::a_shell_of_a_railed_loft_between_rounded_rectangles_builds`)
+checks that every face of the shell meshes at a hundredth of the body (1 mm, chord alone) and
+found "4 face(s) don't mesh". Not PF3167's cause (cones) and not an angle: the shell's four corner
+faces (11, 13, 15, 17, the inward offsets of the quarter rounds) were refused
+`Defect(Refinement)` at every chord and angle under `Proofs::Prove` (chord 1, 0.17, 0.01, 0.001;
+chord alone, 20 degrees, 0.35 rad, and a smallest angle of 0.35 rad or 25 degrees); `Proofs::Defer`
+meshed them. The loft itself meshes.
+
+Cause, traced per triangle: each corner face's net carries its own margin past the rounded
+corner, joined at `u = 2` by a triple knot, a C0 line (slope jump 4.48) that stays a crease of the
+face's grid. The edge to the next wall runs along that line, but its pcurve is one cubic fitted
+within the zone, wandering 3e-8 across `u = 2` (the face's box reaches 3e-7 past it). The crease's
+stretches inside the face then lie between the edge's samples at `u = 2 +- 3e-8`: every triangle
+there is a sliver whose three corners are one line to the body, read `fold` (its normal against
+the surface's) whatever centroid is added, for all 32 rounds.
+
+Fix (`grid::Grid::constrain`): a boundary point whose foot on a crease is its own place in space
+to the resolution zone is moved onto the crease, as one within `SNAP` (rounding) already was. Its
+3D place is unchanged, so the mesh moves by nothing; the edge then runs on the crease and no
+stretch of it lies inside the face. Pole points are left (one place all along their line). Faces
+whose boundary stays clear of their creases by more than the zone are unchanged.
+
+| case (op alone, instructions:u, best of 3, pinned core) | main | branch | pin |
+|---|---|---|---|
+| scx shell of the railed loft, chord 1 | 4 faces refused, 2.395G | all 19 faces, 2124 tris, 1.126G | 0.146G (its own shell's plan at chord 1, 19 faces) |
+| pin's railed loft (scx record), chord 1 | 4.5481G | 4.5475G | not run |
+
+scx: test profile (debug assertions on), the plan run less the load-only run, server lane. Pin:
+SolidCraft on the pin, release, one `mesh_plan` at chord 0.999 after one at chord 1, less the run
+with the first alone (its shell's own coarse check may already hold the chord-1 plan). The branch
+is under main on the refused case and level on a case that meshed. The built case is 7.7x the
+pin (debug assertions on); that is the proved-bound NURBS route's cost on these faces, not this
+change (level on the loft), and is not addressed here.
+
+Test: `railed_loft_shell.rs` (scx-offset): both shells now also mesh whole under `Proofs::Prove`
+at chord 1 chord alone, chord 1 at a smallest angle of 0.35 rad, and chord 0.01 at that angle
+(`meshes_whole`). Fails on main (4 faces unmeshed). scx-tess's tests, the tess difftests
+(`t_mesh`, `t_tess_bodies`) and the two railed loft shell tests pass.
+
+Check lines: sampled: none. retries: none (a point moved onto the crease up front, nothing
+tried again). slow-downs: none measured (pin's loft 4.5481G to 4.5475G); one surface evaluation per
+boundary point and crease added in `constrain`; the built shell 7.7x the pin (pre-existing route
+cost). pin-shape: none (beyond the pin: the pin meshes differently). solidcore bugs: none.
+Ledger: no pin function.
+## PF3170 + PF3171 as built (12-06, area-elbow-1-1): the R 40 elbow, and what an Equal chamfer holds on a varying wedge
+
+**PF3170 (R 40 elbow refused `MixedOfFourEdges`): a test-helper fault, not a kernel gap.** `mitre_elbow::elbow_of` made
+legs of a fixed 30 from the mitre. The joint reaches `k r` from the mitre's centre along each axis (`k = tan(b / 2)`),
+40 at `r` 40 bent `pi / 2`, so leg A's end cap cut the joint: another body, with vertices where the cap's circle meets
+the mitre (pin: `(30, +-26.46, -30)`). The refused vertex was that cap corner, a real four-edge vertex with a convex
+and a concave round, which `MixedOfFourEdges` refuses as the pin's `MIXED_CORNER_OF_FOUR_EDGES` does. On the same
+short-legged body the pin refuses the concave half too (`Fillet Solver Error: Unable to Process Rollover`). With legs
+long enough every layout of the review's probe builds: `r` 40, bend `pi / 2`, seams `(0, 0)`, `(pi/2, -pi/2)`,
+`(pi/2, pi/2)`, `(-pi/2, -pi/2)`; inner, outer, both halves and the whole joint; rho 4 and 5 (32 of 32 built on
+main's code). The pin on the proper elbow (`r` 40, legs `4 r`, its boolean then its crease cut, `split_edges_at`):
+each half alone builds, rho 4 / 5: inner +172.054248081 / +268.441557637, outer -174.067457625 / -272.373607527; both
+halves in one call refused (`EdgeFacesTangent` / `CornerEdgesNotComputed` / `NoRoom` by seam layout), which scx
+builds (beyond the pin there; the halves' sum is the truth). Change: legs are `leg(r) = 3 r` (30 at `r` 10, so every
+`r` 10 test and truth is unchanged), the half-space blocks `max(200, 10 r)`, and `elbow_of` asserts `k r < leg`.
+Test `mitre_elbow::a_solidcraft_sized_elbows_joint_rounds_to_two_lenses`: whole joint, `r` 40, rho 4 and 5, seams
+together and at the tangent points; solid, volume = `truth` to 1e-12 relative.
+
+**PF3171 (Equal chamfer 2.5 adds 500/3): the setbacks are not held, and the pin's chamfer is the same.** Both
+kernels build the inner half's chamfer as the chord of the round of radius `2.5 tan(wedge / 2)` read at the
+chain's middle, where the wedge is `pi - b` (radius 2.5 at a right bend): scx's fixed-offset chamfer (80 "BL54 as
+built", the pin's `two_offsets.rs` convention; `DefSize::Setbacks` is used only in BL54c's stationwise case).
+- Measured on the built body: the rail on tube A lies `2.5 k |cos t|` down A's generator from the joint's point at
+  `t` (to 1e-6 at every sampled point), so the setback is 2.5 at the middle only and falls to nothing at the tangent
+  points. A chamfer holding 2.5 there cannot exist: the wedge opens to a straight angle and the ball whose chord it is
+  grows without bound; it would also not end at the tangent vertices as one face.
+- Truth: `mitre_elbow::lens` now takes a `Fill` (`Round`, or `Chord`: the ruled face between the round's rails), by
+  the divergence theorem over the two strips (closed form) and the fill's patch (Gauss-Legendre 48 x 48). The chord
+  lens of a 2.5 ball at `r` 40 is 166.66666666667 (a numpy check of the same integral: 166.666666666675; 666.666666
+  at rho 5), scx's chamfer 166.666666, the pin's 166.666666666 (concave) and -166.666666666 (convex).
+- Test `elbow_record::the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face` now asserts the volume against that
+  chord truth to 1e-12 relative and the rail's form on A, replacing the bound "fills less than the round's lens" (it
+  held here, but is not a truth: the round's leg `rho cot(beta / 2)` falls below 2.5 past wedge 126.9 deg). The
+  `scx_blend::size` module docs said a chamfer of distances holds its setbacks wherever the wedge varies; they now say
+  what the code does (the BL54 fixed offsets; held setbacks only in BL54c's case). The PF3145 section's wording above
+  is corrected to match.
+- Removed: none (the chamfer test's bound is replaced by the exact truth; its other assertions stay).
+- Pin costs (instructions:u, one P-core, best of 3, probe incl. the volume and check after the op; the elbow alone
+  1386.4e6): r 5 inner round 3364.9e6 (op ~1978e6), chamfer 2.5 inner 2588.8e6 (op ~1202e6), r 5 outer round
+  3586.1e6 (op ~2200e6). scx: no kernel code changed (size.rs docs only), so main = branch; scx's op not measured.
+- retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none. Ledger: no pin function.
+## PF3224 + PF3225 as built (12-06)
+
+Input refusals found by SolidCraft tests (PF3018 B30); no pin op for the first, the pin's `region_place` for the second.
+
+- `scx_teeth::mesh::Body::from_segments` refuses by name: `TeethRefusal::OutlineNotFinite` (a coordinate that is infinite or NaN, checked on the shapes after the segment-kind check), `OutlineNoArea` (`scx_planar::loop_orientation` cannot prove the signed area nonzero: a two-point loop, an empty loop) and `OutlineClockwise`. Orientation reuses scx-planar's certified signed area (one implementation).
+- `scx_planar::Region::classify` refuses a point with an infinite or NaN coordinate: new `PlanarError::PointNotFinite` (kind Refused; `NotFinite` names a segment, so it could not carry a point).
+- Tests: `scx-teeth` `sc_b30_pairs::an_outline_that_is_no_part_is_refused` (clockwise, two points, NaN, infinity, empty) and `scx-planar` `sc_b30_place::a_point_at_infinity_is_refused` (inf, -inf, NaN in each axis), both un-ignored.
+- Not fixed, listed: `Body::placed` / `Body::turned` take a non-finite angle or axis and build (`gap` refuses it later, tested); `Body::from_segments` does not check the loop closes or is simple; `scx_planar::tidy::near` answers `Ok(false)` for a non-finite point or tolerance instead of refusing.
+
+Check lines: sampled: none. retries: none. slow-downs: none (input checks only; one finiteness scan and one orientation per `from_segments`, one `is_finite` pair per `classify`). pin-shape: none. solidcore bugs: none.
+## PF3221 as built (12-06, tube-lid-1): a patch that leaves open edges returns the sheet
+
+**Cause.** `scx_surfacing::fill::patch_edges` ran the solid contract (`exit_since`) on every
+result. `scx_repair::patch_loop` already patched one loop of a sheet with two open loops (the
+stitched tube of SolidCraft's `a_loop_across_two_surfaces_...`) correctly, the lid joined in
+place and the other loop left open; the contract's test 2 then refused the sheet as
+`FaceNotBounding{face 0}` (a sheet bounds no material). The box less its top passed because its
+patch closes the last hole. Loop orientation, the loop picked and the stitch's shared edges
+were all right.
+
+**Fix.** `Patch::body` is now `Filled`: `Solid(Featured)` when the patch closed the body, proved
+at the exit as before, and `Sheet(Done)` otherwise, records finished but no contract, as the
+stitch of sheets and the bridges return sheets. The choice reads the repair's own closing test
+(no open edge left, the same test that sends the body to the orienting stitch), once, on the
+result: no route is tried and dropped. The same path now returns a solid's rim patched alone
+(PF2701) as its one-face sheet, which also failed at the contract before. Callers read
+`patch.body.solid()` (the solid) or `Outcome::body` (either).
+
+**Tests.** `sc_b26::a_loop_across_two_surfaces_follows_edges_that_moved_within_the_picks_reach`
+un-ignored and widened: top loop with picks 0.3 inside and on the edges, either wall first; the
+bottom loop; a tube of three walls (an L and two single walls); both ends in turn close the
+10 x 10 x 5 box (a proved solid, volume enclosure holds 500, area 400); the far pick is refused
+as `NoEdgeAt` at `Stage::Params` (the ported test said `Select`; `nearest_edge` raises it at
+Params as documented). Each tube result: a sheet, plane fill, 4 edges, 1 face, area 300, 5
+faces, 4 edges still open. New `fill::a_solids_rim_gives_its_patch_alone_as_a_sheet`. Existing
+fill tests read `body.solid()`; no test removed. The pin's own test (SolidCraft's adapter
+`patch_edges_across`) returns the lid alone (area 100); scx returns the walls with the lid
+(area 300), the result the row names as truth.
+
+**Cost** (instructions:u, one core, best of 3; scx from the test profile, debug assertions on;
+the pin's probe release): stitch + `patch_edges` on the tube's top loop, run minus stitch-only
+run. main 0.333 M (refused at the contract), branch 0.335 M (built, +0.7%), pin
+(`patch_edges_across`, its own stitch included, plus `measure` of the lid) 21.47 M. A body the
+patch closes pays one `open_edges` scan more before the contract (linear in edges; not measured
+alone).
+
+Check lines: sampled: none. retries: none (one decision from the result's open edges, the
+repair's own test). slow-downs: +0.7% on the tube case against main's refusal; the open-edge scan
+on closing patches, not measured alone. pin-shape: none. solidcore bugs: none. Ledger: no pin
+function (the pin's entry is SolidCraft's adapter `patch_edges_across`, not in the ledger).

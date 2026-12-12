@@ -15,7 +15,7 @@ use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_planar::Segment;
 use scx_teeth::mesh::{Body, Gap, Material, gap};
-use scx_teeth::{HubFit, InvoluteRack, TeethError, external, hub};
+use scx_teeth::{HubFit, InvoluteRack, TeethError, TeethRefusal, external, hub};
 
 fn run(a: &Body, b: &Body, aim: f64) -> Gap {
     gap(a, b, aim, &mut Budget::unlimited(), &Stop::new()).unwrap_or_else(|e| panic!("{e}"))
@@ -153,18 +153,36 @@ fn bodies_and_reach_are_checked() {
 /// that runs clockwise, one of two points (no area) and one with a point that is no number
 /// are not parts.
 #[test]
-#[ignore = "PF3224: Body::from_segments takes a clockwise loop, a two-point loop and a NaN point unrefused"]
 fn an_outline_that_is_no_part_is_refused() {
     let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let clockwise: Vec<[f64; 2]> = square.iter().rev().copied().collect();
-    for (what, points) in [
-        ("clockwise", clockwise),
-        ("two points", vec![[0.0, 0.0], [1.0, 0.0]]),
-        ("no number", vec![[0.0, 0.0], [1.0, f64::NAN], [0.0, 1.0]]),
+    for (what, points, refusal) in [
+        ("clockwise", clockwise, TeethRefusal::OutlineClockwise),
+        (
+            "two points",
+            vec![[0.0, 0.0], [1.0, 0.0]],
+            TeethRefusal::OutlineNoArea,
+        ),
+        (
+            "no number",
+            vec![[0.0, 0.0], [1.0, f64::NAN], [0.0, 1.0]],
+            TeethRefusal::OutlineNotFinite,
+        ),
+        (
+            "at infinity",
+            vec![[0.0, 0.0], [f64::INFINITY, 0.0], [0.0, 1.0]],
+            TeethRefusal::OutlineNotFinite,
+        ),
     ] {
-        assert!(
-            Body::from_segments(&loop_of(&points), Material::Inside).is_err(),
+        assert_eq!(
+            Body::from_segments(&loop_of(&points), Material::Inside).err(),
+            Some(TeethError::Refused(refusal)),
             "{what}"
         );
     }
+    // no loop at all encloses no area either
+    assert_eq!(
+        Body::from_segments(&[], Material::Inside).err(),
+        Some(TeethError::Refused(TeethRefusal::OutlineNoArea))
+    );
 }

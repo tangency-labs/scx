@@ -381,7 +381,7 @@ fn a_hexagonal_rim_fills_through_a_point_and_g1_to_walls_meeting_at_angles_holds
  {
     let (open, rim) = hex_cup();
     let plain = with_cx(|cx| patch_edges(&open, &rim, &PatchSpec::default(), cx)).unwrap();
-    let pb = plain.featured.body.body().clone();
+    let pb = plain.body.solid().unwrap().body.body().clone();
     let pf = pb.faces().last().unwrap().id();
     let sealed_plain = vol(&pb);
     assert!(sealed_plain > 0.0);
@@ -391,7 +391,7 @@ fn a_hexagonal_rim_fills_through_a_point_and_g1_to_walls_meeting_at_angles_holds
         ..PatchSpec::default()
     };
     let lifted = with_cx(|cx| patch_edges(&open, &rim, &spec, cx)).unwrap();
-    let lb = lifted.featured.body.body().clone();
+    let lb = lifted.body.solid().unwrap().body.body().clone();
     let lf = lb.faces().last().unwrap().id();
     let tol = lifted
         .hole
@@ -408,7 +408,7 @@ fn a_hexagonal_rim_fills_through_a_point_and_g1_to_walls_meeting_at_angles_holds
         ..PatchSpec::default()
     };
     match with_cx(|cx| patch_edges(&open, &rim, &g1, cx)) {
-        Ok(fill) => assert!(vol(fill.featured.body.body()) > sealed_plain),
+        Ok(fill) => assert!(vol(fill.body.solid().unwrap().body.body()) > sealed_plain),
         Err(e) => assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported, "{e:?}"),
     }
 }

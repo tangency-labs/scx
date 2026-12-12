@@ -7,7 +7,7 @@
 
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::{Place, Region, Segment};
+use scx_planar::{Place, PlanarError, Region, Segment};
 
 fn p(q: [f64; 2]) -> Point2 {
     Point2::new(q[0], q[1])
@@ -36,8 +36,17 @@ fn a_square_places_points_inside_outside_and_on_it() {
 
 /// The last line of SolidCraft's test: the pin refuses a point that is not finite.
 #[test]
-#[ignore = "PF3225: Region::classify places a point at infinity instead of refusing it"]
 fn a_point_at_infinity_is_refused() {
-    let got = square().classify(p([f64::INFINITY, 0.0]));
-    assert!(got.is_err(), "{got:?}");
+    for bad in [
+        [f64::INFINITY, 0.0],
+        [1.0, f64::NEG_INFINITY],
+        [f64::NAN, 1.0],
+        [1.0, f64::NAN],
+    ] {
+        assert_eq!(
+            square().classify(p(bad)),
+            Err(PlanarError::PointNotFinite),
+            "{bad:?}"
+        );
+    }
 }
