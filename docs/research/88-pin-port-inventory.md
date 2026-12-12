@@ -90263,3 +90263,87 @@ dome's cost is not from it (not bisected; 729 not measured).
 
 Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, one side
 1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.
+
+
+## SD361 slice 3 as built (12-12, area-memo-3-1, PF3155): each face pair's general intersection asked once per stage
+
+**Profile first.** Seam 0 rod u thread on scx main 4327dca851 against the pin ba1011fe0d, release
+probes (scx with line tables only), instructions:u on one pinned performance core, op only, perf
+record with branch-record call stacks; each sample is put in the first phase below its stack
+holds. scx op 10.25e9, the pin's 2.20e9.
+
+| phase | pin | scx main | scx this slice |
+|---|---|---|---|
+| trim / pcurve gap bounds (pin `curve_surface_gap`, `keep_trim_covered`; scx `imprint`, `pcurve_edge_gap`, `scx_brep::pcurve`) | 1.04e9 (47%) | 1.14e9 (11%) | 1.1e9 to 1.5e9 (sampling) |
+| general intersection (pin `tangent_tracer`, `adv_surface_intersector`; scx `scx_ssi` under `rim_curves::trace`) | 0.85e9 (39%) | 8.14e9 (79%) | 4.86e9 (70%) |
+| of which `rims::Work::search` (`intersect_curve_ranged`, `Curve::meetings`) | | 1.92e9 | 1.56e9 |
+| of which `Survey::edges` (`roots_deciding` on `Iso`) | | 2.28e9 | 1.12e9 |
+| of which `march` (certify) | | 0.88e9 | 0.55e9 |
+| of which `rim_curves::runs_near` | | 0.83e9 | 0.33e9 |
+| of which `Survey::race` | | 0.74e9 | 0.42e9 |
+| of which the rest of the survey and `scx_ssi` | | 1.50e9 | 0.88e9 |
+| the rest of face-face (`judge`, `runs_along`, ...) and the boolean | 0.31e9 | 0.94e9 | 0.6e9 |
+
+Within `Survey::edges` 9% of the op was `NurbsSurface::expansion::<1>` (67,148 expansions on 23,763
+boxes) and the edge root solves were 6,598, on 3,188 distinct questions. Counting surveys (a
+side-channel build, not committed) showed why: 8 surveys, the last 4 the first 4 again, the same
+surfaces and windows. `faceface::stage` runs its pass over the pairs a second time when the first
+made a point at a section's open end (PF1124's seeds), and the second pass asked the general
+intersector every pair's question again. Within one survey only 222 of the edge solves repeat.
+
+**What is new.** `faceface::Asked`: the stage keeps, for each pair it traces, the question (the
+faces, the surfaces and windows read, the accuracies, the route: `intersect_read` with its gaps,
+`intersect_sampled` or `intersect`, the resolution, `within`, `sampled`), the units it charged and
+the answer. The seeded pass reads a question asked before from it and charges the same units, so
+the answer, the units and so the budget's stop points are the main's. Where the budget left is
+short of the kept units the question is asked afresh (it runs out where it did); an error ends the
+stage and is never kept; a set stop is honoured on a read. The seeds change how the curves are cut
+later, not the question (the seeds do not reach the arguments). Beyond the pin (the pin has no
+seeded second pass here).
+
+**Results: the same bits.** All 16 rod cases (seams 0 to 3; u, thread - rod, rod - thread, n) give
+the same `scx_record::encode` bytes on main and branch. Test:
+`faceface::asked_tests::a_question_asked_again_reads_the_kept_answer_at_the_same_charge` (one call
+for two asks, the same answer and charge, a new question asked, a short budget asks afresh and runs
+out, a set stop stops a read).
+
+**Measured** (instructions:u, main box, release probes, op only, min of 3; main 4327dca851; the pin
+rebuilt from slice 1's source, its counts spread by up to 4% run to run since it hashes with
+a random state: min of two runs of 3):
+
+| case | pin | scx main | scx branch | branch vs main | branch / pin |
+|---|---|---|---|---|---|
+| seam 0 rod u thread | 2.199 | 10.253 | 6.967 | -32.0% | 3.2 |
+| seam 0 thread - rod | 2.627 | 11.276 | 7.224 | -35.9% | 2.7 |
+| seam 0 rod - thread | 2.268 | 10.652 | 6.949 | -34.8% | 3.1 |
+| seam 0 rod n thread | 2.275 | 10.660 | 6.904 | -35.2% | 3.0 |
+| seam 1 rod u thread | (2.199) | 11.492 | 7.447 | -35.2% | 3.4 |
+| seam 1 thread - rod | | 11.529 | 7.975 | -30.8% | |
+| seam 1 rod - thread | | 11.037 | 7.159 | -35.1% | |
+| seam 1 rod n thread | | 11.035 | 7.154 | -35.2% | |
+| seam 2 rod u thread | 1.868 | 10.290 | 6.735 | -34.5% | 3.6 |
+| seam 2 thread - rod | | 11.202 | 7.245 | -35.3% | |
+| seam 2 rod - thread | | 10.451 | 6.728 | -35.6% | |
+| seam 2 rod n thread | | 10.691 | 6.725 | -37.1% | |
+| seam 3 rod u thread | 2.372 | 13.459 | 8.673 | -35.6% | 3.7 |
+| seam 3 thread - rod | | 13.583 | 8.866 | -34.7% | |
+| seam 3 rod - thread | | 13.027 | 8.385 | -35.6% | |
+| seam 3 rod n thread | | 13.367 | 8.377 | -37.3% | |
+
+(G instructions; seam 1, the rod aslant, compared with the pin's seam 0; seam 2 is the pin's
+profile seamed at its top, seam 3 at `x = 5.1`.) Peak RSS of the u op: seam 0 53.2 / 48.4 MB, seam
+3 53.9 / 50.7 MB (main / branch). Cases without a seeded second pass pay one comparison per pair
+traced (a clone of the two surfaces read and a lookup in a list of the stage's pairs); not measured
+on another case.
+
+**Left, a design change** (the target of 2x the pin is not met, 2.7 to 3.7x): the general
+intersector is still 4.9e9 against the pin's 0.85e9. The pin traces this tangent contact with its
+`TangentTracer` (`tangent_curves::find_tangent_curves`, 25% of its op) and bounds the curves after
+(its trim gap bounds); scx certifies it up front by the survey (`Survey::edges`, `race`) and finds
+the rims' hits with the certified curve-surface search (`rims::Work::search`). Those two are where
+a design row would start.
+
+Check lines: sampled: none. retries: none (a short budget asks afresh: no failure is retried).
+slow-downs: none measured; a stage without a second pass pays one clone and comparison per traced
+pair (not measured). pin-shape: none (beyond the pin). solidcore bugs: none. Ledger: no pin
+function (beyond the pin).
