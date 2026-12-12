@@ -330,7 +330,6 @@ fn collared_shaft() -> Brep {
 /// The second half of SolidCraft `material_past_the_ends_of_a_shaft_face`: [`past_end`] reads
 /// the collar as a shoulder past the face's bottom end and a free end past its top.
 #[test]
-#[ignore = "PF3230: the probe ring r 5.00001 to 14.00001, z -0.00002 to 9.99999 intersected with the collared shaft fails Defect(Build)"]
 fn past_end_reads_a_shoulder_below_and_a_free_end_above() {
     let part = collared_shaft();
     // The face's bottom end is its free end seen from the collar: the plane at z = 10 facing
