@@ -89014,3 +89014,33 @@ main 12.805G, before 12.847G, after 12.847G. The fix adds no measurable work ove
 check, so there is no pin figure. Removed: none. retries: none. slow-downs: none new.
 sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
 
+
+
+## PF3022 as built (12-12, drop-tangent-1): the drop reads a stored round's rails by its definition
+
+- The shell drop (scx-offset `drop::collapsing`) proved every edge of a dropped round tangent on the faces' geometry,
+  within TANGENT_ANGLE 1e-8. A blend face carries its fitted net, whose normal is off the round it stands for by the
+  fit: on the holed block (PF2414) round 27's net makes [2.6726e-8, 2.7089e-8] rad with round 11 across edge 67, so
+  nothing dropped and the shell refused `Blend{face 14, Chain}`.
+- Now an edge from a dropped face to a support of its stored blend definition (or from a dropped face that is a
+  support of a stored round across) is tangent by that definition, read up front: `scx_local::blend::stored_supports`
+  (BL19's first route, already what scx-local's identify and move_faces read), made `pub`. No proof runs on those
+  edges; every other edge is proved as before. No constant changed, no net accuracy added.
+- `stored` (scx-local blend.rs) now also matches a support given as a neighbouring blend face's net: round 27 rolls
+  between the cap 9 and round 11, and its blend reads round 11 as `Surface::Nurbs` of round 11's placed net, while the
+  face carries `Surface::Procedural` whose `exact_net` is that net (the same points). `on_support` is plain equality
+  or that net equality. Rounds 27, 29, 35, 37 of the holed block are now stored rounds (supports {9, 11}, {9, 12},
+  {8, 11}, {8, 12}); before they were not identified by definition at all.
+- Moved: holed block shell -2 from `Blend{face 14, Chain}` to `Local(Unsupported(Delete(BlendSideUnextended{face 11,
+  "extension_not_exact"})))`, the PF2431 refusal its test comment predicted. Truth (pin ba1011fe0d builds it: round
+  5425.8630851739, shell 3641.1700656855, cavity 1784.6930194884) is still not reached; next is PF2431.
+- Test: holed_block_reblend asserts the new refusal, that round 27's stored supports are [9, 11], and keeps the net's
+  NotTangent bracket on edge 67 (the reason the definition is read). Targeted runs pass: scx-offset offset_drop /
+  offset_shell / shell_* / repin_shells / holed_block (188), scx-local blend / motion / move / round (152).
+- Cost, op only (shell, instructions:u, one pinned core, best of 3, debug-assertions off): main 0.807e9
+  (refuses Chain), branch 28.200e9 (refuses at PF2431's extension, 35x main: the drop now succeeds and the shell runs
+  the dropped-body offset and band closure before refusing), pin 63.74e9 (builds, release probe). The drop itself does
+  less proving (no tangency proof on rails); `stored_supports` adds a surface comparison per face use of the dropped
+  round and its neighbours (not measured apart).
+- retries: none. slow-downs: holed block refusal 0.807e9 -> 28.200e9 (runs further toward building; below the pin's
+  63.74e9). sampled: none. pin-shape: none. solidcore bugs: none.
