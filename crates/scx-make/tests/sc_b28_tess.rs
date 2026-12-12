@@ -266,50 +266,100 @@ fn cubic_loop_area(cubics: &[[Point2; 4]]) -> f64 {
         .sum()
 }
 
-/// SolidCraft's `a_glyph_whose_cubics_have_collapsed_handles_extrudes`
-/// (`crates/kernel-solidcore/src/prism.rs`, SolidCraft #26442): a letter's bowl, two cubics
-/// meeting at (10, 10) with the handle on that point collapsed on both sides (zero speed
-/// there), closed by a line; once meeting at a corner, once smoothly. Each extrudes 3 to one
-/// solid that checks clean, of the loop's area (Green's theorem on the cubics) times 3.
+/// A named loop: its cubics, then the points the straight way back passes.
+type CollapsedLoop = (&'static str, Vec<[Point2; 4]>, Vec<Point2>);
+
+/// Loops of cubic Béziers with handles collapsed on an end point (PF3223, SolidCraft #26442): a
+/// letter's bowl, two cubics meeting at (10, 10) with the handle on that point collapsed on both
+/// sides (zero speed there), closed by a line, once meeting at a corner and once smoothly; a
+/// single cubic with its end handle collapsed, one with its start handle, one with both (a
+/// straight cubic). Each is the cubics (the true tangent at a collapsed end is the next
+/// non-zero leg) and then the straight way back through `closing`.
+fn collapsed_handle_loops() -> Vec<CollapsedLoop> {
+    let (a, tip, z) = (p2(0.0, 0.0), p2(10.0, 10.0), p2(0.0, 20.0));
+    let top = p2(8.0, 18.0);
+    vec![
+        (
+            "corner",
+            vec![[a, p2(6.0, 0.0), tip, tip], [tip, tip, p2(6.0, 20.0), z]],
+            vec![],
+        ),
+        (
+            "smooth",
+            vec![[a, p2(10.0, 0.0), tip, tip], [tip, tip, p2(10.0, 20.0), z]],
+            vec![],
+        ),
+        (
+            "end",
+            vec![[a, p2(12.0, 2.0), top, top]],
+            vec![p2(-5.0, 18.0)],
+        ),
+        (
+            "start",
+            vec![[a, a, p2(12.0, 18.0), top]],
+            vec![p2(-5.0, 18.0)],
+        ),
+        ("both", vec![[a, a, top, top]], vec![p2(-5.0, 18.0)]),
+    ]
+}
+
+/// The loop `cubics` then `closing` extruded 3, with the area it has by Green's theorem.
+fn extruded_collapsed_loop(name: &str, cubics: &[[Point2; 4]], closing: &[Point2]) -> (Brep, f64) {
+    let mut outline: Vec<Segment> = cubics
+        .iter()
+        .map(|&[start, c1, c2, end]| Segment::Cubic { start, c1, c2, end })
+        .collect();
+    let mut at = cubics.last().map_or_else(|| p2(0.0, 0.0), |c| c[3]);
+    let start = cubics.first().map_or(at, |c| c[0]);
+    let mut lines = Vec::new();
+    for to in closing.iter().copied().chain([start]) {
+        if to != at {
+            outline.push(Segment::line(at, to));
+            lines.push([at, at, to, to]);
+        }
+        at = to;
+    }
+    let area = cubic_loop_area(&[cubics, lines.as_slice()].concat());
+    assert!(area > 50.0, "{name}: {area}");
+    let b = body(
+        with_cx(|cx| {
+            scx_make::extrude(
+                &region(outline, vec![]),
+                &crate::sc_b13::xy(),
+                Span::new(mm(0.0), mm(3.0)),
+                cx,
+            )
+        }),
+        name,
+    );
+    (b, area)
+}
+
+/// PF3223: a cubic whose handle is collapsed on an end point is a region, and extrudes to one
+/// solid of the loop's area times 3 (SolidCraft's
+/// `a_glyph_whose_cubics_have_collapsed_handles_extrudes`, `crates/kernel-solidcore/src/prism.rs`).
 #[test]
-#[ignore = "PF3223: a cubic with a collapsed end handle is refused as Degenerate::Turns"]
-fn a_glyph_whose_cubics_have_collapsed_handles_extrudes() {
-    for (name, into, out_of) in [
-        ("corner", p2(6.0, 0.0), p2(6.0, 20.0)),
-        ("smooth", p2(10.0, 0.0), p2(10.0, 20.0)),
-    ] {
-        let tip = p2(10.0, 10.0);
-        let (a, z) = (p2(0.0, 0.0), p2(0.0, 20.0));
-        let cubics = [[a, into, tip, tip], [tip, tip, out_of, z]];
-        let outline: Vec<Segment> = cubics
-            .iter()
-            .map(|[start, c1, c2, end]| Segment::Cubic {
-                start: *start,
-                c1: *c1,
-                c2: *c2,
-                end: *end,
-            })
-            .chain([Segment::line(z, a)])
-            .collect();
-        let area = cubic_loop_area(&cubics);
-        assert!(area > 100.0, "{name}: {area}");
-        let b = body(
-            with_cx(|cx| {
-                scx_make::extrude(
-                    &region(outline, vec![]),
-                    &crate::sc_b13::xy(),
-                    Span::new(mm(0.0), mm(3.0)),
-                    cx,
-                )
-            }),
-            name,
-        );
-        clean(&b, name);
+fn cubics_with_collapsed_handles_extrude_to_a_solid_of_the_loops_volume() {
+    for (name, cubics, closing) in collapsed_handle_loops() {
+        let (b, area) = extruded_collapsed_loop(name, &cubics, &closing);
+        let r = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
+        assert_eq!(r.class, scx_check::Class::Solid, "{name}: {r:?}");
         let v = volume(&b);
         assert!(
-            (v - 3.0 * area).abs() < 1e-6 * area,
+            (v - 3.0 * area.abs()).abs() < 1e-6 * area.abs(),
             "{name}: {v} for {area} mm² extruded 3 mm"
         );
+    }
+}
+
+/// The same bodies pass the Full check with nothing found: the check's zero-speed ends (tests
+/// 3 and 4, a handle collapsed where the faces are not tangent) are findings still.
+#[test]
+#[ignore = "PF3223 (rest): the check's StartPoles/EndPoles find the zero-speed ends of the collapsed handles"]
+fn the_collapsed_handle_bodies_check_clean() {
+    for (name, cubics, closing) in collapsed_handle_loops() {
+        let (b, _) = extruded_collapsed_loop(name, &cubics, &closing);
+        clean(&b, name);
     }
 }
 

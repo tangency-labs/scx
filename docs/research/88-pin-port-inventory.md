@@ -92359,3 +92359,7 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3223 as built (2026-12-06)
+
+A cubic whose end handle sits on its end point (zero speed at the tip, a font glyph's) is a region. `legs_turn_less_than_half` (scx-planar general.rs) skips zero legs wherever they are: the tangent at a collapsed end is the limit, the next non-zero leg (the derivative's first non-vanishing order), which the cone of the non-zero legs holds; only a curve of one point (no leg) is refused. `profiles::halves` keeps a cubic whole when the cut at the middle leaves the halves meeting tail to tail (a cusp, exactly where a collapsed handle appears at the cut), so a cusp stays refused as Turns. Tests: scx-planar `a_cubic_with_a_collapsed_handle_is_a_region_of_its_own_area`, `a_collapsed_handle_does_not_hide_a_half_turn`; scx-make `cubics_with_collapsed_handles_extrude_to_a_solid_of_the_loops_volume` (glyph bowl at a corner and smooth, end, start and both handles collapsed: class Solid, volume 3 x the loop's Green area). Left: the Full check still finds StartPoles/EndPoles at the zero-speed ends (the pin's tests 3 and 4, WR-668 passes only tangent faces) and leaves the tip edge's FacesTangent/RadialOrder/LoopsCross undecided: `the_collapsed_handle_bodies_check_clean` stays ignored.
