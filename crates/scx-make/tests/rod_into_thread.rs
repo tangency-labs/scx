@@ -298,12 +298,20 @@ fn a_rod_moved_across_the_rim_reads_the_rim() {
 /// intersection: every exit the march solved on the rim there failed (its Newton system has
 /// no one point to fix along a rim that lies on both walls) and the walk stalled short of
 /// the touch, so the pair was refused `Unresolved`. A step whose predicted exit lies on the
-/// rim's stretch ends at the stretch's touch (`March::along_exit`): each answer builds clean
-/// with no Full finding, at the moved rod's volume.
+/// rim's stretch ends at the stretch's touch (`March::along_exit`), arriving there along the
+/// stretch (`March::along_end`): each answer builds clean with no Full finding, at the moved
+/// rod's volume. Seamed as [`SEAMS`]' fourth and moved back by `1e-12`, the exit is taken
+/// `2.95e-2` short of the touch; arriving with the tangent its last step started with, that
+/// span failed certification and the pair was refused `Uncertified` (rodrim-review-1).
 #[test]
 fn a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches() {
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
-    for dx in [1e-12, 1e-9] {
+    for (seam, dx) in [
+        (SEAMS[1], 1e-12),
+        (SEAMS[1], 1e-10),
+        (SEAMS[1], 1e-9),
+        (SEAMS[3], -1e-12),
+    ] {
         let common = overlap_at([dx, 0.0]);
         for (op, a_is_thread, truth) in [
             (BooleanOp::Union, true, thread + rod - common),
@@ -311,7 +319,7 @@ fn a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches() {
             (BooleanOp::Subtract, false, rod - common),
             (BooleanOp::Subtract, true, thread - common),
         ] {
-            let got = run_nudged(op, a_is_thread, SEAMS[1], [dx, 0.0]);
+            let got = run_nudged(op, a_is_thread, seam, [dx, 0.0]);
             clean(&got);
             let doc = Document::default();
             let mut cx = PlainCx::new();
