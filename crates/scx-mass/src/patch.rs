@@ -869,4 +869,32 @@ mod tests {
             vec![-0.75, -0.5, -0.25]
         );
     }
+
+    /// PF3133: a face about a closed net's seam, or a period on, is split on its copies'
+    /// knots as on the net's own, each line once where two copies meet: the integrals'
+    /// breaks and cell lines on a closed net's copies, as the enclosure's (above). A range
+    /// on the net's own knots gives what it did.
+    #[test]
+    fn a_range_past_a_closed_net_s_ends_breaks_on_its_copies_knots() {
+        use crate::breaks::{Dir, cell_lines, surface_breaks};
+        let s = Surface::Nurbs(Arc::new(round_net()));
+        assert_eq!(
+            surface_breaks(&s, Dir::U, -0.335, 0.335),
+            vec![-0.25, 0.0, 0.25]
+        );
+        assert_eq!(
+            surface_breaks(&s, Dir::U, 0.6, 2.3),
+            vec![0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25]
+        );
+        assert_eq!(cell_lines(&s, Dir::U, -0.5, -0.25), vec![-0.5, -0.25]);
+        assert_eq!(cell_lines(&s, Dir::U, 0.75, 1.0), vec![0.75, 1.0]);
+        assert_eq!(surface_breaks(&s, Dir::U, 0.1, 0.9), vec![0.25, 0.5, 0.75]);
+        assert_eq!(
+            cell_lines(&s, Dir::U, 0.0, 1.0),
+            vec![0.0, 0.25, 0.5, 0.75, 1.0]
+        );
+        // not closed along `v`: its own knots only
+        assert_eq!(surface_breaks(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
+        assert_eq!(cell_lines(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
+    }
 }

@@ -11,7 +11,6 @@ use scx_brep::{Brep, Entity, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 
-use super::no_findings;
 use super::{block, edges_at, full_clean, mm, p3, round_ask, vol, with_cx};
 
 /// The vertex of `b` at `p`.
@@ -226,7 +225,7 @@ fn a_setback_as_long_as_an_edge_is_refused() {
 /// `fillet_setback_tests.rs::a_setback_too_short_for_the_fill_is_refused_naming_the_one_that_builds`
 /// (SolidCraft#13913). The 40 × 30 × 20 box's corner (40, 30, 20), its three edges rounded 3, set
 /// back 3.5: refused naming the least setback that builds, 3.5595 (the pin's); that one builds a solid with no
-/// finding (its corner's seams are left undecided by the full check: PF3033).
+/// finding (PF3033: its corner's seams were left undecided by the full check).
 #[test]
 fn a_setback_too_short_for_the_fill_is_refused_naming_the_one_that_builds() {
     let (b, picks, corner) = box_40();
@@ -243,18 +242,7 @@ fn a_setback_too_short_for_the_fill_is_refused_naming_the_one_that_builds() {
         other => panic!("set back 3.5: {other:?}"),
     }
     let out = fillet_setback(&b, &picks, 3.0, corner, 3.5595).unwrap();
-    no_findings(&out, "set back 3.5595", "PF3033");
-}
-
-/// PF3033: the corner set back 3.5595 checks clean in full.
-#[test]
-#[ignore = "PF3033: Full check leaves the 3.5595 setback corner's seams undecided (SsiRefused)"]
-fn a_corner_set_back_at_the_least_that_builds_checks_clean() {
-    let (b, picks, corner) = box_40();
-    full_clean(
-        &fillet_setback(&b, &picks, 3.0, corner, 3.5595).unwrap(),
-        "set back 3.5595",
-    );
+    full_clean(&out, "set back 3.5595");
 }
 
 /// The 40 × 30 × 20 box, its three edges at (40, 30, 20) and that corner.

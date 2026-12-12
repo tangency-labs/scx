@@ -38,7 +38,11 @@
 //!   fold unless they cross its carried plane one way; a point `w` off the path crosses at
 //!   `n . t0 + kappa w . (n x B)` per unit of path, so the bend rule above, read for the reach
 //!   over `|n . t0|`, proves they do (`Walk::lean`), refused as the exact sweep refuses
-//!   (`LawFault::Crossing`). A plane holding the start's tangent is `Refusal::Placement`. A
+//!   (`LawFault::Crossing`). A plane holding the start's tangent is `Refusal::Placement`
+//!   (but a chain of lines on the line where it meets the plane square to the path is drawn
+//!   square, below, PF3058), and so is a plane a hair off holding it where a line of the
+//!   profile lies within the zone of the tangent's direction, whose wall would be an edge
+//!   (`scx_make::collapsed_wall`, PF3158; the exact sweep refuses it `LawFault::Crossing`). A
 //!   profile drawn square to a helix whose edge is held as spans a hair off it (a coil's seam,
 //!   2.9e-5 rad) so builds as drawn, not moved square. Its walls crease along the section at
 //!   a joint where the path's curvature jumps (the carrying turn `kappa B` jumps there), so
@@ -669,7 +673,7 @@ fn swept(
         PathFrame::Railed { .. } => 1.0,
     };
     let walk = Walk::new(&segs, res, reach * most)?;
-    let lean = walk.lean(plane, start, frame)?;
+    let lean = walk.lean(plane, start, frame, (&profile.loops(), zone))?;
     // a profile square to the path must not reach a bend's centre of curvature (PF1091),
     // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`); an
     // oblique one's walls must cross its plane one way, the same rule for its reach read
@@ -1130,12 +1134,16 @@ impl<'a> Walk<'a> {
     /// # Errors
     ///
     /// [`Refusal::Placement`] for a plane that holds the start's tangent (`|n . t0|` not
-    /// past its rounding, `gamma(8)`): the profile lies along the path and sweeps nothing.
+    /// past its rounding, `gamma(8)`): the profile lies along the path and sweeps nothing;
+    /// and, as for such a plane, for one a hair off holding it where a line segment of the
+    /// profile `loops` lies within the zone of a line along the tangent, whose wall would
+    /// be an edge, not a face (`scx_make::collapsed_wall`, PF3158).
     fn lean(
         &self,
         plane: &Frame,
         (p0, t0): (Point3, UnitVec3),
         frame: &PathFrame,
+        (loops, zone): (&[&[Segment]], f64),
     ) -> Result<f64, PathSweepCause> {
         let tilt = (plane.z().as_vec() - t0.as_vec()).length();
         let plain = matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN);
@@ -1143,7 +1151,15 @@ impl<'a> Walk<'a> {
             return Ok(1.0);
         }
         let across = plane.z().dot(*t0).abs();
-        if across.is_nan() || across <= gamma(8) {
+        if across.is_nan()
+            || across <= gamma(8)
+            || scx_make::collapsed_wall(
+                loops.iter().copied().flatten(),
+                (plane.x().as_vec(), plane.y().as_vec()),
+                t0.as_vec(),
+                zone,
+            )
+        {
             let offset = plane.origin().distance(p0);
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());
         }

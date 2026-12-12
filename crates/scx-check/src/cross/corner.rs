@@ -1241,15 +1241,17 @@ const LEAST_GROWTH: f64 = 2.0;
 /// [`LEAST_GROWTH`].
 const GROWTH_SAMPLES: usize = 8;
 
-/// The most growth [`domain_growth`] gives, in cells of [`near_cells`]'s finest size: past
-/// it the ball is left open on the domain path (row `PF2944`). A choice of method, as
-/// [`LEAST_GROWTH`]: eight times the chart box's side (a cell is `2^-7` of it), twice the
+/// The most growth [`domain_growth`] gives, in cells of [`near_cells`]'s finest size (the
+/// longer side of a cell, rows `PF3031`, `PF3033`): past it the ball is left open on the
+/// domain path (row `PF2944`). A choice of method, as [`LEAST_GROWTH`]: eight times the chart
+/// box's longer side (a cell is `2^-7` of it), twice the
 /// most any ball over the scx-check and scx-offset tests asked on 12-11 (512 cells, one ball);
 /// a ball past it is only left open, never decided.
 const MOST_GROWTH: f64 = 1024.0;
 
 /// How far [`graph_domain`] grows the face's cells, in cells of [`near_cells`]'s finest size
-/// (each `cell` wide in `u` and `v`), chosen once from the geometry before anything is proved
+/// (each `cell` wide in `u` and `v`; counted in the longer of the two sides), chosen once from
+/// the geometry before anything is proved
 /// (row `PF2923`): the polygon's boundary must map off `K`, and `K`, a convex hull, reaches
 /// past the image of a face whose trim or domain end bends away from it (1207's V15: the
 /// strip's end `v = 1` bends off the face, and `K` holds a lens up to 0.14 wide past it).
@@ -1258,7 +1260,13 @@ const MOST_GROWTH: f64 = 1024.0;
 /// `sigma` is about how far in uv `q` must move for its image to leave `K`. `sigma` is the
 /// least singular value of `P`'s Jacobian at one point, the middle of `U0`'s box: an
 /// estimate of how much `P` stretches near there, not a bound on its stretch over `U`
-/// (review chart-review-5 N3). The growth is the largest such distance, in cells, plus
+/// (review chart-review-5 N3). Being the least singular value, it bounds the stretch along
+/// `u` and along `v` alike from below, so one uv distance moves `q` far enough along either
+/// axis (rows `PF3031`, `PF3033`: on a face whose cells are far longer one way, a torus round
+/// beside a notch at 1e-7 by 1e-4 in uv or a fill patch's corner 15 times longer in `u`, the
+/// distance counted in the shorter side and grown in cells of each side grew `U` past where
+/// the face's continuation is a graph, or past [`MOST_GROWTH`], and the corner's ball was
+/// left open). The growth is the largest such distance, in cells of the longer side, plus
 /// [`LEAST_GROWTH`] so the boundary clears `K` (the least growth alone where the Jacobian
 /// is not read or is singular; a point whose `P` is not read adds nothing). A choice of
 /// method, not a bound: too little leaves the boundary's image on `K` and `covers` fails;
@@ -1320,7 +1328,7 @@ fn domain_growth(
             .fold(f64::INFINITY, f64::min);
         most = most.max(to_edge);
     }
-    let growth = most / sigma / cell.0.min(cell.1);
+    let growth = most / sigma / cell.0.max(cell.1);
     if !growth.is_finite() {
         return Some(LEAST_GROWTH);
     }
@@ -1656,7 +1664,13 @@ fn graph_domain(
             .chain(std::iter::once(foot)),
     );
     let growth = growth(&u0, cell)?;
-    let (gu, gv) = (growth * cell.0, growth * cell.1);
+    // The distance [`domain_growth`] chose, one uv length on both axes, and the least growth
+    // in each axis's own cells (rows `PF3031`, `PF3033`).
+    // perf: on long cells the domain now holds where it did not, so more balls are proved
+    // and their holes cut; rig booleans/4431 +1.61% (92.95e9 -> 94.45e9 instructions),
+    // docs/research/88 "check-undecided-1 slice 1".
+    let along = (growth - LEAST_GROWTH).max(0.0) * cell.0.max(cell.1);
+    let (gu, gv) = (along + LEAST_GROWTH * cell.0, along + LEAST_GROWTH * cell.1);
     let grow = |c: Extent2d| {
         Extent2d::from_bounds(
             c.x_min() - gu,
@@ -2666,11 +2680,6 @@ fn edge_bound(
         return None;
     }
     let band = sides[0].max(sides[1]);
-    // The mean-value segment of `2 band` from a point over the band to its trim point stays
-    // out of the seam disc only past `seam + 2 band` (row `PF2643`): within the inner disc.
-    if m.seam > 0.0 && (m.seam + 2.0 * band) * (1.0 + 4.0 * f64::EPSILON) >= m.inner {
-        return None;
-    }
     // The band's bound from the faces' slope bounds `sqrt(1 + G^2)` (module doc, "A shared
     // edge decides its own band"): within `acc` of `E` in the plane and, read on face `f`
     // whose trim lies within `t_f` of `E`, `t_f + (acc + t_f) G_f` along `n`; the lesser.
@@ -2681,7 +2690,8 @@ fn edge_bound(
     // module doc, "A pole face beside a shared edge"). A pole face's term is read along a
     // path over its region between the segment's ends, at most `path` times its length (1
     // over the segment itself); where none is proved its term is not taken, and with no
-    // face's term, the band is not read.
+    // face's term, the band is not read. A face's segment that may enter the seam disc gives
+    // no term either ([`clear_of_seam`], row `PF2643`).
     let path = |f: usize, len: f64| match m.pole_regions.get(f) {
         Some(Some(p)) => p.path(own, len, m.inner, m.r),
         Some(None) => Some(1.0),
@@ -2693,7 +2703,8 @@ fn edge_bound(
             .zip(slopes)
             .zip(m.face_gaps)
             .enumerate()
-            .filter_map(|(f, x)| Some((path(f, 2.0 * band + 2.0 * x.1)?, x)))
+            .filter(|(_, x)| clear_of_seam(m.seam, m.inner, band, x.1))
+            .filter_map(|(f, x)| Some((path(f, segment(band, x.1))?, x)))
             .map(|(k, ((&t, slope), fg))| face_term(t, band, k, slope, fg))
             .fold(f64::INFINITY, f64::min);
         let mut b = m
@@ -2709,7 +2720,7 @@ fn edge_bound(
                 .zip(slopes)
                 .zip(m.face_gaps)
                 .enumerate()
-                .filter_map(|(f, x)| Some((path(f, 2.0 * wide + 2.0 * x.1)?, x)))
+                .filter_map(|(f, x)| Some((path(f, segment(wide, x.1))?, x)))
                 .map(|(k, ((&t, slope), fg))| face_term(t, wide, k, slope, fg))
                 .fold(f64::INFINITY, f64::min);
             let half = 0.5 * ((end - m.v).length() + m.gap);
@@ -2718,6 +2729,22 @@ fn edge_bound(
         (b <= m.allowed).then_some(b)
     };
     bound(slopes)
+}
+
+/// The longest mean-value segment [`face_term`] rests on, from a point over a band `band`
+/// wide to its trim point, on a face as evaluated within `fg` of the surface it is read on
+/// (row `PF2654`): `band + t + 2 fg` with the trim within `t <= band` of the edge.
+fn segment(band: f64, fg: f64) -> f64 {
+    2.0 * band + 2.0 * fg
+}
+
+/// Whether a face's mean-value segment ([`segment`]) stays out of the seam disc, of radius
+/// `seam` about `V'` (zero without a seam), with every point over the band within the inner
+/// disc of radius `inner`: only past `seam` plus the segment's length (row `PF2643`). The
+/// segment of a face as evaluated within `fg` of its pole factor's surface is up to `2 fg`
+/// longer than the band's (row `PF3136`).
+fn clear_of_seam(seam: f64, inner: f64, band: f64, fg: f64) -> bool {
+    seam <= 0.0 || (seam + segment(band, fg)) * (1.0 + 4.0 * f64::EPSILON) < inner
 }
 
 /// One face's term in [`edge_bound`]: the height along `n` of a point over a band `band` wide
@@ -6488,6 +6515,44 @@ mod tests {
         assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_some());
     }
 
+    /// Rows `PF3031`, `PF3033`: on cells 20 times shorter in `v` than in `u`, the growth is
+    /// counted in the longer side (the same 102 cells as on square cells of that side), not
+    /// in the shorter one, where it would ask past [`MOST_GROWTH`] (2002 cells) and leave the
+    /// ball open; the domain grown by it leaves `K`, and grows `v` by the same uv distance.
+    #[test]
+    fn a_domain_growth_on_long_cells_is_counted_in_the_longer_side() {
+        use scx_num::frame::Frame;
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(f));
+        let frame = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        let v = Point3::new(0.0, 0.0, 0.0);
+        let (Some(cell), Some(about), Some(bx)) = (
+            Extent2d::from_bounds(0.0, 0.0, 0.5, 0.5),
+            Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0),
+            Extent2d::from_bounds(0.0, 0.0, 1.28, 0.064),
+        ) else {
+            panic!("boxes")
+        };
+        let k = corners_of(about).to_vec();
+        let u0 = corners_of(cell).to_vec();
+        let step = 1.28 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
+        let growth = domain_growth(&plane, &u0, &k, (step, step / 20.0), v, frame);
+        assert!(
+            growth.is_some_and(|g| (g - 102.0).abs() < 1e-6),
+            "{growth:?}"
+        );
+        let covers_k = |u: &[Point2]| covers(&plane, u, &k, v, frame);
+        let cells = [(cell, plane.box_over(cell))];
+        let foot = Point2::new(0.0, 0.0);
+        let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
+        assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_some());
+    }
+
     /// Row `PF2944` (review chart-review-5 N1): a growth past [`MOST_GROWTH`] cells is not
     /// given, so the domain path leaves the ball open rather than read a `U` that wide. The
     /// same `K` and cell as above, read in cells 20 times finer, asks for 2002 cells.
@@ -7994,7 +8059,7 @@ mod tests {
         let mut wide = Dirs::none();
         wide.arc(fmath::atan2(w.dot(e2), w.dot(e1)), 0.0);
         wide.arc(fmath::atan2(e2.y, e1.y), 5.5);
-        let Some(k) = region.path(&wide, 2.0 * band + 2.0 * fg, inner, r) else {
+        let Some(k) = region.path(&wide, segment(band, fg), inner, r) else {
             panic!("a path through the pole is proved")
         };
         assert!(k > core::f64::consts::SQRT_2, "{k}");
@@ -8854,5 +8919,24 @@ mod tests {
             vanishing_touch(&body, faces, surfaces, [&near[0], &near[1]], 1e-9),
             None
         );
+    }
+
+    /// Row PF3136: a pole face read within `fg > 0` of its factor's surface has a mean-value
+    /// segment up to `2 fg` longer than the band's, so the seam disc guard takes it: a band
+    /// clear of the disc by its own `2 band` but not by `2 band + 2 fg` gives that face no
+    /// term, while a regular face (`fg = 0`) beside it still does; with no seam every face
+    /// is clear.
+    #[test]
+    fn a_pole_face_s_gap_keeps_its_band_segment_out_of_the_seam_disc() {
+        let (seam, inner, band, fg) = (0.01_f64, 0.0125_f64, 1e-3_f64, 4e-4_f64);
+        // `seam + 2 band` = 0.012 < 0.0125 <= `seam + 2 band + 2 fg` = 0.0128
+        assert!(clear_of_seam(seam, inner, band, 0.0));
+        assert!(!clear_of_seam(seam, inner, band, fg));
+        assert_eq!(segment(band, fg), 2.0 * band + 2.0 * fg);
+        // the worst segment's far end, `seam + segment`, is what the inner disc must hold
+        let far = seam + segment(band, fg);
+        assert!(clear_of_seam(seam, far * (1.0 + 1e-9), band, fg));
+        assert!(!clear_of_seam(seam, far, band, fg));
+        assert!(clear_of_seam(0.0, inner, band, 1.0));
     }
 }

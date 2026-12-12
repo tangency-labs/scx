@@ -33,6 +33,7 @@ mod sc_b22_delete;
 mod sc_b23_extend;
 mod sc_b23_trim;
 mod sc_b23_untrim;
+mod sc_b28_trim;
 mod seam_step;
 mod src_c_local;
 mod subdivide;

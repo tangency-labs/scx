@@ -145,9 +145,11 @@ fn a_ball_stepped_through_a_rolls_face_is_cut_alike_either_side() {
     }
 }
 
-/// The step 2e-4 inside the face of the test above.
+/// The step 2e-4 inside the face of the test above. The loop of the ball's edge closes
+/// where a refitted arc's solved end meets a traced arc's node 3.1e-7 apart; closed at the
+/// short piece's start it read a 4 degree kink once turned to start at the seam vertex there
+/// (row PF3055).
 #[test]
-#[ignore = "PF3055: the near-tangent ball/cylinder edge is built with a kink (volume exact)"]
 fn a_ball_just_inside_a_rolls_face_is_cut_alike() {
     ball_through_roll(50.0 - 2e-4);
 }

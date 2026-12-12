@@ -50,12 +50,27 @@
 //! offset folds is decided without sampling.
 //! A self-intersection that is not local (two far parts of the offset meeting) is not
 //! decided here.
+//!
+//! # The box past the face
+//!
+//! Where the net is fitted over more than the fold check reads ([`Offset::regular_on`]: a
+//! face's box grown by its margin, over its base continued past the face), the offset need
+//! not be regular past `regular`, but under [`Proofs::Prove`] it must be defined there: before
+//! the fit a net base's normal is proved nonzero over the rest of `over` (a pole's band aside:
+//! its factor gives the normal there)
+//! ([`Surface::normal_unproved_in`]), else the offset is refused
+//! [`ProceduralError::Unbounded`] at the first piece not proved (row PF3139). A continuation
+//! that turns back on itself (a Ruled row of SolidCraft's form wall, run on along its end
+//! tangent, flips its normal across a curve) leaves the fit cells with no finite enclosure at
+//! any size: each fit halved them again, past 300 s, before it ended with that same cause.
+//! Decided from the geometry, once, before the fit; no retry. Under [`Proofs::Defer`] the
+//! pin's sampled fit reads points only and is left as it was.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use scx_num::Proofs;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::EPS_REL;
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -336,7 +351,9 @@ impl Offset {
     /// # Errors
     ///
     /// As [`Offset::new`]; [`ProceduralError::Fit`] with [`ApproximateError::Domain`] also
-    /// where `regular` and `over` do not overlap with width.
+    /// where `regular` and `over` do not overlap with width; under [`Proofs::Prove`],
+    /// [`ProceduralError::Unbounded`] where the base's normal is not proved nonzero over
+    /// `over` past `regular`, before any fit (module docs, "The box past the face").
     pub fn regular_on(
         base: Surface,
         distance: Length,
@@ -434,6 +451,11 @@ impl Offset {
         let seams = smooth_seams(&base, &over);
         let poles = poles_of(&base);
         let fold = fold(&base, &poles, d, (regular, region), cap, budget, stop)?;
+        // perf: one normal-cone pass over the fit box past the face (PF3139), at most +0.03%
+        // on the margin cases measured (docs/research/88, "PF3139 as built").
+        if matches!(proofs, Proofs::Prove) && over != regular && net_of(&base).is_some() {
+            defined_past(&base, &poles, over, regular, budget, stop)?;
+        }
         let def = Def {
             base: &base,
             distance: d,
@@ -1540,6 +1562,51 @@ fn above(f: D1<Ivl>, mid: Ivl, hu: Ivl, hv: Ivl) -> bool {
 /// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
 /// undecided piece, so an unknown region only makes the test as strict as over the whole box.
 /// The corners' normals are read only at the corners of pieces not proved off the face.
+/// Whether the offset of a net base is defined over the fit's box `over` past the box
+/// `regular` the fold check proved (module docs, "The box past the face"; row PF3139): the
+/// base's normal proved nonzero there ([`Surface::normal_unproved_in`]) but on a pole's band,
+/// before the fit, so a certified fit is
+/// never asked across a curve where the base has no normal. Its cells there would have no
+/// finite enclosure at any size, each fit halving them again (SolidCraft's form wall shelled
+/// 6.825 mm in ran past 300 s where the fit would at last have refused as below).
+///
+/// # Errors
+///
+/// [`ProceduralError::Unbounded`] with the first piece where the normal is not proved, the
+/// cause the fit would end with; the budget and the stop as [`ProceduralError::Fit`].
+fn defined_past(
+    base: &Surface,
+    poles: &[PoleFactor],
+    over: Extent2d,
+    regular: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), ProceduralError> {
+    let (c, e) = (regular.min(), regular.max());
+    // The face's box is the fold check's; a pole's band has its factor's normal there
+    // (`pole_at`, as the fit reads it), not the base's.
+    let mut proved = |r: Extent2d| {
+        let (a, b) = (r.min(), r.max());
+        (c.x <= a.x && c.y <= a.y && b.x <= e.x && b.y <= e.y)
+            || pole_at(
+                poles,
+                [Ivl::new(a.x, b.x), Ivl::new(a.y, b.y)],
+                [Approach::Above; 2],
+            )
+            .is_some()
+    };
+    match base.normal_unproved_in(over, &mut proved, budget, stop) {
+        Ok(None) => Ok(()),
+        Ok(Some(cell)) => Err(ProceduralError::Unbounded { cell }),
+        Err(SurfaceError::Exhausted(e)) => {
+            Err(ProceduralError::Fit(ApproximateError::Exhausted(e)))
+        }
+        Err(SurfaceError::Stopped) => Err(ProceduralError::Fit(ApproximateError::Stopped(Stopped))),
+        // No other refusal is made: the box is not proved defined.
+        Err(_) => Err(ProceduralError::Unbounded { cell: over }),
+    }
+}
+
 fn fold(
     base: &Surface,
     poles: &[PoleFactor],

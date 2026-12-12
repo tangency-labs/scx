@@ -131,7 +131,7 @@ pub struct NurbsSurface<const D: usize> {
     hulls: OnceLock<Option<Arc<Kept>>>,
     /// The homogeneous partials at the middles of the boxes enclosed, by piece and middle
     /// ([`Middles`]), made on first use; a clone shares them.
-    middles: OnceLock<Arc<Middles>>,
+    middles: OnceLock<Arc<Middles<D>>>,
 }
 
 /// A knot line of one direction as a range reads it ([`NurbsSurface::knot_lines`]).
@@ -273,7 +273,7 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The surface's memo of the homogeneous partials at the middles of the boxes enclosed
     /// ([`Middles`]), made on first use.
-    pub(crate) fn middles(&self) -> &Middles {
+    pub(crate) fn middles(&self) -> &Middles<D> {
         self.middles.get_or_init(Arc::default)
     }
 

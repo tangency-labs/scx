@@ -890,7 +890,18 @@ impl Plan {
                 let place = Place::station(&station(i)?, x, y);
                 let normal = place.ex.cross(place.ey);
                 // a line's rate needs no points (`one_way`)
-                if let Piece::Line { .. } = piece {
+                if let Piece::Line { from, to } = *piece {
+                    // a segment the line moves along itself sweeps a wall within the zone of
+                    // an edge (PF3158): refused as the plane holding the line exactly is
+                    let t = (to - from).normalized().map(UnitVec3::as_vec);
+                    let segments = loops.iter().flat_map(|l| &l.segments);
+                    if t.is_some_and(|t| {
+                        super::placed::collapsed_wall(segments, (place.ex, place.ey), t, zone)
+                    }) {
+                        return Err(MakeError::Refused(Refusal::Law(
+                            super::LawFault::Crossing { stop: Stop::At(*f) },
+                        )));
+                    }
                     sign = super::along::one_way(piece, normal, (&[], &[]), sign, *f)?;
                     continue;
                 }

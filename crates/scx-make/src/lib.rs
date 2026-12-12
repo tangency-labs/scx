@@ -143,9 +143,9 @@ pub use sweep::skin::{
 pub use sweep::{
     CornerFaces, LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame,
     Placement, Rail, RailFault, RailFit, RailGuide, Rails, RailsAt, Sections, Shape, Straightened,
-    Stretches, SweepFaces, carry_back, chain_reach, fractions, has_region_walls, has_walls,
-    merged_straight, placement_at, placement_at_corner, placements, profile_reach, re_origin,
-    re_origin_chain, square_chain, stored_joins, sweep, sweep_joined, sweep_open,
+    Stretches, SweepFaces, carry_back, chain_reach, collapsed_wall, fractions, has_region_walls,
+    has_walls, merged_straight, placement_at, placement_at_corner, placements, profile_reach,
+    re_origin, re_origin_chain, square_chain, stored_joins, sweep, sweep_joined, sweep_open,
     sweep_open_joined, sweep_path, sweep_path_reaching,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
