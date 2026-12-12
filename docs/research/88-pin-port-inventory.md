@@ -89408,3 +89408,41 @@ enclosure). solidcore bugs: none.
 ## PF3206 step-axis-1 as built (12-06)
 
 `scx_step` `products.rs::operator`: where `axis2` (or +Y) leaves no Y after being made square to `axis3` and `axis1`, Y is `Z` x `X`, as the pin's `solidcore-step` `read.rs::operator_axes` takes it (the standard's `second_proj_axis` derives none). An operator with `axis1` along +Y and no `axis2` now places the item (a quarter turn about Z). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y` (was ignored, PF3206). docs/12 entry `step-operator-axis1-without-axis2`. Retries: none. Slow-downs: none (a cross product on a path that used to return `None`). Sampled: none. Pin-shape: none.
+
+## PF3055 as built (12-06, area-roll-ball-1): a joined loop is closed to the bit at its longer end leg
+
+A half roll (r 48 to 50 about z, y >= 0, z 0 to 40) less a ball r 6 centred 2e-4 inside its
+outside face built one solid with the exact removed volume (215.764986193, 4.6e-13 rel) but
+Full found a CurveShape Kink on the ball's edge at t 37.7076. The edge's loop is two field
+arcs joined at the sphere's two seam nodes: one loose arc refitted by the sampled span test
+(`scx_ssi::general::refit`, its ends solved onto the intersection) and one taken as traced
+(its ends the nodes' chord points), 3.1e-7 apart at each node. `Found::traced` joined them at
+one node (dropping the second arc's first control point for the first's last) and marked the
+loop closed with its ends still 3.1e-7 apart; `turned` then cut the loop at the sphere's seam
+vertex, 1.3e-5 along the refitted arc, and kept the head's start at the tail's end, so the
+short piece's first control point moved by the gap: a 4 degree turn over its first leg.
+
+Now (faceface.rs `shut`): every arc read closed after the joins is closed to the bit as
+`loop_of` closes one, by moving the end control point whose leg is the longer onto the other
+(a move of `g` turns a leg of length `l` by at most `g / l`). Every move is stated: the node
+and rim joins grow the joined arc's stated distance bound and sampled deviation by the joint
+gap (`joint_gap`), and the closure by the closing gap (the curve moves by at most the gap, a
+convex combination of control points). Both moves went unrecorded before. The edge's record
+goes 4.78e-6 -> 5.41e-6 (Sampled TracedSpan, as before).
+
+Costs (instructions:u, op only, best of 3, one pinned core, main box; scx from the test
+profile with debug assertions on; pin release probe, one call per process, its half roll
+built as tube r50 - r48 cut by a box):
+
+| case (ball centre from axis) | main | branch | pin |
+|---|---|---|---|
+| 50 - 2e-4 (PF3055, now Full-clean) | 3.282G | 3.180G | 2.377G (builds, valid) |
+| 50 - 1e-4 | 1.622G | 1.620G | 2.335G |
+| 50 (PF3054, still 2 RadialOrder undecided) | 24.434G | 24.434G | 2.551G |
+
+Test: `sc_sheet_cuts::a_ball_just_inside_a_rolls_face_is_cut_alike` un-ignored. PF3054 not
+reached (time box): its two RadialOrder pairs (Exhausted) sit 0.06 before each end of the two
+edges through the sphere's poles; scx's op there is 9.6x the pin's (test profile).
+
+Check lines: sampled: none new (the moves grow existing Sampled/Certified-path bounds, no new
+site). retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.
