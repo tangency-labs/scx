@@ -92359,6 +92359,23 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3070 + PF3071 as built (12-06, area-helix-1): a loft to a point on up to sixteen rails, of any segments
+
+**The pin's app (SolidCraft `kernel-solidcore`, `helix::loft_to_point_with_rails` and `loft_rails::railed_to_point`, #20985, `MAX_LOFT_RAILS`).** A loft from one planar loop to an apex takes 1 to 16 guide rails. One or two rails size the stations by the fit; three or more warp each station onto the rails, after the section's curves are refined for the warp (`refined_for_rails`). The loop's pieces may be any curves the loft takes, cubics included. The solidcore pin's own entry (SMLib route) takes one or two rails; SolidCraft's later code takes sixteen, and the B14 test batch (PF3018) restates its tests.
+
+**Change.**
+- `scx_make::loft::loft_rails_to_point` takes 1 to `MAX_RAILS` (16) rails, the bound `loft_rails` already has. For three or more rails it refines the plan's curves to `WARP_SPANS.max(rails)` and re-skins the plain loft, exactly as `loft_rails_within` does between sections. `Railed`'s stations already warp for three or more rails, so no new station code.
+- `scx_paths::loft_to_point_with_rails` bounds the rails by `MAX_RAILS`, not 2. It no longer refuses segments other than lines, arcs and circles: that filter belongs to the plain `loft_to_point`'s convex hull, and the railed loft has no hull step. `HelixCause::Segment` stays for the plain entry.
+
+**Tests.** No test removed.
+- Un-ignored in `scx-paths/tests/sc_b14.rs`: `four_rails_to_the_apex_of_a_pyramid` (4000), `four_curved_rails_to_the_apex_shape_every_station` (6400), `three_rails_up_a_cone_leave_the_cone` (4000 pi) and `a_spline_profile_follows_a_straight_rail_to_the_apex` (2880). Each now also checks Full clean.
+- Added `scx-make/tests/sc_b15/loft_rails.rs::four_rails_to_the_apex_of_a_pyramid`, on the constructor (4000 to 1e-6).
+- `scx-paths/tests/helix.rs::rails_are_checked_by_cause`: 17 rails is `Rails`. Three rails from one point are now the loft's own refusal (`Make`, kind Refused), where before the count was. `sc_b14::three_rails_two_from_one_point_are_refused` still passes, now by the loft's `RailsMeet`.
+
+**Costs.** See the hand-back.
+
+Check lines: sampled: none. retries: none. slow-downs: none on cases main builds (one or two rails take the same code). Cases main refused now build at the costs given. pin-shape: none. solidcore bugs: none.
 ## PF3059 as built (12-12, loft-wedge-1): a loft whose sections share a side is the wedge
 
 SolidCraft's T-156 (`a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge`): two 20 x 10 rectangles on XY and on XY turned 45 degrees about X, sharing their long side on the x axis. main returned `Defect(Finish(Geometry(EdgeTooShort)))`: the shared side's wall was written as a face of zero-length rulings. The pin fails too (`Status(1001)`, `bug:loft-wall-of-no-area-on-a-shared-side`), so this is beyond the pin, as the row asks; no pin function is ported (mapping lines: none).
@@ -92831,3 +92848,61 @@ sampled: none new. solidcore bugs: none. pin-shape: none. Ledger: no pin functio
   is a slice of its own). retries: none. slow-downs: none added (one `Copy` of the fill's
   figures and one `Vec` of one tag per G3/G4 hole); not measured. solidcore bugs: none.
   pin-shape: none.
+## PF3263 as built (12-06, foot-round-1): a ball standing still on a face the closed form does not read
+
+**Row.** SolidCraft's bulged bar and six-sided stem, the stem's six upright corners rounded 2,
+its foot's 14-edge chain rounded 2 (`sc::b5::rounds`, PF3036 follow-on). Main fails
+`Unsupported` at a station of edge 59: `Station { Undecided { t 0.05, residual None } }`. Edge
+59 is the foot's 0.1-long piece between the bar's spindle face (a procedural revolution) and a
+concave corner round of 2 (a cylinder). The pin refuses `TooLarge`, naming no size.
+
+**Why the station was undecided.** A ball of 2 inside a cylinder of 2 has its centre on the
+cylinder's axis: it touches the round along a whole circle. Every foot on that circle solves the
+station's system, so Newton finds no isolated root (no residual is read). The ball stands still
+along the edge. scx decides such a ball before the march only in the closed form
+(`closed::still`, the pin's `ball_zone_state` and `classify_ball_on_collapsed_offset`). That
+route reads both faces as quadrics, and the spindle face is not one, so the edge went to the
+march. The pin does the same: `ball_zone_state` is `Unclassified` when the other face's offset
+is not a quadric, and its trace then refuses the round `NoRoom` ("the fillet is larger than the
+faces beside its edges allow").
+
+**Change.** In `trace::run`, after the closed form declines an edge, a ball that stands still on
+a face as wide as it by the face's definition (`collapsed_face`, the same test
+`collapses_on_a_face` uses for the first-station route) is refused before the march as
+`TraceError::StandsStill { edge, face }` (kind Refused). It names no size, as the pin names none.
+No new tolerance: the test is `collapses_on_a_face`'s, to the trace tolerance.
+
+**Pin probe** (ba1011fe0d, SolidCraft's `kernel-solidcore` on the same body, release, one call a
+process): r 2 `TooLarge` (no size); r 1.99 fails (SMLib "Fillet Surface Computation Failure");
+r 1.9 builds (volume 132395.67357684375), r 1.5 builds (132385.5465254626).
+
+**Not built in scx either way (outside this row):** r 1.9999 fails `Rail SpineKink` on edge 51,
+r 1.99 `Station Undecided` on edge 49 (residual 0.0079), r 1.9 `Folds` on edge 59 at t 0. The pin
+builds 1.9 and 1.5. Rounds of 8 and 5 are refused `TooTight` naming `fits` 2.0, a size that is
+itself refused; the pin names none for 8 and 5 (its test asserts `named_fit == None`).
+
+**Tests.** `sc::b5::rounds::a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused`
+is un-ignored and checks the cause: `StandsStill` on one of the foot's edges, naming a cylinder of
+radius 2. It is the pin's own `fillet(&body, &chain, 2.0)` assertion. No test removed. Three
+`still_ball` tests whose rounds the march refused at a station now see `StandsStill` (refusal to
+named refusal; the pin refuses each): `an_open_end_at_the_still_ball_is_refused` (the chain
+joined at one end, the other's plane holding the centre: the closed form needs both ends
+joined), `a_still_ball_whose_circle_leaves_its_face_is_refused`, and
+`a_second_radius_off_the_first_is_no_still_ball` at a second radius within 1e-10 and 1e-7 of the
+first (as wide to the trace's tolerance, which the closed form reads to rounding); 1e-3 off still
+marches and refuses at a station, and 1e-12 still builds. The rest of the scx-blend program
+(1949 tests) passes unchanged. One count line moves: `fillets_bt`
+`9516-fillet-g2-cylinder-rim-full-top-width-r10#3` (a cylinder's top rim rounded to the full
+top width: the ball's centre on the axis) goes from unsupported `trace_station` (no Newton
+root) to refused `trace_stands_still`; the pin refuses it (status 1001). Blessed: a named
+refusal where the pin refuses.
+
+**Costs** (instructions:u, best of 3 on one pinned core, op = the round less a run whose round is
+refused at once for its size; scx test profile, debug assertions on; pin release):
+- r 2, refused: main 2.617G and 2.658G (two runs), branch 2.576G. The pin's op is 5.207G.
+- Built cases: one more `collapsed_face` read (a normal, a point and `round_of` per support) on
+  each edge that reaches the march; not measured on its own.
+
+Check lines: retries: none. sampled: none. slow-downs: the read above on each marched edge,
+not measured on its own. pin-shape: none. solidcore bugs: none (the pin refuses as scx now does;
+the round may be buildable as the ball's triangle, but neither kernel builds it).
