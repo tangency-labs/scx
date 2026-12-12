@@ -88262,6 +88262,37 @@ SolidCraft PR #29456; the pin (ba1011fe0d) has the overshoot too.
 - Cost (scx-make test profile, debug assertions on, instructions:u on one core, best of 3, op = probe minus empty probe 1.52M): half nose loft (Scale) main 361.5M, side planes only 397.6M (+10.0%), branch (with flat-wall planes) 402.7M (+11.4%). The kept stations differ from the turned ones, so the guided loop's certificate work differs; not split further. Pin not measured (the pin builds the overshooting body; #29456 is not in it).
 - retries: none (station_map chooses the kept or turned move up front from the geometry, the PR's own decision; nothing re-runs on failure). slow-downs: +11.4% on the half nose loft (above), `// perf:` at `station_map`. sampled: none. solidcore bugs: the pin's overshoot (fixed upstream by #29456). pin-shape: none.
 
+## PF2807 as built (12-06, draft-bracket-1): the drafted gusset bracket with root rounds of unequal radii
+
+- **Row.** PF2807 (tier P, from the PF2680 review): the #26102 bracket with its two root
+  rounds at different radii, each its own ask (rb != rw), its upright planes drafted 1.5
+  degrees about z = 0. Main refuses `Blend { why: Chain }`; the pin builds every pair.
+- **Cause.** `scx-offset` `found()` refused any two carried blends that meet unless they
+  were one chain of rounds. Rounds of unequal radii are no chain (`identify` does not join
+  them), so the base round and the wall round, mitred where they meet, were refused. The
+  pin's `OffsetFacesExecutive::collect` takes each blend beside a moved face alone and puts
+  each back at its own size; it has no chain test.
+- **Port.** Under a turn (`Moves::Turned`, the draft) the meeting test no longer applies:
+  each carried round is made again at its own size, the asks in one `scx_blend::blend`,
+  which meets them as it meets rounds asked apart (the body drafted first and rounded
+  after). Under an offset the test stands as before (its exact and moved routes rely on
+  it); whether the offset may drop it too is open, not this row.
+- **Result.** rb/rw 6/2, 2/6, 3/4, 4/3.5 build `Class::Solid` (full check), 13 faces, and
+  match the body made the other way round and the pin's probe at ba1011fe0d to 1e-9:
+  157606.2456812419, 157646.1315093650, 157413.7886504274, 157453.4767581344. The
+  dg-review-1 probes also now build, matching the other way round: the wall round with the
+  gusset side asked (177841.9708374215), the wall face with the gusset side
+  (170101.0415745905), and the wall round drafted about z = 45 or z = 10 (183991.4443804356,
+  176418.0808367212, 197361.6091692795); no pin figures for those.
+- **Costs** (instructions:u, one pinned core, best of 3, op only = run with the draft minus
+  the run without; scx `--release` tests, pin probe release, same host):
+  - 6/2: pin 11576.0M; main refuses at 5.60M; branch builds at 347.5M (0.03x the pin);
+  - 2/6: pin 13435.6M; main refuses at 5.59M; branch builds at 365.7M (0.03x);
+  - 4/4 (built before, unchanged route): pin 15692.0M; main 35.80M; branch 35.80M.
+- Tests: `scx-offset` `draft_gusset::a_gusset_bracket_with_unequal_root_rounds_drafts_its_planar_walls`
+  (new, four radius pairs). The pin has no unequal-radius test of its own. No tests removed.
+- sampled: none. retries: none. slow-downs: none (two refusals now build, under the pin;
+  one cheaper check skipped under a turn). solidcore bugs: none. pin-shape: none.
 ## PF3017 as built (12-12): STEP topology no representation lists
 
 SolidCraft gate 748 item 14 (case 2): a file whose one `OPEN_SHELL` no representation lists read
