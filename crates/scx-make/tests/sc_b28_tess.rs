@@ -352,11 +352,26 @@ fn cubics_with_collapsed_handles_extrude_to_a_solid_of_the_loops_volume() {
     }
 }
 
-/// The same bodies pass the Full check with nothing found: the check's zero-speed ends (tests
-/// 3 and 4, a handle collapsed where the faces are not tangent) are findings still.
+/// The same bodies pass the Full check with nothing found and nothing undecided (SolidCraft's
+/// test asks the pin's full check): a collapsed handle's zero-speed end on an edge that
+/// bounds the cap's plane is a letter's outline, not a kink (solidcore after
+/// tangency-labs/solidcraft#26442, `scx_curve::EndSupport::BoundsPlane`). Nothing is found
+/// now; the tip edge's pairs are still undecided.
 #[test]
-#[ignore = "PF3223 (rest): the check's StartPoles/EndPoles find the zero-speed ends of the collapsed handles"]
+#[ignore = "PF3223 (rest): the tip edge, where the walls' normals vanish, leaves FacesTangent, RadialOrder and LoopsCross (Exhausted) undecided"]
 fn the_collapsed_handle_bodies_check_clean() {
+    for (name, cubics, closing) in collapsed_handle_loops() {
+        let (b, _) = extruded_collapsed_loop(name, &cubics, &closing);
+        let r = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
+        assert_eq!(r.class, scx_check::Class::Solid, "{name}: {r:?}");
+        assert!(r.list.is_empty() && r.undecided.is_empty(), "{name}: {r:?}");
+    }
+}
+
+/// The same bodies' Full check finds nothing: the zero-speed ends of the collapsed handles
+/// on the cap edges are a planar outline's (tests 3, 4 and 14 pass; PF3223).
+#[test]
+fn the_collapsed_handle_bodies_have_no_findings() {
     for (name, cubics, closing) in collapsed_handle_loops() {
         let (b, _) = extruded_collapsed_loop(name, &cubics, &closing);
         clean(&b, name);

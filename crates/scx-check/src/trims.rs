@@ -32,7 +32,9 @@
 //! read at that one point. The bounds themselves are certified.
 //!
 //! A stretch counts only at an end that is a vertex of the trim's edge at which the edge's
-//! faces are tangent ([`tangent_end`], the rest of the fork's `sm_IsZeroSpeedTangentEnd`):
+//! faces are tangent ([`tangent_end`], the rest of the fork's `sm_IsZeroSpeedTangentEnd`), or
+//! (solidcore after tangency-labs/solidcraft#26442) of an edge bounding a plane where the trim
+//! stops exactly ([`bounds_plane`], [`exact_zero_leg`]: a letter's collapsed handle on a cap):
 //! elsewhere coincident end control points are a kink, and the reading stands.
 //!
 //! The work charged is one unit per reading; the bound runs only on a trim with a reading
@@ -219,7 +221,10 @@ struct Fault {
 /// (over the edge's `interval`) is a zero-speed tangent end as far as its edge goes (the
 /// edge half of the fork's `sm_IsZeroSpeedTangentEnd`, WR-668; the curve half is
 /// [`stretch`]): the trim's end is the edge's end, and the faces of the edge's uses are
-/// tangent there ([`faces_tangent`]).
+/// tangent there ([`faces_tangent`]), or (solidcore after tangency-labs/solidcraft#26442) the
+/// edge bounds a plane ([`bounds_plane`]) and the trim stops there exactly
+/// ([`exact_zero_leg`]). Either way the stretch is then certified on the surface
+/// ([`certify_stretch`]), the solidcore fix's `stretch_clears_on_surface`.
 fn tangent_end(u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d, end: usize) -> bool {
     let dom = trim.domain();
     let near = EFF_ZERO * (1.0 + (dom.max() - dom.min()));
@@ -228,7 +233,29 @@ fn tangent_end(u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d, end: usize)
     } else {
         (dom.max(), interval.max())
     };
-    (edge_end - param).abs() <= near && faces_tangent(u.edge(), edge_end)
+    (edge_end - param).abs() <= near
+        && (faces_tangent(u.edge(), edge_end)
+            || (bounds_plane(u.edge()) && exact_zero_leg(trim.points(), end)))
+}
+
+/// Whether the control points `points` stop exactly at end `end` (0: the start, 1: the end):
+/// the end leg zero (the two end points the same point) and the next leg not, so the speed
+/// vanishes there and the limit tangent is that next leg's direction, with no threshold read
+/// (the planar rule of [`scx_curve::EndSupport::BoundsPlane`]).
+fn exact_zero_leg<P: PartialEq>(points: &[P], end: usize) -> bool {
+    let n = points.len();
+    if n < 3 {
+        return false;
+    }
+    let (i, j, k) = if end == 0 {
+        (0, 1, 2)
+    } else {
+        (n - 1, n - 2, n - 3)
+    };
+    match (points.get(i), points.get(j), points.get(k)) {
+        (Some(e), Some(x), Some(y)) => e == x && x != y,
+        _ => false,
+    }
 }
 
 /// Whether the faces of the uses of `edge` are tangent at the edge's parameter `t`
@@ -266,6 +293,30 @@ pub(crate) fn faces_tangent(edge: Edge<'_>, t: f64) -> bool {
         faces += 1;
     }
     faces >= 2
+}
+
+/// Whether `edge` bounds a planar outline (the pin's `EdgeEnds::bounds_plane`, solidcore after
+/// tangency-labs/solidcraft#26442; `edge::bounds_plane` there): a face of its uses lies on a
+/// plane, and the edge is not one that planes alone hold (two or more distinct planar faces
+/// and nothing else meet along a line, where coincident control points are a
+/// parametrisation's slip, not a letter's zero-speed end). Where it holds, a zero-speed end
+/// at a vertex of the edge may stop the curve whatever the angle between the faces, on the
+/// exact rule of [`scx_curve::EndSupport::BoundsPlane`].
+pub(crate) fn bounds_plane(edge: Edge<'_>) -> bool {
+    let mut planes: Vec<scx_brep::FaceId> = Vec::new();
+    let mut other = false;
+    for u in edge.uses() {
+        let face = u.face();
+        match face.surface() {
+            Surface::Plane(_) => {
+                if !planes.contains(&face.id()) {
+                    planes.push(face.id());
+                }
+            }
+            _ => other = true,
+        }
+    }
+    !planes.is_empty() && (planes.len() == 1 || other)
 }
 
 /// The normal of the NURBS `surface` approached from `curve`'s point at `at` along the curve
