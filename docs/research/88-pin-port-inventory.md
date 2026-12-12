@@ -92360,6 +92360,75 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
 
+## PF3056 as built (12-06, area-tangent-touch-1): a tangent line inside both walls is slit in both
+
+Row PF3056 (tier S, PF3018 B10). Two cylinders r 7.5 along y, side by side (axes at x 0 and
+x 15), the second 2.5 further along: they touch along x = 7.5, z = 0, y 2.5..25, and the line
+ends inside both walls (SolidCraft's seams lie 0.6131 rad off the frame x, away from the line).
+The union came back as the two operands untouched, two shells the full check finds touching
+(`ShellsTouch` on the walls along the line, and on each wall against the other's cap rim near
+the line's ends). Boxes touching along an edge pass because both hold the edge already. The
+pin builds one body of two solids sharing the line (6 faces, 8 edges, 5 vertices, volume
+`2 pi 7.5^2 25`, check clean). That is also the truth: they meet only along the line.
+
+- **Cause** (`build`, the BO31b slit pass). Stage 4's closed form for parallel cylinders
+  answers the exact tangent line (no new tolerance; `analytic::quadric::parallel`). A tangent
+  section that ends inside a face is dropped by the face's trace as a dangling cut, and the
+  slit pass puts it back: it slits a side's piece only where a kept piece of the other face
+  already uses the line as an edge. Where the line ends inside both faces, neither piece holds
+  it yet, so neither was slit and the contact was lost.
+- **Fix.** Both sides' pieces that lose the line are read first. A side is slit where the
+  other face runs along the line in the result: a kept piece of it uses the line, or the kept
+  piece the line crosses (the one about to be slit). Both walls are now slit along the line,
+  one edge of four fins, ordered by bend as before (`pinch::order_fins`), Full clean at 1x,
+  100x and 1000x either way round. Only the case where both sides lose the line changes:
+  where one side holds it (its seam on the line) or the other side's piece beside it was
+  dropped, the pass reads as before.
+- **Cylinder and plane.** A cylinder tangent to a plane along a line inside both faces is a
+  union crevice, closed by the mouth before the build (PF2957), and a line on a box's edge
+  (`cylinder_resting_on_a_box_edge_is_scale_invariant`) is held by the box's edge: neither
+  reaches the changed branch, and both pass unchanged.
+
+**Tests**:
+- Un-ignored: `sc_b10_props::cylinders_touching_along_a_line_are_sound`, now also two shells
+  and one four-fin edge on each union, the closed-form volume, at 1x, 100x and 1000x, either
+  way round; inclusion-exclusion stays in `..._are_scale_invariant`.
+- New: `tests::tangent::parallel_cylinders_touching_inside_both_walls_unite_at_one_edge` (r 2,
+  seams a quarter turn off the ruling; all four operations' volumes and four-fin counts).
+- No test removed.
+- CI time: the un-ignored test is about 2 minutes of one core, nearly all the full check of the
+  tangent union (1.7 s at 1x, 18-20 s at 100x, 30-45 s at 1000x on the main box, test profile;
+  the Boolean itself is under 1 ms). The check is slow along a tangent contact's band; SD row
+  suggested.
+
+**Cost**: instructions:u, the union alone (op run less operand-only run), release build (no
+debug assertions), one pinned P-core, best of 3, same host. Main is `527983e013`; the pin is
+`ba1011fe0d` (its probe: the same cylinders along z, either order).
+
+| case | main | branch | pin |
+|---|---|---|---|
+| union, order a b | 3.262M built, Full ShellsTouch x3 | 3.435M built, Full clean (+5.3%) | 75.10M |
+| union, order b a | 3.263M built, Full ShellsTouch x3 | 3.440M built, Full clean (+5.4%) | 57.06M |
+
+The added 0.17M is the two slits and the four-fin edge's ordering: work main skipped by
+losing the contact. No refused case is touched.
+
+Check lines: retries: none. slow-downs: +5.3% on the case above (a non-clean build made
+clean); the full check's cost on tangent unions (test time, not the op). sampled: none.
+pin-shape: none. solidcore bugs: none.
+## PF3064 notched half torus rims as built (12-06, torus-rim-1)
+
+**Row.** SolidCraft's notched half torus (`engine/src/tests.rs::a_notched_half_torus_rounds_its_flat_face_loops`, #18565, fixed in the pin by #19190): a torus R 30 r 8 cut at `z = 0`, a 1.9 notch cut 4 deep into the outer rim, its wall crossing the torus's seam 4.7e-6 from the rim's corner. Rounding the flat face's two rims 0.8 (inner rim and outer arc; then with the notch's arc too) refused `Loop` on the torus face.
+
+**The pin.** With SolidCraft's fix set (the `fillet_exact_round_classes` fix decides it; without it the pin refuses `NoRoom`), both pick sets build. Volumes: two picks 18885.392334473680, three picks 18885.024122443810 (SolidCraft's mesh reads 18885.45 and 18885.04). Probe: `torusrim1-pinprobe`, the scx test's construction with `make_torus`, `make_box`, `make_cylinder`.
+
+**Cause.** The outer rail crosses the torus's seam beside the notch's corner, so `Insert::reend_across_seams` re-ends the seam at the rail and `carry_seam` moves the loop's run from the seam's use leaving the rail's end `q` to the use back at `q`. That run was read by its joins. The seam's far end still sat on the inner rim's old vertex, because the inner round had not re-ended it yet, while the use after it was already the inner rail (a closed rail from its own vertex). The join check failed and the round refused `Loop`.
+
+**Change.** `carry_seam` ends the run at the first use back at `q` and no longer reads the joins inside it. Wherever the joins held this is the same run as before. The function is otherwise unchanged and still refuses where no use comes back to `q`, or where no rail piece ends at `q`. Both pick sets build, Full clean, Solid, within 1e-9 relative of the pin's volumes, under the closed form of the rounded half torus with no notch, by less than the notch's cylinder.
+
+**Tests.** `sc_b11_notched_torus::a_notched_half_torus_rounds_its_flat_face_loops` is no longer ignored. It now also checks the pin's two volumes at 1e-9 relative. The pin test `a_notched_half_torus_rounds_its_flat_face_loops` is that test. The pin PR #19190's own test (`both_flat_face_loops_of_a_notched_half_torus_round`, a boss joined at the seam and a 0.7 notch at +y) is not ported in this slice; it is listed in coord/test-gaps.md. No test removed.
+
+Check lines: retries: none. sampled: none. slow-downs: none on cases that built before (same run); the two notched cases now build instead of refusing (costs in the slice report). pin-shape: none. solidcore bugs: none.
 ## PF3070 + PF3071 as built (12-06, area-helix-1): a loft to a point on up to sixteen rails, of any segments
 
 **The pin's app (SolidCraft `kernel-solidcore`, `helix::loft_to_point_with_rails` and `loft_rails::railed_to_point`, #20985, `MAX_LOFT_RAILS`).** A loft from one planar loop to an apex takes 1 to 16 guide rails. One or two rails size the stations by the fit; three or more warp each station onto the rails, after the section's curves are refined for the warp (`refined_for_rails`). The loop's pieces may be any curves the loft takes, cubics included. The solidcore pin's own entry (SMLib route) takes one or two rails; SolidCraft's later code takes sixteen, and the B14 test batch (PF3018) restates its tests.
@@ -92755,7 +92824,193 @@ over the base: `SEAMS[1] +1e-8` 6.22G vs 3.68G (1.69x), carried from rod-rim-1. 
 (1.03x). `-1e-10` was not re-measured (rod-rim-1: 1.8x, it reaches stage 4). Each touch found also costs one
 curve jet.
 sampled: none new. solidcore bugs: none. pin-shape: none. Ledger: no pin function (scx march).
+## PF3288 as built (12-06, area-tilt-touch-2-1): a plane-cylinder end judged by its chord, the gate at the pair's reach
 
+**Before.** tilt-review-1's pivot-0 residuals. A hole tangent to a block's side at the bottom
+(pivot z = 0) and leaning away from it read the side as one tangent line over the whole
+height, past the tolerance at the top: r 1 at t -2e-6 (and -1.5e-6), `Defect(LooseSection)`.
+Tilted, the disc's horizontal section is an ellipse a hair wider than the disc, so the side
+dips 2e-12 into the hole at the bottom: `|delta| < r` there, so PF3259's "both ends miss"
+test (`|delta| > r`) failed and the pair fell to the half-widths, which read the tangent line.
+
+**Fix** (`scx-ssi` `section::cylinder`). An end counts as missing when it misses the cylinder
+or dips into it by a chord no wider than the tolerance (`half(delta) <= tol`, the
+half-widths' own measure, no new constant), both ends on one side of the axis (the same-sign
+check, so the depth is linear between them), and one past the tolerance (else `thin`). That
+gives no section. The chord is continuous through tangency, so an end within rounding of
+tangent reads alike on both sides. The brief's form, depth `s (r - |delta|) <= tol`, was
+built first and dropped: a hole whose bottom pokes 6e-6 out of the side and whose top is
+1.4e-5 inside (pivot 3, t -2e-6) cuts a mouth 0.01 wide. Main builds that exact, and the depth
+form read it as no section: Full clean, but no mouth, volume short by 2.8e-10 (r25), 1.8e-11
+(r10), 1.6e-10 (r1), with no warning. The chord form leaves that case as main has it.
+
+**Gate** (`scx-boolean` `contact::ef`). `analytic::plane_touches_cylinder` is now
+`plane_crosses_cylinder`: true for a transversal curve or no closed form, false for a tangent
+line or no section. Under the old name a no-section reading counted as crossing, so an edge in
+such a plane would have met the cylinder at two crossings the section does not have. The
+tolerance is the pair's reach as stage 4 reads it, `coincidence(pair_accuracy)` of the plane
+face and the cylinder face (or their own accuracies where stage 2 has not reached the plane
+face), not the edge's reach (tilt-review-1 gap (a)). The gate runs once per edge-face pair
+with a tangent hit, not once per hit. Gap (b) (the raw `found`, before clipping) is unchanged.
+
+**Results.** tilt-review-1's 67 variants plus 39 band variants (one end poking past the side
+by under the zone, the other inside past it; r 25, 10 and 1): 106 in all, against main 9e6d7bb3.
+None is worse. Two change:
+
+| case | main | branch | pin ba1011fe0d |
+|---|---|---|---|
+| r1 t -2e-6 pivot 0 | Defect(LooseSection) | 1 solid, 7 faces, Full clean, 208.58407346403922 (closed form 208.584073464040) | 208.584073464039, valid |
+| r1 t -1.5e-6 pivot 0 | Defect(LooseSection) | 1 solid, Full clean, 208.5840734640667 | 208.584073464067, valid |
+
+Left, all the same as on main:
+- r10 t -1e-6 pivot 0, `Defect(LooseSection)`. Not the knife edge. The far end stands 9.99999e-6
+  off, within the tolerance 1.00000001e-5, so the depth rule's tangent line is right (`thin`),
+  and the wall is thinner than the resolution everywhere. The mouth opens (PF2786), and its line's
+  bottom end lands at the pivot on the block's bottom edge (15.49999, 29, 0), where `edge_end`
+  finds no point (faceface.rs, the open-end branch after `seam_sliver`). The r25 twin refuses
+  `ThinnerThanResolution` through `seam_sliver`.
+- r1 pivot 0 at t 1e-6, -1e-6, 2e-6 (and 1.5e-6, 3e-6): `Defect(Trace)` on the block's side face
+  y = 4. The imprint walk (`walked_cycles`) finds no cycle with the mouth's two cuts live and no
+  pinch. This is the same family: the mouth's lines meet at the pivot on the face's edge. The pin
+  refuses the into tilts (`Status(1001)`) and builds the away one valid.
+- r25 t -1e-6 pivot 0: `ThinnerThanResolution`, as before.
+Follow-up row (for the coordinator to number): a mouth whose pinch is at the pivot on the
+block's edge (wall width 0 at the face's edge) must end its lines at a point there, or the
+whole wall goes per the 12-12 sub-resolution ruling.
+
+**Tests.** `scx-ssi` `tangent::cylinder_under_a_plane_tangent_within_rounding_at_one_end_misses_it`:
+the near end moved +-4 ulps about tangency, or dipping 2e-13 (chord 6e-7), gives `Empty` both
+ways round; dipping 0.5 TOL (chord 2e-3) gives a section. `scx-boolean`
+`tilted_touch_split::a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall`:
+t -2e-6 and -1.5e-6 build 1 solid, nothing opened, Full clean, at the pin's volume to 1e-10.
+None removed. No pin test (a review case).
+
+**Cost** (instructions:u per op, 20 ops less none, best of 3, one core, one host, scx release;
+the pin release on another host, one call per process less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| r1 t -2e-6 pivot 0 | 0.647 M Defect(LooseSection) | 3.790 M built | 705.0 M built |
+| r1 t -1.5e-6 pivot 0 | 0.649 M Defect(LooseSection) | 3.780 M built | 103.5 M built |
+| exact touch (r25, t 0) | 5.530 M | 5.529 M (-0.03%) | 84.7 M |
+| r25 t 1e-6 pivot -1 | 9.167 M | 9.169 M (+0.02%) | 3232.1 M |
+| r25 t -1e-6 pivot -1 | 3.964 M | 3.964 M (+0.01%) | 264.1 M |
+| r10 t -1e-6 pivot 0 (refused) | 0.375 M | 0.372 M (-0.7%) | not run |
+| r1 t 1e-6 pivot 0 (refused) | 1.844 M | 1.847 M (+0.21%) | not run (Status(1001)) |
+
+Check lines: sampled: none. retries: none (the route is picked up front from the end chords
+and the face sections, with no Err-driven fallback). slow-downs: none measured over 0.21%. The
+gate now computes `pair_accuracy` per plane face of the edge, once per edge-face pair with a
+tangent hit. pin-shape: none. solidcore bugs: none new (the pin refuses the r1 into tilts,
+Status(1001)). Ledger: no pin function (scx's own section and contact reading).
+
+## PF3293 (glyph-handle-6) as built (2026-12-06)
+
+Review note N4 of stall-review-1: the `corner` glyph bowl with both collapsed tip handles moved 1e-9 (or 1e-6) along their legs is no stall, and its Full check ran past 10 minutes. Found: the curve check's test 14 (`ShapeCheck::radius_test`) on the four tip-side edges. Not memory (peak 28-82 MB): time. Next to a speed that falls near zero, `F = tol kappa - 1` is a quotient of near-parallel partials (`C' x C''` cancels while `|C'|^3` is small), so its enclosure over a piece holds zero at every width and its slope's enclosure is unbounded (the norm of a cross product that holds zero); the zero search split every piece down to the float over the last ~2e-5 of the parameter and exhausted any budget (1e7 units in 107 s, test profile). The truth, in exact rational arithmetic: the least radius is 3.0e-5 mm at `d = 1e-6` and 2.1e-13 mm at `d = 1e-9` (tolerance 1.4e-3), and it is below the tolerance over about the last 5.6e-6 of the parameter, so test 14 fails, as the pin's `CurveCusp` (Test #14) does on both.
+
+Built: `Curve::property_zeros_to_positive` (scx-curve `property.rs`): the zero search, which walks in increasing order, ends at the first piece that does not separate its zeros and reads `F > 0` at its middle (a radius proved below the tolerance at a point, test 14's failure), with the crossing between the piece's start and that middle halved to adjacent floats where `F(start) < 0` is proved, else the middle. `radius_test` uses it; every other caller keeps `property_zeros`. A run with no such reading is searched whole as before. Decided up front, not after a failure: no retry.
+
+Moved: near-stall corner (`d = 1e-6`) Full check: 4 `CurveShape { Radius }` (the four tip-side edges), nothing undecided, 6.9 s (test profile) where it ran past 600 s. At `d = 1e-9`: the same four plus one undecided `SsiRefused Unresolved` at the tip edge's foot (the general intersector on the two walls meeting at near-zero speed; named, not a runaway), 6.5 s. Main before PF3223 and the PF3223 tip: both past 600 s on both. Curve probe: `d = 1e-6` and `1e-9` fail test 14 in about 4.1e5 units (3.3-5.3 s); `d = 1e-3` passes (least radius 0.030 mm) in 5.3e3 units as before.
+
+Costs (instructions:u, one process, one core): near-stall bowl (`d = 1e-6`) extrude + Full check 149.7G in the test profile (debug assertions on; the scx-make test itself), where main and the PF3223 tip did not finish in 600 s; the pin's probe (release) on the same bowl: extrude + check 3.85G, check alone 3.67G (`d = 1e-9`), so scx is about 40x the pin here (release figure not taken). SD row suggested: the test-14 search still walks the cancellation stretch beside the near-stalled end piece by piece (about 4e5 units an edge) before its first reading below the tolerance. The five collapsed-handle bodies: their test (`the_collapsed_handle_bodies_check_clean`) 11.1G, unchanged route.
+
+Tests added: `shape_check::a_handle_stopped_just_short_of_its_end_fails_test_14_in_bounded_work` (scx-curve), `sc_b28_tess::a_bowl_whose_tip_handles_stop_just_short_names_the_tight_radius` (scx-make). Removed: none.
+
+Location: where a failing curve's piece reads `F > 0` at its middle before the old search pinned the crossing, the crossing is now halved from that piece's start and middle by the same float bisection; the same crossing to the float unless two crossings lie in that half piece (then another true crossing, still a failure). A curve that was `Undecided` on test 14 and has a middle read below the tolerance now fails, which is the truth there.
+
+Check lines: sampled: none. retries: none. slow-downs: one more point reading per piece that does not separate its zeros in the test-14 search (`// perf:` at the site); the search ends earlier on failing curves. The near-stall checks still spend about 4e5 units a near-stalled edge walking the cancellation stretch before the first negative-to-positive reading (perf, SD row suggested). pin-shape: none. solidcore bugs: none (the pin fails test 14 here too, which is the truth).
+
+## PF3029 as built (12-06, fill-order-1): G3 and G4 patches by the pin's general fill
+
+- **Route.** `scx_repair::Continuity` gains `G3` and `G4` (with `order()`, the pin's
+  `continuity_order`). `scx_surfacing::fill::patch_edges` maps them through; its
+  `FillCause::Order` (the "not supported yet" refusal) is removed, no longer produced. In
+  `place_matched` a G3 or G4 loop takes the general fill (`scx_make::iso_fill`) whatever it
+  stands as, as the pin's `patch_edges_report` sends every non-plain spec to `general_fill`
+  (scx's matched height field holds no derivative past the curvature). Each face across is
+  read as its height jet to the order asked (`surface_jet(.., order)`, the pin's
+  `Beside::across`); `iso_fill` already held jets to order four (PF1848). A loop with no
+  layout is refused `IsoLayout`, a fill that misses the angle `IsoShort`, as the pin refuses
+  both. G2 keeps its route (matched where the loop stands as a height field).
+- **Mapping.** SolidCraft `kernel-solidcore/src/fill.rs` (no solidcore ledger keys; ledger
+  unchanged): `patch_edges_report` G3/G4 -> `scx_surfacing::fill::patch_edges` (whole);
+  `general_fill` G3/G4 -> `scx_repair::patch::place_matched` general branch (whole);
+  `Beside::new`/`Beside::across` at order 3, 4 -> `MatchSide::station` jet (whole);
+  `continuity_order` -> `scx_repair::Continuity::order` (whole).
+- **Truth** (the three-round corner of `sc_corner_fill`, 40 x 40 x 30 block, r 8 up the edge,
+  r 4 along the top, the rolling face removed): read off the faces at 21 stations from 30% to
+  70% of each seam through each use's pcurve (`seam_jumps`, SolidCraft's), worst over the 4
+  seams, `[angle deg, H2, H3, H4]`:
+  - G2 (matched): 4.2e-4, 1.8e-4, 1.13, 2.97
+  - G3: 2.6e-5, 3.6e-5, 3.6e-5, 4.25
+  - G4: 7.2e-5, 7.5e-6, 2.0e-5, 5.7e-5
+  so each patch meets the neighbours' derivatives up to the order asked and not beyond.
+  G3 and G4 are Full clean (G2 keeps PF3035's undecided seams). Volumes against the pin's
+  patch sewn into the same open body (`stitch` 1e-3): G3 47330.590000231 vs 47330.590001617
+  (1.4e-6), G4 47330.879617912 vs 47330.879648751 (3.1e-5). The pin's G2 (general fill)
+  47330.019 against scx's matched 47335.886 is PF1704's route, unchanged here.
+- **Box top** (10 x 20 x 30 less its top): G3 and G4 are refused `IsoShort` as the pin
+  refuses them, at the pin's angle (scx 1.84738 deg / 6.33019 deg; pin 1.8474 / 6.3302).
+- **Tests.** Pin (SolidCraft) test ported:
+  `fill_general_tests.rs::a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_does_not`
+  -> `sc_corner_fill::` same name (un-ignored; seam jumps, Full clean at G3/G4, volumes vs
+  the pin, the closed box's G3 refused). Its Continuity Analysis half (`continuity_analysis`,
+  SolidCraft's `seam_diagnostics`) is not portable: an app-level inspection with no scx
+  counterpart; the seam jumps cover the same reading. Added
+  `fill::a_box_less_its_top_patched_g3_and_g4_is_refused_as_the_pin_refuses_it`. Changed
+  `fill::what_has_no_fill_yet_is_unsupported_by_name`: its G3 case removed on purpose (it
+  proved G3 refused as `FillCause::Order`, which no longer exists; G3 now builds or is
+  refused by the fill, both tested above).
+- **Cost** (instructions:u, one pinned core, best of 3; op = run with the patch minus the
+  run that only builds the open body). Pin: SolidCraft `patch_edges_report` (release, probe
+  on the current pin; it returns the patch sheet alone, no stitch, no proof). scx:
+  `patch_edges` (test profile, debug assertions off; fill, join, exit proof). Main refuses
+  both at Params (`FillCause::Order`, no fill run).
+  - G3: scx 12.64e9 against the pin's 5.78e9 (2.19x).
+  - G4: scx 66.40e9 against the pin's 52.28e9 (1.27x).
+  A profile of G3 puts about 60% in interval enclosures of the joins' certified tangency
+  (`scx_repair::patch::tangency`, `NurbsSurface::piece_in`), which the pin does not do, and
+  about 15-20% in the fill's own rows and solve. Not optimised here (SD row asked).
+- sampled: none new (the iso fill's station reading is as PF1848). retries: none.
+  solidcore bugs: none. pin-shape: none. slow-downs: G3 2.19x the pin, G4 1.27x (new work
+  where main refused).
+
+## PF3029 review fix as built (12-06, fill-order-2): the G3/G4 record
+
+- **Why.** fillorder-review-1 (FIX narrow): a G3 or G4 patch returned Ok and recorded nothing
+  of what it reached; `place_matched`'s iso branch dropped `made.faces.achieved`. The orders
+  past the tangent planes are held best-effort (as tightly as the finest space allows) and a
+  miss is not refused, as the pin's `iso_fill` (`fill_iso.rs:1461`), so an Ok is not a claim.
+  Ruling 12-12 "PF3029 iso G3/G4 record".
+- **Record.** `scx_repair::Hole::iso: Option<scx_make::IsoAchieved>`: every `Fill::Iso` hole
+  carries its fill's `IsoAchieved` (`jumps[2..=order]`, zero past the order asked;
+  `normal_excess`, and the other station figures), the pin's `PatchReport` for its general fill
+  (`jumps`, `normal_excess_deg`). One type, no copy: the fill's own figures. `None` for every
+  other fill (the matched fill reports `Hole::matched`).
+- **Owed.** New `Owed::IsoOrderJump` (191), pin method `crates/geom/src/fill_iso.rs::measure`
+  (`Achieved::jumps`); proof owed: a certified bound on each seam's order-k jump over the whole
+  seam. Carried by fill-gap-2's `Placed::owed` on the patch's faces, so it reaches the result's
+  records and sampled warnings. Owed only on G3 and G4 iso fills, as ruled; the G2 iso fill
+  (PF1848) keeps its precedent (no tag): open for the coordinator whether its `jumps[2]` owes
+  the same.
+- **Docs.** `Continuity::G3`/`G4` (scx-repair and scx-surfacing) now say "held best-effort at
+  the stations and reported in `Hole::iso` (sampled)", not "holding"; the module docs say the
+  same.
+- **Rebase.** On main f34f36c3bb (fill-gap-2, PF3247/3248): `'general` reads
+  `if plain || !(crowned || past_g2 || g0_points || ...)`.
+- **Test.** `sc_corner_fill::a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_does_not`
+  now also asserts: G3 and G4 carry `Hole::iso` with `jumps[k]` finite for k <= order and 0
+  past it, `jumps[3] <= 3.4e-4`, G4 `jumps[4] <= 2.1e-3` (the review probe's seam readings),
+  `normal_excess` within the 0.05 degree tolerance, and the solid owes `IsoOrderJump`; the G2
+  (matched) patch has no `iso` and owes no `IsoOrderJump`.
+- **G2 cylinder end.** fillorder-review-1 saw the cylinder end at G2 refused `StandsAlong` by
+  scx's matched route where the pin builds it by its general fill (7448.834; the PF1704 route).
+  No row found covering it (scx-coord text search: StandsAlong, cylinder end, G2 on; pin-fix-rows).
+- sampled: `Owed::IsoOrderJump` (new, 191) at `place_matched`'s iso branch, on G3/G4 fills; the
+  three-round corner (G3, G4) lands on it; no proof tried (a seam enclosure of two height jets
+  is a slice of its own). retries: none. slow-downs: none added (one `Copy` of the fill's
+  figures and one `Vec` of one tag per G3/G4 hole); not measured. solidcore bugs: none.
+  pin-shape: none.
 ## PF3263 as built (12-06, foot-round-1): a ball standing still on a face the closed form does not read
 
 **Row.** SolidCraft's bulged bar and six-sided stem, the stem's six upright corners rounded 2,
@@ -92870,3 +93125,61 @@ which spent its time on fits that could not end. scx is about 49 times the pin o
 Check lines: retries: none. sampled: none (the net bound is the wall's certified bound).
 slow-downs: none added; scx at about 49x the pin on the coil boolean, before and after.
 pin-shape: none. solidcore bugs: none.
+
+## PF3165 F20 slice 5 as built (12-06)
+
+Branch `area-hell-f20-5`. Ruling 12-12 asked for the pin's own decision (`ProcessRollOver`'s
+classification of the rail against its face after the join) in place of hell-f20-3's half-reach
+bound on the lift past a turned joint. Brief option (3) taken, narrowed: no lift, and no code change;
+the test data and tests ship alone.
+
+**Why the pin's decision cannot replace the bound.** The pin does not separate hell.sc F20 from
+the peg rows; it joins both.
+- hell.sc F20: the c1 links' rails roll onto F6 before V78/V79 (`rolled_faces`);
+  `join::rolled_sides` takes the c1|F6 seam out of `between`, and `calc_join_section` solves
+  one section in the vertex plane: 3 faces.
+- `report-peg-concave-round-then-front-round-r2#3` and `report-peg-concave-round-r3-then-front-round-r1-5#3`:
+  the pin's recorded counts are (10, 22, 14) on both, one face fewer than scx's (11, 26, 16). The
+  extra face is scx's roll-on piece (`BL47b`), already recorded as the standing difference PF842
+  (PF840 as built: "the round down the end arc is two faces of one canal surface ... the pin has
+  one"). So at the peg's joint the pin also builds no roll-on piece.
+- Lifted with no bound (hell-review-1, `HELL_K=1e9`), scx gives the peg (10, 23, 14), the pin's
+  face count, but the run on past the join (2.02 mm at r 2) builds a face 1.98 off its envelope
+  (rails 0.69 off their supports): the difftest contract fails on both rows.
+- hell-f20-4's probe: both the hell and the peg run-ons have both rails inside their faces'
+  domains at every station, so the rail's classification against its face (the pin's
+  `curve_on_classify` in `test_roll_over_with_ops`, `Recovery::segments`) is `Inside` on both.
+
+So a port of the pin's classification lifts the peg too, and with today's run-on that builds a
+wrong face. The fix that matches the pin is the run-on itself on the peg (PF842, the roll-on
+piece joined to the next run), not a gate; until then the lift does not ship.
+
+**Built.**
+- No kernel change. hell-f20-3's `Run::folds` / `LinkAsk::route` (a retrace keeps the fold route
+  its first trace chose) was meant to ship alone, but without the lift it breaks F20: main builds
+  it (+5 faces, Full clean), with the retention alone F20 refuses "a loop of the face does not
+  close" (face 47). The retention only belongs with the lift (it fixed link 124's retrace there),
+  so it waits with it.
+- `crates/scx-blend/tests/data/hell_before_f20.txt` (the hell.sc body before F20, scx record) and
+  `tests/hell_rim_chamfer.rs`:
+  - `f20_chamfers_the_rim_with_a_roll_on_piece_at_each_turned_joint` (runs): +5 faces, +12 edges,
+    +7 vertices, Full clean, volume within 1e-9 of the pin's (main 106769.219633, pin
+    106769.219588).
+  - `f20_chamfers_the_rim_in_three_faces_as_the_pin`: ignored under PF3165 (the lift).
+  - `f21_rounds_the_chamfers_inner_rim_as_the_pin`: ignored; on today's F20 the march along edge
+    130 stalls at t 0.843 (JoinUncrossed on the lifted F20).
+- Not carried: all of hell-f20-3/-4's trace change (`Run::folds`, `LinkAsk::crossed`, the third
+  trace past a turned joint, the 0.5 bound).
+
+**Next.** The lift needs the peg's run on past the join to build on its envelope (PF842's roll-on
+piece joined to the next run) first; then lift at every turned joint where `crossing_ball` proves
+the crossing (the pin's rolled side), with `Run::folds`, and both peg rows move to the pin's
+(10, 22, 14).
+
+**Cost** (instructions:u, one core): no kernel change, so main = branch. F20 op alone: pin 19.8G
+(release probe, best of 3: 26.59G with F20 less 6.81G load only), scx main/branch 19.74G (test
+profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7.05G, F20 runs
+26.59-27.92G.
+
+retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
+pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
