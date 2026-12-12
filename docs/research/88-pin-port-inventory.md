@@ -88209,3 +88209,21 @@ SolidCraft PR #29456; the pin (ba1011fe0d) has the overshoot too.
 - Tests: PR's 10 `side_planes.rs` unit tests ported (`loft::rails::side_planes::tests`; `a_callers_planes_are_checked` not portable: `move_rail_station` not ported); PR's `tests/loft_rails.rs` half nose and half frustum ported (scx-make `loft_rails::a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom`, `a_half_frustum_along_two_straight_rails_is_exact`); `a_rail_with_no_nurbs_form_is_refused_as_a_rail_not_a_section_curve` not portable (scx rails are NURBS by type); engine test as scx-rig `ops::a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0`.
 - Cost (scx-make test profile, debug assertions on, instructions:u on one core, best of 3, op = probe minus empty probe 1.52M): half nose loft (Scale) main 361.5M, side planes only 397.6M (+10.0%), branch (with flat-wall planes) 402.7M (+11.4%). The kept stations differ from the turned ones, so the guided loop's certificate work differs; not split further. Pin not measured (the pin builds the overshooting body; #29456 is not in it).
 - retries: none (station_map chooses the kept or turned move up front from the geometry, the PR's own decision; nothing re-runs on failure). slow-downs: +11.4% on the half nose loft (above), `// perf:` at `station_map`. sampled: none. solidcore bugs: the pin's overshoot (fixed upstream by #29456). pin-shape: none.
+
+## PF2475 as built (12-12, middle-enclose-2): closed without a new form
+
+- The case PF2475 was for no longer needs it. On main (d4a96b1259) the shell drop's tangency proof on the holed block
+  (PF2414) already decides: round 27 against its neighbour across edge 67 is NotTangent, angle [2.6726e-8, 2.7089e-8]
+  rad at t -0.953125, past TANGENT_ANGLE 1e-8; every other edge proves Tangent. The tighter About::Middle form
+  (net entries less the piece's middle before the sums) narrows that bracket to [2.69078e-8, 2.69081e-8] and gives the
+  same answer, so the holed block's next step is PF3022 (the drop allows the fitted net's angular fit), not PF2475.
+- The six pin_tests_fillets cases the row names pass on main.
+- Bisect of the form's regressions by where it runs (debug switch, branch area-middle-enclose-2-1, not for merge):
+  - order 2 at a point breaks scx-rig a_twisted_strip_joins_and_meets_its_turned_copy (OE1 found the fillet cases
+    there too);
+  - box (wide) enclosures of order <= 1 break scx-check valid_twins_are_clean (Prism Full work 1959 > bound 1931);
+  - the form restricted to order <= 1 at a point passes the rig strip, the Prism twin, the two chamfered-K g1
+    replays tried, and pin_tests_fillets_progress without the leave.rs slight-crossing change; it moves no case.
+- Test: holed_block_reblend now asserts the edge-67 NotTangent answer (in (1e-8, 3e-8)), so PF3022 moves it on purpose;
+  its comment no longer says the proof does not decide.
+- retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none.
