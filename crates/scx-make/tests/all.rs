@@ -124,6 +124,7 @@ mod sc_b25_make;
 mod sc_b26;
 mod sc_b27_make;
 mod sc_b28_tess;
+mod sc_b29_threads;
 mod sc_b30_make;
 mod sc_b9_curves;
 mod sc_b9_make;
