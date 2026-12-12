@@ -20,6 +20,12 @@
 //! round running out onto a face it meets at an angle, such as a block's top round ending on
 //! a slanted or curved wall, row `PF1960`); an edge between two
 //! dropped faces (the mitre of two rounds meeting at a corner) goes with both (row `PF1404`).
+//! A rail of a round by its stored blend definition (an edge to one of its supports,
+//! [`scx_local::blend::stored_supports`], BL19's first route) is tangent by that definition:
+//! the rolling ball touches the support all along its foot. It is read, not proved (row
+//! `PF3022`): the face carries the blend's certified net, whose own normal is off the
+//! definition's by its fit (2.7e-8 rad across the holed block's round 27, past
+//! [`TANGENT_ANGLE`]), and the argument below rests on the round the net stands for.
 //! The face is then a rolling-ball round of radius at most the wall, whose balls at a concave
 //! end lie in the material past the face it ends on, so the body is the opening of the body
 //! without it, `delete(body, C)`, and both erode alike: a ball of the wall's radius `t >= r`
@@ -44,6 +50,7 @@ use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_alo
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_local::TANGENT_ANGLE;
+use scx_local::blend::stored_supports;
 use scx_num::units::Length;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
@@ -106,9 +113,22 @@ pub(crate) fn collapsing(
         // parallel, meeting in no corner) are never dropped.
         let mut rails: Vec<FaceId> = Vec::new();
         let mut convex_end = false;
+        // A round by its stored definition, or a face across that is one, is tangent along its
+        // rails by that definition (module docs, row PF3022): decided up front, no proof runs.
+        let own = stored_supports(body, f);
         for (e, fins) in edges {
             if fins != 2 {
                 return Ok(BTreeSet::new());
+            }
+            let by_definition = body.edge(e).is_some_and(|x| {
+                x.fins().map(|n| n.face).filter(|&g| g != f).any(|g| {
+                    own.as_ref().is_some_and(|s| s.contains(&g))
+                        || stored_supports(body, g).is_some_and(|s| s.contains(&f))
+                })
+            });
+            if by_definition {
+                // a stored round is procedural, never a ruling (`rules`), so it names no rail
+                continue;
             }
             let ruling = body
                 .edge(e)

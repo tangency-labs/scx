@@ -18,14 +18,15 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_local::TANGENT_ANGLE;
+use scx_local::blend::stored_supports;
+use scx_local::{DeleteUnsupported, LocalCause, LocalError, TANGENT_ANGLE};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, shell};
+use scx_offset::{Join, OffsetError, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -97,20 +98,20 @@ fn vol(b: &Brep) -> f64 {
 }
 
 /// The rounds collapse (the wall 2 passes their radius 1), so the shell drops them: every
-/// edge of a dropped round must be proved tangent to the face that stays, the fitted blend
-/// nets along the hole's cubic wall too. The proof decides, but against: round 27's fitted
-/// net makes 2.67e-8 to 2.71e-8 rad with its neighbour across edge 67 (at its parameter
-/// -0.953125), past the drop's 1e-8, though the round it fits is tangent there (every other
-/// edge proves tangent). So nothing is dropped and the shell falls back to re-blending face
-/// 14, refused as a chain. The drop has to allow the net's fit (row PF3022); a tighter
-/// enclosure of the net does not move it (row PF2475: about the piece's middle the bracket
-/// is 3e-13 wide and the same).
+/// edge of a dropped round to a face that stays must be tangent, the blend rounds along the
+/// hole's cubic wall too. Round 27 (the rim round at the cubic's end) rolls between the cap
+/// 9 and the vertical round 11, whose net its blend reads as a NURBS support: its rail to
+/// round 11, edge 67, is tangent by that definition (row PF3022), and the drop reads it so.
+/// The fitted net itself makes 2.67e-8 to 2.71e-8 rad with round 11 there (at the edge's
+/// parameter -0.953125), past the drop's 1e-8, so a proof on the nets refutes it (before
+/// PF3022 nothing was dropped and the shell fell back to re-blending face 14, refused as a
+/// chain); a tighter enclosure of the net does not move that (row PF2475).
 ///
 /// Past the drop, the ring of rounds round the hole's rim needs the band closure over the
 /// hole's walls, two of which are procedural rounds. The band grows each by its own
-/// extension and refuses by name where it cannot (row PF2431; on a tighter enclosure, round
-/// 11's extension is refused as not exact). This test pins the chain refusal, and moves to
-/// that one, then to the cavity's check against the pin, with those rows.
+/// extension and refuses by name where it cannot: round 11's is refused as not exact (row
+/// PF2431). This test pins that refusal, and moves to the cavity's check against the pin
+/// with that row.
 #[test]
 fn the_rounded_holed_block_shells_inward_by_2() {
     let b = holed_block_rounded();
@@ -118,16 +119,26 @@ fn the_rounded_holed_block_shells_inward_by_2() {
     assert!((body - 5_425.863_085_173_9).abs() <= 1e-8 * body, "{body}");
     let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx));
     match made {
-        Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
-            face,
-            why: BlendWhy::Chain,
-        })) => assert_eq!(face.raw(), 14),
+        Err(OffsetError::Local(LocalError::Unsupported(LocalCause::Delete(
+            DeleteUnsupported::BlendSideUnextended { face, cause },
+        )))) => {
+            assert_eq!((face.raw(), cause), (11, "extension_not_exact"));
+        }
         Ok(_) => {
             panic!("the shell builds (row PF2431): check its cavity, the pin's 1784.6930194884")
         }
         Err(e) => panic!("{e:?}"),
     }
-    // the drop's refusal, by its fitted net's angle across edge 67 (row PF3022)
+    // round 27 is a round by its stored definition, between the cap 9 and round 11 (on its
+    // net): its rail to round 11 is edge 67 (row PF3022)
+    let f27 = b.faces().find(|f| f.id().raw() == 27).unwrap().id();
+    let supports: Vec<u32> = stored_supports(&b, f27)
+        .unwrap()
+        .into_iter()
+        .map(scx_brep::FaceId::raw)
+        .collect();
+    assert_eq!(supports, [9, 11]);
+    // the nets themselves: past the drop's angle across edge 67, by the net's fit
     let e67 = b.edges().find(|e| e.id().raw() == 67).unwrap().id();
     let mut budget = Budget::new(1_000_000_000);
     let across = tangent_all_along(&b, e67, TANGENT_ANGLE, &mut budget, &Stop::new()).unwrap();
