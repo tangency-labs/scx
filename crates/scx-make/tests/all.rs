@@ -123,6 +123,7 @@ mod sc_b25_lumps;
 mod sc_b25_make;
 mod sc_b26;
 mod sc_b27_make;
+mod sc_b28_tess;
 mod sc_b9_curves;
 mod sc_b9_make;
 mod sc_join_bezier;
