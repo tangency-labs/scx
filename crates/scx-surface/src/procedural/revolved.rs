@@ -56,10 +56,13 @@
 //! side kept (the pin's `SurfOfRevolution::create_offset_surface`, its WR-343 trim): the
 //! offset's `v` range is the generator's from the crossing on, the same parameter, and the
 //! crossing is the offset's pole. The crossing is the one root of `ρ~` between the apex and
-//! the first break where `ρ~ > 0`, that bracket proved monotone (`ρ~' = λ ρ'` of one sign,
-//! enclosed); the kept part is then checked as any other with its pole at the cut. On a
-//! cone the cut's pole is the offset cone's apex, `d / sin α` along the axis (`α` the half
-//! angle).
+//! the first point, walking out from it over the pieces between breaks, where `ρ~ > 0`, that
+//! bracket proved monotone (`ρ~' = λ ρ'` of one sign, enclosed); the kept part is then
+//! checked as any other with its pole at the cut. On a cone the cut's pole is the offset
+//! cone's apex, `d / sin α` along the axis (`α` the half angle). A generator from a pole back
+//! to the axis at an apex (one face from a nose to a tip) has its offset on the axis at the
+//! nose and crossing it once more short of the tip: the walk stops short of the nose, so it
+//! is cut there and keeps the stretch from the nose (the pin past #28697).
 //!
 //! Undecided after [`MAX_PIECES`] pieces is [`RevolvedError::Undecided`]. As for every local
 //! offset check, two far parts of the offset meeting are not decided here.
@@ -645,12 +648,19 @@ impl<'a> Meridian<'a> {
 
     /// The range cut where the offset of the apex at its low end (or its `high` one) crosses
     /// the axis, the axis point there the offset's pole (module docs, "An apex"). The crossing
-    /// is bracketed between the apex and the first break (or the other end) where the offset's
-    /// radius `ρ~` is positive, and the bracket is proved monotone, `ρ~' = λ ρ'` of the sign
-    /// leaving the apex, enclosed over pieces bisected up to [`MAX_PIECES`]: so the root is the
-    /// one crossing in the bracket and the part cut off lies wholly across the axis. The root
-    /// is found by bisection to adjacent floats (a stated precision, not a retry); what `ρ~`
-    /// is left there is [`Meridian::cut_gap`].
+    /// is bracketed between the apex and the first point, walking out from it, where the
+    /// offset's radius `ρ~` is positive, the walk proving each piece it passes monotone,
+    /// `ρ~' = λ ρ'` of the sign leaving the apex: so the root is the one crossing in the
+    /// bracket and the part cut off lies wholly across the axis. The walk takes the pieces
+    /// between the generator's breaks whole, nearest the apex first, and bisects one only
+    /// where its enclosure does not prove it, up to [`MAX_PIECES`]. It stops at the first
+    /// proved piece whose far end has `ρ~ > 0`, so a generator whose other end is a pole
+    /// (its offset there on the axis too, a nose and a tip of one face) is cut short of the
+    /// tip and keeps the stretch from the nose (the pin's `create_offset_surface` past
+    /// #28697: an offset meeting the axis at an end and once more is cut at the
+    /// other crossing, the stretch on the generatrix's side kept). The root is found by
+    /// bisection to adjacent floats (a stated precision, not a retry); what `ρ~` is left there
+    /// is [`Meridian::cut_gap`].
     fn cut_at_axis(&mut self, high: bool) -> Result<(), RevolvedError> {
         let range = self.range;
         let (end, sense) = if high {
@@ -659,40 +669,38 @@ impl<'a> Meridian<'a> {
             (range.min(), 1.0)
         };
         let rho = |s: f64| self.factors(s, s).1;
-        // The bracket's far side: the first break, then the other end, where `ρ~ > 0`.
-        let mut stops: Vec<f64> = self
-            .breaks
-            .iter()
-            .copied()
-            .filter(|&b| b > range.min() && b < range.max())
-            .collect();
-        stops.push(if high { range.min() } else { range.max() });
-        if high {
-            stops.sort_by(|a, b| b.total_cmp(a));
-        } else {
-            stops.sort_by(f64::total_cmp);
-        }
-        let far = stops
+        // The pieces between breaks as `(near, far)` from the apex, the nearest last (popped
+        // first).
+        let mut stack: Vec<(f64, f64)> = self
+            .pieces()
             .into_iter()
-            .find(|&b| rho(b) > 0.0)
-            .ok_or(RevolvedError::CrossesAxis { at: end })?;
-        // `ρ~` rises leaving the apex over the whole bracket.
-        let (lo, hi) = if high { (far, end) } else { (end, far) };
-        let mut queue = VecDeque::from([(lo, hi)]);
-        let mut pieces = 1;
-        while let Some((a, b)) = queue.pop_front() {
-            let (lam, _, slope) = self.factors(Ivl::new(a, b), 0.5 * (a + b));
+            .map(|(a, b)| if high { (b, a) } else { (a, b) })
+            .collect();
+        if !high {
+            stack.reverse();
+        }
+        let mut pieces = stack.len();
+        // `ρ~` rises leaving the apex over every piece the walk passes.
+        let far = loop {
+            let Some((near, far)) = stack.pop() else {
+                return Err(RevolvedError::CrossesAxis { at: end });
+            };
+            let (a, b) = if high { (far, near) } else { (near, far) };
+            let mid = 0.5 * (a + b);
+            let (lam, _, slope) = self.factors(Ivl::new(a, b), mid);
             if lam.is_positive() && (slope * Ivl::from(sense)).is_positive() {
+                if rho(far) > 0.0 {
+                    break far;
+                }
                 continue;
             }
-            let mid = 0.5 * (a + b);
             if pieces >= MAX_PIECES || !(a < mid && mid < b) {
                 return Err(RevolvedError::Undecided { at: mid });
             }
             pieces += 1;
-            queue.push_back((a, mid));
-            queue.push_back((mid, b));
-        }
+            stack.push((mid, far));
+            stack.push((near, mid));
+        };
         // Bisection to adjacent floats: `inside` keeps `ρ~ <= 0`, `outside` `ρ~ > 0`.
         let (mut inside, mut outside) = (end, far);
         loop {

@@ -2715,8 +2715,13 @@ impl Work<'_, '_> {
         let Some(new) = self.new.get(&g).cloned() else {
             return Ok(());
         };
-        let points: Vec<Point3> = face.uses().map(|u| u.start().point()).collect();
-        match faces_alike(face.surface(), &new, &points, self.budget, self.stop)? {
+        match faces_alike(
+            face.surface(),
+            &new,
+            side_points(face),
+            self.budget,
+            self.stop,
+        )? {
             Some(true) => Ok(()),
             Some(false) => {
                 let (r, _) = new.reversed(ParamAxis::U);
@@ -4447,6 +4452,30 @@ pub(crate) fn run_holding(c: &Curve, a: f64, b: f64, m: f64, tol: f64) -> (f64, 
 /// certified 1e-5 against a bar of 5e-6, asked a quarter it is within the bar.
 const TRACE_ASK: f64 = 0.25;
 
+/// The points a face's side is read at ([`faces_alike`]): its vertices, then its edges'
+/// middles. A vertex at a collapsed edge is a pole of the face's surface, and of the surface
+/// that replaces it: a normal read there is `S_u x S_v` with one partial at rounding size, so
+/// its direction is noise and may point either way (shell-review-1 F1: a revolved nose whose
+/// offset pole stands a cut's gap off the axis). Such a vertex is skipped. A face whose every
+/// vertex is a pole (one face revolved from the axis back to it, row PF3015) is decided at
+/// its edges' middles. A middle is made only where no point before it decided.
+pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
+    let collapsed = |e: &EdgeShape| matches!(e, EdgeShape::Collapsed);
+    let corners = face
+        .uses()
+        .filter(move |u| {
+            !collapsed(&u.edge().geometry().shape) && !collapsed(&u.prev().edge().geometry().shape)
+        })
+        .map(|u| u.start().point());
+    let middles = face
+        .uses()
+        .filter_map(|u| match &u.edge().geometry().shape {
+            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            EdgeShape::Collapsed => None,
+        });
+    corners.chain(middles)
+}
+
 /// Below this cosine the old and new normals, or an edge's old and new runs, are taken as
 /// square to each other.
 /// Whether surface `new`, a face's new surface, faces the way its old surface `old` does:
@@ -4454,15 +4483,16 @@ const TRACE_ASK: f64 = 0.25;
 /// face. A sphere's or torus's side is its own: its normal points away from its centre or its
 /// tube's for one sense and toward it for the other, wherever the new one stands, so the
 /// senses are compared (sampling a vertex would not do: one far from a moved ring foots on its
-/// inner side). Any other pair is read at the first of the face's vertices `points` where both
-/// have a normal: alike or against by more than [`SQUARE`], else `None` (the new surface stands
-/// square to the old one there). The replacement turns the new surface by it
+/// inner side). Any other pair is read at the first of the face's points `points` (its
+/// vertices, then any others the caller adds) where both have a normal: alike or against by
+/// more than [`SQUARE`], else `None` (the new surface stands square to the old one there, or
+/// no point has both normals). The replacement turns the new surface by it
 /// (`Work::orient`), and the seam step reads the new surface's material side by it
 /// ([`crate::seams`]).
 pub(crate) fn faces_alike(
     old: &Surface,
     new: &Surface,
-    points: &[Point3],
+    points: impl IntoIterator<Item = Point3>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, LocalError> {
@@ -4471,7 +4501,7 @@ pub(crate) fn faces_alike(
         (Surface::Torus(a), Surface::Torus(b)) => return Ok(Some(a.sense() == b.sense())),
         _ => {}
     }
-    for &p in points {
+    for p in points {
         let uo = old.invert(p, None, None, budget, stop)?.foot().at;
         let un = new.invert(p, None, None, budget, stop)?.foot().at;
         let (Some(no), Some(nn)) = (old.normal(uo, SIDES), new.normal(un, SIDES)) else {

@@ -750,7 +750,7 @@ impl fmt::Display for ReplaceUnsupported {
             Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),
             Self::NonManifold { .. } => f.write_str("an edge has a number of fins this build does not handle"),
             Self::Seam { .. } => f.write_str("a seam or lone vertex on a new surface has no iso-line rule"),
-            Self::Orientation { .. } => f.write_str("the new surface stands square to the old one at the face's vertices"),
+            Self::Orientation { .. } => f.write_str("the new surface stands square to the old one, or neither has a normal, at the face's vertices and its edges' middles"),
         }
     }
 }
