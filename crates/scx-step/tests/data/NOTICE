@@ -23,3 +23,11 @@ directory tests/step-regressions/, at the pin ba1011fe0d (the pin's test
 faces_smaller_than_a_coarse_tolerance_read). It is written by hand, entity by entity (its
 FILE_DESCRIPTION says "three faces smaller than the file uncertainty"); none comes from another
 program. Copyright (c) 2026 SolidCraft contributors, licensed MIT OR Apache-2.0.
+
+The b19_*.step files are copied unchanged from https://github.com/tangency-labs/solidcraft,
+directory tests/step-regressions/, at 3ca17ff6e4 (PF3018 batch B19: cr_edgetol_0001,
+cylinders_offset_by_a_strip, net_steps_back_within_tolerance, swept_tube_last_wall,
+torus_patch_and_rest, torus_patch_and_rest_revolved, tube_windows_covering_every_angle). Each is
+written by hand or from formulas (its FILE_NAME and FILE_DESCRIPTION say "synthetic", "repro" or
+"SolidCraft"); none comes from another program. Copyright (c) 2026 SolidCraft contributors,
+licensed MIT OR Apache-2.0.

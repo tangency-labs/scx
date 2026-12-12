@@ -39,6 +39,10 @@ scx-make = { path = "../scx-make" }
 scx-boolean = { path = "../scx-boolean" }
 # The tight box of a read body (the pin's disc-with-a-flat test).
 scx-bodyq = { path = "../scx-bodyq" }
+# SolidCraft's STEP-import tests (PF3018 B19): bodies read from STEP mesh, and take a round.
+scx-tess = { path = "../scx-tess" }
+# ... and a round on a body read from STEP.
+scx-blend = { path = "../scx-blend" }
 # SP5 (74 §67): lofts give the freeform bodies the B-spline tests write and read back.
 scx-planar = { path = "../scx-planar" }
 # A read body saves and reads back (rows PF1509, PF1510).
