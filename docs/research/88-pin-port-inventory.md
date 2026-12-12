@@ -92359,6 +92359,36 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3064 notched half torus rims as built (12-06, torus-rim-1)
+
+**Row.** SolidCraft's notched half torus (`engine/src/tests.rs::a_notched_half_torus_rounds_its_flat_face_loops`, #18565, fixed in the pin by #19190): a torus R 30 r 8 cut at `z = 0`, a 1.9 notch cut 4 deep into the outer rim, its wall crossing the torus's seam 4.7e-6 from the rim's corner. Rounding the flat face's two rims 0.8 (inner rim and outer arc; then with the notch's arc too) refused `Loop` on the torus face.
+
+**The pin.** With SolidCraft's fix set (the `fillet_exact_round_classes` fix decides it; without it the pin refuses `NoRoom`), both pick sets build. Volumes: two picks 18885.392334473680, three picks 18885.024122443810 (SolidCraft's mesh reads 18885.45 and 18885.04). Probe: `torusrim1-pinprobe`, the scx test's construction with `make_torus`, `make_box`, `make_cylinder`.
+
+**Cause.** The outer rail crosses the torus's seam beside the notch's corner, so `Insert::reend_across_seams` re-ends the seam at the rail and `carry_seam` moves the loop's run from the seam's use leaving the rail's end `q` to the use back at `q`. That run was read by its joins. The seam's far end still sat on the inner rim's old vertex, because the inner round had not re-ended it yet, while the use after it was already the inner rail (a closed rail from its own vertex). The join check failed and the round refused `Loop`.
+
+**Change.** `carry_seam` ends the run at the first use back at `q` and no longer reads the joins inside it. Wherever the joins held this is the same run as before. The function is otherwise unchanged and still refuses where no use comes back to `q`, or where no rail piece ends at `q`. Both pick sets build, Full clean, Solid, within 1e-9 relative of the pin's volumes, under the closed form of the rounded half torus with no notch, by less than the notch's cylinder.
+
+**Tests.** `sc_b11_notched_torus::a_notched_half_torus_rounds_its_flat_face_loops` is no longer ignored. It now also checks the pin's two volumes at 1e-9 relative. The pin test `a_notched_half_torus_rounds_its_flat_face_loops` is that test. The pin PR #19190's own test (`both_flat_face_loops_of_a_notched_half_torus_round`, a boss joined at the seam and a 0.7 notch at +y) is not ported in this slice; it is listed in coord/test-gaps.md. No test removed.
+
+Check lines: retries: none. sampled: none. slow-downs: none on cases that built before (same run); the two notched cases now build instead of refusing (costs in the slice report). pin-shape: none. solidcore bugs: none.
+## PF3070 + PF3071 as built (12-06, area-helix-1): a loft to a point on up to sixteen rails, of any segments
+
+**The pin's app (SolidCraft `kernel-solidcore`, `helix::loft_to_point_with_rails` and `loft_rails::railed_to_point`, #20985, `MAX_LOFT_RAILS`).** A loft from one planar loop to an apex takes 1 to 16 guide rails. One or two rails size the stations by the fit; three or more warp each station onto the rails, after the section's curves are refined for the warp (`refined_for_rails`). The loop's pieces may be any curves the loft takes, cubics included. The solidcore pin's own entry (SMLib route) takes one or two rails; SolidCraft's later code takes sixteen, and the B14 test batch (PF3018) restates its tests.
+
+**Change.**
+- `scx_make::loft::loft_rails_to_point` takes 1 to `MAX_RAILS` (16) rails, the bound `loft_rails` already has. For three or more rails it refines the plan's curves to `WARP_SPANS.max(rails)` and re-skins the plain loft, exactly as `loft_rails_within` does between sections. `Railed`'s stations already warp for three or more rails, so no new station code.
+- `scx_paths::loft_to_point_with_rails` bounds the rails by `MAX_RAILS`, not 2. It no longer refuses segments other than lines, arcs and circles: that filter belongs to the plain `loft_to_point`'s convex hull, and the railed loft has no hull step. `HelixCause::Segment` stays for the plain entry.
+
+**Tests.** No test removed.
+- Un-ignored in `scx-paths/tests/sc_b14.rs`: `four_rails_to_the_apex_of_a_pyramid` (4000), `four_curved_rails_to_the_apex_shape_every_station` (6400), `three_rails_up_a_cone_leave_the_cone` (4000 pi) and `a_spline_profile_follows_a_straight_rail_to_the_apex` (2880). Each now also checks Full clean.
+- Added `scx-make/tests/sc_b15/loft_rails.rs::four_rails_to_the_apex_of_a_pyramid`, on the constructor (4000 to 1e-6).
+- `scx-paths/tests/helix.rs::rails_are_checked_by_cause`: 17 rails is `Rails`. Three rails from one point are now the loft's own refusal (`Make`, kind Refused), where before the count was. `sc_b14::three_rails_two_from_one_point_are_refused` still passes, now by the loft's `RailsMeet`.
+
+**Costs.** See the hand-back.
+
+Check lines: sampled: none. retries: none. slow-downs: none on cases main builds (one or two rails take the same code). Cases main refused now build at the costs given. pin-shape: none. solidcore bugs: none.
 ## PF3059 as built (12-12, loft-wedge-1): a loft whose sections share a side is the wedge
 
 SolidCraft's T-156 (`a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge`): two 20 x 10 rectangles on XY and on XY turned 45 degrees about X, sharing their long side on the x axis. main returned `Defect(Finish(Geometry(EdgeTooShort)))`: the shared side's wall was written as a face of zero-length rulings. The pin fails too (`Status(1001)`, `bug:loft-wall-of-no-area-on-a-shared-side`), so this is beyond the pin, as the row asks; no pin function is ported (mapping lines: none).
@@ -92754,3 +92784,153 @@ Tests added: `shape_check::a_handle_stopped_just_short_of_its_end_fails_test_14_
 Location: where a failing curve's piece reads `F > 0` at its middle before the old search pinned the crossing, the crossing is now halved from that piece's start and middle by the same float bisection; the same crossing to the float unless two crossings lie in that half piece (then another true crossing, still a failure). A curve that was `Undecided` on test 14 and has a middle read below the tolerance now fails, which is the truth there.
 
 Check lines: sampled: none. retries: none. slow-downs: one more point reading per piece that does not separate its zeros in the test-14 search (`// perf:` at the site); the search ends earlier on failing curves. The near-stall checks still spend about 4e5 units a near-stalled edge walking the cancellation stretch before the first negative-to-positive reading (perf, SD row suggested). pin-shape: none. solidcore bugs: none (the pin fails test 14 here too, which is the truth).
+
+## PF3029 as built (12-06, fill-order-1): G3 and G4 patches by the pin's general fill
+
+- **Route.** `scx_repair::Continuity` gains `G3` and `G4` (with `order()`, the pin's
+  `continuity_order`). `scx_surfacing::fill::patch_edges` maps them through; its
+  `FillCause::Order` (the "not supported yet" refusal) is removed, no longer produced. In
+  `place_matched` a G3 or G4 loop takes the general fill (`scx_make::iso_fill`) whatever it
+  stands as, as the pin's `patch_edges_report` sends every non-plain spec to `general_fill`
+  (scx's matched height field holds no derivative past the curvature). Each face across is
+  read as its height jet to the order asked (`surface_jet(.., order)`, the pin's
+  `Beside::across`); `iso_fill` already held jets to order four (PF1848). A loop with no
+  layout is refused `IsoLayout`, a fill that misses the angle `IsoShort`, as the pin refuses
+  both. G2 keeps its route (matched where the loop stands as a height field).
+- **Mapping.** SolidCraft `kernel-solidcore/src/fill.rs` (no solidcore ledger keys; ledger
+  unchanged): `patch_edges_report` G3/G4 -> `scx_surfacing::fill::patch_edges` (whole);
+  `general_fill` G3/G4 -> `scx_repair::patch::place_matched` general branch (whole);
+  `Beside::new`/`Beside::across` at order 3, 4 -> `MatchSide::station` jet (whole);
+  `continuity_order` -> `scx_repair::Continuity::order` (whole).
+- **Truth** (the three-round corner of `sc_corner_fill`, 40 x 40 x 30 block, r 8 up the edge,
+  r 4 along the top, the rolling face removed): read off the faces at 21 stations from 30% to
+  70% of each seam through each use's pcurve (`seam_jumps`, SolidCraft's), worst over the 4
+  seams, `[angle deg, H2, H3, H4]`:
+  - G2 (matched): 4.2e-4, 1.8e-4, 1.13, 2.97
+  - G3: 2.6e-5, 3.6e-5, 3.6e-5, 4.25
+  - G4: 7.2e-5, 7.5e-6, 2.0e-5, 5.7e-5
+  so each patch meets the neighbours' derivatives up to the order asked and not beyond.
+  G3 and G4 are Full clean (G2 keeps PF3035's undecided seams). Volumes against the pin's
+  patch sewn into the same open body (`stitch` 1e-3): G3 47330.590000231 vs 47330.590001617
+  (1.4e-6), G4 47330.879617912 vs 47330.879648751 (3.1e-5). The pin's G2 (general fill)
+  47330.019 against scx's matched 47335.886 is PF1704's route, unchanged here.
+- **Box top** (10 x 20 x 30 less its top): G3 and G4 are refused `IsoShort` as the pin
+  refuses them, at the pin's angle (scx 1.84738 deg / 6.33019 deg; pin 1.8474 / 6.3302).
+- **Tests.** Pin (SolidCraft) test ported:
+  `fill_general_tests.rs::a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_does_not`
+  -> `sc_corner_fill::` same name (un-ignored; seam jumps, Full clean at G3/G4, volumes vs
+  the pin, the closed box's G3 refused). Its Continuity Analysis half (`continuity_analysis`,
+  SolidCraft's `seam_diagnostics`) is not portable: an app-level inspection with no scx
+  counterpart; the seam jumps cover the same reading. Added
+  `fill::a_box_less_its_top_patched_g3_and_g4_is_refused_as_the_pin_refuses_it`. Changed
+  `fill::what_has_no_fill_yet_is_unsupported_by_name`: its G3 case removed on purpose (it
+  proved G3 refused as `FillCause::Order`, which no longer exists; G3 now builds or is
+  refused by the fill, both tested above).
+- **Cost** (instructions:u, one pinned core, best of 3; op = run with the patch minus the
+  run that only builds the open body). Pin: SolidCraft `patch_edges_report` (release, probe
+  on the current pin; it returns the patch sheet alone, no stitch, no proof). scx:
+  `patch_edges` (test profile, debug assertions off; fill, join, exit proof). Main refuses
+  both at Params (`FillCause::Order`, no fill run).
+  - G3: scx 12.64e9 against the pin's 5.78e9 (2.19x).
+  - G4: scx 66.40e9 against the pin's 52.28e9 (1.27x).
+  A profile of G3 puts about 60% in interval enclosures of the joins' certified tangency
+  (`scx_repair::patch::tangency`, `NurbsSurface::piece_in`), which the pin does not do, and
+  about 15-20% in the fill's own rows and solve. Not optimised here (SD row asked).
+- sampled: none new (the iso fill's station reading is as PF1848). retries: none.
+  solidcore bugs: none. pin-shape: none. slow-downs: G3 2.19x the pin, G4 1.27x (new work
+  where main refused).
+
+## PF3029 review fix as built (12-06, fill-order-2): the G3/G4 record
+
+- **Why.** fillorder-review-1 (FIX narrow): a G3 or G4 patch returned Ok and recorded nothing
+  of what it reached; `place_matched`'s iso branch dropped `made.faces.achieved`. The orders
+  past the tangent planes are held best-effort (as tightly as the finest space allows) and a
+  miss is not refused, as the pin's `iso_fill` (`fill_iso.rs:1461`), so an Ok is not a claim.
+  Ruling 12-12 "PF3029 iso G3/G4 record".
+- **Record.** `scx_repair::Hole::iso: Option<scx_make::IsoAchieved>`: every `Fill::Iso` hole
+  carries its fill's `IsoAchieved` (`jumps[2..=order]`, zero past the order asked;
+  `normal_excess`, and the other station figures), the pin's `PatchReport` for its general fill
+  (`jumps`, `normal_excess_deg`). One type, no copy: the fill's own figures. `None` for every
+  other fill (the matched fill reports `Hole::matched`).
+- **Owed.** New `Owed::IsoOrderJump` (191), pin method `crates/geom/src/fill_iso.rs::measure`
+  (`Achieved::jumps`); proof owed: a certified bound on each seam's order-k jump over the whole
+  seam. Carried by fill-gap-2's `Placed::owed` on the patch's faces, so it reaches the result's
+  records and sampled warnings. Owed only on G3 and G4 iso fills, as ruled; the G2 iso fill
+  (PF1848) keeps its precedent (no tag): open for the coordinator whether its `jumps[2]` owes
+  the same.
+- **Docs.** `Continuity::G3`/`G4` (scx-repair and scx-surfacing) now say "held best-effort at
+  the stations and reported in `Hole::iso` (sampled)", not "holding"; the module docs say the
+  same.
+- **Rebase.** On main f34f36c3bb (fill-gap-2, PF3247/3248): `'general` reads
+  `if plain || !(crowned || past_g2 || g0_points || ...)`.
+- **Test.** `sc_corner_fill::a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_does_not`
+  now also asserts: G3 and G4 carry `Hole::iso` with `jumps[k]` finite for k <= order and 0
+  past it, `jumps[3] <= 3.4e-4`, G4 `jumps[4] <= 2.1e-3` (the review probe's seam readings),
+  `normal_excess` within the 0.05 degree tolerance, and the solid owes `IsoOrderJump`; the G2
+  (matched) patch has no `iso` and owes no `IsoOrderJump`.
+- **G2 cylinder end.** fillorder-review-1 saw the cylinder end at G2 refused `StandsAlong` by
+  scx's matched route where the pin builds it by its general fill (7448.834; the PF1704 route).
+  No row found covering it (scx-coord text search: StandsAlong, cylinder end, G2 on; pin-fix-rows).
+- sampled: `Owed::IsoOrderJump` (new, 191) at `place_matched`'s iso branch, on G3/G4 fills; the
+  three-round corner (G3, G4) lands on it; no proof tried (a seam enclosure of two height jets
+  is a slice of its own). retries: none. slow-downs: none added (one `Copy` of the fill's
+  figures and one `Vec` of one tag per G3/G4 hole); not measured. solidcore bugs: none.
+  pin-shape: none.
+## PF3263 as built (12-06, foot-round-1): a ball standing still on a face the closed form does not read
+
+**Row.** SolidCraft's bulged bar and six-sided stem, the stem's six upright corners rounded 2,
+its foot's 14-edge chain rounded 2 (`sc::b5::rounds`, PF3036 follow-on). Main fails
+`Unsupported` at a station of edge 59: `Station { Undecided { t 0.05, residual None } }`. Edge
+59 is the foot's 0.1-long piece between the bar's spindle face (a procedural revolution) and a
+concave corner round of 2 (a cylinder). The pin refuses `TooLarge`, naming no size.
+
+**Why the station was undecided.** A ball of 2 inside a cylinder of 2 has its centre on the
+cylinder's axis: it touches the round along a whole circle. Every foot on that circle solves the
+station's system, so Newton finds no isolated root (no residual is read). The ball stands still
+along the edge. scx decides such a ball before the march only in the closed form
+(`closed::still`, the pin's `ball_zone_state` and `classify_ball_on_collapsed_offset`). That
+route reads both faces as quadrics, and the spindle face is not one, so the edge went to the
+march. The pin does the same: `ball_zone_state` is `Unclassified` when the other face's offset
+is not a quadric, and its trace then refuses the round `NoRoom` ("the fillet is larger than the
+faces beside its edges allow").
+
+**Change.** In `trace::run`, after the closed form declines an edge, a ball that stands still on
+a face as wide as it by the face's definition (`collapsed_face`, the same test
+`collapses_on_a_face` uses for the first-station route) is refused before the march as
+`TraceError::StandsStill { edge, face }` (kind Refused). It names no size, as the pin names none.
+No new tolerance: the test is `collapses_on_a_face`'s, to the trace tolerance.
+
+**Pin probe** (ba1011fe0d, SolidCraft's `kernel-solidcore` on the same body, release, one call a
+process): r 2 `TooLarge` (no size); r 1.99 fails (SMLib "Fillet Surface Computation Failure");
+r 1.9 builds (volume 132395.67357684375), r 1.5 builds (132385.5465254626).
+
+**Not built in scx either way (outside this row):** r 1.9999 fails `Rail SpineKink` on edge 51,
+r 1.99 `Station Undecided` on edge 49 (residual 0.0079), r 1.9 `Folds` on edge 59 at t 0. The pin
+builds 1.9 and 1.5. Rounds of 8 and 5 are refused `TooTight` naming `fits` 2.0, a size that is
+itself refused; the pin names none for 8 and 5 (its test asserts `named_fit == None`).
+
+**Tests.** `sc::b5::rounds::a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused`
+is un-ignored and checks the cause: `StandsStill` on one of the foot's edges, naming a cylinder of
+radius 2. It is the pin's own `fillet(&body, &chain, 2.0)` assertion. No test removed. Three
+`still_ball` tests whose rounds the march refused at a station now see `StandsStill` (refusal to
+named refusal; the pin refuses each): `an_open_end_at_the_still_ball_is_refused` (the chain
+joined at one end, the other's plane holding the centre: the closed form needs both ends
+joined), `a_still_ball_whose_circle_leaves_its_face_is_refused`, and
+`a_second_radius_off_the_first_is_no_still_ball` at a second radius within 1e-10 and 1e-7 of the
+first (as wide to the trace's tolerance, which the closed form reads to rounding); 1e-3 off still
+marches and refuses at a station, and 1e-12 still builds. The rest of the scx-blend program
+(1949 tests) passes unchanged. One count line moves: `fillets_bt`
+`9516-fillet-g2-cylinder-rim-full-top-width-r10#3` (a cylinder's top rim rounded to the full
+top width: the ball's centre on the axis) goes from unsupported `trace_station` (no Newton
+root) to refused `trace_stands_still`; the pin refuses it (status 1001). Blessed: a named
+refusal where the pin refuses.
+
+**Costs** (instructions:u, best of 3 on one pinned core, op = the round less a run whose round is
+refused at once for its size; scx test profile, debug assertions on; pin release):
+- r 2, refused: main 2.617G and 2.658G (two runs), branch 2.576G. The pin's op is 5.207G.
+- Built cases: one more `collapsed_face` read (a normal, a point and `round_of` per support) on
+  each edge that reaches the march; not measured on its own.
+
+Check lines: retries: none. sampled: none. slow-downs: the read above on each marched edge,
+not measured on its own. pin-shape: none. solidcore bugs: none (the pin refuses as scx now does;
+the round may be buildable as the ball's triangle, but neither kernel builds it).

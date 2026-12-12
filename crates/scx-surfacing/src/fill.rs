@@ -30,10 +30,15 @@
 //! `patch_edges_crowned`) a planar loop is its plane, any other the height field crowned
 //! ([`scx_repair::patch_loop`]).
 //!
+//! G3 and G4 take the pin's general fill whatever the loop ([`scx_make::iso_fill`], row
+//! PF3029), each face beside the loop read as its height jet to the order asked and held
+//! best-effort, as tightly as the finest space allows; what it reached is reported in
+//! [`scx_repair::Hole::iso`] (sampled); a loop its layouts do not take is refused by name.
+//!
 //! What the pin's general fill does beyond that is refused by name as unsupported, the work
 //! Open in 88 PT32 as built: points to pass through on a loop that
-//! bounds no height field and that the general fill's layouts do not take, G3 and G4, and
-//! orders that differ edge to edge.
+//! bounds no height field and that the general fill's layouts do not take, and orders that
+//! differ edge to edge.
 
 use core::fmt;
 use std::borrow::Cow;
@@ -72,9 +77,10 @@ pub enum Continuity {
     G1,
     /// Curvature.
     G2,
-    /// The curvature's rate of change.
+    /// The curvature's rate of change, held best-effort at the fill's stations and reported
+    /// in [`scx_repair::Hole::iso`] (sampled), not refused on a miss.
     G3,
-    /// That rate's.
+    /// That rate's, held and reported as [`Continuity::G3`].
     G4,
 }
 
@@ -155,11 +161,6 @@ pub enum FillCause {
         /// The pick.
         at: Point3,
     },
-    /// The order asked has no fill here yet (G3, G4).
-    Order {
-        /// The order.
-        continuity: Continuity,
-    },
     /// The edges' orders differ; one order for the loop has a fill here.
     MixedOrders,
     /// Points to pass through on a loop that bounds no height field over its plane, or beside
@@ -183,9 +184,7 @@ impl Caused for FillCause {
             | Self::Points { .. }
             | Self::NoEdgeAt { .. }
             | Self::NotOnLoop { .. } => ErrorKind::Refused,
-            Self::Order { .. } | Self::MixedOrders | Self::ThroughPoints { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::MixedOrders | Self::ThroughPoints { .. } => ErrorKind::Unsupported,
             Self::Nearest { cause, .. } => cause.kind(),
             Self::Patch(cause) => cause.kind(),
         }
@@ -200,7 +199,6 @@ impl Caused for FillCause {
             Self::NoEdgeAt { .. } => "fill_no_edge_at",
             Self::Nearest { cause, .. } => cause.name(),
             Self::NotOnLoop { .. } => "fill_not_on_loop",
-            Self::Order { .. } => "fill_order",
             Self::MixedOrders => "fill_mixed_orders",
             Self::ThroughPoints { .. } => "fill_through_points",
             Self::Patch(cause) => cause.name(),
@@ -232,12 +230,6 @@ impl fmt::Display for FillCause {
             Self::Nearest { cause, .. } => write!(f, "the picked edge: {cause}"),
             Self::NotOnLoop { .. } => {
                 write!(f, "a continuity pick is not on an edge of the loop")
-            }
-            Self::Order { continuity } => {
-                write!(
-                    f,
-                    "not supported yet: a patch meeting its faces {continuity}"
-                )
             }
             Self::MixedOrders => {
                 f.write_str("not supported yet: a patch meeting its faces in different orders")
@@ -343,7 +335,7 @@ fn fail(stage: Stage, cause: FillCause) -> Error {
 /// At [`Stage::Params`], [`FillCause::Picks`], [`FillCause::Crown`],
 /// [`FillCause::EdgePicks`] and [`FillCause::Points`] for a spec out of range,
 /// [`FillCause::NoEdgeAt`] and [`FillCause::NotOnLoop`] for picks off the edges, and the
-/// unsupported [`FillCause::Order`] and [`FillCause::MixedOrders`]; at [`Stage::Select`], [`FillCause::Nearest`]; at [`Stage::Make`],
+/// unsupported [`FillCause::MixedOrders`]; at [`Stage::Select`], [`FillCause::Nearest`]; at [`Stage::Make`],
 /// [`FillCause::Patch`] with [`scx_repair::patch_loop`]'s causes, and the unsupported
 /// [`FillCause::ThroughPoints`] for points on a loop the matched fill cannot take; the
 /// contract at the exit when the patch closes the body.
@@ -398,7 +390,8 @@ pub fn patch_edges(
         Continuity::G0 => scx_repair::Continuity::G0,
         Continuity::G1 => scx_repair::Continuity::G1,
         Continuity::G2 => scx_repair::Continuity::G2,
-        g => return Err(params(FillCause::Order { continuity: g })),
+        Continuity::G3 => scx_repair::Continuity::G3,
+        Continuity::G4 => scx_repair::Continuity::G4,
     };
     let patched =
         patch_loop(body, &picked, continuity, &spec.points, spec.crown, cx).map_err(|e| {

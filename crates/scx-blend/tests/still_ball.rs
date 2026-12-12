@@ -394,6 +394,22 @@ fn the_still_ball_moves_with_its_part() {
     }
 }
 
+/// A ball as wide as a face (to the trace's tolerance) that the closed form does not build:
+/// refused before the march as standing still (row `PF3263`), not left to a station of the
+/// march that it cannot decide.
+fn stands_still(what: &str, got: &Result<Brep, InsertError>) {
+    assert!(
+        matches!(
+            got,
+            Err(InsertError::Plan(PlanError::Trace {
+                cause: TraceError::StandsStill { .. },
+                ..
+            }))
+        ),
+        "{what}: {got:?}"
+    );
+}
+
 /// The refusal is of the march that ran before the still ball was read: a station on the end
 /// curve it can't decide.
 fn marched(what: &str, got: &Result<Brep, InsertError>) {
@@ -410,7 +426,9 @@ fn marched(what: &str, got: &Result<Brep, InsertError>) {
 }
 
 /// The second radius at the first one's and off it: as wide as the ball to rounding or not at
-/// all. Off it the ball moves, and the march is left to it.
+/// all. Within the trace's tolerance of it (1e-10, 1e-7) the ball stands still to that
+/// tolerance, and the closed form, which reads it to rounding, does not build it: refused
+/// before the march (row `PF3263`). Further off the ball moves, and the march is left to it.
 #[test]
 fn a_second_radius_off_the_first_is_no_still_ball() {
     for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
@@ -439,7 +457,11 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
                 assert_eq!((*offset, *fits), (2.0 + d, 2.0), "{what}");
                 continue;
             }
-            marched(&what, &got);
+            if d.abs() <= 1e-7 {
+                stands_still(&what, &got);
+            } else {
+                marched(&what, &got);
+            }
         }
     }
 }
@@ -502,7 +524,8 @@ fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
 /// faces still lies past an end (the crown's front corner), the size named is the one at
 /// which the round first has a section between the ends, the past-an-end refusal's (#14846).
 /// Joined there, and open only at the other end, whose plane holds the centre, the zone is
-/// closed and the march refuses.
+/// closed, the closed form (which needs both ends joined) does not build it, and it is
+/// refused before the march as standing still (row `PF3263`).
 #[test]
 fn an_open_end_at_the_still_ball_is_refused() {
     for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
@@ -520,7 +543,7 @@ fn an_open_end_at_the_still_ball_is_refused() {
             let what = format!("{wall:?} {first:?} {n}");
             let got = round(&one, picks, 2.0);
             if n == 1 {
-                marched(&what, &got);
+                stands_still(&what, &got);
                 continue;
             }
             match got {
@@ -539,7 +562,8 @@ fn an_open_end_at_the_still_ball_is_refused() {
 
 /// From the middle of its end curve on, the first round is cut by a cylinder square to the
 /// wall that touches the end curve there: the chain runs on smoothly along the wall, but the
-/// round ends on a curve across its axis, so the ball's circle leaves its face. Refused.
+/// round ends on a curve across its axis, so the ball's circle leaves its face. Refused before
+/// the march as standing still (row `PF3263`).
 #[test]
 fn a_still_ball_whose_circle_leaves_its_face_is_refused() {
     let (a, r) = (2.2, 2.0);
@@ -584,16 +608,7 @@ fn a_still_ball_whose_circle_leaves_its_face_is_refused() {
     let next = v + t * (rho * fmath::sin(h)) - *f.y() * (up * rho * (1.0 - fmath::cos(h)));
     let picks = [wall.edge(First::Upright), at(h), next];
     let got = round(&cut, &picks, r);
-    assert!(
-        matches!(
-            got,
-            Err(InsertError::Plan(PlanError::Trace {
-                cause: TraceError::Station { .. },
-                ..
-            }))
-        ),
-        "{got:?}"
-    );
+    stands_still("the cut round", &got);
 }
 
 /// The body with its first round (of radius `r`) a NURBS surface with a knot of
