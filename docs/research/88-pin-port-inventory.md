@@ -91632,3 +91632,43 @@ on its exact revolution net, `exact` `None`). scx refused it `NotPlanar` (row `B
   sampled: none new (RailBand is the existing band check). pin-shape: none. solidcore bugs: none.
 - Ledger: `p2::rails_crossing` and `p2::second_order_rail_guess` (replaced) note #17511's
   nearest crossing is `turn::Spines::crossing`, now for spindle bands too.
+
+## PF3164 review fix and PF3253 as built (12-06, area-arc-side-2)
+
+arcside-review-1 asked for two things before PF3164 merges: the V3a/V3 "wrong result" (PF3253) and
+the short-arc refusal slow-down (SD380).
+
+- **PF3253 is not a wrong result.** V3a (arc r10 about (20,20) from -15 to 90 deg, a 16 deg
+  *concave* corner at its start, top edges R8) and V3 (the same start, a convex corner at 100 deg)
+  were judged against the mitred offset. scx's default turn is `Auto` (PF505: the pin's default is
+  `Mitre`, scx's departs on purpose, `bug:mitred-round-turn`), and at a concave side edge between
+  convex rounds `Auto` sweeps the turn: a horn torus about the upright edge, the 13th face. The
+  pin under `Turn::Auto` builds the same body: V3a 7349.464331342682 (scx main and branch
+  7349.464331342683), V3 6850.898708839622 (branch 6850.898708694651). The closed form with the
+  swept turn (each offset ends square to its element at the concave vertex, an arc of radius `d`
+  about the vertex joins them) gives 7349.464331342710 and 6850.898708839435. Under `Mitre` the
+  pin refuses both ("Fillet Surface Computation Failure"); scx builds the mitre: V3a
+  7349.401601816481, V3 6850.835979168449, against the mitred closed form 7349.401602754 and
+  6850.835980251 (1.3e-10 and 1.6e-10 relative, the spindle builds' known bias, within the tests'
+  1e-9 bar), Full clean. The review compared scx's `Auto` body with the pin's `Mitre` refusal and
+  the mitred truth. PF3253 closes with no kernel change.
+- **SD380 fixed.** The plane turn's route (`turn::plane_turn`) now reads the crossing at the torus
+  edge's other end too (`turn::band_vanishes`): where both ends of the torus's edge are plane
+  turns of the same torus and the two spines' crossings, read about its axis in the edge's sense,
+  leave its band no more than the approximation tolerance, the turn is not the plane mitre's and
+  the route refuses as main did (`ViaSetback NotPlanar`), before any corner is built. Exact in the
+  closed-form crossings `plane_mitre` builds on. Elsewhere (the far end tangent, a swept turn,
+  another route) nothing is judged. V7 (30..60 R8), V7b (30..60 R6), V7c (40..50 R6) under `Auto`
+  and `Mitre`: `NotPlanar` again, at main's cost (table below). The pin refuses all three (failed
+  fillet surface; V7b `TooLarge` 3.83 `BandsOverlap`).
+- **Probes (18, both turn choices).** Every case builds or refuses as the review's table under
+  `Auto` except V7/V7b/V7c (now main's `NotPlanar`); under `Mitre` the same, with V3a 12 faces
+  7349.401601816 and V3/V3m 6850.83597917 (mitred truth). Probe: `probe_arcside.rs` with a turn
+  switch (not committed).
+- **Tests.** `arc_side_turn::a_concave_corner_at_the_arcs_start_is_swept_under_auto_and_mitred_under_mitre`
+  (V3 against both closed forms, faces 13 / 12, Full clean; the swept closed form equals the pin's
+  Auto body) and `a_short_arc_whose_band_vanishes_between_two_turns_is_refused_at_the_route` (V7,
+  V7b, V7c under both choices). No test removed.
+- Check lines: retries: none (the band test chooses the route up front; no fallback). sampled:
+  none. pin-shape: none. solidcore bugs: none (the pin's Mitre refusal of V3a/V3 is a pin limit,
+  not a wrong answer).
