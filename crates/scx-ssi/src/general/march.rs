@@ -61,7 +61,10 @@
 //!   `Stalled` (it has left the curve it was on). A curve the answer already holds along the
 //!   rim ([`Along`], a stretch of one patch's side on the other) is as certain as a seed: an
 //!   exit within four coincidences of it, at its own parameters on both surfaces, ends there
-//!   at a [`NodeKind::Stretch`] node, where the caller splits the stretch;
+//!   at a [`NodeKind::Stretch`] node, where the caller splits the stretch. A step whose
+//!   predicted exit already lies on such a curve ends at its touch, not solved on the edge
+//!   (`March::along_exit`, PF3008): the rim is all intersection there, so the edge solve
+//!   fixes no point of it;
 //! - at a periodic seam (an extent edge whose two sides are one curve of points): the arc is
 //!   cut at a [`NodeKind::Seam`] node and continues from the other side;
 //! - at a node ([`CriticalKind::Node`](super::CriticalKind::Node)): when the node is within
@@ -1997,11 +2000,23 @@ impl March<'_, '_> {
     /// The last vertex of an arc whose exit `e` lands on a curve of [`Self::along`], arriving
     /// along the unit `d`, with its node: within [`NEAR`] coincidences of the curve and at its
     /// own parameters on both surfaces. The node is made if new; the vertex is a node's, whose
-    /// distance to the intersection is its distance to the curve, or the coincidence.
+    /// distance to the intersection is its distance to the curve, or the coincidence. At the
+    /// point where the surfaces touch the vertex's tangent is the curve's, oriented by `d`
+    /// (the section's limit tangent there); elsewhere it is `d`.
     fn along_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
-        let Some((n, off, at)) = self.along_node(e, h)? else {
+        let Some(AlongNode {
+            node: n,
+            off,
+            at,
+            along,
+        }) = self.along_node(e, h)?
+        else {
             return Ok(None);
         };
+        // At the touch the section arrives along the stretch: its limit tangent there is the
+        // stretch's, oriented the way the walk arrives (PF3008), not the tangent the last step
+        // started with, which a long last span into the touch leaves far off it.
+        let d = along.map_or(d, |tau| if tau.dot(d) < 0.0 { -tau } else { tau });
         let e = &at;
         let [ja, jb] = &e.j;
         let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
@@ -2021,13 +2036,14 @@ impl March<'_, '_> {
     }
 
     /// The node where the exit `e` lands on a curve of [`Self::along`] (see
-    /// [`Self::along_end`]), made if new, with the exit's distance to the curve and the
-    /// node's state. Two curves of the intersection meet only where the surfaces touch (where
-    /// they cross, the intersection is one curve), so the node is the point of the curve
-    /// where the normals agree ([`Self::stretch_touch`]) when one lies within the step `h`
-    /// of the exit: the exit itself is solved on a rim that is all intersection there, which
-    /// fixes no point of it (PF1685).
-    fn along_node(&mut self, e: &State, h: f64) -> Result<Option<(usize, f64, State)>, SsiError> {
+    /// [`Self::along_end`]), made if new, with the exit's distance to the curve, the node's
+    /// state and, at a touch, the curve's tangent ([`AlongNode`]). Two curves of the
+    /// intersection meet only where the surfaces touch (where they cross, the intersection is
+    /// one curve), so the node is the point of the curve where the normals agree
+    /// ([`Self::stretch_touch`]) when one lies within the step `h` of the exit: the exit
+    /// itself is solved on a rim that is all intersection there, which fixes no point of it
+    /// (PF1685).
+    fn along_node(&mut self, e: &State, h: f64) -> Result<Option<AlongNode>, SsiError> {
         for a in self.along {
             let f = match a
                 .curve
@@ -2051,11 +2067,19 @@ impl March<'_, '_> {
                     d.x.abs() <= self.uv_tol(e, k, 0) && d.y.abs() <= self.uv_tol(e, k, 1)
                 });
             if sheet {
-                let (at, off) = match self.stretch_touch(a, f.at, h)? {
-                    Some(t) => (t, t.gap),
-                    None => (*e, f.distance),
+                let (at, off, along) = match self.stretch_touch(a, f.at, h)? {
+                    Some((t, s)) => {
+                        let tau = a.curve.jet::<1>(s, Approach::Above).d[0];
+                        (t, t.gap, tau.normalized().map(Vec3::from))
+                    }
+                    None => (*e, f.distance, None),
                 };
-                return Ok(Some((self.made_node(&at, NodeKind::Stretch), off, at)));
+                return Ok(Some(AlongNode {
+                    node: self.made_node(&at, NodeKind::Stretch),
+                    off,
+                    at,
+                    along,
+                }));
             }
         }
         Ok(None)
@@ -2070,7 +2094,12 @@ impl March<'_, '_> {
     /// which a vertex the two operands share there does not record (PF1685: `4.3e-6` from a
     /// rod's and a thread's common rim vertex, their uses that far apart in uv). `None`
     /// where `g` changes sign nowhere in the window (the exit stands as solved).
-    fn stretch_touch(&mut self, a: &Along<'_>, s0: f64, h: f64) -> Result<Option<State>, SsiError> {
+    fn stretch_touch(
+        &mut self,
+        a: &Along<'_>,
+        s0: f64,
+        h: f64,
+    ) -> Result<Option<(State, f64)>, SsiError> {
         let at = |m: &Self, s: f64| -> Option<(State, f64)> {
             let [pa, pb] = a.pcurves;
             let st = m.state([pa.point(s), pb.point(s)])?;
@@ -2129,7 +2158,82 @@ impl March<'_, '_> {
                 hi = mid;
             }
         }
-        Ok(at(self, 0.5 * (lo + hi)).map(|(st, _)| st))
+        let s = 0.5 * (lo + hi);
+        Ok(at(self, s).map(|(st, _)| (st, s)))
+    }
+
+    /// The exit of a step of `h` from `st` across an extent edge that a curve of
+    /// [`Self::along`] holds there: the point of the curve where the surfaces touch
+    /// ([`Self::stretch_touch`]) within `h` of the step's predicted exit, decided before the
+    /// edge is solved. Where the rim is all intersection the solve on the edge fixes no
+    /// point of it (PF1685) and its Newton system is singular there (PF3008: a rod moved
+    /// `1e-12` across a thread's rim, every exit solve the walk tried on its way in failed
+    /// and it stalled `1.9e-5` short of the touch). Taken only where the predicted exit lies
+    /// within [`NEAR`] coincidences of the curve at its own parameters on both surfaces, as
+    /// [`Self::along_node`] takes a solved exit, and the touch is ahead of `st` within the
+    /// step's travel (twice `h`) and inside the extents. `None` otherwise: the step is solved
+    /// as any other.
+    fn along_exit(
+        &mut self,
+        st: &State,
+        fr: &Frame,
+        sign: f64,
+        h: f64,
+    ) -> Result<Option<(State, ExtentEdge)>, SsiError> {
+        if self.along.is_empty() {
+            return Ok(None);
+        }
+        let dir = fr.t * sign;
+        let [va, vb] = fr.vel;
+        let [ua, ub] = st.uv;
+        let pred = [ua + va * (h * sign), ub + vb * (h * sign)];
+        let touched =
+            |k: usize, axis: usize, at: f64| self.touches(st, k, axis, at == self.side(k).lo(axis));
+        let Some((k, axis, _, lam)) = self.first_edge(&st.uv, &pred, touched) else {
+            return Ok(None);
+        };
+        if self.side(k).seam.get(axis).copied().unwrap_or(false) {
+            return Ok(None);
+        }
+        let [pa, pb] = pred;
+        let guess = [ua + (pa - ua) * lam, ub + (pb - ub) * lam];
+        let Some(at) = guess.get(k).map(|&uv| self.side(k).s.point(uv)) else {
+            return Ok(None);
+        };
+        for a in self.along {
+            let f = match a
+                .curve
+                .invert_within(at, Some(&a.over), self.budget, self.stop)
+            {
+                Ok(f) => f.into_foot(),
+                Err(CurveError::Exhausted(x)) => return Err(x.into()),
+                Err(CurveError::Stopped) => return Err(SsiError::Stopped),
+                Err(_) => continue,
+            };
+            if f.distance > NEAR * self.tol {
+                continue;
+            }
+            let sheet = a
+                .pcurves
+                .iter()
+                .zip(&guess)
+                .enumerate()
+                .all(|(j, (pc, uv))| {
+                    let d = pc.point(f.at) - *uv;
+                    d.x.abs() <= self.uv_tol(st, j, 0) && d.y.abs() <= self.uv_tol(st, j, 1)
+                });
+            if !sheet {
+                continue;
+            }
+            let Some((t, _)) = self.stretch_touch(a, f.at, h)? else {
+                continue;
+            };
+            let d = t.p - st.p;
+            if d.length() <= 2.0 * h && d.dot(dir) > 0.0 && self.inside(&t.uv) {
+                return Ok(Some((t, (k, axis))));
+            }
+        }
+        Ok(None)
     }
 
     /// The arcs from node `n` along `d`.
@@ -2569,6 +2673,9 @@ impl March<'_, '_> {
                         .is_none_or(core::cmp::Ordering::is_lt)
                     {
                         return Err(stalled(st.p, h));
+                    }
+                    if let Some((t, edge)) = self.along_exit(&st, &fr, sign, h)? {
+                        break (t, Some(edge));
                     }
                     match self.step(&st, &fr, sign, h) {
                         Some(r) if !self.seed_beside(&st, &fr, &r.0, sign) => break r,
@@ -3400,6 +3507,21 @@ fn assemble(
         ends,
         certificate,
     })
+}
+
+/// An extent edge: the surface (0 or 1) and the axis across it.
+type ExtentEdge = (usize, usize);
+
+/// Where an exit lands on a curve of `March::along` (`March::along_node`).
+struct AlongNode {
+    /// The node, made if new.
+    node: usize,
+    /// The exit's distance to the curve, or the touch's gap.
+    off: f64,
+    /// The node's state.
+    at: State,
+    /// At the point of the curve where the surfaces touch: the curve's unit tangent there.
+    along: Option<Vec3>,
 }
 
 /// A vertex of a branch through traced points: the point, its uv on each surface, its unit

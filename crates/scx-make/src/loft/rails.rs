@@ -147,9 +147,11 @@ pub(super) fn loft_rails_within(
 
 /// [`loft_rails`] on to the point `apex`: the loft from the one `section` to `apex` (the plain
 /// [`loft_to_point`](super::loft_to_point)'s skin, its last row collapsed onto the apex), held
-/// to one or two `rails` that run from the section to the apex (the pin's
-/// `loft_to_point_with_rails`, #20985). The rails' stations are placed and certified as
-/// [`loft_rails`]'s.
+/// to 1 to [`MAX_RAILS`] `rails` that run from the section to the apex (the pin's
+/// `loft_to_point_with_rails`, #20985; SolidCraft's `railed_to_point` takes up to its
+/// `MAX_LOFT_RAILS`, 16, three or more warping each station). The rails' stations are placed
+/// and certified as [`loft_rails`]'s; for three or more the section is first refined for the
+/// warp as [`loft_rails`] refines its sections.
 ///
 /// Unlike the plain loft to a point this does not refuse a section of more than one piece: the
 /// pin builds a pyramid on rails, and the walls meeting at the apex are the body check's to
@@ -157,8 +159,7 @@ pub(super) fn loft_rails_within(
 ///
 /// # Errors
 ///
-/// As [`loft_rails`], with one to two rails (more is [`LoftRefusal::Rails`]), and the plain
-/// loft to a point's refusals for the apex.
+/// As [`loft_rails`], and the plain loft to a point's refusals for the apex.
 #[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
 pub fn loft_rails_to_point(
     section: &Section,
@@ -187,12 +188,12 @@ fn loft_rails_to_point_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    if !(1..=2).contains(&rails.len()) {
+    if !(1..=MAX_RAILS).contains(&rails.len()) {
         return Err(LoftError::Refused(LoftRefusal::Rails { count: rails.len() }).into());
     }
     check_tolerance(tolerance, *doc)?;
     let crossed = crossed(rails);
-    let plan = Plan::build(
+    let mut plan = Plan::build(
         core::slice::from_ref(section),
         [super::build::LoftEnd::Free; 2],
         Holds {
@@ -205,6 +206,13 @@ fn loft_rails_to_point_within(
         stop,
     )?;
     plan.owe(cx);
+    // Three or more rails warp each station, which moves its control points: the section
+    // (and the apex's collapsed row) takes the spans the warp needs first (SolidCraft's
+    // `refined_for_rails` in `railed_ending`, as `loft_rails_within`).
+    if rails.len() >= 3 {
+        plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
+        plan.plain = plan.skin(&plan.curves, &plan.v)?;
+    }
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;

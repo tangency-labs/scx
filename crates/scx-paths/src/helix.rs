@@ -21,7 +21,8 @@
 //! | `helix::sweep_helix`, `sweep_helix_radial`, `helix_profile` | [`sweep_helix`] (`radial` empty or not); the profile checks are `scx_make::ScrewFault` plus [`HelixCause`] |
 //! | `helix::loft_to_point` | [`loft_to_point`] |
 //! | `helix::rot` | `scx_surface::Rotation::about` (not needed) |
-//! | `helix::sweep_helix_mesh`, `loft_to_point_with_rails` | not built: see 88 PT41 as built |
+//! | `helix::sweep_helix_mesh` | [`sweep_helix_mesh`] |
+//! | `helix::loft_to_point_with_rails` | [`loft_to_point_with_rails`] (1 to `MAX_RAILS` rails) |
 
 use scx_brep::Document;
 use scx_brep::op::Cx;
@@ -66,13 +67,14 @@ pub enum HelixCause {
     Law,
     /// The profile has no area.
     Area,
-    /// A segment other than a line, an arc or a circle (moved into the screw's frame).
+    /// A segment other than a line, an arc or a circle where the entry takes only those (the
+    /// plain loft to a point).
     Segment,
     /// The apex is not finite, the loop is empty or has over 10 000 segments, or the apex
     /// lies in the loop's plane.
     Apex,
-    /// A guide rail that is not a polyline of two or more distinct finite points, or more than
-    /// two rails.
+    /// A guide rail that is not a polyline of two or more distinct finite points, or more
+    /// than [`scx_make::loft::MAX_RAILS`] rails.
     Rails,
     /// A mesh sweep's polygon, stations or turns out of range (3 to 64 corners, 8 to 720
     /// stations a turn, turns in `(0, 200]`).
@@ -388,17 +390,19 @@ fn rail_curve(points: &[Point3]) -> Option<scx_nurbs::NurbsCurve<3>> {
     scx_nurbs::NurbsCurve::<3>::new(kv, points.iter().map(|p| [p.x, p.y, p.z]).collect(), None).ok()
 }
 
-/// [`loft_to_point`] following one or two guide `rails` (polylines from the loop to the apex),
-/// `fit` saying how they reshape the section on the way (the pin's `loft_to_point_with_rails`,
-/// #20985): the stations are `scx_make::loft::loft_rails_to_point`'s. Without rails, the plain
-/// [`loft_to_point`].
+/// [`loft_to_point`] following 1 to [`scx_make::loft::MAX_RAILS`] guide `rails` (polylines
+/// from the loop to the apex), `fit` saying how one or two reshape the section on the way, three
+/// or more warping each station onto them (the pin's `loft_to_point_with_rails`, #20985, and
+/// SolidCraft's `MAX_LOFT_RAILS`): the stations are `scx_make::loft::loft_rails_to_point`'s. The
+/// loop may be of any segments the loft takes (lines, arcs, circles, cubics, ...), as the pin's
+/// rows are any curves. Without rails, the plain [`loft_to_point`].
 ///
 /// # Errors
 ///
 /// [`HelixCause::Rails`] for a rail that is not a polyline of at least two distinct finite points,
-/// or more than two rails; those of [`loft_to_point`]; the loft's own refusals (a rail that does
-/// not cross a station's plane once, a station that shrinks to nothing) as
-/// [`HelixCause::Make`].
+/// or more than [`scx_make::loft::MAX_RAILS`] rails; [`HelixCause::Apex`] as [`loft_to_point`];
+/// the loft's own refusals (a rail that does not cross a station's plane once, a station that
+/// shrinks to nothing, two rails at one point) as [`HelixCause::Make`].
 #[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
 pub fn loft_to_point_with_rails(
     segments: &[Segment],
@@ -413,7 +417,7 @@ pub fn loft_to_point_with_rails(
     if rails.is_empty() {
         return loft_to_point(segments, plane, apex, cx, budget);
     }
-    if rails.len() > 2 {
+    if rails.len() > scx_make::loft::MAX_RAILS {
         return Err(HelixCause::Rails);
     }
     if !apex.is_finite() || segments.is_empty() || segments.len() > 10_000 {
@@ -425,14 +429,6 @@ pub fn loft_to_point_with_rails(
         < 1e-9
     {
         return Err(HelixCause::Apex);
-    }
-    if segments.iter().any(|s| {
-        !matches!(
-            s,
-            Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
-        )
-    }) {
-        return Err(HelixCause::Segment);
     }
     let curves: Vec<scx_nurbs::NurbsCurve<3>> = rails
         .iter()

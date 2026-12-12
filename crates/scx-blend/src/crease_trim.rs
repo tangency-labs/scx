@@ -647,7 +647,14 @@ fn sheet(
         let Some((lofted, all, middle)) = lofted(&chords, &at, budget, cx)? else {
             return Ok(None);
         };
-        // the chord wall: the last wall, one face per piece between corners
+        // the chord wall: the last wall, one face per piece between corners. A wall collapsed
+        // onto an edge the sections share has no faces (PF3059): the chord wall's would leave
+        // the last faces another wall's, so the trim is not made then (the chords would have to
+        // lie on the caps' shared edge); a collapse of another wall leaves the last faces the
+        // chords'.
+        if lofted.faces.collapsed.iter().any(|&(j, _)| j == CHORD_WALL) {
+            return Ok(None);
+        }
         let walls = &lofted.faces.walls;
         let Some(faces) = walls.get(walls.len().saturating_sub(at.len() + 1)..) else {
             return Ok(None);
@@ -989,6 +996,10 @@ fn solved(
         Err(_) => Ok(None),
     }
 }
+
+/// The index of the chord wall among the loft's walls: each section's last segment is its chord
+/// ([`lofted`]).
+const CHORD_WALL: usize = 2;
 
 /// The loft through the triangles of `chords` (the module docs), every corner of them and
 /// the middle chord's middle; `None` where a triangle or the loft is not made.

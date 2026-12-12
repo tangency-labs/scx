@@ -142,6 +142,20 @@ pub enum TraceError {
         /// The largest radius that fits, millimetres.
         fits: f64,
     },
+    /// A ball as wide as face `face` by its definition (a cylinder or torus of the ball's
+    /// radius, the ball inside it) stands still along the edge: its centre is on the face's
+    /// axis or core circle at the edge, so the ball touches the face along a whole circle and
+    /// no station of the edge's isolates its foot there. The closed form builds such a round
+    /// as a piece of the one ball only where it reads the other face too (`closed::still`);
+    /// on any other face it is refused before the march, naming no size (row `PF3263`: the
+    /// pin's `ball_zone_state` leaves the pair `Unclassified` and its trace refuses the round
+    /// `NoRoom`, naming none).
+    StandsStill {
+        /// The edge.
+        edge: EdgeId,
+        /// The face as wide as the ball.
+        face: FaceId,
+    },
     /// Every ball of the constant round touching the edge's two faces lies past the plane
     /// square to the edge at one of its Ends (one face a plane or a cylinder ending at both
     /// of the edge's ends in a straight edge tangent to the face beyond): the round has no
@@ -409,6 +423,7 @@ impl TraceError {
             | Self::TooTight { .. }
             | Self::BallFolds { .. }
             | Self::OffsetCollapses { .. }
+            | Self::StandsStill { .. }
             | Self::RollsPastEnd { .. }
             | Self::RailBelowResolution { .. }
             | Self::RailPastAxis { .. }
@@ -484,6 +499,7 @@ impl TraceError {
             Self::TooTight { .. } => "trace_too_tight",
             Self::BallFolds { .. } => "trace_ball_folds",
             Self::OffsetCollapses { .. } => "trace_offset_collapses",
+            Self::StandsStill { .. } => "trace_stands_still",
             Self::RollsPastEnd { .. } => "trace_rolls_past_end",
             Self::RailBelowResolution { .. } => "trace_rail_below_resolution",
             Self::RailPastAxis { .. } => "trace_rail_past_axis",
@@ -566,6 +582,11 @@ impl fmt::Display for TraceError {
                 f,
                 "the ball is as wide as a face it rolls on: its centre does not move along \
                  the edge, and at an end of the edge no round ends: a radius below {fits} fits"
+            ),
+            Self::StandsStill { .. } => write!(
+                f,
+                "the ball is as wide as a face it rolls on: its centre does not move along \
+                 the edge, and its round is not built on the other face"
             ),
             Self::RollsPastEnd { at, fits, .. } => {
                 write!(

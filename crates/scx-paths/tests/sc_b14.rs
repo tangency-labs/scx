@@ -547,7 +547,6 @@ fn a_stretching_rail_to_the_apex_widens_one_way_and_a_scaling_one_both() {
 /// of two cubic Beziers to the apex along a straight rail from one of its points: the rail is
 /// on the cone over the loop, so the loft is the plain loft to the point, `area * h / 3`.
 #[test]
-#[ignore = "PF3071: loft_to_point_with_rails refuses cubic segments"]
 fn a_spline_profile_follows_a_straight_rail_to_the_apex() {
     let (a, b) = (Point2::new(-10.0, 0.0), Point2::new(10.0, 0.0));
     let lp = vec![
@@ -585,13 +584,13 @@ fn a_rail_that_misses_the_apex_is_refused() {
 /// `loft_rails_tests.rs::four_rails_to_the_apex_of_a_pyramid` (#20985): straight rails up all
 /// four corners of a square of half side 10 to the apex: the pyramid, `20^2 * 30 / 3 = 4000`.
 #[test]
-#[ignore = "PF3070: loft_to_point_with_rails takes one or two rails; the pin up to 16"]
 fn four_rails_to_the_apex_of_a_pyramid() {
     let rails: Vec<Vec<Point3>> = [(10.0, 10.0), (-10.0, 10.0), (-10.0, -10.0), (10.0, -10.0)]
         .iter()
         .map(|&(x, y)| to_apex_from(x, y, |t| 1.0 - t))
         .collect();
     let b = to_apex(&square(10.0), &rails, RailFit::Scale).unwrap();
+    clean(&b);
     near(volume(&b), 4000.0, 1e-4, "pyramid");
     let w = worst_off(&b, rails.iter().flatten());
     assert!(w < 1e-3, "a rail is {w} mm off the loft");
@@ -601,13 +600,13 @@ fn four_rails_to_the_apex_of_a_pyramid() {
 /// curving in up the corners, `1 - t^2` of the way out: each station the square of half side
 /// `10 (1 - t^2)`, volume `12000 int (1 - t^2)^2 = 6400`.
 #[test]
-#[ignore = "PF3070: loft_to_point_with_rails takes one or two rails; the pin up to 16"]
 fn four_curved_rails_to_the_apex_shape_every_station() {
     let rails: Vec<Vec<Point3>> = [(10.0, 10.0), (-10.0, 10.0), (-10.0, -10.0), (10.0, -10.0)]
         .iter()
         .map(|&(x, y)| to_apex_from(x, y, |t| 1.0 - t * t))
         .collect();
     let b = to_apex(&square(10.0), &rails, RailFit::Scale).unwrap();
+    clean(&b);
     near(volume(&b), 6400.0, 1e-3, "curved pyramid");
     let w = worst_off(&b, rails.iter().flatten());
     assert!(w < 1e-2, "a rail is {w} mm off the loft");
@@ -616,7 +615,6 @@ fn four_curved_rails_to_the_apex_shape_every_station() {
 /// `loft_rails_tests.rs::three_rails_up_a_cone_leave_the_cone`: three straight rails a third of
 /// a turn apart up a cone of radius 20 and height 30: the cone, `4000 pi`.
 #[test]
-#[ignore = "PF3070: loft_to_point_with_rails takes one or two rails; the pin up to 16"]
 fn three_rails_up_a_cone_leave_the_cone() {
     let rails: Vec<Vec<Point3>> = (0..3)
         .map(|i| TAU * f64::from(i) / 3.0)
@@ -626,6 +624,7 @@ fn three_rails_up_a_cone_leave_the_cone() {
         })
         .collect();
     let b = to_apex(&circle(20.0), &rails, RailFit::Scale).unwrap();
+    clean(&b);
     near(volume(&b), 4000.0 * PI, 1e-4, "cone");
     let w = worst_off(&b, rails.iter().flatten());
     assert!(w < 1e-3, "a rail is {w} mm off the loft");
