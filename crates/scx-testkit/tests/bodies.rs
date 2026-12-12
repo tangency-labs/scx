@@ -292,7 +292,9 @@ fn seed_zero_is_canonical() {
 
 /// PF3011: a cylinder's wall far from the origin has a uv box that runs past its turn by
 /// the rounding of the coordinates (`1e-11` at offset `1e5`, tilted `1e-9`), and its
-/// `to_nurbs` over that box is the surface, not an `OutsideDomain` refusal.
+/// `to_nurbs` over that box is the surface, not an `OutsideDomain` refusal. Offsets to `1e7`
+/// keep the cap on that rounding (a thousandth of a quarter arc, domain-review-1) above what
+/// these walls' boxes carry.
 #[test]
 fn far_tilted_cylinder_wall_converts_over_its_own_box() {
     use scx_num::frame::Frame;
@@ -301,7 +303,13 @@ fn far_tilted_cylinder_wall_converts_over_its_own_box() {
     use scx_testkit::bodies::made::cylinder;
 
     for r in [1e-3, 1.0, 1e3] {
-        for off in [[0.0; 3], [1e5, -3e4, 2e5]] {
+        for off in [
+            [0.0; 3],
+            [1e3, -3e2, 2e3],
+            [1e5, -3e4, 2e5],
+            [1e7, -3e6, 2e7],
+            [-1e7, 1e7, -1e7],
+        ] {
             for tilt in [0.0, 1e-9, -1e-9, 1e-6] {
                 let at = Point3::new(off[0] - 4.0 * r, off[1], off[2] + r);
                 let f =
