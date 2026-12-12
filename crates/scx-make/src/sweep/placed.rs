@@ -176,6 +176,31 @@ pub fn square_chain(
     Ok(Some((Polycurve::new(lines, chain.resolution())?, square)))
 }
 
+/// Whether a section with in-plane axes `x` and `y` (a profile drawn in its plane and carried
+/// rigidly from where it lies: an oblique section, kc-make6 and PF2693), moved along a straight
+/// piece of unit direction `t`, has a line segment whose wall collapses: one lying within `zone`
+/// of a line along `t` (PF3158). The wall is the segment translated along `t`, its width across
+/// the path the segment's `|e x t|`; within the zone it is an edge, not a face (an L-chain whose
+/// leg runs along the path in a plane a hair off holding it: a face 1e-10 wide that fails the
+/// Full check). The carry keeps every profile direction's angle to the tangent (the
+/// rotation-minimising frame turns about the binormal, a corner turns `t1` onto `t2`), so the
+/// width is the same on every straight piece. A plane holding the tangent exactly is refused
+/// before this, as the same plane is.
+pub fn collapsed_wall<'a>(
+    segments: impl IntoIterator<Item = &'a Segment>,
+    (x, y): (Vec3, Vec3),
+    t: Vec3,
+    zone: f64,
+) -> bool {
+    segments.into_iter().any(|s| match *s {
+        Segment::Line { start, end } => {
+            let e = x * (end.x - start.x) + y * (end.y - start.y);
+            e.cross(t).length() <= zone
+        }
+        _ => false,
+    })
+}
+
 /// The path's start and unit tangent there, read off its first piece (no station placed);
 /// `None` for a helix piece or one with no direction.
 pub(super) fn start_of(path: &Path) -> Option<(Point3, Vec3)> {

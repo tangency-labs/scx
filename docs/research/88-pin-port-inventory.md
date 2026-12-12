@@ -89465,6 +89465,58 @@ pin-shape: none.
 ## PF3206 step-axis-1 as built (12-06)
 
 `scx_step` `products.rs::operator`: where `axis2` (or +Y) leaves no Y after being made square to `axis3` and `axis1`, Y is `Z` x `X`, as the pin's `solidcore-step` `read.rs::operator_axes` takes it (the standard's `second_proj_axis` derives none). An operator with `axis1` along +Y and no `axis2` now places the item (a quarter turn about Z). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y` (was ignored, PF3206). docs/12 entry `step-operator-axis1-without-axis2`. Retries: none. Slow-downs: none (a cross product on a path that used to return `None`). Sampled: none. Pin-shape: none.
+## PF3158 as built (12-12, sweep-l-1): a wall that collapses to an edge is refused, not built failing Full
+
+**The defect.** A profile carried rigidly from where it lies (an oblique open chain along lines,
+kc-make6; an oblique plain profile along a smooth open free-form path, PF2693) in a plane a hair
+off holding the path's start tangent passed both walls' tests: they ask only that the plane be
+carried across itself past its rounding (`along::one_way`, `gamma(8)`; `Walk::lean`, the same),
+and a plane 1e-10 off holding is. An L-chain (-1, 0)-(0, 0)-(0, -1) there has its second leg
+along the path to 1e-10, so its wall is a strip 1e-10 wide, below the zone: the sweep built a
+two-face sheet (area `L + 1e-9`) that failed the Full check, along the straight spline and along
+the line alike (sweep-review-1's probes).
+
+**The rule.** `scx_make::collapsed_wall`: a line segment of the section whose placed direction
+`e` has `|e x t| <= zone` for a straight piece of direction `t` sweeps a wall within the zone of
+an edge. The carry keeps every profile direction's angle to the tangent (the rotation-minimising
+frame turns about the binormal; a corner's turn takes `t1` onto `t2`), so the width is the same on
+every straight piece. The exact route (`walls.rs`, oblique sections) asks it on each line piece
+with the section placed there and refuses `LawFault::Crossing` at that piece, as the plane
+holding the line exactly is refused (`one_way`); arc pieces revolve such a segment into a real
+wall (kc-make8's bent chain round the quarter turn) and are not asked. The skin route asks it at
+the start in `Walk::lean` and refuses `Refusal::Placement`, as the plane holding the tangent
+exactly is; on a curved span the bend rule read through the lean (`reach / |n . t0|`) passes
+only where the span's turn keeps the same wall within the zone too, so the start decides. No
+tolerance raised: the zone is the document's.
+
+**Results.** straight/L and line/L (plane y = (0, 1e-10, 1)): built failing Full on main, now
+`Placement` and `Crossing { At(0) }`. The same plane's line across the path (through the start,
+and half a unit along it) builds as before, `2 L` Full-clean; the L in a plane leaning 30 degrees
+builds as before, `L (1 + |y x t|)`. On a bent free-form path the near-holding L now refuses
+`Placement` at the start where it refused `Crossing` from the bend rule (same input refused, the
+name changes). The pin (SolidCraft's `sweep_sheet_point_path_with`) builds the straight case as
+one face of area 10, dropping the leg with no error, and refuses the line case (SMLib status
+1001): docs/12 `sheet-sweep-drops-leg-along-path`.
+
+**Costs** (instructions:u, best of 3 to 5, one P-core, the op alone: the run less the load-only
+run; scx release probe, debug assertions off; pin through SolidCraft's adapter, release):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| straight L, 1e-10 off holding | 169.8M (built, fails Full) | 0.23M (refused) | 10.81M (built, leg dropped) |
+| line L, 1e-10 off holding | 0.12M (built, fails Full) | under noise (refused) | 0.38M (refused) |
+| line across, same plane (built) | 0.09M | 0.09M | n/m |
+| straight across, same plane (built) | 137.5M | 137.5M (+1k) | 9.0M |
+| straight L leaning 30 (built) | 169.8M | 169.8M (+7k) | 22.2M |
+
+The built cases' 15x and 7.6x against the pin are the existing free-form skin (SD373), not this
+row's. Tests: `crates/scx-paths/tests/path_sweep.rs`
+`an_l_chain_a_hair_off_holding_the_tangent_is_refused` (both routes refused, controls built
+Full-clean at their closed forms). The stale module doc of `path_sweep.rs` (a plane holding the
+tangent "is `Refusal::Placement`") now names the squared chain (PF3058) and this rule.
+
+Check lines: sampled: none. retries: none. slow-downs: none (+1k and +7k instructions on the built
+controls, under noise). pin-shape: none. solidcore bugs: `sheet-sweep-drops-leg-along-path`.
 
 ## PF3055 as built (12-06, area-roll-ball-1): a joined loop is closed to the bit at its longer end leg
 
