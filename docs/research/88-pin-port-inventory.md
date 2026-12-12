@@ -89404,6 +89404,32 @@ slow-downs: none measured (table above; the memo's lookup and copy on a miss add
 noise on the refusals and on block u cylinder and sphere - block); peak RSS about +4 to 5 MB, rough.
 pin-shape: none (the pin's memo is a net's or a thread's; here it is the surface's, used by every
 enclosure). solidcore bugs: none.
+## PF3145 as built (12-12, elbow-trim-1): a corner vertex at the start of a joined closed-conic edge
+
+SolidCraft's mitred elbow (gate-753 record 13: tubes of radius 40 mitred on `x + z = 80`, the joint cut at
+its crease turns `(0, +-40, 80)`) refused its inner half's r 5 round (Mitre) and 2.5 chamfer (Auto) as
+`Trim { edge 16, vertex 13 }`. Cause: the blend's seam joins make the outer half one ellipse edge over
+`[3 pi / 2, 5 pi / 2]` from vertex 12 to vertex 13. At the vanishing corner 12 the insert asked whether the
+rails' common end (the vertex's point) lies on that edge (`reend_across_seams`): the ellipse's foot there
+came out a rounding short of `3 pi / 2`, and `scx_curve`'s periodic placement wraps it a whole turn round
+(`10.9956`), outside the interval. The point read as off the edge, the side chain was followed across the
+bare vertex 13 to the inner half, and edge 16 was removed; at corner 13 it was gone, hence the Trim.
+Fix: the three "does this point lie on the edge within the reach" tests of the insert (`seam_steps_to`,
+`reend_across_seams`, `crossed_at`) read the distance to the edge's piece (`piece_distance`:
+`Curve::foot_within`, the nearer end for a foot past the piece, row PF1492) instead of requiring the foot
+inside the interval. A point at an end is on the piece whichever way its foot's angle rounds; a point past
+an end and beyond reach of it stays off. The pin's route here (`blend_corner::end::side_edgeuse_across_seam_vertex`,
+the vertex placed by `intersect::curve_class::p7::onto_seam`, ledger: not-needed, replaced by these insert
+functions) decides on-edge with an SMLib parameter tolerance; scx needs none.
+- Truth: the round's volume is the elbow's plus the concave half's lens (`mitre_elbow::truth_halves` at
+  R 40, rho 5), 804516.160876625; scx 804516.160876606 (1.9e-8). The chamfer adds 166.666666 (between 0 and
+  the round's lens, 268.442). Both one made face, Full-clean (class Solid, no findings).
+- Tests: `elbow_record::the_inner_half_of_solidcrafts_elbow_rounds_as_one_face`, `..._chamfers_as_one_face`
+  (the record body as `tests/data/mitred_elbow_753.txt`, 4 KB; one body for both calls).
+- Pin: the record body does not read on the pin through STEP (no pcurves); the pin's own elbow test is
+  ported (PF2274, `elbow_halves`), its tubes' seams placed so the foot rounded inside.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+- slow-downs: the fix adds at most two curve evaluations per outside foot in those three tests.
 
 ## area-pcurve-off-1 slice 1 as built (PF3142, 12-06): rail through hairline knots
 

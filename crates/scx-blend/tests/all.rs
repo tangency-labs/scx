@@ -77,6 +77,7 @@ mod delete_chamfer;
 mod edge_contact;
 mod edge_turns;
 mod elbow_halves;
+mod elbow_record;
 mod ellipse_rim;
 mod end;
 mod end_face_mitre;
