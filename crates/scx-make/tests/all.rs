@@ -111,6 +111,7 @@ mod revolve_runs;
 mod revolve_sheet_tp;
 mod rod_into_thread;
 mod round;
+mod sc_b10_make;
 mod sc_join_bezier;
 mod sc_join_spans;
 mod sc_loft_rounded_corner;

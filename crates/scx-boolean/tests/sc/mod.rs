@@ -168,3 +168,5 @@ pub fn strip(r: f64, y0: f64, y1: f64) -> f64 {
     };
     if y1 <= y0 { 0.0 } else { f(y1) - f(y0) }
 }
+
+pub mod b10;
