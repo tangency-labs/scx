@@ -25,9 +25,10 @@ use core::fmt;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, FaceId};
 use scx_check::Contacts;
-use scx_local::{LocalError, NetMoved, face_net, move_face_cvs};
+use scx_local::{LocalError, NetMoved, NetUnsupported, face_net, move_face_cvs};
 use scx_num::error::ErrorKind;
 use scx_nurbs_surface::fair::{FairError, FairOptions, FairReport, fair_surface, fairness_energy};
+use scx_surface::Surface;
 
 use crate::error::Feature;
 use crate::error::{Caused, FeatureError, Stage, StepName};
@@ -152,7 +153,15 @@ pub fn fair_faces(
         let current = done.as_ref().map_or(body, |d| &d.body);
         let net_err = |cause| fail(Stage::Make, FairCause::Net { face, cause });
         let fair_err = |cause| fail(Stage::Make, FairCause::Fair { face, cause });
-        let net = face_net(current, face).map_err(net_err)?;
+        // The pin fairs B-spline faces only: a plane or analytic face, which a control-net
+        // edit takes on its Coons spline or exact form (PF2961, PF2987), is refused by name.
+        let on_nurbs = current
+            .face(face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        if !on_nurbs {
+            return Err(net_err(NetUnsupported::NotNurbs(face).into()));
+        }
+        let net = face_net(current, face, cx).map_err(net_err)?;
         let (surface, report) = match fair_surface(&net.surface, opts) {
             Ok(r) => r,
             Err(FairError::AllHeld { .. }) => {

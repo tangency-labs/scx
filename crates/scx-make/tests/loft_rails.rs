@@ -17,11 +17,11 @@
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
-use scx_make::MakeError;
 use scx_make::RailFit;
 use scx_make::loft::{
     Loft, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, Section, WireAt, loft_rails,
 };
+use scx_make::{Made, MakeError};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -31,6 +31,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::Segment;
+use scx_surface::Surface;
 use scx_surface::certificate::SpanBound;
 use scx_testkit::bodies::check::{Tolerance, violations};
 
@@ -81,7 +82,7 @@ fn railed(
     sections: &[Section],
     rails: &[NurbsCurve<3>],
     tolerance: f64,
-) -> Result<scx_make::Made<LoftFaces>, LoftError> {
+) -> Result<Made<LoftFaces>, LoftError> {
     match loft_rails(
         sections,
         &Loft::new(),
@@ -102,7 +103,7 @@ fn assert_valid(b: &Brep) {
 }
 
 /// Every span's bound is proved within `tol` (else the loft is refused at the cap).
-fn assert_certified(m: &scx_make::Made<LoftFaces>, rails: usize, tol: f64) {
+fn assert_certified(m: &Made<LoftFaces>, rails: usize, tol: f64) {
     let cert = &m.faces.certificate;
     assert_eq!(cert.spans.len(), rails * (cert.wires - 1));
     for s in &cert.spans {
@@ -120,7 +121,7 @@ fn assert_certified(m: &scx_make::Made<LoftFaces>, rails: usize, tol: f64) {
 }
 
 /// The largest distance from `samples + 1` points along `rail` to the walls of `m`.
-fn sampled_off(m: &scx_make::Made<LoftFaces>, rail: &NurbsCurve<3>, samples: u32) -> f64 {
+fn sampled_off(m: &Made<LoftFaces>, rail: &NurbsCurve<3>, samples: u32) -> f64 {
     let mut worst = 0.0_f64;
     for i in 0..=samples {
         let t = f64::from(i) / f64::from(samples);
@@ -223,7 +224,7 @@ fn six_rails_round_a_circle_to_circle_frustum_stay_on_the_skin() {
     }
     // The cone: every sampled point of the walls is at the radius 5 + z / 2.
     for &f in &m.faces.walls {
-        let scx_surface::Surface::Nurbs(s) = m.body.face(f).unwrap().surface() else {
+        let Surface::Nurbs(s) = m.body.face(f).unwrap().surface() else {
             panic!("not a NURBS wall");
         };
         let d = s.domain();
@@ -576,4 +577,197 @@ fn a_quarter_bend_on_rails_builds_whichever_way_its_far_section_faces() {
     }
     let (arcs, polylines) = (volumes[0], volumes[facings.len()]);
     assert!((arcs - polylines).abs() <= 1e-3 * arcs, "{volumes:?}");
+}
+
+// SolidCraft PR #29456 (after the pin): a side a rail runs in keeps its plane. Ported from
+// that PR's `tests/loft_rails.rs`; the half nose's box is the engine test's
+// (`a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0`).
+
+/// [`loft_rails`] by `fit`, built (the side-plane tests, SolidCraft PR #29456).
+fn kept(
+    sections: &[Section],
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    within: f64,
+) -> Made<LoftFaces> {
+    match loft_rails(
+        sections,
+        &Loft::new(),
+        rails,
+        fit,
+        tol(within),
+        &mut PlainCx::new().cx(&fine()),
+    ) {
+        Ok(m) => m,
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+/// The section plane `y = y`, its `x` along world x and its `y` down world z (SolidCraft's XZ
+/// sketch).
+fn at_y(y: f64) -> Frame {
+    Frame::new(Point3::new(0.0, y, 0.0), Vec3::Y, Vec3::X).unwrap()
+}
+
+/// The straight rail from `a` to `b`.
+fn straight(a: Point3, b: Point3) -> NurbsCurve<3> {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    NurbsCurve::new(knots, vec![a.to_array(), b.to_array()], None).unwrap()
+}
+
+/// The walls that are planes, each its unit normal and its height along it.
+fn plane_walls(m: &Made<LoftFaces>) -> Vec<(Vec3, f64)> {
+    m.faces
+        .walls
+        .iter()
+        .filter_map(|&f| match m.body.face(f).unwrap().surface() {
+            Surface::Plane(pl) => {
+                let n: Vec3 = *pl.frame().z();
+                Some((n, n.dot(pl.frame().origin() - Point3::ORIGIN)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a plane wall lies on `axis . x = at`.
+fn on(planes: &[(Vec3, f64)], axis: Vec3, at: f64) -> bool {
+    planes
+        .iter()
+        .any(|&(n, h)| n.cross(axis).length() <= 1e-12 && (h - at * n.dot(axis)).abs() <= 1e-9)
+}
+
+/// The least and greatest `x` and `z` of the walls' control points and plane walls' corners
+/// (the body lies in their hull).
+fn reach(b: &Brep) -> ([f64; 2], [f64; 2]) {
+    let (mut x, mut z) = (
+        [f64::INFINITY, f64::NEG_INFINITY],
+        [f64::INFINITY, f64::NEG_INFINITY],
+    );
+    let mut take = |p: [f64; 3]| {
+        x = [x[0].min(p[0]), x[1].max(p[0])];
+        z = [z[0].min(p[2]), z[1].max(p[2])];
+    };
+    for f in b.faces() {
+        match f.surface() {
+            Surface::Nurbs(s) => s.points().points().iter().for_each(|&p| take(p)),
+            _ => f.uses().for_each(|u| take(u.start().point().to_array())),
+        }
+    }
+    (x, z)
+}
+
+fn volume(b: &Brep) -> f64 {
+    let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+/// The half nose of SolidCraft's issue: six sections on the planes y = 0 ... 128, each a line
+/// along its flat bottom (z = 10), a cubic over its top and a line down its inner side on
+/// x = 0, its sections' widths and heights `(y, w, h)`.
+fn half_nose() -> (Vec<Section>, [NurbsCurve<3>; 2]) {
+    let at = [
+        (0.0, 21.0, 40.0),
+        (30.0, 19.5, 39.0),
+        (60.0, 16.5, 36.0),
+        (90.0, 12.5, 31.0),
+        (115.0, 8.5, 23.0),
+        (128.0, 5.5, 18.0),
+    ];
+    let p = Point2::new;
+    let sections = at
+        .iter()
+        .map(|&(y, w, h)| {
+            let over = Segment::cubic(
+                p(w, -10.0),
+                p(w, -10.0 - 0.55 * (h - 10.0)),
+                p(0.55 * w, -h),
+                p(0.0, -h),
+            );
+            Section::new(
+                at_y(y),
+                vec![
+                    Segment::line(p(0.0, -10.0), p(w, -10.0)),
+                    over,
+                    Segment::line(p(0.0, -h), p(0.0, -10.0)),
+                ],
+            )
+        })
+        .collect();
+    let top: Vec<[f64; 3]> = at.iter().map(|&(y, _, h)| [0.0, y, h]).collect();
+    let side: Vec<[f64; 3]> = at.iter().map(|&(y, w, _)| [w, y, 10.0]).collect();
+    (sections, [natural(&top), natural(&side)])
+}
+
+/// PR #29456's `a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom` and
+/// the engine test's box: the plain loft keeps both columns of lines in their planes and each
+/// rail lies in one, so every station is sized along x and z and not turned. The inner side
+/// stays on x = 0 and the bottom on z = 10, and both are plane walls; turned about the loft's
+/// direction the inner side reached x = -0.0368 (SolidCraft's report; -0.0395 in the PR's).
+#[test]
+fn a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom() {
+    let (sections, rails) = half_nose();
+    for fit in [RailFit::Scale, RailFit::Stretch] {
+        let m = kept(&sections, &rails, fit, 1e-3);
+        let planes = plane_walls(&m);
+        assert!(
+            on(&planes, Vec3::X, 0.0),
+            "{fit:?}: no inner wall on x = 0: {planes:?}"
+        );
+        assert!(
+            on(&planes, Vec3::Z, 10.0),
+            "{fit:?}: no bottom wall on z = 10: {planes:?}"
+        );
+        assert_eq!(planes.len(), 2, "{fit:?}: {planes:?}");
+        let (x, z) = reach(&m.body);
+        assert!(x[0].abs() <= 1e-9, "{fit:?}: the half reaches x = {}", x[0]);
+        assert!(
+            (z[0] - 10.0).abs() <= 1e-9,
+            "{fit:?}: the bottom reaches z = {}",
+            z[0]
+        );
+        assert!(volume(&m.body) > 0.0);
+    }
+}
+
+/// The half disc of radius `r` on the plane y = `y`, its flat side on x = 0: the half circle
+/// from (0, y, -r) over (r, y, 0) to (0, y, r) and the line back down.
+fn half_disc(y: f64, r: f64) -> Section {
+    let p = Point2::new;
+    Section::new(
+        at_y(y),
+        vec![
+            Segment::arc(p(0.0, 0.0), p(0.0, r), p(0.0, -r), Sense::Reversed),
+            Segment::line(p(0.0, -r), p(0.0, r)),
+        ],
+    )
+}
+
+/// PR #29456's `a_half_frustum_along_two_straight_rails_is_exact`: half discs of radius 10
+/// (y = 0) and 5 (y = 30), along straight rails over the flat side's top edge (in x = 0) and
+/// along the rim at z = 0. The side in x = 0 is kept, every station is the frustum's half disc,
+/// and the loft is the half frustum, `pi h (R1^2 + R1 R2 + R2^2) / 6 = 875 pi`, its flat side
+/// a plane on x = 0.
+#[test]
+fn a_half_frustum_along_two_straight_rails_is_exact() {
+    let sections = [half_disc(0.0, 10.0), half_disc(30.0, 5.0)];
+    let rails = [
+        straight(Point3::new(0.0, 0.0, 10.0), Point3::new(0.0, 30.0, 5.0)),
+        straight(Point3::new(10.0, 0.0, 0.0), Point3::new(5.0, 30.0, 0.0)),
+    ];
+    let m = kept(&sections, &rails, RailFit::Scale, 1e-6);
+    let want = 875.0 * core::f64::consts::PI;
+    let v = volume(&m.body);
+    assert!((v - want).abs() <= 1e-9 * want, "volume {v} vs {want}");
+    assert!(on(&plane_walls(&m), Vec3::X, 0.0), "no flat side on x = 0");
+    let (x, _) = reach(&m.body);
+    assert!(x[0].abs() <= 1e-12, "{}", x[0]);
 }

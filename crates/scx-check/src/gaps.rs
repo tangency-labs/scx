@@ -913,6 +913,7 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::LoopsCross { face, a, b, .. } => loops_key(18, *face, *a, *b),
         Finding::EdgesOverlap { face, a, b, .. } => loops_key(19, *face, *a, *b),
         Finding::SurfaceFlaw { face, .. } => (16, Entity::Face(*face), None, 0, 0),
+        Finding::FaceFolds { face, .. } => (26, Entity::Face(*face), None, 0, 0),
         Finding::LoopNotNested { face, inner, .. } => {
             (20, Entity::Face(*face), None, 0, *inner as u64)
         }

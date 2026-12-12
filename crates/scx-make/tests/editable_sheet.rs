@@ -338,3 +338,28 @@ fn a_dart_whose_patch_folds_is_refused() {
         Some(EditableError::Unsupported(EditableUnsupported::Folds))
     );
 }
+
+/// A shallow dart (0, 0), (4, 0), (t, t), (0, 4) for 1.6 < t < 2: the bilinear patch's
+/// Jacobian at the reflex corner is `8 t - 16 < 0`, so it folds there, but the pin's 5 by 5
+/// grid misses it and the pin builds the edit (a folded face; raising the reflex corner at
+/// t = 1.7 gives the pin's body a volume of -7.73). The corner's sign, exact from the net,
+/// refuses it with no sampling. At t = 2.2 the outline is convex and the patch is taken, its
+/// verdict from the net.
+#[test]
+fn a_shallow_dart_whose_patch_folds_at_its_reflex_corner_is_refused() {
+    for t in [1.7, 1.8, 1.95] {
+        let (b, f) = planar(
+            polygon(&[[0.0, 0.0], [4.0, 0.0], [t, t], [0.0, 4.0]]),
+            vec![],
+        );
+        assert_eq!(
+            editable(&b, f).err(),
+            Some(EditableError::Unsupported(EditableUnsupported::Folds)),
+            "t = {t}"
+        );
+    }
+    let corners = [[0.0, 0.0], [4.0, 0.0], [2.2, 2.2], [0.0, 4.0]];
+    let (b, f) = planar(polygon(&corners), vec![]);
+    let m = editable(&b, f).unwrap().expect("a plane");
+    on_the_plane(&m, &corners, None);
+}

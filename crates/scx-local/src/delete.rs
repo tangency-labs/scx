@@ -541,6 +541,7 @@ pub(crate) fn delete_facing(
         images: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
+        owed: Vec::new(),
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),

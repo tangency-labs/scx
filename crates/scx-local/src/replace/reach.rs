@@ -46,7 +46,7 @@
 //! [`MARGIN_BASIS`](scx_surface::MARGIN_BASIS), owed `ReachSampled`: no entity records it.
 //! Beyond `f`'s domain its surface is read through its inversion (the foot at the boundary
 //! and its tangent plane): first order past the patch, the continuation's second ask
-//! ([`extend_by_margin`]) covering rows that narrow.
+//! ([`scx_surface::extend_ruled_by_margin`]) covering rows that narrow.
 
 use scx_brep::{EdgeShape, FaceId};
 use scx_num::domain::ParamDomain;

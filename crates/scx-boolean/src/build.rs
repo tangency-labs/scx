@@ -41,6 +41,7 @@ use scx_brep::{
     ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
 };
 use scx_curve::Curve;
+use scx_curve::circle_gap::same_circle;
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -604,7 +605,13 @@ fn selected(
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
     // mouth's edges the selection leaves out are named, and the result records their area
-    // and its bound on the volume, as a film's.
+    // and its bound on the volume, as a film's. A union's mouth closes a crevice between two
+    // solids instead (PF2957), recorded as closed.
+    let how = if crate::mouth::Pinch::of(rule).is_some_and(crate::mouth::Pinch::unites) {
+        Removal::Closed
+    } else {
+        Removal::Opened
+    };
     for pair in &ff.opened {
         let pieces: Vec<&([FaceId; 2], Side, FaceId, f64)> =
             mouth_pieces.iter().filter(|x| x.0 == *pair).collect();
@@ -615,12 +622,10 @@ fn selected(
         let area: f64 = pieces.iter().map(|x| x.3).sum();
         warnings.extend(pieces.iter().map(|x| Warning {
             entity: Entity::Face(x.2),
-            kind: WarningKind::FeatureRemoved {
-                how: Removal::Opened,
-            },
+            kind: WarningKind::FeatureRemoved { how },
         }));
         m.draft.note_removed(Removed {
-            how: Removal::Opened,
+            how,
             area,
             bound: area * ops.a.resolution().zone().mm(),
         });
@@ -2420,37 +2425,18 @@ pub(crate) fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> O
     Extent1d::new(i0.min(), end)
 }
 
-/// A bound on how far any point of `b` is from `a`'s point at the same place, `b`'s normal
-/// taken times `flip` (1: the circles run the same way about one axis; -1: opposite ways):
-/// the centres' distance, the radii's difference and `b`'s radius times twice the normals'
-/// distance (the tilt carrying `b`'s plane onto `a`'s moves no point further), plus the
-/// rounding of that sum (a few units of the largest magnitude it reads).
-pub(crate) fn circle_gap(a: &scx_curve::Circle, b: &scx_curve::Circle, flip: f64) -> f64 {
-    let (fa, fb) = (a.frame(), b.frame());
-    let (sa, sb) = (a.sense().sign(), b.sense().sign());
-    let (ra, rb) = (a.radius().mm(), b.radius().mm());
-    let tilt = (fa.z().as_vec() * sa - fb.z().as_vec() * (sb * flip)).length();
-    let off = (fa.origin() - fb.origin()).length() + (ra - rb).abs() + 2.0 * rb * tilt;
-    let o = |f: &scx_num::frame::Frame| {
-        let p = f.origin();
-        p.x.abs() + p.y.abs() + p.z.abs()
-    };
-    off + 16.0 * f64::EPSILON * (o(fa) + o(fb) + ra + rb)
-}
-
-/// Whether `b` is the circle `a` written in another frame, every point of `b` within
-/// `reach` of `a`'s point at the same place: `Some((at, slack))`, `b`'s parameter `t` being
-/// `a`'s `t + at`, and `slack` the angle `reach` spans on `a`. Both must run the same way
-/// about one axis (their normals by sense within `reach` over the radius). The bound: the
-/// centres' distance, the radii's difference and the radius times twice the normals'
-/// distance (the tilt carrying `b`'s plane onto `a`'s moves no point further) sum to at
-/// most `reach`.
+/// Whether `b` is the circle `a` written in another frame, each within `reach` of the
+/// other: `Some((at, slack))`, `b`'s parameter `t` being
+/// `a`'s `t + at`, and `slack` the angle `reach` spans on `a`. Their frames' normals must lie
+/// on one side (as the bound this test replaced read them; PF3005 open: whether the senses
+/// should sign them), and the circles be one within `reach` ([`same_circle`], the kernel's
+/// one closed-form test).
 fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Option<(f64, f64)> {
     let (fa, fb) = (a.frame(), b.frame());
-    let (sa, sb) = (a.sense().sign(), b.sense().sign());
+    let sa = a.sense().sign();
     let ra = a.radius().mm();
-    let near = circle_gap(a, b, sa * sb) <= reach && ra > reach;
-    if !near {
+    let one_side = fa.z().as_vec().dot(fb.z().as_vec()) > 0.0;
+    if !(one_side && ra > reach && same_circle(a, b, reach)) {
         return None;
     }
     // `b`'s start on `a`: its x axis in `a`'s (x, sense y).

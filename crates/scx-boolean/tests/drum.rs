@@ -24,7 +24,7 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -211,15 +211,6 @@ fn outcome(a: &Brep, b: &Brep, which: BooleanOp) -> Result<Brep, BooleanError> {
     boolean(a, b, which, &mut cx).map(|d| d.body)
 }
 
-fn is_non_manifold(r: &Result<Brep, BooleanError>) -> bool {
-    matches!(
-        r,
-        Err(BooleanError::Unsupported(
-            BooleanUnsupported::NonManifold { .. }
-        ))
-    )
-}
-
 /// `DRUM` bored: the bore's seam at `+x`.
 fn bored() -> Brep {
     let up = [0.0, 0.0, 1.0];
@@ -232,31 +223,41 @@ fn bored() -> Brep {
     subtract(&outer, &bore, "bore", false)
 }
 
-/// `body`'s answer to a line touch where both sides are kept: an edge of four fins (D5) that
-/// the contract admitting radial edges proves, with `want`'s volume; `false` for a
-/// `NonManifold` refusal; anything else fails.
-fn radial_or_refused(r: Result<Brep, BooleanError>, want: f64, what: &str) -> bool {
-    if is_non_manifold(&r) {
-        return false;
-    }
-    let body = r.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+/// `body`, a union whose operands touch along a line within the resolution with material on
+/// both sides: the crevice beside the line, thinner than the resolution between two solids, is
+/// closed (PF2957; Brett's Q4-A and sub-resolution ruling (a)): one manifold solid the default
+/// contract proves, every removal recorded `Closed`, and the volume `want` (the summed one)
+/// plus at most their bound, read to 1e-10 of itself.
+fn joined(body: &Brep, want: f64, what: &str) {
     assert_eq!(
-        body.edges().filter(|e| e.fins().len() == 4).count(),
+        body.regions().filter(|r| r.is_solid()).count(),
         1,
-        "{what}: edges of four fins"
+        "{what}: one solid"
+    );
+    assert!(
+        body.edges().all(|e| e.fins().len() == 2),
+        "{what}: manifold"
     );
     let doc = Document::default();
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let settings = Settings::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::contract(&body, &mut cx, Contacts::Radial)
-        .unwrap_or_else(|e| panic!("{what}: contract with radial edges {e:?}"));
-    let got = volume(&body);
+    scx_check::contract(body, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+    let removed = body.removed();
+    assert!(!removed.is_empty(), "{what}: nothing recorded");
     assert!(
-        (got - want).abs() <= 1e-9 * want,
-        "{what}: volume {got} against {want}"
+        removed
+            .iter()
+            .all(|r| r.how == scx_brep::op::Removal::Closed),
+        "{what}: {removed:?}"
     );
-    true
+    let bound: f64 = removed.iter().map(|r| r.bound).sum();
+    let got = volume(body);
+    assert!(
+        got >= want - 1e-9 * want && got <= want + bound + 1e-9 * want,
+        "{what}: volume {got} against {want}, bound {bound}"
+    );
 }
 
 /// BO31, PF2887: a hole whose flat end lies on the bore's tangent plane touches the bore along
@@ -324,14 +325,17 @@ fn a_hole_whose_flat_end_touches_the_bore_along_a_line_opens_its_mouth_wherever_
 }
 
 /// BO31's sibling outside: a boss whose flat end lies on the drum's tangent plane, joined to
-/// it, touches the drum along a ruling: four fins wherever the ruling lies, as above. Cut
-/// instead, only the drum is kept round the touch: the annulus, manifold.
+/// it, touches the drum along a ruling wherever the ruling lies: the crevice beside it is
+/// closed, one solid ([`joined`], PF2957). Before PF2957 an edge of four fins along the
+/// ruling under the radial contract (`BO31b`; the pin builds two solids sharing nothing,
+/// docs/12 near-touch-union-two-lumps). Cut instead, only the drum is kept round the touch:
+/// the annulus, manifold.
 #[test]
-fn a_boss_whose_flat_end_touches_the_drum_along_a_line_is_four_fins_wherever_the_seam_lies() {
+fn a_boss_whose_flat_end_touches_the_drum_along_a_line_joins_it_wherever_the_seam_lies() {
     let drum = bored();
     let annulus = PI * (DRUM.r * DRUM.r - DRUM.bore * DRUM.bore) * DRUM.h;
     let boss_v = PI * DRUM.hole * DRUM.hole * 5.0;
-    for (phase, built) in [(0.0_f64, true), (22.5, true), (90.0, true), (180.0, true)] {
+    for phase in [0.0_f64, 22.5, 90.0, 180.0] {
         let (s, c) = (sin(phase.to_radians()), cos(phase.to_radians()));
         let boss = cyl(
             &frame([DRUM.r * c, DRUM.r * s, 10.0], [c, s, 0.0], [0.0, 0.0, 1.0]),
@@ -339,12 +343,8 @@ fn a_boss_whose_flat_end_touches_the_drum_along_a_line_is_four_fins_wherever_the
             5.0,
         );
         let what = format!("phase {phase}");
-        let r = outcome(&drum, &boss, BooleanOp::Union);
-        assert_eq!(
-            radial_or_refused(r, annulus + boss_v, &what),
-            built,
-            "{what}"
-        );
+        let u = outcome(&drum, &boss, BooleanOp::Union).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        joined(&u, annulus + boss_v, &what);
         let cut = outcome(&drum, &boss, BooleanOp::Subtract).unwrap();
         assert!(cut.edges().all(|e| e.fins().len() <= 2), "{what}");
         let got = volume(&cut);
@@ -354,10 +354,10 @@ fn a_boss_whose_flat_end_touches_the_drum_along_a_line_is_four_fins_wherever_the
 
 /// The same touch rim to rim: a block whose face lies on a cylinder's tangent plane along
 /// the cylinder's seam, over its whole height, so the ruling ends on the rims of both. The
-/// union is an edge of four fins (D5), proved by the contract that admits radial edges,
-/// with the summed volume.
+/// union closes the crevice beside it: one solid ([`joined`], PF2957). Before PF2957 an edge
+/// of four fins (D5) under the radial contract, with the summed volume.
 #[test]
-fn a_block_touching_a_cylinder_along_its_whole_seam_is_four_fins() {
+fn a_block_touching_a_cylinder_along_its_whole_seam_joins_it() {
     let doc = Document::default();
     let c = cyl(
         &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
@@ -375,15 +375,11 @@ fn a_block_touching_a_cylinder_along_its_whole_seam_is_four_fins() {
     )
     .unwrap()
     .body;
-    let body = outcome(&c, &b, BooleanOp::Union).unwrap();
-    assert_eq!(body.edges().filter(|e| e.fins().len() == 4).count(), 1);
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let settings = Settings::new();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::contract(&body, &mut cx, Contacts::Radial).unwrap();
     let want = PI * 64.0 * 20.0 + 4.0 * 10.0 * 20.0;
-    let got = volume(&body);
-    assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
+    for (x, y, order) in [(&c, &b, "c b"), (&b, &c, "b c")] {
+        let u = outcome(x, y, BooleanOp::Union).unwrap_or_else(|e| panic!("{order}: {e:?}"));
+        joined(&u, want, order);
+    }
 }
 
 /// `BO31b`, the shape of corpus case `3665-join-extrude-column-on-floor-and-curved-walls#6`: a

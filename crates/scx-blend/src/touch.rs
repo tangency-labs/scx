@@ -62,7 +62,6 @@
 //! judged too where they close up again past that end, or leave it nearly along each other.
 
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -70,6 +69,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{BlendFace, FaceRail};
 use scx_brep::FaceId;
+use scx_curve::circle_gap::same_circle;
 use scx_curve::proximity::{Overlap, Run};
 use scx_curve::{Curve, CurveError, Foot, Inversion};
 use scx_nurbs::Approach;
@@ -957,21 +957,11 @@ fn only_touch(
 }
 
 /// Whether `a` and `b` are both round and lie on one circle, to `reach`: they run together or
-/// on from each other, and either way meet at no one point. Closed form, as [`lines_miss`]: a
-/// bound on the distance from any point of either circle to the other, its rounding added.
+/// on from each other, and either way meet at no one point. Closed form, as [`lines_miss`]:
+/// the kernel's one test ([`same_circle`], a certified bound on the distance from any point of
+/// either circle to the other).
 fn one_circle(a: &Curve, b: &Curve, reach: f64) -> bool {
-    let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
-        return false;
-    };
-    let (f, g) = (a.frame(), b.frame());
-    let (r, q) = (a.radius().mm(), b.radius().mm());
-    let (o, c) = (f.origin(), g.origin());
-    // move one circle's centre to the other's, turn it into the other's plane by the angle
-    // between the axes (a half turn of it for axes the other way), then out to its radius. A
-    // point moves by the radius times the angle at most, which is under twice the sine here
-    let tilt = f.z().as_vec().cross(g.z().as_vec()).length();
-    let size = r.max(q) + (o - Point3::ORIGIN).length() + (c - Point3::ORIGIN).length();
-    (o - c).length() + (r - q).abs() + 2.0 * tilt * r.max(q) + gamma(32) * size <= reach
+    matches!((a, b), (Curve::Circle(a), Curve::Circle(b)) if same_circle(a, b, reach))
 }
 
 /// Where `a` and `b`, neither pair of lines nor of arcs [`lines_miss`] and [`one_circle`]
@@ -1947,7 +1937,8 @@ mod tests {
     }
 
     /// The bound is a distance between the whole circles: just inside the reach passes, just
-    /// outside does not, however they are apart.
+    /// outside does not, however they are apart (each `other` lies `k` reaches from `base` at
+    /// its farthest).
     #[test]
     fn two_circles_are_one_only_within_the_reach() {
         let on = |o: Point3, z: Vec3, r: f64| {
@@ -1956,16 +1947,16 @@ mod tests {
         };
         let (o, z) = (p(30.0, -40.0), Vec3::new(0.0, 0.0, 1.0));
         let base = on(o, z, 10.0);
-        // the reach as a tilt: the bound is twice what the circle's points move
-        let tilt = REACH / 20.0;
+        // the reach as a tilt: a turn by `theta` about a diameter moves the rim `2 r sin(theta / 2)`
+        let tilt = |k: f64| 2.0 * scx_num::fmath::asin(k * REACH / 20.0);
         for (k, one) in [(0.0, true), (0.999, true), (1.001, false), (2.0, false)] {
             let d = k * REACH;
             let others = [
                 on(o + Vec3::new(d, 0.0, 0.0), z, 10.0),
                 on(o + z * d, z, 10.0),
                 on(o, z, 10.0 + d),
-                on(o + z * (0.5 * d), z, 10.0 - 0.5 * d),
-                on(o, Vec3::new(0.0, k * tilt, 1.0), 10.0),
+                on(o + z * (0.6 * d), z, 10.0 - 0.8 * d),
+                on(o, Vec3::new(0.0, scx_num::fmath::tan(tilt(k)), 1.0), 10.0),
                 // its axis the other way
                 on(o + z * d, z * -1.0, 10.0),
             ];

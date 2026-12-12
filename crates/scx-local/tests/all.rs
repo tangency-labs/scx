@@ -19,6 +19,7 @@ mod junction;
 mod mate;
 mod move_faces;
 mod net_edit;
+mod net_edit_plane;
 mod outcome;
 mod project_trim;
 mod remove;

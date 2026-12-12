@@ -9,10 +9,14 @@
 //!   in the loop's order so the patch's `v = 0` side is the loop's first edge and the patch
 //!   faces the face's way. With three, the fourth side is the point where the third meets
 //!   the first (a three-sided patch). Every point of the patch is an affine combination of
-//!   points of the edges, so it lies in their plane. A patch that folds (its normal not the
-//!   face's at a point of a 5 by 5 grid inside its box, the pin's test: a dart-shaped
-//!   outline) is refused ([`EditableUnsupported::Folds`]). That verdict is sampled, so the
-//!   sheet is [`Basis::Sampled`] owing [`Owed::CoonsFold`].
+//!   points of the edges, so it lies in their plane. A patch that folds is refused
+//!   ([`EditableUnsupported::Folds`]): decided from its net where that decides (a net
+//!   facing the face's way on every span, or a corner of the net facing away by more than
+//!   the zone, as at a dart-shaped outline's reflex corner); otherwise by the pin's test
+//!   (its normal not the face's at a point of a 5 by 5 grid inside its box), which is
+//!   sampled, so the sheet is [`Basis::Sampled`] owing [`Owed::CoonsFold`]. The pin builds a
+//!   dart whose fold its grid misses; a folded patch is refused here (truth over the pin,
+//!   `bug:coons-spline-fold-missed-by-grid`).
 //! - **Any other surface** with an exact NURBS form ([`Surface::to_nurbs`]: a cylinder, a
 //!   cone, a sphere, a torus, a revolved or extruded surface): that form over the face's
 //!   box, on a sheet over the whole of it ([`nurbs_sheet`]), exact. Only for a face that is
@@ -33,6 +37,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::predicates::orient3d;
 use scx_num::vector2d::Point2;
@@ -326,6 +331,9 @@ fn spline_sheet(
     let basis = match net_faces_front(net, plane.frame(), *front) {
         Some(true) => None,
         Some(false) => return Err(EditableUnsupported::Folds.into()),
+        None if corner_faces_away(net, plane.frame(), *front, body.resolution().zone().mm()) => {
+            return Err(EditableUnsupported::Folds.into());
+        }
         None => {
             sampled_faces_front(patch, net.domain(), *front)?;
             Some(Basis::Sampled {
@@ -376,7 +384,7 @@ fn sampled_faces_front(patch: &Surface, bx: Extent2d, front: Vec3) -> Result<(),
 /// inside every span and `>= 0` on the box, so no point faces away (`Some(true)`). Every one
 /// `< 0`: it faces away everywhere (`Some(false)`). The signs are exact (`orient3d`) on the
 /// plane coordinates of the net as stored. A weight that is not positive, or mixed signs,
-/// does not decide.
+/// does not decide ([`corner_faces_away`] then decides a fold at a corner).
 fn net_faces_front(net: &NurbsSurface<3>, frame: &Frame, front: Vec3) -> Option<bool> {
     let (mut ex, mut ey) = (*frame.x(), *frame.y());
     if ex.cross(ey).dot(front) < 0.0 {
@@ -455,4 +463,56 @@ fn net_faces_front(net: &NurbsSurface<3>, frame: &Frame, front: Vec3) -> Option<
     } else {
         None
     }
+}
+
+/// Whether the planar patch `net` (in `frame`'s plane) faces away from `front` at a corner of
+/// its net by more than `zone`: a fold for certain (a dart's reflex corner, which the pin's
+/// sampled grid may miss). At a corner of a clamped net the patch is the corner point `p`
+/// and its derivatives are the differences to its neighbours along u and v (`du`, `dv`, each
+/// times a positive factor, a weight ratio for a rational net), so its normal there faces
+/// `front` as `du x dv` does. A corner counts only where each neighbour stands more than
+/// `zone` beyond the line through `p` along the other (`du x dv < -zone max(|du|, |dv|)`):
+/// a corner between two edges in line (a tangent join, where the stored net may lean
+/// either way by a rounding) is left to the grid.
+fn corner_faces_away(net: &NurbsSurface<3>, frame: &Frame, front: Vec3, zone: f64) -> bool {
+    let (mut ex, mut ey) = (*frame.x(), *frame.y());
+    if ex.cross(ey).dot(front) < 0.0 {
+        core::mem::swap(&mut ex, &mut ey);
+    }
+    let clamped = [ParamAxis::U, ParamAxis::V]
+        .iter()
+        .all(|&a| net.knot_vector(a).is_clamped());
+    let points = net.points();
+    let (rows, cols) = (points.nrows(), points.ncols());
+    let (Some(n), Some(m), true) = (rows.checked_sub(1), cols.checked_sub(1), clamped) else {
+        return false;
+    };
+    if n == 0 || m == 0 {
+        return false;
+    }
+    let at = |i: usize, j: usize| {
+        points.get(i, j).map(|&q| {
+            let d = Point3::from_array(q) - frame.origin();
+            (d.dot(ex), d.dot(ey))
+        })
+    };
+    // each corner (i, j) with its neighbours along u (`ni`) and along v (`nj`)
+    let corners = [
+        (0, 0, 1, 1),
+        (n, 0, n - 1, 1),
+        (0, m, 1, m - 1),
+        (n, m, n - 1, m - 1),
+    ];
+    corners.into_iter().any(|(i, j, ni, nj)| {
+        let (Some(p), Some(pu), Some(pv)) = (at(i, j), at(ni, j), at(i, nj)) else {
+            return false;
+        };
+        // the differences forward along u and along v
+        let sign = |toward_far: bool| if toward_far { 1.0 } else { -1.0 };
+        let du = ((pu.0 - p.0) * sign(i == 0), (pu.1 - p.1) * sign(i == 0));
+        let dv = ((pv.0 - p.0) * sign(j == 0), (pv.1 - p.1) * sign(j == 0));
+        let cross = du.0 * dv.1 - du.1 * dv.0;
+        let reach = fmath::hypot(du.0, du.1).max(fmath::hypot(dv.0, dv.1));
+        cross < -zone * reach
+    })
 }

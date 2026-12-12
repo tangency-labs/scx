@@ -35,14 +35,18 @@
 //! foot outside its face is replaced by the nearest point of the face's edges and
 //! vertices, so every point kept is a point of the boundary; the distance between the two
 //! is rounded up. Alternating projections crawl where the boundaries are tangent, so when
-//! a move is nearly as long as the one before it, a line search along it (doubling, then a
-//! golden section) takes the step instead.
+//! a move is nearly as long as the one before it, or the moves shrink by a growing ratio
+//! (slower than linear), a line search along it (doubling, then a golden section) takes
+//! the step instead.
 //!
 //! **Interiors.** With the boundaries apart, a point of each solid shell of either body
 //! classified in the other decides (inside the other's material is an overlap; no shell
 //! inside means disjoint: a connected shell that does not meet the other boundary lies
 //! wholly inside or wholly outside its material). With them touching, a vertex or a probe
-//! beside the witness inside both materials proves an overlap, and a plane that the two
+//! beside the witness inside both materials proves an overlap, as does the middle of a thin
+//! lens where they cross at a shallow angle: half way between the deepest point of one
+//! witness face under the other and its foot there (PF3010, a rod sunk into a plate; the
+//! pin leaves these undecided). A plane that the two
 //! boundaries' certified ranges keep apart to within coincidence proves them disjoint, as
 //! does a cylinder of a cylindrical face of either body that keeps one body inside it and
 //! the other outside to within coincidence (a peg flush in its bore, the pin's #23563;
@@ -65,8 +69,10 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{Aim, Bracket, Short, Surface};
 
 use crate::classify::{PointClass, classify_point};
@@ -96,6 +102,10 @@ const GOLD: f64 = 0.618_033_988_749_894_9;
 
 /// The relative rounding allowed for on a coordinate or a distance: a few ulps.
 const ROUND: f64 = 8.0 * f64::EPSILON;
+
+/// Newton's steps toward the deepest point of a witness face under the other face
+/// ([`deepest`]); each converges quadratically, and the start is on the lens's rim.
+const DEEP_STEPS: usize = 6;
 
 /// The probe steps beside a touching witness, as fractions of the smaller body's size.
 const PROBES: [f64; 3] = [1e-3, 1e-2, 1e-1];
@@ -1093,12 +1103,21 @@ fn witness(
         starts.push(back);
         s = back;
     }
-    // the last two moves of the start
-    let [.., s1, s2, s3] = starts[..] else {
+    // the last three moves of the start
+    let [.., s0, s1, s2, s3] = starts[..] else {
         return Ok(());
     };
-    let (m0, m1) = (s2.point - s1.point, s3.point - s2.point);
-    if m1.length() <= SLOW * m0.length() || m1.length().is_nan() {
+    let (mp, m0, m1) = (
+        (s1.point - s0.point).length(),
+        s2.point - s1.point,
+        s3.point - s2.point,
+    );
+    // Slow: each move nearly as long as the one before, or the moves shrinking by a ratio
+    // that grows (slower than linear: the crawl where the boundaries are tangent, whose
+    // moves shrink as the cube of the distance left, PF2999's rod on a plate).
+    let (l0, l1) = (m0.length(), m1.length());
+    let slow = l1 > SLOW * l0 || l1 * mp > l0 * l0;
+    if !slow || l1.is_nan() || l1 == 0.0 {
         return Ok(());
     }
     // f(k) is the gap from the start stepped k moves on, put back on its part
@@ -1409,9 +1428,15 @@ fn interiors(
     if vertices_in(a, b, budget, stop)? || vertices_in(b, a, budget, stop)? {
         return Ok(Interiors::Overlap);
     }
-    let normals = witness_normals(a, b, closest, budget, stop)?;
+    let sides = witness_sides(a, b, closest, budget, stop)?;
+    let normals = sides.map(|[sa, sb]| [sa.n, sb.n]);
     if let Some([na, nb]) = normals
         && probe_beside(a, b, closest, na, nb, budget, stop)?
+    {
+        return Ok(Interiors::Overlap);
+    }
+    if let Some(sides) = sides
+        && deep_inside(a, b, sides, tol, budget, stop)?
     {
         return Ok(Interiors::Overlap);
     }
@@ -1500,50 +1525,69 @@ fn vertices_in(x: &Brep, y: &Brep, budget: &mut Budget, stop: &Stop) -> Result<b
     Ok(false)
 }
 
-/// The outward normals of the two bodies at the witness, when both its points are faces'
-/// points with a normal and one material side.
-fn witness_normals(
+/// A point of the witness on a face of its body: the face, the foot's uv on it and the
+/// outward normal there.
+#[derive(Debug, Clone, Copy)]
+struct Side {
+    face: FaceId,
+    uv: Point2,
+    n: Vec3,
+}
+
+/// The faces, uvs and outward normals of the two bodies at the witness, when both its
+/// points are faces' points with a normal and one material side.
+fn witness_sides(
     a: &Brep,
     b: &Brep,
     closest: &BoundaryGap,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[Vec3; 2]>, BodyqError> {
+) -> Result<Option<[Side; 2]>, BodyqError> {
     let Some(w) = closest.witness else {
         return Ok(None);
     };
-    let mut out = [Vec3::ZERO; 2];
-    for (slot, (body, foot)) in out.iter_mut().zip([(a, w.a), (b, w.b)]) {
-        // A foot on an edge has a normal when the edge lies in one face (a seam or a
-        // pole's edge); between two faces the normal is not one.
-        let id = match foot.entity {
-            Entity::Face(id) => id,
-            Entity::Edge(e) => {
-                let Some(edge) = body.edge(e) else {
-                    return Ok(None);
-                };
-                let mut faces = edge.uses().map(|u| u.face().id());
-                let Some(id) = faces.next() else {
-                    return Ok(None);
-                };
-                if faces.any(|f| f != id) {
-                    return Ok(None);
-                }
-                id
+    let Some(sa) = side_at(a, w.a, budget, stop)? else {
+        return Ok(None);
+    };
+    Ok(side_at(b, w.b, budget, stop)?.map(|sb| [sa, sb]))
+}
+
+/// The face, uv and outward normal of `body` at the witness's point `foot` (see
+/// [`witness_sides`]).
+fn side_at(
+    body: &Brep,
+    foot: Foot,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Side>, BodyqError> {
+    // A foot on an edge has a normal when the edge lies in one face (a seam or a pole's
+    // edge); between two faces the normal is not one.
+    let id = match foot.entity {
+        Entity::Face(id) => id,
+        Entity::Edge(e) => {
+            let Some(edge) = body.edge(e) else {
+                return Ok(None);
+            };
+            let mut faces = edge.uses().map(|u| u.face().id());
+            let Some(id) = faces.next() else {
+                return Ok(None);
+            };
+            if faces.any(|f| f != id) {
+                return Ok(None);
             }
-            _ => return Ok(None),
-        };
-        let Some(face) = body.face(id) else {
-            return Ok(None);
-        };
-        let uv = face_foot(face, foot.point, budget, stop)?.uv;
-        match outward_normal(body, id, uv) {
-            Ok(Some(n)) => *slot = n,
-            Ok(None) | Err(BodyqError::Refused(_)) => return Ok(None),
-            Err(e) => return Err(e),
+            id
         }
+        _ => return Ok(None),
+    };
+    let Some(face) = body.face(id) else {
+        return Ok(None);
+    };
+    let uv = face_foot(face, foot.point, budget, stop)?.uv;
+    match outward_normal(body, id, uv) {
+        Ok(Some(n)) => Ok(Some(Side { face: id, uv, n })),
+        Ok(None) | Err(BodyqError::Refused(_)) => Ok(None),
+        Err(e) => Err(e),
     }
-    Ok(Some(out))
 }
 
 /// Whether a probe beside the witness, stepped against both outward normals, is in both
@@ -1583,6 +1627,112 @@ fn probe_beside(
     Ok(false)
 }
 
+/// Whether a point deep in the overlap at the witness is in both bodies' material: where
+/// the boundaries cross at a shallow angle (a rod sunk a little into a plate) the overlap
+/// is a thin lens whose width the probes' steps miss, but its middle is half way between
+/// the deepest point of one witness face under the other face and that point's foot on it
+/// ([`deepest`]). Tried from each side, the deeper one classified; a depth of `2 tol` or
+/// less leaves no point of the lens more than `tol` from both boundaries, which the
+/// classification reads as on them, so none is tried.
+fn deep_inside(
+    a: &Brep,
+    b: &Brep,
+    [sa, sb]: [Side; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let mut best: Option<(f64, Point3)> = None;
+    for (x, sx, y, sy) in [(a, sa, b, sb), (b, sb, a, sa)] {
+        if let Some((depth, p)) = deepest(x, sx, y, sy.face, budget, stop)?
+            && depth > 2.0 * tol
+            && best.is_none_or(|(d, _)| depth > d)
+        {
+            best = Some((depth, p));
+        }
+    }
+    let Some((_, p)) = best else {
+        return Ok(false);
+    };
+    Ok(material(a, p, budget, stop)? == Some(true) && material(b, p, budget, stop)? == Some(true))
+}
+
+/// From the witness's point on `x`'s face (`sx`), Newton's steps toward the point of that
+/// face least far along `y`'s outward normal at its foot on `y`'s face `fy`: the deepest
+/// point under that face, where the two normals are opposite. The answer is the last
+/// point's depth under `y`'s face (positive inside) and the point half way to its foot.
+/// `None` when the witness's own point has no foot inside `fy` or no normal there. Only
+/// a candidate: the caller classifies it, so a step that wanders proves nothing wrong.
+fn deepest(
+    x: &Brep,
+    sx: Side,
+    y: &Brep,
+    fy: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, Point3)>, BodyqError> {
+    let (Some(fx), Some(gy)) = (x.face(sx.face), y.face(fy)) else {
+        return Ok(None);
+    };
+    let Some(uv_box) = fx.uv_box() else {
+        return Ok(None);
+    };
+    let mut uv = sx.uv;
+    let mut last = None;
+    for k in 0..=DEEP_STEPS {
+        budget.charge(1)?;
+        let j = fx.surface().jet::<2>(uv, crate::geom::ABOVE);
+        let at = |i, l| j.get(i, l).filter(|v: &Vec3| v.is_finite());
+        let (Some(q), Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) =
+            (at(0, 0), at(1, 0), at(0, 1), at(2, 0), at(1, 1), at(0, 2))
+        else {
+            break;
+        };
+        let q = q.to_point();
+        let foot = face_foot(gy, q, budget, stop)?;
+        if foot.side != Some(UvSide::Inside) {
+            break;
+        }
+        let ny = match outward_normal(y, fy, foot.uv) {
+            Ok(Some(n)) => n,
+            Ok(None) | Err(BodyqError::Refused(_)) => break,
+            Err(e) => return Err(e),
+        };
+        last = Some(((foot.point - q).dot(ny), q.midpoint(foot.point)));
+        if k == DEEP_STEPS {
+            break;
+        }
+        // Newton on the height `ny . S(u, v)`: its gradient and Hessian in uv. A ruled
+        // face (a cylinder along its axis) has no curvature one way, so where the Hessian
+        // is singular to rounding the step is Newton's along the gradient alone.
+        let g = [su.dot(ny), sv.dot(ny)];
+        let h = [suu.dot(ny), suv.dot(ny), svv.dot(ny)];
+        let det = h[0] * h[2] - h[1] * h[1];
+        let step = if h[0] > 0.0 && det > ROUND * (h[0] * h[0] + 2.0 * h[1] * h[1] + h[2] * h[2]) {
+            [
+                -(h[2] * g[0] - h[1] * g[1]) / det,
+                -(h[0] * g[1] - h[1] * g[0]) / det,
+            ]
+        } else {
+            let curve = g[0] * (h[0] * g[0] + h[1] * g[1]) + g[1] * (h[1] * g[0] + h[2] * g[1]);
+            if curve.is_nan() || curve <= 0.0 {
+                break;
+            }
+            let t = (g[0] * g[0] + g[1] * g[1]) / curve;
+            [-t * g[0], -t * g[1]]
+        };
+        let next = Point2::new(
+            (uv.x + step[0]).clamp(uv_box.min().x, uv_box.max().x),
+            (uv.y + step[1]).clamp(uv_box.min().y, uv_box.max().y),
+        );
+        if !(next.x.is_finite() && next.y.is_finite()) || next == uv {
+            break;
+        }
+        uv = next;
+    }
+    Ok(last)
+}
+
 /// Whether a plane keeps the two boundaries apart to within `tol`: tried along the
 /// witness's normals, then the normals of the planar faces of each body near the other.
 fn separated(
@@ -1608,12 +1758,23 @@ fn separated(
             }
         }
     }
+    // A direction repeats one tried when no point of either body reaches along the two
+    // more than `tol` apart: a witness's normal a few ulps off a plate's own (PF2999's rod
+    // lying on the plate) is not the plate's normal, whose plane alone separates.
+    let reach = [a, b]
+        .iter()
+        .filter_map(|x| x.bounding_box())
+        .map(|bx| scale(&bx))
+        .fold(0.0, f64::max);
     let mut tried: Vec<Vec3> = Vec::new();
     for n in dirs {
         let Some(n) = n.normalized().map(UnitVec3::as_vec) else {
             continue;
         };
-        if tried.iter().any(|t| t.dot(n).abs() >= 1.0 - 1e-12) {
+        if tried
+            .iter()
+            .any(|t| (n - *t).length().min((n + *t).length()) * reach <= tol)
+        {
             continue;
         }
         tried.push(n);
@@ -1639,14 +1800,20 @@ fn support(body: &Brep, n: Vec3, budget: &mut Budget) -> Result<f64, BodyqError>
             .uv_box()
             .and_then(|uv| face.surface().range_along(n, uv))
             .map_or(f64::INFINITY, |r| r.hi);
-        // a sphere's face reaches no further along `n` than its sphere: tighter than the
-        // range over the whole uv box, which is first order
+        // a sphere's face reaches no further along `n` than its sphere, and a NURBS face no
+        // further than its patches' control hulls: tighter than the range over the whole
+        // uv box, which is first order (a rational NURBS cylinder's quarter arcs range a
+        // whole radius past the circle: PF2999's rod lying on a plate)
         let round = match face.surface() {
             Surface::Sphere(s) => {
                 let o = n.dot(s.frame().origin().to_vec());
                 let r = s.radius().mm() * n.length();
                 o + r + ROUND * (o.abs() + r)
             }
+            Surface::Nurbs(s) => face
+                .uv_box()
+                .and_then(|uv| hull_reach(s, uv, n))
+                .unwrap_or(f64::INFINITY),
             _ => f64::INFINITY,
         };
         Ok(hi.min(round))
@@ -1677,4 +1844,28 @@ fn support(body: &Brep, n: Vec3, budget: &mut Budget) -> Result<f64, BodyqError>
         }
     }
     Ok(best)
+}
+
+/// A certified upper bound on `n . p` over NURBS surface `s` on `uv`: the greatest of the
+/// control points' reach along `n` over the Bézier patches that meet `uv` (a rational patch
+/// with positive weights lies in its control points' convex hull, [`Hull::of`] proving the
+/// weights positive and carrying the extraction's error). `None` when `uv` is not inside
+/// the net's domain (a face past it reads the surface's continuation, which no patch
+/// holds) or a patch meeting it has no hull.
+///
+/// [`Hull::of`]: scx_nurbs_surface::hull::Hull::of
+fn hull_reach(s: &NurbsSurface<3>, uv: Extent2d, n: Vec3) -> Option<f64> {
+    let d = s.domain();
+    let inside = d.min().x <= uv.min().x
+        && uv.max().x <= d.max().x
+        && d.min().y <= uv.min().y
+        && uv.max().y <= d.max().y;
+    if !inside {
+        return None;
+    }
+    let hulls = s.hulls_over(&uv)?;
+    (0..)
+        .map_while(|k| hulls.get(k))
+        .map(|h| h.range_along(n).hi)
+        .reduce(f64::max)
 }

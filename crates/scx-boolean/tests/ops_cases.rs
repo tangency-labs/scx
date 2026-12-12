@@ -231,6 +231,38 @@ fn proved(body: &Brep, what: &str) {
     }
 }
 
+/// A union whose operands touch along a line within the resolution, material on both sides:
+/// the crevice beside it, thinner than the resolution between two solids, is closed (PF2957;
+/// Brett's Q4-A and sub-resolution ruling (a)). One manifold solid the default contract
+/// proves, each removal recorded `Closed`, and the volume `want` (the exact union's) plus at
+/// most their bound, read to 1e-9 of itself.
+fn closed_into_one(body: &Brep, want: f64, what: &str) {
+    assert_eq!(solids(body), 1, "{what}: solids");
+    assert!(
+        body.edges().all(|e| e.fins().len() == 2),
+        "{what}: manifold"
+    );
+    let doc = Document::default();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::contract(body, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+    let removed = body.removed();
+    assert!(!removed.is_empty(), "{what}: nothing recorded");
+    assert!(
+        removed.iter().all(|r| r.how == Removal::Closed),
+        "{what}: {removed:?}"
+    );
+    let bound: f64 = removed.iter().map(|r| r.bound).sum();
+    let v = volume(body);
+    assert!(
+        v >= want - 2e-9 * want && v <= want + bound + 2e-9 * want,
+        "{what}: volume {v} against {want}, bound {bound}"
+    );
+}
+
 /// One valid solid of volume `want`.
 fn one_solid_of(body: &Brep, want: f64, what: &str) {
     proved(body, what);
@@ -376,7 +408,7 @@ fn a_cavity_touching_the_outside_along_a_line_opens_its_mouth() {
 
 /// Two solids touching along a line at 1 to 1000 times the size, whose faces leave the line
 /// together and part as the square of the distance over the radius.
-fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(strict: bool) {
+fn a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid_cases(strict: bool) {
     let mut log = Log::default();
     for k in [1.0, 10.0, 40.0, 100.0, 1000.0] {
         let cylinder = || {
@@ -396,10 +428,7 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(strict: b
         {
             let label = format!("k {k} order {order}");
             if let Some(u) = log.ans(&label, &a, &b, BooleanOp::Union) {
-                proved(&u, &label);
-                assert_eq!(solids(&u), 2, "{label}");
-                let v = volume(&u);
-                assert!(near(v, want), "{label}: {v}, closed form {want}");
+                closed_into_one(&u, want, &label);
             }
             if let Some(i) = log.ans(&label, &a, &b, BooleanOp::Intersect) {
                 assert!(is_empty(&i), "{label}");
@@ -409,8 +438,10 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(strict: b
     log.expect(&REST_REFUSED, strict);
 }
 
-/// The union is two solids meeting at an edge of four fins at every size (the touch is a
-/// line, whatever the scale); the intersections are empty.
+/// The union closes the crevice beside the line into one solid at every size (PF2957: the
+/// mouth's width grows with the radius, the crevice stays thinner than the resolution); the
+/// intersections are empty. Two solids meeting at an edge of four fins before PF2957 (the
+/// pin builds two solids sharing nothing, docs/12 near-touch-union-two-lumps).
 // Every union was `NonManifold` before BO31b: the cylinder's side is slit along the line.
 const REST_REFUSED: [&str; 0] = [];
 
@@ -485,38 +516,49 @@ fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
 }
 
 /// A cylinder of radius 9 lying along x on a block's top face (z = 0), sunk `d` into it, joined.
-/// Up to the contact tolerance (1e-5) the two solids touch along the line; past it (2e-5) they
-/// are one solid less a sliver of (4/3) sqrt(2 r) d^1.5 per unit length, which the volume check
-/// does not see. Each with the cylinder's seam off the line (along +y) and on it (along -z, the
-/// pin's frame).
+/// Up to the resolution (1e-5) the crevice beside the line is thinner than the resolution
+/// between two solids and is closed: one solid ([`closed_into_one`], PF2957; Brett's Q4-A,
+/// an overlap of exactly the resolution joins). Past it (2e-5) one solid, the exact union, as
+/// before. The exact union is the two less the lens they share, a circular segment of depth
+/// `d` over the length. Each with the cylinder's seam off the line (along +y) and on it
+/// (along -z, the pin's frame). Before PF2957 up to 1e-5 the top face was slit along the line
+/// (`BO31b`): two solids meeting at an edge of four fins (the pin builds two solids sharing
+/// nothing, docs/12 near-touch-union-two-lumps).
 #[test]
 fn a_cylinder_sunk_a_hair_into_a_flat_face_joins_it() {
     let (r, len) = (9.0, 30.0);
     let whole = 40.0 * 40.0 * 10.0 + PI * r * r * len;
     let mut log = Log::default();
-    for (d, solids_want) in [(1e-6, 2), (5e-6, 2), (1e-5, 2), (2e-5, 1)] {
+    for (d, closed) in [(1e-6, true), (5e-6, true), (1e-5, true), (2e-5, false)] {
+        let lens = (r * r * scx_num::fmath::acos((r - d) / r)
+            - (r - d) * (2.0 * r * d - d * d).sqrt())
+            * len;
+        let want = whole - lens;
         for (seam, x) in [("off", [0.0, 1.0, 0.0]), ("on", [0.0, 0.0, -1.0])] {
             let b = blk([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]);
             let c = cyl_on(&frame([-15.0, 0.0, r - d], [1.0, 0.0, 0.0], x), r, len);
             let label = format!("d {d} seam {seam}");
             if let Some(u) = log.ans(&label, &b, &c, BooleanOp::Union) {
-                proved(&u, &label);
-                assert_eq!(solids(&u), solids_want, "{label}");
-                let v = volume(&u);
-                assert!(
-                    (v - whole).abs() <= 1e-8 * whole + 2e-5 * 2e-5 * 60.0,
-                    "{label}: {v}, closed form {whole}"
-                );
+                if closed {
+                    closed_into_one(&u, want, &label);
+                } else {
+                    proved(&u, &label);
+                    assert_eq!(solids(&u), 1, "{label}");
+                    let v = volume(&u);
+                    assert!(
+                        (v - whole).abs() <= 1e-8 * whole + 2e-5 * 2e-5 * 60.0,
+                        "{label}: {v}, closed form {whole}"
+                    );
+                }
             }
         }
     }
     log.expect(&SUNK_REFUSED, true);
 }
 
-/// Up to 1e-5 the top face is slit along the line (`BO31b`): two solids meeting at an edge of
-/// four fins. At 1e-5 the line stands the tolerance off the top face, with no exact pcurve on
-/// it: the slit's use is fitted, each span proved within the edge's reach plus the zone, as the
-/// loops writer fits any edge (PF2235; refused `non_manifold` before).
+/// Up to 1e-5 the crevice is closed (PF2957); before it the top face was slit along the line
+/// (`BO31b`), and at 1e-5, where the line stands the tolerance off the top face with no exact
+/// pcurve on it, the slit's use was fitted (PF2235; refused `non_manifold` before).
 const SUNK_REFUSED: [&str; 0] = [];
 
 /// A 0.68 mm sphere and a block whose edge runs 4.2e-6 deep inside it, across the sphere's seam,
@@ -983,13 +1025,13 @@ fn every_case_of_a_ball_with_its_poles_near_a_rolls_face_is_cut() {
 }
 
 #[test]
-fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids() {
-    a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(false);
+fn a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid() {
+    a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid_cases(false);
 }
 
 #[test]
-fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_whole() {
-    a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(true);
+fn a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid_whole() {
+    a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid_cases(true);
 }
 
 #[test]

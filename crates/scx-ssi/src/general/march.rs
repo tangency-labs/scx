@@ -773,6 +773,11 @@ struct March<'a, 'b> {
     /// The certificate's vertex terms (`certify::March::ends`), by the vertex's bits: a vertex
     /// is an end of the spans either side of it, at every depth they are split to.
     ends: std::collections::BTreeMap<[u64; 12], (f64, f64)>,
+    /// Each side's stated gap from the surface it stands for, in the march's order (row
+    /// PF2656, [`super::intersect_read`]): where given, each span the Krawczyk test proves is
+    /// proved again with its residuals widened by the gaps, for
+    /// [`Certificate::definitions`]. `None`: no gap stated.
+    gaps: Option<[f64; 2]>,
 }
 
 impl<'a, 'b> March<'a, 'b> {
@@ -805,6 +810,7 @@ impl<'a, 'b> March<'a, 'b> {
             clear: Vec::new(),
             corners: Vec::new(),
             sampled_hairpin: false,
+            gaps: None,
             budget,
             stop,
             tries: 0,
@@ -1012,6 +1018,7 @@ pub(crate) fn march(
     tol: f64,
     res: f64,
     aim: Option<Length>,
+    gaps: Option<[f64; 2]>,
     swap: bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -1019,6 +1026,7 @@ pub(crate) fn march(
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
     let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop);
+    m.gaps = gaps;
     m.touch = touch;
     m.arms = touch.iter().map(|t| touch_end::arms([sa, sb], t)).collect();
     // perf: per crossing-corner touch end, its lobes' first- and second-order terms over

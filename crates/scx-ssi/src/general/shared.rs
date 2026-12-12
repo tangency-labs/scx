@@ -386,6 +386,7 @@ impl<'s> Shared<'s> {
                     curve: CurveBound::ToIntersection(dist),
                     on_surface: if swap { [on_b, on_a] } else { [on_a, on_b] },
                     away: None,
+                    definitions: None,
                 },
             });
         }
