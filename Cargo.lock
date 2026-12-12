@@ -944,6 +944,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-forms",
  "scx-local",
  "scx-make",
  "scx-mass",

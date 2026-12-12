@@ -18,9 +18,11 @@
 //!
 //! **Tangent ends.** The pin's `edge_ends` tells the check which ends of the curve are
 //! vertices of its edge at which the edge's faces are tangent (WR-668): an end of the piece is
-//! a tangent end where it is the edge's end and [`faces_tangent`] holds there. Only there
-//! does [`ShapeCheck`] pass over a zero-speed end's coincident control points and its radius
-//! stretch.
+//! a tangent end where it is the edge's end and [`faces_tangent`] holds there. Solidcore after
+//! tangency-labs/solidcraft#26442 adds an edge that bounds a plane ([`bounds_plane`]: a
+//! letter's outline whose cubic's handle is collapsed on its end point), on an exact rule
+//! ([`EndSupport::BoundsPlane`]). Only there does [`ShapeCheck`] pass over a zero-speed end's
+//! coincident control points and its radius stretch.
 //!
 //! **Answers.** A proved failure is a [`Finding::CurveShape`] with the pin's test; a test the
 //! enclosures cannot settle, a search the curve refuses or a spent share is an
@@ -36,7 +38,7 @@
 use std::sync::Arc;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape};
-use scx_curve::{Curve, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
+use scx_curve::{Curve, EndSupport, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::NurbsCurve;
@@ -45,7 +47,7 @@ use crate::error::CheckError;
 use crate::findings::{Finding, ShapeOpen, Undecided};
 use crate::gaps::Found;
 use crate::knee::{self, Knee};
-use crate::trims::faces_tangent;
+use crate::trims::{bounds_plane, faces_tangent};
 
 /// The shape answers of the body's NURBS edge curves, by edge order, the edges sharing what
 /// is left of `budget`.
@@ -104,10 +106,20 @@ pub(crate) fn run_on(
                 continue;
             }
         };
+        let plane = bounds_plane(edge);
         let check = ShapeCheck {
             curve: piece,
-            tangent_ends: [(lo, interval.min()), (hi, interval.max())]
-                .map(|(end, t)| end == t && faces_tangent(edge, t)),
+            ends: [(lo, interval.min()), (hi, interval.max())].map(|(end, t)| {
+                if end != t {
+                    EndSupport::Free
+                } else if faces_tangent(edge, t) {
+                    EndSupport::FacesTangent
+                } else if plane {
+                    EndSupport::BoundsPlane
+                } else {
+                    EndSupport::Free
+                }
+            }),
             res,
         };
         if every {

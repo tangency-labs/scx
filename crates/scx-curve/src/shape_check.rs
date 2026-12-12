@@ -39,7 +39,7 @@
 //! its last two control points coincide by construction, and its radius of curvature grows
 //! from 0 as `rate |t - t_end|`, `rate = 2 |C''|³ / |C'' × C'''|`. The caller says which ends
 //! are vertices of the curve's edge at which its faces are tangent ([`ShapeCheck`]'s
-//! `tangent_ends`); at such an end with coincident end control points and a second derivative
+//! `ends`, [`EndSupport::FacesTangent`]); at such an end with coincident end control points and a second derivative
 //! that does not vanish, test 3 (4) is passed over, and test 14 is not read over the stretch
 //! where that growth puts the radius below the tolerance (`tol / rate`, kept only where the
 //! radius at its far end is within half the tolerance of it, as the pin; where it is not
@@ -58,6 +58,20 @@
 //! pair's values (an upstream slip; a curve whose last two points coincide fails test 14 at
 //! any tolerance away from a tangent end, `bug:curve-check-end-pair-reads-start-pair`); here
 //! it reads the end pair, with the same tangent-end rule as test 3.
+//!
+//! **Zero-speed ends of a planar outline** (solidcore after tangency-labs/solidcraft#26442,
+//! later than the pin: [`EndSupport::BoundsPlane`]). A font draws a letter with cubics whose
+//! handle on a shared point is collapsed: the curve stops there, `P + 3u^2 a + u^3 b` near
+//! it, its tangent the limit `a` and its radius growing from 0 as `u`, which no regular
+//! curve through the same points does. The exact outline is the planar face's boundary, so
+//! at a vertex of an edge that bounds a planar face (not where planes alone meet, whose
+//! edge is a line) such an end is accepted whatever the angle between the faces, but only
+//! on proof, never a threshold: the end leg is zero exactly and the next leg is not
+//! (`C' = 0` and the limit tangent is that leg), and the radius is proved to grow at least
+//! as `tol u / from` over the whole passed stretch ([`ShapeCheck::grows`], the solidcore
+//! fix's `stretch_clears`), so a turn of the curve's own there is still found. Past it the
+//! radius is cleared as at a tangent end. A pair that coincides only within the pin's zero
+//! there is still a finding.
 //!
 //! **Basis.** Every reading is an interval enclosure, every search the certified property
 //! search: nothing is sampled. The pin reads tests 12 and 14 from its sampled
@@ -160,15 +174,31 @@ pub enum ShapeVerdict {
     },
 }
 
+/// What a curve's edge says of one end of the curve ([`ShapeCheck::ends`], the pin's
+/// `EdgeEnds`): whether a zero-speed end may stop there (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndSupport {
+    /// Not a vertex of the edge, or a vertex where neither rule below holds: a zero-speed end
+    /// there fails tests 3 (4) and 14.
+    Free,
+    /// A vertex of the edge at which the edge's faces are tangent (the pin's
+    /// `EdgeEnds::faces_tangent`, WR-668).
+    FacesTangent,
+    /// A vertex of an edge that bounds a planar face and is not where two or more planes alone
+    /// meet (the pin's `EdgeEnds::bounds_plane`, solidcore after tangency-labs/solidcraft#26442):
+    /// a planar outline drawn with a cubic whose handle on the end point is collapsed, as fonts
+    /// draw letters. Held to the exact rule (module docs).
+    BoundsPlane,
+}
+
 /// The curve check on a NURBS curve in space (module docs).
 #[derive(Clone, Debug)]
 pub struct ShapeCheck {
     /// The curve.
     pub curve: Arc<NurbsCurve<3>>,
-    /// For the start (`[0]`) and the end (`[1]`): whether it is a vertex of the curve's edge at
-    /// which the edge's faces are tangent (the pin's `EdgeEnds::faces_tangent` at an edge end
-    /// on the curve's end). `[false; 2]` for a curve on no edge.
-    pub tangent_ends: [bool; 2],
+    /// For the start (`[0]`) and the end (`[1]`): what the curve's edge says of it (the pin's
+    /// `EdgeEnds`). `[EndSupport::Free; 2]` for a curve on no edge.
+    pub ends: [EndSupport; 2],
     /// The resolution: its intersection tolerance is the degenerate gate's.
     pub res: Resolution,
 }
@@ -358,6 +388,15 @@ impl ShapeCheck {
                         .stretch(end, tol)
                         .map(|(s, local)| (2.0 * s, local))
                         .or_else(|| self.limit_start(end, tol));
+                    // a planar end's passed stretch is proved to hold no turn of its own
+                    // ([`ShapeCheck::grows`]); a tangent end's is the pin's reading, as it was
+                    let from = match (from, self.ends.get(end)) {
+                        (Some((from, local)), Some(EndSupport::BoundsPlane)) => {
+                            Self::grows(&local, end, from, tol, budget, stop)?
+                                .then_some((from, local))
+                        }
+                        (from, _) => from,
+                    };
                     match from {
                         Some((from, local)) => {
                             let cleared =
@@ -405,19 +444,31 @@ impl ShapeCheck {
         })
     }
 
-    /// Whether end `end` (0: start, 1: end) is a zero-speed tangent end (the pin's
-    /// `is_zero_speed_tangent_end`, WR-668): the caller's tangent end, its two end control
-    /// points within the scaled zero of the end, and the second derivative there longer
-    /// than it.
+    /// Whether end `end` (0: start, 1: end) is a zero-speed end the curve may stop at (the
+    /// pin's `is_zero_speed_tangent_end`, WR-668, and its planar case after
+    /// tangency-labs/solidcraft#26442). At a [`EndSupport::FacesTangent`] end, as the pin: its
+    /// two end control points within the scaled zero of the end, and the second derivative
+    /// there longer than it. At an [`EndSupport::BoundsPlane`] end, exactly: the two end
+    /// control points the same point (a zero leg, so `C' = 0` there exactly) and the next
+    /// leg not (so `C''` is a positive multiple of it there and the limit tangent is that
+    /// leg's direction, proved without a threshold); the pin's thresholds are not read.
     fn zero_speed_end(&self, points: &[Point3], end: usize) -> bool {
         let n = points.len();
-        if n < 3 || !self.tangent_ends.get(end).copied().unwrap_or(false) {
+        let support = self.ends.get(end).copied().unwrap_or(EndSupport::Free);
+        if n < 3 || support == EndSupport::Free {
             return false;
         }
-        let (i, j) = if end == 0 { (0, 1) } else { (n - 1, n - 2) };
-        let (Some(&e), Some(&x)) = (points.get(i), points.get(j)) else {
+        let (i, j, k) = if end == 0 {
+            (0, 1, 2)
+        } else {
+            (n - 1, n - 2, n - 3)
+        };
+        let (Some(&e), Some(&x), Some(&y)) = (points.get(i), points.get(j), points.get(k)) else {
             return false;
         };
+        if support == EndSupport::BoundsPlane {
+            return e == x && x != y;
+        }
         let zero = EFF_ZERO * (1.0 + e.max_dimension());
         if e.distance(x) > zero {
             return false;
@@ -514,6 +565,75 @@ impl ShapeCheck {
             .then_some((from, Curve::Nurbs(Arc::new(local))))
     }
 
+    /// Whether the radius grows from the exactly stopped end `end` of `local` (the curve moved
+    /// to the end, its end leg zero: [`EndSupport::BoundsPlane`]) at least as `tol u / from`
+    /// over the whole passed stretch `0 <= u <= from` (`u` the distance from the end): the
+    /// curve turns there only as its zero-speed end makes it, so a turn of its own inside the
+    /// stretch is still found (the pin's `stretch_clears`, whose pieces ask `tol near /
+    /// (2 stretch)`, the same bound at `from` twice the stretch). On [`EndJet`]'s Taylor
+    /// polynomials: with `A(end) = 0` (exactly, by the zero leg) `|A| = u |e(u)|` and
+    /// `|A x A'| = u^2 |v'(u)|` (`v`'s constant term vanishes exactly, module docs of
+    /// [`cleared`](Self::cleared)), so the radius is `u |e|^3 / (w^2 |v'|)` and the bound
+    /// holds on a piece where `from |e|^3 >= tol w^2 |v'|`, read by interval Horner over the
+    /// piece, from 0 on: no threshold and no sliver left out. Pieces are halved where not
+    /// proved, one unit of the budget each, within the pin's bounds ([`GROWS_PIECES`],
+    /// [`GROWS_HALVINGS`]); `false` where a piece is not proved within them, or for a curve
+    /// [`EndJet`] does not read.
+    fn grows(
+        local: &Curve,
+        end: usize,
+        from: f64,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, PropertyError> {
+        let Curve::Nurbs(n) = local else {
+            return Ok(false);
+        };
+        let Some(jet) = EndJet::of(n, end) else {
+            return Ok(false);
+        };
+        let series = jet.series();
+        let terms = jet.terms;
+        let v = series.v.get(1..2 * terms).unwrap_or(&[]);
+        let e = series.e.get(..terms).unwrap_or(&series.e);
+        let mut pieces = vec![(0.0, from, 0usize)];
+        let mut read = 0usize;
+        while let Some((a, b, depth)) = pieces.pop() {
+            read += 1;
+            if read > GROWS_PIECES {
+                return Ok(false);
+            }
+            budget.charge(1).map_err(PropertyError::Exhausted)?;
+            stop.check().map_err(|_| PropertyError::Stopped)?;
+            let u = Ivl::new(a, b);
+            let ev = horner(e, u);
+            let vv = horner(v, u);
+            let wv = series
+                .omega
+                .iter()
+                .rev()
+                .fold(Ivl::from(0.0), |acc, &c| acc * u + c);
+            let bend = Ivl::from(dot(ev, ev).sqrt().lo);
+            let turn = Ivl::from(dot(vv, vv).sqrt().hi);
+            let w_hi = Ivl::from(wv.lo.abs().max(wv.hi.abs()));
+            let proved = bend.lo > 0.0
+                && wv.lo > 0.0
+                && (Ivl::from(from) * bend * bend * bend - Ivl::from(tol) * w_hi * w_hi * turn).lo
+                    >= 0.0;
+            if proved {
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            if depth >= GROWS_HALVINGS || !(a < m && m < b) {
+                return Ok(false);
+            }
+            pieces.push((a, m, depth + 1));
+            pieces.push((m, b, depth + 1));
+        }
+        Ok(true)
+    }
+
     /// How far from the stopped end `end` the radius is passed: from `from` (twice the
     /// stretch: its growth, the pin's passed solutions and the climb through the tolerance,
     /// module docs; or [`limit_start`](Self::limit_start)'s), the radius proved at least `tol`
@@ -549,52 +669,19 @@ impl ShapeCheck {
         let Curve::Nurbs(n) = local else {
             return Ok(x.min(reach));
         };
-        let Some(EndJet { a: d, w: wj, terms }) = EndJet::of(n, end) else {
+        let Some(jet) = EndJet::of(n, end) else {
             return Ok(x.min(reach));
         };
+        let terms = jet.terms;
         // the first span from the end
         let span = distinct_inner(n.knots())
             .map(|&k| (k - t_end).abs())
             .fold(reach, f64::min);
-        let factorial = |n: usize| (1..=n).fold(Ivl::from(1.0), |acc, k| acc * Ivl::from(k as f64));
-        // e_i = D[i+1] / (i+1)!, f_i = D[i+1] / i!, the weight's ω_m = w^(m) / m!
-        let mut e = [ZERO3; TAYLOR_ORDER];
-        let mut f = [ZERO3; TAYLOR_ORDER];
-        // perf: only the terms `A` has (`terms`), not all TAYLOR_ORDER
-        for i in 0..terms - 1 {
-            let di = d.get(i + 1).copied().unwrap_or(ZERO3);
-            if let Some(fi) = f.get_mut(i) {
-                *fi = scale(di, Ivl::from(1.0) / factorial(i));
-            }
-            if let Some(ei) = e.get_mut(i) {
-                *ei = scale(di, Ivl::from(1.0) / factorial(i + 1));
-            }
-        }
-        let omega: Vec<Ivl> = wj
-            .iter()
-            .enumerate()
-            .map(|(m, &w)| w / factorial(m))
-            .collect();
+        let Series { e, f, v, omega } = jet.series();
         // |A(end)|: within the scaled zero, not always 0 (the end's two control points
         // coincide within it)
-        let d0 = d.first().copied().unwrap_or(ZERO3);
+        let d0 = jet.a.first().copied().unwrap_or(ZERO3);
         let start = Ivl::from(dot(d0, d0).sqrt().hi);
-        // v_k = sum over i + j = k of e_i x f_j, each pair i < j taken together:
-        // e_i x f_j + e_j x f_i = D[i+1] x D[j+1] (j - i) / ((i+1)! (j+1)!), and i = j is 0
-        // (a vector crossed with itself, exactly: so `v`'s constant term and the residual
-        // turn's are read without the width of an enclosure crossed with itself)
-        let mut v = [ZERO3; 2 * TAYLOR_ORDER];
-        for i in 0..terms - 1 {
-            for j in i + 1..terms - 1 {
-                let (Some(&di), Some(&dj)) = (d.get(i + 1), d.get(j + 1)) else {
-                    continue;
-                };
-                let c = Ivl::from((j - i) as f64) / (factorial(i + 1) * factorial(j + 1));
-                if let Some(vk) = v.get_mut(i + j) {
-                    *vk = add(*vk, scale(cross_ivl(di, dj), c));
-                }
-            }
-        }
         while x < span {
             budget.charge(1).map_err(PropertyError::Exhausted)?;
             stop.check().map_err(|_| PropertyError::Stopped)?;
@@ -727,6 +814,72 @@ impl EndJet {
         })
     }
 }
+
+/// [`EndJet`]'s terms as the radius readings take them ([`ShapeCheck::cleared`],
+/// [`ShapeCheck::grows`]), along the distance `u` from the end: `A(u) = A(end) + u e(u)`,
+/// `A'(u) = f(u)`, `A(u) x A'(u) = A(end) x f(u) + u v(u)`, and the weight `w(u) = omega(u)`.
+struct Series {
+    /// `e_i = D[i+1] / (i+1)!`.
+    e: [Vec3<Ivl>; TAYLOR_ORDER],
+    /// `f_i = D[i+1] / i!`.
+    f: [Vec3<Ivl>; TAYLOR_ORDER],
+    /// `v = e x f` multiplied out, its constant term exactly 0.
+    v: [Vec3<Ivl>; 2 * TAYLOR_ORDER],
+    /// The weight's `w^(m) / m!`.
+    omega: Vec<Ivl>,
+}
+
+impl EndJet {
+    /// The jet's [`Series`].
+    fn series(&self) -> Series {
+        let (d, terms) = (&self.a, self.terms);
+        let factorial = |n: usize| (1..=n).fold(Ivl::from(1.0), |acc, k| acc * Ivl::from(k as f64));
+        // e_i = D[i+1] / (i+1)!, f_i = D[i+1] / i!, the weight's ω_m = w^(m) / m!
+        let mut e = [ZERO3; TAYLOR_ORDER];
+        let mut f = [ZERO3; TAYLOR_ORDER];
+        // perf: only the terms `A` has (`terms`), not all TAYLOR_ORDER
+        for i in 0..terms - 1 {
+            let di = d.get(i + 1).copied().unwrap_or(ZERO3);
+            if let Some(fi) = f.get_mut(i) {
+                *fi = scale(di, Ivl::from(1.0) / factorial(i));
+            }
+            if let Some(ei) = e.get_mut(i) {
+                *ei = scale(di, Ivl::from(1.0) / factorial(i + 1));
+            }
+        }
+        let omega: Vec<Ivl> = self
+            .w
+            .iter()
+            .enumerate()
+            .map(|(m, &w)| w / factorial(m))
+            .collect();
+        // v_k = sum over i + j = k of e_i x f_j, each pair i < j taken together:
+        // e_i x f_j + e_j x f_i = D[i+1] x D[j+1] (j - i) / ((i+1)! (j+1)!), and i = j is 0
+        // (a vector crossed with itself, exactly: so `v`'s constant term and the residual
+        // turn's are read without the width of an enclosure crossed with itself)
+        let mut v = [ZERO3; 2 * TAYLOR_ORDER];
+        for i in 0..terms - 1 {
+            for j in i + 1..terms - 1 {
+                let (Some(&di), Some(&dj)) = (d.get(i + 1), d.get(j + 1)) else {
+                    continue;
+                };
+                let c = Ivl::from((j - i) as f64) / (factorial(i + 1) * factorial(j + 1));
+                if let Some(vk) = v.get_mut(i + j) {
+                    *vk = add(*vk, scale(cross_ivl(di, dj), c));
+                }
+            }
+        }
+        Series { e, f, v, omega }
+    }
+}
+
+/// The most pieces [`ShapeCheck::grows`] reads before it gives up, and the most times it
+/// halves one: the pin's `trim_image::MAX_PIECES` and `MAX_HALVINGS`, the bounds of its own
+/// radius certificate over a zero-speed stretch (`radius_clears_on_surface`,
+/// `radius_clears_in_space`).
+const GROWS_PIECES: usize = 4096;
+/// See [`GROWS_PIECES`].
+const GROWS_HALVINGS: usize = 64;
 
 /// The terms the Taylor reading of a stopped end takes ([`ShapeCheck::cleared`]): a
 /// polynomial curve of degree up to this, a rational one up to half of it (its `A` is of
@@ -1298,7 +1451,7 @@ mod tests {
         let pts = vec![[0., 0., 0.], [1., 1., 0.], [0., 1., 0.], [1., 0., 0.]];
         let check = ShapeCheck {
             curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
-            tangent_ends: [false; 2],
+            ends: [EndSupport::Free; 2],
             res: Resolution::DEFAULT,
         };
         let mut budget = Budget::new(10_000);
@@ -1325,7 +1478,7 @@ mod tests {
         ];
         ShapeCheck {
             curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
-            tangent_ends: [true, false],
+            ends: [EndSupport::FacesTangent, EndSupport::Free],
             res: Resolution::DEFAULT,
         }
     }
@@ -1466,7 +1619,7 @@ mod tests {
                 curve: Arc::new(
                     NurbsCurve::new(KnotVector::new(p, knots).unwrap(), pts, Some(w)).unwrap(),
                 ),
-                tangent_ends: [true, true],
+                ends: [EndSupport::FacesTangent; 2],
                 res: Resolution::DEFAULT,
             };
             let mut budget = Budget::new(1_000_000);

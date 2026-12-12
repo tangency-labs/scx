@@ -461,10 +461,12 @@ fn oblique_chamfer_end_fillet_tangent_chain_after_bevelled_boss() {
 
 /// SolidCraft `blend_smlib.rs::a_pocket_edge_clipped_by_symmetric_through_bores_chamfers_both_sides`:
 /// a plate's bottom pocket whose side edges x = ±60 are clipped by through bores; a 0.5 mm
-/// chamfer of either edge runs over onto the bore's wall and is clean, the two remove the same
-/// (the part is symmetric), both together twice that.
+/// chamfer of either edge ends on the bore's wall and is clean, the two remove the same (the
+/// part is symmetric), both together twice that (row `PF3043`). Each takes the wedge
+/// `0 <= u <= 0.5 - z` (`u` into the wall) from `y = 20` to the bore's near wall
+/// `y = -18 + sqrt(100 - (8 - u)^2)`: with `w = 8 - u`, `int (w - 7.5)(38 - sqrt(100 - w^2))`
+/// over `[7.5, 8]`, the pin's 3.973354857.
 #[test]
-#[ignore = "PF3043: scx fails the 0.5 chamfer of the bore-clipped pocket edge with blend_unrolled (cap)"]
 fn a_pocket_edge_clipped_by_symmetric_through_bores_chamfers_both_sides() {
     let plate = block([-100.0, -40.0, 0.0], [100.0, 40.0, 12.0]);
     let body = cut(&plate, &block([-60.0, -20.0, -1.0], [60.0, 20.0, 4.0]));
@@ -485,7 +487,13 @@ fn a_pocket_edge_clipped_by_symmetric_through_bores_chamfers_both_sides() {
         full_clean(out, label);
     }
     let (rn, rp, rb) = (before - vol(&neg), before - vol(&pos), before - vol(&both));
-    assert!(rn > 3.5 && rn < 4.5, "neg {rn}");
+    let root = |w: f64| (100.0 - w * w).sqrt();
+    let (cube, area) = (
+        |w: f64| -scx_num::fmath::powf(100.0 - w * w, 1.5) / 3.0,
+        |w: f64| 0.5 * w * root(w) + 50.0 * scx_num::fmath::asin(w / 10.0),
+    );
+    let want = 38.0 * 0.125 - ((cube(8.0) - cube(7.5)) - 7.5 * (area(8.0) - area(7.5)));
+    assert!((rn - want).abs() < 1e-6, "neg {rn} against {want}");
     assert!((rn - rp).abs() < 1e-4, "neg {rn}, pos {rp}");
     assert!(
         (rb - 2.0 * rn).abs() < 1e-3,

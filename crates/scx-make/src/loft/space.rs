@@ -208,7 +208,9 @@ fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<Spac
         Some(_) => Assembly::new(&doc)?,
         None => Assembly::one_sheet(&doc)?,
     };
-    let Cells { faces: walls, rows } = Grid {
+    let Cells {
+        faces: walls, rows, ..
+    } = Grid {
         skin,
         us: &us,
         vs: &[dom.y_min(), dom.y_max()],

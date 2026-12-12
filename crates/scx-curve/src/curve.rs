@@ -706,6 +706,49 @@ macro_rules! from_nurbs {
 from_nurbs!(Curve, 3);
 from_nurbs!(Curve2, 2);
 
+/// Whether the control points `points` stop exactly at end `end` (0: the start, 1: the end):
+/// the end leg zero (the two end points the same point) and the next leg not, so the speed
+/// vanishes there and the limit tangent is that next leg's direction, with no threshold read
+/// (the planar rule of [`scx_curve::EndSupport::BoundsPlane`]).
+pub fn exact_zero_leg<P: PartialEq>(points: &[P], end: usize) -> bool {
+    let n = points.len();
+    if n < 3 {
+        return false;
+    }
+    let (i, j, k) = if end == 0 {
+        (0, 1, 2)
+    } else {
+        (n - 1, n - 2, n - 3)
+    };
+    match (points.get(i), points.get(j), points.get(k)) {
+        (Some(e), Some(x), Some(y)) => e == x && x != y,
+        _ => false,
+    }
+}
+
+impl Curve {
+    /// Whether the curve stops at `t` with zero speed, exactly (row `PF3223`): a NURBS curve
+    /// clamped at the end of its domain that is `t`, its end leg zero and the next not
+    /// ([`exact_zero_leg`]: `C'(t) = 0` and `C''(t)` a positive multiple of the next leg
+    /// from the end, a rational curve's too). Then a chord of any run from that end points
+    /// within the cone of `C''` over the run ([`Curve::stops_at`]'s callers, the loop check's
+    /// shared vertex). `false` for every other kind and place.
+    #[must_use]
+    pub fn stops_at(&self, t: f64) -> bool {
+        let Self::Nurbs(n) = self else {
+            return false;
+        };
+        let (d, p, k) = (n.domain(), n.degree(), n.knots());
+        if t == d.min() && k.iter().take(p + 1).all(|&x| x == t) {
+            exact_zero_leg(n.points(), 0)
+        } else if t == d.max() && k.iter().rev().take(p + 1).all(|&x| x == t) {
+            exact_zero_leg(n.points(), 1)
+        } else {
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1341,5 +1384,24 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// A cubic stops at an end exactly where its end leg is zero and the next is not
+    /// (row `PF3223`); never by a threshold, never inside its domain, never for a line.
+    #[test]
+    fn a_cubic_stops_where_its_end_handle_is_collapsed() {
+        let cubic = |pts: Vec<[f64; 3]>| {
+            let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
+            Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+        };
+        let (a, c, t) = ([0.0, 0.0, 0.0], [6.0, 0.0, 0.0], [10.0, 10.0, 0.0]);
+        let end = cubic(vec![a, c, t, t]);
+        assert!(end.stops_at(2.0) && !end.stops_at(0.0) && !end.stops_at(1.0));
+        let start = cubic(vec![a, a, c, t]);
+        assert!(start.stops_at(0.0) && !start.stops_at(2.0));
+        let near = cubic(vec![a, c, [10.0, 10.0f64.next_up(), 0.0], t]);
+        assert!(!near.stops_at(2.0));
+        let cusp = cubic(vec![a, t, t, t]);
+        assert!(!cusp.stops_at(2.0), "the next leg zero too");
     }
 }

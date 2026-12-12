@@ -1086,8 +1086,11 @@ pub(crate) fn cubic_turns_less_than_half(seg: &Segment) -> bool {
 }
 
 /// A Bézier's tangent keeps within an open half turn: its control legs' directions are all
-/// proved on the positive side of the bisector of the hull's extreme legs. The end legs must
-/// be non-zero (they are the tangent at the ends); an inner leg of zero length is no direction.
+/// proved on the positive side of the bisector of the hull's extreme legs. A leg of zero length
+/// is no direction and adds nothing to the tangent: an end handle collapsed on its end point
+/// leaves the end's tangent the curve's limit there, the next non-zero leg (the derivative's
+/// first non-vanishing order), so zero legs are skipped wherever they sit. A curve with every
+/// leg zero is a point, not a curve, and is refused.
 /// The extreme legs are picked by exact cross products, and the final dot test proves every
 /// leg on the bisector's positive side, so a wrong pick can only refuse, never accept.
 fn legs_turn_less_than_half(controls: &[Point2]) -> bool {
@@ -1098,13 +1101,9 @@ fn legs_turn_less_than_half(controls: &[Point2]) -> bool {
             _ => (IP::exact(Point2::new(0.0, 0.0)), true),
         })
         .collect();
-    let last = legs.len().saturating_sub(1);
-    let (Some(&(d0, _)), Some(&(dn, _))) = (legs.first(), legs.last()) else {
+    let Some(&(d0, _)) = legs.iter().find(|&&(_, zero)| !zero) else {
         return false;
     };
-    if d0.norm2().pos() != Verdict::Yes || dn.norm2().pos() != Verdict::Yes {
-        return false;
-    }
     // the most clockwise and most counter-clockwise non-zero legs
     let (mut cw, mut ccw) = (d0, d0);
     for &(d, zero) in &legs {
@@ -1122,8 +1121,7 @@ fn legs_turn_less_than_half(controls: &[Point2]) -> bool {
         .scale(Iv::exact(1.0).div(cw.norm2().sqrt()))
         .add(ccw.scale(Iv::exact(1.0).div(ccw.norm2().sqrt())));
     legs.iter()
-        .enumerate()
-        .all(|(i, &(d, zero))| (zero && i != 0 && i != last) || u.dot(d).pos() == Verdict::Yes)
+        .all(|&(d, zero)| zero || u.dot(d).pos() == Verdict::Yes)
 }
 
 /// Why a general segment is degenerate at resolution `res`, if it is: an ellipse whose
