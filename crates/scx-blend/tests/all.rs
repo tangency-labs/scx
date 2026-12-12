@@ -210,6 +210,7 @@ mod roof_cap;
 mod round_end_near_tangent;
 mod round_end_wall_in_two_faces;
 mod round_fades;
+mod round_on_earlier_round;
 mod round_tangency;
 mod rounded_foot_volume;
 mod rounds_off_a_seam_or_knot;
