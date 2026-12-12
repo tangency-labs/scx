@@ -966,15 +966,25 @@ impl Draft {
                                 let rec =
                                     off_surfaces(view.accuracy()).map(|r| r.acc.length().mm());
                                 let target = Target { zone, re, rec };
-                                // A curve off the surface: its projection's exact form
-                                // first (PF46).
-                                let off = matches!(cause, PcurveError::NotOnSurface { .. });
-                                let exact = off
-                                    .then(|| {
-                                        fitter
-                                            .projected(edge, curve, surface, interval, res, target)
-                                    })
-                                    .flatten();
+                                // The exact form to certify, picked from the cause up
+                                // front. A curve off the surface: its projection's exact
+                                // form (PF46). A circle within the tolerance at every
+                                // sample with no form on the surface: the surface's near
+                                // circle (a sphere's meridian off it by more than `NEAR`
+                                // and less than the tolerance; PF2899: a ball's seam on a
+                                // ball 5.6e-6 beside it, whose fit runs into the pole).
+                                // Any other curve has no form the exact writer did not
+                                // try. Either form is taken only on its certified gap.
+                                let exact = match cause {
+                                    PcurveError::NotOnSurface { .. } => fitter
+                                        .projected(edge, curve, surface, interval, res, target),
+                                    PcurveError::NoClosedForm { .. }
+                                        if matches!(curve, Curve::Circle(_)) =>
+                                    {
+                                        fitter.near(edge, curve, surface, interval, target)
+                                    }
+                                    _ => None,
+                                };
                                 let f = match exact {
                                     Some(found) => found,
                                     None => {
@@ -3315,6 +3325,46 @@ impl Fitter<'_> {
                 pcurve_of_projection(curve, surface, interval, res, Length::from_mm(sum)).ok()?
             }
         };
+        self.certified(edge, curve, surface, interval, pc, t)
+    }
+
+    /// `curve`'s pcurve on `surface` over `interval` as the surface's near circle
+    /// (`scx_surface::near_form`: a parallel, a sphere's meridian or a torus's tube circle
+    /// within D10's sum of the circle), its gap certified within that sum as
+    /// [`projected`](Self::projected)'s: for a circle the exact writer read within the
+    /// tolerance at every sample but with no form on the surface, off its nearest exact
+    /// form by more than `NEAR` (PF2899: a ball's seam on a ball 5.623e-6 beside it, the
+    /// meridian's gap the centres' distance). The writer picks this from that cause up
+    /// front; it is not tried after a projection. `None` where there is no such circle or
+    /// its gap is not certified within the sum; the caller fits.
+    fn near(
+        &mut self,
+        edge: EdgeId,
+        curve: &Curve,
+        surface: &Surface,
+        interval: Extent1d,
+        t: Target,
+    ) -> Option<Fit> {
+        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+            return Some(done.clone());
+        }
+        let pc = scx_surface::near_form(curve, surface, interval, Length::from_mm(t.re + t.zone))?;
+        self.certified(edge, curve, surface, interval, pc, t)
+    }
+
+    /// `pc` as `curve`'s pcurve on `surface` where its certified gap is within D10's sum
+    /// (the edge's reach and the zone), recorded at that gap with no edge's accuracy
+    /// raised; `None` past the sum or where the gap is not certified.
+    fn certified(
+        &mut self,
+        edge: EdgeId,
+        curve: &Curve,
+        surface: &Surface,
+        interval: Extent1d,
+        pc: Curve2,
+        t: Target,
+    ) -> Option<Fit> {
+        let sum = t.re + t.zone;
         let gap = certified_gap(
             surface,
             &pc,

@@ -75,11 +75,13 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::need::Unsettled;
-use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
+use scx_brep::op::{
+    Cx, Done, NotHonoured, Outcome, Report, Warning, WarningKind, record_owed, sampled_warnings,
+};
 use scx_brep::{
-    Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
-    FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
-    VertexRecord, between_samples, between_sections, undecided, within_reach,
+    Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
+    FaceRecord, FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom,
+    VertexId, VertexRecord, between_samples, between_sections, undecided, within_reach,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -1469,12 +1471,53 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // setbacks no geometry honours, read from the asks up front: the rest is blended as if
+    // they were not asked, and each is named by a warning (row `PF3114`, 07 §12)
+    let (honoured, unhonoured) = unhonoured_setbacks(body, opts);
+    let opts = honoured.as_ref().unwrap_or(opts);
     // rounds whose chain passes a vertex where two plane faces only touch: the round between
     // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
-    if let Some(made) = crate::touching_faces::first(body, asks, opts, cx)? {
-        return Ok(made);
+    let mut made = match crate::touching_faces::first(body, asks, opts, cx)? {
+        Some(made) => made,
+        None => blend_past_touching(body, asks, opts, cx)?,
+    };
+    if !unhonoured.is_empty() {
+        let warnings = &mut made.done.report.warnings;
+        warnings.extend(unhonoured);
+        warnings.sort();
     }
-    blend_past_touching(body, asks, opts, cx)
+    Ok(made)
+}
+
+/// The setbacks of `opts` that no geometry honours, each as a
+/// [`WarningKind::PickNotHonoured`] warning on its edge, and `opts` without them (`None` where
+/// every setback is honoured): a setback whose vertex is no end of its edge
+/// ([`NotHonoured::SetbackOffItsEdge`], row `PF3034`), which no corner reads. Decided from
+/// the input alone, before anything is built: not a retry.
+fn unhonoured_setbacks(body: &Brep, opts: &BlendOptions) -> (Option<BlendOptions>, Vec<Warning>) {
+    let off = |s: &crate::SetBack| -> Option<VertexId> {
+        let v = s.vertex?;
+        let ends = body.edge(s.edge)?.ends();
+        (!ends.contains(&v)).then_some(v)
+    };
+    let warnings: Vec<Warning> = opts
+        .setbacks
+        .iter()
+        .filter_map(|s| {
+            off(s).map(|vertex| Warning {
+                entity: Entity::Edge(s.edge),
+                kind: WarningKind::PickNotHonoured {
+                    why: NotHonoured::SetbackOffItsEdge { vertex },
+                },
+            })
+        })
+        .collect();
+    if warnings.is_empty() {
+        return (None, warnings);
+    }
+    let mut kept = opts.clone();
+    kept.setbacks.retain(|s| off(s).is_none());
+    (Some(kept), warnings)
 }
 
 /// [`blend_with`] past the cut of a round between touching faces: the pin's
@@ -2312,8 +2355,7 @@ fn full_round_in_turns(
     // the pin's full round in turns, tried after the blend's refusal (RD10, PF1205)
     let mut body = done.done.body;
     for m in &made {
-        cx.scratch
-            .owe(Owed::PinRetry, Some(scx_brep::Entity::Face(m.face)));
+        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
     }
     let _ = record_owed(&mut body, cx.scratch, mark);
     let report = reported(&body, work);
@@ -2718,8 +2760,7 @@ fn crossing_in_turns(
         // the pin's rounds in turns, tried after the blend's refusal (RD64, PF1612)
         let mut out = done.body;
         for m in &made {
-            cx.scratch
-                .owe(Owed::PinRetry, Some(scx_brep::Entity::Face(m.face)));
+            cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
         }
         let _ = record_owed(&mut out, cx.scratch, mark);
         let report = reported(&out, done.report.work);
@@ -5149,14 +5190,14 @@ fn carry_swallowed(
         .map_err(|e| refuse(edge, SwallowedWhy::Boolean(e)))?;
         work += alone.done.report.work + cut.report.work;
         // what a tool entity stands for, over the round alone's entities and the body asked's
-        let via = |e: scx_brep::Entity| -> Vec<Origin> {
+        let via = |e: Entity| -> Vec<Origin> {
             let Some(r) = &region else {
                 return vec![Origin::Operand(tool, e)];
             };
             let created = match e {
-                scx_brep::Entity::Face(x) => r.changes.faces.origins(x),
-                scx_brep::Entity::Edge(x) => r.changes.edges.origins(x),
-                scx_brep::Entity::Vertex(x) => r.changes.vertices.origins(x),
+                Entity::Face(x) => r.changes.faces.origins(x),
+                Entity::Edge(x) => r.changes.edges.origins(x),
+                Entity::Vertex(x) => r.changes.vertices.origins(x),
                 _ => None,
             };
             match created {
@@ -5169,9 +5210,9 @@ fn carry_swallowed(
                     })
                     .collect(),
                 None => vec![match e {
-                    scx_brep::Entity::Face(x) => Origin::Face(x),
-                    scx_brep::Entity::Edge(x) => Origin::Edge(x),
-                    scx_brep::Entity::Vertex(x) => Origin::Vertex(x),
+                    Entity::Face(x) => Origin::Face(x),
+                    Entity::Edge(x) => Origin::Edge(x),
+                    Entity::Vertex(x) => Origin::Vertex(x),
                     _ => Origin::Free,
                 }],
             }
@@ -5226,7 +5267,7 @@ fn carry_swallowed(
                     cut.body.face(*p).is_some()
                         && os.iter().any(|o| match *o {
                             Origin::Operand(op, x) if op.raw() == 1 => {
-                                via(x).contains(&Origin::Operand(tool, scx_brep::Entity::Face(f)))
+                                via(x).contains(&Origin::Operand(tool, Entity::Face(f)))
                             }
                             _ => false,
                         })
@@ -5261,24 +5302,24 @@ fn carry_swallowed(
             };
             if here { *x } else { Origin::Free }
         };
-        let of_alone = |e: scx_brep::Entity| -> Vec<Origin> {
+        let of_alone = |e: Entity| -> Vec<Origin> {
             let created = match e {
-                scx_brep::Entity::Face(x) => alone.done.changes.faces.origins(x),
-                scx_brep::Entity::Edge(x) => alone.done.changes.edges.origins(x),
-                scx_brep::Entity::Vertex(x) => alone.done.changes.vertices.origins(x),
+                Entity::Face(x) => alone.done.changes.faces.origins(x),
+                Entity::Edge(x) => alone.done.changes.edges.origins(x),
+                Entity::Vertex(x) => alone.done.changes.vertices.origins(x),
                 _ => None,
             };
             match created {
                 Some(os) => os.iter().map(live).collect(),
                 None => vec![live(&match e {
-                    scx_brep::Entity::Face(x) => Origin::Face(x),
-                    scx_brep::Entity::Edge(x) => Origin::Edge(x),
-                    scx_brep::Entity::Vertex(x) => Origin::Vertex(x),
+                    Entity::Face(x) => Origin::Face(x),
+                    Entity::Edge(x) => Origin::Edge(x),
+                    Entity::Vertex(x) => Origin::Vertex(x),
                     _ => Origin::Free,
                 })],
             }
         };
-        let of_tool = |e: scx_brep::Entity| -> Vec<Origin> {
+        let of_tool = |e: Entity| -> Vec<Origin> {
             via(e)
                 .iter()
                 .flat_map(|o| match *o {

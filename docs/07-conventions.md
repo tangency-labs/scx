@@ -641,9 +641,19 @@ dropping it (docs/12 `overflowed-round-drops-an-asked-edge`;
    in volume where one pick first swallows another) and that agrees with an independent truth of
    the joint request, such as the intersection of the single-pick results where the picks remove
    material independently (`PF2689`: the joint round equals A∩B of the two single rounds).
-4. **Refuse only where nothing honours it.** If no geometry honours a pick, the operation refuses
-   with a typed cause naming that pick. Dropping it, skipping it, or warning and building without it
-   is never a success outcome, whatever the pin does.
+4. **Where nothing honours a pick, build the rest and name it.** Amended 12-12 (owner, the
+   pick-warnings ruling; row `PF3114`): honour first. Only where no geometry honours one pick (a
+   special case: a pick the same operation consumes with nothing to carry its intent, one that
+   would change nothing, or one whose part alone cannot be built) does the operation build the
+   rest of the ask as if that pick had not been made, and return it with a
+   `WarningKind::PickNotHonoured` warning (`scx_brep::op`) on the pick, its `NotHonoured` cause
+   saying why. Always, with no strict option; the application shows a visible notice naming the
+   pick. The body must still pass the Full check: a warning never covers an invalid body. A
+   silent drop (building without the pick and saying nothing) is never a success outcome,
+   whatever the pin does. Which picks are not honoured is decided from the input up front where
+   it can be (`PF3034`'s setback off its edge); a refusal met only while building is not
+   retried without the pick unless a route for it is ruled: building again without the pick after
+   a refusal is a retry, and a new one scx-only is not allowed (04, 12-05: `Owed::ScxRetry`).
 5. **What is not a drop.** The same entity picked twice is one pick. Entities the operation adds to
    an ask by its own rule (a tangent chain, a vertex's edges) are not the user's picks; neither is an
    entity nobody picked that vanishes as a consequence. A mode the caller chooses to skip items that
