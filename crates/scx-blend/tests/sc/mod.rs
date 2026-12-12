@@ -1,0 +1,333 @@
+// Written for solidcorex. Apache-2.0.
+//! What the SolidCraft test ports (`sc_*.rs`, row PF3018) share: the app's primitives as scx
+//! makers, its edge picks (a point on the edge) and tangent chain, its fillet and chamfer as
+//! [`blend`] asks, and the volume and check its tests read.
+//!
+//! SolidCraft's primitives put a cylinder's seam 0.6131 rad from its frame's x axis (its
+//! `SEAM_ANGLE`); [`cylinder`] does the same, so a seam test picks the same pieces.
+
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_precision_loss
+)]
+
+use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_bodyq::{ChainAngles, tangent_edge_chain};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::{Span, Turn, extrude, revolve};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment, Sense};
+use scx_surface::blend::Section;
+
+pub use scx_blend::Chamfer;
+
+/// SolidCraft's primitive cylinders' seam angle from their frame's x axis (its kernel's
+/// `SEAM_ANGLE`).
+pub const SEAM_ANGLE: f64 = 0.6131;
+
+pub fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+pub fn p3(p: [f64; 3]) -> Point3 {
+    Point3::new(p[0], p[1], p[2])
+}
+
+pub fn p2(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+/// `f` under a fresh operation context on the default document.
+pub fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+/// The frame at `origin` with normal `z` and x axis `x`.
+pub fn frame(origin: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+    Frame::new(
+        p3(origin),
+        Vec3::new(z[0], z[1], z[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap()
+}
+
+/// SolidCraft's `solid.box`: the box from `corner`, `size` along x, y and z.
+pub fn block(corner: [f64; 3], size: [f64; 3]) -> Brep {
+    let f = frame(corner, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    with_cx(|cx| {
+        scx_make::block(&f, [mm(size[0]), mm(size[1]), mm(size[2])], cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// SolidCraft's `solid.cylinder`: radius `r` from `base` along `axis` (a unit axis of the
+/// world) by `h`, its seam [`SEAM_ANGLE`] from the axis's frame x (world x, or world y for
+/// an x axis), as SolidCraft's primitives put it.
+pub fn cylinder(base: [f64; 3], axis: [f64; 3], r: f64, h: f64) -> Brep {
+    let x0 = if axis[0].abs() > 0.5 {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let z = Vec3::new(axis[0], axis[1], axis[2]);
+    let y0 = z.cross(x0);
+    let x = x0 * fmath::cos(SEAM_ANGLE) + y0 * fmath::sin(SEAM_ANGLE);
+    let f = Frame::new(p3(base), z, x).unwrap();
+    with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body)
+}
+
+/// The closed polygon through `pts`.
+pub fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
+    let n = pts.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            Segment::line(p2(a[0], a[1]), p2(b[0], b[1]))
+        })
+        .collect()
+}
+
+/// The rectangle with corners `a` and `b`, counter-clockwise.
+pub fn rect(a: [f64; 2], b: [f64; 2]) -> Vec<Segment> {
+    polygon(&[[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]])
+}
+
+/// The whole circle about `c`, counter-clockwise.
+pub fn circle(c: [f64; 2], r: f64) -> Vec<Segment> {
+    vec![Segment::circle(p2(c[0], c[1]), r, Sense::Forward)]
+}
+
+/// The region of `outer` less `holes` in `f`'s plane, extruded along `f`'s normal from
+/// `from` to `to`.
+pub fn extrude_in(
+    f: &Frame,
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    from: f64,
+    to: f64,
+) -> Brep {
+    with_cx(|cx| {
+        let region = Region::new(outer, holes, cx.doc.resolution()).unwrap();
+        extrude(&region, f, Span::new(mm(from), mm(to)), cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The region in the world's XY plane extruded from `z0` to `z1`.
+pub fn extrude_xy(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, z0: f64, z1: f64) -> Brep {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    extrude_in(&f, outer, holes, z0, z1)
+}
+
+/// The region in `f`'s plane revolved a whole turn about `f`'s y axis.
+pub fn revolve_in(f: &Frame, outer: Vec<Segment>) -> Brep {
+    with_cx(|cx| {
+        let region = Region::new(outer, Vec::new(), cx.doc.resolution()).unwrap();
+        revolve(&region, f, Turn::Full, cx).unwrap().body
+    })
+}
+
+pub fn union(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| boolean(a, b, BooleanOp::Union, cx).unwrap().body)
+}
+
+pub fn cut(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx).unwrap().body)
+}
+
+/// Least distance from `p` to the edge `e`'s curve: 256 samples, then the best one's bracket
+/// narrowed by golden section (an edge pick).
+fn edge_reach(e: &scx_brep::Edge<'_>, p: Point3) -> f64 {
+    match e.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let n = 256;
+            let at = |i: usize| interval.min() + interval.length() * (i as f64) / (n as f64);
+            let d = |t: f64| (curve.point(t) - p).length();
+            let best = (0..=n)
+                .min_by(|&a, &b| d(at(a)).total_cmp(&d(at(b))))
+                .unwrap_or(0);
+            let (mut lo, mut hi) = (at(best.saturating_sub(1)), at((best + 1).min(n)));
+            let g = 0.5 * (5f64.sqrt() - 1.0);
+            for _ in 0..80 {
+                let (a, b) = (hi - g * (hi - lo), lo + g * (hi - lo));
+                if d(a) < d(b) {
+                    hi = b;
+                } else {
+                    lo = a;
+                }
+            }
+            d(0.5 * (lo + hi)).min(d(at(best)))
+        }
+        EdgeShape::Collapsed => f64::INFINITY,
+    }
+}
+
+/// The edge of `b` a SolidCraft pick at `p` names: the one passing nearest it, which must be
+/// within 1e-3 (a pick on the edge, given to a few digits).
+pub fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
+    let q = p3(p);
+    // a seam (one face on both sides) is no edge of the part to SolidCraft's picks
+    let (d, e) = b
+        .edges()
+        .filter(|e| {
+            let mut fs = e.fins().map(|f| f.face);
+            fs.next().is_none_or(|f0| fs.any(|f| f != f0))
+        })
+        .map(|e| (edge_reach(&e, q), e.id()))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+    assert!(d < 1e-3, "no edge at {p:?} (nearest {d})");
+    e
+}
+
+/// The vertex of `b` at `p`.
+pub fn vertex_at(b: &Brep, p: [f64; 3]) -> scx_brep::VertexId {
+    b.vertices()
+        .find(|v| (v.point() - p3(p)).length() < 1e-6)
+        .unwrap_or_else(|| panic!("no vertex at {p:?}"))
+        .id()
+}
+
+pub fn edges_at(b: &Brep, ps: &[[f64; 3]]) -> Vec<EdgeId> {
+    ps.iter().map(|&p| edge_at(b, p)).collect()
+}
+
+/// SolidCraft's tangent chain of `picks` (its default for fillets and chamfers): 2 degrees to
+/// join, half a degree for smooth, stopping where creases close.
+pub fn chain(b: &Brep, picks: &[EdgeId]) -> Vec<EdgeId> {
+    let angles = ChainAngles {
+        join: 2f64.to_radians(),
+        smooth: 0.5f64.to_radians(),
+        stop_where_creases_close: true,
+    };
+    let c = tangent_edge_chain(
+        b,
+        picks,
+        &[],
+        angles,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    c.edges
+}
+
+/// A blend of `edges` by `size` with `section`.
+pub fn blended(
+    b: &Brep,
+    edges: &[EdgeId],
+    size: Size,
+    section: Section,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section,
+    };
+    with_cx(|cx| blend(b, &[ask], cx).map(|d| d.done.body))
+}
+
+/// SolidCraft's `solid.fillet` of `edges` (no tangent chain) at radius `r`.
+pub fn round(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
+    blended(b, edges, Size::Radius(mm(r)), Section::Circle)
+}
+
+/// SolidCraft's `solid.chamfer` of `edges` (no tangent chain), equal distance `d`.
+pub fn chamfer(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Brep, InsertError> {
+    blended(
+        b,
+        edges,
+        Size::Chamfer(Chamfer::Equal(mm(d))),
+        Section::Chord,
+    )
+}
+
+/// The fillet SolidCraft's default makes: the picks at `ps` with their tangent chain.
+pub fn round_chain(b: &Brep, ps: &[[f64; 3]], r: f64) -> Result<Brep, InsertError> {
+    let picks = edges_at(b, ps);
+    round(b, &chain(b, &picks), r)
+}
+
+/// The chamfer SolidCraft's default makes: the picks at `ps` with their tangent chain.
+pub fn chamfer_chain(b: &Brep, ps: &[[f64; 3]], d: f64) -> Result<Brep, InsertError> {
+    let picks = edges_at(b, ps);
+    chamfer(b, &chain(b, &picks), d)
+}
+
+/// The refusal of a blend that must not build; a body built is reported by its volume.
+pub fn refused(r: Result<Brep, InsertError>) -> InsertError {
+    match r {
+        Ok(b) => panic!("built, volume {}", vol(&b)),
+        Err(e) => e,
+    }
+}
+
+pub fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+pub fn area(b: &Brep) -> f64 {
+    scx_mass::area(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+pub fn face_area(f: scx_brep::Face<'_>) -> f64 {
+    scx_mass::face_area(
+        f,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The body is one solid under the full check (SolidCraft's `validity().is_empty()` and
+/// `closed`).
+pub fn sound(case: &str, b: &Brep) {
+    let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(
+        report.is_clean() && report.class == Class::Solid,
+        "{case}: {report:?}"
+    );
+}
+
+/// The relative difference of `a` from `b`.
+pub fn rel(a: f64, b: f64) -> f64 {
+    (a - b).abs() / b.abs()
+}
