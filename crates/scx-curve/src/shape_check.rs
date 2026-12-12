@@ -1323,9 +1323,15 @@ impl Run<'_> {
         let Some(over) = Extent1d::new(a, b) else {
             return Ok(None);
         };
-        let zeros =
-            self.curve
-                .property_zeros(over, Property::Radius(tol), EFF_ZERO, budget, stop)?;
+        // A radius proved below the tolerance where it is read is the run's failure, so the
+        // search ends at the first ([`Curve::property_zeros_to_positive`], row `PF3293`).
+        let zeros = self.curve.property_zeros_to_positive(
+            over,
+            Property::Radius(tol),
+            EFF_ZERO,
+            budget,
+            stop,
+        )?;
         let kept = zeros.as_slice();
         if let Some(z) = kept.iter().find(|z| matches!(z, Zero::At(_))) {
             return Ok(Some(Verdict::Fails(z.start())));

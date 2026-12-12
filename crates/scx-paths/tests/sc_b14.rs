@@ -73,6 +73,24 @@ fn clean(b: &Brep) {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// A screw sweep's body is clean: the Full check finds nothing, and every use lifts onto its
+/// edge within the resolution's `approx`. A helical path is its walls' net row, recorded on
+/// each wall within the net's certified bound of the definition (under `approx`, PF2389), so
+/// it is read at `approx`, as `scx-make`'s screw tests read it; [`clean`]'s 1e-7 is for
+/// exact edges (PF3074).
+fn screw_clean(b: &Brep) {
+    let d = doc();
+    let found = scx_check::check(b, &mut PlainCx::new().cx(&d), scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert_eq!(found.class, scx_check::Class::Solid);
+    let tol = Tolerance {
+        space: d.resolution().approx().mm(),
+        ..Tolerance::default()
+    };
+    let bad = violations(&b.edit(), tol);
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 fn p3(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
 }
@@ -292,13 +310,13 @@ fn a_radial_law_whose_turns_overlap_is_refused_as_running_into_itself() {
 }
 
 /// `helix.rs::a_section_plane_5e7_off_the_axis_judged_like_solidcore_refuses_overlapping_turns`:
-/// a section whose plane is 5e-7 off the axis (above the resolution), its turns overlapping
-/// (a disc 4 tall at pitch 3). The pin refuses it (it unions overlapping turns only on the
-/// axial plane). A refusal passes; a body must be what the refusal guarded against getting
-/// wrong: Full-clean and the union of the turns, as on the axial plane
+/// a section whose plane is 5e-7 off the axis (above SolidCraft's resolution, within this
+/// document's zone of 1e-5, so `scx_make::screw` takes the axis as in the plane), its turns
+/// overlapping (a disc 4 tall at pitch 3). The pin refuses it (it unions overlapping turns
+/// only on the axial plane). A refusal passes; a body must be what the refusal guarded
+/// against getting wrong: clean and the union of the turns, as on the axial plane
 /// (`coil_volume_is_section_times_helix_length`), to the offset's order.
 #[test]
-#[ignore = "PF3074: sweep_helix off the axial plane fails the Full check (PcurveOffEdge)"]
 fn a_section_plane_5e7_off_the_axis_judged_like_solidcore_refuses_overlapping_turns() {
     let off = plane(p3(0.0, 5e-7, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0));
     let e = coil(
@@ -312,7 +330,7 @@ fn a_section_plane_5e7_off_the_axis_judged_like_solidcore_refuses_overlapping_tu
     let Ok(e) = e else {
         return;
     };
-    clean(&e);
+    screw_clean(&e);
     let disc_area = 4.0 * PI;
     let union_area =
         disc_area + 2.0 * (disc_area - (8.0 * fmath::acos(0.75) - 1.5 * 7.0_f64.sqrt()));
@@ -331,7 +349,6 @@ fn a_section_plane_5e7_off_the_axis_judged_like_solidcore_refuses_overlapping_tu
 /// the circle on the line nearest the axis, and a plane tilted 45 degrees whose speed passes
 /// zero inside the circle, fold: refused.
 #[test]
-#[ignore = "PF3074: sweep_helix off the axial plane fails the Full check (PcurveOffEdge)"]
 fn a_screw_section_is_refused_only_where_it_folds() {
     let z = v3(0.0, 0.0, 1.0);
     let go = |pl: &Frame, x: f64| coil(&disc((x, 0.0), 2.0), pl, Point3::ORIGIN, z, 8.0, 1.0);
@@ -345,8 +362,7 @@ fn a_screw_section_is_refused_only_where_it_folds() {
         ("across the axis", xy(), 20.0),
     ] {
         let b = go(&pl, x).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        let bad = violations(&b.edit(), Tolerance::default());
-        assert!(bad.is_empty(), "{what}: {bad:?}");
+        screw_clean(&b);
         assert!(volume(&b) > 0.0, "{what}");
     }
     for (what, pl) in [("on the nearest line", off), ("tilted", tilted)] {
@@ -385,7 +401,6 @@ fn cone_from_a_circle_to_a_point() {
 /// coil (a 1 mm wire 20 out, six turns of pitch 4) cut in two across its axis by the box
 /// above z = 12.5: the whole and the two halves each measure `pi r^2 * 2 pi R * turns`.
 #[test]
-#[ignore = "PF3075: boolean of a helix coil and a block is Unsupported(Nurbs, Imprint)"]
 fn the_halves_of_a_split_smlib_coil_measure_as_the_whole() {
     let pl = plane(Point3::ORIGIN, v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0));
     let wire = coil(
@@ -410,10 +425,11 @@ fn the_halves_of_a_split_smlib_coil_measure_as_the_whole() {
     .body;
     let analytic = PI * TAU * 20.0 * 6.0;
     near(volume(&wire), analytic, 1e-3, "the whole coil");
+    screw_clean(&wire);
     let upper = combine(&wire, &top, BooleanOp::Intersect);
     let lower = combine(&wire, &top, BooleanOp::Subtract);
-    clean(&upper);
-    clean(&lower);
+    screw_clean(&upper);
+    screw_clean(&lower);
     near(
         volume(&upper) + volume(&lower),
         analytic,

@@ -541,3 +541,43 @@ fn a_vertical_pair_over_close_knots_is_decided_in_bounded_work() {
     assert_eq!(test, ShapeTest::Radius);
     assert!((at - 0.499_37).abs() < 1e-5, "{at}");
 }
+
+/// Row `PF3293`: a glyph's cubic whose end handle stops `d` short of its end point along its
+/// leg (not collapsed, so not a zero-speed end) has a radius that falls far below test 14's
+/// tolerance just before the end (minimum 3.0e-5 mm at `d = 1e-6`, 2.1e-13 mm at `d = 1e-9`,
+/// read in exact rational arithmetic; the tolerance is 1.4e-3), so it fails there, as the
+/// pin's test 14 does (`CurveCusp`). Next to the end the radius is a quotient of
+/// near-parallel partials whose enclosure holds the tolerance at every width, and the search
+/// split there to the float until the budget ran out; it now ends at the first piece middle
+/// read below the tolerance, within a bounded share of the budget. At `d = 1e-3` the least
+/// radius is 0.030 mm, above the tolerance: it passes.
+#[test]
+fn a_handle_stopped_just_short_of_its_end_fails_test_14_in_bounded_work() {
+    let tip = [10.0, 10.0, 0.0];
+    let leg = 116f64.sqrt();
+    let near = |d: f64| {
+        let h = [tip[0] - d * 4.0 / leg, tip[1] - d * 10.0 / leg, 0.0];
+        curve(
+            3,
+            &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            &[[0.0, 0.0, 0.0], [6.0, 0.0, 0.0], h, tip],
+        )
+    };
+    for ends in [[EndSupport::Free; 2], [EndSupport::BoundsPlane; 2]] {
+        for d in [1e-6, 1e-9] {
+            let mut budget = Budget::new(1_000_000);
+            let v = ShapeCheck {
+                curve: near(d),
+                ends,
+                res: Resolution::DEFAULT,
+            }
+            .run(&mut budget, &Stop::new())
+            .unwrap();
+            assert!(
+                matches!(v, ShapeVerdict::Fails { test: ShapeTest::Radius, at } if at > 1.0 - 1e-5 && at < 1.0),
+                "{d} {ends:?}: {v:?}"
+            );
+        }
+        assert_eq!(run_on(near(1e-3), ends), ShapeVerdict::Passes, "{ends:?}");
+    }
+}
