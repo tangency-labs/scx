@@ -92854,3 +92854,19 @@ Tests: `scx-paths` `sc_b14::the_halves_of_a_split_smlib_coil_measure_as_the_whol
 period below a closed screw wall's net box bounds as the same pcurve inside it). No pin test
 to port (the pin's test is SolidCraft's `display_plan_tests.rs`, restated in `sc_b14`). No
 test removed.
+
+**Costs** (instructions:u, one pinned core, best of 3, op = run less inputs-only; scx in the
+test profile, debug assertions on; the pin a release probe, one call per process):
+
+| coil (6 turns) with the block | main | branch | pin |
+|---|---|---|---|
+| intersect | 18.40G (refuses Pcurve) | 15.56G (builds) | 0.319G (builds) |
+| subtract | 18.42G (refuses Pcurve) | 15.54G (builds) | 0.311G (builds) |
+
+The fix adds no work (a period test per bracket); the branch is cheaper than main's refusal,
+which spent its time on fits that could not end. scx is about 49 times the pin on this case
+(filed for a perf row).
+
+Check lines: retries: none. sampled: none (the net bound is the wall's certified bound).
+slow-downs: none added; scx at about 49x the pin on the coil boolean, before and after.
+pin-shape: none. solidcore bugs: none.
