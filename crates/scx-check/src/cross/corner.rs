@@ -2693,14 +2693,8 @@ fn edge_bound(
             .zip(slopes)
             .zip(m.face_gaps)
             .enumerate()
-            .filter_map(|(f, x)| Some((path(f, 2.0 * band)?, x)))
-            .map(|(k, ((&t, slope), fg))| {
-                // A pole face's slope is `M`'s, the face as evaluated within `fg` of `M` at equal
-                // parameters: its band point and trim point move by `fg` each, in the plane and
-                // along `n` (row `PF2654`), so `2 fg (1 + G)` more; 0 for a regular face.
-                let g = (slope * slope - 1.0).max(0.0).sqrt();
-                (t + (band + t) * k * g + 2.0 * fg * (1.0 + g)) * (1.0 + 8.0 * f64::EPSILON)
-            })
+            .filter_map(|(f, x)| Some((path(f, 2.0 * band + 2.0 * x.1)?, x)))
+            .map(|(k, ((&t, slope), fg))| face_term(t, band, k, slope, fg))
             .fold(f64::INFINITY, f64::min);
         let mut b = m
             .in_bound
@@ -2715,11 +2709,8 @@ fn edge_bound(
                 .zip(slopes)
                 .zip(m.face_gaps)
                 .enumerate()
-                .filter_map(|(f, x)| Some((path(f, 2.0 * wide)?, x)))
-                .map(|(k, ((&t, slope), fg))| {
-                    let g = (slope * slope - 1.0).max(0.0).sqrt();
-                    (t + (wide + t) * k * g + 2.0 * fg * (1.0 + g)) * (1.0 + 8.0 * f64::EPSILON)
-                })
+                .filter_map(|(f, x)| Some((path(f, 2.0 * wide + 2.0 * x.1)?, x)))
+                .map(|(k, ((&t, slope), fg))| face_term(t, wide, k, slope, fg))
                 .fold(f64::INFINITY, f64::min);
             let half = 0.5 * ((end - m.v).length() + m.gap);
             b = b.max(((wide * wide + lift * lift).sqrt() + half) * (1.0 + 16.0 * f64::EPSILON));
@@ -2727,6 +2718,20 @@ fn edge_bound(
         (b <= m.allowed).then_some(b)
     };
     bound(slopes)
+}
+
+/// One face's term in [`edge_bound`]: the height along `n` of a point over a band `band` wide
+/// above its trim point, the trim within `t` of the edge, on a face of slope bound `slope`
+/// (`sqrt(1 + G^2)`) whose height is read along a path at most `k` times the segment's length.
+/// A pole face's slope is `M`'s, the face as evaluated within `fg` of `M` at equal parameters
+/// (row `PF2654`; 0 for a regular face): its band point and trim point move by `fg` each in
+/// the plane and along `n`, so the mean-value segment between the `M` points is up to
+/// `band + t + 2 fg` long (the caller asks the path for `2 band + 2 fg`), its height change
+/// read on the path at most `k G` times that, and the two ends' moves along `n` `2 fg` more:
+/// `t + (band + t) k G + 2 fg (1 + k G)`.
+fn face_term(t: f64, band: f64, k: f64, slope: f64, fg: f64) -> f64 {
+    let g = (slope * slope - 1.0).max(0.0).sqrt();
+    (t + (band + t) * k * g + 2.0 * fg * (1.0 + k * g)) * (1.0 + 8.0 * f64::EPSILON)
 }
 
 /// The sector of face `f` in the plane (module doc): swept from the out edge's cone to the
@@ -7953,6 +7958,61 @@ mod tests {
             ..region
         };
         assert!(narrow.through_pole().is_none());
+    }
+
+    /// Row `PF2998` (cone-review-1): a pole face's term with a face gap `fg > 0` read on a
+    /// path through the pole (`k` well above 1). The band point and the trim point are face
+    /// points within `fg` of `M`'s at equal parameters, so the segment between `M`'s points is
+    /// up to `band + t + 2 fg` long; read on the path, `M`'s height changes by up to `k G` times
+    /// that, and the two face points sit `fg` off `M` along `n` each. The worst case of that
+    /// argument, `t + k G (band + t + 2 fg) + 2 fg`, is within the term; a face-gap part not
+    /// scaled by the path, `2 fg (1 + G)`, is not.
+    #[test]
+    fn a_pole_face_s_gap_is_read_on_the_path() {
+        let o = ([0.0, 0.0, 0.0], 1.0);
+        let (surf, p) = bezier(&[
+            [o, ([1.0, 0.0, 0.0], 1.0), ([2.0, -1.0, 0.0], 1.0)],
+            [o, ([1.0, 1.0, 0.0], 1.0), ([1.5, 1.5, 0.0], 1.0)],
+            [o, ([0.0, 1.0, 0.0], 1.0), ([0.0, 2.0, 0.0], 1.0)],
+        ]);
+        let Some(read) = pole_read(&surf, &p, None, 0.5) else {
+            panic!("the fan is read about its pole")
+        };
+        let [e1, e2, _] = p.frame().map(|[x, y, z]| Vec3::new(x, y, z));
+        let region = PoleRegion {
+            sides: &read.sides,
+            ends: &read.ends,
+            fan: &read.dirs,
+            off: 0.0,
+            reach: 0.5 + read.gap,
+        };
+        let (inner, r) = (0.05, 0.3);
+        let (band, t, fg, slope) = (1e-3_f64, 4e-4_f64, 2e-4_f64, 3.0_f64);
+        // a cone wide enough with the fan to span a turn: the path goes through the pole
+        // (from a point on the bending line, as in the test above)
+        let w = Vec3::new(0.4, -0.04, 0.0);
+        let mut wide = Dirs::none();
+        wide.arc(fmath::atan2(w.dot(e2), w.dot(e1)), 0.0);
+        wide.arc(fmath::atan2(e2.y, e1.y), 5.5);
+        let Some(k) = region.path(&wide, 2.0 * band + 2.0 * fg, inner, r) else {
+            panic!("a path through the pole is proved")
+        };
+        assert!(k > core::f64::consts::SQRT_2, "{k}");
+        let g = (slope * slope - 1.0).sqrt();
+        let worst = t + k * g * (band + t + 2.0 * fg) + 2.0 * fg;
+        let term = face_term(t, band, k, slope, fg);
+        assert!(term >= worst, "{term} {worst}");
+        // the face-gap part not scaled by the path falls short of the worst case
+        let unscaled = t + (band + t) * k * g + 2.0 * fg * (1.0 + g);
+        assert!(
+            unscaled * (1.0 + 8.0 * f64::EPSILON) < worst,
+            "{unscaled} {worst}"
+        );
+        // with no face gap the two agree: the fix moves nothing there
+        assert_eq!(
+            face_term(t, band, k, slope, 0.0),
+            (t + (band + t) * k * g) * (1.0 + 8.0 * f64::EPSILON)
+        );
     }
 
     /// Row `PF2654`: the octant's pole read by the band route alone (the face past the run
