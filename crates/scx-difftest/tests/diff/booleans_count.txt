@@ -56,7 +56,7 @@ booleans/2826-cut-up-to-face-leaves-no-skin#6 built truth+pin pin=built
 booleans/2896-join-arm-end-into-ring-wall#6 built truth+pin pin=built
 booleans/2896-join-arm-end-near-ring-wall-gap#6 built truth+pin pin=built
 booleans/2904-countersunk-hole-with-distant-body#7 built pin pin=built
-booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 built truth+pin pin=built
+booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 built sampled owed=BridgeGap pin=built
 booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 built truth+pin pin=built
 booleans/3012-filleted-boxes-1e-4-apart-cut-reversed#12 built truth+pin pin=built
 booleans/3012-filleted-boxes-1e-4-apart-cut#12 built truth+pin pin=built

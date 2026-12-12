@@ -88367,3 +88367,113 @@ Full-clean, no assumption).
 - Test: holed_block_reblend now asserts the edge-67 NotTangent answer (in (1e-8, 3e-8)), so PF3022 moves it on purpose;
   its comment no longer says the proof does not decide.
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3002 rule 1 as built (12-06, area-rod-nudge-3): an edge's overlap on a face is bridged over gaps below the resolution, recorded
+
+Stage 2's bridging (`scx-boolean/src/contact.rs` `ef`, PF2989) now grows the face's box by the coincidence (the larger
+of the recorded accuracies and the contact tolerance, the resolution) plus the rounding of copies, not by the rounding
+of copies alone. That follows Brett's 12-10 sub-resolution ruling: (a) two places closer than the resolution are one
+place, and (e) nothing at or above the resolution is closed. Each gap between two overlap pieces of one wide run is
+measured: the edge's normal distance from the face's surface (the foot sought over the whole surface, not inside
+the exact box; corrected by rod-nudge-4), at the gap's quarter points (`Basis::Measured`, sampled). The gap is bridged only where that distance is below the coincidence by more than the
+rounding of copies, so a strip at exactly the resolution stays. A bridged span carries its largest gap
+(`Span::bridged`). The imprint maps it to the edge's draft pieces over the span (`Imprint::bridged`). The build
+raises each piece's recorded accuracy to the gap, `Measured`, with a `Raise` and an `AccuracyRaised` warning
+(`build::record_bridged`), as `record_film` does for ruling (d).
+
+No pin function is ported: the pin answers this case through SMLib's coincidence tolerance. Mapping: none (scx's
+own stage 2).
+
+Pocket (`api_cases` `a_pocket_tangent_to_a_bore_just_past_its_axis_cuts`, #17098, shortfall `s` of the pocket's top
+under the end face): at 1e-9, 1e-7, 1.524e-6 and 9.9e-6 main ended in `Defect(LooseSpan)` (edge 18, the bore's end
+circle, read on the pocket's top in two pieces split where it grazes the pocket's tangent side); the branch builds
+one solid (its shell and the outside's: the two shells the rod-nudge-2 sweep saw are right), Full clean, volume the
+strip-dropped one (truth less `taken / 2 * s`, the pin's to its digits), the gap (1e-9 at s = 1e-9) recorded
+`Measured` on the edges meeting the gap's point (the bore circle's pieces over the span are gone with the strip), with
+`AccuracyRaised` warnings. At exactly 1e-5 the strip stays (ruling (e)) and the cut still ends in
+`Defect(LooseSpan)` as on main: the stage-2 reach still reads the circle as lying on the top (within the contact,
+not proved past it) though the gap is not bridged. Kept as the ignored strict test
+`a_pocket_the_resolution_short_of_the_end_face_keeps_the_strip_whole`; the non-strict test runs it.
+
+Tests changed on purpose: the pocket test's truth at 1.524e-6 kept the strip (the exact boxes' volume); it now
+expects the strip-dropped volume, as the 12-10 ruling makes the strip absent; what the old truth proved (the exact
+cut) is not a valid answer under the ruling. The strict twin `..._whole` was ignored (LooseSpan) and now runs over the
+four sub-resolution shortfalls. None removed.
+
+Rod sweep (rod-nudge-2's 480 cases, `rod_into_thread`, seams x axes x moves x ops), branch against main 2af3ff192b's
+table: B/Bd/R/T 193/125/153/9 -> 196/123/152/9, identical to the rule-1 prototype case by case. Moved: SEAMS[3] x
+-1e-13 u/rt/tr UvGap -> clean; built-with-findings -> refused Nurbs/Imprint on SEAMS[2] x -1e-11 u/tr, x -3e-6 rt and
+SEAMS[3] y -3e-6 rt; refused -> built-with-findings on SEAMS[2] x -1e-10 rt, -1e-9 u/rt and SEAMS[3] y +1e-5 u/tr. No
+built volume off the moved quadrature by more than 1e-8.
+
+Cost, instructions:u, one pinned core, best of 3, op alone (op run less operands-only run), scx test binaries
+with debug assertions off, the pin's release probe; one host:
+
+| case | main 9e40a961d7 | branch | pin ba1011fe0d |
+|---|---|---|---|
+| pocket s 1.524e-6, subtract | 4.26M (Defect) | 15.44M | 2300.24M |
+| rod SEAMS[0] unmoved, union | 15733.31M | 15732.98M | 2509.45M |
+| rod SEAMS[3] x -1e-13, union | 9719.22M (UvGap) | 17233.48M | 2481.46M |
+
+The pocket is 0.0067x the pin. The rod union is 6.3x the pin on main and branch alike (pre-existing). SEAMS[3] x
+-1e-13 costs 1.77x main: main's answer left a uv gap; the branch builds it clean at about the unmoved case's cost
+(6.9x the pin, as the unmoved union's 6.3x).
+
+Check lines: retries: none (the bridged read is the PF2989 read over a wider box, decided up front where the exact
+read gave more than one overlap; an unbridged gap is not read again). slow-downs: one more read over a wider box and
+three surface feet per gap, only where the exact read gave several overlaps (as before); SEAMS[3] x -1e-13 union
+9719M -> 17233M (1.77x main, was a gapped answer); pocket 4.26M -> 15.44M (was a Defect). sampled: the gap is a
+`Basis::Measured` record (sampled at the quarter points), not an Owed site. pin-shape: none. solidcore bugs:
+`pin-moved-rod-wrong-body` (new).
+## PF3002 rule 1 review fixes as built (12-06, area-rod-nudge-4): a dropped strip is always recorded
+
+bridge-review-1 (notes) F1: with the pocket of #17098 moved into the bore by `dl` on one or both sides (1e-6, 1e-7)
+and its top `s` = 1e-7 short of the end face, the cut built one solid, Full clean, at the strip-dropped volume, but
+recorded nothing: `build::record_bridged`'s fallback (the bridged edge's pieces gone with the strip) took only draft
+edges with an end vertex within the zone of the gap's point, and the result's vertices there, where the moved wall
+meets the bore, lie `sqrt(2 r dl)` away (3e-3 at 1e-6). Fix: the fallback takes the draft edges whose curve passes
+within the zone of the point (`geom::passes_within`: the point's foot on the edge's piece, a NURBS edge skipped by
+its control hull; the moved wall's top edge passes `dl` from it), and a bridged span that still maps to no edge is a
+build defect, never a silent success. A span whose pieces only met or overlapped (gap 0), or whose largest gap is within
+the rounding of copies, closed nothing and records nothing: the first CI run showed rule 1 recording such spans (the
+coplanar discs' rims at d = 1e-9, gap 0, whose edge the union merged away; pin_fix_pf44's sliver boss, gap 3.7e-15),
+which the new defect then refused.
+
+Count files re-blessed on purpose: `booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8` built
+truth+pin -> built sampled owed=BridgeGap, `pin_tests/pt-5c47f82412f417a2#0` built -> built owed=BridgeGap (the basis
+change, same bodies); eight pin_tests refused `thinner_than_resolution` -> built (pin=built; the progress run's body check passes,
+no new failing body): pt-31242ea64ff0495b, pt-44f247c1df3cfae3, pt-7a1b27de0c286f56, pt-82f01eb71c8c1354, pt-95205ef04bac362b,
+pt-9ebf1bde16a6b20f, pt-c122474237bb9552, pt-de706a0f0a35c7b1 (main's file still listed them refused; rule 1's bridging
+reaches them, as CI does not fail on a better outcome).
+
+Bridge choice owes `Owed::BridgeGap` (189, coordinator ruling 12-12): the gap is the edge's normal distance from the
+face's surface (the foot sought over the whole surface, not inside the face's exact box as rule 1's section and the
+`contact.rs` comment said; both corrected), measured at the gap's three quarter points. Between them the gap is bounded
+only by the wide read (the box grown by coincidence and rounding through the least chord speed, which on a cone or
+sphere can let the 3D growth exceed it by the speed ratio). So the bridge-or-not choice is a branch pick from samples,
+and the record on the bridged edges is now `Basis::Sampled { owed: BridgeGap }` (was `Measured`), with the same
+`Raise` and `AccuracyRaised` warning. Owed: a certified sup of the distance over the gap (closed form for line/circle
+vs plane/cylinder, Lipschitz otherwise); tier-L certify row to be numbered by the coordinator.
+
+Tests: `api_cases` `a_pocket_moved_into_the_bore_on_one_side_records_the_dropped_strip` and
+`..._on_both_sides_...` (two gaps on the bore's end edge), `dl` 1e-6 and 1e-7, `s` 1e-7, strict: one solid, Full
+clean, volume the strip-dropped truth (closed form with the bore's section clipped at the moved sides), a raised record
+`Sampled { BridgeGap }` below the resolution on each raised edge with its warning. The pocket tests now assert
+`Sampled { BridgeGap }` instead of `Measured` (on purpose: the basis changed). None removed.
+
+Cost, instructions:u, op alone (op run less operands-only run), best of 3, one pinned core; scx test binaries with
+debug assertions off on one host, the pin's release probe on another (instruction counts, not times):
+
+| case | main 8b4496b713 | rule 1 fac2b37131 | branch | pin ba1011fe0d |
+|---|---|---|---|---|
+| pocket s 1.524e-6 | 5.00M (Defect) | 17.95M | 16.16M | 2547.87M |
+| s 1e-7, one side in 1e-6 | 5.10M (Defect) | 17.36M (unrecorded) | 17.37M | 2752.27M |
+| s 1e-7, both sides in 1e-6 | 5.04M (Defect) | 15.39M (unrecorded) | 17.32M | 3028.53M |
+
+- retries: none (the fallback to edges passing the gap's point is taken where the bridged edge's own pieces are gone,
+  decided from the draft, not after a failure; no work is repeated).
+- slow-downs: one foot of the gap's point on each draft edge, only for a bridged span whose edge the build left
+  nowhere (`// perf:` at the site): both-sides repro 15.39M -> 17.32M (+12.5% over rule 1); the other two within noise.
+  All are 0.006x the pin or less.
+- sampled: `scx-boolean/src/build.rs` `record_bridged`, `Owed::BridgeGap`, on every bridged span (the pocket's four
+  sub-resolution shortfalls, the moved-side repros, rod sweep cases rule 1 bridges). solidcore bugs: none new.
+  pin-shape: none.

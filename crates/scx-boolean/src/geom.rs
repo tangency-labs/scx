@@ -374,6 +374,39 @@ pub(crate) fn edge_foot(
     }))
 }
 
+/// Whether the curve over `interval` passes within `reach` of `p`, its ends included: the
+/// foot of `p` on that piece ([`Curve::invert_within`], [`Curve::foot_within`]), a NURBS
+/// curve's skipped without a search when its control hull lies farther ([`hull_beyond`]).
+/// Unlike [`edge_foot`], a foot at an end counts.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`] from the search; a build
+/// defect for a NURBS curve whose weights are not all positive (a draft edge's own curve).
+pub(crate) fn passes_within(
+    curve: &Curve,
+    interval: Extent1d,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    budget.charge(1)?;
+    if let Curve::Nurbs(n) = curve
+        && hull_beyond(n, interval, p, reach)
+    {
+        return Ok(false);
+    }
+    let inv = curve
+        .invert_within(p, Some(&interval), budget, stop)
+        .map_err(|e| match e {
+            CurveError::Exhausted(x) => BooleanError::of_budget(x),
+            CurveError::Stopped => BooleanError::Cancelled,
+            _ => BooleanError::Defect(BooleanDefect::Build),
+        })?;
+    Ok(curve.foot_within(&interval, p, inv).distance <= reach)
+}
+
 /// Whether every span of `n` over `interval` has its control points' box farther than
 /// `reach` from `p` (a rational curve's weights are positive, so each span lies in its
 /// points' hull). `false` when `interval` runs past the knots' domain, where the end
