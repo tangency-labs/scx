@@ -64,7 +64,9 @@ fn shaft_in_hub(side: f64, turned: f64, aim: f64) -> Gap {
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
     let shaft = external(&rack, budget, stop).unwrap_or_else(|e| panic!("{e}"));
     let hub = hub(&rack, &fit, budget, stop).unwrap_or_else(|e| panic!("{e}"));
-    let shaft = Body::of_outline(&shaft, Material::Inside).placed(turned, Point2::new(0.0, 0.0));
+    let shaft = Body::of_outline(&shaft, Material::Inside)
+        .placed(turned, Point2::new(0.0, 0.0))
+        .unwrap_or_else(|e| panic!("{e}"));
     run(&shaft, &Body::of_outline(&hub, Material::Outside), aim)
 }
 
@@ -116,7 +118,10 @@ fn bodies_and_reach_are_checked() {
             "{bad}"
         );
     }
-    let at = |x: f64, y: f64| a.placed(0.0, Point2::new(x, y));
+    let at = |x: f64, y: f64| {
+        a.placed(0.0, Point2::new(x, y))
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
     let Gap::Apart { low, high, .. } = run(&a, &at(1.25, 0.0), aim) else {
         panic!("a quarter apart")
     };
@@ -142,11 +147,68 @@ fn bodies_and_reach_are_checked() {
         run(&at(0.15, 0.0), &hole, aim),
         Gap::Meeting { .. }
     ));
-    let lost = a.placed(0.0, Point2::new(f64::NAN, 0.0));
-    assert!(matches!(
-        gap(&a, &lost, aim, &mut Budget::unlimited(), &Stop::new()),
-        Err(TeethError::Refused(_))
-    ));
+}
+
+/// A part is not turned or placed by an angle or an axis point that is not finite (PF3235):
+/// refused at the call, where `gap` used to refuse the built part later. The origin is a valid
+/// axis point (it is a position, not a direction).
+#[test]
+fn a_part_turned_or_placed_by_what_is_not_a_number_is_refused() {
+    let a = outline(
+        &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        Material::Inside,
+    );
+    let origin = Point2::new(0.0, 0.0);
+    let angle = TeethError::Refused(TeethRefusal::AngleNotFinite);
+    let axis = TeethError::Refused(TeethRefusal::AxisNotFinite);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(a.turned(bad).err(), Some(angle), "turned {bad}");
+        assert_eq!(a.placed(bad, origin).err(), Some(angle), "placed {bad}");
+        for at in [Point2::new(bad, 0.0), Point2::new(0.0, bad)] {
+            assert_eq!(a.placed(0.0, at).err(), Some(axis), "axis {at:?}");
+        }
+    }
+    // an angle that is not finite is named before the axis
+    assert_eq!(
+        a.placed(f64::NAN, Point2::new(f64::NAN, 0.0)).err(),
+        Some(angle)
+    );
+    assert!(a.turned(1.0).is_ok());
+    assert!(a.placed(1.0, origin).is_ok());
+}
+
+/// A loop that does not close, or crosses or touches itself, is no part (PF3235).
+#[test]
+fn an_outline_that_is_open_or_not_simple_is_refused() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let refused = |segments: &[Segment]| Body::from_segments(segments, Material::Inside).err();
+    let square = loop_of(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    // the last side stops short of the start by 0.01
+    let mut open = square.clone();
+    open[3] = Segment::line(p(0.0, 1.0), p(0.0, 0.01));
+    // the same, with the joint between two sides missing instead
+    let mut missed = square.clone();
+    missed[1] = Segment::line(p(1.0, 0.0), p(1.0, 0.5));
+    // a bow tie crosses itself at (0.5, 0.5)
+    let bow = loop_of(&[[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]);
+    // a loop with a spur doubled back along its own side touches itself
+    let spur = loop_of(&[[0.0, 0.0], [2.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    for (what, segments, refusal) in [
+        ("open at the end", open, TeethRefusal::OutlineOpen),
+        ("open at a joint", missed, TeethRefusal::OutlineOpen),
+        ("crossing", bow, TeethRefusal::OutlineNotSimple),
+        ("touching", spur, TeethRefusal::OutlineNotSimple),
+    ] {
+        assert_eq!(
+            refused(&segments),
+            Some(TeethError::Refused(refusal)),
+            "{what}"
+        );
+    }
+    // within the resolution a loop closes, and a simple one is still a part
+    let mut tight = square;
+    tight[3] = Segment::line(p(0.0, 1.0), p(0.0, 1e-7));
+    assert_eq!(refused(&tight), None);
 }
 
 /// SolidCraft's `bodies_and_reach_are_checked`, its refusals of the outline itself: a loop

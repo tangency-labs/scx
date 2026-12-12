@@ -31,9 +31,10 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::jet::Jet2;
 use scx_num::trig::Trig;
+use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_nurbs::fit::CurveFn;
-use scx_planar::{Segment, loop_orientation};
+use scx_planar::{PlanarError, Polycurve, Segment, loop_orientation};
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, refused};
 use crate::outline::{Outline, Piece, Side};
@@ -585,7 +586,10 @@ impl Body {
     /// [`TeethRefusal::OutlineNotFinite`] for a coordinate that is not finite;
     /// [`TeethRefusal::OutlineNoArea`] for a loop whose signed area is not proved above or
     /// below zero (a loop of two points); [`TeethRefusal::OutlineClockwise`] for a loop that
-    /// runs clockwise.
+    /// runs clockwise; [`TeethRefusal::OutlineOpen`] for a loop whose end is further than the
+    /// default resolution from its start (or a joint that misses);
+    /// [`TeethRefusal::OutlineNotSimple`] for one that crosses or touches itself;
+    /// [`TeethRefusal::OutlineInvalid`] for another fault `scx_planar::Polycurve::new` names.
     pub fn from_segments(loop_: &[Segment], material: Material) -> Result<Self, TeethError> {
         let shapes = loop_
             .iter()
@@ -593,6 +597,22 @@ impl Body {
             .collect::<Result<Vec<_>, TeethError>>()?;
         if !shapes.iter().all(Shape::is_finite) {
             return Err(refused(TeethRefusal::OutlineNotFinite));
+        }
+        // Closed and simple, by scx-planar's own loop check (the default resolution): the
+        // crossing and touching tests are its, not a second copy.
+        match Polycurve::new(loop_.to_vec(), Resolution::DEFAULT) {
+            Ok(chain) if !chain.closed() => return Err(refused(TeethRefusal::OutlineOpen)),
+            Ok(_) => {}
+            Err(PlanarError::Open { .. }) => return Err(refused(TeethRefusal::OutlineOpen)),
+            // A loop that doubles back on itself (two points) encloses no area: named below.
+            Err(PlanarError::Empty { .. }) => {}
+            Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. }) => {
+                if loop_orientation(loop_).is_none() {
+                    return Err(refused(TeethRefusal::OutlineNoArea));
+                }
+                return Err(refused(TeethRefusal::OutlineNotSimple));
+            }
+            Err(e) => return Err(refused(TeethRefusal::OutlineInvalid(e))),
         }
         match loop_orientation(loop_) {
             Some(true) => {}
@@ -660,8 +680,10 @@ impl Body {
 
     /// The part turned about its axis by `angle`, on top of any turn it has, from
     /// [`fmath::sin_cos`] of the angle.
-    #[must_use]
-    pub fn turned(&self, angle: f64) -> Self {
+    pub fn turned(&self, angle: f64) -> Result<Self, TeethError> {
+        if !angle.is_finite() {
+            return Err(refused(TeethRefusal::AngleNotFinite));
+        }
         let (s, c) = fmath::sin_cos(angle);
         let items = self
             .items
@@ -674,24 +696,39 @@ impl Body {
                 }
             })
             .collect();
-        Self::from_items(items, self.material, self.teeth, self.per_tooth)
+        Ok(Self::from_items(
+            items,
+            self.material,
+            self.teeth,
+            self.per_tooth,
+        ))
     }
 
     /// The part turned about its axis (the origin of its outline) by `angle` and then moved so
     /// that its axis is at `axis`, in place of any earlier placement. The turn is from
     /// [`fmath::sin_cos`] of the angle: the placed part is the one those doubles define.
-    #[must_use]
-    pub fn placed(&self, angle: f64, axis: Point2) -> Self {
+    ///
+    /// # Errors
+    /// [`TeethRefusal::AngleNotFinite`] for an angle that is infinite or NaN;
+    /// [`TeethRefusal::AxisNotFinite`] for an axis point with an infinite or NaN coordinate.
+    /// (The axis is a position: the origin is a valid one.)
+    pub fn placed(&self, angle: f64, axis: Point2) -> Result<Self, TeethError> {
+        if !angle.is_finite() {
+            return Err(refused(TeethRefusal::AngleNotFinite));
+        }
+        if !(axis.x.is_finite() && axis.y.is_finite()) {
+            return Err(refused(TeethRefusal::AxisNotFinite));
+        }
         let (s, c) = fmath::sin_cos(angle);
         let items = self
             .items
             .iter()
             .map(|p| p.placed([c, s], [axis.x, axis.y]))
             .collect();
-        Self {
+        Ok(Self {
             items,
             ..self.clone()
-        }
+        })
     }
 }
 
