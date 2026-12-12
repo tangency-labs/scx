@@ -673,23 +673,89 @@ fn a_profile_past_a_bends_axis_sweeps_the_bend_by_sides() {
         ),
         "{bend:?}"
     );
-    // a single bend has no stretch to join its sides to: refused as before
-    let e = refusal(&[square(6.0)], &plain(), &bent(0.0, 2.0, 0.0)[1..]);
+}
+
+/// PF3238 (SolidCraft's `swept_run`, issue #12126): the bend of
+/// [`a_profile_past_a_bends_axis_sweeps_the_bend_by_sides`] at an end of the path, or alone.
+/// Alone, its two sides are the whole sweep: a quarter turn of the square about the axis, the
+/// square's first moment about it `6 x (25 / 2 + 1 / 2) = 78` (Pappus, side by side), so
+/// `39 pi`; both sides keep their faces, so the two segments the axis cuts are split and the
+/// one past it is a face. The quarters meet only along the axis: two solids touching there,
+/// the swept point set; the caps named are the near side's. With a stretch of 10 after it or before it, the side past the axis
+/// lies inside that stretch as before: `6 (60 + 25 pi / 4)`. Each sweep has both its caps.
+#[test]
+fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
+    let (b, faces) = make(&[square(6.0)], &bent(0.0, 2.0, 0.0)[1..]);
+    assert_volume(&b, 39.0 * PI, "lone bend");
+    // the two sides' quarters meet only along the axis: two solids (and the outside)
+    assert_eq!(b.regions().len(), 3);
+    assert_eq!(b.shells().len(), 3);
+    let bad = violations(&b.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(faces.start.is_some() && faces.end.is_some());
+    let walls = faces.walls.first().and_then(|l| l.first()).unwrap();
     assert!(
-        matches!(e, MakeError::Refused(Refusal::TightArc { piece: 0, .. })),
-        "{e:?}"
+        matches!(
+            walls[..],
+            [
+                Wall::Split { .. },
+                Wall::Face(_),
+                Wall::Split { .. },
+                Wall::Face(_)
+            ]
+        ),
+        "{walls:?}"
     );
+    let first = &bent(0.0, 2.0, 10.0)[1..];
+    let last = bent(10.0, 2.0, 0.0);
+    for (pieces, at, what) in [
+        (first, 0, "bend then stretch"),
+        (&last[..], 1, "stretch then bend"),
+    ] {
+        let (b, faces) = make(&[square(6.0)], pieces);
+        assert_volume(&b, 6.0 * (60.0 + 6.25 * PI), what);
+        let bad = violations(&b.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{what}: {bad:?}");
+        assert!(faces.start.is_some() && faces.end.is_some(), "{what}");
+        let bend = faces.walls.get(at).and_then(|l| l.first()).unwrap();
+        assert!(
+            matches!(
+                bend[..],
+                [Wall::Face(_), Wall::Buried, Wall::Face(_), Wall::Face(_)]
+            ),
+            "{what}: {bend:?}"
+        );
+    }
 }
 
 #[test]
 fn refuses_a_tight_arc() {
     let pieces = bent(0.0, 2.0, 0.0);
-    // A circle crossing the axis; one that only touches it is a horn (sweep_horn.rs).
-    let e = refusal(
-        &[vec![circle([0.5, 0.0], 2.0, true)]],
-        &plain(),
-        &pieces[1..],
+    // A circle crossing the axis; one that only touches it is a horn (sweep_horn.rs). Round
+    // one bend it sweeps by sides (PF3238): a quarter turn of its first moment about the axis,
+    // 1.5 from its centre, `4 pi x 1.5` plus twice the moment of the segment past the axis,
+    // `int (u - 1.5) 2 sqrt(4 - u^2) du` over `[1.5, 2]`.
+    let (d, r): (f64, f64) = (1.5, 2.0);
+    let h = (r * r - d * d).sqrt();
+    let segment = r * r * fmath::acos(d / r) - d * h;
+    let past = 2.0 / 3.0 * h * h * h - d * segment;
+    let (b, _) = make(&[vec![circle([0.5, 0.0], 2.0, true)]], &pieces[1..]);
+    assert_volume(
+        &b,
+        FRAC_PI_2 * (PI * r * r * d + 2.0 * past),
+        "circle by sides",
     );
+    // Two such bends one after the other are not swept by sides: refused at the first.
+    let half = [
+        pieces[1],
+        Piece::Arc {
+            centre: p3(2.0, 0.0, 0.0),
+            axis: unit(0.0, 1.0, 0.0),
+            start: p3(2.0, 0.0, 2.0),
+            angle: FRAC_PI_2,
+        },
+    ];
+    let e = refusal(&[vec![circle([0.5, 0.0], 2.0, true)]], &plain(), &half);
     assert!(
         matches!(e, MakeError::Refused(Refusal::TightArc { piece: 0, .. })),
         "{e:?}"

@@ -91805,3 +91805,41 @@ No test removed.
 - Built cases are untouched (the new code runs only on a `TooLarge` refusal).
 
 Check lines: sampled: none. retries: none (the verification build always ends in the refusal; it only decides whether the size is named, as the pin's #27797 build does; declared here and at the site). slow-downs: every one-size `TooLarge` refusal pays one blend more, the pin's own (refusal 22.16M -> 40.19M here; the site has a `// perf:` comment). pin-shape: none. solidcore bugs: `cross-shell-crossing-unchecked`.
+
+
+
+## PF3238 as built (12-06, lone-bend-1): a profile past the axis of a bend at an end of the path, or alone
+
+- **What.** `sweep::bent::takes` (KC-1, the by-sides route) no longer needs a stretch on both sides of a reached
+  bend: a bend at the path's start or end, or a lone bend (a path of one arc piece), is swept by its two sides
+  too. Each side's revolve gives its caps where the bend ends the path; the union of the two sides merges them
+  across the axis (`MergeFaces::AcrossOperandEdges`), so `SweepFaces::start`/`end` stay one face each. A bend with
+  no stretch before it starts the group with its own near side. Still refused `TightArc` as before: a closed
+  path, a corner beside the bend, two reached bends in a row (SolidCraft's `swept_run` builds those too; not
+  ported here), a helix, any shaped (twisted/scaled) frame. Exact: the cut and the revolves are as KC-1, no
+  tolerance changed.
+- **Pin.** SolidCraft's `smlib_sweeps::swept_run` (the app layer of the pin) builds it: sides of bends with no
+  stretch go in `lead`, alone when there is no stretch at all. solidcore itself refuses: `solidcore_ops::sweep::
+  sweep_placed` with `SweepFrame::Follow` on the disc case and on the 6 x 6 square round a lone radius-2 quarter
+  bend returns `Status(1025)` (SMLib's axis-inside-face), checked with a pin probe on 12-12.
+- **Tests.** Un-ignored scx-make `sc_b33_make::a_profile_reaching_far_from_where_it_starts_is_swept_whole_round_a_bend`
+  (Simpson truth, 1e-6). New `sweep::a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides`
+  (lone bend `39 pi`, walls `[Split, Face, Split, Face]`; bend then stretch and stretch then bend
+  `6 (60 + 25 pi / 4)`, walls `[Face, Buried, Face, Face]`; caps present). Changed on purpose (each case now
+  builds): `sweep::a_profile_past_a_bends_axis_sweeps_the_bend_by_sides` lost its lone-bend refusal check (moved,
+  as a build, to the new test); `sweep::refuses_a_tight_arc` now builds the crossing circle round one bend
+  (closed-form volume, circular-segment moment) and keeps the refusal on two quarter bends in a row;
+  `sweep_profiles::a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn` keeps its over/under reach
+  check on a half turn of two quarter bends and asserts one quarter bend under the reach builds; scx-frames
+  `member::a_member_refuses_tight_bends_and_an_empty_budget`: the member ending on the bend now builds,
+  `4 (40 + 3.0625 pi)` (its `TightArc` check removed on purpose: the case is no longer refused; refusal coverage
+  stays in scx-make). No other test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, op alone: run with the sweep minus run without; scx from
+  the test profile, debug assertions on; the pin's probe release). Disc case (b33): main 0.033 M (refused
+  `TightArc`), branch 148.4 M (built), pin (solidcore `sweep_placed`) 4.74 M (refused 1025). Lone 6 x 6 square, bend
+  radius 2: main 0.040 M, branch 12.2 M, pin 2.03 M (refused). SolidCraft's app-side build (`swept_run`) not
+  measured (its crate is not on the build server). No change for any path `takes` took or refused before except
+  bends at a path end (now built): the rule is the same reach check, run once.
+- sampled: none. retries: none. slow-downs: none on cases built before; the newly built cases cost above (from
+  a cheap refusal). solidcore bugs: none (solidcore refuses; SolidCraft builds; scx builds the truth). pin-shape:
+  none. Ledger: no pin function (the entry is SolidCraft's `swept_run`, not in the ledger).

@@ -14,8 +14,12 @@
 //! to face), then the stretches join neighbours first ([`super::cornered::unite`]).
 //!
 //! Taken only where it is decided whole up front ([`takes`]): an open path of lines and
-//! arcs, each such bend between two pieces that are not such bends, joined to both
-//! smoothly (no corner either side); else the walls refuse the bend as before. A profile
+//! arcs, each such bend next to no other such bend, joined smoothly (no corner) to the
+//! pieces either side it has; else the walls refuse the bend as before. A bend at an end of
+//! the path has no stretch there: the near side's cap names the sweep's. A lone bend
+//! (PF3238) is its two sides alone; turned at most half way they meet only along the axis, so
+//! the result is two solids touching there (the swept point set), each with its own caps,
+//! the near side's named. A profile
 //! segment the axis cuts names both its walls ([`Wall::Split`], the side nearer the path
 //! first) where both are faces of the result; a segment lying on the axis sweeps nothing
 //! ([`Wall::OnAxis`]); one whose faces all lie inside the stretches is [`Wall::Buried`]
@@ -130,14 +134,16 @@ pub(super) fn takes(
         return Ok(false);
     }
     let n = pieces.len();
+    // a bend at an end of the path has no stretch on that side: its sides' caps are the
+    // sweep's (PF3238, a lone bend both)
     Ok(bends.iter().enumerate().all(|(i, b)| {
         b.is_none()
-            || (i > 0
-                && i + 1 < n
-                && bends.get(i - 1).is_some_and(Option::is_none)
-                && bends.get(i + 1).is_some_and(Option::is_none)
-                && pieces.get(i).is_some_and(|(_, c)| !c)
-                && pieces.get(i + 1).is_some_and(|(_, c)| !c))
+            || ((i == 0
+                || (bends.get(i - 1).is_some_and(Option::is_none)
+                    && pieces.get(i).is_some_and(|(_, c)| !c)))
+                && (i + 1 == n
+                    || (bends.get(i + 1).is_some_and(Option::is_none)
+                        && pieces.get(i + 1).is_some_and(|(_, c)| !c))))
     }))
 }
 
@@ -154,6 +160,7 @@ fn sides(
 ) -> Result<Vec<Part>, MakeError> {
     let res = cx.doc.resolution();
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
+    let last = bend.piece + 1 == joints.len();
     let Some(&(
         Piece::Arc {
             centre,
@@ -231,7 +238,8 @@ fn sides(
     let far = 4.0 * (size + bend.radius) + 1.0;
     let mut out = Vec::new();
     for sign in [-1.0, 1.0] {
-        let corners = if sign < 0.0 {
+        let near = sign < 0.0;
+        let corners = if near {
             [(-far, -far), (0.0, -far), (0.0, far), (-far, far)]
         } else {
             [(0.0, -far), (far, -far), (far, far), (0.0, far)]
@@ -307,8 +315,16 @@ fn sides(
             out.push(Part {
                 body: made.body,
                 walls: Vec::new(),
-                start: None,
-                end: None,
+                // at an end of the path the sweep's cap is named by the near side's: the far
+                // side's lies inside the stretch beside it, or, round a lone bend turned at most
+                // half way, is a cap of its own solid, which meets the near side's only along
+                // the axis (PF3238)
+                start: if near && bend.piece == 0 {
+                    made.faces.start
+                } else {
+                    None
+                },
+                end: if near && last { made.faces.end } else { None },
                 loose: vec![(bend.piece, walls)],
                 at_corners: Vec::new(),
             });
@@ -497,12 +513,17 @@ pub(super) fn plain(
         }
         if let Some(Some(bend)) = bends.get(j) {
             let parts = sides(profile, joins, plane, path, bend, &mut basis, cx)?;
-            let Some(mut acc) = groups.pop() else {
+            // the stretch before the bend, none for a bend that starts the path
+            let mut acc = if j > i { groups.pop() } else { None };
+            for p in parts {
+                acc = Some(match acc {
+                    Some(a) => unite(a, p, cx)?,
+                    None => p,
+                });
+            }
+            let Some(acc) = acc else {
                 return Err(MakeError::Defect(Defect::Interval));
             };
-            for p in parts {
-                acc = unite(acc, p, cx)?;
-            }
             groups.push(acc);
         }
         i = j + 1;

@@ -209,8 +209,9 @@ fn line_piece(a: Point3, b: Point3) -> Piece {
 /// A bend of radius `rho` (a quarter turn about `+y`, from the origin heading `+z`) refuses a
 /// profile that reaches its axis, at the reach and not at the profile's turn: a square of
 /// half-side 1 turned by any angle about its centre reaches `|cos| + |sin|` toward the axis
-/// (centre `rho` along `+x`), so a bend a little over that reach builds and one a little
-/// under refuses `TightArc`. The pin's `bend_clearance_*` and
+/// (centre `rho` along `+x`), so a half turn in two quarter bends a little over that reach
+/// builds and one a little under refuses `TightArc` (one quarter bend alone a little under
+/// sweeps by its sides, PF3238). The pin's `bend_clearance_*` and
 /// `round_section_clearance_is_independent_of_section_rotation`.
 #[test]
 fn a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn() {
@@ -222,24 +223,32 @@ fn a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn() {
             .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
             .collect()
     };
-    let bend = |rho: f64| {
-        scx_make::Path::new(
-            &[Piece::Arc {
+    // the quarter bend, then (`halves`) the next quarter about the same axis: two bends in a
+    // row the profile reaches past are refused; one alone sweeps by its sides (PF3238)
+    let bend = |rho: f64, halves: bool| {
+        let axis = Vec3::new(0.0, 1.0, 0.0).normalized().unwrap();
+        let mut pieces = vec![Piece::Arc {
+            centre: Point3::new(rho, 0.0, 0.0),
+            axis,
+            start: Point3::ORIGIN,
+            angle: core::f64::consts::FRAC_PI_2,
+        }];
+        if halves {
+            pieces.push(Piece::Arc {
                 centre: Point3::new(rho, 0.0, 0.0),
-                axis: Vec3::new(0.0, 1.0, 0.0).normalized().unwrap(),
-                start: Point3::ORIGIN,
+                axis,
+                start: Point3::new(rho, 0.0, rho),
                 angle: core::f64::consts::FRAC_PI_2,
-            }],
-            doc().resolution(),
-        )
-        .unwrap()
+            });
+        }
+        scx_make::Path::new(&pieces, doc().resolution()).unwrap()
     };
-    let run = |theta: f64, rho: f64| {
+    let run = |theta: f64, rho: f64, halves: bool| {
         let profile = Region::new(turned(theta), vec![], doc().resolution()).unwrap();
         sweep(
             &profile,
             &plain(),
-            &bend(rho),
+            &bend(rho, halves),
             &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
             &mut PlainCx::new().cx(&doc()),
         )
@@ -247,12 +256,14 @@ fn a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn() {
     for degrees in [0.0_f64, 15.0, 30.0, 45.0, 70.0, 90.0] {
         let theta = degrees.to_radians();
         let reach = theta.cos().abs() + theta.sin().abs();
-        assert!(run(theta, reach * 1.01).is_ok(), "{degrees} over");
-        let under = run(theta, reach * 0.99);
+        assert!(run(theta, reach * 1.01, true).is_ok(), "{degrees} over");
+        let under = run(theta, reach * 0.99, true);
         assert!(
             matches!(under, Err(MakeError::Refused(Refusal::TightArc { .. }))),
             "{degrees} under: {under:?}"
         );
+        let alone = run(theta, reach * 0.99, false);
+        assert!(alone.is_ok(), "{degrees} under, one bend: {alone:?}");
     }
 }
 
