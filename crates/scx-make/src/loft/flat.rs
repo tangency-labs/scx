@@ -125,6 +125,27 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
     let (Some(&start), Some(&end)) = (faces.first(), faces.get(1)) else {
         return Ok(None);
     };
+    // A collapsed wall's pick carries to the start cap's edge between its two shared corners.
+    let cap_uses = || {
+        made.body
+            .face(start)
+            .into_iter()
+            .flat_map(scx_brep::Face::loops)
+            .flat_map(scx_brep::Loop::uses)
+    };
+    let mut collapsed = Vec::new();
+    for j in (0..n).filter(|j| !kept.contains(j)) {
+        let (Some(&a), Some(&b)) = (corners.get(j), corners.get((j + 1) % n)) else {
+            return Ok(None);
+        };
+        let Some(e) = cap_uses().find(|u| {
+            let [p, q] = [u.start().point(), u.end().point()];
+            (p == a && q == b) || (p == b && q == a)
+        }) else {
+            return Ok(None);
+        };
+        collapsed.push((j, e.edge().id()));
+    }
     Ok(Some(Made {
         body: made.body,
         faces: LoftFaces {
@@ -136,6 +157,7 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
                 .iter()
                 .map(|walls| kept.iter().filter_map(|&j| walls.get(j).cloned()).collect())
                 .collect(),
+            collapsed,
             // The sections are the caps' own edges, exactly.
             certificate: LoftCertificate {
                 through: 0.0,

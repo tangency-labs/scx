@@ -60,7 +60,7 @@
 //! is of degree 1 across, so every wall is the exact cone or pyramid face on its segment.
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
@@ -78,7 +78,9 @@ use scx_surface::{creased_at, net_turns_back};
 use super::connect::SectionPoint;
 use super::draft::DraftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns};
+use super::grid::{
+    Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
+};
 use super::leave::{self, Leave};
 use super::nurbs;
 use super::rails::Crossing;
@@ -276,15 +278,23 @@ pub struct LoftFaces {
     pub start: Option<FaceId>,
     /// The cap on the last section; none for a [`loft_to_point`].
     pub end: Option<FaceId>,
-    /// The walls, wall `j` between segment `j` of every matched section, or its run `j`
-    /// ([`Section::with_joins`]). With corners ([`Loft::with_corners`]) each wall is one face
-    /// per piece between them, in loft order, wall after wall.
+    /// The walls' faces, in wall order: wall `j` lies between segment `j` of every matched
+    /// section, or its run `j` ([`Section::with_joins`]). With corners ([`Loft::with_corners`])
+    /// each wall is one face per piece between them, in loft order, wall after wall. A wall
+    /// collapsed onto a side the sections share has no face and is left out ([`Self::collapsed`],
+    /// PF3059), so the position in `walls` is not the wall's index once one has collapsed:
+    /// [`Self::sources`] locates each face's segments.
     pub walls: Vec<FaceId>,
-    /// For each section (in loft order) and each wall, the section's segments, as given,
-    /// that the wall runs over, increasing: `sources[k][j]` for wall `j` on section `k`. A
-    /// segment the match cut names every wall it runs under; a circle names its walls by
-    /// its one segment.
+    /// For each section (in loft order) and each face of `walls`, the section's segments, as
+    /// given, that the face runs over, increasing: `sources[k][f]` for face `walls[f]` on
+    /// section `k`. A segment the match cut names every wall it runs under; a circle names its
+    /// walls by its one segment.
     pub sources: Vec<Vec<Vec<usize>>>,
+    /// The walls collapsed onto a side the sections share (PF3059), each as its wall index
+    /// (the numbering of [`Self::walls`] before any is left out) with the edge the caps share in
+    /// its place, so that a pick of that wall carries to the edge (selection intent). A wall the
+    /// skin cuts at a crease names one edge per piece. Empty when no wall collapsed.
+    pub collapsed: Vec<(usize, EdgeId)>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
 }
@@ -476,6 +486,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
             end: faces.end,
             walls: faces.walls,
             sources: banded(faces.cuts.sources(&plan.sources), plan.corners.len() + 1),
+            collapsed: faces.collapsed,
             certificate: LoftCertificate {
                 through: plan.plain.through,
                 wires: plan.v.len(),
@@ -539,6 +550,8 @@ pub(super) struct Written {
     pub(super) walls: Vec<FaceId>,
     /// Where the walls are cut into faces ([`Plan::cuts`]).
     pub(super) cuts: Cuts,
+    /// The walls collapsed onto an edge the caps share ([`LoftFaces::collapsed`]).
+    pub(super) collapsed: Vec<(usize, EdgeId)>,
 }
 
 /// Where a skin's walls are cut into faces: at every wall's ends and inside a wall where the
@@ -754,6 +767,14 @@ impl Plan {
         let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = Assembly::new(&doc)?;
         let vs = self.bands(dom.y_min(), dom.y_max());
+        // The corners and sides the sections share within the zone are shared exactly (PF3059).
+        let snapped = match (flat, self.apex) {
+            (Flat::Solid(zone), None) => {
+                snapped_met(skin, [(first.origin, first.n), (last.origin, last.n)], zone)?
+            }
+            _ => None,
+        };
+        let skin = snapped.as_ref().unwrap_or(skin);
         // The corners the sections share (PF3059): a solid's walls meet there at one vertex.
         let inner = match (flat, self.apex) {
             (Flat::Solid(zone), None) => met_columns(skin, &cuts.us, true, zone)?,
@@ -778,11 +799,16 @@ impl Plan {
             flat,
         }
         .write(&mut asm)?;
-        // A collapsed wall has no face, and is left out of the sources too.
+        // A collapsed wall has no face, and is left out of the sources too; its pick carries to
+        // the edge in its place.
+        let collapsed = gone
+            .iter()
+            .filter_map(|&(k, e)| Some((*cuts.of.get(k)?, e)))
+            .collect();
         let mut k = 0;
         cuts.of.retain(|_| {
             k += 1;
-            !gone.contains(&(k - 1))
+            !gone.iter().any(|&(g, _)| g == k - 1)
         });
         let cap = |p: &Placed, out: Vec3| Cap {
             origin: p.origin,
@@ -802,6 +828,7 @@ impl Plan {
                 end,
                 walls,
                 cuts,
+                collapsed,
             },
         ))
     }

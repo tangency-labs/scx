@@ -97,9 +97,10 @@ pub(super) struct Cells {
     /// The first row's edges and the last's (none at a tip, and none for the last when it is
     /// the first), column after column. A collapsed column's edge is in both.
     pub(super) rows: [Vec<EdgeId>; 2],
-    /// The columns collapsed onto the curve their sections share ([`Flat::Solid`], PF3059):
-    /// they have no faces, and are left out of `faces`.
-    pub(super) gone: Vec<usize>,
+    /// The columns collapsed onto the curve their sections share ([`Flat::Solid`], PF3059),
+    /// each with the edge of its rows, which the caps share: they have no faces, and are left
+    /// out of `faces`.
+    pub(super) gone: Vec<(usize, EdgeId)>,
 }
 
 /// A plane cap on a skin's first or last row: a point of its plane, its normal out of the
@@ -274,6 +275,7 @@ impl Grid<'_> {
         };
         let mut along: Vec<Vec<Option<EdgeId>>> = vec![Vec::with_capacity(n); levels];
         let mut across: Vec<Vec<Option<EdgeId>>> = Vec::with_capacity(lines);
+        let mut gone = Vec::new();
         for (j, &u) in self.us.iter().enumerate().take(lines) {
             if let Some(&next) = self.us.get(j + 1) {
                 let on = span(u, next)?;
@@ -302,6 +304,9 @@ impl Grid<'_> {
                         (Curve::Nurbs(Arc::clone(row)), on)
                     };
                     let e = asm.edge(curve.0, curve.1, ends)?;
+                    if collapsed && first.is_none() {
+                        gone.push((j, e));
+                    }
                     first = first.or(Some(e));
                     made.push(Some(e));
                 }
@@ -420,9 +425,6 @@ impl Grid<'_> {
                 .flatten()
                 .collect()
         };
-        let gone = (0..n)
-            .filter(|&j| walls.get(j * bands).is_some_and(|w| w.collapsed))
-            .collect();
         Ok(Cells {
             faces,
             rows: [row(0), row(bands)],
@@ -563,6 +565,58 @@ pub(super) fn met_at(
         .map(|&p| Point3::from_array(p))
         .collect();
     Ok(one_point(&at, zone).then(|| mean(&at)))
+}
+
+/// `skin` with every line of its net across the sections that is one point within `zone`, but
+/// not exactly one point, moved to one point; `None` when no line moves. A solid's walls meet
+/// where the sections share a corner or a side (PF3059) only to within the zone, and a wall
+/// collapsed there ([`Wall::is_collapsed`]), or meeting the others at a corner
+/// ([`met_columns`]), must be so exactly, else the faces beside it keep a sliver of the gap
+/// (near-singular, or crossing within it). The point is the nearest to the line's mean on both
+/// `caps` (each a point of the cap's plane and its normal), the planes' common line, so that
+/// the skin's first and last rows stay on their caps; where that point is farther than `zone`
+/// from one of the line's points (planes at a small angle), the mean, which is within `zone`
+/// of each. Each control point moves by at most `zone`, so the surface does too (positive
+/// weights, the convex hull): a sub-zone net edit, decided from the net up front, not a retry.
+pub(super) fn snapped_met(
+    skin: &NurbsSurface<3>,
+    caps: [(Point3, Vec3); 2],
+    zone: f64,
+) -> Result<Option<NurbsSurface<3>>, LoftError> {
+    let mut net = skin.points().clone();
+    let mut moved = false;
+    for i in 0..net.nrows() {
+        let Some(line) = net.row_mut(i) else {
+            continue;
+        };
+        let at: Vec<Point3> = line.iter().map(|&p| Point3::from_array(p)).collect();
+        if one_point(&at, zone) && at.first().is_some_and(|a| at.iter().any(|p| p != a)) {
+            let m = mean(&at);
+            let to = on_both(m, caps)
+                .filter(|q| at.iter().all(|p| p.distance(*q) <= zone))
+                .unwrap_or(m);
+            line.fill(to.to_array());
+            moved = true;
+        }
+    }
+    if !moved {
+        return Ok(None);
+    }
+    Ok(Some(skin.with_points(net)?))
+}
+
+/// The point nearest `m` on both planes (each a point and a normal), `m + a n0 + b n1` with
+/// `a` and `b` from the 2 x 2 normal equations; `None` for parallel planes.
+fn on_both(m: Point3, [(o0, n0), (o1, n1)]: [(Point3, Vec3); 2]) -> Option<Point3> {
+    let (h0, h1) = ((o0 - m).dot(n0), (o1 - m).dot(n1));
+    let (g00, g01, g11) = (n0.dot(n0), n0.dot(n1), n1.dot(n1));
+    let det = g00 * g11 - g01 * g01;
+    if det.is_nan() || det <= 0.0 {
+        return None;
+    }
+    let (a, b) = ((h0 * g11 - h1 * g01) / det, (h1 * g00 - h0 * g01) / det);
+    let q = m + n0 * a + n1 * b;
+    q.is_finite().then_some(q)
 }
 
 /// Why a flat wall takes no plane: it has no area, or its sides cross.

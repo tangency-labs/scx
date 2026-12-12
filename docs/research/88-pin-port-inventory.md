@@ -92382,3 +92382,27 @@ SolidCraft's T-156 (`a_loft_between_sections_sharing_an_edge_on_their_planes_com
 - retries: none. sampled: none. pin-shape: none.
 - slow-downs: every solid skin loft evaluates the skin at both ends of each column line (two points a column; one iso only where they meet), and the flat route compares each pair of corners once: +0.08% to +0.39% on the three unchanged lofts above. Not run: case-cost (per gate batch, by the coordinator).
 - solidcore bugs: `loft-wall-of-no-area-on-a-shared-side` (new).
+## PF3059 review fixes as built (12-12, loft-wedge-2)
+
+The loft-review-1 review of the slice above (FIX, narrow): sections that share a corner or a side only to within the zone (0 < gap <= zone) built bodies the Full check flagged (half-disc wedge: `SurfaceFlaw NearlySingular` on the arc's wall; twisted squares sharing a corner: walls 0 and 1 `FacesCross`), where main had a Defect. No pin function is ported (mapping lines: none).
+
+- `grid::snapped_met`, in `Plan::body` for `Flat::Solid` with no apex, before `met_columns`: every line of the skin's net across the sections that is one point within the zone but not exactly one point is moved to one point. The point is the nearest to the line's mean on both caps' planes (their common line, `grid::on_both`), so that the first and last rows stay on their caps; where that point is farther than the zone from one of the line's points (caps at a small angle), the line's mean. Each control point moves by at most the zone, so the surface does too. The review's probe moved every line to its mean: that left the near-shared ends of the half disc's top arc row off its cap by up to d sin 45 / 2, and the cap's edge proof cost 275.7M instructions on the 1e-6 half-disc wedge (1.29M with the common-line point).
+- `LoftFaces::walls` doc: a collapsed wall is left out, so a face's position is no longer its wall's index; `sources` locates each face's segments. New `LoftFaces::collapsed: Vec<(usize, EdgeId)>`: each collapsed wall's index with the edge the caps share in its place (the flat route: the start cap's edge between the two shared corners; the skin: the collapsed column's row edge, `Cells::gone` now carries it), so that a pick of that wall carries to the edge (12-10 selection-intent rule). Every other loft route sets it empty. swap-time-solidcraft.md has the adapter line.
+- `scx-blend` `crease_trim` reads the chord wall as the last faces by position: it now declines (`None`, as for a loft that is not made) when the chord wall itself is listed in `collapsed` (a collapse of another wall leaves the last faces the chords').
+- Tests (`sc_b13::loft`): `half_discs_sharing_their_diameter_to_within_the_zone_are_the_wedge` (d 1e-9, 1e-6, 5e-6, along y and z: Full clean, one wall, `collapsed == [(0, e)]` with `e` on both caps, volume within d x 1000 mm^2 of `1/2 sin 45 * 4000/3`); `twisted_squares_sharing_a_corner_to_within_the_zone_are_the_ruled_solid` (d 0, 1e-9, 1e-6, 9e-6 along y: Full clean, volume against the ruled solid on the corners as given, by the divergence theorem with exact 2-point Gauss-Legendre over the bilinear walls); the T-156 and half-disc tests also check `collapsed` and the edge's caps. No tests removed.
+- Costs, instructions:u, op only (run minus load-only run, best of 3, one core, server lane). scx: test profile with debug assertions off; pin: release probe of `solidcore_ops::sweep::loft(.., 1, true)`. wedge-1 is the slice above (its tip rebased), branch this slice.
+
+| case | main | wedge-1 | branch | pin |
+|---|---|---|---|---|
+| rectangle wedge (T-156), d 0 | 551,456 (Defect) | 550,569 | 551,541 | 3,112,974 (Status 1001) |
+| rectangle wedge, d 1e-6 along y | 194,433 (refused Coincident) | 551,248 | 552,509 | 2,651,574,288 (built) |
+| half-disc wedge, d 0 | 533,116 (Defect) | 1,278,428 | 1,280,644 | 13,429,902 (Status 1001) |
+| half-disc wedge, d 1e-6 along y | 512,122 (Defect) | 1,718,354 (check flags) | 1,285,518 | 13,321,695 (Status 1001) |
+| twisted squares, d 0 | 558,210 (Defect) | 2,069,620 | 2,070,545 | 328,975,636 (built) |
+| twisted squares, d 1e-6 along y | 556,383 (Defect) | 2,479,782 (check flags) | 2,075,339 | 327,717,999 (built) |
+| frustum of squares (unchanged) | 1,002,829 | 1,006,544 | 1,006,290 (+0.35% on main) | not measured |
+| two circles (unchanged) | 4,597,051 | 4,600,589 | 4,603,418 (+0.14% on main) | not measured |
+
+- retries: none. The snap is a sub-zone net edit decided up front from the net; the choice between the common-line point and the mean is made from the geometry before anything is built, nothing is tried again.
+- slow-downs: the snap reads each net line of a solid skin loft once (no measurable change on wedge-1: 1,006,544 -> 1,006,290 and 4,600,589 -> 4,603,418); the slice above's +0.35% / +0.14% on main stand. Not run: case-cost (per gate batch, by the coordinator).
+- sampled: none. pin-shape: none. solidcore bugs: none new (`loft-wall-of-no-area-on-a-shared-side` stands; the pin builds the 1e-6 rectangle wedge, 707.1067104758694, and the twisted squares, 418.258151868904 at d 0, as scx does).
