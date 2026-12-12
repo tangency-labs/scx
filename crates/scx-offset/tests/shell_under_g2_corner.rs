@@ -203,4 +203,13 @@ fn a_shell_under_a_g2_corner_past_the_fill_s_least_radius_is_a_fold_naming_the_w
         1.25 < room.mm() && room.mm() < 2.0,
         "names a wall of {room:?}"
     );
+    // SolidCraft's `a_shell_under_a_g2_corner_is_sized_by_the_patch_on_its_face`
+    // (`crates/kernel-solidcore/src/corner_g2_tests.rs`, PF3018 batch B1) also builds a wall
+    // just under the one named, 0.95 of it.
+    let under = 0.95 * room.mm();
+    let s = with_cx(|cx| shell(&b, &[open], mm(-under), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("wall {under}: {e:?}"))
+        .body;
+    let found = with_cx(|cx| scx_check::check(&s, cx, Scope::Import).unwrap());
+    assert_eq!(found.class, Class::Solid, "wall {under}: {found:?}");
 }

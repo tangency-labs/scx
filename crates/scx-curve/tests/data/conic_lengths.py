@@ -81,6 +81,9 @@ CUBIC = [(0.0, 0.0, 0.0), (1.0, 2.0, 0.0), (3.0, -1.0, 1.0), (4.0, 1.0, 0.5)]
 FAR = [(100.0 + p[0], -250.0 + p[1], 75.0 + p[2]) for p in CUBIC]
 QUAD = [(1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
 W = 0.7071067811865476
+# a rational cubic far from the origin with weights near 0 inside (PF2990)
+RFAR = [(1e4 + 1e3 * p[0], 1e4 + 1e3 * p[1], 1e4 + 1e3 * p[2]) for p in CUBIC]
+RW = [1.0, 2e-9, 5e-9, 1.0]
 
 cases = [
     ("ellipse", (15.0, 8.0), 0.1, 0.1000001),
@@ -96,6 +99,9 @@ cases = [
     ("hyperbola", (3.0, 2.0), 0.5, 0.5000001),
     ("hyperbola", (1.0, 5.0), -2.0, 3.0),
     ("hyperbola", (2.0, 0.5), 10.0, 10.000001),
+    ("hyperbola", (1.0, 5.0), 600.0, 600.5),
+    ("hyperbola", (2.0, 0.5), -700.0, -699.99),
+    ("hyperbola", (3.0, 2.0), -2.0, 400.0),
     ("parabola", (2.5,), 1.2, 1.2000001),
     ("parabola", (0.1,), -3.0, 4.0),
     ("parabola", (1e3,), -1e-3, 2e-3),
@@ -103,6 +109,8 @@ cases = [
     ("cubic", (), 0.3, 0.3000001),
     ("cubic_far", (), 0.3, 0.3000001),
     ("quarter", (), 0.6, 0.6000001),
+    ("rational_far", (), 0.3, 0.3000001),
+    ("rational_far", (), 0.5, 0.5 + 3e-13),
 ]
 
 
@@ -119,6 +127,8 @@ def speed_of(kind, sizes):
         return bezier(CUBIC, [1, 1, 1, 1])
     if kind == "cubic_far":
         return bezier(FAR, [1, 1, 1, 1])
+    if kind == "rational_far":
+        return bezier(RFAR, RW)
     return bezier(QUAD, [1.0, W, 1.0])
 
 

@@ -15,8 +15,10 @@
 )]
 
 use scx_blend::{BlendAsk, Size, blend};
+use scx_bodyq::{Tangency, tangent_all_along};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
+use scx_local::TANGENT_ANGLE;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -96,9 +98,13 @@ fn vol(b: &Brep) -> f64 {
 
 /// The rounds collapse (the wall 2 passes their radius 1), so the shell drops them: every
 /// edge of a dropped round must be proved tangent to the face that stays, the fitted blend
-/// nets along the hole's cubic wall too. A point's normal on those nets is 1e-8 wide, so the
-/// drop's proof does not decide and the shell falls back to re-blending face 14, refused as
-/// a chain (row PF2414: a tighter enclosure about a point decides it).
+/// nets along the hole's cubic wall too. The proof decides, but against: round 27's fitted
+/// net makes 2.67e-8 to 2.71e-8 rad with its neighbour across edge 67 (at its parameter
+/// -0.953125), past the drop's 1e-8, though the round it fits is tangent there (every other
+/// edge proves tangent). So nothing is dropped and the shell falls back to re-blending face
+/// 14, refused as a chain. The drop has to allow the net's fit (row PF3022); a tighter
+/// enclosure of the net does not move it (row PF2475: about the piece's middle the bracket
+/// is 3e-13 wide and the same).
 ///
 /// Past the drop, the ring of rounds round the hole's rim needs the band closure over the
 /// hole's walls, two of which are procedural rounds. The band grows each by its own
@@ -120,5 +126,15 @@ fn the_rounded_holed_block_shells_inward_by_2() {
             panic!("the shell builds (row PF2431): check its cavity, the pin's 1784.6930194884")
         }
         Err(e) => panic!("{e:?}"),
+    }
+    // the drop's refusal, by its fitted net's angle across edge 67 (row PF3022)
+    let e67 = b.edges().find(|e| e.id().raw() == 67).unwrap().id();
+    let mut budget = Budget::new(1_000_000_000);
+    let across = tangent_all_along(&b, e67, TANGENT_ANGLE, &mut budget, &Stop::new()).unwrap();
+    match across {
+        Tangency::NotTangent { angle, .. } => {
+            assert!(angle.lo > TANGENT_ANGLE && angle.hi < 3e-8, "{angle:?}");
+        }
+        t => panic!("{t:?}"),
     }
 }

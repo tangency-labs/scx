@@ -598,3 +598,52 @@ fn random_flat_arc_splits_build_or_refuse_by_name() {
     }
     assert!(built >= 250, "{built}");
 }
+
+/// SolidCraft's `a_spline_across_the_sheet_splits_it_in_two` (`crates/kernel-solidcore/src/
+/// split_curves3d_tests.rs`, PF3018 batch B1), in [`curved_sheet`]'s placing (SolidCraft's
+/// `(x, y, z)` is `(x + 20, z, y)` here): a quadratic Bezier from side to side of the sheet,
+/// `(0, 0, 10)`, `(20, 16, 0)`, `(40, 0, 10)`, whose view along `y` is the parabola
+/// `z = 5 + (x - 20)^2 / 80`, swept along `+y` onto the sheet. It splits the sheet in two;
+/// the piece below the parabola has area `int (5 + s^2 / 80) 29 / sqrt(29^2 - s^2) ds` over
+/// `s` in `[-20, 20]`, `= 29 (10 h + (29^2 h - 20 * 21) / 80)` with `h = asin(20 / 29)`
+/// (about 300.448), the other the rest (1e-6).
+#[test]
+fn a_spline_across_the_sheet_splits_it_in_two() {
+    with_cx(|cx| {
+        let (made, [a0, a1]) = curved_sheet(cx);
+        let whole = 29.0 * (a1 - a0) * 30.0;
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0, 0.0, 10.0], [20.0, 16.0, 0.0], [40.0, 0.0, 10.0]];
+        let piece = Piece {
+            curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+            span: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let pad = 100.0;
+        let reach =
+            Extent3d::from_bounds(-pad, -pad, -pad, 40.0 + pad, 8.0 + pad, 30.0 + pad).unwrap();
+        let strips = sweep(std::slice::from_ref(&piece), UnitVec3::Y, &reach).unwrap();
+        let sheets: Vec<Made<FaceId>> =
+            strips.iter().map(|s| strip_sheet(s, cx).unwrap()).collect();
+        let tools: Vec<Tool<'_>> = sheets
+            .iter()
+            .map(|m| Tool::Sheet {
+                sheet: &m.body,
+                facing: m.faces,
+            })
+            .collect();
+        let done = split_faces(&made.body, &[made.faces], &tools, cx).unwrap();
+        let a = face_areas(&done.body);
+        assert_eq!(a.len(), 2, "{a:?}");
+        let h = scx_num::fmath::asin(20.0 / 29.0);
+        let near = 29.0 * (10.0 * h + (29.0 * 29.0 * h - 20.0 * 21.0) / 80.0);
+        assert!((near - 300.448).abs() < 1e-3, "{near}");
+        assert!((a[0] - near).abs() < 1e-6 * near, "{a:?} against {near}");
+        let rest = whole - near;
+        assert!((a[1] - rest).abs() < 1e-6 * rest, "{a:?} against {rest}");
+        let found = scx_check::check(&done.body, cx, Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+    });
+}

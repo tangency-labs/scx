@@ -6,7 +6,10 @@
 //! PF2982 the conics took their B-spline twin's bracket, certified for the twin's rounded
 //! control points and not for the conic, and a NURBS curve its restriction's, whose inserted
 //! knots round its points: the ellipse 15 by 8 over `[0.1, 0.1000001]` was bracketed within
-//! `3e-20` of `8.099669259340138e-7`, its length `8.0996692567433115e-7`.
+//! `3e-20` of `8.099669259340138e-7`, its length `8.0996692567433115e-7`. Before PF2990 a
+//! NURBS piece floored at its whole knot span's rounding (the rational cubic `rational_far`
+//! over `[0.5, 0.5 + 3e-13]` missed a millionth of its length); before PF2991 a hyperbola past
+//! `|t|` near 355 had no bracket.
 
 #![allow(
     missing_docs,
@@ -79,6 +82,10 @@ fn curve(kind: &str, num: &[f64]) -> Curve {
         "cubic_far" => bezier(
             &cubic.map(|p| [100.0 + p[0], -250.0 + p[1], 75.0 + p[2]]),
             None,
+        ),
+        "rational_far" => bezier(
+            &cubic.map(|p| [1e4 + 1e3 * p[0], 1e4 + 1e3 * p[1], 1e4 + 1e3 * p[2]]),
+            Some(vec![1.0, 2e-9, 5e-9, 1.0]),
         ),
         "quarter" => bezier(
             &[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],

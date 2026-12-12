@@ -87595,6 +87595,46 @@ Check lines: sampled: none. retries: none. slow-downs: none measured (the knot-l
 knots per centred piece, before its four enclosures); rand 0 union 1.56x the pin, as declared for subres-weld-4.
 pin-shape: none. solidcore bugs: none new.
 
+
+## PF2990 as built (12-06, area-length-param-1): a NURBS piece's bracket at the piece's own rounding
+
+A piece of a knot span took its Bezier points by blossoming on the piece (PF2982), each point within the span's rounding, `gamma_(9p + 3)` times the span's size, however short the piece; the chord, the cone's coefficients (differences of those points) and the speed bound carried that rounding, over the span's least weight (squared for the speed). So a short sub-range floored at the span's rounding (length-review-1 note 1: 178 of the reviewer's 400 NURBS cases `Short::Floor` at a millionth of the length, the worst bracket `[0, 1.2e8]` for a length of `3.7e-9`).
+
+- `Span::of` keeps the derivative's B-spline points, `p (h_(s+1) - h_s) / (t_(s+p) - t_s)`, with their rounding per unit parameter, `gamma_(9p + 3) R`, `R` the largest `p (|h_s| + |h_(s+1)|) / dt` (`rounding_d`). `Span::hodograph` blossoms them on `[a, b]` times `b - a`: the differences the cone and speed take, within the piece's share of the span's rounding.
+- `Span::piece` takes the differences from the points first; on a span asked over a short part (`Span::for_part`: the derivative's rounding over the part under a 64th of the points'), where the rounding is more than a sixteenth of the part halving narrows and the derivative's would round less, again from the derivative (`Span::piece_on`), the chord then also as their sum (`(h_b - h_a) / w_b - h_a (w_b - w_a) / (w_a w_b)`, the narrower of it and the ends), and keeps the narrower bracket. A piece far above its floor pays for one pass. A part as long as its span keeps the points' floor: with the derivative everywhere the cubic over its domain asked no width ran to the piece cap, 0.54G to 2.5G, for a bracket 12 times narrower.
+- The derivative pass is not taken where the differences fall below `2^-450` (times the least weight): their squares would underflow and the lengths read 0 (a line's `[-1e-300, 0]` was bracketed below its length in a first build; `extend_by.rs` `a_vanishing_mirrored_length` caught it).
+- A piece's least weight is its Bezier weights' least less their rounding (the weight on it a convex combination of them) where that is above the span's.
+- The coefficients' input rounding is the norm of the per-coordinate bounds (`sqrt 3`), each term once: the pin's `p (...)` factor also multiplied the weight and point terms, which carry no `p`.
+- `blossom` is a free function over any points and knots (the derivative's too); module docs gain "The piece's own rounding".
+- Reviewer corpus (length-review-1-work, 400 NURBS cases, 50-digit truths, widths 0 and a millionth): 0 misses before and after; at a millionth, met 196 -> 379, `Floor` 178 -> 21 (whole domains or spans with weights near 1e-9, within 4e-5), `Cap` 26 -> 0; asked no width, `Cap` 48 -> 19.
+- Tests: `conic_length.rs` `rational_far` (a cubic at 1e4 with weights 2e-9 and 5e-9) over `[0.3, 0.3000001]` and `[0.5, 0.5 + 3e-13]`, strict, at width 0 and met at a millionth; before, `[0, 1.4e13]` at the cap and `[0, 1.2e8]` at its floor.
+- Costs, op only (one `length_bracket` per process), instructions:u on one core, best of 9, release, same host; the pin's `length_bound` (refusals as it gives them):
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| `rational_far` [0.5, 0.5 + 3e-13], a millionth | 19.5M, refused (floor inf) | 0.088M, `[0, 1.2e8]` Floor | 0.033M, met, 1 piece |
+| `rational_far` [0.3, 0.3000001], a millionth | 1,136M, refused (cap) | 1,061M, `[0, 1.4e13]` Cap | 0.034M, met, 1 piece |
+| cubic over [0, 1], a millionth | 25.2M | 12.15M | 12.57M (1.03x) |
+| same, 1e-8 | 212M | 131.9M | 127.8M |
+| same, no width (to its floor) | 1,123M | 539M | 537M |
+
+- Callers asking a width: the scx-repair (hold, snap, cusps), scx-blend (corner) and scx-boolean (removed) Floor refusals, counted over their tests (3272 passed, 0 failed), are 0 on main and 0 on the branch.
+
+- Tests changed: `crates/scx-nurbs/tests/length.rs` `the_cone_frustum_arc_floor_follows_the_floor_law` now holds the floor at 0.7 to 1.19 of the pin's law (was 0.84): the piece's own least weight and the inputs' rounding counted once put it at 0.79, a lower floor, kept on purpose.
+
+retries: none. slow-downs: none past 1.03x (the cubic at a millionth). sampled: none. pin-shape: none. solidcore bugs: none (the pin's restriction floors at its own inserted knots' rounding and refuses; PF2982 recorded it).
+
+## PF2991 as built (12-06, area-length-param-1): a hyperbola's length past |t| 355
+
+`Conic::Hyperbola`'s piece squared `sinh t` and `cosh t` for the speed and multiplied them for the end dot products, so past `|t|` near 355 they overflowed and the bracket was refused (`LengthError::Span`; length-review-1 note 2: 444 of 3124 hyperbola brackets).
+
+- `|T(t)| = cosh t sqrt(a^2 tanh^2 t + b^2)`, `tanh` as `sinh / cosh` rounded outward; at an end the dot product over `cosh t cosh m`, `a^2 tanh t tanh m + b^2`, and the cross product `ab sinh h` over the same, so `tan phi` per end is their ratio. The piece's common code takes each end's cross and dot (`ends`), the widest `tan phi` of the two: for the ellipse and parabola the same numbers as before (one cross product over the least dot).
+- Reviewer corpus: 444 refusals -> 0, 0 misses of 3568 brackets; every millionth met.
+- Tests: `conic_lengths.txt` gains the hyperbola 1 by 5 over [600, 600.5], 2 by 0.5 over [-700, -699.99] and 3 by 2 over [-2, 400], strict (50-digit quadrature), widths 0 and a millionth.
+- `at_most_by_halving` at its floor or cap sums the pieces once more and reads them, not `None` unread (the pin's `spline_at_most` the same; docs/12 `length-at-most-unread-at-its-floor`): the hyperbola 3 by 2 over [-2, 400] holds a millionth-wide bracket after one halving, at its floor, and was left unsettled.
+- Cost: the hyperbola 1 by 5 over [-2, 3] at a millionth, 1.32M -> 1.44M (1.09x: three divisions per end); the pin has no hyperbola record (its hyperbolas are B-splines).
+
+retries: none. slow-downs: 1.09x on an ordinary hyperbola bracket. sampled: none. pin-shape: none. solidcore bugs: `length-at-most-unread-at-its-floor`.
 ## PF2999 as built (12-06, area-contact-tangent-1): a rod lying on a plate
 
 SolidCraft's tangent repro (it replaces its own distance settle with `contact` / `faces_contact`): a cylinder of radius r
@@ -88193,6 +88233,18 @@ no feature removed (blocks 2e-5 apart, and a plain block): removed == 0.
 
 - retries: none. slow-downs: none (one sum over the body's removed list). sampled: none.
   solidcore bugs: none. pin-shape: none (the pin has no removed-feature record to report).
+
+## PF3005 slice 1 as built (12-06, area-rim-join-1): one closed-form "two circles are one" test
+
+rule2-review-1 A2 asks the rim join to replace the private one-circle tests rather than add another. This slice does that part only; the join itself is not built (see Open).
+
+- **The one test** (`scx-curve` `circle_gap`): `one_circle(a, ta, b, tb, reach)` (each piece within `reach` of the other's circle by `arc_gap`, the certified closed form already shared by the boolean and the checker, PF1179), `same_circle(a, b, reach)` (whole circles) and `whole_gap(a, b)` (`arc_gap` over a whole turn). Either sense: a bound on the point sets.
+- **Callers moved onto it** (their private bounds deleted): `scx-boolean` `contact.rs` band search skip (was a wrapper over `arc_gap`, now the shared `one_circle`); `split_faces.rs` circles off a plane (was centre, radius and tilt each within the zone, not their sum: two circles each term under the zone could be up to three zones apart; now the certified distance); `build.rs` edge join (was `circle_gap`, a sum bound whose tilt term compared the frames' raw normals although its doc spoke of senses; now `same_circle` plus the frames' normals on one side, as before. Signing the normals by sense, as the doc said, joined more pieces on the rod/thread union and cost it +7.3% (16.146G to 17.330G instructions:u, test profile); left as it was, open); `scx-blend` `touch.rs` (sum bound, twice the tilt) and `closed.rs` `circle_gap` (a one-way closed form to rounding, not an interval bound; now `whole_gap`).
+- **Not moved**: `scx-blend` `closed.rs` `circle_gap` is a one-way closed form exact for coaxial circles (`hypot(dz, dr)`), tighter there than `arc_gap` (2.115 against 2.062 for radii 10 and 10.5 two apart: `arc_gap` does not use that the height is constant), and is not a one-circle test; `scx-planar` `boolean.rs` `one_circle` reads 2D arcs (centre and radius in the sketch plane, no `Circle`), where centre distance plus radius difference is the exact in-plane bound; `scx-boolean` `faceface.rs` `circles_apart` is an order-keeping map bound for arc runs (`circles_run_along`), a different claim from "one circle".
+- **Behaviour**: the shared bound is certified and is the distance to rounding for coplanar circles (the rims here); the old sums were up to 2x looser (blend tilt) or not a bound (split_faces' per-term test). Pairs between the two bars change answer; the blend unit test now places each "other" circle exactly `k` reaches off at its farthest (its diagonal case was `hypot(0.5, 0.5) k`, under the reach at `k = 1.001`).
+- Tests: `scx-curve` `circle_gap::tests::arcs_of_one_circle_are_one_circle_and_others_are_not` (moved from `scx-boolean` `contact.rs` `band_tests`, same cases, plus `same_circle`), `coplanar_rims_moved_by_d_are_one_circle_within_d` (the rod/thread rims of `rod_into_thread`, moved 1e-13..3e-6 three ways); `scx-blend` `two_circles_are_one_only_within_the_reach` re-placed as above. No test removed.
+- Open (A2 proper, not built): the stage-2 whole-edge join of two operands' rims and its handing to the SSI as the `along` input (J6). On main the coplanar rims of the rod and thread are already one edge downstream where they cross (the two crescents between them are lenses, collapsed by `build/lens.rs`, PF2204), and on non-planar faces by `split_faces` above; the remaining rod failures in rod-nudge-2's sweep are the SSI's (PF3007/PF3008, scx-ssi, live) and the wedge (PF3006). Feeding a joined rim to the SSI needs an `along` input in rim-stretch-1's files.
+- Cost (instructions:u, P-core counter, one pinned core, test profile, whole test process `rod_into_thread::a_rod_run_into_a_threads_first_part_unites`, best of 3): main f110db41d4 16,145,658,266; branch 16,145,793,316 (+0.00%). The rn2 sweep's SEAMS[0] rows at d = 0, y 1e-9, x 1e-8 and x -1e-13 give the same answers on main and branch (faces 5/3/4 at y 1e-9 as unmoved; x 1e-8 u/rt WideEdge x2, tr ThinnerThanResolution on both). Pin: not run (no pin-side change; this slice is a cleanup).
 ## PF3014 as built (12-06, area-loft-rails-1): a side a rail runs in keeps its plane (SolidCraft #29456, after the pin)
 
 SolidCraft's report (gate 748 triage item 9): a half nose lofted along two rails overshoots its
@@ -88298,3 +88350,20 @@ Full-clean, no assumption).
 - sampled: none. solidcore bugs: none (the 2D-context difference is the pin reading in default
   units when one 3D context states them; recorded here, not a pin bug of consequence on the
   corpus). pin-shape: none.
+## PF2475 as built (12-12, middle-enclose-2): closed without a new form
+
+- The case PF2475 was for no longer needs it. On main (d4a96b1259) the shell drop's tangency proof on the holed block
+  (PF2414) already decides: round 27 against its neighbour across edge 67 is NotTangent, angle [2.6726e-8, 2.7089e-8]
+  rad at t -0.953125, past TANGENT_ANGLE 1e-8; every other edge proves Tangent. The tighter About::Middle form
+  (net entries less the piece's middle before the sums) narrows that bracket to [2.69078e-8, 2.69081e-8] and gives the
+  same answer, so the holed block's next step is PF3022 (the drop allows the fitted net's angular fit), not PF2475.
+- The six pin_tests_fillets cases the row names pass on main.
+- Bisect of the form's regressions by where it runs (debug switch, branch area-middle-enclose-2-1, not for merge):
+  - order 2 at a point breaks scx-rig a_twisted_strip_joins_and_meets_its_turned_copy (OE1 found the fillet cases
+    there too);
+  - box (wide) enclosures of order <= 1 break scx-check valid_twins_are_clean (Prism Full work 1959 > bound 1931);
+  - the form restricted to order <= 1 at a point passes the rig strip, the Prism twin, the two chamfered-K g1
+    replays tried, and pin_tests_fillets_progress without the leave.rs slight-crossing change; it moves no case.
+- Test: holed_block_reblend now asserts the edge-67 NotTangent answer (in (1e-8, 3e-8)), so PF3022 moves it on purpose;
+  its comment no longer says the proof does not decide.
+- retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none.

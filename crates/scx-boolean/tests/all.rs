@@ -91,6 +91,7 @@ mod sphere_run_on;
 mod split;
 mod split_faces;
 mod split_nurbs;
+mod stepped_boss_and_stops;
 mod stitched_back;
 mod strip_cubes;
 mod strip_plane_cylinder;
