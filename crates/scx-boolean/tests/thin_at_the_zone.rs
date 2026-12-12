@@ -963,3 +963,59 @@ fn a_hole_tilted_through_a_walls_end_opens_or_builds_exactly() {
         }
     }
 }
+
+/// A rod r 2 along y, 20 long, from `c`, its seam on top.
+fn rod_along_y(c: [f64; 3]) -> Brep {
+    cylinder(
+        &Frame::new(
+            Point3::new(c[0], c[1], c[2]),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap(),
+        Length::from_mm(2.0),
+        Length::from_mm(20.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+#[test]
+fn two_closed_voids_meeting_along_a_full_width_line_open_the_wall_between_them() {
+    // linemeet-review-1 F1 (PF3057). A closed rod void and a box cavity inside one block meet
+    // exactly along a line that runs the whole width of the cavity's face, so the line ends
+    // on both faces' rims and is an edge both voids share. The material round them is one
+    // solid, joined all round the line: the line is no sole link, so the wall between the
+    // two voids, thinner than the resolution beside the line, is opened (PF2786, ruling B of
+    // 12-12), as a rod longer than the face opens it. Before the fix the voids' shells read as
+    // two parts and the line was kept as an edge of four fins.
+    // p22: the rod r 2 along y at x = 22, z = 10, touching the cavity's side x = 20.
+    // p23: the rod lying on the top z = 10 of a cavity 5 high, along x = 15.
+    let rod = 20.0 * 4.0 * PI;
+    for (tag, void, at) in [
+        (
+            "p22 side",
+            [10.0, 10.0, 5.0, 10.0, 20.0, 10.0],
+            [22.0, 10.0, 10.0],
+        ),
+        (
+            "p23 top",
+            [10.0, 10.0, 5.0, 10.0, 20.0, 5.0],
+            [15.0, 10.0, 12.0],
+        ),
+    ] {
+        let blk = boxed([0.0, 0.0, 0.0], [40.0, 40.0, 20.0]);
+        let cavity = boxed([void[0], void[1], void[2]], [void[3], void[4], void[5]]);
+        let cav = done(&blk, &cavity, BooleanOp::Subtract).body;
+        let got = done(&cav, &rod_along_y(at), BooleanOp::Subtract);
+        let lost = volume(&cav) - volume(&got.body);
+        assert!(opened_within(&got, lost, rod, tag), "{tag}: not opened");
+        assert_eq!(solids(&got.body), 1, "{tag}: one solid");
+        assert_eq!(
+            got.body.edges().filter(|e| e.fins().len() == 4).count(),
+            0,
+            "{tag}: no edge of four fins"
+        );
+    }
+}

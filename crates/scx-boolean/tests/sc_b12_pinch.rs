@@ -102,7 +102,6 @@ fn assert_solid(b: &Brep, want: f64, shells: usize, what: &str) {
 /// through it leaves two, the block's area outside the disc,
 /// 25 31 - (F(12.5) - F(-18.5)) with F(u) = u/2 sqrt(625 - u^2) + 625/2 asin(u / 25), 10 high.
 #[test]
-#[ignore = "PF3084: scx refuses both cuts (ThinnerThanResolution)"]
 fn cut_leaving_pieces_meeting_along_a_line_gives_separate_shells() {
     let square = prism(rect(0.0, 0.0, 20.0, 20.0), 0.0, 10.0);
     let diamond = prism(
@@ -125,6 +124,67 @@ fn cut_leaving_pieces_meeting_along_a_line_gives_separate_shells() {
         outside * 10.0,
         2,
         "disc tangent to the back side",
+    );
+}
+
+/// SolidCraft's `a_hole_wider_than_the_part_says_it_removes_all_of_it`
+/// (`engine/tests/unit/hole_face_tests.rs`, #10702), restated as the cut it makes: a hole of
+/// radius 20 about (10, 10) through a 40 by 30 by 10 plate touches the plate's side y = 30
+/// from inside along x = 10, leaving two pieces meeting only along that line, one edge of
+/// four fins (`PF3057`). With `t = y - 10` and
+/// `G(t) = (t sqrt(400 - t^2) + 400 asin(t / 20)) / 2`, the right piece is
+/// `900 - (G(20) - G(-10))` in area and the left `10 (20 - sqrt 300) - (G(20) - G(sqrt 300))`,
+/// 10 deep.
+#[test]
+fn a_hole_touching_a_side_from_inside_leaves_two_pieces() {
+    let plate = prism(rect(0.0, 0.0, 40.0, 30.0), 0.0, 10.0);
+    let hole = prism(disc(10.0, 10.0, 20.0), -1.0, 11.0);
+    let g = |t: f64| 0.5 * (t * (400.0 - t * t).sqrt() + 400.0 * fmath::asin(t / 20.0));
+    let start = 300.0f64.sqrt();
+    let right = 900.0 - (g(20.0) - g(-10.0));
+    let left = 10.0 * (20.0 - start) - (g(20.0) - g(start));
+    let res = cut(&plate, &hole);
+    assert_solid(&res, 10.0 * (right + left), 2, "hole touching a side");
+    assert_eq!(
+        res.edges().filter(|e| e.fins().len() == 4).count(),
+        1,
+        "hole touching a side: one edge of four fins"
+    );
+}
+
+/// A hole of radius 5 along y through a 20 by 2 by 10 wall, its axis at x = 15, z = 5, touches
+/// the wall's end x = 20 and its top and bottom exactly: three pieces (the wall round the hole
+/// and the two corners at its end) meeting only along the three lines, `400 - 50 pi`. Each
+/// line parts its two pieces once the others are read apart too, so all three stay edges of
+/// four fins, nothing opened: the exact result, as the pin keeps it (`PF3057`). The top line
+/// lies on the hole's seam, an edge of the cylinder, not a section.
+#[test]
+fn a_hole_touching_a_walls_end_top_and_bottom_leaves_three_pieces_at_edges_of_four_fins() {
+    let wall = prism(rect(0.0, 0.0, 20.0, 2.0), 0.0, 10.0);
+    let f = Frame::new(
+        Point3::new(15.0, -1.0, 5.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let hole = made::cylinder(
+        &f,
+        Length::from_mm(5.0),
+        Length::from_mm(4.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let res = cut(&wall, &hole);
+    assert_solid(&res, 400.0 - 50.0 * PI, 3, "hole touching three sides");
+    assert_eq!(
+        res.edges().filter(|e| e.fins().len() == 4).count(),
+        3,
+        "hole touching three sides: three edges of four fins"
+    );
+    assert!(
+        res.removed().is_empty(),
+        "hole touching three sides: nothing opened"
     );
 }
 
