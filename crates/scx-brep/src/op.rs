@@ -779,7 +779,8 @@ pub enum WarningKind {
     /// of the ask, as if the pick had not been made, and says so here (12-12 pick-warnings
     /// ruling, 07 §12, row `PF3114`). Always reported; the body is valid all the same (the
     /// warning never covers an invalid body). A pick the operation removes or replaces is not
-    /// this: its intent carries to the geometry in its place (07 §12 rule 2).
+    /// this: its intent carries to the geometry in its place (07 §12 rule 2), unless nothing
+    /// in its place takes it ([`NotHonoured::TakenByRound`], row `PF3045`).
     PickNotHonoured {
         /// Why no geometry honours it.
         why: NotHonoured,
@@ -817,6 +818,17 @@ pub enum NotHonoured {
     /// flat, a set of no volume, so the body less it is the body, returned as it was (row
     /// `PF3129`, research 74 §93).
     ShellWallsMeet,
+    /// The pick (an asked edge) is taken away whole by a round of the same request that is
+    /// wider than its faces and goes first, the round asked on `by` (`None` where no asked
+    /// edge of that round shares with the pick a face it took away), and its own round adds
+    /// nothing to the result: rounded alone and intersected with the rest, it takes nothing
+    /// away, or only what is thinner than the resolution (row `PF3045`, the owner's 12-12
+    /// ruling on a picked edge another round removes). Where its round still takes something
+    /// away, that is built and nothing is said.
+    TakenByRound {
+        /// The asked edge whose round took the pick away.
+        by: Option<EdgeId>,
+    },
 }
 
 /// How a feature thinner than the resolution left a result ([`Removed`]).

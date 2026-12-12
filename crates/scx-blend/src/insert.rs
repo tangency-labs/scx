@@ -102,7 +102,7 @@ use scx_surface::{
     curve_curve_gap, is_projection, pcurve_of, spline_pcurve, vertex_curve_gap,
 };
 
-use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind};
+use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole};
 use crate::crease::CreaseError;
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
@@ -5450,6 +5450,9 @@ fn overflow_first(
             places.push(i);
         }
     }
+    // each asked edge the lead took away whole, named by a warning (row PF3045)
+    let lead_edges: Vec<EdgeId> = lead_asks.iter().flat_map(|a| a.edges.clone()).collect();
+    let taken = taken_whole(body, &first.done, &lead_edges, &swallowed);
     // each made face named by its ask in `asks` and the chain of `plan` that ask has
     let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
     let named = |mut m: MadeFace, places: &[usize]| {
@@ -5493,7 +5496,84 @@ fn overflow_first(
     if swallowed.is_empty() {
         return Ok(Some(built));
     }
-    carry_swallowed(body, plan, asks, opts, &swallowed, built, cx).map(Some)
+    settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
+}
+
+/// Row `PF3045` (the owner's 12-12 ruling on a picked edge another round removes: each edge
+/// rounded alone, the results intersected; warn where a round contributes nothing): the
+/// asked edges `swallowed` (each with its ask's place in `asks`) that an earlier pass of this
+/// blend took away whole, settled into `built`, the passes' blend of `body`, as
+/// [`BlendOptions::taken_whole`] says. Carried ([`TakenWhole::Carry`], [`carry_swallowed`]),
+/// a pick is named by its warning of `taken` ([`taken_whole`]) only where its round alone
+/// left no face in the result: it takes nothing from what the passes built, or only what
+/// is thinner than the resolution (removed by the Boolean, which names it). Left out
+/// ([`TakenWhole::Drop`], the pin's body), every one is named.
+///
+/// # Errors
+///
+/// [`carry_swallowed`]'s, under [`TakenWhole::Carry`].
+#[allow(clippy::too_many_arguments)]
+fn settle_swallowed(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    swallowed: &[(usize, EdgeId)],
+    taken: Vec<Warning>,
+    built: Blended,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let (mut out, named) = match opts.taken_whole {
+        TakenWhole::Carry => {
+            let (out, empty) = carry_swallowed(body, plan, asks, opts, swallowed, built, cx)?;
+            let named: Vec<Warning> = taken
+                .into_iter()
+                .filter(|w| matches!(w.entity, Entity::Edge(e) if empty.contains(&e)))
+                .collect();
+            (out, named)
+        }
+        TakenWhole::Drop => (built, taken),
+    };
+    let warnings = &mut out.done.report.warnings;
+    warnings.extend(named);
+    warnings.sort();
+    warnings.dedup();
+    Ok(out)
+}
+
+/// Row `PF3045`: a warning for each asked edge of `swallowed` (with its ask's place) that the
+/// lead pass `first` of `body` took away whole, [`NotHonoured::TakenByRound`] naming the
+/// first of `lead` (the lead's asked edges, in ask order) that shares with it a face of
+/// `body` the lead took away whole.
+fn taken_whole(
+    body: &Brep,
+    first: &Done<NoItems>,
+    lead: &[EdgeId],
+    swallowed: &[(usize, EdgeId)],
+) -> Vec<Warning> {
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_default(|x| x.fins().map(|f| f.face).collect())
+    };
+    swallowed
+        .iter()
+        .map(|&(_, edge)| {
+            let gone: Vec<FaceId> = faces_of(edge)
+                .into_iter()
+                .filter(|&f| first.body.face(f).is_none())
+                .collect();
+            let by = lead
+                .iter()
+                .copied()
+                .find(|&l| faces_of(l).iter().any(|f| gone.contains(f)));
+            Warning {
+                entity: Entity::Edge(edge),
+                kind: WarningKind::PickNotHonoured {
+                    why: NotHonoured::TakenByRound { by },
+                },
+            }
+        })
+        .collect()
 }
 
 /// Row `PF2798` (docs/07 §12, the owner's selection-intent ruling, which generalises
@@ -5509,6 +5589,8 @@ fn overflow_first(
 /// `body`, which `∩ alone` would cut away and `− (body − alone)` keeps: the region is
 /// first built and then taken away (two Booleans). The carried round's faces are named by
 /// its ask and that ask's chain in `plan`; the faces the passes made are carried through.
+///
+/// Also gives the swallowed edges whose round left no face in the result (row `PF3045`).
 ///
 /// Not a retry: the passes' body is kept, and each carried round is added work decided by
 /// what the passes took away. The route (one Boolean or two) is chosen up front from the
@@ -5530,7 +5612,9 @@ fn carry_swallowed(
     swallowed: &[(usize, EdgeId)],
     built: Blended,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
+) -> Result<(Blended, Vec<EdgeId>), InsertError> {
+    // the swallowed edges whose round left no face in the result (row PF3045)
+    let mut empty = Vec::new();
     let refuse = |edge: EdgeId, why: SwallowedWhy| InsertError::Swallowed {
         edge,
         cause: Box::new(why),
@@ -5735,6 +5819,9 @@ fn carry_swallowed(
         };
         let mapped = crate::keep_features::operand_origins(cut.changes.clone(), of_tool);
         crate::keep_features::carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        if carried.is_empty() {
+            empty.push(edge);
+        }
         made.extend(carried);
         fills.extend(carried_fills);
         changes = changes.then(mapped, &cut.body, |o| o);
@@ -5742,7 +5829,10 @@ fn carry_swallowed(
     }
     made.sort_by_key(|m| m.chain);
     let report = reported(&at, work);
-    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+    Ok((
+        Blended::new(Done::new(at, changes, report), made, fills),
+        empty,
+    ))
 }
 
 /// What a first pass `done` left of the edge `e` of the body it was run on: the edge itself
@@ -5836,6 +5926,9 @@ fn saddle_first(
             places.push(i);
         }
     }
+    // each asked edge the odd rounds took away whole, named by a warning (row PF3045)
+    let lead_edges: Vec<EdgeId> = lead.iter().flat_map(|a| a.edges.clone()).collect();
+    let taken = taken_whole(body, &first.done, &lead_edges, &swallowed);
     // the arcs the first pass left, each joining the pieces of one corner's pair along the
     // pair's shared face (the pin's `prepare_second_pass` and `find_arc_chain`)
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
@@ -5922,7 +6015,7 @@ fn saddle_first(
     if swallowed.is_empty() {
         return Ok(Some(built));
     }
-    carry_swallowed(body, plan, asks, opts, &swallowed, built, cx).map(Some)
+    settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
 }
 
 /// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle
