@@ -76,9 +76,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::seam::seam_frame;
-use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
@@ -279,9 +279,41 @@ pub enum ReplaceUnsupported {
     },
 }
 
+/// `with` with each face's repeats left out (`None` where no face repeats): a face asked
+/// again with the same surface is one pick (07 §12 rule 5, row `PF3132`).
+///
+/// # Errors
+///
+/// [`ReplaceRefusal::Repeated`] for a face asked with two surfaces.
+fn once_each(with: &[(FaceId, Surface)]) -> Result<Option<Vec<(FaceId, Surface)>>, LocalError> {
+    let mut first: BTreeMap<FaceId, &Surface> = BTreeMap::new();
+    let mut repeats = false;
+    for (f, s) in with {
+        match first.get(f) {
+            None => {
+                first.insert(*f, s);
+            }
+            Some(&t) if t == s => repeats = true,
+            Some(_) => return Err(ReplaceRefusal::Repeated { face: *f }.into()),
+        }
+    }
+    if !repeats {
+        return Ok(None);
+    }
+    let mut seen = BTreeSet::new();
+    Ok(Some(
+        with.iter()
+            .filter(|(f, _)| seen.insert(*f))
+            .cloned()
+            .collect(),
+    ))
+}
+
 /// `body` with each `(face, surface)` of `with` on its new surface and the body closed
 /// around them (module docs). A pair whose surface is the face's own is no change; with no
-/// change the body comes back as it was.
+/// change the body comes back as it was. Each such pair's face is named by a
+/// [`WarningKind::PickNotHonoured`] warning, [`NotHonoured::SurfaceUnchanged`] (07 §12 rule 4,
+/// row `PF3129`).
 ///
 /// The loops of every face met again are judged on the result, as the pin's local operation
 /// does (`resolve_crossing_loops`, PF1981): a plane face whose loops cross is rebuilt from
@@ -297,7 +329,9 @@ pub enum ReplaceUnsupported {
 ///
 /// [`LocalRefusal::OtherDocument`] for a body finished under another resolution than
 /// `cx.doc`'s, [`LocalRefusal::NoFace`] for a face the body does not hold, and
-/// [`LocalRefusal::Replace`] for an input that cannot be closed ([`ReplaceRefusal`]);
+/// [`LocalRefusal::Replace`] for an input that cannot be closed ([`ReplaceRefusal`]), a face
+/// asked with two surfaces among them ([`ReplaceRefusal::Repeated`]; asked twice with one
+/// surface it is one pick);
 /// [`LocalCause::Replace`](crate::LocalCause::Replace) for surfaces, edges or contacts not
 /// built yet ([`ReplaceUnsupported`]); a [`LocalDefect`] when a stage's own postcondition
 /// failed; [`LocalError::Stopped`] when the stop flag was set.
@@ -306,6 +340,10 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    // a face asked twice with one surface is one pick (07 §12 rule 5, row `PF3132`); with two
+    // surfaces it is refused
+    let once = once_each(with)?;
+    let with = once.as_deref().unwrap_or(with);
     let (done, touched) = replace_judged(
         body,
         with,
@@ -327,8 +365,25 @@ pub fn replace_faces(
     };
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
-    let (done, found) = themselves_resolved(done, &touched, cx)?;
+    let (mut done, found) = themselves_resolved(done, &touched, cx)?;
     loops_hold_read(&done.body, &touched, &found.read)?;
+    // a face asked to take the surface it has changes nothing: named (07 §12 rule 4, row
+    // `PF3129`), decided from the asks as the replacement reads them
+    let unchanged = with
+        .iter()
+        .filter(|(f, s)| body.face(*f).is_some_and(|x| x.surface() == s));
+    let named = unchanged.map(|(f, _)| Warning {
+        entity: Entity::Face(*f),
+        kind: WarningKind::PickNotHonoured {
+            why: NotHonoured::SurfaceUnchanged,
+        },
+    });
+    let warnings = &mut done.report.warnings;
+    let before = warnings.len();
+    warnings.extend(named);
+    if warnings.len() > before {
+        warnings.sort();
+    }
     Ok(done)
 }
 
@@ -4572,7 +4627,7 @@ fn net_pole(old: &Surface, new: &Surface, p: Point3, tol: f64) -> Option<Point3>
     sides.next().is_none().then(|| at(new, side))?
 }
 
-pub(crate) fn absent(entity: scx_brep::Entity) -> LocalError {
+pub(crate) fn absent(entity: Entity) -> LocalError {
     LocalDefect::Absent(Absent { entity }).into()
 }
 

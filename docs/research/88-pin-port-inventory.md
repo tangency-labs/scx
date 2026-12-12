@@ -89832,6 +89832,139 @@ on the ball: 2.467G (2.732G less 0.265G load).
 Check lines: sampled: none. retries: none. slow-downs: none measured (constant work per moved
 arc). pin-shape: none. solidcore bugs: none.
 
+## PF3126 PF3127 PF3129 PF3132 pick warnings slice 2 as built (12-12, area-pick-warn-2)
+
+Follow-ups of the pick-warn-1 audit under Brett's 12-12 pick-warnings ruling (07 §12 rules 4 and 5).
+New `scx_brep::op::NotHonoured` causes: `SetbackAtRoundEnd { vertex }`, `SetbackOnEdgeNotBlended { vertex }`,
+`SurfaceUnchanged`, `ShellWallsMeet`.
+
+- PF3126 (scx-blend `blend_with`, `unhonoured_setbacks`): a setback along a blended edge at a vertex where the
+  plan of the asks on the body has an End corner of that edge (its round only ends) is left out up front and
+  named `SetbackAtRoundEnd` on its edge; the blend is built as without it. Reverses the PF1372 pin-parity
+  refusal (`SetbackWhy::AtEnd`; the pin's `arguments_are_checked_before_the_kernel`): docs/12
+  `setback-at-round-end-refused`. `classify`'s AtEnd refusal stays for a body a pass made, or where the up-front
+  plan refused (the blend's own plan then refuses as before): no silent drop either way. Count file: the pin
+  test calls `pt-893970ef12d60e5d#0` (round) and `pt-c3b777803ff423a7#0` (chamfer) move refused -> built (pin
+  refused).
+- PF3127 (same function): a setback naming an edge or vertex not in the body is refused (`PlanError::Read` with
+  `TraceError::NoEdge`, `PlanError::NoVertex`); before, it was never read. A setback along an edge no ask blends
+  is named `SetbackOnEdgeNotBlended` and left out, unless it is the sharp edge of a planned Turn at the vertex
+  it names (either end where it names none), which the turn's fill reads (PF933). Left out, it also no longer
+  turns off the routes that skip any blend with setbacks (own_splits, past_ends, rim_cone, touching_faces).
+- PF3132 (`one_pick_each`): an edge picked twice in one ask, or in two asks of the same size and section, is
+  one pick (no warning); an ask all of whose edges an earlier equal ask names is left out. An edge in two asks
+  of different sizes or sections stays `PlanError::Twice`. The pin refuses every repeat (`Error::Argument`):
+  docs/12 `edge-picked-twice-refused`. The rig already dropped repeats, so no count row moves.
+- PF3129: scx-local `replace_faces` names each face asked to take the surface it has (`SurfaceUnchanged`;
+  the replacement already skipped it in silence); scx-offset `shell` where the walls just meet and some face
+  is open returns the body as before and now names each open face (`ShellWallsMeet`).
+- Not done: PF3128 (offset_faces' extinct-branch, empty-lens and collapsed-round drops). The drops are decided
+  inside `joined` and `by_shell::dropping`, and the same path serves the shell's cavity, whose faces are no
+  picks (07 §12 rule 5); several wrappers on the way (`revolved::carry`'s rest, `drop::offset_dropped`) rebuild
+  the report as `Report::empty(work)`, dropping warnings. Needs the gone faces carried out of `Gated` to
+  `offset_faces` alone; left for a follow-up slice. Other setback reads still unhonoured in silence, found on
+  the way (not converted): a setback at a Join or Bridge corner, a setback with no vertex on an asked edge
+  neither of whose ends is a set-back corner, a setback at a turn built swept.
+
+Costs: op alone (probe run less load-only run), instructions:u, best of 3, one pinned core; scx from
+the dev profile with debug assertions off, the pin's release probe (`solidcore_ops::blend`, a per-vertex
+setback). Block 60 x 40 x 20, x edge at (30, 40, 20), corner (60, 40, 20), setback 8:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| round x, setback at its end (PF3126) | refused 10.301M | built 11.993M (+1.3% on the plain round) | refused 1.020M |
+| chamfer x 1, setback at its end | refused 10.608M | built 11.778M | refused (no setback on a chamfer), below noise |
+| round x, setback on sharp z (PF3127) | built 11.838M (unread) | built 11.993M (+1.3%) | not expressible (pin setbacks name a vertex) |
+| round x, plain | 11.843M | 11.843M (+0.00%) | 4.775M |
+| three edges set back 8 (honoured) | 2615.47M | 2615.68M (+0.008%) | 7242.54M |
+| three edges, plain | 40.573M | 40.577M (+0.01%) | 7.454M |
+| three edges, y picked twice (PF3132) | refused 0.358M | built 40.578M | refused 1.196M |
+
+- retries: none. The setbacks and repeats are filtered from the input before the blend; the up-front plan
+  decides, the blend is built once.
+- slow-downs: one plan of the asks before the blend where a setback names a vertex of a blended edge or names
+  an edge no ask blends (`// perf:` at the site): +0.15M (+1.3%) on a one-edge round, +0.21M (+0.008%) on the
+  set-back corner. The repeat scan: under 0.01%. Refused-before cases now build (their cost is the build's).
+  replace/shell: one surface comparison per asked face, an allocation per open face (not measured; no geometry).
+- sampled: none. solidcore bugs: `setback-at-round-end-refused`, `edge-picked-twice-refused` (differ on
+  purpose, by ruling). pin-shape: none.
+
+## PF3126 PF3127 PF3132 pick warnings slice 3 as built (12-12, area-pick-warn-3)
+
+Fixes from the read-only review of slice 2 (verdict FIX):
+
+- PF3132 laws (`one_pick_each`): an unplaced radius law is read along its own ask's chain from its `from`, so two
+  equal laws are one request only over the same edge set. Over different sets that share an edge they stay
+  `PlanError::Twice` (before: the second was silently left out). Repro: box 60 x 40 x 20, top back x edge split
+  at x = 20, law 2 -> 4 from (60, 40, 20) over [e1, e2] plus the same law over [e2]
+  (`sc::b5::setback::equal_laws_over_different_edges_are_two_requests`).
+- PF3132 indices: an ask left out whole renumbered the rest. `blend_with` now keeps each kept ask's given index
+  (`OnePickEach`) and maps `MadeFace::ask` and the refusals that name an ask (`PlanError::NoEdges`,
+  `SweptNotRound`, `Trace`) back to the caller's (`an_ask_left_out_keeps_the_callers_indices`: [R5 x, R5 x, R3 y]
+  gives y's faces ask 2; [R5 x, R5 x, no edges] refuses NoEdges { ask: 2 }).
+- PF3126/PF3127 on a chain law: `unhonoured_setbacks` plans on the body and asks as `law_split::cut` leaves them
+  (the cut keeps each asked edge's id on its first piece; its `back` map reads the other pieces), so a law along a
+  chain of edges is planned at all (uncut it refuses `LawNotOnEdge`). A setback at the chain round's end is named
+  `SetbackAtRoundEnd` (before: refused `ViaSetback ... AtEnd`); one on an unblended edge is named
+  `SetbackOnEdgeNotBlended` (before: dropped unnamed). Test `a_setback_against_a_law_along_a_chain_is_named`.
+  A cut that refuses leaves the decision to the blend, whose own cut refuses the same way.
+- `threaded_rim::a_threaded_rims_edge_picked_twice_is_one_pick` also asserts the volume equals the single pick's.
+- scx-local `replace_faces`: a face listed twice with one surface is one pick (`once_each`; one
+  `SurfaceUnchanged` warning, not two); with two surfaces it is refused `ReplaceRefusal::Repeated`
+  (`replace::a_face_asked_twice_is_one_pick`).
+
+Costs: op alone (probe run less input-only run), instructions:u, best of 3, one pinned core. scx from the test
+profile with debug assertions off; the pin's release probe (`solidcore_ops::blend`). Main is 0a740b6a83.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| two equal laws over [e1, e2] and [e2] | refused 0.119M | refused 0.122M (+0.003M) | not expressible (`fillet_variable` takes one edge) |
+| chain law [e1, e2], plain | 637.688M | 637.688M | not expressible |
+| chain law, setback at the round's end | refused 46.534M | built 684.200M | not expressible (no setbacks on a law) |
+| chain law, setback on unblended z | built 637.629M (setback dropped unnamed) | built 684.201M (+7.3%) | not expressible |
+| [R5 x, R5 x, R3 y] | refused 0.283M | built 44.297M | refused 1.116M |
+| [R5 x, R3 y] | 44.273M | 44.283M | built 1109.5M |
+
+- retries: none. The cut and plan before the blend decide which setbacks are read; the blend runs once.
+- slow-downs: where a setback is read against a law placed along a chain (or of several pieces), the law cut is
+  drafted twice, here and in the blend, plus one plan (`// perf:` at the site): +46.6M (+7.3%) on the chain law
+  with a setback on z. The repeat scan's law edge-set comparison: +0.003M on a refused law repeat. replace: one
+  map of the asked faces (not measured; no geometry).
+- sampled: none. solidcore bugs: `edge-picked-twice-refused` amended (laws, indices, replace). pin-shape: none.
+
+## PF3126 PF3132 pick warnings slice 4 as built (12-12, area-pick-warn-4)
+
+Fixes from the read-only review of slice 3 (pickwarn-review-2, verdict FIX):
+
+- PF3132 indices, carried refusals: `OnePickEach::error_as_given` now also maps `InsertError::BreaksThrough`'s
+  `Breaker::Round { ask }` (built from `MadeFace::ask` before the remap; `BreaksThrough::ask_as`) and recurses
+  into `EndFaces.cause` and the `rolled` boxes of `RailsCross`, `MixedRounds` and `MixedOfFourEdges`.
+  `Swallowed`'s `Alone` is left as is: it is the refusal of a one-edge request, its asks its own. No other
+  public error carries an ask index (grep of scx-blend's error types). Repro N6: the thin-walled box of
+  `hollow.rs`, [R1 bottom (0, -32, 0), the same, R7 top (0, 32, 42)] now names ask 2 (before: ask 1). Tests
+  `sc::b5::setback::a_crossing_after_an_ask_left_out_names_the_callers_ask`, unit
+  `insert::tests::a_carried_refusal_names_the_ask_as_given`.
+- PF3126, no-vertex setbacks: `unhonoured_setbacks` returned early on a blended edge's setback with no vertex,
+  so one on a round that only ends was built as the plain round, unnamed. Both ends are now read: one
+  `SetbackAtRoundEnd { vertex }` per end where the round only ends, and the setback left out only where both
+  ends are such (the other end's corner reads it as before). Repro C5b: box 60, R5 on the top back x edge,
+  setback 8 with no vertex: built F7 as before, now with both ends named. With the three edges at
+  (60, 40, 20) rounded and set back there, the same no-vertex setback on x is honoured at the corner and named
+  at x's far end only; the body is the one with x's setback naming (60, 40, 20). Test
+  `sc::b5::setback::a_setback_naming_no_vertex_is_named_at_each_end_its_round_only_ends`.
+
+Costs: op alone (probe run less input-only run), instructions:u, best of 3, one pinned core, scx test profile
+(debug assertions on). Main is a4e53f8142, slice 3 is its rebased tip.
+
+| case | main | slice 3 | branch | pin |
+|---|---|---|---|---|
+| C5b round x, setback with no vertex | built 12.061M (unnamed) | built 12.066M (unnamed) | built 12.232M (+1.4%, named) | not expressible (the pin's setback names a vertex; at a round end it refuses `CornerRefused`) |
+| N6 thin [R1 bot, R1 bot, R7 top] | refused Twice 0.918M | refused BreaksThrough 39.722M (ask 1) | refused BreaksThrough 39.721M (ask 2) | refused `Error::Argument` (repeat), not measured |
+
+- retries: none. The mapping and the reading of both ends decide up front; the blend runs once.
+- slow-downs: a setback naming no vertex on a blended edge now plans the asks once before the blend (`// perf:`
+  at the site): +0.166M (+1.4%) on C5b. The index mapping walks the refusal once (not measurable).
+- sampled: none. solidcore bugs: `setback-at-round-end-refused` amended (no-vertex form). pin-shape: none.
 ## SD361 enclosure memo slice 2 as built (12-12, area-memo-2-1, PF3155): each box's enclosure kept by the surface
 
 **First: `revolve n block` did not change with the memo.** Slice 1's table had main giving an
