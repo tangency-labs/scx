@@ -1373,8 +1373,14 @@ pub(crate) fn chain_faces(
             r.lens(p, runs)?;
         }
         let (net, proofs) = nets.of(run.edge());
+        let stations = turn_stations(body, plan, run, budget)?;
+        let run = if stations.is_empty() {
+            std::borrow::Cow::Borrowed(run)
+        } else {
+            std::borrow::Cow::Owned(run.clone().at_stations(stations))
+        };
         items.push(groups::Item {
-            run: std::borrow::Cow::Borrowed(run),
+            run,
             ready: r,
             leaves,
             net,
@@ -1433,6 +1439,57 @@ struct PastTheEnd {
     link: usize,
     before: usize,
     end: usize,
+}
+
+/// Where `run`'s net takes exact stations (row PF2811, [`Run::stations`]): at each end of
+/// its edge at a turn of two rounds ([`CornerKind::Turn`]), where its rail and the other
+/// round's cross on the support the two share ([`crate::trace::rails_cross`]). Their mitre
+/// is marched to that point and closed tangent to the support there, so each net must hold
+/// it exactly: a sampled net's row between knots stands up to its allowance off the rail,
+/// and the close moves by about `sqrt(2 r delta)` for a row `delta` off.
+///
+/// # Errors
+///
+/// [`GeomError::Exhausted`] where the budget runs out.
+fn turn_stations(
+    body: &Brep,
+    plan: &Plan,
+    run: &Run,
+    budget: &mut Budget,
+) -> Result<Vec<f64>, GeomError> {
+    let Some(edge) = body.edge(run.edge()) else {
+        return Ok(Vec::new());
+    };
+    let ends = [edge.start().id(), edge.end().id()];
+    let mut out = Vec::new();
+    for (end, &v) in ends.iter().enumerate() {
+        let Some(corner) = plan.corner(v).filter(|c| c.kind() == CornerKind::Turn) else {
+            continue;
+        };
+        for &o in corner.blended().iter().filter(|&&o| o != run.edge()) {
+            let other = plan
+                .chains()
+                .iter()
+                .filter_map(|c| c.trace())
+                .flat_map(crate::Trace::runs)
+                .find(|r| r.edge() == o);
+            let (Some(other), Some(oe)) = (other, body.edge(o)) else {
+                continue;
+            };
+            // the other edge's end at `v` (both, for an edge closed there)
+            for (oend, w) in [oe.start().id(), oe.end().id()].into_iter().enumerate() {
+                if w != v {
+                    continue;
+                }
+                let got = crate::trace::rails_cross(body, [(run, end), (other, oend)], budget)
+                    .map_err(GeomError::Exhausted)?;
+                if let Some([t, _]) = got {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The chain's link past its end ([`PastTheEnd`]), where the plan has one; the run before
@@ -6031,6 +6088,7 @@ impl Ctx<'_> {
             self.blend,
             open,
             self.run.joints(),
+            self.run.stations(),
             self.tol,
             self.fit,
             budget,

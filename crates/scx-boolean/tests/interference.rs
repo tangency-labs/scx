@@ -1049,3 +1049,53 @@ fn a_screw_drilled_across_its_crevice_end_builds_no_crossing_body() {
         }
     }
 }
+
+/// A screw off its hole by a hair past the zone (1e-5, PF3115): 1.0001e-5 to 1.01e-5, its
+/// shank's seam at 0, 1 and pi/2 rad. Its crevice is at most `d` wide, at or above the
+/// resolution, but the shank's wall carries its band rims' bounds (up to 1.0152e-5): the
+/// full check reads the two walls within those as one place and the kept crevice as them
+/// crossing (`FacesCross` at the crevice's mouth, depth up to its breadth), so main's Ok
+/// body failed it. The union is refused as thinner than the resolution, in both orders, as
+/// the pin refuses it (`NotSolid`). Past the records (1.05e-5) the crevice is kept and the
+/// union clean under the full check, as on main (the made seam). The pin refuses all of these
+/// (`NotSolid`, 1.0001e-5 to 1.05e-5).
+#[test]
+fn a_screw_off_its_hole_within_its_walls_records_is_refused_as_thinner_than_the_resolution() {
+    use core::f64::consts::FRAC_PI_2;
+    for d in [1.0001e-5, 1.001e-5, 1.01e-5, 1.05e-5] {
+        let (plate, _) = seated(d);
+        // Past the records, on the made seam only (the seams are kept clean from 1.5e-5 up).
+        let seams: &[f64] = if d < 1.02e-5 {
+            &[0.0, 1.0, FRAC_PI_2]
+        } else {
+            &[0.0]
+        };
+        for &seam in seams {
+            let screw = seated_screw(d, seam);
+            for (k, (a, b)) in [(&plate, &screw), (&screw, &plate)].into_iter().enumerate() {
+                let what = format!("{d} seam {seam} order {k}");
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = boolean(a, b, BooleanOp::Union, &mut cx);
+                if d < 1.02e-5 {
+                    assert!(
+                        matches!(
+                            done,
+                            Err(BooleanError::Refused(
+                                BooleanRefusal::ThinnerThanResolution { .. }
+                            ))
+                        ),
+                        "{what}: {:?}",
+                        done.map(|d| d.body.faces().len())
+                    );
+                    continue;
+                }
+                let body = done.unwrap().body;
+                let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                scx_check::contract(&body, &mut cx, scx_check::Contacts::Refused).unwrap();
+            }
+        }
+    }
+}

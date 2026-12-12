@@ -916,8 +916,8 @@ fn tangent_of(
 
 /// A face carrying the stored blend `b`: a round by its definition, when its net is
 /// certified and its supports are the faces beside it. Its rails are the edges to a face
-/// on a support's surface (its base's, moved by the net's `place`), every other edge is
-/// transverse. No tangency proof: the definition is the round.
+/// on a support's surface (its base's, moved by the net's `place`; [`on_support`]), every
+/// other edge is transverse. No tangency proof: the definition is the round.
 fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
     if !b.bound().is_finite() {
         return Local::Not(NotAFillet::Unproven { bound: b.bound() });
@@ -950,7 +950,7 @@ fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
             };
             let k = placed
                 .iter()
-                .position(|s| s.as_ref() == Some(across.surface()));
+                .position(|s| s.as_ref().is_some_and(|s| on_support(s, across.surface())));
             match k.and_then(|k| sides.get_mut(k)) {
                 Some(set) => {
                     set.insert(g);
@@ -978,10 +978,26 @@ fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
     }))
 }
 
+/// Whether a face of `surface` lies on the support surface `support`: the same surface, or
+/// a face whose surface is exactly a NURBS net ([`Procedural::exact_net`], a blend's face)
+/// where the support is that net (a round rolled on a neighbouring round, which its blend
+/// reads as the round's net: the holed block's rim round 27 on the vertical round 11, row
+/// `PF3022`). The points are the same in both: a read, no proof.
+///
+/// [`Procedural::exact_net`]: scx_surface::Procedural::exact_net
+fn on_support(support: &Surface, surface: &Surface) -> bool {
+    support == surface
+        || match (support, surface) {
+            (Surface::Nurbs(n), Surface::Procedural(p)) => p.exact_net().is_some_and(|m| m == &**n),
+            _ => false,
+        }
+}
+
 /// The support faces of `f` when it is a round by its stored blend definition (`BL19`'s
 /// first route, [`Identified::Stored`]); `None` for every other face. Its rails are its
 /// edges to these faces. A read of the definition: no proof runs.
-pub(crate) fn stored_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
+#[must_use]
+pub fn stored_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
     let Surface::Procedural(p) = body.face(f)?.surface() else {
         return None;
     };

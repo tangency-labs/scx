@@ -730,6 +730,7 @@ fn a_net_no_rebuild_gives_back_round_trips() {
         .to_nurbs_sampled(
             along,
             &[],
+            &[],
             1e-6,
             NetFit::Exact,
             &mut Budget::unlimited(),

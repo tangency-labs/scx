@@ -168,7 +168,19 @@ impl Cylinder {
     /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (`u` longer than the period `2 pi r`).
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
-        let u = Dir::new(ParamAxis::U, over.x_interval(), Reach::Arcs(self.arcs()))?;
+        // `u` is a length: a box from loops whose ends were found from points at the frame's
+        // distance from the origin runs past the turn by the rounding of those coordinates
+        // (PF3011), so the turn's slack takes in the origin, the radius and the height.
+        let o = self.frame.origin();
+        let height = over.y_interval();
+        let far = o.x.abs().max(o.y.abs()).max(o.z.abs())
+            + self.radius
+            + height.min().abs().max(height.max().abs());
+        let u = Dir::new(
+            ParamAxis::U,
+            over.x_interval(),
+            Reach::ArcsNear(self.arcs(), far),
+        )?;
         let v = Dir::new(ParamAxis::V, over.y_interval(), Reach::Any)?;
         let axes = self.axes();
         build(u, v, true, |cs, (h, _)| axes.at(cs, self.radius, h))

@@ -564,19 +564,40 @@ fn quarters_of(t: f64) -> Option<i64> {
 /// The range in the quarter-arc parameter of a conic over the angles `min < max`
 /// (radians): whole quarter arcs `k / 4` exactly where both ends are whole quarters (to four
 /// roundings), else the parameter of each angle on the turn ([`Arcs::parameter`]); `None`
-/// past one turn (PF1758: an arc of any extent keeps the closed form).
+/// past one turn (PF1758: an arc of any extent keeps the closed form). Angles given as
+/// `max = min + 2 pi` exactly, as a caller states a closed conic's whole turn (the curve's
+/// own seam, row `PF3013`), are one whole turn from `min`'s parameter, `[lo, lo + 1]`,
+/// wherever `min` is: periodic ([`Profile::domain`]). Read from the two angles' own
+/// parameters, a turn from an angle off the quarter arcs comes out a rounding past or short
+/// of one.
 fn conic_range(min: f64, max: f64) -> Option<Extent1d> {
     let at = |t: f64| quarters_of(t).map_or_else(|| TURN.parameter(t), |k| k as f64 / 4.0);
+    if max == min + core::f64::consts::TAU {
+        let lo = at(min);
+        let fits = lo.is_finite() && lo.abs() < 1e9;
+        return fits.then(|| Extent1d::new(lo, whole_turn(lo))).flatten();
+    }
     let (lo, hi) = (at(min), at(max));
     let fits = lo.is_finite() && hi.is_finite() && lo.abs() < 1e9 && lo < hi && hi - lo <= 1.0;
     fits.then(|| Extent1d::new(lo, hi)).flatten()
 }
 
+/// The end of the whole turn of the quarter-arc parameter from `lo`: `lo + 1` as computed,
+/// the one value that marks a range a whole turn ([`conic_range`], [`Profile::domain`]).
+fn whole_turn(lo: f64) -> f64 {
+    lo + 1.0
+}
+
 /// Whether `range` is a usable range of a conic generator in the quarter-arc parameter: within
-/// one turn, finite, not a single value.
+/// one turn (or exactly the whole turn from its start, [`whole_turn`]), finite, not a single
+/// value.
 fn conic_fits(range: Extent1d) -> bool {
     let (lo, hi) = (range.min(), range.max());
-    lo.is_finite() && hi.is_finite() && lo.abs() < 1e9 && lo < hi && hi - lo <= 1.0
+    lo.is_finite()
+        && hi.is_finite()
+        && lo.abs() < 1e9
+        && lo < hi
+        && (hi - lo <= 1.0 || hi == whole_turn(lo))
 }
 
 /// The exact NURBS image of a conic `o + a cos + b sin` over `range` of the quarter-arc
@@ -667,12 +688,20 @@ impl Profile {
         }
     }
 
-    /// The direction's domain: periodic for a conic's whole turn, else the range.
+    /// The direction's domain: periodic for a conic's whole turn (from any start: whole
+    /// quarter arcs, `k1 - k0 = 4`, or [`whole_turn`] from an angle off them), else the range.
     fn domain(&self) -> ParamDomain {
-        match self.quarters() {
-            Some((k0, k1)) if k1 - k0 == 4 => ParamDomain::periodic(1.0, self.range.min())
-                .unwrap_or(ParamDomain::Bounded(self.range)),
-            _ => ParamDomain::Bounded(self.range),
+        let whole = match self.quarters() {
+            Some((k0, k1)) => k1 - k0 == 4,
+            None => {
+                matches!(self.shape, Shape::Closed(Closed::Conic { .. }))
+                    && self.range.max() == whole_turn(self.range.min())
+            }
+        };
+        if whole {
+            ParamDomain::periodic(1.0, self.range.min()).unwrap_or(ParamDomain::Bounded(self.range))
+        } else {
+            ParamDomain::Bounded(self.range)
         }
     }
 
@@ -3672,6 +3701,50 @@ mod tests {
             let j = s.jet::<2>(uv, ABOVE);
             assert_eq!(j.get(0, 1).unwrap(), along);
             assert_eq!(j.get(1, 1).unwrap(), Vec3::splat(0.0));
+        }
+    }
+
+    /// A whole turn stated from an angle off the quarter arcs, `[a, a + 2 pi]` (a closed
+    /// ellipse rim's seam, row `PF3013`), is one turn of `u` from `a`'s parameter: periodic,
+    /// and the record's range rebuilds to the bit. A turn read from two angles a rounding
+    /// apart is not one turn: past it is refused, short of it is bounded.
+    #[test]
+    fn a_whole_turn_from_any_angle_is_periodic() {
+        let e = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(3.0),
+                Length::from_mm(2.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let (along, v) = (Vec3::new(0.5, 0.0, 4.0), ext(0.0, 1.0));
+        for a in [2.2066, 4.0766, -1.0, 0.0, core::f64::consts::PI] {
+            let tau = core::f64::consts::TAU;
+            let d = Extrusion::new(&e, ext(a, a + tau), along, v).unwrap();
+            let r = d.range();
+            assert_eq!(r.max(), r.min() + 1.0, "{a}");
+            let again = Extrusion::from_generator(&d.generator(), r, along, v).unwrap();
+            assert_eq!(again, d, "{a}");
+            let s = Procedural::new(d).unwrap();
+            assert!(
+                matches!(s.domain().u, ParamDomain::Periodic { period, .. } if period == 1.0),
+                "{a}"
+            );
+            // The seam closes: the turn's two ends are one point.
+            let (p, q) = (
+                s.point(Point2::new(r.min(), 0.5)),
+                s.point(Point2::new(r.max(), 0.5)),
+            );
+            assert!(near(p, q, 1e-14), "{a}");
+            if a == 2.2066 {
+                let past = Extrusion::new(&e, ext(a, (a + tau).next_up()), along, v);
+                assert!(matches!(past, Err(ProceduralError::Range { .. })), "{a}");
+                let short = Extrusion::new(&e, ext(a, (a + tau).next_down()), along, v).unwrap();
+                let s = Procedural::new(short).unwrap();
+                assert!(matches!(s.domain().u, ParamDomain::Bounded(_)), "{a}");
+            }
         }
     }
 

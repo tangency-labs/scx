@@ -31,7 +31,7 @@
 
 use core::f64::consts::{FRAC_PI_4, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, CornerError, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -367,28 +367,43 @@ fn rounds_near_the_faces_size_are_the_pins() {
     }
 }
 
-/// Where the pin refuses the mitre on the block (`Fillet Face Creation Error`), so does scx,
-/// by its typed cause: the larger round's rail cannot be trimmed to the section. The step's
-/// round past its face, which the pin refuses too, is built
-/// ([`a_round_past_its_face_beside_a_reflex_angle_is_creased_to_the_closed_form`]).
+/// Where the pin refuses the mitre on the block (`Fillet Face Creation Error`), the larger
+/// round as wide as the cube's face: its rail rests on the face's far edge, beside the other
+/// round's edge at the corner, and is read off the face (row `PF2782`, the owner's
+/// pick-warnings ruling, 12-12: both picks honoured). scx refused it as the pin does
+/// (`CornerSolve`, `Trim`) until then; it builds the two single rounds' `A ∩ B`, 763.434976 in
+/// either order, Full-clean (`A` 785.398163, `B` 946.349541, so the smaller round takes 21.96
+/// more than the larger alone). The step's round past its face, which the pin refuses too,
+/// is built ([`a_round_past_its_face_beside_a_reflex_angle_is_creased_to_the_closed_form`]).
 #[test]
-fn a_mitre_that_does_not_fit_is_refused() {
+fn a_mitre_at_the_faces_size_is_the_two_rounds_intersection() {
     let body = made::block(&placements()[0].0, [mm(10.0); 3], &Document::default())
         .unwrap()
         .body;
     let [x, y, _] = CORNERS[0].map(|q| edge_at(&body, q));
     for r in [[10.0, 5.0], [5.0, 10.0]] {
-        let got = run(&body, &[ask(x, r[0]), ask(y, r[1])]).map(|_| ());
+        let got =
+            run(&body, &[ask(x, r[0]), ask(y, r[1])]).unwrap_or_else(|e| panic!("{r:?}: {e:?}"));
+        let out = &got.done.body;
+        sound(out, Scope::Full);
+        let alone = |e: EdgeId, r: f64| run(&body, &[ask(e, r)]).unwrap().done.body;
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let both = scx_boolean::boolean(
+            &alone(x, r[0]),
+            &alone(y, r[1]),
+            scx_boolean::BooleanOp::Intersect,
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        let (v, truth) = (vol(out), vol(&both));
         assert!(
-            matches!(
-                got,
-                Err(InsertError::CornerSolve {
-                    cause: CornerError::Trim { .. },
-                    ..
-                })
-            ),
-            "{r:?}: {got:?}"
+            (v - truth).abs() <= 1e-9 * truth,
+            "{r:?}: {v} != A ∩ B {truth}"
         );
+        assert!((v - 763.434_976).abs() <= 1e-6, "{r:?}: {v}");
     }
 }
 

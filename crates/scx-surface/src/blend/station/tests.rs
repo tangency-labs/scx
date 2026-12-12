@@ -200,7 +200,7 @@ fn a_net_across_a_joint_is_certified_and_meets_the_cylinder() {
     let tol = 1e-7;
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let net = b
-        .to_nurbs_across(along, &[j.net], tol, NetFit::Exact, &mut budget, &stop)
+        .to_nurbs_across(along, &[j.net], &[], tol, NetFit::Exact, &mut budget, &stop)
         .unwrap();
     let bound = net.bound().expect("every span certified");
     assert!(bound <= tol, "{bound}");
@@ -218,6 +218,7 @@ fn a_net_across_a_joint_is_certified_and_meets_the_cylinder() {
             .to_nurbs_across(
                 Extent1d::new(lo, hi).unwrap(),
                 &[j.net],
+                &[],
                 tol,
                 NetFit::Exact,
                 &mut Budget::unlimited(),
@@ -336,6 +337,7 @@ fn a_joint_met_at_the_spine_s_end_is_placed_on_it() {
             .to_nurbs_across(
                 along,
                 &[j.net],
+                &[],
                 1e-7,
                 NetFit::Exact,
                 &mut Budget::unlimited(),

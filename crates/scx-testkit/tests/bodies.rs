@@ -289,3 +289,47 @@ fn seed_zero_is_canonical() {
     want.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert_eq!(corners, want);
 }
+
+/// PF3011: a cylinder's wall far from the origin has a uv box that runs past its turn by
+/// the rounding of the coordinates (`1e-11` at offset `1e5`, tilted `1e-9`), and its
+/// `to_nurbs` over that box is the surface, not an `OutsideDomain` refusal. Offsets to `1e7`
+/// keep the cap on that rounding (a thousandth of a quarter arc, domain-review-1) above what
+/// these walls' boxes carry.
+#[test]
+fn far_tilted_cylinder_wall_converts_over_its_own_box() {
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    use scx_testkit::bodies::made::cylinder;
+
+    for r in [1e-3, 1.0, 1e3] {
+        for off in [
+            [0.0; 3],
+            [1e3, -3e2, 2e3],
+            [1e5, -3e4, 2e5],
+            [1e7, -3e6, 2e7],
+            [-1e7, 1e7, -1e7],
+        ] {
+            for tilt in [0.0, 1e-9, -1e-9, 1e-6] {
+                let at = Point3::new(off[0] - 4.0 * r, off[1], off[2] + r);
+                let f =
+                    Frame::new(at, Vec3::new(1.0, 0.0, tilt), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+                let made = cylinder(
+                    &f,
+                    Length::from_mm(r),
+                    Length::from_mm(8.0 * r),
+                    &Document::default(),
+                )
+                .unwrap();
+                let wall = made.body.face(made.faces.wall).unwrap();
+                let over = wall.uv_box().unwrap();
+                let image = wall.surface().to_nurbs(&over).unwrap_or_else(|e| {
+                    panic!("r={r:e} off={off:?} tilt={tilt:e} box={over:?}: {e:?}")
+                });
+                let have = image.domain();
+                assert!(have.x_interval().min() <= over.x_interval().min());
+                assert!(have.x_interval().max() >= over.x_interval().max());
+            }
+        }
+    }
+}

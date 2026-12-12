@@ -275,18 +275,24 @@ fn a_default_setback_longer_than_its_room_is_held_to_it() {
 }
 
 /// The same corner with the short edge's radius the least (0.6): the rounds beside it
-/// (1 and 0.8) cross past its room at `h` 1.1 and 1.0, and the corner is refused naming the
-/// room (the edge's length less the margin, its far end unblended), never built past the
-/// edge's end. The pin refuses both the same way ("the rounds beside an edge at a setback
-/// corner cross past the room on that edge") and builds 3.
+/// (1 and 0.8) cross past its room at `h` 1.1, and the corner is refused naming the room (the
+/// edge's length less the margin, its far end unblended), never built past the edge's end.
+/// The pin refuses it the same way ("the rounds beside an edge at a setback corner cross past
+/// the room on that edge") and builds 3. At `h` 1.0 the x round (1) is as wide as the front
+/// face: its rail rests on the face's top edge beside the asked upright, and it is read off
+/// the face (row `PF2782`), as below 1, where the three rounds build their single rounds'
+/// intersection. The pin refuses 1.0 as it does 1.1; scx builds it, 96.520221550, Full-clean,
+/// continuous with 0.99 (95.520995684) and 1 less 1e-6 (96.520121627).
 #[test]
 fn a_default_setback_past_its_room_is_refused_naming_the_room() {
-    for h in [1.1, 1.0] {
-        let (body, short, r) = unequal(h, [1.0, 0.8, 0.6]);
-        let margin = 1000.0 * body.resolution().zone().mm();
-        let room = largest(r, short);
-        assert!((room - (h - margin)).abs() < 1e-12, "{h}: {room}");
-    }
+    let (_, _, r) = unequal(1.0, [1.0, 0.8, 0.6]);
+    let v = vol(&r.unwrap().done.body);
+    assert!((v - 96.520_221_550).abs() < 1e-8, "1.0: {v}");
+    let h = 1.1;
+    let (body, short, r) = unequal(h, [1.0, 0.8, 0.6]);
+    let margin = 1000.0 * body.resolution().zone().mm();
+    let room = largest(r, short);
+    assert!((room - (h - margin)).abs() < 1e-12, "{h}: {room}");
     let (_, _, r) = unequal(3.0, [1.0, 0.8, 0.6]);
     assert_eq!(r.unwrap().done.body.faces().count(), 15);
 }

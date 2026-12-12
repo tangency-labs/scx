@@ -20,6 +20,12 @@
 //! round running out onto a face it meets at an angle, such as a block's top round ending on
 //! a slanted or curved wall, row `PF1960`); an edge between two
 //! dropped faces (the mitre of two rounds meeting at a corner) goes with both (row `PF1404`).
+//! A rail of a round by its stored blend definition (an edge to one of its supports,
+//! [`scx_local::blend::stored_supports`], BL19's first route) is tangent by that definition:
+//! the rolling ball touches the support all along its foot. It is read, not proved (row
+//! `PF3022`): the face carries the blend's certified net, whose own normal is off the
+//! definition's by its fit (2.7e-8 rad across the holed block's round 27, past
+//! [`TANGENT_ANGLE`]), and the argument below rests on the round the net stands for.
 //! The face is then a rolling-ball round of radius at most the wall, whose balls at a concave
 //! end lie in the material past the face it ends on, so the body is the opening of the body
 //! without it, `delete(body, C)`, and both erode alike: a ball of the wall's radius `t >= r`
@@ -38,12 +44,13 @@
 //! A set with an edge not proved tangent drops nothing, and a face with no neighbour (a
 //! whole ball) is no round and is not dropped.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_local::TANGENT_ANGLE;
+use scx_local::blend::stored_supports;
 use scx_num::units::Length;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
@@ -86,6 +93,16 @@ pub(crate) fn collapsing(
         .into_iter()
         .filter_map(|(f, _, _, whole)| (whole && bridges(f)).then_some(f))
         .collect();
+    // perf: each face's stored-blend read once per call (it re-reads the blend's supports and
+    // places them), not once per edge and neighbour.
+    let mut tangent: BTreeMap<FaceId, Option<BTreeSet<FaceId>>> = BTreeMap::new();
+    let mut lists = |g: FaceId, f: FaceId| {
+        tangent
+            .entry(g)
+            .or_insert_with(|| tangent_supports(body, g))
+            .as_ref()
+            .is_some_and(|s| s.contains(&f))
+    };
     for &f in &dropped {
         let Some(face) = body.face(f) else {
             continue;
@@ -106,9 +123,24 @@ pub(crate) fn collapsing(
         // parallel, meeting in no corner) are never dropped.
         let mut rails: Vec<FaceId> = Vec::new();
         let mut convex_end = false;
+        // A round by its stored definition, or a face across that is one, is tangent along its
+        // rails by that definition (module docs, row PF3022): decided up front, no proof runs.
+        // `f` itself is a circular round (`whole`); a face across is read only when its section
+        // is tangent to its supports (`tangent_supports`: a chamfer's foot is a crease).
+        let own = tangent_supports(body, f);
         for (e, fins) in edges {
             if fins != 2 {
                 return Ok(BTreeSet::new());
+            }
+            let by_definition = body.edge(e).is_some_and(|x| {
+                x.fins()
+                    .map(|n| n.face)
+                    .filter(|&g| g != f)
+                    .any(|g| own.as_ref().is_some_and(|s| s.contains(&g)) || lists(g, f))
+            });
+            if by_definition {
+                // a stored round is procedural, never a ruling (`rules`), so it names no rail
+                continue;
             }
             let ruling = body
                 .edge(e)
@@ -151,6 +183,24 @@ pub(crate) fn collapsing(
         }
     }
     Ok(dropped)
+}
+
+/// The supports of `f` when it is a blend by its stored definition
+/// ([`scx_local::blend::stored_supports`]) whose section meets them tangent: a circle, conic or
+/// smooth section, of any size. `None` for a [`Section::Chord`] (a chamfer, whose foot on its
+/// support is a crease, not a tangent edge) and for every face not a stored blend.
+fn tangent_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
+    let Surface::Procedural(p) = body.face(f)?.surface() else {
+        return None;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return None;
+    };
+    match b.base().blend().section() {
+        Section::Circle | Section::Conic(_) | Section::Smooth { .. } => stored_supports(body, f),
+        // a chord, and any section not known tangent: the edge is proved
+        _ => None,
+    }
 }
 
 /// Whether the round `f`'s first two rails (to `rails`) have normals within the pin's rail
@@ -307,13 +357,21 @@ pub(crate) fn hollow_dropped(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::collections::BTreeSet;
+
+    use scx_blend::{BlendAsk, Chamfer, Size, blend};
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::Document;
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{Brep, Document, EdgeId, FaceId};
+    use scx_local::blend::stored_supports;
+    use scx_make::Span;
     use scx_num::budget::Stop;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::{Region, Segment};
+    use scx_surface::blend::Section;
 
     fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();
@@ -349,5 +407,89 @@ mod tests {
         let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-2.0))).collect();
         let dropped = with_cx(|cx| super::collapsing(&b, &asks, cx)).unwrap();
         assert!(dropped.is_empty(), "{dropped:?}");
+    }
+
+    /// The block 30 x 20 x 10 whose back wall is the cubic from (30, 20) over (20, 26) and
+    /// (10, 26) to (0, 20), its back top rim rounded by 1 (face 6, a circular round on the
+    /// top 2 and the cubic wall 4), then the round's end on the wall x = 30 (edge 14) and edge
+    /// 4 chamfered 0.1 (drop-review-1's repro).
+    fn cubic_back_chamfered() -> Brep {
+        let mm = Length::from_mm;
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let doc = Document::default();
+        let outer = vec![
+            Segment::line(p(0.0, 0.0), p(30.0, 0.0)),
+            Segment::line(p(30.0, 0.0), p(30.0, 20.0)),
+            Segment::Cubic {
+                start: p(30.0, 20.0),
+                c1: p(20.0, 26.0),
+                c2: p(10.0, 26.0),
+                end: p(0.0, 20.0),
+            },
+            Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+        ];
+        let region = Region::new(outer, vec![], doc.resolution()).unwrap();
+        let b = with_cx(|cx| {
+            scx_make::extrude(&region, &at([0.0; 3]), Span::new(mm(0.0), mm(10.0)), cx)
+        })
+        .unwrap()
+        .body;
+        for e in b.edges() {
+            let faces: Vec<u32> = e.fins().map(|n| n.face.raw()).collect();
+            eprintln!("base edge {} faces {faces:?}", e.id().raw());
+        }
+        let rim = edge(&b, RIM);
+        let round = BlendAsk {
+            edges: vec![rim],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let b = with_cx(|cx| blend(&b, &[round], cx)).unwrap().done.body;
+        for e in b.edges() {
+            let faces: Vec<u32> = e.fins().map(|n| n.face.raw()).collect();
+            eprintln!("round edge {} faces {faces:?}", e.id().raw());
+        }
+        let chamfer = BlendAsk {
+            edges: vec![edge(&b, 14), edge(&b, 4)],
+            size: Size::Chamfer(Chamfer::Equal(mm(0.1))),
+            section: Section::Chord,
+        };
+        with_cx(|cx| blend(&b, &[chamfer], cx)).unwrap().done.body
+    }
+
+    const RIM: u32 = 7;
+
+    fn edge(b: &Brep, raw: u32) -> EdgeId {
+        b.edges().find(|e| e.id().raw() == raw).unwrap().id()
+    }
+
+    fn face(b: &Brep, raw: u32) -> FaceId {
+        b.faces().find(|f| f.id().raw() == raw).unwrap().id()
+    }
+
+    fn raws(s: Option<BTreeSet<FaceId>>) -> Option<Vec<u32>> {
+        s.map(|s| s.into_iter().map(FaceId::raw).collect())
+    }
+
+    /// A chamfer's foot on its support is a crease, not a tangent edge, so the drop does not
+    /// read it tangent by the chamfer's stored definition (drop-review-1): the chamfer 9 lists
+    /// the round 6 as a support, but only the round's own (circular) definition is read.
+    #[test]
+    fn a_chamfer_on_a_collapsing_round_is_not_read_tangent_by_definition() {
+        let b = cubic_back_chamfered();
+        for f in b.faces() {
+            eprintln!(
+                "face {} stored {:?}",
+                f.id().raw(),
+                raws(stored_supports(&b, f.id()))
+            );
+        }
+        let (round, chamfer) = (face(&b, 6), face(&b, 9));
+        assert_eq!(raws(stored_supports(&b, chamfer)), Some(vec![1, 6]));
+        assert_eq!(raws(super::tangent_supports(&b, chamfer)), None);
+        assert_eq!(
+            raws(super::tangent_supports(&b, round)),
+            raws(stored_supports(&b, round))
+        );
     }
 }

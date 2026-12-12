@@ -32,6 +32,8 @@ scx-surface = { path = "../scx-surface" }
 # The fill's G1 truth is a block rounded by scx-blend less one ball corner (PT32).
 scx-blend = { path = "../scx-blend" }
 scx-mass = { path = "../scx-mass" }
+# SolidCraft's blend between two cylinders, shelled (row PF3018, batch B11).
+scx-offset = { path = "../scx-offset" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]
