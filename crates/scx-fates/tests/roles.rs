@@ -168,7 +168,12 @@ fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
             })
             .collect()
     };
-    let roles = Roles::revolved(&rows(&m.faces.walls), m.faces.start.as_slice(), m.faces.end.as_slice()).unwrap();
+    let roles = Roles::revolved(
+        &rows(&m.faces.walls),
+        m.faces.start.as_slice(),
+        m.faces.end.as_slice(),
+    )
+    .unwrap();
     partitions(&m.body, &roles);
     // The start cap lies in the profile's plane (z = 0); the end cap is a quarter turn about y
     // from it, in the plane x = 0.
@@ -191,7 +196,12 @@ fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
         vec![],
     );
     let m = revolve(&r, &level(0.0), Turn::Full, &mut PlainCx::new().cx(&doc())).unwrap();
-    let roles = Roles::revolved(&rows(&m.faces.walls), m.faces.start.as_slice(), m.faces.end.as_slice()).unwrap();
+    let roles = Roles::revolved(
+        &rows(&m.faces.walls),
+        m.faces.start.as_slice(),
+        m.faces.end.as_slice(),
+    )
+    .unwrap();
     partitions(&m.body, &roles);
     assert!(roles.face(Role::Cap(End::Start)).is_none());
     let on_axis = m.faces.walls[0]

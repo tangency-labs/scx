@@ -150,10 +150,10 @@ impl Roles {
         if let Some(&had) = self.by_face.get(&face) {
             return Err(RoleError::FaceTwice { face, had });
         }
-        if !matches!(role, Role::Cap(_)) {
-            if let Some(&had) = self.holders(role).first() {
-                return Err(RoleError::RoleTwice { role, had });
-            }
+        if !matches!(role, Role::Cap(_))
+            && let Some(&had) = self.holders(role).first()
+        {
+            return Err(RoleError::RoleTwice { role, had });
         }
         self.by_face.insert(face, role);
         Ok(())
@@ -238,11 +238,7 @@ impl Roles {
     /// # Errors
     ///
     /// [`RoleError`] if an id repeats.
-    pub fn skinned(
-        sides: &[FaceId],
-        start: &[FaceId],
-        end: &[FaceId],
-    ) -> Result<Self, RoleError> {
+    pub fn skinned(sides: &[FaceId], start: &[FaceId], end: &[FaceId]) -> Result<Self, RoleError> {
         let mut r = Self::new();
         for (j, &f) in sides.iter().enumerate() {
             r.insert(f, Role::Side(num(j)?))?;
