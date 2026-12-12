@@ -92314,3 +92314,67 @@ inversion on each stretch and, where the prediction is on it, one `stretch_touch
 evaluations plus a bisection). sampled: none new (the along reading's `Owed::BoundaryCurve` as
 before). solidcore bugs: none (the pin refuses `+1e-9` thread less rod with `Status(1001)`;
 not a wrong answer). pin-shape: none.
+
+## PF3008 review fix as built (12-06, rod-rim-2): a section arriving at a stretch's touch takes the stretch's tangent
+
+**Cause** (rodrim-review-1). `March::along_exit` takes the exit onto a rim stretch's touch from the step's
+linear prediction, up to twice `h` away. The arc's last vertex there (`along_end`) carried the tangent the
+last step started with (`fr.t * sign`). On `SEAMS[3]` with the rod moved `-1e-12`, the exit fires at
+`h = 7.98e-2`, `2.95e-2` short of the touch at `(5.9, 0.5, 0)`. The last span is long, and its end tangent
+is far off the section's, so certification failed. All four ops were refused `SsiPair Uncertified`, where
+the merge base built them Full-clean.
+
+**Change** (`scx-ssi` `general::march`). `stretch_touch` also returns the curve parameter of the touch.
+`along_node` returns an `AlongNode`, which carries the stretch curve's unit tangent there when a touch was
+found. `along_end` gives the arrival vertex that tangent, oriented by the way the walk arrives (`d`), in
+place of `d`. Nothing changes where no touch lies within the step: the vertex keeps `d`. The route is
+decided up front: no solve is retried, and no span is capped. Option (a) of the review (take the exit only
+within a reach decided at the stretch) was not needed, so it was not built.
+
+Also tried, and rejected: the null direction of the relative second fundamental form nearest `d`
+(`null_directions`, the branch directions at a crossing node). It put the four `SEAMS[3] -1e-12` cases and
+the four `+1e-11` cases back to `Uncertified`. Here the section meets the rim tangentially at the touch, so
+the stretch's own tangent is the section's limit tangent.
+
+**Census** (the review's 160 cases: seams 0-3; dx 0, +-1e-12, 1e-11, +-1e-10, +-1e-9, 1e-8, 1e-7; four ops;
+test profile). Against the merge base 527983e013, every built case still builds, except `SEAMS[1] +1e-7`.
+- `SEAMS[3]`: all 40 cases are identical to the base. `-1e-12` x4 is Full-clean again. `+1e-12` and `+1e-11`
+  build with a uv violation (viol 1), as on the base.
+- `SEAMS[1] +1e-12`, `+1e-10` and `+1e-9`, x4: `SsiPair Unresolved` -> Full-clean, volume at truth (as
+  rod-rim-1).
+- `SEAMS[1] +1e-7`, x4: built with Full findings (2-4) -> `SsiPair Uncertified`. This is a named refusal
+  (defect -> refusal, 12-12 ruling). The arrival tangent did not cure it. Its exits come from spans of
+  `9.4e-3` and `1.46e-2` at a point `(5.1, 0.5)` / `(5.24, 0.196)`. Left for a successor, (a) is the
+  candidate.
+- `SEAMS[1] +1e-8`, x4: `Unresolved` -> `Uncertified` (refused both ways). `-1e-10` x4: `Unresolved` ->
+  `Nurbs AfterFoot` (the stage-4 row rod-rim-1 asked for). `-1e-9` x4: back to `Unresolved`, as on the base
+  (rod-rim-1 had `AfterFoot`).
+- Seams 0 and 2: identical.
+
+**Cost** (op-only instructions:u, best of 3, one core, server lane, scx test profile with debug assertions
+on; base / rod-rim-1 / this / pin release probe; the pin's rod seam is fixed, rf0 for `SEAMS[1]`, rf2 for
+`SEAMS[3]`; scx `u` is thread first, the pin's `u` is rod first):
+- `SEAMS[3] -1e-12`: u 7.83G / 4.63G (refused) / 7.83G / 3.93G; rt 7.64G / 4.63G / 7.64G / 2.73G; tr 7.82G /
+  4.63G / 7.82G / 3.88G.
+- `SEAMS[3] +1e-11` u: 7.68G / 5.01G / 7.68G / 4.13G. `+1e-12` u: 7.21G / 4.62G / 7.20G / 4.67G.
+- `SEAMS[1]` built: `+1e-12` u 2.92G (refused) / 8.80G / 8.80G / 3.90G; `+1e-10` u 3.73G / 9.84G / 9.84G /
+  4.49G, rt 3.73G / 9.70G / 9.70G / 3.31G, tr 3.73G / 9.84G / 9.84G / 0.86G (the pin refuses
+  `Status(1001)`); `+1e-9` u 3.72G / 9.83G / 9.84G / 4.23G.
+- `SEAMS[1]` refused: `+1e-7` u 11.17G (built) / 6.17G / 6.17G / 20.11G (the pin builds), rt 10.90G / 6.18G /
+  6.17G / 18.55G; `+1e-8` u 3.68G / 6.21G / 6.22G / 6.32G (the pin builds); `-1e-9` u 3.84G / 6.36G / 3.95G /
+  7.69G (the pin builds).
+- Unchanged: seam 0 dx 0 u 7.77G / 7.75G / 7.76G / 3.58G.
+
+**Tests.** `rod_into_thread::a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches`
+now runs `SEAMS[1]` at `+1e-12`, `+1e-10` and `+1e-9`, and `SEAMS[3]` at `-1e-12`. Each runs four ops: clean,
+Full list empty, volume within `1e-9` of the moved quadrature. No pin test applies. All `rod_into_thread`
+tests (9) and the whole scx-ssi program (628) pass.
+
+retries: none. The tangent is chosen from whether a touch was found, before the vertex is made. The diff
+has no Err-driven fallback.
+slow-downs: none added on built cases (`SEAMS[3]` equals the base to 0.1%; `SEAMS[1]` equals rod-rim-1).
+Built cases against the pin are 2.0-2.9x on the test profile (the rod's known cost, SD361). Refused cases
+over the base: `SEAMS[1] +1e-8` 6.22G vs 3.68G (1.69x), carried from rod-rim-1. `-1e-9` u 3.95G vs 3.84G
+(1.03x). `-1e-10` was not re-measured (rod-rim-1: 1.8x, it reaches stage 4). Each touch found also costs one
+curve jet.
+sampled: none new. solidcore bugs: none. pin-shape: none. Ledger: no pin function (scx march).
