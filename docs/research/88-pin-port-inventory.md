@@ -88416,3 +88416,43 @@ that stops after the trim):
 
 - retries: none. slow-downs: none (the cases built were refused; no other case reaches the arm).
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3013 after thicken-review-1 (12-06, area-thicken-rim-2): a closed ellipse rim's wall is one whole turn
+
+The review (`thicken-review-1`) tilted the sheet about a general axis (normal `(0.31, -0.42,
+0.85)`, either side, the tube upright at `(3, 1)`): the trim then gives the closed ellipse rim
+the interval `2 pi` plus or minus one ulp, not `[pi, 3 pi]` as about `y`. Over `2 pi + ulp`
+`Extrusion::new` refused the range as past one turn (`Unsupported(Sheet(Wall))`); over
+`2 pi - ulp` the wall built with a bounded, not periodic, `u`, and `exact_loops` could not close
+the loop round its seam (`Defect(Pcurve(LoopOpen))`, a gap of one period).
+
+**Built.** A wall chain with `Ends::Seam` and an `Extruded` wall is one closed ellipse edge, a
+whole turn by the topology. `thicken` now states its extrusion's range as exactly one turn from
+the rim's start, `[a, a + 2 pi]` (`a + 2 pi` as computed), and `scx_surface::procedural`'s
+`conic_range` reads that statement (`max == min + 2 pi`, an exact comparison, no tolerance) as
+the whole turn `[lo, lo + 1]` of the quarter-arc parameter from `a`'s; `Profile::domain` makes a
+conic range that is exactly `[lo, lo + 1]` periodic wherever it starts (before, only whole
+quarter arcs at both ends were), and `conic_fits` lets a record's such range rebuild to the bit.
+A first try that kept the quarter-arc ends (`[k pi/2, k pi/2 + 2 pi]`, the seam off the rim's
+vertex) left the rim edge running past the domain's end, and the exact pcurve writer found no
+`AngleLine2` (`NeedsFit`); the seam must be at the rim's start. A turn read from two angles a
+rounding apart is still refused past a turn and bounded short of one (unit test).
+
+**Tests** (`thicken_plane_rim`): a disc, a square with an ellipse hole and a ring of two ellipse
+rims, each on the generally tilted plane, each side up, thickened the five ways: Solid,
+Full-clean, face count, volume `A t` to 1e-8 with `A = pi r^2 / |n_z|`. `scx-surface`
+`procedural::tests::a_whole_turn_from_any_angle_is_periodic`: `[a, a + 2 pi]` from five angles is
+periodic of period 1, closes at the seam and rebuilds from its record; one ulp past is `Range`,
+one short is bounded. Each general-tilt case refused on the parent tip (the review's runs).
+
+- retries: none. slow-downs: not measured: the added work is one float comparison per conic
+  profile built and per domain read; the cases it changes were refusals.
+- sampled: none. solidcore bugs: none (pin not run; its thicken is SMLib's). pin-shape: none.
+- Behaviour change elsewhere: any caller that passes a conic `[a, a + 2 pi]` with `a` off the
+  quarter arcs now gets a periodic surface (before: refused or bounded one ulp short).
+
+**Other closed-conic callers of `Extrusion::new`** pass an edge's interval straight through and
+could meet the same `2 pi +/- ulp` on a closed edge (not reproduced): `scx_make::sweep_selected::slid_surface` (a closed circle
+or ellipse edge slid out of its plane) and `scx_local::replace::step::slid_wall` (a rail).
+`scx_boolean::curve_sweep::extruded` cuts the span at whole quarter arcs and does not.
+`scx_local::extend` extrudes a planar offset (NURBS). Not changed here (outside this row).

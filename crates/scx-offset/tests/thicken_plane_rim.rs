@@ -306,3 +306,101 @@ fn a_tilted_sheet_of_mixed_rim_kinds_thickens() {
         judge(&format!("mixed {deg} {up}"), &mixed, area, 2 + 3);
     }
 }
+
+/// The plane through `(0.2, -0.1, 1.5)` with normal `(0.31, -0.42, 0.85)` (or, `up` false,
+/// its opposite): tilted about a general axis, not `y` (review `thicken-review-1`). A trim
+/// there gives a closed ellipse rim the interval `2 pi` plus or minus an ulp (pi to 3 pi
+/// exactly about `y`), which the wall's extrusion read as past a turn (normal down) or as one
+/// ulp short of closing round its seam (normal up).
+fn general(up: bool) -> Frame {
+    let n = Vec3::new(0.31, -0.42, 0.85).normalized().unwrap().as_vec();
+    let n = if up { n } else { -n };
+    let x = Vec3::new(0.0, 1.0, 0.0)
+        .cross(n)
+        .normalized()
+        .unwrap()
+        .as_vec();
+    Frame::new(Point3::new(0.2, -0.1, 1.5), n, x).unwrap()
+}
+
+/// The point of `frame`'s plane straight above world `(x, y)`.
+fn above(frame: &Frame, x: f64, y: f64) -> Point3 {
+    let (o, n) = (frame.origin(), frame.z().as_vec());
+    Point3::new(x, y, o.z - ((x - o.x) * n.x + (y - o.y) * n.y) / n.z)
+}
+
+/// The upright tube of radius `r` about the line through `(x, y)` along `z`, whole round,
+/// from `z = -40` to `40`.
+fn tube_at(x: f64, y: f64, r: f64) -> Brep {
+    let frame = Frame::new(Point3::new(x, y, -40.0), Vec3::Z, Vec3::X).unwrap();
+    let cyl = Surface::Cylinder(Cylinder::new(frame, mm(r), Sense::Forward).unwrap());
+    let bound = Bound::Box(Extent2d::from_bounds(0.0, 0.0, TAU * r, 80.0).unwrap());
+    scx_make::face(&cyl, &bound, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// `body` trimmed by `tool`, keeping the part at `keep`: one face.
+fn trimmed(body: &Brep, tool: &Brep, keep: Point3) -> Brep {
+    let got = scx_boolean::trim(body, tool, &[keep], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    assert_eq!(got.faces().len(), 1);
+    got
+}
+
+/// The disc an upright tube about `(3, 1)` cuts out of the square on a plane tilted about a
+/// general axis, each side up: one closed ellipse rim, its wall the extrusion over exactly
+/// one turn.
+#[test]
+fn a_generally_tilted_disc_with_an_ellipse_rim_thickens() {
+    for up in [false, true] {
+        let frame = general(up);
+        let nz = frame.z().as_vec().z.abs();
+        let disc = trimmed(
+            &square(&frame),
+            &tube_at(3.0, 1.0, R),
+            above(&frame, 3.0, 1.0),
+        );
+        assert_eq!(kinds(&disc)[0], 1, "{up}");
+        judge(&format!("general disc {up}"), &disc, PI * R * R / nz, 3);
+    }
+}
+
+/// The square with the ellipse hole the same tube leaves: four plane walls and the hole's
+/// extruded wall.
+#[test]
+fn a_generally_tilted_square_with_an_ellipse_hole_thickens() {
+    for up in [false, true] {
+        let frame = general(up);
+        let nz = frame.z().as_vec().z.abs();
+        let holed = trimmed(
+            &square(&frame),
+            &tube_at(3.0, 1.0, R),
+            above(&frame, -8.0, -8.0),
+        );
+        assert_eq!(kinds(&holed)[0], 1, "{up}");
+        let area = 4.0 * HALF * HALF - PI * R * R / nz;
+        judge(&format!("general hole {up}"), &holed, area, 2 + 5);
+    }
+}
+
+/// The ring between two closed ellipse rims (a disc cut again by a thinner tube inside it):
+/// two extruded walls, each over exactly one turn.
+#[test]
+fn a_generally_tilted_ellipse_ring_thickens() {
+    let inner = 1.0;
+    for up in [false, true] {
+        let frame = general(up);
+        let nz = frame.z().as_vec().z.abs();
+        let disc = trimmed(
+            &square(&frame),
+            &tube_at(3.0, 0.0, R),
+            above(&frame, 3.0, 0.0),
+        );
+        let ring = trimmed(&disc, &tube_at(3.5, 0.4, inner), above(&frame, 1.0, 0.0));
+        assert_eq!(kinds(&ring)[0], 2, "{up}");
+        let area = PI * (R * R - inner * inner) / nz;
+        judge(&format!("general ring {up}"), &ring, area, 2 + 2);
+    }
+}

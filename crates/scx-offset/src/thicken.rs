@@ -2638,7 +2638,20 @@ fn build(
                 };
                 let (a, b) = (kept_h * rate, new_h * rate);
                 let heights = Extent1d::new(a.min(b), a.max(b)).ok_or_else(defect)?;
-                let e = scx_surface::Extrusion::new(curve, *interval, *along, heights)
+                // A closed rim (its one edge round the whole loop, `Ends::Seam`) is a whole
+                // turn of the ellipse, a fact of the topology; its interval is one turn only to
+                // the rounding of its ends (a trim on a plane tilted about a general axis gives
+                // `2 pi` plus or minus an ulp), which the extrusion read as past a turn or as
+                // short of closing round the seam. Its wall is the extrusion over exactly one
+                // turn from the rim's start, stated as such (`min + 2 pi`): periodic, its seam
+                // at the rim's.
+                let range = if chain.ends == Ends::Seam {
+                    let from = interval.min();
+                    Extent1d::new(from, from + core::f64::consts::TAU).ok_or_else(defect)?
+                } else {
+                    *interval
+                };
+                let e = scx_surface::Extrusion::new(curve, range, *along, heights)
                     .map_err(|_| sheet(SheetWhy::Wall { edge: r.edge }))?;
                 extruded = Surface::Procedural(Arc::new(
                     scx_surface::Procedural::new(e)
