@@ -18,7 +18,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -311,7 +311,8 @@ fn a_round_just_past_an_l_wall_rolls_on_its_top_edge() {
 
 /// The pin's L bracket (both inside faces 35 long) rounded at 36: past both faces, the ball
 /// on the wall's top edge has its foot off the floor, so no ball of that size touches the
-/// floor and the edge (the pin's `RailLeavesFace`, naming 34.9).
+/// floor and the edge. No edge rolls over a smooth edge, so the refusal names the faces' fit
+/// (the pin's `RailLeavesFace`, naming 34.99; PF3037): 35 less the fit margin.
 #[test]
 fn an_l_bracket_past_both_faces_is_refused() {
     let body = slab(&[
@@ -324,14 +325,10 @@ fn an_l_bracket_past_both_faces_is_refused() {
     ]);
     let e = edge_at(&body, Point3::new(5.0, 0.0, 5.0));
     let err = rounded(&body, &[(vec![e], 36.0)]).unwrap_err();
-    let InsertError::Unrolled { overflow, why } = &err else {
+    let InsertError::TooLarge { fits, .. } = err else {
         panic!("{err:?}");
     };
-    assert!(
-        matches!(**overflow, Overflow::Off { chain: 0, .. }),
-        "{overflow:?}"
-    );
-    assert!(matches!(why, RollWhy::OffFace { .. }), "{why:?}");
+    assert!((fits - 34.99).abs() < 1e-9, "{fits}");
 }
 
 /// The pin's shallow boss (radius 4, 0.3 high on a plate), its foot rounded at 0.6: the

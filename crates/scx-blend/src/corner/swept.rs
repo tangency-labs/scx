@@ -235,6 +235,38 @@ pub(crate) fn classify(
     corner: &Corner,
     auto: bool,
 ) -> Result<(), SweptRefusal> {
+    let (common, radius) = turn(body, plan, asks, corner, auto)?;
+    let v = corner.vertex();
+    let tol = body.resolution().approx().mm();
+    for &e in corner.blended() {
+        if let Some(length) = short_round(body, plan, asks, e, v, radius.mm() + tol) {
+            return Err(SweptRefusal::ShortRound {
+                edge: e,
+                length: Length::from_mm(length),
+            });
+        }
+        // the far corner's mitre on the shared face reaching back past this turn's section
+        // (a notch's side edge 0.0564 long ending on a pin's rim, whose round's rail on the
+        // top runs 0.06 back along it at r 0.05: PF3030)
+        if let Some(length) = mitred_past(body, plan, asks, e, v, common, auto) {
+            return Err(SweptRefusal::ShortRound {
+                edge: e,
+                length: Length::from_mm(length),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// [`classify`] up to its rounds' far ends: the turn's own refusals, in the pin's order, and
+/// where it passes them its shared face and radius.
+fn turn(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    auto: bool,
+) -> Result<(FaceId, Length), SweptRefusal> {
     let v = corner.vertex();
     let &[e1, e2] = corner.blended() else {
         return Err(SweptRefusal::OneRound);
@@ -336,15 +368,139 @@ pub(crate) fn classify(
             arc: Length::from_mm(arc),
         });
     }
-    for e in [e1, e2] {
-        if let Some(length) = short_round(body, plan, asks, e, v, radius.mm() + tol) {
-            return Err(SweptRefusal::ShortRound {
-                edge: e,
-                length: Length::from_mm(length),
-            });
-        }
+    Ok((common, radius))
+}
+
+/// Whether the corner of `plan` at `v` is a swept turn ([`turn`] and [`short_round`] pass
+/// it), read without its own far ends' mitres (which would read this corner again).
+fn sweeps(body: &Brep, plan: &Plan, asks: &[BlendAsk], v: scx_brep::VertexId, auto: bool) -> bool {
+    let Some(corner) = plan.corners().iter().find(|c| c.vertex() == v) else {
+        return false;
+    };
+    let tol = body.resolution().approx().mm();
+    turn(body, plan, asks, corner, auto).is_ok_and(|(_, radius)| {
+        corner
+            .blended()
+            .iter()
+            .all(|&e| short_round(body, plan, asks, e, v, radius.mm() + tol).is_none())
+    })
+}
+
+/// The length of line round `e` from `v` where the mitre at its far end crosses its rail
+/// on the plane `common` at or before the swept turn's section through `v` (within `tol`):
+/// that mitre's trim then runs past the turn's section (the pin's Auto falling back to the
+/// mitre for "a round shorter than its radius between a swept turn and a mitre", decided here
+/// up front). [`short_round`]'s radius bound holds for a square line beside it; this reads the
+/// crossing in closed form where the far end has one other round on `common`, a line or a
+/// circle about the plane's normal, both rounds of one bend: the rails lie on the plane
+/// `w = r tan(beta / 2)` in from their edges (`beta` the angle between the edge's faces'
+/// outward normals), a line and a line or a circle. `None` where the far end is no such
+/// mitre (a swept turn there, [`sweeps`], ends on its own section), or the crossing is past
+/// the section.
+fn mitred_past(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    e: EdgeId,
+    v: scx_brep::VertexId,
+    common: FaceId,
+    auto: bool,
+) -> Option<f64> {
+    let tol = body.resolution().approx().mm();
+    let edge = body.edge(e)?;
+    if !matches!(edge.shape(), EdgeShape::Curve { curve, .. } if curve.as_line().is_some()) {
+        return None;
     }
-    Ok(())
+    let Surface::Plane(plane) = body.face(common)?.surface() else {
+        return None;
+    };
+    let n = plane.frame().z().as_vec();
+    let [s, t] = edge.ends();
+    let far = if s == v { t } else { s };
+    let (a, z) = (body.vertex(v)?.point(), body.vertex(far)?.point());
+    let length = (z - a).length();
+    let d = (z - a).normalized()?.as_vec();
+    // the one other round at the far end, on `common`, of `e`'s bend
+    let mut others = body
+        .vertex(far)?
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&o| o != e && size_of(plan, asks, o).is_some());
+    let o = others.next()?;
+    if others.next().is_some()
+        || !faces_of(body, o).contains(&common)
+        || bend_of(plan, o) != bend_of(plan, e)
+        || sweeps(body, plan, asks, far, auto)
+    {
+        return None;
+    }
+    let concave = bend_of(plan, e)? == crate::Bend::Concave;
+    // a round's rail on `common` at end `at` of its edge: the unit direction into the face
+    // square to the edge, and the rail's distance from the edge
+    let rail = |x: EdgeId, at: scx_brep::VertexId| -> Option<(Vec3, f64)> {
+        let r = size_of(plan, asks, x)?.mm();
+        let wall = faces_of(body, x).into_iter().find(|f| *f != common)?;
+        let (nc, nw) = (
+            outward_at(body, x, common, at)?,
+            outward_at(body, x, wall, at)?,
+        );
+        // the face runs from a convex edge against its wall's outward normal, and from a
+        // concave one with it
+        let flat = nw - n * n.dot(nw);
+        let into = (if concave { flat } else { -flat }).normalized()?.as_vec();
+        let width = r * nc.cross(nw).length() / (1.0 + nc.dot(nw));
+        width.is_finite().then_some((into, width))
+    };
+    let (me, we) = rail(e, far)?;
+    // `e`'s rail: `a + me we + d s`, `s` from the section through `v`
+    let p = a + me * we;
+    let cross = match body.edge(o)?.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } => {
+            let axis = c.frame().z().as_vec();
+            if axis.cross(n).length() > tol / c.radius().mm() {
+                return None;
+            }
+            let (mo, wo) = rail(o, far)?;
+            let centre = c.frame().origin();
+            let out = z - centre;
+            let out = out - n * n.dot(out);
+            // the rail's circle: the rim's moved in toward the face's side
+            let rho = c.radius().mm() + if mo.dot(out) > 0.0 { wo } else { -wo };
+            // |p + d s - centre|^2 = rho^2 in the plane, the root nearest the far end
+            let q = p - centre;
+            let q = q - n * n.dot(q);
+            let b = q.dot(d);
+            let disc = b * b - (q.dot(q) - rho * rho);
+            if !(disc >= 0.0) {
+                return None;
+            }
+            let root = disc.sqrt();
+            let (s0, s1) = (-b - root, -b + root);
+            if (s0 - length).abs() <= (s1 - length).abs() {
+                s0
+            } else {
+                s1
+            }
+        }
+        EdgeShape::Curve { curve, .. } if curve.as_line().is_some() => {
+            let (mo, wo) = rail(o, far)?;
+            // `o`'s rail: its line moved `wo` along `mo` (square to it in the plane); `e`'s
+            // crosses it where their offsets along `mo` agree. The rails are read to within
+            // `tol`, so the crossing is placed to within `tol / |k|` along `e`: rails parallel
+            // within the tolerance over the edge's length (as [`classify`] reads square within
+            // the tolerance over the radius) have no crossing on it that the reading decides
+            let k = d.dot(mo);
+            if !(k.abs() * length > tol) {
+                return None;
+            }
+            (z + mo * wo - p).dot(mo) / k
+        }
+        _ => return None,
+    };
+    (cross < tol).then_some(length)
 }
 
 /// Whether `point`, known to within `bound`, is proved out of the reach of the swept turn at
