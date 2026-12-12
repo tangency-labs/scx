@@ -2172,12 +2172,12 @@ fn ef(
     // arbitrary place along them, which held the march's end `1.2e-6` from it; or left the
     // pocket's span loose, `LooseSpan`). Where one run read over the box grown by that much
     // and the rounding of copies covers several pieces, they are one overlap, each gap
-    // bridged only where the edge's distance from the face over it, measured, is below the
+    // bridged only where the edge's normal distance from the face's surface over it, measured, is below the
     // coincidence by more than the rounding of copies: nothing at or above the resolution is
     // closed (ruling (e)). Only the gaps are bridged: the ends stay the exact box's, as at a
     // corner where the edge leaves the face a grown run would go on past the corner's point.
     // The span records the largest gap it bridged, raised onto the edge's pieces as a
-    // measured accuracy with a warning (ruling (d), [`Span::bridged`]).
+    // sampled accuracy owing BridgeGap, with a warning (ruling (d), [`Span::bridged`]).
     // perf: one more read of the edge over the grown box, and three feet on the face per gap,
     // only where the exact box's read gave more than one overlap (before PF2989, only where
     // an accuracy was recorded).
@@ -2197,8 +2197,12 @@ fn ef(
         && let Some(grown) = within(&surface, grown_by(&surface, over, coincide + rounding))
     {
         let (wide, _) = read(&grown, budget)?;
-        // The edge's distance from the face's surface inside its exact box over a gap,
-        // measured at its quarter points (Basis::Measured: sampled, not a bound).
+        // The edge's distance from the face's surface over a gap: its normal distance, the
+        // foot sought over the whole surface (not only the face's exact box, so a lateral
+        // pass beyond the box is not counted), measured at the gap's quarter points
+        // (sampled, not a bound; between the samples the gap is bounded only by the wide
+        // read): the bridge choice owes Owed::BridgeGap, recorded on the bridged edges
+        // (`build::record_bridged`).
         let off = |between: Extent1d| -> Result<(f64, f64), BooleanError> {
             let mut most = (0.0_f64, between.mid());
             for k in 1..4_u8 {
@@ -2216,7 +2220,11 @@ fn ef(
         hits = bridged(hits, &wide, coincide - rounding, off)?
             .into_iter()
             .map(|(h, g)| {
-                if let (CurveSurfaceHit::Overlap { t }, Some((g, at))) = (&h, g) {
+                // A gap within the rounding of copies (pieces that met or overlapped, at
+                // 0) closed nothing two copies may not already be apart by: not recorded.
+                if let (CurveSurfaceHit::Overlap { t }, Some((g, at))) = (&h, g)
+                    && g > rounding
+                {
                     bridges.push((*t, g, curve.point(at)));
                 }
                 h

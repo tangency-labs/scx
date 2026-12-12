@@ -30,7 +30,7 @@ use scx_brep::{Brep, Document, Entity};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Basis;
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -575,15 +575,25 @@ fn a_nearly_axial_bore_through_a_cylinder() {
 /// (the pin's volume, taking the strip, `taken / 2 * s`, with the pocket); at the resolution
 /// it stays. Until PF3002 the test kept the strip at 1.524e-6 (the volume the exact boxes
 /// give; every shortfall ended in `Defect(LooseSpan)` instead). A strip that is absent is
-/// recorded on the bore's end edge: a measured accuracy below the resolution, raised with a
+/// recorded on the bore's end edge: a sampled accuracy (owing `BridgeGap`) below the resolution, raised with a
 /// warning (ruling (d)). The strict twins also ask the full check for no finding. At exactly
 /// the resolution the strip stays, but the bore's end circle is still read as lying on the
 /// pocket's top (within the contact reach, not proved past it) in two pieces that are not
 /// bridged, and the cut ends in `Defect(LooseSpan)`, as on main for every shortfall.
-fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(strict: bool, tops: &[f64]) {
+///
+/// `inset` moves the pocket's left and right sides in by that much, into the bore
+/// (bridge-review-1 F1): the bore's end circle then passes outside the pocket top's box near
+/// its lowest point on each moved side, and the result's vertices there sit `sqrt(2 r dl)`
+/// from the gap's point; the dropped strip must still be recorded.
+fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(
+    strict: bool,
+    tops: &[f64],
+    inset: (f64, f64),
+) {
     let (cx, cy, r) = (-26.724_830_725_384_454, 4.363_269_403_785_069, 4.5);
     let bottom = -2.311_730_596_423_852;
     let (x0, x1) = (-31.224_830_725_366_328, -22.224_830_725_456_723);
+    let (x0, x1) = (x0 + inset.0, x1 - inset.1);
     let top = bottom + 6.68;
     let (height, length) = (14.55, 26.0);
     let res = Document::default().resolution().contact().mm();
@@ -599,11 +609,24 @@ fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(strict: bool, tops: 
         "bored",
     );
     let h = top - cy;
-    let below = PI * r * r / 2.0 + h * (r * r - h * h).sqrt() + r * r * (h / r).asin();
+    // The bore's part of the pocket's section: the disc below the chord `h` above its centre,
+    // each half out to the pocket's side `w` from the centre, `int_0^w min(h, q) + q` with
+    // `q = sqrt(r^2 - x^2)` (`f` its integral), the chord meeting the circle at `a`.
+    let f = |x: f64| (x * (r * r - x * x).max(0.0).sqrt() + r * r * (x / r).min(1.0).asin()) / 2.0;
+    let a = (r * r - h * h).sqrt();
+    let half = |w: f64| {
+        let w = w.min(r);
+        if w <= a {
+            h * w + f(w)
+        } else {
+            h * a - f(a) + 2.0 * f(w)
+        }
+    };
+    let below = half(cx - x0) + half(x1 - cx);
     let taken = ((x1 - x0) * (top - bottom) - below) * 2.0;
     for &z1 in tops {
         let s = length - z1;
-        let label = format!("pocket short {s:.4e}");
+        let label = format!("pocket short {s:.4e} inset {inset:?}");
         let pocket = blk([x0, bottom, z1 - 2.0], [x1 - x0, top - bottom, 2.0]);
         let Some(done) = log.done(&label, &bored, &pocket, BooleanOp::Subtract) else {
             continue;
@@ -628,7 +651,13 @@ fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(strict: bool, tops: 
                 panic!("{label}: {x:?}")
             };
             let rec = out.edge(e).unwrap().accuracy().unwrap();
-            assert_eq!(rec.basis, Basis::Measured, "{label}");
+            assert_eq!(
+                rec.basis,
+                Basis::Sampled {
+                    owed: Owed::BridgeGap
+                },
+                "{label}"
+            );
             assert!(
                 rec.acc == x.after && x.after.length().mm() < res,
                 "{label}: {x:?}"
@@ -655,19 +684,40 @@ const POCKET_TOPS: [f64; 4] = [26.0 - 1e-9, 26.0 - 1e-7, 25.999_998_476, 26.0 - 
 
 #[test]
 fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts() {
-    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(false, &POCKET_TOPS);
-    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(false, &[26.0 - 1e-5]);
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(false, &POCKET_TOPS, (0.0, 0.0));
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(false, &[26.0 - 1e-5], (0.0, 0.0));
 }
 
 #[test]
 fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_whole() {
-    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true, &POCKET_TOPS);
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true, &POCKET_TOPS, (0.0, 0.0));
 }
 
 #[test]
 #[ignore = "BO-defect: a pocket exactly the resolution short of the end face ends in Defect(LooseSpan)"]
 fn a_pocket_the_resolution_short_of_the_end_face_keeps_the_strip_whole() {
-    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true, &[26.0 - 1e-5]);
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true, &[26.0 - 1e-5], (0.0, 0.0));
+}
+
+/// bridge-review-1 F1: the pocket of #17098 a hair under the end face (`1e-7`), one side
+/// moved into the bore by `dl`, builds one solid, Full clean, at the strip-dropped volume, with
+/// the dropped strip recorded: a sampled accuracy owing `BridgeGap` and a warning. Before the fix the build
+/// matched the closed gap only to edges with an end near its point, found none (the moved
+/// side meets the bore `sqrt(2 r dl)` away) and recorded nothing.
+#[test]
+fn a_pocket_moved_into_the_bore_on_one_side_records_the_dropped_strip() {
+    for dl in [1e-6, 1e-7] {
+        a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true, &[26.0 - 1e-7], (dl, 0.0));
+    }
+}
+
+/// As [`a_pocket_moved_into_the_bore_on_one_side_records_the_dropped_strip`], both sides
+/// moved in: two gaps on the bore's one end edge, each recorded.
+#[test]
+fn a_pocket_moved_into_the_bore_on_both_sides_records_the_dropped_strip() {
+    for dl in [1e-6, 1e-7] {
+        a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true, &[26.0 - 1e-7], (dl, dl));
+    }
 }
 
 /// #16937: a block 40 x 20 x 60 less a hole of radius 8 about `(-20, -2)` touching its side

@@ -44,7 +44,7 @@ use scx_curve::Curve;
 use scx_curve::circle_gap::same_circle;
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -59,7 +59,7 @@ use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, poles};
-use crate::geom::{Operands, Side, recorded};
+use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
 
@@ -917,7 +917,7 @@ fn selected(
     for film in &films {
         record_film(&mut m, &kept, film, &mut warnings, &mut raised)?;
     }
-    record_bridged(&mut m, doc, &mut warnings, &mut raised)?;
+    record_bridged(&mut m, doc, &mut warnings, &mut raised, budget, stop)?;
     m.record_sampled();
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this
@@ -1015,19 +1015,25 @@ fn record_film(
 }
 
 /// What bridging a stage-2 span over a gap moved the result by (PF3002, 12-10 sub-resolution
-/// ruling (d)): the result stands off the exact one by up to the gap, as measured
-/// ([`Basis::Measured`]), where the gap was closed. The draft pieces of the edge over the span
-/// record it; where the build left none of them (the edge ran where the closed strip was,
-/// as a bore's end circle across a pocket whose top a hair under the end face is opened),
-/// the draft edges with an end within the resolution of the edge's point at the gap, where
-/// the result now meets the closed place. Each such edge's recorded accuracy is raised to
-/// the gap where it was less ([`scx_brep::op::Report::raised`], with an
+/// ruling (d)): the result stands off the exact one by up to the gap where the gap was
+/// closed, as sampled at the gap's quarter points, so recorded [`Basis::Sampled`] owing
+/// [`Owed::BridgeGap`] (neither the bridge choice nor the gap is proved). The draft pieces of
+/// the edge over the span record it; where the build left none of them (the edge ran where
+/// the closed strip was, as a bore's end circle across a pocket whose top a hair under the
+/// end face is opened), the draft edges whose curve passes within the resolution of the
+/// edge's point at the gap, where the result now meets the closed place (a pocket's wall
+/// moved into the bore by `dl` meets the bore `sqrt(2 r dl)` from that point, but its top
+/// edge passes `dl` from it). A bridged span with no such edge is a defect: the dropped
+/// strip is never left unrecorded. Each such edge's recorded accuracy is raised to the gap
+/// where it was less ([`scx_brep::op::Report::raised`], with an
 /// [`WarningKind::AccuracyRaised`] warning).
 fn record_bridged(
     m: &mut Imprint,
     doc: Document,
     warnings: &mut Vec<Warning>,
     raised: &mut Vec<Raise>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), BooleanError> {
     let zone = doc.resolution().zone().mm();
     let mut at: BTreeMap<EdgeId, f64> = BTreeMap::new();
@@ -1038,17 +1044,27 @@ fn record_bridged(
             .filter(|&e| m.draft.edge(e).is_some())
             .collect();
         if edges.is_empty() {
-            edges = m
-                .draft
-                .edges()
-                .filter(|e| {
-                    [e.start(), e.end()]
-                        .into_iter()
-                        .flatten()
-                        .any(|v| v.point().distance(*point) <= zone)
-                })
-                .map(scx_brep::Edge::id)
-                .collect();
+            // perf: one foot of the gap's point on each draft edge (a NURBS edge's skipped by
+            // its hull), only for a bridged span whose own edge the build left nowhere.
+            for e in m.draft.edges() {
+                let near = match e.shape() {
+                    Some(EdgeShape::Curve { curve, interval }) => {
+                        passes_within(curve, *interval, *point, zone, budget, stop)?
+                    }
+                    Some(EdgeShape::Collapsed) => e
+                        .start()
+                        .is_some_and(|v| v.point().distance(*point) <= zone),
+                    None => false,
+                };
+                if near {
+                    edges.push(e.id());
+                }
+            }
+        }
+        // A closed gap the result holds nowhere would leave its strip dropped unrecorded
+        // (ruling (d)): never silent.
+        if edges.is_empty() {
+            return Err(defect());
         }
         for e in edges {
             let g = at.entry(e).or_insert(*gap);
@@ -1064,7 +1080,9 @@ fn record_bridged(
         }
         g.accuracy = Some(Arc::new(Recorded {
             acc: after,
-            basis: Basis::Measured,
+            basis: Basis::Sampled {
+                owed: Owed::BridgeGap,
+            },
         }));
         raised.push(Raise {
             entity: Entity::Edge(e),

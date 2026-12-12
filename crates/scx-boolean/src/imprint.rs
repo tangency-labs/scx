@@ -134,8 +134,8 @@ pub(crate) struct Imprint {
     pub(crate) spliced_late: Vec<Vec<EdgeId>>,
     /// Each stage-2 span bridged across a gap ([`Span::bridged`](crate::contact::Span::bridged),
     /// PF3002): the draft pieces of its edge over the span, the gap, and the edge's point
-    /// there. The result records the gap as a measured accuracy, with a warning (12-10
-    /// sub-resolution ruling (d), [`crate::build`]).
+    /// there. The result records the gap as a sampled accuracy owing `BridgeGap`, with a
+    /// warning (12-10 sub-resolution ruling (d), [`crate::build`]).
     pub(crate) bridged: Vec<(Vec<EdgeId>, f64, Point3)>,
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481): under
     /// [`Proofs::Defer`] a fit or given trim seen well within its aim is not proved.
