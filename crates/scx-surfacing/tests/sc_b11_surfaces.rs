@@ -346,7 +346,6 @@ fn a_blend_between_offset_strips_is_the_cubic_hermite_strip() {
 }
 
 #[test]
-#[ignore = "PF3067: blend_between refuses Frames Defect"]
 fn a_blend_between_offset_tubes_reads_stations_on_the_walls_seams() {
     let tube = |c: Point3, r: f64, h: f64, keep_top: bool| {
         let f = Frame::new(c, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap();
