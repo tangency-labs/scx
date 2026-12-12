@@ -75,6 +75,14 @@
 //! `Measured`, in `report.raised`. Either way the joins are then measured and proved on
 //! the result as above.
 //!
+//! **G3 and G4** (row PF3029): the matched height field holds no derivative past the
+//! curvature, so the loop takes the pin's general fill ([`scx_make::iso_fill`]) whatever it
+//! stands as, as the pin's `patch_edges_report` sends it to `general_fill`: each face across
+//! read as its height jet to the order asked (`scx_forms::fill::linkage::surface_jet`, the
+//! pin's `Beside::across`), the fill holding it by its linkage rows. A loop its layouts do not
+//! take is refused ([`scx_make::PatchUnsupported::IsoLayout`]), and a fill that misses the
+//! angle ([`scx_make::PatchUnsupported::IsoShort`]), as the pin refuses both.
+//!
 //! **Through points** ([`patch_loop`]'s `points`, row PF1797, the pin's general fill's
 //! `PatchSpec::points`): with any point the loop is filled by the same matched fill at the
 //! continuity asked, G0 holding position only, G1 the tangent planes too (no curvature
@@ -266,6 +274,26 @@ pub enum Continuity {
     /// The pin's matched fill: one height field G1 and G2 to each neighbour at its stations,
     /// clear of the loop's corners, within stated tolerances; else refused.
     G2,
+    /// The curvature's rate of change too: the pin's general fill holding each neighbour's
+    /// height jet to order three at its stations (row PF3029).
+    G3,
+    /// That rate's own rate too: the general fill to order four (row PF3029).
+    G4,
+}
+
+impl Continuity {
+    /// The derivatives across the seam it holds: 0 (G0) up to 4 (G4), the pin's
+    /// `continuity_order`, the one place it is read as a number.
+    #[must_use]
+    pub const fn order(self) -> usize {
+        match self {
+            Self::G0 => 0,
+            Self::G1 => 1,
+            Self::G2 => 2,
+            Self::G3 => 3,
+            Self::G4 => 4,
+        }
+    }
 }
 
 /// What filled a hole.
@@ -1238,7 +1266,7 @@ fn place(
                 PlainCx::metered(budget, &doc, stop, |cx| n_sided_tangent(&patch, &nb, cx))
                     .map(|m| (m.body, Fill::Tangent, m.faces.fill.joins, Vec::new()))
             }
-            Continuity::G2 => return Err(defect()),
+            Continuity::G2 | Continuity::G3 | Continuity::G4 => return Err(defect()),
         }
     };
     let (sheet, fill, inner, jumps) = match made {
@@ -1308,8 +1336,9 @@ struct FaceAcross<'a> {
     fin: Sense,
     /// G2: the face's normal curvature is asked too.
     bend: bool,
-    /// G2 on the isoparametric fill: the face's height jet too (`scx_make::MatchedAcross::jet`).
-    jet: bool,
+    /// On the isoparametric fill from G2: the face's height jet to this order too
+    /// (`scx_make::MatchedAcross::jet`).
+    jet: Option<usize>,
 }
 
 impl<'a> MatchSide<'a> {
@@ -1390,12 +1419,11 @@ impl<'a> MatchSide<'a> {
         } else {
             (None, 0.0)
         };
-        // The face as a height over its tangent plane to second order (the pin's
-        // `surface_jet` for a G2 edge of its general fill).
-        let jet = if face.jet {
-            Some(surface_jet(face.surface, uv, sides, normal, leave, 2)?)
-        } else {
-            None
+        // The face as a height over its tangent plane to the order asked (the pin's
+        // `Beside::across`, `surface_jet` for a G2 to G4 edge of its general fill).
+        let jet = match face.jet {
+            Some(order) => Some(surface_jet(face.surface, uv, sides, normal, leave, order)?),
+            None => None,
         };
         Some((
             MatchedStation {
@@ -1466,6 +1494,13 @@ fn place_matched(
         crown,
     } = asked;
     let g2 = continuity == Continuity::G2;
+    // G3 and G4 hold derivatives the matched height field does not: only the general fill
+    // takes them (row PF3029), as the pin's `patch_edges_report` sends them to `general_fill`.
+    // perf: new work where G3 and G4 were refused before (PF3029), instructions per
+    // patch_edges against the pin's patch_edges_report on the three-round corner: G3 12.64e9
+    // against 5.78e9 (2.19x), G4 66.40e9 against 52.28e9 (1.27x); about 60% of G3 is the
+    // joins' certified tangency, which the pin does not prove (research 88 PF3029).
+    let past_g2 = continuity.order() > 2;
     // A crown beside a G1 or G2 side is the general fill's; at G0 the height field's.
     let crowned = crown != 0.0 && continuity != Continuity::G0;
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
@@ -1492,7 +1527,7 @@ fn place_matched(
             let u = edge.uses().next().ok_or_else(defect)?;
             let face = u.face();
             let UseGeom::Pcurve { curve: pcurve, .. } = u.geom() else {
-                if !g2 && !crowned {
+                if !g2 && !past_g2 && !crowned {
                     // no face across to read: not this route short of G2 (a crown has no
                     // other)
                     return Ok(None);
@@ -1507,7 +1542,7 @@ fn place_matched(
                 pcurve,
                 fin: u.sense(),
                 bend: g2,
-                jet: false,
+                jet: None,
             })
         };
         sides.push(MatchSide {
@@ -1578,6 +1613,7 @@ fn place_matched(
     'general: {
         if plain
             || !(crowned
+                || past_g2
                 || g0_points
                 || ((!g2 || !points.is_empty())
                     && !stands_as_height_field(n, &mut stations)
@@ -1613,9 +1649,10 @@ fn place_matched(
             for j in 0..per {
                 let (lo, hi) = (j as f64 / per as f64, (j + 1) as f64 / per as f64);
                 let mut piece = side.part(lo, hi).ok_or_else(defect)?;
-                // At G2 the general fill reads each face's height jet (PF1848).
+                // From G2 the general fill reads each face's height jet to the order asked
+                // (PF1848, PF3029).
                 if let Some(face) = piece.across.as_mut() {
-                    face.jet = g2;
+                    face.jet = (continuity.order() >= 2).then_some(continuity.order());
                 }
                 pieces.push(piece);
             }
@@ -1626,7 +1663,7 @@ fn place_matched(
             // A plain G1 loop with no layout here (fewer than three corners, not four
             // edges) is the caller's tangent n-sided patch, chosen from the corners before
             // any fill (the pin refuses such a loop: `iso_fill`'s "fewer than three corners").
-            if crowned {
+            if crowned || past_g2 {
                 return Err(Fail::Item(PatchCause::Patch {
                     edges,
                     cause: PatchError::Unsupported(scx_make::PatchUnsupported::IsoLayout {

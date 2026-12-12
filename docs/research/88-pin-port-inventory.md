@@ -92738,3 +92738,59 @@ over the base: `SEAMS[1] +1e-8` 6.22G vs 3.68G (1.69x), carried from rod-rim-1. 
 (1.03x). `-1e-10` was not re-measured (rod-rim-1: 1.8x, it reaches stage 4). Each touch found also costs one
 curve jet.
 sampled: none new. solidcore bugs: none. pin-shape: none. Ledger: no pin function (scx march).
+
+
+## PF3029 as built (12-06, fill-order-1): G3 and G4 patches by the pin's general fill
+
+- **Route.** `scx_repair::Continuity` gains `G3` and `G4` (with `order()`, the pin's
+  `continuity_order`). `scx_surfacing::fill::patch_edges` maps them through; its
+  `FillCause::Order` (the "not supported yet" refusal) is removed, no longer produced. In
+  `place_matched` a G3 or G4 loop takes the general fill (`scx_make::iso_fill`) whatever it
+  stands as, as the pin's `patch_edges_report` sends every non-plain spec to `general_fill`
+  (scx's matched height field holds no derivative past the curvature). Each face across is
+  read as its height jet to the order asked (`surface_jet(.., order)`, the pin's
+  `Beside::across`); `iso_fill` already held jets to order four (PF1848). A loop with no
+  layout is refused `IsoLayout`, a fill that misses the angle `IsoShort`, as the pin refuses
+  both. G2 keeps its route (matched where the loop stands as a height field).
+- **Mapping.** SolidCraft `kernel-solidcore/src/fill.rs` (no solidcore ledger keys; ledger
+  unchanged): `patch_edges_report` G3/G4 -> `scx_surfacing::fill::patch_edges` (whole);
+  `general_fill` G3/G4 -> `scx_repair::patch::place_matched` general branch (whole);
+  `Beside::new`/`Beside::across` at order 3, 4 -> `MatchSide::station` jet (whole);
+  `continuity_order` -> `scx_repair::Continuity::order` (whole).
+- **Truth** (the three-round corner of `sc_corner_fill`, 40 x 40 x 30 block, r 8 up the edge,
+  r 4 along the top, the rolling face removed): read off the faces at 21 stations from 30% to
+  70% of each seam through each use's pcurve (`seam_jumps`, SolidCraft's), worst over the 4
+  seams, `[angle deg, H2, H3, H4]`:
+  - G2 (matched): 4.2e-4, 1.8e-4, 1.13, 2.97
+  - G3: 2.6e-5, 3.6e-5, 3.6e-5, 4.25
+  - G4: 7.2e-5, 7.5e-6, 2.0e-5, 5.7e-5
+  so each patch meets the neighbours' derivatives up to the order asked and not beyond.
+  G3 and G4 are Full clean (G2 keeps PF3035's undecided seams). Volumes against the pin's
+  patch sewn into the same open body (`stitch` 1e-3): G3 47330.590000231 vs 47330.590001617
+  (1.4e-6), G4 47330.879617912 vs 47330.879648751 (3.1e-5). The pin's G2 (general fill)
+  47330.019 against scx's matched 47335.886 is PF1704's route, unchanged here.
+- **Box top** (10 x 20 x 30 less its top): G3 and G4 are refused `IsoShort` as the pin
+  refuses them, at the pin's angle (scx 1.84738 deg / 6.33019 deg; pin 1.8474 / 6.3302).
+- **Tests.** Pin (SolidCraft) test ported:
+  `fill_general_tests.rs::a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_does_not`
+  -> `sc_corner_fill::` same name (un-ignored; seam jumps, Full clean at G3/G4, volumes vs
+  the pin, the closed box's G3 refused). Its Continuity Analysis half (`continuity_analysis`,
+  SolidCraft's `seam_diagnostics`) is not portable: an app-level inspection with no scx
+  counterpart; the seam jumps cover the same reading. Added
+  `fill::a_box_less_its_top_patched_g3_and_g4_is_refused_as_the_pin_refuses_it`. Changed
+  `fill::what_has_no_fill_yet_is_unsupported_by_name`: its G3 case removed on purpose (it
+  proved G3 refused as `FillCause::Order`, which no longer exists; G3 now builds or is
+  refused by the fill, both tested above).
+- **Cost** (instructions:u, one pinned core, best of 3; op = run with the patch minus the
+  run that only builds the open body). Pin: SolidCraft `patch_edges_report` (release, probe
+  on the current pin; it returns the patch sheet alone, no stitch, no proof). scx:
+  `patch_edges` (test profile, debug assertions off; fill, join, exit proof). Main refuses
+  both at Params (`FillCause::Order`, no fill run).
+  - G3: scx 12.64e9 against the pin's 5.78e9 (2.19x).
+  - G4: scx 66.40e9 against the pin's 52.28e9 (1.27x).
+  A profile of G3 puts about 60% in interval enclosures of the joins' certified tangency
+  (`scx_repair::patch::tangency`, `NurbsSurface::piece_in`), which the pin does not do, and
+  about 15-20% in the fill's own rows and solve. Not optimised here (SD row asked).
+- sampled: none new (the iso fill's station reading is as PF1848). retries: none.
+  solidcore bugs: none. pin-shape: none. slow-downs: G3 2.19x the pin, G4 1.27x (new work
+  where main refused).
