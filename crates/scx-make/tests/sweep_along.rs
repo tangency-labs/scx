@@ -159,7 +159,7 @@ fn a_square_tube_scaled_round_a_bend_has_its_closed_form_volume() {
     assert_eq!(procedural_faces(b), 8);
     assert_eq!(made.faces.walls.len(), 1);
     assert_eq!(made.faces.walls[0].len(), 2);
-    assert!(made.faces.start.is_some() && made.faces.end.is_some());
+    assert!(made.faces.start.len() == 1 && made.faces.end.len() == 1);
     assert_near(measure(b).volume, 109_440.0 * PI / 81.0, "volume");
 }
 
@@ -571,9 +571,11 @@ fn a_plain_profile_off_the_start_is_carried_from_where_it_lies() {
 /// Round an arc a profile drawn off the path in a plane through its start is moved in its
 /// plane to the start and turns about the arc's axis: a square (half-width 5) square to the
 /// quarter bend of radius 30 but centred 5 farther out has Pappus's volume
-/// `100 * 35 pi / 2`; one straddling the axis would sweep back through itself and is refused
-/// by the walls (`TightArc`; the pin's route from where it lies refused it as a crossing
-/// law, PF1046).
+/// `100 * 35 pi / 2`. One straddling the axis (reaching 7 on the path's side and 3 past it)
+/// would sweep back through itself turned whole (the pin's route from where it lies refused it
+/// as a crossing law, PF1046); the bend being the whole path, it sweeps by its two sides
+/// (PF3238): a quarter turn of the square's first moment about the axis,
+/// `10 (49 + 9) / 2 = 290`, so `145 pi`.
 #[test]
 fn a_plain_profile_off_an_arc_turns_about_its_axis() {
     let made = sweep(
@@ -586,18 +588,15 @@ fn a_plain_profile_off_an_arc_turns_about_its_axis() {
     .unwrap();
     assert_closed(&made.body);
     assert_near(measure(&made.body).volume, 1750.0 * PI, "volume");
-    let e = sweep(
+    let made = sweep(
         &region(square(5.0), Vec::new()),
         &Frame::new(p(2.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap(),
         &bend(),
         &PathFrame::Shaped(Shape::PLAIN),
         &mut PlainCx::new().cx(&doc()),
     )
-    .unwrap_err();
-    assert!(
-        matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-        "{e:?}"
-    );
+    .unwrap();
+    assert_near(measure(&made.body).volume, 145.0 * PI, "straddling volume");
 }
 
 /// PF2461 (check-walls-4) on a region's procedural walls: a square (half-width 2) tilted

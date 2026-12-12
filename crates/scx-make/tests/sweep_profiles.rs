@@ -206,14 +206,24 @@ fn line_piece(a: Point3, b: Point3) -> Piece {
     Piece::Line { from: a, to: b }
 }
 
-/// A bend of radius `rho` (a quarter turn about `+y`, from the origin heading `+z`) refuses a
-/// profile that reaches its axis, at the reach and not at the profile's turn: a square of
-/// half-side 1 turned by any angle about its centre reaches `|cos| + |sin|` toward the axis
-/// (centre `rho` along `+x`), so a bend a little over that reach builds and one a little
-/// under refuses `TightArc`. The pin's `bend_clearance_*` and
+/// A bend of radius `rho` (a quarter turn about `+y`, from the origin heading `+z`) decides a
+/// profile reaches its axis at the reach and not at the profile's turn: a square of half-side
+/// 1 turned by any angle about its centre reaches `|cos| + |sin|` toward the axis (centre
+/// `rho` along `+x`), so with a corner after the bend a profile a little under that reach is
+/// refused `TightArc` and one a little over is not. Without the corner both build: a half
+/// turn in two quarter bends and one quarter bend alone a little under the reach are cut
+/// along the axis and swept by their sides (PF3238, PF3254). The pin's `bend_clearance_*` and
 /// `round_section_clearance_is_independent_of_section_rotation`.
 #[test]
 fn a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn() {
+    // the quarter bend, then the next quarter about the same axis (`Next::Half`) or a line
+    // at a corner (`Next::Corner`)
+    #[derive(Clone, Copy, PartialEq)]
+    enum Next {
+        None,
+        Half,
+        Corner,
+    }
     let turned = |theta: f64| -> Vec<Segment> {
         let (c, s) = (theta.cos(), theta.sin());
         let q = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
@@ -222,24 +232,35 @@ fn a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn() {
             .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
             .collect()
     };
-    let bend = |rho: f64| {
-        scx_make::Path::new(
-            &[Piece::Arc {
+    let bend = |rho: f64, next: Next| {
+        let axis = Vec3::new(0.0, 1.0, 0.0).normalized().unwrap();
+        let mut pieces = vec![Piece::Arc {
+            centre: Point3::new(rho, 0.0, 0.0),
+            axis,
+            start: Point3::ORIGIN,
+            angle: core::f64::consts::FRAC_PI_2,
+        }];
+        match next {
+            Next::None => {}
+            Next::Half => pieces.push(Piece::Arc {
                 centre: Point3::new(rho, 0.0, 0.0),
-                axis: Vec3::new(0.0, 1.0, 0.0).normalized().unwrap(),
-                start: Point3::ORIGIN,
+                axis,
+                start: Point3::new(rho, 0.0, rho),
                 angle: core::f64::consts::FRAC_PI_2,
-            }],
-            doc().resolution(),
-        )
-        .unwrap()
+            }),
+            Next::Corner => pieces.push(line_piece(
+                Point3::new(rho, 0.0, rho),
+                Point3::new(rho, 0.0, rho + 10.0),
+            )),
+        }
+        scx_make::Path::new(&pieces, doc().resolution()).unwrap()
     };
-    let run = |theta: f64, rho: f64| {
+    let run = |theta: f64, rho: f64, next: Next| {
         let profile = Region::new(turned(theta), vec![], doc().resolution()).unwrap();
         sweep(
             &profile,
             &plain(),
-            &bend(rho),
+            &bend(rho, next),
             &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
             &mut PlainCx::new().cx(&doc()),
         )
@@ -247,11 +268,21 @@ fn a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn() {
     for degrees in [0.0_f64, 15.0, 30.0, 45.0, 70.0, 90.0] {
         let theta = degrees.to_radians();
         let reach = theta.cos().abs() + theta.sin().abs();
-        assert!(run(theta, reach * 1.01).is_ok(), "{degrees} over");
-        let under = run(theta, reach * 0.99);
+        for next in [Next::Half, Next::None] {
+            let over = run(theta, reach * 1.01, next);
+            assert!(over.is_ok(), "{degrees} over: {over:?}");
+            let under = run(theta, reach * 0.99, next);
+            assert!(under.is_ok(), "{degrees} under: {under:?}");
+        }
+        let corner = run(theta, reach * 0.99, Next::Corner);
         assert!(
-            matches!(under, Err(MakeError::Refused(Refusal::TightArc { .. }))),
-            "{degrees} under: {under:?}"
+            matches!(corner, Err(MakeError::Refused(Refusal::TightArc { .. }))),
+            "{degrees} under, corner: {corner:?}"
+        );
+        let corner = run(theta, reach * 1.01, Next::Corner);
+        assert!(
+            !matches!(corner, Err(MakeError::Refused(Refusal::TightArc { .. }))),
+            "{degrees} over, corner: {corner:?}"
         );
     }
 }

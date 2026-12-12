@@ -34,6 +34,21 @@
 //! recorded one does, the face. Only a pcurve writer makes one, of a pcurve it computed, so
 //! a pcurve read from a file is always proved here.
 //!
+//! **A deferred record** (row `PF3242`, notes fast-check-1 D1): a check of an operation's own
+//! result ([`Scope::Feature`], [`Scope::Full`]) run in a [`Cx`](scx_brep::op::Cx) under
+//! [`Proofs::Defer`](scx_num::cert::Proofs::Defer) ([`DeferredRecords::TakeStated`]) takes a
+//! use whose record is [`Basis::Deferred`] with its accuracy within `min(rb, re)` as stated,
+//! `[0, acc]`, and lists it with the proof it owes in [`Found::unchecked`] (the pin's
+//! `unchecked_faces`): the operation skipped that same refinement-only proof, and proving it
+//! here would pay it back. The use is screened first ([`scx_surface::pcurve_seen_gap`]): an
+//! image seen farther than the stated accuracy is proved as under Prove, so a gross fault keeps
+//! its certified finding. The route is chosen before any proof runs. An edge's own record is
+//! never taken so, whatever its basis: a [`Basis::Deferred`] edge record may carry a face- or
+//! body-level deferral (`Brep::owe` places one on the first free edge, at accuracy zero) that
+//! says nothing of the edge's distance from its faces, so the face question is proved as under
+//! Prove (defer-review-1). Every other question, and every other basis, is proved in both
+//! modes.
+//!
 //! **Budget** (74 R6): each edge in id order gets an equal share of what is left; what it
 //! does not spend passes on. An edge whose share runs out lists what it reached.
 
@@ -43,7 +58,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Claim, Recorded};
+use scx_num::cert::{Basis, Claim, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -73,6 +88,22 @@ pub(crate) struct Found {
     /// The shared regions read as a touch at a vanishing face's vertex ([`VanishingTouch`]):
     /// the face pairs' alone.
     pub(crate) touches: Vec<VanishingTouch>,
+    /// The edges whose gap was taken from a [`Basis::Deferred`] record unproved
+    /// ([`DeferredRecords::TakeStated`]), with the proof each owes: one entry per use
+    /// record so taken.
+    pub(crate) unchecked: Vec<(EdgeId, Owed)>,
+}
+
+/// How [`run`] answers a gap whose record is [`Basis::Deferred`] (module doc).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DeferredRecords {
+    /// Proved as every other record is: a check under [`Proofs::Prove`](scx_num::cert::Proofs),
+    /// or of a body that is not the operation's own result.
+    Prove,
+    /// Taken as stated where within its allowance and screened, listed in
+    /// [`Found::unchecked`]: a check of an operation's own result under
+    /// [`Proofs::Defer`](scx_num::cert::Proofs::Defer).
+    TakeStated,
 }
 
 /// What a record states, in mm: its accuracy as given, and the zone where there is none
@@ -199,6 +230,7 @@ pub(crate) fn run(
     scope: Scope,
     proved: &[UseProof],
     only: Option<&[EdgeId]>,
+    deferred: DeferredRecords,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -217,7 +249,15 @@ pub(crate) fn run(
         Some(ids) => ids.iter().filter_map(|&e| body.edge(e)).collect(),
         None => body.edges().collect(),
     };
-    each_edge(edges, res, scope, &by_edge, budget, stop, &mut out)?;
+    // Only an operation's own result takes a deferred record as stated.
+    let deferred = if scope.own_result() {
+        deferred
+    } else {
+        DeferredRecords::Prove
+    };
+    each_edge(
+        edges, res, scope, &by_edge, deferred, budget, stop, &mut out,
+    )?;
     Ok(out)
 }
 
@@ -237,6 +277,7 @@ pub(crate) fn run_on(
         body.resolution(),
         Scope::Full,
         &none,
+        DeferredRecords::Prove,
         budget,
         stop,
         &mut out,
@@ -245,11 +286,13 @@ pub(crate) fn run_on(
 }
 
 /// `edges`' questions in order, each getting an equal share of what is left of `budget`.
+#[allow(clippy::too_many_arguments)]
 fn each_edge(
     edges: Vec<Edge<'_>>,
     res: Resolution,
     scope: Scope,
     by_edge: &BTreeMap<EdgeId, Vec<&UseProof>>,
+    deferred: DeferredRecords,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -260,7 +303,7 @@ fn each_edge(
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
         let proofs = by_edge.get(&edge.id()).map_or(&[][..], Vec::as_slice);
-        edge_gaps(edge, res, scope, proofs, &mut sub, stop, out)?;
+        edge_gaps(edge, res, scope, proofs, deferred, &mut sub, stop, out)?;
         // A share is at most what is left, so this charge fits.
         let _ = budget.charge(sub.used().min(share));
     }
@@ -429,11 +472,13 @@ const fn decide(allowance: f64) -> Aim {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn edge_gaps(
     edge: Edge<'_>,
     res: Resolution,
     scope: Scope,
     proofs: &[&UseProof],
+    deferred: DeferredRecords,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -493,11 +538,20 @@ fn edge_gaps(
     for u in edge.uses() {
         let surface = u.face().surface();
         let rb = reach(u.bound(), res);
-        let p = match certified(u.bound(), on_edge, rb, scope)
-            .or_else(|| builder_proved(proofs, u, surface, curve, interval, res))
-        {
-            Some(b) => Verdict::Clean(b),
-            None => use_gap(surface, u, curve, interval, rb, re, budget, stop)?,
+        let stated = match deferred {
+            DeferredRecords::TakeStated => stated_deferred(u, surface, curve, interval, rb.min(re)),
+            DeferredRecords::Prove => None,
+        };
+        let p = if let Some((b, owed)) = stated {
+            out.unchecked.push((id, owed));
+            Verdict::Clean(b)
+        } else {
+            match certified(u.bound(), on_edge, rb, scope)
+                .or_else(|| builder_proved(proofs, u, surface, curve, interval, res))
+            {
+                Some(b) => Verdict::Clean(b),
+                None => use_gap(surface, u, curve, interval, rb, re, budget, stop)?,
+            }
         };
         use_verdict(id, u.fin(), rb, p, out);
         let face = u.face().id();
@@ -545,6 +599,38 @@ fn edge_gaps(
     }
     degenerate(id, curve, interval, re, budget, out);
     Ok(())
+}
+
+/// The bracket `[0, acc]` of use `u`'s record where it is [`Basis::Deferred`] with its accuracy
+/// within `allowed` (`min(rb, re)`: a stated bound between `re` and `rb` would leave the face's
+/// question open and buy a curve-to-surface search instead), and the proof the record owes;
+/// `None` where the use is proved. Screened first: a pcurve image seen
+/// ([`scx_surface::pcurve_seen_gap`]) farther from the curve than the stated accuracy, or one
+/// the screen cannot read, is proved, so a fault keeps its certified finding. The screen picks
+/// the route before any proof runs; it decides no finding.
+// perf: the screen's 16 point evaluations a span, on each Deferred use read under Defer
+// (PF3242 figures in docs/research/88 "fast-check-2").
+fn stated_deferred(
+    u: Use<'_>,
+    surface: &Surface,
+    curve: &Curve,
+    interval: &Extent1d,
+    allowed: f64,
+) -> Option<(Bracket, Owed)> {
+    let r = u.bound()?;
+    let owed = r.basis.deferred()?;
+    let acc = r.acc.length().mm();
+    if acc > allowed {
+        return None;
+    }
+    let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+        return None;
+    };
+    let seen = scx_surface::pcurve_seen_gap(surface, pc, curve, interval)?;
+    if seen.mm() > acc {
+        return None;
+    }
+    Some((Bracket::new(0.0, acc)?, owed))
 }
 
 fn min_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
@@ -1200,6 +1286,7 @@ mod trim_tests {
             Scope::Full,
             &[],
             None,
+            DeferredRecords::Prove,
             &mut Budget::unlimited(),
             &Stop::new(),
         )

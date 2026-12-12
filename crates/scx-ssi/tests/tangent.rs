@@ -277,6 +277,39 @@ fn cylinder_on_a_plane_leaning_within_the_tolerance_is_one_tangent_line() {
     }
 }
 
+/// Cylinder r = 1 about x under a plane face 4 wide that leans off it, `z = -1 - g - a x`:
+/// the plane misses the cylinder by `0.2 TOL` at x = -2 and `1.5 TOL` at x = 2, past the
+/// tolerance at that end. Nowhere is the plane within the tolerance of the generator from end
+/// to end, so there is no tangent line (the depth rule holds only over the whole height), and
+/// the plane misses the cylinder everywhere: no section. Before PF3259 the pair read one
+/// tangent line over the whole face, `1.5 TOL` off the plane at its far end (a hole leaning
+/// 1e-6 away from a block's side built `Defect(LooseSection)`). The plane leaning the other
+/// way passes into the cylinder, which is not this test's.
+#[test]
+fn cylinder_under_a_plane_that_leans_off_it_past_the_tolerance_misses_it() {
+    let (g, a) = (0.85 * TOL, -0.325 * TOL);
+    let pl = plane_side(
+        frame(p(0.0, 0.0, -1.0 - g), v(-a, 0.0, 1.0), v(1.0, 0.0, a)),
+        [-2.0, 2.0],
+        [-2.0, 2.0],
+    );
+    let c = cylinder(
+        frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+        1.0,
+        Sense::Forward,
+        [0.0, TAU],
+        [-2.0, 2.0],
+    );
+    for (f, x, y) in [("closed", &c, &pl), ("swapped", &pl, &c)] {
+        let form = (f, (&x.surface, x.extent), (&y.surface, y.extent));
+        let (r, _) = ask(&form);
+        assert!(
+            matches!(r, Ok(Answer::Closed(Intersection::Empty))),
+            "{f}: {r:?}"
+        );
+    }
+}
+
 /// Cylinder r = 1 about x, 20 long, on a plane face 4 wide, `z = -1 + a x` for x in -2 to 2,
 /// `a` = 2e-7: over the plane face the plane stands within 4e-7 of the generator, under the
 /// tolerance, so the depth rule answers one tangent line there, though over the cylinder's

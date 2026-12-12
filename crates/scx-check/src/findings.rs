@@ -120,7 +120,7 @@ use scx_brep::{
 };
 use scx_curve::{PropertyError, ShapeTest, Undecided as CurveUndecided};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Basis;
+use scx_num::cert::{Basis, Owed};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -869,13 +869,33 @@ pub struct Findings {
     /// The shared regions read as a touch at a vanishing face's vertex ([`VanishingTouch`]),
     /// by pair. Empty outside the face pairs.
     pub vanishing_touches: Vec<VanishingTouch>,
+    /// The gaps taken unproved from a [`Basis::Deferred`] record, by entity and then the
+    /// proof each owes (the pin's `unchecked_faces`): only a check of an operation's own
+    /// result ([`Scope::Feature`], [`Scope::Full`]) in a [`Cx`] under
+    /// [`Proofs::Defer`](scx_num::cert::Proofs::Defer) takes one, where the record's accuracy
+    /// is within the question's allowance and a screen sees no more than it (row `PF3242`).
+    /// Empty under [`Proofs::Prove`](scx_num::cert::Proofs::Prove) and in every other scope.
+    /// Such a body is valid as far as the check went but not proved ([`Findings::is_proved`]).
+    pub unchecked: Vec<(Entity, Owed)>,
 }
 
 impl Findings {
-    /// Whether nothing was found and nothing is undecided.
+    /// Whether nothing was found and nothing is undecided, among what the check proved. Under
+    /// [`Proofs::Defer`](scx_num::cert::Proofs::Defer) it does not exclude a defect under a use
+    /// listed in [`Findings::unchecked`]: that use's gap was taken as its record states, so a
+    /// fault the operation's own sampler missed there (defer-review-1 measured 100+ zones) is
+    /// reported clean. A caller that needs the body proved (an export, a reader of another's
+    /// body) asks [`Findings::is_proved`], or checks again under Prove.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.list.is_empty() && self.undecided.is_empty()
+    }
+
+    /// Whether the body is clean ([`Findings::is_clean`]) with no gap taken unproved
+    /// ([`Findings::unchecked`] empty): what a reader that needs proof (an export) asks.
+    #[must_use]
+    pub fn is_proved(&self) -> bool {
+        self.is_clean() && self.unchecked.is_empty()
     }
 }
 
@@ -909,6 +929,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
         },
         knees: Vec::new(),
         vanishing_touches: crossed.touches,
+        unchecked: Vec::new(),
     })
 }
 
@@ -949,6 +970,7 @@ pub fn faces_cross_new(
         },
         knees: Vec::new(),
         vanishing_touches: crossed.touches,
+        unchecked: Vec::new(),
     })
 }
 
@@ -1004,6 +1026,7 @@ pub fn faces_cross_since(
         },
         knees: Vec::new(),
         vanishing_touches: crossed.touches,
+        unchecked: Vec::new(),
     })
 }
 
@@ -1043,6 +1066,7 @@ pub fn faces_cross_except(
         },
         knees: Vec::new(),
         vanishing_touches: crossed.touches,
+        unchecked: Vec::new(),
     })
 }
 
@@ -1074,6 +1098,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
         },
         knees: Vec::new(),
         vanishing_touches: Vec::new(),
+        unchecked: Vec::new(),
     })
 }
 
@@ -1139,7 +1164,15 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
 pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     let mut budget = cx.budget();
-    let found = gaps::run(body, scope, &[], None, &mut budget, cx.stop)?;
+    let found = gaps::run(
+        body,
+        scope,
+        &[],
+        None,
+        gaps::DeferredRecords::Prove,
+        &mut budget,
+        cx.stop,
+    )?;
     let (mut list, mut undecided) = (found.list, found.undecided);
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
@@ -1152,6 +1185,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
         },
         knees: Vec::new(),
         vanishing_touches: Vec::new(),
+        unchecked: Vec::new(),
     })
 }
 
@@ -1179,6 +1213,7 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
         },
         knees: Vec::new(),
         vanishing_touches: Vec::new(),
+        unchecked: Vec::new(),
     })
 }
 
@@ -1217,6 +1252,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
         },
         knees,
         vanishing_touches: Vec::new(),
+        unchecked: Vec::new(),
     })
 }
 
@@ -1270,6 +1306,7 @@ pub fn tube_clearance(
         },
         knees: Vec::new(),
         vanishing_touches: Vec::new(),
+        unchecked: Vec::new(),
     })
 }
 
@@ -1303,6 +1340,7 @@ pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckE
         },
         knees: Vec::new(),
         vanishing_touches: Vec::new(),
+        unchecked: Vec::new(),
     })
 }
 
@@ -1497,7 +1535,27 @@ fn checked(
     let only = since
         .as_ref()
         .map(|(base, since)| body.edges_since(base, since));
-    let found = gaps::run(body, scope, proved, only.as_deref(), &mut budget, cx.stop)?;
+    let deferred = if cx.proves() {
+        gaps::DeferredRecords::Prove
+    } else {
+        gaps::DeferredRecords::TakeStated
+    };
+    let found = gaps::run(
+        body,
+        scope,
+        proved,
+        only.as_deref(),
+        deferred,
+        &mut budget,
+        cx.stop,
+    )?;
+    let mut unchecked: Vec<(Entity, Owed)> = found
+        .unchecked
+        .iter()
+        .map(|&(e, owed)| (Entity::Edge(e), owed))
+        .collect();
+    unchecked.sort();
+    unchecked.dedup();
     let clear = clearance::run(body, &mut budget, cx.stop)?;
     let twins = clearance::edges(body, &mut budget, cx.stop)?;
     let chained = clearance::chains(body, &mut budget, cx.stop)?;
@@ -1556,5 +1614,6 @@ fn checked(
         },
         knees,
         vanishing_touches,
+        unchecked,
     })
 }

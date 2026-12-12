@@ -128,7 +128,6 @@ fn close(got: f64, want: f64, rel: f64, what: &str) {
 
 /// `a_profile_reaching_far_from_where_it_starts_is_swept_whole_round_a_bend`.
 #[test]
-#[ignore = "PF3238: a lone bend a profile reaches past the axis of is refused TightArc; SolidCraft sweeps it by sides (#12126)"]
 fn a_profile_reaching_far_from_where_it_starts_is_swept_whole_round_a_bend() {
     // A disc of radius 12.5 centred 12 out along the plane's x (world y), so it spans -0.5 to
     // 24.5 and its far side is 24.5 out; the bend's axis is 1.5 out. The cut along the axis

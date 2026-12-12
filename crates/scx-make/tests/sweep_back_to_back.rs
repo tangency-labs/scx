@@ -128,12 +128,17 @@ fn a_sweep_ending_back_to_back_on_its_start_bounds_one_solid() {
         close(m.volume, volume, "volume");
         close(m.area, area, "area");
         // what is left of each cap is named, a plane face; every wall is named
-        for cap in [faces.start, faces.end] {
-            let f = cap.expect("each cap keeps the area the other does not cover");
+        for cap in [&faces.start, &faces.end] {
             assert!(
-                matches!(b.face(f).unwrap().surface(), Surface::Plane(_)),
-                "{arcs}"
+                !cap.is_empty(),
+                "each cap keeps the area the other does not cover"
             );
+            for &f in cap {
+                assert!(
+                    matches!(b.face(f).unwrap().surface(), Surface::Plane(_)),
+                    "{arcs}"
+                );
+            }
         }
         assert_eq!(faces.walls.len(), 2 * arcs as usize);
     }

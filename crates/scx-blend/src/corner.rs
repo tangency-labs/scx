@@ -442,6 +442,29 @@ pub struct BlendOptions {
     /// How the order-2 fill of a corner of Gⁿ rounds between planes is built (row
     /// `PF2650`): the pin's planar fill unless the caller asks otherwise.
     pub order2_fill: Order2Fill,
+    /// What becomes of an asked edge that a wider round of the same request, going first,
+    /// takes away whole (row `PF3045`): carried (the default) or left out.
+    pub taken_whole: TakenWhole,
+}
+
+/// What a blend does with an asked edge that a round of the same request wider than its
+/// faces, going first, takes away whole (row `PF3045`; the owner's 12-12 ruling on a picked
+/// edge another round removes). A pick whose round adds nothing to the result is named by a
+/// [`NotHonoured::TakenByRound`](scx_brep::op::NotHonoured::TakenByRound) warning.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TakenWhole {
+    /// Its round alone is carried into the result, the intersection of the single rounds
+    /// (row `PF2798`, docs/07 §12; the owner's rule, each edge rounded alone and the results
+    /// intersected): the 20 mm cube's R25 with R2 beside it has R2 take the 0.442 mm³ of
+    /// its region R25 leaves, a sixth face. Named by a warning only where the round adds
+    /// nothing (nothing of its region left, or thinner than the resolution).
+    #[default]
+    Carry,
+    /// It is left out, the rest of the request built as the pin builds it (its `dropped`,
+    /// row `PF1271`; docs/12 `overflowed-round-drops-an-asked-edge`): the cube's R25 alone,
+    /// every such pick named by a warning. Kept for the owner's comparison, not the default.
+    Drop,
 }
 
 /// How the order-2 fill of a corner of three or more Gⁿ rounds between planes is built (row
