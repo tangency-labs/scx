@@ -88227,7 +88227,14 @@ meeting (4.4e-6 off on the LEAN roofs: a `sqrt(2 r delta)` kink in the mitre).
 a cut already there is not inserted: the flat roof at seam -90 put the crossing at
 4.699912998905144 beside the trace's end knot 4.699912998905141, and the 3e-15 sliver span
 between them had a normal 0.05 off, so the mitre's march saw two tangent ends and declined.
-Derived from the net's own tolerance; no new constant.
+Derived from the net's own tolerance. So is a station within `SHORT_SPAN` (`6.06e-6`, the cube
+root of the unit roundoff, per unit of `1 + |t|`) of a cut in the spine parameter: on a span
+that short the rounding of its rows' coordinates, divided by the width squared, fills the
+rail's second derivative, and the turn's section mitre (`turn.rs` `Sections::meet`) never
+settled within its `1e-12` of the size (CI caught it: the replay's window rim of two cubics
+at d0.02 and pin test pt-79c0cfdfb72c3780, near-tangent joins whose crossings sit `8.9e-8` and
+`5.8e-7` past the edge's end, `4e-5` and `9.3e-5` along the spine; both build again, Full-clean
+as on main). The constant is a judgement on the balance argument, for review.
 
 **A walk exits at the rim seed it met** (`scx-ssi` `general/march.rs` `walk`). A rim seed a
 chord of this walk met while still inside the extents (the seed within `NEAR` coincidences of
@@ -88241,7 +88248,7 @@ its next step (check undecided). Other walks' used seeds still stall as before.
 100 ERR->OK, 5 ERR->UND (asym r1 90.001; sym r1 150, 30, -60, 60: built, check undecided), 9
 volume moves (all ~1e-8 relative, the exact crossing), no OK->ERR, no OK->UND. 20176 r1.9#8
 builds and its Full check is clean (3 bodies checked: 3 clean, 0 warned; the face-3 pcurve vs
-edge 73 gap of 6.96e-6 no longer shows). scx-ssi tests (all binaries) and t_rig pass.
+edge 73 gap of 6.96e-6 no longer shows). scx-ssi tests (all binaries), t_rig, and the blend replay and fillets progress gates pass.
 
 **Measured** (instructions:u, one pinned core, best of 3, test profile (debug assertions on),
 the blend alone: the probe with the blend minus the probe building only the body; base = main

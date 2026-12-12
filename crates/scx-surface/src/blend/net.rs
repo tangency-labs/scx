@@ -3249,6 +3249,12 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
     out
 }
 
+/// The shortest span, per unit of `1 + |t|` of the spine parameter, a station may leave
+/// beside a cut ([`stationed`]): the cube root of the unit roundoff, where the rounding of a
+/// span's coordinates, carried into its second derivative over the span's width squared,
+/// balances the truncation of the station's own solve (as a central difference's step).
+const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
+
 /// The first span ends `cuts` (in order, the run's ends first and last) with each of
 /// `stations` strictly inside the run that is not one already: there the net's row is the
 /// exact station's, its feet and its derivatives, as at the run's own ends. A caller asks
@@ -3262,7 +3268,12 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
 /// taken) is that cut: the cut's row is an exact station too, and two rows a hair apart
 /// would be a sliver span no control point could shape (row PF2811: a crossing solved to
 /// 4.699912998905144 beside the trace's own end knot at 4.699912998905141 left a span of
-/// 3e-15 whose normal stood 0.05 off the support's, and the mitre's march declined).
+/// 3e-15 whose normal stood 0.05 off the support's, and the mitre's march declined). So is
+/// one within [`SHORT_SPAN`] of a cut in the spine parameter: on a span that short, the
+/// rounding of its rows' coordinates fills the rail's second derivative, which the turn's
+/// section mitre solves on (row PF2811: near-tangent joins put the crossing `8.9e-8` and
+/// `5.8e-7` past the edge's end, `4e-5` and `9.3e-5` along the spine, and the section's
+/// meeting never settled within its `1e-12` of the size).
 fn stationed(spine: &Spine, mut cuts: Vec<f64>, stations: &[f64], tolerance: f64) -> Vec<f64> {
     let (Some(&t0), Some(&t1)) = (cuts.first(), cuts.last()) else {
         return cuts;
@@ -3274,8 +3285,11 @@ fn stationed(spine: &Spine, mut cuts: Vec<f64>, stations: &[f64], tolerance: f64
         let p = spine.point(t);
         let at = cuts.partition_point(|&c| c < t);
         let near = |i: usize| {
-            cuts.get(i)
-                .is_some_and(|&c| c == t || (spine.point(c) - p).length() <= tolerance)
+            cuts.get(i).is_some_and(|&c| {
+                c == t
+                    || (t - c).abs() <= SHORT_SPAN * (1.0 + t.abs().max(c.abs()))
+                    || (spine.point(c) - p).length() <= tolerance
+            })
         };
         if !(near(at) || at.checked_sub(1).is_some_and(near)) {
             cuts.insert(at, t);

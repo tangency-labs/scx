@@ -1964,6 +1964,20 @@ fn a_station_inside_the_run_holds_the_exact_feet() {
     }
 }
 
+/// Row PF2811: a station a hair from a cut is that cut, whether the hair is its spine point
+/// within the tolerance or a span shorter than `SHORT_SPAN` in the parameter (near-tangent
+/// joins put the crossing `8.9e-8` past the edge's end); one clear of both is a new cut.
+#[test]
+fn a_station_beside_a_cut_is_that_cut() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let cuts = vec![1.2, 1.5, 1.8];
+    let kept = |st: &[f64]| super::stationed(b.spine(), cuts.clone(), st, 1e-9);
+    assert_eq!(kept(&[1.5 + 3e-15]), cuts);
+    assert_eq!(kept(&[1.5 - 8.9e-8, 1.8 - 5.8e-7]), cuts);
+    assert_eq!(kept(&[1.5 + 1e-4]), vec![1.2, 1.5, 1.5 + 1e-4, 1.8]);
+    assert_eq!(kept(&[1.2, 1.9]), cuts);
+}
+
 /// Row PF2482 (research 99 §9.1a option (b), §9.2): under `Proofs::Defer` a net is the pin's
 /// sampled fit, the same net as [`Blend::to_nurbs_sampled`] builds, but every span says it is
 /// [`Undecided::Deferred`], not parity debt: [`BlendNet::sampled`] gives nothing and
