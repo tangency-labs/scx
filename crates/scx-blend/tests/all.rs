@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod acute_mitre_seam;
+mod apex_end_chamfer;
 mod arc_upright_turn;
 mod arm_foot_corner;
 mod ball_regular;
