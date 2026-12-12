@@ -90612,3 +90612,122 @@ Tests: scx-mass `enclose::tests::a_net_pad_reads_the_face_s_own_box`; scx-rig
 `a_coil_cut_by_a_plane_through_its_tube_measures` gains three coils at `x = R + r - 1e-3`
 (intersect and subtract). retries: none. slow-downs: none (see costs). sampled: none.
 solidcore bugs: none. pin-shape: none.
+
+## coil-sign-2 as built (PF3163 review fix, 12-06)
+
+The review of coil-sign-1 (PF3163) found certified enclosures that miss the truth on coils cut
+through the tube. Its guess was a missing term for the side wall along the face's trims. The
+argument below shows no such term is owed. The misses came from a reading bug that main has
+too: a cell across a closed net's cut was read with the end span's formula continued past it.
+
+**Why no trim term is owed.** The enclosure sums the flux of `F = (0, 0, z - z0)` (`div F = 1`)
+through each face, through a strip from `S(p(t))` to the edge's `C(t)` along each trim
+(`p` is the face's pcurve), and through a cap at each corner. A procedural face read through
+its net `N` puts `N` in place of `S` in its face term *and in its strips*. For one such face
+over its region `D`, the net reading minus the definition reading is the flux through
+`N(D) - S(D) + strip(N(p) -> C) - strip(S(p) -> C)`. This chain is closed: both readings end
+on the same edge curves. Take `H(tau, u, v) = S + tau (N - S)` over `[0, 1] x D`. Then
+`N(D) - S(D) = boundary(H) + W`, where `W` is the ruled wall from `S(p)` to `N(p)`. So the
+difference splits into two closed chains:
+1. `boundary(H)`: its flux is the signed volume of `H`, at most
+   `bound x int_D |H_u x H_v|`. This is net_pad's area x bound term (io4, IO4-3).
+2. `W + strip(N(p) -> C) - strip(S(p) -> C)`: the boundary of the prism swept along the trim
+   by the triangles `(S(p(t)), N(p(t)), C(t))`. Its flux is that prism's volume, at most
+   `1/2 bound sup|C - S(p)| x Lambda`, where `Lambda` bounds the triangles' speed along `t`
+   integrated over the trim.
+
+The wall term the review expected, `|F| x bound x trim length`, is first order. It appears
+only if the strips are read against `S` while the face is read as `N`. The enclosure reads
+both as `N`, so the wall cancels exactly, and term 2 is second order in the gaps. On the
+R4 r.5 two-turn coil: `bound` = 4.72e-6 (sampled max of `|N - S|` over each face's uv box
+4.720e-6), `|C - S(p)|` <= 4.78e-6 (the edges lie on the net: `|N(p) - C|` <= 8.8e-8),
+trims about 13 long. Term 2 is about 1.5e-10 there, against measured misses of 1.2e-5 to
+3.2e-4.
+
+**What the misses were.** The probe moved the profile's seam. The same coil was swept with
+the section's reference at the outer equator (as the tests do, so the net's cut `v = 0`
+runs through every cut face), at the inner equator, and at the top. The cut body
+`x >= 4.25` gave these net enclosures (no pad), with truth 0.5443967813:
+
+| seam | `enclose_net_volume` |
+|---|---|
+| outer (cut faces straddle `v = 0`) | [0.5447090057, 0.5447184217], misses by 3.1e-4 |
+| inner | [0.5443966696, 0.5443968930], holds |
+| top | [0.5443967306, 0.5443968320], holds |
+
+The face, the bound and the area are the same in all three. Only the net's cut moves. The
+enclosure splits cells into patches on `rough` lines (`net_lines(.., Lines::Inner)`), which
+left out every end knot, a closed net's copies' ends included: "an end span's formula
+continued past its end is as smooth as inside it". That holds at a bounded end. It is false
+at a closed net's cut, where the next copy's first span follows, not the last span
+continued. A cell over `v` in [-0.16, 0.16] was one patch. `patch::own_copy` reads a
+straddling range "as given", so the cell read the first span's polynomial continued below
+`v = 0`. The strips read `N(p)` on the right copy, so the chain no longer closed. The
+reader is main's (PF3133's `net_lines`), so main's net enclosures of such faces were off as
+well. Main's whole-domain pad (6.6e-3) hid the error.
+
+**Fix (scx-mass breaks.rs).** With `Lines::Inner`, along a direction where the surface is
+closed (`patch::copies`), `net_lines` also gives the cuts `base + m period` that the range
+passes by more than a rounding (`cuts_within`; the rounding is `ParamDomain::up_to_cut`'s
+scale, so a range that merely ends at a cut is not split). Each patch then lies on one copy,
+and `own_copy` moves it onto the net's own knots.
+
+**region_box (enclose.rs), review item 2.** Periodicity is now decided by
+`patch::copies(surface, axis)`, the integrand's rule, not by `net.period`. Along such a
+direction the box is kept as it lies only when the net has the period and the box is under
+a period wide. Otherwise the whole period is used, so the pad is never wider than the
+whole-domain pad. Along any other direction the box is kept to the domain when it leaves it
+by at most a rounding, and is the whole domain when it leaves by more. The doc no longer
+claims "never wider than before" for wide periodic boxes: those now read one period.
+
+**After the fix:** the review's table, intersect with `x >= c`. Truth is the PF3133 formula;
+the whole tube is `pi r^2 R Theta`.
+
+| body | truth | `enclose_net_volume` (1e-9 rel asked) | `enclose_volume` (padded) |
+|---|---|---|---|
+| R4 r.5 p4 T2 tube | 39.478417604 | [39.478417590, 39.478417618] holds | holds |
+| R4 T2 x >= 4.45 | 2.3211393220e-2 | [2.3211379731e-2, 2.3211406705e-2] holds | holds |
+| R4 T2 x >= 4.25 | 0.54439678132 | [0.54439129313, 0.54440226344] holds | holds |
+| R4 T1 x >= 4.25 | 0.27219839066 | [0.27219781844, 0.27219896314] holds | holds |
+| R2.5 r.3 p1.5 T4 x >= 2.799 | 1.1511612303e-5 | [1.1511611608e-5, 1.1511612995e-5] holds | holds |
+| R4 T2 x >= 4.499 (lens) | 9.4219852012e-6 | [9.4219851978e-6, 9.4219852045e-6] holds | holds |
+| R4 T2 x >= 3.75 | 4.0105013599 | [4.0102859829, 4.0107171097] holds | holds |
+
+Before the fix, the net enclosures of the lens rows missed (x >= 4.499 by 2.0e-7, about 9x
+the face pad) and so did the padded ones (x >= 4.45, 4.25, T1 4.25, 2.799). Every row holds
+now. The net reading is within 1e-9 relative of the definition on these bodies.
+
+**Open (for review).** Two parts of the io4 argument are not in `net_pad`, as before this
+slice:
+- term 2, the prism along the trims: second order, about 1.5e-10 on these coils. A
+  certified `Lambda` (pcurve image speed on both readings) is not computed anywhere today.
+- the area term's `|H_u|`, `|H_v|`, which are bounded by the net's partials only, not
+  `max(|S_u|, |N_u|)`.
+
+Both are IO4-3's. A row is suggested to the coordinator.
+
+**Costs.** The Boolean op alone, measured as in coil-sign-1 (instructions:u, best of 3, one
+core; scx is a test build with debug assertions off, the op run minus the inputs-only run;
+the pin figures are coil-sign-1's release probe on the same pin). Main refuses all three
+(`SignUndecided`, coil-sign-1's figures).
+
+| case | main | coil-sign-1 | coil-sign-2 | pin |
+|---|---|---|---|---|
+| R4 r.5 2 turns x 4.499 intersect | 251,196M refused | 2,992M | 3,059M (+2.2%) | 990M (3.09x) |
+| R5 r.8 2 turns x 5.799 intersect | 262,395M refused | 3,158M | 3,222M (+2.0%) | 1,117M (2.88x) |
+| R2.5 r.3 4 turns x 2.799 intersect | 149,341M refused | 5,003M | 5,132M (+2.6%) | 5,676M (0.90x) |
+
+The 2.0-2.6% over coil-sign-1 is the extra patches. A cell across the seam is now read as
+two patches, one on each copy, so a cell holds more patches and the enclosure takes more
+cells. The R4 and R5 coils stay over 1.5x the pin by the coil Boolean's own excess (see
+coil-sign-1). Subtract was not measured: no lens shell, but it may meet the split too.
+
+Tests: scx-rig `a_coil_s_certified_volume_holds_where_a_plane_cuts_its_seam` (every row
+above; both enclosures hold the truth; about 18 s); scx-mass
+`breaks::tests::a_closed_net_s_cuts_are_lines_where_a_range_runs_past_them`;
+`enclose::tests::a_net_pad_reads_the_face_s_own_box` gains a box leaving `v` by more than a
+rounding and a box over a period wide in `u`. The case where `copies` is periodic but the
+net has no period is not unit-tested: no such net was found (the reviewer's probe saw none).
+retries: none. slow-downs: the op +2.0 to +2.6% over coil-sign-1 on the three PF3163
+cases (above); subtract and the corpora not measured (case-cost runs per gate batch).
+sampled: none. solidcore bugs: none. pin-shape: none.
