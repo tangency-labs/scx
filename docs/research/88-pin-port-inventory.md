@@ -91534,3 +91534,58 @@ inversion that reads no foot is still "not on it"; budget and stop still pass th
 - Flips: 0. The whole scx-blend program (2315 tests) passes unchanged; `t_rig` (10 tests, `rig_corpus_progress` gate included) passes with no line moved.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 - slow-downs: one `foot_within` call (two curve evaluations) only for a foot outside the interval; none for an inside one.
+
+## PF3044, PF3046, PF3047 as built (12-06)
+
+Rows: SolidCraft batch B4 (PF3018), three rounds meeting at an earlier round's mitre corner:
+an R3 upright after two R2 mitred rounds at a cube's corner (PF3044), an R3 upright after
+R2 bottom rounds on a 25 x 25 x 10 box (PF3046), and Auto uprights after the mitred top loop
+of an L block (PF3047). Test-only slice: no kernel change.
+
+**Cause.** Not the kernel. The ported tests asked scx for a blend of the rounded body as it
+is. SolidCraft never asks the kernel that at such a corner. Its adapter keeps a record of
+the rounds that made a body (`kernel-solidcore/src/blend_corner.rs`: `Rounds`,
+`later_corners`). A later round reaching a corner where earlier rounds meet in a mitre is
+blended again in one blend of the body before them (`blend_smlib::reblend`), with every
+round's edges at their own radii and each feature's turn choice and time order as an
+`EdgeTurn` group. scx's one blend with `BlendOptions::edge_turns` (row PF1268) builds all
+three as the pin does:
+- PF3044 torus: 10 faces, 7928.743041424566. The pin gives 7928.743041424567 and the
+  Pappus closed form gives 7928.743041424566.
+- PF3046 R3 upright: 12 faces, 6148.853654091105. The pin gives 6148.853654091110. The
+  closed form agrees to 9e-13. The torus corner is the R2 section swept a quarter turn about
+  the R3 axis. Each of the three mitred corners removes `2 r³ M` less than the full-length
+  rounds do (`M = 5/6 - π/4`), so the volume is
+  `6250 - 10 R² A - (100 - 2R) r² A + 6 r³ M - (π/2)(R r² A - r³ M)`.
+- PF3047 L block, step 2: 16 faces, 6642.047167406843. The pin gives 6642.047167406846 and
+  the closed form gives 6642.047.
+
+The rows also said scx refuses PF3046's reference (all five rounds in one blend). That is no
+longer true on main: it builds 12 faces at the same volume. A blend of the mitred cube as it
+is (PF3044) builds 9 faces, Full clean, with the R3 round ending on the R2 rounds at a
+67-degree crease. The R3 ball cannot roll on onto R2 rounds. The pin's kernel was not run on
+that question, which SolidCraft does not ask.
+
+**Change.** `tests/sc/b4.rs::later_round`: SolidCraft's reblend, one blend of the base with
+each feature's edges as one ask and `EdgeTurn`s in time order. The default turn is the later
+round's choice, as in `reblend`. Rewritten tests:
+- `three_rounds_at_a_corner_torus` and `issue1557_connected_r3_keeps_its_radius`: un-ignored.
+  The second now also checks the closed form to 1e-11 and the 12 faces.
+- `reblend_preserves_earlier_turn_choice_and_history`: un-ignored. Every later round is a
+  reblend of the L block (or the box) with all rounds so far.
+
+Tests that pass with the as-is blend are unchanged: the sphere corner, R0.5 and R1 uprights,
+and the four-corner volume. The record and `later_corners` itself (which rounds, from which
+level, the mitre seam pick refused unless a new edge of its radius meets it, the history
+rebased) stay in SolidCraft's adapter. They are app state over the kernel's one blend. No
+test removed.
+
+**Costs.** Instructions:u on one pinned core, best of 3, op = run less load-only. Main box,
+release builds of a local probe on each side. One call per process on the pin.
+- torus: scx 128.3M, pin 435.4M (0.29x).
+- R3 upright: scx 157.2M, pin 465.2M (0.34x).
+- L block step 2: scx 84.7M, pin 326.6M (0.26x).
+- Main and branch are the same code (test-only).
+
+Check lines: sampled: none. retries: none. slow-downs: none (no kernel change). pin-shape:
+none. solidcore bugs: none.
